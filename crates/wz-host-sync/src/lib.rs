@@ -49,13 +49,19 @@
 //! trait ([`RawMutex`]), the flag and the typed lock over a raw lock ([`in_place::Mutex`]) alone,
 //! made of `core`: the lock a build of one thread there takes is the same flag a host's build of
 //! one thread takes.
+//!
+//! A build with the model checker (the `model` feature, which a crate's tests turn on) answers
+//! every wait on a word, wake, thread, sleep and clock reading of a thread of a model's run from
+//! the model, and those of every other thread from the host, and its typed forms are the in-place
+//! ones: a test of threads runs under each schedule of its threads up to a bound, on a clock that
+//! moves only when every thread sleeps, and a deadlock fails it instead of hanging it.
 
 #![no_std]
 
 // Nothing here allocates: a lock and a condition variable are a word of their owner's, and a
 // thread's body lies in a record of a static pool.
 
-#[cfg(any(test, feature = "std"))]
+#[cfg(any(test, feature = "std", feature = "model"))]
 extern crate std;
 
 // The raw lock's trait and the body of a build of one thread need no host: they are what a build
@@ -100,13 +106,30 @@ use core::time::Duration;
 #[cfg(unix)]
 mod unix;
 #[cfg(unix)]
-use unix as sys;
+use unix as host;
 #[cfg(any(windows, all(test, unix)))]
 mod counter;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
-use windows as sys;
+use windows as host;
+// The host's calls; in a build with the model checker (`model`), the model's on a thread of a
+// model's run and the host's on every other thread.
+#[cfg(all(any(unix, windows), not(feature = "model")))]
+use host as sys;
+#[cfg(all(any(unix, windows), feature = "model"))]
+pub mod model;
+#[cfg(all(any(unix, windows), feature = "model"))]
+use model::hooked as sys;
+
+/// A point where the model checker may run another thread of a model's run: each take and release
+/// of a lock, a park, an unpark and a notification. Nothing in a build without it.
+#[cfg(any(unix, windows))]
+#[inline(always)]
+fn preempt() {
+    #[cfg(feature = "model")]
+    model::point();
+}
 
 /// The host's wall clock: the seconds and nanoseconds since the Unix epoch, `None` for a clock set
 /// before it. `CLOCK_REALTIME` on a POSIX host, the precise system time on Windows. Set by the
@@ -171,6 +194,7 @@ impl Parker {
     /// from `EMPTY` to `PARKED` in one step, so a wake either finds the thread marked as waiting
     /// and wakes it, or is kept for it.
     fn park_until(&self, deadline_ns: Option<u64>) -> bool {
+        preempt();
         if self.state.fetch_sub(1, Ordering::Acquire) == NOTIFIED {
             return true;
         }
@@ -184,6 +208,7 @@ impl Parker {
 
     /// Wake the thread that waits, or the next wait.
     pub fn unpark(&self) {
+        preempt();
         if self.state.swap(NOTIFIED, Ordering::Release) == PARKED {
             sys::wake_one(&self.state);
         }
@@ -376,6 +401,7 @@ impl RawLock {
     /// Take the lock if no thread holds it, without waiting: whether it was taken.
     #[inline]
     pub fn try_lock(&self) -> bool {
+        preempt();
         self.state
             .compare_exchange(UNLOCKED, LOCKED, Ordering::Acquire, Ordering::Relaxed)
             .is_ok()
@@ -396,6 +422,7 @@ impl RawLock {
         {
             self.hand_over();
         }
+        preempt();
     }
 
     /// A release that found a sleeper counted: give the lock to the sleepers, not to whoever
@@ -573,6 +600,7 @@ impl RawCondvar {
         if cfg!(feature = "one-thread") {
             return;
         }
+        preempt();
         let seen = self.epoch.load(Ordering::Relaxed);
         if seen & WAITERS != 0 {
             self.notify_marked(seen);
@@ -612,8 +640,10 @@ impl Default for RawCondvar {
 // Android's and the BSDs' futex, Windows' slim lock and address wait). `std`'s are pthread objects
 // elsewhere (macOS, QNX), which must not move once used, so `std` boxes each the first time it is
 // taken: a lock made after a session opened would allocate on its first take. One name, one
-// contract, whichever answers it.
+// contract, whichever answers it. A build with the model checker takes the in-place ones, whose
+// waits the model answers.
 #[cfg(all(
+    not(feature = "model"),
     feature = "std",
     any(
         target_os = "linux",
@@ -626,6 +656,7 @@ impl Default for RawCondvar {
 ))]
 mod std_lock;
 #[cfg(not(all(
+    not(feature = "model"),
     feature = "std",
     any(
         target_os = "linux",
@@ -639,6 +670,7 @@ mod std_lock;
 #[cfg(any(unix, windows))]
 use in_place as chosen;
 #[cfg(all(
+    not(feature = "model"),
     feature = "std",
     any(
         target_os = "linux",

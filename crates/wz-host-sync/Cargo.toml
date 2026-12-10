@@ -56,6 +56,14 @@ std = []
 # threads are left out of a build with it.
 one-thread = []
 
+# `model`: the model checker (`src/model.rs`). A test runs a scenario of threads under every
+# schedule of them up to a bound, one at a time on a clock of the model's own that moves only when
+# every thread sleeps, and a deadlock, a panic or a schedule the scenario does not reproduce fails
+# it. A thread of no model's run waits, wakes and reads the clock through the host as without the
+# feature, and the typed forms are the in-place ones, whose waits the model answers. A crate's tests
+# turn it on; no library a program links carries it.
+model = []
+
 # The POSIX hosts' calls: the futex (`syscall`), the threads and `nanosleep`, and on a host with
 # no wait on an address the pthread mutex and condition variable its words sleep on. No `std` feature: `libc` is the C library's own names.
 [target.'cfg(unix)'.dependencies]
@@ -80,6 +88,18 @@ features = [
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
 ]
+
+# The models of this crate's locks, condition variables, parkers, clock and threads, each run under
+# every schedule of its threads up to the model checker's bound (`model`).
+[[test]]
+name = "model_locks"
+path = "tests/model_locks.rs"
+required-features = ["model"]
+
+[[test]]
+name = "model_outside"
+path = "tests/model_outside.rs"
+required-features = ["model"]
 
 [lints]
 workspace = true

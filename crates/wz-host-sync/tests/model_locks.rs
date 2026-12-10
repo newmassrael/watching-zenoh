@@ -1,0 +1,231 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! The model checker's own models of this crate's lock, condition variable, parker, clock and
+//! threads (`wz_host_sync::model`): each is run under every schedule of its threads up to the
+//! checker's bound, and a deadlock among them fails the search instead of hanging it.
+//!
+//! The faults each model looks for are written first, as models the checker must refuse: a lock
+//! its holder takes again, two locks taken in opposite orders, an increment read and written in two
+//! steps, a wake given before its waiter sleeps. Each refusal is what makes the twin that passes a
+//! finding and not a search that could not see.
+//!
+//! A build of one thread starts no thread and its lock is a flag, so it holds none of these.
+
+#![cfg(not(feature = "one-thread"))]
+
+mod models {
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+    use std::sync::Arc;
+
+    use wz_host_sync::model::{self, check};
+    use wz_host_sync::{spawn_fn, Condvar, Mutex, Parker};
+
+    /// The checker's refusal of a lock that its holder takes again: the take sleeps on a word that only
+    /// its own release would move, and with every thread asleep the checker reports a deadlock.
+    #[test]
+    #[should_panic(expected = "deadlock")]
+    fn a_lock_its_holder_takes_again_is_a_deadlock_the_model_reports() {
+        check(|| {
+            let lock = Mutex::new(0_u32);
+            let _held = lock.lock();
+            let _again = lock.lock();
+        });
+    }
+
+    /// Two threads that take two locks in opposite orders: the schedule that switches between the
+    /// first take and the second leaves each waiting for the other's lock, which the search reaches.
+    #[test]
+    #[should_panic(expected = "deadlock")]
+    fn two_locks_taken_in_opposite_orders_deadlock_in_a_schedule_the_search_reaches() {
+        check(|| {
+            let locks = Arc::new((Mutex::new(()), Mutex::new(())));
+            let other = {
+                let locks = Arc::clone(&locks);
+                spawn_fn(move || {
+                    let _second = locks.1.lock();
+                    let _first = locks.0.lock();
+                })
+                .expect("a thread of the model")
+            };
+            {
+                let _first = locks.0.lock();
+                let _second = locks.1.lock();
+            }
+            other.join();
+        });
+    }
+
+    /// CONTROL of the one above: the same two threads taking the locks in one order end in every
+    /// schedule.
+    #[test]
+    fn two_locks_taken_in_one_order_end_in_every_schedule() {
+        check(|| {
+            let locks = Arc::new((Mutex::new(0_u32), Mutex::new(0_u32)));
+            let other = {
+                let locks = Arc::clone(&locks);
+                spawn_fn(move || {
+                    let mut first = locks.0.lock();
+                    let mut second = locks.1.lock();
+                    *first += 1;
+                    *second += 1;
+                })
+                .expect("a thread of the model")
+            };
+            {
+                let mut first = locks.0.lock();
+                let mut second = locks.1.lock();
+                *first += 1;
+                *second += 1;
+            }
+            other.join();
+            assert_eq!((*locks.0.lock(), *locks.1.lock()), (2, 2));
+        });
+    }
+
+    /// Add one to `count` in two steps, a read and a write, with a point between them where the
+    /// checker may run the other thread.
+    fn add_apart(count: &AtomicU32) {
+        let seen = count.load(Ordering::Relaxed);
+        model::switch_point();
+        count.store(seen + 1, Ordering::Relaxed);
+    }
+
+    /// Two threads that each add one in two steps with no lock: the schedule that runs the other's
+    /// read between them loses an increment, which the search reaches.
+    #[test]
+    #[should_panic(expected = "an increment was lost")]
+    fn an_increment_read_and_written_apart_is_lost_in_a_schedule_the_search_reaches() {
+        check(|| {
+            let count = Arc::new(AtomicU32::new(0));
+            let other = {
+                let count = Arc::clone(&count);
+                spawn_fn(move || add_apart(&count)).expect("a thread of the model")
+            };
+            add_apart(&count);
+            other.join();
+            assert_eq!(count.load(Ordering::Relaxed), 2, "an increment was lost");
+        });
+    }
+
+    /// CONTROL of the one above: the same two steps under the lock lose no increment in any schedule,
+    /// the point between them included.
+    #[test]
+    fn an_increment_read_and_written_under_the_lock_is_never_lost() {
+        check(|| {
+            let count = Arc::new(Mutex::new(0_u32));
+            let add = |count: &Mutex<u32>| {
+                let mut held = count.lock();
+                let seen = *held;
+                model::switch_point();
+                *held = seen + 1;
+            };
+            let other = {
+                let count = Arc::clone(&count);
+                spawn_fn(move || add(&count)).expect("a thread of the model")
+            };
+            add(&count);
+            other.join();
+            assert_eq!(*count.lock(), 2);
+        });
+    }
+
+    /// A waiter that reads its condition outside the lock and then waits once: the schedule that
+    /// sets the condition and notifies between the read and the wait leaves the waiter asleep with
+    /// nothing left to wake it, which the checker reports as a deadlock.
+    #[test]
+    #[should_panic(expected = "deadlock")]
+    fn a_wake_given_between_the_read_of_a_condition_and_the_wait_is_lost() {
+        check(|| {
+            let shared = Arc::new((Mutex::new(()), Condvar::new(), AtomicBool::new(false)));
+            let other = {
+                let shared = Arc::clone(&shared);
+                spawn_fn(move || {
+                    shared.2.store(true, Ordering::Relaxed);
+                    shared.1.notify_all();
+                })
+                .expect("a thread of the model")
+            };
+            if !shared.2.load(Ordering::Relaxed) {
+                model::switch_point();
+                let held = shared.0.lock();
+                drop(shared.1.wait(held));
+            }
+            other.join();
+        });
+    }
+
+    /// CONTROL of the one above: the condition written and read under the lock, the wait in a loop
+    /// on it, ends in every schedule.
+    #[test]
+    fn a_condition_written_and_read_under_the_lock_is_never_missed() {
+        check(|| {
+            let shared = Arc::new((Mutex::new(false), Condvar::new()));
+            let other = {
+                let shared = Arc::clone(&shared);
+                spawn_fn(move || {
+                    *shared.0.lock() = true;
+                    shared.1.notify_all();
+                })
+                .expect("a thread of the model")
+            };
+            let mut held = shared.0.lock();
+            while !*held {
+                held = shared.1.wait(held);
+            }
+            drop(held);
+            other.join();
+        });
+    }
+
+    /// A timed wait that nothing notifies ends at its deadline exactly, on the model's clock, which
+    /// moved only because every thread slept.
+    #[test]
+    fn a_timed_wait_nothing_notifies_ends_at_its_deadline_on_the_models_clock() {
+        check(|| {
+            let lock = Mutex::new(());
+            let condvar = Condvar::new();
+            let before = model::now_ns();
+            let (held, timed_out) = condvar.wait_timeout_ms(lock.lock(), 250);
+            drop(held);
+            assert!(timed_out, "nothing notified the wait");
+            assert_eq!(model::now_ns() - before, 250_000_000);
+        });
+    }
+
+    /// Two threads that sleep for different times end in the order of their deadlines in every
+    /// schedule: the clock moves only when both sleep, to the nearer deadline first.
+    #[test]
+    fn the_shorter_of_two_sleeps_ends_first_in_every_schedule() {
+        check(|| {
+            let order = Arc::new(Mutex::new(Vec::new()));
+            let other = {
+                let order = Arc::clone(&order);
+                spawn_fn(move || {
+                    wz_host_sync::sleep_ms(20);
+                    order.lock().push(20);
+                })
+                .expect("a thread of the model")
+            };
+            wz_host_sync::sleep_ms(10);
+            order.lock().push(10);
+            other.join();
+            assert_eq!(*order.lock(), [10, 20]);
+        });
+    }
+
+    /// A wake given to a parker before its thread parks is kept, so the park that follows returns in
+    /// every schedule, whichever comes first.
+    #[test]
+    fn a_parker_keeps_a_wake_given_before_its_park() {
+        check(|| {
+            let parker = Arc::new(Parker::new());
+            let other = {
+                let parker = Arc::clone(&parker);
+                spawn_fn(move || parker.unpark()).expect("a thread of the model")
+            };
+            parker.park();
+            other.join();
+        });
+    }
+}
