@@ -27,11 +27,15 @@ At a commit, a unit's verdict comes from, in this order of trust:
 
 ## 2. Inheritance from the nearest runs of a kind
 
-`neighbour_runs` reads, for each kind of run the commit owes and has no run of that ran, two runs
-of that kind: the one that judged the commit's range, the oldest after it was committed whose
-judged commit (the commit its name gives, else its head) holds it, found by the compare API halving
-the runs in time order (a commit that holds it is followed only by ones that do), as
-`hosted_ranges.py` sets a push run's range; then the newest before it. Which is read first decides
+`neighbour_runs` reads, for each kind of run the commit owes and has no run of that judged a
+unit, the runs of that kind on each side of it: after it, from the one that judged the commit's
+range, the oldest after it was committed whose judged commit (the commit its name gives, else its
+head) holds it, found by the compare API halving the runs in time order (a commit that holds it is
+followed only by ones that do), as `hosted_ranges.py` sets a push run's range; before it, from the
+newest. Each side gives the runs, nearest first, that judged a unit the nearer ones did not, until
+every unit the kind owes is judged, a run whose plan was made is read, or four runs. A run whose
+plan was not made (its plan job failed) can end its jobs well with every lane step skipped: it
+judged only the jobs it ran whole, so the next run on its side is read for the lane steps. Which is read first decides
 which verdict is asked first, not what makes it the commit's: that is the fingerprint. A run's
 verdict of a unit, its own or a pass its plan reused at the same key, is the commit's only when the
 unit's fingerprint is the same at both commits; it is then `inherited` with `by` (`range` or
@@ -49,6 +53,15 @@ own script's parting, so a tree whose parting this code would refuse is still re
 parted at one commit and whole at the other has other units there, so another fingerprint. A
 fingerprint that cannot be read leaves that unit `fingerprint unreadable: <why>` and every other
 unit as it is.
+
+What a reading costs is the planning of both trees and the hosted API. Every unit a neighbour judged
+is planned at the commit in one call, which analyses the lanes side by side; each neighbour's
+commit is planned for the units it is asked. A unit that moved between the commit and the nearer
+run on a side is not asked of a farther run on that side. The fingerprints are kept by commit,
+workflow and the version of the code that reads them (`commit-verdict/prints` in the plan
+store), and so are the API pages that cannot change (a commit, a compare of two commits, an
+artifact, a run once it completed: `commit-verdict/api`); a second reading of a commit plans
+nothing and asks the API only the run listings.
 
 The fingerprint (`commit_verdict.local_prints`) is what the plan's key holds of the tree and the job,
 read from the clone at each commit:
@@ -74,7 +87,9 @@ fingerprint and is never inherited this way, as it is never reused by key.
 its verdict, conclusion, run, `inherited` and why; the runs read, each marked `range` when it was
 read for its range; `lanes`, `jobs`, `reds`, `unjudged` and the verdict `green`, `red` or
 `partial`. Exit 0 answered, 4 the runs could not be read, 2 a usage error. `read_commit` is the
-same answer for a caller that imports the module (the package pin tool).
+same answer for a caller that imports the module (the package pin tool). `--root DIR` names the
+clone read (by default the one the file is in): the code may run from a copy anywhere, its sibling
+modules imported from its own directory, and its records kept in the store of the clone it reads.
 
 ## 4. Why the inheritance is sound
 
