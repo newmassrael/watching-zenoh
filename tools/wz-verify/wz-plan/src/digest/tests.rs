@@ -636,8 +636,27 @@ fn digest_moves_with_what_each_lane_reads_and_nothing_else() {
         "a lane's own function moves that lane alone of the lanes that run definitions: {:?}",
         movers(&mut dg, &own)
     );
+    let glued_text = own_text.replace(
+        "    echo \"log_",
+        "    \"_fixture_${FIXTURE_KIND:-shared}\"\n    echo \"log_",
+    );
+    let glued = h.step(&[(RUNCI, Some(glued_text.as_str()))], &[]);
+    let glued_w = runci_of(
+        &dg.record(&glued.1, "W", Some(reader), None)
+            .expect("a record"),
+    );
+    let reached_text = glued_text.replace("echo shared2", "echo shared3");
+    let reached = h.step(&[(RUNCI, Some(reached_text.as_str()))], &[]);
+    // Red if a word that glues an expansion onto the start of function names holds the file
+    // whole, or reaches no function it starts: an edit of one would move no lane.
+    assert!(
+        glued_text != own_text
+            && glued_w.get("unit").and_then(J::as_str) == Some("definitions")
+            && movers(&mut dg, &reached) == ["A", "B", "C", "O", "W"],
+        "a call by a name glued onto a function name's start reaches each function it starts: {glued_w:?} {:?}",
+        movers(&mut dg, &reached)
+    );
     for (construct, says) in [
-        ("\"_fixture_${FIXTURE_KIND:-shared}\"", "(_fixture_"),
         ("eval \"$FIXTURE_CMD\"", "(eval)"),
         ("declare -F", "(declare -F)"),
         ("compgen -A function", "(compgen)"),
@@ -1703,6 +1722,72 @@ fn digest_a_path_an_echo_only_prints_is_no_name_and_one_a_command_takes_is() {
             "a path a command reads, runs or prints to what may run it is a name: {text}"
         );
     }
+}
+
+/// Turned red by a reader that reads a word the shell matches against a string as a path it opens
+/// (`${e##*/}` read as a glob names the whole tree), or by a mask that reaches past the pattern.
+#[test]
+fn digest_a_pattern_the_shell_matches_is_no_name_and_what_it_opens_is() {
+    let patterns = [
+        (r#"n="${entry##*/}""#, "*"),
+        (r#"x="${f%/scripts/lib/x.py}""#, "scripts/"),
+        (r#"y="${f//scripts\/lib/x}""#, "scripts"),
+        (r#"[[ "$f" == scripts/lib/* ]] && go"#, "scripts/"),
+        ("[[ $f != */scripts/x.sh || -z $g ]]", "*"),
+        (
+            "case \"$f\" in\n  scripts/lib/x.py|*.sh) go ;;\n  (*) ;;\nesac",
+            "scripts/",
+        ),
+        (
+            "case \"$f\" in\n  a) go ;;\n  scripts/lib/x.py) go ;;\nesac",
+            "scripts/",
+        ),
+    ];
+    for (text, at) in patterns {
+        let at = text.find(at).expect("the name");
+        assert!(
+            crate::pyrefs::matched(text)[at],
+            "a pattern or a string the shell matches against is no name: {text}"
+        );
+    }
+    let opened = [
+        r#"cat "${ROOT}/scripts/lib/x.txt""#,
+        r#"bash "${X:-scripts/lib/x.sh}""#,
+        "[[ -f scripts/lib/x.txt ]]",
+        r#"[[ $x == "$(cat scripts/lib/x.txt)" ]]"#,
+        "[[ $x == y ]] && bash scripts/lib/x.sh",
+        "case \"$(cat scripts/lib/x.txt)\" in\n  a) go ;;\nesac",
+        "case \"$f\" in\n  a) bash scripts/lib/x.sh ;;\nesac",
+        "case \"$f\" in\n  a) go ;;\nesac\nbash scripts/lib/x.sh",
+    ];
+    for text in opened {
+        let at = text.find("scripts/").expect("the name");
+        assert!(
+            !crate::pyrefs::matched(text)[at],
+            "a path a command opens beside a pattern is a name: {text}"
+        );
+    }
+    let (fx, first) = first_commit();
+    let mut dg = Digester::new(fx.root());
+    let ctx = dg.context(&first, None).expect("a context");
+    let named = dg.names_in(
+        &ctx.base,
+        "for e in \"$base\"/*/; do\n    n=\"${e##*/}\"\ndone\n[[ \"$f\" == crates/core/* ]] && true\ncase \"$f\" in\n  crates/app/*) true ;;\nesac\ncat crates/core/Cargo.toml\n",
+        "scripts",
+        "shell",
+        &None,
+        &None,
+        false,
+    );
+    assert_eq!(
+        (
+            named.files.iter().cloned().collect::<Vec<_>>(),
+            named.scripts.len(),
+            named.dirs.len()
+        ),
+        (vec!["crates/core/Cargo.toml".to_string()], 0, 0),
+        "a shell text names what it opens and none of the patterns it matches"
+    );
 }
 
 #[test]
@@ -3033,19 +3118,23 @@ fn digest_a_sourced_library_is_read_as_the_functions_a_lane_reaches() {
         .collect::<Machine>()
     };
     let reader: EnvReader = &reading;
-    let lib = "#!/usr/bin/env bash\n# the builds a lane may run\nBUILDS_READY=1\nb_package() {\n    (cd crates && cargo build -p \"$1\" --quiet)\n}\nb_core() {\n    (cd crates && cargo build -p core --quiet)\n}\nb_tool() {\n    cargo build --manifest-path tool/Cargo.toml --quiet\n}\n";
+    let lib = "#!/usr/bin/env bash\n# the builds a lane may run\nBUILDS_READY=1\nb_package() {\n    (cd crates && cargo build -p \"$1\" --quiet)\n}\nb_core() {\n    (cd crates && cargo build -p core --quiet)\n}\nb_tool() {\n    cargo build --manifest-path tool/Cargo.toml --quiet\n}\nBUILDS_PYTHON=\"\"\npick_python() {\n    BUILDS_PYTHON=python3\n}\nb_read() {\n    \"$BUILDS_PYTHON\" -I scripts/lib/reader.py --read\n}\n";
     let runci = RUNCI_FIXTURE
         .replacen("overall=0\n", "overall=0\nsource scripts/lib/builds.sh\n", 1)
         .replace(
             "run_layer C layer_c_app",
-            "layer_s_sourced() {\n    b_core || return 1\n    b_package leaf || return 1\n}\nlayer_v_variable() {\n    local which\n    read -r which\n    b_package \"$which\" || return 1\n}\nrun_layer S layer_s_sourced || overall=1\nrun_layer V layer_v_variable || overall=1\nrun_layer C layer_c_app",
+            "layer_s_sourced() {\n    b_core || return 1\n    b_package leaf || return 1\n}\nlayer_v_variable() {\n    local which\n    read -r which\n    b_package \"$which\" || return 1\n}\nlayer_l_glued() {\n    local kind=ool\n    \"b_t${kind}\" || return 1\n}\nlayer_y_python() {\n    pick_python\n    b_read || return 1\n}\nrun_layer S layer_s_sourced || overall=1\nrun_layer L layer_l_glued || overall=1\nrun_layer Y layer_y_python || overall=1\nrun_layer V layer_v_variable || overall=1\nrun_layer C layer_c_app",
         );
     let decl = DECL_FIXTURE.to_string()
         + "\n[[lane]]\nid = \"S\"\nfn = \"layer_s_sourced\"\nclass = \"D\"\n"
-        + "\n[[lane]]\nid = \"V\"\nfn = \"layer_v_variable\"\nclass = \"D\"\n";
+        + "\n[[lane]]\nid = \"V\"\nfn = \"layer_v_variable\"\nclass = \"D\"\n"
+        + "\n[[lane]]\nid = \"L\"\nfn = \"layer_l_glued\"\nclass = \"D\"\n"
+        + "\n[[lane]]\nid = \"Y\"\nfn = \"layer_y_python\"\nclass = \"D\"\n";
     let ci = CI_FIXTURE.to_string()
         + "      - run: bash scripts/run-ci.sh --layer S\n"
-        + "      - run: bash scripts/run-ci.sh --layer V\n";
+        + "      - run: bash scripts/run-ci.sh --layer V\n"
+        + "      - run: bash scripts/run-ci.sh --layer L\n"
+        + "      - run: bash scripts/run-ci.sh --layer Y\n";
     let mut files = fixture();
     for (path, text) in [
         (RUNCI, runci.as_str()),
@@ -3091,6 +3180,32 @@ fn digest_a_sourced_library_is_read_as_the_functions_a_lane_reaches() {
     assert!(
         !files_of(&crec).iter().any(|p| p == "tool/src/main.rs"),
         "a lane builds nothing a sourced library's unreached function builds"
+    );
+    let lrec = dg
+        .record(&first, "L", Some(reader), None)
+        .expect("a record");
+    let lfiles = files_of(&lrec);
+    // Red if a name glued onto the start of a library's function names reaches every function of
+    // the shell (the dispatch script read whole) or none it starts (the build it runs unread).
+    assert!(
+        opaque_of(&lrec).is_empty()
+            && runci_of(&lrec).get("unit").and_then(J::as_str) == Some("definitions")
+            && lfiles.iter().any(|p| p == "tool/src/main.rs")
+            && !lfiles.iter().any(|p| p == "crates/leaf/src/lib.rs"),
+        "a library function a glued name starts is reached, and only such a one: {:?} {:?} {lfiles:?}",
+        opaque_of(&lrec),
+        runci_of(&lrec)
+    );
+    let yrec = dg
+        .record(&first, "Y", Some(reader), None)
+        .expect("a record");
+    // Red if a library function's run of a script through an interpreter variable reads every
+    // mode of the script: the mode that reads run-ci.sh would hold the file whole.
+    assert!(
+        opaque_of(&yrec).is_empty()
+            && runci_of(&yrec).get("unit").and_then(J::as_str) == Some("definitions"),
+        "an interpreter variable a library binds is read off the library: {:?}",
+        runci_of(&yrec)
     );
     let srec = dg
         .record(&first, "S", Some(reader), None)

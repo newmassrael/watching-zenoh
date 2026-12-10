@@ -239,7 +239,9 @@ A name that follows a backslash inside a string is a pattern's and not a path (`
 `grep -E '^\\.github/workflows/'` reads no workflow, and every lane's code outside the functions
 holds that pattern. Nor is a name an `echo` or a `printf` only prints (`_said`): a message that
 names a script runs it no more than it reads it, while a command that takes the name as an
-argument (`cat`, `grep`, `bash`) still reads or runs it.
+argument (`cat`, `grep`, `bash`) still reads or runs it. Nor is a pattern the shell matches a
+string against (`_matched`): the operand of `${entry##*/}`, the right side of a `[[ ]]`
+comparison and a `case` pattern open no file, and `*/` read as a glob would name the whole tree.
 
 ## Comparing two trees
 
@@ -760,7 +762,7 @@ def spelled(text: str) -> frozenset[str]:
 
 
 def function_closure(funcs: dict[str, str], seeds: set[str]) -> list[str]:
-    """Every function the seeds name, and every function those name, transitively."""
+    """Every function the seeds name, and every function those may call (`called`), transitively."""
     out: set[str] = set()
     stack = [s for s in seeds if s in funcs]
     while stack:
@@ -768,22 +770,32 @@ def function_closure(funcs: dict[str, str], seeds: set[str]) -> list[str]:
         if name in out:
             continue
         out.add(name)
-        stack.extend(w for w in spelled(funcs[name]) if w in funcs and w not in out)
+        stack.extend(w for w in called(funcs[name], funcs) if w not in out)
     return sorted(out)
 
 
-def computed_calls(text: str, funcs: dict[str, str]) -> list[str]:
-    """The constructs of a shell text that can call a function by a name the text does not
-    spell, each as it is written: `eval`, `compgen` and a `declare -f`/`-F` with no name after
-    it (both list the functions), and a word that glues an expansion onto the start of a
-    function's name (`layer_${x}`). `function_closure` reads names, so a lane whose texts hold
-    one is keyed by the whole script."""
+def computed_calls(text: str) -> list[str]:
+    """The constructs of a shell text that can call a function by any name, each as it is
+    written: `eval`, `compgen` and a `declare -f`/`-F` with no name after it (both list the
+    functions). `function_closure` reads names, so a lane whose texts hold one is keyed by the
+    whole script. A word that glues an expansion onto the start of a name (`layer_${x}`) calls
+    only a function that starts with it (`called`), and is not this."""
     body = executed(text)
-    found = [" ".join(m.group(0).split()) for m in _COMPUTED_CALL.finditer(body)]
-    for m in _GLUED.finditer(body):
-        if any(name.startswith(m.group(1)) for name in funcs):
-            found.append(m.group(0))
-    return found
+    return [" ".join(m.group(0).split()) for m in _COMPUTED_CALL.finditer(body)]
+
+
+@functools.lru_cache(maxsize=None)
+def glued_prefixes(text: str) -> frozenset[str]:
+    """The name text each word of a shell text glues an expansion onto (`"netns_net_${n}"` gives
+    `netns_net_`): the word, run as a command, calls a function whose name starts with it."""
+    return frozenset(m.group(1) for m in _GLUED.finditer(executed(text)))
+
+
+def called(text: str, names) -> set[str]:
+    """The names of `names` a shell text may call: each it spells (`spelled`), and each that
+    starts with a text a word of it glues an expansion onto (`glued_prefixes`)."""
+    prefixes = glued_prefixes(text)
+    return set(spelled(text)).intersection(names) | {n for n in names if n.startswith(tuple(prefixes))}
 
 
 _LIBRARIES: dict[str, ShellDefs | None] = {}
@@ -1205,6 +1217,93 @@ def _said(body: str) -> bytes:
         for k in range(m.end(), i):
             if not inside[k]:
                 mask[k] = 1
+    return bytes(mask)
+
+
+#: What follows a parameter expansion's `${`: its name, and an operator whose operand the shell
+#: matches against the value or puts in its place (`${x##p}`, `${x%p}`, `${x/p/r}`, `${x^p}`,
+#: `${x,p}`, `${x@Q}`), a pattern or a string and never a word it expands to paths. The operand
+#: of `${x:-w}` and its kin is a word, and is not this.
+_EXPANSION_OP = re.compile(r"[!#]?(?:[A-Za-z_]\w*|[0-9]+|[@*#?$!-])(?:\[[^\]]*\])?(?:##?|%%?|/[#%]|//?|\^\^?|,,?|@)")
+#: A binary operator of a `[[ ]]` test whose right side is a pattern or a string.
+_TEST_MATCH = re.compile(r"(?<=[ \t])(?:==|!=|=~|=|<|>)(?=[ \t])")
+#: A word of a shell text that opens or closes a `case` command.
+_CASE_WORD = re.compile(r"(?<![\w./$-])(case|esac)(?![\w./-])")
+
+
+def _matched(body: str) -> bytes:
+    """One byte for each character of a shell text: 1 on what the shell matches against a string
+    or puts in one, and never expands to the paths of the tree: the operand of a parameter
+    expansion's pattern or case operator (`${entry##*/}`, `_EXPANSION_OP`), the right side of a
+    `[[ ]]` comparison (`[[ $f == */x.sh ]]`) and the patterns of a `case` clause. A command
+    substitution inside one still runs, and keeps its names."""
+    mask = bytearray(len(body))
+    inside = _substituted(body)
+    quoted = _quoted(body)
+    n = len(body)
+
+    def cover(start: int, end: int) -> None:
+        for k in range(start, end):
+            if not inside[k] or inside[start]:
+                mask[k] = 1
+
+    for m in re.finditer(r"\$\{", body):
+        end = _group_end(body, m.start() + 1)
+        op = _EXPANSION_OP.match(body, m.end(), end) if end is not None else None
+        if op is not None:
+            cover(op.end(), end)
+    for m in re.finditer(r"\[\[", body):
+        if quoted[m.start()]:
+            continue
+        close = m.end()
+        while close < n and not (body.startswith("]]", close) and not quoted[close]):
+            close += 1
+        for op in _TEST_MATCH.finditer(body, m.end(), close):
+            if quoted[op.start()]:
+                continue
+            stop = op.end()
+            while stop < close and (quoted[stop] or inside[stop] or not body.startswith(("&&", "||"), stop)):
+                stop += 1
+            cover(op.end(), stop)
+    words = [w for w in _CASE_WORD.finditer(body) if not quoted[w.start()]]
+    for w in words:
+        if w.group(1) != "case":
+            continue
+        head = re.compile(r"[ \t]+in(?![\w./-])").search(body, w.end())
+        if head is None:
+            continue
+        i = head.end()
+        while i < n:
+            while i < n and (body[i] in " \t\n;" ):
+                i += 1
+            if _CASE_WORD.match(body, i) and body.startswith("esac", i):
+                break
+            start = i
+            while i < n and not (body[i] == ")" and not quoted[i] and not inside[i]):
+                if body.startswith("$(", i) and not quoted[i]:
+                    end = _group_end(body, i + 1)
+                    i = n if end is None else end + 1
+                    continue
+                i += 1
+            cover(start, i)
+            depth = 0
+            while i < n:
+                if not quoted[i] and not inside[i]:
+                    nested = _CASE_WORD.match(body, i)
+                    if nested and (i == 0 or not re.match(r"[\w./$-]", body[i - 1])):
+                        depth += 1 if nested.group(1) == "case" else -1
+                        if depth < 0:
+                            break
+                        i = nested.end()
+                        continue
+                    if depth == 0 and body.startswith(";;", i) or depth == 0 and body.startswith(";&", i):
+                        i += 3 if body.startswith(";;&", i) else 2
+                        break
+                i += 1
+            else:
+                break
+            if depth < 0:
+                break
     return bytes(mask)
 
 
@@ -3473,7 +3572,49 @@ def _site_words(rest: str) -> list[str]:
     return words
 
 
-def call_modes(text: str, path: str, opts: PyOptions | None) -> frozenset[frozenset[str]] | None:
+#: A value a shell variable is given that names a program found on the PATH: `$(command -v W)`.
+_FOUND_PROGRAM = re.compile(r"\$\((?:command[ \t]+-v|which)[ \t]+([\w./+-]+)[ \t]*\)")
+#: An interpreter word that is one variable's expansion (`"$py"`, `${py}`), its quotes split off.
+_VAR_WORD = re.compile(r"\$(?:([A-Za-z_]\w*)|\{([A-Za-z_]\w*)\})")
+
+
+@functools.lru_cache(maxsize=None)
+def program_values(shell: str, name: str) -> frozenset[str] | None:
+    """The programs a variable of a shell text names where it is run as a command's first word:
+    the literal word of each of its bindings (`_bindings`), or `W` of `$(command -v W)`; an empty
+    value runs nothing. None when the text binds it nowhere (the environment or an `eval` gives
+    it), to input, or to any other value: what it runs is not on the text."""
+    bindings = _bindings(executed(shell), name)
+    if not bindings:
+        return None
+    values: set[str] = set()
+    for words in bindings:
+        if words is None:
+            return None
+        for word in words:
+            word = word[1:-1] if len(word) >= 2 and word[0] == word[-1] and word[0] in "\"'" else word
+            found = _FOUND_PROGRAM.fullmatch(word)
+            if found:
+                word = found.group(1)
+            if "$" in word or "`" in word or any(c in word for c in "\"'"):
+                return None
+            if word:
+                values.add(word)
+    return frozenset(values)
+
+
+def _interpreter(word: str, shell: str) -> bool:
+    """Whether a command's first word runs a python interpreter: the interpreter's name or path,
+    or a variable every value of which in the shell text is one (`program_values`)."""
+    if _INTERPRETER.fullmatch(word):
+        return True
+    var = _VAR_WORD.fullmatch(word)
+    values = program_values(shell, var.group(1) or var.group(2)) if var else None
+    return bool(values) and all(_INTERPRETER.fullmatch(v) for v in values)
+
+
+def call_modes(text: str, path: str, opts: PyOptions | None, shell: str | None = None
+               ) -> frozenset[frozenset[str]] | None:
     """The runs of the python script `path` that the lines of a shell text make: for each place a
     line runs it, the dests of the `store_true` options it passes there, and `_WORD_DEST + w` for
     each word `w` of `opts.words` its command line holds. Each run is read alone
@@ -3482,9 +3623,11 @@ def call_modes(text: str, path: str, opts: PyOptions | None) -> frozenset[frozen
     when no line runs it, or when a line may pass more than its words show: a word the shell computes
     where an option could stand, or anywhere when the script tests its words, a cluster of short
     options, the script named anywhere but after its interpreter or at the start of a command (an
-    assignment, a loop's list)."""
+    assignment, a loop's list). An interpreter a variable holds is read off its bindings in
+    `shell`, the text of the whole file the line is in (`text` when None)."""
     if opts is None:
         return None
+    shell = text if shell is None else shell
     site = re.compile(rf"(?<![\w.-]){re.escape(posixpath.basename(path))}(?![\w.-])")
     runs: set[frozenset[str]] = set()
     for line in executed(text).splitlines():
@@ -3496,7 +3639,7 @@ def call_modes(text: str, path: str, opts: PyOptions | None) -> frozenset[frozen
             before = [w for w in re.split(r"[\s\"'=(`]+", line[:k]) if w]
             while before and before[-1].startswith("-"):
                 before.pop()
-            if not (before and _INTERPRETER.fullmatch(before[-1])) and not _COMMAND_START.search(line[:k]):
+            if not (before and _interpreter(before[-1], shell)) and not _COMMAND_START.search(line[:k]):
                 return None
             given: set[str] = set()
             # The words after the one the name ends (its closing quote, if any, is part of it).
@@ -3608,7 +3751,8 @@ def _names_in(text: str, base: str, tree, dirs: frozenset[str] | set[str], kind:
     script read `whole`, a variable only it can read names its path where it is used
     (`path_vars`): `dir="$ROOT/deploy"` then `"$dir"/*.json` reads deploy/*.json, not deploy/.
     A name that follows a backslash in a string is no path (`_escaped`), nor one a shell `echo`
-    or `printf` only prints (`_said`)."""
+    or `printf` only prints (`_said`), nor a pattern the shell matches a string against
+    (`_matched`: `${entry##*/}`, `[[ $f == */x ]]`, a `case` pattern), which opens nothing."""
     scripts: set[str] = set()
     files: set[str] = set()
     found_dirs: set[str] = set()
@@ -3638,9 +3782,10 @@ def _names_in(text: str, base: str, tree, dirs: frozenset[str] | set[str], kind:
         if whole:
             body = _expanded(body, path_vars(body))
         said = _said(body)
+        matched = _matched(body)
 
         def named(at: int) -> bool:
-            return not _escaped(body, at, shell=True) and not said[at]
+            return not _escaped(body, at, shell=True) and not said[at] and not matched[at]
 
         def moves_to(at: int) -> bool:
             return bool(_MOVES_TO.search(body[body.rfind("\n", 0, at) + 1:at]))
@@ -4292,7 +4437,6 @@ def _cargo_calls(text: str) -> tuple[Call, ...]:
                 continue
             toks = [t.strip("\"'") for t in m.group(2).split()]
             packages: list[str] = []
-            manifest: str | None = None
             manifest_raw: str | None = None
             whole = False
             bad = ""
@@ -4309,21 +4453,17 @@ def _cargo_calls(text: str) -> tuple[Call, ...]:
                     value = tok[2:]
                 elif tok == "--manifest-path" and i + 1 < len(toks):
                     manifest_raw = toks[i + 1]
-                    manifest = _expand(manifest_raw, assigned)
                     i += 1
                 elif tok.startswith("--manifest-path="):
                     manifest_raw = tok.split("=", 1)[1]
-                    manifest = _expand(manifest_raw, assigned)
                 elif tok in ("--workspace", "--all"):
                     whole = True
                 elif m.group(1) == "install" and tok == "--path" and i + 1 < len(toks):
                     # `cargo install --path DIR` builds the package whose manifest is in DIR.
                     manifest_raw = posixpath.join(toks[i + 1], "Cargo.toml")
-                    manifest = posixpath.join(_expand(toks[i + 1], assigned), "Cargo.toml")
                     i += 1
                 elif m.group(1) == "install" and tok.startswith("--path="):
                     manifest_raw = posixpath.join(tok.split("=", 1)[1], "Cargo.toml")
-                    manifest = posixpath.join(_expand(tok.split("=", 1)[1], assigned), "Cargo.toml")
                 if value is not None:
                     var = re.fullmatch(r"\$\{?([A-Za-z_]\w*)\}?", value)
                     if var and var.group(1) in looped:
@@ -4337,16 +4477,34 @@ def _cargo_calls(text: str) -> tuple[Call, ...]:
                 i += 1
             cds = _CD.findall(line[: m.start()])
             cwd = _expand(cds[-1], assigned) if cds else last_cd
-            if quoted and not packages and manifest is None:
+            if quoted and not packages and manifest_raw is None:
                 continue
+            manifests = [None] if manifest_raw is None else _word_values(manifest_raw, assigned, looped, constant)
             features, default = _features_of(m.group(2), assigned)
             cwd_raw = cds[-1] if cds else last_cd_raw
             outside = bool(declared) and (
                 (manifest_raw is not None and _outside_word(manifest_raw, declared.__contains__, empty=False))
                 or (cwd_raw is not None and _outside_word(cwd_raw, declared.__contains__, empty=False)
                     and (manifest_raw is None or not manifest_raw.startswith(("/", "$")))))
-            out.append(Call(m.group(1), tuple(packages), manifest, whole, cwd, bad, features, default, outside))
+            out.extend(Call(m.group(1), tuple(packages), manifest, whole, cwd, bad, features, default, outside)
+                       for manifest in manifests)
     return tuple(out)
+
+
+def _word_values(raw: str, assigned: dict[str, str], looped: dict[str, list[str]],
+                 constant: dict[str, list[str]]) -> list[str]:
+    """The values a word of a cargo call can hold, sorted: each variable a `for` over literal
+    words binds (`looped`) or the text binds only to literal words (`_constant_words`) put in at
+    each of its words, as a selector's are, then the text's plain assignments (`_expand`). A
+    variable bound any other way, or expanded with an operator (`${x:-d}`), stays in the word."""
+    values = [raw]
+    for name in sorted({v.group(1) for v in _VAR.finditer(raw)}):
+        words = looped.get(name) or constant.get(name)
+        if not words:
+            continue
+        use = re.compile(rf"\$(?:{re.escape(name)}(?!\w)|\{{{re.escape(name)}\}})")
+        values = [use.sub(lambda _m, w=w: w, v) for v in values for w in words]
+    return sorted({_expand(v, assigned) for v in values})
 
 
 # -- one tree's context --------------------------------------------------------------------------
@@ -5392,6 +5550,9 @@ class _Space:
         self.defs: dict[str, list[tuple[str, str]]] = {}
         self.reached: set[str] = set()
         self.spelled: set[str] = set()
+        #: the texts a word of the texts glues an expansion onto (`glued_prefixes`): a function
+        #: whose name starts with one may be called
+        self.prefixes: set[str] = set()
         self.libraries: set[str] = set()
         self.texts: list[str] = []
         #: whether a text may call a function by a name it does not spell: every one is reached
@@ -5721,7 +5882,8 @@ def _apply_named(ctx: Ctx, r: _Reach, named: Named, kind: str, text: str, where:
         sub = "code" if kind == "code" else ("python" if is_python else "shell")
         # A shell line that runs a python script says which of its modes runs; anything else
         # (an import, a spawn, a declaration) may run any.
-        mode = call_modes(text, path, py_options(script)) if kind == "shell" and sub == "python" else None
+        mode = (call_modes(text, path, py_options(script), tree.text(where) if where in tree.entries else None)
+                if kind == "shell" and sub == "python" else None)
         key = (path, sub == "code")
         if key in r.modes_read:
             before = r.modes_read[key]
@@ -5839,7 +6001,8 @@ def _read_in_shell(ctx: Ctx, r: _Reach, shell: str, text: str, where: str, sourc
     space = r.spaces[shell]
     space.texts.append(text)
     space.spelled |= spelled(text)
-    if computed_calls(text, dict.fromkeys(space.defs, "")) or (space.program and _EXPANDED_COMMAND.search(executed(text))):
+    space.prefixes |= glued_prefixes(text)
+    if computed_calls(text) or (space.program and _EXPANDED_COMMAND.search(executed(text))):
         space.everything = True
     for path in sorted(sourced - space.libraries):
         space.libraries.add(path)
@@ -5857,7 +6020,9 @@ def _read_in_shell(ctx: Ctx, r: _Reach, shell: str, text: str, where: str, sourc
         for name, definition in parsed.funcs.items():
             space.defs.setdefault(name, []).append((path, definition))
         queue.append((parsed.top, posixpath.dirname(path), "shell", path, None, None, where, shell))
-    names = set(space.defs) if space.everything else space.spelled & set(space.defs)
+    prefixes = tuple(space.prefixes)
+    names = (set(space.defs) if space.everything
+             else {n for n in space.defs if n in space.spelled or n.startswith(prefixes)})
     for name in sorted(names - space.reached):
         space.reached.add(name)
         for path, definition in space.defs[name]:
@@ -5927,11 +6092,11 @@ def _analysis(ctx: Ctx, lane: str, part: str | None = None) -> Analysis:
             raise DigestError(f"lane {lane} at {ctx.tree.commit[:12]}: {err}") from err
     functions: list[str] = []
     if not whole:
-        seeds = {fn, "run_layer"} | spelled(ctx.preamble)
+        seeds = {fn, "run_layer"} | called(ctx.preamble, funcs)
         functions = function_closure(funcs, seeds)
         reached = [("the code outside its functions", ctx.preamble)] + [(n, funcs[n]) for n in functions]
         for where, text in reached:
-            for construct in computed_calls(text, funcs):
+            for construct in computed_calls(text):
                 whole.append(f"{where} may call a function by a name it does not spell ({construct})")
     texts = [ctx.text] if whole else [ctx.preamble] + [funcs[n] for n in functions]
     tree = ctx.tree
@@ -7699,8 +7864,17 @@ def selftest() -> int:
         expect("a lane's own function moves that lane alone of the lanes that run definitions",
                own_text != shared_text and movers(own) == ["A", "O", "W"]
                and record(root, own[1], "W", env_reader=reader)["spec"]["runci"]["unit"] == "definitions", movers(own))
-        for construct, says in (('"_fixture_${FIXTURE_KIND:-shared}"', "(_fixture_"), ('eval "$FIXTURE_CMD"', "(eval)"),
-                                ("declare -F", "(declare -F)"), ("compgen -A function", "(compgen)")):
+        glued_text = own_text.replace('    echo "log_', '    "_fixture_${FIXTURE_KIND:-shared}"\n    echo "log_')
+        glued = step({RUNCI: glued_text})
+        glued_w = record(root, glued[1], "W", env_reader=reader)["spec"]["runci"]
+        reached = step({RUNCI: glued_text.replace("echo shared2", "echo shared3")})
+        # Red if a word that glues an expansion onto the start of function names holds the file
+        # whole, or reaches no function it starts: an edit of one would move no lane.
+        expect("a call by a name glued onto a function name's start reaches each function it starts",
+               glued_text != own_text and glued_w["unit"] == "definitions"
+               and movers(reached) == ["A", "B", "C", "O", "W"], (glued_w, movers(reached)))
+        for construct, says in (('eval "$FIXTURE_CMD"', "(eval)"), ("declare -F", "(declare -F)"),
+                                ("compgen -A function", "(compgen)")):
             computed = step({RUNCI: own_text.replace('    echo "log_', f"    {construct}\n    echo \"log_")})
             held_w = record(root, computed[1], "W", env_reader=reader)["spec"]["runci"]
             # Red if a call by a name no text spells leaves the lane on its definitions: an edit of
@@ -7985,6 +8159,18 @@ def selftest() -> int:
     expect("a variable a text binds only to literal words names each, and no other is read",
            [(c.packages, bool(c.unresolved)) for c in plain]
            == [(("wz-a",), False), (("a", "b"), False), (("$P",), True), (("$Q",), True), (("$S",), True)], plain)
+    manifested = cargo_calls('for image in app admin; do\n    env "${vals[@]}" cargo clippy --quiet \\\n'
+                             '        --manifest-path "deploy/$image/rust/Cargo.toml" -- -D warnings\ndone\n'
+                             'K=tool\ncargo build --manifest-path "${K}/Cargo.toml"\n'
+                             'for m in $list; do cargo build --manifest-path "deploy/$m/Cargo.toml"; done\n'
+                             'cargo build --manifest-path "deploy/${image:-x}/Cargo.toml"\n')
+    # Red if a manifest path a `for` over literal words or a constant decides is read as computed,
+    # or one any other variable decides is read as a path.
+    expect("a manifest path a for over literal words decides is read once for each word",
+           [(c.sub, c.manifest, bool(c.unresolved)) for c in manifested]
+           == [("clippy", "deploy/admin/rust/Cargo.toml", False), ("clippy", "deploy/app/rust/Cargo.toml", False),
+               ("build", "tool/Cargo.toml", False), ("build", "deploy/$m/Cargo.toml", False),
+               ("build", "deploy/${image:-x}/Cargo.toml", False)], manifested)
     refs = python_refs('import subprocess\nsubprocess.run(["cargo", "metadata", "--no-deps"])\n'
                        'subprocess.run(["cargo", f"+{tc}", "rustdoc", "-p", name])\nsubprocess.run(["cargo"] + rest)\n')
     # Red if `_cargo_argv` misreads the subcommand past a toolchain word, or calls a list with a
@@ -8207,10 +8393,24 @@ def selftest() -> int:
                        ('python3 scripts/lib/reader.py "$@"\n', None),
                        ('s=scripts/lib/reader.py\npython3 "$s" --audit\n', None),
                        ('python3 scripts/lib/reader.py -ra\n', None),
-                       ('echo nothing runs it\n', None)):
+                       ('echo nothing runs it\n', None),
+                       ('py=""\npick() {\n    py=python3\n    [[ -x /x ]] || py=python\n}\n'
+                        '"$py" -I scripts/lib/reader.py --read\n', frozenset({frozenset({"read"})})),
+                       ('py="$(command -v python3)"\n"${py}" scripts/lib/reader.py --audit\n',
+                        frozenset({frozenset({"audit"})})),
+                       ('"$PY" scripts/lib/reader.py --read\n', None),
+                       ('py=python3\nread -r py\n"$py" scripts/lib/reader.py --read\n', None),
+                       ('py=python3\n[[ -x /x ]] || py=bash\n"$py" scripts/lib/reader.py --read\n', None)):
         got_modes = call_modes(site, where, opts)
         expect(f"the modes of {site.strip()!r}", got_modes == want, got_modes)
     expect("a script whose options cannot be read runs in every mode", call_modes("python3 x.py --audit\n", "x.py", None) is None)
+    # Red if an interpreter a variable holds is not read off its bindings in the whole file: a
+    # function of a library that runs a script through it would read every mode of the script.
+    expect("an interpreter variable is read off the file the function is in",
+           call_modes('    "$py" -I scripts/lib/reader.py --read\n', where, opts,
+                      'py=python3\nf() {\n    "$py" -I scripts/lib/reader.py --read\n}\n')
+           == frozenset({frozenset({"read"})})
+           and call_modes('    "$py" -I scripts/lib/reader.py --read\n', where, opts) is None)
     runci_reads = [f for f, _ in python_refs(_READER_FIXTURE).found if f == RUNCI]
     narrowed = python_refs(_READER_FIXTURE, frozenset({"read"}))
     # Red if `_py_reached` enters the body of a flag no call site passes, or leaves out one it does.
@@ -8440,6 +8640,24 @@ def selftest() -> int:
              'x="$(\n  echo scripts/lib/x.sh\n)"', "echo `echo scripts/lib/x.sh`", "python3 scripts/lib/x.py --echo"]
     expect("a path a command reads, runs or prints to what may run it is a name",
            not any(_said(t)[t.index("scripts/")] for t in taken), [t for t in taken if _said(t)[t.index("scripts/")]])
+    # Red if a word the shell matches against a string is read as a path it opens: the pattern of
+    # a parameter expansion, of a `[[ ]]` comparison or of a `case` clause names no file.
+    patterns = [('n="${entry##*/}"', "*"), ('x="${f%/scripts/lib/x.py}"', "scripts/"),
+                ('y="${f//scripts\\/lib/x}"', "scripts"), ('[[ "$f" == scripts/lib/* ]] && go', "scripts/"),
+                ("[[ $f != */scripts/x.sh || -z $g ]]", "*"),
+                ('case "$f" in\n  scripts/lib/x.py|*.sh) go ;;\n  (*) ;;\nesac', "scripts/"),
+                ('case "$f" in\n  a) go ;;\n  scripts/lib/x.py) go ;;\nesac', "scripts/")]
+    expect("a pattern or a string the shell matches against is no name",
+           all(_matched(t)[t.index(at)] for t, at in patterns), [t for t, at in patterns if not _matched(t)[t.index(at)]])
+    # Red if the mask reaches past the pattern: a word, a test of a file, what a substitution in a
+    # pattern runs, the subject of a `case` and the commands of its clauses still name what they read.
+    opened = ['cat "${ROOT}/scripts/lib/x.txt"', 'bash "${X:-scripts/lib/x.sh}"', "[[ -f scripts/lib/x.txt ]]",
+              '[[ $x == "$(cat scripts/lib/x.txt)" ]]', '[[ $x == y ]] && bash scripts/lib/x.sh',
+              'case "$(cat scripts/lib/x.txt)" in\n  a) go ;;\nesac',
+              'case "$f" in\n  a) bash scripts/lib/x.sh ;;\nesac', 'case "$f" in\n  a) go ;;\nesac\nbash scripts/lib/x.sh']
+    expect("a path a command opens beside a pattern is a name",
+           not any(_matched(t)[t.index("scripts/")] for t in opened),
+           [t for t in opened if _matched(t)[t.index("scripts/")]])
     pattern = python_refs('import re\n\nP = re.compile(r"^\\.github/workflows/")\nQ = ".github/workflows"\n')
     expect("a python pattern names no file and a plain string does",
            pattern is not None and [f for f, _ in pattern.found if f.startswith(".github")] == [".github/workflows"],
@@ -8456,6 +8674,15 @@ def selftest() -> int:
                              "crates/core/tests/it.rs": "#[test]\nfn it() {\n    core::f();\n}\n",
                              "crates/core/tests/support.rs": "pub fn s() {}\n", "crates/app/tests/uses.rs": uses},
                             lane_graph.FIXTURE_LINKS)]
+        # Red if `names_in` reads a pattern the shell matches as a glob of the tree: `${e##*/}` would
+        # name every file, and the dispatch script read whole with them.
+        tree3 = _tree(fx3.root, revs3[0])
+        patterned = names_in('for e in "$base"/*/; do\n    n="${e##*/}"\ndone\n[[ "$f" == crates/core/* ]] && true\n'
+                             'case "$f" in\n  crates/app/*) true ;;\nesac\ncat crates/core/Cargo.toml\n',
+                             "scripts", tree3, lane_graph.tree_dirs(tree3), "shell")
+        expect("a shell text names what it opens and none of the patterns it matches",
+               (patterned.files, patterned.scripts, patterned.dirs) == ({"crates/core/Cargo.toml"}, set(), set()),
+               patterned)
         for path, text in (("crates/core/src/lib.rs", tested), ("crates/core/src/unit.rs", "#[test]\nfn u() {\n}\n"),
                            ("crates/core/tests/it.rs", "#[test]\nfn it() {}\n"),
                            ("crates/core/tests/support.rs", "pub fn s() {\n}\n"),
@@ -9229,17 +9456,24 @@ def selftest() -> int:
     src_lib = ("#!/usr/bin/env bash\n# the builds a lane may run\nBUILDS_READY=1\n"
                'b_package() {\n    (cd crates && cargo build -p "$1" --quiet)\n}\n'
                "b_core() {\n    (cd crates && cargo build -p core --quiet)\n}\n"
-               "b_tool() {\n    cargo build --manifest-path tool/Cargo.toml --quiet\n}\n")
+               "b_tool() {\n    cargo build --manifest-path tool/Cargo.toml --quiet\n}\n"
+               'BUILDS_PYTHON=""\npick_python() {\n    BUILDS_PYTHON=python3\n}\n'
+               'b_read() {\n    "$BUILDS_PYTHON" -I scripts/lib/reader.py --read\n}\n')
     src_runci = _RUNCI_FIXTURE.replace("overall=0\n", "overall=0\nsource scripts/lib/builds.sh\n", 1).replace(
         "run_layer C layer_c_app", (
             "layer_s_sourced() {\n    b_core || return 1\n    b_package leaf || return 1\n}\n"
             'layer_v_variable() {\n    local which\n    read -r which\n    b_package "$which" || return 1\n}\n'
+            'layer_l_glued() {\n    local kind=ool\n    "b_t${kind}" || return 1\n}\n'
+            "layer_y_python() {\n    pick_python\n    b_read || return 1\n}\n"
             "run_layer S layer_s_sourced || overall=1\n"
+            "run_layer L layer_l_glued || overall=1\n"
+            "run_layer Y layer_y_python || overall=1\n"
             "run_layer V layer_v_variable || overall=1\n"
             "run_layer C layer_c_app"))
     src_decl = _DECL_FIXTURE + "".join(f'\n[[lane]]\nid = "{i}"\nfn = "{f}"\nclass = "D"\n'
-                                       for i, f in (("S", "layer_s_sourced"), ("V", "layer_v_variable")))
-    src_ci = _CI_FIXTURE + "".join(f"      - run: bash scripts/run-ci.sh --layer {i}\n" for i in "SV")
+                                       for i, f in (("S", "layer_s_sourced"), ("V", "layer_v_variable"),
+                                                    ("L", "layer_l_glued"), ("Y", "layer_y_python")))
+    src_ci = _CI_FIXTURE + "".join(f"      - run: bash scripts/run-ci.sh --layer {i}\n" for i in "SVLY")
     with Fixture() as fxs:
         srevs = [fxs.commit({**FIXTURE, RUNCI: src_runci, lane_decl.DECL_PATH: src_decl, WORKFLOWS[0]: src_ci,
                              "scripts/lib/builds.sh": src_lib}, lane_graph.FIXTURE_LINKS)]
@@ -9257,6 +9491,19 @@ def selftest() -> int:
         cfiles = {row[0] for row in crec["inputs"]["files"]}
         expect("a lane builds nothing a sourced library's unreached function builds",
                "tool/src/main.rs" not in cfiles, sorted(cfiles))
+        lrec = record(fxs.root, srevs[0], "L", env_reader=reader)
+        lfiles = {row[0] for row in lrec["inputs"]["files"]}
+        # Red if a name glued onto the start of a library's function names reaches every function
+        # of the shell (the dispatch script read whole) or none it starts (the build it runs unread).
+        expect("a library function a glued name starts is reached, and only such a one",
+               lrec["opaque"] == [] and lrec["spec"]["runci"]["unit"] == "definitions"
+               and "tool/src/main.rs" in lfiles and "crates/leaf/src/lib.rs" not in lfiles,
+               (lrec["opaque"], lrec["spec"]["runci"], sorted(lfiles)))
+        yrec = record(fxs.root, srevs[0], "Y", env_reader=reader)
+        # Red if a library function's run of a script through an interpreter variable reads every
+        # mode of the script: the mode that reads run-ci.sh would hold the file whole.
+        expect("an interpreter variable a library binds is read off the library",
+               yrec["opaque"] == [] and yrec["spec"]["runci"]["unit"] == "definitions", yrec["spec"]["runci"])
         srec = record(fxs.root, srevs[0], "S", env_reader=reader)
         sfiles = {row[0] for row in srec["inputs"]["files"]}
         # Red if the positional argument of the call is not read as the package the function builds.

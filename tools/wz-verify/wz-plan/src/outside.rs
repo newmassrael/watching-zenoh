@@ -102,7 +102,7 @@ fn for_stop_re() -> &'static Re {
 }
 
 /// `_group_end`: the index of the parenthesis or brace that closes the one at `s[i]`.
-fn group_end(s: &[u8], mut i: usize) -> Option<usize> {
+pub(crate) fn group_end(s: &[u8], mut i: usize) -> Option<usize> {
     let opening = s[i];
     let closing = if opening == b'(' { b')' } else { b'}' };
     let mut depth = 0usize;
@@ -317,7 +317,7 @@ pub fn outside_word(word: &str, outside: &dyn Fn(&str) -> bool, empty: bool) -> 
 
 /// `_bindings`: the words each binding of `name` in an executed shell text gives it; None for one
 /// whose value is input or left open.
-fn bindings(body: &str, name: &str) -> Vec<Option<Vec<String>>> {
+pub(crate) fn bindings(body: &str, name: &str) -> Vec<Option<Vec<String>>> {
     let mut out = Vec::new();
     let escaped = pyre::escape(name);
     let mask = quoted(body);

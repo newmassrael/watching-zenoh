@@ -549,7 +549,6 @@ pub fn cargo_calls(text: &str) -> Vec<Call> {
                 .map(|t| py::strip_chars(t, "\"'"))
                 .collect();
             let mut packages: Vec<String> = Vec::new();
-            let mut manifest: Option<String> = None;
             let mut manifest_raw: Option<String> = None;
             let mut whole = false;
             let mut bad = String::new();
@@ -567,22 +566,18 @@ pub fn cargo_calls(text: &str) -> Vec<Call> {
                     value = Some(tok[2..].to_string());
                 } else if tok == "--manifest-path" && i + 1 < toks.len() {
                     manifest_raw = Some(toks[i + 1].to_string());
-                    manifest = Some(expand(toks[i + 1], &assigned));
                     i += 1;
                 } else if let Some(v) = tok.strip_prefix("--manifest-path=") {
                     manifest_raw = Some(v.to_string());
-                    manifest = Some(expand(v, &assigned));
                 } else if tok == "--workspace" || tok == "--all" {
                     whole = true;
                 } else if m.g(1) == "install" && tok == "--path" && i + 1 < toks.len() {
                     // `cargo install --path DIR` builds the package whose manifest is in DIR.
                     manifest_raw = Some(py::join(toks[i + 1], "Cargo.toml"));
-                    manifest = Some(py::join(&expand(toks[i + 1], &assigned), "Cargo.toml"));
                     i += 1;
                 } else if let Some(v) = tok.strip_prefix("--path=").filter(|_| m.g(1) == "install")
                 {
                     manifest_raw = Some(py::join(v, "Cargo.toml"));
-                    manifest = Some(py::join(&expand(v, &assigned), "Cargo.toml"));
                 }
                 if let Some(value) = value {
                     let var = var_re().fullmatch(&value).map(|v| v.g(1).to_string());
@@ -612,9 +607,16 @@ pub fn cargo_calls(text: &str) -> Vec<Call> {
                 Some(cd) => Some(expand(cd, &assigned)),
                 None => last_cd.clone(),
             };
-            if quoted && packages.is_empty() && manifest.is_none() {
+            if quoted && packages.is_empty() && manifest_raw.is_none() {
                 continue;
             }
+            let manifests: Vec<Option<String>> = match &manifest_raw {
+                None => vec![None],
+                Some(raw) => word_values(raw, &assigned, &looped, &constant)
+                    .into_iter()
+                    .map(Some)
+                    .collect(),
+            };
             let (features, default) = features_of(m.g(2), &assigned);
             let cwd_raw = cds.last().cloned().or_else(|| last_cd_raw.clone());
             let outside = !declared.is_empty()
@@ -627,20 +629,61 @@ pub fn cargo_calls(text: &str) -> Vec<Call> {
                         && manifest_raw
                             .as_deref()
                             .is_none_or(|raw| !raw.starts_with('/') && !raw.starts_with('$'))));
-            out.push(Call {
-                sub: m.g(1).to_string(),
-                packages,
-                manifest,
-                whole,
-                cwd,
-                unresolved: bad,
-                features,
-                default,
-                outside,
-            });
+            for manifest in manifests {
+                out.push(Call {
+                    sub: m.g(1).to_string(),
+                    packages: packages.clone(),
+                    manifest,
+                    whole,
+                    cwd: cwd.clone(),
+                    unresolved: bad.clone(),
+                    features: features.clone(),
+                    default,
+                    outside,
+                });
+            }
         }
     }
     out
+}
+
+/// `_word_values`: the values a word of a cargo call can hold, sorted: each variable a `for` over
+/// literal words binds (`looped`) or the text binds only to literal words ([`constant_words`])
+/// put in at each of its words, as a selector's are, then the text's plain assignments
+/// ([`expand`]). A variable bound any other way, or expanded with an operator (`${x:-d}`), stays
+/// in the word.
+fn word_values(
+    raw: &str,
+    assigned: &IndexMap<String, String>,
+    looped: &IndexMap<String, Vec<String>>,
+    constant: &IndexMap<String, Vec<String>>,
+) -> Vec<String> {
+    let mut values = vec![raw.to_string()];
+    let names: BTreeSet<String> = var_re()
+        .finditer(raw)
+        .iter()
+        .map(|v| v.g(1).to_string())
+        .collect();
+    for name in names {
+        let words = looped
+            .get(&name)
+            .filter(|w| !w.is_empty())
+            .or_else(|| constant.get(&name).filter(|w| !w.is_empty()));
+        let Some(words) = words else {
+            continue;
+        };
+        let used = Re::new(&format!(r"\$(?:{name}(?!\w)|\{{{name}\}})"), pyre::NONE);
+        values = values
+            .iter()
+            .flat_map(|v| words.iter().map(|w| used.sub(v, |_| w.clone())))
+            .collect();
+    }
+    values
+        .iter()
+        .map(|v| expand(v, assigned))
+        .collect::<BTreeSet<String>>()
+        .into_iter()
+        .collect()
 }
 
 /// `_COMMAND_LEAD`: where a command starts on a line: its start, an operator or a reserved word
@@ -1110,6 +1153,41 @@ mod tests {
                 (strs(&["$P"]), true),
                 (strs(&["$Q"]), true),
                 (strs(&["$S"]), true)
+            ]
+        );
+    }
+
+    /// Turned red by a reader that leaves a manifest path a `for` over literal words or a
+    /// constant decides computed, or reads one any other variable decides as a path.
+    #[test]
+    fn calls_read_a_manifest_path_a_loop_decides_once_for_each_word() {
+        let calls = cargo_calls(concat!(
+            "for image in app admin; do\n    env \"${vals[@]}\" car",
+            "go clippy --quiet \\\n        --manifest-path \"deploy/$image/rust/Cargo.toml\" -- -D warnings\ndone\n",
+            "K=tool\ncar",
+            "go build --manifest-path \"${K}/Cargo.toml\"\n",
+            "for m in $list; do car",
+            "go build --manifest-path \"deploy/$m/Cargo.toml\"; done\ncar",
+            "go build --manifest-path \"deploy/${image:-x}/Cargo.toml\"\n",
+        ));
+        let got: Vec<(&str, Option<&str>, bool)> = calls
+            .iter()
+            .map(|c| {
+                (
+                    c.sub.as_str(),
+                    c.manifest.as_deref(),
+                    !c.unresolved.is_empty(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ("clippy", Some("deploy/admin/rust/Cargo.toml"), false),
+                ("clippy", Some("deploy/app/rust/Cargo.toml"), false),
+                ("build", Some("tool/Cargo.toml"), false),
+                ("build", Some("deploy/$m/Cargo.toml"), false),
+                ("build", Some("deploy/${image:-x}/Cargo.toml"), false),
             ]
         );
     }

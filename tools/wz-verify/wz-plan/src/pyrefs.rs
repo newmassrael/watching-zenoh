@@ -4233,6 +4233,79 @@ pub type Runs = Option<BTreeSet<BTreeSet<String>>>;
 /// that cannot be read, or a word the shell computes may stand where an option could, or anywhere
 /// when the script tests its words.
 pub fn call_modes(text: &str, path: &str, opts: Option<&PyOptions>) -> Runs {
+    call_modes_in(text, path, opts, text)
+}
+
+/// `_FOUND_PROGRAM`: a value a shell variable is given that names a program found on the PATH.
+fn found_program_re() -> &'static Re {
+    static RE: OnceLock<Re> = OnceLock::new();
+    re(
+        &RE,
+        r"\$\((?:command[ \t]+-v|which)[ \t]+([\w./+-]+)[ \t]*\)",
+    )
+}
+
+/// `_VAR_WORD`: an interpreter word that is one variable's expansion, its quotes split off.
+fn var_word_re() -> &'static Re {
+    static RE: OnceLock<Re> = OnceLock::new();
+    re(&RE, r"\$(?:([A-Za-z_]\w*)|\{([A-Za-z_]\w*)\})")
+}
+
+/// `program_values`: the programs a variable of a shell text names where it is run as a
+/// command's first word: the literal word of each of its bindings, or `W` of `$(command -v W)`;
+/// an empty value runs nothing. None when the text binds it nowhere (the environment or an `eval`
+/// gives it), to input, or to any other value.
+pub fn program_values(shell: &str, name: &str) -> Option<BTreeSet<String>> {
+    let bindings = crate::outside::bindings(&executed(shell), name);
+    if bindings.is_empty() {
+        return None;
+    }
+    let mut values = BTreeSet::new();
+    for words in bindings {
+        for raw in words? {
+            let mut word = raw.as_str();
+            let ends = word.as_bytes();
+            if ends.len() >= 2
+                && ends[0] == ends[ends.len() - 1]
+                && (ends[0] == b'"' || ends[0] == b'\'')
+            {
+                word = &word[1..word.len() - 1];
+            }
+            if let Some(found) = found_program_re().fullmatch(word) {
+                word = found.g(1);
+            }
+            if word.contains(['$', '\x60', '"', '\'']) {
+                return None;
+            }
+            if !word.is_empty() {
+                values.insert(word.to_string());
+            }
+        }
+    }
+    Some(values)
+}
+
+/// `_interpreter`: whether a command's first word runs a python interpreter: the interpreter's
+/// name or path, or a variable every value of which in the shell text is one ([`program_values`]).
+fn interpreter_word(word: &str, shell: &str) -> bool {
+    if interpreter_re().fullmatch(word).is_some() {
+        return true;
+    }
+    let Some(var) = var_word_re().fullmatch(word) else {
+        return false;
+    };
+    let name = var.get(1).or_else(|| var.get(2)).unwrap_or_default();
+    program_values(shell, name).is_some_and(|values| {
+        !values.is_empty()
+            && values
+                .iter()
+                .all(|v| interpreter_re().fullmatch(v).is_some())
+    })
+}
+
+/// [`call_modes`] of a line in a function of a file whose whole text is `shell`: an interpreter a
+/// variable holds is read off its bindings there.
+pub fn call_modes_in(text: &str, path: &str, opts: Option<&PyOptions>, shell: &str) -> Runs {
     let opts = opts?;
     let site = Re::new(
         &format!(r"(?<![\w.-]){}(?![\w.-])", pyre::escape(py::basename(path))),
@@ -4257,9 +4330,7 @@ pub fn call_modes(text: &str, path: &str, opts: Option<&PyOptions>) -> Runs {
             while before.last().is_some_and(|w| w.starts_with('-')) {
                 before.pop();
             }
-            let interpreter = before
-                .last()
-                .is_some_and(|w| interpreter_re().fullmatch(w).is_some());
+            let interpreter = before.last().is_some_and(|w| interpreter_word(w, shell));
             if !interpreter && command_start_re().search(head).is_none() {
                 return None;
             }
@@ -4477,6 +4548,178 @@ pub fn said(body: &str) -> Vec<bool> {
         for k in m.end()..i {
             if !inside[k] {
                 mask[k] = true;
+            }
+        }
+    }
+    mask
+}
+
+/// `_EXPANSION_OP`: what follows a parameter expansion's `${`: its name, and an operator whose
+/// operand the shell matches against the value or puts in its place, never a word it expands to
+/// paths.
+fn expansion_op_re() -> &'static Re {
+    static RE: OnceLock<Re> = OnceLock::new();
+    re(
+        &RE,
+        r"[!#]?(?:[A-Za-z_]\w*|[0-9]+|[@*#?$!-])(?:\[[^\]]*\])?(?:##?|%%?|/[#%]|//?|\^\^?|,,?|@)",
+    )
+}
+
+/// `_TEST_MATCH`: a binary operator of a `[[ ]]` test whose right side is a pattern or a string.
+fn test_match_re() -> &'static Re {
+    static RE: OnceLock<Re> = OnceLock::new();
+    re(&RE, r"(?<=[ \t])(?:==|!=|=~|=|<|>)(?=[ \t])")
+}
+
+/// `_CASE_WORD`: a word of a shell text that opens or closes a `case` command.
+fn case_word_re() -> &'static Re {
+    static RE: OnceLock<Re> = OnceLock::new();
+    re(&RE, r"(?<![\w./$-])(case|esac)(?![\w./-])")
+}
+
+fn case_in_re() -> &'static Re {
+    static RE: OnceLock<Re> = OnceLock::new();
+    re(&RE, r"[ \t]+in(?![\w./-])")
+}
+
+/// A match of `pattern` that starts at `pos` of `text` and ends by `end` (`pattern.match(text,
+/// pos, end)`); none at a byte that starts no character.
+fn match_at<'t>(pattern: &Re, text: &'t str, pos: usize, end: usize) -> Option<pyre::Caps<'t>> {
+    if !text.is_char_boundary(pos) || !text.is_char_boundary(end) {
+        return None;
+    }
+    pattern
+        .search_in(text, pos, end)
+        .filter(|m| m.start() == pos)
+}
+
+/// `_matched`: one flag for each byte of a shell text, set on what the shell matches against a
+/// string or puts in one, and never expands to the paths of the tree: the operand of a parameter
+/// expansion's pattern or case operator (`${entry##*/}`), the right side of a `[[ ]]` comparison
+/// and the patterns of a `case` clause. A command substitution inside one still runs, and keeps
+/// its names.
+pub fn matched(body: &str) -> Vec<bool> {
+    let bytes = body.as_bytes();
+    let n = bytes.len();
+    let mut mask = vec![false; n];
+    let inside = substituted(body);
+    let quoted = quoted(body);
+    let cover = |mask: &mut Vec<bool>, start: usize, end: usize| {
+        for k in start..end {
+            if !inside[k] || inside[start] {
+                mask[k] = true;
+            }
+        }
+    };
+    let mut i = 0;
+    while i + 1 < n {
+        if bytes[i] == b'$' && bytes[i + 1] == b'{' {
+            if let Some(end) = crate::outside::group_end(bytes, i + 1) {
+                if let Some(op) = match_at(expansion_op_re(), body, i + 2, end) {
+                    cover(&mut mask, op.end(), end);
+                }
+            }
+            i += 2;
+        } else {
+            i += 1;
+        }
+    }
+    let mut i = 0;
+    while i + 1 < n {
+        if !(bytes[i] == b'[' && bytes[i + 1] == b'[') {
+            i += 1;
+            continue;
+        }
+        let open = i + 2;
+        i = open;
+        if quoted[open - 2] {
+            continue;
+        }
+        let mut close = open;
+        while close < n && !(bytes[close..].starts_with(b"]]") && !quoted[close]) {
+            close += 1;
+        }
+        let mut pos = open;
+        while let Some(op) = test_match_re().search_in(body, pos, close) {
+            pos = op.end();
+            if quoted[op.start()] {
+                continue;
+            }
+            let mut stop = op.end();
+            while stop < close
+                && (quoted[stop]
+                    || inside[stop]
+                    || !(bytes[stop..].starts_with(b"&&") || bytes[stop..].starts_with(b"||")))
+            {
+                stop += 1;
+            }
+            cover(&mut mask, op.end(), stop);
+        }
+    }
+    let is_case_at = |at: usize| -> Option<(bool, usize)> {
+        if !matches!(bytes.get(at), Some(b'c' | b'e')) {
+            return None;
+        }
+        match_at(case_word_re(), body, at, n).map(|w| (w.g(1) == "case", w.end()))
+    };
+    let words: Vec<(bool, usize)> = case_word_re()
+        .finditer(body)
+        .iter()
+        .filter(|w| !quoted[w.start()])
+        .map(|w| (w.g(1) == "case", w.end()))
+        .collect();
+    for (opens, after) in words {
+        if !opens {
+            continue;
+        }
+        let Some(head) = case_in_re().search_in(body, after, n) else {
+            continue;
+        };
+        let mut i = head.end();
+        while i < n {
+            while i < n && b" \t\n;".contains(&bytes[i]) {
+                i += 1;
+            }
+            if is_case_at(i).is_some() && bytes[i..].starts_with(b"esac") {
+                break;
+            }
+            let start = i;
+            while i < n && !(bytes[i] == b')' && !quoted[i] && !inside[i]) {
+                if bytes[i..].starts_with(b"$(") && !quoted[i] {
+                    i = crate::outside::group_end(bytes, i + 1).map_or(n, |end| end + 1);
+                    continue;
+                }
+                i += 1;
+            }
+            cover(&mut mask, start, i);
+            let mut depth: i64 = 0;
+            let mut ended = false;
+            while i < n {
+                if !quoted[i] && !inside[i] {
+                    let before = i.checked_sub(1).map(|k| bytes[k]);
+                    let bounded = before
+                        .is_none_or(|c| !(c.is_ascii_alphanumeric() || b"_./$-".contains(&c)));
+                    if let Some((nested_opens, nested_end)) = is_case_at(i).filter(|_| bounded) {
+                        depth += if nested_opens { 1 } else { -1 };
+                        if depth < 0 {
+                            ended = true;
+                            break;
+                        }
+                        i = nested_end;
+                        continue;
+                    }
+                    if depth == 0
+                        && (bytes[i..].starts_with(b";;") || bytes[i..].starts_with(b";&"))
+                    {
+                        i += if bytes[i..].starts_with(b";;&") { 3 } else { 2 };
+                        ended = true;
+                        break;
+                    }
+                }
+                i += 1;
+            }
+            if !ended || depth < 0 {
+                break;
             }
         }
     }
@@ -4910,7 +5153,7 @@ pub(crate) mod tests {
         let path = "scripts/lib/reader.py";
         let runs = |sets: &[&[&str]]| -> Runs { Some(sets.iter().map(|s| set(s)).collect()) };
         // Red if two call sites' options are read as one run's: each site is a run of its own.
-        let cases: [(&str, Runs); 8] = [
+        let cases: [(&str, Runs); 13] = [
             (
                 "python3 scripts/lib/reader.py --read --lane \"$1\"\n",
                 runs(&[&["read"]]),
@@ -4928,11 +5171,41 @@ pub(crate) mod tests {
             ("s=scripts/lib/reader.py\npython3 \"$s\" --audit\n", None),
             ("python3 scripts/lib/reader.py -ra\n", None),
             ("echo nothing runs it\n", None),
+            (
+                "py=\"\"\npick() {\n    py=python3\n    [[ -x /x ]] || py=python\n}\n\"$py\" -I scripts/lib/reader.py --read\n",
+                runs(&[&["read"]]),
+            ),
+            (
+                "py=\"$(command -v python3)\"\n\"${py}\" scripts/lib/reader.py --audit\n",
+                runs(&[&["audit"]]),
+            ),
+            ("\"$PY\" scripts/lib/reader.py --read\n", None),
+            (
+                "py=python3\nread -r py\n\"$py\" scripts/lib/reader.py --read\n",
+                None,
+            ),
+            (
+                "py=python3\n[[ -x /x ]] || py=bash\n\"$py\" scripts/lib/reader.py --read\n",
+                None,
+            ),
         ];
         for (site, want) in cases {
             assert_eq!(call_modes(site, path, Some(&opts)), want, "{site}");
         }
         assert_eq!(call_modes("python3 x.py --audit\n", "x.py", None), None);
+        // Red if an interpreter a variable holds is not read off its bindings in the whole file:
+        // a function of a library that runs a script through it would read every mode.
+        let in_function = "    \"$py\" -I scripts/lib/reader.py --read\n";
+        assert_eq!(
+            call_modes_in(
+                in_function,
+                path,
+                Some(&opts),
+                "py=python3\nf() {\n    \"$py\" -I scripts/lib/reader.py --read\n}\n"
+            ),
+            runs(&[&["read"]])
+        );
+        assert_eq!(call_modes(in_function, path, Some(&opts)), None);
         let whole = python_refs(READER, None, None).unwrap();
         assert_eq!(whole.found.iter().filter(|(f, _)| f == RUNCI).count(), 1);
         assert!(!reads_runci(

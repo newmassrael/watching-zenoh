@@ -16,8 +16,8 @@ use crate::lane_decl::{self, LaneDecl};
 use crate::lane_graph::{self, Workspace};
 use crate::outside::outside_names;
 use crate::pyrefs::{
-    self, call_modes, dir_word_re, escaped, globs, path_re, root_vars_re, said, sibling_re, Cond,
-    Conds, Names, PyOptions, PyRefs, Runs, Slot, CARGO_ASKS, CARGO_READS,
+    self, call_modes, call_modes_in, dir_word_re, escaped, globs, matched, path_re, root_vars_re,
+    said, sibling_re, Cond, Conds, Names, PyOptions, PyRefs, Runs, Slot, CARGO_ASKS, CARGO_READS,
 };
 use crate::runci_plan::{self, Asks, Env, Hosted, Parted, PlanError, Table};
 use indexmap::IndexMap;
@@ -34,7 +34,9 @@ use wz_corpus::glob_regex;
 use wz_corpus::py::{self, dumps, Dump, J};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::scratch::TempDir;
-use wz_corpus::shell::{computed_calls, executed, function_closure, spelled, ShellDefs};
+use wz_corpus::shell::{
+    called, computed_calls, executed, function_closure, glued_prefixes, spelled, ShellDefs,
+};
 use wz_corpus::yaml::{self, Y};
 use wz_corpus::{Corpus, Entry};
 
@@ -1492,6 +1494,9 @@ struct Space {
     defs: IndexMap<String, Vec<(String, Rc<str>)>>,
     reached: BTreeSet<String>,
     spelled: BTreeSet<String>,
+    /// the texts a word of the texts glues an expansion onto ([`glued_prefixes`]): a function
+    /// whose name starts with one may be called
+    prefixes: BTreeSet<String>,
     libraries: BTreeSet<String>,
     texts: Vec<Rc<str>>,
     /// whether a text may call a function by a name it does not spell: every one is reached
@@ -1875,8 +1880,10 @@ impl Digester {
                 body = expanded(&body, &path_vars(&body));
             }
             let said = said(&body);
+            let matched = matched(&body);
+            let is_name = |at: usize| !escaped(&body, at, true) && !said[at] && !matched[at];
             for m in path_re().finditer(&body) {
-                if !escaped(&body, m.start(), true) && !said[m.start()] {
+                if is_name(m.start()) {
                     take(
                         b,
                         &mut named,
@@ -1887,7 +1894,7 @@ impl Digester {
                 }
             }
             for m in sibling_re().finditer(&body) {
-                if !escaped(&body, m.start(), true) && !said[m.start()] {
+                if is_name(m.start()) {
                     take(b, &mut named, base, m.g(1), true);
                 }
             }
@@ -1902,12 +1909,12 @@ impl Digester {
                 .chain(globs(&body))
             {
                 let at = m.span(1).map_or(m.start(), |s| s.0);
-                if !escaped(&body, at, true) && !said[at] && !moves_to(m.start()) {
+                if is_name(at) && !moves_to(m.start()) {
                     take(b, &mut named, base, m.g(1), true);
                 }
             }
             for m in git_pathspec_re().finditer(&body) {
-                if escaped(&body, m.start(), true) || said[m.start()] {
+                if !is_name(m.start()) {
                     continue;
                 }
                 for word in m.g(1).split_whitespace() {
@@ -2296,7 +2303,7 @@ impl Digester {
         }
         let mut functions: Vec<String> = Vec::new();
         if whole.is_empty() {
-            let mut seeds: BTreeSet<String> = spelled(&b.preamble);
+            let mut seeds: BTreeSet<String> = called(&b.preamble, funcs.keys());
             seeds.insert(func.clone());
             seeds.insert("run_layer".into());
             let since = Instant::now();
@@ -2304,7 +2311,7 @@ impl Digester {
             let reached = std::iter::once(("the code outside its functions", &b.preamble))
                 .chain(functions.iter().map(|n| (n.as_str(), &funcs[n])));
             for (where_, text) in reached {
-                for construct in computed_calls(text, &funcs) {
+                for construct in computed_calls(text) {
                     whole.push(format!(
                         "{where_} may call a function by a name it does not spell ({construct})"
                     ));
@@ -2655,7 +2662,7 @@ impl Digester {
                 // it names then is read in turn, and may hand on more.
                 for (named, where_then, reading_then) in resolve_reads(r) {
                     let empty = BTreeSet::new();
-                    for step in self.named_steps(b, "", "python", named, &empty)? {
+                    for step in self.named_steps(b, "", "", "python", named, &empty)? {
                         self.apply_step(
                             b,
                             r,
@@ -2890,12 +2897,8 @@ impl Digester {
         let space = &mut r.spaces[shell];
         space.texts.push(text.clone());
         space.spelled.extend(spelled(text));
-        let names: IndexMap<String, String> = space
-            .defs
-            .keys()
-            .map(|n| (n.clone(), String::new()))
-            .collect();
-        if !computed_calls(text, &names).is_empty()
+        space.prefixes.extend(glued_prefixes(text));
+        if !computed_calls(text).is_empty()
             || (space.program && expanded_command_re().search(&executed(text)).is_some())
         {
             space.everything = true;
@@ -2952,7 +2955,11 @@ impl Digester {
         let mut reach: Vec<String> = space
             .defs
             .keys()
-            .filter(|n| space.everything || space.spelled.contains(*n))
+            .filter(|n| {
+                space.everything
+                    || space.spelled.contains(*n)
+                    || space.prefixes.iter().any(|p| n.starts_with(p.as_str()))
+            })
             .filter(|n| !space.reached.contains(*n))
             .cloned()
             .collect();
@@ -3177,17 +3184,20 @@ impl Digester {
         } else {
             None
         };
-        steps.extend(self.named_steps(b, text, kind, named, &sourced)?);
+        steps.extend(self.named_steps(b, text, where_, kind, named, &sourced)?);
         steps.extend(facts.map(Step::Reads));
         Ok(steps)
     }
 
     /// What a text read as `kind` names, as the walk's steps: the files, directories and
     /// gitlinks it names, the scripts it runs and the modules it imports, each to be read in turn.
+    /// `where_` is the file the text is of, whose whole text holds the bindings of an interpreter
+    /// a variable names ([`call_modes_in`]).
     fn named_steps(
         &mut self,
         b: &Base,
         text: &str,
+        where_: &str,
         kind: &'static str,
         named: Named,
         sourced: &BTreeSet<String>,
@@ -3233,7 +3243,12 @@ impl Digester {
             // else may run any.
             let mode: Runs = if kind == "shell" && sub == "python" {
                 let opts = self.py_options(&script);
-                call_modes(text, &path, opts.as_ref())
+                let shell = if tree.entries().contains_key(where_) {
+                    tree.text(where_)?
+                } else {
+                    None
+                };
+                call_modes_in(text, &path, opts.as_ref(), shell.unwrap_or(text))
             } else {
                 None
             };

@@ -613,25 +613,45 @@ pub fn spelled(text: &str) -> BTreeSet<String> {
         .collect()
 }
 
-/// `computed_calls`: the constructs of a shell text that can call a function by a name the text
-/// does not spell, each as it is written. `function_closure` reads names, so a lane whose texts
-/// hold one is keyed by the whole script.
-pub fn computed_calls(text: &str, funcs: &IndexMap<String, String>) -> Vec<String> {
+/// `computed_calls`: the constructs of a shell text that can call a function by any name, each
+/// as it is written (`eval`, `compgen`, a `declare -f`/`-F` with no name after it).
+/// `function_closure` reads names, so a lane whose texts hold one is keyed by the whole script. A
+/// word that glues an expansion onto the start of a name calls only a function that starts with it
+/// ([`called`]), and is not this.
+pub fn computed_calls(text: &str) -> Vec<String> {
     let body = executed(text);
-    let mut found: Vec<String> = computed_call_re()
+    computed_call_re()
         .finditer(&body)
         .iter()
         .map(|m| py::split_ws(m.whole()).join(" "))
-        .collect();
-    for m in glued_re().finditer(&body) {
-        if funcs.keys().any(|name| name.starts_with(m.g(1))) {
-            found.push(m.whole().to_string());
-        }
-    }
-    found
+        .collect()
 }
 
-/// Every function the seeds name, and every function those name, transitively; sorted.
+/// `glued_prefixes`: the name text each word of a shell text glues an expansion onto
+/// (`"netns_net_${n}"` gives `netns_net_`): the word, run as a command, calls a function whose
+/// name starts with it.
+pub fn glued_prefixes(text: &str) -> BTreeSet<String> {
+    glued_re()
+        .finditer(&executed(text))
+        .iter()
+        .map(|m| m.g(1).to_string())
+        .collect()
+}
+
+/// `called`: the names of `names` a shell text may call: each it spells ([`spelled`]), and each
+/// that starts with a text a word of it glues an expansion onto ([`glued_prefixes`]).
+pub fn called<'n>(text: &str, names: impl IntoIterator<Item = &'n String>) -> BTreeSet<String> {
+    let words = spelled(text);
+    let prefixes = glued_prefixes(text);
+    names
+        .into_iter()
+        .filter(|n| words.contains(*n) || prefixes.iter().any(|p| n.starts_with(p.as_str())))
+        .cloned()
+        .collect()
+}
+
+/// Every function the seeds name, and every function those may call ([`called`]), transitively;
+/// sorted.
 pub fn function_closure<'s>(
     funcs: &IndexMap<String, String>,
     seeds: impl IntoIterator<Item = &'s str>,
@@ -646,13 +666,9 @@ pub fn function_closure<'s>(
         if out.contains(&name) {
             continue;
         }
-        let words = spelled(&funcs[&name]);
+        let words = called(&funcs[&name], funcs.keys());
         out.insert(name);
-        stack.extend(
-            words
-                .into_iter()
-                .filter(|w| funcs.contains_key(w) && !out.contains(w)),
-        );
+        stack.extend(words.into_iter().filter(|w| !out.contains(w)));
     }
     out.into_iter().collect()
 }
@@ -727,13 +743,25 @@ mod tests {
             function_closure(&funcs, ["a"]).contains(&"a-b".to_string()),
             "a function whose name holds a - is followed"
         );
-        let layers: IndexMap<String, String> = [("layer_x", "")]
-            .iter()
-            .map(|(k, v)| (k.to_string(), v.to_string()))
-            .collect();
+        // Red if a word glued onto the start of function names counts as a call by any name, or
+        // reaches none of the functions it starts.
         assert_eq!(
-            computed_calls("eval \"$c\"\ndeclare  -F\ndeclare -f name\ncompgen -A function\n\"layer_${k}\"\necho \"log_${n}s\"\n# eval x\n", &layers),
-            ["eval", "declare -F", "compgen", "layer_"]
+            computed_calls("eval \"$c\"\ndeclare  -F\ndeclare -f name\ncompgen -A function\n\"layer_${k}\"\necho \"log_${n}s\"\n# eval x\n"),
+            ["eval", "declare -F", "compgen"]
+        );
+        let glued: IndexMap<String, String> = [
+            ("a", "a() { \"b_t${kind}\"; }"),
+            ("b_tool", "b_tool() { c; }"),
+            ("b_core", "b_core() { :; }"),
+            ("c", "c() { :; }"),
+        ]
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+        assert_eq!(
+            function_closure(&glued, ["a"]),
+            ["a", "b_tool", "c"],
+            "a glued name reaches each function it starts, and only those"
         );
     }
 }
