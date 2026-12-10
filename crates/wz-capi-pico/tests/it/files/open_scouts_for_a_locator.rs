@@ -36,6 +36,7 @@ const BUDGET: Duration = Duration::from_millis(300);
 
 #[test]
 fn an_open_with_no_locator_scouts_and_fails_when_nobody_answers() {
+    let _program = crate::programs::admit();
     if wz_codegen_build::enter_network(
         "multicast-loopback",
         &wz_codegen_build::libtest_name!(
@@ -46,7 +47,6 @@ fn an_open_with_no_locator_scouts_and_fails_when_nobody_answers() {
     {
         return;
     }
-    let _program = crate::programs::admit();
     // A group and port nobody else in the stack scouts on, so no node can answer.
     let group = CString::new(format!("udp/224.0.0.225:{}", free_port())).unwrap();
     let budget = CString::new(BUDGET.as_millis().to_string()).unwrap();
@@ -103,6 +103,7 @@ impl Handed {
 #[cfg(feature = "time-base")]
 #[test]
 fn an_open_on_a_time_base_scouts_for_a_budget_of_the_programs_time() {
+    let _program = crate::programs::admit();
     if wz_codegen_build::enter_network(
         "multicast-loopback",
         &wz_codegen_build::libtest_name!(
@@ -113,7 +114,6 @@ fn an_open_on_a_time_base_scouts_for_a_budget_of_the_programs_time() {
     {
         return;
     }
-    let _program = crate::programs::admit();
     use std::sync::atomic::{AtomicU64, Ordering};
     use wz_capi_pico::time_base::{
         zext_config_set_time_base, zext_owned_time_base_t, zext_time_base_advanced,
