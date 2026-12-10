@@ -81,11 +81,18 @@ const FOREIGN_ROOTS: &[(&str, &str)] = &[
     ("zenoh_pico_library_dir", "pico-lib"),
     ("zenoh_pico_mcdecl_library_dir", "pico-lib"),
     ("zenoh_c_shared_library", "zenoh-c-lib"),
+    // The same reference library reached as its headers and library directory, which the
+    // twice-and-diff legs compile a probe against and link it to. It is the resolver the one above
+    // calls, not one that calls it, so the helper graph does not carry the class to it.
+    ("zenoh_c_oracle", "zenoh-c-lib"),
 ];
 
 /// The functions that resolve a wz binary (external, not foreign), and its package.
 const WZ_BINARY_ROOTS: &[(&str, &str)] = &[
     ("wz_ap_demo_binary", "wz-ap-demo"),
+    // The demo built in the form a test states; it reaches the build through
+    // `workspace_binary_with`, not through the resolver above.
+    ("wz_ap_demo_binary_with", "wz-ap-demo"),
     ("wz_e2e_pubsub_binary", "wz-e2e-pubsub"),
     ("wz_e2e_queryable_binary", "wz-e2e-queryable"),
     ("wz_e2e_zget_binary", "wz-e2e-zget"),

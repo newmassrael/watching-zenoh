@@ -24,7 +24,7 @@
 name = "mcu-admin-node"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.85"
+rust-version = "1.95"
 license = "LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial"
 authors = ["newmassrael"]
 description = "R2838 QEMU mps2 firmware: a wz MCU node on LAN9118 Ethernet that a zenoh host reconfigures through its admin space."
