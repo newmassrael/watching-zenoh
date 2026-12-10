@@ -9256,7 +9256,7 @@ def selftest() -> int:
             pooled3 = _make_all(ctx3, wanted3, jobs=3)
             started = POOLS[pools:]
             tool_memory.pool_size = lambda most, per_mb: asked.append((most, per_mb)) or 1
-            narrow = _make_all(ctx3, wanted3, jobs=3)
+            one_room = _make_all(ctx3, wanted3, jobs=3)
             narrow_pools = len(POOLS)
             # Room for no worker beside the first: one worker makes every analysis.
             tool_memory.pool_size = lambda most, per_mb: most
@@ -9288,8 +9288,8 @@ def selftest() -> int:
                dying)
         # Red if the workers' number were not asked of the room the tool's budget leaves.
         expect("a tool whose budget has room for one worker makes its analyses here, the same ones",
-               narrow == alone and narrow_pools == pools + len(started) and asked == [(3, _WORKER_MB)],
-               (narrow, POOLS, asked))
+               one_room == alone and narrow_pools == pools + len(started) and asked == [(3, _WORKER_MB)],
+               (one_room, POOLS, asked))
         # Red if an analysis is carried to a commit where it is not the analysis made there: each
         # step of revs3 changes one Rust source, a test body, a test module or a kept line.
         stood = []
