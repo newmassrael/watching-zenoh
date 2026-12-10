@@ -7,8 +7,6 @@
 //! the first or refused it. The Hellos are the test's own, sent from a socket of the scouting
 //! group (`super::scout_group`). With `scout-storage` the window lies in storage the test lends
 //! through `zext_scout_in`, and the same holds of it.
-#![cfg(feature = "link-tcp")]
-#![cfg(feature = "link-udp")]
 #![cfg(all(feature = "scout", target_os = "linux"))]
 
 use std::ffi::{c_void, CString};

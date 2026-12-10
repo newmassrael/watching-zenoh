@@ -16,7 +16,6 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 /// The scouting locator of `group` at `port`, its Scout leaving by the loopback interface.
-#[cfg(feature = "link-udp")]
 pub(crate) fn group_at(group: Ipv4Addr, port: u16) -> String {
     format!("udp/{group}:{port}#iface=lo")
 }
