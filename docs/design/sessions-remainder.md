@@ -512,7 +512,16 @@ type, to the kinds this build keeps (`built_ask`: a kind the build keeps no row 
 `Infallible`, so its arm is no code under the lock and its order is let go of before the
 session is taken), and under the lock the program's callback is made into the row's in one
 match where the tables write the row, the key carried beside it (`ListenerAsk::carrying`) and
-handed back with a refusal; the parts (`RowParts`) and the second refusal are gone. Estimate:
+handed back with a refusal; the parts (`RowParts`) and the second refusal are gone.
+
+P1's +644 read to the line (client, `1254e6cc66^` 4,827 B against `1254e6cc66` 5,471 B, which
+4f left to read): `engine.rs` +304, of it the hold given back in the refusal under the lock
+155 B (`if let Some(own) = &stepped.own {`) and the arm that makes the ask 88 B; the session
+core +203 (the tables' declaration of the made ask); `row_callback.rs` +151 (`try_make` and
+`into_listener`); the slot map -24. `ec247bdbcb` then took `into_listener` and the row's
+write into the tables (`row_callback.rs` 151 -> 15, the session core -371) and added the parts'
+step and the drop of each refused value after the lock (`engine.rs` +445, net +65). What P1r
+takes is the engine's share of both: the second refusal with its hold, and the parts. Estimate:
 client -150 to -300, api twin about 0 (its engine keeps every kind the port states, so neither
 refusal is code there and only the parts' step goes). Built on `sessionsback-p8-1210`.
 
