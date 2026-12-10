@@ -3,7 +3,8 @@
 
 //! `zext_clock_source_register`, `zext_clock_source_unregister` and `zext_clock_report`: the
 //! clock a program registers, and what it tells the library about whether that clock is
-//! synchronised (the clock of the observation plane).
+//! synchronised (the clock of the observation plane); and `zext_clock_get_time`, the time that
+//! clock reads, with no session.
 //!
 //! A door wz has and zenoh-pico does not, so each is `zext_*`, declared in `zext.h` (the
 //! extension namespace, apart from the drop-in headers), and part of the unstable surface: a
@@ -24,8 +25,12 @@
 use core::ffi::c_void;
 
 use wz_capi_port::observation::{clock, Refusal};
+use wz_node_time::clock_registry::{RegisteredOrSystem, GLOBAL};
+use wz_session_core::epoch::{EpochSource, SinceEpoch};
 
-use crate::result::{ZResult, Z_EINVAL, Z_ERR_NULL, Z_ERR_OVERFLOW, Z_OK};
+use crate::result::{
+    ZResult, Z_EINVAL, Z_ERR_NULL, Z_ERR_OVERFLOW, Z_ERR_TIMESTAMP_GENERATION_FAILED, Z_OK,
+};
 
 /// What a registered clock is read through: the time since the Unix epoch, as whole seconds and
 /// the nanoseconds within the second, then the context it was registered with.
@@ -112,6 +117,52 @@ pub extern "C" fn zext_clock_report(event: zext_clock_event_t) -> ZResult {
     })
 }
 
+/// The time since the Unix epoch, from the clock `z_timestamp_new` reads, with no session: the
+/// first registered source that can say what time it is, and the system clock when none is
+/// registered (`RegisteredOrSystem`). zenoh-pico reads this time only inside its library
+/// (`_z_get_time_since_epoch`) and hands it to a program only as a session's timestamp.
+///
+/// `Z_OK` with both written; `Z_ERR_NULL` for a null output; `Z_ERR_TIMESTAMP_GENERATION_FAILED`,
+/// both left as they were, when sources are registered and none can say what time it is: the system
+/// clock does not stand in for a clock the program chose. No session's last time given is applied,
+/// so two reads may answer the same time, and no stamping policy, as `z_timestamp_new` applies none
+/// to a program that asks for the time.
+///
+/// # Safety
+/// `secs` and `nanos` are null or writable.
+#[no_mangle]
+pub unsafe extern "C" fn zext_clock_get_time(secs: *mut u64, nanos: *mut u32) -> ZResult {
+    crate::ffi::guarded(|| {
+        // SAFETY: the caller's.
+        unsafe { write_time(RegisteredOrSystem(&GLOBAL), secs, nanos) }
+    })
+}
+
+/// What `zext_clock_get_time` answers for a clock that reads as `source` does, written to `secs`
+/// and `nanos` when it reads a time.
+///
+/// # Safety
+/// As `zext_clock_get_time`.
+unsafe fn write_time(source: impl EpochSource, secs: *mut u64, nanos: *mut u32) -> ZResult {
+    if secs.is_null() || nanos.is_null() {
+        return Z_ERR_NULL;
+    }
+    match source.try_since_epoch() {
+        Ok(SinceEpoch {
+            secs: whole,
+            nanos: within,
+        }) => {
+            // SAFETY: the caller's: both are writable.
+            unsafe {
+                secs.write(whole);
+                nanos.write(within);
+            }
+            Z_OK
+        }
+        Err(_) => Z_ERR_TIMESTAMP_GENERATION_FAILED,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -126,5 +177,99 @@ mod tests {
         }
         assert_eq!(zext_clock_source_unregister(u32::MAX), Z_EINVAL);
         assert_eq!(zext_clock_report(99), Z_EINVAL);
+    }
+
+    use wz_node_time::clock_registry::{ClockRegistry, ReadCallback};
+
+    unsafe extern "C" fn reads_a_set_time(
+        secs: *mut u64,
+        nanos: *mut u32,
+        _: *mut c_void,
+    ) -> ZResult {
+        // SAFETY: the registry hands its own locals.
+        unsafe {
+            secs.write(1_800_000_000);
+            nanos.write(250);
+        }
+        Z_OK
+    }
+
+    unsafe extern "C" fn cannot_say(_: *mut u64, _: *mut u32, _: *mut c_void) -> ZResult {
+        Z_EINVAL
+    }
+
+    /// A registry of the test's own, so the process's (which other tests register into) is left
+    /// alone; registered with `read` when one is given.
+    fn registry(read: Option<zext_clock_read_fn>) -> RegisteredOrSystem {
+        let held: &'static ClockRegistry<ReadCallback, 2> =
+            Box::leak(Box::new(ClockRegistry::new()));
+        if let Some(read) = read {
+            // SAFETY: both callbacks are safe from any thread and take no context.
+            let source = unsafe { ReadCallback::context_last(read, core::ptr::null_mut()) };
+            held.register(source).expect("room for one");
+        }
+        RegisteredOrSystem(held)
+    }
+
+    /// With nothing registered the time is the system clock's, read beside it. Turned red by a door
+    /// that answers a failure, or a fixed time, when no source is registered.
+    #[test]
+    fn with_nothing_registered_the_time_is_the_system_clocks() {
+        let (mut secs, mut nanos) = (0u64, u32::MAX);
+        let before = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("after 1970")
+            .as_secs();
+        // SAFETY: live locals.
+        assert_eq!(
+            unsafe { write_time(registry(None), &mut secs, &mut nanos) },
+            Z_OK
+        );
+        assert!(
+            secs >= before && secs <= before + 1,
+            "{secs} against {before}"
+        );
+        assert!(nanos < 1_000_000_000);
+    }
+
+    /// A registered source answers in place of the system clock. Turned red by a door that reads
+    /// the system clock whatever is registered.
+    #[test]
+    fn a_registered_source_is_the_time() {
+        let (mut secs, mut nanos) = (0u64, 0u32);
+        // SAFETY: live locals.
+        let code = unsafe { write_time(registry(Some(reads_a_set_time)), &mut secs, &mut nanos) };
+        assert_eq!((code, secs, nanos), (Z_OK, 1_800_000_000, 250));
+    }
+
+    /// Registered sources that cannot say what time it is give no time, and the system clock does
+    /// not stand in; the outputs are left as they were. Turned red by a door that falls back to the
+    /// system clock, or that writes the outputs before it has a time.
+    #[test]
+    fn registered_sources_that_cannot_say_give_no_time() {
+        let (mut secs, mut nanos) = (7u64, 9u32);
+        // SAFETY: live locals.
+        let code = unsafe { write_time(registry(Some(cannot_say)), &mut secs, &mut nanos) };
+        assert_eq!(
+            (code, secs, nanos),
+            (Z_ERR_TIMESTAMP_GENERATION_FAILED, 7, 9)
+        );
+    }
+
+    /// A null output is refused before any clock is read.
+    #[test]
+    fn a_null_output_is_refused() {
+        let (mut secs, mut nanos) = (0u64, 0u32);
+        // SAFETY: null or live locals.
+        unsafe {
+            assert_eq!(
+                zext_clock_get_time(core::ptr::null_mut(), &mut nanos),
+                Z_ERR_NULL
+            );
+            assert_eq!(
+                zext_clock_get_time(&mut secs, core::ptr::null_mut()),
+                Z_ERR_NULL
+            );
+        }
     }
 }
