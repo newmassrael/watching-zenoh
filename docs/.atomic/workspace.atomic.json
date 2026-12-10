@@ -6911,6 +6911,21 @@
       "carry_forward_bullets": [
         "None beyond the hosted run of this landing."
       ]
+    },
+    "Round 5127": {
+      "decision_summary": "Repay the C1 workspace red: the network entry import in the multicast host group tests carries the group-destinations gate its users carry.",
+      "changes_bullets": [
+        "fix(runtime-posix): Import the network entry where its tests are built."
+      ],
+      "verification_bullets": [
+        "Agent: bx clippy -p wz-runtime-posix --all-targets -D warnings with host-multicast (the red form) and with group-destinations, exit 0; 17 static gates rc 0. Hosted C1 judges after landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Attributed to 0f6d09035a of lane testenv; no use was lost."
+      ]
     }
   },
   "inventory_entries": {
