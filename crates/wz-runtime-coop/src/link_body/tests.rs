@@ -341,6 +341,113 @@ fn a_stream_link_written_where_it_lies_answers_as_its_flow() {
     unsafe { place.assume_init_drop() };
 }
 
+/// The flows of a body that holds datagram links alone.
+struct DatagramsAlone;
+
+impl Flows for DatagramsAlone {
+    const DATAGRAM: bool = true;
+    const STREAM: bool = false;
+}
+
+/// The flows of a body that holds stream links alone.
+struct StreamsAlone;
+
+impl Flows for StreamsAlone {
+    const DATAGRAM: bool = false;
+    const STREAM: bool = true;
+}
+
+/// A body of flows `K`.
+type BodyOf<K> = super::LinkBody<Tested, Cell<bool>, NoLink, K>;
+
+/// The stream flow over `wire`, made in `place`.
+fn stream_flow_in<'a>(
+    place: &'a mut MaybeUninit<StreamFlow<Tested>>,
+    wire: &Rc<Wire>,
+) -> &'a mut StreamFlow<Tested> {
+    StreamFlow::over_in(
+        place,
+        Stream(Rc::clone(wire)),
+        RxRegion::own(vec![0u8; 64]),
+        TxRegion::heap(2, 32),
+    )
+}
+
+/// The datagram flow over `wire` to `PEER`, made in `place`.
+fn datagram_flow_in<'a>(
+    place: &'a mut MaybeUninit<DatagramFlow<Tested>>,
+    wire: &Rc<Wire>,
+) -> &'a mut DatagramFlow<Tested> {
+    DatagramFlow::with_peer_in(
+        place,
+        Datagrams(Rc::clone(wire)),
+        Some(PEER),
+        RxRegion::own(vec![0u8; 64]),
+        TxRegion::heap(2, 32),
+    )
+}
+
+/// A body that holds no stream link makes none, in place or by value, and its maker is not run,
+/// while its datagram link is made and answers as any body's (CONTROL). Turned red by
+/// `try_stream_in` or `Held::stream` reading another fact than `K::STREAM`, or by a
+/// refused `try_stream_in` that runs `make`.
+#[test]
+fn a_body_that_holds_no_stream_link_makes_none() {
+    let wire = Rc::new(Wire::default());
+    let mut place = MaybeUninit::<BodyOf<DatagramsAlone>>::uninit();
+    let made = BodyOf::<DatagramsAlone>::try_stream_in(&mut place, |_| {
+        unreachable!("the maker of a refused link is not run")
+    });
+    assert!(made.is_none(), "no stream link");
+    let flow = StreamFlow::<Tested>::over(
+        Stream(Rc::clone(&wire)),
+        RxRegion::own(vec![0u8; 64]),
+        TxRegion::heap(2, 32),
+    );
+    assert!(Held::<_, DatagramsAlone>::stream(flow).is_none());
+
+    let link =
+        BodyOf::<DatagramsAlone>::try_datagram_in(&mut place, |flow| datagram_flow_in(flow, &wire))
+            .expect("CONTROL: its datagram link is made");
+    assert_eq!(
+        link.send_blocking(b"abc", Reliability::BestEffort),
+        LinkSendOutcome::Sent,
+        "CONTROL: and sends"
+    );
+    assert_eq!(*wire.sent.borrow(), [(PEER, b"abc".to_vec())]);
+    // SAFETY: `try_datagram_in` wrote the link whole in `place`, dropped once, here.
+    unsafe { place.assume_init_drop() };
+}
+
+/// [`a_body_that_holds_no_stream_link_makes_none`] of the datagram flow. Turned red by
+/// `try_datagram_in` or `Held::datagram` reading another fact than `K::DATAGRAM`.
+#[test]
+fn a_body_that_holds_no_datagram_link_makes_none() {
+    let wire = Rc::new(Wire::default());
+    let mut place = MaybeUninit::<BodyOf<StreamsAlone>>::uninit();
+    let made = BodyOf::<StreamsAlone>::try_datagram_in(&mut place, |_| {
+        unreachable!("the maker of a refused link is not run")
+    });
+    assert!(made.is_none(), "no datagram link");
+    let flow = DatagramFlow::<Tested>::initiator_in(
+        Datagrams(Rc::clone(&wire)),
+        PEER,
+        RxRegion::own(vec![0u8; 64]),
+        TxRegion::heap(2, 32),
+    );
+    assert!(Held::<_, StreamsAlone>::datagram(flow).is_none());
+
+    let link =
+        BodyOf::<StreamsAlone>::try_stream_in(&mut place, |flow| stream_flow_in(flow, &wire))
+            .expect("CONTROL: its stream link is made");
+    assert!(
+        link.batch_length_prefixed(),
+        "CONTROL: and answers as a stream"
+    );
+    // SAFETY: `try_stream_in` wrote the link whole in `place`, dropped once, here.
+    unsafe { place.assume_init_drop() };
+}
+
 /// A flow made by value is the link of its kind: the datagram flow the datagram variant, the
 /// stream flow the stream variant. Turned red by a `From` that puts a flow under the other tag.
 #[test]

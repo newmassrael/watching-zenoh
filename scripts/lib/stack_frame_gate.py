@@ -319,6 +319,11 @@ IMAGES = (
     # gave back 904 bytes (the commits since `f0c4f4d77f`, not bisected). `zephyr-fixed` read
     # 10,304 over 8 frames at the same tree (`wz_app_main` 4,640, the connect manager's 360, 240
     # and 40, `dial_expecting` 208, `spawn_session` 4,720, the copy 16 and 80), from 11,352.
+    #
+    # 11,160 bytes over the same 7 frames on 2026-12-10 (the kit lane's build and Layer Qzb at
+    # main 6f3cf01b2a read alike): `install_observer` 3,336 to 2,792 and every other frame as
+    # before. The observer's tables changed under it since 2026-12-05 (the numbering of
+    # subscribers and queryables from one source, the drained mark dropped; not bisected).
     Image(
         key="zephyr-fixed-tcp",
         elf=None,
@@ -326,7 +331,7 @@ IMAGES = (
         pattern=r"(?m)^CONFIG_MAIN_STACK_SIZE=(\d+)\s*$",
         unit=1,
         entry="wz_app_main",
-        peak=11704,
+        peak=11160,
     ),
     # The Zephyr CLIENT on the fixed-memory profile: the same rule, over the overlay of its own.
     # Its `run` is inlined into the board's `wz_app_main`, which is the thread's entry symbol.
@@ -556,7 +561,11 @@ IMAGES = (
         # 2,248 bytes over 17 frames on 2026-11-30, read by Layer Qzk on a build host at c36fb81320:
         # the loop's round out of line (`RunningNode::round`), the node driven where `start` put
         # it (`wz_app_main` holds one copy of it, 80 bytes fewer).
-        peak=2248,
+        # 1,936 bytes over 11 frames on 2026-12-10, read by scripts/kit-lane.sh build at
+        # 08dedf8e16: the dial again, now under the session's open (`open` 616, `init_core` and
+        # its `memset`). The path of 2,560 through `ends_fit` and the endpoint text's writers
+        # is gone: a socket without IPv6 has its ends answered without writing them (8bed594f5f).
+        peak=1936,
     ),
     # The fixed client with its storage block taken from the kernel heap at start
     # (`overlays/t2g_client_heap.conf`, CONFIG_WZ_STORAGE_HEAP, feature `heap-storage`): the code of
@@ -576,7 +585,11 @@ IMAGES = (
         # 2,248 bytes over 17 frames on 2026-11-30, read by Layer Qzk on a build host at c36fb81320:
         # the loop's round out of line (`RunningNode::round`), the node driven where `start` put
         # it (`wz_app_main` holds one copy of it, 80 bytes fewer).
-        peak=2248,
+        # 1,936 bytes over 11 frames on 2026-12-10, read by scripts/kit-lane.sh build at
+        # 08dedf8e16: the dial again, now under the session's open (`open` 616, `init_core` and
+        # its `memset`). The path of 2,560 through `ends_fit` and the endpoint text's writers
+        # is gone: a socket without IPv6 has its ends answered without writing them (8bed594f5f).
+        peak=1936,
     ),
     # The same client with the session coalescing a send window into one datagram
     # (`overlays/t2g_client_batching.conf`). The batch writer and its flush path are two more
@@ -634,7 +647,11 @@ IMAGES = (
         # 2,248 bytes over 17 frames on 2026-11-30, read by Layer Qzk on a build host at c36fb81320:
         # the loop's round out of line (`RunningNode::round`), the node driven where `start` put
         # it (`wz_app_main` holds one copy of it, 80 bytes fewer).
-        peak=2248,
+        # 1,984 bytes over 11 frames on 2026-12-10, read by scripts/kit-lane.sh build at
+        # 08dedf8e16: the dial again, now under the session's open (`open` 616, `init_core` and
+        # its `memset`). The path of 2,560 through `ends_fit` and the endpoint text's writers
+        # is gone: a socket without IPv6 has its ends answered without writing them (8bed594f5f).
+        peak=1984,
     ),
     # The fixed client that ASKS (`overlays/t2g_client_get.conf`): the getter of
     # `wz_session_mcu::slot_getter` is the application layer the observer's drain runs inside, and
@@ -744,7 +761,12 @@ IMAGES = (
         # 2,660 bytes over 14 frames on 2026-11-30, read by Layer Qzk on a build host at
         # c36fb81320: the same receive, `wz_app_main` 80 bytes less once the node is driven where
         # `start` put it.
-        peak=2660,
+        # 1,968 bytes over 11 frames on 2026-12-10, read by scripts/kit-lane.sh build at
+        # 08dedf8e16: the dial under the session's open, as the fixed client's (8bed594f5f). The
+        # receive of a reply is no longer on a chain of direct calls: the executor polls the
+        # pump's future through its erased table (`run_among` to `poll_erased`), a call
+        # through a register, which the stack bound gate follows and this reader does not.
+        peak=1968,
     ),
     # The fixed client over the secure channel (`overlays/t2g_client_tls.conf`, decision D9):
     # the dial completes a TLS 1.3 handshake in Mbed TLS before the session sees a byte, and every
@@ -840,7 +862,13 @@ IMAGES = (
         # the tick into `wz_app_main`, whose frame held the rows it builds and moves into the
         # status, so `wz_app_main` 2,128 to 528 under the same chain (10,416 to 8,816; 2,144 at
         # 0e84586930 against 1,536 at 7f1c008dde, the rows copied twice there).
-        peak=8816,
+        # 5,880 bytes over 26 frames on 2026-12-10 (the kit lane's build and Layer Qzk at main
+        # 6f3cf01b2a read alike): the receive's drain of a Declare's replies is gone (its frame
+        # was 5,016), the answers of an Interest written into a writer (9510a18f32) and the
+        # reply stage deleted (271353bba3), so the worst chain is the dial under
+        # `fixed_admin::start` (1,032; 4,336 on 2026-11-29, not attributed) again, the claim of a
+        # slot 1,072 above the channel's handshake. The largest frame is 2,008.
+        peak=5880,
     ),
     # The pico C ABI on the cooperative engine for Zephyr, arm W of the MCU speed matrix
     # (`deploy/zephyr-mcu-speed`, `scripts/mcu-speed.sh`, which runs this row on each image of the
