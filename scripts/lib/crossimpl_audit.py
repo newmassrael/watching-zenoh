@@ -1222,7 +1222,13 @@ HOST_GATED_CI_TARGETS: dict[str, str] = {
 # `storage-mgr-multi-storage-host` gate, and Layer A4-5 refused those claims. They are retired;
 # the multicast and storage claims the cooperative engine compiles stay. Measured by
 # `audit-crossimpl-proof.sh` (`measured 1104, declared 1111`).
-FOREIGN_ADJUDICATOR_LINKS = 1104
+# 1104 -> 1109, RISING by five: the legs that reach the reference zenoh-c library through
+# `zenoh_c_oracle`, which the corpus reads as class `zenoh-c-lib`, declare what they prove.
+# `api-compat-c` gains five: the two symbol census gates and the type footprints
+# (`wz->zenoh-c partial`), the shared-library `z_put.c` leg and the option defaults
+# (`zenoh-c->wz partial`); the census control, the static `z_put.c` leg and the throughput
+# measurement decline. Counted from the diff, not yet measured.
+FOREIGN_ADJUDICATOR_LINKS = 1109
 
 # ── Execution disclosure ────────────────────────────────────────────────────────
 #
