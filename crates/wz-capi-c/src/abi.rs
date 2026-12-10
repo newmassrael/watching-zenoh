@@ -1537,7 +1537,7 @@ pub extern "C" fn wz_capi_c_config_honoured_count() -> usize {
 /// Takes no pointers; the returned pointer is `'static` and must not be freed.
 #[no_mangle]
 pub unsafe extern "C" fn wz_capi_c_config_honoured(index: usize) -> *const std::ffi::c_char {
-    static NUL_TERMINATED: wz_host_sync::OnceLock<Vec<std::ffi::CString>> =
+    static NUL_TERMINATED: wz_host_sync::OnceLock<Vec<Option<std::ffi::CString>>> =
         wz_host_sync::OnceLock::new();
     let table = NUL_TERMINATED.get_or_init(|| {
         wz_open_plan::open_plan::honoured_config_keys_of::<crate::session::Build>(
@@ -1545,12 +1545,12 @@ pub unsafe extern "C" fn wz_capi_c_config_honoured(index: usize) -> *const std::
         )
         // The keys are ASCII path literals and hold no NUL; one that did would read as an empty
         // name at its own index rather than move the names after it.
-        .map(|key| std::ffi::CString::new(key).unwrap_or_default())
+        .map(|key| std::ffi::CString::new(key).ok())
         .collect()
     });
-    table
-        .get(index)
-        .map_or(std::ptr::null(), |key| key.as_ptr())
+    table.get(index).map_or(std::ptr::null(), |key| {
+        key.as_deref().unwrap_or(c"").as_ptr()
+    })
 }
 
 /// The four answers [`wz_capi_c_config_disposition`] writes through `out`.

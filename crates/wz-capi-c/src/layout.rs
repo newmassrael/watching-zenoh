@@ -160,19 +160,19 @@ fn layout_values() -> Vec<usize> {
 /// Takes no pointers; the returned pointer is `'static` and must not be freed.
 #[no_mangle]
 pub unsafe extern "C" fn wz_capi_c_layout_name(index: usize) -> *const std::ffi::c_char {
-    static NUL_TERMINATED: wz_host_sync::OnceLock<Vec<std::ffi::CString>> =
+    static NUL_TERMINATED: wz_host_sync::OnceLock<Vec<Option<std::ffi::CString>>> =
         wz_host_sync::OnceLock::new();
     let table = NUL_TERMINATED.get_or_init(|| {
         layout_names()
             .into_iter()
             // The names are ASCII literals in `crate::abi` and hold no NUL; one that did would
             // read as an empty name at its own index rather than move the names after it.
-            .map(|name| std::ffi::CString::new(name).unwrap_or_default())
+            .map(|name| std::ffi::CString::new(name).ok())
             .collect()
     });
-    table
-        .get(index)
-        .map_or(std::ptr::null(), |name| name.as_ptr())
+    table.get(index).map_or(std::ptr::null(), |name| {
+        name.as_deref().unwrap_or(c"").as_ptr()
+    })
 }
 
 /// Report this build's footprints — the drop-in's half of the layout gate.
