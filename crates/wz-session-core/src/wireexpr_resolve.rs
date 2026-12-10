@@ -928,7 +928,16 @@ pub fn resolve_ext_parts_in<P: Storage, O: Storage>(
 /// literal past the bound is refused ([`KeyexprPastBound`]), and a growable
 /// string on the growable one, where nothing is refused and composing one
 /// allocates, as `resolve_wireexpr_in` always does.
+#[cfg(not(feature = "session-fixed-storage"))]
 pub type KeyexprBuf = crate::bounded::BoundedString<{ crate::caps::MAX_KEYEXPR_BYTES }>;
+
+/// Where a keyexpr is composed when it cannot be lent, in a build whose session's storage is
+/// fixed at its open (`session-fixed-storage`): a fixed buffer of
+/// [`MAX_KEYEXPR_BYTES`](crate::caps::MAX_KEYEXPR_BYTES) whatever the bounded backing, as a
+/// [`KeyexprRow`] is, so composing one takes nothing of the heap and a literal past the bound,
+/// which such a build's tables refuse to hold, is refused here too ([`KeyexprPastBound`]).
+#[cfg(feature = "session-fixed-storage")]
+pub type KeyexprBuf = KeyexprRow;
 
 /// The keyexpr a wireexpr names is longer than [`KeyexprBuf`] holds, on a build
 /// whose bounded backing is fixed. Never answered on the growable backing.
@@ -2220,6 +2229,31 @@ mod bounded_space_tests {
                 Ok(None)
             );
         }
+    }
+
+    /// In a build whose session's storage is fixed at its open, a keyexpr is composed in a fixed
+    /// buffer: the bound lies in the buffer itself, so composing takes nothing of the heap, and a
+    /// key past it is refused. Turned red by a composing buffer of the growable policy in such a
+    /// build, which holds a pointer to the heap and composes the long key.
+    #[cfg(feature = "session-fixed-storage")]
+    #[test]
+    fn a_fixed_storage_build_composes_a_key_in_a_fixed_buffer() {
+        assert!(core::mem::size_of::<KeyexprBuf>() >= caps::MAX_KEYEXPR_BYTES);
+        let (peer, ours) = (table_of("peers/space/temp"), table_of("ours/space/temp"));
+        let own = MappingSpaces::from(&ours).peer();
+        let spaces = MappingSpaces::from(&peer).with_own_space(&own);
+        let long = [b'a'; caps::MAX_KEYEXPR_BYTES];
+        let long = core::str::from_utf8(&long).expect("ascii");
+        let mut out = KeyexprBuf::new();
+        assert_eq!(
+            resolve_plain_parts(true, 7, Some(long), spaces, &mut out),
+            Err(KeyexprPastBound)
+        );
+        let mut out = KeyexprBuf::new();
+        assert_eq!(
+            resolve_plain_parts(true, 7, Some("/in"), spaces, &mut out),
+            Ok(Some("peers/space/temp/in"))
+        );
     }
 
     /// A key longer than a fixed buffer is refused, not cut, on every arm and whether the caller

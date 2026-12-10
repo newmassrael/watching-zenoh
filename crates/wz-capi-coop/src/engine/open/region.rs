@@ -65,6 +65,23 @@ impl SessionRows {
     }
 }
 
+/// The layout of the block an open takes for its session's image with an arena of `reserved` bytes
+/// after its rows, as [`lend_session`] takes it (`crate::image::take_with_arena`): one function of
+/// the engine's types and the region's bytes, so a build that lays its images out when it is
+/// compiled sizes each block by the very layout the open asks for.
+pub(in crate::engine) const fn image_block_layout<
+    L: CoopLinks + 'static,
+    C: ClockSource + Clone + 'static,
+    Abi: EngineCallbacks,
+>(
+    reserved: usize,
+) -> Option<core::alloc::Layout> {
+    crate::image::block_layout::<StateLayout<FaceRec<C, L, Abi>, Abi>, Session<L, C, Abi>>(
+        app_row_bytes::<Abi>(),
+        reserved,
+    )
+}
+
 /// Lay out the plan of the session opened with `config` from `from` (`OpenFrom::plan`), then
 /// reserve its arena in `memory`, after the session's state and the place of its engine in the
 /// session's image, and lend from it every table of the session. One lender lends each layer its
@@ -98,6 +115,8 @@ pub(in crate::engine) fn lend_session<
     #[cfg(any(feature = "runtime-plan", test))]
     let mut laid_out = core::mem::MaybeUninit::uninit();
     let plan = from.plan(
+        #[cfg(any(feature = "runtime-plan", test))]
+        crate::arena::PlanShape::of(config).over::<L>(),
         #[cfg(any(feature = "runtime-plan", test))]
         config,
         #[cfg(any(feature = "runtime-plan", test))]

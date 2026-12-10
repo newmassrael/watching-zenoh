@@ -11191,16 +11191,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// (`Self::tell_owed_on`). A place another send holds is waited for where `wait` says so, and
     /// otherwise left to that send, which writes the face what it is owed before its own leg
     /// (`Self::write_leg_on`): what the read of a face does, looking again at its next turn, so no
-    /// read waits on a send. How the place was found: lent and written, holding no link, or held
-    /// and left.
+    /// read waits on a send. A face another send's wait for its room stands on is passed over, as a
+    /// leg passes it (`Self::passes_over`): the room the link makes is that send's, and the face's
+    /// read, made due when it was left owing, writes it after. How the place was found: lent and
+    /// written, holding no link, or held and left.
     #[cfg(wz_plans)]
     #[inline(never)]
     fn write_told_of(&self, at: usize, wait: bool) -> Lend<()> {
         let Some(face) = self.direct.get(at) else {
             return Lend::Empty;
         };
-        let step =
-            OnThisThread(|actions: &LinkHandle<C, SinkOf<L>>| self.tell_owed_on(at, actions));
+        let step = OnThisThread(|actions: &LinkHandle<C, SinkOf<L>>| {
+            self.passes_over(at, None, || false) || self.tell_owed_on(at, actions)
+        });
         if wait {
             return match face.lend_actions(move |actions| OnThisThread(step.get()(actions))) {
                 Some(_) => Lend::Lent(()),

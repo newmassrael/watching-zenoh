@@ -19,7 +19,8 @@
 
 //! The admin space a router answers, byte for byte: every document under `@/<zid>/router/**` a
 //! router holding one client answers its own query with, as (key, encoding, payload), against the
-//! fixed bytes of `admin_bytes.expected`. The bytes are the reference, never another engine's
+//! fixed bytes of `admin_bytes.expected`, with the values a feature of the build decides stated
+//! (`expected`). The bytes are the reference, never another engine's
 //! answer: each engine is judged against them alone, the cooperative engine's router here in the
 //! simulated world (`crate::api::sim_world`), and the tokio engine's over the host's loopback
 //! (`admin_bytes_host`), so either half goes with its engine and the reference stays.
@@ -34,8 +35,29 @@ use super::*;
 pub(super) const ROUTER: &str = "a1b2c3d4e5f60718";
 /// The client's id.
 pub(super) const CLIENT: &str = "f1e2d3c4b5a69788";
-/// The bytes a router answers, its locators and the crate's version named.
-pub(super) const EXPECTED: &str = include_str!("admin_bytes.expected");
+/// The bytes a router answers, its locators and the crate's version named, and the two values a
+/// feature of the build decides left as `<shm>` and `<queryable rows>` for `expected` to state.
+const EXPECTED: &str = include_str!("admin_bytes.expected");
+/// The queryables a router of every build holds here: its runtime's admin space and the client's.
+const QUERYABLES: usize = 2;
+/// The queryables the router's session adds of its own admin space where the build has it
+/// (`api::admin::init`, under `unstable`): its space and the advanced publisher's beside it.
+const OWN_ADMIN_QUERYABLES: usize = if cfg!(feature = "unstable") { 2 } else { 0 };
+
+/// The bytes this build's router answers: `EXPECTED` with the shared memory of the client's
+/// session, which both ends negotiate where the build carries `shared-memory`, and the router's
+/// queryable rows stated.
+pub(super) fn expected() -> String {
+    let shm = if cfg!(feature = "shared-memory") {
+        "true"
+    } else {
+        "false"
+    };
+    EXPECTED.replace("<shm>", shm).replace(
+        "<queryable rows>",
+        &(QUERYABLES + OWN_ADMIN_QUERYABLES).to_string(),
+    )
+}
 /// The legs of the client's three declarations in the router's space.
 pub(super) const DECLARED: [&str; 3] = [
     "subscriber/demo/admin/sub",
@@ -230,11 +252,32 @@ fn a_router_answers_its_admin_space_in_the_expected_bytes() {
          replies, then {ended}; {}):\n{text}",
         world.reading()
     );
-    if let Some(difference) = differs(&text, EXPECTED) {
+    let expected = expected();
+    if let Some(difference) = differs(&text, &expected) {
         panic!("the router answered other bytes than the expected.\n{difference}");
     }
     assert!(
-        differs(&text, &one_byte_changed(EXPECTED)).is_some(),
+        differs(&text, &one_byte_changed(&expected)).is_some(),
         "CONTROL: one byte of the expected changed is judged other bytes"
     );
+}
+
+/// The reference this build reads leaves no value a feature decides unstated, and states the
+/// shared memory the build negotiates. Turned red by a placeholder `expected` does not fill, or
+/// one it fills against the build's features.
+#[test]
+fn the_reference_states_each_value_a_feature_of_the_build_decides() {
+    let expected = expected();
+    assert!(!expected.contains("<shm>"), "the shared memory is stated");
+    assert!(
+        !expected.contains("<queryable rows>"),
+        "the queryable rows are stated"
+    );
+    let shm = format!("\"shm\":{}", cfg!(feature = "shared-memory"));
+    assert!(expected.contains(&shm), "{shm}");
+    let rows = format!(
+        "/router/zext/limits/queryable\tapplication/json\t{{\"limit\":null,\"rows\":{},",
+        QUERYABLES + OWN_ADMIN_QUERYABLES
+    );
+    assert!(expected.contains(&rows), "{rows}");
 }

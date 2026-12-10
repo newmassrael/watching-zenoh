@@ -68,7 +68,7 @@ fn link_scxml(name: &str) -> PathBuf {
 }
 
 fn emit_link_c11(scxml_name: &str) -> String {
-    wz_codegen_build::ensure_fixture("sce-codegen");
+    wz_codegen_build::ensure_fixture(wz_codegen_build::SCE_CODEGEN_FIXTURE);
     let codegen = wz_codegen_build::SceCodegen::find(&sce_workspace()).unwrap_or_else(|bin| {
         panic!(
             "sce-codegen is absent at {} although the sce-codegen fixture \

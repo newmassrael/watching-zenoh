@@ -260,7 +260,23 @@ before its stack saw it (it drops a frame it cannot read into a buffer and count
 failure before it reads its stack's counters, and the run stops the publisher on that line, so the
 stack's counters and the publisher's count cover the same samples. An unread layer is `?`.
 
-**The image's lines.** `MCU-SPEED BOOT` (arm, threading arm), `MCU-SPEED READY`, one `MCU-SPEED RESULT` line of
+**Where a figure goes.** A run with `-- --trace exec` has QEMU log every block each cell ran
+(`<stem>.qemu-trace`), and `python3 scripts/host-bench/mcu_profile.py read` gives the window's
+instructions per operation by owner (zenoh-pico, the kernel, the network stack, each wz crate, ...) and by
+function; `compare` sets arm W's beside arm P's. A run with `-- --trace alloc` logs the registers at
+each entry of the kernel heap's doors, and `mcu_profile.py allocs` gives each allocation with the
+program's step it was made in, the place it was asked from and its bytes. Logging slows the guest
+against the host's real time, so the gate refuses a traced run: it is read, never held. The pacer keeps
+the host's time, so a traced run is offered 20 samples a second unless it states a rate, and a traced
+cell whose guest's network refused a frame (its NET line's `processing_error`) is invalid and
+refused by the reader: its window would hold the stack's work over frames that never reached the
+session. The tool's
+header says what each figure is and is not.
+
+**The image's lines.** `MCU-SPEED BOOT` (arm, threading arm), `MCU-SPEED STAGE stage=open` after the open and
+`MCU-SPEED STAGE stage=declared` once the workload's entities are declared (the main thread's stack
+high-water mark, every thread's summed, and the kernel heap's bytes held and peak so far: read, not held),
+`MCU-SPEED READY`, one `MCU-SPEED RESULT` line of
 cycles (the counter's rate is on it), one `MCU-SPEED STACK` line per thread, `MCU-SPEED MEMORY`, then
 `MCU-SPEED DONE`, or `MCU-SPEED FAIL why=<reason>`. Nothing is printed while a span is measured. The host turns
 cycles into instructions and microseconds with the counter's rate and the -icount shift the run recorded.

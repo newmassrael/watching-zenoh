@@ -84,7 +84,7 @@ pub use pico_oracle::{
 };
 pub use plugin_version::{emit_plugin_long_version, PLUGIN_LONG_VERSION_ENV};
 pub use scratch::ScratchDir;
-pub use spawn::{judge, SceCodegen, SceResources, SpawnRefusal};
+pub use spawn::{judge, SceCodegen, SceResources, SpawnRefusal, SCE_CODEGEN_FIXTURE};
 pub use zenohd_oracle::{
     assert_zenohd_at_pin, zenohd_binary, zenohd_pin_in, zenohd_pin_verdict, zenohd_version_in,
     ZenohdPinVerdict, ZENOHD_BIN_ENV, ZENOHD_BUILD_SCRIPT, ZENOHD_FIXTURE,

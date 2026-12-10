@@ -200,6 +200,8 @@ impl<S: LinkstateStorage> Default for LinkstateIn<S> {
 // `Linkstate` is not a table of its value's layout (docs/adr/0180, D1):
 // a gate decides a group of its fields, which no table states, so every build reads and writes it by its printed body.
 
+// `Linkstate` by the size model (docs/adr/0203): printed: no table states it, since a gate decides a group of its fields, which no table states.
+
 #[allow(dead_code)]
 impl<S: LinkstateStorage> LinkstateIn<S> {
     /// Construct an instance with every field at its own type's

@@ -278,6 +278,8 @@ mod group;
 #[cfg(feature = "group")]
 use group::GroupFaces;
 #[cfg(feature = "group")]
+pub(crate) use group::GROUP_CHAINS;
+#[cfg(feature = "group")]
 use group::{GroupFace, GroupPut};
 
 mod deliveries;
@@ -350,7 +352,7 @@ mod registry;
 mod open;
 #[cfg(feature = "udp-listen")]
 use open::PortsLent;
-use open::{lend_session, LentBeside};
+use open::{image_block_layout, lend_session, LentBeside};
 // Which faces an entity's set of links reaches, and the slot each face is numbered by.
 mod link_sets;
 // A publish to all of its faces or none (`atomic-tx`).
@@ -2778,7 +2780,7 @@ pub(crate) struct Takes {
     /// The place, counted from one, of the face whose link a test has refuse the operation's own
     /// message at its write after the take, the face keeping its link (`Session::write_leg_on`,
     /// `Self::own_after_take`); zero for none.
-    #[cfg(any(wz_plans, wz_send_lock))]
+    #[cfg(any(wz_plans, all(wz_send_lock, feature = "query")))]
     pub(crate) refuse_own_at: core::sync::atomic::AtomicUsize,
     /// The records the read handed, by kind (`RecordKind`, at its place among the kinds), each
     /// through its kind's one entry (`direct`).
@@ -6522,6 +6524,11 @@ type LinkStage = ChosenStage<RouterLend<SessionReassembly, RouterPlace>, OwnStag
 #[cfg(not(feature = "reassembly-router"))]
 type LinkStage = OwnStage;
 
+/// The most chain buffers one link's stage claims of the session's pool at once, `None` where
+/// that grows: what the arena sums over the session's links (`crate::arena`'s pool of chains).
+pub(crate) const LINK_CHAINS: Option<usize> =
+    <LinkStage as wz_session_core::chain_staging::ChainClaims>::AT_ONCE;
+
 /// A hold of the session's send lock (`wz_send_lock`), let go of as it drops, its rank's mark
 /// after the lock: zenoh-pico's transmit lock of its transport
 /// (`vendor/zenoh-pico/include/zenoh-pico/transport/transport.h` @ `_z_mutex_t _mutex_tx;`), one
@@ -9023,7 +9030,7 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for GetSend<'_>
     // A leg the plan's write found on no link was decided on a link that ended before the write:
     // passed over where the session passes over a link that ends under its send, and the link's
     // refusal otherwise, as `face_took` reads a link that ends under the send itself.
-    #[cfg(any(wz_plans, wz_send_lock))]
+    #[cfg(any(wz_plans, all(wz_send_lock, feature = "query")))]
     fn told_no_link(&self, at: usize) {
         self.ended_now.set(self.passes_ended.get());
         <Self as SendTo<C, D>>::told(self, at, false);
@@ -9584,9 +9591,10 @@ pub(crate) struct OpenHolds<'h> {
     pub(crate) rooms: usize,
     /// The ABI's places.
     pub(crate) held: &'h HeldPlaces,
-    /// The place of the sockets of the session's lookup, where the config looks its node up and
-    /// the open lays its plan out from the config (`DialFrom::LookedUp`): laid after the ABI's
-    /// places, where they hold none for it.
+    /// The place of the sockets of the session's lookup, where its dial role's walk looks its node
+    /// up (`DialFrom::LookedUp`): the config's own where the open lays its plan out from it, the
+    /// ABI's held one where a region's shape looks up, laid after the ABI's places; none for a
+    /// session that dials the endpoints its config lists.
     #[cfg(feature = "lookup-walk")]
     pub(crate) lookup: Option<core::alloc::Layout>,
     /// The span the session's runtime is placed in, where the arena holds it: a session whose
@@ -13709,7 +13717,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let holds = Self::open_holds(driver, &held, runtime);
         #[cfg(wz_on_use)]
         let holds = Self::open_holds(&held);
+        // The place of the lookup's sockets, where the shape's dial role's walk looks its node up.
+        #[cfg(feature = "lookup-walk")]
+        let holds = OpenHolds {
+            lookup: held.lookup_of(rows.shape()),
+            ..holds
+        };
         OpenRegion::laid(rows, &holds)
+    }
+
+    /// The layout of the block an open of this engine by `region` takes for its session's image: the
+    /// image, the rows the build sizes beside its state and the arena the region reserves, as the
+    /// open asks its memory for them. `None` past the address space. A `const fn`, so a build that
+    /// lays its images out in its static storage (`crate::arena::StaticBlocks`) sizes each block
+    /// by the layout the open asks for, when it is compiled. Where the tables take their memory at
+    /// their first row the image is its head alone.
+    pub const fn image_block_layout(region: &ShapeRegion) -> Option<core::alloc::Layout> {
+        match region.reserved_bytes() {
+            Some(reserved) => image_block_layout::<L, C, Abi>(reserved),
+            None => None,
+        }
     }
 
     /// The regions an open of this engine by them lays out no row for ([`OpenRegions`]): one for
@@ -13778,8 +13805,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             group_row: Self::GROUP_ROW_BYTES,
             #[cfg(wz_face_spans)]
             face_row: Self::FACE_ROW_BYTES,
-            // A region's places are its held places alone: the config's are laid by an open that
-            // lays its plan out from the config (`Self::from_config`).
+            // The lookup's place is a region's where its shape looks up (`Self::open_region_over`),
+            // and the config's where the open lays its plan out from it (`Self::from_config`).
             #[cfg(feature = "lookup-walk")]
             lookup: None,
         }
@@ -14061,9 +14088,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // the allocator where the tables take their memory on use.
         let tables = RuntimeTables;
         let from = match plan {
-            // The first region that admits the config, the regions asked once here.
+            // The first region that admits the config, the regions asked once here, its shape
+            // read over the links it opens on: a stack of datagrams alone opens no stream its
+            // config names.
             PlanFrom::Regions(regions) => Self::by_region(
-                regions.admitted(&config)?,
+                regions.region_of(
+                    crate::arena::PlanShape::of(&config).over::<L>(),
+                    &config.limits,
+                )?,
                 #[cfg(not(wz_on_use))]
                 &links,
             ),
@@ -17977,6 +18009,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let fresh = Passes {
                 wait: &own,
                 first: None,
+                sender: None,
             };
             #[cfg(wz_send_lock)]
             let passes = ran.unwrap_or(fresh);
@@ -18133,12 +18166,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut no_room = DroppedOn::none(0);
         // Marked as a publish's holder of the lock, as the take's put is while it holds it.
         let publishing = SendingOn::enter(&self.sending_on, Holder::Publish);
+        let sender = self.chain_sender();
         let fan = Fan {
             how: FaceSend::Probe,
             droppable,
             again: None,
             no_room: Some(&mut no_room),
-            sender: self.chain_sender(),
+            sender,
             wait: Some(&wait),
         };
         let out = self.legs_after_take(leg, fan, reached, Some(last));
@@ -18152,6 +18186,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let first = Passes {
             wait: &wait,
             first: Some((out, no_room)),
+            sender: Some(sender),
         };
         Some(self.on_faces(
             droppable,
@@ -19130,6 +19165,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Passes {
             wait,
             first: first_pass,
+            sender,
         } = passes;
         let droppable = wait.droppable();
         // A put whose first pass was made before this take (`Self::send_prepared`) goes on from
@@ -19142,7 +19178,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let mut first = first;
         let mut outcome = first_pass.as_ref().map_or(Ok(0), |(out, _)| *out);
-        let sender = self.chain_sender();
+        let sender = sender.unwrap_or_else(|| self.chain_sender());
         self.until_room(
             0,
             wait,
@@ -19443,8 +19479,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// want of room is the message's expiry. Each face is told what came of it (`SendTo::told`), a
     /// face whose place holds no link by now as one whose link ended before the write
     /// (`SendTo::told_no_link`). The session's reader, which waits for no room, tells a face that
-    /// had none that its link did not take the message.
-    #[cfg(wz_send_lock)]
+    /// had none that its link did not take the message. A get's request is the one such message,
+    /// so a build that asks no query has none.
+    #[cfg(all(wz_send_lock, feature = "query"))]
     #[inline(never)]
     fn own_after_take(&self, own: &dyn SendTo<C, SinkOf<L>>, to: &DroppedOn) {
         use wz_session_core::session_actions::RoomAsk;
