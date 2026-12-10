@@ -2906,8 +2906,46 @@ pub type OwingWaits = BoundedVec<
 /// handed the table.
 pub trait FacePlaces<F: FaceRecord<N>, N: CountKind = OneTask> {
     /// Whether the table holds faces beside the dial role's. One that does not holds that face
-    /// alone, so every face it is asked of is read in that role (`LinkSupervisor::read_face`).
+    /// alone; what differs by it is said by the provided methods below, each known when compiled.
     const TAKES: bool;
+
+    /// The role the face at place `at` is read in: the dial role's at the first place and at
+    /// every place of a table that takes no face beside it, taken at the others. A build that
+    /// opens no port reads every face in the dial role's (`LinkSupervisor::read_face`).
+    #[inline(always)]
+    fn role_at(at: usize) -> LinkRole {
+        if cfg!(feature = "listen") && Self::TAKES && at != 0 {
+            LinkRole::Taken
+        } else {
+            LinkRole::Dial
+        }
+    }
+
+    /// A role read out of line, as the table knows it when compiled: a table of the dial role's
+    /// face alone holds no other role.
+    #[inline(always)]
+    fn known_role(role: LinkRole) -> LinkRole {
+        if Self::TAKES {
+            role
+        } else {
+            LinkRole::Dial
+        }
+    }
+
+    /// Whether another face of the table can hold the node a face reached: never in a table of
+    /// the dial role's face alone.
+    #[inline(always)]
+    fn shares_nodes() -> bool {
+        Self::TAKES
+    }
+
+    /// Whether ending the faces tells each peer apart and drains the closes side by side
+    /// (`LinkSupervisor::end_faces`): never in a table of one face, whose link's own end tells
+    /// its peer and drains the close, nor where the peers are not to be told.
+    #[inline(always)]
+    fn closes_side_by_side(tells_peers: bool) -> bool {
+        Self::TAKES && tells_peers
+    }
 
     /// The stack's dial each place's row of the dials holds while the face at it dials
     /// ([`SessionLinks::Dial`]).
@@ -4268,15 +4306,7 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
         dialled: &mut Option<DialEndpoint>,
         texts: &EndpointTexts<Q>,
     ) -> FaceRead {
-        // A session that takes no face besides its dial has the dial role alone.
-        #[cfg(feature = "listen")]
-        let role = if at == 0 || !P::TAKES {
-            LinkRole::Dial
-        } else {
-            LinkRole::Taken
-        };
-        #[cfg(not(feature = "listen"))]
-        let role = LinkRole::Dial;
+        let role = P::role_at(at);
         // The faces apart from the links, so that a refused dial can begin its next address on
         // the links while its face is held.
         self.moved();
@@ -4386,7 +4416,7 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
         read: LinkRead,
     ) -> LinkInput {
         let LinkRead { input, over } = read;
-        if !P::TAKES {
+        if !P::shares_nodes() {
             return input;
         }
         let own = faces.face(at).and_then(|face| face.link().wire());
@@ -4561,11 +4591,7 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
         input: LinkInput,
         over: bool,
     ) -> LinkInput {
-        let role = if at == 0 || !P::TAKES {
-            LinkRole::Dial
-        } else {
-            LinkRole::Taken
-        };
+        let role = P::role_at(at);
         self.read_node(faces, at, id, role, phase, LinkRead { input, over })
     }
 
@@ -4980,13 +5006,13 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
             if let Some(life) = face.life_mut(face_row) {
                 let _ = life.input(LinkInput::Close, 0);
             }
-            if P::TAKES && tells_peers {
+            if P::closes_side_by_side(tells_peers) {
                 if let Some(wire) = face.link().wire() {
                     wire.tell_close();
                 }
             }
         }
-        if P::TAKES && tells_peers {
+        if P::closes_side_by_side(tells_peers) {
             Self::drain_closes(faces, drain);
         }
         for (_, place) in faces.placed_mut() {

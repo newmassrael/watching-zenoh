@@ -11,7 +11,7 @@ Read at `f4a5cf0e13` on 2026-12-10, zenoh-pico `6a881c21dad1`.
 
 The image: wz 579,008 B against zenoh-pico 302,040 B (1.92); at 1.0 wz is 302,040 B, 276,968 B less.
 
-Over zenoh-pico in its losing cells: 335,743 B. The steps still to land that name this case estimate 36,660 to 61,057 B.
+Over zenoh-pico in its losing cells: 335,743 B. The steps still to land that name this case estimate 36,710 to 61,137 B.
 
 | area | family | kind | wz | pico | ratio | over | steps |
 |---|---|---|---:|---:|---:|---:|---|
@@ -94,7 +94,7 @@ Read at `f4a5cf0e13` on 2026-12-10, zenoh-pico `6a881c21dad1`.
 
 The image: wz 206,611 B against zenoh-pico 172,021 B (1.20); at 1.0 wz is 172,021 B, 34,590 B less.
 
-Over zenoh-pico in its losing cells: 91,698 B. The steps still to land that name this case estimate 16,730 to 30,637 B.
+Over zenoh-pico in its losing cells: 91,698 B. The steps still to land that name this case estimate 16,780 to 30,717 B.
 
 | area | family | kind | wz | pico | ratio | over | steps |
 |---|---|---|---:|---:|---:|---:|---|
@@ -167,7 +167,7 @@ Read at `f4a5cf0e13` on 2026-12-10, zenoh-pico `6a881c21dad1`.
 
 The image: wz 211,323 B against zenoh-pico 172,021 B (1.23); at 1.0 wz is 172,021 B, 39,302 B less.
 
-Over zenoh-pico in its losing cells: 98,226 B. The steps still to land that name this case estimate 16,480 to 30,187 B.
+Over zenoh-pico in its losing cells: 98,226 B. The steps still to land that name this case estimate 16,530 to 30,267 B.
 
 | area | family | kind | wz | pico | ratio | over | steps |
 |---|---|---|---:|---:|---:|---:|---|
@@ -240,7 +240,7 @@ Read at `f4a5cf0e13` on 2026-12-10, zenoh-pico `6a881c21dad1`.
 
 The image: wz 260,364 B against zenoh-pico 180,663 B (1.44); at 1.0 wz is 180,663 B, 79,701 B less.
 
-Over zenoh-pico in its losing cells: 132,707 B. The steps still to land that name this case estimate 18,380 to 35,447 B.
+Over zenoh-pico in its losing cells: 132,707 B. The steps still to land that name this case estimate 18,430 to 35,527 B.
 
 | area | family | kind | wz | pico | ratio | over | steps |
 |---|---|---|---:|---:|---:|---:|---|
@@ -372,7 +372,7 @@ Over zenoh-pico in its losing cells: 132,707 B. The steps still to land that nam
 | edge-DR4: the write family | not-started | doors | * | 730 to 1,020 | - | [docs/design/edge-parity-2.md 5](../design/edge-parity-2.md) | edge |
 | edge-DS1: the kept sample | not-started | doors | pico-client-coop-nostd, pico-client-coop-nostd-on-use | 700 to 840 | - | [docs/design/edge-parity-2.md 5](../design/edge-parity-2.md) | edge |
 | edge-LK1: the open from its plan | not-started | links, open-close | * | 1,950 to 2,150 | - | [docs/design/edge-parity-2.md 5](../design/edge-parity-2.md) | edge |
-| edge-LK3: the stream carriage's read | not-started | links, read-turn | * | - | - | [steps/stream-read.md 2](steps/stream-read.md) | sessionsback |
+| edge-LK3: the stream carriage's read | not-started | links, read-turn | * | 50 to 80 | - | [steps/stream-read.md 4](steps/stream-read.md) | sessionsback |
 | edge-SW1: the hello doors as rows | not-started | scouting | pico-api-coop-nostd, pico-peer-coop | 100 to 300 | - | [docs/design/edge-parity-2.md 5](../design/edge-parity-2.md) | edge |
 | edge-SW2: the scout door and the lookup over one delivery | not-started | scouting, interfaces | pico-api-coop-nostd, pico-peer-coop | 2,500 to 2,800 | - | [docs/design/edge-parity-2.md 5](../design/edge-parity-2.md) | edge |
 | get-G1b: a get's seven columns one record of each leg's outcome | not-started | query | pico-api-coop-nostd | 400 to 900 | - | [steps/get-one-life.md 7](steps/get-one-life.md) | size |
