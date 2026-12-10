@@ -1663,7 +1663,7 @@ mod tests {
         assert_eq!(bad, 0, "{}", lines.join("\n"));
         assert_eq!(
             lines.last().map(String::as_str),
-            Some("  51/51 arm(s) behaved as claimed")
+            Some("  53/53 arm(s) behaved as claimed")
         );
         assert_eq!(lines[0], "  ok   combined cache: expected COMBINED");
         assert_eq!(lines[4], "  ok   save by reference pairs: expected clean");
