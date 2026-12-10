@@ -1025,6 +1025,18 @@ impl z_loaned_keyexpr_t {
         }
     }
 
+    /// A loaned keyexpr that ALIASES `text`, as a view's loan does ([`z_view_keyexpr_t::alias`]):
+    /// how a subscriber's sample lends the key the session holds for the length of its
+    /// callback. `text` must outlive every use of the value.
+    #[inline]
+    pub(crate) fn alias(text: &str) -> Self {
+        let view = z_view_keyexpr_t::alias(text);
+        Self {
+            handle: view.handle,
+            _pad: view._pad,
+        }
+    }
+
     /// Borrow the `KeyexprState` behind `handle` — its lifetime is the caller's
     /// obligation. This is how a `SampleMarshal` publishes the keyexpr it owns.
     #[inline]

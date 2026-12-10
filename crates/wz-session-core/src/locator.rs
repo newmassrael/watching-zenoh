@@ -89,7 +89,6 @@
 
 use alloc::boxed::Box;
 use alloc::string::{String, ToString};
-use alloc::vec::Vec;
 use core::net::SocketAddr;
 use core::str::FromStr;
 
@@ -1279,24 +1278,27 @@ impl QuicStreams {
     /// (`io/zenoh-link-commons/src/quic/unicast.rs` @
     /// `fn compute_alpn_protocols(ms_conf: &MultiStreamConfig, mr_conf: &MixedRelConfig) -> Vec<Vec<u8>> {`).
     /// Never empty: each of the nine settings leaves at least one protocol.
-    pub fn offer(self) -> Vec<QuicAlpn> {
-        use QuicStreamChoice::{Auto, Disabled, Enabled};
-        let (ms, mr) = (self.multistream, self.mixed_rel);
-        let mut offer = Vec::new();
-        if ms != Disabled && mr != Disabled {
-            offer.push(QuicAlpn::MultiStreamMixedRel);
-        }
-        if matches!(ms, Enabled | Auto) && mr != Enabled {
-            offer.push(QuicAlpn::MultiStream);
-        }
-        if ms != Enabled && matches!(mr, Enabled | Auto) {
-            offer.push(QuicAlpn::MixedRel);
-        }
-        if ms != Enabled && mr != Enabled {
-            offer.push(QuicAlpn::SingleStream);
-            offer.push(QuicAlpn::Legacy);
+    pub fn offer(self) -> QuicOffer {
+        let mut offer = QuicOffer::new();
+        for protocol in QuicAlpn::ALL {
+            if self.offers(protocol) {
+                // Each protocol at most once, and the list holds every one.
+                let _ = offer.push(protocol);
+            }
         }
         offer
+    }
+
+    /// Whether these settings offer `protocol`: upstream's rule for it.
+    fn offers(self, protocol: QuicAlpn) -> bool {
+        use QuicStreamChoice::{Auto, Disabled, Enabled};
+        let (ms, mr) = (self.multistream, self.mixed_rel);
+        match protocol {
+            QuicAlpn::MultiStreamMixedRel => ms != Disabled && mr != Disabled,
+            QuicAlpn::MultiStream => matches!(ms, Enabled | Auto) && mr != Enabled,
+            QuicAlpn::MixedRel => ms != Enabled && matches!(mr, Enabled | Auto),
+            QuicAlpn::SingleStream | QuicAlpn::Legacy => ms != Enabled && mr != Enabled,
+        }
     }
 }
 
@@ -1340,10 +1342,14 @@ impl QuicCarriage {
     /// legacy protocol alone for datagrams, as upstream's link of datagrams offers it
     /// (`io/zenoh-link-commons/src/quic/unicast.rs` @
     /// `client_crypto.client_config.alpn_protocols = vec![PROTOCOL_LEGACY.into()];`).
-    pub fn offer(self) -> Vec<QuicAlpn> {
+    pub fn offer(self) -> QuicOffer {
         match self {
             QuicCarriage::Streams(streams) => streams.offer(),
-            QuicCarriage::Datagrams => alloc::vec![QuicAlpn::Legacy],
+            QuicCarriage::Datagrams => {
+                let mut offer = QuicOffer::new();
+                let _ = offer.push(QuicAlpn::Legacy);
+                offer
+            }
         }
     }
 
@@ -1366,6 +1372,10 @@ impl From<QuicStreams> for QuicCarriage {
         QuicCarriage::Streams(streams)
     }
 }
+
+/// The protocols a QUIC link offers by ALPN, in order of preference: each protocol at most
+/// once, so a list of every one holds any offer without growing.
+pub type QuicOffer = heapless::Vec<QuicAlpn, { QuicAlpn::ALL.len() }>;
 
 /// The application protocols a streamed QUIC link negotiates by ALPN
 /// (`io/zenoh-link-commons/src/quic/utils.rs` @ `pub const PROTOCOL_LEGACY: &[u8] = b"hq-29";`
@@ -2176,6 +2186,7 @@ fn classify_named_ip(locator: &str) -> Option<(Proto, String, u16, &str, &str)> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::vec::Vec;
 
     /// R311y474 — the serial RENDERER and PARSER must be exact inverses, for BOTH
     /// address forms of the grammar. This is the pin that keeps the two adjacent

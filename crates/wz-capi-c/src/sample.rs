@@ -31,7 +31,7 @@ use crate::abi::{
     z_loaned_bytes_t, z_loaned_encoding_t, z_loaned_keyexpr_t, z_loaned_sample_t, z_sample_kind_t,
     z_view_string_t, Z_SAMPLE_KIND_DELETE, Z_SAMPLE_KIND_PUT,
 };
-use crate::bytes::{BytesState, Payload};
+use crate::bytes::{BytesState, LentBytes, Payload};
 use crate::encoding::EncodingState;
 use crate::ffi::guard_val;
 use crate::keyexpr::KeyexprState;
@@ -58,12 +58,8 @@ pub(crate) fn sample_kind_of(kind: SampleKind) -> z_sample_kind_t {
 /// [`ReplyMeta`](wz_session_core::query_sink::ReplyMeta) exists because the
 /// alternative was one flush arm per field COMBINATION.
 ///
-/// [`Self::from_record`] is the other half of the argument, and the more important
-/// one. Three of this crate's four marshal sites copy their fields out of a
-/// [`SampleRef`], and before this round each named the fields itself — so a
-/// field added to the record was carried at whichever sites its author edited.
-/// That is the y563 "one witness, two folds" shape; reading the record in ONE
-/// place makes the next field's fan-out a single edit.
+/// A subscriber's sample is read out of its [`SampleRef`] in one place,
+/// [`SampleMarshal::reload`], so a field added to the record is carried by one edit.
 #[derive(Default)]
 pub(crate) struct SampleMeta {
     attachment: Option<Vec<u8>>,
@@ -88,20 +84,6 @@ pub(crate) struct SampleMeta {
 }
 
 impl SampleMeta {
-    /// Every optional field a [`SampleRef`] carries, read in one place.
-    pub(crate) fn from_record(sample: &SampleRef<'_>) -> Self {
-        Self {
-            attachment: sample.attachment.map(<[u8]>::to_vec),
-            timestamp: sample
-                .timestamp
-                .map(|(time, zid)| crate::timestamp::z_timestamp_t::from_parts(time, zid)),
-            source_info: sample.source_info.cloned(),
-            encoding: sample.encoding.map(EncodingHint::of),
-            qos: sample.qos,
-            reliability: Some(sample.reliability),
-        }
-    }
-
     /// Override the attachment — for a marshal built from a view whose payload
     /// split differs (a reply's Err arm).
     #[must_use]
@@ -238,8 +220,12 @@ impl SampleMarshal {
     /// the marshal sits at its FINAL address.
     pub(crate) fn bind(&mut self) {
         self.me = self as *const SampleMarshal as usize;
-        self.loaned_keyexpr =
-            z_loaned_keyexpr_t::from_handle(&self.keyexpr as *const KeyexprState as *mut c_void);
+        // A key lent for the callback is a view of the session's text, not this marshal's field.
+        if !crate::abi::is_view_alias_handle(self.loaned_keyexpr.handle) {
+            self.loaned_keyexpr = z_loaned_keyexpr_t::from_handle(
+                &self.keyexpr as *const KeyexprState as *mut c_void,
+            );
+        }
         self.loaned_payload =
             z_loaned_bytes_t::from_handle(&self.payload as *const BytesState as *mut c_void);
         self.loaned_attachment = match self.attachment.as_ref() {
@@ -262,24 +248,36 @@ impl SampleMarshal {
         self as *const SampleMarshal as *const z_loaned_sample_t
     }
 
-    /// Make this marshal the copy of `view`, in place: every field [`Self::new`] and
-    /// [`SampleMeta::from_record`] would set, assigned over the previous sample's, with the
-    /// keyexpr's text and the payload's boundary list reusing their storage, and the
-    /// cached views bound again. The marshal must already sit at its final address (it
-    /// was bound once), which is what a kept, boxed one does.
+    /// A marshal of no sample, which [`Self::reload`] fills: it holds nothing of its own, so it
+    /// is made without asking the heap for room.
+    fn empty() -> Self {
+        Self::new(
+            String::new(),
+            Payload::Owned(Vec::new()),
+            Z_SAMPLE_KIND_PUT,
+            SampleMeta::default(),
+        )
+    }
+
+    /// Make this marshal `view`, in place, for the length of one callback: every field
+    /// [`Self::new`] would set, assigned over the previous
+    /// sample's, with the key, the payload and the attachment LENT where the session holds
+    /// them, not copied: a second reference to the storage the session received the payload
+    /// in when it has one, its bytes in place otherwise. A holder that keeps the sample past
+    /// the call copies them then ([`Self::deep_copy`]). The marshal must already sit at its
+    /// final address (it was bound once), which is what a kept, boxed one does.
     ///
     /// What a subscriber's callback does for every message is this and not a build and a
     /// drop of a whole marshal.
-    fn reload(&mut self, view: &SampleRef<'_>) {
+    ///
+    /// # Safety
+    /// [`Self::release`] runs before `view`'s borrow ends: until then the marshal reads it.
+    unsafe fn reload(&mut self, view: &SampleRef<'_>) {
+        self.loaned_keyexpr = z_loaned_keyexpr_t::alias(view.keyexpr);
         // The stream's common case, a plain Put after a plain Put, asks the view ONE question
         // and not six: everything it varies in comes back together.
         if self.plain {
             if let Some(facts) = view.plain_facts() {
-                if !facts.key_unchanged {
-                    self.keyexpr.keyexpr.clear();
-                    self.keyexpr.keyexpr.push_str(view.keyexpr);
-                    self.keyexpr.mapping = None;
-                }
                 let payload = Payload::Shared(facts.payload);
                 match facts.single_run_len {
                     Some(len) => self.payload.reset_single(payload, len),
@@ -290,13 +288,8 @@ impl SampleMarshal {
                 return;
             }
         }
-        // The text of the last key stays when the caller says this sample's is the same.
-        if !view.key_unchanged {
-            self.keyexpr.keyexpr.clear();
-            self.keyexpr.keyexpr.push_str(view.keyexpr);
-            self.keyexpr.mapping = None;
-        }
-        self.payload.reset(payload_of(view));
+        // SAFETY: this function's contract: the marshal lets the payload go before the borrow ends.
+        self.payload.reset(unsafe { lent_payload_of(view) });
         // A plain Put after a plain Put differs from it in the QoS and the reliability and in
         // nothing else: the other fields are already what the general path below would write.
         if view.plain && self.plain {
@@ -313,8 +306,15 @@ impl SampleMarshal {
         let mut rebind = false;
         match view.attachment {
             Some(bytes) => {
-                self.attachment = Some(BytesState::whole(bytes.to_vec()));
-                rebind = true;
+                // SAFETY: as the payload's above.
+                let lent = Payload::Lent(unsafe { LentBytes::of(bytes) });
+                match self.attachment.as_mut() {
+                    Some(state) => state.reset(lent),
+                    None => {
+                        self.attachment = Some(BytesState::of(lent));
+                        rebind = true;
+                    }
+                }
             }
             None => rebind |= self.attachment.take().is_some(),
         }
@@ -344,14 +344,32 @@ impl SampleMarshal {
             self.bind();
         }
     }
+
+    /// Let go of what [`Self::reload`] lent, when the callback returns: the payload's frame goes
+    /// back to its pool then and not when the next sample arrives (a frame buffer that comes
+    /// back only when the last reference drops would otherwise stay out of it for as long as
+    /// the subscription is quiet), and nothing of the session's is read after its borrow ends.
+    fn release(&mut self) {
+        self.payload.release();
+        if let Some(attachment) = self.attachment.as_mut() {
+            attachment.release();
+        }
+        if crate::abi::is_view_alias_handle(self.loaned_keyexpr.handle) {
+            self.loaned_keyexpr = z_loaned_keyexpr_t::null_value();
+        }
+    }
 }
 
-/// The payload a marshal holds for `view`: a second reference to the storage the session
-/// delivered it in when the view has one, a copy of the bytes when it has not.
-fn payload_of(view: &SampleRef<'_>) -> Payload {
+/// The payload a marshal holds for `view` for the length of its callback: a second reference to
+/// the storage the session delivered it in when the view has one, its bytes lent when it has not.
+///
+/// # Safety
+/// The holder lets the payload go before `view`'s borrow ends.
+unsafe fn lent_payload_of(view: &SampleRef<'_>) -> Payload {
     match view.payload_shared_owned() {
         Some(shared) => Payload::Shared(shared),
-        None => Payload::Owned(view.payload.to_vec()),
+        // SAFETY: the caller's contract.
+        None => Payload::Lent(unsafe { LentBytes::of(view.payload) }),
     }
 }
 
@@ -372,33 +390,22 @@ impl MarshalCache {
         Self(None)
     }
 
-    /// [`with_marshalled`] over the kept marshal. The payload is let go when `body` returns,
-    /// so the frame it shares is not held until the next sample arrives (a frame buffer
-    /// that comes back to its pool only when the last reference drops would otherwise
-    /// stay out of it, for as long as the subscription is quiet).
+    /// [`with_marshalled`] over the kept marshal: `view` lent to `body`, and let go when it
+    /// returns ([`SampleMarshal::release`]).
     pub(crate) fn with_view<R>(
         &mut self,
         view: &SampleRef<'_>,
         body: impl FnOnce(*const z_loaned_sample_t) -> R,
     ) -> R {
-        let marshal = match self.0.as_mut() {
-            Some(kept) => {
-                kept.reload(view);
-                kept
-            }
-            None => {
-                let mut fresh = Box::new(SampleMarshal::new(
-                    view.keyexpr.to_owned(),
-                    payload_of(view),
-                    sample_kind_of(view.kind),
-                    SampleMeta::from_record(view),
-                ));
-                fresh.bind();
-                self.0.insert(fresh)
-            }
-        };
+        let marshal = self.0.get_or_insert_with(|| {
+            let mut fresh = Box::new(SampleMarshal::empty());
+            fresh.bind();
+            fresh
+        });
+        // SAFETY: released below, inside the borrow of `view`.
+        unsafe { marshal.reload(view) };
         let result = body(marshal.as_loaned());
-        marshal.payload.release();
+        marshal.release();
         result
     }
 }
@@ -742,25 +749,17 @@ pub(crate) fn with_marshalled<R>(
     view: &SampleRef<'_>,
     body: impl FnOnce(*const z_loaned_sample_t) -> R,
 ) -> R {
-    // R311y568 — every optional field the record carries, read in the ONE
-    // place that names them ([`SampleMeta::from_record`]). Before this
-    // round the three metadata fields were named here, and the encoding + QoS
-    // this round adds would have been a fourth and fifth transcription.
-    // R3052 -- a payload the session delivered where it received it stays there: the
-    // marshal holds a second reference to the frame, or to the chunk of shared memory
-    // a peer sent, for the length of the callback, and a C program that escapes the
-    // sample keeps it. Only a view with no shareable payload (a sample the C side
-    // built itself, a test's) is copied.
-    let mut marshal = SampleMarshal::new(
-        view.keyexpr.to_owned(),
-        payload_of(view),
-        sample_kind_of(view.kind),
-        SampleMeta::from_record(view),
-    );
-    // Bind AFTER the move out of `new` — the marshal is at its final address
+    // The marshal reads the record as the kept one does (`SampleMarshal::reload`): what the
+    // session holds is lent for the call, and a C program that escapes the sample copies it.
+    let mut marshal = SampleMarshal::empty();
+    // Bind AFTER the move out of `empty` — the marshal is at its final address
     // only here. See `SampleMarshal::bind`.
     marshal.bind();
-    body(marshal.as_loaned())
+    // SAFETY: released below, inside the borrow of `view`.
+    unsafe { marshal.reload(view) };
+    let result = body(marshal.as_loaned());
+    marshal.release();
+    result
 }
 
 #[cfg(test)]
@@ -1023,25 +1022,19 @@ mod tests {
         with_marshalled(&view, check);
     }
 
-    /// A sample whose caller says whether its key is the last one's. One that says it is names
-    /// a key no sample of the test has, so a kept marshal that read it anyway would read as
-    /// that key and not as the last one.
+    /// A sample whose caller says whether its key is the last one's.
     fn keyed(key: &'static str, unchanged: bool) -> SampleRef<'static> {
         SampleRef {
             key_unchanged: unchanged,
-            ..SampleRef::new(
-                if unchanged { "not/read" } else { key },
-                b"p",
-                SampleKind::Put,
-                Reliability::Reliable,
-            )
+            ..SampleRef::new(key, b"p", SampleKind::Put, Reliability::Reliable)
         }
     }
 
-    /// A kept marshal keeps the last key's text when the caller says the next sample has the
-    /// same one, and rewrites it when the caller does not, through every change of key.
+    /// A kept marshal lends each sample's own key, through every change of key and whatever the
+    /// caller says of it: a lent key costs no copy for the caller's word to spare. Turned red by
+    /// a marshal that keeps the last key's text when the caller says it is the same.
     #[test]
-    fn a_kept_marshal_leaves_the_key_alone_when_the_caller_says_it_is_the_same() {
+    fn a_kept_marshal_lends_each_samples_key_through_every_change() {
         let samples = [
             ("a", false),
             ("a", true),
@@ -1251,7 +1244,9 @@ mod tests {
                 // SAFETY: `loaned` is the kept marshal's borrowed view, live for this call.
                 let m = unsafe { marshal(loaned) }.expect("a live sample");
                 let want = &frame.as_slice()[range.0 as usize..range.1 as usize];
-                assert_eq!(m.keyexpr.keyexpr, key, "step {index}: its key");
+                // SAFETY: the marshal's own view, live for this call.
+                let lent = unsafe { crate::keyexpr::keyexpr_str(&m.loaned_keyexpr) };
+                assert_eq!(lent, Some(key), "step {index}: its key");
                 assert_eq!(&*m.payload.payload, want, "step {index}: its payload");
                 let bounds: &[usize] = m.payload.bounds.as_slice();
                 if want.is_empty() {
@@ -1322,15 +1317,24 @@ impl SampleMarshal {
     /// the new sample's accessors at the old marshal — a use-after-free the
     /// moment the callback returns. [`Self::bind`] re-aims them at the copy's
     /// own fields once it is at its final address.
-    pub(crate) fn deep_copy(&self) -> Self {
-        Self {
+    ///
+    /// What a callback's marshal lends (the key, the payload, the attachment) is copied here,
+    /// its room asked of the heap: `None` when the heap has none.
+    pub(crate) fn deep_copy(&self) -> Option<Self> {
+        // The key through the view the accessor hands out, which a callback's marshal lends and
+        // a built one aims at its own state; the state's text before the view is bound.
+        // SAFETY: the view is this marshal's, live while it is.
+        let key = unsafe { crate::keyexpr::keyexpr_str(&self.loaned_keyexpr) }
+            .unwrap_or(&self.keyexpr.keyexpr);
+        let attachment = match self.attachment.as_ref() {
+            Some(state) => Some(BytesState::of(state.payload.kept()?)),
+            None => None,
+        };
+        Some(Self {
             me: 0,
-            keyexpr: KeyexprState::new(self.keyexpr.keyexpr.clone()),
-            payload: BytesState::of(self.payload.payload.clone()),
-            attachment: self
-                .attachment
-                .as_ref()
-                .map(|state| BytesState::of(state.payload.clone())),
+            keyexpr: KeyexprState::new(wz_session_core::bounded::heap_text_copy(key)?),
+            payload: BytesState::of(self.payload.payload.kept()?),
+            attachment,
             kind: self.kind,
             // `Copy`, and owned by value — the deep copy carries the same
             // 24 bytes rather than a pointer into the source marshal, so a
@@ -1354,7 +1358,7 @@ impl SampleMarshal {
             loaned_payload: z_loaned_bytes_t::null_value(),
             loaned_attachment: z_loaned_bytes_t::null_value(),
             loaned_encoding: z_loaned_encoding_t::null_value(),
-        }
+        })
     }
 }
 
@@ -1368,7 +1372,10 @@ pub(crate) unsafe fn escape_sample(src: *const z_loaned_sample_t) -> crate::abi:
     let Some(m) = (unsafe { marshal(src) }) else {
         return std::ptr::null_mut();
     };
-    let mut boxed = Box::new(m.deep_copy());
+    let Some(copy) = m.deep_copy() else {
+        return std::ptr::null_mut();
+    };
+    let mut boxed = Box::new(copy);
     boxed.bind();
     Box::into_raw(boxed) as crate::abi::Handle
 }
@@ -1411,7 +1418,7 @@ impl EscapedSample {
     pub(crate) unsafe fn copy_of(src: *const z_loaned_sample_t) -> Option<Self> {
         // SAFETY: the caller's contract.
         let source = unsafe { marshal(src) }?;
-        let mut copy = Box::new(source.deep_copy());
+        let mut copy = Box::new(source.deep_copy()?);
         copy.bind();
         Some(Self(copy))
     }
@@ -1649,6 +1656,81 @@ mod owned_tests {
             z_sample_drop(&mut moved);
             assert!(!z_internal_sample_check(&moved._this));
             // Idempotent — the slot was nulled.
+            z_sample_drop(&mut moved);
+        }
+    }
+
+    /// A sample is lent to its callback: its key, payload and attachment are the bytes the session
+    /// holds, read in place, and the kept marshal holds none of them once the callback returns; a
+    /// clone taken inside the callback holds copies, which read the same after those bytes are
+    /// overwritten. Turned red by `reload` copying any of the three, by `release` leaving one
+    /// lent, or by `deep_copy` keeping a lent pointer instead of a copy.
+    #[test]
+    fn a_sample_is_lent_to_its_callback_and_a_clone_of_it_is_a_copy() {
+        let mut key = String::from("demo/lent");
+        let mut payload = b"BODY".to_vec();
+        let mut attachment = b"ATT".to_vec();
+        let mut owned = crate::abi::z_owned_sample_t::null_value();
+        let mut kept = MarshalCache::new();
+        {
+            let record = SampleRef {
+                attachment: Some(&attachment),
+                ..SampleRef::new(&key, &payload, SampleKind::Put, Reliability::Reliable)
+            };
+            kept.with_view(&record, |sample| {
+                // SAFETY: `sample` is the kept marshal's borrowed view, live for this call.
+                let m = unsafe { marshal(sample) }.expect("a live sample");
+                // SAFETY: the marshal's own view, live for this call.
+                let lent = unsafe { crate::keyexpr::keyexpr_str(&m.loaned_keyexpr) };
+                assert_eq!(lent.map(str::as_ptr), Some(key.as_ptr()), "the key is lent");
+                assert_eq!(
+                    m.payload.payload.as_ptr(),
+                    payload.as_ptr(),
+                    "the payload is lent"
+                );
+                assert_eq!(
+                    m.attachment.as_ref().map(|state| state.payload.as_ptr()),
+                    Some(attachment.as_ptr()),
+                    "the attachment is lent"
+                );
+                // SAFETY: `sample` is live for this call and `owned` is writable.
+                unsafe { z_sample_clone(&mut owned, sample) };
+            });
+        }
+        let m = kept.0.as_ref().expect("a kept marshal");
+        assert!(
+            m.loaned_keyexpr.handle.is_null(),
+            "no key is lent past the call"
+        );
+        assert!(
+            m.payload.payload.is_empty(),
+            "no payload is lent past the call"
+        );
+        assert!(
+            m.attachment
+                .as_ref()
+                .is_none_or(|state| state.payload.is_empty()),
+            "no attachment is lent past the call"
+        );
+        key.replace_range(.., "xxxx/xxxx");
+        payload.fill(b'x');
+        attachment.fill(b'x');
+        // SAFETY: `owned` is a live heap marshal, independent of the bytes above.
+        unsafe {
+            let loaned = z_sample_loan(&owned);
+            assert_eq!(
+                crate::keyexpr::keyexpr_str(z_sample_keyexpr(loaned)),
+                Some("demo/lent")
+            );
+            assert_eq!(
+                crate::bytes::bytes_slice(z_sample_payload(loaned)),
+                Some(&b"BODY"[..])
+            );
+            assert_eq!(
+                crate::bytes::bytes_slice(z_sample_attachment(loaned)),
+                Some(&b"ATT"[..])
+            );
+            let mut moved = crate::abi::z_moved_sample_t { _this: owned };
             z_sample_drop(&mut moved);
         }
     }
