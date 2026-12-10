@@ -37,17 +37,23 @@ answers by `REV`'s definition, with no import of its own beside it.
    a build of it as a dependency does not compile (`lane_graph.test_free`: tests, benches,
    examples, test-only modules); what those name outside every package (`lane_graph.named_reach`:
    a generated source an `include!` names) is `reached`.
-3. The lanes. Every lane step of ci.yml (`lane_verdicts.units`), and the inputs `lane_digest.record`
-   lists for each unit of those lanes: a lane is a DLL lane when a file of its inputs (read for its
-   content, not for its presence alone) or a gitlink of them is one of step 2's, or when its inputs are
-   the whole tree (an opaque lane, which may read anything). A lane in parts is one lane.
+3. The lanes. Every lane step of ci.yml (`lane_verdicts.units`), and what `lane_digest.analyse`
+   reads of each unit of those lanes (`Analysis.why`). A lane is a DLL lane when what it judges is
+   the DLL's: (a) a crate of step 2 is a package it builds, tests or lints (a -p or --manifest-path
+   call it runs, its entry's packages, its leg ledger's); or (b) a file of step 2, a generated source
+   reached included, is one it judges (a file a text it runs or a gate port names, a file under a
+   directory one names, a file a glob of its entry matches). A manifest or a lock, a gitlink, and a
+   reading every lane has (the dispatch script's preamble) do not make a lane the DLL's: a lane they
+   alone tie to the DLL reads its inputs only. A lane in parts is one lane.
 4. The jobs. Each DLL lane's ci.yml job by the name a run gives it (`lane_verdicts.job_name`), and
    the step that runs the lane.
 
 `--lanes` prints one JSON line: {"schema", "at", "builds": [{"profile", "features"}], "crates":
 {name: [file, ...]}, "reached": [file, ...], "gitlinks": {path: commit}, "read": [every lane of ci.yml],
 "lanes": [lane, ...],
-"why": {lane: {"files": count, "example": path} or {"opaque": true}}, "units": {lane: [[job, step],
+"why": {lane: {"packages": [crate, ...], "files": count, "example": path, "by": reading,
+"opaque": true}} (each key only where it holds: "packages" is (a), the files (b)), "not": {lane:
+"inputs only" | "no input" | "no unit"}, "units": {lane: [[job, step],
 ...]}, "titles": [run name, ...]}. `job` and `step` are the workflow's names, a matrix value
 written `${{ ... }}` where the plan writes it.
 
@@ -436,23 +442,54 @@ def lane_steps(units) -> dict[str, list[list]]:
     return out
 
 
-def overlaps(records: dict[str, dict], files: set[str], links: set[str], present: str) -> dict[str, dict]:
-    """{lane: why it is a DLL lane} of the units whose records (`lane_digest.record`) read a file
-    of `files` for its content or a gitlink of `links`, or are opaque (step 3)."""
-    out: dict[str, dict] = {}
-    for unit_id, record in sorted(records.items()):
-        lane = unit_id.split(":", 1)[0]
-        if record.get("opaque"):
-            out[lane] = {"opaque": True}
+def built_names(spaces: dict, why: dict[str, list]) -> set[str]:
+    """The names of the tree's own packages an analysis builds, tests or lints (its
+    "build:<root>" readings, `lane_digest.Analysis.why`): the -p and --manifest-path calls it
+    runs, its entry's packages and its leg ledger's."""
+    out: set[str] = set()
+    for origin, keys in why.items():
+        ws = spaces.get(origin[len("build:"):]) if origin.startswith("build:") else None
+        for key in keys if ws is not None else ():
+            package = ws.packages.get(key)
+            if package is not None and not package.source:
+                out.add(package.name)
+    return out
+
+
+def judged_files(tree, why: dict[str, list], common: set[str], graph_file: Callable[[str], bool]) -> dict[str, str]:
+    """{file: the reading that names it} of what an analysis judges: each file a text it runs
+    names, each file under a directory one names, each file a glob of its entry matches
+    (`lane_digest.Analysis.why`), less the readings of `common` and the files cargo reads for
+    the graph (`graph_file`: a manifest, a lock), which every build reads."""
+    out: dict[str, str] = {}
+    for origin in sorted(why):
+        if origin in common:
             continue
-        inputs = record.get("inputs") or {}
-        hit = sorted(p for p, _mode, view in inputs.get("files") or [] if p in files and view != present)
-        hit += sorted(g for g, _commit in inputs.get("gitlinks") or [] if g in links)
-        if not hit or out.get(lane, {}).get("opaque"):
+        if origin.startswith("named:"):
+            path = origin[len("named:"):]
+            paths = [path] if path in tree.entries else tree.under(path)
+        elif origin.startswith("glob:"):
+            paths = tree.glob(origin[len("glob:"):])
+        else:
             continue
-        held = out.get(lane)
-        count = len(hit) + (held["files"] if held else 0)
-        out[lane] = {"files": count, "example": held["example"] if held else hit[0]}
+        for path in paths:
+            if not graph_file(path):
+                out.setdefault(path, origin)
+    return out
+
+
+def ground(built: set[str], judged: dict[str, str], crates: dict[str, list[str]], reached: list[str]) -> dict:
+    """Why a lane is the DLL's (step 3), empty when it is not: (a) "packages", the DLL's crates
+    it builds, tests or lints; (b) "files", how many files of the DLL it judges, "example" the
+    first and "by" the reading that names it."""
+    out: dict = {}
+    packages = sorted(built & set(crates))
+    if packages:
+        out["packages"] = packages
+    dll = set(reached).union(*crates.values()) if crates else set(reached)
+    hit = sorted(p for p in judged if p in dll)
+    if hit:
+        out.update({"files": len(hit), "example": hit[0], "by": judged[hit[0]]})
     return out
 
 
@@ -534,10 +571,37 @@ def derive(root: Path, rev: str) -> dict:
     steps = lane_steps(lane_verdicts.units(WORKFLOW, yaml.safe_load(text)))
     try:
         units = lane_digest.lanes(root, rev, only=set(steps))
-        records = {u["id"]: lane_digest.record(root, rev, u["id"], env_reader=_no_machine) for u in units}
+        ctx = lane_digest.context(root, rev)
+        wanted = [(lane, part or None) for lane, _, part in (u["id"].partition(":") for u in units)]
+        lane_digest.analyse_all(ctx, wanted)
+        analyses = [(lane, lane_digest.analyse(ctx, lane, part)) for lane, part in wanted]
     except (lane_digest.DigestError, git_tree.GitError) as err:
         raise Refusal(f"the lanes of {rev}: {err}") from err
-    why = overlaps(records, files, set(links), lane_digest.PRESENT)
+    # A reading every lane has (the dispatch script's preamble) judges nothing of one lane.
+    common = set.intersection(*(set(a.why) for _, a in analyses)) if analyses else set()
+    built: dict[str, set[str]] = {}
+    judged: dict[str, dict[str, str]] = {}
+    read: dict[str, set[str]] = {}
+    opaque: set[str] = set()
+    for lane, a in analyses:
+        built.setdefault(lane, set()).update(built_names(ctx.spaces, a.why))
+        held = judged.setdefault(lane, {})
+        for path, origin in judged_files(ctx.tree, a.why, common, lane_graph.graph_file).items():
+            held.setdefault(path, origin)
+        read.setdefault(lane, set()).update(a.files, a.links)
+        if a.opaque:
+            opaque.add(lane)
+    why: dict[str, dict] = {}
+    others: dict[str, str] = {}
+    for lane in sorted(steps):
+        if lane not in built:
+            others[lane] = "no unit"
+            continue
+        got = ground(built[lane], judged[lane], crates, reached)
+        if got:
+            why[lane] = {**got, "opaque": True} if lane in opaque else got
+        else:
+            others[lane] = "inputs only" if read[lane] & (files | set(links)) else "no input"
     lanes = sorted(why)
     return {
         "schema": SCHEMA,
@@ -549,6 +613,7 @@ def derive(root: Path, rev: str) -> dict:
         "read": sorted(steps),
         "lanes": lanes,
         "why": why,
+        "not": others,
         "units": {lane: steps[lane] for lane in lanes},
         "titles": [n.title for n in night_dispatch.CANDIDATE if n.workflow == WORKFLOW],
     }
@@ -569,17 +634,25 @@ def check(root: Path) -> int:
     findings += [f"lane {lane} has no job in ci.yml" for lane in derivation["lanes"] if not derivation["units"].get(lane)]
     for line in findings:
         print(f"dll-lanes: {line}", file=sys.stderr)
-    opaque = sorted(lane for lane, why in derivation["why"].items() if why.get("opaque"))
-    others = sorted(set(derivation["read"]) - set(derivation["lanes"]))
+    why = derivation["why"]
+    by_a = sorted(lane for lane, w in why.items() if "packages" in w)
+    by_b = sorted(lane for lane, w in why.items() if "packages" not in w)
     print(f"dll-lanes: {'FAIL' if findings else 'ok'} -- at {derivation['at'][:12]}, "
           f"{len(derivation['builds'])} build(s), {len(derivation['crates'])} crate(s), "
           f"{sum(map(len, derivation['crates'].values()))} file(s) and {len(derivation['reached'])} reached; "
           f"{len(derivation['lanes'])} of {len(derivation['read'])} lane(s) of ci.yml are the DLL's, "
-          f"{len(opaque)} of them opaque ({' '.join(opaque)}); not the DLL's: {' '.join(others) or 'none'}")
-    # Why each lane is the DLL's: the first file of the DLL its inputs read, and how many.
-    print("dll-lanes: why -- " + "; ".join(
-        f"{lane} opaque" if why.get("opaque") else f"{lane} {why['example']} (+{why['files'] - 1})"
-        for lane, why in sorted(derivation["why"].items())))
+          f"{len(by_a)} by (a) the crates they build, {len(by_b)} by (b) alone the files they judge")
+    # Each lane's ground: (a) the DLL crates it builds, (b) the first DLL file it judges and the
+    # reading that names it; a lane left out, why.
+    print("dll-lanes: (a) -- " + "; ".join(
+        f"{lane} {' '.join(why[lane]['packages'][:3])}"
+        + (f" (+{len(why[lane]['packages']) - 3})" if len(why[lane]['packages']) > 3 else "")
+        + (" opaque" if why[lane].get("opaque") else "") for lane in by_a))
+    print("dll-lanes: (b) -- " + "; ".join(
+        f"{lane} {why[lane]['example']} (+{why[lane]['files'] - 1}) by {why[lane]['by']}"
+        + (" opaque" if why[lane].get("opaque") else "") for lane in sorted(why) if "files" in why[lane]))
+    print("dll-lanes: not the DLL's -- " + ("; ".join(
+        f"{lane} {reason}" for lane, reason in sorted(derivation["not"].items())) or "none"))
     return 1 if findings else 0
 
 
@@ -730,23 +803,6 @@ def selftest() -> int:
     expect("an unreadable plan reused nothing",
            read_reused(fetcher({**plan_pages, "repos/o/r/actions/artifacts/9/zip": b"not a zip"}), "o/r", 8) == set())
 
-    # The lanes whose inputs hold a file of the DLL.
-    records = {
-        "C1": {"opaque": [], "inputs": {"files": [["crates/abi/src/lib.rs", "100644", "1" * 40],
-                                                  ["crates/other/src/lib.rs", "100644", "2" * 40]], "gitlinks": []}},
-        "C0": {"opaque": [], "inputs": {"files": [["crates/abi/Cargo.toml", "100644", "present"]], "gitlinks": []}},
-        "B:1": {"opaque": ["why"], "inputs": {"files": [], "gitlinks": []}},
-        "C1cs:1": {"opaque": [], "inputs": {"files": [["crates/abi/src/lib.rs", "100644", "1" * 40]], "gitlinks": []}},
-        "C1cs:2": {"opaque": [], "inputs": {"files": [["out/gen.rs", "100644", "3" * 40]], "gitlinks": []}},
-        "Z": {"opaque": [], "inputs": {"files": [], "gitlinks": [["vendor/sub", "4" * 40]]}},
-        "E2": {"opaque": [], "inputs": {"files": [["crates/other/src/lib.rs", "100644", "2" * 40]], "gitlinks": []}},
-    }
-    why = overlaps(records, {"crates/abi/src/lib.rs", "crates/abi/Cargo.toml", "out/gen.rs"}, {"vendor/sub"}, "present")
-    expect("a lane is the DLL's by a file it reads, a gitlink, or its whole tree; not by a presence",
-           why == {"B": {"opaque": True}, "C1": {"files": 1, "example": "crates/abi/src/lib.rs"},
-                   "C1cs": {"files": 2, "example": "crates/abi/src/lib.rs"},
-                   "Z": {"files": 1, "example": "vendor/sub"}}, why)
-
     # The DLL's crates, from a fake tree's manifests and lock.
     files = {
         "crates/Cargo.toml": '[workspace]\nresolver = "2"\nmembers = ["lib", "abi", "extra", "other"]\n',
@@ -784,6 +840,35 @@ def selftest() -> int:
         expect("what a source names outside every package is reached", reached == ["out/gen.rs"], reached)
         crates, _, _ = dll_files(lane_graph, tree, spaces, space, key, [["os"], ["os", "ext"]], "abi")
         expect("each build's closure is the DLL's", sorted(crates) == ["abi", "extra", "lib"], sorted(crates))
+
+        # A lane's ground: (a) a crate of the DLL it builds, (b) a file of the DLL it judges.
+        crates, reached, _links = dll_files(lane_graph, tree, spaces, space, key, [["os"]], "abi")
+        (_, other), = lane_graph.resolve(spaces, "other")
+        expect("the tree's own packages an analysis builds, by name",
+               built_names(spaces, {"build:crates": [key, other], "build:nowhere": ["x"], "named:a": []})
+               == {"lib", "other"})
+        reading = [["scripts/x.sh", ""]]
+        expect("a lane that builds a crate of the DLL is the DLL's by (a)",
+               ground({"lib", "other"}, {}, crates, reached) == {"packages": ["lib"]})
+        expect("a lane that builds no crate of the DLL and judges none of its files is not the DLL's",
+               ground({"other"}, {"crates/other/src/lib.rs": "named:crates/other"}, crates, reached) == {})
+        judged = judged_files(tree, {"named:crates/abi": reading, "named:README.md": reading,
+                                     "named:crates/lib/Cargo.toml": reading, "glob:out/*.rs": [],
+                                     "build:crates": [key], "graph": reading},
+                              set(), lane_graph.graph_file)
+        expect("a lane judges the files it names, those under a directory it names and its globs', no manifest",
+               judged == {"crates/abi/src/lib.rs": "named:crates/abi", "crates/abi/tests/t.rs": "named:crates/abi",
+                          "README.md": "named:README.md", "out/gen.rs": "glob:out/*.rs"}, judged)
+        expect("a lane that judges a file of the DLL is the DLL's by (b), a generated source it reaches too",
+               ground(set(), judged, crates, reached)
+               == {"files": 2, "example": "crates/abi/src/lib.rs", "by": "named:crates/abi"},
+               ground(set(), judged, crates, reached))
+        expect("a lane that reads only a manifest of the DLL is not the DLL's",
+               ground(set(), judged_files(tree, {"named:crates/abi/Cargo.toml": reading}, set(),
+                                          lane_graph.graph_file), crates, reached) == {})
+        expect("a reading every lane has judges nothing",
+               judged_files(tree, {"named:crates/abi": reading, "named:": reading}, {"named:crates/abi", "named:"},
+                            lane_graph.graph_file) == {})
     finally:
         lane_graph.SCAN_STORE, lane_graph.SPACES_STORE = stores
 
