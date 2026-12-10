@@ -3731,6 +3731,9 @@ class Call(NamedTuple):
     #: value this reader cannot read), and whether the default set too (no `--no-default-features`)
     features: tuple[str, ...] | None = None
     default: bool = True
+    #: whether it builds in a place outside the repository (`outside_names`): its manifest is
+    #: under a declared name, or its directory is and no manifest takes it elsewhere
+    outside: bool = False
 
     def ask(self) -> lane_graph.Ask:
         return lane_graph.Ask(None if self.features is None else frozenset(self.features), self.default)
@@ -3953,6 +3956,276 @@ def _array_loops(body: str) -> str:
     return "\n".join(out)
 
 
+#: A shell text's declaration that variables of it name places outside the repository, which a
+#: cargo call under one of them builds nothing of: `# lane-digest: outside NAME... -- why`.
+_OUTSIDE_DECL = re.compile(r"^[ \t]*#[ \t]*lane-digest:[ \t]*outside\b(.*)$", re.M)
+_OUTSIDE_FORM = re.compile(r"[ \t]+((?:[A-Za-z_]\w*[ \t]+)*[A-Za-z_]\w*)[ \t]+--[ \t]+(\S.*)")
+#: Where a shell word that binds a variable starts: a line's start or an operator before it.
+_BIND_AT = r"(?:^|(?<=[\s;&|(!]))(?:(?:local|export|readonly|declare|typeset)(?:[ \t]+-\w+)*[ \t]+)?"
+_BINDS = re.compile(_BIND_AT + r"([A-Za-z_]\w*)(?:\[[^\]\n]*\])?\+?=", re.M)
+_FOR_BINDS = re.compile(r"\bfor[ \t]+([A-Za-z_]\w*)[ \t]+in\b")
+_DECLARES = re.compile(r"\b(?:read|mapfile|readarray|local|declare|typeset|export|readonly|unset)\b([^\n;|&]*)")
+_PRINTF_V = re.compile(r"\bprintf[ \t]+-v[ \t]+([A-Za-z_]\w*)")
+
+
+def _group_end(s: str, i: int) -> int | None:
+    """The index of the parenthesis or brace that closes the one at `s[i]`, past quotes and
+    nested expansions; None when it is not closed."""
+    opening = s[i]
+    closing = ")" if opening == "(" else "}"
+    depth = 0
+    while i < len(s):
+        c = s[i]
+        if c == "\\":
+            i += 2
+            continue
+        if c == "'" and opening == "(":
+            end = s.find("'", i + 1)
+            if end < 0:
+                return None
+            i = end + 1
+            continue
+        if c == '"':
+            end = _quote_end(s, i + 1)
+            if end is None:
+                return None
+            i = end + 1
+            continue
+        if c == "$" and i + 1 < len(s) and s[i + 1] in "({":
+            end = _group_end(s, i + 1)
+            if end is None:
+                return None
+            i = end + 1
+            continue
+        if c == opening:
+            depth += 1
+        elif c == closing:
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    return None
+
+
+def _quote_end(s: str, i: int) -> int | None:
+    """The index of the double quote that closes a string whose text starts at `s[i]`."""
+    while i < len(s):
+        c = s[i]
+        if c == "\\":
+            i += 2
+            continue
+        if c == '"':
+            return i
+        if c == "$" and i + 1 < len(s) and s[i + 1] in "({":
+            end = _group_end(s, i + 1)
+            if end is None:
+                return None
+            i = end + 1
+            continue
+        i += 1
+    return None
+
+
+def _word_end(s: str, i: int, stops: str = " \t\n;&|)") -> int | None:
+    """Where the shell word that starts at `s[i]` ends: the first character of `stops` outside its
+    quotes and expansions; None for a quote or an expansion left open."""
+    while i < len(s):
+        c = s[i]
+        if c in stops:
+            return i
+        if c == "\\":
+            i += 2
+            continue
+        if c == "'":
+            end = s.find("'", i + 1)
+        elif c == '"':
+            end = _quote_end(s, i + 1)
+        elif c == "$" and i + 1 < len(s) and s[i + 1] in "({":
+            end = _group_end(s, i + 1)
+        elif c == "`":
+            end = s.find("`", i + 1)
+            end = None if end < 0 else end
+        else:
+            i += 1
+            continue
+        if end is None or end < 0:
+            return None
+        i = end + 1
+    return len(s)
+
+
+def _raw_words(text: str) -> list[str] | None:
+    """The words of a shell text with their quotes and expansions as written; None for one left
+    open."""
+    out: list[str] = []
+    i = 0
+    while i < len(text):
+        if text[i] in " \t\n":
+            i += 1
+            continue
+        end = _word_end(text, i, " \t\n")
+        if end is None:
+            return None
+        out.append(text[i:end])
+        i = end
+    return out
+
+
+def _word_items(word: str) -> list[tuple[str, ...]]:
+    """A shell word as what it joins: ("lit", text), ("var", name, what follows the name inside its
+    braces), ("cmd", the command a substitution runs), or ("bad",) for what this reader does not
+    read (a backquote, a positional or special parameter)."""
+    items: list[tuple[str, ...]] = []
+    quoted = False
+    i = 0
+    while i < len(word):
+        c = word[i]
+        if c == '"':
+            quoted = not quoted
+            i += 1
+        elif c == "'" and not quoted:
+            end = word.find("'", i + 1)
+            end = len(word) if end < 0 else end
+            items.append(("lit", word[i + 1:end]))
+            i = end + 1
+        elif c == "\\":
+            items.append(("lit", word[i + 1:i + 2]))
+            i += 2
+        elif c == "$" and word.startswith("$(", i):
+            end = _group_end(word, i + 1)
+            if end is None:
+                return items + [("bad",)]
+            items.append(("cmd", word[i + 2:end]))
+            i = end + 1
+        elif c == "$" and word.startswith("${", i):
+            end = _group_end(word, i + 1)
+            name = re.match(r"[A-Za-z_]\w*", word[i + 2:end] if end is not None else "")
+            if end is None or name is None:
+                return items + [("bad",)]
+            items.append(("var", name.group(0), word[i + 2 + name.end():end]))
+            i = end + 1
+        elif c == "$":
+            name = re.match(r"[A-Za-z_]\w*", word[i + 1:])
+            if name is None:
+                items.append(("bad",))
+                i += 2
+            else:
+                items.append(("var", name.group(0), ""))
+                i += 1 + name.end()
+        elif c == "`":
+            return items + [("bad",)]
+        else:
+            items.append(("lit", c))
+            i += 1
+    return items
+
+
+def _outside_item(item: tuple[str, ...], outside: Callable[[str], bool]) -> bool:
+    """Whether an expansion of a word names a place outside the repository: a variable `outside`
+    holds (a default or alternative it gives held to the same rule), or `$(cd W && pwd)` or
+    `$(dirname W)` of a word W that does."""
+    if item[0] == "var":
+        rest = re.sub(r"^\[[@*]\]", "", item[2])
+        if not outside(item[1]):
+            return False
+        op = re.match(r":?[-+=]", rest)
+        return not rest or (op is not None and _outside_word(rest[op.end():], outside, empty=True))
+    if item[0] == "cmd":
+        m = (re.fullmatch(r"\s*cd[ \t]+(.+?)[ \t]*(?:&&|;)[ \t]*pwd(?:[ \t]+-[PL])?\s*", item[1])
+             or re.fullmatch(r"\s*dirname[ \t]+(.+?)\s*", item[1]))
+        return m is not None and _outside_word(m.group(1), outside, empty=False)
+    return False
+
+
+def _outside_word(word: str, outside: Callable[[str], bool], empty: bool) -> bool:
+    """Whether a shell word names a place outside the repository: it starts with an expansion
+    that does (`_outside_item`), and joins only text and such expansions to it. An empty word
+    is one where `empty` says so."""
+    items = [it for it in _word_items(word) if it != ("lit", "")]
+    if not items:
+        return empty
+    return items[0][0] != "lit" and all(it[0] == "lit" or _outside_item(it, outside) for it in items)
+
+
+def _bindings(body: str, name: str) -> list[list[str] | None]:
+    """The words each binding of `name` in an executed shell text gives it: an assignment (an
+    array's elements), a `for` over words; None for one whose value is input (`read`, `mapfile`,
+    `printf -v`) or a value left open."""
+    out: list[list[str] | None] = []
+    escaped = re.escape(name)
+    quoted = _quoted(body)
+    for m in re.finditer(_BIND_AT + escaped + r"(?:\[[^\]\n]*\])?\+?=", body, re.M):
+        if quoted[m.start()]:
+            continue
+        i = m.end()
+        if body.startswith("(", i):
+            end = _group_end(body, i)
+            out.append(None if end is None else _raw_words(body[i + 1:end]))
+        else:
+            end = _word_end(body, i)
+            out.append(None if end is None else [body[i:end]])
+    for m in re.finditer(rf"\bfor[ \t]+{escaped}[ \t]+in\b", body):
+        if quoted[m.start()]:
+            continue
+        stop = re.compile(r";|\bdo\b|\n").search(body, m.end())
+        out.append(_raw_words(body[m.end():stop.start() if stop else len(body)]))
+    if re.search(rf"\b(?:read|mapfile|readarray)\b[^\n;|&]*(?<![\w$]){escaped}\b|\bprintf[ \t]+-v[ \t]+{escaped}\b", body):
+        out.append(None)
+    return out
+
+
+def _bound(body: str) -> frozenset[str]:
+    """Every variable an executed shell text binds where the reader sees it (an assignment, a
+    `for`, a `read`), a superset: the others hold what the environment or an `eval` gives."""
+    quoted = _quoted(body)
+    names = {m.group(1) for pattern in (_BINDS, _FOR_BINDS, _PRINTF_V) for m in pattern.finditer(body)
+             if not quoted[m.start(1)]}
+    for m in _DECLARES.finditer(body):
+        if quoted[m.start()]:
+            continue
+        for word in _raw_words(m.group(1)) or []:
+            bound = re.match(r"([A-Za-z_]\w*)(?:\[[^\]]*\])?(?:\+?=|$)", word)
+            if bound:
+                names.add(bound.group(1))
+    return frozenset(names)
+
+
+@functools.lru_cache(maxsize=None)
+def outside_names(text: str) -> tuple[frozenset[str], tuple[str, ...]]:
+    """(the variables a shell text declares to name places outside the repository, what of its
+    declarations does not hold). A declaration is a comment `# lane-digest: outside NAME... --
+    why`; it holds where every binding of each name gives it only expansions of the environment,
+    of an `eval` (a variable the text binds nowhere the reader sees) or of a declared name, with
+    text after them (`_outside_word`). What the declaration states, the script enforces when it
+    runs (an oracle's checkout that must name the upstream tag it is built from); this reader
+    checks only that no value of the tree's own reaches the names."""
+    declared: set[str] = set()
+    bad: list[str] = []
+    for m in _OUTSIDE_DECL.finditer(text):
+        form = _OUTSIDE_FORM.fullmatch(m.group(1))
+        if form is None:
+            bad.append(f"{m.group(0).strip()!r} is not `# lane-digest: outside NAME... -- why`")
+        else:
+            declared.update(form.group(1).split())
+    if not declared:
+        return frozenset(), tuple(bad)
+    body = executed(text)
+    bound = _bound(body)
+
+    def outside(name: str) -> bool:
+        return name in declared or name not in bound
+
+    for name in sorted(declared):
+        for words in _bindings(body, name):
+            if words is None:
+                bad.append(f"{name} is bound to input or to a value left open")
+                continue
+            bad.extend(f"{name} is bound to {word}, which is no expansion of the environment or of a declared name"
+                       for word in words if not _outside_word(word, outside, empty=True))
+    return frozenset(declared), tuple(bad)
+
+
+
 def cargo_calls(text: str) -> list[Call]:
     """Every cargo call of an executed shell text (see `_cargo_calls`)."""
     return list(_cargo_calls(text))
@@ -3976,8 +4249,10 @@ def _cargo_calls(text: str) -> tuple[Call, ...]:
     assigned: dict[str, str] = {}
     looped: dict[str, list[str]] = {}
     last_cd: str | None = None
+    last_cd_raw: str | None = None
     body = _array_loops(executed(text))
     constant = _constant_words(body)
+    declared = outside_names(text)[0]
     for line in body.splitlines():
         a = _ASSIGN.match(line)
         if a:
@@ -3997,6 +4272,7 @@ def _cargo_calls(text: str) -> tuple[Call, ...]:
         bare = re.match(r"^\s*cd\s+[\"']?([^\s\"';&|)]+)[\"']?\s*$", line)
         if bare:
             last_cd = _expand(bare.group(1), assigned)
+            last_cd_raw = bare.group(1)
         for m in _CARGO.finditer(line):
             # `for tool in git cargo rustfmt` lists words; a `cargo` among them runs nothing.
             if loop and loop.start(2) <= m.start() < loop.end(2):
@@ -4014,6 +4290,7 @@ def _cargo_calls(text: str) -> tuple[Call, ...]:
             toks = [t.strip("\"'") for t in m.group(2).split()]
             packages: list[str] = []
             manifest: str | None = None
+            manifest_raw: str | None = None
             whole = False
             bad = ""
             i = 0
@@ -4028,17 +4305,21 @@ def _cargo_calls(text: str) -> tuple[Call, ...]:
                 elif tok.startswith("-p") and len(tok) > 2 and not tok.startswith("--"):
                     value = tok[2:]
                 elif tok == "--manifest-path" and i + 1 < len(toks):
-                    manifest = _expand(toks[i + 1], assigned)
+                    manifest_raw = toks[i + 1]
+                    manifest = _expand(manifest_raw, assigned)
                     i += 1
                 elif tok.startswith("--manifest-path="):
-                    manifest = _expand(tok.split("=", 1)[1], assigned)
+                    manifest_raw = tok.split("=", 1)[1]
+                    manifest = _expand(manifest_raw, assigned)
                 elif tok in ("--workspace", "--all"):
                     whole = True
                 elif m.group(1) == "install" and tok == "--path" and i + 1 < len(toks):
                     # `cargo install --path DIR` builds the package whose manifest is in DIR.
+                    manifest_raw = posixpath.join(toks[i + 1], "Cargo.toml")
                     manifest = posixpath.join(_expand(toks[i + 1], assigned), "Cargo.toml")
                     i += 1
                 elif m.group(1) == "install" and tok.startswith("--path="):
+                    manifest_raw = posixpath.join(tok.split("=", 1)[1], "Cargo.toml")
                     manifest = posixpath.join(_expand(tok.split("=", 1)[1], assigned), "Cargo.toml")
                 if value is not None:
                     var = re.fullmatch(r"\$\{?([A-Za-z_]\w*)\}?", value)
@@ -4056,7 +4337,12 @@ def _cargo_calls(text: str) -> tuple[Call, ...]:
             if quoted and not packages and manifest is None:
                 continue
             features, default = _features_of(m.group(2), assigned)
-            out.append(Call(m.group(1), tuple(packages), manifest, whole, cwd, bad, features, default))
+            cwd_raw = cds[-1] if cds else last_cd_raw
+            outside = bool(declared) and (
+                (manifest_raw is not None and _outside_word(manifest_raw, declared.__contains__, empty=False))
+                or (cwd_raw is not None and _outside_word(cwd_raw, declared.__contains__, empty=False)
+                    and (manifest_raw is None or not manifest_raw.startswith(("/", "$")))))
+            out.append(Call(m.group(1), tuple(packages), manifest, whole, cwd, bad, features, default, outside))
     return tuple(out)
 
 
@@ -4292,6 +4578,9 @@ def _in_gitlink(ctx: Ctx, path: str) -> str | None:
 def _resolve_call(ctx: Ctx, call: Call) -> tuple[list[tuple[str, str]], list[str], str]:
     """(the (workspace, package key) pairs a cargo call builds, the submodule gitlinks it builds
     in, why it cannot be read or "")."""
+    if call.outside:
+        # It builds in a place its text declares outside the repository (`outside_names`).
+        return [], [], ""
     if call.unresolved:
         return [], [], call.unresolved
     if call.sub == "install" and call.manifest is None:
@@ -5323,6 +5612,10 @@ def _walk(ctx: Ctx, queue: list[_Reading], r: _Reach) -> None:
             if refs is not None:
                 r.environ.extend(f"{where} {read}" for read in refs.environ)
         elif kind == "shell":
+            violated = outside_names(text)[1]
+            if violated:
+                raise DigestError(f"{where} violates its declaration of places outside the repository: "
+                                  + "; ".join(violated))
             if _RUNS_LANE.search(body):
                 r.unresolved.append("it runs another lane of run-ci.sh")
             if _SPAWNS_CARGO.search(body):
@@ -9073,9 +9366,51 @@ def selftest() -> int:
     fl_runci = _RUNCI_FIXTURE.replace("run_layer C layer_c_app", (
         "layer_f_flow() {\n    python3 scripts/lib/flow.py || return 1\n}\n"
         "run_layer Fv layer_f_flow || overall=1\n"
+        "layer_z_oracle() {\n    bash scripts/oracle.sh || return 1\n}\n"
+        "run_layer Zo layer_z_oracle || overall=1\n"
+        "layer_z_violates() {\n    bash scripts/bad-oracle.sh || return 1\n}\n"
+        "run_layer Zv layer_z_violates || overall=1\n"
         "run_layer C layer_c_app"))
-    fl_decl = _DECL_FIXTURE + '\n[[lane]]\nid = "Fv"\nfn = "layer_f_flow"\nclass = "D"\n'
-    fl_ci = _CI_FIXTURE + "      - run: bash scripts/run-ci.sh --layer Fv\n"
+    fl_decl = _DECL_FIXTURE + "".join(f'\n[[lane]]\nid = "{lane}"\nfn = "{fn}"\nclass = "D"\n' for lane, fn in (
+        ("Fv", "layer_f_flow"), ("Zo", "layer_z_oracle"), ("Zv", "layer_z_violates")))
+    fl_ci = _CI_FIXTURE + "".join(f"      - run: bash scripts/run-ci.sh --layer {lane}\n" for lane in ("Fv", "Zo", "Zv"))
+    # A script that builds an upstream checkout it declares outside the repository, in the forms
+    # an oracle's build script binds its directory: the environment, an `eval`, a `for` over
+    # `$HOME`, an array of those, and `cd ... && pwd` and `dirname` of them.
+    oracle = (
+        '#!/usr/bin/env bash\n'
+        '# lane-digest: outside ZH tree candidates c -- the oracle is a checkout of the upstream tag\n'
+        'ROOT="$(cd "$(dirname "$0")/.." && pwd)"\n'
+        'eval "$(python3 "$ROOT/scripts/lib/store.py" paths)"\n'
+        'ZH=""\n'
+        'if [[ -n "${ZENOHD_SRC:-}" ]]; then\n    ZH="$(cd "$ZENOHD_SRC" && pwd)"\nelse\n'
+        '    candidates=()\n    [[ -f "$STORE_SRC/.key" ]] && candidates+=("$STORE_SRC")\n'
+        '    for c in "$HOME"/.cargo/git/checkouts/zenoh-*/*/zenohd/Cargo.toml; do\n'
+        '        [[ -f "$c" ]] && candidates+=("$(cd "$(dirname "$c")/.." && pwd)")\n    done\n'
+        '    for tree in ${candidates[@]+"${candidates[@]}"}; do\n        ZH="$tree"\n    done\n'
+        '    [[ -n "$ZH" ]] || ZH="$STORE_SRC"\nfi\n'
+        'cargo build -p zenohd --release --manifest-path "$ZH/Cargo.toml"\n'
+        '(cd "$ZH" && cargo build -p zenoh-plugin-rest)\n')
+    oracle_calls = cargo_calls(oracle + 'cargo build --manifest-path "$OTHER/Cargo.toml"\n')
+    # Red if a declaration that holds is read as violated, or a call under a declared name is not
+    # read as building outside the repository, or one under a name nobody declared is.
+    expect("a call under a declared outside name builds outside the repository, one under another does not",
+           outside_names(oracle) == (frozenset({"ZH", "tree", "candidates", "c"}), ())
+           and [c.outside for c in oracle_calls] == [True, True, False], (outside_names(oracle), oracle_calls))
+    violations = {
+        "tree": 'ZH="$ROOT/vendor/zenoh"\n', "literal": "ZH=crates/zenoh\n", "input": "read -r ZH\n",
+        "default": 'ZH="${ZENOHD_SRC:-crates}"\n', "command": 'ZH="$(git rev-parse --show-toplevel)"\n',
+        "form": "# lane-digest: outside ZH\n"}
+    violated = {how: outside_names(oracle.replace("cargo build -p zenohd", line + "cargo build -p zenohd"))[1]
+                for how, line in violations.items()}
+    # Red if a binding of a declared name to the tree's own value (a variable the text binds to the
+    # root, a path, input, a default, another command's output) or a declaration without its why
+    # holds.
+    expect("a declared outside name bound to anything but the environment or declared names violates it",
+           all(len(found) == 1 for found in violated.values()) and "ZH is bound to" in violated["tree"][0], violated)
+    said = outside_names(oracle.replace("cargo build -p zenohd", 'echo "said: ZENOHD_SRC=$ZH ZH=crates"\ncargo build -p zenohd'))
+    # Red if a binding spelled inside a quoted string (a message that says one) is read as one.
+    expect("a binding a quoted string spells binds nothing", said[1] == (), said)
     fl_files = {
         **FIXTURE, RUNCI: fl_runci, lane_decl.DECL_PATH: fl_decl, WORKFLOWS[0]: fl_ci,
         "deploy/b.json": "{}\n", "deploy/records/r.txt": "a record\n", "deploy/row.json": "{}\n",
@@ -9093,6 +9428,8 @@ def selftest() -> int:
         "scripts/lib/recs.py": (
             'TABLE = "docs/notes/a.md"\nOPENED = "tool/src/main.rs"\n\n\n'
             'def show(p):\n    print(p)\n\n\ndef load(p):\n    return open(p).read()\n'),
+        "scripts/oracle.sh": oracle,
+        "scripts/bad-oracle.sh": oracle.replace("cargo build -p zenohd", violations["tree"] + "cargo build -p zenohd"),
     }
     read_once = PyRefs([], [("deploy/x", False)], [], False, {})
     unread_once = read_once._replace(unread=(("deploy/x", False, frozenset({("export", "X")})),))
@@ -9114,6 +9451,17 @@ def selftest() -> int:
         # (`_resolve_reads`, `_Reads._exception`).
         expect("a path opened, here or by the function of another module it is given, or kept, is read",
                {"deploy/b.json", "docs/other.md", "tool/src/main.rs", "deploy/row.json"} <= ffiles, sorted(ffiles))
+        held_out = record(fxf.root, frev, "Zo", env_reader=reader)
+        try:
+            record(fxf.root, frev, "Zv", env_reader=reader)
+            refused = ""
+        except DigestError as err:
+            refused = str(err)
+        # Red if a lane that runs a build of a declared outside checkout is opaque, or one that
+        # runs a script whose declaration does not hold is keyed at all (opaque or not).
+        expect("a declared outside build keeps its lane readable, a violated declaration refuses it",
+               held_out["opaque"] == [] and "scripts/bad-oracle.sh violates its declaration" in refused,
+               (held_out["opaque"], refused))
     print(f"lane_digest selftest: {cases} cases pass")
     return 0
 

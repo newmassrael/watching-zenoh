@@ -4,6 +4,7 @@
 //! reading it rests on: `_constant_words` and `_expand`).
 
 use crate::lane_graph::Ask;
+use crate::outside::{outside_names, outside_word};
 use indexmap::IndexMap;
 use std::collections::BTreeSet;
 use std::sync::OnceLock;
@@ -25,6 +26,9 @@ pub struct Call {
     /// value this reader cannot read), and whether the default set too
     pub features: Option<Vec<String>>,
     pub default: bool,
+    /// whether it builds in a place outside the repository (`outside_names`): its manifest is
+    /// under a declared name, or its directory is and no manifest takes it elsewhere
+    pub outside: bool,
 }
 
 impl Call {
@@ -460,8 +464,11 @@ pub fn cargo_calls(text: &str) -> Vec<Call> {
     let mut assigned: IndexMap<String, String> = IndexMap::new();
     let mut looped: IndexMap<String, Vec<String>> = IndexMap::new();
     let mut last_cd: Option<String> = None;
+    let mut last_cd_raw: Option<String> = None;
     let body = array_loops(&executed(text));
     let constant = constant_words(&body);
+    let declared = outside_names(text).0;
+    let is_declared = |name: &str| declared.contains(name);
     for line in py::splitlines(&body) {
         if let Some(a) = assign_re().match_(line) {
             let v = expand(a.g(3), &assigned);
@@ -500,6 +507,7 @@ pub fn cargo_calls(text: &str) -> Vec<Call> {
         }
         if let Some(bare) = bare_cd_re().match_(line) {
             last_cd = Some(expand(bare.g(1), &assigned));
+            last_cd_raw = Some(bare.g(1).to_string());
         }
         // `for tool in git cargo rustfmt` lists words; a `cargo` among them runs nothing.
         let listed = for_re().match_(line).and_then(|lp| lp.span(2));
@@ -531,6 +539,7 @@ pub fn cargo_calls(text: &str) -> Vec<Call> {
                         unresolved: why,
                         features: None,
                         default: true,
+                        outside: false,
                     });
                 }
                 continue;
@@ -541,6 +550,7 @@ pub fn cargo_calls(text: &str) -> Vec<Call> {
                 .collect();
             let mut packages: Vec<String> = Vec::new();
             let mut manifest: Option<String> = None;
+            let mut manifest_raw: Option<String> = None;
             let mut whole = false;
             let mut bad = String::new();
             let mut i = 0;
@@ -556,18 +566,22 @@ pub fn cargo_calls(text: &str) -> Vec<Call> {
                 {
                     value = Some(tok[2..].to_string());
                 } else if tok == "--manifest-path" && i + 1 < toks.len() {
+                    manifest_raw = Some(toks[i + 1].to_string());
                     manifest = Some(expand(toks[i + 1], &assigned));
                     i += 1;
                 } else if let Some(v) = tok.strip_prefix("--manifest-path=") {
+                    manifest_raw = Some(v.to_string());
                     manifest = Some(expand(v, &assigned));
                 } else if tok == "--workspace" || tok == "--all" {
                     whole = true;
                 } else if m.g(1) == "install" && tok == "--path" && i + 1 < toks.len() {
                     // `cargo install --path DIR` builds the package whose manifest is in DIR.
+                    manifest_raw = Some(py::join(toks[i + 1], "Cargo.toml"));
                     manifest = Some(py::join(&expand(toks[i + 1], &assigned), "Cargo.toml"));
                     i += 1;
                 } else if let Some(v) = tok.strip_prefix("--path=").filter(|_| m.g(1) == "install")
                 {
+                    manifest_raw = Some(py::join(v, "Cargo.toml"));
                     manifest = Some(py::join(&expand(v, &assigned), "Cargo.toml"));
                 }
                 if let Some(value) = value {
@@ -602,6 +616,17 @@ pub fn cargo_calls(text: &str) -> Vec<Call> {
                 continue;
             }
             let (features, default) = features_of(m.g(2), &assigned);
+            let cwd_raw = cds.last().cloned().or_else(|| last_cd_raw.clone());
+            let outside = !declared.is_empty()
+                && (manifest_raw
+                    .as_deref()
+                    .is_some_and(|raw| outside_word(raw, &is_declared, false))
+                    || (cwd_raw
+                        .as_deref()
+                        .is_some_and(|raw| outside_word(raw, &is_declared, false))
+                        && manifest_raw
+                            .as_deref()
+                            .is_none_or(|raw| !raw.starts_with('/') && !raw.starts_with('$'))));
             out.push(Call {
                 sub: m.g(1).to_string(),
                 packages,
@@ -611,6 +636,7 @@ pub fn cargo_calls(text: &str) -> Vec<Call> {
                 unresolved: bad,
                 features,
                 default,
+                outside,
             });
         }
     }
@@ -947,6 +973,18 @@ mod tests {
             given_texts(shifted, &[strs(&["leaf", "core"])]),
             vec![shifted.to_string()]
         );
+    }
+
+    #[test]
+    fn calls_a_call_under_a_declared_outside_name_builds_outside_the_repository() {
+        let text = format!(
+            "{}cargo build --manifest-path \"$OTHER/Cargo.toml\"\n",
+            crate::outside::tests::ORACLE
+        );
+        // Red if a call under a declared outside name is not read as building outside the
+        // repository, or one under a name nobody declared is.
+        let outside: Vec<bool> = cargo_calls(&text).iter().map(|c| c.outside).collect();
+        assert_eq!(outside, vec![true, true, false]);
     }
 
     #[test]

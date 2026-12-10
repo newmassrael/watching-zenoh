@@ -14,6 +14,7 @@ use crate::doc_part_sources;
 use crate::error::Error;
 use crate::lane_decl::{self, LaneDecl};
 use crate::lane_graph::{self, Workspace};
+use crate::outside::outside_names;
 use crate::pyrefs::{
     self, call_modes, dir_word_re, escaped, globs, path_re, root_vars_re, said, sibling_re, Cond,
     Conds, Names, PyOptions, PyRefs, Runs, Slot, CARGO_ASKS, CARGO_READS,
@@ -1011,6 +1012,10 @@ type Resolved = (Vec<(String, String)>, Vec<String>, String);
 /// builds in, why it cannot be read or "".
 pub fn resolve_call(b: &Base, call: &Call) -> Result<Resolved, Error> {
     let fail = |why: String| Ok((vec![], vec![], why));
+    if call.outside {
+        // It builds in a place its text declares outside the repository (`outside_names`).
+        return Ok((vec![], vec![], String::new()));
+    }
     if !call.unresolved.is_empty() {
         return fail(call.unresolved.clone());
     }
@@ -3101,6 +3106,13 @@ impl Digester {
                 }
             }
         } else if kind == "shell" {
+            let violated = outside_names(text).1;
+            if !violated.is_empty() {
+                return Err(digest_error(format!(
+                    "{where_} violates its declaration of places outside the repository: {}",
+                    violated.join("; ")
+                )));
+            }
             let body = executed(text);
             if runs_lane_re().search(&body).is_some() {
                 steps.push(Step::Unresolved("it runs another lane of run-ci.sh".into()));

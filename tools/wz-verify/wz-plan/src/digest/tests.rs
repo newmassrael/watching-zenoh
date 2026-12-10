@@ -347,6 +347,7 @@ fn digest_moves_with_what_each_lane_reads_and_nothing_else() {
         unresolved: String::new(),
         features: None,
         default: true,
+        outside: false,
     };
     let (pairs, _links, why) = resolve_call(&ctx.base, &call).expect("a resolution");
     let names: Vec<String> = pairs
@@ -3524,6 +3525,86 @@ fn digest_a_variable_a_script_binds_only_to_a_path_holds_that_path() {
     );
     // Red if a script that sources a library is read as the only reader of its variables.
     assert!(path_vars("source lib.sh\nD=deploy\n").is_empty());
+}
+
+#[test]
+fn digest_a_declared_outside_build_is_read_a_violated_declaration_refused() {
+    let reading = |_: Option<&str>| {
+        [
+            ("rustc", "rustc 1.0.0 (fixture)"),
+            ("cargo", "cargo 1.0.0"),
+            ("cc", "cc"),
+            ("python", "Python 3"),
+            ("machine", "m1"),
+        ]
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect::<Machine>()
+    };
+    let reader: EnvReader = &reading;
+    let runci = RUNCI_FIXTURE.replace(
+        "run_layer C layer_c_app",
+        concat!(
+            "layer_z_oracle() {\n    bash scripts/oracle.sh || return 1\n}\n",
+            "run_layer Zo layer_z_oracle || overall=1\n",
+            "layer_z_violates() {\n    bash scripts/bad-oracle.sh || return 1\n}\n",
+            "run_layer Zv layer_z_violates || overall=1\n",
+            "run_layer C layer_c_app",
+        ),
+    );
+    let mut decl = DECL_FIXTURE.to_string();
+    let mut ci = CI_FIXTURE.to_string();
+    for (lane, func) in [("Zo", "layer_z_oracle"), ("Zv", "layer_z_violates")] {
+        decl.push_str(&format!(
+            "\n[[lane]]\nid = \"{lane}\"\nfn = \"{func}\"\nclass = \"D\"\n"
+        ));
+        ci.push_str(&format!(
+            "      - run: bash scripts/run-ci.sh --layer {lane}\n"
+        ));
+    }
+    let mut files = fixture();
+    for (path, text) in [
+        (RUNCI, runci.as_str()),
+        (lane_decl::DECL_PATH, decl.as_str()),
+        (WORKFLOW, ci.as_str()),
+    ] {
+        files
+            .iter_mut()
+            .find(|(p, _)| p == path)
+            .expect("a fixture file")
+            .1 = text.to_string();
+    }
+    let oracle = crate::outside::tests::ORACLE;
+    let violating = oracle.replace(
+        "cargo build -p zenohd",
+        "ZH=\"$ROOT/vendor/zenoh\"\ncargo build -p zenohd",
+    );
+    files.push(("scripts/oracle.sh".to_string(), oracle.to_string()));
+    files.push(("scripts/bad-oracle.sh".to_string(), violating));
+    let first_files: Vec<(&str, Option<&str>)> = files
+        .iter()
+        .map(|(p, t)| (p.as_str(), Some(t.as_str())))
+        .collect();
+    let links: Vec<(&str, Option<&str>)> = LINKS.iter().map(|(p, c)| (*p, Some(*c))).collect();
+    let fx = Fixture::new();
+    let first = fx.commit(&first_files, &links);
+    let mut dg = Digester::new(fx.root());
+    let held = dg
+        .record(&first, "Zo", Some(reader), None)
+        .expect("a record");
+    let refused = match dg.record(&first, "Zv", Some(reader), None) {
+        Err(Error::Digest(err)) => err,
+        other => format!("{other:?}"),
+    };
+    // Red if a lane that runs a build of a declared outside checkout is opaque, or one that runs
+    // a script whose declaration does not hold is keyed at all (opaque or not).
+    assert!(
+        held.get("opaque") == Some(&J::List(vec![]))
+            && refused.contains("scripts/bad-oracle.sh violates its declaration"),
+        "a declared outside build keeps its lane readable, a violated declaration refuses it: \
+         {:?} {refused}",
+        held.get("opaque")
+    );
 }
 
 #[test]
