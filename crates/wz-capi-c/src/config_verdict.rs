@@ -597,6 +597,15 @@ pub extern "C" fn wz_capi_c_config_link_scheme_count() -> usize {
     crate::session::link_schemes().len()
 }
 
+/// The schemes stock zenoh carries, which hold every scheme a build carries: the room of both
+/// scheme tables.
+const SCHEME_LISTS: &[&[&str]] = &[ZENOH_LINK_PROTOCOLS];
+const _: () = assert!(crate::nul_names::holds_no_nul(SCHEME_LISTS));
+type SchemeNames = crate::nul_names::NulNames<
+    { crate::nul_names::nul_terminated_len(SCHEME_LISTS) },
+    { crate::nul_names::names_in(SCHEME_LISTS) },
+>;
+
 /// R2300 (open-debt item 631) — the NUL-terminated name of link scheme
 /// `index`, or NULL past the end.
 ///
@@ -608,19 +617,10 @@ pub extern "C" fn wz_capi_c_config_link_scheme_count() -> usize {
 /// Takes no pointers; the returned pointer is `'static` and must not be freed.
 #[no_mangle]
 pub unsafe extern "C" fn wz_capi_c_config_link_scheme(index: usize) -> *const c_char {
-    static NUL_TERMINATED: wz_host_sync::OnceLock<Vec<Option<std::ffi::CString>>> =
-        wz_host_sync::OnceLock::new();
-    let table = NUL_TERMINATED.get_or_init(|| {
-        crate::session::link_schemes()
-            .iter()
-            // The schemes are ASCII literals from a `const` and hold no NUL; one that did would
-            // read as an empty name at its own index rather than move the names after it.
-            .map(|s| std::ffi::CString::new(*s).ok())
-            .collect()
-    });
-    table
+    static NUL_TERMINATED: wz_host_sync::OnceLock<SchemeNames> = wz_host_sync::OnceLock::new();
+    NUL_TERMINATED
+        .get_or_init(|| SchemeNames::of(crate::session::link_schemes().iter().copied()))
         .get(index)
-        .map_or(std::ptr::null(), |s| s.as_deref().unwrap_or(c"").as_ptr())
 }
 
 /// R2300 (open-debt item 631) — how many link schemes STOCK ZENOH carries, and
@@ -646,18 +646,10 @@ pub extern "C" fn wz_capi_c_config_zenoh_link_scheme_count() -> usize {
 /// Takes no pointers; the returned pointer is `'static` and must not be freed.
 #[no_mangle]
 pub unsafe extern "C" fn wz_capi_c_config_zenoh_link_scheme(index: usize) -> *const c_char {
-    static NUL_TERMINATED: wz_host_sync::OnceLock<Vec<Option<std::ffi::CString>>> =
-        wz_host_sync::OnceLock::new();
-    let table = NUL_TERMINATED.get_or_init(|| {
-        ZENOH_LINK_PROTOCOLS
-            .iter()
-            // As above: a NUL would read as an empty name at its own index.
-            .map(|s| std::ffi::CString::new(*s).ok())
-            .collect()
-    });
-    table
+    static NUL_TERMINATED: wz_host_sync::OnceLock<SchemeNames> = wz_host_sync::OnceLock::new();
+    NUL_TERMINATED
+        .get_or_init(|| SchemeNames::of(ZENOH_LINK_PROTOCOLS.iter().copied()))
         .get(index)
-        .map_or(std::ptr::null(), |s| s.as_deref().unwrap_or(c"").as_ptr())
 }
 
 // `pub(crate)` so the row doors' tests build their fixtures and ask the string

@@ -232,8 +232,11 @@ pub(crate) const SESSION_REACH: wz_open_plan::open_plan::SessionReach =
 #[cfg(feature = "config-verdict")]
 pub(crate) fn link_schemes() -> &'static [&'static str] {
     use wz_capi_coop::LinkProto;
-    static SCHEMES: wz_host_sync::OnceLock<Vec<&'static str>> = wz_host_sync::OnceLock::new();
-    SCHEMES.get_or_init(|| {
+    use wz_open_plan::zenoh_config::ZENOH_LINK_PROTOCOLS;
+    // Stock zenoh's schemes hold every one a build carries, so their count is the list's room.
+    type Schemes = ([&'static str; ZENOH_LINK_PROTOCOLS.len()], usize);
+    static SCHEMES: wz_host_sync::OnceLock<Schemes> = wz_host_sync::OnceLock::new();
+    let (schemes, carried) = SCHEMES.get_or_init(|| {
         let carried = [LinkProto::Tcp, LinkProto::Udp, LinkProto::Tls]
             .into_iter()
             .filter(|proto| SecuredLinks::carries(*proto))
@@ -253,8 +256,15 @@ pub(crate) fn link_schemes() -> &'static [&'static str] {
         // So do the vsock links, on Linux, where the host has the family.
         #[cfg(all(feature = "transport_vsock", target_os = "linux"))]
         let carried = carried.chain([wz_session_core::endpoint::Scheme::Vsock.as_str()]);
-        carried.collect()
-    })
+        let mut schemes = [""; ZENOH_LINK_PROTOCOLS.len()];
+        let mut held = 0;
+        for (slot, scheme) in schemes.iter_mut().zip(carried) {
+            *slot = scheme;
+            held += 1;
+        }
+        (schemes, held)
+    });
+    schemes.get(..*carried).unwrap_or_default()
 }
 
 /// The host's links, whose `tls/` links run over a secure channel on the host's streams where the
