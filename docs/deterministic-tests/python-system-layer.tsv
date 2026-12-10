@@ -35,6 +35,7 @@ scripts/lib/gate_reason_claims.py	pending	process	census 2026-11-28: reached bef
 scripts/lib/git_tree.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/kit_compare.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/kit_size_delta.py	pending	process	census 2026-11-28: reached before the gate
+scripts/lib/land_preflight.py	system	process	its subject is git's merge as the landing queue's integrator makes it (merge-tree, the merge drivers, gate 0m's re-merge): the selftest merges branches of a fixture repository it makes onto its main and onto a queue of its items
 scripts/lib/lane_decline_read.py	pending	clock,process	census 2026-11-28: reached before the gate
 scripts/lib/lane_digest.py	pending	clock,thread,process	census 2026-11-28: reached before the gate
 scripts/lib/lane_input_closure.py	pending	clock,process	census 2026-11-28: reached before the gate

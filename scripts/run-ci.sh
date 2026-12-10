@@ -3692,6 +3692,9 @@ layer_c0_test_discipline() {
     # The landing flow's phases and the hooks' sections, read from the queue's log and from bash's
     # trace by hand around a change to the flow; its selftest holds the arithmetic on a fixture log.
     _runci_leg land_flow_stats.selftest -- python3 scripts/lib/land_flow_stats.py --selftest
+    # What scripts/land.sh says before it submits: an item's conflict with main or with an item
+    # ahead, and a merge gate 0m refuses, on fixture repositories with a queue of literals.
+    _runci_leg land_preflight.selftest -- python3 scripts/lib/land_preflight.py --selftest
     _runci_leg message_catalog.selftest -- python3 scripts/lib/message_catalog.py --selftest
     _runci_leg message_catalog_map.selftest -- python3 scripts/lib/message_catalog_map.py --selftest
     # What the pre-push hook's opt-in sweep ran and no lane did, until the owner decision of
