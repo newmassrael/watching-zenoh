@@ -587,3 +587,243 @@ mod link_activation {
         }
     }
 }
+
+/// A session `zext_open` leaves prepared (`ZEXT_OPEN_START_LATER`), started by
+/// `zext_session_start`: nothing dialled before the start, no read task started or run before it,
+/// what was declared before it carried by the link it opens, and a second start refused.
+///
+/// RED reproduction: with an open that reads no `start` member, the prepared session dials its
+/// peer in its open and the first assertion on its peers fails.
+#[cfg(feature = "open-declared")]
+mod start_later {
+    use super::*;
+    use wz_capi_pico::open_declared::{
+        zext_open, zext_open_options_t, zext_session_start, ZEXT_OPEN_START_LATER,
+    };
+    use wz_capi_pico::result::ZEXT_ERR_SESSION_NOT_STARTED;
+    use wz_capi_pico::zid::{z_closure_zid, z_closure_zid_move, z_id_t, z_info_peers_zid};
+    use wz_capi_pico::Z_CONFIG_MODE_KEY;
+
+    unsafe extern "C" fn count_zid(_id: *const z_id_t, context: *mut c_void) {
+        (*(context as *const AtomicUsize)).fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// How many nodes `session` holds a link to (`z_info_peers_zid`).
+    unsafe fn peers_of(session: *const z_loaned_session_t) -> usize {
+        let seen = AtomicUsize::new(0);
+        let mut closure = std::mem::zeroed();
+        assert_eq!(
+            z_closure_zid(
+                &mut closure,
+                Some(count_zid),
+                None,
+                &seen as *const AtomicUsize as *mut c_void,
+            ),
+            Z_OK
+        );
+        let _ = z_info_peers_zid(session, z_closure_zid_move(&mut closure));
+        seen.load(Ordering::SeqCst)
+    }
+
+    /// A peer of one locator under `key`.
+    unsafe fn peer_config(key: u8, locator: &CStr) -> z_owned_config_t {
+        let mut cfg = config_of(key, locator);
+        assert_eq!(
+            zp_config_insert(
+                z_config_loan_mut(&mut cfg),
+                Z_CONFIG_MODE_KEY,
+                c"peer".as_ptr()
+            ),
+            Z_OK
+        );
+        cfg
+    }
+
+    /// A peer dialling `locator` opened prepared, its read task asked to start with the open
+    /// where `with_task` says.
+    unsafe fn prepared_dialler(locator: &CStr, with_task: bool) -> z_owned_session_t {
+        let mut options: z_open_options_t = std::mem::zeroed();
+        z_open_options_default(&mut options);
+        options.auto_start_read_task = with_task;
+        let ext = zext_open_options_t {
+            struct_size: std::mem::size_of::<zext_open_options_t>(),
+            declarations: std::ptr::null_mut(),
+            count: 0,
+            start: ZEXT_OPEN_START_LATER,
+            reserved_start: 0,
+        };
+        let mut session: z_owned_session_t = std::mem::zeroed();
+        let cfg = &mut peer_config(Z_CONFIG_CONNECT_KEY, locator);
+        assert_eq!(
+            zext_open(&mut session, z_config_move(cfg), &options, &ext),
+            Z_OK,
+            "a prepared session opens"
+        );
+        session
+    }
+
+    unsafe fn close_and_drop(session: &mut z_owned_session_t) {
+        z_close(z_session_loan_mut(session), std::ptr::null());
+        z_session_drop(z_session_move(session));
+    }
+
+    /// The prepared session dials nothing, its library task is refused before the start, a
+    /// subscriber declared meanwhile hears its peer once the start has opened the link and
+    /// started the task its open asked for, and a second start is refused. The CONTROL is the
+    /// count of the listener's peers, which the start alone moves. Turned red by an open that
+    /// dials a prepared session, a start that opens no link, or one that starts no task.
+    #[test]
+    fn a_start_opens_the_links_and_the_task_and_carries_what_was_declared() {
+        let _program = crate::programs::admit();
+        let locator = std::ffi::CString::new(format!("tcp/127.0.0.1:{}", free_port())).unwrap();
+        // SAFETY: each call is handed what the C API asks of it, as a C program hands it.
+        unsafe {
+            let mut listener = open_without_task(Z_CONFIG_LISTEN_KEY, &locator);
+            assert_eq!(
+                zp_start_read_task(z_session_loan_mut(&mut listener), std::ptr::null()),
+                Z_OK
+            );
+            let mut dialler = prepared_dialler(&locator, true);
+            std::thread::sleep(Duration::from_millis(200));
+            assert_eq!(
+                peers_of(z_session_loan(&dialler)),
+                0,
+                "the open dialled nothing"
+            );
+            assert_eq!(
+                peers_of(z_session_loan(&listener)),
+                0,
+                "CONTROL: nothing reached the listener"
+            );
+            assert_eq!(
+                zp_start_read_task(z_session_loan_mut(&mut dialler), std::ptr::null()),
+                ZEXT_ERR_SESSION_NOT_STARTED,
+                "no read task before the start"
+            );
+
+            let seen = Arc::new(Seen {
+                samples: AtomicUsize::new(0),
+                thread: Mutex::new(None),
+            });
+            let mut closure = std::mem::zeroed();
+            assert_eq!(
+                z_closure_sample(
+                    &mut closure,
+                    Some(on_sample),
+                    Some(on_drop),
+                    Arc::into_raw(seen.clone()) as *mut c_void
+                ),
+                Z_OK
+            );
+            let mut ke: z_view_keyexpr_t = std::mem::zeroed();
+            assert_eq!(z_view_keyexpr_from_str(&mut ke, c"task/**".as_ptr()), Z_OK);
+            let mut subscriber: z_owned_subscriber_t = std::mem::zeroed();
+            assert_eq!(
+                z_declare_subscriber(
+                    z_session_loan(&dialler),
+                    &mut subscriber,
+                    z_view_keyexpr_loan(&ke),
+                    wz_capi_pico::z_closure_sample_move(&mut closure),
+                    std::ptr::null(),
+                ),
+                Z_OK,
+                "a prepared session takes a declaration"
+            );
+
+            assert_eq!(zext_session_start(z_session_loan(&dialler)), Z_OK);
+            assert_eq!(
+                peers_of(z_session_loan(&dialler)),
+                1,
+                "the start returned with the link up"
+            );
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while seen.samples.load(Ordering::SeqCst) == 0 {
+                assert!(
+                    Instant::now() < deadline,
+                    "the started task heard nothing on the subscriber declared before the start"
+                );
+                put_once(&listener);
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            assert_eq!(
+                zext_session_start(z_session_loan(&dialler)),
+                Z_EINVAL,
+                "a second start changes nothing"
+            );
+
+            wz_capi_pico::z_undeclare_subscriber(wz_capi_pico::z_subscriber_move(&mut subscriber));
+            close_and_drop(&mut dialler);
+            close_and_drop(&mut listener);
+        }
+    }
+
+    /// A task of the program's armed on a prepared session is refused its run before the start
+    /// and stays armed: the run after the start reads the session. Turned red by a run that reads
+    /// a session before its start, or a refusal that withdraws the task.
+    #[test]
+    fn a_task_armed_before_the_start_runs_after_it() {
+        let _program = crate::programs::admit();
+        let locator = std::ffi::CString::new(format!("tcp/127.0.0.1:{}", free_port())).unwrap();
+        // SAFETY: as above; the session outlives the runner thread, which is joined before it
+        // drops.
+        unsafe {
+            let mut listener = open_without_task(Z_CONFIG_LISTEN_KEY, &locator);
+            assert_eq!(
+                zp_start_read_task(z_session_loan_mut(&mut listener), std::ptr::null()),
+                Z_OK
+            );
+            let mut dialler = prepared_dialler(&locator, false);
+            let loaned = Loaned(z_session_loan(&dialler));
+            let seen = Arc::new(Seen {
+                samples: AtomicUsize::new(0),
+                thread: Mutex::new(None),
+            });
+            let mut closure = std::mem::zeroed();
+            assert_eq!(
+                z_closure_sample(
+                    &mut closure,
+                    Some(on_sample),
+                    Some(on_drop),
+                    Arc::into_raw(seen.clone()) as *mut c_void
+                ),
+                Z_OK
+            );
+            let mut ke: z_view_keyexpr_t = std::mem::zeroed();
+            assert_eq!(z_view_keyexpr_from_str(&mut ke, c"task/**".as_ptr()), Z_OK);
+            let mut subscriber: z_owned_subscriber_t = std::mem::zeroed();
+            assert_eq!(
+                z_declare_subscriber(
+                    loaned.get(),
+                    &mut subscriber,
+                    z_view_keyexpr_loan(&ke),
+                    wz_capi_pico::z_closure_sample_move(&mut closure),
+                    std::ptr::null(),
+                ),
+                Z_OK
+            );
+            assert_eq!(zext_session_task_arm(loaned.get(), 0), Z_OK);
+            assert_eq!(
+                zext_session_task_run(loaned.get(), 0),
+                ZEXT_ERR_SESSION_NOT_STARTED,
+                "no run before the start"
+            );
+            assert_eq!(zext_session_start(loaned.get()), Z_OK);
+            assert_eq!(peers_of(loaned.get()), 1, "the start opened the link");
+            let runner = std::thread::spawn(move || zext_session_task_run(loaned.get(), 0));
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while seen.samples.load(Ordering::SeqCst) == 0 {
+                assert!(
+                    Instant::now() < deadline,
+                    "the task armed before the start read nothing after it"
+                );
+                put_once(&listener);
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            z_close(z_session_loan_mut(&mut dialler), std::ptr::null());
+            assert_eq!(runner.join().expect("the runner returned"), Z_OK);
+            wz_capi_pico::z_undeclare_subscriber(wz_capi_pico::z_subscriber_move(&mut subscriber));
+            z_session_drop(z_session_move(&mut dialler));
+            close_and_drop(&mut listener);
+        }
+    }
+}

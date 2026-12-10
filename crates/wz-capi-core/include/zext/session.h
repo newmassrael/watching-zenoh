@@ -356,13 +356,22 @@ typedef struct zext_declaration_t {
   zext_declaration_data_t data;
 } zext_declaration_t;
 
+/* When zext_open opens the session's links (zext_open_options_t's start). */
+typedef uint32_t zext_open_start_t;
+#define ZEXT_OPEN_START_NOW ((zext_open_start_t)0)   /* with the open, as z_open */
+#define ZEXT_OPEN_START_LATER ((zext_open_start_t)1) /* at zext_session_start */
+
 /* What zext_open adds to z_open, sized by the program:
  * declarations, an array of count elements, are declared into the session
- * before any of its links is opened. */
+ * before any of its links is opened; start says when the links open. A
+ * program sized before start states none and has the open's one step. */
 typedef struct zext_open_options_t {
   size_t struct_size;
   zext_declaration_t *declarations;
   size_t count;
+  zext_open_start_t start;  /* ZEXT_OPEN_START_*; since revision
+                               @abi-revision(open-start-later) */
+  uint32_t reserved_start;  /* zero */
 } zext_open_options_t;
 
 /* What a step of zext_close that fails does (zext_close_options_t's
@@ -414,12 +423,34 @@ zext_close_options_default(zext_close_options_t *options);
  * element's struct_size short of the struct or not the same in every element,
  * a reserved byte set, or a kind no ZEXT_DECLARE_* names; ZEXT_ERR_UNSUPPORTED
  * for a kind this build does not declare, and for declarations on the tokio
- * engine. An array refused for its sizes is left as it was.
+ * engine. An array refused for its sizes is left as it was. Z_EINVAL, before
+ * anything is taken, for a start no ZEXT_OPEN_START_* names or a reserved
+ * byte set. With ZEXT_OPEN_START_LATER the session is prepared: made, its
+ * memory taken and its array declared, with no link opened, no socket bound
+ * and no read task started; every declare function works on it, nothing is
+ * sent, and zext_session_start starts it. A close of a prepared session
+ * closes it with nothing sent.
  * Requires: open-declared. Stable. */
 ZEXT_API z_result_t ZEXT_CALL zext_open(z_owned_session_t *session,
                                         z_moved_config_t *config,
                                         const z_open_options_t *options,
                                         const zext_open_options_t *ext);
+
+/* Start a session zext_open left prepared (ZEXT_OPEN_START_LATER): its links
+ * opened on the calling thread as z_open would have opened them, each link's
+ * first telling of the session's declarations carrying all of them, or,
+ * under link-activation at-first-run, handed on to its read task's first
+ * run; then the read task the open's options asked for. Until it returns, a
+ * read task asked of the session (zp_start_read_task, zext_session_task_run)
+ * is refused ZEXT_ERR_SESSION_NOT_STARTED, an armed task staying armed. Z_OK;
+ * ZEXT_ERR_NULL for a NULL session; Z_EINVAL for one not prepared or started
+ * already, nothing changed; Z_ERR_SESSION_CLOSED for a closed one; for links
+ * refused, the code z_open answers them with, the session closed; for a read
+ * task that did not start, zp_start_read_task's code, the links open.
+ * Since revision @abi-revision(open-start-later).
+ * Requires: open-declared. Experimental. */
+ZEXT_API z_result_t ZEXT_CALL
+zext_session_start(const z_loaned_session_t *session);
 
 /* z_close, after the entities of ext's declarations are undeclared, the last
  * first, each through its kind's undeclare function (its entity left null
@@ -475,6 +506,8 @@ typedef z_result_t (ZEXT_CALL *zext_pfn_open_t)(
 typedef z_result_t (ZEXT_CALL *zext_pfn_close_t)(
     z_loaned_session_t *session, const z_close_options_t *options,
     const zext_close_options_t *ext);
+typedef z_result_t (ZEXT_CALL *zext_pfn_session_start_t)(
+    const z_loaned_session_t *session);
 
 #ifdef __cplusplus
 }
