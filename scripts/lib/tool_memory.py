@@ -402,11 +402,12 @@ def measure(script: str, args: list[str], cap_mb: int = DEFAULT_CAP_MB,
 
 
 def verdict(name: str, mem_mb: int, got: Measured) -> str | None:
-    """What is wrong with a measured run, None when nothing is."""
+    """What is wrong with a measured run's memory, None when nothing is. A run that failed on its
+    own is its own lane's red, not this gate's: what it held is judged all the same."""
     if got.stopped:
         return f"{name}: stopped, {got.stopped}"
-    if got.rc != 0:
-        return f"{name}: ended {got.rc}, so its memory measures no complete run"
+    if got.rc == OVER_BUDGET:
+        return f"{name}: ended {OVER_BUDGET}, stopped by its own budget of {mem_mb} MB ({TABLE})"
     if got.peak_mb > mem_mb:
         return (f"{name}: held {got.peak_mb:.0f} MB, over its budget of {mem_mb} MB ({TABLE}); a tool "
                 f"that grows with its input reads it as a stream (docs/design/tool-memory-budgets.md)")
@@ -464,7 +465,8 @@ def check(root: pathlib.Path = ROOT, every: bool = True, base: str = "origin/mai
         if touched is not None and b.script not in touched and pathlib.Path(TABLE).name not in touched:
             continue
         got = measure(f"{LIB}/{b.script}", ["--selftest"], cap_mb=max(4 * b.mem_mb, 512), cwd=root)
-        print(f"  {got.peak_mb:7.0f} MB of {b.mem_mb:5d}  {got.seconds:6.1f} s  {b.name}")
+        print(f"  {got.peak_mb:7.0f} MB of {b.mem_mb:5d}  {got.seconds:6.1f} s  {b.name}"
+              + (f"  (ended {got.rc})" if got.rc not in (0, None) else ""))
         finding = verdict(b.name, b.mem_mb, got)
         if finding:
             found.append(finding)
@@ -572,7 +574,7 @@ def selftest() -> int:
         lib.mkdir(parents=True)
         (lib / "tool_budgets.toml").write_text(table(
             ("balloons.py", 4000, "local"), ("fails.py", 100, "local"), ("fails.py --selftest", 100, "local"),
-            ("forks.py", 64, "local"), ("grows.py", 48, "local"), ("holds.py", 500, "local"),
+            ("forks.py", 64, "local"), ("grows.py", 48, "local"), ("grows.py --selftest", 48, "local"), ("holds.py", 500, "local"),
             ("holds.py --big", 400, "local"), ("holds.py --selftest", 100, "local"),
             ("missing.py", 10, "local"), ("nohold.py", 100, "local"), ("nohold.py --check", 10, "local"),
             ("spawns.py", 100, "local"), ("swallows.py", 48, "local")))
@@ -585,7 +587,7 @@ def selftest() -> int:
             "import pathlib, subprocess\nhere = pathlib.Path(__file__).parent\n"
             "subprocess.run([sys.executable, str(here / 'holds.py'), '96', '1.2'], check=True)"))
         (lib / "balloons.py").write_text(tool(grow))
-        (lib / "grows.py").write_text(tool(grow))
+        (lib / "grows.py").write_text(tool(grow + "\nSELFTEST = '--selftest'"))
         (lib / "swallows.py").write_text(tool(
             "kept = []\nwhile True:\n    try:\n        kept.append(bytearray(4 << 20))\n"
             "        for i in range(0, len(kept[-1]), 4096):\n            kept[-1][i] = 1\n"
@@ -624,7 +626,9 @@ def selftest() -> int:
         expect("a run past its time is stopped", slept.rc is None and "ran past" in slept.stopped, slept)
         failed = measure(f"{LIB}/fails.py", [], cwd=root)
         expect("a tool's status is kept", failed.rc == 3, failed)
-        expect("a failed run is a finding", "ended 3" in (verdict("fails.py", 100, failed) or ""))
+        expect("a run that failed on its own within its budget is no finding", verdict("fails.py", 100, failed) is None)
+        expect("a run that failed on its own over its budget is a finding",
+               verdict("fails.py", 1, failed) is not None)
         expect("a run within its budget is no finding", verdict("holds.py --big", 200, large) is None)
         # Red if the comparison were the other way or against another field.
         expect("a run over its budget is a finding naming it",
@@ -651,7 +655,7 @@ def selftest() -> int:
         expect("a held tool that ends within its budget ends 0", spawn_ok.returncode == 0, spawn_ok.returncode)
 
         found = check(root)
-        want = ("fails.py --selftest: ended 3",
+        want = ("grows.py --selftest: ended 75, stopped by its own budget",
                 "nohold.py: a tool whose __main__ does not call",
                 "norow.py: a tool with no",
                 "untested.py: a tool with no",
