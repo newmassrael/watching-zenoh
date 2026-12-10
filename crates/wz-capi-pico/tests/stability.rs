@@ -29,6 +29,9 @@
 //! run prints the seed, and `WZ_STABILITY_SEED` runs the same mix again.
 //!
 //! Every locator is synthetic: no socket is opened, the transport is the in-memory pipe below.
+//! The runs are over both shapes of link, so the file is built where the build has both.
+
+#![cfg(all(feature = "link-tcp", feature = "link-udp"))]
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::collections::HashMap;
@@ -530,8 +533,6 @@ struct Faults {
 }
 
 impl Shape {
-    #[cfg(feature = "link-udp")]
-    #[cfg(feature = "link-tcp")]
     fn locator(self) -> &'static str {
         match self {
             Shape::Stream => "tcp/192.0.2.100:7447",
@@ -539,8 +540,6 @@ impl Shape {
         }
     }
 
-    #[cfg(feature = "link-udp")]
-    #[cfg(feature = "link-tcp")]
     fn remote(self, n: usize) -> String {
         let port = 40_000 + n % 20_000;
         match self {
