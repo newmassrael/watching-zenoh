@@ -842,9 +842,11 @@ mod tests {
 #[cfg(all(test, feature = "peer"))]
 mod handle_tests {
     use super::*;
+    use crate::session::z_querier_keyexpr;
+    #[cfg(feature = "link-tcp")]
     use crate::session::{
-        engine_held, listening_on_loopback, session_handle, z_close, z_querier_keyexpr,
-        z_session_drop, z_session_loan, z_session_loan_mut, z_session_move,
+        engine_held, listening_on_loopback, session_handle, z_close, z_session_drop,
+        z_session_loan, z_session_loan_mut, z_session_move,
     };
 
     /// What `z_querier_keyexpr` lends is the key the querier's filter's row keeps, in the row's own

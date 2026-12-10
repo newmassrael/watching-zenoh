@@ -367,6 +367,7 @@ fn interest_rule(mode: WhatAmI) -> InterestRule {
 #[cfg(all(test, feature = "peer"))]
 mod tests {
     use super::*;
+    #[cfg(feature = "link-tcp")]
     use crate::session::{
         engine_held, listening_on_loopback, session_handle, z_session_drop, z_session_loan,
         z_session_move,
