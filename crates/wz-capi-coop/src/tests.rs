@@ -5317,6 +5317,154 @@ fn a_place_given_back_under_its_sessions_lock_fails_instead_of_waiting() {
     let _ = engine.under_the_lock(|| engine.give_back_place(place));
 }
 
+/// The places of an ABI over the engine in these tests: a table of one place for the session and
+/// one of a place for each publisher the session keeps, lent at the open, or counted where the
+/// tables take their memory on use.
+struct TwoPlaces {
+    lent: [Option<wz_session_core::byte_cells::LentByteCells<core::sync::atomic::AtomicBool>>; 2],
+    counts: [usize; 2],
+}
+
+/// The rows of [`TwoPlaces`].
+const TWO_PLACES: [wz_capi_port::PlaceRow; 2] = [
+    wz_capi_port::PlaceRow::session(core::alloc::Layout::new::<[u64; 5]>()),
+    wz_capi_port::PlaceRow::row_of(
+        wz_session_core::session_tables::EntityKind::Publisher,
+        core::alloc::Layout::new::<[u64; 3]>(),
+    ),
+];
+
+impl wz_capi_port::AbiPlaces for TwoPlaces {
+    const ROWS: &'static [wz_capi_port::PlaceRow] = &TWO_PLACES;
+
+    fn lent_from(
+        lend: &mut wz_session_core::bounded::TableLender<'_>,
+        rows: &wz_capi_port::KindRows,
+    ) -> Self {
+        Self {
+            lent: TWO_PLACES.map(|row| Some(row.lend(lend, rows))),
+            counts: TWO_PLACES.map(|row| row.count(rows)),
+        }
+    }
+
+    fn counted(rows: &wz_capi_port::KindRows) -> Self {
+        Self {
+            lent: [None, None],
+            counts: TWO_PLACES.map(|row| row.count(rows)),
+        }
+    }
+}
+
+/// The port's callbacks, with [`TwoPlaces`] for the ABI's places.
+enum PlacedCallbacks {}
+
+impl wz_session_core::callbacks::AbiCallbacks for PlacedCallbacks {
+    type Sample = <wz_capi_port::PortCallbacks as wz_session_core::callbacks::AbiCallbacks>::Sample;
+    type Liveliness =
+        <wz_capi_port::PortCallbacks as wz_session_core::callbacks::AbiCallbacks>::Liveliness;
+    type Matching =
+        <wz_capi_port::PortCallbacks as wz_session_core::callbacks::AbiCallbacks>::Matching;
+    type Queryable =
+        <wz_capi_port::PortCallbacks as wz_session_core::callbacks::AbiCallbacks>::Queryable;
+    type Reply = <wz_capi_port::PortCallbacks as wz_session_core::callbacks::AbiCallbacks>::Reply;
+    type DeclWatch =
+        <wz_capi_port::PortCallbacks as wz_session_core::callbacks::AbiCallbacks>::DeclWatch;
+}
+
+impl wz_capi_port::EngineCallbacks for PlacedCallbacks {
+    type Places = TwoPlaces;
+}
+
+/// A session of the engine over the callbacks `Abi`, opened to `router` by its config's rows.
+fn open_over<Abi: wz_capi_port::EngineCallbacks>(
+    router: &Router,
+) -> EngineHold<Session<HostLinks, host::Clock, Abi>> {
+    Session::<HostLinks, host::Clock, Abi>::open_made_in(
+        host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
+        host::Clock,
+        host::Entropy,
+        || config(router),
+        wz_session_core::policy::SessionPolicy::defaults(),
+        crate::OpenKeyIds::none(),
+        crate::arena::OpenStorage {
+            memory: &crate::arena::AllocatorMemory,
+            plan: crate::arena::PlanFrom::config(&crate::arena::HeldPlaces::NONE),
+        },
+    )
+    .expect("the session opens")
+}
+
+/// An open over an ABI whose places state rows lends their tables from the session's own arena,
+/// after every other row: a table of one place for the session and one of a place for each
+/// publisher the session's limit admits, the arena of an open over the port's callbacks, which
+/// keep none, larger by those tables exactly; and the ABI reaches them through the session alone,
+/// a place claimed lying in the arena. Where the tables take their memory on use the arena is the
+/// same and the tables are counted alike, nothing lent. Turned red by the ABI's rows left out of
+/// the plan the open reserves by, a row counted by another kind or limit, tables lent from
+/// anywhere else, or a lend whose tables the ABI never receives.
+#[test]
+fn an_open_lends_the_abis_places_from_its_arena_and_reaches_them_under_its_lock() {
+    use crate::arena::ArenaPlan;
+    use wz_session_core::session_tables::EntityKind;
+
+    let (router, other_router) = (Router::start(CatchAll::None), Router::start(CatchAll::None));
+    let placed = open_over::<PlacedCallbacks>(&router);
+    let without = open_over::<wz_capi_port::PortCallbacks>(&other_router);
+    let publishers = ArenaPlan::of(&config(&router), &config(&router).limits)
+        .expect("a plan")
+        .entities()
+        .of_kind(EntityKind::Publisher);
+    assert!(publishers > 0, "the session keeps rows of publishers");
+    #[cfg(not(wz_on_use))]
+    let place_bytes = wz_session_core::bounded::Arena::byte_cells_bytes(40, 1)
+        .zip(wz_session_core::bounded::Arena::byte_cells_bytes(
+            24, publishers,
+        ))
+        .map(|(session, rows)| session + rows);
+    #[cfg(wz_on_use)]
+    let place_bytes = Some(0);
+    assert_eq!(
+        Some(placed.arena_bytes()),
+        place_bytes.map(|bytes| without.arena_bytes() + bytes),
+        "the ABI's tables are rows of the arena, or none of it on use"
+    );
+
+    let (counts, lent) = placed.with_places(|places| {
+        (
+            places.counts,
+            places.lent.map(|table| table.map(|table| table.capacity())),
+        )
+    });
+    assert_eq!(counts, [1, publishers]);
+    #[cfg(not(wz_on_use))]
+    assert_eq!(lent, [Some(1), Some(publishers)]);
+    #[cfg(wz_on_use)]
+    assert_eq!(lent, [None, None], "nothing is lent on use");
+
+    // The arena's place for the session, claimed through the session, is a place of its arena.
+    #[cfg(not(wz_on_use))]
+    {
+        let at = placed.with_places(|places| {
+            let table = places.lent[0].expect("the session's table");
+            let place = table.claim().expect("its one place");
+            place.raw().0.cast_const()
+        });
+        assert!(placed.arena_holds(at), "the place lies in the arena");
+    }
+}
+
+/// The ABI's places are reached under the session's lock: a reach made on the thread that holds
+/// it already would wait on itself, and a debug build fails there at once. Turned red by a reach
+/// of the places that takes no hold of the lock, or one the thread does not mark.
+#[cfg(debug_assertions)]
+#[test]
+#[should_panic(expected = "taken again on the thread that holds it")]
+fn the_abis_places_reached_under_their_sessions_lock_fail_instead_of_waiting() {
+    let router = Router::start(CatchAll::None);
+    let engine = open_over::<PlacedCallbacks>(&router);
+    engine.under_the_lock(|| engine.with_places(|places| places.counts));
+}
+
 /// A session of the `advanced-cache` build keeps a table of its own for its caches, laid by its open
 /// over as many chunks as `ADVANCED_CACHE_BYTES` holds and, in a build with advanced subscribers,
 /// a share for each it holds at once, every one free: what one call takes the next

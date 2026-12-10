@@ -125,13 +125,13 @@ use wz_session_core::transport_mode::{TransportMode, UnsupportedCapability};
 use wz_session_core::wire_dialect::WireDialect;
 
 use wz_capi_port::EntityRow;
+use wz_capi_port::{AbiPlaces, EngineCallbacks, PlaceRow, PortSample, MOST_PLACE_ROWS};
 use wz_capi_port::{
     BatchStep, CalledFromReadTask, DeclareRefusal, Declared, EngineDeliveries, FanoutError,
     FilterId, FilterPlane, FilteredPut, FilteredWrite, HoldRefused, KeyAnchor, KeyHold, KeyView,
     LinkKey, MatchId, PeerIdentity, PlaceLender, ReadTaskStartRefused, SessionApi, SessionClosed,
     SessionDrive, StepRefused, TransmitHoldRefused, WireKey,
 };
-use wz_capi_port::{EngineCallbacks, PortSample};
 use wz_capi_port::{HeldKey, KeyAsk, KeyNotHeld, SessionKeys};
 use wz_platform::os::{self, Mutex, MutexGuard};
 #[cfg(feature = "threads")]
@@ -7318,6 +7318,11 @@ type StateDispatch<'a, L, C, Abi> =
 /// (`SessionParts::Holds`), each in the order declared, laid out as declared (`repr(C)`).
 #[repr(C)]
 struct StateHolds<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> {
+    /// The tables of the ABI's own (`EngineCallbacks::Places`), lent from the arena at the open, or
+    /// counted where the tables take their memory on use, and reached by the ABI under the
+    /// session's lock alone (`Session::with_places`). After every part of the session's state,
+    /// whose watchers may borrow what the ABI keeps there, and before the arena they are lent from.
+    places: Abi::Places,
     /// The allocation of the place of the ABI's handle where the tables take their memory on use:
     /// it stands while the engine does, as the arena's place does. Held for its drop alone.
     #[cfg(wz_on_use)]
@@ -9591,6 +9596,8 @@ pub(crate) struct OpenHolds<'h> {
     pub(crate) rooms: usize,
     /// The ABI's places.
     pub(crate) held: &'h HeldPlaces,
+    /// The rows of the tables of the ABI's own ([`AbiPlaces::ROWS`]), laid after its places.
+    pub(crate) places: &'static [PlaceRow],
     /// The place of the sockets of the session's lookup, where its dial role's walk looks its node
     /// up (`DialFrom::LookedUp`): the config's own where the open lays its plan out from it, the
     /// ABI's held one where a region's shape looks up, laid after the ABI's places; none for a
@@ -9681,6 +9688,9 @@ pub(crate) const fn lay_out_open<const ROWS: usize>(
     #[cfg(not(wz_on_use))]
     plan.lay_rooms(holds.rooms);
     if let Err(refused) = plan.lay_held(holds.held) {
+        return Err(refused);
+    }
+    if let Err(refused) = plan.lay_places(holds.places) {
         return Err(refused);
     }
     #[cfg(feature = "lookup-walk")]
@@ -13780,6 +13790,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         OpenRegions::laid(limits, regions)
     }
 
+    /// The rows of the ABI's own places ([`AbiPlaces::ROWS`]): an ABI that states more than a
+    /// session's plan has room for ([`MOST_PLACE_ROWS`]) builds no engine.
+    const PLACE_ROWS: &'static [PlaceRow] = {
+        assert!(
+            <Abi::Places as AbiPlaces>::ROWS.len() <= MOST_PLACE_ROWS,
+            "an ABI's places state more rows than a session's plan has room for"
+        );
+        <Abi::Places as AbiPlaces>::ROWS
+    };
+
     /// What an open of this engine lays out after the rows its limits size (`lay_out_open`): the
     /// cells of its links, a driver's `driver` bytes, its faces' rooms, the ABI's places `held`,
     /// the runtime's span of `runtime` bytes where the arena holds it and its planes': the
@@ -13795,6 +13815,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(not(wz_on_use))]
             rooms: link_rooms_bytes::<L>(),
             held,
+            places: Self::PLACE_ROWS,
             #[cfg(not(wz_on_use))]
             runtime,
             #[cfg(all(feature = "link-admission", not(wz_on_use)))]
@@ -14745,6 +14766,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 gets: _,
                 holds:
                     StateHolds {
+                        places: _,
                         #[cfg(wz_on_use)]
                             _handle: _,
                         #[cfg(feature = "link-admission")]
@@ -15359,7 +15381,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Run `f` while this thread holds the session's lock, as a drop made under it would: what
     /// the test of a take made again on the holding thread runs, which a debug build has alone.
-    #[cfg(all(test, feature = "std", debug_assertions, feature = "advanced"))]
+    #[cfg(all(test, feature = "std", debug_assertions))]
     pub(crate) fn under_the_lock<R>(&self, f: impl FnOnce() -> R) -> R {
         let _held = self.lock();
         f()
@@ -25194,6 +25216,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
+    /// Run `with` over the tables of the ABI's own (`EngineCallbacks::Places`), under the session's
+    /// lock, closed or not: the tables are the session's memory and not its state, and stand until
+    /// the engine is let go. `with` reaches nothing of the session, whose lock it holds: a take of
+    /// the lock inside it fails a debug build instead of waiting on itself.
+    pub fn with_places<R>(&self, with: impl FnOnce(&mut Abi::Places) -> R) -> R {
+        let mut held = self.lock();
+        with(&mut held.0.holds.places)
+    }
+
     /// Closed or not: a place is the session's memory and not its state, and the declaration the
     /// place is taken for answers a closed session itself, as it would with a place to spare.
     pub(crate) fn claim_place(&self, kind: EntityKind) -> Option<EntityPlace> {
@@ -26252,6 +26283,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// The session's own zid, zero-padded to 16 bytes ([`wz_capi_port::SessionApi::zid`]).
     pub fn zid(&self) -> [u8; 16] {
         wz_capi_port::SessionApi::zid(self.engine_ref())
+    }
+
+    /// [`Session::with_places`].
+    pub fn with_places<R>(&self, with: impl FnOnce(&mut Abi::Places) -> R) -> R {
+        self.engine_ref().with_places(with)
     }
 
     /// [`SessionDrive::close`].

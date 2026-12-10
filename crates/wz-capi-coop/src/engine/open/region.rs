@@ -168,6 +168,10 @@ pub(in crate::engine) fn lend_session<
         #[cfg(feature = "lookup-walk")]
         lookup,
     } = plan.places().lent_from(&mut lend, plan.entities());
+    let abi_places = <Abi::Places as wz_capi_port::AbiPlaces>::lent_from(
+        &mut lend,
+        &plan.entities().kind_rows(),
+    );
     lend.finish().map_err(ArenaRefused::Lend)?;
     // SAFETY: the block is a zeroed state (`StateLayout`) this open alone reaches; it neither moves
     // nor goes back before the registry and every key of it are let go of, being held after them
@@ -350,6 +354,7 @@ pub(in crate::engine) fn lend_session<
             NonNull::new_unchecked(addr_of_mut!((*engine_at).cache)),
             |held| held.write(cache),
         );
+        addr_of_mut!((*core).holds.places).write(abi_places);
         addr_of_mut!((*core).holds._state).write(state);
         addr_of_mut!((*core).holds.arena).write(arena);
     }

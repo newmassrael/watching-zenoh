@@ -3170,15 +3170,16 @@ fn an_events_listener_keeps_no_place_beside_its_hubs_row() {
 }
 
 /// A plan with every row of the build, the links' cells, their gates', their actions', the faces'
-/// rooms, the ABI's handle and its places for every kind of entity among them, holds exactly
+/// rooms, the ABI's handle, its places for every kind of entity and as many tables of its own as an
+/// ABI states at most among them, holds exactly
 /// `ARENA_ROWS` rows: the groups' counts are the rows the plan puts, in whichever build. A group
 /// that puts a row it does not count, or counts one it does not put, turns this red. A build that
 /// joins groups names one, since a config that names none plans no group receive table, and a build
 /// that listens listens on a `udp/` endpoint, since a session with no port plans none of the
 /// ports' rows, and a build that gossips opens a peer that does, since a client lays out none of
 /// the gossip's rows. Each of
-/// those rows names a part of its own, which a report finds it by: a part named as another, or a
-/// table laid out under the part of its flags twice, turns this red too.
+/// those rows but the ABI's own tables' names a part of its own, which a report finds it by: a part
+/// named as another, or a table laid out under the part of its flags twice, turns this red too.
 #[test]
 fn a_plan_with_every_row_holds_exactly_arena_rows() {
     use crate::arena::HeldPlaces;
@@ -3241,6 +3242,8 @@ fn a_plan_with_every_row_holds_exactly_arena_rows() {
         .expect("the build's limits lay the rooms out");
     plan.holding(&held)
         .expect("the build's limits lay the places out");
+    plan.holding_places(&[wz_capi_port::PlaceRow::session(place); wz_capi_port::MOST_PLACE_ROWS])
+        .expect("the build's limits lay the ABI's tables out");
     #[cfg(not(wz_on_use))]
     plan.holding_runtime(64)
         .expect("the build's limits lay the runtime's span out");
@@ -3255,10 +3258,27 @@ fn a_plan_with_every_row_holds_exactly_arena_rows() {
     plan.settled()
         .expect("the build's limits lay the admission's and the faces' places out");
     assert_eq!(plan.rows().count(), crate::arena::ARENA_ROWS);
-    let mut parts: Vec<&str> = plan.rows().map(|row| row.part()).collect();
+    // The ABI's tables are named by what counts them, which its rows may share.
+    let own = |row: &crate::arena::ArenaRow| {
+        !matches!(
+            row.name,
+            crate::arena::ArenaPart::AbiPlaceRecord(_) | crate::arena::ArenaPart::AbiPlaces(_)
+        )
+    };
+    let abi_rows = 2 * wz_capi_port::MOST_PLACE_ROWS * usize::from(!cfg!(wz_on_use));
+    assert_eq!(plan.rows().filter(|row| !own(row)).count(), abi_rows);
+    let mut parts: Vec<&str> = plan
+        .rows()
+        .filter(|row| own(row))
+        .map(|row| row.part())
+        .collect();
     parts.sort_unstable();
     parts.dedup();
-    assert_eq!(parts.len(), crate::arena::ARENA_ROWS, "a part named twice");
+    assert_eq!(
+        parts.len(),
+        crate::arena::ARENA_ROWS - abi_rows,
+        "a part named twice"
+    );
 }
 
 /// A group's session queues no reply while another holder has its row's send place: a reply the

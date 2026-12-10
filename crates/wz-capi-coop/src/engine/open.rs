@@ -200,6 +200,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             core::ptr::drop_in_place(addr_of_mut!((*core).engine.lookup));
             #[cfg(feature = "advanced-cache")]
             core::ptr::drop_in_place(addr_of_mut!((*engine).cache));
+            core::ptr::drop_in_place(addr_of_mut!((*core).holds.places));
             core::ptr::drop_in_place(addr_of_mut!((*core).holds._state));
             #[cfg(not(wz_on_use))]
             core::ptr::drop_in_place(addr_of_mut!((*core).holds.arena));

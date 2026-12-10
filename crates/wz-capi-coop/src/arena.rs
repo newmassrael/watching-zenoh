@@ -308,6 +308,11 @@ pub enum ArenaPart {
     AdvancedSubscriberPlaces,
     AbiValueRecord,
     AbiValue,
+    /// The record of a table of the ABI's places ([`ArenaPlan::holding_places`]), and what counts
+    /// its places.
+    AbiPlaceRecord(PlacesPer),
+    /// The places of a table of the ABI's, and what counts them.
+    AbiPlaces(PlacesPer),
     #[cfg(feature = "lookup-walk")]
     LookupRecord,
     #[cfg(feature = "lookup-walk")]
@@ -390,6 +395,8 @@ impl ArenaPart {
             }
             Self::AbiValueRecord => ("ABI value record", ""),
             Self::AbiValue => ("ABI value", ""),
+            Self::AbiPlaceRecord(per) => ("ABI place record", places_basis(per)),
+            Self::AbiPlaces(per) => ("ABI places", places_basis(per)),
             #[cfg(feature = "lookup-walk")]
             Self::LookupRecord => ("lookup sockets record", ""),
             #[cfg(feature = "lookup-walk")]
@@ -555,6 +562,7 @@ pub const ARENA_ROWS: usize = ENDPOINT_ROWS
     + HANDLE_ROWS
     + ENTITY_PLACE_ROWS
     + ABI_VALUE_ROWS
+    + ABI_PLACE_ROWS
     + LOOKUP_ROWS
     + CACHE_TABLE_ROWS
     + GOSSIP_ROWS
@@ -565,6 +573,10 @@ pub const ARENA_ROWS: usize = ENDPOINT_ROWS
 /// ([`HeldPlaces::with_abi_value`]): none where the tables take their memory on use, whose value
 /// takes a place of its own at the open.
 const ABI_VALUE_ROWS: usize = 2 * !cfg!(wz_on_use) as usize;
+/// The record and the places of each row of the ABI's places ([`ArenaPlan::holding_places`]), as
+/// many as an ABI states at most: none where the tables take their memory on use, whose ABI takes
+/// each place of its own as it fills its tables.
+const ABI_PLACE_ROWS: usize = 2 * MOST_PLACE_ROWS * !cfg!(wz_on_use) as usize;
 /// The record and the place of the sockets a dial walk that looks its node up asks by
 /// ([`HeldPlaces::with_lookup`]): none where the tables take their memory on use, whose sockets
 /// take a place of their own at the open.
@@ -588,6 +600,36 @@ const ADMISSION_ROWS: usize = cfg!(all(feature = "link-admission", not(wz_on_use
 
 use wz_capi_port::keeps_place;
 pub use wz_capi_port::EntityPlace;
+use wz_capi_port::{KindRows, PlaceRow, PlacesPer, MOST_PLACE_ROWS};
+
+/// The limit a row of the ABI's places is counted by, as a report names it: none for the
+/// session's one place.
+const fn places_basis(per: PlacesPer) -> &'static str {
+    match per {
+        PlacesPer::Session => "",
+        PlacesPer::RowOf(kind) => kind_limit(kind).name(),
+    }
+}
+
+/// The limit that counts the rows of `kind`.
+const fn kind_limit(kind: EntityKind) -> ArenaLimit {
+    match kind {
+        EntityKind::Publisher => ArenaLimit::MaxPublishers,
+        EntityKind::Subscriber => ArenaLimit::MaxSubscriptions,
+        EntityKind::Queryable => ArenaLimit::MaxQueryables,
+        EntityKind::Token => ArenaLimit::MaxLocalTokens,
+        EntityKind::LivelinessSubscriber => ArenaLimit::MaxLivelinessSubscriptions,
+        EntityKind::Querier => ArenaLimit::MaxQueriers,
+        EntityKind::PendingGet => ArenaLimit::MaxPendingQueries,
+        EntityKind::PendingLivelinessGet => ArenaLimit::MaxPendingLivelinessGets,
+        EntityKind::MatchingListener => ArenaLimit::MaxMatchingListeners,
+        EntityKind::DeclWatch => ArenaLimit::MaxDeclWatches,
+        EntityKind::TransportEventsListener => ArenaLimit::MaxTransportEventsListeners,
+        EntityKind::AdvancedPublisher => ArenaLimit::MaxAdvancedPublishers,
+        EntityKind::AdvancedSubscriber => ArenaLimit::MaxAdvancedSubscribers,
+        EntityKind::LinkEventsListener => ArenaLimit::MaxLinkEventsListeners,
+    }
+}
 use wz_session_core::session_tables::{EntityKind, ENTITY_KINDS};
 
 /// The two parts of `kind`'s places, the record and the places; none for a kind that keeps no
@@ -1500,6 +1542,11 @@ impl EntityRows {
         keyexprs: 0,
         history_queryables: 0,
     };
+
+    /// The rows of each kind, as the ABI's places are counted by them ([`PlacesPer::RowOf`]).
+    pub const fn kind_rows(&self) -> KindRows {
+        KindRows::new(self.kinds)
+    }
 
     /// The rows the engine keeps of `kind`, each of which an ABI's place of the kind is for.
     pub const fn of_kind(&self, kind: EntityKind) -> usize {
@@ -2950,6 +2997,52 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
                     1,
                     value.size(),
                 );
+            }
+        }
+        Ok(())
+    }
+
+    /// Lay out the ABI's places, `rows` ([`wz_capi_port::AbiPlaces::ROWS`]), lent after every
+    /// other row: for each row a table of a place of its layout for the session, or of one for
+    /// each row the session keeps of its kind. A row of no bytes, or of a kind the session keeps no
+    /// row of, takes none, and where the tables take their memory on use none is laid out, the
+    /// ABI taking each place of its own. Refused as past the address space for more rows than an
+    /// ABI states at most ([`MOST_PLACE_ROWS`]), or for a row that asks for more alignment than a
+    /// span of the arena starts on ([`ARENA_ALIGN`]), or as the plan keeps it otherwise. The plan
+    /// is laid out where it lies; a refused one is no plan to open by.
+    pub fn holding_places(&mut self, rows: &[PlaceRow]) -> Result<(), ArenaRefused> {
+        self.lay_places(rows)?;
+        self.settled()
+    }
+
+    /// The places of `Self::holding_places`, the plan not settled: refused here only for more
+    /// rows than an ABI states or a row past the arena's alignment, and otherwise as the plan
+    /// keeps it.
+    pub(crate) const fn lay_places(&mut self, rows: &[PlaceRow]) -> Result<(), ArenaRefused> {
+        if rows.len() > MOST_PLACE_ROWS {
+            return Err(ArenaRefused::TooLarge);
+        }
+        #[cfg(not(wz_on_use))]
+        let kinds = self.session.entities.kind_rows();
+        let mut rest = rows;
+        while let Some((row, after)) = rest.split_first() {
+            rest = after;
+            if row.layout.align() > ARENA_ALIGN {
+                return Err(ArenaRefused::TooLarge);
+            }
+            // Where the tables take their memory on use the ABI takes each place as it fills its
+            // tables (`wz_capi_port::AbiPlaces::counted`), and none is laid out.
+            #[cfg(not(wz_on_use))]
+            match row.count(&kinds) {
+                0 => {}
+                count => self.put_table(
+                    [
+                        ArenaPart::AbiPlaceRecord(row.per),
+                        ArenaPart::AbiPlaces(row.per),
+                    ],
+                    count,
+                    row.layout.size(),
+                ),
             }
         }
         Ok(())
@@ -5388,6 +5481,118 @@ mod tests {
         let parts: alloc::vec::Vec<_> = plan.rows().map(ArenaRow::part).collect();
         assert_eq!(parts, ["session handle record", "session handle"]);
         assert_eq!(plan.handle_bytes(), place.size());
+    }
+
+    /// An ABI that keeps no place of its own lays out no row: the plan with its places is the plan
+    /// without them, row for row and byte for byte, and the port's set is such an ABI. Turned red
+    /// by a record laid out for an ABI of no row, or a row stated for the port's set.
+    #[test]
+    fn an_abi_of_no_places_lays_no_row() {
+        use wz_capi_port::{AbiPlaces, EngineCallbacks, NoPlaces, PortCallbacks};
+
+        let mut plan = empty_plan();
+        for rows in plan.session.entities.kinds.iter_mut() {
+            *rows = 3;
+        }
+        let without = plan.clone();
+        plan.holding_places(NoPlaces::ROWS)
+            .expect("no place to lay out");
+        assert_eq!(plan, without);
+        assert_eq!(
+            <<PortCallbacks as EngineCallbacks>::Places as AbiPlaces>::ROWS,
+            NoPlaces::ROWS
+        );
+    }
+
+    /// The ABI's rows are laid out in the order it states them, each a table of a record and its
+    /// places under the part of what counts them: one place for the session's row, one for each
+    /// row the session keeps of a kind for a kind's, read at the kind's own place; a row of a kind
+    /// the session keeps none of, or of no bytes, takes none. The arena the plan reserves lends
+    /// each row's table as the ABI lends it, every byte of the arena and no more. Turned red by a
+    /// count read off another kind or limit, a row laid out for no place, or a lend that differs
+    /// from the plan.
+    #[cfg(not(wz_on_use))]
+    #[test]
+    fn the_abis_rows_are_laid_out_and_lent_counted_by_what_each_is_per() {
+        let rows = [
+            PlaceRow::session(Layout::new::<[u64; 5]>()),
+            PlaceRow::row_of(EntityKind::Publisher, Layout::new::<[u64; 3]>()),
+            PlaceRow::row_of(EntityKind::Subscriber, Layout::new::<[u64; 2]>()),
+            PlaceRow::session(Layout::new::<()>()),
+        ];
+        let mut plan = empty_plan();
+        plan.session.entities.kinds[EntityKind::Publisher as usize] = 4;
+        plan.session.entities.kinds[EntityKind::Querier as usize] = 7;
+        plan.holding_places(&rows).expect("the places fit");
+        let laid: alloc::vec::Vec<_> = plan
+            .rows()
+            .map(|row| (row.name, row.count, row.entry_bytes))
+            .collect();
+        let publishers = PlacesPer::RowOf(EntityKind::Publisher);
+        assert_eq!(
+            laid,
+            [
+                (
+                    ArenaPart::AbiPlaceRecord(PlacesPer::Session),
+                    1,
+                    LentByteCells::head_bytes(1)
+                ),
+                (ArenaPart::AbiPlaces(PlacesPer::Session), 1, 40),
+                (
+                    ArenaPart::AbiPlaceRecord(publishers),
+                    1,
+                    LentByteCells::head_bytes(4)
+                ),
+                (ArenaPart::AbiPlaces(publishers), 4, 24),
+            ]
+        );
+        assert_eq!(ArenaPart::AbiPlaces(publishers).basis(), "MAX_PUBLISHERS");
+        assert_eq!(ArenaPart::AbiPlaces(PlacesPer::Session).basis(), "");
+
+        let mut arena = SessionArena::reserve(&plan, &AllocatorMemory).expect("an arena");
+        let kinds = plan.entities().kind_rows();
+        let mut lend = arena.lender();
+        let tables: alloc::vec::Vec<LentByteCells> =
+            rows.iter().map(|row| row.lend(&mut lend, &kinds)).collect();
+        lend.finish().expect("the plan holds every table");
+        let held: alloc::vec::Vec<_> = tables.iter().map(LentByteCells::capacity).collect();
+        assert_eq!(held, [1, 4, 0, 0]);
+        assert_eq!(
+            Some(arena.arena_mut().high_water()),
+            plan.reserved_bytes(),
+            "the tables take every byte the plan reserved"
+        );
+    }
+
+    /// The ABI's rows are refused as past the address space when one asks for more alignment than
+    /// a span of the arena starts on, or when they are more than a plan has room for; the same
+    /// rows at the arena's alignment, and as many as it has room for, are laid out. Turned red by
+    /// a place laid out on a span it may not be aligned on, or rows laid past the plan's room.
+    #[test]
+    fn the_abis_rows_past_the_arenas_alignment_or_room_are_refused() {
+        let place = Layout::from_size_align(ARENA_ALIGN, ARENA_ALIGN).expect("a layout");
+        let wide = Layout::from_size_align(ARENA_ALIGN * 2, ARENA_ALIGN * 2).expect("a layout");
+        let mut plan = empty_plan();
+        assert_eq!(
+            plan.holding_places(&[PlaceRow::session(place), PlaceRow::session(wide)]),
+            Err(ArenaRefused::TooLarge)
+        );
+        let most = [PlaceRow::session(place); MOST_PLACE_ROWS];
+        let past = [PlaceRow::session(place); MOST_PLACE_ROWS + 1];
+        assert_eq!(
+            empty_plan().holding_places(&past),
+            Err(ArenaRefused::TooLarge)
+        );
+        let mut plan = empty_plan();
+        assert_eq!(
+            plan.holding_places(&most),
+            Ok(()),
+            "CONTROL: as many as it has room for"
+        );
+        assert_eq!(
+            plan.rows().count(),
+            2 * MOST_PLACE_ROWS * usize::from(!cfg!(wz_on_use))
+        );
     }
 
     /// A plan lays out the table of the links' drivers' cells once, its record before its cells,
