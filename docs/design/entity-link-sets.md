@@ -79,8 +79,9 @@ cannot name one of them. A deployment that knows its peers by zid names each in 
 config, a row a zid and the slot the program gives it: `zext_config_set_peer_slots(config, rows,
 count)`, rows of `zext_peer_slot_row_t { zid, zid_len, slot }`, lent as
 `zext_config_set_entity_links` lends its rows (kept by pointer and count, readable and unchanged
-while the config or a session opened from it stands), or stated by the config's document under
-`zext/peer-slots`, which the config then owns. Several zids may share a slot: the slot is then
+while the config or a session opened from it stands). The table has no document form: a zid is
+known to the program that holds the rows, and a lent table costs no copy, no heap and no limit,
+as the closed key set the program lends does. Several zids may share a slot: the slot is then
 that group of peers.
 
 - **A face has two names.** The slot its making gives it (dial role, port, group) and, once its
@@ -94,19 +95,20 @@ that group of peers.
   open refuses a table whose slot is the dial role's (0), a port's (1 and the port's row) or a
   group's (32 and the group's row), and a table that names one zid twice, so a set's bit never
   means two kinds of link. The config's door refuses a row of no zid, a zid past 16 bytes, a slot
-  past 63 and a reserved byte set, with the config left as it was.
+  past 63 and a reserved byte set, with the config left as it was. The open refuses a table on a
+  session whose `entity-link-restriction` is off, as no set would read it.
 - **Every kind of entity at once.** Nothing is added to a declaration: the set is the existing
   `links` member of each declaring door's options (subscriber, queryable, publisher, querier,
   token, liveliness subscriber, get, put), so declaring a subscriber or a queryable to chosen
   peers, and a put that goes to a chosen list of peers, are a set made of their slots
   (`zext_link_set_from_slots`). The answers that name a link by its slot (`zext_link_get_facts`,
   matching link by link, a token's state) keep naming it by the slot its making gave it.
-- **Engines.** The cooperative engine reads the table (`CoopConfig::peer_slots`). The pico ABI is
-  that engine's alone, so no other engine is asked; the C ABI's doors are a later step over the
-  same config value.
+- **Engines.** The cooperative engine holds the table handed to its assembled engine before
+  its open (`Session::name_peers`, judged there against the slots of its own links), as it holds
+  a closed key set, and reads it as each face comes up. The pico ABI is that engine's alone, so
+  no other engine is asked; the C ABI's door is a later step over the same engine call.
 - **Capability.** `peer-slots`, off by default, as zenoh-pico has no such table; it implies
-  `switch-doors`, since a slot is reached only through a set. A build without it has no door and
-  refuses `zext/peer-slots` in a document by name.
+  `switch-doors`, since a slot is reached only through a set. A build without it has no door.
 
 ## 4. A: the cooperative engine honours a set
 

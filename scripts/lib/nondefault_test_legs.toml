@@ -3757,6 +3757,15 @@
 "wz-capi-pico:os::tests::the_single_threaded_arm_starts_no_thread_of_the_host:434cf65a link-udp" = ""
 "wz-capi-pico:os::tests::the_single_threaded_arm_starts_no_thread_of_the_host:434cf65a os-host" = ""
 "wz-capi-pico:os::tests::the_single_threaded_arm_starts_no_thread_of_the_host:434cf65a single-thread" = ""
+"wz-capi-pico:peer_slots:::8f3529c2" = "wz-capi-pico|hook|peer_slots::|"
+"wz-capi-pico:peer_slots:::8f3529c2 app-transport" = ""
+"wz-capi-pico:peer_slots:::8f3529c2 config-drive" = ""
+"wz-capi-pico:peer_slots:::8f3529c2 config-limits" = ""
+"wz-capi-pico:peer_slots:::8f3529c2 config-policy" = ""
+"wz-capi-pico:peer_slots:::8f3529c2 connectivity" = ""
+"wz-capi-pico:peer_slots:::8f3529c2 peer-slots" = ""
+"wz-capi-pico:peer_slots:::8f3529c2 session-step" = ""
+"wz-capi-pico:peer_slots:::8f3529c2 time-base" = ""
 
 # The channels a program places in its own memory (`zext_channel_*`, behind `placed-channels`,
 # which no preset turns on): the tests of the doors, and the file that feeds them from two
@@ -5832,6 +5841,8 @@
 # an engine holds it. Off by default, as upstream reports no link apart.
 "wz-session-core:link_report:::434cc4d3" = "wz-session-core|hook|link_report::|"
 "wz-session-core:link_report:::434cc4d3 link-report" = ""
+"wz-session-core:link_restriction:::4cdb5695" = "wz-session-core|hook|link_restriction::|"
+"wz-session-core:link_restriction:::4cdb5695 link-sets" = ""
 
 # What one link is opened with apart from the session's (`link-settings`): its statements
 # (`link_settings::`) and the origin the Open announces in place of the derived one

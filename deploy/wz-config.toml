@@ -2500,6 +2500,20 @@ implies = ["switch-doors"]
 help = "A config's table of rows that gives an entity declared with no set of links the set of the first row whose key includes its key, lent by the program or stated by the config's document as zext/entity-links (zext_config_set_entity_links, wz-own door)."
 
 [[capability]]
+id = "peer-slots"
+kconfig = "WZ_CAP_PEER_SLOTS"
+# Off by default: zenoh-pico names a link by nothing a program states. The pico ABI's table of a
+# config, lent by the program (zext_config_set_peer_slots), that gives a node, by its zid, a slot
+# of its own besides its link's, read by the cooperative engine as each face comes up; a door
+# over the sets switch-doors states, which it implies.
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = ["switch-doors"]
+help = "A config's table of rows that gives a node, by its zid, a slot of links of its own, so a set naming the slot reaches that node alone (zext_config_set_peer_slots, wz-own door)."
+
+[[capability]]
 id = "token-state"
 kconfig = "WZ_CAP_TOKEN_STATE"
 # Off by default: zenoh-pico sends a token's declaration once and keeps no state of it. The door

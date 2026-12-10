@@ -235,7 +235,8 @@ impl LinkRestriction {
 }
 
 /// The link a message came in on, as a row of an application half that several faces share
-/// judges it: the slot of the face that dispatches the message ([`RowLinks::admits`]). Kept with
+/// judges it: the slot of the face that dispatches the message, and the slot a table of peers
+/// gives the node at its far end ([`RowLinks::admits`], [`FaceLink::with_peer`]). Kept with
 /// `link-sets`, which an engine whose faces share one application half and which honours a set
 /// builds (the half of `shared-application-half`, the cooperative engine's tables); without it
 /// every face has a half of its own, a restricted entity is simply not registered on a face its
@@ -247,6 +248,10 @@ pub struct FaceLink {
     /// `Option<LinkSlot>` would leave the zero bytes' meaning to the compiler's layout.
     #[cfg(feature = "link-sets")]
     code: u8,
+    /// `0` for a face whose peer no table names, else the slot the table gives it and one, coded
+    /// as `code` is: the face's second name, which a set may name in place of its first.
+    #[cfg(feature = "link-sets")]
+    peer: u8,
 }
 
 impl FaceLink {
@@ -255,6 +260,8 @@ impl FaceLink {
     pub const UNNAMED: Self = Self {
         #[cfg(feature = "link-sets")]
         code: 0,
+        #[cfg(feature = "link-sets")]
+        peer: 0,
     };
 
     /// The link of `slot`, `None` for a face the engine could not number.
@@ -264,8 +271,32 @@ impl FaceLink {
             // A slot is below `LINK_SLOTS` (64), so its number and one fits the byte.
             Some(slot) => Self {
                 code: slot.get().wrapping_add(1),
+                peer: 0,
             },
             None => Self::UNNAMED,
+        }
+    }
+
+    /// This link named besides by `slot`, the slot a table of peers gives the node at its far end
+    /// ([`peer_slot_of`]); `None` takes the second name away, as the face's link goes.
+    #[cfg(feature = "link-sets")]
+    pub const fn with_peer(self, slot: Option<LinkSlot>) -> Self {
+        Self {
+            code: self.code,
+            peer: match slot {
+                Some(slot) => slot.get().wrapping_add(1),
+                None => 0,
+            },
+        }
+    }
+
+    /// The slot a table of peers gives the node at the far end of the link, `None` for a link
+    /// whose peer no table names.
+    #[cfg(feature = "link-sets")]
+    pub const fn peer_slot(self) -> Option<LinkSlot> {
+        match self.peer.checked_sub(1) {
+            Some(n) => LinkSlot::new(n),
+            None => None,
         }
     }
 
@@ -335,12 +366,18 @@ impl RowLinks {
         }
     }
 
-    /// Whether the row may be reached through, and told to, the face of `face`.
+    /// Whether the row may be reached through, and told to, the face of `face`: by the slot of
+    /// its making or by the slot its peer is given ([`FaceLink::with_peer`]), so a set naming a
+    /// port reaches every peer it took and one naming a peer's slot reaches that peer alone.
     #[inline]
     pub const fn admits(self, face: FaceLink) -> bool {
         #[cfg(feature = "link-sets")]
         {
             self.links.allows(face.slot())
+                || match face.peer_slot() {
+                    Some(peer) => self.links.allows(Some(peer)),
+                    None => false,
+                }
         }
         #[cfg(not(feature = "link-sets"))]
         {
@@ -507,6 +544,102 @@ impl<const N: usize> LinkNames<N> {
     pub fn is_empty(&self) -> bool {
         self.rows.is_empty()
     }
+}
+
+/// One row of a session's table of peers (`peer-slots`): the zid of a node and the slot a face
+/// whose handshake names that node is given besides the slot of its making, so that a set can name
+/// one peer of the several a port takes. The layout the pico ABI lends (`zext_peer_slot_row_t`),
+/// read where the program keeps it.
+#[cfg(feature = "link-sets")]
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct PeerSlotRow {
+    /// The node's zid, its first `zid_len` bytes.
+    pub zid: [u8; crate::peer_target::MAX_PEER_ID_BYTES],
+    /// How many bytes of `zid` name the node: 1 to 16.
+    pub zid_len: u8,
+    /// The slot the node's faces are given, below [`LINK_SLOTS`].
+    pub slot: u8,
+    /// Zero.
+    pub reserved: [u8; 6],
+}
+
+/// Why a table of peers is refused.
+#[cfg(feature = "link-sets")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PeerSlotError {
+    /// A row's zid has no byte, more than 16, or only zero bytes, which no node's zid is.
+    Zid,
+    /// A row's slot is past [`LINK_SLOTS`].
+    SlotOutOfRange(u8),
+    /// A reserved byte of a row is set.
+    Reserved,
+    /// Two rows name one node.
+    ZidTwice,
+    /// A row's slot is one the session numbers a link of its own by (the dial role's, a port's or
+    /// a group's), so a set naming it would name two kinds of link.
+    SlotTaken(u8),
+}
+
+#[cfg(feature = "link-sets")]
+impl PeerSlotRow {
+    /// The node the row names: the zid's bytes, `None` for a length out of 1 to 16 or only zero
+    /// bytes.
+    pub fn node(&self) -> Option<&[u8]> {
+        self.zid
+            .get(..usize::from(self.zid_len))
+            .filter(|zid| !zid.is_empty() && zid.iter().any(|byte| *byte != 0))
+    }
+
+    /// The row's slot, or why the row is refused on its own: a zid that is none, a slot past
+    /// [`LINK_SLOTS`], a reserved byte set.
+    pub fn judged(&self) -> Result<LinkSlot, PeerSlotError> {
+        if self.node().is_none() {
+            return Err(PeerSlotError::Zid);
+        }
+        if self.reserved.iter().any(|byte| *byte != 0) {
+            return Err(PeerSlotError::Reserved);
+        }
+        LinkSlot::new(self.slot).ok_or(PeerSlotError::SlotOutOfRange(self.slot))
+    }
+}
+
+/// `rows` judged as one table of a session whose own links are numbered by the slots `taken`
+/// answers true for: each row on its own ([`PeerSlotRow::judged`]), then no two rows naming one
+/// node and no row's slot one the session takes. The first refusal, in the rows' order.
+#[cfg(feature = "link-sets")]
+pub fn judge_peer_slots(
+    rows: &[PeerSlotRow],
+    taken: impl Fn(LinkSlot) -> bool,
+) -> Result<(), PeerSlotError> {
+    for (at, row) in rows.iter().enumerate() {
+        let slot = row.judged()?;
+        if taken(slot) {
+            return Err(PeerSlotError::SlotTaken(slot.get()));
+        }
+        let node = row.node().unwrap_or_default();
+        let earlier = rows.get(..at).unwrap_or_default();
+        if earlier.iter().any(|other| {
+            other
+                .node()
+                .is_some_and(|seen| crate::peer_target::names_node(seen, node))
+        }) {
+            return Err(PeerSlotError::ZidTwice);
+        }
+    }
+    Ok(())
+}
+
+/// The slot `rows` gives the node of `zid`, as its link's handshake named it: the first row
+/// that names the node ([`crate::peer_target::names_node`]), `None` where none does.
+#[cfg(feature = "link-sets")]
+pub fn peer_slot_of(rows: &[PeerSlotRow], zid: &[u8]) -> Option<LinkSlot> {
+    rows.iter()
+        .find(|row| {
+            row.node()
+                .is_some_and(|node| crate::peer_target::names_node(node, zid))
+        })
+        .and_then(|row| LinkSlot::new(row.slot))
 }
 
 #[cfg(test)]
@@ -740,10 +873,11 @@ mod tests {
     #[cfg(feature = "link-sets")]
     #[test]
     fn a_zero_byte_is_the_unnamed_link_and_each_slot_is_kept() {
-        // SAFETY: `FaceLink` is one `u8` under this feature, valid at every byte value.
+        // SAFETY: `FaceLink` is two `u8`s under this feature, valid at every byte value.
         let zeroed: FaceLink = unsafe { core::mem::zeroed() };
         assert_eq!(zeroed, FaceLink::UNNAMED);
         assert_eq!(zeroed.slot(), None);
+        assert_eq!(zeroed.peer_slot(), None);
         assert_eq!(FaceLink::of(None), FaceLink::UNNAMED);
         for n in 0..LINK_SLOTS {
             assert_eq!(FaceLink::of(slot(n)).slot(), slot(n), "slot {n}");
@@ -762,5 +896,98 @@ mod tests {
             row.restriction(),
             LinkRestriction::only([2]).expect("one slot")
         );
+    }
+
+    /// A face named by its port and by its peer is admitted by a set naming either and by no
+    /// other; its peer's name goes and its port's stays. Turned red by an admission that reads
+    /// the port's slot alone, or a `with_peer` that rewrites the port's.
+    #[cfg(feature = "link-sets")]
+    #[test]
+    fn a_face_is_admitted_by_its_ports_slot_or_its_peers() {
+        let port = FaceLink::of(slot(1));
+        let named = port.with_peer(slot(9));
+        assert_eq!((named.slot(), named.peer_slot()), (slot(1), slot(9)));
+        let only = |n: u8| RowLinks::of(LinkRestriction::only([n]).expect("one slot"));
+        assert!(only(1).admits(named), "the port's slot");
+        assert!(only(9).admits(named), "the peer's slot");
+        assert!(!only(2).admits(named), "neither");
+        assert!(!only(9).admits(port), "CONTROL: a face no table names");
+        assert_eq!(named.with_peer(None), port, "the peer's name goes alone");
+        assert!(!only(1).admits(FaceLink::UNNAMED.with_peer(slot(9))));
+        assert!(only(9).admits(FaceLink::UNNAMED.with_peer(slot(9))));
+    }
+
+    #[cfg(feature = "link-sets")]
+    fn row(zid: &[u8], slot: u8) -> PeerSlotRow {
+        let mut row = PeerSlotRow {
+            zid_len: u8::try_from(zid.len()).expect("a test's zid"),
+            slot,
+            ..PeerSlotRow::default()
+        };
+        row.zid[..zid.len()].copy_from_slice(zid);
+        row
+    }
+
+    /// A row is refused on its own for a zid of no byte, past 16 bytes or all zero, a slot past
+    /// 63 and a reserved byte set; a good row reads its slot. Turned red by a check that misses
+    /// any one of them.
+    #[cfg(feature = "link-sets")]
+    #[test]
+    fn a_row_is_judged_on_its_own() {
+        assert_eq!(
+            row(&[0xc1, 0xc2], 5).judged(),
+            Ok(LinkSlot::new(5).unwrap())
+        );
+        assert_eq!(row(&[], 5).judged(), Err(PeerSlotError::Zid));
+        assert_eq!(row(&[0, 0], 5).judged(), Err(PeerSlotError::Zid));
+        let mut long = row(&[1; 16], 5);
+        long.zid_len = 17;
+        assert_eq!(long.judged(), Err(PeerSlotError::Zid));
+        assert_eq!(
+            row(&[1], LINK_SLOTS).judged(),
+            Err(PeerSlotError::SlotOutOfRange(LINK_SLOTS))
+        );
+        let mut reserved = row(&[1], 5);
+        reserved.reserved[5] = 1;
+        assert_eq!(reserved.judged(), Err(PeerSlotError::Reserved));
+    }
+
+    /// A table is refused for a slot the session takes and for one node named twice, its padded
+    /// zid among them; a table of distinct nodes, two of them sharing a slot, is accepted. Turned
+    /// red by a judge that lets a port's slot through, or compares zids as given.
+    #[cfg(feature = "link-sets")]
+    #[test]
+    fn a_table_is_refused_a_taken_slot_and_a_node_named_twice() {
+        let taken = |slot: LinkSlot| slot.get() <= 2;
+        assert_eq!(
+            judge_peer_slots(&[row(&[0xc1], 5), row(&[0xc2], 5)], taken),
+            Ok(()),
+            "two nodes may share a slot"
+        );
+        assert_eq!(
+            judge_peer_slots(&[row(&[0xc1], 5), row(&[0xc2], 2)], taken),
+            Err(PeerSlotError::SlotTaken(2))
+        );
+        assert_eq!(
+            judge_peer_slots(&[row(&[0xc1], 5), row(&[0xc1, 0], 6)], taken),
+            Err(PeerSlotError::ZidTwice)
+        );
+        assert_eq!(
+            judge_peer_slots(&[row(&[], 5)], taken),
+            Err(PeerSlotError::Zid)
+        );
+        assert_eq!(judge_peer_slots(&[], taken), Ok(()));
+    }
+
+    /// A node's slot is the first row naming it, whatever trailing zero bytes either side carries;
+    /// a node no row names has none. Turned red by a lookup that compares the bytes as given.
+    #[cfg(feature = "link-sets")]
+    #[test]
+    fn a_node_is_given_the_slot_of_the_row_naming_it() {
+        let rows = [row(&[0xc1; 4], 7), row(&[0xc2], 8)];
+        assert_eq!(peer_slot_of(&rows, &[0xc1; 4]), slot(7));
+        assert_eq!(peer_slot_of(&rows, &[0xc2, 0, 0]), slot(8));
+        assert_eq!(peer_slot_of(&rows, &[0xc3]), None);
+        assert_eq!(peer_slot_of(&[], &[0xc1]), None);
     }
 }

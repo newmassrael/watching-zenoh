@@ -445,6 +445,7 @@
 "off_axis wz-capi-coop lease-beside-read" = "`lease-beside-read` gates `LeaseTurn`, `LeaseTurnRefused` and `Session::lease_turn`, the keep-alives a thread of the ABI's sends beside the read, and `LeaseBesideRead`, what `CoopConfig::lease_beside_read` holds (an empty enum of the same name without it), which the crate's own `tests::lease_turn` runs over the simulated world and the zenoh-c ABI's cooperative session turns on"
 "off_axis wz-capi-coop link-accessors" = "`link-accessors` gates `CoopEngine::with_said_link` and `SaidLink`, the NICs a link said as it came up, the common name of the certificate its peer presented and the priorities its handshake settled, read back by where its row names them, and `EngineHandle::at` and `EngineHandle::at_row`, the two words a value that keeps no count of the engine reaches it by, which the pico ABI's `link-accessors` turns on for its link values and the crate's own `tests::link_accessors` (the simulated world) and `tests::link_accessors_host` (loopback) run"
 "off_axis wz-capi-coop link-peer" = "`link-peer` gates `LINK_PEER_CARRIED`, whether the engine's messages name the node at the far end of their link, which the pico ABI's link-peer doors read and `tests::link_peer` asserts"
+"off_axis wz-capi-coop link-sets" = "`link-sets` gates `Session::name_peers`, the table of peers handed to an assembled engine that names each face by its peer's slot, and `OpenError::PeerSlots`, its refusal, which the pico ABI's `zext_config_set_peer_slots` hands at the open, and the crate's own `link_sets` world tests run between a node and two peers of its port"
 "off_axis wz-capi-coop listen" = ""
 "off_axis wz-capi-coop liveliness-to-self" = "`liveliness-to-self` gates `LivelinessToSelf`, a session's own tokens told to its own liveliness subscribers and answering its own liveliness get (an empty enum of the same name without it, so `CoopConfig::liveliness_to_self` is named in either build), which the C ABI crate's `liveliness` turns on and the crate's own `tests::liveliness` and `tests::snapshot` run"
 "off_axis wz-capi-coop lookup-walk" = "`lookup-walk` gates `look_up` (`LookAsk`, `LookSockets`, `LookupPort`, `LookupSockets`), `DialFrom::LookedUp`, and `HeldPlaces::with_lookup`, the lookup a session's walk makes as its first dial over sockets of the ABI's platform held in its arena, which the C ABI crate's `scout`, the zenoh crate's scouting and the pico ABI's `scout` and `scout-mcu` turn on, and which `look_up::tests` and `tests::walk_lookup` run"
@@ -669,6 +670,7 @@
 "off_axis wz-capi-pico object-pool" = ""
 "off_axis wz-capi-pico object-pool-region" = ""
 "off_axis wz-capi-pico open-declared" = ""
+"off_axis wz-capi-pico peer-slots" = ""
 
 # `placed-channels` gates `pub mod placed_channel`, whose public items are wz's own doors
 # `zext_channel_options_default`, `zext_channel_storage_held` and, for each of the sample,
