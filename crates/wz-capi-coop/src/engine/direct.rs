@@ -12482,6 +12482,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.until_room(
             0,
             &SendWait::of(false),
+            None,
             |spent, again, no_room| self.write_legs(slot, own, PlanPass { spent, again }, no_room),
             |()| (),
         );
@@ -13510,6 +13511,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.until_room(
             0,
             &wait,
+            None,
             |spent, again, no_room| {
                 let first_pass = again.is_none();
                 let mut send = |tx: LinkTxOf<'_, C, L>| -> Result<usize, FanoutError> {

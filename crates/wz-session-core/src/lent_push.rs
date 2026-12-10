@@ -753,6 +753,41 @@ impl PutHead {
         self.qos
     }
 
+    /// The head as three words, for a holder that keeps it where no lock orders its reads
+    /// (`crate::filter_verdicts::PreparedPuts`): its bytes, then its length, its QoS byte and its
+    /// declaration in one word.
+    #[cfg(feature = "codec-push")]
+    pub(crate) fn to_words(self) -> [u32; 3] {
+        let [a, b, c, d, e, f, g, h] = self.bytes;
+        [
+            u32::from_le_bytes([a, b, c, d]),
+            u32::from_le_bytes([e, f, g, h]),
+            u32::from(self.len)
+                | u32::from(self.qos.raw).wrapping_shl(8)
+                | u32::from(self.id).wrapping_shl(16),
+        ]
+    }
+
+    /// The head [`Self::to_words`] wrote; `None` for words no head writes: a length past the
+    /// room, or the declaration `0`, the literal key, whose text a head does not hold.
+    #[cfg(feature = "codec-push")]
+    pub(crate) fn from_words(words: [u32; 3]) -> Option<Self> {
+        let [low, high, facts] = words;
+        let len = (facts & 0xFF) as u8;
+        let id = facts.wrapping_shr(16) as crate::wire_id::ExprId;
+        if usize::from(len) > PUT_HEAD_ROOM || id == 0 {
+            return None;
+        }
+        let [a, b, c, d] = low.to_le_bytes();
+        let [e, f, g, h] = high.to_le_bytes();
+        Some(Self {
+            bytes: [a, b, c, d, e, f, g, h],
+            len,
+            id,
+            qos: crate::sample::QosLevel::from_raw((facts.wrapping_shr(8) & 0xFF) as u8),
+        })
+    }
+
     /// Whether this is the head of a Put on `key`: the head's declaration with nothing after it.
     pub fn names(&self, key: crate::wire_key::WireKey<'_>) -> bool {
         matches!(key, crate::wire_key::WireKey::Id(id) if id.get() == self.id)

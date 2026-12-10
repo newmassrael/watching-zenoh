@@ -17,7 +17,10 @@
 //!
 //! Beside them, where a dropped put is handed to the next holder of the session, the plain way
 //! each row keeps (`FilterWays`, with a heap): what a put that brings nothing of its own is sent
-//! by.
+//! by. And where a put is sent with nothing of the session taken once its plan stands, the put
+//! each row's plan prepared (`PreparedPuts`, with a heap and the Push codec), written by the take
+//! that found the plan standing and forgotten by every hold that writes the words; a session whose
+//! puts go to its groups alone keeps there the put its take named for them.
 
 #[cfg(target_has_atomic = "32")]
 use core::sync::atomic::AtomicU32;
@@ -255,7 +258,7 @@ mod ways {
     const DESTINATION_AT: u32 = 12;
 
     /// The low half of a word that keeps `params`; `None` for a QoS byte it cannot hold.
-    fn way_word(params: &PlainPutParams) -> Option<u32> {
+    pub(super) fn way_word(params: &PlainPutParams) -> Option<u32> {
         let qos = match params.qos {
             Some(qos) if u32::from(qos.raw) & !QOS != 0 => return None,
             Some(qos) => u32::from(qos.raw) | QOS_SET,
@@ -276,7 +279,7 @@ mod ways {
     }
 
     /// The plain way a word of [`way_word`] keeps.
-    fn way_of(word: u32) -> Option<PlainPutParams> {
+    pub(super) fn way_of(word: u32) -> Option<PlainPutParams> {
         let destination = match word.wrapping_shr(DESTINATION_AT) & 0b11 {
             0 => Locality::Any,
             1 => Locality::SessionLocal,
@@ -371,6 +374,577 @@ mod ways {
                 priority: Priority::Data,
             };
             assert_eq!(way_word(&reserved), None);
+        }
+    }
+}
+
+#[cfg(all(feature = "alloc", feature = "codec-push"))]
+pub use prepared::{PreparedGroupPut, PreparedPut, PreparedPuts};
+
+#[cfg(all(feature = "alloc", feature = "codec-push"))]
+mod prepared {
+    use core::sync::atomic::{fence, AtomicPtr, AtomicUsize};
+
+    use super::ways::{way_of, way_word};
+    use super::*;
+    use crate::handed::FaceSlots;
+    use crate::lent_push::PutHead;
+    use crate::named_key::NamedKey;
+    use crate::publish_options::PlainPutParams;
+
+    /// One row's prepared put, written by one writer at a time, under the session's lock, and read
+    /// by any put with nothing taken. `seq` is odd while a write is under way and moves by two
+    /// with each write, so a read that finds it even and unmoved across its reads of the other
+    /// words read them all of one write. `WORDS` is the words of a set of the session's faces.
+    struct Slot<const WORDS: usize> {
+        seq: AtomicU32,
+        /// The word of the handle of the row the put was kept for
+        /// ([`crate::slot_map::Handle::to_bits`]), zero for none.
+        filter: AtomicU32,
+        /// The facts the put is sent from, as a plain way's word keeps them.
+        way: AtomicU32,
+        /// The Put's head ([`PutHead::to_words`]).
+        head: [AtomicU32; 3],
+        /// The faces the take that kept it reached (`FaceSlots`): its mark, its low half first,
+        /// whether it stands for every face, and its words, each its low half first.
+        as_of: [AtomicU32; 2],
+        every: AtomicU32,
+        faces: [[AtomicU32; 2]; WORDS],
+        /// The text of the row's key, where the session's key arena keeps it.
+        key: AtomicPtr<u8>,
+        key_len: AtomicUsize,
+        /// Zero for a put of the faces, written from the head; for a put of the groups,
+        /// [`GROUP_KEPT`] and the declaration the key is named by, the head's words unread.
+        group: AtomicU32,
+    }
+
+    /// The mark of a slot that keeps a put of the groups ([`PreparedPuts::keep_group`]).
+    const GROUP_KEPT: u32 = 1 << 31;
+
+    /// `word` as the two words a slot keeps it in, its low half first.
+    fn halves(word: u64) -> [u32; 2] {
+        [word as u32, word.wrapping_shr(32) as u32]
+    }
+
+    /// The word a slot keeps in `halves`, read.
+    fn whole(halves: &[AtomicU32; 2]) -> u64 {
+        let [low, high] = halves;
+        u64::from(low.load(Ordering::Relaxed))
+            | u64::from(high.load(Ordering::Relaxed)).wrapping_shl(32)
+    }
+
+    impl<const WORDS: usize> Slot<WORDS> {
+        /// No put kept.
+        const fn new() -> Self {
+            Self {
+                seq: AtomicU32::new(0),
+                filter: AtomicU32::new(0),
+                way: AtomicU32::new(0),
+                head: [const { AtomicU32::new(0) }; 3],
+                as_of: [const { AtomicU32::new(0) }; 2],
+                every: AtomicU32::new(0),
+                faces: [const { [const { AtomicU32::new(0) }; 2] }; WORDS],
+                key: AtomicPtr::new(core::ptr::null_mut()),
+                key_len: AtomicUsize::new(0),
+                group: AtomicU32::new(0),
+            }
+        }
+
+        /// Write the slot as `write` does, as one write a read sees whole or not at all: the odd
+        /// count is ordered ahead of every word `write` stores, and each of them ahead of the
+        /// even count after it.
+        fn write(&self, write: impl FnOnce(&Self)) {
+            let seq = self.seq.load(Ordering::Relaxed);
+            self.seq.store(seq.wrapping_add(1), Ordering::Relaxed);
+            fence(Ordering::Release);
+            write(self);
+            self.seq.store(seq.wrapping_add(2), Ordering::Release);
+        }
+    }
+
+    /// A plain put of a write filter's way as the take that found its plan standing prepared it
+    /// ([`PreparedPuts::read`]): its key named by the head's declaration alone, as the plan
+    /// names it, the head, the facts it is sent from, and the faces that take reached, which the
+    /// put goes to.
+    #[derive(Clone, Copy)]
+    pub struct PreparedPut<'k, const WORDS: usize> {
+        key: NamedKey<'k>,
+        head: PutHead,
+        params: PlainPutParams,
+        reached: FaceSlots<WORDS>,
+    }
+
+    impl<'k, const WORDS: usize> PreparedPut<'k, WORDS> {
+        /// The filter's key, named by the declaration the head was written for.
+        pub fn key(&self) -> NamedKey<'k> {
+            self.key
+        }
+
+        /// The Put's head.
+        pub fn head(&self) -> PutHead {
+            self.head
+        }
+
+        /// The facts the Put is sent from.
+        pub fn params(&self) -> PlainPutParams {
+            self.params
+        }
+
+        /// The faces the take that kept it reached.
+        pub fn reached(&self) -> &FaceSlots<WORDS> {
+            &self.reached
+        }
+    }
+
+    /// The put each write filter's plan prepared, a slot a row: kept by the take that found the
+    /// plan standing ([`Self::keep`]) and read by the puts after it with nothing of the session
+    /// taken ([`Self::read`]), until a hold that writes the verdicts forgets every one
+    /// ([`Self::forget_all`]).
+    pub struct PreparedPuts<const WORDS: usize> {
+        slots: [Slot<WORDS>; FILTER_ROWS],
+    }
+
+    impl<const WORDS: usize> Default for PreparedPuts<WORDS> {
+        fn default() -> Self {
+            Self::new()
+        }
+    }
+
+    impl<const WORDS: usize> PreparedPuts<WORDS> {
+        /// No put kept.
+        pub const fn new() -> Self {
+            Self {
+                slots: [const { Slot::new() }; FILTER_ROWS],
+            }
+        }
+
+        /// Keep the put of write filter `filter`'s plan: on `key`, the text of the filter's key
+        /// in the session's key arena, written from `head` and sent from `params`, as the take
+        /// that found the plan standing reached the faces `reached`, which it goes to. Under the
+        /// session's lock. Facts a plain way's word cannot hold are kept as no put.
+        pub fn keep(
+            &self,
+            filter: WriteFilterHandle,
+            key: &str,
+            head: PutHead,
+            params: PlainPutParams,
+            reached: &FaceSlots<WORDS>,
+        ) {
+            let Some(slot) = self.slots.get(filter.place()) else {
+                return;
+            };
+            let way = way_word(&params);
+            slot.write(|slot| {
+                let Some(way) = way else {
+                    slot.filter.store(0, Ordering::Relaxed);
+                    return;
+                };
+                slot.filter.store(filter.to_bits().get(), Ordering::Relaxed);
+                slot.way.store(way, Ordering::Relaxed);
+                for (at, word) in slot.head.iter().zip(head.to_words()) {
+                    at.store(word, Ordering::Relaxed);
+                }
+                let as_of = reached.as_of();
+                for (at, half) in slot.as_of.iter().zip(halves(as_of)) {
+                    at.store(half, Ordering::Relaxed);
+                }
+                slot.every
+                    .store(u32::from(reached.is_every()), Ordering::Relaxed);
+                for (at, word) in slot.faces.iter().zip(reached.to_words()) {
+                    for (half_at, half) in at.iter().zip(halves(word)) {
+                        half_at.store(half, Ordering::Relaxed);
+                    }
+                }
+                slot.key.store(key.as_ptr().cast_mut(), Ordering::Relaxed);
+                slot.key_len.store(key.len(), Ordering::Relaxed);
+                slot.group.store(0, Ordering::Relaxed);
+            });
+        }
+
+        /// Keep the put of write filter `filter` on a session whose puts go to its groups alone:
+        /// on `key`, the text of the filter's key in the session's key arena, named for the
+        /// groups by the declaration `mapping_id` (`0` for the literal key) and sent from
+        /// `params`, as a take found it sent to every group. Under the session's lock. Facts a
+        /// plain way's word cannot hold are kept as no put.
+        pub fn keep_group(
+            &self,
+            filter: WriteFilterHandle,
+            key: &str,
+            mapping_id: crate::wire_id::ExprId,
+            params: PlainPutParams,
+        ) {
+            let Some(slot) = self.slots.get(filter.place()) else {
+                return;
+            };
+            let way = way_word(&params);
+            slot.write(|slot| {
+                let Some(way) = way else {
+                    slot.filter.store(0, Ordering::Relaxed);
+                    return;
+                };
+                slot.filter.store(filter.to_bits().get(), Ordering::Relaxed);
+                slot.way.store(way, Ordering::Relaxed);
+                slot.key.store(key.as_ptr().cast_mut(), Ordering::Relaxed);
+                slot.key_len.store(key.len(), Ordering::Relaxed);
+                slot.group
+                    .store(GROUP_KEPT | u32::from(mapping_id), Ordering::Relaxed);
+            });
+        }
+
+        /// Forget every put kept: what a plan stands on, a row's way or its node, or a verdict
+        /// moved. Under the session's lock, before it is let go of, so a put that finds the
+        /// session held by a later holder reads none of what this hold moved.
+        pub fn forget_all(&self) {
+            for slot in &self.slots {
+                // The lock's holder is the one writer, and reads its own last write.
+                if slot.filter.load(Ordering::Relaxed) != 0 {
+                    slot.write(|slot| slot.filter.store(0, Ordering::Relaxed));
+                }
+            }
+        }
+
+        /// The put kept for the row `filter` names, read with nothing of the session taken:
+        /// `None` where none is kept for that row, one was forgotten since, or a write of the
+        /// slot is under way.
+        ///
+        /// # Safety
+        /// The row `filter` names stands for `'k`: the text its put was kept on lies in the
+        /// session's key arena, unmoved while the row stands. A put of the row's own entity holds
+        /// this, as the entity's owner, the one that lets the row go, cannot while its put runs.
+        pub unsafe fn read<'k>(&self, filter: WriteFilterHandle) -> Option<PreparedPut<'k, WORDS>> {
+            let slot = self.slots.get(filter.place())?;
+            let seq = slot.seq.load(Ordering::Acquire);
+            if seq & 1 != 0 {
+                return None;
+            }
+            let kept = slot.filter.load(Ordering::Relaxed);
+            let way = slot.way.load(Ordering::Relaxed);
+            let [h0, h1, h2] = &slot.head;
+            let head = [
+                h0.load(Ordering::Relaxed),
+                h1.load(Ordering::Relaxed),
+                h2.load(Ordering::Relaxed),
+            ];
+            let as_of = whole(&slot.as_of);
+            let every = slot.every.load(Ordering::Relaxed) != 0;
+            let mut faces = [0u64; WORDS];
+            for (word, at) in faces.iter_mut().zip(&slot.faces) {
+                *word = whole(at);
+            }
+            let key = slot.key.load(Ordering::Relaxed);
+            let key_len = slot.key_len.load(Ordering::Relaxed);
+            let group = slot.group.load(Ordering::Relaxed);
+            fence(Ordering::Acquire);
+            if slot.seq.load(Ordering::Relaxed) != seq
+                || kept != filter.to_bits().get()
+                || group != 0
+            {
+                return None;
+            }
+            let params = way_of(way)?;
+            let head = PutHead::from_words(head)?;
+            // SAFETY: the words are of one write, which kept the text of the row `filter` names,
+            // a `&str` and so UTF-8, and the caller's contract keeps it where it lay for `'k`.
+            let text: &'k str = unsafe {
+                core::str::from_utf8_unchecked(core::slice::from_raw_parts(key, key_len))
+            };
+            Some(PreparedPut {
+                key: NamedKey::by_head(text, &head)?,
+                head,
+                params,
+                reached: FaceSlots::of_words(as_of, every, faces),
+            })
+        }
+
+        /// The put of the groups kept for the row `filter` names ([`Self::keep_group`]), read
+        /// with nothing of the session taken: `None` where none is kept for that row, the one kept
+        /// is a put of the faces, one was forgotten since, or a write of the slot is under way.
+        ///
+        /// # Safety
+        /// As for [`Self::read`].
+        pub unsafe fn read_group<'k>(
+            &self,
+            filter: WriteFilterHandle,
+        ) -> Option<PreparedGroupPut<'k>> {
+            let slot = self.slots.get(filter.place())?;
+            let seq = slot.seq.load(Ordering::Acquire);
+            if seq & 1 != 0 {
+                return None;
+            }
+            let kept = slot.filter.load(Ordering::Relaxed);
+            let way = slot.way.load(Ordering::Relaxed);
+            let key = slot.key.load(Ordering::Relaxed);
+            let key_len = slot.key_len.load(Ordering::Relaxed);
+            let group = slot.group.load(Ordering::Relaxed);
+            fence(Ordering::Acquire);
+            if slot.seq.load(Ordering::Relaxed) != seq
+                || kept != filter.to_bits().get()
+                || group & GROUP_KEPT == 0
+            {
+                return None;
+            }
+            let params = way_of(way)?;
+            // SAFETY: as in `Self::read`: one write's words, the text of the row `filter` names.
+            let key: &'k str = unsafe {
+                core::str::from_utf8_unchecked(core::slice::from_raw_parts(key, key_len))
+            };
+            Some(PreparedGroupPut {
+                key,
+                mapping_id: (group & !GROUP_KEPT) as crate::wire_id::ExprId,
+                params,
+            })
+        }
+    }
+
+    /// A plain put of a write filter's way on a session whose puts go to its groups alone, as the
+    /// take that sent it to every group named it ([`PreparedPuts::read_group`]): the filter's key,
+    /// the declaration the groups are told it by, and the facts it is sent from.
+    #[derive(Clone, Copy, Debug)]
+    pub struct PreparedGroupPut<'k> {
+        key: &'k str,
+        mapping_id: crate::wire_id::ExprId,
+        params: PlainPutParams,
+    }
+
+    impl<'k> PreparedGroupPut<'k> {
+        /// The text of the filter's key.
+        pub fn key(&self) -> &'k str {
+            self.key
+        }
+
+        /// The declaration the key is named by, `0` for the literal key.
+        pub fn mapping_id(&self) -> crate::wire_id::ExprId {
+            self.mapping_id
+        }
+
+        /// The facts the Put is sent from.
+        pub fn params(&self) -> PlainPutParams {
+            self.params
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use crate::qos::Priority;
+        use crate::sample::QosLevel;
+        use core::num::NonZeroU32;
+
+        /// The handle of the row at the first place, taken at `generation`.
+        fn handle(generation: u32) -> WriteFilterHandle {
+            WriteFilterHandle::from_bits(
+                NonZeroU32::new(generation.wrapping_shl(16) | 1).expect("an index of one"),
+            )
+            .expect("a handle's word")
+        }
+
+        fn params(qos: Option<QosLevel>) -> PlainPutParams {
+            PlainPutParams {
+                destination: Locality::Remote,
+                qos,
+                reliable: true,
+                express: false,
+                priority: Priority::Data,
+            }
+        }
+
+        fn head(id: crate::wire_id::ExprId) -> PutHead {
+            PutHead::new(id, QosLevel::DEFAULT).expect("a head of a declared key")
+        }
+
+        /// The words of a set of faces in these tests: two, so a place of the second is kept too.
+        const WORDS: usize = 2;
+
+        /// The faces a take read at the mark `as_of` reached: the places `at`.
+        fn reached(as_of: u64, at: &[usize]) -> FaceSlots<WORDS> {
+            let mut set = FaceSlots::none(as_of);
+            for place in at {
+                set.insert(*place);
+            }
+            set
+        }
+
+        /// A head is read back from its words as it was written, and words no head writes are
+        /// no head. Turned red by a field packed over another (`PutHead::to_words`).
+        #[test]
+        fn a_heads_words_are_read_back_as_the_head() {
+            for id in [1, 7, 0x1234, u16::MAX] {
+                let written = head(id);
+                assert_eq!(PutHead::from_words(written.to_words()), Some(written));
+            }
+            let [low, high, _] = head(7).to_words();
+            assert_eq!(
+                PutHead::from_words([low, high, 0x0007_0009]),
+                None,
+                "a length past the room"
+            );
+            assert_eq!(
+                PutHead::from_words([low, high, 0x0000_0003]),
+                None,
+                "the literal key's declaration"
+            );
+        }
+
+        /// A kept put is read back through its row's handle as the take kept it: its key's text
+        /// named by the head's declaration, the head, the facts and the faces the take reached,
+        /// their mark and their places of either word. A handle of the slot's other generation
+        /// reads none, nor does any after every put was forgotten, until a take keeps one again;
+        /// facts a way's word cannot hold are kept as none. Turned red by a read that does not
+        /// compare the row's handle, a forget that leaves a slot, or a field read back from
+        /// another's word.
+        #[test]
+        fn a_kept_put_is_read_through_its_own_handle_until_forgotten() {
+            let puts = PreparedPuts::<WORDS>::new();
+            let row = handle(3);
+            let key = "demo/prepared";
+            // SAFETY: `key` outlives every read.
+            let read = |filter| unsafe { puts.read(filter) };
+            assert!(read(row).is_none(), "nothing kept yet");
+
+            let faces = reached((5u64 << 32) | 9, &[0, 64 + 3]);
+            puts.keep(row, key, head(7), params(None), &faces);
+            let put = read(row).expect("the put kept");
+            assert_eq!(put.key().text(), key);
+            assert!(put.head().names(put.key().wire()), "named by the head");
+            assert_eq!(put.head(), head(7));
+            assert_eq!(put.params(), params(None));
+            assert!(
+                *put.reached() == faces,
+                "both halves of the mark, both words"
+            );
+            assert!(put.reached().names(67, 1) && !put.reached().names(1, 1));
+            assert!(
+                read(handle(4)).is_none(),
+                "a later row at the same place reads none"
+            );
+
+            puts.forget_all();
+            assert!(read(row).is_none(), "forgotten");
+            puts.keep(
+                row,
+                key,
+                head(9),
+                params(Some(QosLevel::DEFAULT)),
+                &reached(11, &[1]),
+            );
+            let again = read(row).expect("CONTROL: kept again");
+            assert_eq!(again.head(), head(9));
+            assert!(
+                *again.reached() == reached(11, &[1]),
+                "the later take's faces"
+            );
+
+            puts.keep(
+                row,
+                key,
+                head(7),
+                params(Some(QosLevel::from_raw(0x45))),
+                &reached(12, &[0]),
+            );
+            assert!(read(row).is_none(), "a way the word cannot hold is no put");
+        }
+
+        /// A put of the groups is read back through its row's handle as the take kept it: the
+        /// key's text, the declaration it is named by and the facts. It is no put of the faces,
+        /// a put of the faces kept after it is none of the groups, and it is forgotten with every
+        /// other. Turned red by a read of either form that does not tell the forms apart
+        /// (`PreparedPuts::read`, `PreparedPuts::read_group`), a keep of the faces that leaves a
+        /// group's mark, or a declaration read back from another word.
+        #[test]
+        fn a_kept_group_put_is_read_as_the_groups_alone_until_forgotten() {
+            let puts = PreparedPuts::<WORDS>::new();
+            let row = handle(2);
+            let key = "demo/group/prepared";
+            // SAFETY: `key` outlives every read.
+            let faces = |filter| unsafe { puts.read(filter) };
+            // SAFETY: as above.
+            let groups = |filter| unsafe { puts.read_group(filter) };
+            assert!(groups(row).is_none(), "nothing kept yet");
+
+            puts.keep_group(row, key, 9, params(None));
+            let put = groups(row).expect("the put of the groups kept");
+            assert_eq!(
+                (put.key(), put.mapping_id(), put.params()),
+                (key, 9, params(None))
+            );
+            assert!(
+                faces(row).is_none(),
+                "a put of the groups is no put of the faces"
+            );
+            assert!(
+                groups(handle(3)).is_none(),
+                "a later row at the same place reads none"
+            );
+            puts.keep_group(row, key, 0, params(Some(QosLevel::DEFAULT)));
+            assert_eq!(
+                groups(row).map(|put| put.mapping_id()),
+                Some(0),
+                "the literal key"
+            );
+
+            puts.keep(row, key, head(7), params(None), &reached(3, &[0]));
+            assert!(
+                groups(row).is_none(),
+                "a put of the faces is none of the groups"
+            );
+            assert!(
+                faces(row).is_some(),
+                "CONTROL: the put of the faces is read"
+            );
+
+            puts.keep_group(row, key, 9, params(None));
+            puts.forget_all();
+            assert!(groups(row).is_none(), "forgotten");
+            puts.keep_group(row, key, 9, params(Some(QosLevel::from_raw(0x45))));
+            assert!(
+                groups(row).is_none(),
+                "a way the word cannot hold is no put"
+            );
+        }
+
+        /// A reader on another thread that reads a row's put while the lock's holder keeps two
+        /// puts by turns and forgets them reads one write's head and faces together, or none,
+        /// never a head of one with the faces of the other. Turned red by a read that does not
+        /// check the count around its words (`PreparedPuts::read`), or a write that moves no
+        /// count (`Slot::write`).
+        #[test]
+        fn a_put_read_while_it_is_kept_again_is_of_one_write_or_none() {
+            use std::sync::atomic::AtomicBool;
+            let puts = PreparedPuts::<WORDS>::new();
+            let row = handle(1);
+            let key = "demo/torn";
+            let done = AtomicBool::new(false);
+            let (first, second) = ((7, reached(1u64 << 40, &[1])), (9, reached(3, &[64 + 2])));
+            puts.keep(row, key, head(first.0), params(None), &first.1);
+            std::thread::scope(|scope| {
+                let reader = scope.spawn(|| {
+                    let mut read = 0u32;
+                    while !done.load(Ordering::Acquire) {
+                        // SAFETY: `key` outlives the scope.
+                        if let Some(put) = unsafe { puts.read(row) } {
+                            let id = put.head().id();
+                            let faces = *put.reached();
+                            assert!(
+                                (id, faces) == first || (id, faces) == second,
+                                "a head and faces of two writes: head {id}, mark {}",
+                                faces.as_of()
+                            );
+                            read += 1;
+                        }
+                    }
+                    read
+                });
+                for turn in 0..20_000u32 {
+                    let (id, faces) = if turn % 2 == 0 { second } else { first };
+                    puts.keep(row, key, head(id), params(None), &faces);
+                    if turn % 7 == 0 {
+                        puts.forget_all();
+                    }
+                }
+                done.store(true, Ordering::Release);
+                let read = reader.join().expect("every read was of one write");
+                assert!(read > 0, "CONTROL: the reader read a put");
+            });
         }
     }
 }

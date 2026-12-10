@@ -123,12 +123,45 @@ put costs 306 to 330 ns more of user time, 1.40 and 1.44 times P's: that is the 
 times P's user time a batched put, 1.23 to 1.30 unbatched). The multicast throughput cells, where W wins, put
 through a group, which C1's structure leaves on the take (section 3.1).
 
-**Where (R, E).** As on Windows: wz's put on this build (`wz_face_places`, which a `threads` build that takes
-faces and keeps the face's locks has, `crates/wz-capi-coop/build.rs`) takes the session's lock, decides the
-put, looks up the filter's row and its plan, then sends each face's leg under its send place;
+**Where (R, E).** wz's put on the compared build, which is zenoh-pico's preset (`configs/zenoh-pico_defconfig`:
+`peer`, so `listen`, and `multi-thread`, so `threads`, without `face-send-places`), is the send-lock form
+(`wz_send_lock`, `crates/wz-capi-coop/build.rs`): it takes the session's send lock, then the session's lock,
+decides the put, looks up the filter's row and its plan, lets the session go and sends each face's leg under
+the send lock (`Session::fan_out_unheld`, `Session::fan_out_after_take`);
 zenoh-pico's is a counted reference, the filter's flag, the transmit mutex and the encode
 (`docs/batch-tx-cost.md` section 1). **M**: whether C1's structure, built on the landing candidate
 (`perf-1209-land`), removes the 306 ns and the 93 to 121 ns (M4 of section 6).
+
+**The put by stage, counted (E).** `pico-compare.sh opprofile` at a65c97f3d8 (8 B over tcp, one send a put;
+the run `opprofile-runs/host-20261209T140137-2745300` of its tree, `per-op.tsv` and `put-*-{2000,12000}`):
+instructions a put, the 12,000-put run less the 2,000-put one over 10,000, each function's own (self) count
+summed by the stage it belongs to, the calls of each stage read from the calling tree of the same runs.
+
+| stage | P | W | W less P | W's functions (P's) |
+|---|---:|---:|---:|---|
+| the door | 655 | 306 | -349 | `publisher_write`, the payload's read and drop (`_z_publisher_put_impl`, the payload's copy, `malloc` and `free`) |
+| the decision | 138 | 1,288 | +1,150 | `put_on_links` 313, `fan_out_unheld` 419 of its own, `decide_put` 120, `behind` 90 with the face's lock, the hold's drop that writes the verdicts again (the session's weak count, the filter's flag) |
+| the message to its link | 52 | 456 | +404 | `send_as` 148, `dispatch_network_message_in` 189, `TxRoute::write` 119 (`_z_send_n_msg`) |
+| frame and encode | 763 | 876 | +113 | `push_within` 224, `frame_room` and the room's lease, `write_wire`, the numbers (the `_z_wbuf` writes, the encoders) |
+| the hand-over to the socket | 372 | 1,005 | +633 | `send_batch`, `offer_lent`, `emit_on_link`, `tx_slot_send`, `hand_over`, `write_owed` (`first_mark` three times, `begin_take`, `end_take`), `publish_marked`, the ring's holds (the transmit mutex, `_z_transport_tx_send_n_msg`, the buffer's reset) |
+| the send call | 407: 167, and 240 of calls through the library's table and the link's write | 130 | -277 | `send` (`send`, `_z_link_send_wbuf`, `_z_tcp_write`) |
+| the probe | 152 | 152 | 0 | |
+| not placed | 0 | 14 | +14 | |
+| **a put** | **2,539** | **4,229** | **+1,690** | net of the paced loop: 2,375 and 4,065, 1.71 |
+
+The decision is two thirds of the difference: a bare put takes the session, decides, and walks the faces,
+each under its place, with a hold whose drop writes the filters' verdicts again, where P reads a flag. It is what
+C1's structure (3.1) removes; how much of it a prepared put still pays is M4's count (the same opprofile on the
+lane's tip). The rest, 1,037, is the path from the session's message to the socket: three layers that hand one
+message on (`send_as`, `dispatch_network_message_in`, `TxRoute::write`) and a transmit ring a writer leases a
+slot of, marks and then takes again to write (`tx_ring.rs`), where P holds one mutex across the encode and the
+send. With batching on, the hand-over is paid once a batch and the decision and the three layers every put:
+the batched put's 93 to 121 ns are the decision and the layers. The encode is level (+113 of 876).
+
+The subscriber's side is level in instructions: `subprofile` of 64 B at the same tree
+(`subprofile-runs/host-20261209T141635-2745304`) counts 4,032 (P) and 4,063 (W) a message received, net, 1.01,
+and as many reads and waits a message (0.988 and 0.991 reads, 0.978 and 0.981 waits). Its time cells
+(latency, the resident set) are not read from it.
 
 ### 2.2 C1k: the batched put's kernel time
 
@@ -258,16 +291,51 @@ arm's library): each side's resident set by part, and which part the ping's movi
 
 ### 3.1 C1: a publisher's put is a write its declaration prepared
 
-The structure of `perf-cells-win-1209.md` section 3.1, as built on `perf-1209-land` (`PreparedPuts`,
-`crates/wz-session-core/src/filter_verdicts.rs`; a bare put reads the slot with nothing taken and sends to the
-faces the keeping take marked up). It is platform-free: it removes the session's take, the row's look-up and the
-plan's check from each put of a declared publisher whose word stands, where each face's leg is sent apart
-(`wz_face_places`), which this build is (2.1). A put through a group goes by the take as before; the multicast
-throughput cells, which W wins, are not its cells.
+The structure of `perf-cells-win-1209.md` section 3.1 (`PreparedPuts`,
+`crates/wz-session-core/src/filter_verdicts.rs`; a bare put reads the slot with nothing of the session taken and
+sends to the faces the keeping take reached). It is platform-free: it removes the session's take, the row's
+look-up and the plan's check from each put of a declared publisher whose word stands. A put through a group goes
+by the take as before; the multicast throughput cells, which W wins, are not its cells.
 
-**Expected (estimate).** The unbatched put's 306 to 330 ns of user time to P's or under, `tcp/off/thr/8` and
-`/64` from 1.09 and 1.12 to at most 1.0 on `msgs_per_s`; the batched put's 93 to 121 ns likewise; C2's pong
-put with it. **Decided by** M4: the same cells of the landing candidate against those of M1, each W over P.
+**As first built, it missed the compared build.** It was built where each face's leg is sent apart
+(`wz_face_places`). The compared build is the send-lock form (2.1), which compiles none of it: the opprofile of
+the lane's tip counted 4,065.8 instructions a put against the base's 4,065.4, and no call of `put_prepared` in
+its tree. The measurement looked at the right put; the build carried no part of the structure.
+
+**In the send-lock form.** One structure for both forms of the send places, the form's difference in one narrow
+step (`Session::send_prepared`):
+
+1. The slot, its keeping and its forgetting are the same code in both forms (the cfg `wz_prepared_puts`, either
+   form). A bare put whose slot stands builds its leg from the slot (`Session::put_prepared`, one body).
+2. The send step of the face places' form is `Session::legs_unheld`, unchanged. The send step of the send-lock
+   form takes the session's send lock alone (tried, for a put that may be dropped: one that finds it held goes by
+   the take, which drops it as before), as zenoh-pico's put takes its transmit lock alone
+   (`vendor/zenoh-pico/src/net/primitives.c` @ `_z_session_mutex_unlock(zn);`, then `_z_send_n_msg`), and
+   sends each face of the slot's set the leg under it as the take's first pass does
+   (`Session::legs_after_take`). A face with no room is not waited for under the lock: the passes after the
+   first are the take's own (`Session::put_leg`, from its second pass, `Session::until_room` handed the first
+   pass's outcome), which take the session and name the key afresh.
+3. The take that finds the plan standing keeps the slot under the session's lock, with the faces it reads up
+   (`Session::put_leg`, its first pass).
+
+**Why a put that holds the send lock alone may read the slot.** No lock order moves: the send-lock form already
+takes the send lock before the session's lock, and the prepared put takes the first of the two. In this form a
+link is placed on a face only under the send lock and a hold of the session (`Session::look`, where a placing is owed, and
+`Session::take_link`), whose letting go forgets every slot before the send lock is let go of
+(`CoreGuard::letting_go`, `Declarations::publish_verdicts`): a put that holds the send lock reads a set whose
+faces hold the links its take read, or a face whose link went since, which `legs_after_take` passes by. An
+operation that sends (a declaration, an undeclaration) holds the send lock across its hold, so a prepared put is
+wholly before or wholly after it. A close ends the links under the session's lock alone, beside whatever a send
+that holds the send lock writes: as beside the take's own legs, which it sends with the session let go of
+(`Session::fan_out_after_take`), and a prepared put tells a closed session to the take. A hold that takes the session alone (a peer's declaration read)
+moves what a slot stands on only as that hold lets go; a put that read the slot before is a put of a take begun
+before that hold, as in the face places' form. The publisher's own undeclaration cannot run across its own put
+(the program's contract, as a take's read of the row's key relies on).
+
+**Expected (estimate).** The decision's 1,150 instructions a put (2.1) to about the slot's read and the send
+lock's take and release; the three layers and the hand-over (1,037) unchanged, which are the send path's
+(`opcost-1209`). **Decided by** the opprofile of the step against the base, 4,065.4 a put net: not lower, and
+the structure goes back, both forms with it.
 
 ### 3.2 C1k: one writer of a full stream, waiting in its send
 
@@ -297,6 +365,78 @@ stack the ping's role reaches deeper than the others, or arena pages written by 
 M1. The ratios are 1.04 to 1.08: the fixed part is some 230 to 290 KiB a cell, and no one of these structures
 alone is estimated to close it (`rss-parity.md` section 4 left about +124 KiB of text and +60 to +110 of arena a
 process).
+
+### 3.6 C1r: the lines of the table of rooms, read with nothing held where no send stands in one
+
+**The reading.** The bare put's instructions in user mode (opprofile `put,none`, the W role, callgrind, the
+12,000-put run less the 2,000-put run) by tree, pico's 2,525 to 2,540 throughout:
+
+| tree | wz a put | step |
+|---|---:|---:|
+| e359527c85 | 2,455 | |
+| c4425cc42d^ | 2,843 | +388 (send path) |
+| 462226885a | 3,260 | +413 (send path) |
+| c5a37feb16 | 3,812 | +440 (send path, the ring) |
+| aa81433ed8 | 3,841 | +29 |
+| a4e6855fb4 | 4,150 | +309 (engine) |
+| a65c97f3d8 | 4,065 | -85 |
+| C1 (3.1) | 3,618 | -447 |
+
+The three send-path steps are the send path's (`opcost-1209`). The engine's step, aa81433ed8 to a4e6855fb4,
+is the functions `put_on_faces` (+93), its pass closures (+172, one old closure -70) and `LinkRooms::behind`
+(45 to 90). Of the ten commits between the two, those that touch a put's pass are four: the first sends a
+droppable put through the wait of a send with nothing held (`until_room`, its `SendWait`, a sender named for
+each put, a kept chain read before and after each face's send, and the pass's ask for room, so its first pass
+asks `passes_over` on each face as well as `BehindWaiters::drops`); the next two give that wait its
+no-progress window; the fourth tells it a leg taken from a link that is down. C1 took the closures and
+`put_on_faces` off the bare put; `LinkRooms::behind` it did not: 90 a put at C1's tip, the table's lock taken
+twice for each face, by the drop's ask and by the pass's, to answer that no send waits there.
+
+**What.** A put that finds no send standing in any face's line reads one word and answers "behind none",
+taking no lock. The table of rooms keeps, beside its lock, whether any send stands in a face's line, written
+under the lock by every change of the lines (a send's join, its leaving, a face's going, the session's end) and
+read without it. Where it reads no send, every `behind` answer is false (a send in a line counts in the line
+of each face it joined, so a send that asks for its own line reads one), and so is the set of faces waited on
+that an operation of the one-lock form stands behind. Where it reads one, the table is read under its lock as
+before. zenoh-pico's batched put takes its transmit lock alone and no table beside it
+(`vendor/zenoh-pico/src/transport/common/tx.c` @ `_z_transport_tx_flush_or_incr_batch`). The word is a hint, as
+every answer of the table is: a read that misses a send's join just made is ordered before that join, which the
+lock would have allowed as well.
+
+**Steps.** One: a test that counts the table's reads, red where a send in no line reads the table though no
+send waits. Two: the word, its writers and its readers.
+
+**Expected (estimate).** `LinkRooms::behind` from 90 a put to about 10, and the lock's take and release twice a
+face fewer. **Decided by** the opprofile of the step's tip against C1's tip, 3,618.1 a put: not lower, and the
+step goes back.
+
+### 3.7 The two publishers' lost puts: a datagram socket's drops, judged over a stream
+
+The prepared puts' arrival tests (`tests::send_lock::prepared`) stalled short under load: of 3,000 puts,
+2,551, 2,934, 2,403 reached the router stand-in. Every put was answered sent, a put after the stall added
+exactly one, the stand-in rejected no number and parsed every frame, and the numbers missing on its reliable
+channel were as many as the puts lost. The stand-in's end is `udp/127.0.0.1`; the session's frames left by
+the link's out-of-turn send (`TxRegion::send_now`), none published, aborted or discarded. The loopback
+socket's row of `/proc/net/udp` counted the loss whole: 449 drops for 2,551 heard, 66 for 2,934. Alone the
+test passed in 0.13 s; under load the stand-in's reader was starved and its socket's receive buffer filled.
+The control (`f421b090ca`, before the prepared puts) lost the same way. No write of the session overwrote
+a ring's record or a batch: the loss is the host's, on a link that loses what its receiver has no room for.
+
+The reliable channel retransmits nothing, as upstream's does not
+(`io/zenoh-transport/src/common/seq_num.rs` @ `once reliability is implemented`): its receiver takes any
+number ahead of the last (@ `if (gap != 0) && ((gap & !(self.mask >> 1)) == 0) {`), and zenoh-pico's
+ensures only rising numbers (`vendor/zenoh-pico/src/transport/unicast/rx.c` @
+`monotonic SNs are ensured`). Upstream states the UDP link unreliable
+(`io/zenoh-links/zenoh-link-udp/src/lib.rs` @ `const IS_RELIABLE: bool = false;`) and still sends a
+reliable message over it where it has no other link (`io/zenoh-transport/src/unicast/universal/tx.rs` @
+`match_.full.or(match_.partial).or(match_.any)`); wz's link kind states the same (`LinkKind::Udp`), and
+its receiver admits a gap unless `reliable-gap-reconnect` says to end the link.
+
+So a test that judges whether the session loses nothing runs over a link that loses nothing: the two
+arrival tests dial a peer listening on TCP loopback and count what its subscriber hears. The UDP side has a
+test of its own (`tests::udp_loss`): with the stand-in held, a burst larger than the host's default receive
+buffer is answered sent, what was heard and what the socket dropped add up to what was sent, the numbers
+missing equal the drops, and a put after the loss arrives on the same link.
 
 ## 4. The designs of C1k and C3
 
