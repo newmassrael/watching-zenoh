@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/local-ci-gates"]
+decision = '''
+Layer A4 failed on a build machine because bx gives a run only the tools its command is named in, and mnemosyne-cli named only file-round and the hooks.
+'''
+changes = '''
+bx.toml [tools.mnemosyne-cli] needed_by gains --layer A4 and --layer A5.
+'''
+verification = '''
+bx -- env WZ_A4_REQUIRE=1 bash scripts/run-ci.sh --layer A4: exit 0 (before: exit 1, mnemosyne-cli not on PATH on pc6).
+'''
+carry = '''
+none
+'''
