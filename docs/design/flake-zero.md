@@ -131,6 +131,12 @@ read any store not hidden by one it happens after). Code whose protocol is atomi
 atomics from there, and its tests run under `check` like every other boundary test. Until then
 such a test stays a pending row, owed this step, never a system row.
 
+A model build reads pico's monotonic clock from the run (`crates/wz-capi-pico/src/os/unix.rs` and
+`os/windows.rs`, `clock_now`), so a deadline the C ABI computes and a timed wait of the run agree
+on one clock. The Windows reading is unverified: no machine the fleet's build tool reaches builds
+Windows yet. Its arithmetic, nanoseconds to counter ticks, is `os/arith.rs`'s, which every host
+compiles and tests; the Windows branch is that one call.
+
 ### 3.3 Network: no host socket in the unit layer, an isolated network in the system layer
 
 - Unit layer: the links are the simulated world's (the program's transport `zext_transport_*`,

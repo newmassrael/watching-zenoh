@@ -57,6 +57,15 @@ pub fn ticks_advance(duration: u32, frequency: i64, unit: Unit) -> i64 {
     (f64::from(duration) * frequency as f64 / units_per_second(unit)) as i64
 }
 
+/// The counter reading of `nanos` on a counter of `frequency` ticks a second, truncated: what
+/// the clock of a model run, kept in nanoseconds, reads as on this host's counter. The product is
+/// taken in 128 bits, so no reading of a run overflows it; past `i64::MAX` ticks it saturates.
+#[cfg(any(feature = "model", test))]
+pub fn ticks_of_nanos(nanos: u64, frequency: i64) -> i64 {
+    let ticks = u128::from(nanos) * u128::from(frequency.unsigned_abs()) / 1_000_000_000;
+    i64::try_from(ticks).unwrap_or(i64::MAX)
+}
+
 /// The milliseconds a wait until the counter reading `deadline` should block for,
 /// given the reading `now` (`system.c:210-221`): the interval in milliseconds, zero
 /// when `deadline` is not in the future, and never `INFINITE`.
@@ -156,6 +165,25 @@ mod tests {
     /// A 10 MHz counter, which is what `QueryPerformanceFrequency` reports on current
     /// Windows hosts.
     const F: i64 = 10_000_000;
+
+    /// A model run's nanoseconds read on the counter as the ticks they make, truncated, and read
+    /// back by the elapsed rule as the interval they were. Turned red by a scale of the wrong
+    /// direction, or a product taken in 64 bits that wraps for a long run.
+    #[test]
+    fn a_model_runs_nanoseconds_are_the_counters_ticks() {
+        assert_eq!(ticks_of_nanos(1_500_000_000, F), 15_000_000);
+        assert_eq!(ticks_of_nanos(99, F), 0, "below one tick is none");
+        assert_eq!(
+            ticks_elapsed(ticks_of_nanos(60_000_000, F), 0, F, Unit::Milli),
+            60
+        );
+        assert_eq!(
+            ticks_of_nanos(u64::MAX, F),
+            i64::try_from(u128::from(u64::MAX) * 10_000_000 / 1_000_000_000).expect("in range")
+        );
+        assert_eq!(ticks_of_nanos(u64::MAX, i64::MAX), i64::MAX, "saturated");
+        assert_eq!(ticks_of_nanos(1_000_000_000, 0), 0, "no counter");
+    }
 
     #[test]
     fn elapsed_ticks_are_picos_floor_and_clamp() {

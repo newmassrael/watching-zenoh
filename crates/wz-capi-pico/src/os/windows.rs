@@ -172,9 +172,8 @@ pub fn clock_now() -> Clock {
     // read in the counter's ticks, which the elapsed arithmetic divides by the counter's rate.
     #[cfg(feature = "model")]
     {
-        let ticks = u128::from(wz_host_sync::monotonic_ns()) * frequency() as u128 / 1_000_000_000;
         Clock {
-            quad_part: ticks as i64,
+            quad_part: arith::ticks_of_nanos(wz_host_sync::monotonic_ns(), frequency()),
         }
     }
     #[cfg(not(feature = "model"))]
