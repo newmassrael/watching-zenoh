@@ -69,6 +69,7 @@ scripts/lib/size_register_gate.py	system	process	its subject is branch reachabil
 scripts/lib/stack_bound_gate.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/stream_fault.py	pending	clock,socket,thread,process	census 2026-11-28: reached before the gate
 scripts/lib/tokio_exit_ratchet.py	system	process	its subject is git's text merge a refused merge leaves: the selftest has git merge-file merge three copies it writes and reads its markers at the size git asked the driver for; the driver itself is handed a text merge of its own
+scripts/lib/tool_memory.py	system	clock,thread,process	its subject is a process's memory as the kernel accounts it: the selftest runs child interpreters that grow by known amounts and reads their peaks back, waiting on the host clock and over a worker pool
 scripts/lib/tree_root.py	system	process	its subject is a checkout as git holds it: the selftest commits fixture repositories it makes and reads each identity through git (its index, its untracked files, a submodule it clones and its gitlinks), so the tree git sees is what it judges
 scripts/lib/upstream_feature_census.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/upstream_release_distance.py	pending	process	census 2026-11-28: reached before the gate
