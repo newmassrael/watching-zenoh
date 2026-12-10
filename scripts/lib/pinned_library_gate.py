@@ -363,7 +363,7 @@ def snapshot(source: pathlib.Path, expected: str, bare: pathlib.Path, gitlinks: 
     of `gitlinks` (path -> the commit it now names) and its `.gitmodules` replaced by `gitmodules`
     (removed when None). Made by the git program; its commit."""
     git_out(["init", "--bare", "-q", str(bare)], work)
-    git_out(["fetch", "-q", "--depth", "1", source.resolve().as_uri(), "HEAD:refs/heads/source"], bare)
+    git_out(["fetch", "-q", "--refmap=", "--depth", "1", source.resolve().as_uri(), "HEAD:refs/heads/source"], bare)
     got = git_out(["rev-parse", "refs/heads/source"], bare).strip()
     if got != expected:
         raise Refusal(f"{source} is at {got}, and the commit it is pinned at is {expected}")

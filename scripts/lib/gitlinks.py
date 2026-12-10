@@ -102,7 +102,7 @@ def fetch_commit(repo: Path, url: str, commit: str) -> str | None:
             git_tree.git(repo, "config", "--local", "--unset-all", key)
         # A repository a filtered fetch left names the commit without its blobs, and a fetch that
         # negotiates is sent nothing for a commit the repository names.
-        git_tree.git(repo, "fetch", "--quiet", "--no-tags", "--depth=1", "--refetch", "origin", commit)
+        git_tree.git(repo, "fetch", "--quiet", "--refmap=", "--no-tags", "--depth=1", "--refetch", "origin", commit)
     except git_tree.GitError as err:
         return str(err)
     return None
@@ -413,7 +413,8 @@ def selftest() -> int:
         left = Path(tmp) / "left" / "vendor-sub.git"
         git_tree.git(Path(tmp), "init", "-q", "--bare", str(left))
         git_tree.git(left, "remote", "add", "origin", url)
-        git_tree.git(served(left), "fetch", "-q", "--no-tags", "--depth=1", "--filter=blob:none", "origin", pinned)
+        git_tree.git(served(left), "fetch", "-q", "--refmap=", "--no-tags", "--depth=1", "--filter=blob:none", "origin",
+                     pinned)
         stale = (whole(left, pinned), partial_clone(left), fetches())
         unread()
         got = (placed_version(foreign, left.parent), fetches(), whole(left, pinned), partial_clone(left))

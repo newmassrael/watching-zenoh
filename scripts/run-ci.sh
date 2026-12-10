@@ -3665,8 +3665,7 @@ layer_c0_test_discipline() {
     _runci_leg lane_graph --after lane_graph.selftest -- python3 scripts/lib/lane_graph.py --check
     # A commit's submodules placed as cargo reads them, which the plan's cargo check and the DLL
     # lanes' derivation read a commit by (scripts/lib/gitlinks.py).
-    _runci_leg gitlinks.selftest --after lane_graph.selftest -- python3 scripts/lib/gitlinks.py --selftest
-    # The lane declaration (scripts/lib/lanes.toml): its reader, then the declaration held to the
+    _runci_leg gitlinks.selftest --after lane_graph.selftest -- python3 scripts/lib/gitlinks.py --selftest    # The lane declaration (scripts/lib/lanes.toml): its reader, then the declaration held to the
     # dispatch table, the hosted jobs and the workspaces (UNDECLARED, ORPHAN, DUPLICATE, FIELD).
     _runci_leg lane_decl.selftest -- python3 scripts/lib/lane_decl.py --selftest
     _runci_leg lanes_gate.selftest --after lane_decl.selftest,lane_graph.selftest -- python3 scripts/lib/lanes_gate.py --selftest
@@ -3724,6 +3723,10 @@ layer_c0_test_discipline() {
     # of bx.toml's [land] derive held to what its code writes, no wider.
     _runci_leg derive_outputs_gate.selftest -- python3 scripts/lib/derive_outputs_gate.py --selftest
     _runci_leg derive_outputs_gate --after derive_outputs_gate.selftest -- python3 scripts/lib/derive_outputs_gate.py --check
+    # A tool's fetch moves no remote-tracking ref (scripts/lib/fetch_ref_gate.py): every worktree
+    # shares them, and two fetches that move one race on its lock.
+    _runci_leg fetch_ref_gate.selftest -- python3 scripts/lib/fetch_ref_gate.py --selftest
+    _runci_leg fetch_ref_gate --after fetch_ref_gate.selftest -- python3 scripts/lib/fetch_ref_gate.py --check
     # Its performance rule (A5): a build's default moves to the cooperative engine only with every
     # cell of its swap measured on both engines and held.
     _runci_leg engine_swap_perf_gate.selftest --after tokio_exit_ratchet.selftest -- python3 scripts/lib/engine_swap_perf_gate.py --selftest

@@ -37,7 +37,7 @@
 #      returns keeps that commit, and `bash scripts/land.sh` alone lands it again;
 #   4. submits HEAD with `bx --land` (never before the items `--land-after` names) and waits for
 #      its end;
-#   5. once it landed, moves the branch onto `origin/main`, which holds the
+#   5. once it landed, moves the branch onto main's tip, fetched, which holds the
 #      landed commits and the round the integrator filed.
 #
 # It never pushes `main`, and it passes nothing that turns a hook off.
@@ -133,12 +133,14 @@ if [[ -n "$(git status --porcelain --untracked-files=no)" ]]; then
     exit 2
 fi
 
-git fetch -q origin main
+# Into FETCH_HEAD alone: origin/main is every worktree's, and two fetches that move it race.
+git fetch -q --refmap= origin main
+main_tip="$(git rev-parse --verify 'FETCH_HEAD^{commit}')"
 
 # Before the descriptor's commit, so a refused item leaves none; that commit adds a file of a
 # name no other commit has, which no merge can conflict on.
 preflight_rc=0
-python3 -I -B scripts/lib/land_preflight.py --check --bx "$bx_bin" || preflight_rc=$?
+python3 -I -B scripts/lib/land_preflight.py --check --bx "$bx_bin" --base "$main_tip" || preflight_rc=$?
 case "$preflight_rc" in
 0) ;;
 1)
@@ -198,17 +200,18 @@ case "$rc" in
     ;;
 esac
 
-git fetch -q origin main
+git fetch -q --refmap= origin main
+landed="$(git rev-parse --verify 'FETCH_HEAD^{commit}')"
 # Every commit of the item landed, merged onto the tip by the integrator (`strategy = "merge"`
-# in bx.toml), so origin/main holds all of them and the round it filed. A branch still at the
+# in bx.toml), so main's tip holds all of them and the round it filed. A branch still at the
 # submitted commit moves there and loses nothing; one that gained a commit while the item
-# waited is rebased, and git skips the landed commits because origin/main already reaches them.
+# waited is rebased, and git skips the landed commits because main's tip already reaches them.
 if [[ "$(git rev-parse HEAD)" == "$submitted" ]]; then
-    git reset -q --keep origin/main
-elif ! git rebase -q origin/main; then
+    git reset -q --keep "$landed"
+elif ! git rebase -q "$landed"; then
     git rebase --abort
-    echo "land: the item landed; moving this branch onto origin/main conflicted and was aborted" >&2
-    echo "      (\`git rebase origin/main\` by hand takes up from there)" >&2
+    echo "land: the item landed; moving this branch onto main's tip $landed conflicted and was aborted" >&2
+    echo "      (\`git rebase $landed\` by hand takes up from there)" >&2
     exit 4
 fi
-echo "land: landed; this branch is at $(git rev-parse --short=9 HEAD), on origin/main"
+echo "land: landed; this branch is at $(git rev-parse --short=9 HEAD), on main's tip"

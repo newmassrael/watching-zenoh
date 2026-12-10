@@ -191,9 +191,13 @@ if [[ -n "$(git status --porcelain)" ]]; then
 fi
 head="$(git rev-parse HEAD)"
 lap "tree"
+# Into FETCH_HEAD alone: a remote-tracking ref is every worktree's, and two fetches that move it race.
 if [[ "$base" == origin/* ]]; then
-    git fetch -q origin "${base#origin/}" 2>/dev/null \
-        || echo "verify-once: could not fetch $base; it is judged as it is here" >&2
+    if git fetch -q --refmap= origin "${base#origin/}" 2>/dev/null; then
+        base="$(git rev-parse --verify 'FETCH_HEAD^{commit}')"
+    else
+        echo "verify-once: could not fetch $base; it is judged as it is here" >&2
+    fi
 fi
 lap "fetch"
 
