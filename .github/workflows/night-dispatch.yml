@@ -15,9 +15,9 @@
 # is in flight, up to `AGING_H` hours (scripts/lib/night_dispatch.py, "The push tier goes first").
 #
 # WHEN IT RUNS. When a run of CI on main ends, an event GitHub does not drop, the moment main has
-# moved; a run that ended cancelled ran nothing new (a pending run replaced by the next landing's)
-# and its job is skipped, which takes no runner. When a night, a change run or an asked run ends, so the next
-# one in the queue starts then. When a commit's runs are asked for: the ask is a run of this
+# moved, whatever its conclusion: a run cancelled after its jobs ran (a job's timeout) frees the
+# queue as any run does, and one replaced while it waited costs this job a few seconds. When a
+# night, a change run or an asked run ends, so the next one in the queue starts then. When a commit's runs are asked for: the ask is a run of this
 # workflow, and a pending ask that a later run replaces is still read by that run. And every hour, as the net for a landing whose CI
 # run ended while a night was in flight or under a day after one: no later run of CI would ask
 # again. A run of the net that is not given costs nothing but the hour.
@@ -67,7 +67,6 @@ concurrency:
 jobs:
   dispatch:
     name: start a night when main has moved and its last night is a day old
-    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion != 'cancelled'
     runs-on: ubuntu-22.04
     timeout-minutes: 5
     permissions:

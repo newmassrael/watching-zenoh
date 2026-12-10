@@ -759,10 +759,15 @@ def cmd_range(repo: str, run_id: int) -> int:
 def cmd_publish(repo: str, run_id: int, apply: bool) -> int:
     """Set an ended run's verdict on each commit of its range (`publish_statuses`); a dry run
     prints the statuses. Exit 0, or 1 when the range was not found or a status was refused."""
+    run = json.loads(gh("api", f"repos/{repo}/actions/runs/{run_id}"))
+    if not ran(run, job_count(repo, run)):
+        print(f"hosted-ranges: run {run_id} was replaced while it waited and ran no job: it judged nothing, and "
+              "the run that ran after it sets the verdict of its commits")
+        return 0
     found = find_range(repo, run_id)
     if found is None:
         print(f"hosted-ranges: run {run_id} and the run before it that ran were not found in 14 days of push "
-              "runs, or the run was replaced: no status set")
+              "runs: no status set")
         return 1
     rng, commits = found
     print(range_line(rng, commits))

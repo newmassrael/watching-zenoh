@@ -1890,6 +1890,10 @@ def cmd_unjudged(repo: str, run: str, attempt: int | None, plan_file: Path | Non
     doc = yaml.safe_load(base64.b64decode(got["content"])) or {}
     plan = json.loads(plan_file.read_text()) if plan_file else _run_plan(repo, run)
     jobs = _run_jobs(repo, run, attempt or int(info.get("run_attempt") or 1))
+    if replaced(info, jobs):
+        print(f"lane-verdicts: run {run} ({workflow}) was replaced while it waited and ran no job: it meant "
+              "to judge nothing, and its commits are judged by the run that ran after it")
+        return 0
     lines = unjudged(doc, plan, str(info.get("event") or ""), jobs)
     commit = str((plan or {}).get("commit") or info["head_sha"])
     kept = "no plan" if plan is None else ("a plan its planner did not make" if plan.get("failed") else "its plan")
@@ -1907,6 +1911,13 @@ def cmd_unjudged(repo: str, run: str, attempt: int | None, plan_file: Path | Non
         except subprocess.CalledProcessError as err:
             print(f"lane-verdicts: the status was not set ({err.stderr.strip()})")
     return 1 if lines else 0
+
+
+def replaced(info: dict, jobs: list[dict]) -> bool:
+    """Whether a run ended cancelled with no job: a pending run a newer one replaced in its
+    concurrency group, which meant to run nothing. A run cancelled after a job started (a job's
+    timeout, a manual cancel) ran, and its jobs are read as any run's."""
+    return info.get("conclusion") == "cancelled" and not jobs
 
 
 def cmd_check() -> int:
@@ -2178,6 +2189,10 @@ def selftest() -> int:
     kept = {"if": f"${{{{ {NIGHT_RUN} && {CHANGE_OFF} }}}}"}
     change = run_context("workflow_dispatch", {"night": True, "change": True})
     # Red if a change run starts a job kept to the night, or the night skips one.
+    # Red if a run cancelled after its jobs ran is passed over as replaced, or a replaced one is read.
+    check("a cancelled run with no job was replaced; one with a job ran",
+          replaced({"conclusion": "cancelled"}, []) and not replaced({"conclusion": "cancelled"}, [{"id": 1}])
+          and not replaced({"conclusion": "failure"}, []))
     check("a job kept to the night runs on the night and on no change run, a night job on both",
           [on_event(j, c) for c in (dispatched, change) for j in (kept, night_job)] == [True, True, False, True])
     _, idle_jobs, _ = settle(decide(found, key_of, Manifest({}, frozenset()), None), doc, frozenset({"b", "c"}))
