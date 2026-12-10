@@ -474,9 +474,13 @@ impl ReplySink for AskSink {
             return;
         }
         let payload = reply.payload;
-        for (cell, byte) in answer.text.iter().zip(payload) {
-            cell.set(*byte);
-        }
+        // A run may lie in several slices: each fills the cells the one before it left.
+        let mut cells = answer.text.iter();
+        payload.each(&mut |slice| {
+            for (byte, cell) in slice.iter().zip(cells.by_ref()) {
+                cell.set(*byte);
+            }
+        });
         answer.len.set(payload.len().min(REPLY_BYTES));
     }
 
