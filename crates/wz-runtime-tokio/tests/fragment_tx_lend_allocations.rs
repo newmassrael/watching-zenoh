@@ -10,9 +10,16 @@
 //! two sessions that differ only in their batch budget: one budget holds the
 //! frame (it leaves as one lent slot), the other is a fraction of it (it leaves
 //! as a chain). Building the message (the key and payload of the `Put`)
-//! allocates the same on both, so the difference is what the chain costs. The
-//! heap form encoded the whole frame into a vector and then built every
-//! fragment as a vector of its own; that is the count the first test refuses.
+//! allocates the same on both, so the difference is what the chain costs. A
+//! chain whose fragments were each built as a vector of its own would cost one
+//! allocation a fragment; that is the count the first test refuses.
+//!
+//! Over a link that lends nothing a batch is written in its send place's own
+//! buffer, grown to the most a batch has asked and written over by the batches
+//! after it, so a chain there costs nothing past the whole frame either (the
+//! second test). The instrument's control reads that growth: a push larger
+//! than any before it grows the buffer on the measuring thread, and the count
+//! sees it.
 //!
 //! The link's slots and its record of what it was handed are allocated before
 //! the count starts, and it returns each slot as it is sent, so a chain of any
@@ -213,14 +220,17 @@ const WHOLE_BUDGET: u16 = 4096;
 /// A fraction of it: the frame leaves as a chain.
 const CHAIN_BUDGET: u16 = 160;
 
+/// A payload whose frame fits the smallest batch budget of the tests.
+static SMALL_PAYLOAD: [u8; 8] = [0x5A; 8];
+
 /// Allocations of ONE push of [`PAYLOAD`] on a fresh session over `link` with a
-/// batch budget of `budget`, after a warm-up push of the same message.
-fn measure(link: Arc<PoolLink>, budget: u16) -> usize {
+/// batch budget of `budget`, after a warm-up push of `warm`.
+fn measure(link: Arc<PoolLink>, budget: u16, warm: &[u8]) -> usize {
     let mut params = fixture_session_init_params();
     params.batch_size = budget;
     let actions = established_session_actions(link, params);
     actions
-        .send_push_literal(KEY, &PAYLOAD, true)
+        .send_push_literal(KEY, warm, true)
         .expect("warm-up push");
     let before = allocations();
     actions
@@ -235,7 +245,7 @@ fn measure(link: Arc<PoolLink>, budget: u16) -> usize {
 #[test]
 fn a_chain_over_a_lending_link_allocates_nothing_the_whole_frame_does_not() {
     let whole_link = PoolLink::new(true);
-    let whole = measure(whole_link.clone(), WHOLE_BUDGET);
+    let whole = measure(whole_link.clone(), WHOLE_BUDGET, &PAYLOAD);
     assert_eq!(
         (whole_link.lent_frames(), whole_link.heap_frames()),
         (2, 0),
@@ -243,7 +253,7 @@ fn a_chain_over_a_lending_link_allocates_nothing_the_whole_frame_does_not() {
     );
 
     let chain_link = PoolLink::new(true);
-    let chain = measure(chain_link.clone(), CHAIN_BUDGET);
+    let chain = measure(chain_link.clone(), CHAIN_BUDGET, &PAYLOAD);
     let fragments = chain_link.lent_frames() + chain_link.heap_frames();
     assert!(
         fragments >= 2 * (PAYLOAD.len() / CHAIN_BUDGET as usize),
@@ -263,19 +273,51 @@ fn a_chain_over_a_lending_link_allocates_nothing_the_whole_frame_does_not() {
     );
 }
 
-/// THE INSTRUMENT'S CONTROL: over a link that lends nothing the chain IS built
-/// on the heap, and the count sees it. A counter that read zero here would be
-/// blind, and the claim above would be no evidence.
+/// Over a link that lends nothing every fragment is written in the send place's
+/// own buffer, which the warm-up chain grew, so the chain allocates nothing the
+/// whole frame does not, as over a lending link.
 #[test]
-fn a_chain_over_a_link_that_lends_nothing_is_seen_allocating() {
-    let whole = measure(PoolLink::new(false), WHOLE_BUDGET);
+fn a_chain_over_a_link_that_lends_nothing_allocates_nothing_the_whole_frame_does_not() {
+    let whole_link = PoolLink::new(false);
+    let whole = measure(whole_link.clone(), WHOLE_BUDGET, &PAYLOAD);
+    assert_eq!(
+        (whole_link.lent_frames(), whole_link.heap_frames()),
+        (0, 2),
+        "CONTROL: the whole frame left through the copying door, twice"
+    );
+
     let chain_link = PoolLink::new(false);
-    let chain = measure(chain_link.clone(), CHAIN_BUDGET);
-    let fragments = chain_link.heap_frames() / 2;
+    let chain = measure(chain_link.clone(), CHAIN_BUDGET, &PAYLOAD);
+    let fragments = chain_link.heap_frames();
     assert!(
-        chain >= whole + fragments,
-        "the heap chain allocates at least one vector per fragment: \
-         whole {whole}, chain {chain}, {fragments} fragments"
+        fragments >= 2 * (PAYLOAD.len() / CHAIN_BUDGET as usize),
+        "CONTROL: the message left as a chain both times: {fragments} frames"
+    );
+    assert_eq!(chain_link.lent_frames(), 0, "CONTROL: nothing was lent");
+    assert_eq!(
+        chain,
+        whole,
+        "a chain of {} fragments over a link that lends nothing allocated {} more \
+         than the whole frame",
+        fragments / 2,
+        chain.saturating_sub(whole)
+    );
+}
+
+/// THE INSTRUMENT'S CONTROL: an allocation the chain's send makes on the
+/// measuring thread is counted. The send place's buffer a chain is written in
+/// grows when a chain asks more of it than any batch before (the warm-up here
+/// is a message that fits one small frame), and not when the same chain went
+/// before. A counter that read zero here would be blind, and the claims above
+/// would be no evidence.
+#[test]
+fn a_chain_that_grows_its_place_buffer_is_seen_allocating() {
+    let grown = measure(PoolLink::new(false), CHAIN_BUDGET, &SMALL_PAYLOAD);
+    let steady = measure(PoolLink::new(false), CHAIN_BUDGET, &PAYLOAD);
+    assert!(
+        grown > steady,
+        "the chain that grows the place's buffer is seen allocating more than \
+         the same chain once the buffer holds it: grown {grown}, steady {steady}"
     );
 }
 
