@@ -462,6 +462,18 @@ estimate = [150, 300]
 measured = ["pico-client-coop-nostd=-359", "pico-api-coop-nostd=+38"]
 
 [[step]]
+id = "rem-U2"
+title = "a row's calls counted on one latch the row keeps, its kind a value"
+design = "docs/size/steps/row-latch.md"
+section = "2"
+status = "not-started"
+families = ["declare", "inbound"]
+cases = ["*"]
+owner = "sessionsback"
+estimate = [600, 1200]
+after = ["rem-U1"]
+
+[[step]]
 id = "cfg-L1"
 title = "one session config the runtime holds, each link borrowing it"
 design = "docs/size/steps/one-session-config.md"
