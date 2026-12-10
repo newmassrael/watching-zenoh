@@ -60,7 +60,7 @@ WORKER_MB = 768
 #: tool), `MemAvailable` is every process's on the machine to count: two runs side by side would
 #: each count all of it. The run takes at most this much of it, and says so.
 UNRESERVED_MB = 2048
-#: Of a bx grant, the share the workers may fill (`tool_memory.GRANT_SHARE`): the grant is a
+#: Of a bx grant, the share the workers may fill (`tool_memory.CEILING_SHARE`): the grant is a
 #: cgroup that ends the run at once.
 GRANT_SHARE = 15 / 16
 #: What bound the memory where it was a held tool's budget (`tool_memory.room_mb`).

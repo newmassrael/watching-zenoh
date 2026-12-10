@@ -1588,11 +1588,12 @@ def _manifest_strings(text: str) -> list[str]:
 
 #: Scans by blob, of trees that are commits (a checkout's file is not its index blob).
 _SCANS: dict[str, RustScan] = {}
-#: The places of a kept file (`_places`) by its blob and how it is read, before the tree's paths
-#: filter them, and after, by the tree's paths too (`shape`), each with what making it asked of
-#: the tree's paths (`git_tree.kept`).
-_RAW_PLACES: dict[tuple[str, str, str | None, bool], tuple[frozenset[str], frozenset[tuple]]] = {}
-_PLACES: dict[tuple[str, str, str, str | None, bool], tuple[frozenset[str], frozenset[tuple]]] = {}
+#: The places of a kept file the tree has (`_places`) and those that name a file (`_named_files`),
+#: by its blob, how it is read and the tree's paths (`shape`), each with what making it asked of
+#: the tree's paths (`git_tree.kept`). The places the tree has not, a thousand for each it has,
+#: are no more kept than said.
+_PLACES: dict[tuple, tuple[frozenset[str], tuple]] = {}
+_NAMED: dict[tuple, tuple[tuple[tuple[str, str | None], ...], tuple]] = {}
 _DIRS: dict[str, frozenset[str]] = {}
 _SHAPES: dict[str, str] = {}
 
@@ -1719,18 +1720,30 @@ def _places(tree, path: str, owner: str | None, narrowed: bool) -> frozenset[str
 
     def make() -> frozenset[str]:
         dirs = tree_dirs(tree)
-        return frozenset(p for p in _named_places(tree, path, owner, narrowed) if p in tree.entries or p in dirs)
+        return frozenset(p for p in _raw_places(tree, path, owner, narrowed) if p in tree.entries or p in dirs)
 
     return git_tree.kept(_PLACES, key, make)
 
 
-def _named_places(tree, path: str, owner: str | None, narrowed: bool) -> frozenset[str]:
-    """`_raw_places` of a file, made once a blob; a place the tree does not hold is kept."""
+def _named_files(tree, path: str, owner: str | None, narrowed: bool, links: tuple[str, ...],
+                 without: frozenset[str] | set[str] = frozenset()) -> tuple[tuple[str, str | None], ...]:
+    """Each place of a file (`_raw_places`) not in `without` that names something of the tree, a
+    tracked path at or below it or a gitlink of `links` it is or is inside of, sorted: (the
+    place, that gitlink or None)."""
+    def make() -> tuple[tuple[str, str | None], ...]:
+        out = []
+        for place in sorted(_raw_places(tree, path, owner, narrowed)):
+            if place in without:
+                continue
+            link = next((g for g in links if place == g or place.startswith(g + "/")), None)
+            if link is not None or place in tree.entries or tree.under(place):
+                out.append((place, link))
+        return tuple(out)
+
     entry = tree.entries.get(path)
-    if entry is None:
-        return frozenset(_raw_places(tree, path, owner, narrowed))
-    raw_key = (entry.oid, path, owner, narrowed)
-    return git_tree.kept(_RAW_PLACES, raw_key, lambda: frozenset(_raw_places(tree, path, owner, narrowed)))
+    if getattr(tree, "commit", None) is None or entry is None or without:
+        return make()
+    return git_tree.kept(_NAMED, (shape(tree), links, entry.oid, path, owner, narrowed), make)
 
 
 def _raw_places(tree, path: str, owner: str | None, narrowed: bool) -> set[str]:
@@ -2028,6 +2041,7 @@ def named_reach(tree, spaces: dict[str, Workspace], paths: set[str], views: dict
     # a path dependency: an edge of the graph the lock holds, not a file the build reads.
     graph_dirs = {"/".join(d.split("/")[:i]) for d in level for i in range(1, d.count("/") + 2)}
     gitlinks = tree.gitlinks()
+    submodules = tuple(gitlinks)
     held = set(paths)
     found: set[str] = set()
     links: dict[str, str] = {}
@@ -2038,11 +2052,11 @@ def named_reach(tree, spaces: dict[str, Workspace], paths: set[str], views: dict
         manifest = posixpath.basename(path) == "Cargo.toml"
         if not (manifest or path.endswith(".rs")):
             continue
-        for place in sorted(_named_places(tree, path, _owner(path, level), manifest or path in views)):
-            if place in followed or (manifest and place in graph_dirs):
+        for place, link in _named_files(tree, path, _owner(path, level), manifest or path in views, submodules,
+                                        graph_dirs if manifest else frozenset()):
+            if place in followed:
                 continue
             followed.add(place)
-            link = next((g for g in gitlinks if place == g or place.startswith(g + "/")), None)
             if link is not None:
                 links[link] = gitlinks[link]
                 continue

@@ -55,10 +55,13 @@ temporary repository from inside a hook would otherwise write into the repositor
 
 from __future__ import annotations
 
+import array
+import base64
 import bisect
 import contextlib
 import functools
 import hashlib
+import json
 import os
 import re
 import subprocess
@@ -339,9 +342,23 @@ def guarded(tree: str, declaration: Declaration, *, record: bool = False) -> Ite
 #   ("match", regex)    the entries the regular expression matches whole (`.` any character)
 #   ("links",)          the gitlinks
 #   ("all",)            every entry
+#   ("of", name)        what another reading asked, kept under `name` (`gather`)
+#
+# A lane that builds a package asks of every string of its sources whether a path has that name:
+# a million questions, whose answers are no. Kept one by one in each lane's analysis they were 30
+# GB of a plan of every lane, and 95% of its records; so what a reading asked is gathered once,
+# the questions of a path by an 8-byte mark of each, and every analysis that took the reading
+# holds its name. Two paths of one mark can only make a reading again that stands.
 
 ALL = ("all",)
 LINKS = ("links",)
+#: The probes gathered by the mark of their kind and path.
+_PATHED = frozenset({"at", "dir", "under"})
+#: A kept reading that asked no more than this is asked again probe by probe.
+_FEW = 16
+#: Where gathered probes are kept, a file a name, for every process that reads an analysis; None
+#: keeps them in this process (`_ASKED`). The planner's store (`lane_digest`).
+PROBES_STORE: Path | None = None
 #: The probes of the readings running in this process, innermost last; None where a reading
 #: states its probes itself (`unrecorded`).
 _RECORDING: list[set[tuple] | None] = []
@@ -377,16 +394,111 @@ def unrecorded() -> Iterator[None]:
         _RECORDING.pop()
 
 
+class Asked(NamedTuple):
+    """Probes gathered under a name: the marks of those of a path, the others, and the names of
+    what other readings asked."""
+
+    marks: array.array
+    rest: tuple[tuple, ...]
+    of: tuple[str, ...]
+
+
+#: The gathered probes no store keeps, by name, and the names this process saw kept.
+_ASKED: dict[str, Asked] = {}
+_KEPT: set[str] = set()
+
+
+def _mark(kind: str, path: str) -> int:
+    said = f"{kind}\0{path}".encode("utf-8", "surrogateescape")
+    return int.from_bytes(hashlib.blake2b(said, digest_size=8).digest(), "little")
+
+
+def gather(asked: set[tuple]) -> str:
+    """The name of the probes `asked`, kept under it; "" for none."""
+    if not asked:
+        return ""
+    if ALL in asked:
+        # Every path added or removed changes this answer: the others decide nothing.
+        asked = {ALL}
+    made = Asked(array.array("Q", sorted({_mark(*p) for p in asked if p[0] in _PATHED})),
+                 tuple(sorted(p for p in asked if p[0] not in _PATHED and p[0] != "of")),
+                 tuple(sorted(p[1] for p in asked if p[0] == "of")))
+    doc = json.dumps({"marks": base64.b64encode(made.marks.tobytes()).decode(), "rest": made.rest, "of": made.of})
+    name = hashlib.sha256(doc.encode()).hexdigest()[:32]
+    if name in _KEPT or name in _ASKED:
+        return name
+    if PROBES_STORE is None:
+        _ASKED[name] = made
+        return name
+    path = _asked_file(name)
+    try:
+        try:
+            os.utime(path)
+        except FileNotFoundError:
+            _store().write_text(path, doc)
+        _KEPT.add(name)
+    except OSError:
+        _ASKED[name] = made
+    return name
+
+
+def _store():
+    """The reader and writer of the files of `PROBES_STORE`, which only the planner keeps."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import plan_store
+
+    return plan_store
+
+
+def _asked_file(name: str) -> Path:
+    assert PROBES_STORE is not None
+    return PROBES_STORE / name[:2] / f"{name}.json"
+
+
+def gathered(name: str) -> Asked | None:
+    """The probes gathered under `name`; None when nothing keeps them any more."""
+    if name in _ASKED:
+        return _ASKED[name]
+    if PROBES_STORE is None:
+        return None
+    try:
+        doc = json.loads(_store().read_text(_asked_file(name)))
+        marks = array.array("Q")
+        marks.frombytes(base64.b64decode(doc["marks"]))
+        return Asked(marks, tuple(tuple(p) for p in doc["rest"]), tuple(doc["of"]))
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def asks(name: str, question: tuple) -> bool:
+    """Whether the probes gathered under `name` ask `question`."""
+    got = gathered(name) if name else None
+    if got is None:
+        return False
+    return (question in got.rest or question[0] in _PATHED and _mark(*question) in got.marks
+            or any(asks(other, question) for other in got.of))
+
+
 def kept(cache: dict, key: object, make: Callable[[], object]) -> object:
     """`cache[key]`, made by `make` the first time: a cache of a reading of a tree keeps what the
-    reading asked beside its value and asks it again for every reading that takes the value."""
+    reading asked beside its value, gathered (`gather`), and asks it again for every reading that
+    takes the value."""
     if key in cache:
         value, asked = cache[key]
         probe(*asked)
         return value
-    with recording() as got:
+    got: set[tuple] = set()
+    _RECORDING.append(got)
+    try:
         value = make()
-    cache[key] = (value, frozenset(got))
+    except BaseException:
+        _RECORDING.pop()
+        probe(*got)
+        raise
+    _RECORDING.pop()
+    asked = tuple(got) if len(got) <= _FEW else (("of", gather(got)),)
+    cache[key] = (value, asked)
+    probe(*asked)
     return value
 
 
@@ -443,32 +555,53 @@ class Dirs(frozenset):
         return frozenset.__iter__(self)
 
 
+class Shift:
+    """The questions tree `now` answers otherwise than tree `then`, where `shifted` are the paths
+    one of them has and the other has not (what a path both have holds is the caller's to
+    compare)."""
+
+    def __init__(self, then: "_Tree", now: "_Tree", shifted: Iterable[str]) -> None:
+        self.paths = sorted(set(shifted))
+        self.links = any(entry is not None and entry.kind == "commit" for tree in (then, now)
+                         for entry in (dict.get(tree.entries, p) for p in self.paths))
+        self.answers: set[tuple] = {("at", p) for p in self.paths}
+        for above in {p[:i] for p in self.paths for i, c in enumerate(p) if c == "/"}:
+            self.answers.add(("under", above))
+            if then.holds_dir(above) != now.holds_dir(above):
+                self.answers.add(("dir", above))
+        self._marks = frozenset(_mark(*p) for p in self.answers)
+        self._gathered: dict[str, bool] = {"": False}
+
+    def moves(self, probes: Iterable[tuple]) -> bool:
+        """Whether a reading that asked `probes` gets another answer to any of them."""
+        return bool(self.paths) and any(self._moves(p) for p in probes)
+
+    def _moves(self, asked: tuple) -> bool:
+        kind = asked[0]
+        if kind in _PATHED:
+            return asked in self.answers
+        if kind == "of":
+            return self.moves_gathered(asked[1])
+        if kind in ("glob", "match"):
+            rx = glob_regex(asked[1]) if kind == "glob" else re.compile(asked[1], re.S)
+            return any(rx.fullmatch(p) for p in self.paths)
+        return asked == ALL or self.links
+
+    def moves_gathered(self, name: str) -> bool:
+        """`moves` of the probes gathered under `name`; true of a name nothing keeps any more."""
+        if not self.paths:
+            return False
+        if name not in self._gathered:
+            got = gathered(name)
+            self._gathered[name] = (got is None or not self._marks.isdisjoint(got.marks) or self.moves(got.rest)
+                                    or any(self.moves_gathered(other) for other in got.of))
+        return self._gathered[name]
+
+
 def moved(probes: Iterable[tuple], then: "_Tree", now: "_Tree", shifted: Iterable[str]) -> bool:
     """Whether a reading that asked `probes` of tree `then` gets another answer to any of them from
-    tree `now`, where `shifted` are the paths one of them has and the other has not (what a path
-    both have holds is the caller's to compare)."""
-    shifted = sorted(set(shifted))
-    if not shifted:
-        return False
-    asked = probes if isinstance(probes, (set, frozenset)) else set(probes)
-    if ALL in asked:
-        return True
-    if LINKS in asked and any(p in dict.keys(then.entries) and dict.__getitem__(then.entries, p).kind == "commit"
-                              or p in dict.keys(now.entries) and dict.__getitem__(now.entries, p).kind == "commit"
-                              for p in shifted):
-        return True
-    patterns = [glob_regex(p[1]) for p in asked if p[0] == "glob"] + [re.compile(p[1], re.S) for p in asked if p[0] == "match"]
-    for path in shifted:
-        if ("at", path) in asked or any(rx.fullmatch(path) for rx in patterns):
-            return True
-        parts = path.split("/")
-        for i in range(1, len(parts)):
-            above = "/".join(parts[:i])
-            if ("under", above) in asked:
-                return True
-            if ("dir", above) in asked and then.holds_dir(above) != now.holds_dir(above):
-                return True
-    return False
+    tree `now` (`Shift`)."""
+    return Shift(then, now, shifted).moves(probes)
 
 
 
@@ -590,25 +723,51 @@ class GitTree(_Tree):
         entry = self.entries.get(path)
         if entry is None or entry.kind != "blob":
             return None
-        if entry.oid not in _BLOBS:
-            _BLOBS[entry.oid] = _cat_file(self.root).read(entry.oid)
-        return _BLOBS[entry.oid]
+        oid = entry.oid
+        return _BLOBS.take(oid, lambda: _cat_file(self.root).read(oid))
 
     def text(self, path: str) -> str | None:
         self._asked("read", path)
         entry = self.entries.get(path)
         if entry is None or entry.kind != "blob":
             return None
-        if entry.oid not in _TEXTS:
-            _TEXTS[entry.oid] = (self.read(path) or b"").decode("utf-8", "replace")
-        return _TEXTS[entry.oid]
+        oid = entry.oid
+        return _TEXTS.take(oid, lambda: (_BLOBS.get(oid) or _cat_file(self.root).read(oid)).decode("utf-8", "replace"))
+
+
+class Bounded(dict):
+    """A cache that holds what was taken last, up to `most` by `weigh` of a key and its value, and
+    always the last one taken."""
+
+    def __init__(self, most: int, weigh: Callable[[object, object], int] = lambda _key, value: len(value)) -> None:
+        super().__init__()
+        self.most = most
+        self.weigh = weigh
+        self.held = 0
+
+    def take(self, key, make: Callable[[], object]):
+        """The value of `key`, made by `make` when it is not held."""
+        if key in self:
+            # The table is ordered by insertion: taken again, it is the last to be let go.
+            value = self[key] = self.pop(key)
+            return value
+        value = self[key] = make()
+        self.held += self.weigh(key, value)
+        while self.held > self.most and len(self) > 1:
+            first = next(iter(self))
+            self.held -= self.weigh(first, self.pop(first))
+        return value
+
+    def clear(self) -> None:
+        super().clear()
+        self.held = 0
 
 
 #: Blobs by object id. An id names its content, so two trees, or two repositories, that hold one
 #: id hold the same bytes, and one read serves both.
-_BLOBS: dict[str, bytes] = {}
-#: Their texts, decoded once: a reader that keys its own work by a text finds the same string.
-_TEXTS: dict[str, str] = {}
+_BLOBS = Bounded(16 << 20)
+#: Their texts: a reader that keys its own work by a text finds the same string while it is held.
+_TEXTS = Bounded(32 << 20)
 
 
 class _CatFile:
@@ -806,6 +965,63 @@ def selftest() -> int:
     with recording() as walked:
         _ = list(table.entries), table.paths(), table.under("")
     expect("a walk of every path probes every path", walked == {ALL}, walked)
+    few = Bounded(10)
+    taken = [few.take(k, lambda k=k: k * 4) for k in ("a", "b", "a", "c")]
+    # Red if a cache holds more than its most, lets go of what was taken last, or loses count.
+    expect("a bounded cache lets go of what was taken longest ago", taken == ["aaaa", "bbbb", "aaaa", "cccc"]
+           and list(few) == ["a", "c"] and few.held == 8, (list(few), few.held))
+    few.take("d", lambda: "d" * 40)
+    few.take("e", lambda: "e")
+    expect("a value larger than the cache is held alone, until another is taken", list(few) == ["e"] and few.held == 1,
+           list(few))
+    # A reading of many names of no path, as a Rust source's strings are, taken by two readings.
+    many: dict = {}
+
+    def names() -> int:
+        return sum(p in table.entries for p in (f"crates/x/no such file {i}" for i in range(5000)))
+
+    with recording() as first_took:
+        kept(many, "src", names)
+    with recording() as then_took:
+        kept(many, "src", lambda: None)
+    one = gather(first_took)
+    # Red if a reading holds the questions of the readings it took (5000 of them each) and not
+    # their name, or what it asked is lost in the name.
+    expect("a reading holds one name for what a kept reading asked", len(first_took) == 1 and first_took == then_took
+           and asks(one, ("at", "crates/x/no such file 4999")) and not asks(one, ("at", "crates/x/no such file")),
+           len(first_took))
+    expect("questions are kept in 8 bytes each", len(gathered(next(iter(first_took))[1]).marks) == 5000)
+    came = _Tree()
+    came.entries = {**dict(dict.items(table.entries)), "crates/x/no such file 7": Entry("100644", "blob", "4" * 40)}
+    other_came = _Tree()
+    other_came.entries = {**dict(dict.items(table.entries)), "crates/x/new": Entry("100644", "blob", "4" * 40)}
+    # Red if a path a gathered reading asked for does not move it, or another path does.
+    expect("a gathered reading is moved by a path it asked for, and by no other",
+           Shift(table, came, ["crates/x/no such file 7"]).moves_gathered(one)
+           and not Shift(table, other_came, ["crates/x/new"]).moves_gathered(one)
+           and not Shift(table, other_came, ["crates/x/new"]).moves_gathered("")
+           and Shift(table, other_came, ["crates/x/new"]).moves_gathered("0" * 32))
+    every = gather({ALL, ("at", "a"), ("of", one)})
+    expect("a reading that asked for every path keeps that question alone",
+           (len(gathered(every).marks), gathered(every).rest, gathered(every).of) == (0, (ALL,), ()), gathered(every))
+    with tempfile.TemporaryDirectory(prefix="wz-probes-") as tmp:
+        global PROBES_STORE
+        held = PROBES_STORE, dict(_ASKED), set(_KEPT)
+        try:
+            PROBES_STORE = Path(tmp)
+            _ASKED.clear()
+            _KEPT.clear()
+            stored = gather({("at", "a/b"), ("glob", "a*/*"), LINKS, ("of", every)})
+            # Red if what the store keeps is kept in the process too, or is not read back as made.
+            expect("a store keeps what was gathered for every process", not _ASKED
+                   and asks(stored, ("at", "a/b")) and gathered(stored).rest == (("glob", "a*/*"), LINKS)
+                   and gathered(stored).of == (every,) and gathered("f" * 32) is None, gathered(stored))
+        finally:
+            PROBES_STORE = held[0]
+            _ASKED.clear()
+            _ASKED.update(held[1])
+            _KEPT.clear()
+            _KEPT.update(held[2])
     later = _Tree()
     later.entries = {**dict(dict.items(table.entries)), "a/c/e": Entry("100644", "blob", "1" * 40),
                      "n/new": Entry("100644", "blob", "2" * 40), "v/link": Entry("160000", "commit", "3" * 40)}
