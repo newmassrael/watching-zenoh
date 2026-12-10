@@ -343,6 +343,24 @@ zext_reply_get_link_peer(const z_loaned_reply_t *reply, z_id_t *out);
 #endif
 #endif
 
+/* ================================================ the request a query came in
+ *
+ * The id of the REQUEST query came in, as its sender wrote it on the link the
+ * query came over, written to out: the id every reply and the final go back
+ * under, which zenoh-pico keeps to itself. Unique among the requests that
+ * sender has open on that link and no further, so a program that keys on it
+ * keys on the link too (zext_query_get_link_peer). A query kept past its
+ * callback keeps it. Z_OK; ZEXT_ERR_NOT_FOUND for a query the session asked of
+ * itself, which came in no REQUEST, out left as it was; ZEXT_ERR_NULL for a
+ * NULL query or out. Since revision @abi-revision(query-request-id).
+ * Requires: query-request-id, Z_FEATURE_QUERYABLE. Experimental. */
+#if defined(ZEXT_FEATURE_QUERY_REQUEST_ID) && ZEXT_FEATURE_QUERY_REQUEST_ID == 1
+#if defined(Z_FEATURE_QUERYABLE) && Z_FEATURE_QUERYABLE == 1
+ZEXT_API z_result_t ZEXT_CALL
+zext_query_get_request_id(const z_loaned_query_t *query, uint32_t *out);
+#endif
+#endif
+
 /* ================================================ why a link went
  *
  * zenoh-pico's link event has no room for a cause, and pico's link events

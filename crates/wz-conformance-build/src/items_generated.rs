@@ -70,6 +70,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("transmit-hold", &["core", "pico"]),
     ("open-declared", &["core", "pico"]),
     ("link-peer", &["core", "pico"]),
+    ("query-request-id", &["core", "pico"]),
     ("get-to-peer", &["core", "pico"]),
     ("get-options", &["core", "pico"]),
     ("callbacks-refused", &["core", "pico"]),

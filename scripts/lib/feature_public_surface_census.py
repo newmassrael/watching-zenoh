@@ -854,6 +854,7 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
                 "publication-options",
                 "publish-retry",
                 "publisher-settings",
+                "query-request-id",
                 "remote-declaration-watch",
                 "replay-cache",
                 "resource-snapshot",

@@ -750,6 +750,8 @@ open-declared = []
 # The node at the far end of each message's link, which the cooperative engine of the pico ABI
 # names and the model answers unsupported.
 link-peer = []
+# The id of the REQUEST a query came in, which every query of the pico ABI carries.
+query-request-id = []
 # The key ids every node of a deployment shares (`deploy/wz-config.toml`, off by default: a stock
 # peer cannot read a key named by an id it was never declared). The dictionary and the rule are
 # `wz-session-core`'s; the registry hands each face session the dictionary and the key-wire form
