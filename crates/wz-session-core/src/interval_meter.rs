@@ -40,6 +40,8 @@
 
 use crate::resource_snapshot::{bucket_of, interval_between, is_skew, MessageReading, MAX_BUCKETS};
 
+#[cfg(feature = "no_std")]
+use crate::atomic_update::TryUpdate;
 #[cfg(not(feature = "no_std"))]
 use core::sync::atomic::{AtomicU64, Ordering};
 #[cfg(feature = "no_std")]
@@ -88,7 +90,7 @@ impl<const B: usize> IntervalMeter<B> {
         // the latest messages and not through whichever thread stored last.
         let Ok(previous) = self
             .last
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |last| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |last| {
                 if last & SEEN != 0 && is_skew(last as u32, now_us) {
                     None
                 } else {

@@ -22,9 +22,19 @@
 # the link (docs/c-abi-size-diet.md T7).
 #
 # The flag is given to POSIX hosts only: a Windows build keeps its tables, which the system's own
-# exception handling reads. `panic = "abort"` is the profile's.
+# exception handling reads.
 [target.'cfg(unix)']
 rustflags = ["-C", "force-unwind-tables=no"]
+
+# The panic strategy as a target flag too, beside the profile's `panic = "abort"`: cargo picks a
+# dependency of a `[target.'cfg(panic = "abort")']` table from `rustc --print cfg` under the target's
+# flags and never from a profile, and the crates that link the runtime a library without `std`
+# defines only where nothing unwinds name it in such a table (`wz-capi-pico-ext`'s
+# `wz-cdylib-runtime`, that crate's `wz-msvc-runtime`). So a build with this profile names this
+# file, and a `RUSTFLAGS` in the environment, which replaces this table, leaves those crates out
+# and the build fails to resolve them.
+[target.'cfg(all())']
+rustflags = ["-C", "panic=abort"]
 
 # An x86 or x64 library, on any host, aligns no innermost loop: LLVM puts the head of each at a
 # 16-byte boundary and fills the gap before it with no-ops, which the library carries and runs only

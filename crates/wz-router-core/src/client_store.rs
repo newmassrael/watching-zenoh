@@ -55,7 +55,7 @@ const LOG_CHUNK: usize = 64;
 
 // An entry's slot is its number modulo the capacity, which stays right across the wrap of the
 // numbers only for a power of two; and the chunks tile the ring.
-const _: () = assert!(LOG_CAPACITY.is_power_of_two() && LOG_CAPACITY % LOG_CHUNK == 0);
+const _: () = assert!(LOG_CAPACITY.is_power_of_two() && LOG_CAPACITY.is_multiple_of(LOG_CHUNK));
 
 /// One logged change: the version it produced and the key it moved.
 type LogEntry = (u64, Arc<str>);

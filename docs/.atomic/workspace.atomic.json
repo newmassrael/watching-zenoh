@@ -7268,6 +7268,420 @@
       "carry_forward_bullets": [
         "--lane FM still builds every lane's fingerprints, and lane_digest keeps its analysis cache in the parent, so its budget is 12288 MB until both are fixed (lane toolmem)."
       ]
+    },
+    "Round 5143": {
+      "decision_summary": "Every test leg filter names a test the tree defines: leg_filter_gate reads the filters of the non-default leg table and the guarded literals, gathers test names from each target root along its modules, and is red on a filter that reaches nothing; four dead filters it found are repaired.",
+      "changes_bullets": [
+        "feat(gate): Refuse a leg filter that names no test of the tree.",
+        "fix(legs): Point three legs at their tests or drop them.",
+        "fix(legs): Drop the key_ids leg whose test was removed."
+      ],
+      "verification_bullets": [
+        "Agent: leg_filter_gate selftest 7 ok, nine mutants red; on the merged tree --check 0 red of 897 filters and row_table PASS; bx named tests ran=1 pass for the two repointed filters; 16 static gates rc 0. Hosted CI judges after landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Two doc comments in wz-runtime-tokio still name the deleted qos_emit_tests; the tokio exit removes that crate (lane tokioexit)."
+      ]
+    },
+    "Round 5144": {
+      "decision_summary": "Give each_feature and red_life a memory hold and budget, which main lacked after they landed, and narrow commit_verdict --lane to the asked lane before it reads: only that lane's units are fingerprinted and analysed; tool_memory --measure --sites names the source lines that hold the most.",
+      "changes_bullets": [
+        "fix(tool-memory): hold each_feature and red_life to budgets.",
+        "feat(tool-memory): name the lines a measured tool holds memory at.",
+        "fix(commit-verdict): read only the asked lanes' units."
+      ],
+      "verification_bullets": [
+        "Agent: commit_verdict selftest 44, tool_memory 59, each_feature and red_life selftests rc 0 (maxrss 21 and 43 MB); the lane filter test is red without the narrowing. Hosted CI judges after landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "lane_digest keeps its analysis cache in the parent; its budget and commit_verdict's stay 12288 MB until the cache is dropped per analysis (lane toolmem)."
+      ]
+    },
+    "Round 5145": {
+      "decision_summary": "Repay four hosted reds: two readers measured paths off the host root and now read them relative to the tree, the C ABI refusal texts no longer name the core's Kconfig symbol the Windows package scan refuses, and job names past GitHub's 100 characters are shortened with lane_verdicts naming any run name that would be cut; each-feature returns to the nightly plan's fallback.",
+      "changes_bullets": [
+        "fix(ci): List each-feature in the nightly plan's fallback.",
+        "fix(ci): Name every job within what a run records of a name.",
+        "fix(session-core): Name the locator limit without the core's symbol.",
+        "fix(scripts): Test exclusions on the walked root's own components."
+      ],
+      "verification_bullets": [
+        "Agent: fixtures selftest 79 and --check ok, dll_lanes selftest 52; bx three named refusal tests pass, clippy session-core and session-slot -D warnings rc 0; lane_verdicts selftest 106 and bx --check 0 findings; five static gates rc 0. Hosted CI judges after landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The core-name scan runs only on a built package in the Windows job; Layer A4 is judged on the next completed run (lane reds)."
+      ]
+    },
+    "Round 5146": {
+      "decision_summary": "Repay the 22 nightly C1bnl reds of wz-capi-coop: each cfg sits on its feature boundary, the open-plan check reads keys in the role the engine dials as, and an owing face that holds its send place no longer blocks a free face or keeps a departed face from leaving; the listen_host tests now assert what a peer observes.",
+      "changes_bullets": [
+        "fix(capi-coop): Wait as main does where the lane looked a tick.",
+        "test(capi-coop): Count a face's owed write that met no link as off-link.",
+        "fix(capi-coop): Write a face's owed changes behind no held place.",
+        "test(capi-coop): Hold a face's order and off-link writes by what is seen.",
+        "test(capi-coop): Put beside a blocking wait only where threads put.",
+        "fix(coop): Look a tick at a time where a send waits on two faces.",
+        "test(capi-coop): Read a client's key its ended link refused per form.",
+        "test(capi-coop): Take a late port's connection in a peer's session.",
+        "test(capi-coop): Read a listener's first face as making its place.",
+        "fix(open-plan): Drive a client's mode-dependent keys off its default.",
+        "fix(open-plan): Judge a client engine's keys with an endpoint to dial.",
+        "fix(open-plan): Judge a key in the role the engine dials a document as.",
+        "test(capi-coop): Read a datagram past the buffer as cut in the sim.",
+        "test(capi-coop): Count matching listeners in the on-use entity table.",
+        "fix(capi-coop): Drop an unused trait import of one-thread key ids.",
+        "fix(capi-coop): Build a group's port helper only where it is joined."
+      ],
+      "verification_bullets": [
+        "Agent: each fix shown red before and green after; on the merged tree (identical to the gated one) bx check rc 0, listen_host 41, owners 21, seat 8, driven_host 7, faces 7, tx_expiry 4 passed; clippy -D warnings rc 0; five static gates rc 0. Hosted CI judges after landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The forms these reds lived in run only in nightly C1bnl; the change tier picks form legs by digest next (lane testenv step 4)."
+      ]
+    },
+    "Round 5147": {
+      "decision_summary": "Move five more pico tests off host sockets onto the program world: clock stamps, the session memory door, the object pool doors and unread limits, and the declared-open sessions, each with a leg of its own form; ws, unixpipe and group round trips are system rows because a host link is their subject.",
+      "changes_bullets": [
+        "test(capi-pico): Build the subscriber bound's leg with the tcp/ link.",
+        "docs(deterministic-tests): Name what holds the host link and scout rows.",
+        "test(capi-pico): Open and close declared sessions in the world.",
+        "test(capi-pico): Reserve and give up the pools around a world's sessions.",
+        "test(capi-pico): Read a session's memory report in the world.",
+        "test(capi-pico): Stamp the registered clock's session in the world.",
+        "test(capi-pico): Hold the subscriber bound and region in the world.",
+        "test(capi-pico): Open the door files' sessions in the simulated world."
+      ],
+      "verification_bullets": [
+        "Agent: bx named tests clock 1, memory door 5, pool doors and region 2, unread 1, session groups 3, open_declared_sessions 5, all pass before the merge; after merging main nondefault legs, row_table, size_register and the deterministic gate pass. Hosted CI judges after landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "session_memory_door's chain-count assertion is red on main since 604e5798df (lane mcuram); pubsub.rs tests (F2a) and the scout rows stay pending (lane flakezero)."
+      ]
+    },
+    "Round 5148": {
+      "decision_summary": "The session memory door test reads the reassembly pool as the design sizes it since the pool holds what its claimants take: a one-link dialler's pool is at most the stated count, and a listener's pool lies between its links' chains and the stated count.",
+      "changes_bullets": [
+        "test(capi-pico): Read the chain pool up to what its links claim."
+      ],
+      "verification_bullets": [
+        "Agent: red on origin/main in the session-memory,object-pool form at 203:9; bx files::session_memory_door 4/4 after; clippy -D warnings rc 0. Hosted CI judges after landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None beyond the hosted run of this landing."
+      ]
+    },
+    "Round 5149": {
+      "decision_summary": "Record codec C9a's documents, the C6 plan and the AX-2b design in the size register: C6 marks keep on the eleven documents' known identities that hand code reads twice today, and its regeneration waits on the SCE pin that brings SR11.",
+      "changes_bullets": [
+        "docs(size): Set codec-C6 to its branch and section 11.5.",
+        "docs(size): Plan C6 on the kept entries and AX-2b's two steps.",
+        "docs(size): Record the C9a documents and the shm feature's default."
+      ],
+      "verification_bullets": [
+        "Agent: size_register_gate --check ok, prose_feature_gate and facade_forward_gate rc 0. Docs and register only."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "C9a and C6 regenerate together after the SCE pin moves past SR11 (lane sz-codec)."
+      ]
+    },
+    "Round 5150": {
+      "decision_summary": "Profile a received message on each engine and read the engine pair with the concurrent reads, so the c-engines parity and subprofile runs compare the coop and tokio engines on the same receive path.",
+      "changes_bullets": [
+        "feat(pico-compare): Profile a received message on each engine.",
+        "fix(pico-compare): Read the engine pair with the concurrent reads."
+      ],
+      "verification_bullets": [
+        "Agent: bx cargo check -p wz-capi-c in both engine forms rc 0 before the merge; merged origin/main with no conflicts; bash -n pico-compare.sh rc 0. The c-engines parity and subprofile measurements run on the landed main."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The 1p fan-in and rtt cells get their cause design from those runs (lane tokioexit)."
+      ]
+    },
+    "Round 5151": {
+      "decision_summary": "Pin rust 1.100.0 and speak its names: the workspace builds and lints clean on the new toolchain, with the std names it renamed or added (fetch_update, is_multiple_of, chunks_exact) used where clippy asks.",
+      "changes_bullets": [
+        "docs(census): Place the session core's try_update shim in S3.",
+        "build(deps): Link the host's lock into the doors that take it.",
+        "build(capi): Choose the abort-only runtime crates by the target's flag.",
+        "build(deps): Take portable-atomic-util on cores without CAS only.",
+        "build(deps): Link the session core into the doors that name it.",
+        "build(deps): Name the interop corpus library from the tests only.",
+        "fix(scripts): Name the shell of the zenoh-c fixture library.",
+        "build: Pin rust 1.100.0 and speak its names."
+      ],
+      "verification_bullets": [
+        "Agent: before the merge 16 static gates rc 0 and per-crate clippy and check rc 0; after merging origin/main with no conflicts, bx clippy -p wz-capi-pico-ext --all-targets -D warnings rc 0. Layer Q, size and the Windows build are judged after landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The footprint baselines move in their own commit once Layer Q reads them on the new toolchain (lane rust-1100); debt-wz-platform-critical-section-unused-on-hosts carries."
+      ]
+    },
+    "Round 5152": {
+      "decision_summary": "Repay the C0 and night reds that had no owner: the Windows DLL refusal texts name no core config key, lane_verdicts names jobs GitHub cut at 100 characters, A4 legs of the zenoh-c oracle declare their adjudicator, the retired crossimpl script carries its roots in the Rust port, and the store-reader and cache-class lints read what the tree now holds.",
+      "changes_bullets": [
+        "fix(wz-verify): Take only the scripts of scripts/lib for store readers.",
+        "fix(wz-verify): Read a lane's script run under interpreter options.",
+        "docs(census): Name the face-links row of slice S7.",
+        "fix(scripts): Name the build-script variable each_feature reads.",
+        "fix(ci): Declare the caches the C1ef and C1cf jobs keep.",
+        "fix(wz-verify): Carry the demo and zenoh-c resolvers into the port.",
+        "fix(ci): Keep the each-feature job to the night run.",
+        "fix(test): Declare what the zenoh-c oracle legs prove."
+      ],
+      "verification_bullets": [
+        "Agent: bx named tests per fix (3 session-core, 10 lint tests, lane_verdicts selftest 106/106 and --check 0 findings), clippy of session-core default and session-slot -D warnings rc 0, bx cargo check wz-verify rc 0; merged origin/main with no conflicts. A4, lanes_gate and dll_lanes are judged by hosted CI after landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "FOREIGN_ADJUDICATOR_LINKS 1104 to 1109 is counted from the diff, not measured; the A4 lane reads it. The remaining C0 legs (python_selftest_layer and others) go on in lane reds."
+      ]
+    },
+    "Round 5153": {
+      "decision_summary": "Narrow a lane to the tests a change moved: test_legs --narrow names the tests of a part, guarded-test.sh reads WZ_<LANE>_PART_TESTS, and runci_plan --tests with gate_ledger narrowings carries them from the plan to the run.",
+      "changes_bullets": [
+        "docs(design): Record step 3 and make each form leg a unit.",
+        "feat(verify): Hand a moved unit's test filters to its lane.",
+        "feat(test-legs): Run a guarded leg narrowed to the tests a change moves."
+      ],
+      "verification_bullets": [
+        "Agent: on the merged tree test_legs selftest 30/30, runci_plan selftest 74, gate_ledger selftest OK, 16 static gates rc 0; bx runci_plan --check rc 0 before the merge; bash -n guarded-test.sh rc 0. Hosted CI judges the lanes after landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Step 4 (each C1bnl form leg a digest unit) follows once its wz-plan Rust port is done (lane testenv)."
+      ]
+    },
+    "Round 5154": {
+      "decision_summary": "Cut the declare path's calls: an open plans the rows of a face once, RowPlaces names a told row's places, and holding a told row's slot runs out of line, so a declaration walks fewer faces and copies a row once.",
+      "changes_bullets": [
+        "refactor(session-core): Hold a told row's slot in one copy of its body.",
+        "refactor(session-core): Keep the told rows' sets as one run of words.",
+        "docs(size): Give the declarations' writer and replay rows to perfdecl.",
+        "refactor(session-core): Pay the close's debts off the gone rows.",
+        "refactor(session-core): Read the owed retractions off the gone rows.",
+        "refactor(session-core): Forget a face over the rows told to some face."
+      ],
+      "verification_bullets": [
+        "Agent: on the merged tip bx test -p wz-session-core of the two named tests ran=2 ok, clippy -p wz-session-core --all-targets clean, size_register_gate --check ok; merged origin/main with no conflicts. Instructions per call and size are measured after landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "S2-1 and S2-2 (dead non-TOLD_KEPT arms) then S2-3 follow in lane perfdecl; measured values go to the register in their own commit."
+      ]
+    },
+    "Round 5155": {
+      "decision_summary": "Walk only the faces a get owes: the tables mark a face owed when its owed word changes, so a get peer steps the marked faces instead of every place against every place, and noting an owing touches only the faces that changed.",
+      "changes_bullets": [
+        "refactor(capi-coop): Note only the faces whose owed word changes.",
+        "refactor(capi-coop): Walk only the faces the tables mark owed.",
+        "refactor(capi-coop): Find the faces owed changes once a write."
+      ],
+      "verification_bullets": [
+        "Agent: on the merged tip through bx, wz-capi-coop the_faces_owed_are_the_same_read 1 passed, wz-capi-coop --features listen owed 13 passed, wz-session-core the_faces_marked_owed_are_stepped 1 passed; clippy -D warnings --all-targets rc 0 for both crates; merged origin/main with no conflicts. Instructions per call are measured after landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The op side of get (GetSend::send_to and the reply read) follows in lane perfget."
+      ]
+    },
+    "Round 5156": {
+      "decision_summary": "Judge atomics by a memory-order model in the checker: wz_host_sync::atomic wraps the core atomics under the model with vector clocks, per-location store histories, release sequences and the SeqCst bound, so the sample view's claim race is searched by the checker instead of raced 64 times by threads.",
+      "changes_bullets": [
+        "chore(gates): Place the model's atomics in the census and legs.",
+        "docs(flake-zero): Record the first step of the model's atomics.",
+        "test(capi-pico): Search a sample view's claim under the model checker.",
+        "feat(host-sync): Judge atomics by a memory-order model in the checker."
+      ],
+      "verification_bullets": [
+        "Agent through bx on the merged tip: the moved and fixed tests 21 passed 0 failed in the pico union form with model; clippy -D warnings rc 0; host-sync model_atomics 10/10, model_locks and outside 25 passed; static gates and nondefault_feature_legs selftest rc 0. Hosted CI judges the other forms after landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "leg_filter_gate on the new legs and the deterministic gate on the merged tip are judged by hosted CI; session-core 21 follows in lane flakezero."
+      ]
+    },
+    "Round 5157": {
+      "decision_summary": "Shrink the get path: a get keeps one standing deadline and one owed bit per face, and the steps G2, G3 and D7-G3 drop the copies the reply and timeout paths held, while G1b is withdrawn on its measured growth.",
+      "changes_bullets": [
+        "docs: Carry the ledger round of this landing.",
+        "docs(size): Set codec-C6 to its branch and section 11.5.",
+        "docs(size): Plan C6 on the kept entries and AX-2b's two steps.",
+        "docs(size): Record the C9a documents and the shm feature's default.",
+        "docs(size): Mark pp-F2 landed with what it measured.",
+        "docs(size): Record what G2, G3 and D7-G3 measured on the twin.",
+        "docs(size): Withdraw G1b, measured to grow the twin.",
+        "refactor(capi-coop): Keep a get's issue in its columns, not one record.",
+        "docs(size): File the get steps, D7-G3 and the peer rows this lane holds.",
+        "refactor(session-core): Lay the interest and the final out from parts.",
+        "refactor(capi-coop): End every walk of the gets by one body.",
+        "test(capi-coop): Pin one take of the session per get a cancel ends.",
+        "refactor(session-core): Walk the gets to end by one body.",
+        "test(session-core): Pin the due time a timing out of gets leaves.",
+        "refactor(session-core): Settle a get's legs through one transition.",
+        "test(session-core): Pin a face's loss over ended and owed gets.",
+        "refactor(capi-coop): Read a get's issue off one record of its legs.",
+        "feat(session-core): Mark an issue's leg outcomes in one record."
+      ],
+      "verification_bullets": [
+        "Agent through bx: wz-session-core the two named get tests ran=2, wz-capi-coop --features query tests::get:: ran=42, clippy -D warnings --all-targets rc 0 for both; 15 static gates and size_register_gate --check rc 0. Coordinator: prose_feature_gate and facade_forward_gate --check rc 0. Merged the queued codec docs item; README resolved by --render."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "AX-2a follows on branch sizeget2-ax2a (lane sizeget2)."
+      ]
+    },
+    "Round 5158": {
+      "decision_summary": "Record the C9a design for SR11 and SR12: every known identity of the codec documents states its mandatory mark against the upstream declarations, and each chain's strict set names its body codecs by chain, ready to regenerate with the SCE pin.",
+      "changes_bullets": [
+        "docs(size): Record SR11 and SR12 as built and the strict bodies.",
+        "docs(size): Set codec-C6 to its branch and section 11.5.",
+        "docs(size): Plan C6 on the kept entries and AX-2b's two steps.",
+        "docs(size): Record the C9a documents and the shm feature's default."
+      ],
+      "verification_bullets": [
+        "Agent: size_register_gate --check ok; 16 static gates rc 0 on the C6 tip. Docs only on this tip."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "C9a and C6 regenerate in the pin-move commit after SCE lands SR11 and SR12 (lane sz-codec)."
+      ]
+    },
+    "Round 5159": {
+      "decision_summary": "Take red-sheriff out of the landing's derive list: an action that reads GitHub has no key and cannot be a derivation, so the integrator no longer runs it in a landing; the action stays declared for one landing so the list and the action leave in order.",
+      "changes_bullets": [
+        "refactor(ci): Stop deriving the red rows at each landing."
+      ],
+      "verification_bullets": [
+        "Agent: 16 static gates rc 0 on the B tip built on this; this tip only shortens the derive list."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "B (4c48452561) follows once this is on main: the sheriff as a bot outside derivation and a derive_outputs_gate rule that names any keyless action in another action's chain (lane redverify). The apply step reading the declaration at apply time instead of plan time is a bx debt."
+      ]
+    },
+    "Round 5160": {
+      "decision_summary": "State the encoding schema bound as each preset reads it: the ext-body help no longer lists the schema, the limit's help cites zenoh's 255-byte read and zenoh-pico's unbounded one, and codec-parity section 12 designs one grammar whose bound a preset names (SB1 to SB4, SCE request SR13).",
+      "changes_bullets": [
+        "docs(size): Plan the encoding schema bound the preset chooses.",
+        "docs(config): Say the schema bound is the codec's, not ext-body-rules.",
+        "docs(size): Record SR11 and SR12 as built and the strict bodies.",
+        "docs(size): Set codec-C6 to its branch and section 11.5.",
+        "docs(size): Plan C6 on the kept entries and AX-2b's two steps.",
+        "docs(size): Record the C9a documents and the shm feature's default."
+      ],
+      "verification_bullets": [
+        "Agent: 14 static gates, size_register_gate and facade_forward_gate rc 0, wz_config --check ok. Coordinator: prose_feature_gate through wz-verify rc 0. Nothing built: docs, help text and generated Kconfig text only."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Debt: the zenoh-pico preset holds an encoding schema to 255 bytes on read and build where zenoh-pico holds none; a pico-preset PARTIAL until SB1 to SB4 land (design codec-parity section 12, SCE request SR13, lane sz-codec)."
+      ]
+    },
+    "Round 5161": {
+      "decision_summary": "Repay the two entity_tables reds in the coop C library: a face's replay cursor counts each declaration and retraction where the told tables are kept, and a plan's owed write is handed the plan's whole row so a client's declaration its one link refused is taken back; a nondefault leg runs the entity tables where the session takes faces.",
+      "changes_bullets": [
+        "fix(capi-coop): Fail a client's declaration a plan's owed write refused.",
+        "fix(capi-coop): Count each change in the replays where told is kept.",
+        "test(capi-coop): Run the entity tables where the session takes faces."
+      ],
+      "verification_bullets": [
+        "Agent through bx: entity_tables 33 passed in the new leg's form, 30 in default+query and 30 without threads; listen_host 41 passed 1 ignored; engine::replay 15 passed; clippy -D warnings in four forms rc 0; 17 static gates rc 0. Each fix shown red first and attributed to ac936807af and effc5576bf."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None beyond the hosted run of this landing."
+      ]
+    },
+    "Round 5162": {
+      "decision_summary": "Hand each face of a get's walk as its place and id, so up_wire and leg_place read that place instead of finding the face by id three or four times a leg.",
+      "changes_bullets": [
+        "refactor(capi-coop): Find a get leg's face at the place the walk found.",
+        "refactor(capi-coop): Note only the faces whose owed word changes.",
+        "refactor(capi-coop): Walk only the faces the tables mark owed.",
+        "refactor(capi-coop): Find the faces owed changes once a write."
+      ],
+      "verification_bullets": [
+        "Agent through bx: the new test 1 passed in query; tests::get 43 passed in the group form; clippy -D warnings rc 0 in query, group and router; 17 static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Lending the held reply in place follows (lane perfget)."
+      ]
+    },
+    "Round 5163": {
+      "decision_summary": "Repay the OwedKey large_enum_variant red without a box: the owed answer keeps its key text once in its row and the key arm reads that text; and give the python selftest layer rows for the tools that carried none.",
+      "changes_bullets": [
+        "test(capi-coop): Hold an owed key past the bound to the build's buffer.",
+        "fix(capi-coop): Keep an owed answer's key in its row's one place.",
+        "test(scripts): Give tool_memory's selftest its row.",
+        "test(scripts): Give the seven host-reaching selftests their rows.",
+        "fix(wz-verify): Take only the scripts of scripts/lib for store readers.",
+        "fix(wz-verify): Read a lane's script run under interpreter options.",
+        "docs(census): Name the face-links row of slice S7.",
+        "fix(scripts): Name the build-script variable each_feature reads.",
+        "fix(ci): Declare the caches the C1ef and C1cf jobs keep.",
+        "fix(wz-verify): Carry the demo and zenoh-c resolvers into the port.",
+        "fix(ci): Keep the each-feature job to the night run.",
+        "fix(test): Declare what the zenoh-c oracle legs prove."
+      ],
+      "verification_bullets": [
+        "Agent through bx: an_owed_answer_gives_back_the_key_it_was_asked_under 1 passed; clippy -p wz-capi-coop --all-features -D warnings exit 0 and the test feature form --all-targets exit 0; python_selftest_layer over this repository passes."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "--all-features --all-targets tests of wz-capi-coop do not build (wz-session-core heap-tables-refused), and script_exercise_census and round_fed_gate_reach follow (lane reds)."
+      ]
     }
   },
   "inventory_entries": {

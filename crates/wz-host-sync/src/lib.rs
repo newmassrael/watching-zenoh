@@ -74,6 +74,10 @@ extern crate std;
 mod raw;
 pub use raw::{ConstRawMutex, Flag, RawMutex};
 
+// The atomics of a protocol the model checker searches: `core`'s, or with the model the same in a
+// wrapper whose accesses it judges.
+pub mod atomic;
+
 /// The lock the typed forms take by default ([`in_place::Mutex`]) and a condition variable's
 /// waits: on a POSIX or Windows host the word the host's waiters sleep on
 /// (`RawLock`); in a build of one thread, or a build with no host, which starts no thread and so

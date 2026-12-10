@@ -7,12 +7,24 @@
 //!
 //! A process of its own, as the pools are the process's. `object_pool_doors` holds the same
 //! reservation where the key is read and an open that states the reserved counts is admitted.
+//!
+//! The open is a session of a simulated world (`world`) over streams of the program's transport
+//! (`streams`): the pools are the subject, and no socket of the host is opened.
 
 #![cfg(all(
     feature = "object-pool",
     feature = "peer",
-    not(feature = "config-limits")
+    not(feature = "config-limits"),
+    feature = "app-transport",
+    feature = "time-base",
+    feature = "session-step",
+    feature = "config-drive"
 ))]
+
+#[path = "support/program_streams.rs"]
+mod streams;
+#[path = "support/program_world.rs"]
+mod world;
 
 use std::ffi::CString;
 
@@ -23,10 +35,12 @@ use wz_capi_pico::object_pool::{
 };
 use wz_capi_pico::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
 use wz_capi_pico::{
-    z_config_default, z_config_loan_mut, z_config_move, z_internal_session_check, z_open,
-    z_owned_config_t, z_owned_session_t, zp_config_insert, Z_CONFIG_LISTEN_KEY, Z_OK,
+    z_config_default, z_config_loan_mut, z_owned_config_t, zp_config_insert, Z_CONFIG_LISTEN_KEY,
+    Z_OK,
 };
-use wz_host_test_support::free_port;
+
+use streams::Streams;
+use world::World;
 
 /// Every pool as `zext_object_pool_get_class` reports it.
 fn classes() -> Vec<zext_object_pool_class_t> {
@@ -82,14 +96,16 @@ fn an_open_that_cannot_state_its_held_values_is_refused_below_the_builds() {
     unsafe {
         assert_eq!(zext_object_pool_reserve(&counts), Z_OK);
         assert!(slots() > 0, "the program's pools are reserved");
-        let endpoint = CString::new(format!("tcp/127.0.0.1:{}", free_port())).expect("a locator");
+        let world = World::new();
+        let streams = Streams::new();
         let mut cfg: z_owned_config_t = std::mem::zeroed();
         assert_eq!(z_config_default(&mut cfg), Z_OK);
+        streams.carry(&mut cfg);
         assert_eq!(
             zp_config_insert(
                 z_config_loan_mut(&mut cfg),
                 Z_CONFIG_LISTEN_KEY,
-                endpoint.as_ptr()
+                Streams::LOCATOR.as_ptr()
             ),
             Z_OK
         );
@@ -108,13 +124,10 @@ fn an_open_that_cannot_state_its_held_values_is_refused_below_the_builds() {
             "the key is held, as zenoh-pico's config holds a key it does not know"
         );
         assert_eq!(refused(), 0);
-        let mut session: z_owned_session_t = std::mem::zeroed();
-        assert_eq!(
-            z_open(&mut session, z_config_move(&mut cfg), std::ptr::null()),
-            Z_ERR_SYSTEM_OUT_OF_MEMORY
-        );
-        assert!(!z_internal_session_check(&session));
+        assert_eq!(world.open(&mut cfg).err(), Some(Z_ERR_SYSTEM_OUT_OF_MEMORY));
         assert_eq!((in_use(), refused()), (0, 1), "counted, and nothing taken");
+        drop(streams);
+        drop(world);
         assert_eq!(zext_object_pool_release(), Z_OK);
         assert_eq!(slots(), 0);
     }

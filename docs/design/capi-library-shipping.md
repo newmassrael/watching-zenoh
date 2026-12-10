@@ -443,6 +443,15 @@ gate names none today (it keeps its own merge of the flags beside it), and
 the profile without the file fails loudly (no such profile). wz's library stays the same bytes, and the size gate's
 figures not moving is the witness of the commit that moves it.
 
+The file also gives every target `-C panic=abort` (`target.'cfg(all())'.rustflags`), beside the
+profile's `panic = "abort"`. cargo chooses a dependency of a `[target.'cfg(panic = "abort")']`
+table by `rustc --print cfg` under the target's flags and never by a profile, and the crates that
+link the runtime of a library without `std` only where nothing unwinds name it in such a table
+(`wz-capi-pico-ext`'s `wz-cdylib-runtime`, that crate's `wz-msvc-runtime`), so a build that unwinds
+does not carry them. This is part of the contract a pinning repository takes: it builds the library
+with the file named, and an environment `RUSTFLAGS`, which replaces the file's flags, leaves those
+crates out and the build fails to resolve them, where it used to build.
+
 ### 5.2 Linker scripts by absolute path
 
 The two configurations that add a linker script keep naming it by its path from wz's `crates/`,

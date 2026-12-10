@@ -26,6 +26,14 @@
 # number its listing selected: a red leg ran none either way, and only the second tells a
 # filter that selected nothing from a test that failed.
 #
+# A lane run for one change may be handed the tests that change moves (`runci_plan.py --layer L
+# --tests ...`, the lines of `lane_digest.py --tests`), in `WZ_<LAYER>_PART_TESTS` of the layer the
+# leg runs in. The leg then runs, of what its listing selects, the tests of its package and of a
+# target a line names whose path the line's prefix starts, by name and `--exact` in its own form
+# (`test_legs.py --narrow`), and is judged on those; one that lists none of them is a SKIP, and
+# one whose package is not one word of its command runs whole. A narrowed leg's names are no part
+# of the layer's record: the run stands for the tests it ran, not for the leg.
+#
 # The run's output is STREAMED (`tee /dev/stderr`, so a lane killed by the job's
 # `timeout-minutes` still leaves its diagnostics in the log) and the verdict reads
 # the captured copy.
@@ -135,11 +143,39 @@ _runci_guarded_leg() {
         rm -rf "$work"
         return 1
     fi
+    local listing="$work/list" tests_key tests="" nrc=0
+    local -a narrowed=()
+    if [[ "$layer" != none ]]; then
+        tests_key="WZ_$(printf '%s' "$layer" | tr 'abcdefghijklmnopqrstuvwxyz' 'ABCDEFGHIJKLMNOPQRSTUVWXYZ')_PART_TESTS"
+        tests="${!tests_key:-}"
+    fi
+    if [[ -n "$tests" ]]; then
+        printf '%s\n' "$tests" >"$work/tests"
+        python3 -I "$_wz_gt_root/scripts/lib/test_legs.py" --narrow --list "$work/list" \
+            --tests "$work/tests" --out "$work/list.narrowed" --argv-out "$work/argv.narrowed" \
+            -- "$@" || nrc=$?
+        if (( nrc == 0 )); then
+            if [[ ! -s "$work/argv.narrowed" ]]; then
+                echo "  ${label} SKIP (narrowed: the change moves no test this leg lists)"
+                rm -rf "$work"
+                return 0
+            fi
+            run_argv=()
+            while IFS= read -r -d '' word; do run_argv+=("$word"); done <"$work/argv.narrowed"
+            [[ -z "$runner" ]] || run_argv=(env "$runner" "${run_argv[@]}")
+            listing="$work/list.narrowed"
+            narrowed=(--narrowed)
+        elif (( nrc != 3 )); then
+            echo "  ${label} FAIL: the narrowing in ${tests_key} does not read"
+            rm -rf "$work"
+            return 1
+        fi
+    fi
     (cd "$_wz_gt_root/crates" && CARGO_TERM_COLOR=never "${run_argv[@]}") 2>&1 |
         tee /dev/stderr >"$work/run" || rc=$?
-    python3 -I "$_wz_gt_root/scripts/lib/test_legs.py" --verdict --list "$work/list" \
+    python3 -I "$_wz_gt_root/scripts/lib/test_legs.py" --verdict --list "$listing" \
         --run "$work/run" --rc "$rc" --label "$label" --layer "$layer" --sets "$sets" \
-        --ran "$work/ran" --listed "$work/listed" -- "$@" || rc=1
+        --ran "$work/ran" --listed "$work/listed" ${narrowed[@]+"${narrowed[@]}"} -- "$@" || rc=1
     [[ -f "$work/ran" ]] && read -r _RUNCI_GUARDED_RAN <"$work/ran"
     [[ -f "$work/listed" ]] && read -r _RUNCI_GUARDED_LISTED <"$work/listed"
     rm -rf "$work"

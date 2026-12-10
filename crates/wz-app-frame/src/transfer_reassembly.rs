@@ -513,7 +513,7 @@ impl<'s> Reassembler<'s> {
         let total = segment.total as usize;
         let offset = offset as usize;
         let size = self.shape.segment_bytes;
-        if offset % size != 0 {
+        if !offset.is_multiple_of(size) {
             return Err(Refusal::Misaligned);
         }
         let index = offset / size;
