@@ -141,14 +141,29 @@ pub const PARTED_LANES: &[(&str, &str, &[&str])] = &[
         "WZ_C1BZR_PART",
         &["python3", "scripts/lib/reduced_docs_gate.py", "parts"],
     ),
+    (
+        "C1bz",
+        "WZ_C1BZ_PART",
+        &[
+            "python3",
+            "scripts/lib/reduced_docs_gate.py",
+            "parts",
+            "--members",
+        ],
+    ),
 ];
 
 /// `LEG_PARTED`: the parted lanes whose parts are the components of their leg ledger.
 pub const LEG_PARTED: &[&str] = &["C0"];
 
-/// `INPUT_PARTED`: the parted lanes whose part (`<crate>+<feature>`) reads less of the tree than
-/// the lane run whole ([`crate::digest::Digester::analyse`]).
-pub const INPUT_PARTED: &[&str] = &["C1bzr"];
+/// `INPUT_PARTED`: the parted lanes whose part (`<crate>+<feature>`, or `<crate>` for a lane of
+/// [`CRATE_PARTED`]) reads less of the tree than the lane run whole
+/// ([`crate::digest::Digester::analyse`]).
+pub const INPUT_PARTED: &[&str] = &["C1bzr", "C1bz"];
+
+/// `CRATE_PARTED`: the lanes of [`INPUT_PARTED`] whose part is a member alone (`<crate>`), which
+/// reads the crate's closure and every source of the crate.
+pub const CRATE_PARTED: &[&str] = &["C1bz"];
 
 /// One `_runci_leg` statement: its first and last line, its name and its `--after` legs.
 type LegStatement = (usize, usize, String, Vec<String>);

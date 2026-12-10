@@ -769,7 +769,7 @@ static MEASURE: Cli = Cli::new(&[
     Arg::value(&["--only"], "only"),
     Arg::value(&["--without"], "without"),
 ]);
-static PARTS: Cli = Cli::new(&[]);
+static PARTS: Cli = Cli::new(&[Arg::flag(&["--members"], "members")]);
 static SETTLE: Cli = Cli::new(&[Arg::many(&[], "files")]);
 static WEIGHTS_CLI: Cli = Cli::new(&[Arg::many(&[], "logs")]);
 static LEDGER_CLI: Cli = Cli::new(&[Arg::flag(&["--write"], "write"), Arg::many(&[], "files")]);
@@ -1463,6 +1463,10 @@ mod tests {
         for (args, what) in [
             (&["measure", "--out", "x"][..], "`measure` runs `cargo doc`"),
             (&["parts"][..], "`parts` lists the lane's parts"),
+            (
+                &["parts", "--members"][..],
+                "`parts` lists the lane's parts",
+            ),
             (&["weights", "log"][..], "`weights` rewrites"),
             (&["ledger", "--write", "f"][..], "`ledger --write` rewrites"),
         ] {

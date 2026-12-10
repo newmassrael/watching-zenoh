@@ -1622,8 +1622,9 @@ impl Digester {
     }
 
     /// `_crate_reach`: what every part of one crate of a lane of [`runci_plan::INPUT_PARTED`]
-    /// reads alike ([`CrateReach`]), with the part's feature; an error for a part that is no
-    /// `<crate>+<feature>` of one member of `crates/`.
+    /// reads alike ([`CrateReach`]), with the part's feature, none for a lane of
+    /// [`runci_plan::CRATE_PARTED`], whose part is a member alone; an error for a part that is no
+    /// `<crate>+<feature>` (no `<crate>` for such a lane) of one member of `crates/`.
     fn crate_reach<'p>(
         &mut self,
         ctx: &Ctx,
@@ -1634,26 +1635,37 @@ impl Digester {
     ) -> Result<(Rc<CrateReach>, &'p str), Error> {
         let b = &ctx.base;
         let tree = &b.tree;
+        let by_member = runci_plan::CRATE_PARTED.contains(&lane);
         let (krate, feature) = part.split_once('+').unwrap_or((part, ""));
+        let shaped = if by_member {
+            !part.contains('+')
+        } else {
+            !feature.is_empty()
+        };
         let memo = (
             commit_of(tree).to_string(),
             lane.to_string(),
             entry.to_string(),
             krate.to_string(),
         );
-        if !feature.is_empty() {
+        if shaped {
             if let Some(found) = self.crate_reach.get(&memo) {
                 return Ok((found.clone(), feature));
             }
         }
-        let found = if feature.is_empty() {
-            Vec::new()
-        } else {
+        let found = if shaped && !krate.is_empty() {
             lane_graph::resolve(&b.spaces, &format!("crates:{krate}"))
+        } else {
+            Vec::new()
         };
         let [(root, key)] = found.as_slice() else {
+            let shape = if by_member {
+                "<crate>"
+            } else {
+                "<crate>+<feature>"
+            };
             return Err(digest_error(format!(
-                "lane {lane} at {}: part {part} is no <crate>+<feature> of one member of crates/",
+                "lane {lane} at {}: part {part} is no {shape} of one member of crates/",
                 short(commit_of(tree))
             )));
         };
@@ -1682,11 +1694,16 @@ impl Digester {
             })
             .cloned()
             .collect();
-        let mut texts: Vec<(&str, &str)> = Vec::new();
-        for p in &sources {
-            texts.push((p.as_str(), tree.text(p)?.unwrap_or_default()));
-        }
-        let facts = doc_part_sources::facts(texts);
+        // A member's part keeps every source, so what each says is never asked.
+        let facts = if by_member {
+            BTreeMap::new()
+        } else {
+            let mut texts: Vec<(&str, &str)> = Vec::new();
+            for p in &sources {
+                texts.push((p.as_str(), tree.text(p)?.unwrap_or_default()));
+            }
+            doc_part_sources::facts(texts)
+        };
         let lock: BTreeSet<String> = reach_lock.iter().map(|e| format!("{root}: {e}")).collect();
         let made = Rc::new(CrateReach {
             files: whole
@@ -1712,8 +1729,9 @@ impl Digester {
     /// `_narrow`: the analysis of a part `<crate>+<feature>` of a lane of
     /// [`runci_plan::INPUT_PARTED`], its whole analysis less what the part does not read: of the
     /// files of local packages, the crate's closure, and of the crate's own sources under `src/`,
-    /// those [`doc_part_sources::selected`] names for the feature; the closure's gitlinks and
-    /// lock. The rest of the key is the whole lane's.
+    /// those [`doc_part_sources::selected`] names for the feature, or every one for a part
+    /// `<crate>` of a lane of [`runci_plan::CRATE_PARTED`]; the closure's gitlinks and lock. The
+    /// rest of the key is the whole lane's.
     fn narrow(
         &mut self,
         ctx: &Ctx,
@@ -1723,7 +1741,12 @@ impl Digester {
         whole: &Analysis,
     ) -> Result<Analysis, Error> {
         let (krate, feature) = self.crate_reach(ctx, lane, entry, part, whole)?;
-        let kept = doc_part_sources::selected(&krate.facts, feature);
+        let by_member = runci_plan::CRATE_PARTED.contains(&lane);
+        let kept = if by_member {
+            krate.sources.clone()
+        } else {
+            doc_part_sources::selected(&krate.facts, feature)
+        };
         let files: BTreeSet<String> = krate
             .files
             .iter()

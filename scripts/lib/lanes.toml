@@ -629,7 +629,10 @@ cadence = "nightly"
 id = "C1bz"
 fn = "layer_c1bz_docs_resolve"
 class = "E"
-tier = "postsubmit"
+# Its parts gate a landing (`<crate>`, runci_plan.py CRATE_PARTED): a part documents one member in
+# every set it declares and holds its budget line, and its key reads the member's closure, so a
+# change runs the members it reaches. The night runs it whole, sharded, with the stale-budget half.
+tier = "presubmit"
 cadence = "nightly"
 reason = "it runs zephyr, which the machine provides and the key does not hold"
 # It documents every member of crates/ that cargo metadata lists.

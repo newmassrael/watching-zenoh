@@ -189,6 +189,12 @@ name the feature, sit in a module it gates, or link an item such a source define
 (`doc_part_sources.py`): a change moves the parts whose links it can break, and a landing is
 judged on those before it lands instead of on the next night.
 
+Layer C1bz is parted the same way, by member (`reduced_docs_gate.py parts --members`, `<crate>`,
+`CRATE_PARTED`): a part documents one member in every set it declares and holds that member's
+budget line in both directions. Its key holds the member's closure and every source of it, so a
+doc link a change writes is judged on the landing that writes it; the night documents every
+member at once and judges the budget lines no member reads.
+
 ## A lane a schedule runs
 
 A lane is wired when a step of a hosted workflow runs it, and the hosted workflows are
@@ -423,6 +429,7 @@ PARTED_LANES: dict[str, tuple[str, list[str]]] = {
     "C0": ("WZ_C0_PART", ["python3", "scripts/lib/runci_plan.py", "--leg-parts", "C0"]),
     "Z8": ("WZ_Z8_PART", ["python3", "scripts/lib/z8_upstream_suite.py", "parts"]),
     "C1bzr": ("WZ_C1BZR_PART", ["python3", "scripts/lib/reduced_docs_gate.py", "parts"]),
+    "C1bz": ("WZ_C1BZ_PART", ["python3", "scripts/lib/reduced_docs_gate.py", "parts", "--members"]),
 }
 #: What a lister may not run: a plan runs confined, on a tree it cannot write (bx docs/rfc/0066), so a
 #: lister reads its parts and builds nothing, and `scripts/wz-verify.sh` builds its gate on every call.
@@ -447,7 +454,10 @@ LEG_PARTED = ("C0",)
 #: The parted lanes whose part reads less of the tree than the lane run whole: a part of one is a
 #: crate and a feature (`<crate>+<feature>`), and its digest reads the crate's closure and, of the
 #: crate's own sources, those `doc_part_sources.py` selects for the feature (`lane_digest._narrow`).
-INPUT_PARTED = ("C1bzr",)
+INPUT_PARTED = ("C1bzr", "C1bz")
+#: The lanes of `INPUT_PARTED` whose part is a member alone (`<crate>`): it documents the crate in
+#: every set it declares, so its digest reads the crate's closure and every source of the crate.
+CRATE_PARTED = ("C1bz",)
 #: What a leg-parted lane's function reads its part's legs from, after its part key.
 PART_LEGS_SUFFIX = "_LEGS"
 _LEG_START = re.compile(r"^\s*_runci_leg\s")
@@ -1122,6 +1132,11 @@ def selftest() -> int:
     assert PARTED_LANES["C1cs"][0] == "WZ_C1CS_PART", PARTED_LANES
     assert PARTED_LANES["Z8"][0] == "WZ_Z8_PART", PARTED_LANES
     assert PARTED_LANES["C1bzr"][0] == "WZ_C1BZR_PART", PARTED_LANES
+    assert PARTED_LANES["C1bz"][0] == "WZ_C1BZ_PART", PARTED_LANES
+    cases += 1
+    # Red if a lane parted by member is not parted by what it reads: its part would key the
+    # whole lane, and every landing would document every member.
+    assert set(CRATE_PARTED) <= set(INPUT_PARTED), CRATE_PARTED
     cases += 1
     # Red if a lane is parted by what it reads but has no lister (no unit would carry a part), or
     # by its legs too (the two would narrow one key twice).

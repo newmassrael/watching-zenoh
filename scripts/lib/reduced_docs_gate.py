@@ -65,6 +65,8 @@ Usage:
                                              Read from the manifests' text, not cargo: the planner
                                              lists them in an export with no submodule, and
                                              `measure` fails where the two readings part
+    reduced_docs_gate.py parts --members    the parts of Layer C1bz, a member a line, read alike: a
+                                             part documents the member in every set it declares
     reduced_docs_gate.py settle FILE...
     reduced_docs_gate.py weights LOG...     write `c1bzr_crate_weights.tsv` from the per-crate lines
                                              of a run's shard logs
@@ -311,6 +313,11 @@ def part_names(crate: str, given: dict[str, list[str]]) -> list[str]:
     """The parts of one crate, `<crate>+<feature>`: each feature one of its reduced configurations
     gives up, in name order. A part measures every configuration that gives its feature up."""
     return [f"{crate}+{feature}" for feature in sorted({f for features in given.values() for f in features})]
+
+
+def member_parts(packages: list[dict]) -> list[str]:
+    """The parts of Layer C1bz, `<crate>`: each member once, in name order."""
+    return sorted({package["name"] for package in packages})
 
 
 def read_weights(text: str) -> dict[str, float]:
@@ -767,6 +774,8 @@ def selftest() -> int:
     given = {"slot-without-a": ["a", "c"], "slot-without-b": ["b"], "heap-without-a": ["a"]}
     assert part_names("wz-x", given) == ["wz-x+a", "wz-x+b", "wz-x+c"], part_names("wz-x", given)
     assert part_names("wz-x", {}) == []
+    # A part of Layer C1bz is a member, once each, whatever its features.
+    assert member_parts([{"name": "wz-y"}, {"name": "wz-x"}, {"name": "wz-y"}]) == ["wz-x", "wz-y"]
 
     print("reduced-docs selftest: OK")
     return 0
@@ -783,7 +792,8 @@ def main(argv: list[str]) -> int:
     m.add_argument("--shards", type=int, default=1)
     m.add_argument("--only")
     m.add_argument("--without")
-    commands.add_parser("parts")
+    p = commands.add_parser("parts")
+    p.add_argument("--members", action="store_true")
     s = commands.add_parser("settle")
     s.add_argument("files", nargs="+")
     w = commands.add_parser("weights")
@@ -794,6 +804,10 @@ def main(argv: list[str]) -> int:
     args = parser.parse_args(argv)
     if args.command == "measure":
         return measure(args)
+    if args.command == "parts" and args.members:
+        for name in member_parts(manifest_packages()):
+            print(name)
+        return 0
     if args.command == "parts":
         for package in manifest_packages():
             for name in part_names(package["name"], given_up(package)):

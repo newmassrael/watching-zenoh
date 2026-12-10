@@ -15918,6 +15918,18 @@ layer_c1bx_tls_record_oracle() {
 # those twelve, of which 465 are two crates.
 layer_c1bz_docs_resolve() {
     local crate budget failed=0 seen=""
+    # A part (`runci_plan.py` CRATE_PARTED, `<crate>`) documents one member as WZ_C1BZ_ONLY names
+    # it and holds its budget line both ways. Its key reads the member's closure
+    # (`lane_digest.py`, `_narrow`), so a landing documents the members its change reaches; the
+    # stale-budget half and the other members are the lane run whole, which the night shards.
+    if [[ -n "${WZ_C1BZ_PART:-}" ]]; then
+        if [[ "$WZ_C1BZ_PART" == *+* || -n "${WZ_C1BZ_ONLY:-}" || "${WZ_C1BZ_SHARDS:-1}" != 1 ]]; then
+            echo "  C1bz FAIL: WZ_C1BZ_PART=$WZ_C1BZ_PART is no <crate>, or comes with a shard" \
+                "or WZ_C1BZ_ONLY" >&2
+            return 1
+        fi
+        local -x WZ_C1BZ_ONLY="$WZ_C1BZ_PART"
+    fi
     # crate:expected-broken-links. Absent from this list means ZERO is expected.
     #
     # ONE `crate:count` PER LINE AND NOTHING ELSE -- this string is read

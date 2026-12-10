@@ -1370,6 +1370,97 @@ fn digest_an_input_part_reads_what_its_feature_can_break() {
     }
 }
 
+/// Red if a part of a lane parted by member (`runci_plan::CRATE_PARTED`) stops reading a source of
+/// its crate (a link written there would land unjudged), or reads a package outside the crate's
+/// closure (every member would run on any change).
+#[test]
+fn digest_a_member_part_reads_its_crates_closure() {
+    let machine: Machine = [
+        ("rustc", "rustc 1.0.0 (fixture)"),
+        ("cargo", "cargo 1.0.0"),
+        ("cc", "cc"),
+        ("python", "Python 3"),
+        ("machine", "m1"),
+    ]
+    .iter()
+    .map(|(k, v)| (k.to_string(), v.to_string()))
+    .collect();
+    let reading = |_: Option<&str>| machine.clone();
+    let reader: EnvReader = &reading;
+    // The fixture's lane W, which builds the whole workspace, becomes C1bz, the lane
+    // `runci_plan::CRATE_PARTED` names; its part `core` reads every source of the crate.
+    assert!(runci_plan::CRATE_PARTED.contains(&"C1bz"));
+    assert!(runci_plan::INPUT_PARTED.contains(&"C1bz"));
+    let runci = RUNCI_FIXTURE.replace(
+        "run_layer W layer_w_workspace",
+        "run_layer C1bz layer_w_workspace",
+    );
+    assert!(runci.contains("run_layer C1bz layer_w_workspace"));
+    let mut files = fixture();
+    let overrides = [
+        (RUNCI, runci),
+        (
+            lane_decl::DECL_PATH,
+            DECL_FIXTURE.replace("id = \"W\"", "id = \"C1bz\""),
+        ),
+        (WORKFLOW, CI_FIXTURE.replace("--layer W", "--layer C1bz")),
+        (
+            "crates/core/src/lib.rs",
+            "pub mod a;\npub mod b;\n".to_string(),
+        ),
+        (
+            "crates/core/src/a.rs",
+            "#[cfg(feature = \"f\")]\npub fn gated() {}\n".to_string(),
+        ),
+        ("crates/core/src/b.rs", "pub fn plain() {}\n".to_string()),
+    ];
+    for (path, text) in overrides {
+        match files.iter_mut().find(|(p, _)| p == path) {
+            Some(found) => found.1 = text,
+            None => files.push((path.to_string(), text)),
+        }
+    }
+    let fx = Fixture::new();
+    let first_files: Vec<(&str, Option<&str>)> = files
+        .iter()
+        .map(|(p, t)| (p.as_str(), Some(t.as_str())))
+        .collect();
+    let links: Vec<(&str, Option<&str>)> = LINKS.iter().map(|(p, c)| (*p, Some(*c))).collect();
+    let start = fx.commit(&first_files, &links);
+    let plain_b = fx.commit(
+        &[("crates/core/src/b.rs", Some("pub fn plain() { 1; }\n"))],
+        &[],
+    );
+    let app = fx.commit(
+        &[("crates/app/src/main.rs", Some("fn main() { 2; }\n"))],
+        &[],
+    );
+    let mut dg = Digester::new(fx.root());
+    let mut at = |rev: &str, unit: &str| -> String {
+        dg.digest(rev, unit, Some(reader), None).expect("a digest")
+    };
+    assert_ne!(
+        at(&start, "C1bz:core"),
+        at(&plain_b, "C1bz:core"),
+        "a source of the crate that gates nothing moves the member's part"
+    );
+    assert_eq!(
+        at(&plain_b, "C1bz:core"),
+        at(&app, "C1bz:core"),
+        "a package outside the crate's closure moves no part of the crate"
+    );
+    let mut dg = Digester::new(fx.root());
+    for bad in ["C1bz:core+f", "C1bz:nope"] {
+        assert!(
+            matches!(
+                dg.digest(&start, bad, Some(reader), None),
+                Err(Error::Digest(_))
+            ),
+            "a part that is no <crate> of a member has no digest: {bad}"
+        );
+    }
+}
+
 /// The planner and the hosted workflows: what every lane runs through, and what none reads but a
 /// lane that names them. The fixture's code outside the functions holds a pattern that spells the
 /// workflows' directory, as run-ci.sh's annotation of a hosted red does.
