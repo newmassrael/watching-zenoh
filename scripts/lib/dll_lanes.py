@@ -576,6 +576,10 @@ def check(root: Path) -> int:
           f"{sum(map(len, derivation['crates'].values()))} file(s) and {len(derivation['reached'])} reached; "
           f"{len(derivation['lanes'])} of {len(derivation['read'])} lane(s) of ci.yml are the DLL's, "
           f"{len(opaque)} of them opaque ({' '.join(opaque)}); not the DLL's: {' '.join(others) or 'none'}")
+    # Why each lane is the DLL's: the first file of the DLL its inputs read, and how many.
+    print("dll-lanes: why -- " + "; ".join(
+        f"{lane} opaque" if why.get("opaque") else f"{lane} {why['example']} (+{why['files'] - 1})"
+        for lane, why in sorted(derivation["why"].items())))
     return 1 if findings else 0
 
 
