@@ -2131,6 +2131,18 @@
 "wz-capi-coop:tests::scout_autoconnect:::336ea781 scout-autoconnect" = ""
 "wz-capi-coop:tests::scout_autoconnect:::336ea781 threads" = ""
 
+# The sends of a session whose faces share its send lock (`wz_send_lock`), in the form of the
+# answers' leg above (`tests::queryable::`): no other leg builds the listener's faces with
+# threads and without each face's own send place.
+"wz-capi-coop:tests::send_lock:::e71b3f34" = "wz-capi-coop|hook|tests::send_lock::|"
+"wz-capi-coop:tests::send_lock:::e71b3f34 -default" = ""
+"wz-capi-coop:tests::send_lock:::e71b3f34 key-matching-listener" = ""
+"wz-capi-coop:tests::send_lock:::e71b3f34 listen" = ""
+"wz-capi-coop:tests::send_lock:::e71b3f34 query" = ""
+"wz-capi-coop:tests::send_lock:::e71b3f34 queryable" = ""
+"wz-capi-coop:tests::send_lock:::e71b3f34 std" = ""
+"wz-capi-coop:tests::send_lock:::e71b3f34 threads" = ""
+
 # The keys a session names by a dictionary it shares with its peers (`tests::shared_key_ids::`,
 # 19), compiled with `shared-key-ids` beside `listen`, `query` and `queryable`, the four the
 # module's `cfg` names; the rest of the crate's tests are the leg above's. `liveliness` and
