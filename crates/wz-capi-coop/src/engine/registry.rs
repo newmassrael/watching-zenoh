@@ -2415,7 +2415,7 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
     /// The key the Request of face `face` that `record` lends names, read over the aliases of the
     /// face's peer and the session's own under one lookup of the face, as its dispatch reads it
     /// (`Self::pin_request`): what a Request the reader keeps for its dispatch later is kept under
-    /// (`owed`), so no declaration the peer makes or lets go of meanwhile names it another way.
+    /// (`parked`), so no declaration the peer makes or lets go of meanwhile names it another way.
     /// `None` for a record that is no Request, a key that does not resolve or is past the bound,
     /// and a face the face table no longer holds: those the dispatch answers as they come.
     #[cfg(feature = "queryable")]

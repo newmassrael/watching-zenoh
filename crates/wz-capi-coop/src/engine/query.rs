@@ -312,7 +312,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     Session<L, C, Abi>
 {
     /// How many arrivals at a queryable were refused for want of a row to hold their Final, or
-    /// of room among the Requests the reader keeps for a link it owes answers (`owed`).
+    /// of room among the Requests the reader keeps for a link it owes answers (`parked`).
     #[cfg(all(test, feature = "std"))]
     pub(crate) fn queries_refused(&self) -> u64 {
         self.plane.refused().saturating_add(self.requests_refused())
@@ -321,7 +321,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// How many Requests were refused for want of room among those the reader keeps.
     #[cfg(all(test, feature = "std", feature = "queryable"))]
     fn requests_refused(&self) -> u64 {
-        self.debts.refused()
+        self.requests_kept.refused()
     }
 
     /// How many replies and Finals were dropped for a place that holds another session than their
@@ -333,17 +333,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// How many answers of the session's reader found no place while their link had no room: replies
     /// refused to their callbacks for want of a head or the bytes to hold them, and refused
-    /// Requests' Finals a link's row had no place for (`owed::DebtLog::unheld`).
+    /// Requests' Finals a link's row had no place for (`owed::OwedAnswers::unheld`).
     #[cfg(all(test, feature = "std", feature = "queryable"))]
     pub(crate) fn replies_unheld(&self) -> u64 {
-        self.debts.unheld()
+        self.answers_owed.unheld()
     }
 
     /// How many answers the reader owed a link were sent past its wait for room, left to the
-    /// session's expiry policy (`owed::DebtLog::expired`).
+    /// session's expiry policy (`owed::OwedAnswers::expired`).
     #[cfg(all(test, feature = "std", feature = "queryable"))]
     pub(crate) fn answers_expired(&self) -> u64 {
-        self.debts.expired()
+        self.answers_owed.expired()
     }
 
     /// Keep the query `row` names, whose callback this thread runs: its row keeps what its replies
