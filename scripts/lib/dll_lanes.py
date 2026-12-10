@@ -671,24 +671,61 @@ def place_graph(lane_graph, subtree, into: Path) -> int:
     return written
 
 
-def place_submodules(git_tree, lane_graph, root: Path, tree, into: Path) -> list[str]:
-    """Each submodule of `tree` at its pinned commit, read from its repository in the checkout
-    `root`, placed below `into` as far as cargo reads it (`place_graph`): `git archive` leaves
-    a gitlink empty, and the configuration's resolver asks cargo for the workspace's manifests,
-    which name path dependencies inside a submodule. The gitlinks whose commit the checkout does
-    not hold, which a cargo call that needs them then names."""
-    missing = []
-    for path, commit in sorted(tree.gitlinks().items()):
-        if not (root / path / ".git").exists():
-            missing.append(path)
-            continue
+def fetch_commit(repo: Path, commit: str) -> str | None:
+    """Fetch `commit` into the submodule repository `repo` from its `origin`; why not, or None."""
+    done = subprocess.run(["git", "-C", str(repo), "fetch", "--quiet", "--no-tags", "origin", commit],
+                          capture_output=True, text=True, check=False)
+    return None if done.returncode == 0 else (done.stderr.strip() or f"git fetch rc={done.returncode}")
+
+
+def submodule_repos(git_tree, root: Path, path: str) -> list[Path]:
+    """The repositories of the submodule at `path` in the clone at `root`, from its git
+    directories alone: the main checkout's (`<common dir>/modules/<path>`, which `bx-wt
+    submodules` takes a worktree's from) and the worktree's own (`<git dir>/modules/<path>`), those
+    that exist. The work tree's submodule is not one: what is checked out there is the caller's
+    state, not the commit's."""
+    dirs = git_tree.git(root, "rev-parse", "--path-format=absolute", "--git-common-dir", "--git-dir")
+    out: list[Path] = []
+    for line in dirs.decode().split("\n"):
+        repo = Path(line.strip()) / "modules" / path if line.strip() else None
+        if repo is not None and repo.is_dir() and repo not in out:
+            out.append(repo)
+    return out
+
+
+def holding(git_tree, repos: list[Path], commit: str) -> Path | None:
+    """The first of `repos` that holds `commit`."""
+    for repo in repos:
         try:
-            sub = git_tree.GitTree(root / path, commit)
+            git_tree.git(repo, "cat-file", "-e", f"{commit}^{{commit}}")
         except git_tree.GitError:
-            missing.append(path)
             continue
-        place_graph(lane_graph, sub, into / path)
-    return missing
+        return repo
+    return None
+
+
+def place_submodules(git_tree, lane_graph, root: Path, tree, into: Path,
+                     fetch: Callable[[Path, str], str | None] = fetch_commit) -> int:
+    """Each submodule of `tree` at its gitlink, read from its repository among the git
+    directories of the clone at `root` (`submodule_repos`), fetched into the first of them from
+    its `origin` when none holds it, and placed below `into` as far as cargo reads it
+    (`place_graph`): `git archive` leaves a gitlink empty, and the configuration's resolver asks
+    cargo for the workspace's manifests, which name path dependencies inside a submodule. A
+    derivation is a function of the commit alone, so a gitlink that cannot be had refuses it; the
+    count of files placed."""
+    placed = 0
+    for path, commit in sorted(tree.gitlinks().items()):
+        repos = submodule_repos(git_tree, root, path)
+        repo = holding(git_tree, repos, commit)
+        if repo is None:
+            why = fetch(repos[0], commit) if repos else "no repository of it among the clone's git directories"
+            repo = holding(git_tree, repos[:1], commit) if why is None else None
+            if repo is None:
+                why = why or "the fetch did not bring it"
+                raise Refusal(f"the commit cannot be derived: {path} {commit} is in no repository of the submodule "
+                              f"({why if not repos else 'fetch: ' + why})")
+        placed += place_graph(lane_graph, git_tree.GitTree(repo, commit), into / path)
+    return placed
 
 
 def _no_machine(_channel: str | None) -> dict[str, str]:
@@ -721,12 +758,12 @@ def derive(root: Path, rev: str) -> dict:
     tree = git_tree.GitTree(root, rev)
     here = Path(__file__).resolve().parents[2]
     # Only a tree this program unpacked is written into; a checkout holds its own submodules.
-    missing = [] if (here / ".git").exists() else place_submodules(git_tree, lane_graph, root, tree, here)
+    if not (here / ".git").exists():
+        place_submodules(git_tree, lane_graph, root, tree, here)
     try:
         builds = shipped_builds(pwp, wz_config)
     except OSError as err:
-        held = f"; submodule(s) not held at their pinned commit in {root}: {', '.join(missing)}" if missing else ""
-        raise Refusal(f"the DLL's builds at {rev}: {err}{held}") from err
+        raise Refusal(f"the DLL's builds at {rev}: {err}") from err
     took("builds")
     spaces = lane_graph.workspaces(tree)
     found = lane_graph.resolve(spaces, pwp.LIB_CRATE)
@@ -1066,6 +1103,82 @@ def selftest() -> int:
     expect("a submodule's manifests and target files are placed, its other files not",
            placed == 3 and listed == ["vendor/sub/rt/Cargo.toml", "vendor/sub/rt/build.rs", "vendor/sub/rt/src/lib.rs"],
            (placed, listed))
+
+    # A submodule at the commit's own gitlink, from the clone's git directories alone. Red if the
+    # work tree's submodule is read (here a repository at another commit that lacks the pinned
+    # one), a commit no repository holds is not fetched, or one that cannot be had is not refused.
+    def commit_all(repo: Path, message: str, add: bool = True) -> str:
+        if add:
+            git_tree.git(repo, "add", "-A")
+        git_tree.git(repo, "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", "-c", "user.name=s",
+                     "-c", "user.email=s@s", "commit", "-q", "-m", message)
+        return commit_of(repo, "HEAD")
+
+    def manifest(repo: Path, version: str) -> None:
+        (repo / "rt").mkdir(parents=True, exist_ok=True)
+        (repo / "rt" / "Cargo.toml").write_text(f'[package]\nname = "rt"\nversion = "{version}"\n', encoding="utf-8")
+
+    def pinning(at: Path, pinned: str) -> Path:
+        at.mkdir()
+        git_tree.git(at, "init", "-q")
+        (at / "README.md").write_text("sup\n", encoding="utf-8")
+        git_tree.git(at, "add", "README.md")
+        git_tree.git(at, "update-index", "--add", "--cacheinfo", f"160000,{pinned},vendor/sub")
+        commit_all(at, "pin", add=False)
+        return at
+
+    def placed_version(root: Path, fetch=None) -> str:
+        with tempfile.TemporaryDirectory(prefix="wz-dll-lanes-selftest-") as into:
+            kw = {} if fetch is None else {"fetch": fetch}
+            place_submodules(git_tree, lane_graph, root, git_tree.GitTree(root, "HEAD"), Path(into), **kw)
+            got = Path(into) / "vendor" / "sub" / "rt" / "Cargo.toml"
+            return got.read_text(encoding="utf-8").split('"')[-2] if got.is_file() else ""
+
+    with tempfile.TemporaryDirectory(prefix="wz-dll-lanes-selftest-") as tmp:
+        src = Path(tmp) / "src"
+        src.mkdir()
+        git_tree.git(src, "init", "-q")
+        manifest(src, "0.0.1")
+        first = commit_all(src, "first")
+        early = pinning(Path(tmp) / "early", "2" * 40)
+        git_tree.git(Path(tmp), "clone", "-q", "--bare", str(src), str(early / ".git" / "modules" / "vendor" / "sub"))
+        manifest(src, "0.1.0")
+        pinned = commit_all(src, "pinned")
+        sup = pinning(Path(tmp) / "sup", pinned)
+        git_tree.git(Path(tmp), "clone", "-q", "--bare", str(src), str(sup / ".git" / "modules" / "vendor" / "sub"))
+        own = sup / "vendor" / "sub"
+        own.mkdir(parents=True)
+        git_tree.git(own, "init", "-q")
+        manifest(own, "9.9.9")
+        commit_all(own, "the work tree's own")
+        expect("a submodule is read at the gitlink from the clone's modules, not from its work tree",
+               placed_version(sup) == "0.1.0", placed_version(sup))
+        late = pinning(Path(tmp) / "late", pinned)
+        (late / ".git" / "modules" / "vendor").mkdir(parents=True)
+        (early / ".git" / "modules" / "vendor" / "sub").rename(late / ".git" / "modules" / "vendor" / "sub")
+        expect("a gitlink no repository holds is fetched from the submodule's origin",
+               placed_version(late) == "0.1.0", placed_version(late))
+        lost = pinning(Path(tmp) / "lost", "1" * 40)
+        git_tree.git(Path(tmp), "clone", "-q", "--bare", str(src), str(lost / ".git" / "modules" / "vendor" / "sub"))
+        asked: list[tuple[str, str]] = []
+
+        def no_fetch(repo: Path, commit: str) -> str | None:
+            asked.append((repo.name, commit))
+            return "no network"
+
+        refusals = []
+        for root, fetch in ((lost, no_fetch), (pinning(Path(tmp) / "bare", pinned), no_fetch)):
+            try:
+                placed_version(root, fetch)
+                refusals.append("")
+            except Refusal as err:
+                refusals.append(str(err))
+        expect("a gitlink that cannot be had refuses the derivation, naming the submodule and its commit",
+               refusals == [f"the commit cannot be derived: vendor/sub {'1' * 40} is in no repository of the "
+                            "submodule (fetch: no network)",
+                            f"the commit cannot be derived: vendor/sub {pinned} is in no repository of the "
+                            "submodule (no repository of it among the clone's git directories)"]
+               and asked == [("sub", "1" * 40)], (refusals, asked))
 
     # The jobs and steps that run each lane, from a fake workflow.
     doc = {"jobs": {
