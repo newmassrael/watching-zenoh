@@ -14,7 +14,9 @@
 //! the publisher's ([`crate::matching`]).
 
 use std::ffi::{c_char, c_int};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+
+use wz_host_sync::Mutex;
 
 use wz_session_core::query_options::QueryOptions;
 
@@ -261,7 +263,7 @@ impl QuerierState {
 
     /// Attach a matching listener, replacing (and so undeclaring) any previous.
     fn attach_matching(&self, hold: MatchingHold) {
-        let mut slot = self.matching.lock().unwrap_or_else(|e| e.into_inner());
+        let mut slot = self.matching.lock();
         *slot = Some(hold);
     }
 }
@@ -350,7 +352,7 @@ impl NodeQuerier {
 
     /// Record a background matching listener, retiring any previous one.
     fn attach_matching(&self, hold: MatchingHold) {
-        let mut slot = self.matching.lock().unwrap_or_else(|e| e.into_inner());
+        let mut slot = self.matching.lock();
         *slot = Some(hold);
     }
 }

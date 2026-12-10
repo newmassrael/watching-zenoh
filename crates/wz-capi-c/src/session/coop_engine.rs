@@ -889,12 +889,13 @@ fn declare_admin_space(
     whatami: wz_session_core::WhatAmI,
     statement: wz_open_plan::open_plan::AdminSpaceStatement,
 ) -> Result<(), NotOpened> {
-    use std::sync::{Arc, Mutex, PoisonError};
+    use std::sync::Arc;
     use wz_capi_coop::admin_space::config::AdminConfig;
     use wz_capi_coop::admin_space::{AdminSpace, AdminStated};
     use wz_capi_port::{
         EngineHolder, EntityOrder, QueryRow, QueryableSink, SubscriberSink, WireKey,
     };
+    use wz_host_sync::Mutex;
     use wz_session_core::locality::Locality;
     use wz_session_core::query_sink::QueryRef;
     use wz_session_core::sink::SampleRef;
@@ -909,11 +910,7 @@ fn declare_admin_space(
     );
     let config = Arc::new(Mutex::new(AdminConfig::new(&space, statement)));
     let key = space.queryable_key();
-    let writes_key = config
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .subscription_key()
-        .to_owned();
+    let writes_key = config.lock().subscription_key().to_owned();
     let session = <EngineHold as EngineHolder>::downgrade(engine);
     let answered = Arc::clone(&config);
     let sink = QueryableSink::shared(
@@ -922,10 +919,7 @@ fn declare_admin_space(
             if let Some(engine) = <EngineHold as EngineHolder>::upgrade(&session) {
                 // Taken apart from the configuration, so a write that arrives while the answer is
                 // sent waits for no reply.
-                let stated = answered
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .statement();
+                let stated = answered.lock().statement();
                 let _ = space.answer_stated(&*engine, query, row, AdminStated::of(&stated));
             }
         },
@@ -944,10 +938,7 @@ fn declare_admin_space(
         )
         .map_err(|_| NotOpened::AdminSpace)?;
     let sink = SubscriberSink::shared(move |sample: &SampleRef<'_>| {
-        let _ = config
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .write_sample(sample);
+        let _ = config.lock().write_sample(sample);
     });
     engine
         .declare_entity_on_wire(

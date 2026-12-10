@@ -337,7 +337,7 @@ mod handed {
     use std::collections::VecDeque;
     use std::fmt::{self, Write as _};
     use std::io::Write as _;
-    use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
+    use wz_host_sync::{Mutex, MutexGuard, OnceLock};
 
     use wz_session_core::diag::{self, Level, Logger, Sink};
 
@@ -390,7 +390,7 @@ mod handed {
     static LOGGER: Logger<Handed> = Logger::new(Handed);
 
     fn held() -> MutexGuard<'static, Held> {
-        HELD.lock().unwrap_or_else(PoisonError::into_inner)
+        HELD.lock()
     }
 
     /// The sink the process's logger writes to.
@@ -421,7 +421,7 @@ mod handed {
             let Some(out) = OUT.get() else {
                 return;
             };
-            let Ok(_delivering) = DELIVERING.try_lock() else {
+            let Some(_delivering) = DELIVERING.try_lock() else {
                 return;
             };
             let (records, dropped) = {
@@ -446,7 +446,7 @@ mod handed {
     fn deliver(out: &Out, record: &Record) {
         match out {
             Out::Closure(closure) => {
-                let closure = closure.lock().unwrap_or_else(PoisonError::into_inner);
+                let closure = closure.lock();
                 let view = view_string_over(&record.message);
                 // SAFETY: the closure is the program's, alive while the library holds it; the
                 // view borrows `record`, which outlives the call.
@@ -598,12 +598,7 @@ mod handed {
             level_of(min_severity),
         )
         .map_err(|out| match out {
-            Out::Closure(closure) => {
-                closure
-                    .into_inner()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .0
-            }
+            Out::Closure(closure) => closure.into_inner().0,
             Out::Print(_) => unreachable!("a closure was installed"),
         })
     }

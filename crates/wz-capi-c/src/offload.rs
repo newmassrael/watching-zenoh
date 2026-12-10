@@ -43,8 +43,10 @@ use crate::ffi::guarded;
 use crate::result::{ZResult, Z_EINVAL, Z_ENULL, Z_OK};
 use crate::session::session_handle;
 use crate::sub::{declare_subscriber_delivered, offload_of, z_subscriber_options_t, Delivery};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::Arc;
+
 use std::thread::JoinHandle;
+use wz_host_sync::{Condvar, Mutex, MutexGuard};
 
 use wz_session_core::delivery_lane::copied::{Admission, CopiedLane, CopiedStats, LaneSample};
 use wz_session_core::limits::SessionLimits;
@@ -146,7 +148,7 @@ impl Shared {
     /// The lane, locked. Nothing panics while it holds the lock but the lane's own bounds checks,
     /// and a lane they stopped short is still one the stop and the stats may read.
     fn lock(&self) -> MutexGuard<'_, CopiedLane> {
-        self.lane.lock().unwrap_or_else(PoisonError::into_inner)
+        self.lane.lock()
     }
 
     fn stop(&self) {
@@ -180,10 +182,7 @@ fn consume(shared: &Shared, callback: impl Fn(&SampleRef<'_>)) {
                 if let Some(meta) = lane.take_head(&mut scratch) {
                     break meta;
                 }
-                lane = shared
-                    .wake
-                    .wait(lane)
-                    .unwrap_or_else(PoisonError::into_inner);
+                lane = shared.wake.wait(lane);
             }
         };
         callback(&LaneSample::of(&scratch, &meta).record());

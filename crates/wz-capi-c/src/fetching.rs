@@ -28,8 +28,8 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::{Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
+use wz_host_sync::{Mutex, MutexGuard};
 
 use crate::abi::z_loaned_sample_t;
 use crate::sample::EscapedSample;
@@ -193,9 +193,7 @@ impl Fetching {
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
-        // A panic inside the user callback is caught, so a poisoned lock is not a
-        // state worth refusing to read.
-        self.state.lock().unwrap_or_else(|e| e.into_inner())
+        self.state.lock()
     }
 }
 

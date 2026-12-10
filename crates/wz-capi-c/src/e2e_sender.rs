@@ -65,7 +65,7 @@
 #![allow(non_camel_case_types)]
 
 use std::ffi::{c_char, CStr};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use wz_host_sync::{Mutex, MutexGuard};
 
 use wz_capture::e2e_sender::{Rollover, Sender};
 
@@ -129,10 +129,10 @@ unsafe fn sender_of<'a>(this_: *const wz_capi_c_loaned_e2e_sender_t) -> Option<&
     (!handle.is_null()).then(|| unsafe { &*(handle as *const Mutex<Sender>) })
 }
 
-/// The lock, past a poison: a panic inside a call was caught at the door, and
-/// the sender's own state is only ever replaced whole.
+/// The sender's lock. A panic inside a call, caught at the door, lets it go as it
+/// was left, and the sender's own state is only ever replaced whole.
 fn locked(sender: &Mutex<Sender>) -> MutexGuard<'_, Sender> {
-    sender.lock().unwrap_or_else(PoisonError::into_inner)
+    sender.lock()
 }
 
 /// Write `text` as the owned string `out`.

@@ -71,7 +71,7 @@ pub(crate) fn make_subscriber_callback(
     // rewritten in place: a stream's every message would otherwise build a whole marshal
     // (a keyexpr string, a boundary list, the views over them) and drop it again. One call at a
     // time rewrites it; a call that overlaps another builds one of its own.
-    let kept = std::sync::Mutex::new(MarshalCache::new());
+    let kept = wz_host_sync::Mutex::new(MarshalCache::new());
     move |view: &SampleRef<'_>| {
         let Some(call) = closure.callback() else {
             return;
@@ -88,11 +88,8 @@ pub(crate) fn make_subscriber_callback(
             }));
         };
         match kept.try_lock() {
-            Ok(mut cache) => cache.with_view(view, hand),
-            // A call of the C side panicked while it held the marshal, and was caught: what the
-            // marshal holds is rewritten by the next sample all the same.
-            Err(std::sync::TryLockError::Poisoned(held)) => held.into_inner().with_view(view, hand),
-            Err(std::sync::TryLockError::WouldBlock) => MarshalCache::new().with_view(view, hand),
+            Some(mut cache) => cache.with_view(view, hand),
+            None => MarshalCache::new().with_view(view, hand),
         }
     }
 }
