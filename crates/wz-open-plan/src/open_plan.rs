@@ -481,6 +481,18 @@ const PROBES_IN_THEIR_SETTING: &[(&str, &str, &str)] = &[
     ),
 ];
 
+/// The keys of [`HONOURED_KEY_PROBES`] whose probe drives the key to the value a client takes when
+/// the document does not state it, as the probes are written against the reader's default role,
+/// the peer's, each with the probe that drives it off the client's: a client judged by its probe
+/// would be judged on a document that states nothing new.
+const PROBES_OFF_THE_CLIENTS_DEFAULT: &[(&str, &str)] = &[
+    ("mode", r#"{ "mode": "peer" }"#),
+    (
+        "connect/exit_on_failure",
+        r#"{ "connect": { "exit_on_failure": false } }"#,
+    ),
+];
+
 /// The keys of [`HONOURED_KEY_PROBES`] the engine `E` acts on ([`KeyState::Mapped`] for a session
 /// that reaches `reach`) whose probe document resolves to the plan the same document without the
 /// key resolves to: keys read and then left undone, which each engine's own test holds at none.
@@ -491,10 +503,10 @@ const PROBES_IN_THEIR_SETTING: &[(&str, &str, &str)] = &[
 /// without the peer role, where it states none) and dialling its `connect/endpoints`, or `dial`,
 /// the endpoints the ABI's store states beside it, where it states none: a client that dials
 /// nothing opens no plan, whatever else its document states. The plans are compared as they print,
-/// so every part of a plan, a refusal among them, tells the two apart. `mode` is driven to the
-/// peer's role where a document that names none is already the client's, which its probe names. A
-/// key a session applies itself ([`session_key_state`]) is the session's to read and is not judged
-/// here.
+/// so every part of a plan, a refusal among them, tells the two apart. Where a document that names
+/// no mode is already the client's, a key whose probe states the client's own default is driven by
+/// its probe of `PROBES_OFF_THE_CLIENTS_DEFAULT` instead. A key a session applies itself
+/// ([`session_key_state`]) is the session's to read and is not judged here.
 pub fn mapped_keys_the_plan_does_not_read<E: EngineBuild>(
     reach: SessionReach,
     dial: &[&str],
@@ -526,11 +538,7 @@ pub fn mapped_keys_the_plan_does_not_read<E: EngineBuild>(
         )
     };
     let unstated = format!("{:?}", plan("{}"));
-    let mode_off_its_default = if dial_role::<E>(None) == WhatAmI::Client {
-        r#"{ "mode": "peer" }"#
-    } else {
-        r#"{ "mode": "client" }"#
-    };
+    let judged_as_client = dial_role::<E>(None) == WhatAmI::Client;
     HONOURED_KEY_PROBES
         .iter()
         .filter(|(key, _)| session_key_state::<E>(key, reach).is_none())
@@ -544,8 +552,13 @@ pub fn mapped_keys_the_plan_does_not_read<E: EngineBuild>(
                     let alone = plan(setting);
                     alone.is_ok() && format!("{:?}", plan(stated)) == format!("{alone:?}")
                 }
-                None if *key == "mode" => format!("{:?}", plan(mode_off_its_default)) == unstated,
-                None => format!("{:?}", plan(probe)) == unstated,
+                None => {
+                    let probe = PROBES_OFF_THE_CLIENTS_DEFAULT
+                        .iter()
+                        .find(|(off, _)| judged_as_client && off == key)
+                        .map_or(*probe, |(_, off)| *off);
+                    format!("{:?}", plan(probe)) == unstated
+                }
             }
         })
         .map(|(key, _)| *key)
@@ -3245,22 +3258,22 @@ mod tests {
     }
 
     /// An engine without the peer role dials a document that names no mode as a client, as an ABI
-    /// opens it, so the keys it acts on are judged in that role: `connect/endpoints` reaches its
-    /// plan there, as it does for an engine with every role (the CONTROL). Turned red by a judge
-    /// that opens such a document in zenoh's default role, the peer's, which the engine refuses
-    /// whatever else the document states (`mapped_keys_the_plan_does_not_read`).
+    /// opens it, so the keys it acts on are judged in that role, dialling the endpoint its store
+    /// states: `connect/endpoints` reaches its plan there, and so do `mode` and
+    /// `connect/exit_on_failure`, driven off the client's own default, as each does for an engine
+    /// with every role (the CONTROL). Turned red by a judge that opens such a document in zenoh's
+    /// default role, the peer's, which the engine refuses whatever else the document states, by one
+    /// that dials nothing, which a client refuses alike, or by one that drives a key to the
+    /// client's own default (`mapped_keys_the_plan_does_not_read`).
     #[test]
     fn an_engine_without_the_peer_role_is_judged_in_the_role_it_dials_as() {
-        assert!(
-            !mapped_keys_the_plan_does_not_read::<Everything>(SessionReach::default(), &[])
-                .contains(&"connect/endpoints"),
-            "CONTROL: an engine with every role"
-        );
-        assert!(
-            !mapped_keys_the_plan_does_not_read::<NoPeer>(SessionReach::default(), &[DIAL])
-                .contains(&"connect/endpoints"),
-            "an engine without the peer role"
-        );
+        let every_role =
+            mapped_keys_the_plan_does_not_read::<Everything>(SessionReach::default(), &[]);
+        let client = mapped_keys_the_plan_does_not_read::<NoPeer>(SessionReach::default(), &[DIAL]);
+        for key in ["connect/endpoints", "mode", "connect/exit_on_failure"] {
+            assert!(!every_role.contains(&key), "CONTROL: {key}");
+            assert!(!client.contains(&key), "{key}");
+        }
     }
 
     /// The certificate material's keys are `Inert` for an engine with neither a `tls/` nor a
