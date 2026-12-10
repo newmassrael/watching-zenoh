@@ -65,7 +65,7 @@ impl LentCache {
         overflow: Overflow,
         span: NonNull<[u8]>,
     ) -> Option<Self> {
-        let laid = (span.cast::<u8>().as_ptr() as usize) % chunks::SPAN_ALIGN == 0;
+        let laid = (span.cast::<u8>().as_ptr() as usize).is_multiple_of(chunks::SPAN_ALIGN);
         if !laid || span.len() < chunks::span_bytes(2)? {
             return None;
         }

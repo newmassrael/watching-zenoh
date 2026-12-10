@@ -104,7 +104,7 @@ pub type EntityId = u32;
 /// there: a space that wrapped would hand out an id a live declaration may still
 /// hold, where upstream's counter wraps (`zenoh/src/net/runtime/mod.rs` @
 /// `self.next_id.fetch_add(1, Ordering::SeqCst)`). It is a plain step so that a
-/// counter of any atomic type can take it as a `fetch_update`, and a counter
+/// counter of any atomic type can take it as a `try_update`, and a counter
 /// under a lock can apply it directly; [`u32_id_taken`] reads the result.
 pub const fn next_u32_id(held: u64) -> Option<u64> {
     if held <= u32::MAX as u64 {
@@ -115,7 +115,7 @@ pub const fn next_u32_id(held: u64) -> Option<u64> {
     }
 }
 
-/// The id a `fetch_update` of a `u32` id space's counter by [`next_u32_id`]
+/// The id a `try_update` of a `u32` id space's counter by [`next_u32_id`]
 /// took, or `None` when the space was spent and the counter did not move.
 pub fn u32_id_taken(update: Result<u64, u64>) -> Option<u32> {
     update.ok().and_then(|held| u32::try_from(held).ok())

@@ -614,7 +614,6 @@ critical-section = "1"
 # (M3+/M7/Mxx/RISC-V IMAC/AP); on those, the polyfill crate compiles
 # but its types are never instantiated.
 portable-atomic = { version = "1", default-features = false, features = ["fallback", "critical-section"], optional = true }
-portable-atomic-util = { version = "0.2", default-features = false, optional = true }
 # R311av — Runtime / TimeSource trait surface. Optional + alloc-gated
 # so the no-alloc sync-only build path stays trait-skeleton-free.
 # `wz-runtime-core/alloc` is required because RuntimeError under
@@ -646,6 +645,11 @@ wz-host-sync = { path = "../wz-host-sync", optional = true }
 # generated unit names it through the forge runtime alone (`sce_forge_runtime::portable`), so
 # every crate that includes a pool depends on that runtime. No allocator and no default features.
 sce-forge-runtime = { path = "../../vendor/sce/backends/rust/forge-runtime", default-features = false }
+
+# The reference count of the heap forms on a core without compare-and-swap (`atomic::Arc`, pulled
+# by `alloc`): a core that has it counts with `alloc::sync::Arc`, so no other target names it.
+[target.'cfg(not(target_has_atomic = "ptr"))'.dependencies]
+portable-atomic-util = { version = "0.2", default-features = false, optional = true }
 
 # The profile's lock on a host (`sync::Mutex`): the host's, over its own calls, which a POSIX or
 # Windows target has whatever the features; an image's is its critical section.

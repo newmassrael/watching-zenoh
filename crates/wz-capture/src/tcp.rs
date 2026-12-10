@@ -1474,14 +1474,12 @@ fn fingerprint(seg: &Segment<'_>) -> u64 {
         | u64::from(seg.tcp.ack.is_some()) << 3;
     let header = flags | u64::from(seg.tcp.window) << 8 | u64::from(seg.tcp.ack.unwrap_or(0)) << 32;
     let mut h = mix(K, header);
-    let mut words = seg.payload.chunks_exact(8);
-    for word in &mut words {
-        let mut w = [0u8; 8];
-        w.copy_from_slice(word);
-        h = mix(h, u64::from_le_bytes(w));
+    let (words, rest) = seg.payload.as_chunks::<8>();
+    for word in words {
+        h = mix(h, u64::from_le_bytes(*word));
     }
     let mut tail = [0u8; 8];
-    tail[..words.remainder().len()].copy_from_slice(words.remainder());
+    tail[..rest.len()].copy_from_slice(rest);
     mix(h, u64::from_le_bytes(tail))
 }
 

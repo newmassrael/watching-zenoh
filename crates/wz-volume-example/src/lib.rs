@@ -191,7 +191,7 @@ fn key_from_stem(stem: &str) -> Option<Option<String>> {
         'r' if chars.next().is_none() => Some(None),
         'k' => {
             let hex: Vec<char> = chars.collect();
-            if hex.len() % 2 != 0 {
+            if !hex.len().is_multiple_of(2) {
                 return None;
             }
             let mut bytes = Vec::with_capacity(hex.len() / 2);

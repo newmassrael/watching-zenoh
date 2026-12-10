@@ -291,7 +291,7 @@ impl Holders {
                 return Ok(false);
             }
             self.0
-                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |held| {
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |held| {
                     held.checked_add(1)
                 })
                 .map(|_| true)
