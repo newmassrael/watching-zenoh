@@ -5193,15 +5193,13 @@ def _make_all(ctx: Ctx, wanted: list[tuple[str, str | None]], jobs: int | None =
     (`wz_jobs.jobs` unless given), each starting from this process's tree and caches and taking
     the next one in turn, as many as the tool's budget has room for (`_WORKER_MB` each), at least
     one. What a worker that dies held is made here; what is made is the same for any `jobs`."""
-    if jobs is None:
-        jobs = wz_jobs.jobs() if len(wanted) >= _POOL_FLOOR else 1
-    jobs = min(jobs, len(wanted) - 1)
+    pooled = len(wanted) >= _POOL_FLOOR if jobs is None else jobs > 1
+    jobs = min(wz_jobs.jobs() if jobs is None else jobs, len(wanted) - 1)
     # The workers share this tool's budget (`tool_memory.hold`): as many as it has room for. A pool
-    # the room cuts to one is still a pool: its one worker at a time keeps what the analyses leave
-    # behind out of this process, which makes only the first (`_RETIRE_MB`).
-    asked = jobs
+    # of one, on one core or in little room, is still a pool: its one worker at a time keeps what
+    # the analyses leave behind out of this process, which makes only the first (`_RETIRE_MB`).
     jobs = min(jobs, tool_memory.pool_size(jobs, _WORKER_MB))
-    if asked < 2 or "fork" not in multiprocessing.get_all_start_methods():
+    if not pooled or jobs < 1 or "fork" not in multiprocessing.get_all_start_methods():
         started = time.monotonic()
         made = [_timed(ctx, lane, part, 0)[0] for lane, part in wanted]
         _spent_making(len(wanted), started)
