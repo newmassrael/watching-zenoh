@@ -219,3 +219,10 @@ steps do not write.
   word's milliseconds and their conversion back (`SessionDue::due_ms`, `due_us`). Its inputs are
   millisecond counts (the replay's turns, the gets' deadlines and the periodic jobs, each times
   1000), so it moves with R1b's microsecond bounds and not before them.
+- **S1-4b on the branch, after R1b's first part.** The word holds microseconds from the session's
+  epoch (`Timing::quiet_due_us`, `CoopTime::us_at`), and `SessionDue::due_us` reads it back
+  with no conversion; `due_word::hold_own` takes the holder's unit. A due past the word's bits
+  (some nine years from the epoch) is held as one being read, so each wait ends at once and no
+  due is missed. Test: `tests::listen::the_sessions_own_due_reads_back_to_the_microsecond`.
+  On main it is red: a periodic job's due, off a millisecond of the epoch, read back 700 us early
+  (49300 against 50000).

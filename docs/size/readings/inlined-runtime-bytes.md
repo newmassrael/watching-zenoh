@@ -157,5 +157,5 @@ the program (`StepReport::next_due_ms`, the driven wait) converts once on the wa
 `div_ceil(1000)` of `Timing::dues` are gone. Its red test is
 `tests::get::a_reads_wait_ends_at_a_gets_deadline_to_the_microsecond`: a read 300 us off a
 millisecond waited `51000` us for a get due in `50700` (form `query,queryable`). R1b's
-second part is still to do: the session's own due word (`SessionDue`, milliseconds, in
-`wz-session-core`'s `due_word`), S1-4b.
+second part, the session's own due word in microseconds, is S1-4b
+(section 7.1 of `docs/size/steps/s1-link-life-owner.md`), on the branch too: R1 is whole there.
