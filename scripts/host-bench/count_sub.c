@@ -9,9 +9,17 @@
 // It uses only the zenoh-pico C API the upstream examples use, so the SAME source is built once against
 // zenoh-pico and once against libwz_capi_pico (scripts/pico-compare.sh nodrop).
 //
-//   count_sub -m peer -l ENDPOINT [-k KEY] [-L SECONDS] [-a START|- -t SECONDS -g MS]
+//   count_sub -m peer -l ENDPOINT [-k KEY] [-L SECONDS] [-N COUNT] [-a START|- -t SECONDS -g MS [-D COUNT]]
 //
-// It says it is ready once its subscriber is declared (bench_window.h, the start on readiness): its listener is
+// -N COUNT is how many subscribers it declares on KEY before it says it is ready (1); with 0 it declares none,
+// a peer that tells the other session nothing, for a cell that measures the open alone (pico-compare.sh
+// opprofile). -D COUNT, with -a, makes it the peer of a cell that measures the declarations a session is told: at
+// START it declares COUNT subscribers on KEY, each undeclared as soon as it is declared, and then one on KEY/done
+// that it keeps. Each is one Declare on the link, in the order made, so a session that has read the last one has
+// read every one before it; KEY is declared as a key expression before it says it is ready, so each subscriber
+// names its key by that declaration's id and adds no key expression declaration of its own.
+//
+// It says it is ready once its subscribers are declared (bench_window.h, the start on readiness): its listener is
 // bound by then, so a script starts the publisher that dials it on that line and on no lead of time. On a
 // multicast group it says a second line once it heard a member, the publisher:
 //
@@ -56,6 +64,34 @@ static void on_sample(z_loaned_sample_t *sample, void *context) {
 
 static void drop_context(void *context) { (void)context; }
 
+// The burst of -D (see the header): 0, or -1 with the reason printed when the library refused a declaration.
+static int declare_burst(const z_loaned_session_t *session, const z_loaned_keyexpr_t *declared,
+                         const z_loaned_keyexpr_t *last, unsigned long count, z_owned_subscriber_t *kept) {
+    for (unsigned long i = 0; i < count; i++) {
+        z_owned_closure_sample_t callback;
+        z_closure(&callback, on_sample, drop_context, NULL);
+        z_owned_subscriber_t sub;
+        z_result_t rc = z_declare_subscriber(session, &sub, declared, z_move(callback), NULL);
+        if (rc < 0) {
+            printf("count_sub: unable to declare subscriber %lu of the burst (%d)\n", i, (int)rc);
+            return -1;
+        }
+        rc = z_undeclare_subscriber(z_move(sub));
+        if (rc < 0) {
+            printf("count_sub: unable to undeclare subscriber %lu of the burst (%d)\n", i, (int)rc);
+            return -1;
+        }
+    }
+    z_owned_closure_sample_t callback;
+    z_closure(&callback, on_sample, drop_context, NULL);
+    const z_result_t rc = z_declare_subscriber(session, kept, last, z_move(callback), NULL);
+    if (rc < 0) {
+        printf("count_sub: unable to declare the subscriber that ends the burst (%d)\n", (int)rc);
+        return -1;
+    }
+    return 0;
+}
+
 // On a group, waits for a member heard, the publisher, and says so; or, should the input give a line first (the
 // publisher ended unheard), stops waiting and leaves that line for the end. The script bounds the wait: it stops
 // a run whose publisher it did not start.
@@ -72,6 +108,13 @@ static void await_member(const z_loaned_session_t *session, uint64_t begin_ns) {
     }
 }
 
+static int usage(void) {
+    fprintf(stderr,
+            "usage: count_sub -m peer -l ENDPOINT [-k KEY] [-L SECONDS] [-N COUNT] "
+            "[-a START|- -t SECONDS -g MS [-D COUNT]]\n");
+    return 2;
+}
+
 int main(int argc, char **argv) {
     const uint64_t begin_ns = bench_now_ns();
     const char *keyexpr = "thr";
@@ -81,11 +124,13 @@ int main(int argc, char **argv) {
     int start_on_input = 0;
     unsigned window_s = 0;
     unsigned guard_ms = 0;
+    unsigned long subscribers = 1;
+    unsigned long burst = 0;
 
     z_owned_config_t config;
     z_config_default(&config);
     int opt;
-    while ((opt = getopt(argc, argv, "k:l:m:L:a:t:g:")) != -1) {
+    while ((opt = getopt(argc, argv, "k:l:m:L:a:t:g:N:D:")) != -1) {
         switch (opt) {
             case 'k':
                 keyexpr = optarg;
@@ -117,11 +162,17 @@ int main(int argc, char **argv) {
             case 'g':
                 guard_ms = (unsigned)strtoul(optarg, NULL, 10);
                 break;
+            case 'N':
+                subscribers = strtoul(optarg, NULL, 10);
+                break;
+            case 'D':
+                burst = strtoul(optarg, NULL, 10);
+                break;
             default:
-                fprintf(stderr, "usage: count_sub -m peer -l ENDPOINT [-k KEY] [-L SECONDS] [-a START|- -t SECONDS -g MS]\n");
-                return 2;
+                return usage();
         }
     }
+    if (burst != 0 && start_ns == 0 && !start_on_input) return usage();
 
     atomic_store_explicit(&received, 0, memory_order_relaxed);
     z_owned_session_t s;
@@ -134,11 +185,30 @@ int main(int argc, char **argv) {
         printf("count_sub: %s is not a key expression\n", keyexpr);
         return 1;
     }
-    z_owned_closure_sample_t callback;
-    z_closure(&callback, on_sample, drop_context, NULL);
-    if (z_declare_background_subscriber(z_loan(s), z_loan(ke), z_move(callback), NULL) < 0) {
-        printf("count_sub: unable to declare the subscriber\n");
-        return 1;
+    for (unsigned long i = 0; i < subscribers; i++) {
+        z_owned_closure_sample_t callback;
+        z_closure(&callback, on_sample, drop_context, NULL);
+        if (z_declare_background_subscriber(z_loan(s), z_loan(ke), z_move(callback), NULL) < 0) {
+            printf("count_sub: unable to declare the subscriber\n");
+            return 1;
+        }
+    }
+    z_owned_keyexpr_t declared;
+    z_internal_keyexpr_null(&declared);
+    z_owned_subscriber_t kept;
+    z_internal_subscriber_null(&kept);
+    char last[256];
+    z_view_keyexpr_t last_ke;
+    if (burst != 0) {
+        if (z_declare_keyexpr(z_loan(s), &declared, z_loan(ke)) < 0) {
+            printf("count_sub: unable to declare %s as a key expression\n", keyexpr);
+            return 1;
+        }
+        if (snprintf(last, sizeof last, "%s/done", keyexpr) >= (int)sizeof last ||
+            z_view_keyexpr_from_str(&last_ke, last) < 0) {
+            printf("count_sub: %s/done is not a key expression of at most %zu bytes\n", keyexpr, sizeof last - 1);
+            return 1;
+        }
     }
     bench_say_ready("count_sub", begin_ns);
     if (on_group) await_member(z_loan(s), begin_ns);
@@ -163,6 +233,10 @@ int main(int argc, char **argv) {
         bench_sleep_until_ns(open_ns);
         before = atomic_load_explicit(&received, memory_order_relaxed);
         bench_window_open();
+        if (burst != 0) {
+            bench_sleep_until_ns(start_ns);
+            if (declare_burst(z_loan(s), z_loan(declared), z_loan(last_ke), burst, &kept) < 0) return 1;
+        }
         bench_sleep_until_ns(close_ns);
         bench_window_close();
         in_window = atomic_load_explicit(&received, memory_order_relaxed) - before;
@@ -172,8 +246,13 @@ int main(int argc, char **argv) {
     // that may fall on either side of it.
     // The input is asked for its end line only once the window has closed, so the window holds no call of it.
     int window = start_ns != 0 ? 0 : 2;
+    int burst_due = burst != 0;
     for (uint64_t now = bench_now_ns();; now = bench_now_ns()) {
         if (window == 2 && bench_end_line_due()) break;
+        if (window == 1 && burst_due && now >= start_ns) {
+            burst_due = 0;
+            if (declare_burst(z_loan(s), z_loan(declared), z_loan(last_ke), burst, &kept) < 0) return 1;
+        }
         if (window == 0 && now >= open_ns) {
             before = atomic_load_explicit(&received, memory_order_relaxed);
             bench_window_open();
@@ -194,6 +273,10 @@ int main(int argc, char **argv) {
     if (start_ns != 0) printf(" in_window=%lu", in_window);
     printf("\n");
     fflush(stdout);
+    if (burst != 0) {
+        z_drop(z_move(kept));
+        z_drop(z_move(declared));
+    }
     z_drop(z_move(s));
     return 0;
 }

@@ -1080,7 +1080,9 @@ pub(crate) use shape_defaults;
 
 /// The defaults [`z_get_options_default`] writes: a get's shape at pico's defaults, the moved
 /// fields null.
-static GET_DEFAULTS: Defaults = Defaults::of::<z_get_options_t>(&shape_defaults!(z_get_options_t));
+static GET_DEFAULTS: Defaults = Defaults::of::<z_get_options_t>(crate::option_defaults::image!(
+    &shape_defaults!(z_get_options_t)
+));
 
 /// Fill default get options (pico `z_get_options_default`,
 /// `src/api/api.c:1723-1741`).

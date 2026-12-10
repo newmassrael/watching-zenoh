@@ -78,6 +78,7 @@ use crate::session_drive::{CloseTurn, LinkProto, PostedRead};
 use crate::udp_link::{ends_fit, SERVICE_WAIT_MS};
 use wz_session_core::handshake_sieve::HandshakeSieve;
 use wz_session_core::transport_refusal::LinkOpenError;
+use wz_session_core::tx_ring::Clear;
 // The traits the docs name: a flow answers them through the link body it is a variant of.
 #[cfg(doc)]
 use crate::session_drive::SessionDatagramLink;
@@ -2697,6 +2698,20 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     fn room_for(&self, lend: bool) -> (RoomAnswer, Option<TxLent>) {
         let free = RoomAnswer::at_once(LinkRoom::Free);
         let tx = self.tx.hold();
+        // One take of the ring answers whether it owes the stream and lends, where the framing owes
+        // nothing of its own: the walk of what is owed has nothing to write then.
+        if lend
+            && !self.framing.owes_control()
+            && !self.framing.control_begun()
+            && !self.unwritable()
+        {
+            match tx.region().lend_clear(usize::MAX, self.headroom()) {
+                Clear::Granted(lent) => return (free, Some(lent)),
+                // Held by the frames the session holds lent, as below.
+                Clear::Full => return (free, None),
+                Clear::Owed => {}
+            }
+        }
         self.write_owed(&tx);
         if self.unwritable() {
             return (free, None);
@@ -2888,14 +2903,50 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             ring.abort(slot);
             return LinkSendOutcome::Sent;
         }
-        let sealed = ring.publish(slot, start, len, lane_mark(priority), |bytes, at, end| {
-            self.seal(bytes, at, end)
-        });
-        // A reservation refused here is let go, and may have led the ring: what was published
-        // behind it leads now, and is written with the rest.
-        self.write_owed(&tx);
-        if sealed.is_none() {
+        // A frame that leads is written from where it was sealed, the walk of what is owed
+        // (`Self::write_owed`) left for what it does not settle: a unit of the framing's own the
+        // stream took part of, which goes first, or what is still owed once the frame is written.
+        let mut failed = None;
+        let mut begun = false;
+        let through = ring.publish(
+            slot,
+            start,
+            len,
+            lane_mark(priority),
+            |bytes, at, end| self.seal(bytes, at, end),
+            |rest| {
+                if self.framing.control_begun() {
+                    begun = true;
+                    return 0;
+                }
+                if !self.may_write() {
+                    return 0;
+                }
+                #[cfg(feature = "quic")]
+                let written = self.socket.write_lane(rest, priority);
+                #[cfg(not(feature = "quic"))]
+                let written = self.socket.write(rest);
+                written.unwrap_or_else(|e| {
+                    failed = Some(e);
+                    0
+                })
+            },
+        );
+        if let Some(e) = failed {
+            self.fail(&tx, e);
+            return LinkSendOutcome::Dropped(LinkDropCause::WriterGone);
+        }
+        let Some(through) = through else {
+            // A reservation refused here is let go, and may have led the ring: what was published
+            // behind it leads now, and is written with the rest.
+            self.write_owed(&tx);
             return LinkSendOutcome::Dropped(LinkDropCause::Oversize);
+        };
+        // A stream that took part of the frame, or none, has no room now: the rest is written by
+        // the next step that finds it room, as the walk leaves it.
+        let short = through.taken.is_some_and(|taken| taken < through.published);
+        if begun || (!short && (through.owes || self.framing.owes_control())) {
+            self.write_owed(&tx);
         }
         if self.unwritable() {
             LinkSendOutcome::Dropped(LinkDropCause::WriterGone)

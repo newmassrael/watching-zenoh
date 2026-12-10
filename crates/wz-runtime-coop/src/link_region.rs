@@ -29,7 +29,7 @@ use wz_session_core::byte_cells::{ByteBuf, CellFlag, CountedBuf};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use wz_session_core::link::SESSION_TX_SLOTS;
 use wz_session_core::link::{TxLent, TxSlot, TxSlotGrant};
-use wz_session_core::tx_ring::{Reservation, TxRing};
+use wz_session_core::tx_ring::{Clear, Reservation, Through, TxRing};
 
 /// Where a region's bytes lie and who gives them back.
 enum RegionBytes<F: CellFlag> {
@@ -162,15 +162,36 @@ impl<F: CellFlag> TxRegion<F> {
             return None;
         }
         let reserved = self.ring.reserve(room)?;
-        let base = self.ring.start(&reserved);
-        Some(TxLent {
+        Some(self.lent_of(&reserved, headroom))
+    }
+
+    /// [`Self::lend`] where the ring owes its link nothing, asked under one take of its hold
+    /// ([`TxRing::reserve_clear`]): [`Clear::Owed`], nothing lent, where it owes a published frame,
+    /// and [`Clear::Full`] where it owes none and lends none. A link that writes what it owes
+    /// before it lends walks what it owes only where it owes.
+    #[inline(never)]
+    pub fn lend_clear(&self, want: usize, headroom: usize) -> Clear<TxLent> {
+        let room = min(headroom.saturating_add(want), self.record_len);
+        // A frame that would hold no byte past its headroom is lent nothing; asked for none, the
+        // ring still answers whether it owes.
+        let ask = if room <= headroom { 0 } else { room };
+        match self.ring.reserve_clear(ask) {
+            Clear::Owed => Clear::Owed,
+            Clear::Full => Clear::Full,
+            Clear::Granted(reserved) => Clear::Granted(self.lent_of(&reserved, headroom)),
+        }
+    }
+
+    /// What the session is lent for `reserved`, behind `headroom` bytes.
+    fn lent_of(&self, reserved: &Reservation, headroom: usize) -> TxLent {
+        TxLent {
             grant: TxSlotGrant {
                 slot: slot_name(reserved.index()),
                 headroom,
             },
-            base,
+            base: self.ring.start(reserved),
             len: reserved.room(),
-        })
+        }
     }
 
     /// The reservation lent as `slot`, where it is lent still.
@@ -205,8 +226,9 @@ impl<F: CellFlag> TxRegion<F> {
     /// end, writes what goes in front of the frame into the headroom, may change the frame's
     /// bytes, and answers where the bytes to write lie
     /// ([`crate::stream_link::StreamFraming::seal`]). The record is marked `mark` for the link's
-    /// writer. The bytes published; `None`, the reservation let go, where the frame is not inside
-    /// it or `seal` refuses it.
+    /// writer, and where it leads, handed to `write` at once, which answers the bytes it took
+    /// ([`TxRing::hand_through`]). What became of it; `None`, the reservation let go, where
+    /// the frame is not inside it or `seal` refuses it.
     pub fn publish(
         &self,
         slot: TxSlot,
@@ -214,21 +236,24 @@ impl<F: CellFlag> TxRegion<F> {
         len: usize,
         mark: u8,
         seal: impl FnOnce(&mut [u8], usize, usize) -> Option<(usize, usize)>,
-    ) -> Option<usize> {
-        let mut lent = self.lent(slot)?;
-        let bytes = self.ring.bytes_mut(&mut lent);
-        let capacity = bytes.len();
-        let sealed = start
-            .checked_add(len)
-            .filter(|&end| end <= capacity)
-            .and_then(|end| seal(bytes, start, end))
-            .filter(|&(from, to)| from < to && to <= capacity);
-        match sealed {
-            Some((from, to)) => Some(self.ring.publish_marked(lent, from, to, mark)),
-            None => {
-                self.ring.abort(lent);
-                None
-            }
+        write: impl FnOnce(&[u8]) -> usize,
+    ) -> Option<Through> {
+        let index = usize::try_from(slot.0).ok()?;
+        // SAFETY: as `Self::lent`'s: the session hands the name back once, to this call.
+        unsafe {
+            self.ring.hand_through(
+                index,
+                mark,
+                |bytes| {
+                    let capacity = bytes.len();
+                    start
+                        .checked_add(len)
+                        .filter(|&end| end <= capacity)
+                        .and_then(|end| seal(bytes, start, end))
+                        .filter(|&(from, to)| from < to && to <= capacity)
+                },
+                write,
+            )
         }
     }
 
@@ -703,13 +728,25 @@ mod tests {
             bytes[at - 1] = b'>';
             Some((at - 1, end))
         };
-        assert_eq!(region.publish(meanwhile.grant.slot, 2, 2, 0, head), Some(3));
+        let published = |through: Option<Through>| through.map(|through| through.published);
+        assert_eq!(
+            published(region.publish(meanwhile.grant.slot, 2, 2, 0, head, |_| 0)),
+            Some(3)
+        );
         assert!(
             !region.owes(),
             "a frame behind the open batch is not owed until it leads"
         );
         assert_eq!(written(&region), None, "behind the open batch");
-        assert_eq!(region.publish(open.grant.slot, 2, 4, 7, head), Some(5));
+        assert_eq!(
+            region.publish(open.grant.slot, 2, 4, 7, head, |_| 0),
+            Some(Through {
+                published: 5,
+                taken: Some(0),
+                owes: true
+            }),
+            "it leads, and the write that took none leaves it first"
+        );
         assert!(region.owes());
         assert_eq!(region.first_mark(), Some(7));
         assert_eq!(written(&region).as_deref(), Some(&b">open"[..]));
@@ -725,13 +762,20 @@ mod tests {
         let region = TxRegion::slotted(buffers.claim().expect("a buffer"), 16);
         let lent = region.lend(16, 0).expect("the whole ring");
         assert_eq!(
-            region.publish(lent.grant.slot, 0, 4, 0, |_, _, _| None),
+            region.publish(lent.grant.slot, 0, 4, 0, |_, _, _| None, |_| 0),
             None
         );
         assert!(!region.owes() && region.has_room(), "its bytes are back");
         let lent = region.lend(16, 0).expect("the whole ring");
         assert_eq!(
-            region.publish(lent.grant.slot, 4, 16, 0, |_, at, end| Some((at, end))),
+            region.publish(
+                lent.grant.slot,
+                4,
+                16,
+                0,
+                |_, at, end| Some((at, end)),
+                |_| 0
+            ),
             None
         );
         assert!(region.has_room(), "a frame past its memory is let go");

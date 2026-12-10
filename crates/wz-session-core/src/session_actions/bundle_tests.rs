@@ -11741,3 +11741,219 @@ mod handshake_axes {
         assert_eq!(after.is_qos(), actions.negotiated_qos());
     }
 }
+
+/// A frame sent whole through one call of a link's lender (`LinkLend`'s `send_whole`): written in
+/// the slot its link lends with its room and handed over in the same call, nothing recorded.
+#[cfg(all(
+    feature = "codec-push",
+    feature = "codec-frame",
+    feature = "storage-profile",
+    wz_whole_frames
+))]
+mod sent_whole_lend {
+    use alloc::sync::Arc;
+    use alloc::vec::Vec;
+    use core::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Mutex;
+
+    use sce_forge_runtime::codec::CodecError;
+
+    use super::PlainRuntime;
+    use crate::link::{
+        BoxedLinkDriver, LinkRoom, LinkSendOutcome, RoomAnswer, RoomWait, TxSlot, TxSlotGrant,
+    };
+    use crate::qos::Priority;
+    use crate::reliability::Reliability;
+    use crate::send_place::{BatchLend, WholeFrame};
+    use crate::session_init_params::TxQueueConf;
+    use crate::transport_tx::{GroupTx, GroupTxLimits, LinkLend, LinkWire};
+    use crate::tx_deadline::PushDeadline;
+
+    /// A link with room whose one slot of `width` bytes it lends with its room where `lends` is
+    /// set, keeping each frame sent from it.
+    struct Lender {
+        lends: bool,
+        slot: Mutex<Vec<u8>>,
+        acquired: AtomicUsize,
+        aborted: AtomicUsize,
+        from_slot: Mutex<Vec<Vec<u8>>>,
+    }
+
+    impl Lender {
+        fn new(width: usize, lends: bool) -> Arc<Self> {
+            Arc::new(Self {
+                lends,
+                slot: Mutex::new(alloc::vec![0; width]),
+                acquired: AtomicUsize::new(0),
+                aborted: AtomicUsize::new(0),
+                from_slot: Mutex::new(Vec::new()),
+            })
+        }
+
+        fn sent(&self) -> Vec<Vec<u8>> {
+            self.from_slot.lock().expect("the sends").clone()
+        }
+    }
+
+    impl BoxedLinkDriver for Lender {
+        fn send_blocking(&self, _bytes: &[u8], _reliability: Reliability) -> LinkSendOutcome {
+            LinkSendOutcome::Sent
+        }
+
+        fn open_blocking(&self) {}
+
+        fn close_blocking(&self) {}
+
+        fn wait_for_room_lent(
+            &self,
+            _class: Reliability,
+            _priority: Priority,
+            _wait: RoomWait,
+        ) -> (RoomAnswer, Option<crate::link::TxLent>) {
+            let lent = self.lends.then(|| {
+                self.acquired.fetch_add(1, Ordering::SeqCst);
+                TxSlotGrant {
+                    slot: TxSlot(0),
+                    headroom: 0,
+                }
+            });
+            let lent = lent.and_then(|grant| crate::link::TxLent::of(self, grant));
+            (RoomAnswer::at_once(LinkRoom::Free), lent)
+        }
+
+        fn tx_slot_acquire(&self, _want: usize, _priority: Priority) -> Option<TxSlotGrant> {
+            None
+        }
+
+        fn tx_slot_storage(&self, _slot: TxSlot) -> (*mut u8, usize) {
+            let mut slot = self.slot.lock().expect("the slot");
+            (slot.as_mut_ptr(), slot.len())
+        }
+
+        fn tx_slot_send(
+            &self,
+            _slot: TxSlot,
+            start: usize,
+            len: usize,
+            _reliability: Reliability,
+            _priority: Priority,
+        ) -> LinkSendOutcome {
+            let written = self.slot.lock().expect("the slot")[start..start + len].to_vec();
+            self.from_slot.lock().expect("the sends").push(written);
+            LinkSendOutcome::Sent
+        }
+
+        fn tx_slot_abort(&self, _slot: TxSlot) {
+            self.aborted.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    /// The send queue's waits as the defaults state them.
+    fn tx_queue() -> TxQueueConf {
+        TxQueueConf::of_snapshot(
+            &crate::policy::SessionPolicy::defaults(),
+            &crate::limits::SessionLimits::BUILD,
+        )
+    }
+
+    /// A group of 1,024-byte frames over `link`.
+    fn group(link: &Arc<Lender>) -> GroupTx<PlainRuntime> {
+        let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
+        let limits = GroupTxLimits {
+            frame_budget: 1024,
+            sn_mask: crate::sn::mask_from_res(2),
+            max_reassembly_bytes: usize::MAX,
+            qos: false,
+            compresses: false,
+        };
+        GroupTx::new(sink, 7, limits, tx_queue())
+    }
+
+    /// Send a frame whole of up to `want` bytes that `frame` writes: the answer, and the length
+    /// of the bytes `frame` was handed, where it was called.
+    fn send(
+        link: &Arc<Lender>,
+        lend: &mut LinkLend,
+        want: usize,
+        mut frame: impl FnMut(&mut [u8]) -> Result<usize, CodecError>,
+    ) -> (WholeFrame, Option<usize>) {
+        let group = group(link);
+        let route = group.route();
+        let wire = LinkWire::new(&route);
+        let mut deadline = PushDeadline::new(false, &tx_queue());
+        let mut handed = None;
+        let mut write = |room: &mut [u8]| {
+            handed = Some(room.len());
+            frame(room)
+        };
+        let answer = lend.send_whole(
+            &wire,
+            Priority::DEFAULT,
+            true,
+            want,
+            &mut deadline,
+            &mut write,
+        );
+        (answer, handed)
+    }
+
+    /// Four bytes written at the front of what is handed.
+    fn four(room: &mut [u8]) -> Result<usize, CodecError> {
+        room.get_mut(..4)
+            .ok_or(CodecError::BufferOverflow)?
+            .copy_from_slice(&[1, 2, 3, 4]);
+        Ok(4)
+    }
+
+    /// The frame is written in the slot lent with the room, held to what it asks, handed over
+    /// from there and counted as a slot's frame. Turned red by a frame not handed over in the
+    /// call (`emit_on_link` taken out of `LinkWire::send_whole`), bytes not held to the ask
+    /// (`hold_to` taken out), or the count left out.
+    #[test]
+    fn a_frame_sent_whole_leaves_from_the_slot_lent_with_its_room() {
+        let link = Lender::new(64, true);
+        let mut lend = LinkLend::new();
+        let (answer, handed) = send(&link, &mut lend, 8, four);
+        assert_eq!(answer, WholeFrame::Handed { sent: true, len: 4 });
+        assert_eq!(handed, Some(8), "the slot held to the ask");
+        assert_eq!(link.sent(), [alloc::vec![1, 2, 3, 4]]);
+        assert_eq!(link.aborted.load(Ordering::SeqCst), 0);
+        assert_eq!(lend.frame_counts().slot_frames, 1);
+    }
+
+    /// A link that lends nothing with its room has the frame sent through a claim, its room
+    /// answered, nothing written. Turned red by a frame written with no slot, or the room
+    /// answered as asked for nothing.
+    #[test]
+    fn a_frame_sent_whole_with_no_slot_lent_is_claimed() {
+        let link = Lender::new(64, false);
+        let mut lend = LinkLend::new();
+        let (answer, handed) = send(&link, &mut lend, 8, four);
+        assert_eq!(answer, WholeFrame::Claim { room_asked: true });
+        assert_eq!(handed, None);
+        assert!(link.sent().is_empty());
+        assert_eq!(lend.frame_counts().slot_frames, 0);
+    }
+
+    /// A frame past its slot, and one its codec refuses, give the slot back unsent and are not
+    /// counted. Turned red by a slot kept or sent where the frame was not written.
+    #[test]
+    fn a_frame_sent_whole_not_written_gives_its_slot_back() {
+        let link = Lender::new(2, true);
+        let mut lend = LinkLend::new();
+        assert_eq!(send(&link, &mut lend, 8, four).0, WholeFrame::Past);
+        let link_refusing = Lender::new(64, true);
+        assert_eq!(
+            send(&link_refusing, &mut lend, 8, |_| Err(
+                CodecError::InvalidUtf8
+            ))
+            .0,
+            WholeFrame::Refused(CodecError::InvalidUtf8)
+        );
+        for link in [&link, &link_refusing] {
+            assert_eq!(link.aborted.load(Ordering::SeqCst), 1);
+            assert!(link.sent().is_empty());
+        }
+        assert_eq!(lend.frame_counts().slot_frames, 0);
+    }
+}

@@ -832,10 +832,10 @@ const SCOUTING_TIMEOUT_DEFAULT_MS_U32: u32 = if SCOUTING_TIMEOUT_DEFAULT_MS > u3
 /// what it scouts for, by default.
 static SCOUT_DEFAULTS: crate::option_defaults::Defaults = crate::option_defaults::Defaults::of::<
     z_scout_options_t,
->(&[
+>(crate::option_defaults::image!(&[
     crate::option_defaults::preset!(z_scout_options_t, timeout_ms: u32 = SCOUTING_TIMEOUT_DEFAULT_MS_U32),
     crate::option_defaults::preset!(z_scout_options_t, what: z_what_t = SCOUTING_WHAT_DEFAULT as z_what_t),
-]);
+]));
 
 /// Default scout options (pico `z_scout_options_default`) — the same values
 /// pico's config defaults carry, so the options form and the config form agree.

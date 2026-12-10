@@ -6882,6 +6882,9 @@ mod send_lock;
     not(any(feature = "listen", feature = "group", feature = "connectivity"))
 ))]
 mod owed_placement;
+// What a hold's let-go writes, counted through the engine's test seam.
+#[cfg(feature = "std")]
+mod let_go;
 mod plain_put;
 mod program_clock;
 #[cfg(feature = "queryable")]
