@@ -3213,12 +3213,6 @@ pub struct SharedSession {
     /// spent.
     #[cfg(feature = "advanced")]
     next_ticker_id: std::sync::atomic::AtomicU64,
-    /// The listener rows the session holds for its advanced subscribers' sample-miss listeners
-    /// (`wz_capi_port::SessionApi::ext_listeners`), made in a box where they stay. The table grows by blocks:
-    /// `MAX_ADVANCED_SUBSCRIBERS` bounds nothing on this engine's heap, so a fixed table would
-    /// refuse the listeners of a subscriber past it.
-    #[cfg(feature = "advanced")]
-    pub(crate) ext_listeners: Box<wz_session_core::ext_listeners::ExtListenerRows>,
 }
 
 /// R3065 -- the shared-memory reader a session is opened over: a client storage of the node's,
@@ -3805,11 +3799,6 @@ impl SharedSession {
             tickers: StdMutex::new(BTreeMap::new()),
             #[cfg(feature = "advanced")]
             next_ticker_id: std::sync::atomic::AtomicU64::new(1),
-            #[cfg(feature = "advanced")]
-            ext_listeners: wz_session_core::ext_listeners::ExtListenerRows::boxed(
-                true,
-                session_policy.advanced_miss_self_retract(),
-            ),
         })
     }
 
@@ -15574,73 +15563,6 @@ mod send_deferral_tests {
             (0, 1),
             "the group's slot alone"
         );
-    }
-}
-
-#[cfg(all(test, feature = "advanced"))]
-mod ext_listener_tests {
-    use super::*;
-    use core::ffi::c_void;
-    use wz_session_core::ext_listeners::{ExtListener, EXT_LISTENER_ROWS};
-
-    unsafe extern "C" fn ignore(_event: *const c_void, _context: *mut c_void) {}
-
-    fn listener() -> ExtListener {
-        // SAFETY: the function reads neither the event nor the context, and nothing is dropped.
-        unsafe { ExtListener::raw(ignore, core::ptr::null_mut(), None) }
-    }
-
-    /// The session's listener rows grow past the rows of its own place: a listener of one owner
-    /// more than the rows hold is declared in the first row of a block added for it. Turned red by
-    /// a table made fixed, or by a session that answers no table.
-    #[test]
-    fn the_sessions_listener_rows_grow_past_their_own() {
-        let shared = SharedSession::new(
-            TokioTime::new(),
-            [0x11; 16].into(),
-            SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
-        )
-        .expect("test host entropy");
-        let rows = wz_capi_port::SessionApi::ext_listeners(&shared)
-            .expect("an advanced session holds rows");
-        for owner in 0..EXT_LISTENER_ROWS {
-            assert!(rows.insert(owner, listener(), 1).is_ok(), "row {owner}");
-        }
-        let Ok(past) = rows.insert(EXT_LISTENER_ROWS, listener(), 1) else {
-            panic!("the table grows");
-        };
-        assert_eq!(
-            past.index(),
-            EXT_LISTENER_ROWS,
-            "the first row of the first block"
-        );
-    }
-
-    /// The session's listener rows call a miss listener with their lock released only where the
-    /// session's `advanced-miss-self-retract` policy is on and the build counts calls; off, as by
-    /// default, they hold it as zenoh-pico holds its miss handlers. Turned red by rows made
-    /// reentrant by the build alone.
-    #[test]
-    fn the_sessions_listener_rows_are_reentrant_only_under_its_policy() {
-        use wz_session_core::ext_listeners::ExtListenerRows;
-        use wz_session_core::policy::AdvancedMissSelfRetract;
-        for value in [AdvancedMissSelfRetract::Off, AdvancedMissSelfRetract::On] {
-            let mut policy = SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC);
-            if policy.select_advanced_miss_self_retract(value).is_err() {
-                assert_eq!(value, AdvancedMissSelfRetract::On, "every build admits off");
-                continue;
-            }
-            let shared = SharedSession::new(TokioTime::new(), [0x11; 16].into(), policy)
-                .expect("test host entropy");
-            let rows = wz_capi_port::SessionApi::ext_listeners(&shared)
-                .expect("an advanced session holds rows");
-            assert_eq!(
-                rows.is_reentrant(),
-                value == AdvancedMissSelfRetract::On && ExtListenerRows::BUILT_REENTRANT,
-                "{}",
-                value.id()
-            );
-        }
     }
 }
 

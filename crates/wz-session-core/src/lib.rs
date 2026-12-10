@@ -555,11 +555,6 @@ pub mod decl_sink;
 // that hands a program the peers' declarations.
 pub mod decl_watch;
 
-// The listener rows a session holds for an extension (the advanced subscriber's sample-miss
-// listeners), keyed by their owner and walked without reading the event.
-#[cfg(feature = "ext-listeners")]
-pub mod ext_listeners;
-
 // The set of a program's listeners declared on one entity of a C ABI, each removed by the id it
 // was given, called with the set unlocked.
 #[cfg(feature = "listener-sets")]

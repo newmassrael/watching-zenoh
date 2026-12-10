@@ -2463,11 +2463,6 @@ pub struct Session<
     /// its own, which nothing that holds the session's lock takes ([`wz_capi_port::CacheChunks`]).
     #[cfg(feature = "advanced-cache")]
     cache: Mutex<SessionCacheTable>,
-    /// The listener rows the session holds for the advanced subscribers' sample-miss listeners
-    /// (`wz_capi_port::SessionApi::ext_listeners`): the rows of the engine's place alone, as many as the
-    /// subscribers hold listeners, so a declaration past them is refused and none allocates.
-    #[cfg(feature = "advanced")]
-    ext_listeners: wz_session_core::ext_listeners::ExtListenerRows,
     /// The takes of the session's locks on a message's paths, which the tests count.
     #[cfg(test)]
     pub(crate) takes: Takes,
@@ -14859,10 +14854,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let answers_link_interests = core.engine.policy.interest_answer();
         #[cfg(wz_leaders)]
         let sole_reader = !core.engine.policy.concurrent_reads();
-        // A miss listener may be retracted from inside a call where the session's policy says so;
-        // off, the rows are called with their lock held, as zenoh-pico calls its miss handlers.
-        #[cfg(feature = "advanced")]
-        let reentrant_listeners = core.engine.policy.advanced_miss_self_retract();
         #[cfg(any(feature = "query", feature = "queryable"))]
         let reply_keys = core.engine.config.reply_keys;
         #[cfg(feature = "query")]
@@ -15061,12 +15052,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             )));
             #[cfg(not(wz_on_use))]
             addr_of_mut!((*at).arena_bytes).write(arena_bytes);
-            #[cfg(feature = "advanced")]
-            wz_session_core::ext_listeners::ExtListenerRows::write_in(
-                NonNull::new_unchecked(addr_of_mut!((*at).ext_listeners)),
-                false,
-                reentrant_listeners,
-            );
             #[cfg(test)]
             addr_of_mut!((*at).takes).write(Takes::default());
             #[cfg(any(feature = "engine-rows", test))]
@@ -15213,8 +15198,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     arena_bytes: _,
                 #[cfg(feature = "advanced-cache")]
                     cache: _,
-                #[cfg(feature = "advanced")]
-                    ext_listeners: _,
                 #[cfg(test)]
                     takes: _,
                 #[cfg(any(feature = "engine-rows", test))]
@@ -25096,12 +25079,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         Some(self)
     }
 
-    /// The session's [`SessionApi::ext_listeners`].
-    #[cfg(feature = "advanced")]
-    pub(crate) fn ext_listeners(&self) -> Option<&wz_session_core::ext_listeners::ExtListenerRows> {
-        Some(&self.ext_listeners)
-    }
-
     /// The session's [`wz_capi_port::KeyHolds::release_keyexpr`].
     #[inline(never)]
     pub(crate) fn release_keyexpr(&self, row: KeyexprHandle) {
@@ -25936,12 +25913,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(always)]
     fn cache_chunks(&self) -> Option<&dyn wz_capi_port::CacheChunks> {
         Session::cache_chunks(self)
-    }
-
-    #[cfg(feature = "advanced")]
-    #[inline(always)]
-    fn ext_listeners(&self) -> Option<&wz_session_core::ext_listeners::ExtListenerRows> {
-        Session::ext_listeners(self)
     }
 
     #[inline(always)]

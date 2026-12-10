@@ -155,22 +155,9 @@ pub(crate) struct Script {
     stopped: Mutex<Vec<TickerId>>,
     /// The holds of the columns that own the jobs started, by job.
     job_holds: Mutex<Vec<(TickerId, Arc<ScriptColumn>)>>,
-    /// The listener rows of the script's subscribers ([`wz_capi_port::SessionApi::ext_listeners`]).
-    ext: ScriptRows,
     /// How many events were recorded each time the engine's let-goes were joined
     /// ([`wz_capi_port::SessionApi::join_let_gos`]), in order.
     let_gos_joined: Mutex<Vec<usize>>,
-}
-
-/// The script's listener rows, a table that grows on the heap.
-struct ScriptRows(Box<wz_session_core::ext_listeners::ExtListenerRows>);
-
-impl Default for ScriptRows {
-    fn default() -> Self {
-        Self(wz_session_core::ext_listeners::ExtListenerRows::boxed(
-            true, true,
-        ))
-    }
 }
 
 /// A column the script holds: the machine, the lock its walks are made under, its turn, and the
@@ -858,10 +845,6 @@ impl wz_capi_port::SessionApi for Script {
 
     fn has_router_peer(&self) -> bool {
         false
-    }
-
-    fn ext_listeners(&self) -> Option<&wz_session_core::ext_listeners::ExtListenerRows> {
-        Some(&self.ext.0)
     }
 
     fn admit_declared(
@@ -4739,36 +4722,34 @@ fn an_entity_role_names_the_plane_its_refusal_lacks() {
     );
 }
 
-/// A sample-miss listener is a row of the engine's listener rows owned by the subscription's row:
-/// declared there, retracted by its handle, and the rest taken with the subscriber. Turned red by a
-/// listener kept in the subscriber's part (`sample_miss_listener` registering there), or a teardown
-/// that leaves its rows standing (`Rows`' drop).
+/// A sample-miss listener is a row of its subscriber's own table: declared there, told each hole,
+/// retracted by its handle, and the rest let go of with the subscriber. Turned red by a handle
+/// that retracts nothing (`retract_miss`), or a teardown that leaves the listeners standing
+/// (`retract_all` in `Rows::retract`).
 #[test]
-fn a_miss_listener_is_a_row_of_its_subscriptions_listener_rows() {
+fn a_miss_listener_is_a_row_of_its_subscribers_table() {
     let script = Script::new(1);
     let subscriber = EngineSubscriber::declare(
         &engine(&script),
         "demo/data",
-        AdvancedSubscriberOptions::new().with_recovery(RecoveryConfig::new()),
+        AdvancedSubscriberOptions::new(),
         |_| {},
     )
     .expect("the subscriber declares");
-    let owner = super::owner_of(subscriber.rows.subscriber.expect("its row"));
-    let first = subscriber.sample_miss_listener(|_| {});
-    let _second = subscriber.sample_miss_listener(|_| {});
-    assert_eq!(
-        script.ext.0.declared(owner),
-        2,
-        "two rows of the subscription's"
-    );
+    let (one, two) = (Arc::new(()), Arc::new(()));
+    let (in_one, in_two) = (Arc::clone(&one), Arc::clone(&two));
+    let first = subscriber.sample_miss_listener(move |_| {
+        let _ = &in_one;
+    });
+    let _second = subscriber.sample_miss_listener(move |_| {
+        let _ = &in_two;
+    });
+    assert_eq!((Arc::strong_count(&one), Arc::strong_count(&two)), (2, 2));
     drop(first);
-    assert_eq!(script.ext.0.declared(owner), 1, "its handle retracts one");
+    assert_eq!(Arc::strong_count(&one), 1, "its handle retracts one");
+    assert_eq!(Arc::strong_count(&two), 2);
     drop(subscriber);
-    assert_eq!(
-        script.ext.0.declared(owner),
-        0,
-        "the subscriber takes the rest"
-    );
+    assert_eq!(Arc::strong_count(&two), 1, "the subscriber takes the rest");
 }
 
 /// A listener undeclared from inside its own call: the undeclare returns, the call ends, the

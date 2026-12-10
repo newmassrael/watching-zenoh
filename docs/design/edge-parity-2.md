@@ -689,8 +689,10 @@ subscriber, whose owner holds the part. A listener's handle names the part as ze
 state weakly: by the subscription's row, whose generation the engine checks, so its retraction is
 walked to the column of that row (`SessionApi::walk_column`, a new `Entry` that lends the
 listener table) and is nothing once the row is gone, whose teardown retracted every row of the
-table. How a row's calls stand beside its retraction stays the build's switch
-(`ext-listeners-reentrant`) and the session's `advanced-miss-self-retract` policy, unchanged.
+table. A listener retracted from inside its own call is marked, and its call lets it go as it
+returns: that holds in every build, so the switch that chose between that and zenoh-pico's
+deadlock (`ext-listeners-reentrant`, the `advanced-miss-self-retract` capability and policy)
+is deleted with the table (coordinator, 2026-12-10).
 Deleted: the engine's table and its field (`wz-capi-coop`, `wz-capi-core`),
 `SessionApi::ext_listeners`, the owner word, the blocks and the growth, the walk of the whole
 table by owner.

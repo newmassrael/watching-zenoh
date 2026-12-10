@@ -1163,14 +1163,6 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
         None
     }
 
-    /// The listener rows the session holds for an extension's listeners (the advanced subscriber's
-    /// sample-miss listeners), which the session lets go of with itself. `None`, the provided
-    /// answer, from an engine built without them, whose ABI declares no such listener.
-    #[cfg(feature = "ext-listeners")]
-    fn ext_listeners(&self) -> Option<&wz_session_core::ext_listeners::ExtListenerRows> {
-        None
-    }
-
     /// Declare the entity `request` names on its own key, in one body for every kind: the key's
     /// own declaration first, whole or up to its non-wild prefix as the request states (none for
     /// an empty prefix, and the caller's own when its key is that declaration already), then the
