@@ -6288,11 +6288,16 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// How a send of the caller's own on this session asks its link for room
-    /// ([`Self::set_room_ask`]).
+    /// ([`Self::set_room_ask`]). Where the owner named no way, a link that waits is asked to
+    /// wait, and one that cannot ([`SessionRuntime::LINKS_WAIT_FOR_ROOM`]) is asked once.
     #[cfg(feature = "alloc")]
     pub fn room_ask(&self) -> RoomAsk {
         if !crate::runtime_cell::FlagCell::load(&self.room_once, Ordering::Relaxed) {
-            RoomAsk::Waits
+            if R::LINKS_WAIT_FOR_ROOM {
+                RoomAsk::Waits
+            } else {
+                RoomAsk::Tries
+            }
         } else if crate::runtime_cell::FlagCell::load(&self.room_spent, Ordering::Relaxed) {
             RoomAsk::Spent
         } else {

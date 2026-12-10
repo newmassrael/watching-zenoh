@@ -261,6 +261,11 @@ impl<C: ClockSource, D: BoxedLinkDriver + ?Sized + 'static, K: LockKind> Session
             Some(place.driver())
         }
     }
+
+    // A cooperative link answers its room at once: a wait for it under the holds a send is made
+    // under would stop the read that makes it, so the engine that owns the session waits with
+    // nothing held, or keeps what it could not send.
+    const LINKS_WAIT_FOR_ROOM: bool = false;
 }
 
 /// The sink a cooperative session is never handed as a value ([`SessionRuntime::LinkSink`]): every
