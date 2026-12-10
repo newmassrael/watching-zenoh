@@ -147,6 +147,68 @@ impl<S: TransportCloseStorage> Default for TransportCloseIn<S> {
     }
 }
 
+#[allow(dead_code)]
+impl<S: TransportCloseStated> TransportCloseIn<S> {
+    /// How the table scans the chain `extensions` (docs/adr/0180, D4):
+    /// where it ends, its depth, the bits of its entry's carrier that end it and
+    /// the site its entries are shown to a hook at.
+    const LAYOUT_EXTENSIONS_SCAN: &'static ::sce_forge_runtime::codec::ChainScanTable = &::sce_forge_runtime::codec::ChainScanTable::new(
+        TRANSPORT_CLOSE_EXTENSIONS_SITE,
+        ::sce_forge_runtime::codec::ChainTable::new(
+            ::sce_forge_runtime::codec::ChainEnd::Flag,
+            None,
+            ::sce_forge_runtime::codec::Span::range(7, 1),
+            &[],
+            0,
+        ),
+        0,
+    );
+
+    /// The rows of the value's table, one per field in wire order
+    /// (docs/adr/0180, D3).
+    const LAYOUT_ROWS: &'static [::sce_forge_runtime::table::CodecRow] = &[
+        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, header), ::sce_forge_runtime::table::Form::Fixed { bytes: 1, order: ::sce_forge_runtime::table::Order::Big, signed: false, into: Some(<u8 as ::sce_forge_runtime::table::StatedScalar>::SCALAR) }).keeping(0).deriving(&[::sce_forge_runtime::table::Derivation { shift: 7, width: 1, from: ::sce_forge_runtime::table::DerivedFrom::Present(2) }]),
+        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, body), ::sce_forge_runtime::table::Form::Nested { table: <super::close::Close as ::sce_forge_runtime::table::TableType>::TABLE, length: None, inputs: &[] }),
+        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, extensions), ::sce_forge_runtime::table::Form::Chain { scan: Self::LAYOUT_EXTENSIONS_SCAN, admit: None, entry: <super::ext_entry::ExtEntryOwned<S> as ::sce_forge_runtime::table::TableType>::TABLE, held: <S as ::sce_forge_runtime::table::StatesList<TransportCloseExtensionsField>>::LIST }).gated(::sce_forge_runtime::table::Gate::Set(::sce_forge_runtime::table::Bits { from: ::sce_forge_runtime::table::Source::Row(0), shift: 7, mask: 0x1 }), ::sce_forge_runtime::codec::Maybe::<::sce_forge_runtime::codec::Bounded<<S as ::sce_forge_runtime::codec::HoldsList<TransportCloseExtensionsField>>::List<ExtEntryOwned<S>>, { usize::MAX }, 1>>::VALUE_OFFSET),
+    ];
+}
+
+impl<S: TransportCloseStated> ::sce_forge_runtime::__private::Sealed for TransportCloseIn<S> {}
+
+// SAFETY: each row's offset is its field's own (`offset_of!`), the place of
+// each field has the type its row's form writes, which the calls below name,
+// and every field is a row, which the destructure below names; the size and
+// the alignment are the type's own, which `CodecTable::new` and `LAID_OUT`
+// hold the table to.
+unsafe impl<S: TransportCloseStated> ::sce_forge_runtime::table::TableType for TransportCloseIn<S> {
+    const TABLE: &'static ::sce_forge_runtime::table::CodecTable = {
+        ::sce_forge_runtime::table::place_is::<Self, u8>(|v| &v.header);
+        ::sce_forge_runtime::table::place_is::<Self, Close>(|v| &v.body);
+        ::sce_forge_runtime::table::place_is::<Self, ::sce_forge_runtime::codec::Maybe<::sce_forge_runtime::codec::Bounded<<S as ::sce_forge_runtime::codec::HoldsList<TransportCloseExtensionsField>>::List<ExtEntryOwned<S>>, { usize::MAX }, 1>>>(|v| &v.extensions);
+        let _: fn(&Self) = |v| {
+            let Self { header: _, body: _, extensions: _ } = v;
+        };
+        &::sce_forge_runtime::table::CodecTable::new(
+            ::sce_forge_runtime::table::TableKey {
+                document: 0,
+                codec: "transport_close",
+                form: ::sce_forge_runtime::table::TableForm::Owned { profile: <S as ::sce_forge_runtime::table::StatedProfile>::NAME },
+            },
+            ::core::mem::size_of::<Self>(),
+            ::core::mem::align_of::<Self>(),
+            Self::LAYOUT_ROWS,
+        )
+    };
+}
+
+// SAFETY: every place the table writes as lent is a byte string or a text of
+// the profile `S`, here and in each codec the value holds, and `S` takes a
+// frame of `'f` (`LendsFor<'f>`).
+unsafe impl<'f, S: TransportCloseStated + ::sce_forge_runtime::table::LendsFor<'f>> ::sce_forge_runtime::table::TableLayout<'f> for TransportCloseIn<S> {}
+
+
+// `TransportClose` by the size model (docs/adr/0203): printed: owned 1772 B as a table, 236 B printed; view 1760 B as a table, 236 B printed; parts 1748 B as a table, 124 B printed; its owned table is no smaller than its printed body.
+
 /// How the chain `extensions` is read (docs/adr/0136): where it ends, and
 /// how each entry is read, what it carries to the next and the kinds the
 /// gates ask of it, each a part of this type, so the runtime's read of the
@@ -613,6 +675,62 @@ impl TransportCloseWire {
 }
 
 
+#[allow(dead_code)]
+impl<'a> TransportCloseParts<'a> {
+    /// How the table scans the chain `extensions` (docs/adr/0180, D4):
+    /// where it ends, its depth, the bits of its entry's carrier that end it and
+    /// the site its entries are shown to a hook at.
+    const LAYOUT_EXTENSIONS_SCAN: &'static ::sce_forge_runtime::codec::ChainScanTable = &::sce_forge_runtime::codec::ChainScanTable::new(
+        TRANSPORT_CLOSE_EXTENSIONS_SITE,
+        ::sce_forge_runtime::codec::ChainTable::new(
+            ::sce_forge_runtime::codec::ChainEnd::Flag,
+            None,
+            ::sce_forge_runtime::codec::Span::range(7, 1),
+            &[],
+            0,
+        ),
+        0,
+    );
+
+    /// The rows of the value's table, one per field in wire order
+    /// (docs/adr/0180, D3).
+    const LAYOUT_ROWS: &'static [::sce_forge_runtime::table::CodecRow] = &[
+        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, header), ::sce_forge_runtime::table::Form::Fixed { bytes: 1, order: ::sce_forge_runtime::table::Order::Big, signed: false, into: Some(<u8 as ::sce_forge_runtime::table::StatedScalar>::SCALAR) }).keeping(0).deriving(&[::sce_forge_runtime::table::Derivation { shift: 7, width: 1, from: ::sce_forge_runtime::table::DerivedFrom::Present(2) }]),
+        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, body), ::sce_forge_runtime::table::Form::Nested { table: <super::close::CloseParts as ::sce_forge_runtime::table::TableType>::TABLE, length: None, inputs: &[] }),
+        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, extensions), ::sce_forge_runtime::table::Form::Chain { scan: Self::LAYOUT_EXTENSIONS_SCAN, admit: None, entry: <super::ext_entry::ExtEntryParts<'a> as ::sce_forge_runtime::table::TableType>::TABLE, held: <::sce_forge_runtime::codec::Bounded<::sce_forge_runtime::codec::FrameSlice<'a, super::ext_entry::ExtEntryParts<'a>>, { usize::MAX }, 1> as ::sce_forge_runtime::table::StatedContainer>::HELD }).gated(::sce_forge_runtime::table::Gate::Set(::sce_forge_runtime::table::Bits { from: ::sce_forge_runtime::table::Source::Row(0), shift: 7, mask: 0x1 }), ::sce_forge_runtime::codec::Maybe::<::sce_forge_runtime::codec::Bounded<::sce_forge_runtime::codec::FrameSlice<'a, super::ext_entry::ExtEntryParts<'a>>, { usize::MAX }, 1>>::VALUE_OFFSET),
+    ];
+}
+
+impl<'a> ::sce_forge_runtime::__private::Sealed for TransportCloseParts<'a> {}
+
+// SAFETY: each row's offset is its field's own (`offset_of!`), the place of
+// each field has the type its row's form writes, which the calls below name,
+// and every field is a row, which the destructure below names; the size and
+// the alignment are the type's own, which `CodecTable::new` and `LAID_OUT`
+// hold the table to.
+unsafe impl<'a> ::sce_forge_runtime::table::TableType for TransportCloseParts<'a> {
+    const TABLE: &'static ::sce_forge_runtime::table::CodecTable = {
+        ::sce_forge_runtime::table::place_is::<Self, u8>(|v| &v.header);
+        ::sce_forge_runtime::table::place_is::<Self, super::close::CloseParts>(|v| &v.body);
+        ::sce_forge_runtime::table::place_is::<Self, ::sce_forge_runtime::codec::Maybe<::sce_forge_runtime::codec::Bounded<::sce_forge_runtime::codec::FrameSlice<'a, super::ext_entry::ExtEntryParts<'a>>, { usize::MAX }, 1>>>(|v| &v.extensions);
+        let _: fn(&Self) = |v| {
+            let Self { header: _, body: _, extensions: _ } = v;
+        };
+        &::sce_forge_runtime::table::CodecTable::new(
+            ::sce_forge_runtime::table::TableKey {
+                document: 0,
+                codec: "transport_close",
+                form: ::sce_forge_runtime::table::TableForm::Parts,
+            },
+            ::core::mem::size_of::<Self>(),
+            ::core::mem::align_of::<Self>(),
+            Self::LAYOUT_ROWS,
+        )
+    };
+}
+
+
+
 // ── View (ADR 0049) ──────────────────────────────────────────────────
 /// What a read of `TransportCloseView` asks of the hook it shows each chain entry to
 /// (docs/adr/0171): a `ChainHook` of the entry of every chain the read reaches, this
@@ -626,6 +744,9 @@ pub trait TransportCloseHook<'f>: ::sce_forge_runtime::codec::ChainHook<'f, supe
     /// of a type no chain the read reaches holds.
     #[doc(hidden)]
     fn table_admits(&self, entry: &'static ::sce_forge_runtime::table::TableKey) -> Option<bool> {
+        if entry == <super::ext_entry::ExtEntryView<'f> as ::sce_forge_runtime::table::TableType>::TABLE.key() {
+            return Some(<Self as ::sce_forge_runtime::codec::ChainHook<'f, super::ext_entry::ExtEntryView<'f>>>::ADMITS);
+        }
         if let Some(admits) = <Self as super::close::CloseHook<'f>>::table_admits(self, entry) {
             return Some(admits);
         }
@@ -645,6 +766,11 @@ pub trait TransportCloseHook<'f>: ::sce_forge_runtime::codec::ChainHook<'f, supe
         bytes: &'f [u8],
         entry: ::sce_forge_runtime::table::ShownEntry<'_, 'f>,
     ) -> Option<Result<(), ::sce_forge_runtime::codec::EntryRefused>> {
+        if let Some(shown) = entry.as_view::<super::ext_entry::ExtEntryView<'f>>() {
+            return Some(<Self as ::sce_forge_runtime::codec::ChainHook<'f, super::ext_entry::ExtEntryView<'f>>>::entry(
+                self, site, shown, bytes,
+            ));
+        }
         if let Some(shown) = <Self as super::close::CloseHook<'f>>::show_table_entry(self, site, bytes, entry) {
             return Some(shown);
         }
@@ -663,6 +789,9 @@ pub trait TransportCloseHook<'f>: ::sce_forge_runtime::codec::ChainHook<'f, supe
         entry: &'static ::sce_forge_runtime::table::TableKey,
         site: ::sce_forge_runtime::codec::ChainSite,
     ) -> Option<&'static ::sce_forge_runtime::codec::AdmissionSet> {
+        if entry == <super::ext_entry::ExtEntryView<'f> as ::sce_forge_runtime::table::TableType>::TABLE.key() {
+            return Some(<Self as ::sce_forge_runtime::codec::ChainHook<'f, super::ext_entry::ExtEntryView<'f>>>::admission(self, site));
+        }
         if let Some(set) = <Self as super::close::CloseHook<'f>>::table_admission(self, entry, site) {
             return Some(set);
         }
@@ -682,6 +811,10 @@ pub trait TransportCloseHook<'f>: ::sce_forge_runtime::codec::ChainHook<'f, supe
         site: ::sce_forge_runtime::codec::ChainSite,
         refused: ::sce_forge_runtime::codec::RefusedEntry,
     ) -> bool {
+        if entry == <super::ext_entry::ExtEntryView<'f> as ::sce_forge_runtime::table::TableType>::TABLE.key() {
+            <Self as ::sce_forge_runtime::codec::ChainHook<'f, super::ext_entry::ExtEntryView<'f>>>::refused(self, site, refused);
+            return true;
+        }
         <Self as super::close::CloseHook<'f>>::table_refused(self, entry, site, refused)
             || <Self as super::ext_entry::ExtEntryHook<'f>>::table_refused(self, entry, site, refused)
     }
@@ -967,6 +1100,66 @@ impl<'a> TransportCloseView<'a> {
     }
 
 }
+
+#[allow(dead_code)]
+impl<'a> TransportCloseView<'a> {
+    /// How the table scans the chain `extensions` (docs/adr/0180, D4):
+    /// where it ends, its depth, the bits of its entry's carrier that end it and
+    /// the site its entries are shown to a hook at.
+    const LAYOUT_EXTENSIONS_SCAN: &'static ::sce_forge_runtime::codec::ChainScanTable = &::sce_forge_runtime::codec::ChainScanTable::new(
+        TRANSPORT_CLOSE_EXTENSIONS_SITE,
+        ::sce_forge_runtime::codec::ChainTable::new(
+            ::sce_forge_runtime::codec::ChainEnd::Flag,
+            None,
+            ::sce_forge_runtime::codec::Span::range(7, 1),
+            &[],
+            0,
+        ),
+        0,
+    );
+
+    /// The rows of the value's table, one per field in wire order
+    /// (docs/adr/0180, D3).
+    const LAYOUT_ROWS: &'static [::sce_forge_runtime::table::CodecRow] = &[
+        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, header), ::sce_forge_runtime::table::Form::Fixed { bytes: 1, order: ::sce_forge_runtime::table::Order::Big, signed: false, into: Some(<u8 as ::sce_forge_runtime::table::StatedScalar>::SCALAR) }).keeping(0).deriving(&[::sce_forge_runtime::table::Derivation { shift: 7, width: 1, from: ::sce_forge_runtime::table::DerivedFrom::Present(2) }]),
+        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, body), ::sce_forge_runtime::table::Form::Nested { table: <super::close::CloseView as ::sce_forge_runtime::table::TableType>::TABLE, length: None, inputs: &[] }),
+        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, extensions), ::sce_forge_runtime::table::Form::Chain { scan: Self::LAYOUT_EXTENSIONS_SCAN, admit: None, entry: <super::ext_entry::ExtEntryView<'a> as ::sce_forge_runtime::table::TableType>::TABLE, held: <Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1> as ::sce_forge_runtime::table::StatedContainer>::HELD }).gated(::sce_forge_runtime::table::Gate::Set(::sce_forge_runtime::table::Bits { from: ::sce_forge_runtime::table::Source::Row(0), shift: 7, mask: 0x1 }), ::sce_forge_runtime::codec::Maybe::<Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1>>::VALUE_OFFSET),
+    ];
+}
+
+impl<'a> ::sce_forge_runtime::__private::Sealed for TransportCloseView<'a> {}
+
+// SAFETY: each row's offset is its field's own (`offset_of!`), the place of
+// each field has the type its row's form writes, which the calls below name,
+// and every field is a row, which the destructure below names; the size and
+// the alignment are the type's own, which `CodecTable::new` and `LAID_OUT`
+// hold the table to.
+unsafe impl<'a> ::sce_forge_runtime::table::TableType for TransportCloseView<'a> {
+    const TABLE: &'static ::sce_forge_runtime::table::CodecTable = {
+        ::sce_forge_runtime::table::place_is::<Self, u8>(|v| &v.header);
+        ::sce_forge_runtime::table::place_is::<Self, CloseView>(|v| &v.body);
+        ::sce_forge_runtime::table::place_is::<Self, ::sce_forge_runtime::codec::Maybe<Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1>>>(|v| &v.extensions);
+        let _: fn(&Self) = |v| {
+            let Self { header: _, body: _, extensions: _ } = v;
+        };
+        &::sce_forge_runtime::table::CodecTable::new(
+            ::sce_forge_runtime::table::TableKey {
+                document: 0,
+                codec: "transport_close",
+                form: ::sce_forge_runtime::table::TableForm::View,
+            },
+            ::core::mem::size_of::<Self>(),
+            ::core::mem::align_of::<Self>(),
+            Self::LAYOUT_ROWS,
+        )
+    };
+}
+
+// SAFETY: every place the table writes as lent is a byte string, a text or a
+// list of the view, here and in each view it holds, which borrows the frame of
+// `'a`, the view's own lifetime.
+unsafe impl<'a> ::sce_forge_runtime::table::TableLayout<'a> for TransportCloseView<'a> {}
+
 
 // ── Owned projection (storage-parameterised native form) ─────────────
 // `TransportClose<'a>` above is a zero-copy view borrowing the decode

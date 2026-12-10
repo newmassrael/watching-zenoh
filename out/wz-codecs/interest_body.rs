@@ -133,6 +133,8 @@ impl<S: InterestBodyStorage> Default for InterestBodyIn<S> {
 // `InterestBody` is not a table of its value's layout (docs/adr/0180, D1):
 // the field `keyexpr` holds `codec_zenoh_wireexpr`, a body its caller's tag dispatches, which the row of a body hands nothing, so every build reads and writes it by its printed body.
 
+// `InterestBody` by the size model (docs/adr/0203): printed: no table states it, since the field `keyexpr` holds `codec_zenoh_wireexpr`, a body its caller's tag dispatches, which the row of a body hands nothing.
+
 #[allow(dead_code)]
 impl<S: InterestBodyStorage> InterestBodyIn<S> {
     /// Construct an instance with every field at its own type's

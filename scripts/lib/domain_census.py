@@ -227,4 +227,7 @@ def audit(manifest_dir):
 
 
 if __name__ == "__main__":
+    import tool_memory
+
+    tool_memory.hold(__file__)
     sys.exit(audit(sys.argv[1] if len(sys.argv) > 1 else "crates"))

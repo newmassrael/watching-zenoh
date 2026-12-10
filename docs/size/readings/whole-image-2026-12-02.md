@@ -205,7 +205,15 @@ took it.
 | S9 | advanced built on the L3 primitives (subscriber, liveliness, querier) as zenoh-pico builds it | doors | 6-10 KB / 0 | `docs/design/edge-parity-2.md` AV2, AV3 |
 | S10 | the leaves: one link table, one locator and endpoint grammar, scout one function over the session's links | driver, sessions, doors | 8-15 KB / 2-4 KB | `docs/design/edge-parity-2.md` LK1, LK3, SW2 and `docs/size/steps/b1-read-turn.md` B1b2 |
 | S11 | fewer moves, drops and error conversions: rows plain data with no Drop, a refusal a byte, large values by reference | every area | 10-20 KB (weak) / 2-5 KB | D8 (`docs/design/d8-rust-residue.md`) |
-| S12 | build policy, not a design: `opt-level = "s"` on cold crates or an inline limit | every area | at most 47 KB / 9.7 KB | none: zenoh-pico is built at the same level, so its effect on the ratio is unknown until measured |
+| S12 | build policy, not a design: `opt-level = "s"` on cold crates or an inline limit | every area | at most 47 KB / 9.7 KB | step img-S12: measured first, both sides at the size level (below) |
+
+S12's plan (coordinator, 2026-12-10, option (a) then (b)): first a measurement with nothing shipped
+changed, both sides built at the size level, the twin and the client at `opt-level = "s"` and their
+zenoh-pico references at CMake's `MinSizeRel` (`-Os`), beside today's `capi-nostd` (`opt-level =
+3`, fat LTO, the cold crates at `"s"`) and `Release` (`-O3`). The ratio of each pair says what a
+build policy is worth on its own. Where the gain is measured, the structural step follows: the cold
+bodies split out of the crates that share them with hot ones, so a crate's level is the level of the
+work it holds. No step drops a cold crate's work.
 
 S1 to S10 sum to about 218 KB (twin) at their middle estimates; S1, S3 and S4 shrink the engine's
 bodies together and S1 and S2 the receive's, so 150 to 190 KB is the reading.

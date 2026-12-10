@@ -959,6 +959,19 @@ abis = ["core", "pico", "c"]
 implies = []
 help = "A udp/ endpoint to dial, and the transport the scouting group rides."
 
+# zenoh-pico's `Z_FEATURE_LINK_TCP` (on in its default build): a `tcp/` endpoint to dial and to
+# listen on. The pico ABI's links name no stream dial without it, so a build whose links open no
+# stream holds each link's transmit slots within UDP's link MTU. The zenoh-c ABI dials `tcp/` in
+# every build, as zenoh-c's `transport_tcp` is on in every one of its builds.
+[[capability]]
+id = "link-tcp"
+kconfig = "WZ_CAP_LINK_TCP"
+os_needs = []
+upstream_on = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = []
+help = "A tcp/ endpoint to dial and to listen on. Off, a tcp/ endpoint is a scheme no link of the build opens, refused before anything is opened, and a build that opens no other stream holds each link's transmit slots within UDP's link MTU."
+
 [[capability]]
 id = "timestamping"
 kconfig = "WZ_CAP_TIMESTAMPING"
@@ -1828,7 +1841,7 @@ default = "off"
 os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
-implies = ["tls-material-at-link", "tls-empty-roots-refused"]
+implies = ["link-tcp", "tls-material-at-link", "tls-empty-roots-refused"]
 provided_by = ["tls-mbedtls"]
 help = "The tls/ link, dial and accept, as zenoh-pico's Z_FEATURE_LINK_TLS names it; a secure channel provides it (tls-mbedtls)."
 
@@ -3267,9 +3280,9 @@ note = "which header arm the library is the drop-in for: on, the task doors, hos
 [[upstream_switch]]
 original = "zenoh-pico"
 switch = "Z_FEATURE_LINK_TCP"
-class = "always"
-anchor = "crates/wz-capi-core/Cargo.toml"
-note = "the tcp/ link is part of every capi-core build"
+class = "maps"
+anchor = "wz-capi-pico/link-tcp"
+note = "a tcp/ endpoint to dial and to listen on"
 
 [[upstream_switch]]
 original = "zenoh-pico"
@@ -5403,7 +5416,7 @@ operating system defaults to 64.
 
 [limit.upstream]
 zenoh = "none"
-reason = "No key of upstream's configuration bounds the length of a locator, and upstream takes a locator of any length; wz bounds it to size the locator rows of a node and the ends a snapshot of a link holds in place: a locator past the bound (270 bytes by default) that upstream takes, wz refuses where a program states it, with a refusal that says to raise CONFIG_WZ_LIMIT_MAX_LOCATOR_LEN, so a deployment that needs a longer one raises the limit."
+reason = "No key of upstream's configuration bounds the length of a locator, and upstream takes a locator of any length; wz bounds it to size the locator rows of a node and the ends a snapshot of a link holds in place: a locator past the bound (270 bytes by default) that upstream takes, wz refuses where a program states it, with a refusal that names the MAX_LOCATOR_LEN limit to raise, so a deployment that needs a longer one raises the limit."
 
 [limit.no_os]
 value = 64
@@ -5995,7 +6008,9 @@ link stays up either way. Without it, as zenoh-pico, which ends the link
 whose buffer it cannot allocate, a first fragment of either reliability
 that finds none free closes the session. The default holds a chain of each
 reliability and the message the last of them rejoined; 0 rejoins no
-fragmented message.
+fragmented message. The engine lends no more than its links and groups can
+hold at once: a link that rejoins in its own buffers holds one for each
+reliability, so a session of one such link is lent two.
 '''
 
 [limit.upstream]

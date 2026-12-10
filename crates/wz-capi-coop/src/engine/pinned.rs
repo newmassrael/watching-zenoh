@@ -64,7 +64,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) {
         let mut room = PeerRoom::default();
         let mut key = KeyexprRow::new_static();
-        let owned: Option<Sample>;
         #[cfg(all(test, feature = "std"))]
         let lookups = held.0.delivery.counts.lookups();
         let push = held.0.hand().lend_push(
@@ -75,8 +74,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(wz_pushes_apart)]
             apart.as_deref_mut().map(|apart| &mut apart.naming),
         );
-        #[cfg(test)]
-        let lent = matches!(push, Ok(Some(_)));
         let sample = match push {
             Ok(Some(sample)) => {
                 // The payload lies in the buffer the link lent it from: a subscriber that keeps it
@@ -90,8 +87,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             Ok(None) => None,
             Err(OwedToProjection) => {
-                owned = held.0.hand().project_push(face, record);
-                owned.as_ref().map(|projected| projected.record())
+                return self.hand_projected_push_held(
+                    held,
+                    face,
+                    record,
+                    #[cfg(all(test, feature = "std"))]
+                    lookups,
+                    #[cfg(wz_pushes_apart)]
+                    apart,
+                );
             }
         };
         #[cfg(all(test, feature = "std"))]
@@ -99,6 +103,60 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(sample) = sample else {
             return;
         };
+        self.hand_sample_held(
+            held,
+            face,
+            sample,
+            #[cfg(test)]
+            true,
+            #[cfg(wz_pushes_apart)]
+            apart,
+        );
+    }
+
+    /// Hand the Push `record` of face `face` that the lent form does not represent
+    /// ([`OwedToProjection`]) through its owned projection, under `held`, as
+    /// [`Self::hand_lent_push_held`] hands a lent one. The projection lies in this body's frame,
+    /// which a lent Push's hand never enters, so the read of every Push does not hold room for it.
+    #[inline(never)]
+    fn hand_projected_push_held(
+        &self,
+        mut held: LiveCore<'_, L, C, Abi>,
+        face: HeldFace,
+        record: &InPlaceRecord<'_, '_>,
+        #[cfg(all(test, feature = "std"))] lookups: u64,
+        #[cfg(wz_pushes_apart)] apart: Option<&mut PushApart>,
+    ) {
+        let owned: Option<Sample> = held.0.hand().project_push(face, record);
+        #[cfg(all(test, feature = "std"))]
+        held.0.delivery.counts.counted_push(lookups);
+        let Some(owned) = owned else {
+            return;
+        };
+        self.hand_sample_held(
+            held,
+            face,
+            owned.record(),
+            #[cfg(test)]
+            false,
+            #[cfg(wz_pushes_apart)]
+            apart,
+        );
+    }
+
+    /// Hand `sample`, a Push of face `face` read under `held`, to each subscriber its key reaches
+    /// ([`Self::pin_and_call`]), stamped where the node's clock stamps, and keep what `apart`
+    /// reads of the face: the one tail of a lent Push's hand and of its owned projection's, inlined
+    /// into each so neither adds a frame. `lent` says which, for the tests' counts.
+    #[inline(always)]
+    fn hand_sample_held(
+        &self,
+        held: LiveCore<'_, L, C, Abi>,
+        face: HeldFace,
+        sample: SampleRef<'_>,
+        #[cfg(test)] lent: bool,
+        #[cfg(wz_pushes_apart)] apart: Option<&mut PushApart>,
+    ) {
         // A node whose clock stamps takes a received Put's time into its clock, or stamps a bare
         // one, before any subscriber is handed it, as zenoh's node treats a Put it routes
         // (`zenoh/src/net/routing/dispatcher/pubsub.rs` @ `macro_rules! treat_timestamp {`).

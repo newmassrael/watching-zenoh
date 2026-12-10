@@ -522,6 +522,9 @@ def selftest() -> int:
 
 
 if __name__ == "__main__":
+    import tool_memory
+
+    tool_memory.hold(__file__)
     if sys.argv[1:] == ["--selftest"]:
         sys.exit(selftest())
     if len(sys.argv) == 2 and not sys.argv[1].startswith("-"):

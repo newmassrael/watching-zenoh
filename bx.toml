@@ -816,6 +816,22 @@ outputs = ["deploy/test-sets/*.txt", "deploy/test-sets/times/*.txt", "deploy/tes
 when = ["deploy/test-sets/pending/*.txt", "deploy/test-sets/pending/gone/*.txt",
         "deploy/test-sets/pending/times/*.txt"]
 
+# THE SHERIFF OF HOSTED REDS (docs/design/red-lifecycle.md 5): on every candidate it reads main's
+# hosted runs and opens the row of a unit red at its newest verdict, and closes the row of one a run
+# saw go, in deploy/red-lanes.json. Its reading is of the runs, not of the tree, so it has no `when`
+# and no `cache`: it runs on every candidate. A reading that fails (no `gh` credential on the
+# slot, the API down) changes no row, writes why in the file's `sheriff` note and exits 0, so it
+# holds no landing.
+[actions.red-sheriff]
+run = "python3 -I scripts/lib/red_life.py --sheriff --apply"
+inputs = [
+    "deploy/red-lanes.json",
+    "deploy/quarantine.json",
+    ".github/workflows/**",
+    "scripts/lib/**",
+]
+outputs = ["deploy/red-lanes.json"]
+
 # THE WHOLE GATE AS A SET OF CHECKS the fleet judges unit by unit (bx RFC 0004): `bx --checks ci`.
 # A unit is one lane of `scripts/run-ci.sh`, run the way a hosted job runs it, or one part of a lane
 # the planner cuts into parts (Layer Qzk, a ceiling group a unit: `Qzk:<part>`; Layer Cmut, a mutation
@@ -911,7 +927,7 @@ shared = [".debug", ".local/mn", "wz-kit-lane", ".cache/watching-zenoh/oracles/s
 [land]
 remote         = "origin"
 ref            = "main"
-derive         = ["abi-file", "file-round", "test-sets"]
+derive         = ["abi-file", "file-round", "test-sets", "red-sheriff"]
 derived        = "commit"
 derive_message = "docs: File the landed item's round, ABI numbers and test records"
 strategy       = "merge"
@@ -946,6 +962,16 @@ driver = "python3 scripts/lib/atomic_store_merge.py %O %A %B %P"
 [land.merge.ratchet-table]
 paths  = ["deploy/tokio_exit_ratchet.json"]
 driver = "python3 scripts/lib/tokio_exit_ratchet.py --merge %O %A %B --marker-size=%L"
+
+# THE RED LANES FILE IS MERGED BY ITS ROWS. The landing's derive `red-sheriff` opens and closes the
+# rows of hosted reds in deploy/red-lanes.json, and an item names a row's owner or writes the fleet's
+# rows; the two meet there as a text conflict though no row conflicts. scripts/lib/red_lanes.py
+# --merge merges row by row: a row one side wrote or closed is that side's, a field both sides
+# changed differently refuses, which returns the item as a conflict (docs/design/red-lifecycle.md 5).
+# .gitattributes names the same driver as `wz-red-lanes` for a session's own clone.
+[land.merge.red-lanes]
+paths  = ["deploy/red-lanes.json"]
+driver = "python3 scripts/lib/red_lanes.py --merge %O %A %B --marker-size=%L"
 
 # THE SIZE LEDGER'S JOB CEILINGS ARE MERGED KEY BY KEY. The postsubmit sheriff lands each case's
 # ceilings lowered to the API twin's reading, and a repay raises one by a size trailer

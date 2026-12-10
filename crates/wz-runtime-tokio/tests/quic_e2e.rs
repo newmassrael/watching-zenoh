@@ -242,13 +242,25 @@ async fn wz_to_wz_over_quic_reaches_established_and_delivers_put() {
 ///
 /// LINUX ONLY, by what it asks and not by accident. It reads `/proc/self/net/dev` for a
 /// device to bind to and relies on `SO_BINDTODEVICE` accepting it, and neither exists
-/// on macOS or Windows. It carried only the feature gate until the host legs began
+/// on macOS or Windows. It runs in the `device-beside-loopback` network
+/// (`scripts/lib/fixtures.toml`), whose stack holds that device: the stack a lane runs
+/// its tests in holds `lo` alone. It carried only the feature gate until the host legs began
 /// to build `locator-iface` (the multicast plane needs it), and then the first hosted
 /// macOS and Windows runs both failed here with `No such file or directory`.
 #[cfg(all(feature = "locator-iface", target_os = "linux"))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_listen_iface_bind_decides_whether_a_loopback_quic_dial_connects() {
+    use wz_codegen_build::{enter_network, libtest_name, NetworkRun};
     use wz_runtime_tokio::quic_pipeline::{accept_quic_on, dial_quic};
+
+    if enter_network(
+        "device-beside-loopback",
+        &libtest_name!(a_listen_iface_bind_decides_whether_a_loopback_quic_dial_connects),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
 
     // Arm B needs a device that merely EXISTS — not one that works. A DOWN device is
     // a fine answer: `SO_BINDTODEVICE` accepts it and loopback traffic still never

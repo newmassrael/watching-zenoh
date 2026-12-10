@@ -153,6 +153,14 @@ pub enum ChosenStage<R, O> {
     Own(O),
 }
 
+// The session chooses one of the two at its open, so its link claims what the larger does.
+#[cfg(feature = "reassembly")]
+impl<R: crate::chain_staging::ChainClaims, O: crate::chain_staging::ChainClaims>
+    crate::chain_staging::ChainClaims for ChosenStage<R, O>
+{
+    const AT_ONCE: Option<usize> = crate::chain_staging::larger_claims(R::AT_ONCE, O::AT_ONCE);
+}
+
 #[cfg(feature = "reassembly")]
 impl<R: RxReassembly, O: RxReassembly> RxReassembly for ChosenStage<R, O> {
     fn ready(&self) -> bool {
@@ -265,6 +273,14 @@ impl<D, H: Clone> Clone for RouterLend<D, H> {
     fn clone(&self) -> Self {
         Self(self.0.clone())
     }
+}
+
+// A lend claims nothing of its own: the Router it lends does.
+#[cfg(all(feature = "alloc", feature = "reassembly"))]
+impl<D: crate::chain_staging::ChainClaims, H> crate::chain_staging::ChainClaims
+    for RouterLend<D, H>
+{
+    const AT_ONCE: Option<usize> = D::AT_ONCE;
 }
 
 #[cfg(feature = "alloc")]

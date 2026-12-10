@@ -313,6 +313,10 @@ size_t wz_capi_c_declared_only(void);
 
 
 if __name__ == "__main__":
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+    import tool_memory
+
+    tool_memory.hold(__file__)
     try:
         if "--selftest" in sys.argv[1:]:
             sys.exit(selftest())

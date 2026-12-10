@@ -68,7 +68,7 @@ pub(super) fn taken(row: usize) -> FaceLink {
 
 /// The first slot of the groups: the group in row `k` of the session's list of groups is slot
 /// `FIRST_GROUP_SLOT + k`.
-#[cfg(all(any(feature = "group", feature = "query"), feature = "link-sets"))]
+#[cfg(all(feature = "group", feature = "link-sets"))]
 const FIRST_GROUP_SLOT: u8 = 32;
 
 /// How many rows of the session's list of groups name a slot of their own: slots 32 to 63, the

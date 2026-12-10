@@ -45,6 +45,13 @@ deploy/tokio_exit_ratchet.json merge=wz-ratchet-table
 # from bx.toml.
 deploy/size_ledger.json merge=wz-size-ledger
 
+# The red lanes file is rows, one red unit a row: the landing's sheriff opens and closes the rows of
+# hosted reds and an item names a row's owner, so the two meet there as a text conflict though no
+# row conflicts. The driver merges it row by row and refuses a field both sides changed differently
+# (scripts/lib/red_lanes.py, "--merge"); a clone that has not registered it falls back to git's text
+# merge, and the landing queue installs its own from bx.toml.
+deploy/red-lanes.json merge=wz-red-lanes
+
 # The legs of the non-default tests gate and the census's off-axis rows are row tables, one fact a
 # line under a key, and two branches that each add a leg, a token, a feature or a note meet in them
 # as a text conflict though no row conflicts. The driver merges them key by key, keeps the notes

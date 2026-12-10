@@ -26,6 +26,21 @@ impl FormBeside {
     }
 }
 
+/// The layout of the block an open takes for its session's image, its head alone: the tables
+/// take their memory at their first row, so the region's arena (`_reserved`) is no part of it, as
+/// [`lend_session`] takes it (`crate::image::take`).
+pub(in crate::engine) const fn image_block_layout<
+    L: CoopLinks + 'static,
+    C: ClockSource + Clone + 'static,
+    Abi: EngineCallbacks,
+>(
+    _reserved: usize,
+) -> Option<core::alloc::Layout> {
+    Some(core::alloc::Layout::new::<
+        crate::image::ImageHead<StateLayout<FaceRec<C, L, Abi>, Abi>, Session<L, C, Abi>>,
+    >())
+}
+
 /// Count the session opened with `config` from `from` by its plan (`OpenFrom::plan`), then take
 /// its image of `memory`: the session's own state, which holds the places of its values and the
 /// budget its keys are counted against, and the place of its engine. Each table of the session is
@@ -56,6 +71,8 @@ pub(in crate::engine) fn lend_session<
     #[cfg(any(feature = "runtime-plan", test))]
     let mut laid_out = core::mem::MaybeUninit::uninit();
     let plan = from.plan(
+        #[cfg(any(feature = "runtime-plan", test))]
+        crate::arena::PlanShape::of(config).over::<L>(),
         #[cfg(any(feature = "runtime-plan", test))]
         config,
         #[cfg(any(feature = "runtime-plan", test))]

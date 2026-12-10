@@ -283,15 +283,17 @@ mod tests {
     /// The size of a received `PushOwned` with the encoding's schema held as
     /// text, as the AP host build measures it. The router clones one per face
     /// it forwards to, so the schema's container must not move it. Measured on
-    /// x86_64 at SCE 9ae6a6b682, where the hot path's allocation budget passed
-    /// unchanged: the layout the text schema had.
+    /// x86_64 at SCE 1706d1499b7. Each field a Push may leave out is the table
+    /// runtime's `Maybe`, whose flag is a byte of its own where an `Option`
+    /// takes its value's niche (SCE ADR 0180, D2), so the Push and the Put
+    /// inside it hold one word more for each such field than an `Option` would.
     ///
     /// The message is mostly words (its containers' pointers and lengths), so
     /// the size is the host's: 180 B measured on 32-bit x86 Linux (Layer
     /// C1p32). A host of another layout has no row, and the two relative
     /// assertions of the test below are what hold the schema there.
     #[cfg(target_pointer_width = "64")]
-    const PUSH_OWNED_BYTES_AT_TEXT_SCHEMA: usize = 312;
+    const PUSH_OWNED_BYTES_AT_TEXT_SCHEMA: usize = 352;
     #[cfg(all(target_arch = "x86", target_os = "linux"))]
     const PUSH_OWNED_BYTES_AT_TEXT_SCHEMA: usize = 180;
 

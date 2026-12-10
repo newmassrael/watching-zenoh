@@ -231,6 +231,8 @@ impl<S: ReplyStorage> Default for ReplyVariantIn<S> {
 // `Reply` is not a table of its value's layout (docs/adr/0180, D1):
 // its variant's tag is a byte its arm's body reads again, which no table states, so every build reads and writes it by its printed body.
 
+// `Reply` by the size model (docs/adr/0203): printed: no table states it, since its variant's tag is a byte its arm's body reads again, which no table states.
+
 /// How the chain `extensions` is read (docs/adr/0136): where it ends, and
 /// how each entry is read, what it carries to the next and the kinds the
 /// gates ask of it, each a part of this type, so the runtime's read of the
