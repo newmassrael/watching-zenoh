@@ -11165,14 +11165,41 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// read due, which writes what it owes once its link has room. The faces left owing.
     pub(super) fn note_owing(&self, core: &mut EngineState<L, C, Abi>) -> super::ToldFaces {
         let owing = core.owing_faces();
-        let now_us = core.now_us();
-        for at in 0..core.faces.places() {
-            let Some(face) = self.direct.get(at) else {
-                continue;
-            };
-            let owes = owing.has(at);
-            if face.told_owed.swap(owes, Ordering::AcqRel) != owes && owes {
-                self.arm_pump_earlier(face, now_us);
+        let noted = core.engine.noted_owing;
+        if owing != noted {
+            let mut either = owing;
+            either.join(&noted);
+            let mut now_noted = noted;
+            let mut now_us = None;
+            for at in either.places() {
+                let owes = owing.has(at);
+                if noted.has(at) == owes {
+                    continue;
+                }
+                let Some(face) = self.direct.get(at) else {
+                    now_noted.clear(at);
+                    continue;
+                };
+                if owes {
+                    now_noted.set(at);
+                } else {
+                    now_noted.clear(at);
+                }
+                if face.told_owed.swap(owes, Ordering::AcqRel) != owes && owes {
+                    let now_us = *now_us.get_or_insert_with(|| core.now_us());
+                    self.arm_pump_earlier(face, now_us);
+                }
+            }
+            core.engine.noted_owing = now_noted;
+        }
+        #[cfg(test)]
+        for at in 0..self.direct.len() {
+            if let Some(face) = self.direct.get(at) {
+                assert_eq!(
+                    face.told_owed.load(Ordering::Acquire),
+                    owing.has(at),
+                    "the face at {at} is noted other than it owes"
+                );
             }
         }
         owing
