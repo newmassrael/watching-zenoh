@@ -79,6 +79,9 @@ SCHEMA = "wz-red-life/1"
 DAYS = 14
 #: A row opened again within this many days of its unit's last row closing is a recurrence.
 RECUR_DAYS = 14
+#: The one file the sheriff writes (the landing's derive action `red-sheriff`, held to it by
+#: derive_outputs_gate.py): a file items write too, merged by its rows (`red_lanes.py --merge`).
+WRITES = red_lanes.RED_LANES
 #: The longest first failing line kept in a row.
 LINE_MAX = 200
 
@@ -522,7 +525,7 @@ def cmd_read(root: Path, repo: str, days: int, as_json: bool, today: dt.date) ->
 def cmd_sheriff(root: Path, repo: str | None, days: int, apply: bool, today: dt.date) -> int:
     import lane_decl
 
-    path = root / red_lanes.RED_LANES
+    path = root / WRITES
     text = path.read_text(encoding="utf-8") if path.is_file() else None
     _, problems = red_lanes.load(text)
     if problems:

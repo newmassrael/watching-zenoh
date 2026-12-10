@@ -96,7 +96,14 @@ the ledger is an input of the size lanes, and a red row of one of them would hol
 
 Exit codes: 0 every row holds; 1 a rule failed; 2 usage.
 
-Modes (one required): --check, --selftest, --judge BASE..HEAD.
+## --merge BASE OURS THEIRS (the landing queue's merge driver)
+
+The file is merged row by row (`merge_texts`), as `[land.merge.red-lanes]` of bx.toml asks: an
+item that names an owner and the sheriff's derive that opens or closes rows meet in this file as a
+text conflict though no row conflicts. A field both sides changed differently refuses, and the item
+is returned as a conflict.
+
+Modes (one required): --check, --selftest, --judge BASE..HEAD, --merge BASE OURS THEIRS.
 """
 
 from __future__ import annotations
@@ -140,6 +147,8 @@ DIGEST = re.compile(r"^[0-9a-f]{64}$")
 COMMIT = re.compile(r"^[0-9a-f]{40}$")
 CHANGE_ID = re.compile(r"^I[0-9a-f]{40}$")
 DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+#: A field one copy of a row does not have, in a merge.
+_ABSENT = object()
 UNIT = re.compile(r"^[A-Za-z0-9_.-]+(:[A-Za-z0-9_.-]+)?$")
 #: The workflow files a hosted unit is moved by, whatever it reads (its job's definition is in K).
 WORKFLOWS = ".github/workflows/"
@@ -343,6 +352,73 @@ def judge(rows: list[dict], changed: list[str], messages: list[str], lane_ids: s
     return out
 
 
+def _three(base, ours, theirs, where: str):
+    """One value merged three ways: the side that changed it; ValueError when both changed it
+    differently."""
+    if ours == theirs or theirs == base:
+        return ours
+    if ours == base:
+        return theirs
+    raise ValueError(f"{where} was changed differently on both sides")
+
+
+def merge_texts(base: str | None, ours: str | None, theirs: str | None) -> str:
+    """The file three copies merge to, row by row (a row is its unit's): a row one side wrote,
+    changed or removed is that side's; a row both sides changed is merged field by field, and a
+    field both changed differently refuses (ValueError); a row one side removed and the other
+    changed is removed, since a removed row is a red closed, and nothing of a closed red is kept.
+    The sheriff's note is the side's that changed it, or ours when both did: the landing's derive
+    writes it again."""
+    sides = []
+    for which, text in (("the ancestor's", base), ("our", ours), ("their", theirs)):
+        rows, problems = load(text)
+        if problems:
+            raise ValueError(f"{which} copy: {'; '.join(problems)}")
+        sides.append({str(r.get("lane")): r for r in rows})
+    b, o, t = sides
+    out: list[dict] = []
+    for unit in sorted(set(b) | set(o) | set(t)):
+        rb, ro, rt = b.get(unit), o.get(unit), t.get(unit)
+        if ro is None or rt is None:
+            # Added on one side, or removed on one side (closed, whatever the other changed).
+            if rb is None and (ro or rt) is not None:
+                out.append(ro if ro is not None else rt)
+            continue
+        row: dict = {}
+        for key in sorted(set(rb or {}) | set(ro) | set(rt), key=lambda k: (k not in REQUIRED, k)):
+            value = _three((rb or {}).get(key, _ABSENT), ro.get(key, _ABSENT), rt.get(key, _ABSENT),
+                           f"the `{key}` of {unit}'s row")
+            if value is not _ABSENT:
+                row[key] = value
+        out.append(row)
+    nb, no, nt = sheriff_of(base), sheriff_of(ours), sheriff_of(theirs)
+    note = no if no == nt or nt == nb else nt if no == nb else no
+    return _text(out, note)
+
+
+def git_text_merge(base: Path, ours: Path, theirs: Path, marker_size: int) -> None:
+    """git's text merge of the three copies, written into `ours` with its conflict markers."""
+    subprocess.run(["git", "merge-file", "-q", f"--marker-size={marker_size}", "-L", f"{RED_LANES} (ours)",
+                    "-L", f"{RED_LANES} (ancestor)", "-L", f"{RED_LANES} (theirs)", str(ours), str(base),
+                    str(theirs)], check=False, capture_output=True)
+
+
+def merge_files(base: Path, ours: Path, theirs: Path, marker_size: int = 7,
+                text_merge: Callable[[Path, Path, Path, int], None] = git_text_merge) -> tuple[int, str | None]:
+    """A git merge driver's work (`--merge`): the merge written into `ours` and 0, or git's text
+    merge of the three copies written there (`text_merge`) and 1 with why the rows do not merge."""
+    try:
+        texts = [p.read_text(encoding="utf-8") if p.is_file() and p.stat().st_size else None
+                 for p in (base, ours, theirs)]
+        merged = merge_texts(*texts)
+    except (ValueError, OSError, UnicodeDecodeError) as err:
+        text_merge(base, ours, theirs, marker_size)
+        return 1, f"the rows of {RED_LANES} do not merge, so it is left as git's text merge: {err}"
+    # Bytes, so no platform turns the file's line ends into its own.
+    ours.write_bytes(merged.encode("utf-8"))
+    return 0, None
+
+
 def _git(root: Path, *args: str) -> str:
     done = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, check=False)
     if done.returncode != 0:
@@ -534,6 +610,40 @@ def selftest() -> int:
     rows, problems = load("{")
     expect("a file that is not JSON says so", rows == [] and problems != [])
 
+    # Red when a merge loses a row one side wrote, keeps a row one side closed, or lets two
+    # different owners through.
+    base_t = closed(None, good)
+    owner_t = closed(base_t, dict(good, owner="reds-1210"))
+    sheriff_t = closed(base_t, dict(good, lane="Z8"))
+    merged_rows, _ = load(merge_texts(base_t, owner_t, sheriff_t))
+    expect("an owner one side named and a row the other opened both land",
+           row_of(merged_rows, good["lane"]).get("owner") == "reds-1210" and row_of(merged_rows, "Z8") is not None,
+           merged_rows)
+    merged_rows, _ = load(merge_texts(base_t, owner_t, opened(base_t, good["lane"])))
+    expect("a row one side closed is closed, though the other named its owner",
+           row_of(merged_rows, good["lane"]) is None, merged_rows)
+    try:
+        merge_texts(base_t, owner_t, closed(base_t, dict(good, owner="other")))
+        expect("two owners of one row refuse", False)
+    except ValueError as err:
+        expect("two owners of one row refuse", "owner" in str(err), err)
+    noted_t = with_sheriff(base_t, "gh: HTTP 401", "2026-12-10")
+    expect("the sheriff's note is the side's that changed it",
+           sheriff_of(merge_texts(base_t, owner_t, noted_t)) == {"unread": "gh: HTTP 401", "since": "2026-12-10"}
+           and sheriff_of(merge_texts(noted_t, noted_t, with_sheriff(noted_t, None, "2026-12-11"))) is None)
+    with tempfile.TemporaryDirectory() as scratch:
+        o_p, a_p, b_p = (Path(scratch) / n for n in ("o", "a", "b"))
+        o_p.write_text(base_t, encoding="utf-8")
+        a_p.write_text(owner_t, encoding="utf-8")
+        b_p.write_text(sheriff_t, encoding="utf-8")
+        rc, why = merge_files(o_p, a_p, b_p)
+        expect("the driver writes the merge into ours",
+               rc == 0 and why is None and row_of(load(a_p.read_text(encoding="utf-8"))[0], "Z8") is not None)
+        b_p.write_text("{", encoding="utf-8")
+        rc, why = merge_files(o_p, a_p, b_p, 9)
+        expect("a copy that does not read refuses and leaves git's text merge, its markers as long as asked",
+               rc == 1 and bool(why) and "<" * 9 + " " in a_p.read_text(encoding="utf-8"), (why, a_p.read_text()))
+
     trailer = ("fix(ci): Repair it\n\n- a bullet\n\nRepays: C1cs:shard-0-of-2\nRepays: " + case + "\nChange-Id: I"
                + "c" * 40 + "\n")
     expect("a repay is read from the trailer paragraph alone, a test case's too",
@@ -639,7 +749,14 @@ def main(argv: list[str]) -> int:
         return run_check()
     if len(argv) == 2 and argv[0] == "--judge":
         return run_judge(argv[1])
-    print("usage: red_lanes.py --check | --selftest | --judge BASE..HEAD", file=sys.stderr)
+    marker = re.fullmatch(r"--marker-size=(\d+)", argv[4]) if len(argv) == 5 else None
+    if argv[:1] == ["--merge"] and (len(argv) == 4 or marker):
+        rc, why = merge_files(Path(argv[1]), Path(argv[2]), Path(argv[3]), int(marker.group(1)) if marker else 7)
+        if why:
+            print(f"red lanes merge: {why}", file=sys.stderr)
+        return rc
+    print("usage: red_lanes.py --check | --selftest | --judge BASE..HEAD | --merge BASE OURS THEIRS "
+          "[--marker-size=N]", file=sys.stderr)
     return EXIT_USAGE
 
 

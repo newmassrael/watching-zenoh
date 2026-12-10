@@ -149,6 +149,14 @@ keeps its rows as they are and is not held. The file then says why, in its field
 the first reading that succeeds), and the action's output says it too. A failed reading of the
 hosted runs is not a verdict, so it holds no landing and changes no row.
 
+The same file is written by items too: the coordinator names an owner, and the fleet writes its
+rows. So the derive's rows and an item's meet in one file, and `[land.merge.red-lanes]` merges it
+by its rows (`red_lanes.py --merge`), as `[land.merge.ratchet-table]` merges the ratchet table.
+A row one side wrote, changed or removed is that side's. A row one side removed and the other
+changed is removed, since a removed row is a red that a run saw go. A field both sides changed
+differently refuses, and the item returns as a conflict. `derive_outputs_gate.py` holds the
+action's `outputs` to `red_life.WRITES` and to that driver.
+
 ## 6. A claim must move what it claims to repay (gate 0t, UNMOVED)
 
 A landing whose commits say `Repays: u` but move nothing u reads is refused. Such a change cannot
