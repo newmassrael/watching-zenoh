@@ -5618,6 +5618,22 @@
       "carry_forward_bullets": [
         "The dissect readable-surfaces JSON key doors is renamed functions with an ABI revision; one gate owns the header vocabulary rule (lane nr-prov)."
       ]
+    },
+    "Round 5051": {
+      "decision_summary": "- Rustdoc links are judged on a landing, one crate a part keyed by that crate's closure, so a broken link is refused the day it is written.",
+      "changes_bullets": [
+        "1de6b88f1d..903dff5bce cherry-picks of the parted-input machinery and the C1bzr presubmit move",
+        "3b7ed9288a feat(ci): Judge Layer C1bz on a landing, one member a part"
+      ],
+      "verification_bullets": [
+        "reduced_docs_gate, runci_plan, lane_digest and doc_part_sources selftests pass; runci_plan --check plans 1788 units; the named wz-plan and wz-verify tests pass."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "lane_digest --check on main refuses C2 as opaque in presubmit and test-records moving a C0 selftest key (lane verifyinc)."
+      ]
     }
   },
   "inventory_entries": {
