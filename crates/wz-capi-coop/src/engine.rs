@@ -19977,7 +19977,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 tables.timeout_reply_of(handle).and_then(|reply| {
                     tables
                         .begin_reply(handle)
-                        .map(|call| (reply, GetCall::new(call)))
+                        .map(|call| (reply, GetCall::<Abi>::new(call)))
                 })
             } else {
                 None
@@ -19986,7 +19986,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // The row's key is the key arena's, let go of under the session's lock: only its
             // callback leaves it.
             let retired = tables
-                .cancel_get(handle, |row: &ReplyRow<Abi>| {
+                .cancel_get(handle, |row: &GetLatched<Abi>| {
                     if ended_walk {
                         row.end_as(outcome);
                     } else {
@@ -19996,7 +19996,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         row.cancel_as(outcome);
                     }
                 })
-                .map(|removal| removal.map(CoopGet::<Abi>::into_callback));
+                .map(|removal| removal.map(get_callback::<Abi>));
             // A get the hand-out retired left the tables, its timeout's call and its drop still to
             // come with no lock held: owed until both are over, so a cancellation of its owner's
             // gets, or the close, that finds it gone waits for them. A canceller waits for its own.
@@ -20046,7 +20046,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // the call (`Self::join_owed`).
         let call = tables
             .begin_reply(handle)
-            .map(|call| (GetCall::new(call), self.deliveries.owe()));
+            .map(|call| (GetCall::<Abi>::new(call), self.deliveries.owe()));
         drop(core);
         if let Some((call, _owed)) = call {
             self.make_get_call(call, &room.record());
