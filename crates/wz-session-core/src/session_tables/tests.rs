@@ -3099,19 +3099,19 @@ fn a_latest_get_holds_its_replies_until_they_are_taken_and_retires_with_the_rest
         ),
         ReplyAdmitted::Held
     ));
-    let mut taken = crate::reply_hold::HeldReply::room();
-    assert!(
-        tables.take_held_into(first.handle, &mut taken),
-        "the first get holds a reply"
-    );
+    let lent = tables
+        .lend_held(first.handle)
+        .expect("the first get holds a reply");
+    // SAFETY: the row is lent out of the tables, which nothing changes while it is read.
+    let taken = unsafe { lent.reply() }.record();
     assert_eq!(
-        (taken.record().keyexpr, taken.record().payload),
+        (taken.keyexpr, taken.payload),
         ("a", crate::byte_run::RunRef::from(b"two"))
     );
-    assert!(!tables.take_held_into(first.handle, &mut taken));
+    assert!(tables.lend_held(first.handle).is_none());
     assert!(tables.cancel_get(second.handle, |_| {}).is_some());
     assert!(
-        !tables.take_held_into(second.handle, &mut taken),
+        tables.lend_held(second.handle).is_none(),
         "what a retired get held went with it"
     );
 }
@@ -3174,13 +3174,101 @@ fn a_retired_get_hands_back_every_row_it_held() {
         (keys.len(), 0),
         "the later get's keys are held in the rows handed back, none refused"
     );
-    let mut room = crate::reply_hold::HeldReply::room();
     let mut taken = 0;
-    while tables.take_held_into(second, &mut room) {
-        assert_eq!(room.record().payload, b"2");
+    while let Some(lent) = tables.lend_held(second) {
+        // SAFETY: the row is lent out of the tables, which nothing changes while it is read.
+        assert_eq!(unsafe { lent.reply() }.record().payload, b"2");
+        tables.give_held_back(lent);
         taken += 1;
     }
     assert_eq!(taken, keys.len());
+}
+
+/// A reply lent out for a get's call stays its walk's until that walk gives it back, though another
+/// walk of the same get lends its next reply, and the get is retired, meanwhile, with a call of it
+/// running or none: a later get's replies fill other rows. The CONTROL is the rows held before the
+/// lends. Turned red by a lend or a retirement that frees a row lent out
+/// (`SessionTables::lend_held`, `SessionTables::retire_marked`), or by a give back that keeps it
+/// (`SessionTables::give_held_back`).
+#[cfg(feature = "storage-profile")]
+#[test]
+fn a_lent_reply_stays_lent_past_its_gets_retirement_until_it_is_given_back() {
+    use crate::reply_sink::{ReplyKind, ReplyRef};
+    fn held(tables: &mut LatchedTables) -> usize {
+        let lend = tables.held_lend();
+        tables.held.lend(lend).len()
+    }
+    fn begin(tables: &mut LatchedTables, n: u32) -> PendingGetHandle {
+        let get = tables
+            .begin_get(
+                PendingGetAsk {
+                    kind: GetKind::Query,
+                    accept: ReplyAcceptance::Any,
+                    mode: ConsolidationMode::Latest,
+                    deadline: u64::MAX,
+                    told: DeadlineTold::Reply,
+                },
+                latched(n),
+            )
+            .unwrap()
+            .handle;
+        assert!(tables.owe_leg(get, ASKED_AT, crate::get_legs::LegOwes::Final));
+        for key in ["k/0", "k/1"] {
+            let reply = ReplyRef::new(0, key, ReplyKind::Put, b"1");
+            assert!(matches!(
+                tables.admit_reply(get, Answering::Reply(&mut open_keys()), ASKED_AT, &reply),
+                ReplyAdmitted::Held
+            ));
+        }
+        get
+    }
+    let mut tables = latched_tables();
+    let get = begin(&mut tables, 1);
+    assert_eq!(held(&mut tables), 2, "CONTROL: a row a key held");
+    let first = tables.lend_held(get).expect("the get holds a reply");
+    let call = tables
+        .begin_reply(get)
+        .expect("a call begun on the get's row");
+    let second = tables
+        .lend_held(get)
+        .expect("another walk lends the get's next reply");
+    assert!(matches!(
+        tables.cancel_get(get, |_| {}),
+        Some(Removal::AfterCalls)
+    ));
+    assert!(
+        ended::<CClosure<u32>>(call),
+        "the last call of a retired get"
+    );
+    assert!(tables.release_get(get).is_some());
+    assert_eq!(held(&mut tables), 2, "the rows lent out are not free");
+    let other = begin(&mut tables, 2);
+    // SAFETY: the rows lie apart from the tables, which stand, and are lent out.
+    let keys = unsafe {
+        (
+            first.reply().record().keyexpr,
+            second.reply().record().keyexpr,
+        )
+    };
+    assert_eq!(keys, ("k/0", "k/1"), "no later reply fills a lent row");
+    tables.give_held_back(first);
+    tables.give_held_back(second);
+    assert_eq!(
+        held(&mut tables),
+        2,
+        "given back, the other get's rows stand"
+    );
+    let lent = tables
+        .lend_held(other)
+        .expect("the other get holds a reply");
+    assert!(tables.cancel_get(other, |_| {}).is_some());
+    assert_eq!(
+        held(&mut tables),
+        1,
+        "retired with no call, its lent row is not free"
+    );
+    tables.give_held_back(lent);
+    assert_eq!(held(&mut tables), 0, "given back, it is");
 }
 
 /// What a get ended hands of what it held is `held-replies-at-deadline`'s for a get its deadline
@@ -3235,10 +3323,14 @@ fn a_timed_out_gets_held_replies_are_handed_or_let_go_by_the_policy() {
             .next_get(&mut cursor, GetPick::Ended)
             .expect("the get ended");
         assert_eq!((ended, end), (get, GetEnd::TimedOut));
-        let mut room = crate::reply_hold::HeldReply::room();
         let mut taken = 0;
-        while end.hands_held(at_deadline) && tables.take_held_into(get, &mut room) {
-            assert_eq!(room.record().payload, b"1");
+        while end.hands_held(at_deadline) {
+            let Some(lent) = tables.lend_held(get) else {
+                break;
+            };
+            // SAFETY: the row is lent out of the tables, which nothing changes while it is read.
+            assert_eq!(unsafe { lent.reply() }.record().payload, b"1");
+            tables.give_held_back(lent);
             taken += 1;
         }
         assert_eq!(
@@ -3353,7 +3445,7 @@ fn a_reply_is_admitted_by_its_gets_gate_mode_and_standing() {
         "an ended get takes no reply"
     );
     assert!(
-        tables.take_held_into(latest.handle, &mut crate::reply_hold::HeldReply::room()),
+        tables.lend_held(latest.handle).is_some(),
         "what it held stays for its end"
     );
     let call = tables
