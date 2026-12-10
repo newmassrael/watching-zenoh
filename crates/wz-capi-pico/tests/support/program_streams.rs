@@ -50,6 +50,8 @@ struct Carried {
     streams: Vec<[End; 2]>,
     /// Streams accepted, which names each one's remote end.
     accepted: u8,
+    /// The transports [`Streams::cut`] cut off, whose dials no listener takes.
+    cut_off: Vec<usize>,
 }
 
 impl Carried {
@@ -212,6 +214,9 @@ impl Streams {
     fn dial(&self, dial: End, locator: &CStr) -> zext_link_result_t {
         let (listener, accepted) = {
             let mut carried = self.carried();
+            if carried.cut_off.contains(&dial.transport) {
+                return ZEXT_LINK_CLOSED;
+            }
             let Some(listener) = carried
                 .listeners
                 .iter()
@@ -283,6 +288,27 @@ impl Streams {
             // SAFETY: a loan of a transport of the streams; a link it no longer holds is refused.
             let _ = unsafe {
                 zext_transport_event(self.loan(peer.transport), peer.link, ZEXT_LINK_EVENT_CLOSED)
+            };
+        }
+    }
+
+    /// Every stream ends at once, nothing said on any, both ends told; and each dialling end is cut
+    /// off for good, its dials taken by no listener: a pulled cable, as a relay that shuts both its
+    /// sockets and accepts no more. A session that dials later, on a transport of its own, is
+    /// taken as before.
+    pub(crate) fn cut(&self) {
+        let streams = {
+            let mut carried = self.carried();
+            let streams = core::mem::take(&mut carried.streams);
+            for [dial, _] in &streams {
+                carried.cut_off.push(dial.transport);
+            }
+            streams
+        };
+        for end in streams.iter().flatten() {
+            // SAFETY: a loan of a transport of the streams; a link it no longer holds is refused.
+            let _ = unsafe {
+                zext_transport_event(self.loan(end.transport), end.link, ZEXT_LINK_EVENT_CLOSED)
             };
         }
     }
