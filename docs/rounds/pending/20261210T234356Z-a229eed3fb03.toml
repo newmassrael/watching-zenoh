@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Read scouting replies on Windows as the other hosts do.
+'''
+changes = '''
+- test(scouting): Assert a Windows scouting socket keeps its group alone.
+- fix(scouting): Keep a Windows scouting socket to its own group.
+'''
+verification = '''
+- 18, 1 and 41 named tests pass on Linux; Windows runs at the hosted run.
+'''
+carry = '''
+- None.
+'''
