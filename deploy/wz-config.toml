@@ -143,6 +143,13 @@
 # is pico's own constant. The generated Kconfig makes each preset the limit's default under one
 # switch, which zenoh-pico's defconfig turns on; a build that does not turn it on keeps the defaults.
 #
+# `[limit.no_os]` states a default for a build whose target has no operating system (`target_os =
+# "none"`, a microcontroller's image): `value`, under `default`, which sizes a host's session, and
+# `reason`. The generated Rust reads the target, so such an image takes it however it is built and
+# with no environment of its own; the generated Kconfig makes it the default under a switch with no
+# prompt, which the Zephyr images' Kconfig turns on and no host configuration can. A statement of a
+# build for a platform other than the host states it. A limit an image states is its own either way.
+#
 # A session of the pico ABI whose config states no value of a limit opens at the build's bound, its
 # Kconfig value (`SessionLimits::BUILD`), as zenoh-pico's `Z_FEATURE_*`, lwIP's `MEMP_NUM_*` and
 # FreeRTOS's `config*` are a build's values and not a session's. No preset table lives in code: a
@@ -5390,13 +5397,17 @@ is refused where it states it, asked to raise this value; one a peer
 advertises longer is skipped and counted. Never cut short. The default
 holds a host named by the longest name RFC 1035 allows, 253 bytes, after
 the longest scheme, with the widest port and the metadata a link writes
-(quic/<name>:65535?rel=0, 270 bytes). An MCU image states a smaller one in
-its own configuration.
+(quic/<name>:65535?rel=0, 270 bytes). A build for a target with no
+operating system defaults to 64.
 '''
 
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration bounds the length of a locator, and upstream takes a locator of any length; wz bounds it to size the locator rows of a node and the ends a snapshot of a link holds in place: a locator past the bound (270 bytes by default) that upstream takes, wz refuses where a program states it, with a refusal that says to raise CONFIG_WZ_LIMIT_MAX_LOCATOR_LEN, so a deployment that needs a longer one raises the limit."
+
+[limit.no_os]
+value = 64
+reason = "A microcontroller's image dials and listens on addresses, not on long host names: 64 bytes hold an IPv4 or a short IPv6 address after any scheme, with a port and the metadata a link writes, as the limit's default held before it was raised for hosts."
 
 [[limit]]
 id = "MAX_GROUP_ENDPOINT_LEN"

@@ -342,7 +342,7 @@
     {"abi": "c", "case": "concurrent-reads alone", "digest": "sha256:09329fa7ff9a8c13cbcd82d4bbdece1525b6f0436499dd281d8f114c3cec9162", "env": {}, "features": ["concurrent-reads"]},
     {"abi": "c", "case": "reassembly-router alone", "digest": "sha256:c31e8a150e98b727344b25126b40d8f0f515bf0d6248f4ed0e7b1c84cafe6466", "env": {}, "features": ["reassembly-router"]},
     {"abi": "c", "case": "lease-expiry-close alone", "digest": "sha256:8c123e2082fc363749fd65ad68cbc19bf55bfc1e02a8ea1089d316fe34ceeb0e", "env": {}, "features": ["lease-expiry-close"]},
-    {"abi": "pico", "case": "the zephyr platform", "digest": "sha256:e9408034e9c2a47d974471624774f138a44a6403eb0fc2c19102abdf9c226a15", "env": {}, "features": ["os-zephyr"]},
+    {"abi": "pico", "case": "the zephyr platform", "digest": "sha256:56d96893465d3ce43b7786360cc161b218070b4b5ad50b7d9518865412d8ab6d", "env": {}, "features": ["os-zephyr"]},
     {"abi": "c", "case": "the cooperative engine", "digest": "sha256:d41d7b78d28f184569311090fca8f2810fc2592a4e78d61ded8f1674e3ccc925", "env": {}, "features": ["os-host"]},
     {"abi": "c", "case": "a session core built for a zenoh preset", "digest": "sha256:6fbae357a54d5830e42895060483f65e554794a6a376d0aa8883c65d1503b330", "env": {"DEP_WZ_SESSION_CORE_LIMITS_ZENOH": "1"}, "features": ["os-host"]},
     {"abi": "pico", "case": "a session core built for a zenoh preset, in a graph with the pico ABI", "digest": "sha256:a2467d87171b56c408c5da4e01b89ea211dd4fd67d499416e9bbf7ff37d174ea", "env": {"DEP_WZ_SESSION_CORE_LIMITS_ZENOH": "1"}, "features": ["os-host"]},

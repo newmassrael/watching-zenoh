@@ -586,6 +586,10 @@ pub const ZENOH_LIMITS: &[(&str, u64)] = &[
     ("WZ_LIMIT_PICO_UNICAST_BATCH_BYTES", 65535),
 ];
 
+/// Each limit whose default is its own in a build for a platform with no operating system,
+/// as the session core compiles it on such a target: its environment name and that value.
+pub const NO_OS_LIMITS: &[(&str, u64)] = &[("WZ_LIMIT_MAX_LOCATOR_LEN", 64)];
+
 /// Each policy, the environment name a build states it by, the values it may take (`off`
 /// and `on` for a bool), and upstream's value, which a build that states none runs.
 pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[

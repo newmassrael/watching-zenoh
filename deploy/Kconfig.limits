@@ -20,6 +20,16 @@ config WZ_LIMITS_ZENOH_PICO
 	  keeps the build's value. On by default, as zenoh-pico's own build is; the zenoh
 	  and zenoh-c defconfigs turn it off. A limit an image states is its own either way.
 
+config WZ_LIMITS_NO_OS
+	bool
+	help
+	  The image's Rust target has no operating system (target_os "none"), as a
+	  microcontroller image's library has: each limit declared with a default for
+	  such a target takes it here, as the Rust build itself does when no value is
+	  stated. It has no prompt: an image's own Kconfig turns it on (the Zephyr
+	  images', deploy/zephyr-common/Kconfig.wz), and a host's configuration cannot.
+	  A limit an image states is its own either way.
+
 config WZ_LIMIT_MAX_KEYEXPR_BYTES
 	int "MAX_KEYEXPR_BYTES"
 	default 256
@@ -723,6 +733,7 @@ config WZ_LIMIT_ADVANCED_SUBSCRIBER_PENDING_BYTES
 
 config WZ_LIMIT_MAX_LOCATOR_LEN
 	int "MAX_LOCATOR_LEN"
+	default 64 if WZ_LIMITS_NO_OS
 	default 270
 	help
 	  The longest locator, in bytes, a node stores: one it is told to connect
@@ -732,8 +743,8 @@ config WZ_LIMIT_MAX_LOCATOR_LEN
 	  advertises longer is skipped and counted. Never cut short. The default
 	  holds a host named by the longest name RFC 1035 allows, 253 bytes, after
 	  the longest scheme, with the widest port and the metadata a link writes
-	  (quic/<name>:65535?rel=0, 270 bytes). An MCU image states a smaller one in
-	  its own configuration.
+	  (quic/<name>:65535?rel=0, 270 bytes). A build for a target with no
+	  operating system defaults to 64.
 
 config WZ_LIMIT_MAX_GROUP_ENDPOINT_LEN
 	int "MAX_GROUP_ENDPOINT_LEN"
