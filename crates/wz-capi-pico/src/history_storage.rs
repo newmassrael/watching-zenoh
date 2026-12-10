@@ -216,7 +216,7 @@ pub(crate) unsafe fn take(
         _ => return Err(Z_EINVAL),
     };
     if storage.reserved != [0; 7]
-        || bytes.as_ptr() as usize % ZEXT_HISTORY_STORAGE_ALIGN != 0
+        || !(bytes.as_ptr() as usize).is_multiple_of(ZEXT_HISTORY_STORAGE_ALIGN)
         || lent_span_bytes(1, 0).is_none_or(|least| storage.len < least)
     {
         return Err(Z_EINVAL);

@@ -1363,8 +1363,10 @@ mod tests {
 
     /// A row of the one table of subscribers in a build that keeps no liveliness subscriber takes
     /// the room of a subscriber's callback alone, and its calls read the row in place as that
-    /// callback's do. Turned red by a `Listener` laid out with a tag the absent kind does not need,
-    /// or by its `READS_ROW_IN_PLACE` dropping either kind's half or the latch's.
+    /// callback's do. A build with `declaration-aggregation` keeps the aggregate's variant, which
+    /// holds nothing, beside it: the room of an `Option` of the callback. Turned red by a
+    /// `Listener` laid out with a tag the absent kind does not need, or by its
+    /// `READS_ROW_IN_PLACE` dropping either kind's half or the latch's.
     #[test]
     fn a_listener_of_a_kind_the_build_keeps_none_of_is_its_other_kind_alone() {
         assert!(
@@ -1383,9 +1385,14 @@ mod tests {
             !reads_in_place::<Listener<Tagged, core::convert::Infallible>, NoCalls>(),
             "a latch of no calls reads no row"
         );
+        let alone = if cfg!(feature = "declaration-aggregation") {
+            core::mem::size_of::<Option<Tagged>>()
+        } else {
+            core::mem::size_of::<Tagged>()
+        };
         assert_eq!(
             core::mem::size_of::<Listener<Tagged, core::convert::Infallible>>(),
-            core::mem::size_of::<Tagged>(),
+            alone,
             "the absent kind's variant takes no room"
         );
     }

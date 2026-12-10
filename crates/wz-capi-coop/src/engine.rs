@@ -10366,20 +10366,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     #[cfg(any(feature = "listen", feature = "group"))]
     fn holds_else(&self, without: Without) -> bool {
+        // Each holding is read in the order it was, the ones a feature takes out a bool or a
+        // closure of its own build, so the function has one shape in every feature combination
+        // and a later holding is read only when the earlier ones hold nothing.
         #[cfg(feature = "listen")]
-        if self.engine.transport.listens() {
-            return true;
-        }
-        let dial_stands = without != Without::Dial
-            && self.engine.transport.endpoints.dials() > 0
-            && self.faces.get(0).is_some_and(|place| {
-                place.row.life.phase() != wz_session_core::link_life::LinkPhase::Closed
-            });
-        if dial_stands {
-            return true;
-        }
+        let listens = self.engine.transport.listens();
+        #[cfg(not(feature = "listen"))]
+        let listens = false;
         #[cfg(feature = "group")]
-        {
+        let a_group_stands = || {
             let besides = match without {
                 Without::Listen(at) => at,
                 Without::Dial => None,
@@ -10388,11 +10383,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .groups
                 .placed()
                 .any(|(at, group)| Some(at) != besides && group.stands())
-        }
+        };
         #[cfg(not(feature = "group"))]
-        {
-            false
-        }
+        let a_group_stands = || false;
+        listens
+            || (without != Without::Dial
+                && self.engine.transport.endpoints.dials() > 0
+                && self.faces.get(0).is_some_and(|place| {
+                    place.row.life.phase() != wz_session_core::link_life::LinkPhase::Closed
+                }))
+            || a_group_stands()
     }
 }
 
@@ -10604,16 +10604,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
     for EngineState<L, C, Abi>
 {
     fn filters_left_unasked(&self) -> bool {
+        // One body per build, so the build without groups reads `false` and not a guard
+        // compiled out ahead of it.
         #[cfg(feature = "group")]
-        if self
-            .engine
-            .groups
-            .joins()
-            .any(|group| !group.declarations().asks_for_filters())
         {
-            return true;
+            self.engine
+                .groups
+                .joins()
+                .any(|group| !group.declarations().asks_for_filters())
         }
-        false
+        #[cfg(not(feature = "group"))]
+        {
+            false
+        }
     }
 
     #[cfg(feature = "group")]
@@ -24193,20 +24196,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Request that arrives from a peer after the reading is ended by the close as every query
     /// is, since no call of the program's can hold it back.
     fn owes_the_program(&self, core: &EngineState<L, C, Abi>) -> bool {
-        if tables(&core.app)
+        tables(&core.app)
             .next_get(
                 &mut 0,
                 wz_session_core::session_tables::GetPick::Of(&|_| true),
             )
             .is_some()
-        {
-            return true;
-        }
+            || self.holds_a_query()
+    }
+
+    /// Whether the queryable plane holds a query the program has not answered; a build with no
+    /// queryable holds none. The plane's hold is taken only when the gets owe nothing.
+    fn holds_a_query(&self) -> bool {
         #[cfg(feature = "queryable")]
-        if !self.plane.with_holds(|holds| holds.is_empty()) {
-            return true;
+        {
+            !self.plane.with_holds(|holds| holds.is_empty())
         }
-        false
+        #[cfg(not(feature = "queryable"))]
+        {
+            false
+        }
     }
 
     /// The session's [`SessionDrive::start_read_task`]: each thread of the task runs in the tracing

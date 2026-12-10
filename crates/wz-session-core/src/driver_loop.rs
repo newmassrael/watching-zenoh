@@ -1533,15 +1533,17 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
     /// Whether the record is a Response or a ResponseFinal: what the pending gets alone read, so
     /// a dispatch that tells the record's kind hands it to them and to no other plane.
     pub fn is_reply(&self) -> bool {
+        // Each kind is a bool of its own build, false where the build cannot decode it, so the
+        // function has one shape in every feature combination.
         #[cfg(feature = "codec-response")]
-        if self.response().is_some() {
-            return true;
-        }
+        let response = self.response().is_some();
+        #[cfg(not(feature = "codec-response"))]
+        let response = false;
         #[cfg(all(feature = "codec-frame", feature = "codec-response-final"))]
-        if self.response_final().is_some() {
-            return true;
-        }
-        false
+        let response_final = self.response_final().is_some();
+        #[cfg(not(all(feature = "codec-frame", feature = "codec-response-final")))]
+        let response_final = false;
+        response || response_final
     }
 
     /// The Interest, as its view reads it, its keyexpr and extensions ranges of the

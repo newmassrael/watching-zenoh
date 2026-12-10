@@ -513,7 +513,7 @@ pub unsafe extern "C" fn zext_object_pool_place(
             Ok(planned) => planned,
             Err(code) => return code,
         };
-        if base.as_ptr() as usize % process_pool::SLOT_ALIGN != 0 {
+        if !(base.as_ptr() as usize).is_multiple_of(process_pool::SLOT_ALIGN) {
             return Z_EINVAL;
         }
         match process_pool::region_bytes(&plan, process_pool::Tail::held()) {

@@ -1473,7 +1473,7 @@ mod tests {
             obj = block(0x61, [4, 5, 6]);
             let at = (&mut obj as *mut z_owned_config_t).cast::<u8>();
             assert_eq!(
-                element_copy_into(at, 1 as *const c_void, &FACTS, keep_plus_one),
+                element_copy_into(at, core::ptr::dangling::<c_void>(), &FACTS, keep_plus_one),
                 crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY
             );
             assert_eq!(words(&obj), [0; 4], "a refused copy leaves the block null");
