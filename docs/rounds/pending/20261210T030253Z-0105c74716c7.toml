@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+- The DLL lanes are the lanes whose subject is in the DLL: they build or test a DLL crate, or judge a DLL file; a lane that only shares manifests, the SCE pin or common scripts is not one.
+- scripts/lib/dll_lanes.py derives them from the judged commit and reads a commit's hosted reds among them, for the package pin rule.
+'''
+changes = '''
+- f66ec1e9ec..0105c74716 dll_lanes.py: derivation from the shipped profiles' crate closure, --reds over every ci.yml run of a commit, --check with each lane's reason
+'''
+verification = '''
+- dll_lanes --selftest 33 cases with new cases red first; --check names 76 of 171 lanes, 67 by crate and 9 by judged file, and gives each left-out lane as inputs only.
+'''
+carry = '''
+- lane_digest does not read the out/ paths B and B2 judge, so they fall out of the DLL lanes and may miss those paths in their digest key (lane verifyinc).
+'''
