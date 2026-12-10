@@ -6,3 +6,9 @@ commit = "7677dd4ee10bba57db83bf66297d0d6fa70688da"
 base = "adbdea3cb0998a3fd5f0dbd111bb9b8e76ae3929"
 machine = "mf977c53d872e"
 at = 1796916852
+
+[return]
+reason = "derive-failed"
+detail = "the actions abi-file file-round red-sheriff: the judge ended with status 2"
+report = "m4ebcafa55b94:0000001508-56cea33801b8/attempt-1.log"
+at = 1796916867
