@@ -89,14 +89,21 @@ on:
   # this file as the dispatched branch holds it, and the run is named `<title> @ <sha>` so that
   # scripts/lib/night_dispatch.py --verdict finds a candidate's runs by the commit and no reader of
   # the branch's own runs takes it for one of them (docs/design/hosted-verdict-flow.md, 2.5).
+  # A dispatch with `change` and `sha` is the change run of that commit: the night less the jobs
+  # whose `if` holds `!inputs.change`, those of a lane whose cadence is nightly
+  # (scripts/lib/lanes.toml), named 'Nightly change @ <sha>' (ci.yml says the rest).
   workflow_dispatch:
     inputs:
       sha:
         description: "A commit to judge instead of the branch's head (a release candidate); empty judges the head"
         type: string
         default: ""
+      change:
+        description: "With sha: the change run of that commit, the night less its nightly-cadence jobs"
+        type: boolean
+        default: false
 
-run-name: ${{ inputs.sha && format('Nightly @ {0}', inputs.sha) || 'Nightly' }}
+run-name: ${{ inputs.sha && format('{0} @ {1}', inputs.change && 'Nightly change' || 'Nightly', inputs.sha) || 'Nightly' }}
 
 # Latest-only and never cancelling a run in flight, the policy ci.yml records (owner decision,
 # 2026-10-01): a waiting run is replaced by the newest, a running one is left to finish and be
@@ -104,7 +111,7 @@ run-name: ${{ inputs.sha && format('Nightly @ {0}', inputs.sha) || 'Nightly' }}
 # And one per commit given by `sha`, so a candidate's run and the branch's night never replace
 # each other.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.sha }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.change }}-${{ inputs.sha }}
   cancel-in-progress: false
 
 env:
@@ -194,7 +201,7 @@ jobs:
           python3 scripts/lib/lane_verdicts.py --plan --workflow nightly.yml --out lane-verdicts-plan \
             --rev "$WZ_JUDGED_SHA" --table lane-table/table.json \
             --manifest lane-verdicts-store/manifest.json --run "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" \
-            --apply --audit || rc=$?
+            --apply ${{ !inputs.change && '--audit' || '' }} || rc=$?
           if [ "$rc" != 0 ]; then
             echo "::error title=lane reuse plan::the planner exited $rc before it planned: every job runs"
             echo "lane-verdicts: the planner exited $rc before it planned: every job runs" >> "$GITHUB_STEP_SUMMARY"
@@ -949,7 +956,7 @@ jobs:
   pico-upstream-linux:
     name: zenoh-pico's programs on the release profile's Linux library (Layer Zpu)
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'pico-upstream-linux')) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'pico-upstream-linux')) && !inputs.change }}
     runs-on: ubuntu-22.04
     timeout-minutes: 150
     steps:
@@ -2492,7 +2499,7 @@ jobs:
   # job builds that sce-codegen from vendor/sce, or takes the build a run of main saved at the same
   # source state (.github/actions/sce-codegen, class sce-codegen), and the lane has the judge
   # install TLC and Apalache, each with the Java it runs on, admitted by the digests of
-  # vendor/sce/sce-build/src/formal/toolchain.json (WZ_FORMAL_INSTALL). WZ_SCE_ORACLE_REQUIRE=1: a
+  # vendor/sce/sce-build/src/formal/toolchain.json. WZ_SCE_ORACLE_REQUIRE=1: a
   # binary or a tool that cannot be had is a FAIL, never a SKIP.
   #
   # THREE SHARDS. Measured 2026-12-08 on a 32-core workstation: the runs TLC judges take about
@@ -2507,7 +2514,7 @@ jobs:
   formal-models:
     name: formal models, judged by SCE's judge (Layer FM, shard ${{ matrix.shard }})
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'formal-models')) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'formal-models')) && !inputs.change }}
     runs-on: ubuntu-22.04
     timeout-minutes: 60
     strategy:
@@ -2558,7 +2565,6 @@ jobs:
       - name: Layer FM — every model of docs/formal, judged
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), format('formal-models/FM/{0}', matrix.shard)) }}
         env:
-          WZ_FORMAL_INSTALL: "1"
           WZ_SCE_ORACLE_REQUIRE: "1"
         run: bash scripts/run-ci.sh --layer FM
 
@@ -2582,7 +2588,7 @@ jobs:
   capi-c-arms:
     name: §5.27 api-compat-c — the ABI arms and the second oracle (C1ce + arms gate)
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'capi-c-arms')) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'capi-c-arms')) && !inputs.change }}
     runs-on: ubuntu-22.04
     steps:
       - name: Give the tools' pools the runner's CPUs
@@ -2681,13 +2687,12 @@ jobs:
         # `z_sub_shm.c` and `z_advanced_pub` drives its `z_advanced_sub.c`, so
         # the party on the wire opposite wz shares no code with either arm.
         # Built BEFORE the C1ce step for the ordinary reason — `zenoh_pico_cli_binary`
-        # asserts the binary exists, and C1ce runs under WZ_C1CE_REQUIRE=1, so an
-        # absent CLI is a red rather than a skip.
+        # asserts the binary exists, so an absent CLI is a red rather than a skip.
         run: bash scripts/build-zenoh-pico-cli.sh
 
       - name: Cache the zenoh-c oracle (pinned 1.10.2)
         # SAME key as the `ci` job's, deliberately: `install-zenoh-c.sh` unpacks
-        # the whole zenoh-c source tree into ~/zenoh-c-ref (not just its
+        # the whole zenoh-c source tree into target/zenoh-c-ref (not just its
         # examples), which is exactly the source checkout both checks below
         # need. Sharing the key means whichever job runs first populates it for
         # the other rather than each paying for its own fetch.
@@ -2695,25 +2700,19 @@ jobs:
         id: zenoh-c-cache
         uses: actions/cache/restore@v4
         with:
-          path: |
-            ~/.local/include
-            ~/.local/lib/libzenohc.so
-            ~/zenoh-c-ref
-          key: zenoh-c-1.10.2-ubuntu-22.04-${{ hashFiles('scripts/install-zenoh-c.sh', 'scripts/zenoh-c-oracle.pin') }}
+          path: ~/.cache/watching-zenoh/oracles/fixtures/zenoh-c
+          key: zenoh-c-1.10.2-ubuntu-22.04-${{ hashFiles('scripts/install-zenoh-c.sh', 'scripts/zenoh-c-oracle.pin', 'scripts/lib/artifact-root.sh', 'scripts/lib/fixtures.toml') }}
 
-      - name: Provision the zenoh-c oracle (cache miss only)
+      - name: Provision the zenoh-c oracle
+        # The `zenoh-c` test fixture: on a restored entry this only links it into the tree.
         id: zenoh-c-provision
-        if: steps.zenoh-c-cache.outputs.cache-hit != 'true'
         run: bash scripts/install-zenoh-c.sh
 
       - name: Save the zenoh-c oracle (cache miss only)
         if: always() && github.ref == 'refs/heads/main' && !inputs.sha && steps.zenoh-c-cache.outputs.cache-hit != 'true' && steps.zenoh-c-provision.outcome == 'success'
         uses: actions/cache/save@v4
         with:
-          path: |
-            ~/.local/include
-            ~/.local/lib/libzenohc.so
-            ~/zenoh-c-ref
+          path: ~/.cache/watching-zenoh/oracles/fixtures/zenoh-c
           key: ${{ steps.zenoh-c-cache.outputs.cache-primary-key }}
 
       - name: Install zenoh-c's OWN pinned toolchain
@@ -2727,7 +2726,7 @@ jobs:
         run: |
           set -euo pipefail
           channel="$(sed -n 's/^ *channel *= *"\([^"]*\)".*/\1/p' \
-            "$HOME/zenoh-c-ref/rust-toolchain.toml" | head -1)"
+            target/zenoh-c-ref/rust-toolchain.toml | head -1)"
           test -n "$channel" || { echo "no pinned channel in zenoh-c's rust-toolchain.toml" >&2; exit 1; }
           echo "zenoh-c pins $channel"
           rustup toolchain install "$channel" --profile minimal
@@ -2739,15 +2738,16 @@ jobs:
         with:
           # R2281 (open-debt item 617) — this was `target/zenoh-c-shm`, the
           # `unstable-shm` arm, which is the arm `install-zenoh-c.sh` already
-          # unpacks into `~/.local` for Layer C1cc. Two prefixes, one arm: the
-          # second oracle was minutes of build for a second copy of the first.
+          # unpacks for Layer C1cc. Two prefixes, one arm: the second oracle was
+          # minutes of build for a second copy of the first.
           # `scripts/lib/zenoh_c_oracle_arms.py` REDs on that arrangement now.
-          path: target/zenoh-c-unstable
-          key: zenoh-c-unstable-1.10.2-ubuntu-22.04-${{ hashFiles('scripts/install-zenoh-c-arm.sh') }}
+          # The arm is the `zenoh-c-unstable` test fixture; this keeps its store
+          # entry, which the provision step links into the tree.
+          path: ~/.cache/watching-zenoh/oracles/fixtures/zenoh-c-unstable
+          key: zenoh-c-unstable-1.10.2-ubuntu-22.04-${{ hashFiles('scripts/install-zenoh-c-arm.sh', 'scripts/install-zenoh-c.sh', 'scripts/zenoh-c-oracle.pin', 'scripts/lib/zenoh-c-oracle-arm.sh', 'scripts/lib/artifact-root.sh', 'scripts/lib/upstream_release_distance.py', 'scripts/lib/upstream_releases.json', 'scripts/lib/fixtures.toml', 'scripts/lib/fixtures.py') }}
 
-      - name: Provision the unstable-arm zenoh-c oracle (cache miss only)
+      - name: Provision the unstable-arm zenoh-c oracle
         id: zenoh-c-unstable-provision
-        if: steps.zenoh-c-unstable-cache.outputs.cache-hit != 'true'
         # The colour-vs-parser trap that reded this job from R311y542 to
         # R311y559 is fixed inside the SCRIPT, not here — see
         # `scripts/install-zenoh-c-arm.sh`. Left as a pointer so a future
@@ -2759,7 +2759,7 @@ jobs:
         if: always() && github.ref == 'refs/heads/main' && !inputs.sha && steps.zenoh-c-unstable-cache.outputs.cache-hit != 'true' && steps.zenoh-c-unstable-provision.outcome == 'success'
         uses: actions/cache/save@v4
         with:
-          path: target/zenoh-c-unstable
+          path: ~/.cache/watching-zenoh/oracles/fixtures/zenoh-c-unstable
           key: ${{ steps.zenoh-c-unstable-cache.outputs.cache-primary-key }}
 
       - name: Install the Rust toolchain the pinned zenoh release declares (for the SHM oracle)
@@ -2780,8 +2780,8 @@ jobs:
         # `ZENOHD_SHM=1 scripts/build-zenohd.sh` builds. No job built them, each
         # leg returned early on their absence and reported `ok` in 0.00 s, and
         # `--quiet` hid the note: a green hosted run said nothing about whether
-        # those legs passed. This job now provisions them and arms
-        # `WZ_ZENOHD_SHM_REQUIRE` on the C1cc step, so an absent oracle is a red.
+        # those legs passed. They are the `zenohd-shm` fixture now, which each
+        # leg asks for, so an absent oracle is a red; this keeps it built.
         # Restore/save split and the key's script binding are `zenohd-cache`'s.
         id: zenohd-shm-cache
         uses: actions/cache/restore@v4
@@ -2952,27 +2952,22 @@ jobs:
         # COVERAGE report prints how many upstream examples link, so a slice stays
         # a measured fraction rather than a declared milestone.
         #
-        # WZ_ZENOHD_SHM_REQUIRE=1 (open-debt item 901) for the same reason, about
-        # the ten shared-memory legs: this job builds the oracle they drive (the
-        # steps above) and `wz-integration-tests`' `shm_oracle_or_refusal` turns
-        # its absence into a panic at the one door every leg goes through.
+        # The ten shared-memory legs (open-debt item 901) ask for the oracle they
+        # drive, the `zenohd-shm` fixture, so its absence fails them.
         env:
           WZ_C1CC_REQUIRE: "1"
-          WZ_ZENOHD_SHM_REQUIRE: "1"
         run: bash scripts/run-ci.sh --layer C1cc
 
       - name: Layer C1ce — api-compat-c against the UNSTABLE oracle
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'capi-c-arms/C1ce') }}
-        # WZ_C1CE_REQUIRE=1 for the same reason. R2281 (open-debt item 617)
-        # re-aimed this lane: it used to run against an `unstable-shm` build,
+        # Its oracle is the `zenoh-c-unstable` fixture, which the lane asks for, so
+        # an absent one fails it. R2281 (open-debt item 617) re-aimed this lane: it used to run against an `unstable-shm` build,
         # which is the arm `install-zenoh-c.sh` already unpacks for C1cc, so the
         # two lanes measured one arm. It now runs against `unstable` — the arm
         # `wz-capi-c`'s own default feature set models, which no real zenoh-c
         # had ever been compared against. The coverage number it prints is a
         # measurement per run (`capi_c_coverage.py` compiles each example and
         # sorts it), not a figure stated here.
-        env:
-          WZ_C1CE_REQUIRE: "1"
         run: bash scripts/run-ci.sh --layer C1ce
 
       # strace and bubblewrap are in this job's list file, installed with the rest:

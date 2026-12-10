@@ -1473,9 +1473,8 @@ mod tests {
     }
 
     /// The macro a crate states its features word with reads the features of the crate it is
-    /// expanded in. Here that is this crate, which has three of the four capabilities as
-    /// features: each is in the word exactly when it is on, and the fourth, which it has no
-    /// feature for (the ring is `wz-node-time`'s), is off.
+    /// expanded in. Here that is this crate, which has each of the four capabilities as a
+    /// feature: each is in the word exactly when it is on.
     #[test]
     fn a_crates_features_word_follows_the_features_the_crate_has() {
         let word = crate::built_feature_bits!();
@@ -1491,7 +1490,10 @@ mod tests {
             word & feature_bits::CLOCK_SOURCE != 0,
             cfg!(feature = "clock-source")
         );
-        assert_eq!(word & feature_bits::EVENT_RING, 0);
+        assert_eq!(
+            word & feature_bits::EVENT_RING != 0,
+            cfg!(feature = "event-ring")
+        );
     }
 
     #[test]

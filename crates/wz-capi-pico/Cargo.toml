@@ -1637,7 +1637,15 @@ required-features = ["os-host", "peer", "multi-thread"]
 # out with the stack that took it.
 [[test]]
 name = "query_reply_heap"
-required-features = ["os-host", "peer", "query", "queryable", "multi-thread"]
+required-features = [
+    "peer",
+    "query",
+    "queryable",
+    "app-transport",
+    "time-base",
+    "session-step",
+    "config-drive",
+]
 
 # What a client's put to the peer it dials allocates from its open on: nothing. An executable of
 # its own because its own `malloc` and kin stand in front of the C library's for the process.

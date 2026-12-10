@@ -34,6 +34,7 @@ use wz_capi_pico::{
     z_view_keyexpr_loan, z_view_keyexpr_t, zp_config_insert, Z_CONFIG_CONNECT_KEY,
     Z_CONFIG_MODE_KEY, Z_OK,
 };
+use wz_codegen_build::{enter_network, libtest_name, NetworkRun};
 use wz_host_test_support::free_port;
 
 /// How long the members are given to hear each other: a member's puts reach another once that
@@ -209,6 +210,14 @@ unsafe fn exchange(members: &[&Member]) {
 #[test]
 #[ignore = "environment-dependent: needs a multicast route on this host (Layer M runs it)"]
 fn a_client_connecting_to_a_group_and_a_peer_listening_on_it_exchange_puts() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(a_client_connecting_to_a_group_and_a_peer_listening_on_it_exchange_puts),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     let _program = crate::programs::admit();
     let group = loopback_group();
     unsafe {
@@ -239,6 +248,14 @@ fn a_client_connecting_to_a_group_and_a_peer_listening_on_it_exchange_puts() {
 #[test]
 #[ignore = "environment-dependent: needs a multicast route on this host (Layer M runs it)"]
 fn two_clients_connecting_to_one_group_exchange_puts() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(two_clients_connecting_to_one_group_exchange_puts),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     let _program = crate::programs::admit();
     let group = loopback_group();
     unsafe {

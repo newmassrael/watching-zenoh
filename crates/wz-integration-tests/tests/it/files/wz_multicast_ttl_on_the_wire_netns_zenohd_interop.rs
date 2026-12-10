@@ -53,9 +53,12 @@ use std::time::Duration;
 
 use wz_integration_tests::bounded::BoundedChild as _;
 use wz_integration_tests::common::{
-    assert_demo_binary_newer_than_sources, read_captured, read_multicast_ttl_v4, wz_ap_demo_binary,
-    zenohd_binary, ChildGuard, NetnsPair,
+    assert_demo_binary_newer_than_sources, read_captured, read_multicast_ttl_v4,
+    wz_ap_demo_binary_with, zenohd_binary, ChildGuard, NetnsPair,
 };
+
+/// The `wz-ap-demo` features this file's node needs, the form of its test fixture it asks for.
+const DEMO_FEATURES: &[&str] = &["router-multicast-faces", "locator-iface"];
 
 const READER_ENV: &str = "WZ_MULTICAST_TTL_READER";
 const READER_MARKER: &str = "<<<WZ-TTL-READER>>>";
@@ -175,6 +178,14 @@ fn multicast_ttl_reader_entry() {
         std::io::stdout().flush().ok();
         std::process::exit(0);
     }
+    if wz_codegen_build::enter_network(
+        "multicast-loopback",
+        &wz_codegen_build::libtest_name!(multicast_ttl_reader_entry),
+        &[],
+    ) == wz_codegen_build::NetworkRun::RanInChild
+    {
+        return;
+    }
 
     // CALIBRATION: two different values the reader must tell apart, set by a
     // plain std socket and looped back on `lo`.
@@ -202,10 +213,18 @@ fn multicast_ttl_reader_entry() {
 // wz-proves: transport-link-udp zenohd->wz partial
 #[test]
 #[ignore = "binary-dep multicast e2e (zenohd + wz-ap-demo router-multicast-faces) inside a \
-            network namespace (sudo); Layer M runs via --ignored"]
+            network namespace of a stack of its own; Layer M runs via --ignored"]
 fn multicast_ttl_key_reaches_the_wire_as_zenohd_puts_it() {
+    if wz_codegen_build::enter_network(
+        "multicast-loopback",
+        &wz_codegen_build::libtest_name!(multicast_ttl_key_reaches_the_wire_as_zenohd_puts_it),
+        &[wz_codegen_build::ZENOHD_FIXTURE],
+    ) == wz_codegen_build::NetworkRun::RanInChild
+    {
+        return;
+    }
     let zenohd = zenohd_binary();
-    let demo = wz_ap_demo_binary();
+    let demo = wz_ap_demo_binary_with(DEMO_FEATURES);
     assert_demo_binary_newer_than_sources(&demo);
     let netns = NetnsPair::up("ttl", HOST_CIDR, PEER_CIDR);
     let iface = netns.host_iface();

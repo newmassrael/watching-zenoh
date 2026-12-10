@@ -36,6 +36,7 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
+use wz_codegen_build::{enter_network, libtest_name, NetworkRun};
 
 use tokio::net::UdpSocket;
 use wz_runtime_tokio::multicast_glue::{
@@ -147,6 +148,14 @@ fn mc_params(zid_byte: u8) -> MulticastParams {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "multicast loopback e2e; Layer M runs via --layer M / WZ_RUN_LAYER_M=1 --ignored"]
 async fn publisher_push_reaches_group_subscriber() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(publisher_push_reaches_group_subscriber),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     // Subscriber node B: group-joined socket + observer-backed drive loop. The
     // socket is bound when B's session opens its link; a bind that fails ends
     // B's drive, which the select below reports.
@@ -247,6 +256,14 @@ async fn publisher_push_reaches_group_subscriber() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "multicast loopback e2e; Layer M runs via --layer M / WZ_RUN_LAYER_M=1 --ignored"]
 async fn compressing_group_delivers_a_compressed_publish() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(compressing_group_delivers_a_compressed_publish),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     // Distinct group port from every other loopback test, so the --ignored lane never contends
     // on the same multicast bind.
     const COMPRESSION_PORT: u16 = 7464;
@@ -361,6 +378,14 @@ async fn compressing_group_delivers_a_compressed_publish() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "multicast loopback e2e; Layer M qos arm runs it via --ignored"]
 async fn qos_group_publish_qos_reaches_subscriber() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(qos_group_publish_qos_reaches_subscriber),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     // Distinct group port from the sibling loopback tests (7449/7450/7451) so the
     // --ignored lane never contends on the same multicast bind.
     const QOS_PORT: u16 = 7453;
@@ -493,6 +518,14 @@ async fn qos_group_publish_qos_reaches_subscriber() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "multicast loopback e2e; Layer M qos arm runs it via --ignored"]
 async fn qos_publisher_refused_by_non_qos_subscriber() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(qos_publisher_refused_by_non_qos_subscriber),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     // Distinct group port from the other loopback tests (7449..7453).
     const REFUSE_PORT: u16 = 7454;
 
@@ -614,6 +647,14 @@ async fn qos_publisher_refused_by_non_qos_subscriber() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "multicast loopback e2e; Layer M runs via --layer M / WZ_RUN_LAYER_M=1 --ignored"]
 async fn oversize_put_fragments_and_reassembles_across_nodes() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(oversize_put_fragments_and_reassembles_across_nodes),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     const FRAG_PORT: u16 = 7450;
     const FRAG_KEYEXPR: &str = "demo/mc/frag";
     let payload: Vec<u8> = (0..200u32).map(|i| (i * 13) as u8).collect();
@@ -728,6 +769,14 @@ async fn oversize_put_fragments_and_reassembles_across_nodes() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "multicast loopback e2e; Layer M runs via --layer M / WZ_RUN_LAYER_M=1 --ignored"]
 async fn concurrent_peers_fragment_reassemble_in_isolation() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(concurrent_peers_fragment_reassemble_in_isolation),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     const CONC_PORT: u16 = 7451;
     const CONC_KEYEXPR: &str = "demo/mc/frag-conc";
     // Two DISTINCT oversize payloads so each delivered sample is attributable to
@@ -887,6 +936,14 @@ async fn concurrent_peers_fragment_reassemble_in_isolation() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "multicast loopback e2e; Layer M runs via --layer M / WZ_RUN_LAYER_M=1 --ignored"]
 async fn router_egress_helper_reaches_group_subscriber() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(router_egress_helper_reaches_group_subscriber),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     // Distinct group port from every other test that binds this group, so the
     // --ignored lane never contends on the same multicast bind.
     //
@@ -1033,6 +1090,14 @@ async fn router_egress_helper_reaches_group_subscriber() {
 #[ignore = "real multicast sockets + a non-loopback NIC (environment-dependent, the \
             file's opt-in convention); Layer M runs it via --ignored"]
 async fn a_multicast_iface_pin_decides_whether_the_group_datagram_arrives() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(a_multicast_iface_pin_decides_whether_the_group_datagram_arrives),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     use wz_runtime_tokio::{LinkDriver, Reliability, TxFrame, UdpDriver};
 
     // A group NOTHING else joins — not this file's other tests, not any lane, not
@@ -1171,6 +1236,14 @@ async fn a_multicast_iface_pin_decides_whether_the_group_datagram_arrives() {
 #[ignore = "real IPv6 multicast sockets + a non-loopback v6 NIC (environment-dependent, \
             the file's opt-in convention); Layer M runs it via --ignored"]
 async fn an_ipv6_group_datagram_arrives_through_its_membership_and_only_through_it() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(an_ipv6_group_datagram_arrives_through_its_membership_and_only_through_it),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     use std::net::Ipv6Addr;
     use wz_runtime_tokio::{LinkDriver, Reliability, TxFrame};
 
@@ -1297,6 +1370,14 @@ async fn an_ipv6_group_datagram_arrives_through_its_membership_and_only_through_
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "multicast loopback e2e; Layer M runs via --layer M / WZ_RUN_LAYER_M=1 --ignored"]
 async fn a_router_group_face_is_one_member_from_one_source_address() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(a_router_group_face_is_one_member_from_one_source_address),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     use std::collections::BTreeSet;
     use wz_runtime_tokio::multicast_glue::spawn_router_mcast_group;
     use wz_runtime_tokio::{LinkDriver, LinkEvent};
@@ -1375,6 +1456,14 @@ async fn a_router_group_face_is_one_member_from_one_source_address() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "multicast loopback e2e; Layer M runs via --layer M / WZ_RUN_LAYER_M=1 --ignored"]
 async fn a_router_group_face_receives_what_a_member_publishes() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(a_router_group_face_receives_what_a_member_publishes),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     use wz_runtime_tokio::accept_loop::McastIngressBody;
     use wz_runtime_tokio::multicast_glue::spawn_router_mcast_group;
 
@@ -1460,6 +1549,14 @@ fn sample(doc: &str, family: &str, labels: &[&str]) -> u64 {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "multicast loopback e2e; Layer M runs via --layer M / WZ_RUN_LAYER_M=1 --ignored"]
 async fn a_router_group_face_counts_its_traffic_in_the_node_registry() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(a_router_group_face_counts_its_traffic_in_the_node_registry),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     use wz_runtime_tokio::multicast_glue::spawn_router_mcast_group;
     use wz_runtime_tokio::node_stats::NodeStats;
     use wz_session_core::stats_registry::MetricsQuery;
@@ -1579,6 +1676,14 @@ async fn a_router_group_face_counts_its_traffic_in_the_node_registry() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "multicast loopback e2e; Layer M runs via --layer M / WZ_RUN_LAYER_M=1 --ignored"]
 async fn a_router_group_face_spaces_the_messages_its_members_send() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(a_router_group_face_spaces_the_messages_its_members_send),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     use wz_runtime_tokio::multicast_glue::spawn_router_mcast_group;
 
     const FACE_PORT: u16 = 7472;

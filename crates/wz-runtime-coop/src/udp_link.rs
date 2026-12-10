@@ -59,11 +59,13 @@ use wz_session_core::reliability::Reliability;
 use wz_session_core::runtime_cell::FlagCell;
 
 use crate::datagram_loss::DatagramLoss;
-use crate::erased_socket::{ErasedSocket, HoldsSocket, SocketFault};
+use crate::erased_socket::{DatagramSide, ErasedSocket, HoldsSocket, PlacedSockets, SocketFault};
 use crate::link_storage::{RxRegion, TxRegion};
 #[cfg(test)]
 use crate::session_drive::Locator;
-use crate::session_drive::{IpLocator, LinkProto, PostedRead, LONGEST_IP_LOCATOR_LEN};
+use crate::session_drive::{
+    IpLocator, LinkProto, PostedRead, LONGEST_IPV4_LOCATOR_LEN, LONGEST_IP_LOCATOR_LEN,
+};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::session_drive::{LinkWaits, NoWaits, WaitOn};
 // The traits the docs name: a flow answers them through the link body it is a variant of.
@@ -576,9 +578,17 @@ fn ends_fit_within(
 
 /// Whether a datagram link over `socket` to `peer` names both its ends in the rows of the build
 /// ([`ends_fit`]), asked of what the link is made of before it is made; `true` while the peer is
-/// not known yet (an accepting link, which takes a peer only when its ends fit).
+/// not known yet (an accepting link, which takes a peer only when its ends fit). A socket of a stack
+/// without IPv6 ([`DatagramSocket::IPV6`]) has IPv4 ends alone, which every bound a build admits
+/// holds, so its answer writes no end to measure it.
 pub fn datagram_ends_fit<S: DatagramSocket>(socket: &S, peer: Option<SocketAddr>) -> bool {
     match peer {
+        Some(peer) if !S::IPV6 => {
+            socket.local().is_ipv4()
+                && peer.is_ipv4()
+                && wz_session_core::link::LinkEndpoints::BOUND
+                    .is_none_or(|bound| bound >= LONGEST_IPV4_LOCATOR_LEN)
+        }
         Some(peer) => ends_fit(LinkProto::Udp, socket.local(), peer),
         None => true,
     }
@@ -606,7 +616,7 @@ type ReceiveOf<L> = fn(&L, &mut dyn FnMut(&[u8])) -> bool;
 pub struct DatagramFlow<P, C: CellFlag = Cell<bool>> {
     /// Dropped before the receive buffer (`rx_buf`): a receive the socket posted into the buffer
     /// ([`DatagramSocket::recv_posted`]) ends in the socket's drop, before its bytes go.
-    socket: ErasedSocket<P, C>,
+    socket: ErasedSocket<P, C, DatagramSide>,
     binding: PeerBinding<SocketAddr>,
     /// No bytes over a socket that lends each datagram where it queued it
     /// ([`DatagramSocket::LENT_CAPACITY`]).
@@ -654,7 +664,7 @@ pub struct DatagramFlow<P, C: CellFlag = Cell<bool>> {
 }
 
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-impl<P> DatagramFlow<P> {
+impl<P: PlacedSockets> DatagramFlow<P> {
     /// An acceptor's link: no peer until the first `InitSyn` it takes names one.
     pub fn acceptor<S: DatagramSocket + 'static>(socket: S) -> Self {
         Self::acceptor_with_capacity(socket, UDP_RX_CAPACITY)
@@ -718,7 +728,7 @@ impl<P> DatagramFlow<P> {
     }
 }
 
-impl<P, C: CellFlag> DatagramFlow<P, C> {
+impl<P: PlacedSockets, C: CellFlag> DatagramFlow<P, C> {
     /// An acceptor's link over the receive buffer `rx_buf`, building its frames in `tx`: no peer
     /// until the first `InitSyn` it takes names one.
     pub fn acceptor_in<S: DatagramSocket + 'static>(
@@ -747,7 +757,7 @@ impl<P, C: CellFlag> DatagramFlow<P, C> {
     }
 }
 
-impl<P, C: CellFlag> DatagramFlow<P, C> {
+impl<P: PlacedSockets, C: CellFlag> DatagramFlow<P, C> {
     /// [`DatagramFlow::initiator_in`] when `peer` is known, [`DatagramFlow::acceptor_in`] when it is
     /// not: what a stack that opens both from one body asks.
     pub(crate) fn with_peer<S: DatagramSocket + 'static>(
@@ -1159,7 +1169,7 @@ impl<P, C: CellFlag> DatagramFlow<P, C> {
 // The entries of the link this flow is a variant of (`crate::link_body::LinkBody`), which answers
 // each call through them and is the one link type: each entry with more than a field to read is out
 // of line on the heap profile, so the body's tag test calls it and copies none of it in.
-impl<P, C: CellFlag> DatagramFlow<P, C> {
+impl<P: PlacedSockets, C: CellFlag> DatagramFlow<P, C> {
     // The bytes are copied into a slot the link lends and sent as one, so the socket's send has
     // one caller. UDP is unreliable; the session's reliable channel recovers a drop. The heap
     // profile's link sends through its own type's slot entries instead (`LinkBody::send_blocking`).
@@ -1286,7 +1296,7 @@ impl<P, C: CellFlag> DatagramFlow<P, C> {
 
 // The slot entries the copying send writes a frame through (`crate::link_storage::send_copied`),
 // answered as the flow answers them for its link.
-impl<P, C: CellFlag> crate::link_storage::SlotLink for DatagramFlow<P, C> {
+impl<P: PlacedSockets, C: CellFlag> crate::link_storage::SlotLink for DatagramFlow<P, C> {
     fn tx_lend(&self, want: usize, priority: Priority) -> Option<TxLent> {
         self.tx_lend(want, priority)
     }
@@ -1307,7 +1317,7 @@ impl<P, C: CellFlag> crate::link_storage::SlotLink for DatagramFlow<P, C> {
     }
 }
 
-impl<P, C: CellFlag> DatagramFlow<P, C> {
+impl<P: PlacedSockets, C: CellFlag> DatagramFlow<P, C> {
     // The last receive's failure, where the socket reads it as the link's end
     // (`DatagramSocket::lost_cause_of`); asked once a step finds nothing to receive, so what
     // was queued before the end is read first.
@@ -3168,7 +3178,9 @@ mod tests {
     #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
     #[test]
     fn one_driver_reads_a_socket_of_its_own_and_a_ports_share_alike() {
-        fn link(socket: LinkSocket<Loop>) -> super::DatagramFlow<LinkSocket<Loop>> {
+        fn link(
+            socket: LinkSocket<Loop>,
+        ) -> super::DatagramFlow<crate::erased_socket::OneDatagram<LinkSocket<Loop>>> {
             super::DatagramFlow::initiator_with_buffers(socket, PEER, 64, TxRegion::heap(2, 32))
         }
 
@@ -3231,7 +3243,9 @@ mod tests {
     #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
     #[test]
     fn a_link_socket_over_a_lending_socket_lends_whichever_its_kind() {
-        fn link(socket: LinkSocket<Lending>) -> super::DatagramFlow<LinkSocket<Lending>> {
+        fn link(
+            socket: LinkSocket<Lending>,
+        ) -> super::DatagramFlow<crate::erased_socket::OneDatagram<LinkSocket<Lending>>> {
             super::DatagramFlow::initiator_in(
                 socket,
                 PEER,
@@ -3509,7 +3523,7 @@ mod tests {
         TooLong,
     }
 
-    impl<P> super::DatagramFlow<P> {
+    impl<P: crate::erased_socket::PlacedSockets> super::DatagramFlow<P> {
         /// The socket the link holds, read as the type `S` it was made over.
         fn held<S: 'static>(&self) -> &S {
             self.socket.peek::<S>()
@@ -3954,12 +3968,16 @@ mod tests {
     }
 
     /// The locator pair a reader of the link writes its ends as, `None` while it names none.
-    fn endpoints<P, C: CellFlag>(link: &super::DatagramFlow<P, C>) -> Option<LinkEndpoints> {
+    fn endpoints<P: PlacedSockets, C: CellFlag>(
+        link: &super::DatagramFlow<P, C>,
+    ) -> Option<LinkEndpoints> {
         link.link_ends()?.endpoints().ok()
     }
 
     /// What `recv_with` hands the session, or `None` when it hands nothing.
-    fn received<P, C: CellFlag>(link: &super::DatagramFlow<P, C>) -> Option<Vec<u8>> {
+    fn received<P: PlacedSockets, C: CellFlag>(
+        link: &super::DatagramFlow<P, C>,
+    ) -> Option<Vec<u8>> {
         let mut got = None;
         link.recv_with(&mut |bytes| got = Some(bytes.to_vec()));
         got
@@ -5079,7 +5097,9 @@ mod tests {
         type Stack = IpStack<Loop, NoDial>;
 
         /// The datagram flow of a link the stack opened as one.
-        fn datagram<P>(link: &LinkBody<P>) -> &super::super::DatagramFlow<P> {
+        fn datagram<P, X, K: crate::link_body::Flows>(
+            link: &LinkBody<P, core::cell::Cell<bool>, X, K>,
+        ) -> &super::super::DatagramFlow<P> {
             match link {
                 LinkBody::Datagram(flow) => flow,
                 _ => panic!("a `udp/` dial opens the datagram flow"),

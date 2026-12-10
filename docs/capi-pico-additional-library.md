@@ -127,9 +127,9 @@ state, allocator and runtime.
   recording relay between its two sessions, and compares the network messages each side sent. The
   scenario's zenoh ids are fixed, so the ids and the sequence numbers derived from them are the same
   in every run; the messages are compared as a multiset per side and channel, since which of two
-  threads of a session sends first is the scheduler's in either form. Layer Epico builds both forms
-  (`scripts/pico-additional-forms.sh`) and runs the test with `WZ_PICO_FORMS_REQUIRE=1`, so a form
-  missing there is a failure; any other run that finds no forms says so and passes.
+  threads of a session sends first is the scheduler's in either form. Both forms are the
+  `pico-forms` test fixture (`scripts/pico-additional-forms.sh`): the test asks for it wherever
+  it runs, Layer Epico or by name, and a form that cannot be built is a failure.
 - **A program sees one library.** The Windows package's test compiles every example and the check
   program against each form's package and runs them; the check program asks
   `zext_additional_interface` of the pair it links.

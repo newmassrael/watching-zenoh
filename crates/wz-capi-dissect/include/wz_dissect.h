@@ -954,8 +954,9 @@
  * are zero because the file never had them), a pcapng's `if_tsresol` is applied
  * exactly, and wz_dissect_live_push takes nanoseconds and keeps them. Every
  * figure that was in milliseconds is that divided by one million, rounded down,
- * so the two readings of one instant never differ: a `time` or `elapsed` term
- * and every `*_ms` key are milliseconds and keep their values; `ts_ns`,
+ * so the two readings of one instant never differ: an `elapsed` term and every
+ * `*_ms` key are milliseconds and keep their values (a `time` term compares at
+ * the clock of the row's packet, see THE CAPTURE'S OWN RESOLUTION below); `ts_ns`,
  * `last_seen_ts_ns` and `oldest_ts_ns` are nanoseconds and now carry the digits
  * they used to drop (they ended in six zeros). `halves[].last_seen_ts_ns` is the
  * instant of the LATEST record the direction produced, so a record captured out
@@ -1452,7 +1453,8 @@
  * @values fields reason
  * @values fields displaced
  *
- *   "first_byte":{"packet":N,"payload_offset":N,"frame_offset":N|null}
+ *   "first_byte":{"packet":N,"payload_offset":N,"frame_offset":N|null,
+ *                 "section":N|null,"interface_id":N|null}
  *   "l2":{"src":"aa:bb:cc:dd:ee:ff","dst":"..","frame_offset":0,"length":14}|null
  *
  *     The capture packet holding the row's first byte, where that byte sits
@@ -1464,6 +1466,17 @@
  *     coordinate names the ws frame header, and the message sits past it,
  *     masked. `l2` is the Ethernet II header of that packet, `null` on any
  *     other link.
+ *
+ *     Since field-document revision 99 (row_facts 40) `first_byte` names the
+ *     capture interface THAT PACKET was read off: `section`, the pcapng
+ *     section counted from 0, and `interface_id`, its id within that section,
+ *     the `section` and `id` of one of the document's `capture_interfaces`.
+ *     A classic pcap's packets are section 0, id 0. Each row names its own
+ *     packet's, so a flow captured on two interfaces (two taps of one link)
+ *     names, row by row, the one each came in on, where `network.interface_ids`
+ *     names the flow's. Both are `null` where the library keeps no interface
+ *     for the packet: the serial line, and a packet a bounded live handle let
+ *     go of before the row was written.
  *
  *     Since field-document revision 21 `l2` also PLACES the header: its
  *     `frame_offset` (where it begins in the captured frame, the start) and
@@ -1886,7 +1899,7 @@
  *
  * Every family in `value_families` now carries a `carries` axis:
  *
- *     {"name":"fields","revision":98,"key":"kind","values":[...],
+ *     {"name":"fields","revision":99,"key":"kind","values":[...],
  *      "carries":[{"word":"bits",
  *                  "shapes":[["end","name","selector_path","start","value"]]},
  *                 {"word":"opaque",
@@ -2808,11 +2821,11 @@ int wz_dissect_pcap_census_bounded(const unsigned char *bytes, size_t len,
  * milliseconds since the Unix epoch, and also:
  *
  *     - an ISO 8601 date and clock time, `2026-11-23T12:04:00`, with `T` (or
- *       `t`, or a space inside quotes) between them, the seconds and up to three
+ *       `t`, or a space inside quotes) between them, the seconds and up to nine
  *       digits of a fraction optional, and an offset optional: `Z`, `+09:00`,
  *       `+0900` or `+09`. A date alone is its midnight.
- *     - a clock time alone, `12:04`, `12:04:00` or `12:04:00.250` (the hour in
- *       one digit or two), with an offset optional. Its day is THE CAPTURE'S: the
+ *     - a clock time alone, `12:04`, `12:04:00`, `12:04:00.250` or
+ *       `12:04:00.000250` (the hour in one digit or two), with an offset optional. Its day is THE CAPTURE'S: the
  *       day a clock at the offset reads the capture's first instant in, so
  *       `time > 12:04` over a capture that began at 12:04:30 is every row after
  *       12:04 of that day. One day and not the nearest: a time past a midnight
@@ -2833,9 +2846,27 @@ int wz_dissect_pcap_census_bounded(const unsigned char *bytes, size_t len,
  *       time is read on the capture's day at the offset in force on that day,
  *       and is UNDECIDED on a day that skips or repeats it.
  *
- * More than three digits of a fraction name an instant the field cannot
- * compare, and are refused, as are a date before 1970 and a day the month does
- * not have; a value that opens with a digit and is no integer, no date and no
+ * (selector_diagnose revision 15, selector_fields revision 11) THE CAPTURE'S
+ * OWN RESOLUTION. A literal names the UNIT of its last digit, not a point: a
+ * time written to the millisecond or coarser (and an integer, and a date
+ * alone) names a millisecond, `.000250` a microsecond, `.000000250` a
+ * nanosecond. A row's packet was stamped with a tick of its interface's clock
+ * (pcapng `if_tsresol`; a classic pcap's magic, microseconds or nanoseconds;
+ * nanoseconds for wz_dissect_live_push), and happened somewhere in that tick.
+ * The comparison is exact, in integers: `time == L` is `yes` when the whole
+ * tick lies in L's unit and `no` when none of it does; `time < L` asks whether
+ * the tick ends by L's start, `time <= L` by L's end, `time > L` whether it
+ * starts at or after L's end, `time >= L` at or after L's start; `!=` is the
+ * negation of `==`. So two packets of a microsecond clock inside one
+ * millisecond are told apart by a literal to the microsecond, and both are
+ * `time == 12:04:00`, the millisecond that literal names. Against a clock COARSER than the literal a row is
+ * UNDECIDED where its tick straddles a bound the comparison reads, and decided
+ * elsewhere: on a millisecond clock `time < 12:04:00.000250` is undecided for
+ * the packet stamped 12:04:00.000. A row whose packet the library keeps no
+ * clock for (the serial line) is compared at the nanosecond it was timed at.
+ * A tenth digit of a fraction names an instant finer than the nanosecond the
+ * library keeps, and is refused, as are a date before 1970 and a day the month
+ * does not have; a value that opens with a digit and is no integer, no date and no
  * clock time is refused at the value as one `time` does not admit. `elapsed`,
  * `delay`, `first_reply` and `completion` take a number and a unit besides an
  * integer of milliseconds: `250ms`, `1.5s`, `2min`, `1h`, `2000us`,
@@ -2854,24 +2885,22 @@ int wz_dissect_pcap_census_bounded(const unsigned char *bytes, size_t len,
  * end is neither), and `!=` and `not` are undecided with it, as for `zid`.
  *
  * (selector_diagnose revision 14, selector_fields revision 10) THE CAPTURE
- * INTERFACES. `iface == eth0` is `yes` on a row when ANY interface the row's
- * direction of its flow was read off is named eth0, by the name the capture's
- * interface descriptions give it (the field document's `capture_interfaces`
- * names the ids the flow's `network.interface_ids` lists); `iface.all ==
- * eth0` asks whether EVERY one is. `!=` is the negation of each, as for
- * `addr`: `iface != eth0` is `no` on every row with eth0 among its
- * interfaces. `iface in {eth0, eth1}` is any of the names, and `iface.all`
- * takes no list. A name is compared byte for byte; quote one that is not a
- * word. An interface the capture cannot name leaves a row UNDECIDED where it
- * could change the answer, and `!=` and `not` with it: a description that
- * states no name, an id two sections of the file name differently (a flow
- * keeps the id and not the section), a direction read off more interfaces
- * than a flow keeps (four, `interface_ids_more`), a classic pcap or a
- * file with no descriptions, and a serial line. An interface that is named decides where
- * it can: `iface == eth0` is `yes` on a row read off eth0 and off an
- * unnamed interface. The names are read against the capture as it is when the
- * function is called, and a function that keeps a memory between calls begins it again
- * when a direction gains an interface or a section names an id again.
+ * INTERFACES. `iface == eth0` is `yes` on a row when the interface the
+ * row's packet was read off (the one its `first_byte` names by `section` and
+ * `interface_id`) is named eth0, by the name the capture's interface
+ * descriptions give it (the field document's `capture_interfaces`). Since
+ * selector_diagnose revision 15 it is the PACKET'S interface and not the
+ * flow's: a flow captured on two interfaces answers row by row. `iface.all`
+ * reads the same one interface, so `iface.all == eth0` is `iface == eth0`.
+ * `!=` is the negation of `==`. `iface in {eth0, eth1}` is any of the
+ * names, and `iface.all` takes no list. A name is compared byte for byte;
+ * quote one that is not a word. Ids restart in each pcapng section, so an id
+ * is read with its section. An interface the capture cannot name leaves a row
+ * UNDECIDED, and `!=` and `not` with it: a description that states no name,
+ * one described twice with two names, a classic pcap or a file with no
+ * descriptions, and a serial line. The names are read against the capture as
+ * it is when the function is called; a packet's interface is described before
+ * the packet, so a function that keeps a memory between calls goes on.
  *
  * `value` compares the application payload of a Put, a Reply or an Err as the
  * publisher put it: after the transport has decompressed and reassembled the
@@ -4437,7 +4466,7 @@ int wz_dissect_selector_term(const char *node, int verb, const char *selector,
  * this BUILD's, not a capture's), returns WZ_DISSECT_OK and a string you free
  * with wz_dissect_string_free:
  *
- *     {"document":{"name":"selector_fields","revision":10},
+ *     {"document":{"name":"selector_fields","revision":11},
  *      "matches":true,
  *      "fields":[{"name":"key","operators":["==","!=","in","contains","matches"]},
  *                {"name":"dir","operators":["==","!=","in"],"words":["a","b"]},
@@ -7194,7 +7223,7 @@ int wz_dissect_transport_layout_e2e(const unsigned char *bytes, size_t len,
  *
  * The document is at REVISION 3, and the fourth key is `value_families`:
  *
- *     "value_families":[{"name":"fields","revision":98,"key":"state",
+ *     "value_families":[{"name":"fields","revision":99,"key":"state",
  *                        "values":["decoded","encoding_mismatch",…]}, …]
  *
  * every key in every document whose VALUE this build draws from a closed set,

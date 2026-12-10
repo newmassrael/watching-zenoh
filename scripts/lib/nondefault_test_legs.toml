@@ -224,6 +224,7 @@
 # a build made as the reference is compiles none of.
 "wz-capi-c:*:ad9df26f" = "wz-capi-c|hook||"
 "wz-capi-c:*:ad9df26f clock-source" = ""
+"wz-capi-c:*:ad9df26f config-surface" = ""
 "wz-capi-c:*:ad9df26f event-ring" = ""
 "wz-capi-c:*:ad9df26f identity-make" = ""
 "wz-capi-c:*:ad9df26f layout-doors" = ""
@@ -1988,6 +1989,17 @@
 "wz-capi-coop:tests::one_thread::shared_key_ids:::fe268dde queryable" = ""
 "wz-capi-coop:tests::one_thread::shared_key_ids:::fe268dde shared-key-ids" = ""
 "wz-capi-coop:tests::one_thread::shared_key_ids:::fe268dde std" = ""
+
+# The answers a link has no room for, in the send-lock form (zenoh-pico's three locks, the
+# multi-threaded library's default), which no other leg builds with `queryable`.
+"wz-capi-coop:tests::queryable:::e71b3f34" = "wz-capi-coop|hook|tests::queryable::|"
+"wz-capi-coop:tests::queryable:::e71b3f34 -default" = ""
+"wz-capi-coop:tests::queryable:::e71b3f34 key-matching-listener" = ""
+"wz-capi-coop:tests::queryable:::e71b3f34 listen" = ""
+"wz-capi-coop:tests::queryable:::e71b3f34 query" = ""
+"wz-capi-coop:tests::queryable:::e71b3f34 queryable" = ""
+"wz-capi-coop:tests::queryable:::e71b3f34 std" = ""
+"wz-capi-coop:tests::queryable:::e71b3f34 threads" = ""
 "wz-capi-coop:tests::redial_heap:::277e4e1f" = "wz-capi-coop|hook|tests::redial_heap::|"
 "wz-capi-coop:tests::redial_heap:::277e4e1f host-pages" = ""
 
@@ -3088,9 +3100,13 @@
 # Two peers that each dial a third come to hold a link to each other, and stay apart under a
 # document that gives gossip nobody to dial (`files::coop_gossip_mesh::`, the `it` target).
 "wz-capi-pico:files::coop_gossip_mesh:::941f65f7" = "wz-capi-pico|hook|files::coop_gossip_mesh::|"
+"wz-capi-pico:files::coop_gossip_mesh:::941f65f7 app-transport" = ""
 "wz-capi-pico:files::coop_gossip_mesh:::941f65f7 config-document" = ""
+"wz-capi-pico:files::coop_gossip_mesh:::941f65f7 config-drive" = ""
 "wz-capi-pico:files::coop_gossip_mesh:::941f65f7 gossip" = ""
 "wz-capi-pico:files::coop_gossip_mesh:::941f65f7 object-pool" = ""
+"wz-capi-pico:files::coop_gossip_mesh:::941f65f7 session-step" = ""
+"wz-capi-pico:files::coop_gossip_mesh:::941f65f7 time-base" = ""
 
 # Sends of one session that overlap on its faces (`files::coop_sends_overlap::`, the `it`
 # target): threads that put, by key and through publishers, blocking and dropping, and get on a

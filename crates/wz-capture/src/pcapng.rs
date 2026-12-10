@@ -252,6 +252,10 @@ pub struct Packet {
     /// The interface's link type, copied here so a consumer never has to hold
     /// both lists to decapsulate one packet.
     pub link_type: u32,
+    /// The resolution of the interface's clock (its `if_tsresol`), copied
+    /// here for the reason [`Self::ts_millis`] is resolved here: a later
+    /// section's interfaces are not this packet's.
+    pub ts_resolution: crate::capture_time::TsResolution,
     /// The 64-bit tick count the block carried, in the interface's own unit,
     /// or `None` for a block that carried NO timestamp at all.
     ///
@@ -378,6 +382,8 @@ pub struct PacketRef<'a> {
     /// The interface's link type, copied here so a consumer never has to hold
     /// both lists to decapsulate one packet.
     pub link_type: u32,
+    /// The resolution of the interface's clock, as [`Packet::ts_resolution`].
+    pub ts_resolution: crate::capture_time::TsResolution,
     /// The raw 64-bit tick count, or `None` for a block that carried no time.
     pub ts_ticks: Option<u64>,
     /// [`Self::ts_ticks`] already put through the recording interface's
@@ -425,6 +431,7 @@ impl<'a> PacketRef<'a> {
             section,
             interface_id,
             link_type: iface.link_type,
+            ts_resolution: crate::capture_time::TsResolution::from_if_tsresol(iface.ts_resol),
             ts_ticks,
             ts_millis: ticks_to_millis(ts_ticks, iface),
             ts_nanos: ticks_to_nanos(ts_ticks, iface),
@@ -445,6 +452,7 @@ impl<'a> PacketRef<'a> {
             section: self.section,
             interface_id: self.interface_id,
             link_type: self.link_type,
+            ts_resolution: self.ts_resolution,
             ts_ticks: self.ts_ticks,
             ts_millis: self.ts_millis,
             ts_nanos: self.ts_nanos,

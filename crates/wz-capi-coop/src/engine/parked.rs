@@ -2,17 +2,19 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The Requests the session's reader keeps for the links it owes answers it had no room for
-//! (docs/design/reader-stops-for-room.md, section "The read goes on"). The read of such a link
-//! goes on, so the bytes its peer wrote leave the stream and the peer finds room for what it owes
-//! in turn; a Request it reads then is not dispatched, which would make more answers the link has
-//! no room for, but kept here, its key resolved as it was read, and dispatched in the order it came
-//! once the link owes nothing (`DirectSink::hand_kept`). A Request past what the store holds is
-//! refused, answered by its Final alone.
+//! (docs/design/reader-stops-for-room.md, section "The read stops past a batch"). The read of
+//! such a link goes on, so the bytes its peer wrote leave the stream and the peer finds room for
+//! what it owes in turn; a Request it reads then is not dispatched, which would make more answers
+//! the link has no room for, but kept here, its key resolved as it was read, and dispatched in the order it came
+//! once the link owes nothing (`DirectSink::hand_kept`).
 //!
-//! The store is one batch of the bytes the build's sessions take
-//! (`caps::PICO_UNICAST_BATCH_BYTES`), shared by every link of the session: a link that owes holds
-//! what is left of the frame it was reading and what its peer sends after it, as one batch of them
-//! at most. Each Request takes its bytes, its key's and a head's. A Request kept lies where it was
+//! The read stops once the Requests kept take more than one batch of the bytes the build's
+//! sessions take (`caps::PICO_UNICAST_BATCH_BYTES`): the Request it would read next stays in the
+//! stream, and the link is read again once it owes nothing or the kept ones are dispatched
+//! (`KeptRequests::takes_another`). The store is that batch and room for one Request of the most
+//! bytes past it, so the Request a read hands before it is asked again is always kept, and none
+//! is refused for want of room. It is shared by every link of the session; each Request takes its
+//! bytes, its key's and a head's. A Request kept lies where it was
 //! written until it is let go of: the store moves those after one let go of down only while none is
 //! lent to a dispatch, so the bytes a dispatch reads, with the store's lock let go of, are written
 //! by no one.
@@ -25,9 +27,24 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 use wz_session_core::caps;
 use wz_session_core::qos::Priority;
 
-/// The bytes the kept Requests share: one batch of the most the build's sessions take, which a
-/// frame of Requests read from one link never passes.
-const KEPT_BYTES: usize = caps::PICO_UNICAST_BATCH_BYTES;
+/// The bytes of Requests kept past which a read stops before its next record: one batch of the
+/// most the build's sessions take.
+const BATCH: usize = caps::PICO_UNICAST_BATCH_BYTES;
+
+/// The most bytes one kept Request takes: its head, the longest key the session resolves
+/// (`caps::MAX_KEYEXPR_BYTES`), and the longest message it reads, a batch or one rejoined from its
+/// fragments (`caps::PICO_FRAG_MAX_BYTES`).
+const REQUEST_MOST: usize = HEAD
+    + caps::MAX_KEYEXPR_BYTES
+    + if caps::PICO_FRAG_MAX_BYTES > BATCH {
+        caps::PICO_FRAG_MAX_BYTES
+    } else {
+        BATCH
+    };
+
+/// The bytes the kept Requests share: a batch, and room past it for the one Request a read hands
+/// before it is asked whether it takes another (`KeptRequests::takes_another`).
+const KEPT_BYTES: usize = BATCH + REQUEST_MOST;
 
 /// The bytes of a kept Request's head: its place, its link's generation, its key's length and its
 /// wire's, two bytes each, and its flags and priority.
@@ -232,10 +249,26 @@ impl KeptRequests {
         })
     }
 
+    /// Whether a read may hand one more Request to be kept, whatever its bytes: the Requests kept,
+    /// and those let go of whose bytes are not taken back yet, take a batch or less. Those let go
+    /// of and those of a link `live` names no more are taken back first, while none is lent, so
+    /// bytes no Request holds stop no read.
+    pub(super) fn takes_another(&self, live: impl Fn(usize, u16) -> bool) -> bool {
+        if !self.any() {
+            return true;
+        }
+        let mut kept = self.kept.lock();
+        if kept.used > BATCH && kept.lent == 0 {
+            self.move_down(&mut kept, &live);
+        }
+        kept.used <= BATCH
+    }
+
     /// Keep the Request `wire` that came from `from`, its key resolved as `key`, behind those kept
     /// before it: whether it is kept. Where its bytes do not fit, and no Request is lent, those let
     /// go of and those of a link `live` names no more are taken back first, the second counted
-    /// stale. Refused, and counted, where it fits even so nowhere.
+    /// stale. Refused, and counted, where it fits even so nowhere: one handed past a read told to
+    /// stop (`Self::takes_another`), or one whose key is longer than any the store is sized for.
     pub(super) fn keep(
         &self,
         from: Origin,
@@ -513,6 +546,34 @@ mod tests {
             kept.keep(from(2, 1, true, Priority::Data), "k", &wire, live),
             "the bytes of those let go of are taken back"
         );
+    }
+
+    /// A read may hand another Request while the Requests kept take a batch or less, and one of the
+    /// most bytes handed then is kept; past a batch it may not, until the bytes past it are let go
+    /// of. Turned red by a store whose room past its batch holds no Request of the most bytes, or
+    /// by a read let on past a batch.
+    #[test]
+    fn a_read_hands_another_while_a_batch_or_less_is_kept_and_the_most_then_fits() {
+        let kept = store();
+        assert!(kept.takes_another(live), "CONTROL: none kept");
+        let wire = [0x5a; 64];
+        for _ in 0..BATCH / (HEAD + 1 + wire.len()) {
+            assert!(kept.keep(from(1, 1, true, Priority::Data), "k", &wire, live));
+        }
+        assert!(kept.takes_another(live), "a batch or less kept");
+        let key = "k".repeat(caps::MAX_KEYEXPR_BYTES);
+        let most = alloc::vec![0xa5; REQUEST_MOST - HEAD - key.len()];
+        assert!(
+            kept.keep(from(2, 1, true, Priority::Data), &key, &most, live),
+            "a Request of the most bytes is kept past a batch"
+        );
+        assert!(!kept.takes_another(live), "past a batch");
+        drop(kept.lend_first(2, 1).expect("the Request past the batch"));
+        assert!(
+            kept.takes_another(live),
+            "the bytes past the batch let go of"
+        );
+        assert_eq!(kept.refused(), 0, "none refused");
     }
 
     /// A Request of a link its place holds no more is let go of undispatched and counted stale:

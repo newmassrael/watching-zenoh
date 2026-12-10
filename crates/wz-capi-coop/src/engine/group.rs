@@ -80,7 +80,7 @@ use {
     wz_session_core::due_word::DueLend,
     wz_session_core::face_read::{FaceRead, FaceRx},
     wz_session_core::group_step::{GroupChains, GroupHost, OwnSends, StepInput, StepParts},
-    wz_session_core::multicast_reply_sink::{MulticastReply, MulticastReplyEnqueue},
+    wz_session_core::multicast_reply_sink::{Enqueued, MulticastReply, MulticastReplyEnqueue},
     wz_session_core::multicast_rx::GroupResume,
     wz_session_core::multicast_stats::MulticastStatsRecorder,
     wz_session_core::owned_send::{with_send, OwnedSend},
@@ -941,8 +941,12 @@ impl<T: MulticastReplyEnqueue> MulticastReplyEnqueue for InRow<T> {
     }
 
     #[inline(always)]
-    fn enqueue_reply(&self, reply: MulticastReply<'_>) {
-        T::enqueue_reply(self, reply);
+    fn enqueue_reply(&self, reply: MulticastReply<'_>) -> Enqueued {
+        T::enqueue_reply(self, reply)
+    }
+
+    fn count_unwritable_reply(&self) {
+        T::count_unwritable_reply(self);
     }
 }
 
@@ -1778,8 +1782,7 @@ impl<
         feature = "multicast-send-hold",
         feature = "tx-fragment-credit",
         feature = "query",
-        feature = "queryable",
-        wz_finals_kept
+        feature = "queryable"
     ))]
     pub(super) fn reply_drops(&self) -> u32 {
         self.counts().dropped()
@@ -1894,10 +1897,10 @@ impl<
         }
     }
 
-    /// Whether a Final left in its query's row (`wz_finals_kept`) is still this join's to send:
+    /// Whether a Final left in its query's row is still this join's to send:
     /// its query came in under this join's generation, and the join's session has not ended
     /// (`Self::answers_as`).
-    #[cfg(wz_finals_kept)]
+    #[cfg(feature = "queryable")]
     pub(super) fn answers_unsent(
         &self,
         unsent: &wz_session_core::query_plane::UnsentFinal,
@@ -2664,11 +2667,17 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
         self.stage.counts().count_reply_drop();
     }
 
+    /// One reply not written for its own bytes, which its codec refused: answered by the Err in
+    /// its place where that Err could be written (`MulticastReplySink`).
+    pub(super) fn count_unwritable_reply(&self) {
+        self.stage.counts().count_unwritable_reply();
+    }
+
     /// Offer the Final of `rid`, of `qos`, at once: whether it left its query's row, taken by the
     /// group or refused by its codec, which an offer again would refuse the same. One the socket
     /// had no room for stays in that row, as a link's Final its link had no room for does
     /// (`Session::send_answers_owed`), and is counted nowhere.
-    #[cfg(wz_finals_kept)]
+    #[cfg(feature = "queryable")]
     pub(super) fn offer_final(
         &self,
         rid: wz_session_core::wire_id::RequestId,
@@ -2757,7 +2766,7 @@ pub(super) trait GroupPush {
 
     /// Offer the Final of the query `rid`, of `qos`, at once: whether it left its query's row
     /// (`GroupTx::offer_final`).
-    #[cfg(wz_finals_kept)]
+    #[cfg(feature = "queryable")]
     fn final_taken(
         &self,
         rid: wz_session_core::wire_id::RequestId,
@@ -2801,7 +2810,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
         ));
     }
 
-    #[cfg(wz_finals_kept)]
+    #[cfg(feature = "queryable")]
     fn final_taken(
         &self,
         rid: wz_session_core::wire_id::RequestId,
@@ -2814,8 +2823,8 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
 /// A group's stage as every reply is written to it through its send part: each reply offered at
 /// once (`GroupTxCore::offer_reply`). A member's answer (`replay::answer_member`) counts a
 /// refusal nowhere, as the answer it stops is owed whole; a query's answer and a reply of the
-/// group's session count it as the replies' drop (`MulticastReplyEnqueue`). A reply the wire
-/// cannot carry is answered with nothing.
+/// group's session count it as the replies' drop (`MulticastReplyEnqueue`). A query's reply the
+/// wire cannot carry is counted, and answered by the Err in its place (`MulticastReplySink`).
 struct StageReplies<'t, K: ?Sized + DynSink, C: ClockSource, G: SplitGroup>(&'t GroupTx<K, C, G>);
 
 impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> MemberReplies
@@ -2834,7 +2843,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Mem
                 return ReplyOffer::Unwritten;
             };
             if !self.0.admits_reply(&send) {
-                return ReplyOffer::Unwritten;
+                return ReplyOffer::Denied;
             }
             return with_send(&send, self.0.declare_form(), |message| {
                 self.0.stage.offer_reply(&message)
@@ -2858,10 +2867,21 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Mul
         self.0.stage.enqueue(send);
     }
 
-    fn enqueue_reply(&self, reply: MulticastReply<'_>) {
-        if self.offer(reply) == ReplyOffer::Refused {
-            self.0.count_reply_drop();
+    // A reply refused for want of room is counted as dropped; one its codec refuses is the
+    // sink's to answer, and one the group's rules refuse is sent nowhere.
+    fn enqueue_reply(&self, reply: MulticastReply<'_>) -> Enqueued {
+        match self.offer(reply) {
+            ReplyOffer::Taken | ReplyOffer::Denied => Enqueued::Taken,
+            ReplyOffer::Refused => {
+                self.0.count_reply_drop();
+                Enqueued::Taken
+            }
+            ReplyOffer::Unwritten => Enqueued::Unwritable,
         }
+    }
+
+    fn count_unwritable_reply(&self) {
+        self.0.count_unwritable_reply();
     }
 }
 
@@ -4187,7 +4207,7 @@ pub(super) trait GroupRowPlace<K: ?Sized + DynSink, C: ClockSource, G: SplitGrou
 /// What a group's session's replies are sent through under the session's lock where the read
 /// steps it itself, which may not wait for the group's row's send place: tried through that
 /// place, and dropped and counted as the replies' drop while another holder has it. A Final the
-/// build keeps in its query's row (`wz_finals_kept`) and a member's answer wait for the place
+/// build keeps in its query's row and a member's answer wait for the place
 /// instead, with the session's lock not held (`Session::send_answers_owed`,
 /// `GroupNotes::answer_member`).
 pub(super) struct RowReplies<
@@ -4268,14 +4288,19 @@ impl<
     // Out of line: tried through the row's send place, the reply is written by the one body
     // that encodes every kind of reply onto the group (`StageReplies`).
     #[inline(never)]
-    fn enqueue_reply(&self, reply: MulticastReply<'_>) {
-        let tried = self
-            .slot
-            .row_place()
-            .is_some_and(|row| row.try_tx(&mut |tx| StageReplies(tx).enqueue_reply(reply)));
+    fn enqueue_reply(&self, reply: MulticastReply<'_>) -> Enqueued {
+        let mut enqueued = Enqueued::Taken;
+        let tried = self.slot.row_place().is_some_and(|row| {
+            row.try_tx(&mut |tx| enqueued = StageReplies(tx).enqueue_reply(reply))
+        });
         if !tried {
             self.counts.count_reply_drop();
         }
+        enqueued
+    }
+
+    fn count_unwritable_reply(&self) {
+        self.counts.count_unwritable_reply();
     }
 }
 

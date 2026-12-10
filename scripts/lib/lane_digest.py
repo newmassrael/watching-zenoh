@@ -4889,16 +4889,27 @@ def _env(ctx: Ctx, reader: EnvReader, tools: dict) -> dict:
 # -- the public functions --------------------------------------------------------------------------
 
 
-#: What each lane asks of a machine, by the text of the dispatch script.
+#: What each lane asks of a machine, by the tree whose dispatch script and tests it reads.
 _ASKS: dict[str, dict[str, runci_plan.Asks]] = {}
+#: The network doors of each tree, by tree id (`runci_plan.tree_doors`).
+_DOORS: dict[str, list] = {}
+
+
+def _doors(ctx: Ctx) -> list:
+    """The network doors of the tree `ctx` reads: a lane that runs a test behind one asks for a
+    stack of its own, and the test is the tree's, not the checkout's the digest runs in."""
+    if ctx.tree.tree not in _DOORS:
+        _DOORS[ctx.tree.tree] = runci_plan.tree_doors(ctx.tree)
+    return _DOORS[ctx.tree.tree]
 
 
 def _unit(ctx: Ctx, lane: str, part: str | None) -> dict:
     """The planner's unit for the lane (or one part of it), as `bx --checks ci` receives it."""
-    if ctx.text not in _ASKS:
-        _ASKS[ctx.text] = runci_plan.lane_asks(ctx.text, runci_plan.lane_commands(), runci_plan.LANE_PACKAGES,
-                                               runci_plan.LANE_TOOLS)
-    return runci_plan.unit(lane, _ASKS[ctx.text].get(lane, runci_plan.Asks()), part)
+    if ctx.tree.tree not in _ASKS:
+        _ASKS[ctx.tree.tree] = runci_plan.lane_asks(ctx.text, runci_plan.lane_commands(),
+                                                    runci_plan.LANE_PACKAGES, runci_plan.LANE_TOOLS,
+                                                    doors=_doors(ctx))
+    return runci_plan.unit(lane, _ASKS[ctx.tree.tree].get(lane, runci_plan.Asks()), part)
 
 
 #: The records made in this process, by root, commit, unit, the commit whose declaration was read
@@ -5180,7 +5191,8 @@ def _planned(root: Path, rev: str, *, tables: dict | None = None, decls_from: st
             SPENT["listing"] += time.monotonic() - started
         try:
             units = runci_plan.plan(ctx.text, None, ctx.hosted, tables.get("commands"),
-                                    tables.get("packages"), parted, listed, tables.get("tools"))
+                                    tables.get("packages"), parted, listed, tables.get("tools"),
+                                    doors=_doors(ctx))
         except ValueError as err:
             raise DigestError(f"the planner refuses the tree of {rev}: {err}") from err
     undeclared = sorted({u["name"].split(":")[0] for u in units} - set(ctx.decls))
@@ -6081,7 +6093,7 @@ run_layer A layer_a_audit || overall=1
 exit "$overall"
 """
 
-_DECL_FIXTURE = """schema = "wz-lanes/4"
+_DECL_FIXTURE = """schema = "wz-lanes/5"
 
 [[lane]]
 id = "C"

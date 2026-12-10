@@ -29,6 +29,199 @@ pub const SANDBOX: &str = "scripts/lib/netns-sandbox.sh";
 pub const SANDBOX_CAPABILITY: &str = "userns-netns";
 pub const RO_TREE_SANDBOX: &str = "scripts/lib/read-only-tree.sh";
 pub const OFFLINE_BUILD_SANDBOX: &str = "scripts/lib/offline_build.py --build";
+/// `GUARDED_LIB`: every test a guarded leg runs through cargo runs in the isolated network, a stack
+/// made the same way, so a lane that runs a guarded leg, itself or through a script of its own that
+/// sources this file, asks [`SANDBOX_CAPABILITY`].
+pub const GUARDED_LIB: &str = "scripts/lib/guarded-test.sh";
+/// `GUARDED_SCRIPTS`: the scripts other than the dispatch script that source [`GUARDED_LIB`].
+pub const GUARDED_SCRIPTS: &[&str] = &["scripts/kit-lane.sh", "scripts/zephyr-passive-witness.sh"];
+/// `DOOR_SOURCES`: where a test that enters a network can be.
+pub const DOOR_SOURCES: &[&str] = &["crates/*/src/**/*.rs", "crates/*/tests/**/*.rs"];
+/// `fixtures.NETWORK_CALL`: the call a door is.
+pub const NETWORK_CALL: &str = "enter_network";
+
+/// `GUARDED_TEST`.
+fn guarded_test_re() -> &'static Re {
+    static RE: OnceLock<Re> = OnceLock::new();
+    RE.get_or_init(|| Re::new(r"\b_runci_guarded_test\b", pyre::NONE))
+}
+
+/// `_TEST_ARGS`: a selection of a test file (`wz_test_args <crate> <file> [<within>]`).
+fn test_args_re() -> &'static Re {
+    static RE: OnceLock<Re> = OnceLock::new();
+    RE.get_or_init(|| {
+        Re::new(
+            r"\bwz_test_args\s+([\w-]+)\s+(\w+)(?:[ \t]+(\w+))?",
+            pyre::NONE,
+        )
+    })
+}
+
+/// `_CARGO_TEST_CRATE`.
+fn cargo_test_crate_re() -> &'static Re {
+    static RE: OnceLock<Re> = OnceLock::new();
+    RE.get_or_init(|| Re::new(r"\bcargo\s+test\b.*?\s-p\s+([\w-]+)", pyre::NONE))
+}
+
+/// `_LIB_FILTER`.
+fn lib_filter_re() -> &'static Re {
+    static RE: OnceLock<Re> = OnceLock::new();
+    RE.get_or_init(|| Re::new(r"\s--lib\s+([\w:]+)", pyre::NONE))
+}
+
+/// `fixtures.NETWORK_DOOR`: a door as a test states it, the network and the test's function.
+fn network_door_re() -> &'static Re {
+    static RE: OnceLock<Re> = OnceLock::new();
+    RE.get_or_init(|| {
+        Re::new(
+            r#"enter_network\(\s*"([^"]*)"\s*,\s*&\s*(?:[\w:]+::)?libtest_name!\(\s*(\w+)\s*\)"#,
+            pyre::NONE,
+        )
+    })
+}
+
+/// `fixtures.NetworkDoor`: one test's door to a network, read from the source of the test.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NetworkDoor {
+    pub network: String,
+    /// The source, a path of the tree under `crates/<crate>/`.
+    pub path: String,
+    /// The test's function, which the door names (`libtest_name!`).
+    pub test: String,
+}
+
+impl NetworkDoor {
+    pub fn krate(&self) -> &str {
+        self.path.split('/').nth(1).unwrap_or_default()
+    }
+
+    /// The file name without its last suffix, as `Path.stem` gives it.
+    pub fn stem(&self) -> &str {
+        let name = py::basename(&self.path);
+        match name.rfind('.') {
+            Some(at) if at > 0 => &name[..at],
+            _ => name,
+        }
+    }
+
+    /// The module path of a library source (`src/a/b.rs` is `a::b`); None for a source of an
+    /// integration test target.
+    pub fn module(&self) -> Option<String> {
+        let parts: Vec<&str> = self.path.split('/').collect();
+        if parts.len() < 4 || parts[2] != "src" {
+            return None;
+        }
+        let mut module: Vec<&str> = parts[3..].to_vec();
+        let last = module.len() - 1;
+        module[last] = module[last].strip_suffix(".rs").unwrap_or(module[last]);
+        if matches!(module[last], "lib" | "main" | "mod") {
+            module.pop();
+        }
+        Some(module.join("::"))
+    }
+}
+
+/// `fixtures._code`: the text without its comment lines.
+fn door_code(text: &str) -> String {
+    py::splitlines(text)
+        .into_iter()
+        .filter(|line| !py::lstrip(line).starts_with("//"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// `fixtures.doors_in`: the doors the Rust sources `texts` (path to text) hold, by path.
+pub fn doors_in(texts: &std::collections::BTreeMap<String, String>) -> Vec<NetworkDoor> {
+    let mut out = vec![];
+    for (path, text) in texts {
+        if !(path.starts_with("crates/") && path.ends_with(".rs")) {
+            continue;
+        }
+        for caps in network_door_re().finditer(&door_code(text)) {
+            out.push(NetworkDoor {
+                network: caps.g(1).to_string(),
+                path: path.clone(),
+                test: caps.g(2).to_string(),
+            });
+        }
+    }
+    out
+}
+
+/// `tree_doors`: the doors of a tree's Rust sources (`DOOR_SOURCES`).
+pub fn tree_doors(tree: &wz_corpus::Corpus) -> Result<Vec<NetworkDoor>, String> {
+    let matchers = DOOR_SOURCES
+        .iter()
+        .map(|p| wz_corpus::glob_regex(p))
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut texts = std::collections::BTreeMap::new();
+    for path in tree.entries().keys() {
+        if matchers.iter().any(|m| m.fullmatch(path).is_some()) {
+            if let Some(text) = tree.text(path).map_err(|e| e.to_string())? {
+                if text.contains(NETWORK_CALL) {
+                    texts.insert(path.clone(), text.to_string());
+                }
+            }
+        }
+    }
+    Ok(doors_in(&texts))
+}
+
+/// `network_lane`: whether a lane's function runs a test one of `doors` lets into a network.
+pub fn network_lane(body: &str, doors: &[NetworkDoor]) -> bool {
+    let flat = body.replace("\\\n", " ");
+    static WORD: OnceLock<Re> = OnceLock::new();
+    let words: HashSet<String> = WORD
+        .get_or_init(|| Re::new(r"\w+", pyre::NONE))
+        .findall(&flat)
+        .into_iter()
+        .collect();
+    let files: Vec<(String, String, String)> = test_args_re()
+        .finditer(&flat)
+        .iter()
+        .map(|c| {
+            (
+                c.g(1).to_string(),
+                c.g(2).to_string(),
+                c.get(3).unwrap_or_default().to_string(),
+            )
+        })
+        .collect();
+    let libs: Vec<(String, String)> = flat
+        .split('\n')
+        .filter_map(|line| {
+            let krate = cargo_test_crate_re().search(line)?;
+            let lib = lib_filter_re().search(line)?;
+            Some((krate.g(1).to_string(), lib.g(1).to_string()))
+        })
+        .collect();
+    for door in doors {
+        if words.contains(&door.test) {
+            return true;
+        }
+        match door.module() {
+            None => {
+                if files.iter().any(|(krate, name, within)| {
+                    krate == door.krate()
+                        && name == door.stem()
+                        && (within.is_empty() || door.test.contains(within.as_str()))
+                }) {
+                    return true;
+                }
+            }
+            Some(module) => {
+                if libs.iter().any(|(krate, f)| {
+                    krate == door.krate()
+                        && (format!("{module}::tests::{}", door.test).contains(f.as_str())
+                            || format!("{module}::{}", door.test).contains(f.as_str()))
+                }) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
 /// `KCONFIG_TOOL`: what a lane that runs the pinned Kconfig interpreter's provisioner asks: the
 /// bx tool the same script installs, whose entry in bx.toml carries what making a venv takes.
 pub const KCONFIG_TOOL: &str = "kconfiglib";
@@ -311,11 +504,6 @@ pub const CENSUS_ROWS: &[CensusRow] = &[
             ("file", "/usr/include/google/protobuf/descriptor.proto"),
         ],
     ),
-    (
-        "WZ_PICO_FORMS_REQUIRE",
-        "wz-integration-tests/tests/it/files/pico_additional_split_wire.rs",
-        &[("program", "cc")],
-    ),
 ];
 
 /// `armed_oracle_census.PROVIDED_BY`.
@@ -486,6 +674,7 @@ pub fn lane_asks(
     commands: &Table,
     packages_by_lane: &Table,
     tools_by_lane: &Table,
+    doors: &[NetworkDoor],
 ) -> Result<IndexMap<String, Asks>, String> {
     let mut out = IndexMap::new();
     for (lane, body) in lane_bodies(text) {
@@ -517,7 +706,10 @@ pub fn lane_asks(
         }
         let sandboxed = body.contains(SANDBOX)
             || body.contains(RO_TREE_SANDBOX)
-            || body.contains(OFFLINE_BUILD_SANDBOX);
+            || body.contains(OFFLINE_BUILD_SANDBOX)
+            || network_lane(&body, doors)
+            || guarded_test_re().search(&body).is_some()
+            || GUARDED_SCRIPTS.iter().any(|s| body.contains(s));
         let capabilities = if sandboxed {
             vec![SANDBOX_CAPABILITY.to_string()]
         } else {
@@ -883,6 +1075,7 @@ pub fn plan(
     tables: &LaneTables,
     cwd: &Path,
     build_checkout: Option<&Path>,
+    doors: &[NetworkDoor],
 ) -> Result<Vec<J>, PlanError> {
     use PlanError::Refused;
     let LaneTables {
@@ -926,8 +1119,8 @@ pub fn plan(
             deaf.into_iter().cloned().collect::<Vec<_>>().join(", ")
         )));
     }
-    let asks =
-        lane_asks(text, commands, packages_by_lane, tools_by_lane).map_err(PlanError::Uncaught)?;
+    let asks = lane_asks(text, commands, packages_by_lane, tools_by_lane, doors)
+        .map_err(PlanError::Uncaught)?;
     let mut units = vec![];
     for i in &ids {
         if let Some((_, argv)) = parted.get(i) {
@@ -944,7 +1137,8 @@ pub fn plan(
 #[cfg(test)]
 mod tests {
     use super::{
-        lane_asks, leg_parts, leg_slice, parse_runci, read_parts, unit, Table, KCONFIG_TOOL,
+        doors_in, lane_asks, leg_parts, leg_slice, network_lane, parse_runci, read_parts, unit,
+        NetworkDoor, Table, KCONFIG_TOOL, SANDBOX_CAPABILITY,
     };
     use std::path::Path;
     use wz_corpus::py::J;
@@ -965,7 +1159,7 @@ mod tests {
         let text = "layer_k() {\n    bash scripts/provision-kconfiglib.sh || return 1\n}\nlayer_l() {\n    _runci_leg kconfig -- bash scripts/provision-kconfiglib.sh\n}\nlayer_m() {\n    # scripts/provision-kconfiglib.sh is not run here\n    true\n}\nrun_layer K layer_k || overall=1\nrun_layer L layer_l || overall=1\nrun_layer M layer_m || overall=1\n";
         let mut packages = Table::new();
         packages.insert("M".to_string(), vec!["zlib1g-dev".to_string()]);
-        let asks = lane_asks(text, &Table::new(), &packages, &Table::new()).expect("the asks");
+        let asks = lane_asks(text, &Table::new(), &packages, &Table::new(), &[]).expect("the asks");
         // Red if a lane that provisions the Kconfig interpreter is placed on a machine without its
         // tool, or asks the venv package itself, which the tool's entry carries.
         for lane in ["K", "L"] {
@@ -981,12 +1175,93 @@ mod tests {
         );
         let mut tools = Table::new();
         tools.insert("M".to_string(), vec![KCONFIG_TOOL.to_string()]);
-        let by_table = lane_asks(text, &Table::new(), &Table::new(), &tools).expect("the asks");
+        let by_table =
+            lane_asks(text, &Table::new(), &Table::new(), &tools, &[]).expect("the asks");
         // Red if a lane that provisions by another way loses the tool its table row gives it.
         assert_eq!(by_table["M"].tools, vec![KCONFIG_TOOL]);
         let unit = unit("M", &by_table["M"], None);
         // Red if a unit leaves out the tools it asks: bx would give it a machine without them.
         assert_eq!(unit.get("tools"), Some(&J::strs([KCONFIG_TOOL])));
+    }
+
+    #[test]
+    fn runci_plan_a_lane_whose_tests_need_a_stack_asks_for_one() {
+        let doors = vec![
+            NetworkDoor {
+                network: "multicast-loopback".into(),
+                path: "crates/aa/tests/it/files/pairs.rs".into(),
+                test: "a_pair_test".into(),
+            },
+            NetworkDoor {
+                network: "multicast-loopback".into(),
+                path: "crates/bb/src/host_group.rs".into(),
+                test: "a_group_test".into(),
+            },
+        ];
+        // Red if a lane running a door's test, by its file, a name within it, a library filter or
+        // its own name, is not read as running it, or one running another crate's or name's is.
+        for (body, runs) in [
+            ("    wz_test_args aa pairs\n    cargo test -p aa \"${WZ_TEST_ARGS[@]}\" -- --ignored\n", true),
+            ("    wz_test_args aa pairs a_pair\n", true),
+            ("    wz_test_args aa pairs another_test\n", false),
+            ("    wz_test_args cc pairs\n", false),
+            ("    cargo test -p aa -- --exact \"${WZ_TEST_PREFIX}a_pair_test\"\n", true),
+            ("    cargo test -p bb --quiet \\\n        --lib host_group:: -- --ignored\n", true),
+            ("    cargo test -p bb --lib host_group::tests::a_group -- --ignored\n", true),
+            ("    cargo test -p bb --lib multicast:: -- --ignored\n", false),
+            ("    cargo test -p aa --lib host_group:: -- --ignored\n", false),
+        ] {
+            assert_eq!(network_lane(body, &doors), runs, "{body:?}");
+        }
+        let text = concat!(
+            "layer_n() {\n    wz_test_args aa pairs\n}\n",
+            "layer_g() {\n    _runci_guarded_test \"G a\" cargo test -p aa\n}\n",
+            "layer_k() {\n    bash scripts/kit-lane.sh run\n}\n",
+            "layer_p() {\n    python3 scripts/lib/x.py --check\n}\n",
+            "run_layer N layer_n || overall=1\nrun_layer G layer_g || overall=1\n",
+            "run_layer K layer_k || overall=1\nrun_layer P layer_p || overall=1\n",
+        );
+        let asks =
+            lane_asks(text, &Table::new(), &Table::new(), &Table::new(), &doors).expect("the asks");
+        // Red if a lane whose tests run in a stack, by a door, a guarded leg or a script that runs
+        // one, is placed on a machine that cannot make it, or a lane that runs none is held to one.
+        let caps: Vec<Vec<String>> = ["N", "G", "K", "P"]
+            .iter()
+            .map(|l| asks[*l].capabilities.clone())
+            .collect();
+        let stack = vec![SANDBOX_CAPABILITY.to_string()];
+        assert_eq!(caps, vec![stack.clone(), stack.clone(), stack, vec![]]);
+    }
+
+    #[test]
+    fn runci_plan_doors_are_read_from_the_code_of_the_test_sources() {
+        let mut texts = std::collections::BTreeMap::new();
+        texts.insert(
+            "crates/aa/src/group.rs".to_string(),
+            concat!(
+                "fn t() {\n    if enter_network(\n        \"multicast-loopback\",\n",
+                "        &wz_codegen_build::libtest_name!(a_group_test),\n        &[],\n    ) {}\n}\n",
+                "// enter_network(\"isolated\", &libtest_name!(an_example), &[])\n",
+            )
+            .to_string(),
+        );
+        texts.insert(
+            "scripts/x.rs".to_string(),
+            "enter_network(\"isolated\", &libtest_name!(not_a_crate), &[])".to_string(),
+        );
+        let doors = doors_in(&texts);
+        // Red if a door wrapped over lines is missed, a door in a comment or outside crates/ is
+        // read, or a library source's module is not the one its tests are named under.
+        assert_eq!(
+            doors,
+            vec![NetworkDoor {
+                network: "multicast-loopback".into(),
+                path: "crates/aa/src/group.rs".into(),
+                test: "a_group_test".into(),
+            }]
+        );
+        assert_eq!(doors[0].module().as_deref(), Some("group"));
+        assert_eq!((doors[0].krate(), doors[0].stem()), ("aa", "group"));
     }
 
     #[test]

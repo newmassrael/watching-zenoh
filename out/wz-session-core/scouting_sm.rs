@@ -374,6 +374,7 @@ impl<A: ScoutingActions + 'static> ScoutingInject for ::sce_rust_runtime::Engine
     }
 }
 
+
 // ── W3C SCXML G.7: <sce:action> host-dispatch trait ──
 /// W3C SCXML G.7: host operations dispatched by `<sce:action>`.
 /// The host supplies the side effects while the statechart keeps each

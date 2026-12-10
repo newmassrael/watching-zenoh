@@ -44,9 +44,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use wz_integration_tests::bounded::BoundedOutput as _;
-use wz_integration_tests::common::{
-    wz_capi_c_cdylib, zenoh_c_oracle, zenoh_c_shared_library, PortReservation,
-};
+use wz_integration_tests::common::{wz_capi_c_cdylib, zenoh_c_oracle, PortReservation};
 
 /// One program, both families, everything received on the main thread.
 const PROBE: &str = r#"#include <stdio.h>
@@ -236,32 +234,6 @@ int main(int argc, char **argv) {
 }
 "#;
 
-/// The SHM-feature oracle's `(include, libdir)`, or `None` with a note naming
-/// the script.
-///
-/// Resolved through the REGISTERED `zenoh_c_oracle` / `zenoh_c_shared_library`
-/// rather than by joining a path, and the naming is load-bearing rather than
-/// stylistic: Layer A4 derives a test's foreign class from the resolver
-/// FUNCTIONS its call graph names, so a library reached through a local
-/// `prefix.join("lib/libzenohc.so")` is one the audit cannot see is foreign.
-/// The first draft of this file did exactly that and A4-3 rejected its
-/// `wz->zenoh-c` claim as a wz-vs-wz test — which is the invariant working.
-fn oracle_prefix() -> Option<(PathBuf, PathBuf)> {
-    if let Some((include, libdir, _examples)) = zenoh_c_oracle() {
-        let lib = zenoh_c_shared_library();
-        if lib.is_some() {
-            return Some((include, libdir));
-        }
-    }
-    eprintln!(
-        "skip: no zenoh-c oracle is installed. Both families sit behind \
-         Z_FEATURE_UNSTABLE_API, so the oracle must be a build that carries it — \
-         run scripts/install-zenoh-c.sh for the published package, or \
-         scripts/install-zenoh-c-arm.sh unstable for the arm Layer C1ce provisions."
-    );
-    None
-}
-
 fn compile(
     src: &Path,
     out: &Path,
@@ -409,9 +381,7 @@ fn assert_anchored(arm: &str, stdout: &str) {
 #[test]
 #[ignore = "links the shared-memory zenoh-c oracle; run by run-ci Layer C1ce"]
 fn the_zenoh_ext_families_behave_identically_on_wz_and_libzenohc() {
-    let Some((include, ref_libdir)) = oracle_prefix() else {
-        return;
-    };
+    let (include, ref_libdir, _) = zenoh_c_oracle();
     let (wz_out, ref_out) = run_both_arms(PROBE, &include, &ref_libdir);
 
     assert_anchored("REFERENCE", &ref_out);
@@ -794,9 +764,7 @@ const TIME_RANGE_EXPECTED: &[&str] = &[
 #[test]
 #[ignore = "links the shared-memory zenoh-c oracle; run by run-ci Layer C1ce"]
 fn the_publication_cache_filters_by_the_querys_time_range_identically_on_wz_and_libzenohc() {
-    let Some((include, ref_libdir)) = oracle_prefix() else {
-        return;
-    };
+    let (include, ref_libdir, _) = zenoh_c_oracle();
     let (wz_out, ref_out) = run_both_arms(TIME_RANGE_PROBE, &include, &ref_libdir);
 
     for (arm, stdout) in [("REFERENCE", &ref_out), ("wz", &wz_out)] {
@@ -1092,9 +1060,7 @@ const MERGE_EXPECTED: &[&str] = &[
 #[test]
 #[ignore = "links the shared-memory zenoh-c oracle; run by run-ci Layer C1ce"]
 fn a_querying_subscriber_merges_replies_and_live_samples_identically_on_wz_and_libzenohc() {
-    let Some((include, ref_libdir)) = oracle_prefix() else {
-        return;
-    };
+    let (include, ref_libdir, _) = zenoh_c_oracle();
     let (wz_out, ref_out) = run_both_arms(MERGE_PROBE, &include, &ref_libdir);
 
     for (arm, stdout) in [("REFERENCE", &ref_out), ("wz", &wz_out)] {
@@ -1313,9 +1279,7 @@ const FACE_EXPECTED: &[&str] = &[
 #[test]
 #[ignore = "links the shared-memory zenoh-c oracle; run by run-ci Layer C1ce"]
 fn a_history_subscriber_hears_each_cached_sample_once_with_a_link_up_on_wz_and_libzenohc() {
-    let Some((include, ref_libdir)) = oracle_prefix() else {
-        return;
-    };
+    let (include, ref_libdir, _) = zenoh_c_oracle();
     let (wz_out, ref_out) = run_both_arms(FACE_PROBE, &include, &ref_libdir);
 
     for (arm, stdout) in [("REFERENCE", &ref_out), ("wz", &wz_out)] {
@@ -1467,9 +1431,7 @@ int main(int argc, char **argv) {
 #[test]
 #[ignore = "links the shared-memory zenoh-c oracle; run by run-ci Layer C1ce"]
 fn gossip_multihop_links_the_chain_identically_on_wz_and_libzenohc() {
-    let Some((include, ref_libdir)) = oracle_prefix() else {
-        return;
-    };
+    let (include, ref_libdir, _) = zenoh_c_oracle();
     let mut by_setting: Vec<(&str, String)> = Vec::new();
     for multihop in ["false", "true"] {
         let (wz_out, ref_out) =
@@ -1593,9 +1555,7 @@ int main(void) {
 #[test]
 #[ignore = "links the shared-memory zenoh-c oracle; run by run-ci Layer C1ce"]
 fn a_same_session_queryable_is_heard_in_full_on_every_ask_on_wz_and_libzenohc() {
-    let Some((include, ref_libdir)) = oracle_prefix() else {
-        return;
-    };
+    let (include, ref_libdir, _) = zenoh_c_oracle();
     let (wz_out, ref_out) = run_both_arms(LOCAL_ANSWER_PROBE, &include, &ref_libdir);
     assert!(
         ref_out.lines().any(|line| line == "incomplete=0"),

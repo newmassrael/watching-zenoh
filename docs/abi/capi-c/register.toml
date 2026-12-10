@@ -392,6 +392,20 @@ is for the gates that hold this library's types to upstream's, which build with 
 signatures and answers are unchanged.
 '''
 
+[[revision]]
+revision = 29
+major = 1
+records = ["config-surface"]
+summary = '''
+The config surface (`wz_capi_c_config_honoured_count`, `wz_capi_c_config_honoured`,
+`wz_capi_c_config_disposition`) is exported by a build with `config-surface`, off by default, and
+no longer by every build: a library built with no feature named lacks the three functions.
+A break, approved by the owner's delegate, 2026-12-10: Extension functions with no counterpart in upstream zenoh-c, moved behind the default-off
+`config-surface`: a program hands its config document to z_open, and the surface is for the tools
+that classify a document or compare two builds' surfaces, which build with it on. The functions'
+signatures and answers are unchanged.
+'''
+
 [[correction]]
 revision = 22
 records = ["capi-c-22-approver-by-role"]

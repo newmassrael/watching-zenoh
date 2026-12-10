@@ -172,21 +172,6 @@ const ALONE: &str = "open=0 | declare=0 senders=N dups=0";
 /// What a failed open prints: the real library's `Z_ENETWORK`.
 const REFUSED: &str = "open=-4";
 
-/// The oracle, or `None` with a LOUD note naming what to do about it.
-fn oracle_or_note() -> Option<PathBuf> {
-    match zenoh_c_oracle() {
-        Some((include, _libdir, _examples)) => Some(include),
-        None => {
-            eprintln!(
-                "skip: the zenoh-c ORACLE is absent. This leg needs zenoh-c's headers \
-                 and libzenohc.so (default prefix ~/.local, override WZ_ZENOH_C_PREFIX). \
-                 Layer C1cc with WZ_C1CC_REQUIRE=1 fails instead of skipping."
-            );
-            None
-        }
-    }
-}
-
 /// One program compiled against one library: the executable and the directory its library is in.
 struct Built {
     exe: PathBuf,
@@ -211,15 +196,15 @@ fn compile(source_dir: &Path, out: &Path, include: &Path, libdir: &Path, link: &
     }
 }
 
-fn programs() -> Option<Programs> {
-    let include = oracle_or_note()?;
+fn programs() -> Programs {
+    let (include, _, _) = zenoh_c_oracle();
     assert_zenoh_c_arm_pairing(&include);
     let work = tempfile::tempdir().expect("tempdir for the compiled programs");
     let src = work.path().join("src");
     std::fs::create_dir_all(&src).expect("source dir");
     std::fs::write(src.join("role_node.c"), NODE).expect("write the source");
 
-    let reference_lib = zenoh_c_shared_library().expect("the oracle resolved above");
+    let reference_lib = zenoh_c_shared_library();
     let reference_dir = reference_lib.parent().expect("libzenohc.so has a parent");
     let wz_lib = wz_capi_c_cdylib();
     let wz_dir = wz_lib.parent().expect("cdylib has a parent");
@@ -237,11 +222,11 @@ fn programs() -> Option<Programs> {
         wz_dir,
         "wz_capi_c",
     );
-    Some(Programs {
+    Programs {
         _work: work,
         reference,
         wz,
-    })
+    }
 }
 
 /// What a node is told: its mode, the endpoints it states (a port of 0 states none), the key it
@@ -410,9 +395,7 @@ fn run_alone(built: &Built, spec: &Alone, n: usize) -> String {
 #[ignore = "reads a zenoh-c oracle; run by run-ci Layer C1cc (which builds the matching \
             ABI arm this needs)"]
 fn a_session_opens_on_the_endpoints_its_config_states_identically_on_wz_and_libzenohc() {
-    let Some(programs) = programs() else {
-        return;
-    };
+    let programs = programs();
     let mut disagreements = Vec::new();
     for (n, spec) in alone_rows().iter().enumerate() {
         let oracle = run_alone(&programs.reference, spec, n);
@@ -501,9 +484,7 @@ fn dual_topology(y: &Built, reference: &Built, y_mode: &str, key: &str) -> Strin
 #[ignore = "reads a zenoh-c oracle; run by run-ci Layer C1cc (which builds the matching \
             ABI arm this needs)"]
 fn a_node_that_listens_and_dials_is_reached_from_both_sides_identically_on_wz_and_libzenohc() {
-    let Some(programs) = programs() else {
-        return;
-    };
+    let programs = programs();
     for (n, (mode, expect)) in [
         ("peer", "open=0 | declare=0 senders=X,Y,Z dups=0"),
         ("client", "open=0 | declare=0 senders=X,Y dups=0"),
@@ -566,9 +547,7 @@ fn mutual_dial(a: &Built, b: &Built, key: &str) -> (String, String) {
 #[ignore = "reads a zenoh-c oracle; run by run-ci Layer C1cc (which builds the matching \
             ABI arm this needs)"]
 fn two_peers_that_dial_each_other_keep_one_link_identically_on_wz_and_libzenohc() {
-    let Some(programs) = programs() else {
-        return;
-    };
+    let programs = programs();
     let expect = (
         "open=0 | declare=0 senders=A,B dups=0".to_owned(),
         "open=0 | declare=0 senders=A,B dups=0".to_owned(),

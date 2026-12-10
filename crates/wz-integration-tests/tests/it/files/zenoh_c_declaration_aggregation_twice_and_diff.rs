@@ -208,21 +208,6 @@ const HOLD_SECS: u32 = 20;
 /// How long the router gets to take the node's declarations before it is asked.
 const SETTLE: Duration = Duration::from_millis(1500);
 
-/// The oracle, or `None` with a LOUD note naming what to do about it.
-fn oracle_or_note() -> Option<PathBuf> {
-    match zenoh_c_oracle() {
-        Some((include, _libdir, _examples)) => Some(include),
-        None => {
-            eprintln!(
-                "skip: the zenoh-c ORACLE is absent. This leg needs zenoh-c's headers \
-                 and libzenohc.so (default prefix ~/.local, override WZ_ZENOH_C_PREFIX). \
-                 Layer C1cd with WZ_C1CD_REQUIRE=1 fails instead of skipping."
-            );
-            None
-        }
-    }
-}
-
 /// One program compiled against one library: the executable and the directory its library is in.
 struct Built {
     exe: PathBuf,
@@ -247,15 +232,15 @@ fn compile(source_dir: &Path, out: &Path, include: &Path, libdir: &Path, link: &
     }
 }
 
-fn programs() -> Option<Programs> {
-    let include = oracle_or_note()?;
+fn programs() -> Programs {
+    let (include, _, _) = zenoh_c_oracle();
     assert_zenoh_c_arm_pairing(&include);
     let work = tempfile::tempdir().expect("tempdir for the compiled programs");
     let src = work.path().join("src");
     std::fs::create_dir_all(&src).expect("source dir");
     std::fs::write(src.join("aggregation_node.c"), AGGREGATION_NODE).expect("write the source");
 
-    let reference_lib = zenoh_c_shared_library().expect("the oracle resolved above");
+    let reference_lib = zenoh_c_shared_library();
     let reference_dir = reference_lib.parent().expect("libzenohc.so has a parent");
     let wz_lib = wz_capi_c_cdylib();
     let wz_dir = wz_lib.parent().expect("cdylib has a parent");
@@ -273,11 +258,11 @@ fn programs() -> Option<Programs> {
         wz_dir,
         "wz_capi_c",
     );
-    Some(Programs {
+    Programs {
         _work: work,
         reference,
         wz,
-    })
+    }
 }
 
 /// A running copy of the program, read line by line.
@@ -379,9 +364,7 @@ struct Row {
 /// Every row on the real library first, its answer held to the row, then on wz, held to the real
 /// library's answer.
 fn diff_rows(rows: &[Row]) {
-    let Some(programs) = programs() else {
-        return;
-    };
+    let programs = programs();
     let mut disagreements = Vec::new();
     for row in rows {
         let oracle = held_by_router(&programs.reference, &programs.reference, row.document);

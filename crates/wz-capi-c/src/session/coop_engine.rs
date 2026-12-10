@@ -210,6 +210,7 @@ const CARRIED_SECURE: &[wz_capi_coop::secure_material::Secure] =
 /// (`crate::shm::Promotion`), so that the list of messages a copy is made for is acted on whole
 /// there. The doors that copy are the ones the tokio engine's session copies through, so the two
 /// engines reach the same keys. It hosts no plugin.
+#[cfg(feature = "config-surface")]
 pub(crate) const SESSION_REACH: wz_open_plan::open_plan::SessionReach =
     wz_open_plan::open_plan::SessionReach {
         publication_qos: true,

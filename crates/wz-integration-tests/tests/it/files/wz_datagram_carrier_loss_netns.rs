@@ -38,7 +38,8 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use wz_integration_tests::common::NetnsPair;
+use wz_integration_tests::bounded::BoundedOutput as _;
+use wz_integration_tests::common::{netns_privileged, NetnsPair};
 use wz_runtime_coop::group_transport::{GroupSend, GroupTransport};
 use wz_runtime_coop::udp_link::DatagramSocket;
 use wz_runtime_posix::host::UdpSocket;
@@ -109,8 +110,18 @@ fn read_within_silent_for(socket: &UdpSocket) -> Option<usize> {
 }
 
 #[test]
-#[ignore = "needs a network namespace; Layer M runs via --ignored after probing for one"]
+#[ignore = "builds a network namespace in a stack of its own; Layer M runs via --ignored"]
 fn in_a_netns_a_group_link_whose_interface_is_removed_is_lost_at_its_next_write() {
+    if wz_codegen_build::enter_network(
+        "multicast-loopback",
+        &wz_codegen_build::libtest_name!(
+            in_a_netns_a_group_link_whose_interface_is_removed_is_lost_at_its_next_write
+        ),
+        &[],
+    ) == wz_codegen_build::NetworkRun::RanInChild
+    {
+        return;
+    }
     let ns = NetnsPair::up("grplost", GROUP_HOST_CIDR, GROUP_PEER_CIDR);
     let mut watched = member();
     let mut other = member();
@@ -156,8 +167,30 @@ fn in_a_netns_a_group_link_whose_interface_is_removed_is_lost_at_its_next_write(
 }
 
 #[test]
-#[ignore = "needs a network namespace; Layer M runs via --ignored after probing for one"]
+#[ignore = "builds a network namespace in a stack of its own; Layer M runs via --ignored"]
 fn in_a_netns_a_dial_link_whose_route_is_removed_is_lost_at_its_next_write() {
+    if wz_codegen_build::enter_network(
+        "multicast-loopback",
+        &wz_codegen_build::libtest_name!(
+            in_a_netns_a_dial_link_whose_route_is_removed_is_lost_at_its_next_write
+        ),
+        &[],
+    ) == wz_codegen_build::NetworkRun::RanInChild
+    {
+        return;
+    }
+    // The claim is about a peer only the veth reaches. The stack is this test's own, made for
+    // this run, so the premise is set here: no default route that would carry the write past
+    // the removal to a gateway, as the stack's host-shaped default route would.
+    let flushed = netns_privileged("ip")
+        .args(["-4", "route", "flush", "exact", "0.0.0.0/0"])
+        .output_bounded()
+        .expect("run ip route flush");
+    assert!(
+        flushed.status.success(),
+        "the stack's default route would not go: {}",
+        String::from_utf8_lossy(&flushed.stderr)
+    );
     let ns = NetnsPair::up("diallost", DIAL_HOST_CIDR, DIAL_PEER_CIDR);
     let peer = SocketAddr::from((DIAL_PEER_ADDR, 9));
     let socket = UdpSocket::bind(SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)))

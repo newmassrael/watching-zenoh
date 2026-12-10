@@ -200,6 +200,9 @@ use crate::LinkDriver;
 #[derive(Clone)]
 pub struct TokioReplyBacking {
     producer: MulticastTxProducer,
+    /// How many replies could not be built for their own bytes, shared by every clone
+    /// ([`Self::unwritable_replies`]).
+    unwritable: std::sync::Arc<std::sync::atomic::AtomicU32>,
     /// The group's §5.16 egress verdict, asked of each answer before it is pushed
     /// ([`Self::gated`]). `None` for a backing no session's policy can govern.
     #[cfg(feature = "access-acl-multicast")]
@@ -222,6 +225,7 @@ impl TokioReplyBacking {
     pub fn new(producer: MulticastTxProducer) -> Self {
         Self {
             producer,
+            unwritable: std::sync::Arc::default(),
             #[cfg(feature = "access-acl-multicast")]
             gate: None,
         }
@@ -242,6 +246,7 @@ impl TokioReplyBacking {
     pub(crate) fn gated(producer: MulticastTxProducer, gate: GroupReplyGate) -> Self {
         Self {
             producer,
+            unwritable: std::sync::Arc::default(),
             gate: Some(gate),
         }
     }
@@ -285,6 +290,12 @@ impl TokioReplyBacking {
 }
 
 impl TokioReplyBacking {
+    /// How many replies this backing and its clones could not build for their own bytes, each
+    /// answered by the Err in its place where that Err could be.
+    pub fn unwritable_replies(&self) -> u32 {
+        self.unwritable.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     /// Push `send` through the producer, once the gate admits it.
     fn send(&self, send: OwnedSend) {
         #[cfg(feature = "access-acl-multicast")]
@@ -301,12 +312,25 @@ impl wz_session_core::multicast_reply_sink::MulticastReplyEnqueue for TokioReply
     }
 
     // The producer carries owned messages: a reply lent for the call is pushed as its owned
-    // message, and one the wire cannot carry is not pushed.
+    // message, and one the wire cannot carry is not pushed, and is the sink's to answer.
     #[inline(always)]
-    fn enqueue_reply(&self, reply: wz_session_core::multicast_reply_sink::MulticastReply<'_>) {
-        if let Some(send) = reply.owned() {
-            self.send(send);
+    fn enqueue_reply(
+        &self,
+        reply: wz_session_core::multicast_reply_sink::MulticastReply<'_>,
+    ) -> wz_session_core::multicast_reply_sink::Enqueued {
+        use wz_session_core::multicast_reply_sink::Enqueued;
+        match reply.owned() {
+            Some(send) => {
+                self.send(send);
+                Enqueued::Taken
+            }
+            None => Enqueued::Unwritable,
         }
+    }
+
+    fn count_unwritable_reply(&self) {
+        self.unwritable
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
 }
 

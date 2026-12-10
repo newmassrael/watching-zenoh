@@ -43,7 +43,7 @@
 //! probe's `z_view_slice_t` route is the route that reports identity for the
 //! alias constructors on the arm that has them.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 use wz_integration_tests::bounded::BoundedOutput as _;
@@ -351,20 +351,6 @@ fn run_both_arms() -> (String, String) {
     (wz_stdout, ref_stdout)
 }
 
-/// The oracle, or `None` with a LOUD note naming what to do about it.
-fn oracle_or_note() -> Option<PathBuf> {
-    let lib = zenoh_pico_library_dir().join("libzenohpico.so");
-    if lib.is_file() {
-        return Some(lib);
-    }
-    eprintln!(
-        "skip: the zenoh-pico ORACLE is absent. This leg needs the CMake-built \
-         libzenohpico.so and its generated config.h — run \
-         scripts/build-zenoh-pico-cli.sh."
-    );
-    None
-}
-
 /// THE GATE: wz's payload constructors alias, and run their deleters, as the
 /// real library's do.
 ///
@@ -374,9 +360,7 @@ fn oracle_or_note() -> Option<PathBuf> {
 #[test]
 #[ignore = "reads the CMake-built libzenohpico.so oracle; run by run-ci Layer E"]
 fn payload_constructors_on_wz_capi_pico_alias_and_release_as_real_libzenohpico() {
-    if oracle_or_note().is_none() {
-        return;
-    }
+    zenoh_pico_shared_library();
     let (wz_stdout, ref_stdout) = run_both_arms();
 
     // Asserted BEFORE the diff: two empty captures are equal, and an equality

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
-"""R5033 (no register item) -- the DLL lanes of a commit: the lanes of ci.yml whose inputs hold a
-file the shipped Windows DLL compiles, and what the hosted runs of a commit judged of them
+"""R5033 (no register item) -- the DLL lanes of a commit: the lanes of ci.yml that build a crate or
+judge a file the shipped Windows DLL compiles, and what the hosted runs of a commit judged of them
 (docs/design/capi-library-shipping.md section 8).
 
 A repository that pins wz and ships its DLL moves its pin to a commit whose DLL lanes have fewer
@@ -11,16 +11,31 @@ written down by hand: it is derived from the DLL's crate closure, by the definit
 that is asked (`--at`), so the lanes move with the commit that defines them.
 
     dll_lanes.py --lanes [--at REV]
-    dll_lanes.py --reds SHA [--at REV] [--repo OWNER/NAME]
+    dll_lanes.py --reds SHA [SHA ...] [--at REV] [--repo OWNER/NAME]
     dll_lanes.py --check
     dll_lanes.py --selftest
 
 The working directory is a checkout of wz (any worktree of the clone); nothing of its working tree
-is read. `REV` (default: `HEAD` for `--lanes`, `SHA` for `--reds`) names the commit whose
-definition is read: its tree is unpacked from git's objects into a temporary directory, and that
-tree's own copy of this file derives the lanes there (`--derive`, below), so a copy of this file
-taken out of any commit (`git show REV:scripts/lib/dll_lanes.py`) and run with `python3 -I`
-answers by `REV`'s definition, with no import of its own beside it.
+is read. The code that reads is the code that runs: this file and the modules beside it (a
+checkout's or an unpacked tree's `scripts/lib`, run in place with `python3 -I`), whatever commit
+is asked about, since a pinned commit is older than the reader and holds none of it. What is read
+is the commit's: `REV` (default: `HEAD` for `--lanes`, `SHA` for `--reds`) names the commit whose
+tree defines the DLL and its lanes. Its tree is unpacked from git's objects into a temporary
+directory, the running reader's modules are written over its `scripts/lib` (`overlay`: the
+tree's data, its manifests, configurations, lane declarations and workflow, stay its own), and the
+lanes are derived there (`--derive`, below).
+
+A derivation is a function of `REV`'s tree and of the running reader (every module of
+`scripts/lib` beside this file, `reader_hash`): it is kept under `$XDG_CACHE_HOME/wz-dll-lanes`
+(default `~/.cache`), named by the two hashes and written by a rename, so every clone of the
+machine derives a tree once. A derivation made, not read back, says
+on stderr what it cost (`spent`: unpacking, the builds, the closure, the lanes' units, the
+planner's context, the analyses, the grounds, and where the planner's analyses came from).
+
+A tree no store knows makes every unit's analysis (four hundred and more, ten minutes on one
+worker), as many at once as the caller gives workers: `WZ_JOBS` (`jobs.py`; one when unset, as
+for every pool of the workspace). `WZ_PLAN_STORE` names the planner's store in place of the
+clone's (`plan_store.py`), so a clone that has never planned can read another's.
 
 ## The derivation (`--lanes`, no network)
 
@@ -56,29 +71,34 @@ answers by `REV`'s definition, with no import of its own beside it.
 "why": {lane: {"packages": [crate, ...], "files": count, "example": path, "by": reading, "text":
 path, "opaque": true}} (each key only where it holds: "packages" is (a), the files (b)), "not": {lane:
 "inputs only" | "no input" | "no unit"}, "units": {lane: [[job, step],
-...]}, "titles": [run name, ...]}. `job` and `step` are the workflow's names, a matrix value
+...]}}. `job` and `step` are the workflow's names, a matrix value
 written `${{ ... }}` where the plan writes it.
 
 ## The reds (`--reds SHA`)
 
-The ci.yml runs that judge `SHA`: every run whose head is `SHA` (a push, a dispatch of the branch
-at it) but one named for another commit, and every dispatch named `<title> @ SHA` for a title of
-the candidate's runs of ci.yml (`night_dispatch.CANDIDATE`, in `titles`) among the newest
-`DISPATCH_PAGES` pages of dispatches. For each DLL lane and each job instance that runs it, the
-newest instance across those runs whose lane step judged (`success`, `failure`, `timed_out`, or a
-step skipped because the run's plan reused a pass, read from its `lane-plan` artifact) is the
-lane's verdict there; with none, the lane is not judged there, and why.
+A commit's verdict has one reader, `commit_verdict.read_commit` (docs/design/commit-verdicts.md),
+and `--reds` reads through it: the running copy beside this file, asked of ci.yml alone, which
+reads an old commit by its own definition and its own lane parting. Each unit of ci.yml that runs a DLL lane is red when its verdict is `fail`
+and not judged when it is `unjudged`; a unit a run's plan skipped for a pass at the same key is a
+pass there (`inherited`), and so is one a run of a later commit judged at the same key. A DLL lane
+no unit of `REV` runs is not judged, `not owed`. This file run with no `commit_verdict.py` beside it
+is refused.
 
-One JSON line, a stable contract (a pinning repository's candidate picker reads it):
+One JSON line for each `SHA`, in their order, a stable contract (a pinning repository's
+candidate picker reads it); the SHAs of one call that share `REV` share its derivation, one
+reading of their verdicts and each page that reads:
 
     {"sha": SHA, "at": REV, "run": id or null | "runs": [id, ...], "lanes": [lane, ...],
      "jobs": [job, ...], "reds": [{"lane", "job", "conclusion"}, ...],
-     "unjudged": [{"lane", "job", "why"}, ...]}
+     "unjudged": [{"lane", "job", "why", "owed_by"?}, ...]}
 
-`run` when at most one run judges `SHA` (null for none), `runs` in its place when several.
-`conclusion` is `failure` or `timed_out`. `why` is one of `cancelled`, `skipped`, `not run`,
-`in progress`, `no job` (no run has the job). Exit 0 answered, 4 the runs could not be read,
-2 a usage error or a definition that cannot be derived at `REV`; the reason on stderr.
+`run` when at most one run of ci.yml was read for `SHA` (null for none), `runs` in its place
+when several. `conclusion` is `failure` or `timed_out`. `why` is `commit_verdict`'s:
+`cancelled`, `skipped`, `not run`, `in progress`, `no job` (a run that owes the unit has no
+job of it), `no run` (no run that owes it judged the commit); or `not owed`. `owed_by`, where the
+reader gives it, names the kinds of run that owe the unit. Exit 0 answered, 4 the runs could not be read,
+2 a usage error or a definition that cannot be derived at `REV`; the reason on stderr, and no line
+for that SHA or the ones after it.
 
 `--check` derives HEAD's lanes as `--lanes` does and holds them to having the library crate and the
 ABI crate in the closure, at least one lane, and a job for each lane.
@@ -88,6 +108,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -95,9 +116,9 @@ import re
 import subprocess
 import sys
 import tempfile
-import zipfile
+import time
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Iterator
 
 SCHEMA = "wz-dll-lanes/1"
 #: The workflow whose lanes and runs are read.
@@ -105,22 +126,17 @@ WORKFLOW = "ci.yml"
 WORKFLOW_PATH = ".github/workflows/" + WORKFLOW
 #: This file, as a tree holds it.
 SELF = "scripts/lib/dll_lanes.py"
-#: The artifact a run's plan keeps, and the file in it (ci.yml's plan job).
-PLAN_ARTIFACT = "lane-plan"
-PLAN_FILE = "lane-plan.json"
-#: The pages of dispatched runs read for a candidate's runs of a commit, a hundred a page.
-DISPATCH_PAGES = 3
-#: A run's name when it judges a commit it names (`night_dispatch.candidate_title`).
-NAMED_SHA = re.compile(r" @ ([0-9a-f]{40})$")
-#: The conclusions of a lane step that judged the lane, and the ones of those that are red.
-JUDGED = ("success", "failure", "timed_out")
-RED = ("failure", "timed_out")
-#: A step skipped because the run's plan reused a pass of its lane.
-REUSED = "reused"
+#: The one reader of a commit's hosted verdicts, as a tree holds it.
+VERDICT_READER = "scripts/lib/commit_verdict.py"
+#: Why a DLL lane is not judged when no unit of the definition runs it.
+NOT_OWED = "not owed"
 #: Exit codes.
 ANSWERED, USAGE, UNREADABLE = 0, 2, 4
+#: The directory under the user's cache that keeps derivations (`derivation`).
+CACHE = "wz-dll-lanes"
+#: The variable that names the planner's store (`plan_store.ENV`).
+PLAN_STORE_ENV = "WZ_PLAN_STORE"
 
-Fetch = Callable[[str], bytes]
 
 
 class Refusal(Exception):
@@ -131,7 +147,7 @@ class Unreadable(Exception):
     """The runs could not be read."""
 
 
-# -- the outer process: no module beside this file is imported here --------------------------------
+# -- the outer process: of the modules beside this file it imports the verdict reader alone -------
 
 
 def _git_env() -> dict[str, str]:
@@ -184,16 +200,48 @@ def plan_store_dir(root: Path) -> str:
     return str((common if common.is_absolute() else root / common).resolve() / "wz-plan-store")
 
 
+def running_lib() -> Path:
+    """The directory of the running reader: this file's."""
+    return Path(__file__).resolve().parent
+
+
+def reader_files(lib: Path) -> list[Path]:
+    """Every module of the reader at `lib`, sorted."""
+    return sorted(p for p in lib.rglob("*.py") if "__pycache__" not in p.parts)
+
+
+def reader_hash(lib: Path) -> str:
+    """The hash of the reader at `lib`: each module's path below it and its content."""
+    whole = hashlib.sha256()
+    for path in reader_files(lib):
+        whole.update(f"{path.relative_to(lib).as_posix()}\0{hashlib.sha256(path.read_bytes()).hexdigest()}\n".encode())
+    return whole.hexdigest()
+
+
+def overlay(lib: Path, tree: Path) -> int:
+    """The reader at `lib` written over the `scripts/lib` of the unpacked `tree`, module by module:
+    the code that runs is the reader's, what it reads (each file that is not a module) the tree's.
+    The count written."""
+    into = tree / Path(SELF).parent
+    for path in reader_files(lib):
+        dest = into / path.relative_to(lib)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(path.read_bytes())
+    return len(reader_files(lib))
+
+
 def derive_at(root: Path, commit: str) -> dict:
-    """The derivation of `commit`'s definition, made by that commit's own copy of this file in its
-    unpacked tree (`--derive`)."""
+    """The derivation of `commit`'s definition, made by the running reader in `commit`'s unpacked
+    tree (`overlay`, `--derive`)."""
+    started = time.monotonic()
     with tempfile.TemporaryDirectory(prefix="wz-dll-lanes-") as tmp:
         tree = Path(tmp)
         unpack(root, commit, tree)
+        overlay(running_lib(), tree)
+        unpacked = time.monotonic()
         script = tree / SELF
-        if not script.is_file():
-            raise Refusal(f"the tree of {commit} has no {SELF}: its DLL lanes are not defined there")
-        env = {**os.environ, "WZ_PLAN_STORE": plan_store_dir(root)}
+        # A store named by the caller (`plan_store.ENV`) is the one it means.
+        env = {**os.environ, PLAN_STORE_ENV: os.environ.get(PLAN_STORE_ENV) or plan_store_dir(root)}
         proc = subprocess.run([sys.executable, "-I", str(script), "--derive", commit, "--root", str(root)],
                               cwd=tree, capture_output=True, text=True, env=env)
     if proc.returncode != 0:
@@ -204,7 +252,62 @@ def derive_at(root: Path, commit: str) -> dict:
         raise Refusal(f"the derivation at {commit} printed no JSON line: {err}") from err
     if out.get("schema") != SCHEMA:
         raise Refusal(f"the derivation at {commit} is of schema {out.get('schema')!r}, not {SCHEMA}")
+    out["spent"] = {"unpack": round(unpacked - started, 1), "whole": round(time.monotonic() - started, 1),
+                    **(out.get("spent") or {})}
     return out
+
+
+def cache_dir() -> Path | None:
+    """Where derivations are kept for every clone of the machine (`CACHE`), or None without a home."""
+    base = os.environ.get("XDG_CACHE_HOME")
+    try:
+        return (Path(base) if base else Path.home() / ".cache") / CACHE
+    except RuntimeError:
+        return None
+
+
+def cached(directory: Path | None, key: str, make: Callable[[], dict]) -> tuple[dict, bool]:
+    """(the derivation kept under `key` in `directory`, or the one `make` makes and keeps there;
+    whether it was kept). A record that does not read back as a derivation is made again, and one
+    that cannot be written is not kept: the cache changes no answer."""
+    path = directory / f"{key}.json" if directory is not None else None
+    if path is not None:
+        try:
+            held = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(held, dict) and held.get("schema") == SCHEMA:
+                return held, True
+        except (OSError, ValueError):
+            pass
+    made = make()
+    if path is not None:
+        try:
+            directory.mkdir(parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=directory, prefix=".", suffix=".tmp",
+                                             delete=False) as out:
+                json.dump(made, out, sort_keys=True)
+            os.replace(out.name, path)
+        except OSError:
+            with contextlib.suppress(OSError, UnboundLocalError):
+                os.unlink(out.name)
+    return made, False
+
+
+def derivation(root: Path, commit: str, memo: dict[str, dict] | None = None) -> dict:
+    """`derive_at(root, commit)`, kept by what it is a function of: the commit's tree, which holds
+    every definition it reads, and the running reader, which reads it (`reader_hash`,
+    `cache_dir`). `at` is `commit` whichever commit of the tree made it."""
+    key = f"{git(root, 'rev-parse', commit + '^{tree}')}-{reader_hash(running_lib())[:16]}"
+    if memo is not None and key in memo:
+        return {**memo[key], "at": commit}
+    got, kept = cached(cache_dir(), key, lambda: derive_at(root, commit))
+    if not kept:
+        spent = got.get("spent") or {}
+        print(f"dll-lanes: derived {commit[:12]} in {spent.get('whole', '?')} s: "
+              + ", ".join(f"{k} {v}" for k, v in sorted(spent.items()) if k not in ("whole", "digest"))
+              + (f"; {spent['digest']}" if spent.get("digest") else ""), file=sys.stderr)
+    if memo is not None:
+        memo[key] = got
+    return {**got, "at": commit}
 
 
 def origin_repo(root: Path) -> str:
@@ -216,163 +319,70 @@ def origin_repo(root: Path) -> str:
     return f"{m.group(1)}/{m.group(2)}"
 
 
-def gh_fetch(path: str) -> bytes:
-    proc = subprocess.run(["gh", "api", path], capture_output=True)
-    if proc.returncode != 0:
-        raise Unreadable(f"gh api {path}: {proc.stderr.decode('utf-8', 'replace').strip()}")
-    return proc.stdout
-
-
-def _json(fetch: Fetch, path: str) -> dict:
+def verdict_reader(root: Path, repo: str) -> Callable[[str, str], dict]:
+    """A reader of a commit's verdict of ci.yml by `at`'s units (`read(sha, at)`): the running
+    `commit_verdict.read_commit` beside this file, the one reader of hosted verdicts, which reads an
+    old commit by its own lane parting. Each page of the API, each file at a commit and each
+    commit's lanes are read once for every commit it is asked of."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
     try:
-        return json.loads(fetch(path))
-    except ValueError as err:
-        raise Unreadable(f"{path}: {err}") from err
+        import commit_verdict  # noqa: E402
+    except ImportError as err:
+        raise Refusal(f"{Path(VERDICT_READER).name} is not beside {Path(__file__).name}: run this file in "
+                      f"place, in a checkout or an unpacked tree ({err})") from err
+
+    held: dict[str, bytes] = {}
+    shown: dict[tuple[str, str], str | None] = {}
+    git_show = commit_verdict.git_show(root)
+
+    def fetch(path: str) -> bytes:
+        if path not in held:
+            held[path] = commit_verdict.gh_fetch(path)
+        return held[path]
+
+    def show(rev: str, path: str) -> str | None:
+        if (rev, path) not in shown:
+            shown[(rev, path)] = git_show(rev, path)
+        return shown[(rev, path)]
+
+    prints = commit_verdict.local_prints(root, show)
+
+    def read(sha: str, at: str) -> dict:
+        try:
+            return commit_verdict.read_commit(fetch, repo, sha, at, [WORKFLOW], root=root, show=show, prints=prints)
+        except commit_verdict.Refusal as err:
+            raise Refusal(str(err)) from err
+        except commit_verdict.Unreadable as err:
+            raise Unreadable(str(err)) from err
+    return read
 
 
-def read_runs(fetch: Fetch, repo: str, sha: str, titles: list[str]) -> list[dict]:
-    """The runs of ci.yml that judge `sha` (module docstring), newest first, each once."""
-    base = f"repos/{repo}/actions/workflows/{WORKFLOW}/runs"
-    found: dict[int, dict] = {}
-    try:
-        for run in _json(fetch, f"{base}?head_sha={sha}&per_page=100")["workflow_runs"]:
-            named = NAMED_SHA.search(str(run.get("display_title") or ""))
-            if named is None or named.group(1) == sha:
-                found[int(run["id"])] = run
-        wanted = {f"{title} @ {sha}" for title in titles}
-        for page in range(1, DISPATCH_PAGES + 1):
-            runs = _json(fetch, f"{base}?event=workflow_dispatch&per_page=100&page={page}")["workflow_runs"]
-            for run in runs:
-                if run.get("display_title") in wanted:
-                    found[int(run["id"])] = run
-            if len(runs) < 100:
-                break
-    except (KeyError, TypeError) as err:
-        raise Unreadable(f"the runs of {sha}: {err}") from err
-    return sorted(found.values(), key=lambda r: (str(r.get("created_at") or ""), int(r["id"])), reverse=True)
+def project(derived: dict, answer: dict) -> dict:
+    """The DLL lanes' part of a commit's verdict (`commit_verdict`'s answer), in the contract
+    `--reds` prints (module docstring): each unit of ci.yml that runs a DLL lane, red when its
+    verdict is `fail`, not judged when it is `unjudged`; a DLL lane no unit of `at` runs is not
+    owed there."""
+    lanes = derived["lanes"]
+    mine = [u for u in answer.get("units") or [] if u.get("workflow") == WORKFLOW and u.get("lane") in lanes]
+    runs = sorted({int(r["id"]) for r in answer.get("runs") or [] if r.get("workflow") == WORKFLOW}, reverse=True)
+    reds = [{"lane": u["lane"], "job": u["job"], "conclusion": u["conclusion"]} for u in mine if u["verdict"] == "fail"]
+    unjudged = [{"lane": u["lane"], "job": u["job"], "why": u["why"],
+                 **({"owed_by": u["owed_by"]} if "owed_by" in u else {})}
+                for u in mine if u["verdict"] == "unjudged"]
+    owed = {u["lane"] for u in mine}
+    unjudged += [{"lane": lane, "job": "", "why": NOT_OWED} for lane in lanes if lane not in owed]
+    return {"sha": answer["sha"], "at": answer["at"], **({"runs": runs} if len(runs) > 1 else {"run": runs[0] if runs else None}),
+            "lanes": lanes, "jobs": sorted({u["job"] for u in mine}), "reds": reds, "unjudged": unjudged}
 
 
-def read_jobs(fetch: Fetch, repo: str, run_id: int) -> list[dict]:
-    """Every job of a run (its latest attempt), page by page."""
-    out: list[dict] = []
-    page = 1
-    try:
-        while True:
-            doc = _json(fetch, f"repos/{repo}/actions/runs/{run_id}/jobs?per_page=100&page={page}")
-            out.extend(doc["jobs"])
-            if len(out) >= int(doc["total_count"]) or not doc["jobs"]:
-                break
-            page += 1
-        if len(out) < int(doc["total_count"]):
-            raise Unreadable(f"run {run_id}: read {len(out)} of {doc['total_count']} job(s)")
-    except (KeyError, TypeError) as err:
-        raise Unreadable(f"the jobs of run {run_id}: {err}") from err
-    return out
-
-
-def read_reused(fetch: Fetch, repo: str, run_id: int) -> set[tuple[str, str]]:
-    """(job name, step name) of each lane step the run's plan reused a pass of, read from its
-    `lane-plan` artifact; none when the run kept no plan or it cannot be read, so such a step
-    stays not judged and is never taken for a pass it may not have."""
-    try:
-        listed = json.loads(fetch(f"repos/{repo}/actions/runs/{run_id}/artifacts?name={PLAN_ARTIFACT}"))
-        artifacts = [a for a in listed.get("artifacts") or [] if a.get("name") == PLAN_ARTIFACT and not a.get("expired")]
-        if not artifacts:
-            return set()
-        url = str(artifacts[0]["archive_download_url"])
-        data = fetch(url.split("://", 1)[-1].split("/", 1)[-1] if url.startswith("http") else url)
-        with zipfile.ZipFile(io.BytesIO(data)) as zf:
-            plan = json.loads(zf.read(PLAN_FILE))
-    except (Unreadable, ValueError, KeyError, TypeError, zipfile.BadZipFile):
-        return set()
-    return {(str(u.get("job_name")), str(u.get("name"))) for u in plan.get("units") or []
-            if u.get("reused") and u.get("lane")}
-
-
-def template_regex(template: str, dynamic: bool = False) -> re.Pattern[str]:
-    """The names a run gives the instances of a job or a step the workflow names `template`: each
-    `${{ ... }}` any text; a job whose matrix the plan writes and whose name uses none of it is
-    named with its value after it, as GitHub names it."""
-    parts = re.split(r"\$\{\{.*?\}\}", template)
-    body = ".+?".join(re.escape(p) for p in parts)
-    if dynamic and len(parts) == 1:
-        body += r"(?: \(.+\))?"
-    return re.compile(f"^{body}$")
-
-
-def _step_outcome(job: dict, step: re.Pattern[str], reused: set[tuple[str, str]]) -> str:
-    """What a finished job instance says of the lane step: a conclusion of `JUDGED`, `REUSED`,
-    or why it did not judge (`cancelled`, `skipped`, `not run`)."""
-    for s in job.get("steps") or []:
-        name = str(s.get("name") or "")
-        if not step.match(name):
-            continue
-        got = s.get("conclusion")
-        if got in JUDGED:
-            return str(got)
-        if got == "skipped" and (str(job.get("name")), name) in reused:
-            return REUSED
-        return "cancelled" if got == "cancelled" else "skipped" if got == "skipped" else "not run"
-    return "cancelled" if job.get("conclusion") == "cancelled" else "not run"
-
-
-def verdict(derivation: dict, sha: str, at: str, runs: list[tuple[dict, list[dict], set[tuple[str, str]]]]) -> dict:
-    """The answer of `--reds` (module docstring) from the derivation at `at` and each run that
-    judges `sha` with its jobs and the steps its plan reused, newest run first."""
-    lanes = list(derivation["lanes"])
-    units = derivation["units"]
-    reds: list[dict] = []
-    unjudged: list[dict] = []
-    jobs: set[str] = set()
-    for lane in lanes:
-        for job_template, step_template, dynamic in (tuple(u) for u in units.get(lane, [])):
-            pattern = template_regex(job_template, bool(dynamic))
-            step = template_regex(step_template)
-            seen: dict[str, list[tuple[str, str, str]]] = {}
-            for run, run_jobs, reused in runs:
-                for job in run_jobs:
-                    name = str(job.get("name") or "")
-                    if not pattern.match(name):
-                        continue
-                    when = str(job.get("completed_at") or job.get("started_at") or run.get("created_at") or "")
-                    if job.get("status") != "completed":
-                        outcome = "in progress"
-                    else:
-                        outcome = _step_outcome(job, step, reused)
-                    seen.setdefault(name, []).append((when, str(run.get("id")), outcome))
-            if not seen:
-                jobs.add(job_template)
-                unjudged.append({"lane": lane, "job": job_template, "why": "no job"})
-                continue
-            for name, instances in sorted(seen.items()):
-                jobs.add(name)
-                judged = sorted((i for i in instances if i[2] in JUDGED + (REUSED,)), reverse=True)
-                if judged:
-                    if judged[0][2] in RED:
-                        reds.append({"lane": lane, "job": name, "conclusion": judged[0][2]})
-                    continue
-                if any(i[2] == "in progress" for i in instances):
-                    why = "in progress"
-                else:
-                    why = sorted(instances, reverse=True)[0][2]
-                unjudged.append({"lane": lane, "job": name, "why": why})
-    answer: dict = {"sha": sha, "at": at}
-    ids = [int(run["id"]) for run, _, _ in runs]
-    if len(ids) > 1:
-        answer["runs"] = ids
-    else:
-        answer["run"] = ids[0] if ids else None
-    answer.update(lanes=lanes, jobs=sorted(jobs), reds=reds, unjudged=unjudged)
-    return answer
-
-
-def reds(root: Path, sha: str, at: str, repo: str, fetch: Fetch = gh_fetch) -> dict:
-    derivation = derive_at(root, at)
-    runs = []
-    for run in read_runs(fetch, repo, sha, list(derivation.get("titles") or [])):
-        run_id = int(run["id"])
-        runs.append((run, read_jobs(fetch, repo, run_id), read_reused(fetch, repo, run_id)))
-    return verdict(derivation, sha, at, runs)
+def reds(root: Path, shas: list[str], at: str | None, read: Callable[[str, str], dict],
+         derive: Callable[[Path, str, dict], dict] = derivation) -> Iterator[dict]:
+    """`--reds`: the line of each of `shas`, in their order, as it is read, each by the
+    definition of `at` or else of its own tree; the SHAs that share a tree share its derivation."""
+    memo: dict[str, dict] = {}
+    for sha in shas:
+        here = at or sha
+        yield project(derive(root, here, memo), read(sha, here))
 
 
 # -- the derivation, run in the unpacked tree of the commit it reads ---------------------------------
@@ -554,10 +564,18 @@ def derive(root: Path, rev: str) -> dict:
     import lane_digest  # noqa: E402
     import lane_graph  # noqa: E402
     import lane_verdicts  # noqa: E402
-    import night_dispatch  # noqa: E402
     import pico_windows_package as pwp  # noqa: E402
+    import jobs as wz_jobs  # noqa: E402
     import wz_config  # noqa: E402
     import yaml  # noqa: E402
+
+    spent: dict[str, object] = {}
+    mark = [time.monotonic()]
+
+    def took(phase: str) -> None:
+        now = time.monotonic()
+        spent[phase] = round(now - mark[0], 1)
+        mark[0] = now
 
     tree = git_tree.GitTree(root, rev)
     here = Path(__file__).resolve().parents[2]
@@ -568,6 +586,7 @@ def derive(root: Path, rev: str) -> dict:
     except OSError as err:
         held = f"; submodule(s) not held at their pinned commit in {root}: {', '.join(missing)}" if missing else ""
         raise Refusal(f"the DLL's builds at {rev}: {err}{held}") from err
+    took("builds")
     spaces = lane_graph.workspaces(tree)
     found = lane_graph.resolve(spaces, pwp.LIB_CRATE)
     if len(found) != 1:
@@ -576,16 +595,22 @@ def derive(root: Path, rev: str) -> dict:
     crates, reached, links, crate_dirs = dll_files(lane_graph, tree, spaces, space, key, [f for _, f in builds],
                                                    pwp.LIB_DEPENDENCY)
     files = set(reached).union(*crates.values())
+    took("closure")
     text = tree.text(WORKFLOW_PATH)
     if text is None:
         raise Refusal(f"the tree of {rev} has no {WORKFLOW_PATH}")
     steps = lane_steps(lane_verdicts.units(WORKFLOW, yaml.safe_load(text)))
     try:
-        units = lane_digest.lanes(root, rev, only=set(steps))
+        # Planned by its own script's parting, as a tree compared and not judged: the running
+        # planner's parting may refuse an older tree's script (`lane_digest.lanes`).
+        units = lane_digest.lanes(root, rev, judged=False, only=set(steps))
+        took("units")
         ctx = lane_digest.context(root, rev)
+        took("context")
         wanted = [(lane, part or None) for lane, _, part in (u["id"].partition(":") for u in units)]
         lane_digest.analyse_all(ctx, wanted)
         analyses = [(lane, lane_digest.analyse(ctx, lane, part)) for lane, part in wanted]
+        took("analyses")
     except (lane_digest.DigestError, git_tree.GitError) as err:
         raise Refusal(f"the lanes of {rev}: {err}") from err
     # A reading every lane has (the dispatch script's preamble) judges nothing of one lane.
@@ -614,8 +639,12 @@ def derive(root: Path, rev: str) -> dict:
         else:
             others[lane] = "inputs only" if read[lane] & (files | set(links)) else "no input"
     lanes = sorted(why)
+    took("grounds")
+    spent["digest"] = lane_digest.report().replace("\n", "; ")
+    spent["jobs"] = wz_jobs.jobs()
     return {
         "schema": SCHEMA,
+        "spent": spent,
         "at": tree.commit,
         "builds": [{"profile": p, "features": f} for p, f in builds],
         "crates": crates,
@@ -626,7 +655,6 @@ def derive(root: Path, rev: str) -> dict:
         "why": why,
         "not": others,
         "units": {lane: steps[lane] for lane in lanes},
-        "titles": [n.title for n in night_dispatch.CANDIDATE if n.workflow == WORKFLOW],
     }
 
 
@@ -637,21 +665,25 @@ def check(root: Path) -> int:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import pico_windows_package as pwp  # noqa: E402
 
-    derivation = derive_at(root, commit_of(root, "HEAD"))
+    derived = derive_at(root, commit_of(root, "HEAD"))
+    spent = derived.get("spent") or {}
+    print(f"dll-lanes: derived in {spent.get('whole', '?')} s: "
+          + ", ".join(f"{k} {v}" for k, v in sorted(spent.items()) if k not in ("whole", "digest"))
+          + f"; {spent.get('digest', '')}")
     findings = [f"{name} is not in the DLL's closure" for name in (pwp.LIB_CRATE, pwp.CRATE)
-                if name not in derivation["crates"]]
-    if not derivation["lanes"]:
+                if name not in derived["crates"]]
+    if not derived["lanes"]:
         findings.append("no lane of ci.yml reads a file of the DLL")
-    findings += [f"lane {lane} has no job in ci.yml" for lane in derivation["lanes"] if not derivation["units"].get(lane)]
+    findings += [f"lane {lane} has no job in ci.yml" for lane in derived["lanes"] if not derived["units"].get(lane)]
     for line in findings:
         print(f"dll-lanes: {line}", file=sys.stderr)
-    why = derivation["why"]
+    why = derived["why"]
     by_a = sorted(lane for lane, w in why.items() if "packages" in w)
     by_b = sorted(lane for lane, w in why.items() if "packages" not in w)
-    print(f"dll-lanes: {'FAIL' if findings else 'ok'} -- at {derivation['at'][:12]}, "
-          f"{len(derivation['builds'])} build(s), {len(derivation['crates'])} crate(s), "
-          f"{sum(map(len, derivation['crates'].values()))} file(s) and {len(derivation['reached'])} reached; "
-          f"{len(derivation['lanes'])} of {len(derivation['read'])} lane(s) of ci.yml are the DLL's, "
+    print(f"dll-lanes: {'FAIL' if findings else 'ok'} -- at {derived['at'][:12]}, "
+          f"{len(derived['builds'])} build(s), {len(derived['crates'])} crate(s), "
+          f"{sum(map(len, derived['crates'].values()))} file(s) and {len(derived['reached'])} reached; "
+          f"{len(derived['lanes'])} of {len(derived['read'])} lane(s) of ci.yml are the DLL's, "
           f"{len(by_a)} by (a) the crates they build, {len(by_b)} by (b) alone the files they judge")
     # Each lane's ground: (a) the DLL crates it builds, (b) the first DLL file it judges and the
     # reading that names it; a lane left out, why.
@@ -663,7 +695,7 @@ def check(root: Path) -> int:
         f"{lane} {why[lane]['example']} (+{why[lane]['files'] - 1}) by {why[lane]['by']} in {why[lane]['text'] or '?'}"
         + (" opaque" if why[lane].get("opaque") else "") for lane in sorted(why) if "files" in why[lane]))
     print("dll-lanes: not the DLL's -- " + ("; ".join(
-        f"{lane} {reason}" for lane, reason in sorted(derivation["not"].items())) or "none"))
+        f"{lane} {reason}" for lane, reason in sorted(derived["not"].items())) or "none"))
     return 1 if findings else 0
 
 
@@ -685,134 +717,35 @@ def selftest() -> int:
 
     sha, other = "a" * 40, "b" * 40
 
-    # The names a run gives a job: red if a matrix value written by the plan is not read as any
-    # text, or a name that only begins like the template is taken for it.
-    shard = template_regex("capability cost (shard ${{ matrix.shard }}/2)")
-    expect("a matrix value in a name is any text",
-           [bool(shard.match(n)) for n in ("capability cost (shard 1/2)", "capability cost (shard 1/2) x",
-                                            "capability cost (shard /2)")] == [True, False, False])
-    plain = template_regex("isolated", dynamic=True)
-    expect("a planned matrix not named in the job's name follows it in parentheses",
-           [bool(plain.match(n)) for n in ("isolated", "isolated (3)", "isolated-x")] == [True, True, False])
-    expect("a static name is itself", [bool(template_regex("ci").match(n)) for n in ("ci", "ci (1)")] == [True, False])
-
-    # The verdict of the DLL lanes from fake runs.
-    derivation = {"lanes": ["B", "C1", "C1cs", "E7", "Fz", "Q"], "units": {
-        "B": [["codegen verify", "Layer B", False]],
-        "C1": [["validate + verify + test", "Layer C1", False]],
-        "C1cs": [["capability cost (shard ${{ matrix.shard }}/2)", "Layer C1cs", False]],
-        "E7": [["interop", "Layer E7", False]],
-        "Fz": [["fuzz", "Layer Fz", False]],
-        "Q": [["cross-mcu", "Layer Q", False]],
-    }}
-
-    def job(name: str, at: str, conclusion: str | None, steps: list[tuple[str, str | None]], status: str = "completed"):
-        return {"name": name, "status": status, "conclusion": conclusion, "completed_at": at,
-                "steps": [{"name": s, "conclusion": c} for s, c in steps]}
-
-    push = {"id": 10, "created_at": "2026-12-10T01:00:00Z"}
-    night = {"id": 11, "created_at": "2026-12-10T02:00:00Z"}
-    push_jobs = [
-        job("validate + verify + test", "2026-12-10T01:30:00Z", "failure", [("Layer C1", "failure"), ("Layer L", "success")]),
-        job("capability cost (shard 1/2)", "2026-12-10T01:20:00Z", "success", [("Layer C1cs", "success")]),
-        job("capability cost (shard 2/2)", "2026-12-10T01:21:00Z", "success", [("Layer C1cs", "skipped")]),
-        job("codegen verify", "2026-12-10T01:05:00Z", "cancelled", []),
-        job("cross-mcu", "2026-12-10T01:40:00Z", "failure", [("Layer Q", "timed_out")]),
-    ]
-    night_jobs = [
-        job("validate + verify + test", "2026-12-10T02:01:00Z", "skipped", []),
-        job("fuzz", "", None, [("Layer Fz", None)], status="in_progress"),
-    ]
-    runs = [(night, night_jobs, set()), (push, push_jobs, {("capability cost (shard 2/2)", "Layer C1cs")})]
-    got = verdict(derivation, sha, other, runs)
-    want = {
-        "sha": sha, "at": other, "runs": [11, 10], "lanes": ["B", "C1", "C1cs", "E7", "Fz", "Q"],
-        "jobs": ["capability cost (shard 1/2)", "capability cost (shard 2/2)", "codegen verify", "cross-mcu", "fuzz",
-                 "interop", "validate + verify + test"],
-        "reds": [{"lane": "C1", "job": "validate + verify + test", "conclusion": "failure"},
-                 {"lane": "Q", "job": "cross-mcu", "conclusion": "timed_out"}],
-        "unjudged": [{"lane": "B", "job": "codegen verify", "why": "cancelled"},
-                     {"lane": "E7", "job": "interop", "why": "no job"},
-                     {"lane": "Fz", "job": "fuzz", "why": "in progress"}],
-    }
-    expect("a lane step's newest judging instance is its verdict, a reused step a pass, the rest unjudged",
-           got == want, json.dumps(got, sort_keys=True))
-    expect("a run that did not run the job does not hide the run that judged it",
-           {"lane": "C1", "job": "validate + verify + test", "conclusion": "failure"} in got["reds"])
-    unreused = verdict(derivation, sha, sha, [(push, push_jobs, set())])
-    expect("a skipped step no plan says was reused is not judged",
-           {"lane": "C1cs", "job": "capability cost (shard 2/2)", "why": "skipped"} in unreused["unjudged"]
-           and unreused["run"] == 10 and "runs" not in unreused, unreused)
-    newer_pass = verdict(derivation, sha, sha, [
-        ({"id": 12}, [job("validate + verify + test", "2026-12-10T03:00:00Z", "success", [("Layer C1", "success")])], set()),
-        (push, push_jobs, set())])
-    expect("a newer pass of the same job replaces an older red",
-           not any(r["lane"] == "C1" for r in newer_pass["reds"]), newer_pass)
-    none = verdict(derivation, sha, sha, [])
-    expect("no run: null, and every lane's job not judged",
-           none["run"] is None and none["reds"] == [] and len(none["unjudged"]) == 6
-           and {u["why"] for u in none["unjudged"]} == {"no job"}, none)
-
-    # Reading the runs of a commit: red if a run named for another commit is taken, a candidate's
-    # run named for this one is missed, or a failed read is answered.
-    def fetcher(pages: dict[str, object]) -> Fetch:
-        def fetch(path: str) -> bytes:
-            if path not in pages:
-                raise Unreadable(f"no page {path}")
-            got = pages[path]
-            return got if isinstance(got, bytes) else json.dumps(got).encode()
-        return fetch
-
-    base = f"repos/o/r/actions/workflows/{WORKFLOW}/runs"
-    pages = {
-        f"{base}?head_sha={sha}&per_page=100": {"workflow_runs": [
-            {"id": 1, "display_title": "fix(x): a landing", "created_at": "2026-12-10T01:00:00Z"},
-            {"id": 2, "display_title": f"CI @ {other}", "created_at": "2026-12-10T01:10:00Z"},
-            {"id": 3, "display_title": "CI night", "created_at": "2026-12-10T01:20:00Z"}]},
-        f"{base}?event=workflow_dispatch&per_page=100&page=1": {"workflow_runs": [
-            {"id": 4, "display_title": f"CI night @ {sha}", "created_at": "2026-12-10T01:30:00Z"},
-            {"id": 5, "display_title": f"CI @ {other}", "created_at": "2026-12-10T01:40:00Z"},
-            {"id": 3, "display_title": "CI night", "created_at": "2026-12-10T01:20:00Z"}]},
-    }
-    found = [r["id"] for r in read_runs(fetcher(pages), "o/r", sha, ["CI night", "CI"])]
-    expect("the runs of a commit: its own, and the candidate's named for it, newest first", found == [4, 3, 1], found)
-    try:
-        read_runs(fetcher({}), "o/r", sha, ["CI"])
-        expect("a failed read is refused", False)
-    except Unreadable:
-        expect("a failed read is refused", True)
-    try:
-        read_runs(fetcher({f"{base}?head_sha={sha}&per_page=100": {"runs": []}}), "o/r", sha, ["CI"])
-        expect("a page without its runs is refused", False)
-    except Unreadable:
-        expect("a page without its runs is refused", True)
-    jobs_pages = {"repos/o/r/actions/runs/7/jobs?per_page=100&page=1": {"total_count": 3, "jobs": [{"id": 1}, {"id": 2}]},
-                  "repos/o/r/actions/runs/7/jobs?per_page=100&page=2": {"total_count": 3, "jobs": [{"id": 3}]}}
-    expect("the jobs of a run, page by page",
-           [j["id"] for j in read_jobs(fetcher(jobs_pages), "o/r", 7)] == [1, 2, 3])
-    short = {"repos/o/r/actions/runs/7/jobs?per_page=100&page=1": {"total_count": 3, "jobs": [{"id": 1}]},
-             "repos/o/r/actions/runs/7/jobs?per_page=100&page=2": {"total_count": 3, "jobs": []}}
-    try:
-        read_jobs(fetcher(short), "o/r", 7)
-        expect("a run whose pages hold fewer jobs than they count is refused", False)
-    except Unreadable:
-        expect("a run whose pages hold fewer jobs than they count is refused", True)
-
-    held = io.BytesIO()
-    with zipfile.ZipFile(held, "w") as zf:
-        zf.writestr(PLAN_FILE, json.dumps({"units": [
-            {"job_name": "j (1)", "name": "Layer X", "lane": "X", "reused": True},
-            {"job_name": "j (2)", "name": "Layer X", "lane": "X", "reused": False},
-            {"job_name": "k", "name": "", "lane": None, "reused": True}]}))
-    listing = f"repos/o/r/actions/runs/8/artifacts?name={PLAN_ARTIFACT}"
-    plan_pages = {listing: {"artifacts": [{"name": PLAN_ARTIFACT, "expired": False,
-                                           "archive_download_url": "https://api.github.com/repos/o/r/actions/artifacts/9/zip"}]},
-                  "repos/o/r/actions/artifacts/9/zip": held.getvalue()}
-    expect("the steps a run's plan reused, lane steps alone",
-           read_reused(fetcher(plan_pages), "o/r", 8) == {("j (1)", "Layer X")})
-    expect("a run with no plan reused nothing", read_reused(fetcher({listing: {"artifacts": []}}), "o/r", 8) == set())
-    expect("an unreadable plan reused nothing",
-           read_reused(fetcher({**plan_pages, "repos/o/r/actions/artifacts/9/zip": b"not a zip"}), "o/r", 8) == set())
+    # The DLL lanes' part of a commit's verdict: red if a unit of another lane or workflow is
+    # taken, a reused pass is read as anything but a pass, or a DLL lane no unit runs is dropped.
+    derived = {"lanes": ["C1", "C1cs", "E7", "Q"]}
+    unit = {"workflow": "ci.yml", "verdict": "pass", "conclusion": "success", "why": ""}
+    answer = {"sha": sha, "at": other,
+              "runs": [{"id": 10, "workflow": "ci.yml"}, {"id": 11, "workflow": "ci.yml"},
+                       {"id": 12, "workflow": "nightly.yml"}],
+              "units": [{**unit, "job": "clippy", "lane": "C1", "verdict": "fail", "conclusion": "failure"},
+                        {**unit, "job": "cost (shard 1/2)", "lane": "C1cs", "conclusion": "reused"},
+                        {**unit, "job": "cost (shard 2/2)", "lane": "C1cs", "verdict": "unjudged",
+                         "conclusion": "cancelled", "why": "cancelled", "owed_by": ["push"]},
+                        {**unit, "job": "validate", "lane": "A", "verdict": "fail", "conclusion": "failure"},
+                        {**unit, "workflow": "nightly.yml", "job": "night", "lane": "Q", "verdict": "fail"},
+                        {**unit, "job": "q", "lane": "Q", "verdict": "unjudged", "conclusion": "no run", "why": "no run"},
+                        {**unit, "job": "docs", "lane": "", "verdict": "fail"}]}
+    got = project(derived, answer)
+    expect("the DLL lanes' units of ci.yml: a fail red, a reused pass green, the rest not judged and why",
+           got == {"sha": sha, "at": other, "runs": [11, 10], "lanes": ["C1", "C1cs", "E7", "Q"],
+                   "jobs": ["clippy", "cost (shard 1/2)", "cost (shard 2/2)", "q"],
+                   "reds": [{"lane": "C1", "job": "clippy", "conclusion": "failure"}],
+                   "unjudged": [{"lane": "C1cs", "job": "cost (shard 2/2)", "why": "cancelled", "owed_by": ["push"]},
+                                {"lane": "Q", "job": "q", "why": "no run"},
+                                {"lane": "E7", "job": "", "why": NOT_OWED}]}, got)
+    one = project(derived, {**answer, "runs": answer["runs"][:1]})
+    none = project({"lanes": ["E7"]}, {"sha": sha, "at": sha, "runs": [], "units": []})
+    expect("one run is `run`, none is null and every lane not owed",
+           one["run"] == 10 and "runs" not in one
+           and none == {"sha": sha, "at": sha, "run": None, "lanes": ["E7"], "jobs": [], "reds": [],
+                        "unjudged": [{"lane": "E7", "job": "", "why": NOT_OWED}]}, (one, none))
 
     # The DLL's crates, from a fake tree's manifests and lock.
     files = {
@@ -935,6 +868,98 @@ def selftest() -> int:
     except Refusal as err:
         expect("a profile that does not resolve refuses the derivation", "bad" in str(err), err)
 
+    # A derivation is kept by its key and read back; a record that is not one is made again, and
+    # a directory that cannot be written keeps nothing and answers all the same.
+    made: list[str] = []
+
+    def make() -> dict:
+        made.append("x")
+        return {"schema": SCHEMA, "lanes": ["C1"], "at": "a" * 40}
+
+    with tempfile.TemporaryDirectory(prefix="wz-dll-lanes-selftest-") as tmp:
+        kept = Path(tmp) / "cache"
+        first = cached(kept, "t-s", make)
+        second = cached(kept, "t-s", make)
+        expect("a derivation is made once and read back", first == (make(), False) and second == (make(), True)
+               and len(made) == 3 and sorted(p.name for p in kept.iterdir()) == ["t-s.json"], (first, second, made))
+        (kept / "t-s.json").write_text("{not json", encoding="utf-8")
+        expect("a record that does not read back is made again", cached(kept, "t-s", make)[1] is False
+               and cached(kept, "t-s", make)[1] is True)
+        (kept / "t-o.json").write_text(json.dumps({"schema": "other/1"}), encoding="utf-8")
+        expect("a record of another schema is made again", cached(kept, "t-o", make) == (make(), False))
+        blocked = Path(tmp) / "file"
+        blocked.write_text("", encoding="utf-8")
+        expect("a cache that cannot be written answers all the same",
+               cached(blocked / "cache", "t-s", make) == (make(), False) and cached(None, "t-s", make)[1] is False)
+
+
+    # The verdicts are read by the running reader, of every SHA asked and of an old tree that holds
+    # no reader: red if a page, a file at a commit or the lanes of a commit (`prints`) are read
+    # again for a second SHA, the reader's refusal of the runs is not this file's, or a SHA whose
+    # tree has no reader is refused.
+    fetched: list[str] = []
+    shows: list[tuple[str, str]] = []
+    calls: list[tuple] = []
+    fake = types.ModuleType("commit_verdict")
+    fake.Refusal = type("Refusal", (Exception,), {})
+    fake.Unreadable = type("Unreadable", (Exception,), {})
+    fake.gh_fetch = lambda path: fetched.append(path) or b"{}"
+    fake.git_show = lambda _root: lambda rev, path: shows.append((rev, path)) or "text"
+    fake.local_prints = lambda _root, _show: object()
+
+    def read_commit(fetch, repo, sha_, at, workflows, root, show, prints):
+        if sha_ == "unreadable":
+            raise fake.Unreadable("gh api: HTTP 404")
+        fetch(f"repos/{repo}/runs")
+        show(at, WORKFLOW_PATH)
+        calls.append((sha_, at, workflows, prints))
+        return {"sha": sha_, "at": at, "runs": [], "units": []}
+
+    fake.read_commit = read_commit
+    held_module = sys.modules.get("commit_verdict")
+    sys.modules["commit_verdict"] = fake
+    try:
+        with tempfile.TemporaryDirectory(prefix="wz-dll-lanes-selftest-") as tmp:
+            old = Path(tmp) / "old"
+            (old / "scripts" / "lib").mkdir(parents=True)
+            (old / "scripts" / "lib" / "lanes.toml").write_text("old\n", encoding="utf-8")
+            (old / "README.md").write_text("old\n", encoding="utf-8")
+            git(old, "init", "-q")
+            git(old, "add", "-A")
+            git(old, "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", "-c", "user.name=s",
+                "-c", "user.email=s@s", "commit", "-q", "-m", "old")
+            past = commit_of(old, "HEAD")
+            unpacked = Path(tmp) / "tree"
+            unpacked.mkdir()
+            unpack(old, past, unpacked)
+            written = overlay(running_lib(), unpacked)
+            expect("an old tree is read by the running reader, its own data kept",
+                   written == len(reader_files(running_lib())) and (unpacked / SELF).is_file()
+                   and (unpacked / VERDICT_READER).is_file()
+                   and (unpacked / "scripts" / "lib" / "lanes.toml").read_text(encoding="utf-8") == "old\n")
+            read = verdict_reader(old, "o/r")
+            got = list(reds(old, [past, "b" * 40], None, read, lambda _root, rev, _memo: {"lanes": ["C1"], "at": rev}))
+            try:
+                read("unreadable", past)
+                refused = None
+            except Unreadable as err:
+                refused = str(err)
+    finally:
+        if held_module is None:
+            sys.modules.pop("commit_verdict", None)
+        else:
+            sys.modules["commit_verdict"] = held_module
+    expect("a SHA whose tree holds no reader is judged, each by its own tree",
+           [g["sha"] for g in got] == [past, "b" * 40] and [g["at"] for g in got] == [past, "b" * 40]
+           and all(g["unjudged"] == [{"lane": "C1", "job": "", "why": NOT_OWED}] for g in got), got)
+    expect("the SHAs of one call share each page, each file at a commit and the lanes of each commit",
+           fetched == ["repos/o/r/runs"] and shows == [(past, WORKFLOW_PATH), ("b" * 40, WORKFLOW_PATH)]
+           and calls[0][3] is calls[1][3]
+           and [c[:3] for c in calls] == [(past, past, [WORKFLOW]), ("b" * 40, "b" * 40, [WORKFLOW])],
+           (fetched, shows, calls))
+    expect("runs the reader cannot read are this file's unreadable", refused == "gh api: HTTP 404", refused)
+    expect("the reader's hash moves with any module of it", len(reader_hash(running_lib())) == 64)
+
     # The command line: a usage error is exit 2, before anything is read.
     with contextlib.redirect_stderr(io.StringIO()):
         usage = [main(["--reds"]), main(["--lanes", "--check"]), main(["--derive", sha])]
@@ -949,7 +974,7 @@ def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(prog="dll_lanes.py", description=__doc__.split("\n\n")[0])
     mode = ap.add_mutually_exclusive_group(required=True)
     mode.add_argument("--lanes", action="store_true")
-    mode.add_argument("--reds", metavar="SHA")
+    mode.add_argument("--reds", metavar="SHA", nargs="+")
     mode.add_argument("--check", action="store_true")
     mode.add_argument("--selftest", action="store_true")
     mode.add_argument("--derive", metavar="REV", help=argparse.SUPPRESS)
@@ -973,12 +998,13 @@ def main(argv: list[str]) -> int:
             return check(root)
         if args.lanes:
             at = commit_of(root, args.at or "HEAD")
-            print(json.dumps(derive_at(root, at), sort_keys=True))
+            print(json.dumps(derivation(root, at), sort_keys=True))
             return ANSWERED
-        sha = commit_of(root, args.reds)
-        at = commit_of(root, args.at) if args.at else sha
+        shas = [commit_of(root, rev) for rev in args.reds]
+        at = commit_of(root, args.at) if args.at else None
         repo = args.repo or origin_repo(root)
-        print(json.dumps(reds(root, sha, at, repo), sort_keys=True))
+        for line in reds(root, shas, at, verdict_reader(root, repo)):
+            print(json.dumps(line, sort_keys=True), flush=True)
         return ANSWERED
     except Refusal as err:
         print(f"dll-lanes: {err}", file=sys.stderr)
