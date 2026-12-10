@@ -1,0 +1,24 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Let a live publisher's allowed destination be changed through its settings door.
+'''
+changes = '''
+- docs(design): State four small zext doors a surface check asked for.
+- feat(capi-pico): Tell a named locality from any other value.
+- feat(capi-pico): Read the registered clock's time with no session.
+- feat(capi-pico): Read an encoding back as the text it was made from.
+- feat(capi-pico): Read the id of the REQUEST a query came in.
+- fix(capi-pico): Adapt the doors of this branch to main.
+- docs(design): Name a peer by its zid in an entity's set of links.
+- feat(capi-pico): Give a node a slot of links by its zid.
+- feat(policy): Declare link-activation and test each value.
+- feat(open): Hold a session's links to its read task's first run.
+- docs(design): Describe link-activation and the TLS memory pair.
+- feat(open): Start a prepared session in a second step.
+'''
+verification = '''
+- session-core 6, coop 22 and pico 22 named tests pass; 14 static gates rc 0.
+'''
+carry = '''
+- A publisher's timestamp setting is the other half.
+'''
