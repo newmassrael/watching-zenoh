@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+- The SCE pin moves to 1706d1499b7 (SR18): the generated code proves its appends, and the COBS algorithms declare that they may fail on capacity.
+'''
+changes = '''
+- 78cfd224e0 pin and locks; 4222db8596 engine-clock anchor; ef93c75579 COBS may-fail
+- 1602d32d58 regenerated out; 08255633c8, 8cfc05b137 COBS comment and tests
+- 0e29278b73 vector sidecars; 0b34692571 sce-forge-runtime dependency; d516c9f23c prose dependency gate
+'''
+verification = '''
+- wz-codecs tests ran 21, it_zenoh_pico_sys cobs ran 2; clippy rc 0 on wz-codecs, integration-tests, link-lwip, runtime-coop; check rc 0 on seven crates; 16 static gates rc 0.
+'''
+carry = '''
+- Size, stack and text rows may move with the regenerated codecs; hosted lanes read them (lane scepin).
+'''

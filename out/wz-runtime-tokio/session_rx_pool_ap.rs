@@ -4,11 +4,11 @@
 // SCE-MAP: session_rx_pool_ap.scxml:62 :: _forge_body
 
 // SCE Forge: Auto-generated from Extended SCXML (sce:kind="buffer-pool")
-// Runtime: sce_portable_bytes (`SlotIndex`, the one generational index of SCE).
-// A crate that includes this file names `sce-portable-bytes` among its own
-// dependencies: the file names it by its absolute path, which a re-export
-// through another crate does not answer, so without it the `pub use` fails
-// with E0432.
+// Runtime: sce_forge_runtime (`portable::SlotIndex`, the one generational index
+// of SCE, and on a `shared` pool of a target without 64-bit atomics its
+// `critical-section` feature). The file names no other crate, so the crate that
+// includes it depends on `sce-forge-runtime` alone (docs/adr/0053, amendment of
+// 2026-12-07).
 // Do not edit — regenerate from the source SCXML file.
 //
 // SCE Protocol-Synthesis RFC §synth-5-E DMA-aligned slot table with the seven-state
@@ -45,7 +45,7 @@
 // `Over<'a>`, a `&'static mut` buffer the program owns among them) lends at
 // run time: a run-time count of slots of a run-time length under the build
 // bounds, with a headroom in front of a frame, a lent slot named by
-// `SlotIndex`, the one generational index of SCE (`sce_portable_bytes`,
+// `SlotIndex`, the one generational index of SCE (`sce_forge_runtime::portable`,
 // docs/adr/0154 D2 and docs/adr/0111 D4 as amended 2026-12-05: a 64-bit
 // generation, and a slot that would wrap it retired), `&self` for every
 // transition over a book whose words `<sce:sharing>` chooses, and a received
@@ -381,7 +381,7 @@ impl<S: Held> Slot<S, u64> {
 /// (docs/adr/0154 D2): a 64-bit generation, 16 bytes laid out alike on every
 /// target and as the C11 runtime's `sce_slot_index_t`, and a slot that would
 /// wrap its generation retired.
-pub use ::sce_portable_bytes::SlotIndex;
+pub use ::sce_forge_runtime::portable::SlotIndex;
 
 /// Why a pool was not made.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1309,7 +1309,7 @@ impl Slot<DmaArmedRx, ()> {
 
 impl SessionRxPoolAp<Owned> {
     /// `dma-armed-tx → dma-busy-tx` — DMA controller signal.
-    /// Spec §synth-5-E line 1144.
+    /// Spec §synth-5-E.
     ///
     /// Runtime-owned edge. `dma-armed-tx` hands out no handle, so
     /// the slot is named by index — which is what the completion
@@ -1330,7 +1330,7 @@ impl SessionRxPoolAp<Owned> {
     }
 
     /// `dma-busy-tx → free` — TX-complete IRQ; pool_return(slot).
-    /// Spec §synth-5-E line 1145.
+    /// Spec §synth-5-E.
     ///
     /// Runtime-owned edge. `dma-busy-tx` hands out no handle, so
     /// the slot is named by index — which is what the completion
@@ -1351,7 +1351,7 @@ impl SessionRxPoolAp<Owned> {
     }
 
     /// `dma-busy-rx → cpu-ref` — RX-complete IRQ.
-    /// Spec §synth-5-E line 1150.
+    /// Spec §synth-5-E.
     ///
     /// Runtime-owned edge. `dma-busy-rx` hands out no handle, so
     /// the slot is named by index — which is what the completion
@@ -1370,7 +1370,7 @@ impl SessionRxPoolAp<Owned> {
     }
 
     /// `dma-armed-tx → cpu-mut` — un-arm before DMA start (error path).
-    /// Spec §synth-5-E line 1156.
+    /// Spec §synth-5-E.
     ///
     /// Runtime-owned edge. `dma-armed-tx` hands out no handle, so
     /// the slot is named by index — which is what the completion
@@ -1392,7 +1392,7 @@ impl SessionRxPoolAp<Owned> {
 
 impl Slot<DmaArmedRx, ()> {
     /// `dma-armed-rx → dma-busy-rx` — peripheral start.
-    /// Spec §synth-5-E line 1149.
+    /// Spec §synth-5-E.
     ///
     /// Runtime-owned edge. Consumes the handle, so the
     /// `dma-armed-rx` view cannot outlive the transition.
@@ -1407,7 +1407,7 @@ impl Slot<DmaArmedRx, ()> {
 
 impl Slot<CpuRef, ()> {
     /// `cpu-ref → cpu-mut` — in-place mutate.
-    /// Spec §synth-5-E line 1153.
+    /// Spec §synth-5-E.
     ///
     /// Runtime-owned edge. Consumes the handle, so the
     /// `cpu-ref` view cannot outlive the transition.
@@ -2003,7 +2003,7 @@ impl Slot<DmaArmedRx, u64> {
 
 impl<St: SlotStore> SessionRxPoolAp<St> {
     /// `dma-armed-tx → dma-busy-tx` — DMA controller signal.
-    /// Spec §synth-5-E line 1144.
+    /// Spec §synth-5-E.
     ///
     /// Runtime-owned edge. `dma-armed-tx` hands out no handle, so
     /// the slot is named by position — which is what the completion
@@ -2027,7 +2027,7 @@ impl<St: SlotStore> SessionRxPoolAp<St> {
     }
 
     /// `dma-busy-tx → free` — TX-complete IRQ; pool_return(slot).
-    /// Spec §synth-5-E line 1145.
+    /// Spec §synth-5-E.
     ///
     /// Runtime-owned edge. `dma-busy-tx` hands out no handle, so
     /// the slot is named by position — which is what the completion
@@ -2052,7 +2052,7 @@ impl<St: SlotStore> SessionRxPoolAp<St> {
     }
 
     /// `dma-busy-rx → cpu-ref` — RX-complete IRQ.
-    /// Spec §synth-5-E line 1150.
+    /// Spec §synth-5-E.
     ///
     /// Runtime-owned edge. `dma-busy-rx` hands out no handle, so
     /// the slot is named by position — which is what the completion
@@ -2074,7 +2074,7 @@ impl<St: SlotStore> SessionRxPoolAp<St> {
     }
 
     /// `dma-armed-tx → cpu-mut` — un-arm before DMA start (error path).
-    /// Spec §synth-5-E line 1156.
+    /// Spec §synth-5-E.
     ///
     /// Runtime-owned edge. `dma-armed-tx` hands out no handle, so
     /// the slot is named by position — which is what the completion
@@ -2099,7 +2099,7 @@ impl<St: SlotStore> SessionRxPoolAp<St> {
 
 impl Slot<DmaArmedRx, u64> {
     /// `dma-armed-rx → dma-busy-rx` — peripheral start.
-    /// Spec §synth-5-E line 1149.
+    /// Spec §synth-5-E.
     ///
     /// Runtime-owned edge. Consumes the handle, so the
     /// `dma-armed-rx` view cannot outlive the transition.
@@ -2114,7 +2114,7 @@ impl Slot<DmaArmedRx, u64> {
 
 impl Slot<CpuRef, u64> {
     /// `cpu-ref → cpu-mut` — in-place mutate.
-    /// Spec §synth-5-E line 1153.
+    /// Spec §synth-5-E.
     ///
     /// Runtime-owned edge. Consumes the handle, so the
     /// `cpu-ref` view cannot outlive the transition.

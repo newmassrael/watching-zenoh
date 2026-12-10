@@ -519,6 +519,7 @@ dependencies = [
  "log",
  "portable-atomic",
  "sce-contract-observer",
+ "sce-forge-runtime",
  "sce-portable-bytes",
  "thiserror",
 ]
@@ -1366,7 +1367,7 @@ dependencies = [
  "critical-section",
  "portable-atomic",
  "portable-atomic-util",
- "sce-portable-bytes",
+ "sce-forge-runtime",
  "wz-heap",
  "wz-host-sync",
  "wz-runtime-core",
