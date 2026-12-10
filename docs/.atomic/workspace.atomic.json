@@ -7747,6 +7747,21 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 5168": {
+      "decision_summary": "Ewirez failed twice for one cause: two tests made their fixture inside the test (zenohd-shm built from source under the 180 s witness budget; zenoh-pico fetched inside the isolated network), and the lane had no leg that made the fixture first. The none-passed reading also named ignored tests when none were.",
+      "changes_bullets": [
+        "scripts/run-ci.sh: Ewirez gains zenohd-shm.fixture and pico-cli legs before the shm and timestamp legs. scripts/lib/test_legs.py: none_passed_because() names only the cause the run printed, three selftests added."
+      ],
+      "verification_bullets": [
+        "bx -- env WZ_PICO_REQUIRE=1 WZ_Z_REQUIRE=1 bash scripts/run-ci.sh --layer Ewirez: Layer Ewirez pass (113s) on pc2, the timestamp leg 1 test listed, run and passed. python3 scripts/lib/test_legs.py --selftest: 33/33."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
