@@ -167,10 +167,23 @@ fn frequency() -> i64 {
 
 /// Read the performance counter, which is what pico's `z_clock_now` reads.
 pub fn clock_now() -> Clock {
-    let mut ticks = 0_i64;
-    // SAFETY: a live local the call writes.
-    unsafe { QueryPerformanceCounter(&mut ticks) };
-    Clock { quad_part: ticks }
+    // Under the model checker a run's time is the run's own, which moves only when every thread of
+    // it waits, so a deadline read here and a timed wait of the run's agree on one clock; it is
+    // read in the counter's ticks, which the elapsed arithmetic divides by the counter's rate.
+    #[cfg(feature = "model")]
+    {
+        let ticks = u128::from(wz_host_sync::monotonic_ns()) * frequency() as u128 / 1_000_000_000;
+        Clock {
+            quad_part: ticks as i64,
+        }
+    }
+    #[cfg(not(feature = "model"))]
+    {
+        let mut ticks = 0_i64;
+        // SAFETY: a live local the call writes.
+        unsafe { QueryPerformanceCounter(&mut ticks) };
+        Clock { quad_part: ticks }
+    }
 }
 
 /// Elapsed time in `unit` between two readings, in pico's arithmetic.
