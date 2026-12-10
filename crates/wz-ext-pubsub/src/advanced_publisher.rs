@@ -25,6 +25,7 @@
 //! a socket.
 
 use alloc::borrow::Cow;
+#[cfg(any(test, feature = "cache-heap", feature = "transport-shm"))]
 use alloc::sync::Arc;
 use core::sync::atomic::{AtomicU32, Ordering};
 use core::time::Duration;
@@ -40,7 +41,9 @@ use wz_session_core::sample::{
 };
 use wz_session_core::session_zid::SessionZid;
 
-use crate::advanced_cache::{CacheConfig, CacheStore, SampleBody};
+#[cfg(any(test, feature = "cache-heap"))]
+use crate::advanced_cache::CacheStore;
+use crate::advanced_cache::{CacheConfig, CacheRoom, LentCache, SampleBody};
 use crate::prelude::*;
 
 /// How an advanced publisher tags its samples for downstream detection /
@@ -559,6 +562,7 @@ impl PublisherPlan {
 
     /// The block of a publisher whose plain publisher took the entity id `eid`, keeping its samples
     /// in `cache` (made from [`Self::cache`] where the host keeps caches).
+    #[cfg(any(test, feature = "cache-heap"))]
     pub fn into_block(self, eid: u32, cache: Option<CacheStore>) -> PublisherBlock {
         #[cfg(feature = "ext-pubsub-sample-miss-detection")]
         let adv_keyexpr = self.adv_keyexpr(eid);
@@ -686,45 +690,70 @@ impl NumberOrder {
     }
 }
 
-/// Where a publisher's samples are kept, as the one put body asks it: whether a sample fits,
-/// before it takes a time or a number, and the sample with the stamps it went out with, once it
-/// was sent. A cache on the heap or in a ring a store reaches is one ([`CacheStore`]); a host
-/// whose caches are rows of its session's ring keeps them through the ring.
+/// Where a publisher's samples are kept, as the one put body asks it: the room a sample will be
+/// kept in, before it takes a time or a number, and the sample with the stamps it went out with,
+/// in that room, once it was sent. A cache on the heap is one ([`CacheStore`]); a host whose
+/// caches are queues of its session's table, or of bytes a program lent, keeps them through the
+/// table.
 pub trait SampleKeep {
-    /// Whether the cache can keep `body`.
-    fn check_room(&self, body: &SampleBody<'_>) -> Result<(), PublishError>;
+    /// Admit `body`: the room the cache will keep it in, or the refusal of a cache that cannot.
+    fn check_room(&self, body: &SampleBody<'_>) -> Result<CacheRoom, PublishError>;
 
-    /// Keep `body`, sent with `source_info` and `timestamp`: the stamps the put's options carried.
+    /// Keep `body`, sent with `source_info` and `timestamp` (the stamps the put's options
+    /// carried), in the room [`Self::check_room`] admitted it to.
     fn keep(
         &self,
+        room: CacheRoom,
         body: SampleBody<'_>,
         source_info: Option<&SourceInfo>,
         timestamp: &TimestampHint,
     );
 
-    /// Take back the room [`Self::check_room`] admitted `body` to, for a put that failed after it
-    /// and keeps nothing. A cache that reserves nothing when it admits does nothing.
-    fn withdraw(&self, body: &SampleBody<'_>) {
-        let _ = body;
-    }
+    /// Give back the room [`Self::check_room`] admitted a sample to, for a put that failed after
+    /// it and keeps nothing.
+    fn withdraw(&self, room: CacheRoom);
 }
 
+#[cfg(any(test, feature = "cache-heap"))]
 impl SampleKeep for CacheStore {
-    fn check_room(&self, body: &SampleBody<'_>) -> Result<(), PublishError> {
+    fn check_room(&self, body: &SampleBody<'_>) -> Result<CacheRoom, PublishError> {
         CacheStore::check_room(self, body)
-    }
-
-    fn withdraw(&self, body: &SampleBody<'_>) {
-        CacheStore::withdraw(self, body);
     }
 
     fn keep(
         &self,
+        room: CacheRoom,
         body: SampleBody<'_>,
         source_info: Option<&SourceInfo>,
         timestamp: &TimestampHint,
     ) {
+        // A cache on the heap takes nothing as it admits, so its room holds nothing to fill.
+        drop(room);
         self.retain(body, source_info, timestamp);
+    }
+
+    fn withdraw(&self, room: CacheRoom) {
+        drop(room);
+    }
+}
+
+impl SampleKeep for LentCache {
+    fn check_room(&self, body: &SampleBody<'_>) -> Result<CacheRoom, PublishError> {
+        LentCache::check_room(self, body)
+    }
+
+    fn keep(
+        &self,
+        room: CacheRoom,
+        body: SampleBody<'_>,
+        source_info: Option<&SourceInfo>,
+        timestamp: &TimestampHint,
+    ) {
+        LentCache::keep(self, room, body, source_info, timestamp);
+    }
+
+    fn withdraw(&self, room: CacheRoom) {
+        LentCache::withdraw(self, room);
     }
 }
 
@@ -764,10 +793,10 @@ pub fn publish_sample<'a, K: SampleKeep + ?Sized>(
                     SamplePayload::Chunk(chunk) => Some(Arc::clone(chunk).send_handle()),
                 },
             };
-            keep.check_room(&body)?;
+            let room = keep.check_room(&body)?;
             Some(Admitted {
                 keep,
-                body: Some(body),
+                admitted: Some((room, body)),
             })
         }
         None => None,
@@ -815,10 +844,10 @@ pub fn publish_sample<'a, K: SampleKeep + ?Sized>(
     }
     let written = send(&mut opts)?;
     if let (Some(mut admitted), Some(timestamp)) = (kept, &opts.timestamp) {
-        if let Some(body) = admitted.body.take() {
+        if let Some((room, body)) = admitted.admitted.take() {
             admitted
                 .keep
-                .keep(body, opts.source_info.as_ref(), timestamp);
+                .keep(room, body, opts.source_info.as_ref(), timestamp);
         }
     }
     Ok(written)
@@ -830,13 +859,13 @@ pub fn publish_sample<'a, K: SampleKeep + ?Sized>(
 /// put that sent nothing.
 struct Admitted<'k, 'b, K: SampleKeep + ?Sized> {
     keep: &'k K,
-    body: Option<SampleBody<'b>>,
+    admitted: Option<(CacheRoom, SampleBody<'b>)>,
 }
 
 impl<K: SampleKeep + ?Sized> Drop for Admitted<'_, '_, K> {
     fn drop(&mut self) {
-        if let Some(body) = self.body.take() {
-            self.keep.withdraw(&body);
+        if let Some((room, _)) = self.admitted.take() {
+            self.keep.withdraw(room);
         }
     }
 }
@@ -846,6 +875,7 @@ impl<K: SampleKeep + ?Sized> Drop for Admitted<'_, '_, K> {
 /// what the beacon says. It reads no session: a host hands each put the node clock it stamps from
 /// and sends the sample through its own publisher with the options the block folded, so every
 /// host stamps and keeps one way.
+#[cfg(any(test, feature = "cache-heap"))]
 pub struct PublisherBlock {
     keyexpr: String,
     zid: SessionZid,
@@ -863,6 +893,7 @@ pub struct PublisherBlock {
     heartbeat: Option<(Duration, bool)>,
 }
 
+#[cfg(any(test, feature = "cache-heap"))]
 impl PublisherBlock {
     /// Stamp and keep one put of `payload`, carrying the encoding and the attachment `options`
     /// lend, and hand it to `send` with the options it goes out with: what `send` answers is
@@ -1058,7 +1089,10 @@ pub fn proposed_stamp(hlc: NodeHlcRef<'_>) -> Result<u64, PublishError> {
 /// fail-fast guard (`.is_some()`) and the actual timer start
 /// (`.zip(seqnum).map(...)`) gate on this ONE predicate, so the precondition cannot
 /// drift between the guard and the start arm (previously hand-mirrored twice).
-#[cfg(feature = "ext-pubsub-sample-miss-detection")]
+#[cfg(all(
+    feature = "ext-pubsub-sample-miss-detection",
+    any(test, feature = "cache-heap")
+))]
 fn heartbeat_spawn_params(options: &AdvancedPublisherOptions) -> Option<(Duration, bool)> {
     match (
         options.sample_miss_detection.state_publisher,
@@ -1087,7 +1121,10 @@ fn should_emit_heartbeat(sporadic: bool, sn: u32, last_emitted: u32) -> bool {
 /// `send`, which puts it on the `@adv` KE. Returns `false` (no beacon) when nothing
 /// has been published yet (`seqnum_now == 0`). A publish error (e.g. a torn-down
 /// link) is non-fatal — the next tick re-emits (zenoh advanced_publisher.rs:392-394).
-#[cfg(feature = "ext-pubsub-sample-miss-detection")]
+#[cfg(all(
+    feature = "ext-pubsub-sample-miss-detection",
+    any(test, feature = "cache-heap")
+))]
 fn emit_heartbeat(seqnum_now: u32, send: impl FnOnce(&[u8])) -> bool {
     match heartbeat_payload(seqnum_now) {
         Some(payload) => {
