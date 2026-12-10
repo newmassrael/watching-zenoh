@@ -317,6 +317,7 @@
       "what": "the reservation of the session's region, the sum of each layer's rows",
       "modules": [
         "wz-capi-coop::arena::ArenaPlan",
+        "wz-capi-coop::arena::StaticBlocks",
         "wz-runtime-coop::once_rows",
         "wz-capi-coop::engine::reach::RowPlaces",
         "wz-capi-coop::engine::reach::EngineRows"
@@ -555,8 +556,7 @@
       "fact": "face-reports",
       "to": "docs/c-abi-architecture.md section 5 step 5",
       "sites": [
-        "HeldTransitions.0",
-        "LinkState.interfaces"
+        "HeldTransitions.0"
       ]
     },
     {
@@ -1169,6 +1169,7 @@
     }
   ],
   "paid": [
+    "wz-capi-c::events::LinkState.interfaces",
     "wz-capi-coop::admin_space::Read.declarations",
     "wz-capi-coop::admin_space::Read.limits",
     "wz-capi-coop::admin_space::Read.linkstate",
