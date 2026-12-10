@@ -5429,12 +5429,14 @@ fn an_open_lends_the_abis_places_from_its_arena_and_reaches_them_under_its_lock(
         "the ABI's tables are rows of the arena, or none of it on use"
     );
 
-    let (counts, lent) = placed.with_places(|places| {
-        (
-            places.counts,
-            places.lent.map(|table| table.map(|table| table.capacity())),
-        )
-    });
+    let (counts, lent) = placed
+        .with_places(|places| {
+            (
+                places.counts,
+                places.lent.map(|table| table.map(|table| table.capacity())),
+            )
+        })
+        .expect("no hold of the session on this thread");
     assert_eq!(counts, [1, publishers]);
     #[cfg(not(wz_on_use))]
     assert_eq!(lent, [Some(1), Some(publishers)]);
@@ -5444,25 +5446,41 @@ fn an_open_lends_the_abis_places_from_its_arena_and_reaches_them_under_its_lock(
     // The arena's place for the session, claimed through the session, is a place of its arena.
     #[cfg(not(wz_on_use))]
     {
-        let at = placed.with_places(|places| {
-            let table = places.lent[0].expect("the session's table");
-            let place = table.claim().expect("its one place");
-            place.raw().0.cast_const()
-        });
+        let at = placed
+            .with_places(|places| {
+                let table = places.lent[0].expect("the session's table");
+                let place = table.claim().expect("its one place");
+                place.raw().0.cast_const()
+            })
+            .expect("no hold of the session on this thread");
         assert!(placed.arena_holds(at), "the place lies in the arena");
     }
 }
 
 /// The ABI's places are reached under the session's lock: a reach made on the thread that holds
-/// it already would wait on itself, and a debug build fails there at once. Turned red by a reach
-/// of the places that takes no hold of the lock, or one the thread does not mark.
-#[cfg(debug_assertions)]
+/// it already, under another hold or inside a reach of the places, would wait on itself, and is
+/// refused in every build, the closure not run; once the hold is let go the same reach is made.
+/// Turned red by a reach that waits on its own thread (this test hangs), one that runs the closure
+/// without the lock, or a hold that leaves its thread marked as the holder after it lets go.
 #[test]
-#[should_panic(expected = "taken again on the thread that holds it")]
-fn the_abis_places_reached_under_their_sessions_lock_fail_instead_of_waiting() {
+fn the_abis_places_reached_under_their_sessions_lock_are_refused_instead_of_waiting() {
     let router = Router::start(CatchAll::None);
     let engine = open_over::<PlacedCallbacks>(&router);
-    engine.under_the_lock(|| engine.with_places(|places| places.counts));
+    let mut ran = false;
+    assert_eq!(
+        engine.under_the_lock(|| engine.with_places(|_| ran = true)),
+        Err(wz_capi_port::HeldHere)
+    );
+    assert_eq!(
+        engine.with_places(|_| engine.with_places(|_| ran = true)),
+        Ok(Err(wz_capi_port::HeldHere))
+    );
+    assert!(!ran, "a refused reach runs nothing");
+    assert_eq!(
+        engine.with_places(|places| places.counts[0]),
+        Ok(1),
+        "CONTROL: the reach is made once no hold is left on the thread"
+    );
 }
 
 /// A session of the `advanced-cache` build keeps a table of its own for its caches, laid by its open

@@ -125,7 +125,7 @@ use wz_session_core::transport_mode::{TransportMode, UnsupportedCapability};
 use wz_session_core::wire_dialect::WireDialect;
 
 use wz_capi_port::EntityRow;
-use wz_capi_port::{AbiPlaces, EngineCallbacks, PlaceRow, PortSample, MOST_PLACE_ROWS};
+use wz_capi_port::{AbiPlaces, EngineCallbacks, HeldHere, PlaceRow, PortSample, MOST_PLACE_ROWS};
 use wz_capi_port::{
     BatchStep, CalledFromReadTask, DeclareRefusal, Declared, EngineDeliveries, FanoutError,
     FilterId, FilterPlane, FilteredPut, FilteredWrite, HoldRefused, KeyAnchor, KeyHold, KeyView,
@@ -2304,6 +2304,13 @@ pub struct Session<
     /// ([`Self::dropping`]).
     state: StateCell<Confined<EngineState<L, C, Abi>>>,
     lock: SessionMutex<()>,
+    /// The word of the thread that holds `lock` now (`os::current_word`), or none
+    /// ([`NO_HOLDER`]): each hold writes it as it takes the lock and as it lets go, so a reach of
+    /// the ABI's places on the thread that holds the lock already is refused in every build
+    /// instead of waiting on itself ([`Self::with_places`]). Only the holder writes its own word,
+    /// so a thread that reads its own word holds the lock.
+    #[cfg(feature = "threads")]
+    holder: portable_atomic::AtomicUsize,
     /// The condition paired with the session's lock: a reader that must read waits on it for the
     /// reader's seat (`seat::SeatMonitor`), and the hold that frees the seat, or ends what the
     /// reader waits for, tells it before the lock is let go.
@@ -3296,6 +3303,10 @@ impl Takes {
 /// The session state no other thread may touch while one does; see the module doc.
 struct Confined<T>(T);
 
+/// What a session's holder word holds while no thread holds its lock: no thread's word is 0.
+#[cfg(feature = "threads")]
+const NO_HOLDER: usize = 0;
+
 /// The session's lock where other threads take it: the monitor's (`os::monitor`), whose release,
 /// with a take asleep waiting for it, hands the lock to that take. A thread that lets the session go
 /// and takes it again at once (a loop of puts, each a hold of the session, or the read task between
@@ -3394,6 +3405,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             PreparedPuts::init_at(NonNull::new_unchecked(addr_of_mut!(
                 (*at.as_ptr()).prepared
             )));
+            #[cfg(feature = "threads")]
+            addr_of_mut!((*at.as_ptr()).holder).write(portable_atomic::AtomicUsize::new(NO_HOLDER));
             #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
             addr_of_mut!((*at.as_ptr()).ways).write(FilterWays::new());
             #[cfg(test)]
@@ -3625,6 +3638,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             Self::let_go_moved(&self.0, lock, inputs);
         }
         self.0.keys.owner_lock_released();
+        #[cfg(feature = "threads")]
+        lock.holder.store(NO_HOLDER, Ordering::Relaxed);
     }
 
     /// What the verdicts and the session's own due are read off as this hold leaves the session.
@@ -3720,6 +3735,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             _rank: rank,
         };
         this.0.keys.owner_lock_taken();
+        #[cfg(feature = "threads")]
+        lock.holder.store(os::current_word(), Ordering::Relaxed);
         this
     }
 }
@@ -15130,6 +15147,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 state: _,
                 lock: _,
                 #[cfg(feature = "threads")]
+                    holder: _,
+                #[cfg(feature = "threads")]
                     changed: _,
                 verdicts: _,
                 #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
@@ -15380,8 +15399,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Run `f` while this thread holds the session's lock, as a drop made under it would: what
-    /// the test of a take made again on the holding thread runs, which a debug build has alone.
-    #[cfg(all(test, feature = "std", debug_assertions))]
+    /// the tests of a take made again on the holding thread run.
+    #[cfg(all(test, feature = "std"))]
     pub(crate) fn under_the_lock<R>(&self, f: impl FnOnce() -> R) -> R {
         let _held = self.lock();
         f()
@@ -25218,11 +25237,28 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Run `with` over the tables of the ABI's own (`EngineCallbacks::Places`), under the session's
     /// lock, closed or not: the tables are the session's memory and not its state, and stand until
-    /// the engine is let go. `with` reaches nothing of the session, whose lock it holds: a take of
-    /// the lock inside it fails a debug build instead of waiting on itself.
-    pub fn with_places<R>(&self, with: impl FnOnce(&mut Abi::Places) -> R) -> R {
-        let mut held = self.lock();
-        with(&mut held.0.holds.places)
+    /// the engine is let go. Refused ([`HeldHere`]) on a thread that holds the session's lock
+    /// already, inside `with` or under any other hold, whose take would wait on itself.
+    pub fn with_places<R>(&self, with: impl FnOnce(&mut Abi::Places) -> R) -> Result<R, HeldHere> {
+        let mut held = self.lock_unless_held_here().ok_or(HeldHere)?;
+        Ok(with(&mut held.0.holds.places))
+    }
+
+    /// The session's lock, or none on a thread that holds it already. Where other threads take
+    /// it, the holder's word says whether this thread is the holder, and any other holder is
+    /// waited for; on one thread a take the flag refuses can only be this thread's own.
+    fn lock_unless_held_here(&self) -> Option<CoreGuard<'_, L, C, Abi>> {
+        #[cfg(feature = "threads")]
+        {
+            if self.holder.load(Ordering::Relaxed) == os::current_word() {
+                return None;
+            }
+            Some(self.lock_called())
+        }
+        #[cfg(not(feature = "threads"))]
+        {
+            self.try_lock()
+        }
     }
 
     /// Closed or not: a place is the session's memory and not its state, and the declaration the
@@ -26286,7 +26322,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// [`Session::with_places`].
-    pub fn with_places<R>(&self, with: impl FnOnce(&mut Abi::Places) -> R) -> R {
+    pub fn with_places<R>(&self, with: impl FnOnce(&mut Abi::Places) -> R) -> Result<R, HeldHere> {
         self.engine_ref().with_places(with)
     }
 

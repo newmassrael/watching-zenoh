@@ -128,6 +128,11 @@ pub trait AbiPlaces: Sized + Send + Sync + 'static {
     fn counted(rows: &KindRows) -> Self;
 }
 
+/// A reach of an ABI's places refused because the calling thread holds its session's lock already,
+/// whose take would wait on itself: the ABI answers it with a code of its own, in every build.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HeldHere;
+
 /// The places of an ABI that keeps none of its own: no row, no field, no code.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct NoPlaces;
