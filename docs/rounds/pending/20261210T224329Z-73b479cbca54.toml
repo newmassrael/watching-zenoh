@@ -1,0 +1,19 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Hold the owed-answers bound with a test that gives up its read inside the callback, and record why the larger form was taken back.
+'''
+changes = '''
+- docs(size): Take AX-2a on the merged get branch.
+- refactor(capi-coop): Keep the reader's debts in one log.
+- test(capi-coop): Pin the Finals owed within the rows across links.
+- docs(size): Bound the log's Finals and file the group Final drop.
+- refactor(capi-coop): Keep held replies and kept Requests apart.
+- test(capi-coop): Leave the Finals unsent in the read that owes them.
+- docs(size): Record that the one log grew the API twin.
+'''
+verification = '''
+- 35 named tests pass; 15 static gates rc 0.
+'''
+carry = '''
+- None.
+'''
