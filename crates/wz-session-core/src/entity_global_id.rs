@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 //! The identity of one entity of a session, in every build: what a sample names its source by and
-//! what an engine hands back for a hole a subscriber's machine tells
-//! ([`crate::column_out::ColumnOut`]), which a build with no session tier keeps too.
+//! what a subscriber's machine asks a source's get on ([`crate::column_out::AskOn`]), which a
+//! build with no session tier keeps too.
 
 /// The global identity of one zenoh entity: its session's zid plus the
 /// entity id that session allocated.

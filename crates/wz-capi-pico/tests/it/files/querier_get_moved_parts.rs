@@ -2,10 +2,10 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 //
 //! What a get through a querier moves in, measured between two sessions of the simulated world
-//! (`support/program_world.rs`) over the program's transport: the payload,
-//! the attachment and an encoding with a schema reach the peer's queryable as the program wrote
-//! them, the program's slots are left empty, and the reply closure's context is the program's
-//! alone: handed back to its drop once, and never let go by the library.
+//! (`crate::world`) over streams of the program's transport (`crate::streams`): the payload, the
+//! attachment and an encoding with a schema reach the peer's queryable as the program wrote them,
+//! the program's slots are left empty, and the reply closure's context is the program's alone:
+//! handed back to its drop once, and never let go by the library. Every wait is a count of turns.
 //!
 //! zenoh-pico steals the moved encoding and drops the moved bytes at every exit
 //! (`vendor/zenoh-pico/src/api/api.c` @ `encoding = _z_encoding_steal(&opt.encoding->_this._val);`),
@@ -14,7 +14,7 @@
 //! wrote over it hands the drop another pointer.
 
 // These ask with a querier and answer with a queryable, so they need both ends, the two sessions
-// in the simulated world: driven by the program on its own time, linked by its transport.
+// driven by the program on its own time over the program's transport.
 #![cfg(all(
     feature = "peer",
     feature = "query",
@@ -27,24 +27,24 @@
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicPtr, AtomicU32, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use wz_capi_pico::matching::z_matching_status_t;
 use wz_capi_pico::{
     z_bytes_copy_from_buf, z_bytes_copy_from_str, z_bytes_move, z_bytes_to_slice, z_closure_query,
-    z_closure_reply, z_config_default, z_declare_querier, z_declare_queryable, z_encoding_from_str,
-    z_encoding_move, z_encoding_to_string, z_internal_bytes_check, z_internal_encoding_check,
-    z_loaned_bytes_t, z_loaned_query_t, z_loaned_reply_t, z_owned_bytes_t, z_owned_config_t,
-    z_owned_encoding_t, z_owned_querier_t, z_owned_queryable_t, z_owned_slice_t, z_querier_get,
-    z_querier_get_matching_status, z_querier_get_options_default, z_querier_get_options_t,
-    z_querier_loan, z_querier_move, z_query_attachment, z_query_encoding, z_query_payload,
-    z_query_reply, z_session_loan, z_slice_data, z_slice_drop, z_slice_len, z_slice_loan,
-    z_slice_move, z_undeclare_querier, z_view_keyexpr_from_str, z_view_keyexpr_loan,
-    z_view_keyexpr_t, Z_OK,
+    z_closure_reply, z_config_default, z_config_loan_mut, z_declare_querier, z_declare_queryable,
+    z_encoding_from_str, z_encoding_move, z_encoding_to_string, z_internal_bytes_check,
+    z_internal_encoding_check, z_loaned_bytes_t, z_loaned_query_t, z_loaned_reply_t,
+    z_owned_bytes_t, z_owned_config_t, z_owned_encoding_t, z_owned_querier_t, z_owned_queryable_t,
+    z_owned_slice_t, z_querier_get, z_querier_get_matching_status, z_querier_get_options_default,
+    z_querier_get_options_t, z_querier_loan, z_querier_move, z_query_attachment, z_query_encoding,
+    z_query_payload, z_query_reply, z_session_loan, z_slice_data, z_slice_drop, z_slice_len,
+    z_slice_loan, z_slice_move, z_undeclare_querier, z_view_keyexpr_from_str, z_view_keyexpr_loan,
+    z_view_keyexpr_t, zp_config_insert, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_OK,
 };
 
 use crate::streams::Streams;
-use crate::world::World;
+use crate::world::{Node, World};
 
 const KEY: &std::ffi::CStr = c"demo/moved/parts";
 const BODY: &[u8] = b"query\0body";
@@ -144,26 +144,20 @@ unsafe extern "C" fn on_reply_drop(ctx: *mut c_void) {
     }
 }
 
-/// A config at its defaults, which the world's streams give a locator and a transport.
-unsafe fn config() -> z_owned_config_t {
+/// A session of `world` over `streams` whose `key` names the streams' locator.
+unsafe fn open(world: &World, streams: &Arc<Streams>, key: u8) -> Node {
     let mut cfg: z_owned_config_t = std::mem::zeroed();
     assert_eq!(z_config_default(&mut cfg), Z_OK);
-    cfg
-}
-
-/// Whether `querier` counts a peer's queryable on its key: the queryable's declaration has
-/// reached the querier's session.
-unsafe fn matching(querier: &z_owned_querier_t) -> bool {
-    let mut status = z_matching_status_t { matching: false };
     assert_eq!(
-        z_querier_get_matching_status(z_querier_loan(querier), &mut status),
+        zp_config_insert(z_config_loan_mut(&mut cfg), key, Streams::LOCATOR.as_ptr()),
         Z_OK
     );
-    status.matching
+    streams.carry(&mut cfg);
+    world.open(&mut cfg).expect("a session of the world opens")
 }
 
 /// One get through `querier` with `options`, its closure's context the `static` state; returns
-/// once the drop has run, the world turned until then.
+/// once the drop has run, or stalls past the world's turns.
 unsafe fn get(world: &World, querier: &z_owned_querier_t, options: &mut z_querier_get_options_t) {
     let before = GET_STATE.drops.load(Ordering::SeqCst);
     let mut closure = std::mem::zeroed();
@@ -185,7 +179,7 @@ unsafe fn get(world: &World, querier: &z_owned_querier_t, options: &mut z_querie
         ),
         Z_OK
     );
-    world.until("the get's end, its closure dropped", || {
+    world.until("the get's drop", || {
         GET_STATE.drops.load(Ordering::SeqCst) > before
     });
 }
@@ -201,8 +195,10 @@ fn a_querier_get_sends_what_its_options_move_and_leaves_the_context_to_the_progr
     let world = World::new();
     let streams = Streams::new();
 
+    // SAFETY: fresh configs, sessions, a queryable and a querier of this frame, all released
+    // before it returns; each call is handed what the C API asks of it, as a C program hands it.
     unsafe {
-        let responder = streams.open_listening(&world, &mut config());
+        let responder = open(&world, &streams, Z_CONFIG_LISTEN_KEY);
         let mut queryable: z_owned_queryable_t = std::mem::zeroed();
         let mut qclosure = std::mem::zeroed();
         assert_eq!(
@@ -222,7 +218,7 @@ fn a_querier_get_sends_what_its_options_move_and_leaves_the_context_to_the_progr
             Z_OK
         );
 
-        let getter = streams.open_dialling(&world, &mut config());
+        let getter = open(&world, &streams, Z_CONFIG_CONNECT_KEY);
         let mut ke: z_view_keyexpr_t = std::mem::zeroed();
         assert_eq!(z_view_keyexpr_from_str(&mut ke, KEY.as_ptr()), Z_OK);
         let mut querier: z_owned_querier_t = std::mem::zeroed();
@@ -236,8 +232,13 @@ fn a_querier_get_sends_what_its_options_move_and_leaves_the_context_to_the_progr
             Z_OK
         );
         // The queryable's declaration has reached the querier once its write filter matches.
-        world.until("the queryable's declaration to reach the querier", || {
-            matching(&querier)
+        world.until("the queryable to match the querier", || {
+            let mut status = z_matching_status_t { matching: false };
+            assert_eq!(
+                z_querier_get_matching_status(z_querier_loan(&querier), &mut status),
+                Z_OK
+            );
+            status.matching
         });
 
         // The get with every part moved in.

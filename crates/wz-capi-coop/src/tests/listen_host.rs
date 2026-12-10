@@ -4429,6 +4429,85 @@ fn a_gets_leg_refused_at_its_write_is_taken_back_by_the_report_with_the_face_kep
     );
 }
 
+/// A get's report names each face the get was asked of by the face's peer, with what became of
+/// its send: the face whose link refused the message at the plan's write, keeping its link, is
+/// reported refused, and the other face's send taken, the walk having noted both as planned.
+/// The CONTROL is the other face's reply. Turned red by an entry left as its decision noted it
+/// once the write refused its send (`ReportedLegs::settle` after the write), or by a face noted
+/// under another face's peer.
+#[cfg(all(wz_plans, debug_assertions, feature = "std", feature = "link-report"))]
+#[test]
+fn a_gets_report_names_the_link_that_refused_its_send_and_the_link_that_took_it() {
+    use wz_session_core::link_report::LinkOutcome;
+    let (listener, endpoint) = listening(|config| config.max_faces = 2);
+    let ids = [0xc1, 0xc2];
+    let peers = ids.map(|id| client(&endpoint, id));
+    let asked: [Arc<AtomicUsize>; 2] = Default::default();
+    for (peer, asked) in peers.iter().zip(&asked) {
+        let asked = Arc::clone(asked);
+        peer.declare_entity_on_wire(
+            "demo/report/**",
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::queryable(
+                Locality::Any,
+                false,
+                false,
+                crate::tests::answering(&peer.0, move |query, out| {
+                    asked.fetch_add(1, Ordering::SeqCst);
+                    out.send(AnswerParts::keyed(query.keyexpr, b"r"))
+                        .expect("a reply on the query's key");
+                }),
+            ),
+        )
+        .expect("the engine has queryables in this build");
+    }
+    until("both faces", || listener.faces_up() == 2);
+    // The link of the face at place 1 refuses the get's message at its write.
+    listener.takes.refuse_own_at.store(2, Ordering::SeqCst);
+    let reported = super::get::Reported::with_room(4);
+    let opts: wz_session_core::query_options::QueryOptionsOf<'_> = remote_get();
+    let (issued, leg) = ask(
+        &*listener,
+        "demo/report/x",
+        &opts.with_link_report(&reported),
+        None,
+    );
+    listener.takes.refuse_own_at.store(0, Ordering::SeqCst);
+    assert_eq!(issued, Ok(1), "the other face's leg alone is issued");
+    until("the get to end", || leg.lock().unwrap().ended);
+    assert_eq!(
+        leg.lock().unwrap().replies.len(),
+        1,
+        "CONTROL: the other face's reply"
+    );
+    let entries = reported.entries();
+    assert_eq!(entries.len(), 2, "one entry for each face: {entries:?}");
+    assert_eq!(reported.past_room(), 0);
+    let of = |outcome| {
+        entries
+            .iter()
+            .filter(|entry| entry.2 == outcome)
+            .map(|entry| entry.1)
+            .collect::<Vec<_>>()
+    };
+    // The peer asked nothing is the one behind the refusing link.
+    let refused_peer = asked
+        .iter()
+        .position(|asked| asked.load(Ordering::SeqCst) == 0)
+        .expect("one peer was asked nothing");
+    assert_eq!(
+        of(LinkOutcome::Refused),
+        vec![config_zid(ids[refused_peer])],
+        "the refusing link, by its peer"
+    );
+    assert_eq!(
+        of(LinkOutcome::Sent),
+        vec![config_zid(ids[1 - refused_peer])],
+        "the link that took the send, by its peer"
+    );
+}
+
 /// A peer's write filter on `key` ([`told_of`]), by its id.
 #[cfg(all(wz_plans, debug_assertions, feature = "std"))]
 fn filter_on(peer: &Engine, key: &str) -> wz_capi_port::FilterId {

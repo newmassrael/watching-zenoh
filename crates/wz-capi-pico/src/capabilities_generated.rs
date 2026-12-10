@@ -127,6 +127,8 @@ capabilities! {
     121 "link-accessors"
     122 "serialize-quota"
     123 "interface-list-no-heap"
+    124 "link-report"
+    125 "scout-storage"
 }
 
 retired_capabilities! {
