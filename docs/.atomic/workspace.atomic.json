@@ -6969,6 +6969,24 @@
       "carry_forward_bullets": [
         "T1b (link-tcp capability, SessionLinks::STREAMS) is in progress on the same branch."
       ]
+    },
+    "Round 5129": {
+      "decision_summary": "A Rust module is read as private when nothing in it reaches past its own tests, the first step to running only the tests a change moves (design in docs/design/test-fixtures.md section E).",
+      "changes_bullets": [
+        "feat(plan): Read whether a Rust module reaches past its own tests.",
+        "docs(verify): Design the tests of a module as the unit under a part.",
+        "docs(verify): State how a call's test files and dev links narrow it.",
+        "feat(plan): Key a build that links no dev-dependency without them."
+      ],
+      "verification_bullets": [
+        "Agent: lane_graph selftest 127 ok; lane_digest selftest 412 ok; bx wz-plan rust_items and lane_graph tests ran=15 passed; clippy wz-plan -D warnings clean; six static gates and prose_feature_gate rc 0. Hosted CI judges after landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Step 2 returns module-path filters for each moved leg part (lane testenv)."
+      ]
     }
   },
   "inventory_entries": {
