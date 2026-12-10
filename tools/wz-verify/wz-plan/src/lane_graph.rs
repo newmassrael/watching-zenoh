@@ -1970,6 +1970,143 @@ pub fn untargeted(
     Ok(out)
 }
 
+/// {kind: {name: its places}} of each target kind of a package ([`package_targets_of`]).
+pub type TargetPlaces = BTreeMap<String, BTreeMap<String, Vec<String>>>;
+
+/// `package_targets_of`: of the package in `d`, {kind: {name: its places}} of each target kind
+/// of [`TARGET_TABLES`] ([`kind_targets`]), and the root of every target, those of the library and
+/// the binaries a manifest gives a `path` too.
+pub fn package_targets_of(
+    tree: &Corpus,
+    d: &str,
+) -> Result<(TargetPlaces, BTreeSet<String>), Error> {
+    let under = tree.under(d);
+    let files: Vec<&String> = under.iter().collect();
+    let (kinds, shared) = package_targets(tree.text(&join(d, "Cargo.toml"))?.unwrap_or_default());
+    let mut found = BTreeMap::new();
+    for (kind, _, _) in TARGET_TABLES {
+        let (auto, declared) = &kinds[kind];
+        found.insert(
+            kind.to_string(),
+            kind_targets(&files, d, kind, *auto, declared),
+        );
+    }
+    let mut roots: BTreeSet<String> = found
+        .values()
+        .flat_map(|targets| {
+            targets
+                .values()
+                .filter_map(|places| places.first().cloned())
+        })
+        .collect();
+    roots.extend(
+        shared
+            .iter()
+            .filter_map(|p| root_places(d, p).into_iter().next()),
+    );
+    Ok((found, roots))
+}
+
+/// Where a crate loads a Rust source ([`module_of`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Module {
+    /// it does not load it
+    Not,
+    /// the module names from the root to it
+    At(Vec<String>),
+    /// why this reader cannot tell where it does
+    Unknown(String),
+}
+
+/// `module_of`: the module names, from the crate root `root` (whose children are beside it) to
+/// the Rust source `path`, under which the crate loads it. Each source on the way must be
+/// `plain_mods`, so a module it does not declare is one it does not load.
+pub fn module_of(
+    tree: &Corpus,
+    root: &str,
+    path: &str,
+    scans: &mut Scans,
+) -> Result<Module, Error> {
+    if path == root {
+        return Ok(Module::Unknown("it is the crate's root".into()));
+    }
+    let base = py::dirname(root);
+    let prefix = if base.is_empty() {
+        String::new()
+    } else {
+        format!("{base}/")
+    };
+    let Some(rel) = path
+        .strip_prefix(prefix.as_str())
+        .and_then(|r| r.strip_suffix(".rs"))
+    else {
+        return Ok(Module::Not);
+    };
+    let mut names: Vec<String> = rel.split('/').map(str::to_string).collect();
+    if names.last().is_some_and(|n| n == "mod") {
+        names.pop();
+    }
+    let segment = |n: &String| {
+        let mut chars = n.chars();
+        chars
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+            && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+    };
+    if names.is_empty() || !names.iter().all(segment) {
+        return Ok(Module::Not);
+    }
+    let mut at = root.to_string();
+    for (k, name) in names.iter().enumerate() {
+        let scan = scan_of(tree, &at, scans)?;
+        if !scan.plain_mods {
+            return Ok(Module::Unknown(format!(
+                "{at} may load a module elsewhere than its name says"
+            )));
+        }
+        if !scan.mods.contains(name) && !scan.test_mods.contains(&(name.clone(), None)) {
+            return Ok(Module::Not);
+        }
+        let stem = format!("{prefix}{}", names[..=k].join("/"));
+        let mut found = vec![];
+        for p in [format!("{stem}.rs"), format!("{stem}/mod.rs")] {
+            if tree.oid(&p)?.is_some() {
+                found.push(p);
+            }
+        }
+        if found.len() != 1 {
+            return Ok(Module::Unknown(format!(
+                "{at} declares module {name}, found in {} places",
+                found.len()
+            )));
+        }
+        at = found.remove(0);
+    }
+    Ok(if at == path {
+        Module::At(names)
+    } else {
+        Module::Not
+    })
+}
+
+/// What the strings and run-time reads of the kept file `path` may name ([`places`] of every
+/// string, owned by the package directory `owner`).
+pub fn named_places(
+    tree: &Corpus,
+    path: &str,
+    owner: Option<&str>,
+    scans: &mut Scans,
+) -> Result<HashSet<String>, Error> {
+    let mut out = HashSet::new();
+    places(tree, path, owner, false, scans, &mut out)?;
+    Ok(out)
+}
+
+/// Whether `path` is one of `places` or below one ([`held`]).
+pub fn held_by(path: &str, places: &HashSet<String>) -> bool {
+    held(path, places)
+}
+
 /// Of `paths`, the closure of `builds` (`{workspace root: root keys}`), what a lane reads of a
 /// package it builds only as a dependency: no file below the package's `tests`, `benches` and
 /// `examples`, no source of a module a test-only `mod` declares, and each other source without
@@ -2302,6 +2439,60 @@ mod tests {
         ];
         let got: Vec<bool> = held.iter().map(|p| graph_file(p)).collect();
         assert_eq!(got, vec![true, true, true, true, false, false, false]);
+    }
+
+    /// Red if a module path is read from a file no `mod` on the way loads, or a module found in
+    /// two places, or below a text that may load it elsewhere, is read as one place.
+    #[test]
+    fn lane_graph_module_of_follows_plain_mods_from_the_root() {
+        let fx = Fixture::new();
+        let files: Vec<(&str, Option<&str>)> = vec![
+            ("t/it/main.rs", Some("mod files;\nmod gone;\n")),
+            ("t/it/files.rs", Some("mod t;\nmod both;\nmod none;\n")),
+            ("t/it/files/t.rs", Some("#[test]\nfn a() {}\n")),
+            ("t/it/files/u.rs", Some("#[test]\nfn b() {}\n")),
+            ("t/it/files/both.rs", Some("")),
+            ("t/it/files/both/mod.rs", Some("")),
+            ("t/it/other/x.rs", Some("")),
+            ("t/one.rs", Some("mod common;\n")),
+            ("t/common/mod.rs", Some("fn c() {}\n")),
+            ("t/wild.rs", Some("items!{}\nmod common;\n")),
+        ];
+        let rev = fx.commit(&files, &[]);
+        let tree = Corpus::commit(fx.root(), &rev).unwrap();
+        let mut scans = Scans::new();
+        let at = |names: &[&str]| Module::At(names.iter().map(|n| n.to_string()).collect());
+        let unknown = |why: &str| Module::Unknown(why.to_string());
+        let cases = [
+            ("t/it/main.rs", "t/it/files/t.rs", at(&["files", "t"])),
+            ("t/it/main.rs", "t/it/files.rs", at(&["files"])),
+            ("t/it/main.rs", "t/it/files/u.rs", Module::Not),
+            ("t/it/main.rs", "t/it/other/x.rs", Module::Not),
+            (
+                "t/it/main.rs",
+                "t/it/files/both.rs",
+                unknown("t/it/files.rs declares module both, found in 2 places"),
+            ),
+            (
+                "t/it/main.rs",
+                "t/it/main.rs",
+                unknown("it is the crate's root"),
+            ),
+            ("t/one.rs", "t/common/mod.rs", at(&["common"])),
+            ("t/one.rs", "t/it/files/t.rs", Module::Not),
+            (
+                "t/wild.rs",
+                "t/common/mod.rs",
+                unknown("t/wild.rs may load a module elsewhere than its name says"),
+            ),
+        ];
+        for (root, path, want) in cases {
+            assert_eq!(
+                module_of(&tree, root, path, &mut scans).unwrap(),
+                want,
+                "{path} under {root}"
+            );
+        }
     }
 
     fn commit_fixture(fx: &Fixture) -> String {

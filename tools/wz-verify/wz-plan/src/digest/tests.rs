@@ -3951,3 +3951,121 @@ fn digest_a_python_path_is_read_only_where_its_value_is_read() {
         "a path opened, here or by the function of another module it is given, or kept, is read: {got:?}"
     );
 }
+
+/// The tests of a module: a change confined to private module files of a test target narrows the
+/// unit that runs that target's tests to those modules; anything else runs it whole.
+#[test]
+fn digest_narrow_reads_the_modules_a_change_of_private_test_files_moves() {
+    const T_RS: &str = "crates/core/tests/mods/files/t.rs";
+    const FILES_RS: &str = "crates/core/tests/mods/files.rs";
+    const MAIN_RS: &str = "crates/core/tests/mods/main.rs";
+    let mut files = fixture();
+    let runci = lookup(&files, RUNCI).replace(
+        "    python3 scripts/lib/build.py || return 1\n",
+        "    (cd crates && cargo test -p core --lib && cargo clippy -p core --all-targets) || return 1\n",
+    );
+    assert_ne!(runci, lookup(&files, RUNCI), "the fixture's build lane");
+    for (path, text) in [
+        (RUNCI, runci.as_str()),
+        (MAIN_RS, "mod files;\n#[test]\nfn top() {}\n"),
+        (FILES_RS, "mod t;\n#[test]\nfn mid() {}\n"),
+        (T_RS, "#[test]\nfn a() {}\n"),
+    ] {
+        match files.iter_mut().find(|(p, _)| p == path) {
+            Some(slot) => slot.1 = text.to_string(),
+            None => files.push((path.to_string(), text.to_string())),
+        }
+    }
+    let fx = Fixture::new();
+    let all: Vec<(&str, Option<&str>)> = files
+        .iter()
+        .map(|(p, t)| (p.as_str(), Some(t.as_str())))
+        .collect();
+    let links: Vec<(&str, Option<&str>)> = LINKS.iter().map(|(p, c)| (*p, Some(*c))).collect();
+    let n0 = fx.commit(&all, &links);
+    let n1 = fx.commit(&[(T_RS, Some("#[test]\nfn a() {\n}\n"))], &[]);
+    let n2 = fx.commit(
+        &[(T_RS, Some("#[test]\nfn a() {\n}\npub fn shared() {}\n"))],
+        &[],
+    );
+    let n3 = fx.commit(
+        &[
+            (T_RS, Some("#[test]\nfn a() {\n}\n")),
+            (FILES_RS, Some("mod t;\n#[test]\nfn mid() {\n}\n")),
+        ],
+        &[],
+    );
+    let n4 = fx.commit(
+        &[(MAIN_RS, Some("mod files;\n#[test]\nfn top() {\n}\n"))],
+        &[],
+    );
+    let n5 = fx.commit(
+        &[(
+            MAIN_RS,
+            Some("mod files;\n#[test]\nfn top() {}\nfn own() -> &'static str {\n    include_str!(\"files/t.rs\")\n}\n"),
+        )],
+        &[],
+    );
+    let n6 = fx.commit(&[(T_RS, Some("#[test]\nfn a() {}\n"))], &[]);
+    let n7 = fx.commit(
+        &[(
+            MAIN_RS,
+            Some("items!{}\nmod files;\n#[test]\nfn top() {}\n"),
+        )],
+        &[],
+    );
+    let n8 = fx.commit(&[(T_RS, Some("#[test]\nfn a() {\n}\n"))], &[]);
+    let one = |_: Option<&str>| -> Machine {
+        ["rustc", "cargo", "cc", "python", "machine"]
+            .iter()
+            .map(|k| (k.to_string(), "one".to_string()))
+            .collect()
+    };
+    let reader: EnvReader = &one;
+    let mut dg = Digester::new(fx.root());
+    let mut narrowed = |a: &str, b: &str, unit: &str| {
+        dg.narrow_tests(a, b, unit, Some(reader))
+            .expect("a narrowing")
+    };
+    let filter =
+        |target: &str, prefix: &str| ("core".to_string(), target.to_string(), prefix.to_string());
+    // Red if a private module file's change runs its unit whole, or narrows it to another module,
+    // target or package.
+    let got = narrowed(&n0, &n1, "W");
+    assert_eq!(
+        got.tests,
+        Some(vec![filter("mods", "files::t::")]),
+        "{got:?}"
+    );
+    let got = narrowed(&n0, &n1, "C");
+    assert_eq!(got.tests, Some(vec![]), "{got:?}");
+    // Red if a target only a build or clippy compiles is narrowed to tests no cargo test runs.
+    let got = narrowed(&n0, &n1, "B");
+    assert!(
+        got.tests.is_none() && got.why.contains("no cargo test of the unit runs"),
+        "{got:?}"
+    );
+    let got = narrowed(&n1, &n2, "W");
+    assert!(
+        got.tests.is_none() && got.why.contains("may reach past its module at head"),
+        "{got:?}"
+    );
+    // Red if a module's descendant is listed beside it: the module's prefix holds its tests.
+    let got = narrowed(&n0, &n3, "W");
+    assert_eq!(got.tests, Some(vec![filter("mods", "files::")]), "{got:?}");
+    let got = narrowed(&n3, &n4, "W");
+    assert!(
+        got.tests.is_none() && got.why.contains("target's root"),
+        "{got:?}"
+    );
+    let got = narrowed(&n5, &n6, "W");
+    assert!(
+        got.tests.is_none() && got.why.contains(&format!("is named by {MAIN_RS}")),
+        "{got:?}"
+    );
+    let got = narrowed(&n7, &n8, "W");
+    assert!(
+        got.tests.is_none() && got.why.contains("otherwise"),
+        "{got:?}"
+    );
+}

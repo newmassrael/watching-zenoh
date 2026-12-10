@@ -21,6 +21,8 @@ git config merge.wz-ratchet-table.driver \
   'python3 scripts/lib/tokio_exit_ratchet.py --merge %O %A %B --marker-size=%L || { [ $? -eq 2 ] && git merge-file --marker-size=%L %A %O %B; }'
 git config merge.wz-size-ledger.driver \
   'python3 scripts/lib/size_ledger_gate.py --merge %O %A %B %P --marker-size=%L || { [ $? -eq 2 ] && git merge-file --marker-size=%L %A %O %B; }'
+git config merge.wz-red-lanes.driver \
+  'python3 scripts/lib/red_lanes.py --merge %O %A %B --marker-size=%L || { [ $? -eq 2 ] && git merge-file --marker-size=%L %A %O %B; }'
 ```
 
 The second line registers the merge driver `.gitattributes` names for

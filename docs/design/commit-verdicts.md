@@ -93,7 +93,9 @@ The store is the one hosted-verdict-flow 2.7 made, extended, not a second one:
   hosted workflow is recorded, one at a time and none lost (`lane_verdicts.py --record --pending`
   reads the runs the manifest has not recorded).
 - A run's plan reuses a unit whose key holds a pass and runs the rest; a key that holds a red is run
-  again, since a red is the one verdict that must be seen to go. The plan keeps what it reused in
+  again, since a red is the one verdict that must be seen to go. A pass that follows a red at the
+  same key does not replace it: the key is flaky, never reused, and its unit reads `fail` at the
+  commit (docs/design/red-lifecycle.md 8). The plan keeps what it reused in
   the run's `lane-plan` artifact (`reused: {run, commit}`): the commit inherits that run's pass.
 - Audits run a drawn share of reusable units anyway on a night and distrust a key whose pass a run
   then contradicts (`audited`), so a key that misses an input is found.
@@ -179,7 +181,9 @@ A verdict is reused only where the key holds every input the verdict depends on:
   its env, the event and the inputs that reach a job) is in `K`; the inputs left out of `K` are the
   commit and the inputs a job may read only in its `if`, which `check_selecting` holds.
 - The tier and the cadence are not in the key: they say when a lane runs, not what it judges.
-- A red is never reused, and a pass an audit contradicts distrusts its key.
+- A red is never reused, nor a key that held a red and then a pass (flaky), and a pass an audit
+  contradicts distrusts its key. Whether a plan kept to this is checked after every run
+  (docs/design/red-lifecycle.md 7).
 
 ## 6. Relation to the workflows
 
