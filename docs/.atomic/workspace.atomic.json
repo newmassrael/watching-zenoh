@@ -7184,6 +7184,21 @@
       "carry_forward_bullets": [
         "None beyond the hosted run of this landing."
       ]
+    },
+    "Round 5139": {
+      "decision_summary": "Record codec C11 as landed in the size register with what it measured.",
+      "changes_bullets": [
+        "docs(size): Mark C11 landed."
+      ],
+      "verification_bullets": [
+        "Agent: size_register_gate --check, prose_feature_gate and facade_forward_gate rc 0. Docs and register only."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None beyond the hosted run of this landing."
+      ]
     }
   },
   "inventory_entries": {
