@@ -2456,42 +2456,6 @@
 "wz-capi-pico:*:24b1f6a5 udp-listen" = ""
 "wz-capi-pico:*:24b1f6a5 unstable-api" = ""
 
-# The crate's default without `link-udp` (`Z_FEATURE_LINK_UDP_UNICAST` off): a test that opens a
-# unicast `udp/` locator declares `link-udp`; a group's `udp/` locator is `multicast-transport`'s.
-# Scope `lane`: the whole crate; its seconds are not measured yet.
-"wz-capi-pico:*:71f05624" = "wz-capi-pico|lane||"
-"wz-capi-pico:*:71f05624 -default" = ""
-"wz-capi-pico:*:71f05624 lease-expiry-close" = ""
-"wz-capi-pico:*:71f05624 link-tcp" = ""
-"wz-capi-pico:*:71f05624 liveliness" = ""
-"wz-capi-pico:*:71f05624 liveliness-get" = ""
-"wz-capi-pico:*:71f05624 multi-thread" = ""
-"wz-capi-pico:*:71f05624 os-host" = ""
-"wz-capi-pico:*:71f05624 peer" = ""
-"wz-capi-pico:*:71f05624 query" = ""
-"wz-capi-pico:*:71f05624 queryable" = ""
-"wz-capi-pico:*:71f05624 scout" = ""
-"wz-capi-pico:*:71f05624 tables-on-use" = ""
-
-# The crate's default without `link-tcp` (`Z_FEATURE_LINK_TCP` off): a test that opens a `tcp/`
-# locator declares `link-tcp`, so this leg runs every other test of the build arm W's images
-# are made like, and refuses a `tcp/` endpoint by scheme. Scope `lane`: the whole crate; its
-# seconds are not measured yet.
-"wz-capi-pico:*:8f7051b2" = "wz-capi-pico|lane||"
-"wz-capi-pico:*:8f7051b2 -default" = ""
-"wz-capi-pico:*:8f7051b2 lease-expiry-close" = ""
-"wz-capi-pico:*:8f7051b2 link-udp" = ""
-"wz-capi-pico:*:8f7051b2 liveliness" = ""
-"wz-capi-pico:*:8f7051b2 liveliness-get" = ""
-"wz-capi-pico:*:8f7051b2 multi-thread" = ""
-"wz-capi-pico:*:8f7051b2 multicast-transport" = ""
-"wz-capi-pico:*:8f7051b2 os-host" = ""
-"wz-capi-pico:*:8f7051b2 peer" = ""
-"wz-capi-pico:*:8f7051b2 query" = ""
-"wz-capi-pico:*:8f7051b2 queryable" = ""
-"wz-capi-pico:*:8f7051b2 scout" = ""
-"wz-capi-pico:*:8f7051b2 tables-on-use" = ""
-
 # Reception supervision per stream driven from C (`zext_stream_supervisor_*`): the unit
 # tests of the module and the file that drives the doors on a model clock
 # (`stream_supervision_doors`, whose module is behind the feature); its task half is checked under
@@ -2526,6 +2490,26 @@
 "wz-capi-pico:*:ad417909 declarations-synced-event" = ""
 "wz-capi-pico:*:ad417909 remote-declaration-watch" = ""
 
+# The crate's default without `link-tcp` (`Z_FEATURE_LINK_TCP` off), with the pools' door that
+# builds the `it` executable: a test that opens a `tcp/` locator declares `link-tcp`, so this
+# leg runs every other test of the build arm W's images are made like, and refuses a `tcp/`
+# endpoint by scheme. Scope `lane`: the whole crate; its seconds are not measured yet.
+"wz-capi-pico:*:b84a440f" = "wz-capi-pico|lane||"
+"wz-capi-pico:*:b84a440f -default" = ""
+"wz-capi-pico:*:b84a440f lease-expiry-close" = ""
+"wz-capi-pico:*:b84a440f link-udp" = ""
+"wz-capi-pico:*:b84a440f liveliness" = ""
+"wz-capi-pico:*:b84a440f liveliness-get" = ""
+"wz-capi-pico:*:b84a440f multi-thread" = ""
+"wz-capi-pico:*:b84a440f multicast-transport" = ""
+"wz-capi-pico:*:b84a440f object-pool" = ""
+"wz-capi-pico:*:b84a440f os-host" = ""
+"wz-capi-pico:*:b84a440f peer" = ""
+"wz-capi-pico:*:b84a440f query" = ""
+"wz-capi-pico:*:b84a440f queryable" = ""
+"wz-capi-pico:*:b84a440f scout" = ""
+"wz-capi-pico:*:b84a440f tables-on-use" = ""
+
 # The library of the peer build on the cooperative engine with none of the behaviours of wz's own
 # that the zenoh-pico preset turns off, its unit tests whole (`--lib`): every test that reads one
 # of those switches holds the form this build has, and no other row builds the library so. The
@@ -2549,6 +2533,25 @@
 "wz-capi-pico:*:c4075172 multi-thread" = ""
 "wz-capi-pico:*:c4075172 os-host" = ""
 "wz-capi-pico:*:c4075172 peer" = ""
+
+# The crate's default without `link-udp` (`Z_FEATURE_LINK_UDP_UNICAST` off) and the group that
+# implies it, with the pools' door that builds the `it` executable: a test that opens a unicast
+# `udp/` locator declares `link-udp`. Scope `lane`: the whole crate; its seconds are not
+# measured yet.
+"wz-capi-pico:*:da57f7f7" = "wz-capi-pico|lane||"
+"wz-capi-pico:*:da57f7f7 -default" = ""
+"wz-capi-pico:*:da57f7f7 lease-expiry-close" = ""
+"wz-capi-pico:*:da57f7f7 link-tcp" = ""
+"wz-capi-pico:*:da57f7f7 liveliness" = ""
+"wz-capi-pico:*:da57f7f7 liveliness-get" = ""
+"wz-capi-pico:*:da57f7f7 multi-thread" = ""
+"wz-capi-pico:*:da57f7f7 object-pool" = ""
+"wz-capi-pico:*:da57f7f7 os-host" = ""
+"wz-capi-pico:*:da57f7f7 peer" = ""
+"wz-capi-pico:*:da57f7f7 query" = ""
+"wz-capi-pico:*:da57f7f7 queryable" = ""
+"wz-capi-pico:*:da57f7f7 scout" = ""
+"wz-capi-pico:*:da57f7f7 tables-on-use" = ""
 
 # The clock a program registers (`zext_clock_source_register` and its two siblings), which
 # the stamp of `z_timestamp_new` reads: the unit tests of the module, and the target that opens a
