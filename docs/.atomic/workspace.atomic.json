@@ -5672,6 +5672,22 @@
       "carry_forward_bullets": [
         "Network doors for wz-capi-coop host_group and wz-runtime-posix multicast tests, then per-test selection E (lane testenv)."
       ]
+    },
+    "Round 5054": {
+      "decision_summary": "- A pico query Final is routed as blocking so a held conduit keeps it, while the wire still carries no QoS as pico reads it; a chain written in its place's own buffer is the intended lend shape.",
+      "changes_bullets": [
+        "2bc95698e5 test(runtime-tokio): Count a chain written in its place's own buffer",
+        "b10b7e424e fix(session-core): Send the pico queue's query Final as blocking"
+      ],
+      "verification_bullets": [
+        "fragment_tx_lend_allocations runs 3 and passes with a growing-buffer control; the final-blocking and per-profile tests run 2 and pass after failing first; clippy passes for wz-session-core in two forms."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A blocking reply on the send-lock form is dropped when the coop ring is full; one kept store for every form (lane nr-neg)."
+      ]
     }
   },
   "inventory_entries": {
