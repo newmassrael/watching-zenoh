@@ -7034,6 +7034,48 @@
         "red-sheriff needs a read-only GitHub credential on the integrator derive slot; without one it writes only its note (asked of the bx session).",
         "Per-test rows wait for the per-test key of lane testenv."
       ]
+    },
+    "Round 5132": {
+      "decision_summary": "Repay the night and push reds that had no owner: the each-feature lane C1ef (folded forms, run by part on the fleet and in a 16-shard nightly job), host-lock, layer direction, fact owner, the limit reads, retired digests, the ARM archive port, test expectations, the artifact root of size-explain, the offline build, the config end-to-end leg, PlacedSockets, pico_replies cut, C1bz document links, FIRST_GROUP_SLOT and the permit reading.",
+      "changes_bullets": [
+        "fix(capi-pico): Read a test's permit as its first statement.",
+        "fix(capi-coop): Keep the groups' first slot where a group is.",
+        "fix(session-core): Name the heap's items where every form documents.",
+        "fix(fuzz): Cut a get's options short of their first version.",
+        "fix(runtime-coop): Give the tests' and the Zephyr image's links a place.",
+        "feat(ci): Check every member with each feature alone, Layer C1ef.",
+        "test(oracle-arms): Expect the two shm prefixes by their tree paths.",
+        "fix(capi-pico): Read a judge's sender slots through the rows' method.",
+        "fix(offline-build): Drop two build scripts no bundle reaches now.",
+        "fix(artifact-root): Write size-explain's report under the root.",
+        "test(wz-verify): Expect the moved allowed file and the oracle's prefix.",
+        "fix(archive-arm): Read the oracle's arm in the shared builds, as ported.",
+        "fix(retired-scripts): Write the digests of five carried script edits.",
+        "fix(limit-read): List the two constants that size the kept Requests.",
+        "fix(fact-owner): Own a face's refused Finals by the read task.",
+        "fix(layer-direction): Count the defaults image macro a helper.",
+        "fix(host-lock): Allow the model checker's lock, not the gone std door.",
+        "fix(codegen-build): Name the sce-codegen fixture in its door.",
+        "refactor(runtime-posix): Name the console's two host writers apart.",
+        "test(capi-dissect): Expect a later file's rows read off its own section.",
+        "test(netns): Run the network isolation tests in Layer M by name.",
+        "fix(lane-build): Drop Layer M's demo row, which builds no demo now.",
+        "fix(crossimpl): Read the demo and zenoh-c resolvers the tests now call.",
+        "fix(runtime-posix): Import the network entry only where tests enter.",
+        "test(app-transport): Part the two locator bounds in either order.",
+        "fix(admin): Keep a reply's Put payload as the run it is lent.",
+        "fix(capi-pico-ext): Give the shared result tests their file resolver."
+      ],
+      "verification_bullets": [
+        "Agent: each_feature --selftest ok; runci_plan --selftest 73 ok; soft_job_gate --check 0; bx check runtime-coop heap form --all-targets 0; bx check pico-ext --all-features 0; bx clippy wz-capi-coop query,link-sets -D warnings 0; bx permit test 1 passed. Hosted CI judges after landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "C1ef first fleet run builds its red list; its 16 shards move to the dynamic bins of lane neg3 when they land.",
+        "The zephyr images and the document build were not run locally; hosted C2, Qz and C1bz judge them."
+      ]
     }
   },
   "inventory_entries": {
