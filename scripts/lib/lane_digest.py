@@ -298,6 +298,7 @@ import functools
 import hashlib
 import io
 import json
+import gc
 import multiprocessing
 import os
 import posixpath
@@ -320,6 +321,7 @@ import runci_plan  # noqa: E402
 import plan_store  # noqa: E402
 import doc_part_sources  # noqa: E402
 import jobs as wz_jobs  # noqa: E402  (the one count of every pool's workers)
+import tool_memory  # noqa: E402
 from wz_config import read_decl_toml  # noqa: E402
 import git_tree  # noqa: E402
 from git_tree import Fixture, GitError, GitTree, git, glob_regex, in_scratch, repo_env, scratch_objects  # noqa: E402
@@ -5107,6 +5109,10 @@ def _made(commit: str, lane: str, canon: bytes, part: str | None, a: Analysis) -
 
 #: Fewer analyses to make than this are made in this process: starting workers costs more.
 _POOL_FLOOR = 8
+#: What a worker of `_forked` comes to hold of its own, in MB: the pages of this process it
+#: touches, copied, and what it makes. The census of 2026-12-10 measured 29 workers of one check
+#: at 7.4 GB beyond their parent, 260 MB each; twice that.
+_WORKER_MB = 512
 
 
 def _make_all(ctx: Ctx, wanted: list[tuple[str, str | None]], jobs: int | None = None) -> list[Analysis | None]:
@@ -5114,10 +5120,13 @@ def _make_all(ctx: Ctx, wanted: list[tuple[str, str | None]], jobs: int | None =
     `_POOL_FLOOR` of them on, the Rust sources not yet scanned are scanned side by side first
     (`_prescan`), the first analysis is made here and the rest in `jobs` forked processes
     (`wz_jobs.jobs` unless given), each starting from this process's tree and caches and taking
-    the next one in turn. What a worker that dies held is made here; what is made is the same for any `jobs`."""
+    the next one in turn, as many as the tool's budget has room for (`_WORKER_MB` each). What a
+    worker that dies held is made here; what is made is the same for any `jobs`."""
     if jobs is None:
         jobs = wz_jobs.jobs() if len(wanted) >= _POOL_FLOOR else 1
     jobs = min(jobs, len(wanted) - 1)
+    # The workers share this tool's budget (`tool_memory.hold`): as many as it has room for.
+    jobs = min(jobs, tool_memory.pool_size(jobs, _WORKER_MB))
     if jobs < 2 or "fork" not in multiprocessing.get_all_start_methods():
         started = time.monotonic()
         made = [_timed(ctx, lane, part, 0)[0] for lane, part in wanted]
@@ -5189,6 +5198,9 @@ def _forked(work: Callable[[int], object], start: int, stop: int, jobs: int) -> 
     workers = [forked.Process(target=_work, args=(work, stop, turn, results), daemon=True)
                for _ in range(min(jobs, stop - start))]
     POOLS.append(len(workers))
+    # What this process made before the fork is left out of the workers' collections: a collection
+    # writes the header of every object it walks, and each page it writes a worker holds a copy of.
+    gc.freeze()
     for w in workers:
         w.start()
     out: dict[int, tuple[object, int, float]] = {}
@@ -5203,6 +5215,7 @@ def _forked(work: Callable[[int], object], start: int, stop: int, jobs: int) -> 
                 break
             out[i] = (value, pid, seconds)
     finally:
+        gc.unfreeze()
         for w in workers:
             w.join(timeout=10)
             if w.is_alive():
@@ -9028,13 +9041,28 @@ def selftest() -> int:
         # analysis fails is given one.
         ctx3 = context(fx3.root, noted)
         wanted3 = [(lane, None) for lane in ctx3.dispatch] + [("Nope", None)]
-        pooled = _make_all(ctx3, wanted3, jobs=2)
-        pooled3 = _make_all(ctx3, wanted3, jobs=3)
+        held_pool = tool_memory.pool_size
+        asked: list[tuple[int, int]] = []
+        try:
+            # The selftest's own budget has no room for a worker of a real tree's size.
+            tool_memory.pool_size = lambda most, per_mb: most
+            pools = len(POOLS)
+            pooled = _make_all(ctx3, wanted3, jobs=2)
+            pooled3 = _make_all(ctx3, wanted3, jobs=3)
+            started = POOLS[pools:]
+            tool_memory.pool_size = lambda most, per_mb: asked.append((most, per_mb)) or 1
+            narrow = _make_all(ctx3, wanted3, jobs=3)
+        finally:
+            tool_memory.pool_size = held_pool
         alone = [_try_analyse(ctx3, lane, part) for lane, part in wanted3]
         expect("analyses made by workers are the ones made in this process, whatever the number of "
                "workers, and a failing one is none",
-               pooled == pooled3 == alone and pooled[-1] is None and any(a is not None for a in pooled),
-               (pooled, pooled3, alone))
+               pooled == pooled3 == alone and pooled[-1] is None and any(a is not None for a in pooled)
+               and started[-2:] == [2, 3], (pooled, pooled3, alone, started))
+        # Red if the workers' number were not asked of the room the tool's budget leaves.
+        expect("a tool whose budget has room for one worker makes its analyses here, the same ones",
+               narrow == alone and len(POOLS) == pools + len(started) and asked == [(3, _WORKER_MB)],
+               (narrow, POOLS, asked))
         # Red if an analysis is carried to a commit where it is not the analysis made there: each
         # step of revs3 changes one Rust source, a test body, a test module or a kept line.
         stood = []

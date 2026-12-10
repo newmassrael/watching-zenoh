@@ -118,6 +118,19 @@ is a gate a push can run; `--all` is the lane's.
 `scripts/host-bench` one after another, a line each as it ends; it is how the budgets
 were first set, and runs through bx.
 
+## lane_digest
+
+`lane_digest` analyses a whole tree, and its callers (`lane_verdicts`, `red_lanes`,
+`commit_verdict`, ...) analyse trees through it, so they share its budget (6144 MB), and its
+`--check` and theirs run through bx. Its pool of forked workers was sized by cores and by the
+machine's free memory, not by what the tool may hold; it is now also sized by the room its
+budget leaves (`tool_memory.pool_size`, `_WORKER_MB` a worker, measured at 260 MB and taken
+twice), and the parent freezes what it made before the fork (`gc.freeze`), so the workers'
+collections do not copy the parent's pages. What remains is the parent's own growth across
+commits: its caches by commit and by text are unbounded, and a run over many commits holds
+every one; bounding them by commit is the next step, each one a pure function of its full key
+(commit or blob) so that an evicted entry is made again the same.
+
 ## How a budget is set
 
 A `--selftest` budget is its measured peak with room for the interpreter's variance; a

@@ -342,8 +342,9 @@ where = "local"
 mem_mb = 128
 where = "local"
 
+# Digests trees through lane_digest, which holds what an analysis of a tree holds.
 [tool."commit_verdict.py"]
-mem_mb = 512
+mem_mb = 6144
 where = "local"
 
 [tool."commit_verdict.py --selftest"]
@@ -434,8 +435,9 @@ where = "local"
 mem_mb = 128
 where = "local"
 
+# Digests trees through lane_digest, which holds what an analysis of a tree holds.
 [tool."dll_lanes.py"]
-mem_mb = 512
+mem_mb = 6144
 where = "local"
 
 # Census 2026-12-10 (bx): 26 MB its own, 2071 MB with what it runs.
@@ -587,8 +589,9 @@ where = "local"
 mem_mb = 128
 where = "local"
 
+# Digests trees through lane_digest, which holds what an analysis of a tree holds.
 [tool."gate_ledger.py"]
-mem_mb = 512
+mem_mb = 6144
 where = "local"
 
 [tool."gate_ledger.py --selftest"]
@@ -619,8 +622,9 @@ where = "local"
 mem_mb = 128
 where = "local"
 
+# Digests trees through lane_digest, which holds what an analysis of a tree holds.
 [tool."gitlinks.py"]
-mem_mb = 512
+mem_mb = 6144
 where = "local"
 
 [tool."gitlinks.py --selftest"]
@@ -735,13 +739,14 @@ where = "local"
 mem_mb = 128
 where = "local"
 
-# Census 2026-12-10 (bx, 30 cores): --check 2742 MB its own, 10187 MB with its forked workers.
+# Analyses whole trees: the census of 2026-12-10 measured its --check at 2642 MB of its own and
+# 10186 MB with one forked worker per core; its workers now share this budget (lane_digest._WORKER_MB).
 [tool."lane_digest.py"]
-mem_mb = 16384
+mem_mb = 6144
 where = "local"
 
 [tool."lane_digest.py --check"]
-mem_mb = 16384
+mem_mb = 6144
 where = "bx"
 
 [tool."lane_digest.py --selftest"]
@@ -756,8 +761,9 @@ where = "local"
 mem_mb = 128
 where = "local"
 
+# Digests trees through lane_digest, which holds what an analysis of a tree holds.
 [tool."lane_input_closure.py"]
-mem_mb = 512
+mem_mb = 6144
 where = "local"
 
 [tool."lane_input_closure.py --selftest"]
@@ -772,13 +778,13 @@ where = "local"
 mem_mb = 128
 where = "local"
 
+# Digests trees through lane_digest, which holds what an analysis of a tree holds.
 [tool."lane_verdicts.py"]
-mem_mb = 768
+mem_mb = 6144
 where = "local"
 
-# Census 2026-12-10 (bx): 307 MB its own, 307 MB with what it runs.
 [tool."lane_verdicts.py --check"]
-mem_mb = 512
+mem_mb = 6144
 where = "bx"
 
 [tool."lane_verdicts.py --selftest"]
@@ -1018,8 +1024,9 @@ where = "local"
 mem_mb = 128
 where = "local"
 
+# Digests trees through lane_digest, which holds what an analysis of a tree holds.
 [tool."preflight_shapes.py"]
-mem_mb = 512
+mem_mb = 6144
 where = "local"
 
 [tool."preflight_shapes.py --selftest"]
@@ -1070,9 +1077,14 @@ where = "local"
 mem_mb = 128
 where = "local"
 
+# Digests trees through lane_digest, which holds what an analysis of a tree holds.
 [tool."red_lanes.py"]
-mem_mb = 512
+mem_mb = 6144
 where = "local"
+
+[tool."red_lanes.py --check"]
+mem_mb = 6144
+where = "bx"
 
 [tool."red_lanes.py --selftest"]
 mem_mb = 128
@@ -1166,9 +1178,8 @@ where = "local"
 mem_mb = 512
 where = "local"
 
-# Census 2026-12-10 (bx): 43 MB its own, 78 MB with what it runs.
 [tool."runci_plan.py --check"]
-mem_mb = 128
+mem_mb = 512
 where = "bx"
 
 [tool."runci_plan.py --selftest"]
@@ -1412,8 +1423,9 @@ where = "local"
 mem_mb = 128
 where = "local"
 
+# Digests trees through lane_digest, which holds what an analysis of a tree holds.
 [tool."unit_times.py"]
-mem_mb = 512
+mem_mb = 6144
 where = "local"
 
 [tool."unit_times.py --selftest"]
