@@ -111,7 +111,9 @@ to HEAD and are anything `git rev-parse` reads.
   an argv list, `--all-features` or a computed value asks every feature), of every member of every
   workspace and every submodule for an argv list whose words leave that open (`_every_package`),
   and of its declared `packages` and `legs`; every tracked file
-  and directory its executed lines name; its declared `decl` globs; what the port of each gate
+  and directory its executed lines name (of a python text, a path whose value can reach a read:
+  one only compared, matched or printed names nothing, and one handed to another module of the
+  tree is read where that module reads it, `_Reads`); its declared `decl` globs; what the port of each gate
   its executed lines run through `scripts/wz-verify.sh` declares a run of the gate reads
   (`gate_reads`); and, when it reads the package graph without building (`cargo metadata`,
   `cargo tree`, or a gate that declares it), `lane_graph.manifest_inputs`, a path of it that
@@ -1223,6 +1225,9 @@ class Named(NamedTuple):
     dirs: set[str]
     links: set[str]
     imported: dict[str, frozenset[str] | None]
+    #: what a python text names that it hands to its importers or to another module to read:
+    #: (the conditions under which it is read, `Cond`, and what it names then)
+    pending: tuple[tuple[frozenset, "Named"], ...] = ()
 
 
 # A python line that starts a program: what it names with a script's suffix is run, not read.
@@ -1260,6 +1265,16 @@ class PyRefs(NamedTuple):
     uses: dict[str, frozenset[str] | None]
     #: each read of the environment a program's key does not hold (`_environ_reads`)
     environ: tuple[str, ...] = ()
+    #: each item of `found` whose value no reached code of this text reads (`_Reads`): it, and
+    #: the conditions under which another text reads it (`Cond`; none: nothing reads it), decided
+    #: once every text is read. `found` is what the code reached spells, read or not.
+    unread: tuple[tuple[str, bool, frozenset], ...] = ()
+    #: of each module this text imports and each name of it the code uses, whether the value the
+    #: name holds, or the function returns, is read here, and if not, under what
+    imports_read: tuple[tuple[str, str, bool, frozenset], ...] = ()
+    #: of each top-level function the code reaches, each named parameter: (its function, its
+    #: position or None, its name, whether a value given to it is read, and if not, under what)
+    params: tuple[tuple[str, int | None, str, bool, frozenset], ...] = ()
 
 
 #: Cargo subcommands that read the package graph and build nothing: their inputs are
@@ -2079,6 +2094,14 @@ def _kept_text(path: Path | None, make, dump, load):
     return value
 
 
+def _conds_doc(conds: frozenset) -> list:
+    return sorted([list(c) for c in conds], key=json.dumps)
+
+
+def _conds_of(doc: list) -> frozenset:
+    return frozenset(tuple(c) for c in doc)
+
+
 def _refs_doc(refs: PyRefs | None) -> dict | None:
     if refs is None:
         return None
@@ -2086,7 +2109,10 @@ def _refs_doc(refs: PyRefs | None) -> dict | None:
             "cargo": [[sub, None if words is None else list(words)] for sub, words in refs.cargo],
             "runs_lane": refs.runs_lane,
             "uses": {mod: None if names is None else sorted(names) for mod, names in refs.uses.items()},
-            "environ": list(refs.environ)}
+            "environ": list(refs.environ),
+            "unread": [[p, r, _conds_doc(c)] for p, r, c in refs.unread],
+            "imports_read": [[m, n, r, _conds_doc(c)] for m, n, r, c in refs.imports_read],
+            "params": [[f, i, n, r, _conds_doc(c)] for f, i, n, r, c in refs.params]}
 
 
 def _refs_of(doc: dict | None) -> PyRefs | None:
@@ -2096,7 +2122,380 @@ def _refs_of(doc: dict | None) -> PyRefs | None:
                   [(str(sub), None if words is None else tuple(map(str, words))) for sub, words in doc["cargo"]],
                   bool(doc["runs_lane"]),
                   {str(mod): None if names is None else frozenset(map(str, names)) for mod, names in doc["uses"].items()},
-                  tuple(map(str, doc["environ"])))
+                  tuple(map(str, doc["environ"])),
+                  tuple((str(p), bool(r), _conds_of(c)) for p, r, c in doc["unread"]),
+                  tuple((str(m), str(n), bool(r), _conds_of(c)) for m, n, r, c in doc["imports_read"]),
+                  tuple((str(f), i, str(n), bool(r), _conds_of(c)) for f, i, n, r, c in doc["params"]))
+
+
+#: A condition under which a value a module holds is read from the tree, decided by other texts
+#: (`_Reads`): ("export", name), the module's importers read what its top-level `name` holds or
+#: returns; ("call", module, function, slot), `function` of the imported `module` reads what its
+#: parameter at `slot` (a position, or a keyword's name) is given.
+Cond = tuple
+#: The value is read: a call that may open, list, stat, run or keep it was reached.
+_READ = "read"
+#: Builtins that read nothing and give a value that may hold what they are given.
+_PURE_BUILTINS = frozenset({
+    "len", "sorted", "set", "frozenset", "list", "tuple", "dict", "str", "repr", "print", "any", "all",
+    "isinstance", "issubclass", "min", "max", "sum", "enumerate", "zip", "reversed", "bool", "int",
+    "float", "hash", "id", "type", "range", "abs", "round", "format", "iter", "next", "ord", "chr",
+    "ascii", "divmod", "bytes", "bytearray", "slice", "object", "super", "callable", "hex", "oct",
+    "bin", "pow", "complex", "memoryview"})
+#: The standard modules whose functions read no file: what they give may hold what they are given.
+#: A module named here with None has every attribute so; another lists its own.
+_PURE_MODULES: dict[str, frozenset[str] | None] = {
+    "re": None, "json": None, "tomllib": None, "fnmatch": None, "shlex": None, "textwrap": None,
+    "hashlib": None, "difflib": None, "string": None, "itertools": None, "collections": None,
+    "dataclasses": None, "typing": None, "math": None, "operator": None, "base64": None,
+    "binascii": None, "struct": None, "ast": None, "enum": None, "copy": None, "html": None,
+    "unicodedata": None, "decimal": None, "fractions": None, "statistics": None, "bisect": None,
+    "heapq": None, "types": None, "warnings": None, "argparse": None, "datetime": None,
+    "posixpath": frozenset({"join", "normpath", "basename", "dirname", "splitext", "split", "relpath",
+                            "commonpath", "commonprefix", "isabs", "normcase"}),
+    "os.path": frozenset({"join", "normpath", "basename", "dirname", "splitext", "split", "relpath",
+                          "commonpath", "commonprefix", "isabs", "normcase"}),
+    "pathlib": frozenset({"Path", "PurePath", "PurePosixPath", "PosixPath", "PureWindowsPath"}),
+    "functools": frozenset({"reduce", "cmp_to_key", "total_ordering", "lru_cache", "cache", "wraps"}),
+    "sys": frozenset({"exit", "intern", "getsizeof"}),
+}
+#: Methods that read nothing of a file, called on a value or given one: a string's, a path's
+#: pure part, a match's or a pattern's, a container's that gives a value. What they give may hold
+#: the value.
+_PURE_METHODS = frozenset({
+    "as_posix", "relative_to", "with_suffix", "with_name", "with_stem", "joinpath", "is_absolute",
+    "is_relative_to", "match", "format", "format_map", "replace", "strip", "lstrip", "rstrip", "split",
+    "rsplit", "splitlines", "startswith", "endswith", "lower", "upper", "casefold", "title",
+    "capitalize", "join", "encode", "decode", "partition", "rpartition", "count", "find", "rfind",
+    "index", "rindex", "removeprefix", "removesuffix", "zfill", "ljust", "rjust", "center",
+    "expandtabs", "isdigit", "isalpha", "isalnum", "isspace", "isidentifier", "islower", "isupper",
+    "translate", "swapcase", "group", "groups", "groupdict", "start", "end", "span", "fullmatch",
+    "search", "findall", "finditer", "sub", "subn", "copy", "keys", "values", "items", "get", "pop",
+    "__str__", "__fspath__", "__repr__"})
+#: Methods that keep what they are given in the container they are called on.
+_KEEPS = frozenset({"append", "add", "extend", "insert", "update", "appendleft", "setdefault", "extendleft"})
+#: Decorators that hand what the function they decorate returns to its callers alone.
+_KEEPING_DECORATORS = frozenset({"lru_cache", "cache", "staticmethod", "wraps"})
+#: How many nodes one value is followed through before it is taken to be read.
+_READS_STEPS = 4000
+
+
+def _dotted(node: ast.AST) -> str:
+    """A name or a chain of attributes as it is spelled (`os.path.join`); "" for anything else."""
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute):
+        head = _dotted(node.value)
+        return f"{head}.{node.attr}" if head else ""
+    return ""
+
+
+class _Reads:
+    """Whether a value a text holds (a path it spells) is read from the tree: whether it can reach
+    a call that may open, list, stat, run or keep it, read by its syntax and the scopes of its
+    names (`_Flow`). A value flows through what holds it (a name bound to it, a container, a
+    string or path made of it, an argument of a function of the text to that parameter's loads, a
+    return to the calls of its function) and ends, read by nothing, in a comparison, a test, a
+    print, a raise, or a call of a pure builtin (`_PURE_BUILTINS`), standard function
+    (`_PURE_MODULES`) or method (`_PURE_METHODS`) whose value it ends in the same way. What
+    this text cannot follow (a call of a parameter, a value kept in an attribute, another method)
+    is a read. Where the text is a module its importers use, a value its top-level names hold or
+    its functions return is theirs to read (("export", name)), and one a function of another
+    module is given is that function's (("call", ...)): the planner decides those once every text
+    is read (`_resolve_reads`)."""
+
+    def __init__(self, parsed: _PyText, reached: list[ast.AST] | None, outside: frozenset[str] | None,
+                 flow: _Flow) -> None:
+        self.parents = parsed.parents
+        self.flow = flow
+        self.module = parsed.module
+        self.reached = None if reached is None else {id(n) for n in reached}
+        self.outside = outside
+        self.defs: dict[tuple[int, str], list[ast.AST]] = {}
+        self.modules: dict[tuple[int, str], str] = {}
+        self.imported: dict[tuple[int, str], tuple[str, str]] = {}
+        regexes: set[tuple[int, str]] = set()
+        bindings: dict[tuple[int, str], int] = {}
+        for node in parsed.nodes:
+            if node is self.module:
+                continue
+            here = id(flow.scope(node))
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                self.defs.setdefault((here, node.name), []).append(node)
+            elif isinstance(node, ast.Import):
+                for alias in node.names:
+                    self.modules[(here, (alias.asname or alias.name).split(".")[0])] = (
+                        alias.name if alias.asname else alias.name.split(".")[0])
+            elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+                for alias in node.names:
+                    self.imported[(here, alias.asname or alias.name)] = (node.module, alias.name)
+            for name in _bound_names(node):
+                bindings[(here, name)] = bindings.get((here, name), 0) + 1
+            if (isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)
+                    and isinstance(node.value, ast.Call) and _dotted(node.value.func) == "re.compile"):
+                regexes.add((here, node.targets[0].id))
+        self.regexes = {key for key in regexes if bindings.get(key) == 1}
+        self.bound = set(bindings)
+        self._memo: dict[int, tuple[bool, frozenset]] = {}
+
+    def _in(self, node: ast.AST) -> bool:
+        return self.reached is None or id(node) in self.reached
+
+    def reached_node(self, node: ast.AST) -> bool:
+        """Whether a run, or the importers, reach `node`."""
+        return self._in(node)
+
+    def _loads(self, at: ast.AST, name: str) -> list:
+        return [n for n in self.flow.loads.get((id(self.flow.resolve(at, name)), name), ()) if self._in(n)]
+
+    def ends(self, start: ast.AST) -> tuple[bool, frozenset]:
+        """Whether the value of `start` is read, and if not, the conditions under which it is."""
+        got = self._memo.get(id(start))
+        if got is not None:
+            return got
+        todo = [start]
+        seen: set[int] = set()
+        conds: set = set()
+        read = False
+        while todo and not read:
+            x = todo.pop()
+            if id(x) in seen:
+                continue
+            seen.add(id(x))
+            if len(seen) > _READS_STEPS:
+                read = True
+                break
+            for nxt in self._next(x, self.parents.get(id(x))):
+                if nxt is _READ:
+                    read = True
+                    break
+                if isinstance(nxt, tuple):
+                    conds.add(nxt)
+                else:
+                    todo.append(nxt)
+        got = (read, frozenset() if read else frozenset(conds))
+        self._memo[id(start)] = got
+        return got
+
+    def _next(self, x: ast.AST, p: ast.AST | None) -> list:
+        if p is None:
+            return [_READ]
+        if isinstance(p, ast.keyword):
+            call = self.parents.get(id(p))
+            if not isinstance(call, ast.Call) or p.arg is None:
+                return [_READ]
+            return self._argument(call, p.arg)
+        if isinstance(p, ast.Call):
+            if x is p.func:
+                return []
+            if isinstance(x, ast.Starred):
+                return self._argument(p, None)
+            return self._argument(p, next((i for i, a in enumerate(p.args) if a is x), None))
+        if isinstance(p, ast.Starred):
+            return [p]
+        if isinstance(p, ast.Attribute):
+            call = self.parents.get(id(p))
+            if isinstance(call, ast.Call) and call.func is p:
+                return [call] if p.attr in _PURE_METHODS else [_READ]
+            return [p]
+        if isinstance(p, (ast.BinOp, ast.BoolOp, ast.JoinedStr, ast.FormattedValue, ast.List, ast.Tuple,
+                          ast.Set, ast.Dict, ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)):
+            return [p]
+        if isinstance(p, ast.IfExp):
+            return [] if x is p.test else [p]
+        if isinstance(p, ast.Subscript):
+            return [p] if x is p.value else []
+        if isinstance(p, (ast.Compare, ast.UnaryOp, ast.Expr, ast.If, ast.While, ast.Assert, ast.Raise,
+                          ast.Slice)):
+            return []
+        if isinstance(p, (ast.comprehension, ast.For, ast.AsyncFor)):
+            return self._stored(p.target) if x is p.iter else []
+        if isinstance(p, ast.NamedExpr):
+            return [p, *self._stored(p.target)]
+        if isinstance(p, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
+            if x is not p.value:
+                return []
+            out: list = []
+            for target in (p.targets if isinstance(p, ast.Assign) else [p.target]):
+                out.extend(self._stored(target))
+            return out
+        if isinstance(p, ast.Return):
+            return self._returned(p)
+        if isinstance(p, ast.arguments):
+            return self._default(x, p)
+        return [_READ]
+
+    def _default(self, x: ast.AST, args: ast.arguments) -> list:
+        """The loads of the parameter whose default `x` is."""
+        fn = self.parents.get(id(args))
+        positional = [*args.posonlyargs, *args.args]
+        arg = next((a for a, d in zip(positional[len(positional) - len(args.defaults):], args.defaults) if d is x),
+                   None)
+        if arg is None:
+            arg = next((a for a, d in zip(args.kwonlyargs, args.kw_defaults) if d is x), None)
+        if arg is None or fn is None:
+            return [_READ]
+        return [n for n in self.flow.loads.get((id(fn), arg.arg), ()) if self._in(n)]
+
+    def _stored(self, target: ast.AST) -> list:
+        """Where a value bound to `target` goes: the loads of a name, and an export where the
+        name is a module's top-level one its importers use; a read where it is kept in an
+        attribute."""
+        if isinstance(target, (ast.Tuple, ast.List)):
+            out: list = []
+            for e in target.elts:
+                out.extend(self._stored(e.value if isinstance(e, ast.Starred) else e))
+            return out
+        if isinstance(target, ast.Subscript) and isinstance(target.value, ast.Name):
+            return self._loads(target, target.value.id)
+        if not isinstance(target, ast.Name):
+            return [_READ]
+        out = list(self._loads(target, target.id))
+        if self.flow.resolve(target, target.id) is self.module:
+            if self.outside is None:
+                out.append(_READ)
+            elif target.id in self.outside:
+                out.append(("export", target.id))
+        return out
+
+    def _returned(self, ret: ast.Return) -> list:
+        """Where what a function returns goes: each reached call of it; a read where it is a
+        method, a lambda, decorated, or named other than by a call; an export where it is a
+        top-level function its importers use."""
+        fn = self.flow.scope(ret)
+        if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            return [_READ]
+        home = self.flow.scope(fn)
+        if isinstance(home, ast.ClassDef):
+            return [_READ]
+        if any(_dotted(d.func if isinstance(d, ast.Call) else d).rpartition(".")[2] not in _KEEPING_DECORATORS
+               for d in fn.decorator_list):
+            return [_READ]
+        out: list = []
+        for load in self.flow.loads.get((id(home), fn.name), ()):
+            if not self._in(load):
+                continue
+            call = self.parents.get(id(load))
+            if not (isinstance(call, ast.Call) and call.func is load):
+                return [_READ]
+            out.append(call)
+        if home is self.module:
+            if self.outside is None:
+                out.append(_READ)
+            elif fn.name in self.outside:
+                out.append(("export", fn.name))
+        return out
+
+    def _argument(self, call: ast.Call, slot: int | str | None) -> list:
+        """Where a value given to `call` at `slot` (None: spread among its arguments) goes."""
+        func = call.func
+        if isinstance(func, ast.Name):
+            key = (id(self.flow.resolve(func, func.id)), func.id)
+            if key in self.defs:
+                out: list = [call]
+                for d in self.defs[key]:
+                    out.extend(self._parameter(d, slot))
+                return out
+            if key in self.imported:
+                mod, name = self.imported[key]
+                return self._module_call(mod, name, slot, call)
+            if key not in self.bound and (func.id in _PURE_BUILTINS
+                                          or func.id.endswith(("Error", "Exception", "Exit", "Warning"))):
+                return [call]
+            return [_READ]
+        if isinstance(func, ast.Attribute):
+            owner = func.value
+            if isinstance(owner, ast.Name):
+                key = (id(self.flow.resolve(owner, owner.id)), owner.id)
+                if key in self.modules:
+                    return self._module_call(self.modules[key], func.attr, slot, call)
+                if key in self.regexes:
+                    return [call]
+                if func.attr in _KEEPS:
+                    return self._loads(owner, owner.id)
+            dotted = _dotted(owner)
+            if dotted == "os.path" and (id(self.flow.resolve(owner, "os")), "os") in self.modules:
+                return self._module_call("os.path", func.attr, slot, call)
+            if dotted in ("sys.stdout", "sys.stderr"):
+                return [call] if func.attr == "write" else [_READ]
+            if func.attr in _PURE_METHODS:
+                return [call]
+        return [_READ]
+
+    def _module_call(self, mod: str, name: str, slot: int | str | None, call: ast.Call) -> list:
+        """A call of `name` of module `mod`: what a standard pure one gives holds the value; one
+        of another module reads it where that function reads its parameter at `slot`."""
+        pure = _PURE_MODULES.get(mod, False)
+        if pure is not False:
+            return [call] if pure is None or name in pure else [_READ]
+        if slot is None:
+            return [_READ]
+        return [call, ("call", mod.split(".")[0], name, slot)]
+
+    def _parameter(self, d: ast.AST, slot: int | str | None) -> list:
+        """The loads of the parameter of definition `d` a value given at `slot` binds; a read
+        where no parameter is that slot's or the value is spread."""
+        if isinstance(d, ast.ClassDef):
+            init = [s for s in d.body if isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef))
+                    and s.name == "__init__"]
+            if not init:
+                # A class without its own __init__ keeps what it is given (a dataclass, a tuple).
+                return [_READ]
+            return self._parameter(init[0], slot + 1 if isinstance(slot, int) else slot)
+        if slot is None or not isinstance(d, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            return [_READ]
+        args = d.args
+        positional = [*args.posonlyargs, *args.args]
+        if isinstance(slot, int):
+            arg = positional[slot] if slot < len(positional) else args.vararg
+        else:
+            arg = next((a for a in [*args.args, *args.kwonlyargs] if a.arg == slot), None) or args.kwarg
+        if arg is None:
+            return [_READ]
+        return [n for n in self.flow.loads.get((id(d), arg.arg), ()) if self._in(n)]
+
+    def params(self, fn: ast.AST) -> list[tuple[int | None, str, bool, frozenset]]:
+        """For each named parameter of a top-level function: its position (None for a keyword-only
+        one), its name, whether a value given to it is read, and if not, under what."""
+        args = fn.args
+        positional = [*args.posonlyargs, *args.args]
+        out = []
+        for i, a in enumerate([*positional, *args.kwonlyargs]):
+            read, conds = False, set()
+            for load in self.flow.loads.get((id(fn), a.arg), ()):
+                if self._in(load):
+                    r, c = self.ends(load)
+                    read = read or r
+                    conds |= c
+            out.append((i if i < len(positional) else None, a.arg, read, frozenset() if read else frozenset(conds)))
+        return out
+
+    def imports_read(self, nodes: list[ast.AST]) -> dict[tuple[str, str], tuple[bool, frozenset]]:
+        """For each (module, name) of a module of the tree the text uses, whether the value it
+        holds or its function returns is read here, and if not, under what. A name of the
+        standard library that reads nothing (`_PURE_MODULES`) is not one of them."""
+        out: dict[tuple[str, str], tuple[bool, frozenset]] = {}
+
+        def note(mod: str, name: str, use: ast.AST) -> None:
+            call = self.parents.get(id(use))
+            start = call if isinstance(call, ast.Call) and call.func is use else use
+            read, conds = self.ends(start)
+            before = out.get((mod, name), (False, frozenset()))
+            read = read or before[0]
+            out[(mod, name)] = (read, frozenset() if read else before[1] | conds)
+
+        for node in nodes:
+            if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and isinstance(node.ctx, ast.Load):
+                key = (id(self.flow.resolve(node, node.value.id)), node.value.id)
+                if key in self.modules and _PURE_MODULES.get(self.modules[key], False) is False:
+                    note(self.modules[key].split(".")[0], node.attr, node)
+        for (scope, alias), (mod, name) in self.imported.items():
+            if _PURE_MODULES.get(mod, False) is not False:
+                continue
+            for load in self.flow.loads.get((scope, alias), ()):
+                if self._in(load):
+                    note(mod.split(".")[0], name, load)
+        return out
 
 
 @functools.lru_cache(maxsize=None)
@@ -2132,7 +2531,21 @@ def python_runs_refs(text: str, runs: frozenset[frozenset[str]] | None,
                   list(dict.fromkeys(f for refs in got for f in refs.found)),
                   list(dict.fromkeys(c for refs in got for c in refs.cargo)),
                   any(refs.runs_lane for refs in got), uses,
-                  tuple(dict.fromkeys(e for refs in got for e in refs.environ)))
+                  tuple(dict.fromkeys(e for refs in got for e in refs.environ)),
+                  _merged_unread(got),
+                  tuple(dict.fromkeys(i for refs in got for i in refs.imports_read)),
+                  tuple(dict.fromkeys(p for refs in got for p in refs.params)))
+
+
+def _merged_unread(got: list[PyRefs]) -> tuple[tuple[str, bool, frozenset], ...]:
+    """What no run of `got` reads: an item one run reads is read."""
+    read = {f for refs in got for f in refs.found} - {(p, r) for refs in got for p, r, _ in refs.unread}
+    conds: dict[tuple[str, bool], frozenset] = {}
+    for refs in got:
+        for p, r, c in refs.unread:
+            if (p, r) not in read:
+                conds[(p, r)] = conds.get((p, r), frozenset()) | c
+    return tuple((p, r, c) for (p, r), c in conds.items())
 
 
 def _read_python_refs(text: str, given: frozenset[str] | None, used: frozenset[str] | None) -> PyRefs | None:
@@ -2170,6 +2583,18 @@ def _read_python_refs(text: str, given: frozenset[str] | None, used: frozenset[s
     # Who may call a top-level function but the module's own code: nobody in a run, its importers'
     # names in a module imported, anybody in the whole text.
     outside = used if used is not None else (frozenset() if given is not None else None)
+    reads: _Reads | None = None
+    verdicts: dict[tuple[str, bool], tuple[bool, frozenset]] = {}
+
+    def take(node: ast.AST, candidate: str, starts: bool) -> None:
+        # Whether the value of a path is read (`_Reads`): one only compared, matched, printed or
+        # kept as data names nothing; one handed to another text waits for its verdict.
+        nonlocal reads
+        found.append((candidate, starts))
+        reads = reads or _Reads(parsed, reached, outside, _Flow(parsed.nodes, parsed.parents))
+        read, conds = reads.ends(node)
+        before = verdicts.get((candidate, starts), (False, frozenset()))
+        verdicts[(candidate, starts)] = (True, frozenset()) if read or before[0] else (False, before[1] | conds)
 
     def under_temp(e: ast.AST) -> bool:
         # A path joined onto a directory the code made for itself names nothing of the tree.
@@ -2215,7 +2640,7 @@ def _read_python_refs(text: str, given: frozenset[str] | None, used: frozenset[s
         elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div) and id(node) not in consumed:
             segs = _div_segments(node, consumed)
             if segs and not under_temp(node):
-                found.append(("/".join(segs), runs(node)))
+                take(node, "/".join(segs), runs(node))
         elif isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in bare:
             joined = parsed.parents.get(id(node))
             if (isinstance(joined, ast.BinOp) and isinstance(joined.op, ast.Div) and joined.right is node
@@ -2223,13 +2648,13 @@ def _read_python_refs(text: str, given: frozenset[str] | None, used: frozenset[s
                 continue
             for m in _PATH.finditer(node.value):
                 if not _escaped(node.value, m.start(), shell=False):
-                    found.append((m.group(0), runs(node)))
+                    take(node, m.group(0), runs(node))
             for m in (*_DIR_WORD.finditer(node.value), *_globs(node.value)):
                 if not _escaped(node.value, m.start(1), shell=False):
-                    found.append((m.group(1), runs(node)))
+                    take(node, m.group(1), runs(node))
             for m in _SIBLING.finditer(node.value):
                 if not _escaped(node.value, m.start(1), shell=False):
-                    found.append((m.group(1), runs(node)))
+                    take(node, m.group(1), runs(node))
     # A module's name read as `mod.name` uses that name; read any other way (passed, compared,
     # rebound) it is a value whose use is not read.
     attr_bases = {id(n.value) for n in nodes if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name)}
@@ -2240,9 +2665,17 @@ def _read_python_refs(text: str, given: frozenset[str] | None, used: frozenset[s
         elif isinstance(node, ast.Name) and node.id in bound and id(node) not in attr_bases:
             for mod in bound[node.id]:
                 use(mod, None)
+    reads = reads or _Reads(parsed, reached, outside, _Flow(parsed.nodes, parsed.parents))
+    imports_read = tuple((mod, name, read, conds)
+                         for (mod, name), (read, conds) in sorted(reads.imports_read(nodes).items()))
+    params = tuple((fn.name, pos, name, read, conds)
+                   for fn in module.body if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef))
+                   and fn.body and reads.reached_node(fn.body[0])
+                   for pos, name, read, conds in reads.params(fn))
     return PyRefs(imports, found, cargo, runs_lane,
                   {mod: (None if names is None else frozenset(names)) for mod, names in uses.items()},
-                  tuple(_environ_reads(nodes, parsed.parents, consts)))
+                  tuple(_environ_reads(nodes, parsed.parents, consts)),
+                  tuple((p, s, c) for (p, s), (read, c) in verdicts.items() if not read), imports_read, params)
 
 
 # -- a python script's modes -----------------------------------------------------------------------
@@ -3114,6 +3547,23 @@ def names_in(text: str, base: str, tree, dirs: frozenset[str] | set[str], kind: 
     return _NAMED[key]
 
 
+def _places(base: str, candidate: str) -> set[str]:
+    """The paths of the tree a text in `base` may mean by `candidate`: a path written under a
+    variable (`$ROOT/scripts/x.sh`) is read as the token `ROOT/scripts/x.sh`, so every tail of
+    two or more segments is tried too."""
+    parts = candidate.split("/")
+    tails = {"/".join(parts[i:]) for i in range(max(1, len(parts) - 1))} | {candidate}
+    options = {posixpath.normpath(t) for t in tails} | {posixpath.normpath(posixpath.join(base, candidate))}
+    return {p for p in options if not (p.startswith("../") or p in (".", ".."))}
+
+
+def _module_paths(tree, base: str, mod: str) -> list[str]:
+    """The files of the tree a python text in `base` imports as `mod`, as `names_in` finds them."""
+    gitlinks = tree.gitlinks()
+    return sorted(p for p in _places(base, posixpath.join(base, mod + ".py"))
+                  if p in tree.entries and p not in gitlinks)
+
+
 def _names_in(text: str, base: str, tree, dirs: frozenset[str] | set[str], kind: str,
               runs: frozenset[frozenset[str]] | None = None, used: frozenset[str] | None = None,
               whole: bool = False) -> Named:
@@ -3144,12 +3594,7 @@ def _names_in(text: str, base: str, tree, dirs: frozenset[str] | set[str], kind:
     gitlinks = tree.gitlinks()
 
     def places(candidate: str) -> set[str]:
-        # A path written under a variable (`$ROOT/scripts/x.sh`) is read as the token
-        # `ROOT/scripts/x.sh`: every tail of two or more segments is tried too.
-        parts = candidate.split("/")
-        tails = {"/".join(parts[i:]) for i in range(max(1, len(parts) - 1))} | {candidate}
-        options = {posixpath.normpath(t) for t in tails} | {posixpath.normpath(posixpath.join(base, candidate))}
-        return {p for p in options if not (p.startswith("../") or p in (".", ".."))}
+        return _places(base, candidate)
 
     def take(candidate: str, runs: bool) -> None:
         if "*" in candidate or "?" in candidate:
@@ -3212,14 +3657,27 @@ def _names_in(text: str, base: str, tree, dirs: frozenset[str] | set[str], kind:
             if path in tree.entries and path not in gitlinks:
                 before = imported.get(path, frozenset())
                 imported[path] = None if names is None or before is None else before | names
+    pending: list[tuple[frozenset, Named]] = []
     if kind == "python":
-        for candidate, runs in refs.found:
+        unread = {(p, r): c for p, r, c in refs.unread}
+        for candidate, runs in dict.fromkeys(refs.found):
+            if (candidate, runs) not in unread:
+                take(candidate, runs)
+        # What waits for another text's verdict names what it would name read here.
+        kept = (scripts, files, found_dirs, links)
+        for (candidate, runs), conds in unread.items():
+            if not conds:
+                continue
+            scripts, files, found_dirs, links = set(), set(), set(), set()
             take(candidate, runs)
+            if scripts or files or found_dirs or links:
+                pending.append((conds, Named(scripts, files, found_dirs, links, {})))
+        scripts, files, found_dirs, links = kept
     if kind == "code":
         files.clear()
         found_dirs.clear()
         links.clear()
-    return Named(scripts, files, found_dirs, links, imported)
+    return Named(scripts, files, found_dirs, links, imported, tuple(pending))
 
 
 # -- cargo calls ---------------------------------------------------------------------------------
@@ -4396,6 +4854,16 @@ class _Reach:
         #: each library a shell sources and splits: what of it a shell reached, its functions' names
         #: and "" for its top; it is keyed by those (`_key_libraries`)
         self.libraries: dict[str, set[str]] = {}
+        #: what a python text names that waits for another text's verdict (`_note_reads`): (the
+        #: conditions, keyed as `_translated` keys them, or None when it is read; what it names;
+        #: the text; its path; its reading)
+        self.pending: list[tuple[frozenset | None, Named, str, str, tuple[str, str]]] = []
+        #: of each (module path, top-level name), each importer's verdict on it: None, read; else
+        #: the conditions under which that importer reads it
+        self.exports_in: dict[tuple[str, str], list[frozenset | None]] = {}
+        #: of each (module path, function, position or parameter name), the verdict of the
+        #: function on what it is given, as `exports_in` holds one
+        self.params: dict[tuple[str, str, int | str], list[frozenset | None]] = {}
 
 
 class _Space:
@@ -4690,64 +5158,159 @@ def _walk(ctx: Ctx, queue: list[_Reading], r: _Reach) -> None:
             sourced = {p for m in _SOURCES.finditer(body)
                        for p in names_in(m.group(0), base, tree, ctx.dirs, "shell").scripts if not p.endswith(".py")}
         named = names_in(text, base, tree, ctx.dirs, kind, modes, used, whole)
-        for link in named.links:
-            r.links[link] = gitlinks[link]
-        r.named_dirs |= named.dirs
-        r.files |= named.files
-        for path in named.links | named.dirs | named.files:
-            r.named_by.setdefault(path, set()).add(reading)
-        if RUNCI in named.files:
-            r.whole.append(f"{where} reads it")
-        # A module imported whose use is not read may run any of its code, as a script spawned does.
-        for path in sorted(named.scripts | {p for p, n in named.imported.items() if n is None}):
-            if path == RUNCI:
-                # Another lane of it run whole, or the script read by a command of a shell text.
-                r.whole.append(f"a text of {where} names it (another lane run whole, or the script read)")
-                r.runs_runci = True
-                continue
-            if path in sourced:
-                # Read into the shell that sources it, as the functions it reaches (`_read_in_shell`).
-                continue
-            data = tree.read(path) or b""
-            script = data.decode("utf-8", "replace")
-            is_python = path.endswith(".py") or data.startswith(b"#!/usr/bin/env python")
-            sub = "code" if kind == "code" else ("python" if is_python else "shell")
-            # A shell line that runs a python script says which of its modes runs; anything else
-            # (an import, a spawn, a declaration) may run any.
-            mode = call_modes(text, path, py_options(script)) if kind == "shell" and sub == "python" else None
-            key = (path, sub == "code")
-            if key in r.modes_read:
-                before = r.modes_read[key]
-                if before is None or (mode is not None and mode <= before):
-                    continue
-                mode = None if mode is None else before | mode
-            r.modes_read[key] = mode
-            r.scripts[path] = tree.entries[path].oid
-            if sub != "code":
-                r.via.setdefault(path, where)
-            queue.append((script, posixpath.dirname(path), sub, path, mode, None, where, ""))
-        for path, names in sorted(named.imported.items(), key=lambda item: item[0]):
-            # A module the planner's code imports is code too: it names no input either.
-            sub = "code" if kind == "code" else "python"
-            key = (path, sub == "code")
-            if names is None or r.modes_read.get(key, frozenset()) is None:
-                continue
-            before = r.names_read.get(key)
-            if before is not None and names <= before:
-                continue
-            names = names if before is None else before | names
-            r.names_read[key] = names
-            r.scripts[path] = tree.entries[path].oid
-            if sub != "code":
-                r.via.setdefault(path, where)
-            queue.append(((tree.read(path) or b"").decode("utf-8", "replace"), posixpath.dirname(path),
-                          sub, path, None, names, where, ""))
+        _apply_named(ctx, r, named, kind, text, where, reading, sourced, queue)
+        if kind == "python":
+            _note_reads(tree, r, where, base, python_runs_refs(text, modes, used), named, text, reading)
         if kind == "shell":
             _read_in_shell(ctx, r, shell, text, where, sourced, queue)
+        if not queue:
+            # What waits for another text's verdict is decided once every text is read; what it
+            # names then is read in turn, and may hand on more.
+            for named_then, text_then, where_then, reading_then in _resolve_reads(r):
+                _apply_named(ctx, r, named_then, "python", text_then, where_then, reading_then, set(), queue)
     for space in r.spaces.values():
         for text in space.positional:
             _given_calls(ctx, r, space, text)
         space.positional.clear()
+
+
+def _apply_named(ctx: Ctx, r: _Reach, named: Named, kind: str, text: str, where: str, reading: tuple,
+                 sourced: set[str], queue: list[_Reading]) -> None:
+    """Into `r`, what a text read at `where` names: its files, directories and gitlinks, and the
+    scripts it runs and modules it imports, queued to be read in turn."""
+    tree = ctx.tree
+    gitlinks = tree.gitlinks()
+    for link in named.links:
+        r.links[link] = gitlinks[link]
+    r.named_dirs |= named.dirs
+    r.files |= named.files
+    for path in named.links | named.dirs | named.files:
+        r.named_by.setdefault(path, set()).add(reading)
+    if RUNCI in named.files:
+        r.whole.append(f"{where} reads it")
+    # A module imported whose use is not read may run any of its code, as a script spawned does.
+    for path in sorted(named.scripts | {p for p, n in named.imported.items() if n is None}):
+        if path == RUNCI:
+            # Another lane of it run whole, or the script read by a command of a shell text.
+            r.whole.append(f"a text of {where} names it (another lane run whole, or the script read)")
+            r.runs_runci = True
+            continue
+        if path in sourced:
+            # Read into the shell that sources it, as the functions it reaches (`_read_in_shell`).
+            continue
+        data = tree.read(path) or b""
+        script = data.decode("utf-8", "replace")
+        is_python = path.endswith(".py") or data.startswith(b"#!/usr/bin/env python")
+        sub = "code" if kind == "code" else ("python" if is_python else "shell")
+        # A shell line that runs a python script says which of its modes runs; anything else
+        # (an import, a spawn, a declaration) may run any.
+        mode = call_modes(text, path, py_options(script)) if kind == "shell" and sub == "python" else None
+        key = (path, sub == "code")
+        if key in r.modes_read:
+            before = r.modes_read[key]
+            if before is None or (mode is not None and mode <= before):
+                continue
+            mode = None if mode is None else before | mode
+        r.modes_read[key] = mode
+        r.scripts[path] = tree.entries[path].oid
+        if sub != "code":
+            r.via.setdefault(path, where)
+        queue.append((script, posixpath.dirname(path), sub, path, mode, None, where, ""))
+    for path, names in sorted(named.imported.items(), key=lambda item: item[0]):
+        # A module the planner's code imports is code too: it names no input either.
+        sub = "code" if kind == "code" else "python"
+        key = (path, sub == "code")
+        if names is None or r.modes_read.get(key, frozenset()) is None:
+            continue
+        before = r.names_read.get(key)
+        if before is not None and names <= before:
+            continue
+        names = names if before is None else before | names
+        r.names_read[key] = names
+        r.scripts[path] = tree.entries[path].oid
+        if sub != "code":
+            r.via.setdefault(path, where)
+        queue.append(((tree.read(path) or b"").decode("utf-8", "replace"), posixpath.dirname(path),
+                      sub, path, None, names, where, ""))
+
+
+def _translated(tree, where: str, base: str, conds: frozenset) -> frozenset | None:
+    """The conditions of a text at `where` (`Cond`) as the walk keys them: an export by the
+    text's path, a call by the path of each file the module may be (any of which may read it);
+    None, read, where it is no file of the tree (the standard library, a package installed)."""
+    out = set()
+    for cond in conds:
+        if cond[0] == "export":
+            out.add(("export", where, cond[1]))
+            continue
+        _, mod, fn, slot = cond
+        paths = _module_paths(tree, base, mod)
+        if not paths:
+            return None
+        out.update(("call", path, fn, slot) for path in paths)
+    return frozenset(out)
+
+
+def _note_reads(tree, r: _Reach, where: str, base: str, refs: PyRefs | None, named: Named, text: str,
+                reading: tuple) -> None:
+    """The facts of a python text the walk decides its pending paths by (`_resolve_reads`): what it
+    names under conditions, whether it reads the names it uses of the modules it imports, and
+    whether its functions read what they are given."""
+    if refs is None:
+        return
+    for conds, part in named.pending:
+        keyed = _translated(tree, where, base, conds)
+        r.pending.append((keyed, part, text, where, reading))
+    for mod, name, read, conds in refs.imports_read:
+        keyed = None if read else _translated(tree, where, base, conds)
+        for path in _module_paths(tree, base, mod):
+            r.exports_in.setdefault((path, name), []).append(keyed)
+    for fn, pos, name, read, conds in refs.params:
+        keyed = None if read else _translated(tree, where, base, conds)
+        for slot in ([pos] if pos is not None else []) + [name]:
+            r.params.setdefault((where, fn, slot), []).append(keyed)
+
+
+def _resolve_reads(r: _Reach) -> list[tuple[Named, str, str, tuple]]:
+    """The pending paths of `r` that are read, taken out of it: the least fixed point of the
+    conditions every text of the walk gives (`_note_reads`). An export is read where an importer
+    reads the name, or hands it on to what reads it; a value given to a function of another module
+    where that function reads its parameter, or hands it on; a function no text of the walk says
+    anything of (a class, a parameter it does not name) reads what it is given."""
+    read: set = set()
+
+    def holds(alternatives: list | None) -> bool:
+        if alternatives is None:
+            return True
+        return any(keyed is None or keyed & read for keyed in alternatives)
+
+    def facts(cond: tuple) -> list | None:
+        if cond[0] == "export":
+            return r.exports_in.get((cond[1], cond[2]), [])
+        return r.params.get((cond[1], cond[2], cond[3]))
+
+    changed = True
+    while changed:
+        changed = False
+        wanted: set = set()
+        for keyed, *_ in r.pending:
+            wanted |= keyed or set()
+        for alternatives in (*r.exports_in.values(), *r.params.values()):
+            for keyed in alternatives:
+                wanted |= keyed or set()
+        for cond in wanted - read:
+            if holds(facts(cond)):
+                read.add(cond)
+                changed = True
+    out: list[tuple[Named, str, str, tuple]] = []
+    kept = []
+    for keyed, part, text, where, reading in r.pending:
+        if keyed is None or keyed & read:
+            out.append((part, text, where, reading))
+        else:
+            kept.append((keyed, part, text, where, reading))
+    r.pending[:] = kept
+    return out
 
 
 def _read_in_shell(ctx: Ctx, r: _Reach, shell: str, text: str, where: str, sourced: set[str],
@@ -6395,7 +6958,7 @@ FIXTURE: dict[str, str] = {
     RUNCI: _RUNCI_FIXTURE,
     lane_decl.DECL_PATH: _DECL_FIXTURE,
     WORKFLOWS[0]: _CI_FIXTURE,
-    "scripts/lib/gate.py": 'import helper\n\nTABLE = "deploy/table.json"\nprint(TABLE)\n',
+    "scripts/lib/gate.py": 'import helper\n\nTABLE = "deploy/table.json"\nprint(open(TABLE).read())\n',
     # A module imported for a name, with a build no importer reaches: its own computed cargo call
     # runs only when `build` is called.
     "scripts/lib/helper.py": 'import subprocess\nimport sys\n\nX = 1\n\n\ndef build() -> None:\n'
@@ -7627,7 +8190,7 @@ def selftest() -> int:
     # do not; or if a kept output is not read back by its key alone (`stored_output`).
     with Fixture() as fx4, tempfile.TemporaryDirectory() as kept_programs:
         PROGRAMS_STORE = Path(kept_programs)
-        prog = ('import subprocess\n\nNOTES = "docs/notes/a.md"\nprint(NOTES)\n\n'
+        prog = ('import subprocess\n\nNOTES = "docs/notes/a.md"\nprint(open(NOTES).read())\n\n'
                 'subprocess.run(["cargo", "metadata", "--no-deps"], check=True)\n')
         run = ["python3", "scripts/lib/q.py"]
         in_dir = 'import subprocess\n\nsubprocess.run(["cargo", "metadata"], cwd="crates/core/src", check=True)\n'
@@ -8186,6 +8749,41 @@ def selftest() -> int:
            path_vars('D="$ROOT/deploy"\nX=out\nX=docs\nfor Y in a; do :; done\nY=deploy\nexport Z=deploy\n')
            == {"D": ["$ROOT/deploy"], "X": ["docs", "out"]}
            and path_vars('source lib.sh\nD=deploy\n') == {}, path_vars('D="$ROOT/deploy"\nX=out\nX=docs\n'))
+    # A path names what a lane reads only where its value is read: one compared, matched, printed or
+    # handed to a function that prints it names nothing; one opened, or handed to another module's
+    # function that opens it, or a name of another module the code opens, does.
+    fl_runci = _RUNCI_FIXTURE.replace("run_layer C layer_c_app", (
+        "layer_f_flow() {\n    python3 scripts/lib/flow.py || return 1\n}\n"
+        "run_layer Fv layer_f_flow || overall=1\n"
+        "run_layer C layer_c_app"))
+    fl_decl = _DECL_FIXTURE + '\n[[lane]]\nid = "Fv"\nfn = "layer_f_flow"\nclass = "D"\n'
+    fl_ci = _CI_FIXTURE + "      - run: bash scripts/run-ci.sh --layer Fv\n"
+    fl_files = {
+        **FIXTURE, RUNCI: fl_runci, lane_decl.DECL_PATH: fl_decl, WORKFLOWS[0]: fl_ci,
+        "deploy/b.json": "{}\n", "deploy/records/r.txt": "a record\n",
+        "scripts/lib/flow.py": (
+            'import re\nimport recs\nfrom recs import TABLE, load, show\n\n'
+            'RECORDS = "deploy/records"\nPATTERN = re.compile(r"deploy/records/\\w+\\.txt")\n\n\n'
+            'def say(what):\n    print("checking", what)\n\n\n'
+            'def check(path):\n    if path.startswith(RECORDS) or PATTERN.match(path):\n        return True\n'
+            '    say("deploy/records/r.txt")\n    return False\n\n\n'
+            'check("x")\nprint(open("deploy/b.json").read())\nshow("deploy/table.json")\nload("docs/other.md")\n'
+            'if TABLE == "x":\n    print(open(recs.OPENED).read())\n'),
+        "scripts/lib/recs.py": (
+            'TABLE = "docs/notes/a.md"\nOPENED = "tool/src/main.rs"\n\n\n'
+            'def show(p):\n    print(p)\n\n\ndef load(p):\n    return open(p).read()\n'),
+    }
+    with Fixture() as fxf:
+        frev = fxf.commit(fl_files, lane_graph.FIXTURE_LINKS)
+        ffiles = {row[0] for row in record(fxf.root, frev, "Fv", env_reader=reader)["inputs"]["files"]}
+        # Red if a path whose value reaches no read (`_Reads`) is read: a record kept under
+        # deploy/records would move a lane that only compares a path with it.
+        expect("a path compared, matched or printed names nothing the lane reads",
+               not {"deploy/records/r.txt", "deploy/table.json", "docs/notes/a.md"} & ffiles, sorted(ffiles))
+        # Red if a path opened, given to another module's function that opens it, or a name of
+        # another module the code opens is left out (`_resolve_reads`).
+        expect("a path opened, here or by the function of another module it is given, is read",
+               {"deploy/b.json", "docs/other.md", "tool/src/main.rs"} <= ffiles, sorted(ffiles))
     print(f"lane_digest selftest: {cases} cases pass")
     return 0
 
