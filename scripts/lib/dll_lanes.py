@@ -102,7 +102,9 @@ reader gives it, names the kinds of run that owe the unit. Exit 0 answered, 4 th
 for that SHA or the ones after it.
 
 A line is `comparable` only when every DLL lane is judged: `"comparable": false, "because":
-"unjudged N"` otherwise, since a unit not judged is not green and its reds say nothing. With
+"unjudged N"` otherwise, since a unit not judged is not green and its reds say nothing. A commit
+whose tree has no lane declaration has no lane to count: `"because": "<sha12> predates the lane
+declaration (scripts/lib/lanes.toml)"`, with empty `reds` and `unjudged`. With
 `--ask`, such a line asks the dispatcher (`night_dispatch.ask`, applied) for the candidate's runs
 that judge what it has not (`ask_titles`) unless an ask of them newer than its runs waits, and
 says what in `"asked": {"run", "titles", "new"}` (`"refused"` in place of `"run"` when the ask
@@ -370,11 +372,19 @@ def verdict_reader(root: Path, repo: str) -> Callable[[str, str], dict]:
     return read
 
 
+def undeclared(tree, rev: str, decl_path: str) -> str | None:
+    """Why the DLL lanes of `rev` cannot be read, when its tree has no lane declaration at
+    `decl_path`: no DLL lane has a definition there, so its reds count nothing."""
+    if tree.text(decl_path) is None:
+        return f"{rev[:12]} predates the lane declaration ({decl_path})"
+    return None
+
+
 def project(derived: dict, answer: dict) -> dict:
     """The DLL lanes' part of a commit's verdict (`commit_verdict`'s answer), in the contract
     `--reds` prints (module docstring): each unit of ci.yml that runs a DLL lane, red when its
     verdict is `fail`, not judged when it is `unjudged`; a DLL lane no unit of `at` runs is not
-    owed there."""
+    owed there. A commit whose lanes cannot be read (`undeclared`) is not comparable, and says why."""
     lanes = derived["lanes"]
     mine = [u for u in answer.get("units") or [] if u.get("workflow") == WORKFLOW and u.get("lane") in lanes]
     runs = sorted({int(r["id"]) for r in answer.get("runs") or [] if r.get("workflow") == WORKFLOW}, reverse=True)
@@ -384,10 +394,13 @@ def project(derived: dict, answer: dict) -> dict:
                 for u in mine if u["verdict"] == "unjudged"]
     owed = {u["lane"] for u in mine}
     unjudged += [{"lane": lane, "job": "", "why": NOT_OWED} for lane in lanes if lane not in owed]
+    if derived.get("predates"):
+        reds, unjudged = [], []
     # A unit not judged is not green: reds are counted against another commit's only when none is.
+    because = derived.get("predates") or (f"unjudged {len(unjudged)}" if unjudged else "")
     return {"sha": answer["sha"], "at": answer["at"], **({"runs": runs} if len(runs) > 1 else {"run": runs[0] if runs else None}),
             "lanes": lanes, "jobs": sorted({u["job"] for u in mine}), "reds": reds, "unjudged": unjudged,
-            "comparable": not unjudged, **({"because": f"unjudged {len(unjudged)}"} if unjudged else {})}
+            "comparable": not because, **({"because": because} if because else {})}
 
 
 def ask_titles(unjudged: list[dict], push_titles: list[str], titles: list[str]) -> list[str]:
@@ -683,6 +696,7 @@ def derive(root: Path, rev: str) -> dict:
     import lane_verdicts  # noqa: E402
     import pico_windows_package as pwp  # noqa: E402
     import jobs as wz_jobs  # noqa: E402
+    import lane_decl  # noqa: E402
     import wz_config  # noqa: E402
     import yaml  # noqa: E402
 
@@ -713,6 +727,12 @@ def derive(root: Path, rev: str) -> dict:
                                                    pwp.LIB_DEPENDENCY)
     files = set(reached).union(*crates.values())
     took("closure")
+    predates = undeclared(tree, tree.commit, lane_decl.DECL_PATH)
+    if predates is not None:
+        return {"schema": SCHEMA, "spent": spent, "at": tree.commit,
+                "builds": [{"profile": p, "features": f} for p, f in builds], "crates": crates,
+                "reached": reached, "gitlinks": links, "read": [], "lanes": [], "why": {}, "not": {},
+                "units": {}, "predates": predates}
     text = tree.text(WORKFLOW_PATH)
     if text is None:
         raise Refusal(f"the tree of {rev} has no {WORKFLOW_PATH}")
@@ -870,6 +890,34 @@ def selftest() -> int:
                                          "units": [{**unit, "job": "clippy", "lane": "C1"}]})
     expect("a commit whose DLL lanes are all judged is comparable, and says no because",
            judged["comparable"] is True and "because" not in judged, judged)
+
+    # A commit from before the lane declaration: red if its tree is not named as predating it,
+    # its line counts its units' reds against another commit's, it asks for runs that could not
+    # make it comparable, or `--pick` does not say why a pinned commit of it cannot be compared.
+    reason = undeclared(types.SimpleNamespace(text=lambda _path: None), sha, "scripts/lib/lanes.toml")
+    expect("a tree with no lane declaration predates it",
+           reason == f"{sha[:12]} predates the lane declaration (scripts/lib/lanes.toml)", reason)
+    expect("a tree with one does not",
+           undeclared(types.SimpleNamespace(text=lambda _path: 'schema = "wz-lanes/1"\n'), sha, "x") is None)
+    early_answer = {"sha": sha, "at": sha, "runs": [{"id": 10, "workflow": "ci.yml"}],
+                    "units": [{**unit, "job": "clippy", "lane": "C1", "verdict": "fail", "conclusion": "failure"}]}
+    early = project({"lanes": [], "predates": reason}, early_answer)
+    expect("a commit that predates the declaration is not comparable, and says why",
+           early == {"sha": sha, "at": sha, "run": 10, "lanes": [], "jobs": [], "reds": [], "unjudged": [],
+                     "comparable": False, "because": reason}, early)
+    early_asked: list[tuple] = []
+    early_lines = list(reds(Path("."), [sha], None, lambda s_, at: early_answer,
+                            lambda _root, rev, _memo: {"lanes": [], "predates": reason},
+                            lambda *a: early_asked.append(a) or {}, (["CI"], ["CI night", "CI"])))
+    expect("a commit that predates the declaration asks for no run",
+           early_asked == [] and "asked" not in early_lines[0], early_lines)
+    judged_c = project({"lanes": ["C1"]}, {"sha": "c" * 40, "at": "c" * 40, "runs": [],
+                                           "units": [{**unit, "job": "clippy", "lane": "C1"}]})
+    expect("a pinned commit that predates the declaration picks none, and --pick says why",
+           pick([early, judged_c], sha, ["c" * 40])
+           == {"pinned": sha, "pick": None, "because": f"the pinned commit is not comparable: {reason}",
+               "lines": [{"sha": sha, "reds": 0, "unjudged": 0, "comparable": False, "because": reason},
+                         {"sha": "c" * 40, "reds": 0, "unjudged": 0, "comparable": True}]})
 
     # What is asked for a commit not judged: red if a unit owed by the push asks for a night, a
     # lane no unit runs asks for anything, a waiting ask is asked again, or a non-comparable line

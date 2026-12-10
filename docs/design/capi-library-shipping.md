@@ -656,9 +656,13 @@ unpacked tree of the reader's commit, and is refused with no `commit_verdict.py`
   every lane that runs a guarded test read that module's selftest, whose cargo lists build every
   package, so (a) holds for each of them there (146 DLL lanes at such a tree, 76 at one whose
   helper names `python3`). The reader's key of those lanes holds the same over-count.
-- The running reader reads an older tree's data: a definition the reader no longer reads as that
-  tree wrote it (a profile, a declaration field it now requires) refuses the derivation there, with
-  the reason, and is not guessed.
+- The running reader reads an older tree's data. Its lane declaration is read by the rules of the
+  schema word it states (`lane_decl.py`), and a leg table in the shell form of a tree from before
+  the row tables is read as that form, so a pinned commit's lanes, and the reds a pin moves on,
+  are its own. A tree with no lane declaration (before `wz-lanes/1`) has no lane to count: its
+  line is not comparable, and `--pick` says so. Any other definition the reader no longer reads
+  as that tree wrote it (a profile, a dispatch script it cannot part) refuses the derivation
+  there, with the reason, and is not guessed.
 
 ### 8.3 The contract
 
@@ -691,7 +695,9 @@ picker reads:
   `not run`, `in progress`, `no job`, `no run`) and its `owed_by` where the reader gives one. A
   DLL lane no unit of `at` runs is unjudged `not owed`. Not judged is never red.
 - A line is `comparable` only when every DLL lane is judged; otherwise `"comparable": false,
-  "because": "unjudged N"`, and its reds are not counted against another commit's. With `--ask` it
+  "because": "unjudged N"`, and its reds are not counted against another commit's. A commit whose
+  tree has no lane declaration is not comparable either, with empty `reds` and `unjudged` and
+  `"because": "<sha12> predates the lane declaration (scripts/lib/lanes.toml)"`. With `--ask` it
   asks the dispatcher (`night_dispatch.ask`) for the candidate's runs that judge what it has not,
   unless an ask newer than its runs waits, and names the ask in `asked`.
 - `--pick PINNED CANDIDATE...` answers the pin: the first candidate given that is comparable and
