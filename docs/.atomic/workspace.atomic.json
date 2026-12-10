@@ -7285,6 +7285,23 @@
       "carry_forward_bullets": [
         "Two doc comments in wz-runtime-tokio still name the deleted qos_emit_tests; the tokio exit removes that crate (lane tokioexit)."
       ]
+    },
+    "Round 5144": {
+      "decision_summary": "Give each_feature and red_life a memory hold and budget, which main lacked after they landed, and narrow commit_verdict --lane to the asked lane before it reads: only that lane's units are fingerprinted and analysed; tool_memory --measure --sites names the source lines that hold the most.",
+      "changes_bullets": [
+        "fix(tool-memory): hold each_feature and red_life to budgets.",
+        "feat(tool-memory): name the lines a measured tool holds memory at.",
+        "fix(commit-verdict): read only the asked lanes' units."
+      ],
+      "verification_bullets": [
+        "Agent: commit_verdict selftest 44, tool_memory 59, each_feature and red_life selftests rc 0 (maxrss 21 and 43 MB); the lane filter test is red without the narrowing. Hosted CI judges after landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "lane_digest keeps its analysis cache in the parent; its budget and commit_verdict's stay 12288 MB until the cache is dropped per analysis (lane toolmem)."
+      ]
     }
   },
   "inventory_entries": {
