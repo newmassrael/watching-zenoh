@@ -340,10 +340,8 @@ impl SampleMarshal {
         }
     }
 
-    /// A marshal viewing nothing yet: what a reply's holder writes before its lent parts reach their
-    /// final address, where [`Self::write_over`] writes it over them. No accessor may read it
-    /// before. A kept sample needs none: its marshal is written once, over its parts in place.
-    #[cfg(any(test, feature = "query"))]
+    /// A marshal viewing nothing, for the tests of its views' claims. No accessor may read it.
+    #[cfg(test)]
     pub(crate) fn unbound() -> Self {
         Self {
             _pico_keyexpr: [0u8; PICO_SAMPLE_PAYLOAD_OFFSET],
@@ -358,7 +356,7 @@ impl SampleMarshal {
 
     /// Write at `at` the marshal over `parts`, which lie where they will be read from now on: the
     /// parts' own source identity, when they keep one, is pointed at where it lies, and every view
-    /// of parts that are kept is written here, at the marshal's final address. Whatever lay at
+    /// of the kept parts is written here, at the marshal's final address. Whatever lay at
     /// `at` is written over, not dropped: a marshal holds nothing to let go of.
     ///
     /// # Safety
@@ -371,10 +369,8 @@ impl SampleMarshal {
         }
         // SAFETY: the caller's: `at` takes a marshal, and the parts outlive it.
         unsafe { at.write(Self::viewing(core::ptr::from_ref(&parts.sample), true)) };
-        if parts.is_kept() {
-            // SAFETY: the marshal written above.
-            unsafe { (*at).bind_views() };
-        }
+        // SAFETY: the marshal written above.
+        unsafe { (*at).bind_views() };
     }
 
     /// Write every view, so that the accessors only read from here on.
@@ -540,51 +536,23 @@ impl SampleMarshal {
     }
 }
 
-/// The parts of a sample a marshal views when they are not the session's: a reply's, read off its
-/// view for one callback ([`Self::lent`]), or a sample's kept past its callback, copied
-/// ([`Self::kept`]).
+/// The parts of a sample kept past its callback, copied ([`Self::write_kept`]): a kept sample's
+/// and a kept reply's, which a marshal views where they lie.
 pub(crate) struct SampleParts {
     sample: SampleRef<'static>,
     /// A kept sample's source identity, which `sample` reads once bound
-    /// ([`SampleMarshal::write_over`]); none for lent parts, whose sample reads their lender's.
+    /// ([`SampleMarshal::write_over`]); none for a sample that carried none.
     source_info: Option<wz_session_core::sample::SourceInfo>,
     /// The one block a kept sample's key, payload, attachment, schema and timestamp id were copied
-    /// into, which its sample reads; none for lent parts.
-    block: Option<Block>,
+    /// into, which its sample reads. Held, never read: its drop lets the block go.
+    _block: Block,
     /// A kept sample's share of the receive buffer its payload lies in, read there and not copied
-    /// into `block`; none for lent parts and for a payload that was copied. Held, never read: its
-    /// drop lets the buffer go.
+    /// into `block`; none for a payload that was copied. Held, never read: its drop lets the
+    /// buffer go.
     _payload: Option<Block>,
 }
 
 impl SampleParts {
-    /// The parts `sample` reads, lent for one callback.
-    ///
-    /// # Safety
-    /// The parts are let go before the borrows `sample` holds end.
-    #[cfg(feature = "query")]
-    pub(crate) unsafe fn lent(sample: SampleRef<'_>) -> Self {
-        // Read as the same sample of the erased lifetime, which the caller's contract stands for.
-        let sample = core::mem::ManuallyDrop::new(sample);
-        Self {
-            sample: core::ptr::read(core::ptr::from_ref(&sample).cast::<SampleRef<'static>>()),
-            source_info: None,
-            block: None,
-            _payload: None,
-        }
-    }
-
-    /// Whether these are a kept sample's own.
-    fn is_kept(&self) -> bool {
-        self.block.is_some()
-    }
-
-    /// The node at the far end of the link the sample came over, when its engine named one.
-    #[cfg(all(feature = "link-peer", feature = "query"))]
-    pub(crate) fn link_peer(&self) -> Option<wz_session_core::session_zid::SessionZid> {
-        self.sample.link_peer
-    }
-
     /// [`Self::write_kept`] as a value, for the tests.
     #[cfg(test)]
     pub(crate) fn kept(marshal: &SampleMarshal) -> Result<Self, NoRoom> {
@@ -673,7 +641,7 @@ impl SampleParts {
             parts_at.write(Self {
                 sample: kept,
                 source_info: sample.source_info.cloned(),
-                block: Some(block),
+                _block: block,
                 _payload: shared,
             });
         }
@@ -6311,7 +6279,7 @@ mod tests {
         assert_eq!(id.as_ptr(), schema.wrapping_add(b"utf8".len()));
         assert_eq!((time, id), (3, &zid[..]));
         assert_ne!(id.as_ptr(), zid.as_ptr(), "the id is the copy's own");
-        assert_eq!(kept.block.as_ref().map(Block::holders), Some(1));
+        assert_eq!(kept._block.holders(), 1);
     }
 
     /// A sample whose payload lies in a session's counted receive buffer is kept by a share of
@@ -6926,16 +6894,16 @@ mod tests {
             .cast::<KeptSample>();
         // SAFETY: the places the clones filled, live until they are let go of below.
         unsafe {
-            let holders = |kept: *mut KeptSample| (*kept).parts.block.as_ref().map(Block::holders);
-            assert_eq!(holders(first), Some(1), "the parts alone hold it");
+            let holders = |kept: *mut KeptSample| (*kept).parts._block.holders();
+            assert_eq!(holders(first), 1, "the parts alone hold it");
             let loaned = (*first).marshal.as_loaned();
             let _ = (z_sample_attachment(loaned), z_sample_encoding(loaned));
-            assert_eq!(holders(first), Some(1), "its views take no share");
+            assert_eq!(holders(first), 1, "its views take no share");
             let second = clone_sample_marshal(loaned)
                 .expect("a second copy")
                 .cast::<KeptSample>();
-            assert_eq!(holders(first), Some(1), "a clone takes no share of it");
-            assert_eq!(holders(second), Some(1), "a clone holds a block of its own");
+            assert_eq!(holders(first), 1, "a clone takes no share of it");
+            assert_eq!(holders(second), 1, "a clone holds a block of its own");
             free_sample_marshal(first.cast::<c_void>());
             assert_eq!(
                 bytes_at(z_sample_payload((*second).marshal.as_loaned())),
