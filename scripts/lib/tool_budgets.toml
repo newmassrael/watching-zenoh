@@ -178,9 +178,12 @@ where = "local"
 mem_mb = 128
 where = "local"
 
+# Measured 2026-12-11 (bx, --check of its three cases at ee2f9f15db): 1476 MB committed with
+# the release builds it runs, 3033 MB at the run's peak with their page cache. It builds two
+# libraries a case, so it runs where the other gates that build do.
 [tool."capacity_text_gate.py"]
-mem_mb = 768
-where = "local"
+mem_mb = 3072
+where = "bx"
 
 [tool."capacity_text_gate.py --selftest"]
 mem_mb = 128
