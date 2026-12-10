@@ -45,7 +45,8 @@ answers by `REV`'s definition, with no import of its own beside it.
    the step that runs the lane.
 
 `--lanes` prints one JSON line: {"schema", "at", "builds": [{"profile", "features"}], "crates":
-{name: [file, ...]}, "reached": [file, ...], "gitlinks": {path: commit}, "lanes": [lane, ...],
+{name: [file, ...]}, "reached": [file, ...], "gitlinks": {path: commit}, "read": [every lane of ci.yml],
+"lanes": [lane, ...],
 "why": {lane: {"files": count, "example": path} or {"opaque": true}}, "units": {lane: [[job, step],
 ...]}, "titles": [run name, ...]}. `job` and `step` are the workflow's names, a matrix value
 written `${{ ... }}` where the plan writes it.
@@ -545,6 +546,7 @@ def derive(root: Path, rev: str) -> dict:
         "crates": crates,
         "reached": reached,
         "gitlinks": links,
+        "read": sorted(steps),
         "lanes": lanes,
         "why": why,
         "units": {lane: steps[lane] for lane in lanes},
@@ -568,10 +570,12 @@ def check(root: Path) -> int:
     for line in findings:
         print(f"dll-lanes: {line}", file=sys.stderr)
     opaque = sorted(lane for lane, why in derivation["why"].items() if why.get("opaque"))
+    others = sorted(set(derivation["read"]) - set(derivation["lanes"]))
     print(f"dll-lanes: {'FAIL' if findings else 'ok'} -- at {derivation['at'][:12]}, "
           f"{len(derivation['builds'])} build(s), {len(derivation['crates'])} crate(s), "
           f"{sum(map(len, derivation['crates'].values()))} file(s) and {len(derivation['reached'])} reached; "
-          f"{len(derivation['lanes'])} DLL lane(s), {len(opaque)} of them opaque: {' '.join(derivation['lanes'])}")
+          f"{len(derivation['lanes'])} of {len(derivation['read'])} lane(s) of ci.yml are the DLL's, "
+          f"{len(opaque)} of them opaque ({' '.join(opaque)}); not the DLL's: {' '.join(others) or 'none'}")
     return 1 if findings else 0
 
 
