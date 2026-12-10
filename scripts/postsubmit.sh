@@ -335,7 +335,7 @@ keep_rows() {
         git checkout -q -- "${kept[@]}"
         return 1
     fi
-    bash scripts/land.sh
+    bash scripts/land.sh --commit "$(git rev-parse HEAD)"
 }
 
 close_rc=0
