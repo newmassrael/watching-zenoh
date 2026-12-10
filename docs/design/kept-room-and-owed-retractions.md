@@ -1,79 +1,73 @@
-# The send lock's keep: room reserved, retractions owed
+# The send lock's writes: what each face was told, and what it is owed
 
 Where the faces share the session's send lock (`wz_send_lock`, the pico preset's threads with
-listen or group and without `face-send-places`), an operation decides under its take and keeps
-each change it tells a face in one bounded keep (`engine/kept.rs`, `KeptChanges`): sixteen
-changes and four keys of text. The changes are written once the take is let go of, with nothing
-of the session held while a link's room is waited for. This note is what the session does when
-that keep has no room.
+listen or group and without `face-send-places`), every write to a link is made under that lock,
+and a write that waited for a link's room there would hold every other operation of the session
+behind it. This note is how a change of the declarations reaches each face without any take of
+the session waiting for a link's room.
 
-## 1. A declaration reserves its room before it decides
+## 1. The tables keep what each face was told
 
-A declaration (an entity of any kind, a write filter, a key the program declares, a matching
-listener, a redeclaration of one entity) reserves the most one operation keeps
-(`OPERATION_CHANGES`, `OPERATION_TEXT`) under its take, before it changes anything of the
-session (`Declarations::reserve_behind_owed`, `Legs::reserve`). No other operation keeps a
-change while the take holds the keep, so the room is the operation's from the check to the
-write: there is no gap in which another thread takes it. Refused, nothing is declared and the
-caller reads an explicit error (`Declined::ExceedsCapacity`, `RedeclareRefusal::NoRoom`); the
-peers are told nothing. A decision that keeps more than it reserved is a fault of the decision,
-found in a debug build (`KeptChanges::charge`).
+Beside each row of the session's tables (key expressions, entities, write filters) the tables
+keep the faces the row was told to, tagged by the row's generation so a slot taken again starts
+told to none (`wz-session-core`, `session_tables/told.rs`, `ToldRows`). Beside them, a store
+of the retractions owed (`OWED_RETRACTIONS`, sixteen in the cooperative engine), each with the
+faces it is owed to, and a mark of the faces that may be owed something. Every other form keeps
+none of it (`Untold`, zero bytes) and tells each change as it is made.
 
-A liveliness subscriber with history asks its Interest after it was handed the tokens the session
-knows, outside the take, as zenoh-pico does. Its declaration reserves the ask's room with its own
-and pledges it to the ask (`Keeping::pledge`), which no other reservation can take until the ask
-redeems it: the two are made or refused as one operation, and no declaration stands whose
-Interest then finds no room.
+What a face is owed is read off this state, not kept as copies of messages: a declaration that
+stands and was not told to the face, and a retraction owed to it. One reading gives the order
+(`SessionTables::next_owed`): the retractions first, in the order the rows went, then the
+declarations in the tables' order. So a key declared again after a retraction is told under its
+new id after the old id's retraction, and an entity's retraction goes before that of the key
+expression its going let go of.
 
-## 2. A retraction is made locally at once; only its wire message is owed
+## 2. A change marks; one writer writes
 
-A retraction cannot be refused. Most undeclarations come from a drop (a C handle's drop, a Rust
-`Drop`), which has no caller to answer and has already let go of the callback's context; an
-entity left declared would call a callback whose context is gone. So the local effect happens
-now, whatever the keep holds: the row leaves every lookup, its callback is let go of and the calls
-in flight are waited for. What the keep has no room for is the message the peers are told, and
-that is owed.
+A decision changes the rows and marks what it changed: a declaration marks every face as maybe
+owed it; a row that goes is owed, as a debt, to the faces it was told to and to no other
+(`SessionTables::owe_retraction`). A declaration retracted before any face was told it is owed
+to none: no face is sent a retraction of an id it never held. A redeclaration owes every face the
+row again (`tell_again`).
 
-The debt is the row's own state, one per row, so what is owed is bounded by the tables and never
-grows a store of its own. A key expression declaration let go of by its last holder with no room
-for its retraction stays in its table as `KeyexprStage::RetractionOwed` (`wz-session-core`,
-`SessionTables::owe_keyexpr_retraction`): its id stays taken, its row keeps its place in the
-table, so a new declaration may find the table full meanwhile, and the replay still counts it, so
-a face that joins in between is told it and then its retraction, never a retraction of a
-declaration it was not told. The session's close ends every debt, as it ends what the peers hold.
+One writer writes a face what it is owed (`wz-session-control`, `owed.rs`, `write_owed`;
+`Replays::tell_owed` in the engine), one change at a time, each asking the face's link for room
+once and waiting for none (`TriedSend`, `RoomAsk::Tries`). A change the link has no room for
+stays owed. The writer runs:
 
-## 3. Owed retractions go first, and are paid when room is made
+- under an operation's take, before it decides and after: a face still owed something stands
+  behind it, so a message of the operation's own (a put, a get's request) is not sent ahead of
+  a declaration it may name; that message is written after what the face is owed, waiting for
+  room as the message itself would;
+- in the face's read, once its link has room: a face left owing is marked
+  (`DirectFace::told_owed`), its read made due, and it waits for its link's room as well as
+  its input;
+- in a send made after the take (a put's or a get's pass over the faces), before its own message
+  to a face that is marked;
+- in a turn of a replay: a link that comes up holds nothing (`forget_told`) and is owed every
+  declaration that stands, at the replay's pace.
 
-What the peers are told stays in the order the session decided it:
+A refusal by a link excludes its face where a refusal excludes (`declaration-refusal-excludes`)
+and ends a paced turn as a refused turn does; a client's one link refusing a declaration the
+operation fails whole fails it whole.
 
-- Every operation of this form keeps the retractions owed first, in the table's order, each once
-  room is reserved for it (`Declarations::repay_retractions`). A declaration reserves its own
-  room only behind them: where they cannot all be kept, it is refused.
-- The writer of the changes that held the room pays the rest as soon as it has written them
-  (`Session::repay_owed`), whatever operation comes next or none. Room in the keep is freed only
-  by those writes, and the send lock orders each write against each debt, so a debt is never left
-  for an operation that may never come.
+## 3. A retraction past the store ends the link it is owed to
 
-A declaration of a key whose retraction is owed would hold the row again with nothing to tell
-(`declare_keyexpr_on` takes a `RetractionOwed` row as it takes a `Retired` one). Through the
-engine it is refused instead: its reservation stands behind the debt, so while the debt has no
-room neither has it, and once the debt is paid the key is declared anew. The peer is told the
-key went and, if the program asks again later, that it came back: the order the session decided.
+A retraction cannot be refused: most undeclarations come from a drop, which has no caller to
+answer and has already let go of the callback's context. So its local effect is made at once,
+whatever the store holds. Where the store has no room for its debt, the debt is not kept and the
+faces it was owed to are lost (`take_lost`): their links are ended, and each comes up again told
+nothing, its peer holding what a new link's peer holds and told what stands by its replay. This
+adds no policy of its own: it is the path a lost link already takes. A client's session holds
+one link, so it ends with it.
 
-## 4. Stage 1 and stage 2
+No declaration is refused for want of room, and no change is answered as written and then
+dropped unseen.
 
-Stage 1 owes the retraction of a key the program lets go of. An entity's and a write filter's
-retraction still decide with no reservation: where the keep has no room their face leaves the view
-and its link is ended (`Replays::exclude_refused_now`), the local effect made at once all the
-same. The test `an_entitys_retraction_with_no_room_in_the_keep_leaves_its_face_for_now` names
-that path. Stage 2 gives the entity and filter rows the same owed state: the row leaves every
-lookup and its callback goes, its id is not handed out again until the debt is paid, the replay
-counts the row and does not tell it, so paying it sends no retraction a face was never told, and
-that test turns into the owed retraction's.
+## 4. One body
 
-## 5. One body
-
-The send lock's decision is one out-of-line body for every operation
-(`Session::planned_kept_once`, `planned_kept_body`, `planned_now`), each caller's generic
-wrapper only moving its answer out of a `&mut dyn FnMut`: the reservation, the repayment and the
-write are not copied into each declaring door.
+The take of an operation is one out-of-line body for every operation (`Session::planned_told`,
+`tell_owed_before`, `tell_owed_after`); the writer is one out-of-line body for the operation,
+the read, the send after a take and the replay's turn alike (`Replays::tell_owed`); a face's
+tell, through an operation's legs or through a link lent to the writer, is one body
+(`tell_face_by`).

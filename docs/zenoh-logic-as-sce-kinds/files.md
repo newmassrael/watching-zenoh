@@ -206,7 +206,6 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/engine/atomic.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/cache_ring.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/column.rs` | S7 | |
-| `crates/wz-capi-coop/src/engine/copied.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/decl_watch.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/deliveries.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/direct.rs` | S7 | |
@@ -221,7 +220,6 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/engine/gossip/held.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/group.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/hold.rs` | S7 | |
-| `crates/wz-capi-coop/src/engine/kept.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/ingress.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/leader_seat.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/lease_task.rs` | S7 | |
@@ -1087,6 +1085,8 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-control/src/change/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-session-control/src/lib.rs` | S7 | |
 | `crates/wz-session-control/src/message.rs` | S7 | |
+| `crates/wz-session-control/src/owed.rs` | S7 | |
+| `crates/wz-session-control/src/owed/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-session-core/src/accept_cookie.rs` | S1 | |
 | `crates/wz-session-core/src/accept_state.rs` | S1 | |
 | `crates/wz-session-core/src/action_trace.rs` | S3 | |
@@ -1423,6 +1423,8 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/session_state.rs` | S2 | |
 | `crates/wz-session-core/src/session_tables.rs` | S2 | |
 | `crates/wz-session-core/src/session_tables/tests.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-session-core/src/session_tables/told.rs` | S7 | |
+| `crates/wz-session-core/src/session_tables/told/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-session-core/src/session_timeouts.rs` | S1 | |
 | `crates/wz-session-core/src/session_timers.rs` | S1 | |
 | `crates/wz-session-core/src/session_zid.rs` | S10 | |
