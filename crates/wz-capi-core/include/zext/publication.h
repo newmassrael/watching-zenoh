@@ -545,7 +545,8 @@ zext_publisher_get_settings(const z_loaned_publisher_t *publisher,
  * argument; Z_EINVAL for a short struct, a value the enum does not name, or
  * a destination admitting the session's own subscribers on a publisher
  * declared for one node; ZEXT_ERR_UNSUPPORTED for a stated bit, a reserved
- * byte or a byte past the struct this library does not have. */
+ * byte or a byte past the struct this library does not have, and for such a
+ * destination in a build that delivers to none of the session's own. */
 ZEXT_API z_result_t ZEXT_CALL
 zext_publisher_set_settings(const z_loaned_publisher_t *publisher,
                             const zext_publisher_settings_t *settings);
