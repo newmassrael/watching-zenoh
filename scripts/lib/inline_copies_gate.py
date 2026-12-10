@@ -85,6 +85,9 @@ least `threshold.bytes`. Each case of the table holds a row per family over the 
   row is committed with it.
 - A family over its row, in copies or in bytes, fails; a hot family's row is raised only in the
   commit that says why the hot path needs the copies.
+- A family whose code wz does not write (generated, vendored) is outlined where it is written, so
+  `waits` names the item outside the tree that will do it: its failure names that owner and
+  still fails, and its row is not raised for the wait.
 - A reading under its row prints the tighter row to commit; a row whose family reads under the
   threshold, or no copy, is printed as a row that can go.
 - A case whose rows are null is unfilled and fails with the rows this run reads; `--measure` prints
@@ -137,7 +140,7 @@ from pico_host_ceiling import DEBT_ID, DEBT_PLACEHOLDER  # noqa: E402  (the shap
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 TABLE = ROOT / "deploy" / "inline_copies.json"
 SCHEMA = 1
-TABLE_KEYS = frozenset(("about", "schema", "threshold", "debt", "hot", "cases"))
+TABLE_KEYS = frozenset(("about", "schema", "threshold", "debt", "hot", "waits", "cases"))
 COUNT_KEYS = frozenset(("copies", "bytes"))
 MEASURE = "python3 scripts/lib/inline_copies_gate.py --measure"
 REMEDY = "outline it: one body, or name it hot with the reason"
@@ -354,7 +357,22 @@ def table_findings(table: object, case_ids: Iterable[str]) -> list[str]:
     else:
         out += [f"{where}: the hot family {name!r} states no reason" for name, reason in hot.items()
                 if not name or not isinstance(reason, str) or not reason.strip()]
+    waits = table.get("waits")
     cases = table.get("cases")
+    rowed = ({name for rows in cases.values() if isinstance(rows, dict) for name in rows}
+             if isinstance(cases, dict) else set())
+    if not isinstance(waits, dict):
+        out.append(f"{where}: waits is no object of family names to the item each waits on")
+    else:
+        for name, reason in waits.items():
+            if not name or not isinstance(reason, str) or not reason.strip():
+                out.append(f"{where}: the waiting family {name!r} names no item it waits on")
+            elif isinstance(hot, dict) and name in hot:
+                out.append(f"{where}: {name!r} is named hot and waiting: it is kept in line or "
+                           f"outlined, not both")
+            elif name not in rowed:
+                out.append(f"{where}: the waiting family {name!r} has no row in any case: the "
+                           f"wait can go")
     known = set(case_ids)
     if not isinstance(cases, dict) or not cases:
         out.append(f"{where}: cases is no object of the cases whose copies it holds")
@@ -423,6 +441,7 @@ def grade(case_id: str, families: Mapping[str, Family], rows: Mapping[str, objec
     `table_findings`, and `call` is the library's call (`call_bytes`)."""
     threshold = table["threshold"]
     hot = table["hot"]
+    waits = table["waits"]
     read = {f.name: {"copies": f.copies, "bytes": f.bytes}
             for f in sorted(families.values(), key=lambda f: (-f.bytes, f.name))
             if over(f, threshold, call)}
@@ -443,8 +462,13 @@ def grade(case_id: str, families: Mapping[str, Family], rows: Mapping[str, objec
                                 f"({threshold['copies']} copies and {threshold['bytes']} B) "
                                 f"with no row: {REMEDY}")
         elif now["copies"] > row["copies"] or now["bytes"] > row["bytes"]:
-            remedy = (f"it is hot ({hot[name]}), and its row is raised only in the commit that "
-                      f"says why the hot path needs the copies" if name in hot else REMEDY)
+            if name in hot:
+                remedy = (f"it is hot ({hot[name]}), and its row is raised only in the commit "
+                          f"that says why the hot path needs the copies")
+            elif name in waits:
+                remedy = f"it is outlined where it is written, and waits on {waits[name]}"
+            else:
+                remedy = REMEDY
             findings.append(f"{case_id}: {said}, over its row ({row['copies']} copies, "
                             f"{row['bytes']} B): {remedy}")
         elif now != row:
@@ -931,7 +955,8 @@ def cmd_selftest() -> int:
 
     x86 = CALL_SEQUENCE[EM_X86_64]
     threshold = {"copies": 4, "bytes": 600}
-    table = {"threshold": threshold, "hot": {"wz_x::Hot::get": "the put reads it"}}
+    table = {"threshold": threshold, "hot": {"wz_x::Hot::get": "the put reads it"},
+             "waits": {"wz_x::Made::kind": "the generator's item 9"}}
     families = {name: Family(name, copies, size, size // copies, copies)
                 for name, copies, size in (("wz_x::New::look", 5, 900),
                                            ("wz_x::Kept::find", 6, 700),
@@ -998,12 +1023,20 @@ def cmd_selftest() -> int:
            elf_machine(bytes(head)) == EM_X86_64 and elf_machine(bytes(big)) == EM_ARM
            and elf_machine(b"MZ" + bytes(62)) is None and elf_machine(bytes(head[:10])) is None
            and CALL_SEQUENCE[EM_X86_64] == 8)
+    made = Family("wz_x::Made::kind", 9, 856, 95, 2)
+    waiting, _, _ = grade("c", {made.name: made},
+                          {made.name: {"copies": 9, "bytes": 838}}, table, x86)
+    expect("a waiting family over its row still fails, naming the item it waits on",
+           waiting == ["c: wz_x::Made::kind: 9 inline copies, 856 B outside its own body, over its "
+                       "row (9 copies, 838 B): it is outlined where it is written, and waits on "
+                       "the generator's item 9"])
     expect("a hot name no family of the reading has is named, and one a family has is not",
            hot_unread(["wz_x::Hot::get", "wz_x::Renamed::get"], families)
            == ["wz_x::Renamed::get"])
 
     good = {"about": "x", "schema": SCHEMA, "threshold": {"copies": 4, "bytes": 600},
             "debt": "debt-pico-host-size-ceiling", "hot": {"wz_x::Hot::get": "the put"},
+            "waits": {"wz_x::f": "the generator's item 9"},
             "cases": {"p": None, "q": {"wz_x::f": {"copies": 4, "bytes": 600}}}}
     expect("a table of the right shape has no finding",
            table_findings(good, ["p", "q"]) == [])
@@ -1016,7 +1049,11 @@ def cmd_selftest() -> int:
               ({**good, "cases": {"p": {"wz_x::f": {"copies": 4}}}}, "must state exactly"),
               ({**good, "cases": {"p": {"wz_x::f::{closure#0}": {"copies": 4, "bytes": 600}}}},
                "is a closure"),
-              ({**good, "cases": {"p": []}}, "are no object")]
+              ({**good, "cases": {"p": []}}, "are no object"),
+              ({**good, "waits": {"wz_x::f": " "}}, "names no item it waits on"),
+              ({**good, "waits": {"wz_x::Hot::get": "x"}}, "named hot and waiting"),
+              ({**good, "waits": {"wz_x::g": "x"}}, "has no row in any case"),
+              ({**good, "waits": []}, "waits is no object")]
     expect("a table of the wrong shape names what is wrong",
            all(any(said in finding for finding in table_findings(t, ["p", "q"]))
                for t, said in broken)
