@@ -3486,6 +3486,47 @@ mod put_options_tests {
         }
     }
 
+    /// A publisher's put spends its options' moved attachment on every path, as a session's does
+    /// (`a_refused_put_spends_its_payload_and_its_attachment`) and pico's drops it whatever the
+    /// write answered: refused for no publisher, and refused for no payload. Turned red by a
+    /// publisher's write that refuses before it takes what its options moved in.
+    #[test]
+    fn a_refused_publisher_put_spends_its_attachment() {
+        use super::{z_publisher_put, z_publisher_put_options_default, z_publisher_put_options_t};
+        use crate::abi::{z_moved_bytes_t, z_owned_bytes_t};
+        use crate::result::{Z_ERR_NULL, Z_OK};
+        let moved = |bytes: &[u8]| {
+            let mut owned = z_owned_bytes_t::null_value();
+            // SAFETY: `owned` is writable and `bytes` readable for its length.
+            let copied = unsafe {
+                crate::bytes::z_bytes_copy_from_buf(&mut owned, bytes.as_ptr(), bytes.len())
+            };
+            assert_eq!(copied, Z_OK);
+            z_moved_bytes_t { _this: owned }
+        };
+        // SAFETY: each pointer handed over is null or points at a live value of its type, which
+        // outlives the call.
+        unsafe {
+            let mut options = core::mem::MaybeUninit::<z_publisher_put_options_t>::uninit();
+            z_publisher_put_options_default(options.as_mut_ptr());
+            let mut options = options.assume_init();
+
+            let mut payload = moved(b"payload");
+            let mut attachment = moved(b"attachment");
+            options.attachment = &mut attachment;
+            let rc = z_publisher_put(core::ptr::null(), &mut payload, &options);
+            assert_eq!(rc, Z_ERR_NULL, "no publisher");
+            assert!(payload._this.handle.is_null(), "the payload is spent");
+            assert!(attachment._this.handle.is_null(), "the attachment is spent");
+
+            let mut attachment = moved(b"attachment");
+            options.attachment = &mut attachment;
+            let rc = z_publisher_put(core::ptr::null(), core::ptr::null_mut(), &options);
+            assert_eq!(rc, Z_ERR_NULL, "no payload");
+            assert!(attachment._this.handle.is_null(), "the attachment is spent");
+        }
+    }
+
     /// A put reads the payload it is moved where it lies: a borrow of a delivered sample's payload
     /// is read in the bytes its marshal holds and not copied, a payload of the caller's own is
     /// taken out of its place, a null one is none, and each leaves the caller's slot spent.
