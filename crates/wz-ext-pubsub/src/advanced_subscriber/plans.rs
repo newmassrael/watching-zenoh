@@ -21,7 +21,8 @@ use super::HashSet;
 #[cfg(feature = "advanced-recovery")]
 use crate::prelude::*;
 #[cfg(feature = "advanced-recovery")]
-use crate::sync::{CalledGuard, Mutex};
+use crate::sync::Mutex;
+use wz_host_sync::CalledGuard;
 #[cfg(feature = "advanced-recovery")]
 use wz_session_core::byte_run::RunRef;
 #[cfg(feature = "advanced-recovery")]

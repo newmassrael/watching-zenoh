@@ -8,4 +8,4 @@
 //! plain subscriber's receive, so each take is `Mutex::lock_called`, a call of the host lock's one
 //! body.
 
-pub(crate) use wz_host_sync::{CalledGuard, Mutex};
+pub(crate) use wz_host_sync::Mutex;

@@ -41,9 +41,10 @@ use crate::advanced_cache::Overflow;
 #[cfg(feature = "advanced-recovery")]
 use crate::advanced_contract::AdvancedContract;
 use crate::prelude::*;
-use crate::sync::{CalledGuard, Mutex};
+use crate::sync::Mutex;
 #[cfg(feature = "advanced-recovery")]
 pub use wz_capi_port::column::{Job, JobOut};
+use wz_host_sync::CalledGuard;
 #[cfg(feature = "advanced-recovery")]
 use wz_session_core::cache_chunk::CacheTable;
 #[cfg(feature = "advanced-recovery")]
