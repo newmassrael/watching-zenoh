@@ -681,6 +681,7 @@ mod between_sessions {
     }
 
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn a_put_reaches_a_subscriber_as_one_sample_per_piece_in_order() {
         let _program = crate::programs::admit();
         let world = World::new();

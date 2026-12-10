@@ -1704,6 +1704,7 @@ mod tests {
     /// the moment the caller stored it — this holds the pointer across a
     /// second call before reading through it.
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn hello_lends_a_locator_array_that_outlives_the_call() {
         let state = OwnedHello::new(
             z_id_t::from_wire(&[0xAB, 0xCD]),
@@ -1738,12 +1739,14 @@ mod tests {
     }
 
     /// The locators of a Hello of `count` of them.
+    #[cfg(feature = "link-tcp")]
     fn locators(count: usize) -> Vec<String> {
         (0..count).map(|k| format!("tcp/10.0.0.{k}:7447")).collect()
     }
 
     /// A table that recorded one Hello of `count` locators from a peer whose id is all `7`s, as
     /// the cooperative engine's window records it.
+    #[cfg(feature = "link-tcp")]
     fn recorded(count: usize) -> Box<HelloTable> {
         let locators = locators(count);
         // [S_MID_HELLO | L][version][cbyte: peer, a zid of 16 bytes][zid][n]([len][locator])*
@@ -1783,6 +1786,7 @@ mod tests {
     /// API's. Turned red by a delivery that copies the locators or lends a view short of the
     /// Hello's count.
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn a_recorded_hello_lends_the_tables_bytes() {
         for count in [
             caps::SCOUT_HELLO_LOCATORS.min(2),
@@ -1814,6 +1818,7 @@ mod tests {
     /// the order it carried them, and the clone of a delivered hello owns copies that outlive the
     /// table. Turned red by a delivery that drops the Hello or lends past its views.
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn a_long_recorded_hello_lends_its_first_locators_and_a_clone_outlives_the_table() {
         for count in [
             caps::SCOUT_HELLO_LOCATORS.min(2),
@@ -1848,6 +1853,7 @@ mod tests {
     ///
     /// # Safety
     /// `cloned` is a live owned hello.
+    #[cfg(feature = "link-tcp")]
     unsafe fn assert_the_clone_holds(cloned: &mut z_owned_hello_t, count: usize) {
         let locators = zp_hello_locators(z_hello_loan(cloned));
         assert_eq!(z_string_array_len(locators), count, "{count} locators");
@@ -2165,6 +2171,7 @@ mod tests {
     /// A kept hello is a slot of the process pools, reads as the hello it was cloned from, and its
     /// locators are views of its own text, so it outlives the hello it copied.
     #[test]
+    #[cfg(feature = "link-udp")]
     fn a_kept_hello_lies_in_the_pools_and_owns_its_locators() {
         let count = caps::SCOUT_HELLO_LOCATORS.min(2);
         let locators: Vec<String> = (0..count).map(|k| format!("udp/10.0.0.{k}:7447")).collect();
@@ -2222,6 +2229,7 @@ mod tests {
     /// Without the write of the views' tail, or of the text's, the place's `0xAA` stays there and
     /// reds the comparison.
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn a_kept_hello_writes_its_count_and_empties_the_rest() {
         let count = caps::SCOUT_HELLO_LOCATORS.saturating_sub(1).clamp(1, 2);
         let locators: Vec<String> = (0..count).map(|k| format!("tcp/h{k}:1")).collect();
@@ -2281,6 +2289,7 @@ mod tests {
     /// A hello with more locators than a kept hello holds, or longer ones together, is refused
     /// as no memory, and the destination is left null.
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn a_hello_a_kept_hello_cannot_hold_is_refused() {
         let many: Vec<String> = (0..=caps::SCOUT_HELLO_LOCATORS)
             .map(|k| format!("tcp/10.0.0.{k}:7447"))

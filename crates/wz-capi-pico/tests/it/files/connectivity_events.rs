@@ -216,6 +216,7 @@ unsafe fn open_c_listener(world: &World, streams: &Arc<Streams>) -> Node {
 ///
 /// # Safety
 /// The returned session must be closed by the caller.
+#[cfg(feature = "link-tcp")]
 unsafe fn open_peer(world: &World, streams: &Arc<Streams>) -> Node {
     streams.open_dialling(world, &mut config())
 }
@@ -314,6 +315,7 @@ unsafe fn list_transports(session: &z_owned_session_t, sink: &'static Sink) -> i
 /// A peer arrives, is listed, and leaves; the listeners and the two listings
 /// say what pico's do, in pico's order.
 #[test]
+#[cfg(feature = "link-tcp")]
 fn a_peer_arriving_and_leaving_is_reported_the_way_pico_reports_it() {
     let _program = crate::programs::admit();
     let world = World::new();

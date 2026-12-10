@@ -95,13 +95,18 @@ const DOORS: Search = Search {
 };
 
 /// The locators the sessions name. Synthetic: no socket is opened for any.
+#[cfg(feature = "link-tcp")]
 const LISTEN: &str = "tcp/192.0.2.100:7447";
+#[cfg(feature = "link-tcp")]
 const ACCEPTED_REMOTE: &str = "tcp/192.0.2.200:41000";
+#[cfg(feature = "link-udp")]
 const DATAGRAM_LISTEN: &str = "udp/192.0.2.100:7447";
+#[cfg(feature = "link-udp")]
 const DATAGRAM_REMOTE: &str = "udp/192.0.2.200:41000";
 const GROUP: &str = "udp/239.1.2.3:7447#iface=lan7";
 
 /// The address each member of a group sends from, which the other is told with each datagram.
+#[cfg(feature = "link-udp")]
 fn member_source(side: Side) -> &'static CStr {
     match side {
         Side::Listening => c"udp/192.0.2.1:7447",
@@ -243,6 +248,8 @@ unsafe fn ctx<'a>(context: *mut c_void) -> &'a SideCtx {
     &*(context as *const SideCtx)
 }
 
+#[cfg(feature = "link-udp")]
+#[cfg(feature = "link-tcp")]
 unsafe extern "C" fn on_open(
     context: *mut c_void,
     link: zext_link_t,
@@ -318,6 +325,7 @@ unsafe fn accept_and_pair(pipe: &Arc<Pipe>, link: u64, remote: &str, datagram: b
     true
 }
 
+#[cfg(feature = "link-udp")]
 unsafe extern "C" fn on_send(
     context: *mut c_void,
     link: zext_link_t,
@@ -438,6 +446,8 @@ unsafe extern "C" fn on_drop(context: *mut c_void) {
 }
 
 /// A transport of `side` over the pipe, owned at a stable address.
+#[cfg(feature = "link-udp")]
+#[cfg(feature = "link-tcp")]
 fn make_transport(pipe: &Arc<Pipe>, side: Side) -> *mut zext_owned_transport_t {
     let context = Box::into_raw(Box::new(SideCtx {
         pipe: Arc::clone(pipe),
@@ -691,6 +701,8 @@ unsafe fn converge(session: &z_owned_session_t, key: &CStr, heard: &Heard, probe
 }
 
 #[test]
+#[cfg(feature = "link-udp")]
+#[cfg(feature = "link-tcp")]
 fn two_sessions_joined_by_the_programs_transport_carry_a_put_a_sequence_and_a_query() {
     let _program = crate::programs::admit();
     model::check_with(SESSIONS, || {
@@ -950,6 +962,8 @@ fn two_sessions_joined_by_the_programs_transport_carry_a_put_a_sequence_and_a_qu
 }
 
 #[test]
+#[cfg(feature = "link-udp")]
+#[cfg(feature = "link-tcp")]
 fn an_open_over_the_transport_refuses_what_it_does_not_carry_by_name() {
     let _program = crate::programs::admit();
     model::check_with(DOORS, || {
@@ -1005,6 +1019,8 @@ fn an_open_over_the_transport_refuses_what_it_does_not_carry_by_name() {
 }
 
 #[test]
+#[cfg(feature = "link-udp")]
+#[cfg(feature = "link-tcp")]
 fn a_dial_the_program_refuses_fails_the_open_and_leaves_no_link() {
     let _program = crate::programs::admit();
     model::check_with(DOORS, || {
@@ -1031,6 +1047,8 @@ fn a_dial_the_program_refuses_fails_the_open_and_leaves_no_link() {
 /// through it: the drop waits for that thread, whose event is refused by name, and a loan taken
 /// after the drop is null rather than the freed slot.
 #[test]
+#[cfg(feature = "link-udp")]
+#[cfg(feature = "link-tcp")]
 fn a_transport_the_program_drops_waits_for_the_events_its_threads_still_tell() {
     let _program = crate::programs::admit();
     model::check_with(DOORS, || {
@@ -1069,6 +1087,8 @@ fn a_transport_the_program_drops_waits_for_the_events_its_threads_still_tell() {
 /// it tells the other end of a close: the drop takes the transport out at once, so a call that
 /// starts meanwhile finds none, and waits for the call inside to end before it frees anything.
 #[test]
+#[cfg(feature = "link-udp")]
+#[cfg(feature = "link-tcp")]
 fn a_transport_drop_waits_for_the_call_still_inside_it() {
     let _program = crate::programs::admit();
     model::check_with(DOORS, || {
@@ -1143,6 +1163,8 @@ fn a_transport_drop_waits_for_the_call_still_inside_it() {
 }
 
 #[test]
+#[cfg(feature = "link-udp")]
+#[cfg(feature = "link-tcp")]
 fn the_programs_calls_are_refused_by_name() {
     let _program = crate::programs::admit();
     model::check_with(DOORS, || {
@@ -1391,6 +1413,8 @@ unsafe fn put_and_get(listener: &z_owned_session_t, dialler: &z_owned_session_t)
 /// A client session opens over the program's transport and carries a put and a get, on the
 /// engine the build has: the test of a cooperative-engine build as much as of a tokio one.
 #[test]
+#[cfg(feature = "link-udp")]
+#[cfg(feature = "link-tcp")]
 fn a_client_session_opens_over_the_programs_transport_on_the_builds_engine() {
     let _program = crate::programs::admit();
     model::check_with(SESSIONS, || {
@@ -1470,6 +1494,8 @@ unsafe fn timed_get(session: &z_owned_session_t, key: &CStr) -> Duration {
 /// asking thread wait for the session turn after turn, and each get then takes hundreds of
 /// milliseconds of that clock.
 #[test]
+#[cfg(feature = "link-udp")]
+#[cfg(feature = "link-tcp")]
 fn a_get_between_two_open_sessions_over_the_programs_transport_ends_at_once() {
     let _program = crate::programs::admit();
     model::check_with(SESSIONS, || {
@@ -1510,6 +1536,8 @@ fn a_get_between_two_open_sessions_over_the_programs_transport_ends_at_once() {
 /// dialling session's source on it, and each datagram crosses the pipe whole with its source.
 /// Both engines carry it: the tokio engine with its udp link, the cooperative one in every build.
 #[test]
+#[cfg(feature = "link-udp")]
+#[cfg(feature = "link-tcp")]
 fn a_datagram_pair_carries_a_put_and_a_get() {
     let _program = crate::programs::admit();
     model::check_with(SESSIONS, || {
@@ -1542,6 +1570,8 @@ fn a_datagram_pair_carries_a_put_and_a_get() {
 /// group. Closing a session leaves the group, which its program hears as the link's close.
 #[cfg(feature = "multicast-transport")]
 #[test]
+#[cfg(feature = "link-udp")]
+#[cfg(feature = "link-tcp")]
 fn a_two_member_group_carries_a_put_and_a_get() {
     let _program = crate::programs::admit();
     model::check_with(SESSIONS, || {
@@ -1626,6 +1656,8 @@ const ADMITTED_PEER: ([u8; 16], &CStr) = ([0xa5; 16], c"udp/192.0.2.4:7447");
 /// rather than zenoh-pico's CMake default.
 #[cfg(feature = "multicast-transport")]
 #[test]
+#[cfg(feature = "link-udp")]
+#[cfg(feature = "link-tcp")]
 fn a_group_member_admits_a_pico_join_of_its_batch_and_refuses_one_of_another() {
     let _program = crate::programs::admit();
     model::check_with(SESSIONS, || {
@@ -1681,6 +1713,8 @@ fn a_group_member_admits_a_pico_join_of_its_batch_and_refuses_one_of_another() {
 /// release's), or a Join that keeps the opening's batch whatever the config states.
 #[cfg(all(feature = "multicast-transport", feature = "config-limits"))]
 #[test]
+#[cfg(feature = "link-udp")]
+#[cfg(feature = "link-tcp")]
 fn a_session_stated_at_the_groups_batch_up_to_the_capacity_joins_that_group() {
     let _program = crate::programs::admit();
     model::check_with(SESSIONS, || {
@@ -1832,6 +1866,7 @@ mod living {
     /// The listener on `transport`, answering a peer's Interest. The cooperative engine answers
     /// one only under the session's `interest-answer` policy, which upstream leaves off; a build
     /// without the policy doors states it in its environment (`WZ_POLICY_INTEREST_ANSWER=on`).
+    #[cfg(feature = "link-tcp")]
     unsafe fn open_answering(transport: *mut zext_owned_transport_t) -> z_owned_session_t {
         let mut cfg = config_over(Z_CONFIG_LISTEN_KEY, LISTEN, transport);
         #[cfg(all(feature = "config-policy", feature = "interest-answer"))]
@@ -1854,6 +1889,8 @@ mod living {
     }
 
     #[test]
+    #[cfg(feature = "link-udp")]
+    #[cfg(feature = "link-tcp")]
     fn a_peers_liveliness_interest_is_answered_with_the_listeners_token() {
         let _program = crate::programs::admit();
         model::check_with(SESSIONS, || {
@@ -1994,6 +2031,8 @@ mod link_cause {
     /// came is told no cause. Turned red by a cause the session does not keep to its link's end,
     /// or a door that reads anything but the event.
     #[test]
+    #[cfg(feature = "link-udp")]
+    #[cfg(feature = "link-tcp")]
     fn each_end_of_a_failed_stream_is_told_why_it_went() {
         let _program = crate::programs::admit();
         model::check_with(SESSIONS, || {
@@ -2004,6 +2043,8 @@ mod link_cause {
     /// The same for a datagram pair, which ends by the same rule as a stream. Turned red by a
     /// datagram link that waits for its lease when the program ended it.
     #[test]
+    #[cfg(feature = "link-udp")]
+    #[cfg(feature = "link-tcp")]
     fn each_end_of_a_failed_datagram_link_is_told_why_it_went() {
         let _program = crate::programs::admit();
         model::check_with(SESSIONS, || {
@@ -2012,6 +2053,8 @@ mod link_cause {
     }
 
     /// The caller holds its program's permit.
+    #[cfg(feature = "link-udp")]
+    #[cfg(feature = "link-tcp")]
     fn each_end_is_told_why_it_went(locator: &str) {
         let pipe = Arc::new(Pipe::default());
         let listening = make_transport(&pipe, Side::Listening);
@@ -2130,6 +2173,8 @@ mod time_base {
     /// never reaches: the open then never returns, and the test fails at the bound with the
     /// dialling thread left waiting.
     #[test]
+    #[cfg(feature = "link-udp")]
+    #[cfg(feature = "link-tcp")]
     fn a_dial_the_program_reports_up_later_opens_while_its_time_stands_still() {
         let _program = crate::programs::admit();
         model::check_with(SESSIONS, || {

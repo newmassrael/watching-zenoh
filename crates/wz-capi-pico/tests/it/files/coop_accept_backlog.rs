@@ -161,6 +161,7 @@ unsafe fn listed(session: &Session, enumerate: Enumerate) -> usize {
 }
 
 #[test]
+#[cfg(feature = "link-tcp")]
 fn peers_that_dial_a_listener_of_one_handshake_at_once_all_open() {
     let _program = crate::programs::admit();
     let port = free_port();
@@ -344,6 +345,7 @@ mod churn {
     /// so the churned sessions did reach it. Turned red by a listener that closes a connection it
     /// cannot take yet, or that leaves its port held after a handshake ends.
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn stable_and_churned_sessions_dialling_a_listener_of_one_handshake_all_open() {
         let _program = crate::programs::admit();
         let port = free_port();

@@ -70,23 +70,27 @@ use wz_capi_pico::{
 use wz_host_test_support::free_port;
 
 /// A session that listens and has no peer: what it delivers, it delivers to itself.
+#[cfg(feature = "link-tcp")]
 unsafe fn open_alone() -> z_owned_session_t {
     open_listening(free_port())
 }
 
 /// [`open_alone`], its `local-subscriber` and `local-queryable` policies at `state`.
 #[cfg(feature = "config-policy")]
+#[cfg(feature = "link-tcp")]
 unsafe fn open_alone_with(state: &std::ffi::CStr) -> z_owned_session_t {
     open_listening_with(free_port(), state)
 }
 
 /// A session that listens on `port`, under the policies of its own delivery.
+#[cfg(feature = "link-tcp")]
 unsafe fn open_listening(port: u16) -> z_owned_session_t {
     open_listening_with(port, c"on")
 }
 
 /// [`open_listening`], its `local-subscriber` and `local-queryable` policies at `state` where
 /// the build has the policy doors.
+#[cfg(feature = "link-tcp")]
 unsafe fn open_listening_with(port: u16, state: &std::ffi::CStr) -> z_owned_session_t {
     let endpoint = CString::new(format!("tcp/127.0.0.1:{port}")).unwrap();
     let mut cfg = listening_config(&endpoint, state);
@@ -313,6 +317,7 @@ unsafe fn put_with(
 }
 
 #[test]
+#[cfg(feature = "link-tcp")]
 fn a_sessions_own_put_reaches_its_own_subscriber_inside_the_call() {
     let _program = crate::programs::admit();
     unsafe {
@@ -343,6 +348,7 @@ fn a_sessions_own_put_reaches_its_own_subscriber_inside_the_call() {
 /// session's policy says.
 #[cfg(feature = "config-policy")]
 #[test]
+#[cfg(feature = "link-tcp")]
 fn a_session_whose_policies_are_off_delivers_nothing_to_itself() {
     let _program = crate::programs::admit();
     unsafe {
@@ -374,6 +380,7 @@ fn a_session_whose_policies_are_off_delivers_nothing_to_itself() {
 
 #[cfg(feature = "locality-options-sub")]
 #[test]
+#[cfg(feature = "link-tcp")]
 fn the_localities_filter_both_ways() {
     let _program = crate::programs::admit();
     unsafe {
@@ -452,6 +459,7 @@ unsafe fn matching(publisher: &z_owned_publisher_t) -> bool {
 
 #[cfg(feature = "locality-options-sub")]
 #[test]
+#[cfg(feature = "link-tcp")]
 fn a_publishers_matching_counts_the_sessions_own_subscriber_where_its_destination_does() {
     let _program = crate::programs::admit();
     unsafe {
@@ -659,6 +667,7 @@ unsafe fn get(session: &z_owned_session_t, keyexpr: &std::ffi::CStr, replied: &'
 }
 
 #[test]
+#[cfg(feature = "link-tcp")]
 fn a_sessions_own_get_reaches_its_own_queryable_inside_the_call() {
     let _program = crate::programs::admit();
     unsafe {
@@ -737,6 +746,7 @@ unsafe fn declare_background_answering(
 /// with a handle, and the session's close lets the queryable's closure go once. Turned red by a
 /// background declaration the session's own delivery does not see.
 #[test]
+#[cfg(feature = "link-tcp")]
 fn a_sessions_own_get_reaches_its_own_background_queryable_inside_the_call() {
     let _program = crate::programs::admit();
     unsafe {

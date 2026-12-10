@@ -1076,6 +1076,7 @@ mod tests {
     /// for whatever object asks.
     #[cfg(all(feature = "peer", feature = "advanced"))]
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn an_object_larger_or_stricter_than_its_kinds_place_is_lent_none() {
         use crate::session::{
             engine_held, listening_on_loopback, session_handle, z_session_drop, z_session_loan,
@@ -1117,6 +1118,7 @@ mod tests {
     /// a pool the sessions share, which a session at its limit spends for the other.
     #[cfg(all(feature = "peer", feature = "advanced"))]
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn a_session_lends_its_entities_places_and_spends_none_of_anothers() {
         use crate::session::{
             engine_held, listening_on_loopback, session_handle, z_session_drop, z_session_loan,
@@ -1200,6 +1202,7 @@ mod tests {
     /// release that gives the place back under a closure still counted in it, or never.
     #[cfg(all(feature = "peer", feature = "advanced"))]
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn an_entitys_place_goes_back_with_the_last_of_its_owner_and_closures() {
         use crate::session::{
             engine_held, listening_on_loopback, session_handle, z_session_drop, z_session_loan,
@@ -1264,6 +1267,7 @@ mod tests {
     /// place back. Turned red by a release that gives the place back under a keep.
     #[cfg(all(feature = "peer", feature = "advanced"))]
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn a_kept_place_outlives_its_owner() {
         use crate::session::{
             engine_held, listening_on_loopback, session_handle, z_session_drop, z_session_loan,
@@ -1309,6 +1313,7 @@ mod tests {
     /// through `retire_lent` for a part with an end), or one that ends it under a keep.
     #[cfg(all(feature = "peer", feature = "advanced"))]
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn what_a_place_keeps_is_ended_once_as_the_place_goes_back() {
         use crate::session::{
             engine_held, listening_on_loopback, session_handle, z_session_drop, z_session_loan,
@@ -1384,6 +1389,7 @@ mod tests {
     /// session (`retire_lent` or `give_back_lent` reading the lender at the wrong place).
     #[cfg(all(feature = "peer", feature = "advanced"))]
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn a_counted_place_goes_back_with_the_last_of_its_owner_and_holds() {
         use crate::session::{
             engine_held, listening_on_loopback, session_handle, z_session_drop, z_session_loan,
@@ -1630,6 +1636,7 @@ mod tests {
     /// or by a fill or a release that does not find the lender the take wrote.
     #[cfg(all(feature = "peer", feature = "advanced"))]
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn a_refused_fill_gives_the_lent_place_back_to_its_session() {
         use crate::session::{
             engine_held, listening_on_loopback, session_handle, z_session_drop, z_session_loan,

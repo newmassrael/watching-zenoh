@@ -30,6 +30,7 @@ use wz_capi_pico::{
 use wz_host_test_support::free_port;
 
 /// A peer that listens on a port of its own and dials nobody.
+#[cfg(feature = "link-tcp")]
 unsafe fn open_listening() -> z_owned_session_t {
     let mut cfg: z_owned_config_t = std::mem::zeroed();
     assert_eq!(z_config_default(&mut cfg), Z_OK);
@@ -93,6 +94,7 @@ unsafe fn declare_publisher(
 /// refused by its write filter with the generic error. The CONTROL is the same publisher declared
 /// while the session is open.
 #[test]
+#[cfg(feature = "link-tcp")]
 fn a_publisher_on_a_declared_key_of_a_closed_session_is_refused_by_its_filter() {
     let _program = crate::programs::admit();
     // SAFETY: every handle is made here and let go of once.

@@ -141,6 +141,7 @@ unsafe fn config() -> z_owned_config_t {
 
 /// A session of `world` that dials the listener of `streams`, its link up: a put from a session
 /// with no link up is refused.
+#[cfg(feature = "link-tcp")]
 unsafe fn dial(world: &World, streams: &Arc<Streams>) -> Node {
     let session = streams.open_dialling(world, &mut config());
     world.until("the dialler's link to come up", || {
@@ -177,6 +178,7 @@ struct Peer {
 }
 
 impl Peer {
+    #[cfg(feature = "link-tcp")]
     unsafe fn dial(world: &World, streams: &Arc<Streams>) -> Self {
         Self::on(dial(world, streams))
     }
@@ -395,6 +397,7 @@ fn replays(got: &[Got]) -> Vec<u64> {
 }
 
 #[test]
+#[cfg(feature = "link-tcp")]
 fn a_late_subscriber_is_answered_each_publishers_ring_and_then_its_live_frames() {
     let _program = crate::programs::admit();
     let policy = SessionPolicy::from_build();
@@ -501,6 +504,7 @@ fn a_late_subscriber_is_answered_each_publishers_ring_and_then_its_live_frames()
 /// declaration to have arrived. The declaration watch tells what the link already holds, so the
 /// publisher is asked all the same.
 #[test]
+#[cfg(feature = "link-tcp")]
 fn a_subscriber_made_after_its_publisher_appeared_still_asks_it() {
     let _program = crate::programs::admit();
     let world = World::new();
@@ -531,6 +535,7 @@ fn a_subscriber_made_after_its_publisher_appeared_still_asks_it() {
 }
 
 #[test]
+#[cfg(feature = "link-tcp")]
 fn an_empty_cache_answers_the_final_alone_and_the_round_goes_live() {
     let _program = crate::programs::admit();
     let world = World::new();
@@ -555,6 +560,7 @@ fn an_empty_cache_answers_the_final_alone_and_the_round_goes_live() {
 }
 
 #[test]
+#[cfg(feature = "link-tcp")]
 fn the_publisher_doors_refuse_by_name() {
     let _program = crate::programs::admit();
     let world = World::new();

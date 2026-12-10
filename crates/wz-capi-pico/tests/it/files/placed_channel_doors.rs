@@ -139,6 +139,7 @@ unsafe fn config() -> z_owned_config_t {
 }
 
 /// A listening session of `world` and a session that dialled it, each with its link up.
+#[cfg(feature = "link-tcp")]
 unsafe fn two_sessions(world: &World, streams: &Arc<Streams>) -> (Node, Node) {
     let listener = streams.open_listening(world, &mut config());
     let dialer = streams.open_dialling(world, &mut config());
@@ -291,6 +292,7 @@ unsafe fn ask(
 /// Two sessions, the listener's queryable on `KEY` a query channel its program answers with
 /// `replies` at each turn, and `asking` run with the dialler once a get of it is answered. The
 /// queryable's drop closes the query channel, which the program's next receive answers.
+#[cfg(feature = "link-tcp")]
 unsafe fn with_a_placed_queryable(
     replies: &'static [&'static CStr],
     asking: impl FnOnce(&World, &Answering, &z_owned_session_t, &mut Storage),
@@ -363,6 +365,7 @@ unsafe fn with_a_placed_queryable(
 /// in order, and then the close the get's end makes. Turned red by a reply channel that loses a
 /// reply, a get end that does not close it, or a query channel whose kept query cannot answer.
 #[test]
+#[cfg(feature = "link-tcp")]
 fn a_get_through_placed_channels_receives_every_reply_then_the_close() {
     let _program = crate::programs::admit();
     // SAFETY: every pointer is a live local or a boxed storage that outlives its channel.
@@ -381,6 +384,7 @@ fn a_get_through_placed_channels_receives_every_reply_then_the_close() {
 /// refuses the two after it, counted. Turned red by a full channel that waits, evicts, or
 /// refuses unseen.
 #[test]
+#[cfg(feature = "link-tcp")]
 fn a_full_reply_channel_refuses_what_it_cannot_hold() {
     let _program = crate::programs::admit();
     // SAFETY: every pointer is a live local or a boxed storage that outlives its channel.
@@ -414,6 +418,7 @@ unsafe fn put(session: &z_owned_session_t, text: &CStr) {
 /// holds the newest two and counts the three it dropped; the subscriber's drop closes it. Turned
 /// red by a ring that refuses the newest, or a subscriber drop that leaves the receive waiting.
 #[test]
+#[cfg(feature = "link-tcp")]
 fn a_subscriber_through_a_placed_ring_keeps_the_newest() {
     let _program = crate::programs::admit();
     // SAFETY: every pointer is a live local or the boxed storage, which outlives the channel.

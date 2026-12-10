@@ -384,6 +384,7 @@ unsafe fn close(mut session: z_owned_session_t) {
 #[cfg(target_os = "linux")]
 #[test]
 #[ignore = "a measurement of a listening session's resident pages; run with --ignored --nocapture"]
+#[cfg(feature = "link-tcp")]
 fn a_listening_sessions_resident_pages_measured() {
     if let Ok(endpoint) = std::env::var(CLIENT_OF) {
         be_a_client(&endpoint);

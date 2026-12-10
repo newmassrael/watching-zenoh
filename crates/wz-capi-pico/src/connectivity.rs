@@ -1168,12 +1168,14 @@ mod cause_tests {
         seen.kept.push(kept);
     }
 
+    #[cfg(feature = "link-tcp")]
     unsafe extern "C" fn on_pico_event(event: *mut z_loaned_link_event_t, context: *mut c_void) {
         let seen = &mut *context.cast::<Seen>();
         seen.kinds.push(z_link_event_kind(event));
         assert_eq!((*event).link.src.as_bytes(), b"tcp/192.0.2.1:7447");
     }
 
+    #[cfg(feature = "link-tcp")]
     fn link_event(kind: z_sample_kind_t) -> z_loaned_link_event_t {
         z_loaned_link_event_t {
             kind,
@@ -1212,6 +1214,7 @@ mod cause_tests {
     /// drop releases them and leaves it null. Turned red by a cause the delivery does not lend, a
     /// clone that shares the lent event's texts, or a drop that leaves the handle set.
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn a_listener_of_wzs_door_is_lent_the_cause_beside_picos_event() {
         let reset = LinkCause::new(LinkCauseKind::Reset, 104);
         let mut seen = delivered(
@@ -1256,6 +1259,7 @@ mod cause_tests {
     /// pico's listener is handed pico's event as it is, whatever the cause. Turned red by a
     /// delivery that lends wz's event to a listener of pico's door.
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn a_listener_of_picos_door_is_handed_picos_event() {
         let seen = delivered(
             EventShape::Pico,
@@ -1274,6 +1278,7 @@ mod cause_tests {
     /// NULL, a clone that leaves a refused destination as it was, or a cause read past a short
     /// struct.
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn the_doors_refuse_null_and_a_short_cause() {
         let mut seen = delivered(
             EventShape::WithCause,
@@ -1327,6 +1332,7 @@ mod cause_tests {
     /// program (the test binary aborts), or one that answers the refusal and leaves `dst` as the
     /// caller wrote it.
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn a_full_heap_refuses_an_events_clone_and_leaves_dst_null() {
         let mut seen = delivered(
             EventShape::WithCause,
@@ -3416,6 +3422,7 @@ mod told_tests {
     /// link's assertion; one that writes into the row's bound alone cuts the long name and reds
     /// the pipe's.
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn a_links_ends_are_written_where_they_are_handed_out() {
         let local = core::net::SocketAddr::from(([10, 0, 0, 2], 40000));
         let peer = core::net::SocketAddr::from(([10, 0, 0, 1], 7447));
@@ -3455,6 +3462,7 @@ mod told_tests {
     /// compares the peer alone.
     #[cfg(feature = "link-facts")]
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn a_rows_link_is_its_peer_and_both_ends_and_a_full_heap_is_told() {
         let (unicast, texts) = row(3, "tcp/127.0.0.1:7447");
         let held = HeldLink(link_of_row(&unicast, &texts).expect("the test's heap"));
@@ -3505,6 +3513,8 @@ mod told_tests {
     /// member's assertion; one that writes a group's text for a row of no group reds the unicast
     /// link's.
     #[test]
+    #[cfg(feature = "link-tcp")]
+    #[cfg(feature = "link-udp")]
     fn a_members_link_starts_at_its_groups_text() {
         let joined = "udp/224.0.0.224:7447#iface=lo";
         let (member, texts) = member_of(joined);
@@ -3525,6 +3535,8 @@ mod told_tests {
     /// and, past the bound, again at its length. Turned red by a group's text cut at the bound, or
     /// by a writer whose second pass writes other bytes than its first.
     #[test]
+    #[cfg(feature = "link-tcp")]
+    #[cfg(feature = "link-udp")]
     fn a_groups_text_past_the_bound_is_written_whole() {
         let iface = "i".repeat(wz_session_core::caps::MAX_LOCATOR_LEN);
         let joined = format!("udp/224.0.0.224:7447#iface={iface}");
@@ -3548,6 +3560,7 @@ mod told_tests {
     /// aborts the test binary; a link event made of a link whose ends were refused reds the
     /// `is_none` assertion.
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn a_full_heap_refuses_a_links_texts_as_a_value() {
         let past = "p".repeat(wz_session_core::caps::MAX_LOCATOR_LEN + 1);
         assert!(refused(|| ConnText::written(|out| out.push_str("tcp/a"))).is_err());
@@ -3576,6 +3589,7 @@ mod told_tests {
     /// binary; one that answers the refusal but leaves the copy as the bitwise copy made it reds
     /// the null check, the copy holding the source's zid and texts.
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn a_full_heap_refuses_a_links_clone_and_leaves_the_copy_null() {
         let (told, texts) = row(3, "tcp/127.0.0.1:7447");
         let mut original = z_owned_link_t {
@@ -3672,6 +3686,7 @@ mod told_tests {
     /// written. Turned red by an accessor that answers a fact without `link-accessors`.
     #[cfg(not(feature = "link-accessors"))]
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn the_preset_answers_the_link_accessors_as_picos_stubs() {
         for (told, texts) in [
             row(3, "tcp/127.0.0.1:7447"),
@@ -3705,6 +3720,7 @@ mod told_tests {
     /// (its group the null string, a reliability written), or by a group read from another text.
     #[cfg(feature = "link-accessors")]
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn a_members_link_names_its_group_and_no_nic_or_reliability() {
         let (member, texts) = member_of("udp/224.0.0.224:7447#iface=lo");
         let held = reached_link(&member, &texts);
@@ -3730,6 +3746,7 @@ mod told_tests {
     /// a reach read from other words than it was written to, or by a reliability not written.
     #[cfg(feature = "link-accessors")]
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn a_unicast_link_states_its_reliability_and_a_clone_keeps_its_reach() {
         let (mut unicast, texts) = row(3, "tcp/127.0.0.1:7447");
         unicast.kind = Some(wz_session_core::link::LinkKind::Tcp);
@@ -3799,6 +3816,7 @@ mod told_tests {
 
     /// The row of a member at `192.0.2.9:7447` of the group joined by `joined`, with the texts it
     /// names: the group's endpoint.
+    #[cfg(feature = "link-tcp")]
     fn member_of(joined: &str) -> (FaceLinkRow, LinkTexts) {
         let (mut member, _) = row(2, "");
         let (_, group, texts) = LinkTexts::written("", "", Some(joined));
@@ -3811,6 +3829,7 @@ mod told_tests {
     }
 
     /// The row of a peer whose zid starts with `n`'s bytes, from `src`, with the texts it names.
+    #[cfg(feature = "link-tcp")]
     fn row(n: usize, src: &str) -> (FaceLinkRow, LinkTexts) {
         let mut zid = [0u8; 16];
         zid[..8].copy_from_slice(&u64::try_from(n).expect("a small n").to_le_bytes());
@@ -3959,6 +3978,7 @@ mod session_row_tests {
     /// listener. Turned red, in a debug build, by a close that lets a listener go under the
     /// session's lock, and by one that leaves a row held.
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn closing_a_session_lets_its_listeners_go_with_no_lock_held() {
         static DROPS: AtomicUsize = AtomicUsize::new(0);
 
@@ -4015,6 +4035,7 @@ mod session_row_tests {
     /// lock, and by a handle whose undeclare leaves its row held (the background declare then
     /// finds no row).
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn dropping_a_session_lets_its_listeners_go_with_no_lock_held() {
         static DROPS: AtomicUsize = AtomicUsize::new(0);
         let mut session = listening_on_loopback();
@@ -4047,6 +4068,7 @@ mod session_row_tests {
     /// with `_Z_ERR_SYSTEM_OUT_OF_MEMORY`, nothing declared and its context released. Turned red
     /// by a declare that holds a listener past the session's limit, or keeps a refused closure.
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn a_listener_past_the_sessions_limit_is_refused_and_released() {
         static DROPS: AtomicUsize = AtomicUsize::new(0);
         let mut session = listening_on_loopback();
@@ -4092,6 +4114,7 @@ mod session_row_tests {
     /// the hub and frees. Turned red by a link listener's block whose drop releases nothing (its
     /// type's facts naming no release), or by an undeclare that leaves its row held.
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn a_link_listeners_undeclare_frees_its_row() {
         unsafe extern "C" fn on_link_event(_: *mut z_loaned_link_event_t, _: *mut c_void) {}
         let mut session = listening_on_loopback();

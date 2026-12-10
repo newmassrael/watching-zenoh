@@ -746,6 +746,7 @@ mod entries {
         /// the storage past them, which reads as the copy's place held it and not as the source's.
         /// Turned red by a copy of the whole table.
         #[test]
+        #[cfg(feature = "link-tcp")]
         fn a_copy_writes_only_what_its_source_holds() {
             let mut source = place_filled(0xA5);
             let from = source.as_mut_ptr();
@@ -1342,6 +1343,7 @@ mod tests {
     /// the one value. Turned red by an insert that leaves the old value lent, or keeps it beside
     /// the new one.
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn an_insert_of_a_held_key_replaces_its_value_and_the_door_lends_the_new_one() {
         let mut config = Config::new();
         assert_eq!(config.insert(Z_CONFIG_LISTEN_KEY, "tcp/0.0.0.0:7447"), Z_OK);
@@ -1363,6 +1365,8 @@ mod tests {
     /// value lent before a later insert of the key stays where it was. Turned red by an insert of
     /// the connect key that replaces the value it held.
     #[test]
+    #[cfg(feature = "link-tcp")]
+    #[cfg(feature = "link-udp")]
     fn every_endpoint_inserted_to_connect_to_is_kept_the_last_first() {
         let mut config = Config::new();
         assert_eq!(
@@ -1406,6 +1410,7 @@ mod tests {
     /// A copy of a config holds every endpoint its source states to connect to, in the same
     /// order. Turned red by a copy that keeps one row of a key.
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn a_clone_holds_every_endpoint_to_connect_to() {
         let mut config = Config::new();
         assert_eq!(
@@ -1442,6 +1447,7 @@ mod tests {
     /// values alone (`ConfigEntries::walk`'s bucket), or a replacement kept where the key stood
     /// (`ConfigEntries::insert`'s `rposition` and the rotation in `write`).
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn a_keys_values_are_read_with_its_buckets_values_held_before_it() {
         let mut state = ConfigState::default();
         let connect = |state: &ConfigState| {
@@ -1482,6 +1488,7 @@ mod tests {
     /// listen locator, which pico's open counts, and none when it is held after. Turned red by a
     /// read of the listen key's own value alone.
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn a_listen_locator_is_read_with_its_buckets_values_held_before_it() {
         let mut before = ConfigState::default();
         assert_eq!(
@@ -1540,6 +1547,8 @@ mod tests {
     /// where the dead text of the replaced value would have made room had the values held been
     /// moved. Turned red by an insert that moves a held value to make room.
     #[test]
+    #[cfg(feature = "link-tcp")]
+    #[cfg(feature = "link-udp")]
     fn a_value_lent_for_one_key_stays_where_it_was_across_inserts_of_others() {
         let mut config = Config::new();
         let (first, second) = ("udp/0.0.0.0:7447", "tcp/0.0.0.0:7447");
@@ -1678,6 +1687,7 @@ mod tests {
     /// A clone holds the values of its source in a text of its own: an insert into one is not read
     /// through the other.
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn a_clone_holds_its_own_copy_of_the_values() {
         let mut config = Config::new();
         assert_eq!(config.insert(Z_CONFIG_MODE_KEY, "peer"), Z_OK);
@@ -1768,6 +1778,7 @@ mod tests {
     /// places a value in its row before every value of the call is written.
     #[cfg(feature = "config-document")]
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn the_values_of_one_call_are_kept_together_or_none_is() {
         let mut entries = ConfigEntries::default();
         let mode = Pieces(&["pe", "er"]);
@@ -1858,6 +1869,7 @@ mod tests {
     /// lends a value cut at its NUL.
     #[cfg(feature = "config-document")]
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn a_value_with_a_nul_is_refused() {
         let mut entries = ConfigEntries::default();
         let (peer, nul) = (Pieces(&["peer"]), Pieces(&["tcp/", "\0"]));
@@ -1876,6 +1888,7 @@ mod tests {
     /// key held, holds the values so the last named is read first, or writes held values again.
     #[cfg(feature = "config-document")]
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn the_values_named_for_a_key_replace_every_value_it_holds() {
         let mut entries = ConfigEntries::default();
         assert_eq!(entries.push(Z_CONFIG_CONNECT_KEY, "tcp/old-1"), Z_OK);
@@ -1913,6 +1926,7 @@ mod tests {
     /// last value of a key named twice.
     #[cfg(feature = "config-document")]
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn only_the_pushed_key_takes_several_values_in_one_call() {
         let config = Config::new();
         // SAFETY: the config is live, holds a `ConfigState` and is borrowed nowhere else.

@@ -180,6 +180,7 @@ use wz_host_test_support::free_port;
 /// go would be lost with no error anywhere, because `z_put` had already returned
 /// `Z_OK`.
 #[test]
+#[cfg(feature = "link-tcp")]
 fn a_put_immediately_before_z_close_is_drained_not_discarded() {
     let _program = crate::programs::admit();
     let port = free_port();

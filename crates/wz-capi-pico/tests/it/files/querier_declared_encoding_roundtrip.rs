@@ -203,6 +203,7 @@ fn wait_for(world: &World, seen: &Arc<Mutex<Vec<Seen>>>, n: usize) -> Vec<Seen> 
 }
 
 #[test]
+#[cfg(feature = "link-tcp")]
 fn a_querier_declared_with_an_encoding_sends_it_as_the_default_of_every_get() {
     let _program = crate::programs::admit();
     let world = World::new();

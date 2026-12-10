@@ -250,6 +250,7 @@ unsafe fn put(session: &z_owned_session_t, key: &z_view_keyexpr_t) {
 /// put reached, so the rounds went through the client's send and the listener's delivery.
 /// Turned red by a block a client's put takes from the heap on each round.
 #[test]
+#[cfg(feature = "link-tcp")]
 fn a_clients_put_to_the_peer_it_dials_allocates_nothing() {
     let endpoint = CString::new(format!("tcp/127.0.0.1:{}", free_port())).expect("no NUL");
     let mut key: z_view_keyexpr_t = unsafe { std::mem::zeroed() };

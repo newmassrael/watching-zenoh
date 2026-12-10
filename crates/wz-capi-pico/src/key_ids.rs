@@ -340,6 +340,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn the_form_door_states_an_endpoint_apart_and_refuses_by_code() {
         let mut state = ConfigState::default();
         let state_for = |state: &mut ConfigState, locator: *const c_char, form: *const c_char| {
@@ -391,6 +392,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn the_open_needs_a_dictionary_for_a_shared_form_only() {
         let mut state = ConfigState::default();
         assert_eq!(admits(&state, KeyWireForm::Shared), Err(Z_EINVAL));
@@ -451,11 +453,13 @@ mod tests {
     /// The document the tests of both C ABIs hand a config (the zenoh-c ABI's twin is in its
     /// `config` tests), and the key ids it states.
     #[cfg(feature = "config-document")]
+    #[cfg(feature = "link-tcp")]
     const DOCUMENT: &CStr = cr#"{ mode: "peer", zext: { "key-ids": {
         dictionary: [ { id: 40, key: "lab/rig" }, { id: 41, key: "lab/rig/alpha" } ],
         links: [ { locator: "tcp/192.0.2.7:7447", form: "literal" } ] } } }"#;
 
     #[cfg(feature = "config-document")]
+    #[cfg(feature = "link-tcp")]
     fn document_key_ids() -> KeyIdsAtOpen {
         KeyIdsAtOpen {
             ids: Some(alloc::sync::Arc::new(
@@ -474,6 +478,7 @@ mod tests {
 
     #[cfg(feature = "config-document")]
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn a_documents_key_ids_reach_the_open() {
         let mut state = ConfigState::default();
         assert_eq!(hand_document(&mut state, DOCUMENT), Z_OK);
@@ -490,6 +495,7 @@ mod tests {
 
     #[cfg(feature = "config-document")]
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn the_doors_statements_go_over_the_documents() {
         let mut state = ConfigState::default();
         assert_eq!(hand_document(&mut state, DOCUMENT), Z_OK);
@@ -564,6 +570,7 @@ mod tests {
 
     #[cfg(feature = "config-document")]
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn a_document_whose_key_ids_are_refused_is_refused_at_the_door() {
         let mut state = ConfigState::default();
         assert_eq!(

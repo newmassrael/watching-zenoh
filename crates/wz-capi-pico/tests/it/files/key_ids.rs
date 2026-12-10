@@ -194,6 +194,7 @@ unsafe fn put_until(
 /// What the listener hears of puts on a key the dictionary holds, a key below one of its
 /// entries, and a key it does not cover, from a dialler that holds the dictionary and states the
 /// endpoint `shared`, when the listener holds it (`listener_holds`) or not.
+#[cfg(feature = "link-tcp")]
 fn heard_by_a_listener(listener_holds: bool) -> BTreeSet<String> {
     let world = World::new();
     let streams = Streams::new();
@@ -224,6 +225,7 @@ fn heard_by_a_listener(listener_holds: bool) -> BTreeSet<String> {
 }
 
 #[test]
+#[cfg(feature = "link-tcp")]
 fn puts_by_a_shared_id_and_by_an_id_and_the_rest_reach_a_session_that_holds_the_dictionary() {
     let _program = crate::programs::admit();
     let heard = heard_by_a_listener(true);
@@ -238,6 +240,7 @@ fn puts_by_a_shared_id_and_by_an_id_and_the_rest_reach_a_session_that_holds_the_
 }
 
 #[test]
+#[cfg(feature = "link-tcp")]
 fn a_session_without_the_dictionary_drops_what_an_id_names_and_hears_the_literal() {
     let _program = crate::programs::admit();
     let heard = heard_by_a_listener(false);
@@ -376,6 +379,7 @@ const GET_TIMEOUT_MS: u64 = 2_000;
 /// A listener holding [`SHARED`] with a queryable on `pattern`, and a dialler holding
 /// `dialler_holds`, both stating the endpoint between them `shared`: what each of `keys`, asked
 /// from the dialler in order, was answered, and the keys the queryable was asked under.
+#[cfg(feature = "link-tcp")]
 fn asked_of_a_listener(
     dialler_holds: &Dictionary,
     pattern: &CStr,
@@ -407,6 +411,7 @@ fn asked_of_a_listener(
 }
 
 #[test]
+#[cfg(feature = "link-tcp")]
 fn a_get_by_an_id_and_the_rest_is_answered_by_a_session_that_holds_the_dictionary() {
     let _program = crate::programs::admit();
     let (answered, queried) = asked_of_a_listener(&SHARED, c"lab/q/**", &[c"lab/q/x"]);
@@ -419,6 +424,7 @@ fn a_get_by_an_id_and_the_rest_is_answered_by_a_session_that_holds_the_dictionar
 }
 
 #[test]
+#[cfg(feature = "link-tcp")]
 fn a_get_by_an_id_the_answering_session_does_not_hold_reaches_none_of_its_queryables() {
     let _program = crate::programs::admit();
     let (answered, queried) =

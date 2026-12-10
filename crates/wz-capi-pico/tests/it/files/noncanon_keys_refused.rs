@@ -46,6 +46,7 @@ const CANON: &CStr = c"canon/door/a";
 /// A peer that listens on a port of its own and dials nobody, under `outbound-key-canon =
 /// canon`: `None` when the build's domain of the policy does not hold the value. A build without
 /// the doors that state a policy opens its sessions under the build's default alone.
+#[cfg(feature = "link-tcp")]
 unsafe fn open_listening(canon: bool) -> Option<z_owned_session_t> {
     let mut cfg: z_owned_config_t = std::mem::zeroed();
     assert_eq!(z_config_default(&mut cfg), Z_OK);
@@ -100,6 +101,7 @@ unsafe fn unchecked(text: &CStr) -> z_view_keyexpr_t {
 /// session holds its keys to the gate (the policy on, in a build with the gate), and taken where
 /// it does not; the CONTROL, [`CANON`] made the same way, is taken by both. `door` answers its
 /// code and lets go of whatever it made.
+#[cfg(feature = "link-tcp")]
 unsafe fn refuses_unless_canon(
     name: &str,
     door: impl Fn(&z_owned_session_t, &z_view_keyexpr_t) -> ZResult,
@@ -150,6 +152,7 @@ unsafe fn sample_closure() -> z_owned_closure_sample_t {
 /// A keyexpr declaration refuses a key not in canon form and leaves its destination null.
 /// Turned red by `z_declare_keyexpr` reading the key without the gate.
 #[test]
+#[cfg(feature = "link-tcp")]
 fn a_keyexpr_declaration_refuses_a_key_not_in_canon_form() {
     let _program = crate::programs::admit();
     // SAFETY: every handle is made here and let go of once.
@@ -174,6 +177,7 @@ fn a_keyexpr_declaration_refuses_a_key_not_in_canon_form() {
 /// A put and a delete on a key not in canon form are refused and send nothing. Turned red by the
 /// publish body reading the key without the key judgement.
 #[test]
+#[cfg(feature = "link-tcp")]
 fn a_put_and_a_delete_refuse_a_key_not_in_canon_form() {
     let _program = crate::programs::admit();
     // SAFETY: every handle is made here and let go of once.
@@ -201,6 +205,7 @@ fn a_put_and_a_delete_refuse_a_key_not_in_canon_form() {
 /// A publisher and a subscriber on a key not in canon form are refused before anything is
 /// declared. Turned red by `z_declare_publisher` reading the key without the gate.
 #[test]
+#[cfg(feature = "link-tcp")]
 fn a_publisher_and_a_subscriber_refuse_a_key_not_in_canon_form() {
     let _program = crate::programs::admit();
     // SAFETY: every handle is made here and let go of once.
@@ -242,6 +247,7 @@ fn a_publisher_and_a_subscriber_refuse_a_key_not_in_canon_form() {
 /// A queryable on a key not in canon form is refused before anything is declared.
 #[cfg(feature = "queryable")]
 #[test]
+#[cfg(feature = "link-tcp")]
 fn a_queryable_refuses_a_key_not_in_canon_form() {
     let _program = crate::programs::admit();
     use wz_capi_pico::{
@@ -281,6 +287,7 @@ fn a_queryable_refuses_a_key_not_in_canon_form() {
 /// A get and a querier on a key not in canon form are refused and ask nothing.
 #[cfg(feature = "query")]
 #[test]
+#[cfg(feature = "link-tcp")]
 fn a_get_and_a_querier_refuse_a_key_not_in_canon_form() {
     let _program = crate::programs::admit();
     use wz_capi_pico::{
@@ -326,6 +333,7 @@ fn a_get_and_a_querier_refuse_a_key_not_in_canon_form() {
 /// anything is declared. Turned red by either door reading the key without the gate.
 #[cfg(feature = "liveliness")]
 #[test]
+#[cfg(feature = "link-tcp")]
 fn a_liveliness_token_and_subscriber_refuse_a_key_not_in_canon_form() {
     let _program = crate::programs::admit();
     use wz_capi_pico::liveliness::{

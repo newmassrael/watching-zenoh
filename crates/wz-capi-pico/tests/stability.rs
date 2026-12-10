@@ -530,6 +530,8 @@ struct Faults {
 }
 
 impl Shape {
+    #[cfg(feature = "link-udp")]
+    #[cfg(feature = "link-tcp")]
     fn locator(self) -> &'static str {
         match self {
             Shape::Stream => "tcp/192.0.2.100:7447",
@@ -537,6 +539,8 @@ impl Shape {
         }
     }
 
+    #[cfg(feature = "link-udp")]
+    #[cfg(feature = "link-tcp")]
     fn remote(self, n: usize) -> String {
         let port = 40_000 + n % 20_000;
         match self {

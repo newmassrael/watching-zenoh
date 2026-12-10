@@ -296,6 +296,7 @@ unsafe fn config() -> z_owned_config_t {
 
 /// A session of `world` over `streams` that dials the listener, its link up: a get from a
 /// session with no link up is refused.
+#[cfg(feature = "link-tcp")]
 unsafe fn dial(world: &World, streams: &Arc<Streams>) -> Node {
     let getter = streams.open_dialling(world, &mut config());
     world.until("the getter's link to come up", || {
@@ -329,6 +330,7 @@ unsafe fn get_once(session: &z_owned_session_t, seen: &Arc<Mutex<Vec<Seen>>>) {
 }
 
 #[test]
+#[cfg(feature = "link-tcp")]
 fn reply_options_metadata_crosses_the_wire_on_both_arms() {
     let _program = crate::programs::admit();
     let world = World::new();
@@ -529,6 +531,7 @@ unsafe extern "C" fn on_query_probe(query: *const z_loaned_query_t, ctx: *mut c_
 /// queryable observes neither field. Without it a build that stamped a source
 /// identity on every outbound query would pass the first arm for free.
 #[test]
+#[cfg(feature = "link-tcp")]
 fn get_options_source_info_and_encoding_reach_the_queryable() {
     let _program = crate::programs::admit();
     let world = World::new();

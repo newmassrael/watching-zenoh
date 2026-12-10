@@ -758,6 +758,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn the_whole_tree_answers_in_picos_order() {
         let faces = [face(0x0a, 2)];
         let got = replies(
@@ -784,6 +785,7 @@ mod tests {
     /// peers, each wrapped as pico's encoder writes it. Turned red by a depth of `tree_doc` that
     /// opens or closes another depth's text than its own.
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn each_document_holds_the_one_below_it_whole() {
         let faces = [face(0x0a, 2), face(0x0b, 1)];
         let got = replies(
@@ -807,6 +809,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn the_root_document_is_picos_byte_for_byte() {
         let faces = [face(0x0a, 2)];
         let got = replies(
@@ -828,6 +831,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn an_exact_query_reaches_only_its_own_key() {
         let got = replies(
             &identity(Some("tcp/127.0.0.1:7447")),
@@ -843,6 +847,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn another_sessions_key_space_is_not_answered() {
         let got = replies(
             &identity(Some("tcp/127.0.0.1:7447")),
@@ -862,6 +867,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn a_role_pico_cannot_encode_drops_every_document_that_holds_it() {
         // 0b11 is the reserved wire role.
         let faces = [face(1, 1), face(2, 3)];
@@ -935,6 +941,8 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "link-tcp")]
+    #[cfg(feature = "link-udp")]
     fn an_endpoint_splits_as_picos_does() {
         assert_eq!(
             TransportLink::parse("udp/10.0.0.1:7447?iface=lo#rel=1"),
@@ -957,6 +965,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "link-udp")]
     fn a_link_reports_the_flags_of_picos_link_of_that_kind() {
         let link = |endpoint: &str| {
             let link = TransportLink::parse(endpoint).unwrap();
@@ -1073,6 +1082,7 @@ mod tests {
     /// UDP link reports pico's datagram flags. Turned red by an address that keeps the metadata, a
     /// protocol cut short, or a document whose punctuation differs from pico's encoder's.
     #[test]
+    #[cfg(feature = "link-udp")]
     fn a_transport_document_is_picos_byte_for_byte() {
         let got = replies(
             &identity(Some("udp/10.0.0.1:7447?iface=lo#rel=1")),

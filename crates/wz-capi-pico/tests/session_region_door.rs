@@ -78,6 +78,7 @@ unsafe fn close(mut session: z_owned_session_t) {
 }
 
 #[test]
+#[cfg(feature = "link-tcp")]
 fn a_sessions_arena_lies_in_the_region_its_config_names() {
     // SAFETY: every region is leaked and handed to the library through its door; every owned
     // value is made and dropped through the library's own doors, once.

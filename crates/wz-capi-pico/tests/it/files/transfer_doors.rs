@@ -340,6 +340,7 @@ mod between_sessions {
     }
 
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn a_put_reaches_a_subscriber_as_frames_the_receiver_joins() {
         let _program = crate::programs::admit();
         let world = World::new();

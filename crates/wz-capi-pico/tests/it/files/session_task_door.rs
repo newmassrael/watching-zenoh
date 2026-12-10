@@ -108,6 +108,7 @@ impl Loaned {
 }
 
 #[test]
+#[cfg(feature = "link-tcp")]
 fn a_task_the_program_runs_reads_the_session_and_a_close_waits_for_it() {
     let _program = crate::programs::admit();
     let locator = std::ffi::CString::new(format!("tcp/127.0.0.1:{}", free_port())).unwrap();
@@ -221,6 +222,7 @@ fn a_task_the_program_runs_reads_the_session_and_a_close_waits_for_it() {
 }
 
 #[test]
+#[cfg(feature = "link-tcp")]
 fn an_armed_task_is_withdrawn_or_waited_for_by_a_stop() {
     let _program = crate::programs::admit();
     let locator = std::ffi::CString::new(format!("tcp/127.0.0.1:{}", free_port())).unwrap();
@@ -274,6 +276,7 @@ fn an_armed_task_is_withdrawn_or_waited_for_by_a_stop() {
 }
 
 #[test]
+#[cfg(feature = "link-tcp")]
 fn a_session_the_application_drives_runs_no_task() {
     let _program = crate::programs::admit();
     let locator = std::ffi::CString::new(format!("tcp/127.0.0.1:{}", free_port())).unwrap();

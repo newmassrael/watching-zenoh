@@ -755,6 +755,7 @@ mod tests {
     /// take over (a count of three).
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn a_tokens_door_declares_its_whole_key_and_its_record_holds_it_once() {
         use crate::session::{
             engine_held, listening_on_loopback, session_handle, z_session_drop, z_session_loan,
@@ -814,6 +815,7 @@ mod tests {
     /// that holds anything but the handle.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn a_tokens_block_holds_its_row_and_its_undeclaration_retracts_it_once() {
         use crate::entity_handle::entity_of;
         use crate::session::{

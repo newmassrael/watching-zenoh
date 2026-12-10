@@ -306,6 +306,8 @@ mod tests {
     /// is not UTF-8, a locator that names no group, a value no socket is opened with. Turned red by
     /// a door that writes before it has read the whole locator.
     #[test]
+    #[cfg(feature = "link-udp")]
+    #[cfg(feature = "link-tcp")]
     fn a_refused_reading_writes_nothing() {
         let untouched = |locator: &CStr, code: ZResult| {
             let (answer, binding) = read(locator);

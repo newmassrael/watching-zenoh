@@ -19,6 +19,7 @@ use wz_host_test_support::free_port;
 use wz_session_core::caps::MAX_HISTORY_QUERYABLES;
 
 #[test]
+#[cfg(feature = "link-tcp")]
 fn a_share_is_stated_within_the_rows_kept_for_caches() {
     let _program = crate::programs::admit();
     let locator = std::ffi::CString::new(format!("tcp/127.0.0.1:{}", free_port())).unwrap();

@@ -76,6 +76,7 @@ struct Network {
 }
 
 /// A world of streams.
+#[cfg(feature = "link-tcp")]
 const STREAMS: Network = Network {
     locator: c"tcp/192.0.2.1:7447",
     listen: ZEXT_LINK_STREAM_LISTEN,
@@ -85,6 +86,7 @@ const STREAMS: Network = Network {
 
 /// A world of datagrams, whose listener tells each source apart as a link of its own.
 #[cfg(feature = "udp-listen")]
+#[cfg(feature = "link-udp")]
 const DATAGRAMS: Network = Network {
     locator: c"udp/192.0.2.1:7447",
     listen: crate::app_transport::ZEXT_LINK_DATAGRAM_LISTEN,
@@ -231,12 +233,14 @@ impl core::ops::Deref for Node {
 
 impl World {
     /// A world of streams.
+    #[cfg(feature = "link-tcp")]
     pub(crate) fn new() -> Arc<Self> {
         Self::carrying(STREAMS)
     }
 
     /// A world of datagrams.
     #[cfg(feature = "udp-listen")]
+    #[cfg(feature = "link-udp")]
     pub(crate) fn datagram() -> Arc<Self> {
         Self::carrying(DATAGRAMS)
     }

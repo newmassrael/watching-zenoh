@@ -2456,6 +2456,42 @@
 "wz-capi-pico:*:24b1f6a5 udp-listen" = ""
 "wz-capi-pico:*:24b1f6a5 unstable-api" = ""
 
+# The crate's default without `link-udp` (`Z_FEATURE_LINK_UDP_UNICAST` off): a test that opens a
+# unicast `udp/` locator declares `link-udp`; a group's `udp/` locator is `multicast-transport`'s.
+# Scope `lane`: the whole crate; its seconds are not measured yet.
+"wz-capi-pico:*:71f05624" = "wz-capi-pico|lane||"
+"wz-capi-pico:*:71f05624 -default" = ""
+"wz-capi-pico:*:71f05624 lease-expiry-close" = ""
+"wz-capi-pico:*:71f05624 link-tcp" = ""
+"wz-capi-pico:*:71f05624 liveliness" = ""
+"wz-capi-pico:*:71f05624 liveliness-get" = ""
+"wz-capi-pico:*:71f05624 multi-thread" = ""
+"wz-capi-pico:*:71f05624 os-host" = ""
+"wz-capi-pico:*:71f05624 peer" = ""
+"wz-capi-pico:*:71f05624 query" = ""
+"wz-capi-pico:*:71f05624 queryable" = ""
+"wz-capi-pico:*:71f05624 scout" = ""
+"wz-capi-pico:*:71f05624 tables-on-use" = ""
+
+# The crate's default without `link-tcp` (`Z_FEATURE_LINK_TCP` off): a test that opens a `tcp/`
+# locator declares `link-tcp`, so this leg runs every other test of the build arm W's images
+# are made like, and refuses a `tcp/` endpoint by scheme. Scope `lane`: the whole crate; its
+# seconds are not measured yet.
+"wz-capi-pico:*:8f7051b2" = "wz-capi-pico|lane||"
+"wz-capi-pico:*:8f7051b2 -default" = ""
+"wz-capi-pico:*:8f7051b2 lease-expiry-close" = ""
+"wz-capi-pico:*:8f7051b2 link-udp" = ""
+"wz-capi-pico:*:8f7051b2 liveliness" = ""
+"wz-capi-pico:*:8f7051b2 liveliness-get" = ""
+"wz-capi-pico:*:8f7051b2 multi-thread" = ""
+"wz-capi-pico:*:8f7051b2 multicast-transport" = ""
+"wz-capi-pico:*:8f7051b2 os-host" = ""
+"wz-capi-pico:*:8f7051b2 peer" = ""
+"wz-capi-pico:*:8f7051b2 query" = ""
+"wz-capi-pico:*:8f7051b2 queryable" = ""
+"wz-capi-pico:*:8f7051b2 scout" = ""
+"wz-capi-pico:*:8f7051b2 tables-on-use" = ""
+
 # Reception supervision per stream driven from C (`zext_stream_supervisor_*`): the unit
 # tests of the module and the file that drives the doors on a model clock
 # (`stream_supervision_doors`, whose module is behind the feature); its task half is checked under

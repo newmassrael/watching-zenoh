@@ -633,6 +633,8 @@ mod tests {
     /// the name rule, a code no constant names, a value outside its range or a reserved byte set,
     /// or that writes a row before every argument is judged.
     #[test]
+    #[cfg(feature = "link-udp")]
+    #[cfg(feature = "link-tcp")]
     fn each_fault_is_refused_by_its_code_and_leaves_the_rows() {
         let mut cfg = ConfigState::default();
         let held = group_at(1);
@@ -1031,6 +1033,7 @@ mod tests {
     /// layers in another order, joins the key's group twice, or drops a layer.
     #[cfg(feature = "config-document")]
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn the_document_rows_join_before_the_doors_and_a_door_row_takes_an_ids_place() {
         let mut cfg = ConfigState::default();
         let text = alloc::ffi::CString::new(alloc::format!(

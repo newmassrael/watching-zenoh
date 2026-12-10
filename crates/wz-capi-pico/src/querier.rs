@@ -857,6 +857,7 @@ mod handle_tests {
     /// anywhere but the row's words or names no declaration, a lend that reads past a close
     /// (`QuerierHandle::loaned_keyexpr`), or a release that keeps its count (`release_querier`).
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn a_queriers_lent_key_lies_in_its_filters_row_and_its_block_holds_its_one_count() {
         let mut session = listening_on_loopback();
         // SAFETY: the session is live and owned by this frame.

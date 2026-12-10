@@ -200,6 +200,7 @@ fn held_lines(blocks: &BTreeMap<usize, (usize, Backtrace)>) -> String {
 /// One run of the scene in a world of its own: a client's queryable asked by a peer, answered in
 /// its callback, and both sessions closed, the world and its streams let go of after them. The
 /// blocks taken while it runs are kept when `keep`.
+#[cfg(feature = "link-tcp")]
 fn answered_and_closed(keep: bool) {
     let world = World::new();
     let streams = Streams::new();
@@ -305,6 +306,7 @@ fn answered_and_closed(keep: bool) {
 /// grown to the rooms its sessions set aside) is made then, and a block the second run still holds
 /// is one each run leaves behind.
 #[test]
+#[cfg(feature = "link-tcp")]
 fn a_queryable_that_answered_and_closed_leaves_nothing_on_the_heap() {
     answered_and_closed(false);
     answered_and_closed(true);

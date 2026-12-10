@@ -98,6 +98,7 @@ unsafe fn config() -> z_owned_config_t {
 
 /// A session of `world` over `streams` that dials the listener, its link up: a put from a
 /// session with no link up is refused.
+#[cfg(feature = "link-tcp")]
 unsafe fn dial(world: &World, streams: &std::sync::Arc<Streams>) -> Node {
     let dialer = streams.open_dialling(world, &mut config());
     world.until("the dialer's link to come up", || {
@@ -148,6 +149,7 @@ unsafe fn source_info(zid_bytes: [u8; 16], eid: u32, sn: u32) -> z_source_info_t
 }
 
 #[test]
+#[cfg(feature = "link-tcp")]
 fn put_options_source_info_crosses_the_wire_and_null_leaves_it_absent() {
     let _program = crate::programs::admit();
     let world = World::new();
@@ -268,6 +270,7 @@ fn put_options_source_info_crosses_the_wire_and_null_leaves_it_absent() {
 /// a `None` and the set no longer matches, and a fold wired to the wrong
 /// entry point shows up as a duplicated or missing sn rather than as a pass.
 #[test]
+#[cfg(feature = "link-tcp")]
 fn source_info_reaches_the_wire_from_delete_and_both_publisher_paths() {
     let _program = crate::programs::admit();
     let world = World::new();

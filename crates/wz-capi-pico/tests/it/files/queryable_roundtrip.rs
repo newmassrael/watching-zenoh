@@ -131,6 +131,7 @@ unsafe extern "C" fn on_reply_end(ctx: *mut c_void) {
 /// The dialer: a session of `world` that dials the listener and, once the queryable's
 /// declaration has crossed its link, asks `KEYEXPR` once; the replies the get was answered
 /// with by its end.
+#[cfg(feature = "link-tcp")]
 fn dialing_querier(world: &World, streams: &Arc<Streams>) -> Vec<String> {
     let asked = Asked {
         replies: Arc::new(Mutex::new(Vec::new())),
@@ -176,6 +177,7 @@ fn dialing_querier(world: &World, streams: &Arc<Streams>) -> Vec<String> {
 }
 
 #[test]
+#[cfg(feature = "link-tcp")]
 fn c_queryable_answers_a_dialing_querier() {
     let _program = crate::programs::admit();
     let world = World::new();

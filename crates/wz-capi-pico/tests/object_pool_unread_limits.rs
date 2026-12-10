@@ -59,6 +59,7 @@ fn refused() -> usize {
 /// by a build without the key that reads it after all, by an open that asks less than the build's
 /// held values when its config states none, or by a refusal that takes a slot or goes uncounted.
 #[test]
+#[cfg(feature = "link-tcp")]
 fn an_open_that_cannot_state_its_held_values_is_refused_below_the_builds() {
     let counts = zext_object_pool_counts_t {
         sessions: 1,

@@ -56,6 +56,7 @@ fn closed(stream: &mut TcpStream) -> bool {
 }
 
 #[test]
+#[cfg(feature = "link-tcp")]
 fn a_silent_link_is_dropped_when_the_programs_time_passes_the_accept_timeout() {
     let _program = crate::programs::admit();
     let port = free_port();

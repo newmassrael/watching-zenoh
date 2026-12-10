@@ -42,6 +42,7 @@ use wz_host_test_support::free_port;
 /// A session that listens on `listen` and, when `connect` names a port, dials it.
 /// A session that listens on `listen`, dials `connect` when given, and opens on `zid`: the id
 /// `Z_CONFIG_SESSION_ZID_KEY` names, as a UUID.
+#[cfg(feature = "link-tcp")]
 unsafe fn open(listen: u16, connect: Option<u16>, zid: &CStr) -> z_owned_session_t {
     let mut cfg: z_owned_config_t = std::mem::zeroed();
     assert_eq!(z_config_default(&mut cfg), Z_OK);
@@ -342,6 +343,7 @@ mod restart {
 /// it (a UUID, its sixteen bytes in the order written), and a text that reader was not written
 /// for fails the open and does not become an id nobody named.
 #[test]
+#[cfg(feature = "link-tcp")]
 fn a_session_opens_on_the_zid_its_config_names_and_refuses_text_that_is_not_one() {
     let _program = crate::programs::admit();
     // SAFETY: fresh configs and sessions, each closed or never opened.

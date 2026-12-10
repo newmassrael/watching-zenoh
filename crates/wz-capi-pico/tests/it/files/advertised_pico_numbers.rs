@@ -79,6 +79,7 @@ fn a_build_that_states_no_number_states_picos_default() {
 }
 
 #[test]
+#[cfg(feature = "link-tcp")]
 fn the_init_syn_advertises_the_numbers_the_build_states() {
     let _program = crate::programs::admit();
     let listener = TcpListener::bind("127.0.0.1:0").expect("a listener");

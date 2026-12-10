@@ -48,6 +48,7 @@ const SESSION_CLOSED: i8 = -73;
 /// pico `_Z_ERR_TRANSPORT_NOT_AVAILABLE` (`utils/result.h`).
 const TRANSPORT_NOT_AVAILABLE: i8 = -103;
 
+#[cfg(feature = "link-tcp")]
 unsafe fn open_role(port: u16, key: u8) -> z_owned_session_t {
     let endpoint = CString::new(format!("tcp/127.0.0.1:{port}")).unwrap();
     let mut cfg: z_owned_config_t = std::mem::zeroed();
@@ -79,6 +80,7 @@ struct Listening {
 }
 
 impl Listening {
+    #[cfg(feature = "link-tcp")]
     fn on(port: u16) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let (ready_tx, ready_rx) = mpsc::channel();
@@ -134,6 +136,7 @@ unsafe extern "C" fn count_drop(ctx: *mut c_void) {
 }
 
 #[test]
+#[cfg(feature = "link-tcp")]
 fn a_closed_session_refuses_its_publisher_and_querier() {
     let _program = crate::programs::admit();
     unsafe {
@@ -238,6 +241,7 @@ fn a_closed_session_refuses_its_publisher_and_querier() {
 /// zenoh-pico's `_z_write` answers on the transport its close cleared, rather than success into a
 /// session that sends nothing. CONTROL: the same put before the close answers `Z_OK`.
 #[test]
+#[cfg(feature = "link-tcp")]
 fn a_closed_sessions_put_and_delete_answer_that_it_has_no_transport() {
     let _program = crate::programs::admit();
     unsafe {
@@ -304,6 +308,7 @@ fn the_batch_calls_answer_a_null_session_as_a_closed_one() {
 
 #[cfg(not(feature = "multi-thread"))]
 #[test]
+#[cfg(feature = "link-tcp")]
 fn the_single_threaded_entry_points_answer_an_open_session() {
     let _program = crate::programs::admit();
     unsafe {
@@ -350,6 +355,7 @@ fn the_single_threaded_entry_points_answer_an_open_session() {
 
 #[cfg(not(feature = "multi-thread"))]
 #[test]
+#[cfg(feature = "link-tcp")]
 fn the_single_threaded_entry_points_answer_a_closed_session() {
     let _program = crate::programs::admit();
     unsafe {

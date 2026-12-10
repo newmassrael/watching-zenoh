@@ -138,6 +138,7 @@ unsafe fn config_with_limits(limits: &std::ffi::CStr) -> z_owned_config_t {
 ///
 /// # Safety
 /// `heard` must outlive the returned subscribers.
+#[cfg(feature = "link-tcp")]
 unsafe fn open_peer(
     world: &World,
     streams: &Arc<Streams>,
@@ -323,6 +324,7 @@ fn detection_eid(base: &str, key: &str) -> Option<u32> {
 /// subscriber declared before the peer dials (`declare_before_dial`, arriving
 /// through the replay) or after it is connected (arriving through the live
 /// declaration).
+#[cfg(feature = "link-tcp")]
 fn scenario(declare_before_dial: bool) {
     let (key, arrival) = if declare_before_dial {
         (REPLAYED, "replay onto the new face")
@@ -428,6 +430,7 @@ fn scenario(declare_before_dial: bool) {
 /// A subscriber declared before its peer connects is announced to it, by the
 /// replay, under the identity its handle reports.
 #[test]
+#[cfg(feature = "link-tcp")]
 fn an_advanced_subscriber_declared_before_its_peer_connects_is_announced_by_its_identity() {
     let _program = crate::programs::admit();
     scenario(true);
@@ -435,6 +438,7 @@ fn an_advanced_subscriber_declared_before_its_peer_connects_is_announced_by_its_
 
 /// The same for one declared after the peer is connected.
 #[test]
+#[cfg(feature = "link-tcp")]
 fn an_advanced_subscriber_declared_after_its_peer_connects_is_announced_by_its_identity() {
     let _program = crate::programs::admit();
     scenario(false);

@@ -671,6 +671,7 @@ mod tests {
     /// (`crate::entity_handle::undeclare_code` reading no listener's tag).
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn a_listeners_handle_holds_its_engine_and_its_filter_retires_the_rest() {
         use crate::abi::z_loaned_keyexpr_t;
         use crate::pubsub::{

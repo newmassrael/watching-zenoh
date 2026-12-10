@@ -112,6 +112,7 @@ unsafe extern "C" fn closed(_context: *mut c_void, _link: zext_link_t) {}
 /// (`Session::undeclare_decl_watch` reading `live`), which leaves the watch's callback to the
 /// close the program has not made: the drop waits for it for good, and the watchdog aborts.
 #[test]
+#[cfg(feature = "link-tcp")]
 fn a_subscriber_dropped_after_a_step_ended_its_session_returns() {
     let _program = crate::programs::admit();
     static DROPS: AtomicUsize = AtomicUsize::new(0);

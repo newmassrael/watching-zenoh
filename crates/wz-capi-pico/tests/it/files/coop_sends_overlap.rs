@@ -499,6 +499,7 @@ unsafe fn publisher(
 
 /// The session at index `node`, which listens on `port` of the loopback (the first) or dials it,
 /// with its subscriber of every put, its queryable of every get and its putters' publishers.
+#[cfg(feature = "link-tcp")]
 unsafe fn node(node: usize, port: u16) -> Node {
     let endpoint = format!("tcp/127.0.0.1:{port}");
     let key = if node == 0 {
@@ -866,6 +867,7 @@ unsafe fn converge(from: &Node, from_index: usize, to: &Node) {
 }
 
 #[test]
+#[cfg(feature = "link-tcp")]
 fn sends_that_overlap_on_a_sessions_faces_each_reach_their_peer() {
     let _program = crate::programs::admit();
     report_panics();

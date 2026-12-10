@@ -99,6 +99,7 @@ unsafe fn payload(text: &CStr) -> (z_owned_bytes_t, i8) {
 
 /// A config that listens on a port of the loopback, or dials one, as `key` says, stating the
 /// values the program holds apart from any session as `held` reserved them.
+#[cfg(feature = "link-tcp")]
 unsafe fn config(key: u8, held: &zext_object_pool_counts_t) -> z_owned_config_t {
     let endpoint = CString::new(format!("tcp/127.0.0.1:{}", free_port())).expect("a locator");
     let mut cfg: z_owned_config_t = std::mem::zeroed();
@@ -164,6 +165,7 @@ unsafe fn declared_keyexpr(
 }
 
 #[test]
+#[cfg(feature = "link-tcp")]
 fn reserved_pools_give_each_object_a_slot_refuse_the_one_more_and_are_given_up_when_empty() {
     // SAFETY: every owned value below is made and dropped through the library's own doors, once.
     unsafe {

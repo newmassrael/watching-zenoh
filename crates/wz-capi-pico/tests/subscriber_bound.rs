@@ -60,6 +60,7 @@ unsafe fn declare(session: &z_owned_session_t, key: &str) -> (ZResult, z_owned_s
 }
 
 #[test]
+#[cfg(feature = "link-tcp")]
 fn a_session_that_states_nothing_holds_its_builds_bound_of_subscribers() {
     let bound = SessionLimits::BUILD.max_subscriptions().most();
     let asked = bound.unwrap_or(UNBOUNDED_ASK);

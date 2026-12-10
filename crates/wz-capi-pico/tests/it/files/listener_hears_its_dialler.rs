@@ -50,6 +50,7 @@ unsafe fn config() -> z_owned_config_t {
 /// A session that listens, declares a subscriber on `demo/rx/*` and only then is dialled by a
 /// peer of `mode` hears the dialler's puts on `demo/rx/one`, put every 20 ms of the program's
 /// time until one is heard.
+#[cfg(feature = "link-tcp")]
 fn the_listener_hears_a_dialler_of(mode: &std::ffi::CStr) {
     let world = World::new();
     let streams = Streams::new();
@@ -120,6 +121,7 @@ fn the_listener_hears_a_dialler_of(mode: &std::ffi::CStr) {
 
 /// A dialler in peer mode, the mode a peer of a deployment dials in.
 #[test]
+#[cfg(feature = "link-tcp")]
 fn a_listener_hears_the_puts_of_a_peer_that_dials_it() {
     let _program = crate::programs::admit();
     the_listener_hears_a_dialler_of(c"peer");
@@ -127,6 +129,7 @@ fn a_listener_hears_the_puts_of_a_peer_that_dials_it() {
 
 /// A dialler in client mode, pico's default.
 #[test]
+#[cfg(feature = "link-tcp")]
 fn a_listener_hears_the_puts_of_a_client_that_dials_it() {
     let _program = crate::programs::admit();
     the_listener_hears_a_dialler_of(c"client");

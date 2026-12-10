@@ -188,6 +188,7 @@ unsafe fn read_task(session: &mut z_owned_session_t) {
 
 #[test]
 #[ignore = "a measurement of the heap a session's open takes; run with --ignored --nocapture"]
+#[cfg(feature = "link-tcp")]
 fn the_heap_a_session_takes_to_open_measured() {
     let endpoint = format!("tcp/127.0.0.1:{}", free_port());
     // SAFETY (every unsafe call below): the handles are this test's, made and used on this thread.

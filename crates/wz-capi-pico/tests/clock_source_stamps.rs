@@ -58,6 +58,7 @@ unsafe extern "C" fn read_clock(secs: *mut u64, nanos: *mut u32, _context: *mut 
     0
 }
 
+#[cfg(feature = "link-tcp")]
 unsafe fn open_alone() -> z_owned_session_t {
     let endpoint = CString::new(format!("tcp/127.0.0.1:{}", free_port())).unwrap();
     let mut cfg: z_owned_config_t = std::mem::zeroed();
@@ -101,6 +102,7 @@ unsafe fn every_door_answers(code: i8) {
 }
 
 #[test]
+#[cfg(feature = "link-tcp")]
 fn a_registered_clock_is_the_clock_z_timestamp_new_stamps_with() {
     const AHEAD: u64 = 4_000_000_000;
     unsafe {

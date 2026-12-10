@@ -202,6 +202,7 @@ fn assert_only_the_callers_bytes(delivered: &Delivered, what: &str) {
 
 /// Two sessions of `world` over `streams`, a listener and a dialer, with the dialer's link up: a put on a
 /// session with no link is refused.
+#[cfg(feature = "link-tcp")]
 unsafe fn connected_pair(world: &World, streams: &Arc<Streams>) -> (Node, Node) {
     let listener = streams.open_listening(world, &mut config());
     let dialer = streams.open_dialling(world, &mut config());
@@ -217,6 +218,7 @@ fn close_both(world: &World, listener: Node, dialer: Node) {
 }
 
 #[test]
+#[cfg(feature = "link-tcp")]
 fn z_put_releases_the_callers_buffer_when_it_returns_and_after_sending() {
     let _program = crate::programs::admit();
     let world = World::new();
@@ -251,6 +253,7 @@ fn z_put_releases_the_callers_buffer_when_it_returns_and_after_sending() {
 }
 
 #[test]
+#[cfg(feature = "link-tcp")]
 fn z_publisher_put_releases_the_callers_buffer_whether_or_not_the_filter_sends() {
     let _program = crate::programs::admit();
     let world = World::new();

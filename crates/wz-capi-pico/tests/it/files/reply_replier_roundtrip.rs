@@ -184,6 +184,7 @@ fn wait_done(world: &World, asked: &Mutex<Asked>, what: &str) {
 }
 
 #[test]
+#[cfg(feature = "link-tcp")]
 fn a_reply_names_the_session_that_answered_it() {
     let _program = crate::programs::admit();
     let world = World::new();
