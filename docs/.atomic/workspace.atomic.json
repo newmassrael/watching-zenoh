@@ -6695,6 +6695,39 @@
       "carry_forward_bullets": [
         "Narrowing by dev-dependency closure (E2 step 2) follows."
       ]
+    },
+    "Round 5114": {
+      "decision_summary": "- A build that takes no face counts its dial face alone: MAX_FACE_SETS is one plus the faces it can take plus its group faces, so in a build with neither listen nor group every face-bounded set (told rows, dropped-on, prepared puts, room places, owners) holds one slot instead of the default face count.",
+      "changes_bullets": [
+        "1b07ff43fd test: a build that takes no face counts its dial face alone (red first)",
+        "a00b606218 fix(capi-coop): MAX_FACE_SETS from the faces a build takes"
+      ],
+      "verification_bullets": [
+        "By bx: the new test and the_faces_a_config_opens_with_fit_the_sets in STD, TD, TD with value locks off, and SL, 2 passed each; clippy -D warnings in those forms and default rc 0; 14 static gates; merge_keeps_parents_gate rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The whole no-listen test sets and the pico build are judged by hosted CI; the size effect on dial-alone images is measured after landing."
+      ]
+    },
+    "Round 5115": {
+      "decision_summary": "- A stopped interest answer goes on exactly as its read held the rows: it skips every entity at or above the id the next declaration took when the interest was read (the future half tells those, so none is told twice), and it resumes from a slot place, which does not move as other rows come and go, so none is passed over.",
+      "changes_bullets": [
+        "837b5af3cb test(capi-coop): tell a subscriber made while an answer waits once (red first)",
+        "0a87ae9531 feat(session-core): read a table's live row by the place of its slot",
+        "6d809ffc4f fix(capi-coop): go on with a stopped answer as the read held the rows"
+      ],
+      "verification_bullets": [
+        "By bx: answer and aggregate_ SL 71, GSL 90, STL/PL/OL 7 each; slot test 1; clippy -D warnings in seven coop forms and session-core default; 13 static gates; merge_keeps_parents_gate rc 0. Two tx_expiry tests fail in the STL form at the base 9fe176889c as at this tip (pre-existing, owned next by lane neg3)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The STL-form tx_expiry red (two tests) is paid next on lane neg3."
+      ]
     }
   },
   "inventory_entries": {
