@@ -140,6 +140,7 @@ fn main() {
         None => {}
     }
     println!("cargo:rustc-check-cfg=cfg(wz_one_lock)");
+    println!("cargo:rustc-check-cfg=cfg(wz_place_waits)");
     println!("cargo:rustc-check-cfg=cfg(wz_send_lock)");
     println!("cargo:rustc-check-cfg=cfg(wz_face_joins)");
     println!("cargo:rustc-check-cfg=cfg(wz_joins_apart)");
@@ -216,6 +217,13 @@ fn main() {
     let one_lock = threads && !face_locks;
     if one_lock {
         println!("cargo:rustc-cfg=wz_one_lock");
+    }
+    // A face's send place is a lock another thread may hold with nothing of the session held, so
+    // a holder of the session's lock only tries it and a placing takes it before that lock. In
+    // the one-lock form every take of it is made under the session's lock, and with no other
+    // thread no take finds it held: a placing puts the link's parts in at once.
+    if threads && !one_lock {
+        println!("cargo:rustc-cfg=wz_place_waits");
     }
     // zenoh-pico's locks where a read task steps faces past the dial role's under the face's locks
     // and no face keeps a send place of its own: the session's, one transmit lock for every face

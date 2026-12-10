@@ -4657,8 +4657,8 @@ mod woken {
     /// A batch window around a put on a session whose one transport is a group, as a pico program
     /// opens and closes one around each put: the doors' ask of a transport and the window's start
     /// and stop take the session's lock not once, and the put takes it once, its datagram written
-    /// at the stop; in the one-lock form, whose group row's place the session's lock keeps, the
-    /// start and the stop each take it once more. CONTROL: the datagram. Turned red by an ask that
+    /// at the stop; in the one-lock form, whose every place the session's lock keeps, the start
+    /// and the stop each take it for the faces and again for the group's row. CONTROL: the datagram. Turned red by an ask that
     /// takes the session for a transport its groups hold for its life
     /// (`Session::has_transport` through `live`), or a step that takes it to read faces none
     /// of which is up (`Session::batch_all`).
@@ -4689,7 +4689,7 @@ mod woken {
                 .is_some_and(|datagram| datagram.ends_with(b"one")),
             "CONTROL: written at the stop"
         );
-        let doors = if cfg!(wz_one_lock) { 2 } else { 0 };
+        let doors = if cfg!(wz_one_lock) { 4 } else { 0 };
         assert_eq!(
             member.takes.core.load(SeqCst) - takes,
             1 + doors,

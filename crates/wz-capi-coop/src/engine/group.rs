@@ -89,6 +89,7 @@ use {
 use {crate::arena::ArenaRefused, wz_session_core::bounded::OnUse};
 
 use super::direct::FaceRecords;
+use super::direct::PlaceKey;
 #[cfg(feature = "connectivity")]
 use wz_session_core::face::{member_link_kind, EndpointId, FaceLinkRow};
 use wz_session_mcu::group_drive::{
@@ -3177,6 +3178,8 @@ pub(super) trait HeldRow<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup> {
 struct RowSends<'r, K: ?Sized + DynSink, C: ClockSource, G: SplitGroup, H> {
     held: Option<H>,
     row: Option<&'r dyn GroupRowPlace<K, C, G>>,
+    /// What the row's place is tried with.
+    key: PlaceKey<'r>,
     /// The cells of the join, which a beacon that found the place held is asked of again.
     shared: &'r RowCells,
 }
@@ -3203,7 +3206,7 @@ where
             return true;
         }
         self.row
-            .is_some_and(|row| row.try_tx(&mut |tx| f(&*tx.stage)))
+            .is_some_and(|row| row.try_tx(self.key, &mut |tx| f(&*tx.stage)))
     }
 
     fn owe_join(&mut self) {
@@ -3218,7 +3221,7 @@ where
             return;
         }
         if let Some(row) = self.row {
-            let _ = row.try_tx(&mut |tx| tx.close_link());
+            let _ = row.try_tx(self.key, &mut |tx| tx.close_link());
         }
     }
 
@@ -3568,11 +3571,11 @@ impl<
 
     /// Lend `f` the group's send part, waiting for whatever holds its row's send place now:
     /// whether it was lent, which it is not before the group's first join was seated.
-    pub(super) fn hold_row(&self, f: &mut dyn FnMut(&GroupTx<K, C, G>)) -> bool {
+    pub(super) fn hold_row(&self, key: PlaceKey<'_>, f: &mut dyn FnMut(&GroupTx<K, C, G>)) -> bool {
         self.reads
             .slot
             .row_place()
-            .is_some_and(|row| row.hold_tx(f))
+            .is_some_and(|row| row.hold_tx(key, f))
     }
 
     /// Answer `ask`, a member's Interest the group's read hands out, from `tables` through `tx`,
@@ -3692,6 +3695,7 @@ impl<
         #[cfg(feature = "reassembly-router")] reasm: Option<&mut SessionReassembly>,
         most: core::num::NonZeroUsize,
         now_us: u64,
+        key: PlaceKey<'_>,
         held: Option<H>,
     ) -> bool {
         let Self {
@@ -3703,6 +3707,7 @@ impl<
         let mut host = SendsHost(RowSends {
             held,
             row: reads.slot.row_place(),
+            key,
             shared: reads.cells(),
         });
         #[cfg(feature = "reassembly-router")]
@@ -4023,6 +4028,7 @@ impl<
     pub(super) fn leave<H: HeldRow<K, C, G>>(
         mut self,
         #[cfg(feature = "reassembly-router")] reasm: Option<&mut SessionReassembly>,
+        key: PlaceKey<'_>,
         held: Option<H>,
     ) {
         if !self.holds_session() {
@@ -4033,6 +4039,7 @@ impl<
         let mut host = SendsHost(RowSends {
             held,
             row: self.join.reads.slot.row_place(),
+            key,
             shared: self.join.reads.cells(),
         });
         // A stopped step reads nothing: its sink adds no record walk to the sink table's.
@@ -4213,11 +4220,11 @@ impl<G: GroupTransport> GroupTxPace for DriverPace<G> {
 pub(super) trait GroupRowPlace<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup> {
     /// Lend `f` the group's send part by a try of the row's place: whether it was lent, which it
     /// is not while another holder has the place or the place holds no group's.
-    fn try_tx(&self, f: &mut dyn FnMut(&GroupTx<K, C, G>)) -> bool;
+    fn try_tx(&self, key: PlaceKey<'_>, f: &mut dyn FnMut(&GroupTx<K, C, G>)) -> bool;
 
     /// Lend `f` the group's send part, waiting for whatever holds the row's place now: whether it
     /// was lent, which it is not while the place holds no group's.
-    fn hold_tx(&self, f: &mut dyn FnMut(&GroupTx<K, C, G>)) -> bool;
+    fn hold_tx(&self, key: PlaceKey<'_>, f: &mut dyn FnMut(&GroupTx<K, C, G>)) -> bool;
 }
 
 /// What a group's session's replies are sent through under the session's lock where the read
@@ -4267,20 +4274,27 @@ impl<
         self.slot.row().cells().governed.get()
     }
 
+    /// Lend `f` the group's send part by a try of the row's send place
+    /// ([`GroupRowPlace::try_tx`]), `false` before the group's first join was seated.
+    fn try_tx(&self, f: &mut dyn FnMut(&GroupTx<K, C, G>)) -> bool {
+        // SAFETY: a group's replies are sent under the session's lock (`RowReplies`), which their
+        // sender holds past this try.
+        let key = unsafe { PlaceKey::held() };
+        self.slot.row_place().is_some_and(|row| row.try_tx(key, f))
+    }
+
     /// Send `message`, the owned reply `send` framed for the call, through a try of the row's send
     /// place, or drop it and count it where another holder has the place. One the egress rules of
     /// a governed group refuse is dropped and counted nowhere, as a link's refused reply is.
     fn admit(&self, message: &OutboundMessage<'_>, send: &OwnedSend) {
         #[cfg(not(feature = "access-acl-multicast"))]
         let _ = send;
-        let tried = self.slot.row_place().is_some_and(|row| {
-            row.try_tx(&mut |tx| {
-                #[cfg(feature = "access-acl-multicast")]
-                if !tx.admits_reply(send) {
-                    return;
-                }
-                tx.stage.admit_reply(message)
-            })
+        let tried = self.try_tx(&mut |tx| {
+            #[cfg(feature = "access-acl-multicast")]
+            if !tx.admits_reply(send) {
+                return;
+            }
+            tx.stage.admit_reply(message)
         });
         if !tried {
             self.counts.count_reply_drop();
@@ -4306,9 +4320,7 @@ impl<
     #[inline(never)]
     fn enqueue_reply(&self, reply: MulticastReply<'_>) -> Enqueued {
         let mut enqueued = Enqueued::Taken;
-        let tried = self.slot.row_place().is_some_and(|row| {
-            row.try_tx(&mut |tx| enqueued = StageReplies(tx).enqueue_reply(reply))
-        });
+        let tried = self.try_tx(&mut |tx| enqueued = StageReplies(tx).enqueue_reply(reply));
         if !tried {
             self.counts.count_reply_drop();
         }

@@ -130,6 +130,59 @@ fn a_callback_in_the_one_lock_form_finds_the_session_free() {
     SessionDrive::close(&*engine);
 }
 
+/// The read keeps the Final of a Request it refused in the face's send place and sends what that
+/// place is owed, beside the program's calls, with the session taken before the place: while this
+/// thread holds the session's lock, each comes to wait for it, and a try of the place under the
+/// lock, as every send of an operation makes, finds it free. The CONTROL is the one place found
+/// with a link. Turned red by a read that holds the place as it waits for the session, whose
+/// place an operation's send finds held and passes over, or one that takes the place with the
+/// session never taken.
+#[cfg(feature = "queryable")]
+#[test]
+fn the_read_takes_the_session_before_a_faces_place() {
+    let router = Router::start(CatchAll::None);
+    let engine = open(&router);
+    let refused = wz_session_core::query_plane::UnsentFinal::of(
+        0,
+        7,
+        0,
+        wz_session_core::sample::QosLevel::DEFAULT,
+    );
+    // In the read's order: the Final is kept, then sent as what its place is owed.
+    let steps: [&(dyn Fn() + Sync); 2] = [&|| engine.keeps_refused(refused), &|| {
+        engine.sends_owed_at(0)
+    }];
+    let found = steps.map(|step| {
+        let (waits, told) = std::sync::mpsc::channel();
+        let ends = waits.clone();
+        *engine
+            .takes
+            .before_session_wait
+            .lock()
+            .expect("the hook's lock") = Some(Box::new(move || {
+            let _ = waits.send(true);
+        }));
+        std::thread::scope(|scope| {
+            let mut waited = None;
+            let places = engine.places_under_the_session(|| {
+                scope.spawn(move || {
+                    step();
+                    let _ = ends.send(false);
+                });
+                waited = told.recv().ok();
+            });
+            (waited, places)
+        })
+    });
+    assert_eq!(
+        found,
+        [(Some(true), (0, 1)); 2],
+        "whether each waited for the session, and the places found held and free under it"
+    );
+    router.send(Command::Close);
+    SessionDrive::close(&*engine);
+}
+
 /// A subscriber's row handed a record as the one-lock read hands it out: every part as it was
 /// offered, read where it lies.
 mod rows {

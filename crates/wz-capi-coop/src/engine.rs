@@ -2994,17 +2994,22 @@ pub(crate) struct Takes {
     pub(crate) after_bring_up: AfterBringUp,
     /// The handshakes a placement owed its made link, its try having found the face's send place
     /// held by a send (`direct`).
-    #[cfg(feature = "threads")]
+    #[cfg(wz_place_waits)]
     pub(crate) handshakes_owed: core::sync::atomic::AtomicUsize,
     /// Of the handshakes owed, those a look begun under the place it took first (`direct`).
-    #[cfg(feature = "threads")]
+    #[cfg(wz_place_waits)]
     pub(crate) owed_handshakes_begun: core::sync::atomic::AtomicUsize,
     /// What a test runs once, on the read's thread, before it takes a face's send place for a
     /// placing (a look's that its last look owed, or a taken link's), a take that waits for a send
     /// holding the place: where a test that holds the place learns, with no clock, that the read
     /// reached that wait (`direct`).
-    #[cfg(all(feature = "std", feature = "threads"))]
+    #[cfg(all(feature = "std", wz_place_waits))]
     pub(crate) before_placing_wait: AfterBringUp,
+    /// What a test runs once, on the thread that comes to wait for the session's lock, before the
+    /// wait: where a test that holds the lock learns, with no clock, that another thread reached
+    /// that wait, and looks at what it holds there (`tests::one_lock`).
+    #[cfg(all(feature = "std", wz_one_lock))]
+    pub(crate) before_session_wait: AfterBringUp,
     /// Why a face's link session ended, as each read saw it: a verdict of its lease that was not
     /// `WithinLease`, an outcome of its loop other than a side effect, a pump whose bookkeeping
     /// ended it. What a test that loses a link names in its failure, the first few kept.
@@ -3247,10 +3252,24 @@ impl Takes {
 
     /// Run, once, what a test set to run before a look takes a face's send place for an owed
     /// placing (`before_placing_wait`), taken out before it runs, as [`Self::brought_up`] does.
-    #[cfg(all(feature = "std", feature = "threads"))]
+    #[cfg(all(feature = "std", wz_place_waits))]
     fn before_placing_wait(&self) {
         let hook = self
             .before_placing_wait
+            .lock()
+            .ok()
+            .and_then(|mut hook| hook.take());
+        if let Some(hook) = hook {
+            hook();
+        }
+    }
+
+    /// Run, once, what a test set to run before a wait for the session's lock
+    /// (`before_session_wait`), taken out before it runs, as [`Self::brought_up`] does.
+    #[cfg(all(feature = "std", wz_one_lock))]
+    fn before_session_wait(&self) {
+        let hook = self
+            .before_session_wait
             .lock()
             .ok()
             .and_then(|mut hook| hook.take());
@@ -3449,6 +3468,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// lock its take is a call of the lock's one body; on one thread it is the flag's, in line.
     #[cfg_attr(all(test, feature = "std"), track_caller)]
     fn lock(&self) -> CoreGuard<'_, L, C, Abi> {
+        #[cfg(all(test, feature = "std", wz_one_lock))]
+        return self.take_hold(|lock| {
+            lock.try_lock().unwrap_or_else(|| {
+                self.takes.before_session_wait();
+                lock.lock()
+            })
+        });
+        #[cfg(not(all(test, feature = "std", wz_one_lock)))]
         self.take_hold(|lock| lock.lock())
     }
 
@@ -7621,7 +7648,7 @@ struct Face<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbac
     /// Whether the link in `opened` is owed its handshake: its placing found the face's send place
     /// held by a send, and the read's next look, which takes the place before the session's lock,
     /// begins it (`Session::look_input`).
-    #[cfg(feature = "threads")]
+    #[cfg(wz_place_waits)]
     handshake_owed: bool,
 }
 
@@ -7674,7 +7701,7 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> Fac
                 abi: _,
                 up: _,
                 opened: _,
-                #[cfg(feature = "threads")]
+                #[cfg(wz_place_waits)]
                     handshake_owed: _,
             } = face;
         };
@@ -7686,7 +7713,7 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> Fac
             core::ptr::addr_of_mut!((*at).abi).write(core::marker::PhantomData);
             core::ptr::addr_of_mut!((*at).up).write(FaceUp::new());
             core::ptr::addr_of_mut!((*at).opened).write(None);
-            #[cfg(feature = "threads")]
+            #[cfg(wz_place_waits)]
             core::ptr::addr_of_mut!((*at).handshake_owed).write(false);
             &mut *at
         }
@@ -7695,7 +7722,7 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> Fac
     /// Let go of the link the face's last dial made, with any handshake owed it.
     fn let_go_opened(&mut self) {
         self.opened = None;
-        #[cfg(feature = "threads")]
+        #[cfg(wz_place_waits)]
         {
             self.handshake_owed = false;
         }
@@ -16520,8 +16547,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// The send place of the group whose row is `row`, waited for: after the session's send
     /// lock, which the hold keeps, where the faces share one (`SendHeld`). `None` while the
-    /// place holds no send part.
-    #[cfg(feature = "group")]
+    /// place holds no send part. Not in the one-lock form, where the session's lock is taken
+    /// before the place and outlives the hold of it (`direct::PlaceTurn`).
+    #[cfg(all(feature = "group", not(wz_one_lock)))]
     fn group_row_place<'a>(
         &'a self,
         row: &'a direct::DirectFace<L, C, Abi>,
@@ -16529,11 +16557,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_send_lock)]
         {
             let send = self.send_held();
-            row.group_place().map(|held| held.keeping(send))
+            row.group_place(direct::PlaceKey::unlocked())
+                .map(|held| held.keeping(send))
         }
         #[cfg(not(wz_send_lock))]
         {
-            row.group_place()
+            row.group_place(direct::PlaceKey::unlocked())
         }
     }
 
@@ -21901,92 +21930,98 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let mut from = 0;
             while let Some(at) = groups_owed.next_owed(from) {
                 from = at.saturating_add(1);
-                // A row whose place holds no send part is a group no join was seated in yet.
-                let mut place = self
-                    .direct
-                    .group_rows()
-                    .find(|(row_at, _)| *row_at == at)
-                    .and_then(|(_, row)| self.group_row_place(row));
-                #[cfg(test)]
-                if place.is_some() {
-                    self.takes.group_places_held.fetch_add(1, Ordering::Relaxed);
-                }
-                let Some(mut guard) = self.live() else {
-                    return issued_so_far(issued);
-                };
-                let core = &mut guard.0;
-                // Cancelled, or past its deadline, since its first hold: no group is asked, the
-                // get having been ended by what ended it.
-                let stands = tables(&core.app)
-                    .pending_get(rid)
-                    .is_some_and(|(_, row)| row.end() == GetEnd::Standing);
-                if !stands {
-                    self.note_ended_gets(core, ended);
-                    return Ok(issued);
-                }
-                let group = core
-                    .engine
-                    .groups
-                    .placed()
-                    .find(|(placed, _)| *placed == at)
-                    .map(|(_, group)| group);
-                let finals = group.map_or(0, |group| group.finals_of(query, remote, fallback));
-                let rows = tables_mut(&mut core.app);
-                // A leg a loss took since the first hold is not asked again.
-                let written = finals > 0
-                    && rows.unsent_leg(get, at)
-                    && rows.owe_leg(get, at, wz_session_core::get_legs::LegOwes::Members(finals));
-                // Narrowed to its node's answers before the query is written, so no other
-                // member's reply or Final is taken.
-                #[cfg(feature = "get-to-peer")]
-                let written =
-                    written && fallback.is_none_or(|node| rows.admit_answers_only_of(get, node));
-                // The key as the session may send it, as a link is sent it (`GetSend::abi`).
-                let literal = WireKey::literal();
-                let sent = sent_wire(tables(&core.app), wire).unwrap_or(&literal);
-                // A group whose leg this hold still owes is reported with its write; one taken back
-                // above is asked nothing and reported nothing.
-                #[cfg(feature = "link-report")]
-                let asks = written;
-                #[cfg(feature = "link-report")]
-                let group_link = link_sets::group(at);
-                let written = written
-                    && group
-                        .zip(place.as_mut().and_then(|place| place.tx()))
-                        .is_some_and(|(group, tx)| {
-                            group.ask(
-                                tx,
-                                rid,
-                                keyexpr,
-                                sent,
-                                request,
-                                #[cfg(feature = "transport-shm")]
-                                asked_for.shm,
-                            )
-                        });
-                #[cfg(feature = "link-report")]
-                if let Some(reported) = reported.as_ref().filter(|_| asks) {
-                    let outcome = if written {
-                        link_report::LinkOutcome::Sent
-                    } else {
-                        link_report::LinkOutcome::Dropped
+                {
+                    let mut turn = self.place_turn();
+                    let (key, mut session) = turn.split();
+                    // A row whose place holds no send part is a group no join was seated in yet.
+                    let mut place = self
+                        .direct
+                        .group_rows()
+                        .find(|(row_at, _)| *row_at == at)
+                        .and_then(|(_, row)| row.group_place(key));
+                    #[cfg(test)]
+                    if place.is_some() {
+                        self.takes.group_places_held.fetch_add(1, Ordering::Relaxed);
+                    }
+                    let Some(mut guard) = session.live() else {
+                        return issued_so_far(issued);
                     };
-                    reported.note_group(group_link, outcome);
+                    let core = &mut guard.0;
+                    // Cancelled, or past its deadline, since its first hold: no group is asked, the
+                    // get having been ended by what ended it.
+                    let stands = tables(&core.app)
+                        .pending_get(rid)
+                        .is_some_and(|(_, row)| row.end() == GetEnd::Standing);
+                    if !stands {
+                        self.note_ended_gets(core, ended);
+                        return Ok(issued);
+                    }
+                    let group = core
+                        .engine
+                        .groups
+                        .placed()
+                        .find(|(placed, _)| *placed == at)
+                        .map(|(_, group)| group);
+                    let finals = group.map_or(0, |group| group.finals_of(query, remote, fallback));
+                    let rows = tables_mut(&mut core.app);
+                    // A leg a loss took since the first hold is not asked again.
+                    let written = finals > 0
+                        && rows.unsent_leg(get, at)
+                        && rows.owe_leg(
+                            get,
+                            at,
+                            wz_session_core::get_legs::LegOwes::Members(finals),
+                        );
+                    // Narrowed to its node's answers before the query is written, so no other
+                    // member's reply or Final is taken.
+                    #[cfg(feature = "get-to-peer")]
+                    let written = written
+                        && fallback.is_none_or(|node| rows.admit_answers_only_of(get, node));
+                    // The key as the session may send it, as a link is sent it (`GetSend::abi`).
+                    let literal = WireKey::literal();
+                    let sent = sent_wire(tables(&core.app), wire).unwrap_or(&literal);
+                    // A group whose leg this hold still owes is reported with its write; one taken back
+                    // above is asked nothing and reported nothing.
+                    #[cfg(feature = "link-report")]
+                    let asks = written;
+                    #[cfg(feature = "link-report")]
+                    let group_link = link_sets::group(at);
+                    let written = written
+                        && group
+                            .zip(place.as_mut().and_then(|place| place.tx()))
+                            .is_some_and(|(group, tx)| {
+                                group.ask(
+                                    tx,
+                                    rid,
+                                    keyexpr,
+                                    sent,
+                                    request,
+                                    #[cfg(feature = "transport-shm")]
+                                    asked_for.shm,
+                                )
+                            });
+                    #[cfg(feature = "link-report")]
+                    if let Some(reported) = reported.as_ref().filter(|_| asks) {
+                        let outcome = if written {
+                            link_report::LinkOutcome::Sent
+                        } else {
+                            link_report::LinkOutcome::Dropped
+                        };
+                        reported.note_group(group_link, outcome);
+                    }
+                    if written {
+                        issued = issued.saturating_add(1);
+                    } else {
+                        // Nothing was queued: the leg goes, and with it its count on the get's row.
+                        let _ = tables_mut(&mut core.app).unsent_leg(get, at);
+                    }
+                    self.settle_issue(
+                        core,
+                        get,
+                        ended,
+                        refuses(&get_outcome(issued, unheld, unsent)),
+                    );
                 }
-                if written {
-                    issued = issued.saturating_add(1);
-                } else {
-                    // Nothing was queued: the leg goes, and with it its count on the get's row.
-                    let _ = tables_mut(&mut core.app).unsent_leg(get, at);
-                }
-                self.settle_issue(
-                    core,
-                    get,
-                    ended,
-                    refuses(&get_outcome(issued, unheld, unsent)),
-                );
-                drop(guard);
-                drop(place);
                 #[cfg(test)]
                 self.hand_out_mid_issue();
             }

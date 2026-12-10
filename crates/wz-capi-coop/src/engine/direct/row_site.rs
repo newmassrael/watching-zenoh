@@ -1,0 +1,302 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! A face's send place and what a take of it is made under.
+//!
+//! In the one-lock form (`wz_one_lock`) a face's place is a flag, which two threads must never take
+//! at once and which an operation, under the session's lock, tries and passes the face over where
+//! it finds it held. Both hold only while every take of the place is made under the session's
+//! lock, so in that form the place ([`RowSite`]) has no door that takes it without the proof that
+//! the lock is held ([`PlaceKey`]), and a hold of the place ends before the hold of the lock does.
+//! In every other form the place is a lock of its own, or a flag of the program's one thread: the
+//! proof says nothing, and the place's own doors ([`FaceSite`]) are reached through it as well.
+
+#[cfg(wz_one_lock)]
+use super::super::CoreGuard;
+#[cfg(wz_send_lock)]
+use super::super::SendHeld;
+use super::*;
+
+/// That a take of a face's send place is made in the order of the form's locks: in the one-lock
+/// form, that the session's lock is held for `'h`.
+#[derive(Clone, Copy)]
+pub(in crate::engine) struct PlaceKey<'h>(PhantomData<&'h ()>);
+
+impl<'h> PlaceKey<'h> {
+    /// The session's lock is held for as long as `_core` is lent: the session's state is reached
+    /// through a hold of the lock, or with the session owned whole.
+    #[inline(always)]
+    pub(in crate::engine) fn under<L, C, Abi>(_core: &'h EngineState<L, C, Abi>) -> Self
+    where
+        L: CoopLinks + 'static,
+        C: ClockSource + 'static,
+        Abi: EngineCallbacks,
+    {
+        Self(PhantomData)
+    }
+
+    /// A form whose places are taken with the session's lock held or not.
+    #[cfg(all(
+        not(wz_one_lock),
+        any(
+            feature = "group",
+            all(test, feature = "std"),
+            all(feature = "quic", feature = "threads", feature = "listen")
+        )
+    ))]
+    #[inline(always)]
+    pub(in crate::engine) fn unlocked() -> Self {
+        Self(PhantomData)
+    }
+
+    /// The session's lock is held for `'h`, or the session is owned whole, where neither is at
+    /// hand to name.
+    ///
+    /// # Safety
+    ///
+    /// In the one-lock form the calling thread holds the session's lock for `'h`, or no other
+    /// thread reaches the session.
+    #[cfg(feature = "group")]
+    #[inline(always)]
+    pub(in crate::engine) unsafe fn held() -> Self {
+        Self(PhantomData)
+    }
+}
+
+/// The send place of a face's row ([`FaceSite`]), taken with a [`PlaceKey`].
+pub(super) struct RowSite<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
+    DirectSite<L, C, Abi>,
+);
+
+impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> RowSite<L, C, Abi> {
+    /// A place that holds no parts yet.
+    pub(super) fn empty() -> Self {
+        Self(FaceSite::empty())
+    }
+
+    /// The facts of the place's link that are read with no take of the place.
+    #[inline(always)]
+    pub(super) fn facts(&self) -> &wz_runtime_coop::faces::SiteFacts {
+        self.0.facts()
+    }
+
+    /// [`FaceSite::empty_or_next`].
+    #[inline(always)]
+    pub(super) fn empty_under(&self, _key: PlaceKey<'_>) {
+        self.0.empty_or_next();
+    }
+
+    /// [`FaceSite::fill`].
+    #[cfg(not(wz_place_waits))]
+    #[inline(always)]
+    pub(super) fn fill_under(
+        &self,
+        _key: PlaceKey<'_>,
+        make: impl FnOnce() -> FaceHeld<DirectParts<L, C, Abi>>,
+    ) {
+        self.0.fill(make);
+    }
+
+    /// [`FaceSite::hold`].
+    #[cfg(feature = "group")]
+    #[inline(always)]
+    pub(super) fn hold_under(
+        &self,
+        _key: PlaceKey<'_>,
+        parts: FaceHeld<DirectParts<L, C, Abi>>,
+    ) -> Option<FaceHeld<DirectParts<L, C, Abi>>> {
+        self.0.hold(parts)
+    }
+
+    /// [`FaceSite::try_lend`].
+    #[cfg(any(
+        feature = "group",
+        all(test, feature = "std"),
+        all(feature = "quic", feature = "threads", feature = "listen")
+    ))]
+    #[inline(always)]
+    pub(super) fn try_lend_under<U>(
+        &self,
+        _key: PlaceKey<'_>,
+        f: impl FnOnce(&mut FaceHeld<DirectParts<L, C, Abi>>) -> U,
+    ) -> Lend<U> {
+        self.0.try_lend(f)
+    }
+
+    /// [`FaceSite::hold_send`], the send let go of before the hold `_key` names ends.
+    ///
+    /// # Safety
+    ///
+    /// As [`FaceSite::hold_send`].
+    #[cfg(any(feature = "queryable", feature = "group"))]
+    #[inline(always)]
+    pub(super) unsafe fn hold_send_under<'h>(
+        &'h self,
+        _key: PlaceKey<'h>,
+    ) -> Option<SiteSend<'h, DirectLock, DirectParts<L, C, Abi>>> {
+        // SAFETY: the caller's contract.
+        unsafe { self.0.hold_send() }
+    }
+}
+
+/// A view of the face's link reads its place and its end off the face's row: the session's record
+/// of the face, reached through the session's state, which a hold of its lock lends.
+impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> SiteRow
+    for DirectFace<L, C, Abi>
+{
+    type Kind = DirectLock;
+    type Parts = DirectParts<L, C, Abi>;
+    type End = DirectEnd;
+
+    #[inline(always)]
+    fn site(&self) -> &DirectSite<L, C, Abi> {
+        &self.site.0
+    }
+
+    #[inline(always)]
+    fn end(&self) -> DirectEnd {
+        self.end_handle()
+    }
+}
+
+#[cfg(not(wz_one_lock))]
+impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> core::ops::Deref
+    for RowSite<L, C, Abi>
+{
+    type Target = DirectSite<L, C, Abi>;
+
+    #[inline(always)]
+    fn deref(&self) -> &DirectSite<L, C, Abi> {
+        &self.0
+    }
+}
+
+/// What the read takes before a face's send place, in the order of the form's locks, with nothing
+/// of the session held: the session's send lock where the faces share one (`wz_send_lock`), the
+/// session's lock where it keeps every place (`wz_one_lock`), nothing elsewhere. Let go of after
+/// the place.
+pub(in crate::engine) struct PlaceTurn<
+    's,
+    L: CoopLinks + 'static,
+    C: ClockSource + Clone + 'static,
+    Abi: EngineCallbacks,
+> {
+    #[cfg_attr(not(any(feature = "queryable", feature = "group")), allow(dead_code))]
+    engine: &'s Session<L, C, Abi>,
+    #[cfg(wz_send_lock)]
+    _send: Option<SendHeld<'s>>,
+    #[cfg(wz_one_lock)]
+    core: CoreGuard<'s, L, C, Abi>,
+}
+
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
+    Session<L, C, Abi>
+{
+    /// Take what a face's send place is taken after, to send through it ([`PlaceTurn`]).
+    #[cfg(any(feature = "queryable", feature = "group"))]
+    pub(in crate::engine) fn place_turn(&self) -> PlaceTurn<'_, L, C, Abi> {
+        self.turn_of(
+            #[cfg(wz_send_lock)]
+            Some(self.send_held()),
+        )
+    }
+
+    /// Take what a face's send place is taken after, to let go of the link it holds
+    /// ([`PlaceTurn`]): the send lock only where a link that joined another row's face goes under
+    /// that face's place, waited for (`DirectFace::let_go`).
+    pub(super) fn let_go_turn(&self) -> PlaceTurn<'_, L, C, Abi> {
+        self.turn_of(
+            #[cfg(wz_send_lock)]
+            cfg!(wz_joins_apart).then(|| self.send_held()),
+        )
+    }
+
+    fn turn_of<'s>(
+        &'s self,
+        #[cfg(wz_send_lock)] send: Option<SendHeld<'s>>,
+    ) -> PlaceTurn<'s, L, C, Abi> {
+        #[cfg(all(test, wz_one_lock))]
+        self.takes.core.fetch_add(1, Ordering::Relaxed);
+        PlaceTurn {
+            engine: self,
+            #[cfg(wz_send_lock)]
+            _send: send,
+            #[cfg(wz_one_lock)]
+            core: self.lock(),
+        }
+    }
+}
+
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
+    PlaceTurn<'_, L, C, Abi>
+{
+    /// What the place is taken with.
+    #[inline(always)]
+    pub(in crate::engine) fn key(&self) -> PlaceKey<'_> {
+        #[cfg(wz_one_lock)]
+        {
+            PlaceKey::under(&self.core.0)
+        }
+        #[cfg(not(wz_one_lock))]
+        PlaceKey(PhantomData)
+    }
+
+    /// What the place is taken with, and the session as a holder of the place reaches it.
+    #[cfg(any(feature = "queryable", feature = "group"))]
+    pub(in crate::engine) fn split(&mut self) -> (PlaceKey<'_>, PlaceSession<'_, L, C, Abi>) {
+        (
+            PlaceKey(PhantomData),
+            PlaceSession {
+                engine: self.engine,
+                #[cfg(wz_one_lock)]
+                core: &mut self.core,
+            },
+        )
+    }
+}
+
+/// The session as a holder of a face's send place reaches it ([`PlaceTurn::split`]): through a
+/// take of its lock, or, in the one-lock form, through the hold the turn took before the place.
+#[cfg(any(feature = "queryable", feature = "group"))]
+pub(in crate::engine) struct PlaceSession<
+    't,
+    L: CoopLinks + 'static,
+    C: ClockSource + Clone + 'static,
+    Abi: EngineCallbacks,
+> {
+    engine: &'t Session<L, C, Abi>,
+    #[cfg(wz_one_lock)]
+    core: &'t mut Confined<EngineState<L, C, Abi>>,
+}
+
+#[cfg(any(feature = "queryable", feature = "group"))]
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
+    PlaceSession<'_, L, C, Abi>
+{
+    /// `f` on the session's state, read as [`Session::live`] lends it.
+    #[cfg(feature = "queryable")]
+    pub(in crate::engine) fn read<U>(
+        &self,
+        f: impl FnOnce(&EngineState<L, C, Abi>) -> U,
+    ) -> Option<U> {
+        #[cfg(wz_one_lock)]
+        {
+            (!self.engine.closed.load(Ordering::Acquire)).then(|| f(&self.core.0))
+        }
+        #[cfg(not(wz_one_lock))]
+        self.engine.live().map(|core| f(&core.0))
+    }
+
+    /// The session's state, as [`Session::live`] lends it.
+    #[cfg(feature = "group")]
+    pub(in crate::engine) fn live(
+        &mut self,
+    ) -> Option<impl DerefMut<Target = Confined<EngineState<L, C, Abi>>> + '_> {
+        #[cfg(wz_one_lock)]
+        {
+            (!self.engine.closed.load(Ordering::Acquire)).then_some(&mut *self.core)
+        }
+        #[cfg(not(wz_one_lock))]
+        self.engine.live()
+    }
+}
