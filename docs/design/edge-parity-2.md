@@ -631,16 +631,27 @@ door's: the session core's canonizer walk (`CanonWalk::next` 2,630 B against zen
 ### 8.8 DR2, the reply's half
 
 The query's half is D3-4's (`d3-one-call-path.md` 6.2), whose rest is D3-left. This lane holds the
-get's half, which no lane holds: a reply handed to a get's C closure is marshalled into a
-`ReplyMarshal` (`marshal_reply` 859, twin) and a kept reply copies every part
-(`z_owned_reply_t::keep_copy` 594). zenoh-pico hands the closure its pending query's reply and a clone
-is a count of it (`_z_reply_copy`).
+get's half, which no lane holds.
 
-Stages: (a) red: `a_reply_lent_reads_its_row_and_a_kept_one_its_copy` (a reply's accessors read the
-fields the reply carried for each kind, OK and ERR; red if a field is read at another kind's offset)
-and the kept-reply tests of `get.rs` unchanged; (b) the reply's call lends a view of the reply row,
-its views written on call as the sample's are, the marshal's own copy deleted; a kept reply
-`SampleParts::write_kept` as now. Estimate twin -700 / -1,100, client 0 (no get).
+Read again before the first stage: the plan's premise that the lent reply copies is stale. A reply
+handed to a get's C closure is already read where its row lies, and a kept reply copies its parts
+once through `SampleParts::write_kept`, as a kept sample does. What the lent reply's body
+(`hand_reply::{closure#0}` 993 B in the twin of the size base, `marshal_reply` before) holds
+beyond the conversion of the row into a sample: a second place for an error's payload (a
+`ByteBuf` and its loaned view, written on every call, cloned on every keep, dropped on every
+end), and the lent parts wrapped as a kept sample's (`SampleParts::lent`), whose block the lent
+call drops though it holds none, and whose marshal is written over them by `write_over` with a
+branch on whether they are kept. zenoh-pico's reply holds its sample or its error in one place
+(`_z_reply_data_t`), an error being a payload and an encoding as a sample's value is.
+
+Stages: (a) red: `a_reply_lent_reads_its_row_and_a_kept_one_its_copy` (each kind of reply, lent
+and kept, read through its accessors; red while an error's payload is held apart from its sample's);
+(b) an error's payload rides the reply's sample as its encoding already does
+(`z_reply_err_payload` is the sample's payload); a lent reply is a view of its sample in the
+caller's frame, made as a subscriber's sample is lent (`SampleMarshal::lent`), and a kept reply
+is its marshal with its parts beside it (`KeptReply`, `KeptSample`'s shape); sample parts are
+made only kept, so their block is never absent and `write_over` writes every view with no branch.
+Estimate twin -150 / -400, client 0 / -20 (`write_over`'s branch alone).
 
 ### 8.9 DR1, the get family's residue
 

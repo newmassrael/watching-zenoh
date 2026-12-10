@@ -904,11 +904,12 @@ id = "edge-DR2"
 title = "the reply and the held query"
 design = "docs/design/edge-parity-2.md"
 section = "8.8"
-status = "not-started"
+status = "branch"
+branch = "sz-edge-1210"
 families = ["doors"]
 cases = ["pico-api-coop-nostd"]
 owner = "sz-edge"
-estimate = [700, 1100]
+estimate = [150, 400]
 
 [[step]]
 id = "edge-DR3"
