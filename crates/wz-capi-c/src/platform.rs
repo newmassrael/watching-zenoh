@@ -307,27 +307,22 @@ pub unsafe extern "C" fn z_random_fill(buf: *mut std::ffi::c_void, len: usize) {
     });
 }
 
-/// The random source behind the whole family.
-///
-/// `getrandom(2)` through `/dev/urandom`, with a per-thread counter-based
-/// fallback if that is unavailable. The fallback is NOT cryptographic and does
-/// not claim to be: upstream's own `z_random_*` is documented as a convenience
-/// for example programs (nonces, jittered sleeps), and this crate's security
-/// surface (`extauth`, TLS) does not route through it.
+/// The random source behind the whole family: the host's generator
+/// (`wz_host_sync::random_fill`: `getrandom(2)` on Linux, `ProcessPrng` on
+/// Windows), the one the session's own entropy draws from, with a counter-based
+/// fallback if the host gives none. The fallback is NOT cryptographic and does not
+/// claim to be: upstream's own `z_random_*` is documented as a convenience for
+/// example programs (nonces, jittered sleeps), and this crate's security surface
+/// (`extauth`, TLS) does not route through it.
 fn fill_random(out: &mut [u8]) {
-    use std::io::Read;
-    if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
-        if f.read_exact(out).is_ok() {
-            return;
-        }
+    if wz_host_sync::random_fill(out) {
+        return;
     }
-    // Fallback: splitmix64 seeded from the wall clock and this thread's id.
-    use std::collections::hash_map::DefaultHasher;
-    use std::hash::{Hash, Hasher};
-    let mut hasher = DefaultHasher::new();
-    epoch_micros().hash(&mut hasher);
-    std::thread::current().id().hash(&mut hasher);
-    let mut state = hasher.finish();
+    // Fallback: splitmix64 seeded from both clocks, this thread and where `out` lies.
+    let mut state = wz_host_sync::monotonic_ns()
+        ^ epoch_micros().rotate_left(32)
+        ^ (wz_host_sync::current_thread() as u64).rotate_left(16)
+        ^ out.as_ptr().addr() as u64;
     for chunk in out.chunks_mut(8) {
         state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
         let mut z = state;
@@ -480,6 +475,19 @@ mod tests {
             cut.iter().all(u8::is_ascii_digit),
             "the leading digits: {cut:?}"
         );
+    }
+
+    /// The random family fills what it is asked from the host's generator: a long
+    /// fill to its last byte and no further, and two draws that differ. A fill that
+    /// stopped at the generator's first call, or wrote past `len`, fails here.
+    #[test]
+    fn the_random_family_fills_exactly_what_it_is_asked() {
+        let mut buf = [0u8; 1024];
+        // SAFETY: a live local, 1000 of its bytes passed.
+        unsafe { z_random_fill(buf.as_mut_ptr().cast(), 1000) };
+        assert!(buf[992..1000].iter().any(|&b| b != 0), "the tail is filled");
+        assert_eq!(buf[1000..], [0u8; 24], "nothing past the length is written");
+        assert_ne!(z_random_u64(), z_random_u64(), "two draws differ");
     }
 
     /// The sleeps sleep at least what they are asked, on the clock the doors read.
