@@ -493,6 +493,14 @@ where = "local"
 mem_mb = 128
 where = "local"
 
+[tool."each_feature.py"]
+mem_mb = 512
+where = "local"
+
+[tool."each_feature.py --selftest"]
+mem_mb = 128
+where = "local"
+
 [tool."elf_facts.py"]
 mem_mb = 512
 where = "local"
@@ -1097,6 +1105,15 @@ mem_mb = 12288
 where = "bx"
 
 [tool."red_lanes.py --selftest"]
+mem_mb = 128
+where = "local"
+
+# Reads main's red units through red_lanes and commit_verdict, which digest trees by lane_digest.
+[tool."red_life.py"]
+mem_mb = 12288
+where = "local"
+
+[tool."red_life.py --selftest"]
 mem_mb = 128
 where = "local"
 
