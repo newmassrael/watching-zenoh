@@ -258,7 +258,8 @@ a memory leg of Layer S, run by it with --ignored on each engine (10 passed guar
     "wz-capi-pico|a_declaration_that_meets_a_failed_allocation_leaves_none_of_its_blocks|\
 a memory leg of Layer S, run by it with --ignored on each engine (10 passed guarded); this table never passes --ignored"
     # The pico C ABI's sessions under the model checker (`tests/model_sessions.rs`, behind `model`),
-    # and the reply channel's waits and the session's time under it: Layer C1mc runs them, each
+    # the reply channel's waits and the session's time under it, the instruments of the observation
+    # plane on its clock and the stream supervisor's task under it: Layer C1mc runs them, each
     # search a part of its own, and a leg here would run them again.
     "wz-capi-pico|placed_channel::tests::replies::a_receive_waits_until_its_deadline|\
 Layer C1mc's, a part of its own; a search of the model checker this table would run again"
@@ -269,6 +270,14 @@ Layer C1mc's, a part of its own; a search of the model checker this table would 
     "wz-capi-pico|last_timestamp::tests::threads_reading_one_instant_together_are_given_distinct_increasing_times|\
 Layer C1mc's, a part of its own; a search of the model checker this table would run again"
     "wz-capi-pico|pubsub::one_session_time_tests::programs_and_publishers_on_threads_are_given_distinct_increasing_times|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|a_checkpoint_fed_in_time_stays_healthy_and_one_that_is_not_runs_the_hook_once|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|a_snapshot_is_taken_on_its_period_and_read_as_bytes|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|the_instruments_are_linked_through_the_doors|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|files::stream_supervision_doors::a_task_of_the_library_polls_until_it_is_stopped|\
 Layer C1mc's, a part of its own; a search of the model checker this table would run again"
     "wz-capi-pico|models::a_subscriber_callback_that_undeclares_its_own_subscriber_returns_in_every_schedule|\
 Layer C1mc's, a part of its own; a search of the model checker this table would run again"

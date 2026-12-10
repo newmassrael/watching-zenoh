@@ -195,6 +195,40 @@ mod models {
 
     /// Two threads that sleep for different times end in the order of their deadlines in every
     /// schedule: the clock moves only when both sleep, to the nearer deadline first.
+    /// A simulation's one thread sleeps, and the model's clock moves by exactly what it slept,
+    /// however long the host kept the test's thread; the run is the simulation's whole search.
+    #[test]
+    fn a_simulations_sleep_moves_the_models_clock_by_exactly_what_it_slept() {
+        static RAN: AtomicBool = AtomicBool::new(false);
+        model::simulate(|| {
+            let before = wz_host_sync::monotonic_ns();
+            wz_host_sync::sleep_ms(250);
+            assert_eq!(wz_host_sync::monotonic_ns() - before, 250_000_000);
+            RAN.store(true, Ordering::SeqCst);
+        });
+        assert!(
+            RAN.load(Ordering::SeqCst),
+            "the simulation ran its scenario"
+        );
+    }
+
+    /// A simulation that starts a second thread, which takes the lock its first takes, has more
+    /// schedules than its one run: the model could choose between the two at the take, and the
+    /// simulation refuses to stand for the search that would try both.
+    #[test]
+    #[should_panic(expected = "more schedules than one")]
+    fn a_simulation_whose_run_could_choose_between_threads_is_refused() {
+        model::simulate(|| {
+            let counter = Arc::new(Mutex::new(0_u32));
+            let other = {
+                let counter = Arc::clone(&counter);
+                spawn_fn(move || *counter.lock() += 1).expect("a thread of the model")
+            };
+            *counter.lock() += 1;
+            other.join();
+        });
+    }
+
     #[test]
     fn the_shorter_of_two_sleeps_ends_first_in_every_schedule() {
         check(|| {

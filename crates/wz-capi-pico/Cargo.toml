@@ -1565,17 +1565,39 @@ pinning-lock = [
 name = "log_sink"
 required-features = ["log-sink"]
 
+# In a simulation of the model checker, whose clock the supervisor reads (`model`).
 [[test]]
 name = "supervision_doors"
-required-features = ["supervision"]
+required-features = ["supervision", "model"]
 
+# Both in a simulation of the model checker, whose clock the instruments read (`model`), with
+# sessions of the simulated world over the program's transport.
 [[test]]
 name = "snapshot_doors"
-required-features = ["resource-snapshot", "peer"]
+required-features = [
+    "resource-snapshot",
+    "peer",
+    "model",
+    "app-transport",
+    "time-base",
+    "session-step",
+    "config-drive",
+]
 
 [[test]]
 name = "observation_links"
-required-features = ["clock-source", "event-ring", "supervision", "resource-snapshot", "peer"]
+required-features = [
+    "clock-source",
+    "event-ring",
+    "supervision",
+    "resource-snapshot",
+    "peer",
+    "model",
+    "app-transport",
+    "time-base",
+    "session-step",
+    "config-drive",
+]
 
 [[test]]
 name = "snapshot_admin_space"

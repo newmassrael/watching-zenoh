@@ -2444,8 +2444,9 @@
 "wz-capi-pico:*:24b1f6a5 unstable-api" = ""
 
 # Reception supervision per stream driven from C (`zext_stream_supervisor_*`): the unit
-# tests of the module and the file that drives the doors on a model clock, its task half with
-# the default `multi-thread` (`stream_supervision_doors`, whose module is behind the feature).
+# tests of the module and the file that drives the doors on a model clock
+# (`stream_supervision_doors`, whose module is behind the feature); its task half is checked under
+# the model checker by Layer C1mc.
 "wz-capi-pico:*:922450bd" = "wz-capi-pico|hook||"
 "wz-capi-pico:*:922450bd e2e-supervision" = ""
 
@@ -2776,16 +2777,6 @@
 # and is refused by pools reserved below them (`object_pool_unread_limits`).
 "wz-capi-pico:--test=object_pool_unread_limits:a031b592" = "wz-capi-pico|hook|--test=object_pool_unread_limits|"
 "wz-capi-pico:--test=object_pool_unread_limits:a031b592 object-pool" = ""
-
-# The four instruments of the observation plane together, and the links between them: the
-# clock's time on an event, a supervision expiry written as an event, the ring's loss count in
-# the snapshot (`observation_links`, which `Cargo.toml` requires all four features for).
-"wz-capi-pico:--test=observation_links:e5058425" = "wz-capi-pico|hook|--test=observation_links|"
-"wz-capi-pico:--test=observation_links:e5058425 clock-source" = ""
-"wz-capi-pico:--test=observation_links:e5058425 event-ring" = ""
-"wz-capi-pico:--test=observation_links:e5058425 peer" = ""
-"wz-capi-pico:--test=observation_links:e5058425 resource-snapshot" = ""
-"wz-capi-pico:--test=observation_links:e5058425 supervision" = ""
 
 # The scout of an image (`scout-mcu`), over one datagram socket of the cooperative engine's
 # stack, here the host's: an open that names no locator scouts for the budget and finds nobody,
