@@ -24,10 +24,10 @@ WHAT EACH ACTION WRITES, read here from the code that writes it and never typed 
       the round each gate's landing filed (gate_provenance_lint.LANDINGS).
   bash scripts/abi-file.sh, which runs `abi_register.py file`
       the pending records it files and deletes (abi_register.PENDING), each family's register,
-      the files generated from it (abi_register.generated), the pico baselines
-      `capi_abi_baseline_gate.py --write` writes (baseline_path), and every file of a family's
-      token directories with one of abi_register.TOKEN_SUFFIXES, where the token becomes the
-      revision.
+      the files generated from it (abi_register.generated) and the pico baselines
+      `capi_abi_baseline_gate.py --write` writes (baseline_path). It writes no source: a note's
+      token names its record, and the revision is written into a shipped copy alone
+      (capi_headers.py).
   python3 -I scripts/lib/test_sets.py --file-pending <dir>
       each layer's record and its timing rows (test_sets.RECORD_DIR, test_sets.TIMES_DIR) and
       the pending files it folds in and deletes (<dir>, its GONE_DIR and its times).
@@ -41,12 +41,10 @@ this file has no reader for is a finding: its outputs would be a claim nobody ho
 segments the tree's store lists are held to SEGMENT, since mnemosyne and not this repository
 names them.
 
-What the declaration cannot narrow further: the gate headers and the C ABIs' token files are a
-population and not a list. The filing writes into whichever gate holds the placeholder and
-whichever source holds the token, so the action may write any of them, and bx refuses a write
-its outputs do not cover. A conflict on such a file is still settled with main's side and the
-4.5b comparison. Every other path under scripts/lib, docs/.atomic, docs/abi and deploy/test-sets
-is out of that rule: a conflict there is the item's.
+No action writes a source an item edits: a round and a revision are written as rows of files
+the actions write whole (docs/design/derived-values-in-derived-files.md), so every path under
+scripts/lib and the C ABIs' source directories is out of the 4.5a rule: a conflict there is the
+item's.
 
   python3 scripts/lib/derive_outputs_gate.py --check
   python3 scripts/lib/derive_outputs_gate.py --selftest
@@ -170,8 +168,6 @@ def abi_file_writes(script: str, read: Read) -> list[str]:
                 raise Unreadable(f"{family.name}: its baselines are {family.baselines}, and "
                                  f"capi_abi_baseline_gate.py writes {rel(capi_abi_baseline_gate.BASELINES)}")
             out.append(rel(capi_abi_baseline_gate.baseline_path("*", "*")))
-        out += [f"{directory.as_posix()}/**/*{suffix}" for directory in family.token_dirs
-                for suffix in abi_register.TOKEN_SUFFIXES]
     return minimal(out)
 
 
@@ -347,16 +343,16 @@ def selftest() -> int:
                                             "deploy/test-sets/pending/gone/*.txt",
                                             "deploy/test-sets/pending/times/*.txt"]), test_sets_writes(run))
     abi = abi_file_writes("scripts/lib/abi_register.py file\n", tree_read(ROOT))
-    expect("the ABI filing writes the records, the registers, the baselines and the token files",
-           {"docs/abi/pending/*.toml", "docs/abi/capi-c/register.toml", "docs/abi/capi-pico/register.toml",
-            "docs/abi/capi-pico/*--*.json", "crates/wz-capi-pico/src/**/*.rs",
-            "crates/wz-capi-c/include/**/*.h"} <= set(abi), abi)
-    # Red if a generated file outside the token directories is left out instead of named.
-    expect("each generated file is named or covered by a token pattern",
-           all(any(covers(p, path.as_posix()) for p in abi)
-               for family in abi_register.FAMILIES
-               for path in abi_register.generated(abi_register.read_register(
-                   tree_read(ROOT)(family.register), family), family)), abi)
+    generated = sorted(path.as_posix() for family in abi_register.FAMILIES
+                       for path in abi_register.generated(abi_register.read_register(
+                           tree_read(ROOT)(family.register), family), family))
+    # Red if the filing is read as writing a source of the token directories, or a generated file
+    # is left out.
+    expect("the ABI filing writes the records, the registers, the baselines and each generated file, "
+           "named, and no source",
+           abi == sorted(["docs/abi/pending/*.toml", "docs/abi/capi-c/register.toml",
+                          "docs/abi/capi-pico/register.toml", "docs/abi/capi-pico/*--*.json", *generated]),
+           abi)
 
     print(f"derive-outputs selftest: {'OK' if not failures else 'FAILED: ' + ', '.join(failures)}")
     return 1 if failures else 0

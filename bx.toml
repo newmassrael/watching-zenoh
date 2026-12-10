@@ -703,17 +703,17 @@ inputs = [
 # derive output with main's side and derives the path again (bx RFC 0024, 4.5a), so a pattern
 # wider than the code puts an item's change aside where the filing writes nothing: `docs/abi/**`
 # and the whole source directories did. What it writes: the pending records it deletes, each
-# family's register, the pico baselines (`capi_abi_baseline_gate.py`'s `baseline_path`) and, in
-# each family's token directories, every file with a suffix the token is read in (TOKEN_SUFFIXES),
-# where `@abi-revision` becomes the revision. Those are named as a population because the token is
-# replaced wherever an item put it; a conflict on one of them is still main's side and the queue's
-# comparison of both sides' derived trees (4.5b). The generated revision files are among them.
+# family's register, the files generated from it (`abi_register.generated`) and the pico baselines
+# (`capi_abi_baseline_gate.py`'s `baseline_path`). It writes no source: a note names its record
+# with `@abi-revision(<record>)`, and the revision is written into the copy a package ships alone
+# (scripts/lib/capi_headers.py; docs/design/derived-values-in-derived-files.md).
 outputs = ["docs/abi/pending/*.toml", "docs/abi/capi-pico/register.toml",
            "docs/abi/capi-pico/*--*.json", "docs/abi/capi-c/register.toml",
-           "crates/wz-capi-core/include/**/*.h", "crates/wz-capi-core/include/**/*.rs",
-           "crates/wz-capi-pico/src/**/*.h", "crates/wz-capi-pico/src/**/*.rs",
-           "crates/wz-capi-c/include/**/*.h", "crates/wz-capi-c/include/**/*.rs",
-           "crates/wz-capi-c/src/**/*.h", "crates/wz-capi-c/src/**/*.rs"]
+           "crates/wz-capi-core/include/zext/revision.h",
+           "crates/wz-capi-pico/src/revision_generated.rs",
+           "crates/wz-capi-pico/src/capabilities_generated.rs",
+           "crates/wz-capi-c/include/wz_capi_c_revision.h",
+           "crates/wz-capi-c/src/revision_generated.rs"]
 # Run only when a candidate carries a pending record: with none the action files nothing, and it is
 # a recorded no-op decided before any placement (bx debt 197; 161 landings filed 0 records).
 when = ["docs/abi/pending/*.toml"]

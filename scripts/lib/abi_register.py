@@ -136,20 +136,26 @@ marked with the new revision.
 ## Filing
 
 A landing runs `file` on the candidate: for each family that has a pending record it numbers them
-(assign), writes the register and the generated files and puts the new revision where a header or
-a source of the family's token directories holds the token @abi-revision; for capi-pico it writes
+(assign), writes the register and the generated files; for capi-pico it writes
 the baselines with `capi_abi_baseline_gate.py --write` from the headers as filed (the breaks'
 reasons are the baseline's reason). Then it deletes the records. The baselines need the pinned
 compiler, which bx places the action by; when the gate refuses, every file the filing wrote is put
 back as it was and the item is returned. A tree with
 no pending record writes nothing.
 
+It writes no source. A note of a header or a source that says since which revision a declaration
+is there names the pending record that brought it, @abi-revision(<record>) (token_of), and the
+record's revision is the register's: the row that lists the record. The number is written into
+the copy a package ships alone, by resolve, which scripts/lib/capi_headers.py calls
+(docs/design/derived-values-in-derived-files.md): a number the filing wrote into a source an item
+edits was settled with main's side on a conflict.
+
 ## Corrections
 
 A filed revision never changes (check 6): its summary is the record of what the landing said. When
 its words must not reach a reader (the release notes and the manual of a package read them), a
 correction record files a [[correction]] row, appended as revisions are, and numbers nothing: no
-revision, no generated file, no baseline, and a token beside a correction alone is refused. What a
+revision, no generated file, no baseline, and a token naming a correction is refused. What a
 reader is told of a revision is its last correction's summary, else its own (shown_summary).
 
 The baselines record a break's approval line as their reason for its revision. A correction of such
@@ -167,8 +173,9 @@ For each family:
    what it writes from the register and the family's pending records (a verification tree);
 4. the catalog is the rows of the register that are not retired, less the ones a pending record
    retires, and the ones a pending record adds;
-5. the token @abi-revision stands in the family's directories only in a tree that holds a pending
-   record of the family;
+5. each token @abi-revision(<record>) in the family's token directories names a record that one of
+   the family's revisions lists, or a pending record of the family that numbers one (a correction
+   numbers none); a token that names no record is refused;
 6. against the merge base with origin/main, the register only grows (growth_findings): no row
    the base holds changes, but for the retired mark of a new revision, new revisions and rows
    follow the base's last ones, and the released majors start with the base's; each revision and
@@ -211,6 +218,9 @@ ROOT = Path(__file__).resolve().parents[2]
 PENDING = Path("docs/abi/pending")
 TOKEN = "@abi-revision"
 TOKEN_SUFFIXES = (".h", ".rs")
+#: A note's token: the name of the record whose revision it states, in parentheses. The match of a
+#: token with no name, or an empty one, has no `record`.
+TOKEN_RE = re.compile(re.escape(TOKEN) + r"(?:\((?P<record>[^()\s]+)\))?")
 NAME_RE = re.compile(r"[a-z0-9][a-z0-9-]*")
 CHANGES = ("addition", "meaning", "break", "correction")
 # The kinds an approver approves: each names who approved it and why.
@@ -804,6 +814,53 @@ FAMILIES = (PICO, CAPI_C)
 BY_NAME = {family.name: family for family in FAMILIES}
 
 
+def token_of(record: str) -> str:
+    """The token of a note that states the revision of the pending record 'record'."""
+    return f"{TOKEN}({record})"
+
+
+def record_revisions(register: dict) -> dict[str, int]:
+    """The revision each record 'register' lists was filed in, by the record's name."""
+    return {name: row["revision"] for row in register["revisions"] for name in (row["records"] or [])}
+
+
+def resolve(text: str, numbers: dict[str, int]) -> str:
+    """'text' with each token the revision of the record it names ('numbers', record_revisions):
+    the one rule by which a note's revision is written, into the copy a package ships alone
+    (capi_headers.py). A token that names no record of 'numbers' is a Refusal."""
+    def number(m: re.Match) -> str:
+        record = m.group("record")
+        if record is None or record not in numbers:
+            raise Refusal(f"{m.group(0)} names no record of a revision")
+        return str(numbers[record])
+    return TOKEN_RE.sub(number, text)
+
+
+def token_findings(path: str, text: str, numbers: dict[str, int], family: Family) -> list[str]:
+    """Each token of 'text' (the file 'path' of 'family') that names no record of 'numbers'."""
+    out = []
+    for m in TOKEN_RE.finditer(text):
+        at = f"{path}:{text.count(chr(10), 0, m.start()) + 1}: {m.group(0)}"
+        if m.group("record") is None:
+            out.append(f"{at} names no record; a note names the pending record that brings what it "
+                       f"says, {token_of('<record>')}")
+        elif m.group("record") not in numbers:
+            out.append(f"{at} names no record of a revision of {family.name}, and no pending record "
+                       f"of {family.name} that numbers one")
+    return out
+
+
+def record_numbers(root: Path, families: tuple[Family, ...] = FAMILIES) -> dict[str, dict[str, int]]:
+    """The revision of each record of the checkout at 'root', by family: the registers' records and
+    the pending records numbered as a landing on this tree would number them."""
+    read = read_fs(root)
+    trees = _trees(read, families)
+    records = pending_records(read, pending_fs(root), trees)
+    return {family.name: record_revisions(assign(trees[family.name]["register"],
+                                                 [r for r in records if r["family"] == family.name], family))
+            for family in families}
+
+
 def generated(register: dict, family: Family | None = None) -> dict[Path, str]:
     """Each generated file of 'family' (the pico one by default), from 'register'."""
     return (family or PICO).render(register)
@@ -946,7 +1003,8 @@ def check(read, names: list[str], tokens: dict[str, list[str]], bases: dict[str,
         if text != render_register(register, family):
             findings.append(f"{family.register}: not in the form render_register writes")
         now = generated(register, family)
-        preview = generated(assign(register, mine, family), family)
+        numbered = assign(register, mine, family)
+        preview = generated(numbered, family)
         have = {path: read(path) for path in now}
         if have != now and have != preview:
             want = preview if mine else now
@@ -962,9 +1020,9 @@ def check(read, names: list[str], tokens: dict[str, list[str]], bases: dict[str,
             findings.append(f"{item}: {held} or added by a record, and no {family.catalog_noun}")
         for item in sorted(set(catalog) - want_rows):
             findings.append(f"{item}: a {family.catalog_noun} that {unheld} and no pending record adds")
-        if not [record for record in mine if record["change"] != CORRECTION]:
-            findings += [f"{path}: holds {TOKEN} and no pending record of {family.name} numbers it"
-                         for path in tokens.get(family.name, [])]
+        numbers = record_revisions(numbered)
+        for path in tokens.get(family.name, []):
+            findings += token_findings(path, read(Path(path)) or "", numbers, family)
         base_text = bases.get(family.name)
         if base_text is not None:
             try:
@@ -1060,10 +1118,6 @@ def file_tree(root: Path, write_baselines, families: tuple[Family, ...] = FAMILI
             continue
         row = filed["revisions"][-1]
         writes.update(generated(filed, family))
-        for name in tokens_fs(root, family):
-            text = read(Path(name))
-            if text is not None:
-                writes[Path(name)] = text.replace(TOKEN, str(row["revision"]))
         filed_rows.append((family.name, row))
         filed_rows += fixes
         if family.baselines is not None:
@@ -1321,6 +1375,19 @@ def selftest() -> int:
         [r["revision"] for r in two["revisions"]] == [1, 2, 3]
         and [(c["id"], c["name"]) for c in two["rows"][3:]] == [(4, "delta"), (5, "epsilon")]
         and two["revisions"][-1]["summary"] == "What it does.\n\nWhat it does.\n", two)
+    arm("record_revisions: each record is the revision it was filed in, a revision with none none",
+        record_revisions(two) == {"a-one": 3, "b-two": 3}, record_revisions(two))
+    numbers = record_revisions(two)
+    arm("resolve: a token takes the revision of the record it names, every one in the text",
+        resolve("Since " + token_of("a-one") + "; and " + token_of("b-two") + ".", numbers)
+        == "Since 3; and 3.")
+    arm("resolve: a text with no token is as it was", resolve("Since revision 2.\r\n", numbers)
+        == "Since revision 2.\r\n")
+    for name, bad in (("a token that names no record", "x " + TOKEN + " y"),
+                      ("a token naming a record of no revision", token_of("gone")),
+                      ("a token of an empty name", TOKEN + "()")):
+        ok, detail = refused(lambda bad=bad: resolve(bad, numbers), "names no record")
+        arm(f"resolve: {name} is refused", ok, detail)
     retire = assign(base, [record("r", retires=["beta"])])
     arm("assign: a retire marks the row with the new revision and keeps its id",
         retire["rows"][1] == {"id": 2, "name": "beta", "since": None, "retired": 3}, retire)
@@ -1442,11 +1509,16 @@ def selftest() -> int:
             any(f.startswith("alpha: numbered") for f in findings()), findings())
         clean()
         put(Path("crates/wz-capi-pico/src/door.rs"), "/// Since revision " + TOKEN + ".\n")
-        arm("check: a token with no pending record is refused",
-            any("door.rs: holds" in f for f in findings()), findings())
+        arm("check: a token that names no record is refused, at its line",
+            any(f.startswith("crates/wz-capi-pico/src/door.rs:1: " + TOKEN + " names no record")
+                for f in findings()), findings())
+        put(Path("crates/wz-capi-pico/src/door.rs"), "//\n/// Since revision " + token_of("door") + ".\n")
+        arm("check: a token naming a record no revision and no pending record holds is refused",
+            any(f.startswith("crates/wz-capi-pico/src/door.rs:2: " + token_of("door") + " names no record")
+                for f in findings()), findings())
         put(CATALOG, CATALOG_FIXTURE.replace('id = "epsilon"\nabis = ["pico", "c"]', 'id = "epsilon"\nabis = ["c"]'))
         put(PENDING / "door.toml", record_text(adds=["delta"]))
-        arm("check: a token beside a pending record is not refused", findings() == [], findings())
+        arm("check: a token naming a pending record is not refused", findings() == [], findings())
         clean()
         put(PENDING / "x.toml", record_text(adds=["beta"]))
         arm("check: a pending record that does not read is refused",
@@ -1502,7 +1574,7 @@ def filing_arms(arm, base: dict, text: str) -> None:
             for path in sorted(root.rglob("*"), reverse=True):
                 path.unlink() if path.is_file() else path.rmdir()
             files = {PICO_REGISTER: text, CATALOG: catalog_text, baseline: "{}\n",
-                     door: "/// Since revision " + TOKEN + ".\n", **generated(base)}
+                     door: "/// Since revision " + token_of("lane") + ".\n", **generated(base)}
             files.update({PENDING / f"{name}.toml": record for name, record in pending})
             for path, content in files.items():
                 (root / path).parent.mkdir(parents=True, exist_ok=True)
@@ -1527,8 +1599,8 @@ def filing_arms(arm, base: dict, text: str) -> None:
         arm("file: the generated files are the filed register's",
             all((root / path).read_text(encoding="utf-8") == content
                 for path, content in generated(filed).items()))
-        arm("file: the token is replaced by the revision",
-            (root / door).read_text(encoding="utf-8") == "/// Since revision 3.\n")
+        arm("file: the filing writes no source: the note keeps the record it names",
+            (root / door).read_text(encoding="utf-8") == "/// Since revision " + token_of("lane") + ".\n")
         arm("file: the pending records are gone", pending_fs(root) == [])
         approved = "fix: A break, approved by the owner: why"
         arm("file: the baselines are written once, with the breaks' reasons and approvals",
@@ -1679,7 +1751,7 @@ def correction_arms(arm, base: dict, text: str) -> None:
             files = {PICO_REGISTER: register_text, CATALOG: catalog, **generated(base)}
             files.update({PENDING / f"{name}.toml": body for name, body in pending})
             if token:
-                files[Path("crates/wz-capi-pico/src/door.rs")] = "/// Since revision " + TOKEN + ".\n"
+                files[Path("crates/wz-capi-pico/src/door.rs")] = "/// Since revision " + token_of("fix") + ".\n"
             for path, content in files.items():
                 (root / path).parent.mkdir(parents=True, exist_ok=True)
                 (root / path).write_text(content, encoding="utf-8")
@@ -1697,8 +1769,8 @@ def correction_arms(arm, base: dict, text: str) -> None:
         arm("correction: the register a reader is told on the tree has the pending correction filed",
             shown_summary(told, 1) == "What it does.\n" and told["revisions"] == named["revisions"], told)
         lay(named_text, ("fix", fix()), token=True)
-        arm("correction: a token beside a correction alone is refused, as it numbers nothing",
-            any("door.rs: holds" in f for f in findings()), findings())
+        arm("correction: a token naming a correction is refused, as it numbers nothing",
+            any("door.rs:1: " + token_of("fix") + " names no record" in f for f in findings()), findings())
         lay(text, ("lane", record_text(adds=["delta"]).replace("What it does.", "Adds the core's door.")),
             catalog=CATALOG_FIXTURE.replace('id = "epsilon"\nabis = ["pico", "c"]', 'id = "epsilon"\nabis = ["c"]'))
         found = findings()
@@ -2032,15 +2104,16 @@ def capi_c_arms(arm, pico_base: dict, pico_text: str) -> None:
             stated["revisions"][-1]["revision"] == 3 and stated["rows"][-1]["name"] == "wz_capi_c_new"
             and stated_register(root, PICO.name) == pico_base, stated["revisions"][-1])
         lay(("lane", record_text(adds=["delta"])))
-        put(door, "/// Since revision " + TOKEN + ".\n")
-        arm("capi-c: check: its token beside a record of the other family alone is refused",
-            any("crates/wz-capi-c/src/door.rs: holds" in f and "of capi-c" in f for f in findings()), findings())
+        put(door, "/// Since revision " + token_of("lane") + ".\n")
+        arm("capi-c: check: its token naming a record of the other family is refused",
+            any(f.startswith("crates/wz-capi-c/src/door.rs:1: ") and "of capi-c" in f for f in findings()),
+            findings())
 
         lay(("pico-lane", record_text(adds=["delta"])), ("c-lane", c_record(adds=["wz_capi_c_new"])),
             ("c-meaning", c_record("meaning", reason="why", approved_by="the owner")), header=with_new,
             c_register=c_three)
-        put(door, "/// Since revision " + TOKEN + ".\n")
-        put(pico_door, "/// Since revision " + TOKEN + ".\n")
+        put(door, "/// Since revision " + token_of("c-lane") + ".\n")
+        put(pico_door, "/// Since revision " + token_of("pico-lane") + ".\n")
         reasons: list[str | None] = []
         rows = file_tree(root, lambda at, reason: reasons.append(reason))
         c_filed = read_register((root / C_REGISTER).read_text(encoding="utf-8"), CAPI_C)
@@ -2051,9 +2124,13 @@ def capi_c_arms(arm, pico_base: dict, pico_text: str) -> None:
             c_filed["rows"][-1] == {"id": None, "name": "wz_capi_c_new", "since": 4, "retired": None}
             and "A change of meaning, approved by the owner: why\n" in c_filed["revisions"][-1]["summary"],
             c_filed["revisions"][-1])
-        arm("capi-c: file: each family's token takes its family's revision, and the records are gone",
-            (root / door).read_text() == "/// Since revision 4.\n"
-            and (root / pico_door).read_text() == "/// Since revision 3.\n" and pending_fs(root) == [])
+        arm("capi-c: file: each family's note keeps its token, and the records are gone",
+            (root / door).read_text() == "/// Since revision " + token_of("c-lane") + ".\n"
+            and (root / pico_door).read_text() == "/// Since revision " + token_of("pico-lane") + ".\n"
+            and pending_fs(root) == [])
+        arm("capi-c: file: each family's token resolves to its family's revision after the filing",
+            [resolve(token_of(name), record_numbers(root)[family])
+             for family, name in ((CAPI_C.name, "c-lane"), (PICO.name, "pico-lane"))] == ["4", "3"])
         found = check(read_fs(root), pending_fs(root), {f.name: tokens_fs(root, f) for f in FAMILIES},
                       {PICO.name: pico_text, CAPI_C.name: render_register(c_three, CAPI_C)})
         arm("capi-c: file: the filed tree passes the check and grew from the one before", found == [], found)

@@ -4485,9 +4485,12 @@ layer_c0_test_discipline() {
     _runci_leg capi_abi_baseline_gate --after capi_abi_baseline_gate.selftest -- python3 scripts/lib/capi_abi_baseline_gate.py --check
     # The numbers those baselines record come from one register (docs/abi/capi-pico/register.toml,
     # docs/design/abi-revision-at-landing.md): the register, the pending records, the generated
-    # files, the catalog and the token @abi-revision agree. No compiler.
+    # files, the catalog and each @abi-revision(<record>) token agree. No compiler.
     _runci_leg abi_register.selftest -- python3 scripts/lib/abi_register.py --selftest >/dev/null
     _runci_leg abi_register --after abi_register.selftest -- python3 scripts/lib/abi_register.py --check
+    # A header as a package ships it (scripts/lib/capi_headers.py): each note's token the revision
+    # of the record it names, written into the shipped copy alone. Its fixtures; no compiler.
+    _runci_leg capi_headers.selftest -- python3 scripts/lib/capi_headers.py --selftest >/dev/null
     # The reference facts a manual of the pico library is made from (capi_manual.py --export): every
     # public declaration of the shipped headers commented, the register read, the export held to its
     # committed schema and that schema to its version. The manual is its package maker's. No compiler.

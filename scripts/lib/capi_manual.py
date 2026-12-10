@@ -92,6 +92,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from wz_config import read_decl_toml  # noqa: E402
 import abi_register  # noqa: E402  (the register's reader, and what a revision says to a reader)
+import capi_headers  # noqa: E402  (a header as a package ships it, each note's revision written in)
 import shipped_names  # noqa: E402  (the words of the core's design no shipped text says)
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -229,6 +230,7 @@ class Header:
     path: Path
     page: str
     units: list[Unit]
+    text: str  # as a package ships it (capi_headers.shipped_text)
 
 
 def is_public(name: str) -> bool:
@@ -579,7 +581,7 @@ def vocabulary_findings(headers: list[Header], config: dict, rel: str, ids: tupl
     the texts a package's headers and a manual carry to a program's author."""
     out = []
     for header in headers:
-        text = header.path.read_text(encoding="utf-8")
+        text = header.text
         for comment in C_COMMENT.finditer(text):
             first = text.count("\n", 0, comment.start())
             for line, word, why in shipped_names.design_words(comment.group(0), ids):
@@ -816,9 +818,15 @@ def reference_facts(root: Path) -> tuple[list[Header], dict | None, list[str]]:
         if not path.is_file():
             findings.append(f"{INCLUDE.as_posix()}/{shown}: missing")
             continue
-        units, more = parse_header(path.read_text(encoding="utf-8"), shown, page)
+        try:
+            # Line ends as a text read is given them, as the header was read before it was staged.
+            text = capi_headers.shipped_text(path, root).replace("\r\n", "\n")
+        except capi_headers.Unshippable as err:
+            findings.append(f"{INCLUDE.as_posix()}/{shown}: {err}")
+            continue
+        units, more = parse_header(text, shown, page)
         findings += [f"{INCLUDE.as_posix()}/{f}" for f in more]
-        headers.append(Header(shown, path, page, units))
+        headers.append(Header(shown, path, page, units, text))
     try:
         register = abi_register.corrected_register(root)
     except abi_register.Refusal as err:
@@ -843,7 +851,7 @@ def load(root: Path, directory: Path, extras: list[Path] | tuple = ()) -> Manual
         for unit in header.units:
             for name in unit.names:
                 public.setdefault(name, header.page)
-        code = strip_c_comments(header.path.read_text(encoding="utf-8"))
+        code = strip_c_comments(header.text)
         known.update(n for n in re.findall(r"\b(?:zext|ZEXT)_[A-Za-z0-9_]*", code) if is_public(n))
     known.update(public)
     for path in sorted((root / EXAMPLES).glob("*.[ch]")) if (root / EXAMPLES).is_dir() else []:
@@ -2509,9 +2517,10 @@ def selftest() -> int:
             expect("--check holds the versions file to the record its base reader hands",
                    run(["--check"], root, sink, sink, base_versions=lambda _root: recorded) == 0
                    and run(["--check"], root, sink, sink, base_versions=lambda _root: overwritten) == 1)
-            errors = error_facts([Header(ERRORS_HEADER, root, "ref-errors", parse_header(
-                "/* The codes. */\n\n/* Gone. */\n#define ZEXT_ERR_GONE (-140)\n#define ZEXT_ERR_LATE (-141) /* late */\n",
-                ERRORS_HEADER, "ref-errors")[0])])
+            codes = ("/* The codes. */\n\n/* Gone. */\n#define ZEXT_ERR_GONE (-140)\n"
+                     "#define ZEXT_ERR_LATE (-141) /* late */\n")
+            errors = error_facts([Header(ERRORS_HEADER, root, "ref-errors",
+                                         parse_header(codes, ERRORS_HEADER, "ref-errors")[0], codes)])
             expect("the errors header's codes are read with their values and units",
                    [(e["name"], e["value"]) for e in errors] == [("ZEXT_ERR_GONE", -140), ("ZEXT_ERR_LATE", -141)],
                    errors)
