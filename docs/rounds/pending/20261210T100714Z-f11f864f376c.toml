@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+- Two red wz-verify tests on main pass again with their expectations derived from the source: the reduced-docs port builds its usage from the script's command list (held equal to the script's subparsers), and the workflow cache budget selftest counts its arms from the case lists instead of a fixed 33.
+'''
+changes = '''
+- f11f864f37 fix(wz-verify): derive the reduced-docs usage and the selftest arm count
+'''
+verification = '''
+- By bx: wz-verify reduced_docs_gate and workflow_cache_budget_gate tests 19 passed (both reds and the new command-list test); clippy wz-verify -D warnings clean. The reds were made by 82ac6becf6 (a parts subcommand) and 7854cf7bc7 (a new followed arm).
+'''
+carry = '''
+- Nothing is carried.
+'''
