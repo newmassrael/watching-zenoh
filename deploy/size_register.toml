@@ -1167,6 +1167,7 @@ families = ["read-turn", "inbound", "transport"]
 cases = ["*"]
 owner = "sized-1210"
 estimate = [2300, 6500]
+measured = ["pico-api-coop-nostd=-255", "pico-client-coop-nostd=+0"]
 after = ["S1-4"]
 
 [[step]]
