@@ -3689,12 +3689,16 @@ fn a_region_whose_places_the_arena_cannot_hold_is_refused() {
     use wz_session_core::bounded::ARENA_ALIGN;
 
     let over = core::alloc::Layout::from_size_align(8, ARENA_ALIGN * 2).expect("a layout");
+    let looking = || {
+        crate::arena::ArenaRegion::of(dialer_rows().shape().looking_up(), SessionLimits::BUILD)
+            .expect("the build lays a client that looks its node up out")
+    };
     assert_eq!(
-        SimEngine::open_region(dialer_rows(), HeldPlaces::NONE.with_lookup(over)).err(),
+        SimEngine::open_region(looking(), HeldPlaces::NONE.with_lookup(over)).err(),
         Some(ArenaRefused::TooLarge)
     );
     assert!(
-        SimEngine::open_region(dialer_rows(), HeldPlaces::NONE).is_ok(),
+        SimEngine::open_region(looking(), HeldPlaces::NONE).is_ok(),
         "CONTROL: the region of no place of the lookup's lays out"
     );
 }
