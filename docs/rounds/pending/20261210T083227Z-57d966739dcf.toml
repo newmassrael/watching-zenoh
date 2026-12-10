@@ -1,0 +1,18 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+- The config store and the json5 reader answer a full heap as an error, a grown table adds no row on a full heap, and the z_task cap by HOST_THREADS is documented where the limit is declared.
+'''
+changes = '''
+- 808d5938de json5 read, copy and leaf walk answer a full heap
+- daec3428b3 bounded::insert_heap_row
+- 8eb01cc93d wz-capi-c config store as a key-sorted Vec, Z_EINVAL on a full heap
+- e13ee4cbcb no_panic_reach rows lowered as --check reads them
+- 0f247b2c61 the z_task cap by HOST_THREADS documented
+- 57d966739d GrownRows::grow_with by try_reserve
+'''
+verification = '''
+- By bx: heap_refused_appends 9, config_heap_refused 3, wz-capi-c config::tests 26; clippy -D warnings wz-capi-c (default and config-verdict) and wz-session-core rc 0; static gates, wz_config --check and no_panic_gate --check and --selftest rc 0; capic-default reaching 184 to 180, sites 9077 to 8969.
+'''
+carry = '''
+- Config doors still reach options_h expect_failed by identical-code folding; QuicStreams::offer, GroupMemberLink::udp, MarshalCache::with_view and SubscriberTable::numbered_by are next (lane nopanic).
+'''
