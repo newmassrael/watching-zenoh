@@ -1996,8 +1996,8 @@ pub(super) fn ask_told<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>
 /// The cooperative engine tells a get's callback how the get ended, once, before its drop: its
 /// Final, its deadline, its token's cancel and the session's close each name their own end. The
 /// CONTROL is each get before its end, told nothing. Turned red by the delivery retiring an
-/// ended get without noting its end (`hand_out_ended_gets`), or a cancellation or a close noting
-/// none or the other's (`cancel_get_in`, `cancel_next_get`).
+/// ended get without noting its end, or a cancellation or a close noting none or the other's
+/// (`Session::retire_gets_by`, `cancel_get_in`).
 #[test]
 fn a_get_is_told_how_it_ended_before_its_callback_is_dropped() {
     each_seed(|seed| {
