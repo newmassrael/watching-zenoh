@@ -10,6 +10,8 @@
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 
 use wz_session_core::bounded::{
     heap_copy, insert_heap_row, push_heap_bytes, push_heap_text, BoundedVec, CapacityFull, Heap,
@@ -18,6 +20,11 @@ use wz_session_core::bounded::{
 use wz_session_core::encoding_hint::try_parts_to_bytes;
 use wz_session_core::json5::{parse, Json5Value};
 use wz_session_core::keyexpr_canon::{check_outbound_keyexpr_pico_safe, OutboundKeyexprError};
+use wz_session_core::locality::Locality;
+use wz_session_core::pubsub::SubscriberTable;
+use wz_session_core::reliability::Reliability;
+use wz_session_core::sample::SampleKind;
+use wz_session_core::sink::{SampleRef, SampleSink};
 use wz_session_core::table_growth::GrownRows;
 use wz_session_core::text_out::{HeapText, TextOut};
 
@@ -307,4 +314,50 @@ fn a_heap_table_refuses_a_row_the_heap_has_no_room_for() {
     assert!(rows.extend_from_slice(&[2, 3]).is_ok());
     assert!(rows.push_with(|| 4));
     assert_eq!(&rows[..], &[1, 2, 3, 4]);
+}
+
+/// A subscriber's sink that counts what it is handed.
+struct Count(Arc<AtomicUsize>);
+
+impl SampleSink for Count {
+    fn deliver(&mut self, _sample: &SampleRef<'_>) {
+        self.0.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// What two subscriptions, on `a/x` and `a/y`, are handed of three messages on `a/x` and two
+/// on `a/y`, through a table whose match cache was sized to eight slots with the heap's room
+/// `refusing` or not, and how many slots the cache holds.
+fn delivered_with_cache(refusing: bool) -> (usize, usize, usize) {
+    let (x, y) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let mut table: SubscriberTable<Count, Heap> = SubscriberTable::default();
+    for (key, count) in [("a/x", &x), ("a/y", &y)] {
+        table
+            .register_sink(key, Locality::Any, Count(count.clone()))
+            .expect("a heap table with room grows");
+    }
+    if refusing {
+        refused(|| table.limit_memo_to(8));
+    } else {
+        table.limit_memo_to(8);
+    }
+    for key in ["a/x", "a/y", "a/x", "a/y", "a/x"] {
+        let sample = SampleRef::new(key, b"v", SampleKind::Put, Reliability::Reliable);
+        assert_eq!(table.dispatch_borrowed(&sample, true), 1, "{key}");
+    }
+    (
+        table.memo_slot_count(),
+        x.load(Ordering::Relaxed),
+        y.load(Ordering::Relaxed),
+    )
+}
+
+/// The receive match cache sized on a full heap holds the slots it had room for, none here, and
+/// every message is handed to the subscriptions it was handed to through a full cache. Turned
+/// red by the slots growing the infallible way, which ends the process, by a refused slot counted
+/// as held, or by a delivery that depends on the cache holding a slot.
+#[test]
+fn a_match_cache_the_heap_has_no_room_for_holds_fewer_slots_and_delivers_the_same() {
+    assert_eq!(delivered_with_cache(false), (8, 3, 2));
+    assert_eq!(delivered_with_cache(true), (0, 3, 2));
 }
