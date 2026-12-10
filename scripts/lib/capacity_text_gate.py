@@ -29,7 +29,9 @@ ABI's preset, `capability_cost_gate.case_limits`) except its `bound` limits:
   large  every bound at the build's default (no `WZ_LIMIT_*` of a bound stated): what a host
          build that states nothing holds, the Windows library's form;
   small  every bound at the value the table's `small` Kconfig fragment gives it (an MCU image's
-         `prj.conf`, read with the pinned kconfiglib over the generated Kconfig).
+         `prj.conf`, read with the pinned kconfiglib over the generated Kconfig with the switch
+         an MCU image's own Kconfig turns on, WZ_LIMITS_NO_OS: a bound the fragment leaves
+         unstated takes the default of a target with no operating system, as that image does).
 
 A parameter (a batch size, a timeout) is a protocol's number and not a table's length, so it is
 left as the case states it. Bytes and not instructions are compared: read instruction by
@@ -65,6 +67,7 @@ import pathlib
 import re
 import subprocess
 import sys
+import tempfile
 from typing import Iterable, Mapping
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -176,14 +179,25 @@ def bound_kconfigs() -> set[str]:
     return {lim["kconfig"] for lim in wz_config.load_decl()["limits"] if lim.get("kind") == "bound"}
 
 
+def no_os_root(root: pathlib.Path, switch: str) -> str:
+    """A Kconfig root over `root` that turns `switch` on, as an MCU image's own Kconfig does
+    (deploy/zephyr-common/Kconfig.wz): the switch has no prompt, so no fragment can set it, and
+    the image's tree itself sources Zephyr's, which this gate does not have."""
+    return f'source "{root}"\n\nconfig {switch}\n\tbool\n\tdefault y\n'
+
+
 def small_bounds(fragment: pathlib.Path, bounds: set[str]) -> dict[str, str]:
-    """Each bound's value in the generated Kconfig with `fragment` merged onto its defaults."""
+    """Each bound's value in the generated Kconfig, read as an MCU image reads it (`no_os_root`),
+    with `fragment` merged onto its defaults."""
     import wz_config  # noqa: PLC0415 -- the pinned interpreter is located by it
 
     kconfiglib = wz_config.kconfiglib_module()
     if kconfiglib is None:
         raise RuntimeError("kconfiglib is not installed: run scripts/provision-kconfiglib.sh")
-    kconf = kconfiglib.Kconfig(str(KCONFIG_ROOT), warn_to_stderr=False)
+    with tempfile.TemporaryDirectory() as tmp:
+        root = pathlib.Path(tmp) / "Kconfig"
+        root.write_text(no_os_root(KCONFIG_ROOT, wz_config.LIMIT_NO_OS_SWITCH), encoding="utf-8")
+        kconf = kconfiglib.Kconfig(str(root), warn_to_stderr=False)
     kconf.warn_assign_undef = False
     kconf.load_config(str(fragment), replace=True)
     return stated_bounds(((sym.name, sym.str_value) for sym in kconf.unique_defined_syms), bounds)
@@ -333,6 +347,24 @@ def cmd_selftest() -> int:
     expect("the small vector states every bound the fragment gives and no parameter of it",
            vec["small"] == {"WZ_LIMIT_P": "9", "WZ_POLICY_X": "on", "WZ_LIMIT_A": "1",
                             "WZ_LIMIT_B": "3"})
+    image_root = no_os_root(pathlib.Path("/r/Kconfig"), "WZ_LIMITS_NO_OS")
+    expect("the small vector's root sources the generated Kconfig and turns the no-OS switch on",
+           image_root.startswith('source "/r/Kconfig"\n')
+           and "\nconfig WZ_LIMITS_NO_OS\n\tbool\n\tdefault y\n" in image_root)
+    import wz_config  # noqa: PLC0415 -- the one reader of the declaration
+
+    if wz_config.kconfiglib_module() is not None:
+        table = json.loads(TABLE.read_text(encoding="utf-8"))
+        fragment = ROOT / table["small"]
+        stated = fragment.read_text(encoding="utf-8")
+        limits = wz_config.load_decl()["limits"]
+        no_os = {lim["kconfig"]: str(lim["no_os"]["value"]) for lim in limits
+                 if lim.get("kind") == "bound" and isinstance(lim.get("no_os"), dict)
+                 and f"CONFIG_{lim['kconfig']}=" not in stated}
+        small = small_bounds(fragment, bound_kconfigs())
+        expect(f"each bound the fragment leaves unstated takes its no-OS default in the small "
+               f"vector: {sorted(no_os)}",
+               bool(no_os) and all(small.get(name) == value for name, value in no_os.items()))
     committed = table_findings(json.loads(TABLE.read_text(encoding="utf-8")), (c.id for c in cost.CASES))
     expect(f"the committed table holds to its own rules: {committed}", committed == [])
     print(f"capacity-text selftest: {'FAIL' if failures else 'OK'}")
