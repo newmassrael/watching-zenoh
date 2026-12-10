@@ -2395,11 +2395,8 @@ impl State {
         }
         let sources = &mut self.sources;
         // A beacon from a source the table has no row for asks nothing: every row is busy.
-        let Some((slot, state)) =
-            sources.entry(&key, || SourceState::new(now_ms), |_, row| row.idle())
-        else {
-            return None;
-        };
+        let (slot, state) =
+            sources.entry(&key, || SourceState::new(now_ms), |_, row| row.idle())?;
         // R2621 — a beacon is the publisher saying it is still there, which is
         // exactly what upstream's heartbeat arm refreshes `latest_access` for.
         #[cfg(feature = "advanced-retention")]
