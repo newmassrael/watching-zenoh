@@ -585,11 +585,13 @@ id = "codec-C10"
 title = "cold printed bodies through the runtime's out-of-line forms"
 design = "docs/size/steps/codec-parity.md"
 section = "11.1"
-status = "not-started"
+status = "landed"
+commit = "08a844299f"
 families = ["codec"]
 cases = ["pico-api-coop-nostd"]
 owner = "sz-codec-1210"
 estimate = [2000, 4000]
+measured = ["pico-api-coop-nostd=-7851"]
 
 [[step]]
 id = "codec-C11"
