@@ -1467,6 +1467,37 @@ struct Assembly<'a, E, L, X, const ACCEPTS: usize> {
     declarations: &'a [Declaration],
 }
 
+/// The bytes of [`RunArena`] the loop of a node over these types builds its host, factory and
+/// node in: the `RUN` of its [`NodeStorage`], as the compiler lays the three out for the image's
+/// types, so that a part that grows is a number that follows and not a build that stops. The
+/// type parameters are [`ClientNode`]'s.
+pub const fn run_arena_bytes<C, T, E, L, X, const SESSIONS: usize, const ACCEPTS: usize>() -> usize
+where
+    C: ClockSource + Copy + 'static,
+    T: SlotStack + Bind<T::Driver> + Copy,
+    E: EntropySource + Send + 'static,
+    L: SessionLayer<C, T::Driver> + 'static,
+    X: Accept<T::Driver> + 'static,
+{
+    type Host<C, T, E, const S: usize> = SessionHost<C, T, E, S, S>;
+    type Node<C, T, E, L, X, const S: usize, const A: usize> =
+        SlotClientNode<'static, C, T, T, ClientFactory<E, L>, X, S, S, A>;
+    run_bytes_needed(&[
+        (
+            core::mem::size_of::<Host<C, T, E, SESSIONS>>(),
+            core::mem::align_of::<Host<C, T, E, SESSIONS>>(),
+        ),
+        (
+            core::mem::size_of::<RefCell<ClientFactory<E, L>>>(),
+            core::mem::align_of::<RefCell<ClientFactory<E, L>>>(),
+        ),
+        (
+            core::mem::size_of::<Node<C, T, E, L, X, SESSIONS, ACCEPTS>>(),
+            core::mem::align_of::<Node<C, T, E, L, X, SESSIONS, ACCEPTS>>(),
+        ),
+    ])
+}
+
 /// Build the loop's host, factory and node in the storage's arena, and lend the node.
 ///
 /// Out of line, for the stack: the three are built here from small arguments, so what is on this
@@ -1518,44 +1549,7 @@ where
     type Host<C, T, E, const S: usize> = SessionHost<C, T, E, S, S>;
     const {
         assert!(
-            run_bytes_needed(&[
-                (
-                    core::mem::size_of::<Host<C, T, E, SESSIONS>>(),
-                    core::mem::align_of::<Host<C, T, E, SESSIONS>>()
-                ),
-                (
-                    core::mem::size_of::<RefCell<ClientFactory<E, L>>>(),
-                    core::mem::align_of::<RefCell<ClientFactory<E, L>>>()
-                ),
-                (
-                    core::mem::size_of::<
-                        SlotClientNode<
-                            'static,
-                            C,
-                            T,
-                            T,
-                            ClientFactory<E, L>,
-                            X,
-                            SESSIONS,
-                            SESSIONS,
-                            ACCEPTS,
-                        >,
-                    >(),
-                    core::mem::align_of::<
-                        SlotClientNode<
-                            'static,
-                            C,
-                            T,
-                            T,
-                            ClientFactory<E, L>,
-                            X,
-                            SESSIONS,
-                            SESSIONS,
-                            ACCEPTS,
-                        >,
-                    >()
-                ),
-            ]) <= RUN,
+            run_arena_bytes::<C, T, E, L, X, SESSIONS, ACCEPTS>() <= RUN,
             "the storage's run arena is smaller than the host, factory and node the loop builds in it"
         );
     }
