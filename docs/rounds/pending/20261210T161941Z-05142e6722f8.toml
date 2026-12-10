@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Judge atomics by a memory-order model in the checker: wz_host_sync::atomic wraps the core atomics under the model with vector clocks, per-location store histories, release sequences and the SeqCst bound, so the sample view's claim race is searched by the checker instead of raced 64 times by threads.
+'''
+changes = '''
+- chore(gates): Place the model's atomics in the census and legs.
+- docs(flake-zero): Record the first step of the model's atomics.
+- test(capi-pico): Search a sample view's claim under the model checker.
+- feat(host-sync): Judge atomics by a memory-order model in the checker.
+'''
+verification = '''
+- Agent through bx on the merged tip: the moved and fixed tests 21 passed 0 failed in the pico union form with model; clippy -D warnings rc 0; host-sync model_atomics 10/10, model_locks and outside 25 passed; static gates and nondefault_feature_legs selftest rc 0. Hosted CI judges the other forms after landing.
+'''
+carry = '''
+- leg_filter_gate on the new legs and the deterministic gate on the merged tip are judged by hosted CI; session-core 21 follows in lane flakezero.
+'''
