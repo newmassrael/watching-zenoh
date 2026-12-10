@@ -5316,6 +5316,29 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 5032": {
+      "decision_summary": "- Size work has one source: deploy/size_register.toml, held by size_register_gate, with every size design and reading under docs/size.",
+      "changes_bullets": [
+        "6c329ab93f feat(size): Hold the size work in one register and its gate",
+        "ee7e8e42fa docs(size): Move the size readings and designs under docs/size",
+        "f952b201cc feat(size): Fold a register step into the steps that carry it",
+        "76932c12f3 fix(size): Read the ledger's areas by id and judge branches apart",
+        "5767028c65 docs(size): Point the MCU notes at the heap design's new place",
+        "78d9fbd125 feat(size): Fill the size register and render its view",
+        "35a90d6b36 docs(size): Carry the readings kept outside the tree into docs/size"
+      ],
+      "verification_bullets": [
+        "size_register_gate --check, --check --explain, --check --branches pass; --refresh and --render leave no diff.",
+        "reason_citation_gate --check passes after the moves."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "One store reason still cites a pre-move size path; it moves through a typed mutation.",
+        "The pico doors query-get 807 B row is a ledger question (docs/size/readings/open-questions.md)."
+      ]
     }
   },
   "inventory_entries": {
