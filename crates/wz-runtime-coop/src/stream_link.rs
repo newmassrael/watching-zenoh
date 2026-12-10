@@ -70,7 +70,7 @@ use wz_session_core::qos::Priority;
 use wz_session_core::reliability::Reliability;
 
 use crate::atomic::{AtomicU8, Ordering};
-use crate::erased_socket::{ErasedSocket, HoldsSocket, SocketFault};
+use crate::erased_socket::{ErasedSocket, HoldsSocket, PlacedSockets, SocketFault, StreamSide};
 use crate::link_storage::{RxRegion, TxRegion};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::session_drive::WaitOn;
@@ -1000,6 +1000,7 @@ impl<'a> StreamEnds<'a> {
 pub fn link_over<S, P, C>(socket: S, rx: RxRegion<C>, tx: TxRegion<C>) -> StreamFlow<P, C>
 where
     S: StreamSocket + 'static,
+    P: PlacedSockets,
     C: CellFlag + HoldsSocket<S>,
 {
     StreamFlow::framed(socket, rx, 0, tx, StreamFraming::LengthPrefix)
@@ -1015,6 +1016,7 @@ pub fn link_over_in<S, P, C>(
 ) -> &mut StreamFlow<P, C>
 where
     S: StreamSocket + 'static,
+    P: PlacedSockets,
     C: CellFlag + HoldsSocket<S>,
 {
     StreamFlow::framed_in(place, socket, rx, 0, tx, StreamFraming::LengthPrefix)
@@ -1559,7 +1561,7 @@ fn front(held: &[u8], capacity: usize) -> Front {
 pub struct StreamFlow<P, C: CellFlag = Cell<bool>> {
     /// Dropped before the receive buffer (`rx`): a read the stream posted into the buffer
     /// ([`StreamSocket::read_posted`]) ends in the stream's drop, before its bytes go.
-    socket: ErasedSocket<P, C>,
+    socket: ErasedSocket<P, C, StreamSide>,
     /// How batches lie on the stream.
     framing: StreamFraming,
     /// What the link's receive keeps ([`RxHalf`]).
@@ -1899,7 +1901,7 @@ impl<E: Copy> FirstError<E> {
 }
 
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-impl<P> StreamFlow<P> {
+impl<P: PlacedSockets> StreamFlow<P> {
     /// The link over `socket`, receiving a batch of up to `rx_capacity` bytes with its length (the
     /// largest zenoh negotiates is [`STREAM_RX_CAPACITY`]) and encoding into the slots of `tx`.
     pub fn with_buffers<S: StreamSocket + 'static>(
@@ -1911,7 +1913,7 @@ impl<P> StreamFlow<P> {
     }
 }
 
-impl<P, C: CellFlag> StreamFlow<P, C> {
+impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// The link over the connected `socket`, receiving into `rx_buf` and building its frames in
     /// `tx`.
     pub fn over<S: StreamSocket + 'static>(socket: S, rx_buf: RxRegion<C>, tx: TxRegion<C>) -> Self
@@ -1982,7 +1984,7 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
     /// type of the stream's, so a stack's open over several stream types is one body.
     pub(crate) fn erased_in(
         place: &mut MaybeUninit<Self>,
-        socket: ErasedSocket<P, C>,
+        socket: ErasedSocket<P, C, StreamSide>,
         mut rx_buf: RxRegion<C>,
         held: usize,
         tx: TxRegion<C>,
@@ -2711,7 +2713,7 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
 // The entries of the link this flow is a variant of (`crate::link_body::LinkBody`), which answers
 // each call through them and is the one link type: each entry with more than a field to read is out
 // of line on the heap profile, so the body's tag test calls it and copies none of it in.
-impl<P, C: CellFlag> StreamFlow<P, C> {
+impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // The bytes are copied into a slot the link lends and sent as one, so a frame handed over as
     // bytes takes the steps of a lent one, and the stream's answer to it is a lent frame's. The
     // heap profile's link sends through its own type's slot entries instead
@@ -3048,7 +3050,7 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
 // (`io/zenoh-links/zenoh-link-quic/src/unicast.rs` @ `Ok(LinkUnicast(NewLink::MixedReliability {`).
 // Each leaves whole, at once and with no length before it, ahead of whatever the streams owe.
 #[cfg(feature = "quic")]
-impl<P, C: CellFlag> StreamFlow<P, C> {
+impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// The longest frame of `class` the connection carries apart, `None` for a class its
     /// streams carry: the reliable class too on a connection with no stream
     /// (`StreamSocket::apart_only`).
@@ -3135,7 +3137,7 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
 
 // The slot entries the copying send writes a frame through (`crate::link_storage::send_copied`),
 // answered as the flow answers them for its link.
-impl<P, C: CellFlag> crate::link_storage::SlotLink for StreamFlow<P, C> {
+impl<P: PlacedSockets, C: CellFlag> crate::link_storage::SlotLink for StreamFlow<P, C> {
     fn tx_lend(&self, want: usize, priority: Priority) -> Option<TxLent> {
         self.tx_lend(want, priority)
     }
@@ -3156,7 +3158,7 @@ impl<P, C: CellFlag> crate::link_storage::SlotLink for StreamFlow<P, C> {
     }
 }
 
-impl<P, C: CellFlag> StreamFlow<P, C> {
+impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     pub(crate) fn service(&self) {
         // What the link owes the stream is written as far as the stream takes it, every step, unless
         // a send holds the send half now: that send writes it, and the read does not wait for it.
@@ -3352,15 +3354,18 @@ mod tests {
     /// The place of the tests' links: each stream they hold one in, as a composer states it.
     #[cfg(feature = "posted-reads")]
     type Tested = crate::erased_socket::OneOf<Pipe, Posting>;
-    /// See the form with posted reads, which has a posting stream beside the pipe.
+    /// See the form with posted reads, which has a posting stream beside the pipe: here the pipes
+    /// that wait for room and that try their writes, two types, read through their tables.
     #[cfg(not(feature = "posted-reads"))]
-    type Tested = Pipe;
+    type Tested = crate::erased_socket::OneOf<Pipe, Pipe<true>>;
 
     /// The link the tests make, over the streams of [`Tested`].
     type StreamFlow = super::StreamFlow<Tested>;
 
     /// The locator pair a reader of the link writes its ends as, `None` while it names none.
-    fn endpoints<P, C: CellFlag>(link: &super::StreamFlow<P, C>) -> Option<LinkEndpoints> {
+    fn endpoints<P: PlacedSockets, C: CellFlag>(
+        link: &super::StreamFlow<P, C>,
+    ) -> Option<LinkEndpoints> {
         link.link_ends()?.endpoints().ok()
     }
 
@@ -4196,7 +4201,7 @@ mod tests {
         slotted(2, 32)
     }
 
-    impl<P> super::StreamFlow<P> {
+    impl<P: crate::erased_socket::PlacedSockets> super::StreamFlow<P> {
         /// The test's socket the link holds, read as the type it was placed as.
         fn held<S: 'static>(&self) -> &S {
             self.socket.peek::<S>()
