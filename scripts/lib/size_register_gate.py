@@ -5,9 +5,12 @@
 the size ledger is made of, which readings and designs took it apart, and the steps that take it
 back, with the state of each.
 
-    size_register_gate.py --check [--explain DIR]   the register, the documents it names and the
+    size_register_gate.py --check [--branches] [--explain DIR]
+                                                    the register, the documents it names and the
                                                     view it renders (below); with DIR, its rows
-                                                    against the explain reports kept there
+                                                    against the explain reports kept there; with
+                                                    --branches, in the clone that holds the lanes'
+                                                    branches, a branch a step names is judged
     size_register_gate.py --refresh DIR --commit SHA
                                                     print the register with its readings and rows
                                                     taken from DIR's explain reports of SHA
@@ -52,13 +55,16 @@ of cases it names; (d) the rows are what the explain reports give (with `--expla
 row's case has its reading; (e) no two steps still to land delete one body of one family and case
 unless one follows the other (`after`), so no byte is counted twice; and the view is the one the
 register renders. A clone with no history (shallow) or no branches cannot answer (b) for commits
-or branches: the gate says so and checks the rest.
+or branches: the gate says so and checks the rest. A lane's branch lives in the clone its lane works
+in, not in a hosted checkout or the landing's: a branch the clone lacks is said, and refused only
+with `--branches`, which the clone that holds the lanes' branches runs.
 """
 
 from __future__ import annotations
 
 import json
 import pathlib
+import posixpath
 import re
 import subprocess
 import sys
@@ -174,7 +180,7 @@ def parse(text: str) -> tuple[Register | None, list[str]]:
 
 def ledger_keys(root: pathlib.Path) -> tuple[list[str], list[str]]:
     data = json.loads((root / LEDGER).read_text(encoding="utf-8"))
-    return list(data["cases"]), list(data["areas"])
+    return list(data["cases"]), [area["id"] for area in data["areas"]]
 
 
 def family_of(families: list[dict], side: str, area: str, name: str) -> str:
@@ -252,7 +258,8 @@ def reach(step: dict, case: str, family: str) -> bool:
 
 
 def check(text: str, root: pathlib.Path, git: Git, view: str | None,
-          reports: dict[str, dict] | None = None) -> tuple[list[str], list[str]]:
+          reports: dict[str, dict] | None = None,
+          branches_held: bool = False) -> tuple[list[str], list[str]]:
     """Every rule of the module doc on a register's text: what is refused, and what could not be
     asked of this clone."""
     register, found = parse(text)
@@ -364,7 +371,11 @@ def check(text: str, root: pathlib.Path, git: Git, view: str | None,
             if "branch" not in step:
                 found.append(f"{label}: on a branch it does not name")
             elif branches is not None and step["branch"] not in branches:
-                found.append(f"{label}: branch {step['branch']} is not in this clone")
+                if branches_held:
+                    found.append(f"{label}: branch {step['branch']} is not in this clone")
+                else:
+                    notes.append(f"{label}: branch {step['branch']} is not in this clone, which may not "
+                                 "hold the lanes' branches (--branches judges it)")
         if "commit" in step and step["status"] != "landed" and not shallow \
                 and not git.has_commit(step["commit"]):
             found.append(f"{label}: commit {step['commit']} is not in this clone")
@@ -465,7 +476,7 @@ def render_view(register: Register) -> str:
         "Written by `python3 scripts/lib/size_register_gate.py --render` from",
         f"`{REGISTER.as_posix()}`, and held to it by that gate's `--check`: edit the register, never",
         "this file. The rows are the explain reports' bytes of each family of work in each area of",
-        "each case (wz against zenoh-pico), the steps the designs under this directory state.",
+        "each case (wz against zenoh-pico); the steps are the ones their designs state.",
         "",
     ]
     readings = {r["case"]: r for r in register.all("reading")}
@@ -475,6 +486,11 @@ def render_view(register: Register) -> str:
         out += [f"## {case}", "",
                 f"Read at `{reading['commit']}` on {reading['date']}, zenoh-pico `{reading['pin']}`.", ""]
         gap = sum(r["wz"] - r["pico"] for r in rows if r["wz"] > r["pico"])
+        wz_total = sum(r["wz"] for r in rows)
+        pico_total = sum(r["pico"] for r in rows)
+        out += [f"The image: wz {wz_total:,} B against zenoh-pico {pico_total:,} B "
+                f"({ratio(wz_total, pico_total)}); at 1.0 wz is {pico_total:,} B, "
+                f"{wz_total - pico_total:,} B less.", ""]
         live = [s for s in steps if s["status"] in LIVE and ("*" in s["cases"] or case in s["cases"])
                 and "estimate" in s]
         low = sum(s["estimate"][0] for s in live)
@@ -500,6 +516,7 @@ def render_view(register: Register) -> str:
     for step in sorted(steps, key=lambda s: (order.get(s["status"], 9), s["id"])):
         estimate = bytes_range(*step["estimate"]) if "estimate" in step else "-"
         where = step["design"].removeprefix(f"{DOCS.as_posix()}/")
+        link = posixpath.relpath(step["design"], DOCS.as_posix())
         if "section" in step:
             where += f" {step['section']}"
         state = step["status"]
@@ -511,7 +528,7 @@ def render_view(register: Register) -> str:
             state += f" into {', '.join(step['into'])}"
         out.append(f"| {step['id']}: {step['title']} | {state} | {', '.join(step['families'])} | "
                    f"{', '.join(step['cases'])} | {estimate} | {', '.join(step.get('measured', [])) or '-'} | "
-                   f"[{where}]({where.split(' ')[0]}) | {step['owner']} |")
+                   f"[{where}]({link}) | {step['owner']} |")
     out += ["", "## Documents", "", "| document | what it is | replaces |", "|---|---|---|"]
     for document in sorted(register.all("document"), key=lambda d: d["path"]):
         where = document["path"].removeprefix(f"{DOCS.as_posix()}/")
@@ -573,7 +590,9 @@ about = "the declare"
 def fixture_tree(base: pathlib.Path) -> pathlib.Path:
     (base / "deploy").mkdir(parents=True)
     (base / LEDGER).write_text(json.dumps({"cases": {"peer": {}, "client": {}},
-                                            "areas": ["sessions", "codec"]}), encoding="utf-8")
+                                            "areas": [{"id": "sessions", "title": "sessions"},
+                                                      {"id": "codec", "title": "codec"}]}),
+                             encoding="utf-8")
     (base / DOCS / "steps").mkdir(parents=True)
     (base / DOCS / "steps" / "s1.md").write_text("# S1\n\n## 2. The step\n", encoding="utf-8")
     (base / "docs" / "design").mkdir(parents=True)
@@ -657,9 +676,14 @@ def selftest() -> int:
         landed = text.replace('status = "not-started"', 'status = "landed"\ncommit = "bbb222"\n'
                               'measured = ["peer=-120"]')
         refused("a landed step whose commit the tree lacks is refused", landed, "not in this tree's history")
-        refused("a branch the clone lacks is refused",
-                text.replace('status = "not-started"', 'status = "branch"\nbranch = "lane-y"'),
-                "branch lane-y is not in this clone")
+        elsewhere = text.replace('status = "not-started"', 'status = "branch"\nbranch = "lane-y"')
+        reg, _ = parse(elsewhere)
+        found_now, notes = check(elsewhere, root, git, render_view(reg), None)
+        expect("a branch the clone lacks is said, not judged, where the lanes' branches are not",
+               found_now == [] and any("branch lane-y" in n for n in notes), (found_now, notes))
+        found_now, _ = check(elsewhere, root, git, render_view(reg), None, branches_held=True)
+        expect("a branch the clone lacks is refused where the lanes' branches are held",
+               any("branch lane-y is not in this clone" in f for f in found_now), found_now)
         (root / DOCS / "steps" / "stray.md").write_text("# stray\n", encoding="utf-8")
         refused("a file under docs/size that is no document is refused", text, "no document of the register")
         (root / DOCS / "steps" / "stray.md").unlink()
@@ -670,6 +694,10 @@ def selftest() -> int:
         reg, _ = parse(lane)
         found_now, _ = check(lane, root, git, render_view(reg), None)
         expect("a step whose design is a lane's note under docs/ passes", found_now == [], found_now)
+        expect("the view gives each case's image and its distance to 1.0",
+               "wz 480 B against zenoh-pico 310 B (1.55); at 1.0 wz is 310 B, 170 B less" in view, view)
+        expect("the view links a lane's note from its own directory", "(../design/lane.md)" in render_view(reg),
+               render_view(reg))
         # a step folded into another.
         folded = text.replace("[[document]]", '[[step]]\nid = "S0"\ntitle = "the ranking\'s first"\n'
                               'design = "docs/size/steps/s1.md"\nstatus = "folded"\ninto = ["S1"]\n'
@@ -762,10 +790,13 @@ def main(argv: list[str]) -> int:
             return 1
         sys.stdout.write(refresh((ROOT / REGISTER).read_text(encoding="utf-8"), reports, argv[3]))
         return 0
-    if argv[:1] == ["--check"] and (len(argv) == 1 or (len(argv) == 3 and argv[1] == "--explain")):
-        reports = load_reports(pathlib.Path(argv[2])) if len(argv) == 3 else None
+    held = "--branches" in argv[1:2]
+    rest = argv[2:] if held else argv[1:]
+    if argv[:1] == ["--check"] and (rest == [] or (len(rest) == 2 and rest[0] == "--explain")):
+        reports = load_reports(pathlib.Path(rest[1])) if rest else None
         view = (ROOT / VIEW).read_text(encoding="utf-8") if (ROOT / VIEW).is_file() else ""
-        found, notes = check((ROOT / REGISTER).read_text(encoding="utf-8"), ROOT, Git(ROOT), view, reports)
+        found, notes = check((ROOT / REGISTER).read_text(encoding="utf-8"), ROOT, Git(ROOT), view, reports,
+                             branches_held=held)
         for note in notes:
             print(f"  size-register: not asked: {note}")
         for finding in found:
