@@ -97,7 +97,8 @@ A row's told set is its faces' bits, `W` words of eight bytes, and eight bytes b
 (the generation, the mark of going and the bound it counts under): `8 + 8W` bytes a row
 (`a_told_set_costs_a_row_eight_bytes_beside_its_faces`). `W` is the words of a bit for each
 face a session holds at most, `ceil((1 + MAX_FACES + GROUP_FACES) / 64)` (`FACE_SLOT_WORDS`
-in `wz-capi-coop`, `arena.rs`). The rows are those of the three tables at the build's bounds:
+in `wz-capi-coop`, `arena.rs`), and one word in a build that takes no face beside its dial
+role's (neither `listen` nor `group`, `TAKES_FACES`), whose `MAX_FACES` counts none. The rows are those of the three tables at the build's bounds:
 `MAX_DECLARED_KEYEXPRS` key expressions, `SUBSCRIBER_ROWS` entities and `FILTER_ROWS` write
 filters. Beside them, what each row's retraction says: four bytes a key expression and a write
 filter (an id), one `Debt` an entity; and one set of the faces that may be owed.
@@ -108,11 +109,12 @@ filter (an id), one `Debt` an entity; and one set of the faces that may be owed.
 | threads, one lock | `wz_one_lock` | 16 | 136 |
 | threads, plans | `wz_plans` | 16 | 136 |
 | one thread, listen | `wz_one_send_place` | 16 | 136 |
-| one thread, dial alone | `wz_dial_alone` | 16 | 136 |
+| one thread, dial alone | `wz_dial_alone` | 1 | 16 |
+| threads, one lock, dial alone | `wz_one_lock`, neither `listen` nor `group` | 1 | 16 |
 | threads, groups beside links | `group`, `multicast-beside-unicast` | 16 | 136 |
 
-At the default bounds (`MAX_FACES` 1000, `MAX_TASKS` 16) every form counts sixteen words. A
-build for a small part states its faces: with `MAX_FACES` at most 62 (63 with no group) `W` is
-one and a row costs 16 bytes. The form that dials alone holds one face, yet counts `W` from
-`MAX_FACES` as every form does; a width of its own for that form would make its rows 16 bytes
-whatever the bound, and is not taken here.
+At the default bounds (`MAX_FACES` 1000, `MAX_TASKS` 16) every form that takes faces counts
+sixteen words. A build for a small part states its faces: with `MAX_FACES` at most 62 (63 with no
+group) `W` is one and a row costs 16 bytes. A build that takes no face beside its dial role's
+holds that face alone, so it counts one face whatever `MAX_FACES` says, and its rows cost 16
+bytes at every bound (`a_build_that_takes_no_face_counts_its_dial_face_alone`).
