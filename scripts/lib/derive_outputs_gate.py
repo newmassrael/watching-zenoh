@@ -31,9 +31,6 @@ WHAT EACH ACTION WRITES, read here from the code that writes it and never typed 
   python3 -I scripts/lib/test_sets.py --file-pending <dir>
       each layer's record and its timing rows (test_sets.RECORD_DIR, test_sets.TIMES_DIR) and
       the pending files it folds in and deletes (<dir>, its GONE_DIR and its times).
-  python3 -I scripts/lib/red_life.py --sheriff --apply
-      the red lanes file (red_life.WRITES), in place: an item names a row's owner there, and a
-      `[land.merge]` driver merges it by its rows.
 
 --check reads `[land] derive` and each action it names and holds the action's `outputs` EQUAL, as
 a set of patterns, to what its code writes. A written path no pattern names is a finding (bx
@@ -72,7 +69,6 @@ import abi_register  # noqa: E402
 import atomic_ledger  # noqa: E402
 import capi_abi_baseline_gate  # noqa: E402
 import gate_provenance_lint  # noqa: E402
-import red_life  # noqa: E402
 import test_sets  # noqa: E402
 from wz_config import read_decl_toml  # noqa: E402
 
@@ -86,7 +82,6 @@ SEGMENT = "ledger/segment-*.json"
 FILE_ROUND_RUN = "bash scripts/file-round.sh"
 ABI_FILE_RUN = "bash scripts/abi-file.sh"
 TEST_SETS_RUN = re.compile(r"python3 -I scripts/lib/test_sets\.py --file-pending (\S+)")
-RED_SHERIFF_RUN = "python3 -I scripts/lib/red_life.py --sheriff --apply"
 
 Read = Callable[[Path], str]
 
@@ -219,10 +214,6 @@ def writes_of(run: str, read: Read) -> Writes:
         return abi_file_writes(read(Path("scripts/abi-file.sh")), read)
     if TEST_SETS_RUN.fullmatch(run.strip()):
         return test_sets_writes(run)
-    if run.strip() == RED_SHERIFF_RUN:
-        # The rows of hosted reds the sheriff opens and closes, in the file whose other rows and
-        # owners items write.
-        return writes([(red_life.WRITES, IN_PLACE)])
     raise Unreadable(f"no reader of what {run!r} writes: add one here, so its outputs are held to it")
 
 
@@ -397,19 +388,6 @@ def selftest() -> int:
                                             "deploy/test-sets/pending/*.txt",
                                             "deploy/test-sets/pending/gone/*.txt",
                                             "deploy/test-sets/pending/times/*.txt"]), test_sets_writes(run))
-    sheriff = writes_of(RED_SHERIFF_RUN, read)
-    # Red if the sheriff's file is read as one it writes whole: a conflict there would drop the
-    # item's owner, so it is held to a merge driver.
-    expect("the sheriff writes the red lanes file in place", sheriff == {"deploy/red-lanes.json": IN_PLACE},
-           sheriff)
-    sheriff_bx = ('[actions.red-sheriff]\nrun = "' + RED_SHERIFF_RUN + '"\noutputs = ["deploy/red-lanes.json"]\n\n'
-                  '[land]\nderive = ["red-sheriff"]\n')
-    unmerged = check(sheriff_bx, read, [])
-    expect("the sheriff's file with no merge driver is refused",
-           len(unmerged) == 1 and "writes in place" in unmerged[0], unmerged)
-    merged = check(sheriff_bx + '\n[land.merge.red-lanes]\npaths = ["deploy/red-lanes.json"]\ndriver = "m"\n',
-                   read, [])
-    expect("the sheriff's file with its merge driver passes", merged == [], merged)
     abi = abi_file_writes("scripts/lib/abi_register.py file\n", tree_read(ROOT))
     generated = sorted(path.as_posix() for family in abi_register.FAMILIES
                        for path in abi_register.generated(abi_register.read_register(

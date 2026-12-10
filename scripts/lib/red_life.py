@@ -42,8 +42,10 @@ A pass whose fingerprint was not read (a run with no plan kept) closes nothing a
 
 ## The sheriff (red-lifecycle.md 5)
 
-`--sheriff` is what the landing queue's derive action `red-sheriff` runs on every candidate. It
-opens a row (`source: hosted`) for each unit whose newest verdict is a fail and that has no row, with
+`--sheriff` is what the red sheriff runs, a timer on a machine that reads GitHub and holds a clone
+(`deploy/red-sheriff/`), as an author of its own: its change lands as an item through
+`scripts/land.sh` like any other (`--land`), so no derivation of the landing queue reads the
+network. It opens a row (`source: hosted`) for each unit whose newest verdict is a fail and that has no row, with
 the first commit of the red streak as its `tip`, its newest failing fingerprint as its `digest` and
 the run, job, hosted unit and first failing line as its `evidence` (the failed job's first error
 annotation, red-lifecycle.md 3). It removes the row of a hosted red that is `verified` or `cleared`.
@@ -89,8 +91,7 @@ SCHEMA = "wz-red-life/1"
 DAYS = 14
 #: A row opened again within this many days of its unit's last row closing is a recurrence.
 RECUR_DAYS = 14
-#: The one file the sheriff writes (the landing's derive action `red-sheriff`, held to it by
-#: derive_outputs_gate.py): a file items write too, merged by its rows (`red_lanes.py --merge`).
+#: The one file the sheriff writes: a file items write too, merged by its rows (`red_lanes.py --merge`).
 WRITES = red_lanes.RED_LANES
 #: The longest first failing line kept in a row.
 LINE_MAX = 200
