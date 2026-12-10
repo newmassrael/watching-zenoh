@@ -5112,6 +5112,41 @@
         "S2-0 level-triggered declaration writer on top of this.",
         "SL form test listen_host.rs:1312 place_tries is pre-existing."
       ]
+    },
+    "Round 5022": {
+      "decision_summary": "- MCU cells are judged by RAM (static outside noinit plus heap peak).\n- Each image adds a worst-cell RAM row and a hold row where both keep\n  the same promise.",
+      "changes_bullets": [
+        "73e43a6c8a fix(mcu-speed): Build the selftest's hold cells with tupl",
+        "47dc99720f feat(mcu-speed): Read both libraries' RAM under the same",
+        "ef2ebdbc9a fix(mcu-speed): Hold each image's RAM, statics and heap,",
+        "86a081cecd test(mcu-speed): Hold the image's RAM, not where its heap"
+      ],
+      "verification_bullets": [
+        "mcu_speed selftest 99/99, with the P1 static-storage red case.",
+        "Static gates pass."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Image and hold rows are null until a measurement fills them.",
+        "P1 static storage, MTU-sized send slots and the lock table follow."
+      ]
+    },
+    "Round 5023": {
+      "decision_summary": "- The coop listen-host test counts a put's shared place in every form.",
+      "changes_bullets": [
+        "e68a19ba75 test(coop): Count the shared place a put's leg holds in every form"
+      ],
+      "verification_bullets": [
+        "Send-lock form: bx check --tests and clippy --all-targets pass."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
