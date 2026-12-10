@@ -11,10 +11,22 @@
 //! engine bounds them; a row past the last and the null arguments are refused by name. With the
 //! document door, a session opened with a document that lowers the batch size reports its link's
 //! queue at the lowered size, as its snapshot holds it, and not at the build's.
+//!
+//! The sessions are of the simulated world (`crate::world`), the dialler reaching the listener
+//! over streams of the program's transport (`crate::streams`): the report is the subject, and no
+//! socket of the host is opened.
 
-#![cfg(all(feature = "session-memory", feature = "peer", feature = "link-tcp"))]
+#![cfg(all(
+    feature = "session-memory",
+    feature = "peer",
+    feature = "app-transport",
+    feature = "time-base",
+    feature = "session-step",
+    feature = "config-drive"
+))]
 
-use std::ffi::{CStr, CString};
+use std::ffi::CStr;
+use std::sync::Arc;
 
 use wz_capi_pico::result::Z_EINVAL;
 use wz_capi_pico::session_memory::{
@@ -22,32 +34,24 @@ use wz_capi_pico::session_memory::{
     zext_session_memory_t,
 };
 use wz_capi_pico::{
-    z_config_default, z_config_loan_mut, z_config_move, z_loaned_session_t, z_open,
-    z_owned_config_t, z_owned_session_t, z_session_drop, z_session_loan, z_session_move,
-    zp_config_insert, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_ERR_NULL, Z_OK,
+    z_config_default, z_loaned_session_t, z_owned_config_t, z_session_loan, Z_CONFIG_CONNECT_KEY,
+    Z_CONFIG_LISTEN_KEY, Z_ERR_NULL, Z_OK,
 };
-use wz_host_test_support::free_port;
 use wz_session_core::limits::SessionLimits;
 use wz_session_core::session_memory::{session_tables, Captures};
 
-unsafe fn open_role(port: u16, key: u8) -> z_owned_session_t {
-    let endpoint = CString::new(format!("tcp/127.0.0.1:{port}")).unwrap();
+use crate::streams::Streams;
+use crate::world::{Node, World};
+
+/// A session of `world` with the streams' locator under `key`: the listener, or the session
+/// that dials it.
+unsafe fn open_role(world: &World, streams: &Arc<Streams>, key: u8) -> Node {
     let mut cfg: z_owned_config_t = std::mem::zeroed();
     assert_eq!(z_config_default(&mut cfg), Z_OK);
-    assert_eq!(
-        zp_config_insert(z_config_loan_mut(&mut cfg), key, endpoint.as_ptr()),
-        Z_OK
-    );
-    open_config(cfg)
-}
-
-unsafe fn open_config(mut cfg: z_owned_config_t) -> z_owned_session_t {
-    let mut session: z_owned_session_t = std::mem::zeroed();
-    assert_eq!(
-        z_open(&mut session, z_config_move(&mut cfg), std::ptr::null()),
-        Z_OK
-    );
-    session
+    streams.carry(&mut cfg);
+    streams
+        .open_with(world, &mut cfg, &[(key, Streams::LOCATOR)])
+        .expect("the session opens")
 }
 
 /// One row as the door reports it, its strings read back.
@@ -92,13 +96,14 @@ const TX_BASIS: &str = "LINK_TX_SLOTS";
 
 /// Opens a listener and a session that dials it, runs `check` on both, and lets them go.
 fn with_two_sessions(check: impl FnOnce(*const z_loaned_session_t, *const z_loaned_session_t)) {
+    let world = World::new();
+    let streams = Streams::new();
     unsafe {
-        let port = free_port();
-        let mut listener = open_role(port, Z_CONFIG_LISTEN_KEY);
-        let mut dialer = open_role(port, Z_CONFIG_CONNECT_KEY);
-        check(z_session_loan(&listener), z_session_loan(&dialer));
-        z_session_drop(z_session_move(&mut dialer));
-        z_session_drop(z_session_move(&mut listener));
+        let listener = open_role(&world, &streams, Z_CONFIG_LISTEN_KEY);
+        let dialer = open_role(&world, &streams, Z_CONFIG_CONNECT_KEY);
+        check(z_session_loan(&*listener), z_session_loan(&*dialer));
+        world.close(dialer);
+        world.close(listener);
     }
 }
 
@@ -295,19 +300,20 @@ const LOWERED_BATCH_BYTES: usize = 1031;
 #[test]
 fn a_document_that_lowers_the_batch_size_is_the_batch_the_report_counts() {
     let _program = crate::programs::admit();
+    use std::ffi::CString;
     use wz_capi_pico::config_policy::zext_config_apply_document;
     use wz_capi_pico::result::Z_ERR_CONFIG_INVALID_VALUE;
-    use wz_capi_pico::z_config_drop;
+    use wz_capi_pico::{z_config_drop, z_config_loan_mut, z_config_move, zp_config_insert};
 
     // The document states its limit over the build's values the session would open at without it.
     let mut lowered = SessionLimits::BUILD;
     let selectable = lowered
         .select_pico_unicast_batch_bytes(LOWERED_BATCH_BYTES)
         .is_ok();
+    let world = World::new();
+    let streams = Streams::new();
     unsafe {
-        let port = free_port();
-        let mut listener = open_role(port, Z_CONFIG_LISTEN_KEY);
-        let endpoint = CString::new(format!("tcp/127.0.0.1:{port}")).unwrap();
+        let listener = open_role(&world, &streams, Z_CONFIG_LISTEN_KEY);
         let document = CString::new(format!(
             "{{ zext: {{ limits: {{ PICO_UNICAST_BATCH_BYTES: {LOWERED_BATCH_BYTES} }} }} }}"
         ))
@@ -318,7 +324,7 @@ fn a_document_that_lowers_the_batch_size_is_the_batch_the_report_counts() {
             zp_config_insert(
                 z_config_loan_mut(&mut cfg),
                 Z_CONFIG_CONNECT_KEY,
-                endpoint.as_ptr()
+                Streams::LOCATOR.as_ptr()
             ),
             Z_OK
         );
@@ -326,13 +332,14 @@ fn a_document_that_lowers_the_batch_size_is_the_batch_the_report_counts() {
         if !selectable {
             assert_eq!(stated, Z_ERR_CONFIG_INVALID_VALUE);
             z_config_drop(z_config_move(&mut cfg));
-            z_session_drop(z_session_move(&mut listener));
+            world.close(listener);
             return;
         }
         assert_eq!(stated, Z_OK);
-        let mut dialer = open_config(cfg);
-        let (_, at_build) = report(z_session_loan(&listener));
-        let (summary, rows) = report(z_session_loan(&dialer));
+        streams.carry(&mut cfg);
+        let dialer = world.open(&mut cfg).expect("the dialler opens");
+        let (_, at_build) = report(z_session_loan(&*listener));
+        let (summary, rows) = report(z_session_loan(&*dialer));
 
         let queue = row(&rows, "link transmit queues");
         assert_eq!(
@@ -363,7 +370,7 @@ fn a_document_that_lowers_the_batch_size_is_the_batch_the_report_counts() {
         assert_eq!(summary.total_bytes, sum);
         assert_eq!(summary.bounded, rows.iter().all(|row| row.door.bounded));
 
-        z_session_drop(z_session_move(&mut dialer));
-        z_session_drop(z_session_move(&mut listener));
+        world.close(dialer);
+        world.close(listener);
     }
 }

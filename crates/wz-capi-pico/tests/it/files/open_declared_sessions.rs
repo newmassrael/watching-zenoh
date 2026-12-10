@@ -1,0 +1,387 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+//
+//! A session opened with its declarations and closed with them (`zext_open`, `zext_close`),
+//! through the C doors as a program reaches them: the handles the open writes, the closures the
+//! close drops once, a close that stops at a failed step, a close that refuses what is owed, and
+//! links refused once the declarations are in.
+//!
+//! Each session is of the simulated world (`crate::world`) and listens over streams of the
+//! program's transport (`crate::streams`): the doors are the subject, and no socket of the host
+//! is opened. A locator another session of the streams listens on is refused as a host refuses a
+//! second bind of a port.
+
+#![cfg(all(
+    feature = "open-declared",
+    feature = "peer",
+    feature = "app-transport",
+    feature = "time-base",
+    feature = "session-step",
+    feature = "config-drive"
+))]
+
+use std::ffi::{c_void, CStr};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+
+use wz_capi_pico::open_declared::{
+    zext_close, zext_close_options_default, zext_close_options_t, zext_declaration_data_t,
+    zext_declaration_kind_t, zext_declaration_publisher_t, zext_declaration_subscriber_t,
+    zext_declaration_t, zext_open, zext_open_options_default, zext_open_options_t,
+    ZEXT_CLOSE_KEEP_OPEN, ZEXT_CLOSE_PENDING_REFUSE, ZEXT_DECLARE_PUBLISHER,
+    ZEXT_DECLARE_SUBSCRIBER,
+};
+use wz_capi_pico::result::Z_ERR_SESSION_CLOSED;
+use wz_capi_pico::{
+    z_closure_sample, z_closure_sample_move, z_config_default, z_internal_publisher_check,
+    z_internal_subscriber_check, z_loaned_keyexpr_t, z_owned_closure_sample_t, z_owned_config_t,
+    z_owned_publisher_t, z_owned_subscriber_t, z_session_is_closed, z_session_loan,
+    z_view_keyexpr_from_str, z_view_keyexpr_loan, z_view_keyexpr_t, Z_OK,
+};
+
+use crate::streams::Streams;
+use crate::world::{Node, World};
+
+unsafe extern "C" fn count_drop(context: *mut c_void) {
+    // SAFETY: the counter the closure was made over, which outlives it.
+    unsafe { &*context.cast_const().cast::<AtomicUsize>() }.fetch_add(1, Ordering::SeqCst);
+}
+
+/// A sample closure that calls nothing and counts its drops in `drops`.
+fn counted_closure(drops: &AtomicUsize) -> z_owned_closure_sample_t {
+    // SAFETY: `closure` is a live value of this frame; the context outlives every drop the
+    // caller lets happen.
+    unsafe {
+        let mut closure: z_owned_closure_sample_t = std::mem::zeroed();
+        assert_eq!(
+            z_closure_sample(
+                &mut closure,
+                None,
+                Some(count_drop),
+                std::ptr::from_ref(drops).cast_mut().cast(),
+            ),
+            Z_OK
+        );
+        closure
+    }
+}
+
+/// The view of `key`, which its loan borrows.
+fn view(key: &CStr) -> z_view_keyexpr_t {
+    // SAFETY: `view` is a live value of this frame and `key` a C string that outlives it.
+    unsafe {
+        let mut view: z_view_keyexpr_t = std::mem::zeroed();
+        assert_eq!(z_view_keyexpr_from_str(&mut view, key.as_ptr()), Z_OK);
+        view
+    }
+}
+
+/// A subscriber element on `key`, stating `kind`.
+fn subscriber(
+    kind: zext_declaration_kind_t,
+    key: *const z_loaned_keyexpr_t,
+    callback: &mut z_owned_closure_sample_t,
+    entity: *mut z_owned_subscriber_t,
+) -> zext_declaration_t {
+    // SAFETY: a move of a live closure, which the element hands on.
+    let callback = unsafe { z_closure_sample_move(callback) };
+    // SAFETY: a struct of plain fields, all-zero a valid start for the members set below.
+    let mut element: zext_declaration_t = unsafe { std::mem::zeroed() };
+    element.struct_size = std::mem::size_of::<zext_declaration_t>();
+    element.kind = kind;
+    element.keyexpr = key;
+    element.data = zext_declaration_data_t {
+        subscriber: zext_declaration_subscriber_t {
+            callback,
+            options: std::ptr::null(),
+            entity,
+        },
+    };
+    element
+}
+
+/// A publisher element on `key`.
+fn publisher(
+    key: *const z_loaned_keyexpr_t,
+    entity: *mut z_owned_publisher_t,
+) -> zext_declaration_t {
+    // SAFETY: as in `subscriber`.
+    let mut element: zext_declaration_t = unsafe { std::mem::zeroed() };
+    element.struct_size = std::mem::size_of::<zext_declaration_t>();
+    element.kind = ZEXT_DECLARE_PUBLISHER;
+    element.keyexpr = key;
+    element.data = zext_declaration_data_t {
+        publisher: zext_declaration_publisher_t {
+            options: std::ptr::null(),
+            entity,
+        },
+    };
+    element
+}
+
+/// A config of `streams` that listens on `locator`.
+fn listening(streams: &Arc<Streams>, locator: &CStr) -> z_owned_config_t {
+    // SAFETY: `config` is a live value of this frame.
+    unsafe {
+        let mut config: z_owned_config_t = std::mem::zeroed();
+        assert_eq!(z_config_default(&mut config), Z_OK);
+        streams.carry(&mut config);
+        assert_eq!(
+            wz_capi_pico::zp_config_insert(
+                wz_capi_pico::z_config_loan_mut(&mut config),
+                wz_capi_pico::Z_CONFIG_LISTEN_KEY,
+                locator.as_ptr()
+            ),
+            Z_OK
+        );
+        config
+    }
+}
+
+/// A session of `world` opened from `config` through `zext_open` with the `count` elements at
+/// `declarations`: what the open answered when it refused.
+///
+/// # Safety
+/// `declarations` holds `count` live elements, or is null with a count of 0.
+unsafe fn open_with(
+    world: &World,
+    config: &mut z_owned_config_t,
+    declarations: *mut zext_declaration_t,
+    count: usize,
+) -> Result<Node, i8> {
+    // SAFETY: a struct of plain fields, which the door's default then fills to its size.
+    let mut ext: zext_open_options_t = unsafe { std::mem::zeroed() };
+    ext.struct_size = std::mem::size_of::<zext_open_options_t>();
+    // SAFETY: `ext` is a live value of this frame, its size stated as a program states it.
+    unsafe { zext_open_options_default(&mut ext) };
+    ext.declarations = declarations;
+    ext.count = count;
+    // SAFETY: as the caller promises; `ext` outlives the call.
+    unsafe {
+        world.open_through(config, |session, moved| {
+            zext_open(session, moved, std::ptr::null(), &ext)
+        })
+    }
+}
+
+/// The close options over the `count` elements at `declarations`.
+fn close_options(declarations: *mut zext_declaration_t, count: usize) -> zext_close_options_t {
+    // SAFETY: a struct of plain fields, which the door's default then fills to its size.
+    let mut ext: zext_close_options_t = unsafe { std::mem::zeroed() };
+    ext.struct_size = std::mem::size_of::<zext_close_options_t>();
+    // SAFETY: `ext` is a live value of this frame, its size stated as a program states it.
+    unsafe { zext_close_options_default(&mut ext) };
+    ext.declarations = declarations;
+    ext.count = count;
+    ext
+}
+
+/// Close `node` through `zext_close` with `ext`: what the close answered.
+fn close_with(world: &World, node: &mut Node, ext: *const zext_close_options_t) -> i8 {
+    // SAFETY: `ext` is null or options whose declarations are live for the call.
+    unsafe { world.close_through(node, |session| zext_close(session, std::ptr::null(), ext)) }
+}
+
+/// A subscriber and a publisher are declared into a session before its listener is bound,
+/// the open answers `Z_OK` with both handles written, and the close undeclares both, leaves
+/// their handles null, drops the subscriber's closure once and closes the session. Turned red
+/// by an open that writes no handle, or a close that leaves an entity standing.
+#[test]
+fn a_session_opens_and_closes_with_its_declarations() {
+    let _program = crate::programs::admit();
+    let (world, streams) = (World::new(), Streams::new());
+    let key = view(c"demo/od/open");
+    let drops = AtomicUsize::new(0);
+    // SAFETY: every pointer is to a live value of this frame, of the kind its element names.
+    unsafe {
+        let key = z_view_keyexpr_loan(&key);
+        let mut closure = counted_closure(&drops);
+        let mut sub: z_owned_subscriber_t = std::mem::zeroed();
+        let mut publ: z_owned_publisher_t = std::mem::zeroed();
+        let mut declarations = [
+            subscriber(ZEXT_DECLARE_SUBSCRIBER, key, &mut closure, &mut sub),
+            publisher(key, &mut publ),
+        ];
+        let mut config = listening(&streams, Streams::LOCATOR);
+        let mut session = open_with(
+            &world,
+            &mut config,
+            declarations.as_mut_ptr(),
+            declarations.len(),
+        )
+        .expect("the session opens");
+        assert!(z_internal_subscriber_check(&sub), "the subscriber's handle");
+        assert!(z_internal_publisher_check(&publ), "the publisher's handle");
+        assert_eq!(
+            drops.load(Ordering::SeqCst),
+            0,
+            "CONTROL: the closure is held"
+        );
+
+        let ext = close_options(declarations.as_mut_ptr(), declarations.len());
+        assert_eq!(close_with(&world, &mut session, &ext), Z_OK);
+        assert!(!z_internal_subscriber_check(&sub));
+        assert!(!z_internal_publisher_check(&publ));
+        assert_eq!(drops.load(Ordering::SeqCst), 1, "the closure, once");
+        World::release(session);
+    }
+}
+
+/// With no options, or options of no declaration, the doors are `z_open` and `z_close`: the
+/// session opens and closes. Turned red by a NULL `ext` refused, or a count of 0 read as an
+/// array.
+#[test]
+fn no_declaration_is_the_upstream_open_and_close() {
+    let _program = crate::programs::admit();
+    let (world, streams) = (World::new(), Streams::new());
+    // SAFETY: every pointer is null or to a live value of this frame.
+    unsafe {
+        let mut config = listening(&streams, Streams::LOCATOR);
+        let mut session = world
+            .open_through(&mut config, |session, moved| {
+                zext_open(session, moved, std::ptr::null(), std::ptr::null())
+            })
+            .expect("a NULL ext is no declaration");
+        assert_eq!(close_with(&world, &mut session, std::ptr::null()), Z_OK);
+        assert!(z_session_is_closed(z_session_loan(&*session)));
+        World::release(session);
+
+        let mut config = listening(&streams, Streams::LOCATOR);
+        let mut session = open_with(&world, &mut config, std::ptr::null_mut(), 0)
+            .expect("a count of 0 is no declaration");
+        let ext = close_options(std::ptr::null_mut(), 0);
+        assert_eq!(close_with(&world, &mut session, &ext), Z_OK);
+        assert!(z_session_is_closed(z_session_loan(&*session)));
+        World::release(session);
+    }
+}
+
+/// Under `ZEXT_CLOSE_KEEP_OPEN` the first step that fails stops the close: a subscriber of a
+/// session closed under it, undone first, answers `Z_ERR_SESSION_CLOSED` and is left null,
+/// the subscriber before it stays declared with its closure held, and the session stays open;
+/// a second call with the same array passes over the null handle and closes. Turned red by a
+/// failed step that goes on to the close, or a resume that stops at a null handle.
+#[test]
+fn keep_open_stops_at_a_failed_step_and_a_second_call_goes_on() {
+    let _program = crate::programs::admit();
+    let (world, streams) = (World::new(), Streams::new());
+    let key = view(c"demo/od/keep");
+    let (kept_drops, gone_drops) = (AtomicUsize::new(0), AtomicUsize::new(0));
+    // SAFETY: every pointer is to a live value of this frame, of the kind its element names.
+    unsafe {
+        let key = z_view_keyexpr_loan(&key);
+        let mut kept_closure = counted_closure(&kept_drops);
+        let mut gone_closure = counted_closure(&gone_drops);
+        let mut kept: z_owned_subscriber_t = std::mem::zeroed();
+        let mut gone: z_owned_subscriber_t = std::mem::zeroed();
+        let mut declarations = [
+            subscriber(ZEXT_DECLARE_SUBSCRIBER, key, &mut kept_closure, &mut kept),
+            subscriber(ZEXT_DECLARE_SUBSCRIBER, key, &mut gone_closure, &mut gone),
+        ];
+        let [mut session, mut other] = [(7447, 0), (7448, 1)].map(|(port, at)| {
+            let mut config = listening(&streams, &Streams::at(port));
+            open_with(&world, &mut config, declarations.as_mut_ptr().add(at), 1)
+                .expect("each session opens with one subscriber")
+        });
+        assert_eq!(world.close_keeping(&mut other), Z_OK);
+        let mut ext = close_options(declarations.as_mut_ptr(), declarations.len());
+        ext.on_failure = ZEXT_CLOSE_KEEP_OPEN;
+        assert_eq!(
+            close_with(&world, &mut session, &ext),
+            Z_ERR_SESSION_CLOSED,
+            "the step on the closed session's subscriber"
+        );
+        assert!(!z_internal_subscriber_check(&gone), "its handle let go");
+        assert!(
+            z_internal_subscriber_check(&kept),
+            "the step before it not made"
+        );
+        assert_eq!(kept_drops.load(Ordering::SeqCst), 0, "its closure held");
+        assert!(
+            !z_session_is_closed(z_session_loan(&*session)),
+            "the session open"
+        );
+        assert_eq!(
+            close_with(&world, &mut session, &ext),
+            Z_OK,
+            "the second call goes on"
+        );
+        assert!(!z_internal_subscriber_check(&kept));
+        assert_eq!(kept_drops.load(Ordering::SeqCst), 1, "its closure, once");
+        assert!(z_session_is_closed(z_session_loan(&*session)));
+        World::release(session);
+        World::release(other);
+    }
+}
+
+/// A session that owes its program nothing is closed under `ZEXT_CLOSE_PENDING_REFUSE` as
+/// `z_close` closes it, with no declaration as with one. Turned red by a reading that finds
+/// something owed on a session that owes nothing, or a refusal of the close itself.
+#[test]
+fn refuse_pending_closes_a_session_that_owes_nothing() {
+    let _program = crate::programs::admit();
+    let (world, streams) = (World::new(), Streams::new());
+    let key = view(c"demo/od/settled");
+    // SAFETY: every pointer is to a live value of this frame, of the kind its element names.
+    unsafe {
+        let key = z_view_keyexpr_loan(&key);
+        for count in [0, 1] {
+            let mut publ: z_owned_publisher_t = std::mem::zeroed();
+            let mut declarations = [publisher(key, &mut publ)];
+            let mut config = listening(&streams, Streams::LOCATOR);
+            let mut session = open_with(&world, &mut config, declarations.as_mut_ptr(), count)
+                .expect("the session opens");
+            let mut ext = close_options(declarations.as_mut_ptr(), count);
+            ext.pending = ZEXT_CLOSE_PENDING_REFUSE;
+            assert_eq!(
+                close_with(&world, &mut session, &ext),
+                Z_OK,
+                "count {count}"
+            );
+            assert!(z_session_is_closed(z_session_loan(&*session)));
+            assert!(!z_internal_publisher_check(&publ));
+            World::release(session);
+        }
+    }
+}
+
+/// A listener whose locator another session holds is refused once the declarations are in: the
+/// open answers what `z_open` answers for the same config, the declarations are undone, their
+/// handles left null and their closures dropped once, and no session is written. The CONTROL is
+/// `z_open` of the same config. Turned red by a refusal of the links that leaves a declaration
+/// standing or a closure undropped.
+#[test]
+fn links_refused_after_the_declarations_undo_them() {
+    let _program = crate::programs::admit();
+    let (world, streams) = (World::new(), Streams::new());
+    let key = view(c"demo/od/refused");
+    let drops = AtomicUsize::new(0);
+    // SAFETY: every pointer is to a live value of this frame, of the kind its element names.
+    unsafe {
+        let taken = world
+            .open(&mut listening(&streams, Streams::LOCATOR))
+            .expect("the session that holds the locator");
+        let refused = world
+            .open(&mut listening(&streams, Streams::LOCATOR))
+            .err()
+            .expect("CONTROL: the locator is held");
+
+        let key = z_view_keyexpr_loan(&key);
+        let mut closure = counted_closure(&drops);
+        let mut sub: z_owned_subscriber_t = std::mem::zeroed();
+        let mut declarations = [subscriber(
+            ZEXT_DECLARE_SUBSCRIBER,
+            key,
+            &mut closure,
+            &mut sub,
+        )];
+        let mut config = listening(&streams, Streams::LOCATOR);
+        assert_eq!(
+            open_with(&world, &mut config, declarations.as_mut_ptr(), 1).err(),
+            Some(refused)
+        );
+        assert!(!z_internal_subscriber_check(&sub));
+        assert_eq!(drops.load(Ordering::SeqCst), 1, "the closure, once");
+        world.close(taken);
+    }
+}
