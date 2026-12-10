@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+# SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# size-explain.sh -- the bytes of size cases explained down to the source lines whose names match a
+# pattern (`size_ledger_gate.py --explain --lines`), run through bx on a machine that can hold it.
+#
+# Usage: bash scripts/size-explain.sh <lines-regex> <case>...
+#
+# The printed report comes back as target/sz/explain-lines.txt, and each case's whole report as
+# crates/target/size-ledger/explain-<case>.json.
+#
+# The run provisions the pinned Kconfig interpreter before it reads a case (the provisioner is
+# idempotent): a machine without it ended every such run on "kconfiglib is not installed".
+#
+# The memory is stated here. bx learns what a command needs from the past runs of the same words,
+# and the pattern and the cases are words, so each new pattern is a command bx has not seen and its
+# request was guessed from others; guesses of 1090 MB and 1154 MB were killed for memory
+# (2026-12-10). A declared command of bx.toml takes no words (`bx --command` refuses any), so the
+# one caller states the range (docs/rfc/0021 of bx, 4.1). The floor is above every peak recorded
+# for this run, 1.39 to 1.82 GB over eight runs on four machines, with room for a heavier case; the
+# run is not moldable, so any grant from the floor up holds it.
+set -euo pipefail
+
+ROOT="$(git rev-parse --show-toplevel)"
+cd "$ROOT"
+BX="$(command -v bx || printf '%s' "$HOME/.local/bin/bx")"
+EXPLAIN_FLOOR_MB=2560
+EXPLAIN_WANT_MB=4096
+
+die() { echo "size-explain: $*" >&2; exit 2; }
+
+if [ "${1:-}" = "--here" ]; then
+    shift
+    [ $# -ge 2 ] || die "--here takes a pattern and at least one case"
+    if ! log="$(bash scripts/provision-kconfiglib.sh 2>&1)"; then
+        printf '%s\n' "$log" >&2
+        die "the pinned Kconfig interpreter could not be provisioned"
+    fi
+    pattern="$1"
+    shift
+    mkdir -p target/sz
+    python3 scripts/lib/size_ledger_gate.py --explain --lines "$pattern" "$@" | tee target/sz/explain-lines.txt
+    exit 0
+fi
+
+[ $# -ge 2 ] || die "usage: bash scripts/size-explain.sh <lines-regex> <case>..."
+pattern="$1"
+shift
+artifacts=(--artifact target/sz/explain-lines.txt)
+for c in "$@"; do
+    case "$c" in
+        -*) die "'$c' is no case: options of --explain other than --lines are not taken here" ;;
+    esac
+    artifacts+=(--artifact "crates/target/size-ledger/explain-$c.json")
+done
+exec "$BX" --memory-floor "$EXPLAIN_FLOOR_MB" --memory-want "$EXPLAIN_WANT_MB" --label size-explain \
+    "${artifacts[@]}" -- bash scripts/size-explain.sh --here "$pattern" "$@"

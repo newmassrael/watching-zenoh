@@ -3639,9 +3639,9 @@ class _CrateReach(NamedTuple):
 def _crate_reach(ctx: Ctx, lane: str, canon: bytes, part: str, whole: Analysis) -> tuple[_CrateReach, str]:
     """The crate's `_CrateReach` and the part's feature, none for a lane of
     `runci_plan.CRATE_PARTED`, whose part is a member alone; DigestError for a part that is no
-    `<crate>+<feature>` (no `<crate>` for such a lane) of one member of `crates/`."""
+    `<crate>.<feature>` (no `<crate>` for such a lane) of one member of `crates/`."""
     by_member = lane in runci_plan.CRATE_PARTED
-    crate, plus, feature = part.partition("+")
+    crate, plus, feature = part.partition(runci_plan.FEATURE_PART_SEP)
     shaped = not plus if by_member else bool(plus and feature)
     tree = ctx.tree
     memo = (tree.commit, lane, canon, crate)
@@ -3649,7 +3649,7 @@ def _crate_reach(ctx: Ctx, lane: str, canon: bytes, part: str, whole: Analysis) 
         return _CRATE_REACH[memo], feature
     found = lane_graph.resolve(ctx.spaces, f"crates:{crate}") if shaped and crate else []
     if len(found) != 1:
-        shape = "<crate>" if by_member else "<crate>+<feature>"
+        shape = "<crate>" if by_member else "<crate>.<feature>"
         raise DigestError(f"lane {lane} at {tree.commit[:12]}: part {part} is no {shape} "
                           f"of one member of crates/")
     root, key = found[0]
@@ -3679,7 +3679,7 @@ def _crate_reach(ctx: Ctx, lane: str, canon: bytes, part: str, whole: Analysis) 
 
 
 def _narrow(ctx: Ctx, lane: str, canon: bytes, part: str, whole: Analysis) -> Analysis:
-    """The analysis of a part `<crate>+<feature>` of an `INPUT_PARTED` lane: its whole analysis
+    """The analysis of a part `<crate>.<feature>` of an `INPUT_PARTED` lane: its whole analysis
     less what the part does not read. The part builds the crate alone, so of the files of local
     packages it keeps the crate's closure (`lane_graph.inputs`), and of the crate's own sources
     under `src/` those `doc_part_sources.selected` names for the feature, or every one for a
@@ -7060,7 +7060,7 @@ def selftest() -> int:
     # its crate that no link the feature can break is in (every part would rerun on any change of
     # the crate), or stops reading one that is: a source that takes a link to an item the feature
     # gates, or a package outside the crate's closure. The fixture's lane W, which builds the whole
-    # workspace, becomes C1bzr; its part `core+f` reads `a.rs`, which gates an item on `f`.
+    # workspace, becomes C1bzr; its part `core.f` reads `a.rs`, which gates an item on `f`.
     parted_files = {**FIXTURE,
                     RUNCI: _RUNCI_FIXTURE.replace("run_layer W layer_w_workspace", "run_layer C1bzr layer_w_workspace"),
                     lane_decl.DECL_PATH: _DECL_FIXTURE.replace('id = "W"', 'id = "C1bzr"'),
@@ -7082,23 +7082,23 @@ def selftest() -> int:
 
         got = {
             "a source with no link the feature can break moves the lane and not the part":
-                dp(start, "C1bzr") != dp(plain_b, "C1bzr") and dp(start, "C1bzr:core+f") == dp(plain_b, "C1bzr:core+f"),
+                dp(start, "C1bzr") != dp(plain_b, "C1bzr") and dp(start, "C1bzr:core.f") == dp(plain_b, "C1bzr:core.f"),
             "a link added to an item the feature gates moves the part":
-                dp(plain_b, "C1bzr:core+f") != dp(linking_b, "C1bzr:core+f"),
+                dp(plain_b, "C1bzr:core.f") != dp(linking_b, "C1bzr:core.f"),
             "a package outside the crate's closure moves no part of the crate":
-                dp(linking_b, "C1bzr:core+f") == dp(app, "C1bzr:core+f"),
-            "the source that gates the item moves the part": dp(app, "C1bzr:core+f") != dp(gating, "C1bzr:core+f"),
-            "another feature's part does not read that source": dp(app, "C1bzr:core+g") == dp(gating, "C1bzr:core+g"),
+                dp(linking_b, "C1bzr:core.f") == dp(app, "C1bzr:core.f"),
+            "the source that gates the item moves the part": dp(app, "C1bzr:core.f") != dp(gating, "C1bzr:core.f"),
+            "another feature's part does not read that source": dp(app, "C1bzr:core.g") == dp(gating, "C1bzr:core.g"),
         }
         expect("a part reads what its feature can break and nothing else", all(got.values()),
                [name for name, held in got.items() if not held])
-        for bad in ("core", "nope+f"):
+        for bad in ("core", "nope.f"):
             try:
                 dp(start, f"C1bzr:{bad}")
                 refused = False
             except DigestError:
                 refused = True
-            expect(f"a part that is no <crate>+<feature> of a member has no digest ({bad})", refused)
+            expect(f"a part that is no <crate>.<feature> of a member has no digest ({bad})", refused)
     # Red if a part of a lane parted by member (`runci_plan.CRATE_PARTED`) stops reading a source of
     # its crate (a link written there would land unjudged), or reads a package outside the crate's
     # closure (every member would run on any change). The fixture's lane W becomes C1bz.
@@ -7125,7 +7125,7 @@ def selftest() -> int:
         }
         expect("a member's part reads its crate's closure and nothing else", all(got.values()),
                [name for name, held in got.items() if not held])
-        for bad in ("core+f", "nope"):
+        for bad in ("core.f", "nope"):
             try:
                 dm(start, f"C1bz:{bad}")
                 refused = False

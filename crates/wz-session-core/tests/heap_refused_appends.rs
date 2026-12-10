@@ -10,13 +10,21 @@
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 
 use wz_session_core::bounded::{
-    heap_copy, insert_heap_row, push_heap_bytes, push_heap_text, CapacityFull, TextBacking,
+    heap_copy, insert_heap_row, push_heap_bytes, push_heap_text, BoundedVec, CapacityFull, Heap,
+    TextBacking,
 };
 use wz_session_core::encoding_hint::try_parts_to_bytes;
 use wz_session_core::json5::{parse, Json5Value};
 use wz_session_core::keyexpr_canon::{check_outbound_keyexpr_pico_safe, OutboundKeyexprError};
+use wz_session_core::locality::Locality;
+use wz_session_core::pubsub::SubscriberTable;
+use wz_session_core::reliability::Reliability;
+use wz_session_core::sample::SampleKind;
+use wz_session_core::sink::{SampleRef, SampleSink};
 use wz_session_core::table_growth::GrownRows;
 use wz_session_core::text_out::{HeapText, TextOut};
 
@@ -283,4 +291,73 @@ fn a_grown_row_the_heap_has_no_room_for_is_not_added() {
         Some(1)
     );
     assert_eq!(GrownRows::rows(&rows), &[7, 9]);
+}
+
+/// A table of the heap policy met by a full heap refuses the row, the slice and the room to make,
+/// and holds what it held; with room each is taken. Turned red by the heap's sequence growing with
+/// `Vec::push` or `Vec::extend_from_slice`, which end the process on the refusal, or by a push
+/// that answers `Ok` without the row.
+#[test]
+fn a_heap_table_refuses_a_row_the_heap_has_no_room_for() {
+    // Empty, so it holds no room and every row asks the heap.
+    let mut rows: BoundedVec<u8, 4, Heap> = BoundedVec::default();
+    assert!(matches!(refused(|| rows.push(2)), Err(CapacityFull(2))));
+    assert!(refused(|| rows.extend_from_slice(&[2, 3])).is_err());
+    let mut made = false;
+    assert!(!refused(|| rows.push_with(|| {
+        made = true;
+        2
+    })));
+    assert!(!made, "a row with no room is not made");
+    assert!(rows.is_empty());
+    assert!(rows.push(1).is_ok());
+    assert!(rows.extend_from_slice(&[2, 3]).is_ok());
+    assert!(rows.push_with(|| 4));
+    assert_eq!(&rows[..], &[1, 2, 3, 4]);
+}
+
+/// A subscriber's sink that counts what it is handed.
+struct Count(Arc<AtomicUsize>);
+
+impl SampleSink for Count {
+    fn deliver(&mut self, _sample: &SampleRef<'_>) {
+        self.0.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// What two subscriptions, on `a/x` and `a/y`, are handed of three messages on `a/x` and two
+/// on `a/y`, through a table whose match cache was sized to eight slots with the heap's room
+/// `refusing` or not, and how many slots the cache holds.
+fn delivered_with_cache(refusing: bool) -> (usize, usize, usize) {
+    let (x, y) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let mut table: SubscriberTable<Count, Heap> = SubscriberTable::default();
+    for (key, count) in [("a/x", &x), ("a/y", &y)] {
+        table
+            .register_sink(key, Locality::Any, Count(count.clone()))
+            .expect("a heap table with room grows");
+    }
+    if refusing {
+        refused(|| table.limit_memo_to(8));
+    } else {
+        table.limit_memo_to(8);
+    }
+    for key in ["a/x", "a/y", "a/x", "a/y", "a/x"] {
+        let sample = SampleRef::new(key, b"v", SampleKind::Put, Reliability::Reliable);
+        assert_eq!(table.dispatch_borrowed(&sample, true), 1, "{key}");
+    }
+    (
+        table.memo_slot_count(),
+        x.load(Ordering::Relaxed),
+        y.load(Ordering::Relaxed),
+    )
+}
+
+/// The receive match cache sized on a full heap holds the slots it had room for, none here, and
+/// every message is handed to the subscriptions it was handed to through a full cache. Turned
+/// red by the slots growing the infallible way, which ends the process, by a refused slot counted
+/// as held, or by a delivery that depends on the cache holding a slot.
+#[test]
+fn a_match_cache_the_heap_has_no_room_for_holds_fewer_slots_and_delivers_the_same() {
+    assert_eq!(delivered_with_cache(false), (8, 3, 2));
+    assert_eq!(delivered_with_cache(true), (0, 3, 2));
 }

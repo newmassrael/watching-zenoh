@@ -11,7 +11,8 @@ by these numbers before and after it, not by an estimate.
 
 ## Where the numbers come from (`flow`)
 
-The queue's log (`refs/bx-land/main/log`, read as `--log`) is a chain of commits whose
+The queue's log (`refs/bx-land/main/log` of the remote, fetched as it is read; `--log` names
+another ref or a commit) is a chain of commits whose
 subjects are `submit <id> <commit>`, `land <seq>... as <candidate>`, `return <seq> <reason>`
 and `cancel <seq> by <machine>`, and whose tree holds one TOML file per item: `[submit]` (the
 item's commit, its base, `at`), then `[land]` (the candidate pushed, the base it was put on,
@@ -106,7 +107,12 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import jobs as wz_jobs  # noqa: E402  (the one count of every pool's workers)
 
-LOG_REF = "refs/remotes/bxland/log"
+#: The landing queue's log, read where the queue writes it: on the remote, by its own name. A local
+#: ref holds what some fetch once brought and goes stale without a word; `--log` takes a ref or a
+#: commit to read instead.
+LOG_REFS = ("refs/bx-land/main/log", "refs/heads/bx-land/main/log")
+ITEM_REFS = ("refs/bx-land/main/items/", "refs/heads/bx-land/main/items/")
+REMOTE = "origin"
 #: The rows of the units red on main (`red_lanes.py`), whose history gives the red dwell.
 RED_LANES = "deploy/red-lanes.json"
 FIVE_MINUTES = 300
@@ -544,6 +550,33 @@ def git(root: Path, *args: str, stdin: str | None = None) -> str:
     return r.stdout
 
 
+def remote_log(root: Path, remote: str = REMOTE, items: bool = False) -> str:
+    """The commit the remote's landing queue log is at now, fetched (no ref is written: the commit
+    is read by its id). With `items`, the commits of the queue's open items too, so that what a
+    returned item carried can be read."""
+    for ref, item_prefix in zip(LOG_REFS, ITEM_REFS):
+        listed = git(root, "ls-remote", remote, ref, item_prefix + "*").split("\n")
+        rows = [ln.split("\t") for ln in listed if "\t" in ln]
+        tip = next((sha for sha, name in rows if name == ref), None)
+        if tip is None:
+            continue
+        wanted = [ref]
+        if items:
+            have = present(root, [sha for sha, name in rows if name != ref])
+            wanted += [name for sha, name in rows if name != ref and sha not in have]
+        for i in range(0, len(wanted), 200):
+            git(root, "fetch", "-q", "--no-write-fetch-head", remote, *wanted[i:i + 200])
+        if not present(root, [tip]):
+            raise ReadError(f"{remote} {ref} is at {tip[:12]}, which the fetch did not bring")
+        return tip
+    raise ReadError(f"{remote} holds no landing queue log ({' or '.join(LOG_REFS)})")
+
+
+def log_commit(root: Path, log: str | None) -> str:
+    """The log to read: the one `--log` names, else the remote's own, fetched now."""
+    return log if log else remote_log(root)
+
+
 def read_events(root: Path, ref: str) -> list[Event]:
     out = []
     for line in git(root, "log", "--reverse", "--format=%ct%x09%s", ref).split("\n"):
@@ -712,10 +745,11 @@ def point(root: Path, text: str, items: dict[int, dict]) -> int:
 
 
 def flow(root: Path, args) -> int:
-    events = read_events(root, args.log)
-    items = read_items(root, args.log)
+    log = log_commit(root, args.log)
+    events = read_events(root, log)
+    items = read_items(root, log)
     if not events or not items:
-        raise ReadError(f"{args.log} holds no event or no item")
+        raise ReadError(f"{args.log or log} holds no event or no item")
     committed, changes, integrator = read_commits(root, items)
     start = point(root, args.since, items) if args.since else events[0].at
     end = point(root, args.until, items) + 1 if args.until else events[-1].at + 1
@@ -725,7 +759,7 @@ def flow(root: Path, args) -> int:
     landed = sorted(s for s, i in items.items() if start <= i.get("land", {}).get("at", -1) < end)
     accounts = {} if args.no_accounts else read_accounts(root, items, landed)
     print("\n".join(render(tally(events, items, committed, integrator, changes, start, end,
-                                 cuts, accounts), args.log)))
+                                 cuts, accounts), args.log or f"{REMOTE} {LOG_REFS[0]} at {log[:12]}")))
     print(f"  accounts read for {len(accounts)} of {len(landed)} landed item(s); a landing missing "
           f"one is read from the integrator's commits (the inferred rows)")
     return 0
@@ -899,7 +933,7 @@ def daily(root: Path, args) -> int:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import gate_ledger  # noqa: PLC0415 -- the receipt store's plan times, read only here
 
-    items = read_items(root, args.log)
+    items = read_items(root, log_commit(root, args.log))
     states, red_at = red_states(root, args.main)
     dwells, standing = red_dwells(states, red_at)
     plans = first_plans(gate_ledger.plan_times(root))
@@ -1150,6 +1184,36 @@ def selftest() -> int:
            lines[0], "2024-10-04  submit-to-land 1: 10m00s/10m00s/10m00s  red dwell 1: 1m30s/1m30s/1m30s  "
                      "plan at a new commit 1: 55s/55s/55s")
 
+    # The log is read from the remote by its own name, the item commits it names fetched with it.
+    with tempfile.TemporaryDirectory() as tmp:
+        env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t",
+                   GIT_COMMITTER_EMAIL="t@t", GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+
+        def g(repo: Path, *args: str) -> str:
+            return subprocess.run(["git", "-C", str(repo), "-c", "core.hooksPath=" + os.devnull, *args],
+                                  capture_output=True, text=True, check=True, env=env).stdout.strip()
+
+        far, near = Path(tmp) / "far", Path(tmp) / "near"
+        for repo in (far, near):
+            repo.mkdir()
+            g(repo, "init", "-q")
+        g(far, "commit", "-q", "--allow-empty", "-m", "item")
+        item = g(far, "rev-parse", "HEAD")
+        g(far, "update-ref", "refs/bx-land/main/items/aaaaaaaaaaaa", item)
+        g(far, "commit", "-q", "--allow-empty", "-m", "submit aaaaaaaaaaaa x")
+        tip = g(far, "rev-parse", "HEAD")
+        g(far, "update-ref", "refs/bx-land/main/log", tip)
+        # Red if the log is read from a local ref, or the item's commit is not fetched with it.
+        expect("the log is the remote's, fetched with its items' commits",
+               (remote_log(near, str(far), items=True), sorted(present(near, [tip, item]))),
+               (tip, sorted([tip, item])))
+        g(far, "update-ref", "-d", "refs/bx-land/main/log")
+        try:
+            remote_log(near, str(far))
+            expect("a remote with no log is an error", "read", "refused")
+        except ReadError:
+            expect("a remote with no log is an error", "refused", "refused")
+
     failed = arms.count(False)
     print(f"land-flow-stats selftest: {len(arms) - failed}/{len(arms)} arm(s) pass")
     return 1 if failed else 0
@@ -1161,13 +1225,13 @@ def main(argv: list[str]) -> int:
     p = argparse.ArgumentParser(prog="land_flow_stats.py")
     sub = p.add_subparsers(dest="mode", required=True)
     f = sub.add_parser("flow")
-    f.add_argument("--log", default=LOG_REF)
+    f.add_argument("--log", help="a ref or commit of the log; the remote's own by default")
     f.add_argument("--since")
     f.add_argument("--until")
     f.add_argument("--split", action="append", default=[])
     f.add_argument("--no-accounts", action="store_true")
     d = sub.add_parser("daily")
-    d.add_argument("--log", default=LOG_REF)
+    d.add_argument("--log", help="a ref or commit of the log; the remote's own by default")
     d.add_argument("--main", default="origin/main")
     d.add_argument("--since")
     d.add_argument("--until")

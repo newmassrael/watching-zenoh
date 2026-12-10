@@ -3375,6 +3375,12 @@ layer_c0_test_discipline() {
     # file changes, so the test is not run again on the change that can turn it red.
     _runci_leg runtime_read_gate.selftest -- bash scripts/wz-verify.sh runtime_read_gate --selftest
     _runci_leg runtime_read_gate --after runtime_read_gate.selftest -- bash scripts/wz-verify.sh runtime_read_gate
+    # A TOOL'S INSTALL READS ONLY WHAT ITS ENTRY LISTS. bx builds a tool of bx.toml from a copy
+    # holding its install_inputs alone, so an unlisted read, or one of a submodule, fails on the
+    # machine that builds the tool and nowhere before it.
+    _runci_leg tool_install_inputs_gate.selftest -- bash scripts/wz-verify.sh tool_install_inputs_gate --selftest
+    _runci_leg tool_install_inputs_gate --after tool_install_inputs_gate.selftest -- \
+        bash scripts/wz-verify.sh tool_install_inputs_gate
     # WHERE AND WHEN A BUILD RAN STAY OUT OF ITS BYTES (scripts/lib/build_normalization.py).
     # Every lane that holds a binary to a byte figure builds under that one rule: its
     # prefix maps (the order when one prefix starts with another, the refusals) and the
@@ -15891,7 +15897,7 @@ layer_c1bz_docs_resolve() {
     # (`lane_digest.py`, `_narrow`), so a landing documents the members its change reaches; the
     # stale-budget half and the other members are the lane run whole, which the night shards.
     if [[ -n "${WZ_C1BZ_PART:-}" ]]; then
-        if [[ "$WZ_C1BZ_PART" == *+* || -n "${WZ_C1BZ_ONLY:-}" || "${WZ_C1BZ_SHARDS:-1}" != 1 ]]; then
+        if [[ "$WZ_C1BZ_PART" == *.* || -n "${WZ_C1BZ_ONLY:-}" || "${WZ_C1BZ_SHARDS:-1}" != 1 ]]; then
             echo "  C1bz FAIL: WZ_C1BZ_PART=$WZ_C1BZ_PART is no <crate>, or comes with a shard" \
                 "or WZ_C1BZ_ONLY" >&2
             return 1
@@ -16499,19 +16505,19 @@ layer_c1bzr_reduced_docs_resolve() {
     local shards="${WZ_DOCS_SHARDS:-1}" shard="${WZ_DOCS_SHARD:-0}" part="${WZ_C1BZR_PART:-}" out
     local -a only=()
     _c1bz_check_subset || return 1
-    # A part (`runci_plan.py`, `<crate>+<feature>`) documents the crate's configurations that give
+    # A part (`runci_plan.py`, `<crate>.<feature>`) documents the crate's configurations that give
     # the feature up and judges the rising direction. Its key reads the crate's closure and only the
     # sources whose links the feature can break (`lane_digest.py`, `_narrow`), so it runs nothing
     # else: no selftest, no shard and no settle, which the lane run whole does.
     if [[ -n "$part" ]]; then
-        if [[ "$part" != *+* || "$shards" != 1 || -n "${WZ_C1BZ_ONLY:-}" ]]; then
-            echo "  C1bzr FAIL: WZ_C1BZR_PART=$part is no <crate>+<feature>, or comes with a shard" \
+        if [[ "$part" != *.* || "$shards" != 1 || -n "${WZ_C1BZ_ONLY:-}" ]]; then
+            echo "  C1bzr FAIL: WZ_C1BZR_PART=$part is no <crate>.<feature>, or comes with a shard" \
                 "or WZ_C1BZ_ONLY" >&2
             return 1
         fi
         mkdir -p "$WZ_ARTIFACTS/crates/target/c1bzr" || return 1
         python3 scripts/lib/reduced_docs_gate.py measure --out "$WZ_ARTIFACTS/crates/target/c1bzr/part.json" \
-            --only "${part%%+*}" --without "${part#*+}"
+            --only "${part%%.*}" --without "${part#*.}"
         return
     fi
     [[ -n "${WZ_C1BZ_ONLY:-}" ]] && only=(--only "$WZ_C1BZ_ONLY")

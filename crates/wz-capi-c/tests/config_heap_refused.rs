@@ -14,8 +14,8 @@ use std::ffi::CStr;
 use wz_capi_c::abi::{z_moved_config_t, z_moved_string_t, z_owned_config_t, z_owned_string_t};
 use wz_capi_c::config::{
     z_config_clone, z_config_default, z_config_drop, z_config_loan, z_config_loan_mut,
-    z_internal_config_check, zc_config_from_str, zc_config_get_from_str, zc_config_insert_json5,
-    zc_config_to_string,
+    z_internal_config_check, zc_config_from_file, zc_config_from_file_substr, zc_config_from_str,
+    zc_config_get_from_str, zc_config_insert_json5, zc_config_to_string,
 };
 use wz_capi_c::result::{ZResult, Z_EINVAL, Z_EPARSE, Z_OK};
 use wz_capi_c::string::{
@@ -195,4 +195,40 @@ fn a_copy_document_or_value_the_heap_has_no_room_for_is_refused() {
     );
     drop_config(&mut copy);
     drop_config(&mut cfg);
+}
+
+/// A config file read on a full heap is refused with `Z_EINVAL` and leaves the gravestone, where
+/// reading it to a string would end the program; with room it is read, and a path span with a NUL
+/// inside is refused as not a path. Turned red by `read_file_text` growing its text the
+/// infallible way, by a refusal answered with another code, or by the span's NUL check going.
+#[test]
+fn a_config_file_the_heap_has_no_room_for_is_refused() {
+    let path = std::env::temp_dir().join(format!("wz-config-heap-{}.json5", std::process::id()));
+    std::fs::write(&path, "{ mode: \"client\" }").expect("a temporary config file");
+    let text = path.to_str().expect("a UTF-8 temporary path");
+    let named = std::ffi::CString::new(text).expect("a path without a NUL");
+
+    // SAFETY: a zeroed config is the gravestone the door overwrites.
+    let mut cfg: z_owned_config_t = unsafe { std::mem::zeroed() };
+    // SAFETY: a writable owned config and a NUL-terminated path.
+    let rc = refused(|| unsafe { zc_config_from_file(&mut cfg, named.as_ptr()) });
+    assert_eq!(rc, Z_EINVAL);
+    // SAFETY: a live owned config.
+    assert!(
+        !unsafe { z_internal_config_check(&cfg) },
+        "no config was read"
+    );
+
+    // SAFETY: as above; the span is the path's bytes.
+    let rc = unsafe { zc_config_from_file_substr(&mut cfg, named.as_ptr(), text.len()) };
+    assert_eq!(rc, Z_OK);
+    let (rc, mode) = get(&cfg, c"mode");
+    assert_eq!((rc, mode.as_deref()), (Z_OK, Some("\"client\"")));
+    drop_config(&mut cfg);
+
+    let nul_inside = b"a\0b";
+    // SAFETY: a writable owned config and three readable bytes.
+    let rc = unsafe { zc_config_from_file_substr(&mut cfg, nul_inside.as_ptr().cast(), 3) };
+    assert_eq!(rc, Z_EPARSE);
+    let _ = std::fs::remove_file(&path);
 }

@@ -18,6 +18,7 @@ use crate::ffi::guarded;
 use crate::result::Z_EIO;
 use crate::result::{ZResult, Z_EINVAL, Z_ENULL, Z_EPARSE, Z_OK};
 use crate::string::owned_string_from;
+use wz_session_core::bounded::heap_copy;
 use wz_session_core::serde_format::{Quota, QuotaExceeded, Sink};
 
 /// The owned payload behind a bytes handle.
@@ -63,9 +64,12 @@ pub(crate) struct BytesState {
 /// reference to that storage and not a copy of it, and a payload that is a chunk of
 /// shared memory can SAY so ([`Payload::shared_memory`]), which a copy cannot.
 /// Every read goes through [`core::ops::Deref`] to `[u8]`, whichever it is.
-#[derive(Clone)]
 pub(crate) enum Payload {
     Owned(Vec<u8>),
+    /// Bytes the session lends a subscriber's callback where it holds them, read in place for
+    /// the length of the call and let go before it returns ([`LentBytes`]). A holder that keeps
+    /// the payload past the call copies it then ([`Payload::kept`]).
+    Lent(LentBytes),
     /// Bytes shared by reference count: what [`BytesState::share`] hands a clone, so that
     /// cloning a payload (which `z_bytes_clone` is for, and a put consumes) is a reference
     /// and not a copy, as upstream's `ZBytes` clone is. Immutable, like every payload once
@@ -139,6 +143,58 @@ impl ExternalBuf {
     }
 }
 
+/// Bytes lent for the length of one callback: their address and their length, which the lender
+/// keeps readable until the call returns and the marshal that holds this lets it go
+/// (`crate::sample::MarshalCache`). Not `Clone`: a copy of the pointer would outlive the call.
+pub(crate) struct LentBytes {
+    at: *const u8,
+    len: usize,
+}
+
+// SAFETY: the bytes are only read, and only inside the call they are lent for, on the thread the
+// call runs on or under the lock the marshal is kept behind.
+unsafe impl Send for LentBytes {}
+// SAFETY: as above: read-only bytes, read only while they are lent.
+unsafe impl Sync for LentBytes {}
+
+impl LentBytes {
+    /// `bytes`, lent.
+    ///
+    /// # Safety
+    /// `bytes` must stay readable for as long as this value, or a payload holding it, is read:
+    /// the lender lets the holder go before the borrow ends.
+    pub(crate) unsafe fn of(bytes: &[u8]) -> Self {
+        Self {
+            at: bytes.as_ptr(),
+            len: bytes.len(),
+        }
+    }
+
+    /// The lent bytes.
+    pub(crate) fn as_slice(&self) -> &[u8] {
+        // SAFETY: `of`'s contract: the bytes are readable while this value is.
+        unsafe { std::slice::from_raw_parts(self.at, self.len) }
+    }
+}
+
+/// A lent payload is copied, never its pointer: the copy may outlive the call.
+impl Clone for Payload {
+    fn clone(&self) -> Self {
+        match self {
+            Payload::Owned(bytes) => Payload::Owned(bytes.clone()),
+            Payload::Lent(bytes) => Payload::Owned(bytes.as_slice().to_vec()),
+            Payload::Counted(bytes) => Payload::Counted(bytes.clone()),
+            Payload::Shared(bytes) => Payload::Shared(bytes.clone()),
+            Payload::External(buf) => Payload::External(buf.clone()),
+            #[cfg(all(
+                feature = "zenoh-c-shared-memory",
+                not(feature = "zenoh-c-no-unstable-api")
+            ))]
+            Payload::Issued(chunk) => Payload::Issued(chunk.clone()),
+        }
+    }
+}
+
 impl Drop for ExternalBuf {
     fn drop(&mut self) {
         if let Some(free) = self.deleter {
@@ -157,6 +213,7 @@ impl core::ops::Deref for Payload {
     fn deref(&self) -> &[u8] {
         match self {
             Payload::Owned(bytes) => bytes,
+            Payload::Lent(bytes) => bytes.as_slice(),
             Payload::Counted(bytes) => bytes,
             Payload::Shared(bytes) => bytes.as_slice(),
             Payload::External(buf) => buf.as_slice(),
@@ -176,6 +233,17 @@ impl From<Vec<u8>> for Payload {
 }
 
 impl Payload {
+    /// This payload for a holder that keeps it past the call it was handed to: bytes of its
+    /// own, or lent, copied with their room asked of the heap, and `None` when the heap has
+    /// none; a payload shared by reference, referenced again.
+    pub(crate) fn kept(&self) -> Option<Payload> {
+        match self {
+            Payload::Owned(bytes) => heap_copy(bytes).map(Payload::Owned),
+            Payload::Lent(bytes) => heap_copy(bytes.as_slice()).map(Payload::Owned),
+            other => Some(other.clone()),
+        }
+    }
+
     /// The bytes as an owned `Vec`: moved out when owned, copied when shared.
     pub(crate) fn into_vec(self) -> Vec<u8> {
         match self {
@@ -185,6 +253,7 @@ impl Payload {
                 std::sync::Arc::try_unwrap(bytes).unwrap_or_else(|shared| (*shared).clone())
             }
             Payload::Shared(bytes) => bytes.into_vec(),
+            Payload::Lent(bytes) => bytes.as_slice().to_vec(),
             // Copied out; the buffer's deleter runs when this value (the last holder) drops.
             Payload::External(buf) => buf.as_slice().to_vec(),
             #[cfg(all(
@@ -823,9 +892,13 @@ pub unsafe extern "C" fn z_bytes_clone(dst: *mut z_owned_bytes_t, this_: *const 
         // An owned payload is cloned by reference (upstream's `ZBytes` clone is one): the
         // bytes are copied once, into the share the source keeps, and every clone after
         // that is a count. A payload held another way is copied as one slice, as before.
+        // A heap with no room for the copy leaves the gravestone.
         let state = match source.share() {
             Some(shared) => BytesState::of(shared),
-            None => BytesState::whole(source.payload.to_vec()),
+            None => match heap_copy(&source.payload) {
+                Some(copy) => BytesState::whole(copy),
+                None => return Z_EINVAL,
+            },
         };
         let handle = state.into_handle();
         unsafe { *dst = z_owned_bytes_t::from_handle(handle) };

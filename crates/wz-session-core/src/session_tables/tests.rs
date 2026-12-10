@@ -518,10 +518,59 @@ fn a_row_made_where_it_is_written_is_made_once_and_a_refusal_hands_its_parts_bac
         )
         .unwrap_err();
     assert_eq!(refused.why, RegisterError::TableFull);
-    assert!(matches!(refused.callback, EntityCallback::Samples(8)));
+    assert!(matches!(
+        refused.callback.into_callback(),
+        EntityCallback::Samples(8)
+    ));
     assert_eq!(made.get(), 1, "a refused row's callback is never made");
     let token = tables.declare_token("c", KeyForm::default()).unwrap();
     assert_eq!(token.id, 2, "the refusal spent no id");
+}
+
+/// What an ask carries beside its callback reaches the row's maker with the callback, the ask's
+/// facts as the door made them, and a refusal hands the ask back whole: its facts as they were
+/// and what it carries beside its callback. Turned red by a carry that drops or swaps what it
+/// carries, or loses the facts (`ListenerAsk::carrying`), or by a refusal that hands back the
+/// callback alone or facts the table changed (`SessionTables::declare_listener_on`).
+#[test]
+fn what_an_ask_carries_reaches_the_rows_maker_and_comes_back_with_a_refusal() {
+    let mut tables = of_build::<Calls>();
+    tables.limit_to(&TableRows {
+        subscribers: 1,
+        ..rows()
+    });
+    let maker = |(with, callback): (u32, EntityCallback<u16, u16, (), u16>)| match callback {
+        EntityCallback::Samples(part) => Listener::Samples(with + u32::from(part)),
+        _ => unreachable!("only a subscriber is asked"),
+    };
+    let ask = ListenerAsk::subscriber(Locality::SessionLocal, 7).carrying(100);
+    tables
+        .declare_listener_on("a", KeyForm::default(), ask, maker, RowLinks::ANY)
+        .unwrap();
+    assert_eq!(reached(&tables, "a", true), std::vec![107]);
+    assert!(
+        reached(&tables, "a", false).is_empty(),
+        "the origin as the door made it: the session's own samples alone"
+    );
+    let refused = tables
+        .declare_listener_on(
+            "b",
+            KeyForm::default(),
+            ListenerAsk::subscriber(Locality::Remote, 8).carrying(200),
+            maker,
+            RowLinks::ANY,
+        )
+        .unwrap_err();
+    assert_eq!(refused.why, RegisterError::TableFull);
+    assert_eq!(
+        (refused.callback.kind(), refused.callback.origin()),
+        (ListenerKind::Samples, Locality::Remote),
+        "the refused ask's facts as they were handed"
+    );
+    assert!(matches!(
+        refused.callback.into_callback(),
+        (200, EntityCallback::Samples(8))
+    ));
 }
 
 #[test]

@@ -34,7 +34,7 @@ use std::any::Any;
 use std::cell::Cell;
 use std::io;
 use std::mem::ManuallyDrop;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -126,12 +126,27 @@ fn held_view(buffer: &ShmBufInner) -> Option<RxBytes> {
 pub struct ShmBuffer {
     holder: Arc<dyn ShmBufHolder>,
     view: ReceiverView,
+    /// Whether the holder is an [`IssuedBuffer`] its owner gave up to this handle
+    /// ([`IssuedBuffer::into_send_handle`]): the owner's reference is then the put's to hand on.
+    given_up: bool,
 }
 
 impl ShmBuffer {
     /// `holder`'s buffer, whose receivers in the sending session are handed `view`.
     pub fn new(holder: Arc<dyn ShmBufHolder>, view: ReceiverView) -> Self {
-        Self { holder, view }
+        Self {
+            holder,
+            view,
+            given_up: false,
+        }
+    }
+
+    /// The owner its caller gave up to this handle, whose references a put plans and hands on.
+    fn given_up(&self) -> Option<&IssuedBuffer> {
+        if !self.given_up {
+            return None;
+        }
+        self.holder.as_any().downcast_ref::<IssuedBuffer>()
     }
 
     /// What holds the buffer.
@@ -157,20 +172,52 @@ impl ShmSendBuffer for ShmBuffer {
     fn receiver_view(&self) -> Option<RxBytes> {
         match self.view {
             ReceiverView::Shared => SharedView::view(Arc::clone(&self.holder)),
-            ReceiverView::Held => held_view(self.holder.buffer()),
+            ReceiverView::Held => {
+                let view = held_view(self.holder.buffer())?;
+                // The view took a reference of its own; one the plan holds for the session's own
+                // subscribers is its in place, so the header counts the view once.
+                if self.given_up().is_some_and(IssuedBuffer::draw) {
+                    give_back(self.holder.buffer());
+                }
+                Some(view)
+            }
             // `None` is what the engine hands the bytes for.
             ReceiverView::Bytes => None,
         }
     }
 
     fn reserve_for_receiver(self: Arc<Self>) -> Box<dyn ShmReservation> {
-        // SAFETY: the reference taken here is the receiver's, given back by that receiver when it
-        // lets go, or by the reservation when the frame is not sent.
-        unsafe { self.holder.buffer().inc_ref_count() };
+        let drawn = match self.given_up() {
+            Some(issued) => {
+                let drawn = issued.draw();
+                debug_assert!(
+                    drawn || !issued.is_planned(),
+                    "a put took more references than it planned"
+                );
+                drawn
+            }
+            None => false,
+        };
+        if !drawn {
+            // SAFETY: the reference taken here is the receiver's, given back by that receiver
+            // when it lets go, or by the reservation when the frame is not sent.
+            unsafe { self.holder.buffer().inc_ref_count() };
+        }
         Box::new(HeldReference {
             holder: Arc::clone(&self.holder),
             committed: false,
+            drawn,
         })
+    }
+
+    fn plan_receivers(&self, uses: usize) {
+        if let Some(issued) = self.given_up() {
+            issued.plan(uses);
+        }
+    }
+
+    fn planned_out(&self) -> bool {
+        self.given_up().is_some_and(IssuedBuffer::planned_out)
     }
 }
 
@@ -229,6 +276,9 @@ fn give_back(buffer: &ShmBufInner) {
 struct HeldReference {
     holder: Arc<dyn ShmBufHolder>,
     committed: bool,
+    /// Whether the reference is one a plan held ([`IssuedBuffer::draw`]): one not sent goes back
+    /// to the plan, not to the header, so a later leg of the same put is handed it.
+    drawn: bool,
 }
 
 impl ShmReservation for HeldReference {
@@ -243,8 +293,12 @@ impl ShmReservation for HeldReference {
 
 impl Drop for HeldReference {
     fn drop(&mut self) {
-        if !self.committed {
-            give_back(self.holder.buffer());
+        if self.committed {
+            return;
+        }
+        match self.holder.as_any().downcast_ref::<IssuedBuffer>() {
+            Some(issued) if self.drawn => issued.restore(),
+            _ => give_back(self.holder.buffer()),
         }
     }
 }
@@ -357,15 +411,23 @@ impl ShmPublishable for ShmSendHandle {
 /// The owner of a buffer a provider of this process issued, and of a hold on that provider: what
 /// a program writes its payload into and publishes by descriptor.
 ///
-/// Dropping it gives the owner's reference back. The provider goes with the last holder of it,
-/// unless some receiver still holds a reference of this buffer, in which case the process keeps
-/// the provider until the header says every receiver has let go (see the module docs).
+/// Dropping it gives back the references it still holds: the owner's, unless a put it was given
+/// up to handed that on to a receiver. The provider goes with the last holder of it, unless some
+/// receiver still holds a reference of this buffer, in which case the process keeps the provider
+/// until the header says every receiver has let go (see the module docs).
 pub struct IssuedBuffer {
     /// Given back by hand in `Drop`, before the provider can go: a provider that drops reclaims
     /// the slot, and a reference given back after that would be counted against whatever buffer
     /// the slot holds by then.
     buffer: ManuallyDrop<ShmBufInner>,
     provider: Option<Arc<dyn Any + Send + Sync>>,
+    /// The references of the header this value gives back when it drops: the owner's, and those
+    /// a put's plan took that no receiver was handed ([`Self::plan`]). None once the put handed
+    /// every one on, the owner's among them.
+    references: AtomicUsize,
+    /// Whether a put this value was given up to planned its references: only then are they
+    /// handed on ([`Self::draw`]).
+    planned: AtomicBool,
 }
 
 impl IssuedBuffer {
@@ -375,6 +437,8 @@ impl IssuedBuffer {
         Self {
             buffer: ManuallyDrop::new(buffer),
             provider: Some(provider),
+            references: AtomicUsize::new(1),
+            planned: AtomicBool::new(false),
         }
     }
 
@@ -493,9 +557,64 @@ impl IssuedBuffer {
 
     /// [`Self::send_handle`] for a caller that gives its `Arc` up: the handle is then a holder
     /// in its place and not beside it, so a receiver of the sending session handed the buffer
-    /// after the handle is dropped holds it alone.
+    /// after the handle is dropped holds it alone. When that `Arc` was the owner's last, the put
+    /// the handle is sent by consumes the buffer: it hands the owner's reference on to its last
+    /// receiver rather than taking one more ([`ShmSendBuffer::plan_receivers`]), as upstream's
+    /// sender has let go of its message before the frame naming the buffer is written.
     pub fn into_send_handle(self: Arc<Self>) -> ShmSendHandle {
-        ShmBuffer::new(self as Arc<dyn ShmBufHolder>, ReceiverView::Held).into_handle()
+        match Arc::try_unwrap(self) {
+            Ok(owned) => ShmBuffer {
+                holder: Arc::new(owned),
+                view: ReceiverView::Held,
+                given_up: true,
+            }
+            .into_handle(),
+            Err(shared) => {
+                ShmBuffer::new(shared as Arc<dyn ShmBufHolder>, ReceiverView::Held).into_handle()
+            }
+        }
+    }
+
+    /// Take, for a put this value was given up to, the references beyond the owner's that `uses`
+    /// receivers hold, all before the put writes its first frame: a receiver that lets go before
+    /// a later frame is written then never leaves the header at none, which would give the chunk
+    /// back to its provider while that frame still names it. Once, and nothing for no use.
+    fn plan(&self, uses: usize) {
+        if uses == 0 || self.planned.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        for _ in 1..uses {
+            // SAFETY: each reference is one this value holds until a receiver is handed it, and
+            // given back by `Drop` otherwise.
+            unsafe { self.buffer.inc_ref_count() };
+        }
+        self.references.fetch_add(uses - 1, Ordering::AcqRel);
+    }
+
+    /// Hand one reference this value holds to a receiver: whether a plan left one to hand.
+    fn draw(&self) -> bool {
+        self.is_planned()
+            && self
+                .references
+                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |held| {
+                    held.checked_sub(1)
+                })
+                .is_ok()
+    }
+
+    /// Take back a reference [`Self::draw`] handed to a frame that was not sent.
+    fn restore(&self) {
+        self.references.fetch_add(1, Ordering::AcqRel);
+    }
+
+    /// Whether a put planned this value's references ([`Self::plan`]).
+    fn is_planned(&self) -> bool {
+        self.planned.load(Ordering::Acquire)
+    }
+
+    /// Whether a put planned this value's references and handed every one on.
+    fn planned_out(&self) -> bool {
+        self.is_planned() && self.references.load(Ordering::Acquire) == 0
     }
 }
 
@@ -530,8 +649,10 @@ impl ShmPublishable for IssuedBuffer {
 impl Drop for IssuedBuffer {
     fn drop(&mut self) {
         let mut provider = self.provider.take();
-        // The owner's own reference is still counted here; any other is a receiver's.
-        if self.buffer.ref_count() > 1 {
+        let held = *self.references.get_mut();
+        // The references this value holds are still counted here; any other is a receiver's. The
+        // record keeps the provider and names the buffer; it holds no reference of it.
+        if self.buffer.ref_count() as usize > held {
             if let Some(provider) = provider.take() {
                 keep(Orphan {
                     info: self.buffer.info.clone(),
@@ -539,8 +660,19 @@ impl Drop for IssuedBuffer {
                 });
             }
         }
-        // SAFETY: the buffer is dropped here, once, and not used after: `self` is being dropped.
-        unsafe { ManuallyDrop::drop(&mut self.buffer) };
+        if held == 0 {
+            // SAFETY: the buffer is taken here, once, and not used after: `self` is being
+            // dropped. Its reference is a receiver's, handed on by a put this value was given up
+            // to, and that receiver gives it back.
+            unsafe { ManuallyDrop::take(&mut self.buffer).hand_over_reference() };
+        } else {
+            for _ in 1..held {
+                give_back(&self.buffer);
+            }
+            // SAFETY: the buffer is dropped here, once, and not used after: `self` is being
+            // dropped. Its drop gives back the last reference this value holds.
+            unsafe { ManuallyDrop::drop(&mut self.buffer) };
+        }
         drop(provider);
         sweep_orphans();
     }
@@ -936,6 +1068,157 @@ mod tests {
             Some(ReferenceState::Held(2)),
             "the committed reference is the receiver's"
         );
+    }
+
+    /// Read the buffer `descriptor` names as a receiver of the session's links is handed it, and
+    /// let go of it: the reference its frame carried goes back, and with it the provider the
+    /// process kept for that receiver, if it was the last.
+    fn receive(descriptor: &ShmDescriptor) {
+        let held = ShmReaderResolver::of_default_set()
+            .resolve_shared(descriptor)
+            .expect("the descriptor resolves");
+        drop(held);
+    }
+
+    /// A buffer its owner gave up to a put that planned two receivers takes the second reference
+    /// before either frame, and hands its owner's to the last: once the first receiver lets go the
+    /// chunk is still the buffer's, held by the second alone, and once both have let go the
+    /// provider has it back. Upstream's sender takes each frame's reference before its message
+    /// lets go of the owner's (`commons/zenoh-codec/src/core/zbuf.rs` @
+    /// `unsafe { shmb.inc_ref_count() };`). Turned red by a plan that takes none ahead (the first
+    /// receiver's release leaves the header at none, and the slot reads reclaimed), or by a put
+    /// that keeps the owner's reference past its frames (the last receiver is not alone).
+    #[test]
+    fn a_given_up_buffer_is_held_by_its_last_receiver_alone_after_an_earlier_one_let_go() {
+        let buffer = issued(b"given up");
+        let descriptor = buffer.descriptor();
+        let handle = IssuedBuffer::into_send_handle(Arc::new(buffer));
+        handle.plan_receivers(2);
+        assert_eq!(
+            reference_state(&descriptor),
+            Some(ReferenceState::Held(2)),
+            "both references taken before any frame"
+        );
+        let first = handle.reserve_for_receiver();
+        first.commit();
+        let second = handle.reserve_for_receiver();
+        second.commit();
+        assert_eq!(
+            reference_state(&descriptor),
+            Some(ReferenceState::Held(2)),
+            "the frames took the planned references, no more"
+        );
+        assert!(handle.planned_out());
+        receive(&descriptor);
+        assert_eq!(
+            reference_state(&descriptor),
+            Some(ReferenceState::Held(1)),
+            "the chunk is still the buffer's for the second receiver"
+        );
+        drop(handle);
+        assert_eq!(
+            reference_state(&descriptor),
+            Some(ReferenceState::Held(1)),
+            "the owner's reference went with the last frame"
+        );
+        receive(&descriptor);
+        assert_eq!(
+            reference_state(&descriptor),
+            Some(ReferenceState::Reclaimed),
+            "the provider was kept for the last receiver and went with it"
+        );
+    }
+
+    /// A reference a planned put drew for a frame that was not sent goes back to the plan, and the
+    /// next frame is handed it: the header never counts more than the plan took. The CONTROL is
+    /// the plan of one, which takes nothing beyond the owner's. Turned red by a reservation of a
+    /// planned put that gives its reference back to the header (the owner's would then be given
+    /// back while the buffer is still to be sent, and the header read none).
+    #[test]
+    fn a_reference_a_planned_put_did_not_send_goes_back_to_the_plan() {
+        let buffer = issued(b"not sent");
+        let descriptor = buffer.descriptor();
+        let handle = IssuedBuffer::into_send_handle(Arc::new(buffer));
+        handle.plan_receivers(1);
+        assert_eq!(
+            reference_state(&descriptor),
+            Some(ReferenceState::Held(1)),
+            "CONTROL: a plan of one takes nothing beyond the owner's"
+        );
+        drop(handle.reserve_for_receiver());
+        assert!(!handle.planned_out(), "the reference is the plan's again");
+        assert_eq!(reference_state(&descriptor), Some(ReferenceState::Held(1)));
+        handle.reserve_for_receiver().commit();
+        assert!(handle.planned_out());
+        drop(handle);
+        assert_eq!(
+            reference_state(&descriptor),
+            Some(ReferenceState::Held(1)),
+            "the receiver holds the owner's reference"
+        );
+        receive(&descriptor);
+        assert_eq!(
+            reference_state(&descriptor),
+            Some(ReferenceState::Reclaimed)
+        );
+    }
+
+    /// The view the session's own subscribers are handed of a planned buffer is one of the plan's
+    /// references, so once the handle is dropped the view holds the buffer alone. Turned red by a
+    /// view that takes a reference beside the one the plan held for it (the header then counts
+    /// two while the view lives).
+    #[test]
+    fn the_view_of_a_planned_buffer_is_handed_the_plans_reference() {
+        let buffer = issued(b"own view");
+        let descriptor = buffer.descriptor();
+        let handle = IssuedBuffer::into_send_handle(Arc::new(buffer));
+        handle.plan_receivers(1);
+        let view = handle.receiver_view().expect("a view");
+        assert!(handle.planned_out());
+        drop(handle);
+        assert_eq!(reference_state(&descriptor), Some(ReferenceState::Held(1)));
+        assert!(view.shm_chunk().expect("a chunk").is_unique());
+        drop(view);
+        assert_eq!(
+            reference_state(&descriptor),
+            Some(ReferenceState::Reclaimed)
+        );
+    }
+
+    /// A put plans nothing of a buffer its owner still holds, nor of one no plan was made for:
+    /// each receiver's reference is taken as its frame is, and the owner's stays with the owner.
+    /// Turned red by a plan that takes the reference of an owner who did not give the buffer up
+    /// (the owner's drop would then give back a receiver's).
+    #[test]
+    fn a_buffer_its_owner_kept_or_no_put_planned_takes_each_reference_as_it_goes() {
+        let kept = Arc::new(issued(b"kept"));
+        let descriptor = kept.descriptor();
+        let handle = kept.send_handle();
+        handle.plan_receivers(2);
+        assert_eq!(
+            reference_state(&descriptor),
+            Some(ReferenceState::Held(1)),
+            "nothing planned of a buffer its owner holds"
+        );
+        handle.reserve_for_receiver().commit();
+        assert!(!handle.planned_out());
+        drop(handle);
+        assert_eq!(reference_state(&descriptor), Some(ReferenceState::Held(2)));
+        drop(kept);
+        receive(&descriptor);
+
+        let unplanned = issued(b"unplanned");
+        let descriptor = unplanned.descriptor();
+        let handle = IssuedBuffer::into_send_handle(Arc::new(unplanned));
+        handle.reserve_for_receiver().commit();
+        assert_eq!(reference_state(&descriptor), Some(ReferenceState::Held(2)));
+        drop(handle);
+        assert_eq!(
+            reference_state(&descriptor),
+            Some(ReferenceState::Held(1)),
+            "the owner's reference went back with the handle"
+        );
+        receive(&descriptor);
     }
 
     /// The reader of the process reads a buffer this process issued, and the reference the sender

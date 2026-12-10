@@ -45,8 +45,10 @@
 #
 # Every job of every workflow here opens with the same step, "Give the tools' pools the runner's
 # CPUs", which writes WZ_JOBS=<the runner's CPUs> to GITHUB_ENV: a pool of the tools starts the
-# workers WZ_JOBS asks, else one (scripts/lib/jobs.py), and a hosted job's runner is the job's
-# alone. The line is copied into each job because no place one copy could live serves:
+# workers WZ_JOBS asks, else the fewest that what the run was given allows (its CPU mask, its
+# cgroup's quota, bx's grant and the workers its memory holds; scripts/lib/jobs.py), and a hosted
+# job's runner is the job's alone, so it asks for all of them. The line is copied into each job
+# because no place one copy could live serves:
 #   - the workflow's `env:` holds expressions, and no context of one names the runner's CPUs;
 #     only a command run on the runner reads them (`nproc`, and `getconf` on macOS, which has
 #     no nproc);

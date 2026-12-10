@@ -1,5 +1,5 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: 5d627539b8c91ae218207c8d52b9c7e9a95242699f982e032182ccc8291d7b4b
+// source-hash: 9537f1c4121186d892d78ffca65354a3b3aa1cd9040e7657eef2b5dc36e19c71
 // source: session_fsm_unicast.scxml
 
 
@@ -2591,6 +2591,8 @@ compile_error!("feature `alloc` requires `storage-profile`, which this build lea
 compile_error!("feature `app-link` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "clock-source", not(feature = "clock-quality")))]
 compile_error!("feature `clock-source` requires `clock-quality`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "close-scope-link", not(feature = "codec-close")))]
+compile_error!("feature `close-scope-link` requires `codec-close`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "codec-declare", not(feature = "codec-frame")))]
 compile_error!("feature `codec-declare` requires `codec-frame`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "codec-push", not(feature = "codec-frame")))]

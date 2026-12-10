@@ -4631,23 +4631,45 @@ mod tests {
         // interest id echoed, the keyexpr inline).
         struct Wire(core::cell::RefCell<Vec<NetworkMessage>>);
         impl DeclareReplySink for Wire {
-            fn send_declare_token_reply(&self, token_id: u64, keyexpr: &str, interest_id: u64) {
+            fn send_declare_token_reply(
+                &self,
+                token_id: u64,
+                keyexpr: &str,
+                interest_id: u64,
+            ) -> crate::response_sink::ReplySent {
                 self.0.borrow_mut().push(NetworkMessage::Declare(Box::new(
                     declare_envelope_decl_token_with_interest(
                         decl_token(token_id, 0, Some(keyexpr)),
                         interest_id,
                     ),
                 )));
+                Ok(())
             }
-            fn send_declare_final_reply(&self, interest_id: u64) {
+            fn send_declare_final_reply(
+                &self,
+                interest_id: u64,
+            ) -> crate::response_sink::ReplySent {
                 self.0.borrow_mut().push(NetworkMessage::Declare(Box::new(
                     declare_envelope_decl_final_with_interest(interest_id),
                 )));
+                Ok(())
             }
             #[cfg(feature = "declare-subscriber")]
-            fn send_declare_subscriber_reply(&self, _id: u64, _keyexpr: &str, _interest_id: u64) {}
+            fn send_declare_subscriber_reply(
+                &self,
+                _id: u64,
+                _keyexpr: &str,
+                _interest_id: u64,
+            ) -> crate::response_sink::ReplySent {
+                Ok(())
+            }
             #[cfg(all(feature = "declare-subscriber", feature = "declare-undeclare"))]
-            fn send_undeclare_subscriber_reply(&self, _subscriber_id: u64) {}
+            fn send_undeclare_subscriber_reply(
+                &self,
+                _subscriber_id: u64,
+            ) -> crate::response_sink::ReplySent {
+                Ok(())
+            }
         }
         let written = Wire(core::cell::RefCell::new(Vec::new()));
         answer(

@@ -152,8 +152,8 @@ the reference's, by its row in `deploy/pico_host_ceiling.json`:
 The cases are independent builds, and each ends in a fat LTO link that runs on one core: built one
 after another, a run granted 22 cores used 1.5 of them on average and took 985 s. So a run builds
 them side by side, as many at once as its cores and its memory allow (`build_width`): the cores
-are the count every pool of the tools takes (`scripts/lib/jobs.py`: `WZ_JOBS`, else what bx
-granted, `BX_GRANT_CORES`, else one), the memory what bx granted (`BX_GRANT_MEM_MB`), else what
+are the count every pool of the tools takes (`scripts/lib/jobs.py`: `WZ_JOBS`, else the least of
+the CPU mask and what bx granted, `BX_GRANT_CORES`), the memory what bx granted (`BX_GRANT_MEM_MB`), else what
 the kernel calls available, each build held to
 `CASE_BUILD_MB`, and each cargo given its share of the cores as `CARGO_BUILD_JOBS`. The builds
 start heaviest first by the seconds of `c1cs_case_weights.tsv`, and are graded and printed in the
@@ -3451,8 +3451,8 @@ def available_mb(meminfo: pathlib.Path = pathlib.Path("/proc/meminfo")) -> int |
 
 def granted(env: Mapping[str, str], cpus: int, available: int | None) -> tuple[int, int | None, str]:
     """The cores and the memory in MB the builds of a run share, and where each was read: the
-    cores every pool of the tools takes (`wz_jobs.read`: `WZ_JOBS`, else `BX_GRANT_CORES`, else
-    one, at most `cpus`), the memory what bx granted the run (`BX_GRANT_MEM_MB`), else
+    cores every pool of the tools takes (`wz_jobs.read`: `WZ_JOBS`, else the least of `cpus` and
+    `BX_GRANT_CORES`, at most `cpus`), the memory what bx granted the run (`BX_GRANT_MEM_MB`), else
     `available` (`available_mb`, None when unknown). A grant that is no positive whole number is
     read as none."""
     cores, cores_from = wz_jobs.read(env.get(wz_jobs.JOBS_ENV), env.get(wz_jobs.GRANT_ENV), cpus)
@@ -5115,9 +5115,9 @@ def cmd_selftest() -> int:
            == (22, 32768)
            and granted({"WZ_JOBS": "4", "BX_GRANT_CORES": "22"}, 64, None)[:2] == (4, None)
            and granted({"BX_GRANT_CORES": "22"}, 8, None)[:2] == (8, None)
-           and granted({}, 6, 12000)[:2] == (1, 12000)
+           and granted({}, 6, 12000)[:2] == (6, 12000)
            and granted({}, 0, None)[:2] == (1, None)
-           and granted({"BX_GRANT_CORES": "0", "BX_GRANT_MEM_MB": "4G"}, 6, 900)[:2] == (1, 900)
+           and granted({"BX_GRANT_CORES": "0", "BX_GRANT_MEM_MB": "4G"}, 6, 900)[:2] == (6, 900)
            and "WZ_JOBS" in granted({"WZ_JOBS": "4", "BX_GRANT_CORES": "2"}, 6, None)[2]
            and "BX_GRANT_CORES" in granted({"BX_GRANT_CORES": "2"}, 6, None)[2]
            and "the memory unknown" in granted({"BX_GRANT_CORES": "2"}, 6, None)[2])
