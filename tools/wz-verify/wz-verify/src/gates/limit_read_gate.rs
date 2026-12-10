@@ -136,6 +136,11 @@ pub const ALLOWED: &[Site] = &[
         "a constant that sizes the stack buffer a kept key or side sample held in several chunks is read into in one slice: the build's longest key and a heartbeat's number past it",
     ),
     Site::new(
+        "crates/wz-capi-coop/src/engine/parked.rs",
+        "KEPT_BYTES",
+        "a constant that sizes the store the session's reader keeps the Requests of a link that owes answers in, and the room it checks a Request against: one batch of the build's PICO_UNICAST_BATCH_BYTES, which a frame of Requests read from one link never passes; the store is one for the session, apart from any link's limits",
+    ),
+    Site::new(
         "crates/wz-session-core/src/cache_chunk.rs",
         "SESSION_TABLE_BYTES",
         "a constant that bounds the bytes a session's cache table takes where tables take their memory on use: the build's caches and a hold-back share for each advanced subscriber the build lets a session hold, which keeps the table's layout below isize::MAX; a session's limits size its span within it",
