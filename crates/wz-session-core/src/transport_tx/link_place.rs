@@ -703,7 +703,7 @@ impl<'r, 'a, R: SessionRuntime> BatchLend<LinkWire<'r, 'a, R>> for LinkLend {
     }
 
     /// The frame written in the slot the conduit's link lends with its room and handed over in
-    /// the same call ([`LinkWire::send_whole`]), counted as a slot's frame once it is written.
+    /// the same call (`LinkWire::send_whole`), counted as a slot's frame once it is written.
     #[cfg(wz_whole_frames)]
     fn send_whole(
         &mut self,

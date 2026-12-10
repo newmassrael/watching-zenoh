@@ -32,6 +32,9 @@
         or each with a line added), with no commit a ref names; and the number of units.
     plan_for_diff(root, rev, start, end, *, env_reader=None, tables=None) -> (list[str], int)
         the same with the change from `start` to `end` applied to `rev`'s tree.
+    narrow(root, base, head, lane_id, *, env_reader=None) -> Narrowing
+        the tests of a selected unit the change moves, as (package, test target, module path
+        prefix) filters, where it changes only private test module files; None runs it whole.
     told(root, base, head, lane_id) -> bool | None
         whether the unit's digest at head differs from its digest at base (read with head's
         declaration), told from the two trees' analyses without either record; None where only
@@ -298,11 +301,13 @@ import functools
 import hashlib
 import io
 import json
+import gc
 import multiprocessing
 import os
 import posixpath
 import queue
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -320,6 +325,7 @@ import runci_plan  # noqa: E402
 import plan_store  # noqa: E402
 import doc_part_sources  # noqa: E402
 import jobs as wz_jobs  # noqa: E402  (the one count of every pool's workers)
+import tool_memory  # noqa: E402
 from wz_config import read_decl_toml  # noqa: E402
 import git_tree  # noqa: E402
 from git_tree import Fixture, GitError, GitTree, git, glob_regex, in_scratch, repo_env, scratch_objects  # noqa: E402
@@ -3885,10 +3891,13 @@ class Call(NamedTuple):
     #: whether it builds in a place outside the repository (`outside_names`): its manifest is
     #: under a declared name, or its directory is and no manifest takes it elsewhere
     outside: bool = False
+    #: whether it compiles a target that links its packages' dev-dependencies
+    #: (`lane_graph.Ask.dev`, `_compiles_dev`)
+    dev: bool = True
 
     def ask(self) -> lane_graph.Ask:
         return lane_graph.Ask(None if self.features is None else frozenset(self.features), self.default,
-                              self.targets)
+                              self.targets, self.dev)
 
 
 _ASSIGN = re.compile(r"^\s*(?:local\s+|export\s+|readonly\s+)?([A-Za-z_]\w*)=([\"']?)([^\"'\s;()`]*)\2\s*$")
@@ -4103,6 +4112,38 @@ def _targets_of(sub: str, args: str, held: tuple[str, ...] | None = None) -> fro
     if named:
         return frozenset(named)
     return _DEFAULT_TARGETS.get(sub)
+
+
+#: The subcommands that compile every target they build as a test, with the dev-dependencies.
+_TEST_SUBCOMMANDS = frozenset({"test", "bench"})
+#: The target kinds and tables that link a package's dev-dependencies.
+_DEV_TARGETS = frozenset({"tests", "examples", "benches", "test", "example", "bench", "testfile"})
+#: The profiles that build no target as a test: `--profile test` (or `bench`) checks the library
+#: with `cfg(test)`, and a profile this reader cannot read may be one of those.
+_PLAIN_PROFILES = frozenset({"dev", "release"})
+
+
+def _compiles_dev(sub: str, args: str, targets: frozenset[str] | None) -> bool:
+    """Whether a cargo call compiles a target that links its packages' dev-dependencies: a test or
+    bench build (`cargo test`, `cargo bench`, a test or bench profile), or a test, example or
+    bench target; True when this reader cannot tell (every target, a subcommand without a default
+    set in `_DEFAULT_TARGETS`, a profile it cannot read). Words after `--` are the program's."""
+    if targets is None or sub in _TEST_SUBCOMMANDS or sub not in _DEFAULT_TARGETS:
+        return True
+    if any(t.partition(":")[0] in _DEV_TARGETS for t in targets):
+        return True
+    words = _shell_words(args)
+    if words is None:
+        return True
+    for i, w in enumerate(words):
+        if w == "--":
+            break
+        flag, eq, value = w.partition("=")
+        if flag == "--profile":
+            value = value if eq else (words[i + 1] if i + 1 < len(words) else "")
+            if value not in _PLAIN_PROFILES:
+                return True
+    return False
 
 
 #: An array bound to a list (`local subsets=(`), its elements on the line or on those that follow.
@@ -4585,13 +4626,14 @@ def _cargo_calls(text: str) -> tuple[Call, ...]:
             held = (tuple(sorted({h[1] for h in holds if h is not None}))
                     if all(h is not None and [h[0]] == packages for h in holds) else None)
             targets = _targets_of(m.group(1), m.group(2), held)
+            dev = _compiles_dev(m.group(1), m.group(2), targets)
             cwd_raw = cds[-1] if cds else last_cd_raw
             outside = bool(declared) and (
                 (manifest_raw is not None and _outside_word(manifest_raw, declared.__contains__, empty=False))
                 or (cwd_raw is not None and _outside_word(cwd_raw, declared.__contains__, empty=False)
                     and (manifest_raw is None or not manifest_raw.startswith(("/", "$")))))
             out.extend(Call(m.group(1), tuple(packages), manifest, whole, cwd, bad, features, default, targets,
-                            outside)
+                            outside, dev)
                        for manifest in manifests)
     return tuple(out)
 
@@ -4808,7 +4850,9 @@ class Analysis(NamedTuple):
     #: what made the files of `files` inputs, for `explain` (`_origin`): "named:<path>", a file
     #: or directory, to the readings that name it, each [the text, the text whose reading queued
     #: that one or ""]; "glob:<pattern>" for each glob the entry declares; "graph" to the readings
-    #: that ask cargo about it; "build:<root>" to the packages it builds there
+    #: that ask cargo about it; "build:<root>" to the packages it builds there; "tests" to
+    #: [root, key, the targets or None for every one] of each package a `cargo test` runs the
+    #: tests of (`narrow`)
     why: dict[str, list] = {}
     #: the text that first ran, imported or declared each text the analysis read
     via: dict[str, str] = {}
@@ -5107,6 +5151,10 @@ def _made(commit: str, lane: str, canon: bytes, part: str | None, a: Analysis) -
 
 #: Fewer analyses to make than this are made in this process: starting workers costs more.
 _POOL_FLOOR = 8
+#: What a worker of `_forked` comes to hold of its own, in MB: the pages of this process it
+#: touches, copied, and what it makes. The census of 2026-12-10 measured 29 workers of one check
+#: at 7.4 GB beyond their parent, 260 MB each; twice that.
+_WORKER_MB = 512
 
 
 def _make_all(ctx: Ctx, wanted: list[tuple[str, str | None]], jobs: int | None = None) -> list[Analysis | None]:
@@ -5114,10 +5162,13 @@ def _make_all(ctx: Ctx, wanted: list[tuple[str, str | None]], jobs: int | None =
     `_POOL_FLOOR` of them on, the Rust sources not yet scanned are scanned side by side first
     (`_prescan`), the first analysis is made here and the rest in `jobs` forked processes
     (`wz_jobs.jobs` unless given), each starting from this process's tree and caches and taking
-    the next one in turn. What a worker that dies held is made here; what is made is the same for any `jobs`."""
+    the next one in turn, as many as the tool's budget has room for (`_WORKER_MB` each). What a
+    worker that dies held is made here; what is made is the same for any `jobs`."""
     if jobs is None:
         jobs = wz_jobs.jobs() if len(wanted) >= _POOL_FLOOR else 1
     jobs = min(jobs, len(wanted) - 1)
+    # The workers share this tool's budget (`tool_memory.hold`): as many as it has room for.
+    jobs = min(jobs, tool_memory.pool_size(jobs, _WORKER_MB))
     if jobs < 2 or "fork" not in multiprocessing.get_all_start_methods():
         started = time.monotonic()
         made = [_timed(ctx, lane, part, 0)[0] for lane, part in wanted]
@@ -5186,14 +5237,29 @@ def _forked(work: Callable[[int], object], start: int, stop: int, jobs: int) -> 
     forked = multiprocessing.get_context("fork")
     turn = forked.Value("i", start)
     results = forked.Queue()
-    workers = [forked.Process(target=_work, args=(work, stop, turn, results), daemon=True)
-               for _ in range(min(jobs, stop - start))]
-    POOLS.append(len(workers))
-    for w in workers:
-        w.start()
+    planned = min(jobs, stop - start)
+    workers: list = []
+
+    def add(n: int) -> None:
+        for _ in range(n):
+            w = forked.Process(target=_work, args=(work, stop, turn, results, os.getpid()), daemon=True)
+            w.start()
+            workers.append(w)
+
+    # What this process made before the fork is left out of the workers' collections: a collection
+    # writes the header of every object it walks, and each page it writes a worker holds a copy of.
+    gc.freeze()
+    # One worker first: what it holds once it has made an analysis is what each other costs, and
+    # the rest start as many as the tool's room holds of that (`tool_memory.room_for`).
+    add(1)
+    sized = planned <= 1
     out: dict[int, tuple[object, int, float]] = {}
     try:
         while len(out) < stop - start:
+            if not sized and out:
+                sized = True
+                each = max([tool_memory.pss_mb(w.pid) for w in workers if w.is_alive()] + [1])
+                add(tool_memory.room_for(planned - 1, each))
             try:
                 i, value, pid, seconds = results.get(timeout=1.0 if any(w.is_alive() for w in workers) else 0.2)
             except queue.Empty:
@@ -5203,6 +5269,8 @@ def _forked(work: Callable[[int], object], start: int, stop: int, jobs: int) -> 
                 break
             out[i] = (value, pid, seconds)
     finally:
+        POOLS.append(len(workers))
+        gc.unfreeze()
         for w in workers:
             w.join(timeout=10)
             if w.is_alive():
@@ -5211,8 +5279,10 @@ def _forked(work: Callable[[int], object], start: int, stop: int, jobs: int) -> 
     return out
 
 
-def _work(work: Callable[[int], object], stop: int, turn, results) -> None:
-    """A worker of `_forked`."""
+def _work(work: Callable[[int], object], stop: int, turn, results, parent: int) -> None:
+    """A worker of `_forked`: it ends with `parent`, the process that forked it, rather than run on
+    under init when that one is killed."""
+    tool_memory.die_with_parent(parent)
     while True:
         with turn.get_lock():
             i = turn.value
@@ -5577,11 +5647,16 @@ def gate_reads(tree, gate: str, selftest: bool = False) -> tuple[bool, list[str]
 class _Reach:
     """What a walk of texts from their seeds reached (`_walk`)."""
 
-    def build(self, root: str, key: str, ask: lane_graph.Ask) -> None:
-        """A package a cargo call builds, and what the call asks of it (merged with every other's)."""
+    def build(self, root: str, key: str, ask: lane_graph.Ask, tests: bool = False) -> None:
+        """A package a cargo call builds, and what the call asks of it (merged with every other's);
+        `tests` when the call runs the tests of the targets it builds (`cargo test`)."""
         self.builds.setdefault(root, set()).add(key)
         held = self.asks.setdefault(root, {})
         held[key] = lane_graph.merge_asks(held[key], ask) if key in held else ask
+        if tests:
+            ran = self.tested.setdefault(root, {})
+            before = ran.get(key, frozenset())
+            ran[key] = None if before is None or ask.targets is None else before | ask.targets
 
     def __init__(self, whole: list[str] | None = None) -> None:
         self.scripts: dict[str, str] = {}
@@ -5591,6 +5666,9 @@ class _Reach:
         self.builds: dict[str, set[str]] = {}
         #: what the builds ask of each package they name (`lane_graph.Ask`), by workspace
         self.asks: dict[str, dict[str, lane_graph.Ask]] = {}
+        #: the targets whose tests a `cargo test` runs of each package it names (None for every
+        #: one), by workspace
+        self.tested: dict[str, dict[str, frozenset[str] | None]] = {}
         self.unresolved: list[str] = []
         #: why the dispatch script is an input whole
         self.whole: list[str] = [] if whole is None else whole
@@ -5929,7 +6007,7 @@ def _walk(ctx: Ctx, queue: list[_Reading], r: _Reach) -> None:
                 if given and why:
                     continue
                 for root, key in got:
-                    r.build(root, key, call.ask())
+                    r.build(root, key, call.ask(), call.sub == "test")
                 for link in call_links:
                     r.links[link] = gitlinks[link]
                 if why:
@@ -6161,7 +6239,7 @@ def _given_calls(ctx: Ctx, r: _Reach, space: _Space, text: str) -> None:
                 if why and (call.sub in CARGO_FORMATS or (name == "cargo" and why.startswith(FORWARDS_WHY))):
                     continue
                 for root, key in got:
-                    r.build(root, key, call.ask())
+                    r.build(root, key, call.ask(), call.sub == "test")
                 for link in call_links:
                     r.links[link] = gitlinks[link]
                 if why:
@@ -6323,6 +6401,9 @@ def _analysis(ctx: Ctx, lane: str, part: str | None = None) -> Analysis:
     if r.formats:
         why["format"] = sorted([w, q] for w, q in r.format_by)
     why.update({f"build:{root}": sorted(keys) for root, keys in builds.items()})
+    if r.tested:
+        why["tests"] = sorted([root, key, None if t is None else sorted(t)]
+                              for root, ran in r.tested.items() for key, t in ran.items())
     return Analysis(runci, scripts, files, links, sorted(lock), sorted(set(opaque)), views,
                     frozenset(scripts) | frozenset(built), why, dict(r.via))
 
@@ -7562,6 +7643,125 @@ def plan_for_diff(root: Path, rev: str, start: str, end: str, *, env_reader: Env
         return _moved(root, base, changed, units, env_reader), len(units)
 
 
+class Narrowing(NamedTuple):
+    """Which tests of a unit a change between two trees moves (`narrow`)."""
+
+    #: (package, test target, module path prefix) of each module whose tests the change moves,
+    #: sorted; None when the unit runs whole, empty when the change does not move the unit
+    tests: tuple[tuple[str, str, str], ...] | None
+    #: why the unit runs whole, or which files narrow it
+    why: str
+
+
+def narrow(root: Path, base: str, head: str, lane_id: str, *, env_reader: EnvReader | None = None) -> Narrowing:
+    """The tests of unit `lane_id` that the change from `base` to `head` moves, by the module
+    that defines them: those of the modules of the files that differ, where every file that differs
+    is a private module file of a test target (docs/design/test-fixtures.md, "the tests of a
+    module") and nothing else of the unit's record does. A unit base does not have, or any other
+    change, runs whole. Read with head's declaration of the unit, as `select` reads it."""
+    base, head = _commit_of(root, base), _commit_of(root, head)
+    try:
+        before = record(root, base, lane_id, env_reader=env_reader, decls_from=head)
+    except DigestError as err:
+        return Narrowing(None, f"no record of it at {base[:12]}: {err}")
+    after = record(root, head, lane_id, env_reader=env_reader)
+    if before == after:
+        return Narrowing((), "the change does not move it")
+    if before["opaque"] or after["opaque"]:
+        return Narrowing(None, "its inputs are the whole tree")
+    for part in ("spec", "env"):
+        if before[part] != after[part]:
+            return Narrowing(None, f"its {part} moves")
+    for kind in ("gitlinks", "lock"):
+        if before["inputs"][kind] != after["inputs"][kind]:
+            return Narrowing(None, f"its {kind} move")
+    old = {row[0]: row for row in before["inputs"]["files"]}
+    new = {row[0]: row for row in after["inputs"]["files"]}
+    if set(old) != set(new):
+        return Narrowing(None, "it gains or loses an input file")
+    changed = sorted(p for p in new if old[p] != new[p])
+    lane, part = _split_id(lane_id)
+    ctx = context(root, head)
+    base_ctx = context(root, base, decls_from=head)
+    a = analyse(ctx, lane, part)
+    found: set[tuple[str, str, str]] = set()
+    for path in changed:
+        got = _module_tests(ctx, base_ctx, a, path)
+        if isinstance(got, str):
+            return Narrowing(None, f"{path} {got}")
+        found.update(got)
+    # A module's prefix holds its descendants' tests.
+    kept = tuple(sorted(f for f in found if not any(
+        o != f and o[:2] == f[:2] and f[2].startswith(o[2]) for o in found)))
+    return Narrowing(kept, f"only private test module file(s) move: {', '.join(changed)}")
+
+
+def _module_tests(ctx: Ctx, base_ctx: Ctx, a: Analysis, path: str) -> list[tuple[str, str, str]] | str:
+    """(package, test target, module path prefix) of each test target that loads the changed file
+    `path` of analysis `a` (at ctx's tree) and whose tests one of its `cargo test` calls runs; a
+    reason when a change of it may move more than those modules' tests."""
+    if not path.endswith(".rs"):
+        return "is no Rust source"
+    tree = ctx.tree
+    owner = _local_package(ctx, path)
+    if owner is None:
+        return "is in no local package"
+    ws_root, key, d = owner
+    if not path.startswith(posixpath.join(d, "tests") + "/"):
+        return "is no file of a package's tests directory"
+    for side, c in (("head", ctx), ("base", base_ctx)):
+        if not lane_graph.scan_of(c.tree, path).private:
+            return f"declares an item that may reach past its module at {side}"
+    for k in a.why:
+        if k.startswith("named:") and lane_graph._held(path, {k[len("named:"):]}):
+            return f"is named by a text the unit runs ({k[len('named:'):]})"
+        if k.startswith("glob:") and path in tree.glob(k[len("glob:"):]):
+            return f"is declared by the unit's entry ({k[len('glob:'):]})"
+    for other in sorted(a.files):
+        if other == path or not other.endswith(".rs") or other not in tree.entries:
+            continue
+        held = _local_package(ctx, other)
+        places = lane_graph._places(tree, other, None if held is None else held[2], False)
+        if lane_graph._held(path, places):
+            return f"is named by {other}"
+    kinds, roots = lane_graph.package_targets_of(tree, d)
+    if path in roots:
+        return "is a target's root"
+    ran = {(r_, k_): t for r_, k_, t in a.why.get("tests", [])}
+    if (ws_root, key) not in ran:
+        return "is in a package no cargo test of the unit runs the tests of"
+    targets = ran[(ws_root, key)]
+    left = (set() if targets is None
+            else lane_graph.untargeted(tree, d, tree.under(d), frozenset(targets)))
+    name = ctx.spaces[ws_root].packages[key].name
+    out: list[tuple[str, str, str]] = []
+    for target, places in sorted(kinds["tests"].items()):
+        modules = {lane_graph.module_of(c.tree, places[0], path) for c in (ctx, base_ctx)} - {None}
+        for module in modules:
+            if isinstance(module, str):
+                return f"may be loaded by test target {target} otherwise: {module}"
+            if places[0] in left:
+                return f"is loaded by test target {target}, which no cargo test of the unit runs"
+            out.append((name, target, "::".join(module) + "::"))
+    if not out:
+        return "is loaded by no test target of its package"
+    return out
+
+
+def _local_package(ctx: Ctx, path: str) -> tuple[str, str, str] | None:
+    """(workspace root, key, directory) of the deepest local package directory that holds
+    `path`."""
+    best: tuple[str, str, str] | None = None
+    for ws_root, ws in ctx.spaces.items():
+        for key, package in ws.packages.items():
+            if package.source:
+                continue
+            for d in package.dirs:
+                if path.startswith(d + "/") and (best is None or len(d) > len(best[2])):
+                    best = (ws_root, key, d)
+    return best
+
+
 def _scratch_scoped(fn: Callable[..., int]) -> Callable[..., int]:
     """`fn(root, ...)` run inside a `scratch_objects` scope of `root`: the commits a guard makes to
     plan its change, and reads while it explains, live as long as the guard."""
@@ -8590,6 +8790,8 @@ def selftest() -> int:
         '    _runci_leg support -- \\\n        cargo test -p support --lib h\n'
         '    wz_test_args leaf t\n'
         '    _runci_leg leaf-file -- cargo test -p leaf "${WZ_TEST_ARGS[@]}" --quiet\n'
+        '    _runci_leg app-build -- cargo build -p app\n'
+        '    _runci_leg app-test -- cargo test -p app --lib\n'
         '    _runci_legs_close\n').replace("run_layer C layer_c_app", "run_layer C1ay layer_c_app")
     test_files = {**FIXTURE, RUNCI: test_runci,
                   "crates/leaf/tests/t.rs": "#[test]\nfn t0() {}\n", "crates/leaf/tests/u.rs": "#[test]\nfn u() {}\n",
@@ -8621,6 +8823,11 @@ def selftest() -> int:
         got = [dt(support, "C1ay:leaf-file") != dt(tests_only, "C1ay:leaf-file"),
                dt(tests_only, "C1ay:leaf-file") == dt(other_test, "C1ay:leaf-file")]
         expect("a leg of one test file keys that file and no other test of its package", all(got), got)
+        # Red if a build that links no dev-dependency is keyed by its package's dev-dependencies, or
+        # a test build of the same package is not (`_compiles_dev`, `lane_graph.Ask.dev`).
+        got = [dt(leaf, "C1ay:app-build") == dt(support, "C1ay:app-build"),
+               dt(leaf, "C1ay:app-test") != dt(support, "C1ay:app-test")]
+        expect("a plain build is not moved by a dev-dependency, a test build is", all(got), got)
     # Red if a call's targets are read as fewer than it compiles: a word that may expand to any
     # (`--all-targets`) must leave them unread, a value of a flag that names none must not.
     for sub, words, want in [
@@ -8661,6 +8868,20 @@ def selftest() -> int:
         got_targets = _targets_of("test", '-p x "${WZ_TEST_ARGS[@]}"', held)
         expect(f"the arrays holding {held} compile {want}",
                got_targets == (None if want is None else frozenset(want)), got_targets)
+    # Red if a call that may link its packages' dev-dependencies is read as one that does not: a
+    # test or bench build, a test, example or bench target, a test profile or one not read, every
+    # target, a subcommand without a default set.
+    for sub, words, want in [("build", "-p x", False), ("check", "-p x --lib --release", False),
+                             ("clippy", "-p x --profile=dev -- --profile test", False), ("doc", "-p x", False),
+                             ("run", "-p x --bin b", False), ("test", "-p x --lib", True), ("bench", "-p x", True),
+                             ("check", "-p x --tests", True), ("build", "-p x --example e", True),
+                             ("check", "-p x --profile test", True), ("check", '-p x --profile "$P"', True),
+                             ("clippy", "-p x --all-targets", True), ("rustc", "-p x --lib", True),
+                             ("test", '-p x "${WZ_TEST_ARGS[@]}"', True)]:
+        got_dev = _compiles_dev(sub, words, _targets_of(sub, words))
+        expect(f"cargo {sub} {words} links dev-dependencies: {want}", got_dev == want, got_dev)
+    expect("a call carries what it links into its ask",
+           [c.ask().dev for c in cargo_calls("cargo build -p x\ncargo test -p x --lib\n")] == [False, True])
     # Red if a part of a lane parted by what it reads (`runci_plan.INPUT_PARTED`) reads a source of
     # its crate that no link the feature can break is in (every part would rerun on any change of
     # the crate), or stops reading one that is: a source that takes a link to an item the feature
@@ -9025,13 +9246,50 @@ def selftest() -> int:
         # analysis fails is given one.
         ctx3 = context(fx3.root, noted)
         wanted3 = [(lane, None) for lane in ctx3.dispatch] + [("Nope", None)]
-        pooled = _make_all(ctx3, wanted3, jobs=2)
-        pooled3 = _make_all(ctx3, wanted3, jobs=3)
+        held_pool = tool_memory.pool_size
+        asked: list[tuple[int, int]] = []
+        try:
+            # The selftest's own budget has no room for a worker of a real tree's size.
+            tool_memory.pool_size = lambda most, per_mb: most
+            pools = len(POOLS)
+            pooled = _make_all(ctx3, wanted3, jobs=2)
+            pooled3 = _make_all(ctx3, wanted3, jobs=3)
+            started = POOLS[pools:]
+            tool_memory.pool_size = lambda most, per_mb: asked.append((most, per_mb)) or 1
+            narrow = _make_all(ctx3, wanted3, jobs=3)
+            narrow_pools = len(POOLS)
+            # Room for no worker beside the first: one worker makes every analysis.
+            tool_memory.pool_size = lambda most, per_mb: most
+            held_room = tool_memory.room_for
+            measured: list[tuple[int, int]] = []
+            tool_memory.room_for = lambda most, per_mb: measured.append((most, per_mb)) or 0
+            try:
+                before = len(POOLS)
+                lone = _make_all(ctx3, wanted3, jobs=3)
+                lone_pools = POOLS[before:]
+            finally:
+                tool_memory.room_for = held_room
+            dying = _forked(lambda i: tool_memory.death_signal(), 0, 2, 2)
+        finally:
+            tool_memory.pool_size = held_pool
         alone = [_try_analyse(ctx3, lane, part) for lane, part in wanted3]
         expect("analyses made by workers are the ones made in this process, whatever the number of "
                "workers, and a failing one is none",
-               pooled == pooled3 == alone and pooled[-1] is None and any(a is not None for a in pooled),
-               (pooled, pooled3, alone))
+               pooled == pooled3 == alone and pooled[-1] is None and any(a is not None for a in pooled)
+               and started[-2:] == [2, 3], (pooled, pooled3, alone, started))
+        # Red if the workers after the first started without asking the room for what the first
+        # measured, or more than the room holds.
+        expect("the workers after the first fit the room by what the first holds",
+               lone == alone and lone_pools == [1] and len(measured) == 1 and measured[0][0] == 2
+               and measured[0][1] >= 1, (lone_pools, measured))
+        # Red if a worker did not ask to end with this process: killed, it would leave them running.
+        expect("each worker ends with the process that forked it",
+               tool_memory.death_signal() is None or {v for v, _, _ in dying.values()} == {signal.SIGKILL},
+               dying)
+        # Red if the workers' number were not asked of the room the tool's budget leaves.
+        expect("a tool whose budget has room for one worker makes its analyses here, the same ones",
+               narrow == alone and narrow_pools == pools + len(started) and asked == [(3, _WORKER_MB)],
+               (narrow, POOLS, asked))
         # Red if an analysis is carried to a commit where it is not the analysis made there: each
         # step of revs3 changes one Rust source, a test body, a test module or a kept line.
         stood = []
@@ -9968,6 +10226,63 @@ def selftest() -> int:
         expect("a declared outside build keeps its lane readable, a violated declaration refuses it",
                held_out["opaque"] == [] and "scripts/bad-oracle.sh violates its declaration" in refused,
                (held_out["opaque"], refused))
+    # The tests of a module: a change confined to private module files of a test target narrows
+    # the unit that runs that target's tests to those modules; anything else runs it whole.
+    narrow_runci = FIXTURE[RUNCI].replace("    python3 scripts/lib/build.py || return 1\n",
+                                          "    (cd crates && cargo test -p core --lib && cargo clippy -p core --all-targets)"
+                                          " || return 1\n")
+    t_rs = "crates/core/tests/mods/files/t.rs"
+    main_rs = "crates/core/tests/mods/main.rs"
+    with Fixture() as fxn:
+        n0 = fxn.commit({**FIXTURE, RUNCI: narrow_runci, main_rs: "mod files;\n#[test]\nfn top() {}\n",
+                         "crates/core/tests/mods/files.rs": "mod t;\n#[test]\nfn mid() {}\n",
+                         t_rs: "#[test]\nfn a() {}\n"}, lane_graph.FIXTURE_LINKS)
+        n1 = fxn.commit({t_rs: "#[test]\nfn a() {\n}\n"}, None)
+        n2 = fxn.commit({t_rs: "#[test]\nfn a() {\n}\npub fn shared() {}\n"}, None)
+        n3 = fxn.commit({t_rs: "#[test]\nfn a() {\n}\n", "crates/core/tests/mods/files.rs": "mod t;\n#[test]\nfn mid() {\n}\n"},
+                        None)
+        n4 = fxn.commit({main_rs: "mod files;\n#[test]\nfn top() {\n}\n"}, None)
+        n5 = fxn.commit({main_rs: "mod files;\n#[test]\nfn top() {}\nfn own() -> &'static str {\n"
+                                  '    include_str!("files/t.rs")\n}\n'}, None)
+        n6 = fxn.commit({t_rs: "#[test]\nfn a() {}\n"}, None)
+        n7 = fxn.commit({main_rs: "items!{}\nmod files;\n#[test]\nfn top() {}\n"}, None)
+        n8 = fxn.commit({t_rs: "#[test]\nfn a() {\n}\n"}, None)
+
+        def narrowed(before: str, after: str, unit: str) -> Narrowing:
+            return narrow(fxn.root, before, after, unit, env_reader=reader)
+
+        # Red if a private module file's change runs its unit whole, or narrows it to another
+        # module, target or package.
+        one = narrowed(n0, n1, "W")
+        expect("a private test module file narrows its unit to its module's tests",
+               one.tests == (("core", "mods", "files::t::"),), one)
+        expect("a unit the change does not move runs nothing", narrowed(n0, n1, "C").tests == (), narrowed(n0, n1, "C"))
+        # Red if a target only a build or clippy compiles is narrowed to tests no cargo test runs.
+        unrun = narrowed(n0, n1, "B")
+        expect("a module of a target no cargo test runs runs its unit whole",
+               unrun.tests is None and "no cargo test of the unit runs" in unrun.why, unrun)
+        public = narrowed(n1, n2, "W")
+        expect("a module that declares a pub item runs its unit whole",
+               public.tests is None and "may reach past its module at head" in public.why, public)
+        # Red if a module's descendant is listed beside it: the module's prefix holds its tests.
+        nested = narrowed(n0, n3, "W")
+        expect("a module and its descendant narrow to the module", nested.tests == (("core", "mods", "files::"),), nested)
+        rooted = narrowed(n3, n4, "W")
+        expect("a target's root runs its unit whole", rooted.tests is None and "target's root" in rooted.why, rooted)
+        named = narrowed(n5, n6, "W")
+        expect("a module another file names runs its unit whole",
+               named.tests is None and f"is named by {main_rs}" in named.why, named)
+        wild = narrowed(n7, n8, "W")
+        expect("a module under a root that may load modules elsewhere runs its unit whole",
+               wild.tests is None and "otherwise" in wild.why, wild)
+        with tempfile.TemporaryDirectory(prefix="wz-lane-digest-tests-") as store:
+            shown = subprocess.run([sys.executable, str(_SELF), "--root", str(fxn.root), "--base", n0, "--head", n1,
+                                    "--tests", "W"], capture_output=True, text=True, check=False,
+                                   env=dict(os.environ, WZ_ARTIFACT_ROOT=store, WZ_PLAN_STORE=store))
+        # Red if --tests prints the filters in another form than package|target|prefix lines.
+        expect("--tests prints one package|target|prefix line per module",
+               (shown.returncode, shown.stdout) == (0, "core|mods|files::t::\n"), (shown.returncode, shown.stdout,
+                                                                                  shown.stderr[-400:]))
     print(f"lane_digest selftest: {cases} cases pass")
     return 0
 
@@ -10239,15 +10554,17 @@ def main() -> int:
     group.add_argument("--digests", action="store_true")
     group.add_argument("--record", metavar="ID")
     group.add_argument("--explain", metavar="ID")
+    group.add_argument("--tests", metavar="ID",
+                       help="the tests of the unit the change moves (narrow): package|target|prefix lines")
     group.add_argument("--select", action="store_true")
     group.add_argument("--plan-for-paths", nargs="+", metavar="PATH")
     ap.add_argument("--plan-for-diff", metavar="A..B",
                     help="plan the change A..B applied to --rev; with --explain, explain the unit there")
     args = ap.parse_args()
-    if args.plan_for_diff and not args.explain and any(
+    if args.plan_for_diff and not (args.explain or args.tests) and any(
             (args.selftest, args.check, args.lanes, args.digest, args.digests, args.record, args.select,
              args.plan_for_paths)):
-        ap.error("--plan-for-diff goes alone or with --explain")
+        ap.error("--plan-for-diff goes alone, with --explain or with --tests")
     if args.selftest:
         return selftest()
     if args.check:
@@ -10256,11 +10573,12 @@ def main() -> int:
         finally:
             print(report(), file=sys.stderr)
     if not any((args.selftest, args.check, args.lanes, args.digest, args.digests, args.record, args.explain,
-                args.select, args.plan_for_paths, args.plan_for_diff)):
+                args.tests, args.select, args.plan_for_paths, args.plan_for_diff)):
         ap.error("say what to do: --selftest, --check, --lanes, --digest, --digests, --record, --explain, "
-                 "--select, --plan-for-paths or --plan-for-diff")
-    if (args.explain and not args.plan_for_diff or args.select) and not args.base:
-        ap.error("--explain and --select compare two trees: give --base (or --plan-for-diff with --explain)")
+                 "--tests, --select, --plan-for-paths or --plan-for-diff")
+    if ((args.explain or args.tests) and not args.plan_for_diff or args.select) and not args.base:
+        ap.error("--explain, --tests and --select compare two trees: give --base (or --plan-for-diff with "
+                 "--explain or --tests)")
     if args.source and not args.plan_for_paths:
         ap.error("--from says what --plan-for-paths changes its paths to")
     try:
@@ -10274,6 +10592,20 @@ def main() -> int:
                 print(lane_id, value)
         elif args.record:
             print(json.dumps(record(args.root, args.rev, args.record), sort_keys=True, indent=1))
+        elif args.tests:
+            if args.plan_for_diff:
+                start, sep, end = args.plan_for_diff.partition("..")
+                if not sep or not start or not end:
+                    ap.error("--plan-for-diff takes a range A..B")
+                with scratch_objects(args.root):
+                    base, changed = diff_commit(args.root, args.rev, start, end)
+                    narrowed = narrow(args.root, base, changed, args.tests)
+            else:
+                narrowed = narrow(args.root, args.base, args.head, args.tests)
+            for package, target, prefix in narrowed.tests or ():
+                print(f"{package}|{target}|{prefix}")
+            how = "runs whole" if narrowed.tests is None else f"runs {len(narrowed.tests)} module filter(s)"
+            print(f"lane_digest: {args.tests} {how}: {narrowed.why}", file=sys.stderr)
         elif args.explain and args.plan_for_diff:
             start, sep, end = args.plan_for_diff.partition("..")
             if not sep or not start or not end:
@@ -10310,4 +10642,7 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    import tool_memory
+
+    tool_memory.hold(__file__)
     sys.exit(main())

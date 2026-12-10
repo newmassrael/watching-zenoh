@@ -384,6 +384,22 @@ netns_net_isolated() {
     return 0
 }
 
+# device-beside-loopback: `lo` up and one more device, `wzdev0` (a dummy, up, with no address
+# and no route), for a test that binds a socket to a device that is not the loopback and holds that
+# what the loopback carries never arrives on it. Nothing routes to `wzdev0`, so the device is
+# there to be named and nothing else.
+netns_net_device_beside_loopback() {
+    if ! ip link set lo up 2>/dev/null; then
+        NETNS_TOPOLOGY_WHY="\`lo\` would not come up"
+        return 4
+    fi
+    if ! ip link add wzdev0 type dummy 2>/dev/null || ! ip link set wzdev0 up 2>/dev/null; then
+        NETNS_TOPOLOGY_WHY="no dummy device \`wzdev0\` could be made beside \`lo\`"
+        return 4
+    fi
+    return 0
+}
+
 # The network a process may leave for another: a door asked for in it gets a fresh stack of its
 # own, where a process in any other network is refused another (a test runs in one network).
 NETNS_BASE_NETWORK=isolated

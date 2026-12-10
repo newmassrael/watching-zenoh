@@ -129,6 +129,7 @@ capabilities! {
     123 "interface-list-no-heap"
     124 "link-report"
     125 "scout-storage"
+    126 "link-tcp"
 }
 
 retired_capabilities! {

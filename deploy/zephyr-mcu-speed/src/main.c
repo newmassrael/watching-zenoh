@@ -149,6 +149,40 @@ static void wait_ms(uint32_t ms)
 	}
 }
 
+static size_t stage_stack_sum;
+
+static void stack_sum_of(const struct k_thread *thread, void *unused)
+{
+	size_t unused_bytes = 0;
+
+	ARG_UNUSED(unused);
+	if (k_thread_stack_space_get(thread, &unused_bytes) == 0) {
+		stage_stack_sum += thread->stack_info.size - unused_bytes;
+	}
+}
+
+/* Where a cell stands before its workload: the stacks' high-water marks and the kernel heap's bytes
+ * held and peak so far, after the open and again once the workload's entities are declared, so the
+ * memory a cell reports at its end is told apart from what the open and the declarations took. Read
+ * before it prints, and never while a span is measured.
+ */
+static void report_stage(const char *stage)
+{
+	struct sys_memory_stats stats = {0};
+	size_t unused_bytes = 0;
+	const struct k_thread *self = k_current_get();
+
+	stage_stack_sum = 0;
+	k_thread_foreach_unlocked(stack_sum_of, NULL);
+	if (k_thread_stack_space_get(self, &unused_bytes) != 0) {
+		unused_bytes = self->stack_info.size;
+	}
+	(void)sys_heap_runtime_stats_get(&_system_heap.heap, &stats);
+	printk("MCU-SPEED STAGE stage=%s main_stack=%u stack_used=%u heap_allocated=%u heap_peak=%u\n", stage,
+	       (unsigned int)(self->stack_info.size - unused_bytes), (unsigned int)stage_stack_sum,
+	       (unsigned int)stats.allocated_bytes, (unsigned int)stats.max_allocated_bytes);
+}
+
 static int open_session(const char *locator)
 {
 	for (int attempt = 0; attempt < OPEN_ATTEMPTS; attempt++) {
@@ -264,6 +298,7 @@ static int run_put(uint32_t size, uint32_t count)
 	if (z_bytes_copy_from_buf(&payload, buf, size) != Z_OK) {
 		return fail("payload");
 	}
+	report_stage("declared");
 	printk("MCU-SPEED READY workload=put size=%u\n", size);
 
 	uint32_t sent = 0;
@@ -312,6 +347,7 @@ static int run_sub(uint32_t size, uint32_t window_ms, uint32_t warm_ms)
 	if (declare_subscriber(KEY_THR, on_thr) != 0) {
 		return fail("subscriber");
 	}
+	report_stage("declared");
 	printk("MCU-SPEED READY workload=sub size=%u\n", size);
 
 	const int64_t until = k_uptime_get() + FIRST_SAMPLE_WAIT_MS;
@@ -512,6 +548,7 @@ static int run_rtt(uint32_t size, uint32_t count, uint32_t warm, uint32_t timeou
 		return fail("no_subscriber_matched");
 	}
 	memset(buf, 1, size);
+	report_stage("declared");
 	printk("MCU-SPEED READY workload=rtt size=%u\n", size);
 
 	uint32_t seq = 0;
@@ -652,6 +689,7 @@ int main(void)
 	if (open_session(argv[1]) != 0) {
 		return fail("open");
 	}
+	report_stage("open");
 
 	int rc;
 

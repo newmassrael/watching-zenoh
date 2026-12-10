@@ -250,7 +250,7 @@ def running_lib() -> Path:
 
 def reader_files(lib: Path) -> list[Path]:
     """Every module of the reader at `lib`, sorted."""
-    return sorted(p for p in lib.rglob("*.py") if "__pycache__" not in p.parts)
+    return sorted(p for p in lib.rglob("*.py") if "__pycache__" not in p.relative_to(lib).parts)
 
 
 def reader_hash(lib: Path) -> str:
@@ -1511,4 +1511,8 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import tool_memory
+
+    tool_memory.hold(__file__)
     sys.exit(main(sys.argv[1:]))

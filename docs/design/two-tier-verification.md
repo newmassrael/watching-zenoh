@@ -185,7 +185,8 @@ bx has no command that prints these estimates; reading its timings file is readi
 2. The culprit is the first landing after the last main commit with a pass of L whose merge moved
    D(L): the receipts of L by digest along main's first parents name it, and a bisect over those
    landings settles a lane whose digest moved more than once.
-3. The red is paid as a round of its own, as a hosted red is (`CLAUDE.local.md`): diagnose from
+3. The red is paid as a round of its own, as a hosted red is (`CLAUDE.local.md`; its life from the
+   run that saw it to the run that saw it go is docs/design/red-lifecycle.md): diagnose from
    the receipt's log, attribute to the culprit's Change-Id, fix, and land the fix through
    presubmit like any item, its ledger entry naming the lane and the culprit.
 4. Until the fix lands, presubmit runs of other branches that move L do not inherit a pass of L
