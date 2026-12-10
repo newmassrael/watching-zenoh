@@ -72,6 +72,12 @@ A family is OVER the threshold when it has at least `threshold.copies` copies an
 least `threshold.bytes`. Each case of the table holds a row per family over the threshold,
 `{"copies": N, "bytes": B}`, the reading it was set from: a ratchet, moving down only.
 
+- A family whose copies hold no more bytes than the calls that would replace them is no cost of
+  copying, whatever its count: outlined, each copy would be a call, and the body would be added.
+  Its bytes are at most its copies times the shortest call that hands one argument on the
+  library's machine (`CALL_SEQUENCE`, read from the ELF header: on x86-64 a `call rel32` and a
+  register move, 8 B), and it is read as under the threshold. A machine the table states no call
+  for exempts nothing.
 - A family over the threshold with no row fails: "outline it: one body, or name it hot with the
   reason". Outlining is the textbook form of base-sessions.md 6.5: the control's work one
   non-generic body out of line, its entry point `#[inline(never)]`. A family the receive, the
@@ -138,6 +144,17 @@ REMEDY = "outline it: one body, or name it hot with the reason"
 # A closure's name: the function it is written in, then its own segment.
 _CLOSURE = re.compile(r"(.+)::\{closure#\d+\}")
 FAMILIES_SHOWN = 40
+# The shortest call that hands one argument, by ELF machine: the call instruction and one register
+# move into the first argument register. A copy no larger than this costs nothing an out-of-line
+# body would take back. Every family takes an operand (a receiver, a slot, a value); one that takes
+# none is read at one move too many, a few bytes a copy.
+EM_X86_64, EM_AARCH64, EM_ARM, EM_RISCV = 62, 183, 40, 243
+CALL_SEQUENCE = {
+    EM_X86_64: 5 + 3,  # call rel32; mov r64, r64
+    EM_AARCH64: 4 + 4,  # bl; mov x0, xN
+    EM_ARM: 4 + 2,  # Thumb-2 bl; mov r0, rN
+    EM_RISCV: 4 + 2,  # jal ra; c.mv a0, rN
+}
 
 
 # ── a family's name ────────────────────────────────────────────────────────────────────────────
@@ -368,8 +385,30 @@ def ledger_case_ids() -> list[str]:
     return list(ledger.ledger_cases(ledger.load_ledger()))
 
 
-def over(family: Family, threshold: Mapping[str, int]) -> bool:
-    return family.copies >= threshold["copies"] and family.bytes >= threshold["bytes"]
+def elf_machine(head: bytes) -> int | None:
+    """The machine an ELF file's header names (`e_machine`, in the byte order it states), or None
+    for a file that is no ELF."""
+    if len(head) < 20 or head[:4] != b"\x7fELF" or head[5] not in (1, 2):
+        return None
+    return struct.unpack_from("<H" if head[5] == 1 else ">H", head, 18)[0]
+
+
+def call_bytes(lib: pathlib.Path) -> int:
+    """The shortest call that hands one argument on the machine `lib` is built for
+    (`CALL_SEQUENCE`), 0 for a machine the table states none for."""
+    with lib.open("rb") as f:
+        machine = elf_machine(f.read(20))
+    return CALL_SEQUENCE.get(machine, 0) if machine is not None else 0
+
+
+def call_sized(family: Family, call: int) -> bool:
+    """Whether the family's copies hold no more bytes than the calls that would replace them."""
+    return family.bytes <= family.copies * call
+
+
+def over(family: Family, threshold: Mapping[str, int], call: int) -> bool:
+    return (family.copies >= threshold["copies"] and family.bytes >= threshold["bytes"]
+            and not call_sized(family, call))
 
 
 def row_line(name: str, row: Mapping[str, int]) -> str:
@@ -377,15 +416,16 @@ def row_line(name: str, row: Mapping[str, int]) -> str:
 
 
 def grade(case_id: str, families: Mapping[str, Family], rows: Mapping[str, object] | None,
-          table: Mapping[str, object]) -> tuple[list[str], list[str], dict[str, dict[str, int]]]:
+          table: Mapping[str, object], call: int
+          ) -> tuple[list[str], list[str], dict[str, dict[str, int]]]:
     """The findings, the notes and the rows this reading sets (each family over the threshold,
     most bytes first) of one case against its rows (module doc, "The rule"); `table` has passed
-    `table_findings`."""
+    `table_findings`, and `call` is the library's call (`call_bytes`)."""
     threshold = table["threshold"]
     hot = table["hot"]
     read = {f.name: {"copies": f.copies, "bytes": f.bytes}
             for f in sorted(families.values(), key=lambda f: (-f.bytes, f.name))
-            if over(f, threshold)}
+            if over(f, threshold, call)}
     if rows is None:
         return ([f"{case_id}: its rows in {TABLE.relative_to(ROOT)} are null (unfilled): "
                  f"{MEASURE} {case_id} prints the rows to commit"], [], read)
@@ -429,9 +469,9 @@ def hot_unread(hot: Iterable[str], families: Mapping[str, Family]) -> list[str]:
 
 
 def family_lines(families: Mapping[str, Family], threshold: Mapping[str, int],
-                 hot: Mapping[str, str]) -> list[str]:
+                 hot: Mapping[str, str], call: int) -> list[str]:
     """The families over the threshold, most bytes first, as a table."""
-    shown = sorted((f for f in families.values() if over(f, threshold)),
+    shown = sorted((f for f in families.values() if over(f, threshold, call)),
                    key=lambda f: (-f.bytes, f.name))
     lines = [f"    {f.copies:5d} copies {f.bytes:7d} B  largest {f.largest:5d} B  in "
              f"{f.bodies:3d} bodies  {f.name}{'  (hot)' if f.name in hot else ''}"
@@ -487,10 +527,10 @@ def frames_of(data: bytes, case_id: str, digest: str) -> list[ledger.Frame]:
 
 
 def read_case(case: cost.Case, env: Mapping[str, str], prefixes: build_normalization.Prefixes
-              ) -> tuple[dict[str, Family], int, list[str]]:
+              ) -> tuple[dict[str, Family], int, list[str], int]:
     """The families of one case's build, read from the frames the size ledger wrote when it read
-    the same build (`frames_of`), the inlined calls no entry names, and the notes of the names'
-    demangling; a note means the names stand mangled."""
+    the same build (`frames_of`), the inlined calls no entry names, the notes of the names'
+    demangling (a note means the names stand mangled) and the library's call (`call_bytes`)."""
     lib = cost.case_build(case, env, prefixes=prefixes).lib
     record = ledger.frames_path(case.id)
     if not record.is_file():
@@ -503,13 +543,13 @@ def read_case(case: cost.Case, env: Mapping[str, str], prefixes: build_normaliza
     reader = ledger.RustSources(ledger.rust_roots(prefixes), ledger.ROOT)
     families, unnamed = read_families(frames, demangled,
                                       lambda path: source_module(reader, path))
-    return families, unnamed, notes
+    return families, unnamed, notes, call_bytes(lib)
 
 
 def run_case(mode: str, case: cost.Case, rows: Mapping[str, object] | None, table: dict,
              env: Mapping[str, str], prefixes: build_normalization.Prefixes) -> int:
     try:
-        families, unnamed, demangling = read_case(case, env, prefixes)
+        families, unnamed, demangling, call = read_case(case, env, prefixes)
     except (*ledger.READ_ERRORS, FramesUnread, ValueError) as e:
         print(f"  inline-copies FAIL: {case.id}: its frames could not be read: {e}",
               file=sys.stderr)
@@ -523,8 +563,17 @@ def run_case(mode: str, case: cost.Case, rows: Mapping[str, object] | None, tabl
     print(f"  inline-copies: {case.id}: {len(families)} inlined functions outside the language "
           f"runtime, {sum(f.copies for f in families.values())} copies; the families at or over "
           f"{threshold['copies']} copies and {threshold['bytes']} B:")
-    for line in family_lines(families, threshold, table["hot"]):
+    for line in family_lines(families, threshold, table["hot"], call):
         print(line)
+    sized = sorted(f.name for f in families.values()
+                   if over(f, threshold, 0) and call_sized(f, call))
+    if sized:
+        print(f"  inline-copies: {case.id}: note: at or over the threshold with copies no larger "
+              f"than the {call} B call that would replace each, so outlining takes nothing "
+              f"back: {', '.join(sized)}")
+    if not call:
+        print(f"  inline-copies: {case.id}: note: no call is stated for its machine "
+              f"(`CALL_SEQUENCE`): no family is read as no larger than its calls")
     if unnamed:
         print(f"  inline-copies: {case.id}: note: {unnamed} inlined call(s) whose function no "
               f"entry names, or whose name is its DW_AT_name and no row names its file, counted "
@@ -533,7 +582,7 @@ def run_case(mode: str, case: cost.Case, rows: Mapping[str, object] | None, tabl
     if unread:
         print(f"  inline-copies: {case.id}: note: the hot names no copy of this case is read "
               f"under: {', '.join(unread)}")
-    findings, notes, read = grade(case.id, families, rows, table)
+    findings, notes, read = grade(case.id, families, rows, table, call)
     if mode == "measure" or findings:
         print(f"  inline-copies: {case.id}: the rows this run reads for {json.dumps(case.id)} in "
               f"{TABLE.relative_to(ROOT)} (`cases`):")
@@ -880,6 +929,7 @@ def cmd_selftest() -> int:
            == "wz_capi_coop::engine::direct"
            and source_module(reader, "/wz/p/src/api/api.c") == "p/src/api/api.c")
 
+    x86 = CALL_SEQUENCE[EM_X86_64]
     threshold = {"copies": 4, "bytes": 600}
     table = {"threshold": threshold, "hot": {"wz_x::Hot::get": "the put reads it"}}
     families = {name: Family(name, copies, size, size // copies, copies)
@@ -892,7 +942,7 @@ def cmd_selftest() -> int:
             "wz_x::Hot::get": {"copies": 8, "bytes": 1100},
             "wz_x::Shrunk::two": {"copies": 5, "bytes": 700},
             "wz_x::Gone::away": {"copies": 4, "bytes": 800}}
-    findings, notes, measured = grade("c", families, rows, table)
+    findings, notes, measured = grade("c", families, rows, table, x86)
     expect("a new family at or over the threshold fails with the remedy, a family over its row "
            "fails, a hot one with the reason its row is raised by, and one under the threshold "
            "in copies is held by nothing",
@@ -910,10 +960,10 @@ def cmd_selftest() -> int:
            notes == ['wz_x::Shrunk::two: under its row (5 copies, 700 B): commit the tighter row '
                      '"wz_x::Shrunk::two": {"copies": 4, "bytes": 650}',
                      "wz_x::Gone::away: no inline copy read: its row can go"])
-    hot_new, _, _ = grade("c", {"wz_x::Hot::get": families["wz_x::Hot::get"]}, {}, table)
-    unfilled, _, _ = grade("c", families, None, table)
+    hot_new, _, _ = grade("c", {"wz_x::Hot::get": families["wz_x::Hot::get"]}, {}, table, x86)
+    unfilled, _, _ = grade("c", families, None, table, x86)
     held, held_notes, _ = grade("c", {"wz_x::Kept::find": families["wz_x::Kept::find"]},
-                                {"wz_x::Kept::find": {"copies": 6, "bytes": 700}}, table)
+                                {"wz_x::Kept::find": {"copies": 6, "bytes": 700}}, table, x86)
     expect("a hot family still needs its row, an unfilled case fails with the command that "
            "prints its rows, and a family at its row passes",
            hot_new == ["c: wz_x::Hot::get: 8 inline copies, 1200 B outside its own body, named "
@@ -921,6 +971,33 @@ def cmd_selftest() -> int:
                        '{"copies": 8, "bytes": 1200}']
            and len(unfilled) == 1 and unfilled[0].endswith(f"{MEASURE} c prints the rows to commit")
            and held == [] and held_notes == [])
+    store = Family("wz_x::runtime_cell::store", 84, 660, 12, 30)
+    grown = Family("wz_x::runtime_cell::store", 84, 673, 12, 30)
+    sized, sized_notes, sized_read = grade("c", {store.name: store}, {}, table, x86)
+    unsized, _, _ = grade("c", {store.name: store}, {}, table, 0)
+    outgrown, _, _ = grade("c", {grown.name: grown}, {}, table, x86)
+    _, gone_notes, _ = grade("c", {store.name: store},
+                             {store.name: {"copies": 84, "bytes": 660}}, table, x86)
+    expect("copies no larger than the calls that would replace them are no cost, whatever their "
+           "count; one byte a copy more, or a machine with no stated call, and they are",
+           sized == [] and sized_notes == [] and sized_read == {}
+           and len(unsized) == 1 and "with no row: " + REMEDY in unsized[0]
+           and len(outgrown) == 1 and "673 B outside its own body" in outgrown[0]
+           and gone_notes == ["wz_x::runtime_cell::store: 84 copies, 660 B, under the threshold: "
+                              "its row can go"]
+           and call_sized(store, 8) and not call_sized(grown, 8) and not call_sized(store, 0)
+           and family_lines({store.name: store}, threshold, {}, x86) == [])
+    head = bytearray(64)
+    head[:6] = b"\x7fELF\x02\x01"
+    struct.pack_into("<H", head, 18, EM_X86_64)
+    big = bytearray(head)
+    big[5] = 2
+    struct.pack_into(">H", big, 18, EM_ARM)
+    expect("an ELF header's machine is read in the byte order it states, and a file that is no "
+           "ELF names none",
+           elf_machine(bytes(head)) == EM_X86_64 and elf_machine(bytes(big)) == EM_ARM
+           and elf_machine(b"MZ" + bytes(62)) is None and elf_machine(bytes(head[:10])) is None
+           and CALL_SEQUENCE[EM_X86_64] == 8)
     expect("a hot name no family of the reading has is named, and one a family has is not",
            hot_unread(["wz_x::Hot::get", "wz_x::Renamed::get"], families)
            == ["wz_x::Renamed::get"])
