@@ -490,13 +490,10 @@ source scripts/lib/guarded-test.sh || exit 2
 source scripts/lib/build-evidence.sh
 # The builds of this tree's programs a test also reads as a fixture (the pico C library's forms,
 # the `hold_a_listener` node, the zenoh-c ABI's library): stated once, for the lanes here and for
-# scripts/build-wz-fixture.sh, the fixtures' recipe. A lane that runs one sources them first, and
-# this script's top does not: what the top sources is read by every lane's key
-# (scripts/lib/lane_digest.py), so every lane would be keyed by every package those builds name.
-_runci_wz_builds() {
-    # shellcheck source=scripts/lib/wz-builds.sh
-    source scripts/lib/wz-builds.sh
-}
+# scripts/build-wz-fixture.sh, the fixtures' recipe. A lane's key reads the functions of it the
+# lane reaches (scripts/lib/lane_digest.py), as it reads this script's own.
+# shellcheck source=scripts/lib/wz-builds.sh
+source scripts/lib/wz-builds.sh
 # `wz_zenoh_c_provide`: the zenoh-c oracle, the `zenoh-c` fixture, for a lane that reads it where
 # the defaults below put it (`${WZ_ZENOH_C_PREFIX:-$WZ_ARTIFACTS/target/zenoh-c}` and its source
 # tree beside it).
@@ -10901,7 +10898,6 @@ layer_c1bl_cargo_test_router_failfast() {
 # unwinds, and nothing without `std` does, so the build is run with `CARGO_PROFILE_DEV_PANIC=abort`.
 # Run from `crates/`.
 pico_nostd_debug_args() {
-    _runci_wz_builds
     local host
     host="$(rust_host_triple)" || return 1
     echo "--config .cargo/capi-nostd.toml --target $host"
@@ -12899,7 +12895,6 @@ layer_c1tw_twin_jobs() {
 # (docs/design/capi-library-shipping.md section 5.6). The
 # fixture's text is Layer 0's (`--lint`).
 layer_c1pl_pinned_library() {
-    _runci_wz_builds
     local host
     host="$(rust_host_triple)" || return 1
     _runci_legs_open C1pl || return 1
@@ -17058,7 +17053,6 @@ layer_c1so_cdylib_soname() {
 # compiler's messages a release image drops, and that image is held to carry none for a value of a
 # type that has none (`shipped_names.py --uninhabited`; owner, 2026-12-02).
 layer_c1st_abi_stamp() {
-    _runci_wz_builds
     local tool
     for tool in python3 strip; do
         command -v "$tool" >/dev/null 2>&1 || {
@@ -19091,7 +19085,6 @@ _pico_fixture_lacks() {
 # lane — the register recorded that as §11.9 and it stayed true. A proof that
 # only ever runs when someone remembers is a proof the tree cannot depend on.
 layer_epico_library_oracles() {
-    _runci_wz_builds
     _runci_fixture zenoh-pico || return 1
     # The build of the pico C library this lane's legs link, stated to them (`pico_library_dir`).
     local -x WZ_PICO_LIBRARY_FORM=default
@@ -19575,7 +19568,6 @@ layer_ewirez_zenohd_wire_dissection() {
 }
 
 layer_e_ap_demo_round_trip() {
-    _runci_wz_builds
     _runci_fixture zenoh-pico || return 1
     # The build of the pico C library this lane's legs link, stated to them (`pico_library_dir`).
     local -x WZ_PICO_LIBRARY_FORM=reference
@@ -21562,7 +21554,6 @@ layer_p_throughput_differential() {
 # The seed is printed; `WZ_STABILITY_SEED` set to it runs the same mix again. With none set the lane
 # takes one from the clock, so successive runs explore different mixes.
 layer_s_pico_stability() {
-    _runci_wz_builds
     # The build of the pico C library this lane's legs link, stated to them (`pico_library_dir`).
     local -x WZ_PICO_LIBRARY_FORM=reference
     local s_required=0
@@ -21698,7 +21689,6 @@ print(found[0])')" || [[ -z "$bin" ]]; then
 # with transport-fragmentation for the oversize-put e2e (publisher
 # fragments at the group batch budget, subscriber reassembles).
 layer_m_scouting_multicast() {
-    _runci_wz_builds
     _runci_fixture_unless_named zenohd WZ_ZENOHD_BIN || return 1
     _runci_fixture zenoh-pico || return 1
     _runci_zenoh_c_fixture || return 1
@@ -22489,7 +22479,6 @@ _z_unavailable() {
 }
 
 layer_z_zenohd_interop() {
-    _runci_wz_builds
     _runci_fixture_unless_named zenohd WZ_ZENOHD_BIN || return 1
     _runci_fixture zenoh-pico || return 1
     # The build of the pico C library this lane's legs link, stated to them (`pico_library_dir`).
@@ -24944,7 +24933,6 @@ layer_e4i_demo_inert_flags() {
 # `routing-routes` binary is a superset of the `routing-router` one, so building
 # it here does not invalidate E3's assertions.
 layer_e5_router_forward() {
-    _runci_wz_builds
     _runci_fixture zenoh-pico || return 1
     # The build of the pico C library this lane's legs link, stated to them (`pico_library_dir`).
     local -x WZ_PICO_LIBRARY_FORM=reference
@@ -26480,7 +26468,6 @@ layer_e8t_router_hat_hlc_stamp_pico() {
 #
 # Only the control and the capi count are asserted (both stable across 20 runs).
 layer_e10_close_frame_on_teardown() {
-    _runci_wz_builds
     _runci_fixture zenoh-pico || return 1
     # The build of the pico C library this lane's legs link, stated to them (`pico_library_dir`).
     local -x WZ_PICO_LIBRARY_FORM=reference
@@ -26775,7 +26762,6 @@ _runci_build_capi_c_for_oracle() {
 
 # The upstream examples that link against the oracle form a lane built (`capi_c_coverage.py`).
 _runci_capi_c_coverage() {
-    _runci_wz_builds
     local dir
     dir="$(wz_capi_c_oracle_dir)" || return 1
     python3 scripts/lib/capi_c_coverage.py "$dir/debug/libwz_capi_c.so"
@@ -26789,7 +26775,6 @@ _runci_capi_c_coverage() {
 # the provider's state); every build host grants GiB. Raised here, so the lane carries its own
 # precondition wherever it runs.
 layer_c1cc_api_compat_c() {
-    _runci_wz_builds
     _runci_zenoh_c_fixture || return 1
     # The build of the pico C library this lane's legs link, stated to them (`pico_library_dir`).
     local -x WZ_PICO_LIBRARY_FORM=default
