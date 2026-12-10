@@ -70,7 +70,7 @@ pub(in crate::engine) fn lend_session<
 ) -> Result<OpenHold<L, C, Abi>, ArenaRefused> {
     #[cfg(any(feature = "runtime-plan", test))]
     let mut laid_out = core::mem::MaybeUninit::uninit();
-    let plan = from.plan(
+    let plan = from.plan::<L>(
         #[cfg(any(feature = "runtime-plan", test))]
         config,
         #[cfg(any(feature = "runtime-plan", test))]

@@ -2037,6 +2037,12 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
     /// refused before any link is begun (`wz_session_core::transport_refusal::DialRefused::NoResolver`).
     const RESOLVES: bool = false;
 
+    /// Whether the stack opens a link over a stream: a `tcp/` or `tls/` link, or a stream of a
+    /// stack composed beside it. `false` for a stack of datagram sockets alone, whose links never
+    /// frame past their link's MTU, so a session's plan holds each link's transmit slot at that MTU
+    /// and not at the whole batch. `true`, the default, for a stack that may open one.
+    const STREAMS: bool = true;
+
     /// The addresses the host `name` stands for on the stack's network, each at its port, written
     /// to the front of `found` in the order its resolver answers them: how many, `0` for none
     /// (`crate::udp_link::DatagramSocket::resolve`). Blocks for as long as the resolver takes,

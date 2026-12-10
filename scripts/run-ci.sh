@@ -13178,7 +13178,7 @@ layer_c1co_pico_client_dials_a_listener() {
             env WZ_PICO_LISTENER_BIN="$listener" WZ_POLICY_LOCAL_SUBSCRIBER=on \
             WZ_POLICY_LOCAL_QUERYABLE=on \
             cargo test -p wz-capi-pico --no-default-features \
-            --features "os-host,link-udp,query${answering}${admin},liveliness-get,unstable-api,connectivity,local-subscriber,local-queryable,object-pool" \
+            --features "os-host,link-udp,link-tcp,query${answering}${admin},liveliness-get,unstable-api,connectivity,local-subscriber,local-queryable,object-pool" \
             "${WZ_TEST_ARGS[@]}"
     done
     # The advanced plane: a subscriber declared after the publisher put is handed the publisher's
@@ -13189,7 +13189,7 @@ layer_c1co_pico_client_dials_a_listener() {
         env WZ_PICO_LISTENER_BIN="$listener" WZ_POLICY_LOCAL_SUBSCRIBER=on \
         WZ_POLICY_LOCAL_QUERYABLE=on \
         cargo test -p wz-capi-pico --no-default-features \
-        --features "os-host,link-udp,query,queryable,liveliness,liveliness-get,advanced,unstable-api,connectivity,local-subscriber,local-queryable,object-pool" \
+        --features "os-host,link-udp,link-tcp,query,queryable,liveliness,liveliness-get,advanced,unstable-api,connectivity,local-subscriber,local-queryable,object-pool" \
         "${WZ_TEST_ARGS[@]}"
     # The other direction: a wz session DIALS a node that listens, and the node is upstream's own
     # CLI run as `-m peer -l` (`z_sub`, `z_pub`, `z_queryable`), so the dial role's handshake is
@@ -13211,7 +13211,7 @@ layer_c1co_pico_client_dials_a_listener() {
     wz_test_args wz-capi-pico mutual_dial
     _runci_leg os-host-mutual-dial -- _runci_guarded_test "C1co os-host mutual dial" \
         cargo test -p wz-capi-pico --no-default-features \
-        --features "os-host,peer,multi-thread,link-udp,connectivity,object-pool,link-admission" \
+        --features "os-host,peer,multi-thread,link-udp,link-tcp,connectivity,object-pool,link-admission" \
         "${WZ_TEST_ARGS[@]}"
     # The `tls/` link on the cooperative engine, reached through the exported `z_*` symbols (step T4
     # of L6, `crates/wz-capi-pico/tests/it/files/tls_coop_roundtrip.rs`, every test of the file as
@@ -13255,7 +13255,7 @@ layer_c1co_pico_client_dials_a_listener() {
     wz_test_args wz-capi-pico open_scouts_for_a_locator
     _runci_leg scout-os-host -- _runci_guarded_test "C1co scout os-host" \
         cargo test -p wz-capi-pico --no-default-features \
-        --features "os-host,link-udp,scout,object-pool" \
+        --features "os-host,link-udp,link-tcp,scout,object-pool" \
         "${WZ_TEST_ARGS[@]}"
     # A sixth: the observation plane's instruments hosted by the cooperative engine with no task
     # (the supervision instrument). The supervisor and the event log are the node's and not a
@@ -13266,7 +13266,7 @@ layer_c1co_pico_client_dials_a_listener() {
         _runci_leg "observation-plane-os-host.${door//_/-}" -- \
             _runci_guarded_test "C1co observation plane os-host ${door}" \
             cargo test -p wz-capi-pico --no-default-features \
-            --features "os-host,link-udp,supervision,event-ring,clock-source,resource-snapshot" \
+            --features "os-host,link-udp,link-tcp,supervision,event-ring,clock-source,resource-snapshot" \
             --test "$door"
     done
     _runci_legs_close
@@ -13334,7 +13334,7 @@ layer_c1p32_pico_i686() {
     # The cooperative engine's planes: the profile's that this engine has (the client's pub/sub,
     # the roles, queries, liveliness, the advanced plane, connectivity and a program's transport)
     # on `os-host`, with the read task of the multi-threaded arm.
-    local coop="os-host,peer,multi-thread,link-udp,query,queryable,liveliness,liveliness-get"
+    local coop="os-host,peer,multi-thread,link-udp,link-tcp,query,queryable,liveliness,liveliness-get"
     coop+=",advanced,unstable-api,connectivity,app-transport"
     _runci_legs_open C1p32 || return 1
     _runci_leg kconfig -- bash scripts/provision-kconfiglib.sh
@@ -13345,7 +13345,7 @@ layer_c1p32_pico_i686() {
     wz_test_args wz-capi-pico mutual_dial
     _runci_leg coop-mutual-dial -- _runci_guarded_test "C1p32 os-host mutual dial" \
         cargo test -p wz-capi-pico --target "$target" --no-default-features \
-        --features "os-host,peer,multi-thread,link-udp,connectivity,object-pool,link-admission" \
+        --features "os-host,peer,multi-thread,link-udp,link-tcp,connectivity,object-pool,link-admission" \
         "${WZ_TEST_ARGS[@]}"
     # The one build that holds the program's transport, the answering capability and the config
     # door that turns its policy on, which the living test of `it` needs together; no leg above
@@ -21738,7 +21738,7 @@ print(found[0])')" || [[ -z "$bin" ]]; then
     wz_test_args wz-capi-pico allocation_faults
     _runci_leg allocation-faults -- _runci_guarded_test "S allocation faults, cooperative engine" \
         cargo test -p wz-capi-pico --no-default-features \
-        --features os-host,app-transport,peer,query,queryable,multi-thread \
+        --features os-host,app-transport,link-tcp,peer,query,queryable,multi-thread \
         "${WZ_TEST_ARGS[@]}" -- --ignored --nocapture --test-threads=1
 
     # The link legs (`crates/wz-integration-tests/tests/it/files/pico_link_qos_on_wz_capi.rs`): one

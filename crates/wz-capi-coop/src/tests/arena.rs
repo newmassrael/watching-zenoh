@@ -494,13 +494,13 @@ fn a_batch_under_the_handshakes_room_holds_its_buffers_at_the_room() {
     #[cfg(not(wz_on_use))]
     assert!(row(&small, "link receive buffers").entry_bytes >= LINK_HANDSHAKE_BYTES);
     assert_eq!(
-        link_buffers(1, 64, &limits).map(|buffers| buffers.bytes),
+        link_buffers(1, 64, true, &limits).map(|buffers| buffers.bytes),
         Ok(LINK_HANDSHAKE_BYTES),
         "the session's memory report reads the room"
     );
     let wide = u16::try_from(LINK_HANDSHAKE_BYTES + 1).expect("the room is under a u16 batch");
     assert_eq!(
-        link_buffers(1, wide, &limits).map(|buffers| buffers.bytes),
+        link_buffers(1, wide, true, &limits).map(|buffers| buffers.bytes),
         Ok(usize::from(wide)),
         "CONTROL: a batch past the room keeps its own"
     );
@@ -555,6 +555,40 @@ fn a_session_of_datagrams_alone_holds_its_slots_at_the_datagram_mtu() {
         reserved(&datagrams) < reserved(&streams),
         "the shorter slot is the arena's"
     );
+}
+
+/// A session's shape over links that open no stream is one of datagrams alone whatever its config
+/// names, as an open reads it, so the region a build of such links lays out admits a config that
+/// dials a stream (which those links refuse before any buffer is claimed) and holds its slots at
+/// UDP's link MTU; over links that open streams the shape is the config's (CONTROL). Turned red by
+/// `PlanShape::over` keeping the config's streams, or by `links_open_streams` reading another
+/// constant than the stack's.
+#[test]
+fn a_shape_over_links_of_datagrams_alone_opens_no_stream() {
+    use crate::arena::{links_open_streams, PlanShape};
+
+    type Datagrams = wz_runtime_coop::ip_stack::IpLinks<
+        wz_runtime_posix::host::UdpSocket,
+        wz_runtime_coop::stream_link::NoDial,
+        wz_runtime_coop::stream_link::NoDial,
+        wz_runtime_coop::group_transport::NoGroups,
+        crate::LinkCount,
+    >;
+    assert!(
+        links_open_streams::<super::HostLinks>(),
+        "CONTROL: the host's links dial tcp/"
+    );
+    assert!(!links_open_streams::<Datagrams>());
+    let tcp = CoopConfig {
+        endpoints: vec!["tcp/127.0.0.1:7447".to_owned()],
+        batch_size: 2_048,
+        max_faces: 0,
+        ..client_config()
+    };
+    let shape = PlanShape::of(&tcp);
+    assert!(shape.streams, "CONTROL: the config names a stream");
+    assert_eq!(shape.over::<super::HostLinks>(), shape, "CONTROL");
+    assert_eq!(shape.over::<Datagrams>(), shape.datagrams_only());
 }
 
 /// A region laid out for a session that may open a stream admits one of datagrams alone, whose
@@ -968,7 +1002,7 @@ fn a_listening_session_lays_out_its_link_admission_only_where_the_build_has_one(
 #[cfg(not(wz_on_use))]
 #[test]
 fn the_link_buffers_a_report_reads_are_the_plans_rows() {
-    use crate::arena::{link_buffers, links_of, LINKS_SHARE_POOLS};
+    use crate::arena::{link_buffers, links_of, PlanShape, LINKS_SHARE_POOLS};
 
     let mut configs = vec![client_config()];
     if cfg!(feature = "listen") {
@@ -981,8 +1015,9 @@ fn the_link_buffers_a_report_reads_are_the_plans_rows() {
     for config in configs {
         let plan = ArenaPlan::of(&config, &limits).expect("lays an arena out");
         let links = links_of(&config).expect("within the address space");
-        let buffers =
-            link_buffers(links, config.batch_size, &limits).expect("the plan's batch and pools");
+        let streams = PlanShape::of(&config).streams;
+        let buffers = link_buffers(links, config.batch_size, streams, &limits)
+            .expect("the plan's batch and pools");
         let receive = row(&plan, "link receive buffers");
         let transmit = row(&plan, "link transmit slots");
         assert_eq!(
@@ -991,7 +1026,7 @@ fn the_link_buffers_a_report_reads_are_the_plans_rows() {
         );
         assert_eq!(
             (transmit.count, transmit.entry_bytes),
-            (buffers.transmit, buffers.bytes)
+            (buffers.transmit, buffers.slot)
         );
         assert_eq!(buffers.bytes, usize::from(config.batch_size));
         assert_eq!(plan.reassembly().1, buffers.chains);
@@ -1011,7 +1046,7 @@ fn a_reports_pool_of_chains_is_the_sessions_whatever_its_links() {
     let limits = SessionLimits::defaults();
     let batch = client_config().batch_size;
     let report = |links: usize| {
-        crate::arena::link_buffers(links, batch, &limits).map(|buffers| buffers.chains)
+        crate::arena::link_buffers(links, batch, true, &limits).map(|buffers| buffers.chains)
     };
     for links in [1, 4, caps::MAX_FACES.saturating_add(1)] {
         assert_eq!(report(links), Ok(caps::REASSEMBLY_CHAINS), "{links} links");
@@ -1751,7 +1786,7 @@ fn the_session_is_lent_one_table_of_reassembly_buffers_of_the_snapshots_count_an
     assert_eq!(row(&plan, "reassembly buffers").count, stated);
     assert_eq!(row(&plan, "reassembly record").count, 1);
     assert_eq!(
-        crate::arena::link_buffers(1, config.batch_size, &one).map(|buffers| buffers.chains),
+        crate::arena::link_buffers(1, config.batch_size, true, &one).map(|buffers| buffers.chains),
         Ok(stated),
         "a report reads the plan's count"
     );
@@ -1794,7 +1829,8 @@ fn the_session_is_lent_one_table_of_reassembly_buffers_of_the_snapshots_count_an
         };
         assert_eq!(ArenaPlan::of(&config, &raised), Err(refused));
         assert_eq!(
-            crate::arena::link_buffers(1, config.batch_size, &raised).map(|buffers| buffers.chains),
+            crate::arena::link_buffers(1, config.batch_size, true, &raised)
+                .map(|buffers| buffers.chains),
             Err(refused),
             "a report is refused as the plan is"
         );
