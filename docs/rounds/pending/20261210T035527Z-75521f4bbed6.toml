@@ -1,0 +1,18 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+- The three wz-only config functions build behind the default-off config-surface switch, the log function writes through a small console module, and the coop and no_std budgets move to the measured size plus only the observed host difference.
+'''
+changes = '''
+- a7ddf74e24 feat(capi-c): config functions behind config-surface
+- 780cd41182 refactor: wz-runtime-posix console module for the log path
+- 9026cc8cb8 docs(census): new files listed
+- 0face38416 fix(size-lane): a copy no larger than a call is no cost
+- 75521f4bbe build(capi): budgets at the measured size with the attribution
+'''
+verification = '''
+- config_surface tests 10, log tests 5, console tests 3 and the doors and conformance vectors pass; clippy -D warnings passes for wz-capi-c and wz-runtime-posix; capability_cost selftest 230/230, inline_copies selftest 19/19, archive_arm selftest and check pass; five coop and two no_std cases measured by bx.
+'''
+carry = '''
+- bx and hosted build the same commit to different bytes (72 to 176 B); the pinned toolchain image makes both the difference and the slack zero (lane sizeland).
+- lean, router-node and default-ext budgets follow the hosted reading of this landing (lane nr-c1cs).
+'''
