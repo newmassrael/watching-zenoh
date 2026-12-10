@@ -183,49 +183,6 @@ fn an_open_reserves_the_arena_its_plan_lays_out() {
     });
 }
 
-/// An open asked to hold the ABI's handle reserves the plan the open lays out with the handle's
-/// place, and one asked for none the plan without it: the places are laid out on the one plan the
-/// open reserves by. Turned red by an open that reserves a plan other than the one it lends from,
-/// or lays the places out apart from it. A session whose tables take their memory on use holds the
-/// handle's place in an allocation of its own and reserves no arena
-/// (`tests::an_open_asked_for_a_handle_lends_its_place_from_the_sessions_arena`).
-#[cfg(not(wz_on_use))]
-#[test]
-fn an_open_holding_the_handle_reserves_the_plan_with_its_place() {
-    use crate::arena::{HeldPlaces, OpenStorage, PlanFrom};
-
-    let layout = core::alloc::Layout::from_size_align(40, 8).expect("a layout");
-    let held = HeldPlaces::handle(layout);
-    each_seed(|seed| {
-        let sim = Sim::new(seed);
-        let _router = sim.stand_in(CatchAll::None);
-        let holding = sim
-            .try_open_made_in(
-                sim.entropy(),
-                || sim.config(),
-                SessionPolicy::defaults(),
-                OpenStorage {
-                    memory: &AllocatorMemory,
-                    plan: PlanFrom::config(Box::leak(Box::new(held))),
-                },
-            )
-            .expect("the session opens");
-        let with_place = plan_over::<SimLinks, SetClock>(&sim.config(), &held)
-            .expect("the handle fits the plan")
-            .reserved_bytes()
-            .expect("within the address space");
-        let without = sim_plan(&sim.config())
-            .expect("the build's limits lay an arena out")
-            .reserved_bytes()
-            .expect("within the address space");
-        assert_eq!(holding.arena_bytes(), with_place);
-        assert!(
-            with_place > without,
-            "the handle's place is a row of the plan"
-        );
-    });
-}
-
 /// The arena an open of `config` over links of `L` on the clock `C` reserves, as the engine
 /// plans it (`Session::open_holds`): its links' cells and their gates', the rooms of `L`'s
 /// waits, the runtime's span and its planes, and the ABI's places `held` after
@@ -3015,163 +2972,9 @@ fn the_arena_of_a_session_by_row_measured() {
     }
 }
 
-/// A pending get of either kind keeps no place of the ABI's, its row holding its callback and how
-/// its end is told: an ABI that names a place for the kind is laid out none, while the table of
-/// pending gets keeps as many rows as its limit admits. Turned red by places laid out for a
-/// pending get, or rows no longer counted by the limit.
-#[cfg(not(wz_on_use))]
-#[test]
-fn a_pending_get_keeps_no_place_beside_its_row() {
-    use crate::arena::HeldPlaces;
-    use wz_session_core::session_tables::EntityKind;
-    let place = core::alloc::Layout::new::<u64>();
-    let held = HeldPlaces::default()
-        .with_entity(EntityKind::PendingGet, place)
-        .with_entity(EntityKind::PendingLivelinessGet, place);
-    let mut plan = ArenaPlan::of(&client_config(), &SessionLimits::defaults())
-        .expect("the build's limits lay an arena out");
-    plan.holding(&held)
-        .expect("the build's limits lay the places out");
-    assert!(
-        plan.rows().all(|row| !row.part().contains("get place")),
-        "no place is laid out for a pending get"
-    );
-    assert_eq!(
-        plan.entities().of_kind(EntityKind::PendingGet),
-        plan.gets().rows.queries
-    );
-    #[cfg(feature = "query")]
-    assert!(
-        plan.gets().rows.queries > 0,
-        "CONTROL: the build's limits admit pending gets"
-    );
-}
-
-/// A matching listener keeps no place of the ABI's, its handle being its engine and its row,
-/// which holds its callback: an ABI that names a place for the kind is laid out none, while the
-/// engine's table of them keeps as many rows as `MAX_MATCHING_LISTENERS` admits. Turned red by
-/// places laid out for the kind, or a table no longer counted by its limit.
-#[cfg(not(wz_on_use))]
-#[test]
-fn a_matching_listener_keeps_no_place_beside_its_row() {
-    use crate::arena::HeldPlaces;
-    use wz_session_core::session_tables::EntityKind;
-    let place = core::alloc::Layout::new::<u64>();
-    let held = HeldPlaces::default().with_entity(EntityKind::MatchingListener, place);
-    let mut plan = ArenaPlan::of(&client_config(), &SessionLimits::defaults())
-        .expect("the build's limits lay an arena out");
-    plan.holding(&held)
-        .expect("the build's limits lay the places out");
-    let rows = plan.entities().of_kind(EntityKind::MatchingListener);
-    assert!(rows > 0, "the build's limits admit matching listeners");
-    assert!(
-        plan.rows()
-            .all(|row| row.basis() != "MAX_MATCHING_LISTENERS" || !row.part().contains("place")),
-        "no place is laid out for a matching listener"
-    );
-    assert_eq!(plan.tables().matching_listeners, rows);
-}
-
-/// A declaration watch keeps no place of the ABI's, its handle being its engine and its row,
-/// which holds its callback: an ABI that names a place for the kind is laid out none, while the
-/// build with the watch keeps as many rows of the kind as `MAX_DECL_WATCHES` admits, and a build
-/// without it none. Turned red by places laid out for the kind, or rows no longer counted by its
-/// limit.
-#[cfg(not(wz_on_use))]
-#[test]
-fn a_declaration_watch_keeps_no_place_beside_its_row() {
-    use crate::arena::HeldPlaces;
-    use wz_session_core::session_tables::EntityKind;
-    let place = core::alloc::Layout::new::<u64>();
-    let held = HeldPlaces::default().with_entity(EntityKind::DeclWatch, place);
-    let mut plan = ArenaPlan::of(&client_config(), &SessionLimits::defaults())
-        .expect("the build's limits lay an arena out");
-    plan.holding(&held)
-        .expect("the build's limits lay the places out");
-    let rows = plan.entities().of_kind(EntityKind::DeclWatch);
-    assert!(
-        plan.rows()
-            .all(|row| row.basis() != "MAX_DECL_WATCHES" || !row.part().contains("place")),
-        "no place is laid out for a declaration watch"
-    );
-    if cfg!(any(
-        feature = "remote-declaration-watch",
-        feature = "declarations-synced-event"
-    )) {
-        assert!(rows > 0, "the build's limits admit declaration watches");
-    } else {
-        assert_eq!(rows, 0, "a build without the watch holds none");
-    }
-}
-
-/// A querier keeps no place of the ABI's, its handle being its engine and its write filter, whose
-/// row keeps its key and its loan: an ABI that names a place for the kind is laid out none, while
-/// the session keeps as many rows of queriers as `MAX_QUERIERS` admits, each a write filter's.
-/// Turned red by places laid out for the kind (`keeps_place` or `place_parts`
-/// naming parts for it), or rows no longer counted by its limit.
-#[cfg(not(wz_on_use))]
-#[test]
-fn a_querier_keeps_no_place_beside_its_filters_row() {
-    use crate::arena::HeldPlaces;
-    use wz_session_core::session_tables::EntityKind;
-    let place = core::alloc::Layout::new::<u64>();
-    let held = HeldPlaces::default().with_entity(EntityKind::Querier, place);
-    assert_eq!(held, HeldPlaces::default(), "the ABI names no place for it");
-    let mut plan = ArenaPlan::of(&client_config(), &SessionLimits::defaults())
-        .expect("the build's limits lay an arena out");
-    plan.holding(&held)
-        .expect("the build's limits lay the places out");
-    let rows = plan.entities().of_kind(EntityKind::Querier);
-    assert!(rows > 0, "the build's limits admit queriers");
-    assert!(
-        plan.rows()
-            .all(|row| row.basis() != "MAX_QUERIERS" || !row.part().contains("place")),
-        "no place is laid out for a querier"
-    );
-}
-
-/// A transport and a link events listener keep no place of the ABI's, their handles being their
-/// engine and their id on their session's hub, whose row keeps the rest of them: an ABI that names a
-/// place for either kind is laid out none, while the session still counts its rows of each kind by
-/// its limit in a build with `connectivity`, and none without it. Turned red by places laid out for
-/// either kind (`keeps_place` or `place_parts` naming parts for it), or rows no longer
-/// counted by their limits.
-#[cfg(not(wz_on_use))]
-#[test]
-fn an_events_listener_keeps_no_place_beside_its_hubs_row() {
-    use crate::arena::HeldPlaces;
-    use wz_session_core::session_tables::EntityKind;
-    let place = core::alloc::Layout::new::<u64>();
-    for (kind, limit) in [
-        (
-            EntityKind::TransportEventsListener,
-            "MAX_TRANSPORT_EVENTS_LISTENERS",
-        ),
-        (EntityKind::LinkEventsListener, "MAX_LINK_EVENTS_LISTENERS"),
-    ] {
-        let held = HeldPlaces::default().with_entity(kind, place);
-        assert_eq!(held, HeldPlaces::default(), "{kind:?}: no place named");
-        let mut plan = ArenaPlan::of(&client_config(), &SessionLimits::defaults())
-            .expect("the build's limits lay an arena out");
-        plan.holding(&held)
-            .expect("the build's limits lay the places out");
-        let rows = plan.entities().of_kind(kind);
-        if cfg!(feature = "connectivity") {
-            assert!(rows > 0, "{kind:?}: the build's limits admit listeners");
-        } else {
-            assert_eq!(rows, 0, "{kind:?}: a build without connectivity holds none");
-        }
-        assert!(
-            plan.rows()
-                .all(|row| row.basis() != limit || !row.part().contains("place")),
-            "{kind:?}: no place is laid out"
-        );
-    }
-}
-
 /// A plan with every row of the build, the links' cells, their gates', their actions', the faces'
-/// rooms, the ABI's handle, its places for every kind of entity and as many tables of its own as an
-/// ABI states at most among them, holds exactly
+/// rooms, the lookup's sockets where the build looks its node up and as many tables of the ABI's
+/// own as an ABI states at most among them, holds exactly
 /// `ARENA_ROWS` rows: the groups' counts are the rows the plan puts, in whichever build. A group
 /// that puts a row it does not count, or counts one it does not put, turns this red. A build that
 /// joins groups names one, since a config that names none plans no group receive table, and a build
@@ -3184,7 +2987,6 @@ fn an_events_listener_keeps_no_place_beside_its_hubs_row() {
 fn a_plan_with_every_row_holds_exactly_arena_rows() {
     use crate::arena::HeldPlaces;
     use wz_capi_port::group::{GroupDeclarations, GroupJoin, GroupProfile};
-    use wz_session_core::session_tables::EntityKind;
 
     let join = GroupJoin {
         endpoint: "udp/239.7.7.7:7447#iface=lan7".to_owned(),
@@ -3206,12 +3008,10 @@ fn a_plan_with_every_row_holds_exactly_arena_rows() {
     };
     let groups = usize::from(cfg!(feature = "group"));
     let place = core::alloc::Layout::new::<u64>();
-    let held = EntityKind::ALL
-        .into_iter()
-        .fold(HeldPlaces::handle(place), |held, kind| {
-            held.with_entity(kind, place)
-        })
-        .with_abi_value(place);
+    #[cfg(feature = "lookup-walk")]
+    let held = HeldPlaces::NONE.with_lookup(place);
+    #[cfg(not(feature = "lookup-walk"))]
+    let held = HeldPlaces::NONE;
     // Faces that share their pools where the build takes faces beside its dial role's.
     let listen = if cfg!(feature = "listen") {
         vec!["udp/127.0.0.1:0".to_owned()]
@@ -3776,6 +3576,18 @@ fn a_region_lays_out_its_rows_for_its_own_shape_and_limits_alone() {
     );
 }
 
+/// The places the engine lays out beside the session's tables in these tests: the lookup's sockets
+/// where the build looks its node up, and none otherwise.
+#[cfg(not(wz_on_use))]
+fn engine_places() -> crate::arena::HeldPlaces {
+    #[cfg(feature = "lookup-walk")]
+    let held = crate::arena::HeldPlaces::NONE
+        .with_lookup(core::alloc::Layout::from_size_align(40, 8).expect("a layout"));
+    #[cfg(not(feature = "lookup-walk"))]
+    let held = crate::arena::HeldPlaces::NONE;
+    held
+}
+
 /// A region laid out with the engine's places holds every row an open over a config of its shape
 /// lays out at the open, the links' cells, the rooms, the ABI's places, the runtime's span and the
 /// engine's place after the tables included, so an open by it takes the plan whole and lays out
@@ -3786,9 +3598,7 @@ fn a_region_lays_out_its_rows_for_its_own_shape_and_limits_alone() {
 #[cfg(not(wz_on_use))]
 #[test]
 fn a_region_with_the_engines_places_holds_every_row_an_open_lays_out() {
-    use crate::arena::HeldPlaces;
-
-    let held = HeldPlaces::handle(core::alloc::Layout::from_size_align(40, 8).expect("a layout"));
+    let held = engine_places();
     let config = dialer_client(caps::MAX_STATIC_CONNECT);
     let region = SimEngine::open_region(dialer_rows(), held).expect("the engine's places lay out");
     let at_open =
@@ -3805,7 +3615,7 @@ fn a_region_with_the_engines_places_holds_every_row_an_open_lays_out() {
     .expect("the build lays a client out");
     assert!(
         region.reserved_bytes() > tables.reserved_bytes(),
-        "CONTROL: the places take bytes past the tables"
+        "CONTROL: the engine's places take bytes past the tables"
     );
     assert_eq!(*region.region().plan(), as_an_open_reads(at_open.clone()));
     assert_eq!(region.reserved_bytes(), at_open.reserved_bytes());
@@ -3821,9 +3631,9 @@ fn a_region_with_the_engines_places_holds_every_row_an_open_lays_out() {
 #[cfg(not(wz_on_use))]
 #[test]
 fn the_walk_of_a_config_lays_out_the_region_of_its_shape() {
-    use crate::arena::{admitted_faces, admitted_handshakes, ArenaRegion, HeldPlaces, PlanShape};
+    use crate::arena::{admitted_faces, admitted_handshakes, ArenaRegion, PlanShape};
 
-    let held = HeldPlaces::handle(core::alloc::Layout::from_size_align(40, 8).expect("a layout"));
+    let held = engine_places();
     let listener = |dials: usize, listen: &str| CoopConfig {
         endpoints: vec![String::from("tcp/127.0.0.1:7448"); dials],
         listen: vec![String::from(listen)],
@@ -3872,9 +3682,10 @@ fn the_walk_of_a_config_lays_out_the_region_of_its_shape() {
     }
 }
 
-/// A place of the ABI's that asks for more alignment than a span of the arena starts on refuses
-/// the region when it is laid out, as it refuses an open over a config, and leaves no region to
-/// open by. Turned red by a region laid out past the refusal of its places.
+/// A place of the lookup's sockets that asks for more alignment than a span of the arena starts on
+/// refuses the region when it is laid out, as it refuses an open over a config, and leaves no
+/// region to open by. Turned red by a region laid out past the refusal of its places.
+#[cfg(feature = "lookup-walk")]
 #[test]
 fn a_region_whose_places_the_arena_cannot_hold_is_refused() {
     use crate::arena::HeldPlaces;
@@ -3882,12 +3693,12 @@ fn a_region_whose_places_the_arena_cannot_hold_is_refused() {
 
     let over = core::alloc::Layout::from_size_align(8, ARENA_ALIGN * 2).expect("a layout");
     assert_eq!(
-        SimEngine::open_region(dialer_rows(), HeldPlaces::handle(over)).err(),
+        SimEngine::open_region(dialer_rows(), HeldPlaces::NONE.with_lookup(over)).err(),
         Some(ArenaRefused::TooLarge)
     );
     assert!(
         SimEngine::open_region(dialer_rows(), HeldPlaces::NONE).is_ok(),
-        "CONTROL: the region of no place of the ABI's lays out"
+        "CONTROL: the region of no place of the lookup's lays out"
     );
 }
 

@@ -118,17 +118,12 @@ pub(in crate::engine) fn lend_session<
     // A row for each set the plan counts, each face's place made at its first hold of a wait
     // (`LinkRooms::hold`).
     let room_places = RoomPlaces::counted(plan.peers().sets())?;
-    let handle_block = OwnHandle::taken(plan.handle_bytes())?;
-    let handle_place = handle_block.as_ref().map(OwnHandle::place);
-    // The ABI's value takes a place of its own, as the handle's does, held by the value until its
-    // drop has run.
-    let abi_value = AbiValue::owned(OwnHandle::taken(plan.abi_value_bytes())?);
     // The caches' table is laid out in no row: its chunks are taken at the caches' first use.
     #[cfg(feature = "advanced-cache")]
     let cache = SessionCacheTable::counted(plan.session().cache_bytes());
     // The lookup's sockets lie in a place of their own taken here.
     #[cfg(feature = "lookup-walk")]
-    let lookup = look_up(config, OwnHandle::taken(plan.lookup_bytes())?)?;
+    let lookup = look_up(config, crate::arena::OwnHandle::taken(plan.lookup_bytes())?)?;
     #[cfg(all(
         not(any(feature = "listen", feature = "group")),
         feature = "reassembly-router"
@@ -226,13 +221,6 @@ pub(in crate::engine) fn lend_session<
         addr_of_mut!((*core).gets).write(GetsStore::default());
         #[cfg(feature = "queryable")]
         addr_of_mut!((*core).plane).write(plane);
-        addr_of_mut!((*engine_at).handle_place).write(handle_place);
-        addr_of_mut!((*core).holds._handle).write(handle_block);
-        // The ABI's places are laid out in no row: each is an allocation of its own, taken as it
-        // is claimed or lent. Counted where the table lies, which the image's zero bytes hold
-        // naming no place (`EntityPlaces: ZeroEmpty`).
-        (*addr_of_mut!((*core).engine.places)).count_to(plan.places(), plan.entities());
-        addr_of_mut!((*engine_at).abi_value).write(abi_value);
         #[cfg(feature = "lookup-walk")]
         addr_of_mut!((*core).engine.lookup).write(lookup);
         // As the handed table's: a lock made where it stays around the ring.

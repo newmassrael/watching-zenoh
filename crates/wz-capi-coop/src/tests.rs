@@ -5083,240 +5083,6 @@ fn the_peers_are_read_one_at_a_time_and_handed_on_with_the_session_free() {
     );
 }
 
-/// An open asked for a place for the ABI's handle lends it from the session's arena, its last row:
-/// the place is aligned as a span starts, holds the layout, takes the arena a table of one cell
-/// more than the same open without it, and is the program's to write; a handle aligned past a span is refused.
-#[test]
-fn an_open_asked_for_a_handle_lends_its_place_from_the_sessions_arena() {
-    use crate::arena::{AllocatorMemory, ArenaPlan, ArenaRefused};
-    use crate::OpenKeyIds;
-    use core::alloc::Layout;
-    #[cfg(not(wz_on_use))]
-    use wz_session_core::bounded::Arena;
-    use wz_session_core::bounded::ARENA_ALIGN;
-    use wz_session_core::policy::SessionPolicy;
-
-    #[repr(C, align(8))]
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    struct Handle([u8; 40]);
-    let layout = Layout::new::<Handle>();
-    let router = Router::start(CatchAll::None);
-    let holding = Engine::open_made_in(
-        host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
-        host::Clock,
-        host::Entropy,
-        || config(&router),
-        SessionPolicy::defaults(),
-        OpenKeyIds::none(),
-        crate::arena::OpenStorage {
-            memory: &AllocatorMemory,
-            plan: crate::arena::PlanFrom::config(Box::leak(Box::new(
-                crate::arena::HeldPlaces::handle(layout),
-            ))),
-        },
-    )
-    .expect("the session opens");
-    let other = Router::start(CatchAll::None);
-    let without = open(&other);
-    // Where the tables take their memory on use the place is an allocation of its own, and the
-    // arena is the same with it or without it.
-    #[cfg(not(wz_on_use))]
-    let place_rows = Arena::byte_cells_bytes(layout.size(), 1);
-    #[cfg(wz_on_use)]
-    let place_rows = Some(0);
-    assert_eq!(
-        Some(holding.arena_bytes()),
-        place_rows.map(|rows| without.arena_bytes() + rows),
-        "the place is a table of one cell in the arena, or none of it on use"
-    );
-
-    let drive = Engine::into_drive(holding.clone());
-    let place = drive
-        .handle_place()
-        .expect("the open was asked for a place");
-    assert!(place.bytes() >= layout.size());
-    assert_eq!(place.as_ptr().as_ptr() as usize % ARENA_ALIGN, 0);
-    // Where the tables take their memory on use no arena is reserved, and the place is an
-    // allocation of its own.
-    #[cfg(not(wz_on_use))]
-    assert!(
-        holding.arena_holds(place.as_ptr().as_ptr()),
-        "the place lies in the arena"
-    );
-    // SAFETY: the place holds a `Handle`'s layout, nothing else uses it, and the engine stands.
-    unsafe {
-        place
-            .as_ptr()
-            .cast::<Handle>()
-            .as_ptr()
-            .write(Handle([7; 40]));
-        assert_eq!(
-            place.as_ptr().cast::<Handle>().as_ptr().read(),
-            Handle([7; 40])
-        );
-    }
-    drop(drive);
-    assert!(
-        Engine::into_drive(without.clone()).handle_place().is_none(),
-        "an open asked for none lends none"
-    );
-
-    let mut plan = ArenaPlan::of(&config(&router), &config(&router).limits).expect("a plan");
-    assert_eq!(
-        plan.holding(&crate::arena::HeldPlaces::handle(
-            Layout::from_size_align(32, 2 * ARENA_ALIGN).expect("a layout")
-        )),
-        Err(ArenaRefused::TooLarge),
-        "a handle aligned past a span has no place"
-    );
-}
-
-/// The kinds whose handles keep a place of their own are the advanced entities', so a build keeps
-/// places exactly where it builds those: the tests of places run in the `advanced` build. Turned
-/// red by a kind that keeps a place in a build without `advanced`, which those tests would leave
-/// untried, or by an advanced build that keeps none.
-#[test]
-fn a_build_keeps_places_exactly_where_it_builds_the_advanced_entities() {
-    use crate::arena::build_keeps;
-    use wz_capi_port::keeps_place;
-    use wz_session_core::session_tables::EntityKind;
-
-    let kept = EntityKind::ALL
-        .iter()
-        .any(|kind| keeps_place(*kind) && build_keeps(*kind));
-    assert_eq!(kept, cfg!(feature = "advanced"));
-}
-
-/// An open asked for places of an entity kind lends one for each row the session keeps of the kind,
-/// from its own arena: every one is lent once and the one past them is refused, a place given back
-/// is lent again, and another session's places are its own, so one session at its limit refuses
-/// nothing to the other. Turned red by places shared between sessions, or counted by anything but
-/// the session's own limit.
-// The advanced entities are the kinds whose handles keep a place beside their rows
-// (`a_build_keeps_places_exactly_where_it_builds_the_advanced_entities`).
-#[cfg(feature = "advanced")]
-#[test]
-fn an_open_lends_a_place_for_each_row_of_an_entity_kind_from_its_own_arena() {
-    use crate::arena::{AllocatorMemory, ArenaPlan, HeldPlaces};
-    use crate::OpenKeyIds;
-    use core::alloc::Layout;
-    use wz_session_core::bounded::ARENA_ALIGN;
-    use wz_session_core::policy::SessionPolicy;
-    use wz_session_core::session_tables::EntityKind;
-
-    let kind = EntityKind::ALL
-        .iter()
-        .copied()
-        .find(|kind| wz_capi_port::keeps_place(*kind) && crate::arena::build_keeps(*kind))
-        .expect("an advanced build keeps a place of some kind");
-    let layout = Layout::from_size_align(48, 8).expect("a layout");
-    let held = HeldPlaces::NONE.with_entity(kind, layout);
-    let open = |router: &Router| {
-        Engine::open_made_in(
-            host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
-            host::Clock,
-            host::Entropy,
-            || config(router),
-            SessionPolicy::defaults(),
-            OpenKeyIds::none(),
-            crate::arena::OpenStorage {
-                memory: &AllocatorMemory,
-                plan: crate::arena::PlanFrom::config(Box::leak(Box::new(held))),
-            },
-        )
-        .expect("the session opens")
-    };
-    let (router, other_router) = (Router::start(CatchAll::None), Router::start(CatchAll::None));
-    let (one, other) = (open(&router), open(&other_router));
-    let rows = ArenaPlan::of(&config(&router), &config(&router).limits)
-        .expect("a plan")
-        .entities()
-        .of_kind(kind);
-    assert!(rows > 0, "the session keeps rows of the kind");
-    assert_eq!(one.place_counts(kind), (0, rows));
-    assert_eq!(
-        one.place_counts(EntityKind::Subscriber),
-        (0, 0),
-        "a kind the open was asked for no place of has none"
-    );
-    assert_eq!(one.claim_place(EntityKind::Subscriber), None);
-
-    let mut lent: Vec<_> = (0..rows)
-        .map(|_| one.claim_place(kind).expect("a place for each row"))
-        .collect();
-    assert!(lent.iter().all(|place| {
-        place.kind() == kind && place.as_ptr().as_ptr() as usize % ARENA_ALIGN == 0
-    }));
-    assert_eq!(one.claim_place(kind), None, "none past them");
-    let theirs = other
-        .claim_place(kind)
-        .expect("the other session's places are its own");
-    assert_eq!(other.place_counts(kind), (1, rows));
-    let theirs = one
-        .give_back_place(theirs)
-        .expect_err("a session takes back no place another lent");
-    assert_eq!(other.place_counts(kind), (1, rows));
-
-    let first = lent.pop().expect("a lent place");
-    #[cfg(not(wz_on_use))]
-    let at = first.as_ptr();
-    assert_eq!(one.give_back_place(first), Ok(()));
-    let again = one
-        .claim_place(kind)
-        .expect("a place given back is lent again");
-    // The arena's table lends the place again; on use a place is an allocation of its own, which
-    // the allocator need not hand out at the same address.
-    #[cfg(not(wz_on_use))]
-    assert_eq!(again.as_ptr(), at);
-    lent.push(again);
-    for place in lent {
-        assert_eq!(one.give_back_place(place), Ok(()));
-    }
-    assert_eq!(other.give_back_place(theirs), Ok(()));
-    assert_eq!(one.place_counts(kind), (0, rows));
-    assert_eq!(other.place_counts(kind), (0, rows));
-}
-
-/// A place the ABI gives back on the thread that holds its session's lock (the last count of a
-/// get let go of by a drop made under the lock) would wait on itself: a debug build fails there at
-/// once, so no such path survives a test. Turned red by a hold of the lock the thread does not
-/// mark.
-#[cfg(all(debug_assertions, feature = "advanced"))]
-#[test]
-#[should_panic(expected = "taken again on the thread that holds it")]
-fn a_place_given_back_under_its_sessions_lock_fails_instead_of_waiting() {
-    use crate::arena::{AllocatorMemory, HeldPlaces, OpenStorage};
-    use crate::OpenKeyIds;
-    use core::alloc::Layout;
-    use wz_session_core::policy::SessionPolicy;
-    use wz_session_core::session_tables::EntityKind;
-
-    // The lock is the session's whatever the kind: any kind the build lays a place of its own for.
-    let kind = EntityKind::ALL
-        .iter()
-        .copied()
-        .find(|kind| wz_capi_port::keeps_place(*kind) && crate::arena::build_keeps(*kind))
-        .expect("an advanced build keeps a place of some kind");
-    let layout = Layout::from_size_align(48, 8).expect("a layout");
-    let held = HeldPlaces::NONE.with_entity(kind, layout);
-    let router = Router::start(CatchAll::None);
-    let engine = Engine::open_made_in(
-        host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
-        host::Clock,
-        host::Entropy,
-        || config(&router),
-        SessionPolicy::defaults(),
-        OpenKeyIds::none(),
-        OpenStorage {
-            memory: &AllocatorMemory,
-            plan: crate::arena::PlanFrom::config(Box::leak(Box::new(held))),
-        },
-    )
-    .expect("the session opens");
-    let place = engine.claim_place(kind).expect("a place of the kind");
-    let _ = engine.under_the_lock(|| engine.give_back_place(place));
-}
-
 /// The places of an ABI over the engine in these tests: a table of one place for the session and
 /// one of a place for each publisher the session keeps, lent at the open, or counted where the
 /// tables take their memory on use.
@@ -5464,6 +5230,103 @@ fn the_abis_places_reached_under_their_sessions_lock_fail_instead_of_waiting() {
     let router = Router::start(CatchAll::None);
     let engine = open_over::<PlacedCallbacks>(&router);
     engine.under_the_lock(|| engine.with_places((), |places, ()| places.counts));
+}
+
+/// What the drops of [`OrderedPlaces`] and of the watcher of the faces in
+/// `the_abis_places_drop_after_every_watcher_of_the_sessions_faces` wrote, in order.
+#[cfg(feature = "connectivity")]
+static PLACE_DROPS: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+
+/// A value that writes its name to [`PLACE_DROPS`] as it goes.
+#[cfg(feature = "connectivity")]
+struct WritesItsDrop(&'static str);
+
+#[cfg(feature = "connectivity")]
+impl Drop for WritesItsDrop {
+    fn drop(&mut self) {
+        PLACE_DROPS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(self.0);
+    }
+}
+
+/// The places of an ABI with no row, which write their drop to [`PLACE_DROPS`].
+#[cfg(feature = "connectivity")]
+struct OrderedPlaces(WritesItsDrop);
+
+#[cfg(feature = "connectivity")]
+impl wz_capi_port::AbiPlaces for OrderedPlaces {
+    const ROWS: &'static [wz_capi_port::PlaceRow] = &[];
+
+    fn lent_from(
+        _: &mut wz_session_core::bounded::TableLender<'_>,
+        _: &wz_capi_port::KindRows,
+    ) -> Self {
+        Self(WritesItsDrop("places"))
+    }
+
+    fn counted(_: &wz_capi_port::KindRows) -> Self {
+        Self(WritesItsDrop("places"))
+    }
+}
+
+/// The port's callbacks, with [`OrderedPlaces`] for the ABI's places.
+#[cfg(feature = "connectivity")]
+enum OrderedCallbacks {}
+
+#[cfg(feature = "connectivity")]
+impl wz_session_core::callbacks::AbiCallbacks for OrderedCallbacks {
+    type Sample = <wz_capi_port::PortCallbacks as wz_session_core::callbacks::AbiCallbacks>::Sample;
+    type Liveliness =
+        <wz_capi_port::PortCallbacks as wz_session_core::callbacks::AbiCallbacks>::Liveliness;
+    type Matching =
+        <wz_capi_port::PortCallbacks as wz_session_core::callbacks::AbiCallbacks>::Matching;
+    type Queryable =
+        <wz_capi_port::PortCallbacks as wz_session_core::callbacks::AbiCallbacks>::Queryable;
+    type Reply = <wz_capi_port::PortCallbacks as wz_session_core::callbacks::AbiCallbacks>::Reply;
+    type DeclWatch =
+        <wz_capi_port::PortCallbacks as wz_session_core::callbacks::AbiCallbacks>::DeclWatch;
+}
+
+#[cfg(feature = "connectivity")]
+impl wz_capi_port::EngineCallbacks for OrderedCallbacks {
+    type Places = OrderedPlaces;
+}
+
+/// The ABI's places go after every watcher of the session's faces, each copy of its sink let go
+/// of: a watcher may borrow what the places hold (an ABI's hub of its listeners), with nothing
+/// counted, so the places must outlive it. Turned red by the places dropped before the watchers,
+/// or twice.
+#[cfg(feature = "connectivity")]
+#[test]
+fn the_abis_places_drop_after_every_watcher_of_the_sessions_faces() {
+    use wz_session_core::face::{FaceEventKind, FaceRowSink, NumberedRow};
+
+    let router = Router::start(CatchAll::None);
+    let engine = open_over::<OrderedCallbacks>(&router);
+    let watcher = WritesItsDrop("watcher");
+    let watched = wz_capi_port::SessionApi::watch_face_rows(
+        &*engine,
+        FaceRowSink::of_arc(Arc::new(move |_: FaceEventKind, _: &NumberedRow| {
+            let _ = &watcher;
+        })),
+    );
+    assert!(watched.is_ok(), "the session watches its faces");
+    let drops = || {
+        PLACE_DROPS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    };
+    assert!(drops().is_empty(), "nothing goes while the session stands");
+
+    drop(engine);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while drops().len() < 2 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(drops(), ["watcher", "places"]);
 }
 
 /// A session of the `advanced-cache` build keeps a table of its own for its caches, laid by its open

@@ -130,7 +130,7 @@ pub use engine::{
     EngineHolder, FilterLinks, FilterWords, GetAsk, GetOf, IdentifiedLoan, KeyHolds, LoanOwner,
     RedeclareRefusal, Retraction, SessionApi, Tickers, TokenState,
 };
-pub use entity_place::{keeps_place, CacheChunks, EntityPlace, PlaceLender};
+pub use entity_place::CacheChunks;
 pub use link_facts::{LinkFacts, LinkRole, SessionLinkCounts};
 pub use peers::{
     each_group_member, each_known_node, each_peer, KnownNode, PeerIdentity, PeerLists,

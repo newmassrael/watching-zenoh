@@ -3678,8 +3678,8 @@ type PresetRegions = wz_capi_coop::arena::OpenRegions<
 >;
 
 /// The regions of the build's shapes over the links of `S`: after each one's tables, the places
-/// its engine keeps beside them and the places of this ABI's handle and objects
-/// (`crate::object_slot::held_places`), so an open by one lays out no row. A build whose config
+/// its engine keeps beside them (`crate::session_places::engine_places`) and this ABI's places, so
+/// an open by one lays out no row. A build whose config
 /// states no limit opens every session by them; one whose config may lays every session out from
 /// its config at the open (`preset_plan`), and its tests hold that walk to them.
 #[cfg(any(wz_preset_regions, test))]
@@ -3688,7 +3688,7 @@ const fn preset_over<S: wz_capi_coop::CoopLinks>() -> PresetRegions {
     Engine::open_regions_over::<S, PRESET_SHAPES>(
         limits,
         preset_layouts(&limits),
-        crate::object_slot::held_places(SessionPlace::LAYOUT),
+        crate::session_places::engine_places(),
     )
 }
 
@@ -3990,9 +3990,7 @@ const fn preset_plan(regions: &'static PresetRegions) -> wz_capi_coop::arena::Pl
 /// build would have laid out for it (`preset_region_tests`).
 #[cfg(not(wz_preset_regions))]
 const fn preset_plan() -> wz_capi_coop::arena::PlanFrom<OpenBy> {
-    wz_capi_coop::arena::PlanFrom::config(
-        const { &crate::object_slot::held_places(SessionPlace::LAYOUT) },
-    )
+    wz_capi_coop::arena::PlanFrom::config(const { &crate::session_places::engine_places() })
 }
 
 #[cfg(test)]
@@ -4014,7 +4012,7 @@ mod preset_open_tests {
         matches!(
             plan,
             PlanFrom::Config(held)
-                if *held == crate::object_slot::held_places(super::SessionPlace::LAYOUT)
+                if *held == crate::session_places::engine_places()
         )
     }
 
@@ -4435,7 +4433,7 @@ mod preset_region_tests {
             Engine::open_regions_over::<HostLinks, PRESET_SHAPES>(
                 limits,
                 preset_shapes(&limits, &opening_policy()),
-                crate::object_slot::held_places(SessionPlace::LAYOUT),
+                crate::session_places::engine_places(),
             )
         };
         let (at_build, one_fewer) = (regions(limits), regions(fewer));
@@ -5011,9 +5009,9 @@ unsafe fn open_on_coop(
         Ok(drive) => drive,
         Err(refused) => return coop_open_refusal(&refused),
     };
-    // The open was asked for the handle's place, so it lent one; an engine that lent none is
-    // answered as an arena with no room for it, the session closed as the drive drops.
-    let Some(place) = drive.handle_place() else {
+    // The session keeps a place for its handle among this ABI's places; a session that lends
+    // none is answered as memory with no room for it, the session closed as the drive drops.
+    let Some(place) = drive.with_places((), crate::session_places::PicoPlaces::claim_handle) else {
         return crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
     };
     let zid = drive.zid();
@@ -5051,15 +5049,13 @@ unsafe fn open_on_coop(
     let handle = handle.with_drive_thread(drive_thread);
     #[cfg(feature = "session-memory")]
     let handle = handle.with_memory(memory);
-    debug_assert!(place.bytes() >= SessionPlace::LAYOUT.size());
     let arena = engine_held(&handle).clone();
     *zs = z_owned_session_t {
-        // SAFETY: the arena lent the place for `SessionPlace::LAYOUT`, aligned as a span starts,
-        // to this handle alone, and it stands while the engine the tail beside it holds does; the
-        // tail is made there, beside the handle, and stays.
-        _val: SessionPlace::fill(place.as_ptr(), handle, |tail| {
-            SessionTail::write_at(tail, arena)
-        }) as *mut c_void,
+        // SAFETY: the session lent the place, of `SessionPlace::LAYOUT` and aligned as a span
+        // starts, once, to this handle alone, and it stands while the session's places do, so
+        // while the engine the tail beside it holds does; the tail is made there, and stays.
+        _val: SessionPlace::fill(place, handle, |tail| SessionTail::write_at(tail, arena))
+            as *mut c_void,
         _cnt: core::ptr::null_mut(),
     };
     // What `before` declares goes into the session before any link of it is opened; a refusal of

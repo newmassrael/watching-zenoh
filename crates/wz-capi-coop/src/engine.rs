@@ -51,20 +51,13 @@ use crate::arena::HandedTable;
 #[cfg(feature = "runtime-plan")]
 use crate::arena::OpenPlan;
 use crate::arena::{
-    ArenaMemory, ArenaPlan, ArenaRefused, ArenaRegion, DroppedOn, EntityPlace, EntityPlaces,
-    HandlePlace, HeldPlaces, OpenRegion, OpenRegions, OpenStorage, PlanFrom, PlanShape, RegionSet,
-    ShapeRegion, TransportTables,
+    ArenaMemory, ArenaPlan, ArenaRefused, ArenaRegion, DroppedOn, HeldPlaces, OpenRegion,
+    OpenRegions, OpenStorage, PlanFrom, PlanShape, RegionSet, ShapeRegion, TransportTables,
 };
-use wz_session_core::session_tables::EntityKind;
 // The arena an open reserves and the tables its lender lends the state: none where the tables
 // take their memory on use.
 #[cfg(not(wz_on_use))]
 use crate::arena::{SessionArena, SessionRows};
-// The places the arena lends the ABI: none where each is an allocation of its own.
-#[cfg(wz_on_use)]
-use crate::arena::OwnHandle;
-#[cfg(not(wz_on_use))]
-use crate::arena::{ClaimedPlaces, PlaceTables};
 use crate::form::{CoopForm, Latch};
 use crate::form::{LinkCount, LockForm, SessionLock, SharedCount, StateLock};
 use crate::image::{ImageState, Taken};
@@ -129,8 +122,8 @@ use wz_capi_port::{AbiPlaces, EngineCallbacks, PlaceRow, PortSample, MOST_PLACE_
 use wz_capi_port::{
     BatchStep, CalledFromReadTask, DeclareRefusal, Declared, EngineDeliveries, FanoutError,
     FilterId, FilterPlane, FilteredPut, FilteredWrite, HoldRefused, KeyAnchor, KeyHold, KeyView,
-    LinkKey, MatchId, PeerIdentity, PlaceLender, ReadTaskStartRefused, SessionApi, SessionClosed,
-    SessionDrive, StepRefused, TransmitHoldRefused, WireKey,
+    LinkKey, MatchId, PeerIdentity, ReadTaskStartRefused, SessionApi, SessionClosed, SessionDrive,
+    StepRefused, TransmitHoldRefused, WireKey,
 };
 use wz_capi_port::{HeldKey, KeyAsk, KeyNotHeld, SessionKeys};
 use wz_platform::os::{self, Mutex, MutexGuard};
@@ -2003,83 +1996,6 @@ impl OpenKeyIds {
     }
 }
 
-/// The ABI's one value the engine keeps for its life ([`wz_capi_port::SessionApi::keep_abi_value`]): the place
-/// the open's plan laid out for it, and the drop the ABI handed with it when it kept it, run once
-/// as the engine goes, after its fields before this one, the session's state among them, whose
-/// watchers of the faces may borrow the value. One holder and no count.
-struct AbiValue {
-    place: Option<HandlePlace>,
-    /// The allocation of the place where the tables take their memory on use, given back after the
-    /// value's drop has run.
-    #[cfg(wz_on_use)]
-    _block: Option<OwnHandle>,
-    /// The value's drop, once the ABI kept one.
-    drop: wz_platform::sync::Lock<Option<AbiValueDrop>>,
-}
-
-/// The drop of the value an ABI keeps in the engine's place for it ([`AbiValue`]).
-type AbiValueDrop = unsafe fn(NonNull<u8>);
-
-impl AbiValue {
-    /// The value's place in the session's arena, none kept yet.
-    #[cfg(not(wz_on_use))]
-    fn at(place: Option<HandlePlace>) -> Self {
-        Self {
-            place,
-            drop: wz_platform::sync::Lock::new(None),
-        }
-    }
-
-    /// The value's place in an allocation of its own, none kept yet.
-    #[cfg(wz_on_use)]
-    fn owned(block: Option<OwnHandle>) -> Self {
-        Self {
-            place: block.as_ref().map(OwnHandle::place),
-            _block: block,
-            drop: wz_platform::sync::Lock::new(None),
-        }
-    }
-
-    /// Keep a value of `layout` dropped by `drop`: its place, once, and none for a value the place
-    /// is too small or too little aligned for.
-    fn keep(
-        &self,
-        layout: core::alloc::Layout,
-        drop: unsafe fn(NonNull<u8>),
-    ) -> Option<NonNull<u8>> {
-        let place = self.place?;
-        if layout.size() > place.bytes() || layout.align() > wz_session_core::bounded::ARENA_ALIGN {
-            return None;
-        }
-        self.drop.with(|kept| {
-            if kept.is_some() {
-                return None;
-            }
-            *kept = Some(drop);
-            Some(place.as_ptr())
-        })
-    }
-
-    /// Where the value kept lies, none before it was kept.
-    fn kept(&self) -> Option<NonNull<u8>> {
-        let place = self.place?;
-        self.drop
-            .with(|kept| kept.is_some())
-            .then(|| place.as_ptr())
-    }
-}
-
-impl Drop for AbiValue {
-    fn drop(&mut self) {
-        let (Some(place), Some(drop)) = (self.place, self.drop.with(Option::take)) else {
-            return;
-        };
-        // SAFETY: the ABI wrote a value at the place when it kept it (`keep_abi_value`'s
-        // contract), and this drop is its one: nothing reaches the value once the engine goes.
-        unsafe { drop(place.as_ptr()) };
-    }
-}
-
 /// The zid the session opened with `config` announces: the configured one, or one drawn from
 /// `entropy`, or one derived from the node's own address the config states, the endpoints it
 /// listens on (`endpoints`) and `entropy`, as `policy` says. Out of line and generic over
@@ -2541,13 +2457,6 @@ pub struct Session<
     /// The bytes the open reserved for the session's arena ([`Self::arena_bytes`]).
     #[cfg(not(wz_on_use))]
     arena_bytes: usize,
-    /// The place the arena lent the ABI's handle of the session, when the open was asked for one
-    /// ([`CoopDrive::handle_place`]).
-    handle_place: Option<HandlePlace>,
-    /// The ABI's one value the engine keeps for its life ([`wz_capi_port::SessionApi::keep_abi_value`]),
-    /// after `core`, so its drop runs after the session's state, the watchers of its faces among
-    /// it, has gone.
-    abi_value: AbiValue,
     /// The table the session's advanced publishers' caches keep their samples in, under a lock of
     /// its own, which nothing that holds the session's lock takes ([`wz_capi_port::CacheChunks`]).
     #[cfg(feature = "advanced-cache")]
@@ -7261,10 +7170,6 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
     /// The periodic jobs the program started on the session ([`wz_capi_port::Tickers::start_ticker`]).
     #[cfg(feature = "ticker")]
     tickers: Tickers,
-    /// The places the ABI keeps its objects of the session's entities in, lent from the arena at
-    /// the open ([`HeldPlaces`]), or each taken of the allocator as it is claimed where the tables
-    /// take their memory on use, and to the ABI under this lock ([`PlaceLender::claim_place`]).
-    places: EntityPlaces,
     /// What the Routers of the faces past the dial role's stage their chains as: a face's read slot
     /// is made at its place's first face or its group's join (`direct`'s `make_face_row`), its
     /// Router over this, as the open made the dial role's. Where a link's fragments rejoin in the
@@ -7323,10 +7228,6 @@ struct StateHolds<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
     /// session's lock alone (`Session::with_places`). After every part of the session's state,
     /// whose watchers may borrow what the ABI keeps there, and before the arena they are lent from.
     places: Abi::Places,
-    /// The allocation of the place of the ABI's handle where the tables take their memory on use:
-    /// it stands while the engine does, as the arena's place does. Held for its drop alone.
-    #[cfg(wz_on_use)]
-    _handle: Option<OwnHandle>,
     /// The admission the session's links ask while their handshakes run, which each link's lease
     /// and the transport reach by handles that count nothing: after the transport, the state and
     /// the tasks, which hold every lease, and before the arena it lies in. Held for its owner's
@@ -9594,7 +9495,7 @@ pub(crate) struct OpenHolds<'h> {
     /// memory on use holds them in an allocation of their own, and its plan lays out no place.
     #[cfg(not(wz_on_use))]
     pub(crate) rooms: usize,
-    /// The ABI's places.
+    /// The places the engine lays out beside the session's tables: the lookup's sockets.
     pub(crate) held: &'h HeldPlaces,
     /// The rows of the tables of the ABI's own ([`AbiPlaces::ROWS`]), laid after its places.
     pub(crate) places: &'static [PlaceRow],
@@ -9687,10 +9588,10 @@ pub(crate) const fn lay_out_open<const ROWS: usize>(
     // own (`state_places::RoomsPlace`) and take no place of the arena.
     #[cfg(not(wz_on_use))]
     plan.lay_rooms(holds.rooms);
-    if let Err(refused) = plan.lay_held(holds.held) {
+    if let Err(refused) = plan.lay_places(holds.places) {
         return Err(refused);
     }
-    if let Err(refused) = plan.lay_places(holds.places) {
+    if let Err(refused) = plan.lay_held(holds.held) {
         return Err(refused);
     }
     #[cfg(feature = "lookup-walk")]
@@ -13881,11 +13782,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// ends what it began as a dropped session does (`end_links`): the ports it bound are let
     /// go of and a group it joined is told it leaves.
     ///
-    /// The arena also holds the places `storage.plan` names for the ABI, lent after every table
-    /// ([`ArenaPlan::holding`]): a place for the ABI's own handle of the session
-    /// ([`CoopDrive::handle_place`]) and places for its objects of the session's entities
-    /// ([`PlaceLender::claim_place`]). They are reserved with the session, and an open whose arena cannot
-    /// hold them opens nothing.
+    /// The arena also holds the tables the ABI keeps of its own (`EngineCallbacks::Places`), lent
+    /// after every table ([`ArenaPlan::holding_places`]) and reached through [`Self::with_places`]
+    /// alone. They are reserved with the session, and an open whose arena cannot hold them opens
+    /// nothing.
     pub fn open_made_in<S: RegionSet + ?Sized>(
         links: L,
         clock: C,
@@ -14737,7 +14637,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             group_places_made: _,
                         #[cfg(feature = "ticker")]
                             tickers: _,
-                        places: _,
                         face_chains: _,
                         #[cfg(feature = "gossip")]
                             gossip: _,
@@ -14767,8 +14666,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 holds:
                     StateHolds {
                         places: _,
-                        #[cfg(wz_on_use)]
-                            _handle: _,
                         #[cfg(feature = "link-admission")]
                             _admission: _,
                         _state: _,
@@ -15234,8 +15131,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     published: _,
                 #[cfg(not(wz_on_use))]
                     arena_bytes: _,
-                handle_place: _,
-                abi_value: _,
                 #[cfg(feature = "advanced-cache")]
                     cache: _,
                 #[cfg(feature = "advanced")]
@@ -15332,13 +15227,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(all(test, feature = "std", feature = "link-admission"))]
     pub(crate) fn link_admission(&self) -> PlacedRef<dyn LinkAdmission> {
         self.lock().0.engine.transport.admission
-    }
-
-    /// How many places of `kind` the ABI holds now, and how many the session's arena lends at
-    /// most. Compiled where its reader is: the places are the advanced entities'.
-    #[cfg(all(test, feature = "std", feature = "advanced"))]
-    pub(crate) fn place_counts(&self, kind: EntityKind) -> (usize, usize) {
-        self.lock().0.engine.places.counts(kind)
     }
 
     /// Note the site of each take of the session's lock from here (`on`), or no more, keeping
@@ -24093,31 +23981,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.live().is_some_and(|core| core.0.has_router_peer())
     }
 
-    /// The session's [`SessionApi::place_lender`].
-    pub fn place_lender(&self) -> Option<&dyn PlaceLender> {
-        Some(self)
-    }
-
-    /// The session's [`SessionApi::keep_abi_value`].
-    ///
-    /// # Safety
-    /// A place answered holds a valid value of `layout` before anything can let the engine go,
-    /// since the engine runs `drop` on it at its teardown; `drop` drops that value where it lies,
-    /// and nothing reaches the value once the engine went.
-    // The place the open's plan laid out for the value (`HeldPlaces::with_abi_value`), kept once.
-    pub unsafe fn keep_abi_value(
-        &self,
-        layout: core::alloc::Layout,
-        drop: unsafe fn(NonNull<u8>),
-    ) -> Option<NonNull<u8>> {
-        self.abi_value.keep(layout, drop)
-    }
-
-    /// The session's [`SessionApi::abi_value`].
-    pub fn abi_value(&self) -> Option<NonNull<u8>> {
-        self.abi_value.kept()
-    }
-
     /// The session's [`SessionApi::key_of_loan`].
     ///
     /// # Safety
@@ -25269,18 +25132,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         with(&mut held.0.holds.places, arg)
     }
 
-    /// Closed or not: a place is the session's memory and not its state, and the declaration the
-    /// place is taken for answers a closed session itself, as it would with a place to spare.
-    pub(crate) fn claim_place(&self, kind: EntityKind) -> Option<EntityPlace> {
-        self.lock().0.engine.places.claim(kind)
-    }
-
-    /// Closed or not: the arena the place lies in is the session's until the engine is let go,
-    /// which the ABI's object of the entity holds off.
-    pub(crate) fn give_back_place(&self, place: EntityPlace) -> Result<(), EntityPlace> {
-        self.lock().0.engine.places.give_back(place)
-    }
-
     /// Closed or not: the table is the session's memory and not its state, and stands until the
     /// engine is let go, which the caches that hold the engine hold off. A plan of no chunk lends a
     /// table of none.
@@ -25812,25 +25663,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         Session::has_router_peer(self)
     }
 
-    #[inline(always)]
-    fn place_lender(&self) -> Option<&dyn PlaceLender> {
-        Session::place_lender(self)
-    }
-
-    #[inline(always)]
-    unsafe fn keep_abi_value(
-        &self,
-        layout: core::alloc::Layout,
-        drop: unsafe fn(NonNull<u8>),
-    ) -> Option<NonNull<u8>> {
-        unsafe { Session::keep_abi_value(self, layout, drop) }
-    }
-
-    #[inline(always)]
-    fn abi_value(&self) -> Option<NonNull<u8>> {
-        Session::abi_value(self)
-    }
-
     #[cfg(feature = "node-clock")]
     #[inline(always)]
     fn node_timestamp(&self) -> Option<wz_session_core::sample::TimestampHint> {
@@ -26021,23 +25853,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(always)]
     fn key_arena(&self) -> Option<&dyn SessionKeys> {
         Session::key_arena(self)
-    }
-}
-
-/// The places the session's arena laid out at its open for the ABI's objects of its entities
-/// ([`HeldPlaces::with_entity`]), one for each row the session keeps of a kind, lent and given
-/// back under the session's lock, as every table of its arena is.
-impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks> PlaceLender
-    for Session<L, C, Abi>
-{
-    #[inline(always)]
-    fn claim_place(&self, kind: EntityKind) -> Option<EntityPlace> {
-        Session::claim_place(self, kind)
-    }
-
-    #[inline(always)]
-    fn give_back_place(&self, place: EntityPlace) -> Result<(), EntityPlace> {
-        Session::give_back_place(self, place)
     }
 }
 
@@ -26272,11 +26087,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// The session `engine` holds as the C handle's drive: one of the engine's holders, so the
     /// open makes nothing more for it.
     pub fn into_drive(engine: EngineHold<Self>) -> CoopDrive<L, C, Abi> {
-        let handle_place = engine.handle_place;
-        CoopDrive {
-            engine,
-            handle_place,
-        }
+        CoopDrive { engine }
     }
 }
 
@@ -26296,7 +26107,6 @@ pub struct CoopDrive<
     Abi: EngineCallbacks = wz_capi_port::PortCallbacks,
 > {
     engine: EngineHold<Session<L, C, Abi>>,
-    handle_place: Option<HandlePlace>,
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
@@ -26316,12 +26126,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// keeps the engine clones it where it keeps it, and one that only reaches it counts nothing.
     pub fn engine_hold(&self) -> &EngineHold<Session<L, C, Abi>> {
         &self.engine
-    }
-
-    /// The place the session's arena lent the ABI's handle (`open_made_in`'s `handle`), `None`
-    /// for a session opened without one. It stands while the engine does.
-    pub fn handle_place(&self) -> Option<HandlePlace> {
-        self.handle_place
     }
 
     /// The session's own zid, zero-padded to 16 bytes ([`wz_capi_port::SessionApi::zid`]).

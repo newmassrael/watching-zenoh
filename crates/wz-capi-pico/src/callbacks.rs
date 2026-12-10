@@ -61,10 +61,8 @@ impl AbiCallbacks for PicoCallbacks {
     type DeclWatch = core::convert::Infallible;
 }
 
-// The places this ABI keeps in a session's region are those its open names
-// (`object_slot::held_places`), laid out with the engine's own places.
 impl wz_capi_port::EngineCallbacks for PicoCallbacks {
-    type Places = wz_capi_port::NoPlaces;
+    type Places = crate::session_places::PicoPlaces;
 }
 
 /// A subscriber's callback as the engine's row holds it. A C program's closure is the one form of
