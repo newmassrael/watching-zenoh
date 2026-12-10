@@ -111,7 +111,11 @@ wz-host-sync = { path = "../wz-host-sync" }
 # unwind: its own global allocator over the host's heap, its own panic handler and personality
 # routine, and on an MSVC target the C runtime it links in Visual Studio's place, which that crate
 # loads (`src/lib.rs`). The core has the same from the same crate, in its own library: the two
-# share no allocator static and no handler (docs/capi-pico-additional-library.md).
+# share no allocator static and no handler (docs/capi-pico-additional-library.md). Named for the
+# build that does not unwind alone, which `src/lib.rs` expands its macro in: a build that unwinds
+# links `std`'s. cargo reads the strategy from the target's flags, which `.cargo/capi-nostd.toml`
+# sets beside its profile.
+[target.'cfg(panic = "abort")'.dependencies]
 wz-cdylib-runtime = { path = "../wz-cdylib-runtime" }
 
 [lints]
