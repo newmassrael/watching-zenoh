@@ -345,6 +345,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/joins_host.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/key_set.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/lease_turn.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/let_go.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/link_accessors.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/link_accessors_host.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/link_facts.rs` | excluded: test | Test-only file by its name. |

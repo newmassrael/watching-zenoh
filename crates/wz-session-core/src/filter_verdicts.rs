@@ -7,9 +7,13 @@
 //! `return ctx->state == WRITE_FILTER_ACTIVE;`).
 //!
 //! A word a row ([`FilterVerdicts`]), written only under the session's lock by the one walk over
-//! the filters' table ([`FilterVerdicts::publish`]), which the session runs before it lets the
+//! the filters' rows ([`FilterVerdicts::publish`]), which the session runs before it lets the
 //! lock go whenever what a verdict is read off moved: the peers' declarations, the session's own
-//! entities, the filters themselves. Beside the verdict the word keeps what makes a plain put of
+//! entities, the filters themselves. A walk costs the rows that stand, not the table's bound: it
+//! clears only the places the walk before it wrote that no row stands at now (`Places`), as
+//! zenoh-pico's walk of its filters costs the filters it holds
+//! (`vendor/zenoh-pico/src/net/filtering.c` @
+//! `for (_z_write_filter_registration_t *registration = session->_write_filters; registration != NULL;`). Beside the verdict the word keeps what makes a plain put of
 //! the row not plain on this session, so a put reads its whole way in the one word, before it
 //! takes anything ([`FilterVerdicts::way`]).
 //! Each word names the generation of the row it was written for, so a word read through a handle
@@ -90,48 +94,104 @@ fn generation_of(filter: WriteFilterHandle) -> u32 {
     filter.to_bits().get() & GENERATION
 }
 
-/// The word of each row of `rows`, the table's rows in slot order, at its place, `write`
-/// making it of the row's handle and the row, and `0` at each place that holds none: one walk,
-/// each word stored with release, so a reader that reads a word with acquire reads what was
-/// written before it.
-// One pass over the places and one store a place, whose word is the row's where the next row
-// stands there and `0` where none does: the rows come in slot order, so the next of them is the
-// only one that can stand at the place the pass is at. The walk is what every hold that moved a
-// verdict's inputs runs, so it carries one store and one loop, not one for each kind of place.
+/// The words of a set of the filters' places, a bit a place.
+const PLACE_WORDS: usize = FILTER_ROWS.div_ceil(32);
+
+/// The word of place `at` in a set of places, and its bit there.
+fn place_bit(at: usize) -> (usize, u32) {
+    (at.wrapping_shr(5), 1u32.wrapping_shl((at & 31) as u32))
+}
+
+/// A set of the filters' places, a bit a place. As the places a walk left a word other than `0`
+/// at ([`publish_rows`]), the ones the next walk clears where no row stands any more: every other
+/// place holds `0`, as it did when the words were made, so a walk writes the rows that stand and
+/// these alone. As the places whose prepared put was made or is kept (`PreparedPuts`), the slots a
+/// read may read and the ones a forget clears.
+// Written by the session lock's holder alone; atomic so that a set a put reads with nothing taken
+// is read whole, and so that the words beside it stay `Sync`.
+struct Places([AtomicU32; PLACE_WORDS]);
+
+impl Places {
+    /// No place.
+    const fn new() -> Self {
+        Self([const { AtomicU32::new(0) }; PLACE_WORDS])
+    }
+}
+
+#[cfg(all(feature = "alloc", feature = "codec-push"))]
+impl Places {
+    /// Whether place `at` is in the set, its word read with `order`.
+    fn contains(&self, at: usize, order: Ordering) -> bool {
+        let (word, bit) = place_bit(at);
+        self.0
+            .get(word)
+            .is_some_and(|word| word.load(order) & bit != 0)
+    }
+
+    /// Put place `at` in the set or take it out, as `member` says, its word stored with `order`.
+    /// By the set's one writer.
+    fn set(&self, at: usize, member: bool, order: Ordering) {
+        let (word, bit) = place_bit(at);
+        if let Some(word) = self.0.get(word) {
+            let was = word.load(Ordering::Relaxed);
+            word.store(if member { was | bit } else { was & !bit }, order);
+        }
+    }
+
+    /// Each place in the set, in order, the set left empty. By the set's one writer.
+    fn drain(&self, mut each: impl FnMut(usize)) {
+        let mut base = 0usize;
+        for word in &self.0 {
+            let mut left = word.load(Ordering::Relaxed);
+            if left != 0 {
+                word.store(0, Ordering::Relaxed);
+            }
+            while left != 0 {
+                each(base.wrapping_add(left.trailing_zeros() as usize));
+                // The lowest bit set, cleared.
+                left &= left.wrapping_sub(1);
+            }
+            base = base.wrapping_add(32);
+        }
+    }
+}
+
+/// The word of each row of `rows` at its place, `write` making it of the row's handle and the
+/// row, and `0` at each place that holds none: each word stored with release, so a reader that
+/// reads a word with acquire reads what was written before it. The places are those of the rows
+/// that stand and those `written` names, which it is left naming the places written now.
 fn publish_rows<'r, Key: KeyBacking + 'r>(
     words: &[AtomicU32; FILTER_ROWS],
+    written: &Places,
     rows: impl IntoIterator<Item = FilterRow<'r, Key>>,
     mut write: impl FnMut(WriteFilterHandle, &WriteFilterRow<Key>) -> u32,
 ) {
-    lay_words(
-        words,
-        rows,
-        |(filter, _)| filter.place(),
-        |(filter, row)| write(filter, row),
-    );
-}
-
-/// [`publish_rows`] over any rows, each at the place `place` reads of it.
-// The row the pass waits for is an `Option` of the walk's own, which only the walk fills: a
-// look-ahead adaptor's `next_if` asserts its slot is empty after the rows' iterator ran, which the
-// compiler cannot prove, and the assertion's panic stayed in every hold's release.
-fn lay_words<R>(
-    words: &[AtomicU32; FILTER_ROWS],
-    rows: impl IntoIterator<Item = R>,
-    place: impl Fn(&R) -> usize,
-    mut write: impl FnMut(R) -> u32,
-) {
-    let mut rows = rows.into_iter();
-    let mut next = rows.next();
-    for (at, word) in words.iter().enumerate() {
-        let value = match next.take_if(|row| place(row) == at) {
-            Some(row) => {
-                next = rows.next();
-                write(row)
-            }
-            None => 0,
+    let mut now = [0u32; PLACE_WORDS];
+    for (filter, row) in rows {
+        let at = filter.place();
+        let (bits, bit) = place_bit(at);
+        let (Some(word), Some(bits)) = (words.get(at), now.get_mut(bits)) else {
+            continue;
         };
+        let value = write(filter, row);
         word.store(value, Ordering::Release);
+        if value != 0 {
+            *bits |= bit;
+        }
+    }
+    let mut base = 0usize;
+    for (was, now) in written.0.iter().zip(now) {
+        let mut gone = was.load(Ordering::Relaxed) & !now;
+        was.store(now, Ordering::Relaxed);
+        while gone != 0 {
+            let at = base.wrapping_add(gone.trailing_zeros() as usize);
+            // The lowest bit set, cleared.
+            gone &= gone.wrapping_sub(1);
+            if let Some(word) = words.get(at) {
+                word.store(0, Ordering::Release);
+            }
+        }
+        base = base.wrapping_add(32);
     }
 }
 
@@ -145,6 +205,7 @@ fn word_of(words: &[AtomicU32; FILTER_ROWS], filter: WriteFilterHandle, kept: u3
 /// module.
 pub struct FilterVerdicts {
     words: [AtomicU32; FILTER_ROWS],
+    written: Places,
 }
 
 impl Default for FilterVerdicts {
@@ -158,6 +219,7 @@ impl FilterVerdicts {
     pub const fn new() -> Self {
         Self {
             words: [const { AtomicU32::new(0) }; FILTER_ROWS],
+            written: Places::new(),
         }
     }
 
@@ -171,7 +233,7 @@ impl FilterVerdicts {
         rows: impl IntoIterator<Item = FilterRow<'r, Key>>,
         mut read: impl FnMut(&WriteFilterRow<Key>) -> RowVerdict,
     ) {
-        publish_rows(&self.words, rows, |filter, row| {
+        publish_rows(&self.words, &self.written, rows, |filter, row| {
             let verdict = read(row);
             let mut word = generation_of(filter) | PUBLISHED | way_bits(row);
             if verdict.holds_back {
@@ -300,6 +362,7 @@ mod ways {
     /// the session held is handed to the session's next holder by.
     pub struct FilterWays {
         words: [AtomicU32; FILTER_ROWS],
+        written: Places,
     }
 
     impl Default for FilterWays {
@@ -313,6 +376,7 @@ mod ways {
         pub const fn new() -> Self {
             Self {
                 words: [const { AtomicU32::new(0) }; FILTER_ROWS],
+                written: Places::new(),
             }
         }
 
@@ -322,7 +386,7 @@ mod ways {
             &self,
             rows: impl IntoIterator<Item = FilterRow<'r, Key>>,
         ) {
-            publish_rows(&self.words, rows, |filter, row| {
+            publish_rows(&self.words, &self.written, rows, |filter, row| {
                 row.plain()
                     .and_then(|way| way_word(&way.params))
                     .map_or(0, |word| generation_of(filter) | word)
@@ -383,6 +447,9 @@ pub use prepared::{PreparedGroupPut, PreparedPut, PreparedPuts};
 
 #[cfg(all(feature = "alloc", feature = "codec-push"))]
 mod prepared {
+    use core::cell::UnsafeCell;
+    use core::mem::MaybeUninit;
+    use core::ptr::{addr_of_mut, NonNull};
     use core::sync::atomic::{fence, AtomicPtr, AtomicUsize};
 
     use super::ways::{way_of, way_word};
@@ -500,9 +567,24 @@ mod prepared {
     /// plan standing ([`Self::keep`]) and read by the puts after it with nothing of the session
     /// taken ([`Self::read`]), until a hold that writes the verdicts forgets every one
     /// ([`Self::forget_all`]).
+    ///
+    /// A slot is made the first time a put is kept in it, not with the puts: a session's open
+    /// makes the two sets of places alone, a few words, where the slots are a session's whole
+    /// table of rows.
     pub struct PreparedPuts<const WORDS: usize> {
-        slots: [Slot<WORDS>; FILTER_ROWS],
+        /// The places whose slot was made: a read reads a slot only where its place is here, read
+        /// with acquire, after the slot was written whole.
+        made: Places,
+        /// The places whose slot keeps a put: the slots a forget clears, and those alone.
+        kept: Places,
+        slots: [UnsafeCell<MaybeUninit<Slot<WORDS>>>; FILTER_ROWS],
     }
+
+    // SAFETY: a slot's cell is written as a whole once, by the session lock's holder, the one
+    // writer, before its place is put in `made` with release (`PreparedPuts::make`); every read
+    // of it follows an acquire read of that place (`PreparedPuts::made`), and every later write
+    // of it is made through its atomics. So no slot is read while it is written but through them.
+    unsafe impl<const WORDS: usize> Sync for PreparedPuts<WORDS> {}
 
     impl<const WORDS: usize> Default for PreparedPuts<WORDS> {
         fn default() -> Self {
@@ -514,8 +596,49 @@ mod prepared {
         /// No put kept.
         pub const fn new() -> Self {
             Self {
-                slots: [const { Slot::new() }; FILTER_ROWS],
+                made: Places::new(),
+                kept: Places::new(),
+                slots: [const { UnsafeCell::new(MaybeUninit::uninit()) }; FILTER_ROWS],
             }
+        }
+
+        /// Make the puts at `at`, none kept: its sets of places, and no slot, whatever the
+        /// memory held, so a session made where another was reads none of that one's puts.
+        ///
+        /// # Safety
+        /// `at` is valid for writes of a `Self` and aligned for it, and nothing reads the puts
+        /// there while they are made.
+        pub unsafe fn init_at(at: NonNull<Self>) {
+            // SAFETY: the caller's contract; the slots are left as they lie, which their type
+            // allows.
+            unsafe {
+                addr_of_mut!((*at.as_ptr()).made).write(Places::new());
+                addr_of_mut!((*at.as_ptr()).kept).write(Places::new());
+            }
+        }
+
+        /// The slot at place `at`, where one was made.
+        fn made(&self, at: usize) -> Option<&Slot<WORDS>> {
+            let cell = self.slots.get(at)?;
+            if !self.made.contains(at, Ordering::Acquire) {
+                return None;
+            }
+            // SAFETY: the place is in `made`, read with acquire, so the slot was written whole
+            // before it (`Self::make`) and is written since through its atomics alone.
+            Some(unsafe { (*cell.get()).assume_init_ref() })
+        }
+
+        /// The slot at place `at`, made first where none was. By the lock's holder.
+        fn make(&self, at: usize) -> Option<&Slot<WORDS>> {
+            let cell = self.slots.get(at)?;
+            if !self.made.contains(at, Ordering::Relaxed) {
+                // SAFETY: no read reads the slot until its place is in `made` (`Self::made`), and
+                // the lock's holder, the one writer, holds no reference to it: it was never made.
+                unsafe { cell.get().write(MaybeUninit::new(Slot::new())) };
+                self.made.set(at, true, Ordering::Release);
+            }
+            // SAFETY: made above or before, as `Self::made` reads it.
+            Some(unsafe { (*cell.get()).assume_init_ref() })
         }
 
         /// Keep the put of write filter `filter`'s plan: on `key`, the text of the filter's key
@@ -530,10 +653,12 @@ mod prepared {
             params: PlainPutParams,
             reached: &FaceSlots<WORDS>,
         ) {
-            let Some(slot) = self.slots.get(filter.place()) else {
+            let place = filter.place();
+            let Some(slot) = self.make(place) else {
                 return;
             };
             let way = way_word(&params);
+            self.kept.set(place, way.is_some(), Ordering::Relaxed);
             slot.write(|slot| {
                 let Some(way) = way else {
                     slot.filter.store(0, Ordering::Relaxed);
@@ -573,10 +698,12 @@ mod prepared {
             mapping_id: crate::wire_id::ExprId,
             params: PlainPutParams,
         ) {
-            let Some(slot) = self.slots.get(filter.place()) else {
+            let place = filter.place();
+            let Some(slot) = self.make(place) else {
                 return;
             };
             let way = way_word(&params);
+            self.kept.set(place, way.is_some(), Ordering::Relaxed);
             slot.write(|slot| {
                 let Some(way) = way else {
                     slot.filter.store(0, Ordering::Relaxed);
@@ -594,13 +721,15 @@ mod prepared {
         /// Forget every put kept: what a plan stands on, a row's way or its node, or a verdict
         /// moved. Under the session's lock, before it is let go of, so a put that finds the
         /// session held by a later holder reads none of what this hold moved.
+        ///
+        /// The slots that keep a put alone are walked (`kept`), so a forget costs the puts kept,
+        /// as the verdicts' walk costs the rows that stand, and not the table's bound.
         pub fn forget_all(&self) {
-            for slot in &self.slots {
-                // The lock's holder is the one writer, and reads its own last write.
-                if slot.filter.load(Ordering::Relaxed) != 0 {
+            self.kept.drain(|at| {
+                if let Some(slot) = self.made(at) {
                     slot.write(|slot| slot.filter.store(0, Ordering::Relaxed));
                 }
-            }
+            });
         }
 
         /// The put kept for the row `filter` names, read with nothing of the session taken:
@@ -612,7 +741,7 @@ mod prepared {
         /// session's key arena, unmoved while the row stands. A put of the row's own entity holds
         /// this, as the entity's owner, the one that lets the row go, cannot while its put runs.
         pub unsafe fn read<'k>(&self, filter: WriteFilterHandle) -> Option<PreparedPut<'k, WORDS>> {
-            let slot = self.slots.get(filter.place())?;
+            let slot = self.made(filter.place())?;
             let seq = slot.seq.load(Ordering::Acquire);
             if seq & 1 != 0 {
                 return None;
@@ -666,7 +795,7 @@ mod prepared {
             &self,
             filter: WriteFilterHandle,
         ) -> Option<PreparedGroupPut<'k>> {
-            let slot = self.slots.get(filter.place())?;
+            let slot = self.made(filter.place())?;
             let seq = slot.seq.load(Ordering::Acquire);
             if seq & 1 != 0 {
                 return None;
@@ -900,6 +1029,87 @@ mod prepared {
                 groups(row).is_none(),
                 "a way the word cannot hold is no put"
             );
+        }
+
+        /// Puts made again where they lay read none of what was kept there, though the slot's
+        /// words still name the row; a put kept after it is read through its own row's handle
+        /// alone, a handle of the row let go of reading none. Turned red by a read that does not
+        /// ask whether its slot was made (`PreparedPuts::made`), or puts made again with the
+        /// places their slots were made at (`PreparedPuts::init_at`).
+        #[test]
+        fn puts_made_again_where_they_lay_read_none_of_what_was_kept() {
+            let mut lay = MaybeUninit::<PreparedPuts<WORDS>>::uninit();
+            let at = NonNull::new(lay.as_mut_ptr()).expect("a place");
+            let key = "demo/made-again";
+            let (row, later) = (handle(3), handle(4));
+            // SAFETY: `at` is a place of a `PreparedPuts`, which nothing reads while it is made.
+            unsafe { PreparedPuts::init_at(at) };
+            {
+                // SAFETY: made just above, and not made again while this lives.
+                let puts = unsafe { at.as_ref() };
+                puts.keep(row, key, head(7), params(None), &reached(1, &[0]));
+                // SAFETY: `key` outlives every read.
+                assert!(unsafe { puts.read(row) }.is_some(), "CONTROL: kept");
+            }
+            // SAFETY: as above; no reference to the puts lives across it.
+            unsafe { PreparedPuts::init_at(at) };
+            // SAFETY: made just above.
+            let puts = unsafe { at.as_ref() };
+            // SAFETY: `key` outlives every read.
+            let read = |filter| unsafe { puts.read(filter) };
+            // SAFETY: as above.
+            let groups = |filter| unsafe { puts.read_group(filter) };
+            assert!(read(row).is_none(), "the earlier puts' put is not read");
+            assert!(groups(row).is_none(), "nor as a put of the groups");
+            puts.keep(later, key, head(9), params(None), &reached(2, &[1]));
+            assert_eq!(read(later).map(|put| put.head()), Some(head(9)));
+            assert!(read(row).is_none(), "the row let go of reads none");
+        }
+
+        /// A forget clears the slots that keep a put and touches no other: a slot never made is
+        /// left as its bytes lay, and the slot forgotten reads none and is no longer kept. Turned
+        /// red by a forget that walks the table's bound (`PreparedPuts::forget_all` over every
+        /// slot), which writes the words of a slot never made.
+        #[test]
+        fn a_forget_clears_the_kept_slots_and_touches_no_other() {
+            let mut lay = MaybeUninit::<PreparedPuts<WORDS>>::uninit();
+            // SAFETY: the bytes of the place, written whole, as a slot never made is to be left.
+            unsafe {
+                lay.as_mut_ptr()
+                    .cast::<u8>()
+                    .write_bytes(0xA5, core::mem::size_of::<PreparedPuts<WORDS>>());
+            }
+            let at = NonNull::new(lay.as_mut_ptr()).expect("a place");
+            // SAFETY: `at` is a place of a `PreparedPuts`, which nothing reads while it is made.
+            unsafe { PreparedPuts::init_at(at) };
+            // SAFETY: made just above.
+            let puts = unsafe { at.as_ref() };
+            let row = handle(3);
+            let place = row.place();
+            puts.keep(row, "demo/forget", head(7), params(None), &reached(1, &[0]));
+            assert!(
+                puts.kept.contains(place, Ordering::Relaxed),
+                "CONTROL: kept"
+            );
+            puts.forget_all();
+            // SAFETY: the key is a literal.
+            assert!(unsafe { puts.read(row) }.is_none(), "forgotten");
+            assert!(!puts.kept.contains(place, Ordering::Relaxed), "none kept");
+            for other in (0..3).filter(|at| *at != place) {
+                let cell = puts.slots.get(other).expect("a place of the table");
+                // SAFETY: the slot's bytes were written above and never made since, so nothing
+                // writes them while they are read.
+                let bytes = unsafe {
+                    core::slice::from_raw_parts(
+                        cell.get().cast::<u8>(),
+                        core::mem::size_of::<Slot<WORDS>>(),
+                    )
+                };
+                assert!(
+                    bytes.iter().all(|byte| *byte == 0xA5),
+                    "slot {other} untouched"
+                );
+            }
         }
 
         /// A reader on another thread that reads a row's put while the lock's holder keeps two
