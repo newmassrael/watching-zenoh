@@ -82,7 +82,7 @@ use wz_session_core::row_callback::ListenerKind;
 #[cfg(feature = "group")]
 use wz_session_core::wireexpr_resolve::KeyexprBuf;
 // The trait of the one send that reads it, the initial interest's Final.
-#[cfg(wz_send_lock)]
+#[cfg(not(wz_plans))]
 use wz_session_control::owed::{write_owed, WriteEnd, Wrote};
 #[cfg(wz_plans)]
 use wz_session_control::Texts;
@@ -92,7 +92,7 @@ use wz_session_core::named_key::KeyShape;
 #[cfg(wz_initial_final)]
 use wz_session_core::response_sink::DeclareReplySink;
 use wz_session_core::session_actions::DeclaredKind;
-#[cfg(wz_send_lock)]
+#[cfg(not(wz_plans))]
 use wz_session_core::session_tables::told::Owed;
 use wz_session_core::session_tables::{DeclaredRow, DeclaredTable};
 use wz_session_core::slot_map::Handle;
@@ -188,14 +188,14 @@ pub(super) enum TurnEnd {
 }
 
 /// How [`Replays::tell_owed`] sends one change to the face's link, as [`Legs::tell`] answers.
-#[cfg(wz_send_lock)]
+#[cfg(not(wz_plans))]
 pub(super) type OwedTell<'t, C, L, Abi> = dyn FnMut(&super::FaceLink<'_, C, L, Abi>, Option<DeclaredRow>, &Delta<'_>) -> Option<bool>
     + 't;
 
 /// What a write of what a face is owed came to ([`Replays::tell_owed`]): what it left of the link,
 /// and whether a link refused the declaration the operation fails whole
 /// (`Legs::fails_whole_at_write`).
-#[cfg(wz_send_lock)]
+#[cfg(not(wz_plans))]
 #[derive(Clone, Copy)]
 pub(super) struct OwedTurn {
     pub(super) end: TurnEnd,
@@ -353,7 +353,7 @@ impl Replay {
     }
 
     /// Whether the link is owed the end of its transfer (`Self::take_end`) still.
-    #[cfg(wz_send_lock)]
+    #[cfg(not(wz_plans))]
     fn owes_end(&self) -> bool {
         #[cfg(wz_initial_final)]
         {
@@ -367,13 +367,13 @@ impl Replay {
 
     /// Whether the link is owed a turn of its transfer still: a replay under way, or, in a build
     /// that reaches no pace, the one lap its link came up with.
-    #[cfg(wz_send_lock)]
+    #[cfg(not(wz_plans))]
     fn owes_turn(&self) -> bool {
         !self.finished() || (!ReplayPacing::REACHABLE && self.lap_owed)
     }
 
     /// The end taken ([`Self::take_end`]) was not sent: it is owed again.
-    #[cfg(wz_send_lock)]
+    #[cfg(not(wz_plans))]
     fn owe_end_again(&mut self) {
         #[cfg(wz_initial_final)]
         {
@@ -931,7 +931,7 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
     /// excludes the face where a refusal excludes, ends a paced turn as a refused turn does, and
     /// is the face's miss otherwise, unless it is of `whole`, the declaration the operation fails
     /// whole, which the operation takes back.
-    #[cfg(wz_send_lock)]
+    #[cfg(not(wz_plans))]
     fn tell_owed(
         &mut self,
         at: usize,
@@ -942,18 +942,18 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
 
     /// [`Self::tell_owed`] of every face, through `legs`, the links a replay gave up on ended:
     /// whether a link refused the declaration the operation fails whole.
-    #[cfg(wz_send_lock)]
+    #[cfg(not(wz_plans))]
     fn tell_owed_faces(&mut self, legs: &mut Legs<'_, C, L, Abi>, now_ms: u64) -> bool;
 
     /// The faces that are up, whose replay is done, and that are owed something still: what the
     /// session's reader writes once their links have room.
-    #[cfg(wz_send_lock)]
+    #[cfg(not(wz_plans))]
     fn owing_faces(&mut self) -> super::ToldFaces;
 
     /// The faces, `only` the one at that place where it names one, that are up, take changes and
     /// are owed something of the declarations: a turn of a replay under way, a change, or the end
     /// of their transfer. Read with no reach of a face to change it.
-    #[cfg(wz_send_lock)]
+    #[cfg(not(wz_plans))]
     fn owing_faces_among(&self, only: Option<usize>) -> super::ToldFaces;
 }
 
@@ -1410,7 +1410,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return TurnEnd::Kept;
         }
         // Where the tables keep what each face was told, a turn writes what the face is owed.
-        #[cfg(wz_send_lock)]
+        #[cfg(not(wz_plans))]
         {
             if legs.lends_no_link() {
                 return TurnEnd::Kept;
@@ -1423,7 +1423,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             );
             turn.end
         }
-        #[cfg(not(wz_send_lock))]
+        #[cfg(wz_plans)]
         {
             let pacing = self.replay_pacing;
             let tables = super::tables(&self.app);
@@ -1475,7 +1475,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     // Out of line: the one body of every write of what a face is owed, an operation's, a turn's
     // and the reader's alike.
-    #[cfg(wz_send_lock)]
+    #[cfg(not(wz_plans))]
     #[inline(never)]
     fn tell_owed(
         &mut self,
@@ -1622,7 +1622,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         out
     }
 
-    #[cfg(wz_send_lock)]
+    #[cfg(not(wz_plans))]
     fn tell_owed_faces(&mut self, legs: &mut Legs<'_, C, L, Abi>, now_ms: u64) -> bool {
         if legs.lends_no_link() {
             return false;
@@ -1644,7 +1644,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         refused
     }
 
-    #[cfg(wz_send_lock)]
+    #[cfg(not(wz_plans))]
     fn owing_faces_among(&self, only: Option<usize>) -> super::ToldFaces {
         let tables = super::tables(&self.app);
         let mut owing = super::ToldFaces::NONE;
@@ -1664,7 +1664,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         owing
     }
 
-    #[cfg(wz_send_lock)]
+    #[cfg(not(wz_plans))]
     fn owing_faces(&mut self) -> super::ToldFaces {
         let mut owing = self.owing_faces_among(None);
         for at in owing.places() {
@@ -1772,7 +1772,7 @@ fn held_place_of<Abi: EngineCallbacks>(
 
 /// The tables of declarations read in [`ORDER`] at rising places, each table found once as the
 /// places pass into it: the scan of a transfer.
-#[cfg(any(not(wz_send_lock), feature = "interest-answer", feature = "group"))]
+#[cfg(any(wz_plans, feature = "interest-answer", feature = "group"))]
 struct Scan<'t, Abi: EngineCallbacks> {
     tables: &'t super::CoopTables<Abi>,
     /// The tables after the current one.
@@ -1783,7 +1783,7 @@ struct Scan<'t, Abi: EngineCallbacks> {
     first: usize,
 }
 
-#[cfg(any(not(wz_send_lock), feature = "interest-answer", feature = "group"))]
+#[cfg(any(wz_plans, feature = "interest-answer", feature = "group"))]
 impl<'t, Abi: EngineCallbacks> Scan<'t, Abi> {
     fn new(tables: &'t super::CoopTables<Abi>) -> Self {
         let mut order = ORDER.iter();
@@ -1827,13 +1827,13 @@ pub(super) type Delta<'t> = Change<&'t str, NamedKey<'t>>;
 /// written what it is owed where the faces share the session's send lock, so no write of a change
 /// waits for room under a take; one the link had no room for stays owed, for the session's reader
 /// or the next operation to write once it has room (`Replays::tell_owed`).
-#[cfg(wz_send_lock)]
+#[cfg(not(wz_plans))]
 pub(super) struct TriedSend<'d, 't> {
     delta: &'d Delta<'t>,
     no_room: core::cell::Cell<bool>,
 }
 
-#[cfg(wz_send_lock)]
+#[cfg(not(wz_plans))]
 impl<'d, 't> TriedSend<'d, 't> {
     /// The write of `delta`.
     pub(super) fn new(delta: &'d Delta<'t>) -> Self {
@@ -1850,7 +1850,7 @@ impl<'d, 't> TriedSend<'d, 't> {
     }
 }
 
-#[cfg(wz_send_lock)]
+#[cfg(not(wz_plans))]
 impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for TriedSend<'_, '_> {
     fn send_to(&self, actions: &LinkActions<C, D>) -> bool {
         let before = actions.set_room_ask(wz_session_core::session_actions::RoomAsk::Tries);
@@ -2507,7 +2507,7 @@ enum Place {
 
 /// The face a transfer tells ([`transfer_rows`]): its place `at`, its `wire`, and, where a peer
 /// is told only what its kept Interests ask, what it `asked`.
-#[cfg(not(wz_send_lock))]
+#[cfg(wz_plans)]
 struct TransferTo<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> {
     wire: Option<super::FaceLink<'a, C, L, Abi>>,
     at: usize,
@@ -2524,7 +2524,7 @@ struct TransferTo<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: Eng
 /// told to the face either (`fan_out`). One stop rule: the walk ends at the first change the link
 /// does not take, refused, with no wire to go through, or with no room left in a plan; the places
 /// end at the last declaration the tables hold, so a lap names no length.
-#[cfg(not(wz_send_lock))]
+#[cfg(wz_plans)]
 struct TransferWalk<'t, Abi: EngineCallbacks> {
     tables: &'t super::CoopTables<Abi>,
     scan: Scan<'t, Abi>,
@@ -2542,7 +2542,7 @@ struct TransferWalk<'t, Abi: EngineCallbacks> {
     told: bool,
 }
 
-#[cfg(not(wz_send_lock))]
+#[cfg(wz_plans)]
 impl<'t, Abi: EngineCallbacks> TransferWalk<'t, Abi> {
     /// The walk of `places`, then of `end`, for a face whose link is `link`.
     fn new(
@@ -2637,7 +2637,7 @@ impl<'t, Abi: EngineCallbacks> TransferWalk<'t, Abi> {
 /// next change: the one loop of every transfer, a lap's of the whole sequence and a paced turn's of
 /// its burst alike. A turn the hold already says reaches no link (`Legs::lends_no_link`), or whose
 /// face holds none, tells nothing.
-#[cfg(not(wz_send_lock))]
+#[cfg(wz_plans)]
 fn transfer_rows<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>(
     mut walk: TransferWalk<'_, Abi>,
     to: TransferTo<'_, C, L, Abi>,
@@ -2965,12 +2965,12 @@ pub(super) struct Legs<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi
     tells: bool,
     /// The faces still owed changes of the declarations as the operation decides, which no message
     /// of its own overtakes (`Self::stand_behind`), and those its own message was held back from.
-    #[cfg(wz_send_lock)]
+    #[cfg(not(wz_plans))]
     behind: super::ToldFaces,
-    #[cfg(wz_send_lock)]
+    #[cfg(not(wz_plans))]
     held_own: super::ToldFaces,
     /// The declaration the operation fails whole where a face's link refuses it.
-    #[cfg(wz_send_lock)]
+    #[cfg(not(wz_plans))]
     whole: Option<DeclaredRow>,
 }
 
@@ -2990,11 +2990,11 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
             own,
             #[cfg(any(feature = "listen", feature = "group", wz_one_lock))]
             tells: true,
-            #[cfg(wz_send_lock)]
+            #[cfg(not(wz_plans))]
             behind: super::ToldFaces::NONE,
-            #[cfg(wz_send_lock)]
+            #[cfg(not(wz_plans))]
             held_own: super::ToldFaces::NONE,
-            #[cfg(wz_send_lock)]
+            #[cfg(not(wz_plans))]
             whole: None,
         }
     }
@@ -3014,11 +3014,11 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
             own: None,
             #[cfg(any(feature = "listen", feature = "group", wz_one_lock))]
             tells: false,
-            #[cfg(wz_send_lock)]
+            #[cfg(not(wz_plans))]
             behind: super::ToldFaces::NONE,
-            #[cfg(wz_send_lock)]
+            #[cfg(not(wz_plans))]
             held_own: super::ToldFaces::NONE,
-            #[cfg(wz_send_lock)]
+            #[cfg(not(wz_plans))]
             whole: None,
         }
     }
@@ -3057,7 +3057,7 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
         let own = self.own?;
         // A face still owed changes of the declarations is written them first, after the decision
         // (`Session::planned_told`): a message of the operation's own may name what they declare.
-        #[cfg(wz_send_lock)]
+        #[cfg(not(wz_plans))]
         if self.behind.has(at) {
             self.held_own.set(at);
             return None;
@@ -3142,24 +3142,22 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
         if let Some(draft) = self.draft.as_mut() {
             draft.fails_whole(row);
         }
-        #[cfg(wz_send_lock)]
+        #[cfg(not(wz_plans))]
         {
             self.whole = Some(row);
         }
-        #[cfg(not(any(wz_plans, wz_send_lock)))]
-        let _ = row;
     }
 
     /// The faces still owed changes of the declarations as the operation decides: no message of
     /// its own is sent them before what they are owed (`Self::own`).
-    #[cfg(wz_send_lock)]
+    #[cfg(not(wz_plans))]
     pub(super) fn stand_behind(&mut self, faces: super::ToldFaces) {
         self.behind = faces;
     }
 
     /// The faces the operation's own message was held back from (`Self::own`), which stand behind
     /// nothing from here on: what the operation writes them once they were told what they are owed.
-    #[cfg(wz_send_lock)]
+    #[cfg(not(wz_plans))]
     pub(super) fn take_held_own(&mut self) -> super::ToldFaces {
         self.behind = super::ToldFaces::NONE;
         core::mem::take(&mut self.held_own)
@@ -3167,7 +3165,7 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
 
     /// The declaration the operation fails whole where a face's link refuses it
     /// (`Self::fails_whole_at_write`).
-    #[cfg(wz_send_lock)]
+    #[cfg(not(wz_plans))]
     pub(super) fn whole(&self) -> Option<DeclaredRow> {
         self.whole
     }
@@ -3175,7 +3173,7 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
     /// Tell the face at `at`, whose link is `wire`, the change `delta` as a message of the
     /// operation's own is sent, waiting for its link's room: what a face its own message was held
     /// back from is written first (`Self::take_held_own`), as the message would have waited.
-    #[cfg(wz_send_lock)]
+    #[cfg(not(wz_plans))]
     pub(super) fn tell_waiting(
         &self,
         wire: &super::FaceLink<'_, C, L, Abi>,
@@ -3186,7 +3184,7 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
 
     /// How many declarations a turn of a transfer tells through these legs at most: a plan's room,
     /// less the Final that may end the turn; no bound for sends made now.
-    #[cfg(not(wz_send_lock))]
+    #[cfg(wz_plans)]
     fn turn_room(&self) -> usize {
         #[cfg(wz_plans)]
         if self.draft.is_some() {
@@ -3196,7 +3194,7 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
     }
 
     /// How the sends made through these legs went ([`Written`]).
-    #[cfg(not(wz_send_lock))]
+    #[cfg(wz_plans)]
     fn written(&self) -> Written {
         Written {
             #[cfg(wz_plans)]
@@ -3239,13 +3237,13 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
         let _ = (at, row, entry);
         // Where the faces share the session's send lock no change waits for room under a take: one
         // a link has no room for stays owed (`Replays::tell_owed`).
-        #[cfg(wz_send_lock)]
+        #[cfg(not(wz_plans))]
         {
             let send = TriedSend::new(delta);
             let took = super::send_through(wire, self.tx, &send)?;
             send.answer(took)
         }
-        #[cfg(not(wz_send_lock))]
+        #[cfg(wz_plans)]
         super::send_through(wire, self.tx, &ControlMsg::Change(delta))
     }
 }
@@ -4278,7 +4276,7 @@ mod tests {
     /// CONTROL is the walk whose every change is taken, which hands out the end and then nothing.
     /// Turned red by a walk that skips a declaration, hands one out twice, moves past a change the
     /// link did not take, or stops at another place than the one it was refused at.
-    #[cfg(not(any(wz_on_use, wz_send_lock)))]
+    #[cfg(all(wz_plans, not(wz_on_use)))]
     #[test]
     fn a_turns_walk_stops_at_the_first_change_its_link_does_not_take() {
         use wz_capi_port::{SubscriberSink, WireKey};
