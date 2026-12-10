@@ -368,20 +368,20 @@ mod tests {
 
     use std::path::{Path, PathBuf};
 
-    fn crate_dir() -> &'static Path {
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-    }
-
     fn read(path: &Path) -> String {
         std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
     }
 
     fn zext_include() -> PathBuf {
-        crate_dir().join("../wz-capi-core/include")
+        wz_codegen_build::data_dir("crates/wz-capi-core/include")
     }
 
     fn pico_include() -> PathBuf {
-        crate_dir().join("../../vendor/zenoh-pico/include/zenoh-pico")
+        wz_codegen_build::data_dir("vendor/zenoh-pico/include/zenoh-pico")
+    }
+
+    fn crate_sources() -> PathBuf {
+        wz_codegen_build::data_dir("crates/wz-capi-pico/src")
     }
 
     /// The identifier tokens of `text`, each with its byte offset.
@@ -516,7 +516,7 @@ mod tests {
     /// Every code the library's sources define, `const NAME: ZResult = <integer>;`, with the file.
     fn crate_codes() -> Vec<(String, String, i32)> {
         let mut files = Vec::new();
-        rust_files(&crate_dir().join("src"), &mut files);
+        rust_files(&crate_sources(), &mut files);
         let mut out = Vec::new();
         for path in files {
             let source = read(&path);
@@ -601,7 +601,7 @@ mod tests {
     #[test]
     fn no_door_answers_a_bare_number() {
         let mut files = Vec::new();
-        rust_files(&crate_dir().join("src"), &mut files);
+        rust_files(&crate_sources(), &mut files);
         let mut bare = Vec::new();
         for path in files {
             let source = read(&path);
@@ -707,7 +707,7 @@ mod tests {
         let public = public_codes(&pico, &errors);
         let mut texts = std::vec![
             zext_include().join("zext.h"),
-            crate_dir().join("package/README.md"),
+            wz_codegen_build::data("crates/wz-capi-pico/package/README.md"),
         ];
         for entry in std::fs::read_dir(zext_include().join("zext")).unwrap() {
             texts.push(entry.unwrap().path());

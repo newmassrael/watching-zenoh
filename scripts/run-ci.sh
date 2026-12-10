@@ -3369,6 +3369,12 @@ layer_c0_test_discipline() {
     _runci_leg artifact_reap.selftest --after artifact_filenames.selftest -- python3 scripts/lib/artifact_reap.py --selftest
     _runci_leg artifact_root_lint.selftest -- bash scripts/wz-verify.sh artifact_root_lint --selftest >/dev/null
     _runci_leg artifact_root_lint --after artifact_root_lint.selftest -- bash scripts/wz-verify.sh artifact_root_lint
+    # A TEST NAMES EVERY CHECKOUT FILE IT READS AT RUN TIME (wz_codegen_build::data).
+    # The lane keys read a test's inputs from its source: a read spelled past the
+    # declaration (a manifest-dir join, a relative path to fs) moves no key when its
+    # file changes, so the test is not run again on the change that can turn it red.
+    _runci_leg runtime_read_gate.selftest -- bash scripts/wz-verify.sh runtime_read_gate --selftest
+    _runci_leg runtime_read_gate --after runtime_read_gate.selftest -- bash scripts/wz-verify.sh runtime_read_gate
     # WHERE AND WHEN A BUILD RAN STAY OUT OF ITS BYTES (scripts/lib/build_normalization.py).
     # Every lane that holds a binary to a byte figure builds under that one rule: its
     # prefix maps (the order when one prefix starts with another, the refusals) and the
@@ -8978,7 +8984,9 @@ layer_c1ay_cargo_test_router_hat() {
     _c1ay_cargo() {
         (cd crates && cargo "$@")
     }
-    _runci_legs_open C1ay || return 1
+    # Each leg is a part of its own (`runci_plan.LEG_PARTED`): a part runs its leg alone and its
+    # key reads the crate that leg tests, so a change reruns only the legs that build it.
+    _runci_legs_open C1ay "${WZ_C1AY_PART:-}" "${WZ_C1AY_PART_LEGS:-}" || return 1
     # R2880 — SEVEN arms move -1 and the mcast-faces arm stays at 175: step 6
     # replaced three UNGATED master-election query tests with three UNGATED
     # inter-region-filter witnesses, and the election's removal gated

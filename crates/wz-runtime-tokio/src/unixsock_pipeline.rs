@@ -595,7 +595,7 @@ mod tests {
     /// workspace-relative while a test's cwd is the package, which is exactly
     /// the mismatch this avoids).
     fn pipeline_modules() -> Vec<(String, String)> {
-        let src_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let src_dir = wz_codegen_build::data_dir("crates/wz-runtime-tokio/src");
         let mut out = Vec::new();
         for entry in std::fs::read_dir(&src_dir).expect("read the crate's src/") {
             let path = entry.expect("dir entry").path();

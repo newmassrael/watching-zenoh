@@ -492,10 +492,6 @@ impl Drop for RouterDeclarations {
 mod tests {
     use std::path::{Path, PathBuf};
 
-    /// The image crates this engine's router is linked into, which must reach it through
-    /// [`super::RouterForwarder`] alone.
-    const IMAGE_CRATES: [&str; 3] = ["wz-capi-core", "wz-capi-c", "wz-zenoh"];
-
     /// What names the generic router or a type that holds it at this engine's face and locks.
     const GENERIC_NAMES: [&str; 6] = [
         "TokioRouter",
@@ -526,12 +522,16 @@ mod tests {
     /// what [`super::RouterForwarder`] exists to keep out of it. A comment may name it.
     #[test]
     fn image_crates_name_no_generic_router() {
-        let crates = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .expect("the crates directory");
+        // The image crates this engine's router is linked into, which must reach it through
+        // `RouterForwarder` alone.
+        let image_sources = [
+            wz_codegen_build::data_dir("crates/wz-capi-core/src"),
+            wz_codegen_build::data_dir("crates/wz-capi-c/src"),
+            wz_codegen_build::data_dir("crates/wz-zenoh/src"),
+        ];
         let mut files = Vec::new();
-        for image in IMAGE_CRATES {
-            sources(&crates.join(image).join("src"), &mut files);
+        for dir in &image_sources {
+            sources(dir, &mut files);
         }
         let mut named = Vec::new();
         for path in &files {
@@ -543,7 +543,7 @@ mod tests {
             }
         }
         assert!(
-            files.len() > IMAGE_CRATES.len(),
+            files.len() > image_sources.len(),
             "the image crates' sources were read"
         );
         assert!(named.is_empty(), "the generic router is named: {named:#?}");

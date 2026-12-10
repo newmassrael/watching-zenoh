@@ -23,8 +23,7 @@ use std::time::Duration;
 
 use wz_integration_tests::bounded::BoundedOutput as _;
 use wz_integration_tests::common::{
-    compile_pico_source, project_root, spawn_zenohd_multicast_scouting_on_any_interface,
-    PicoHeaderArm,
+    compile_pico_source, spawn_zenohd_multicast_scouting_on_any_interface, PicoHeaderArm,
 };
 
 /// How long one upstream program gets: each combination sleeps about two seconds, and
@@ -34,7 +33,7 @@ const RUN_BOUND: Duration = Duration::from_secs(400);
 /// Compile upstream's `tests/<name>.c` against the local arm, link wz's build of it, run
 /// it beside a zenohd, and require a clean exit.
 fn run_upstream_test(name: &str) {
-    let src = project_root().join(format!("vendor/zenoh-pico/tests/{name}.c"));
+    let src = wz_codegen_build::data_dir("vendor/zenoh-pico/tests").join(format!("{name}.c"));
     assert!(
         src.is_file(),
         "upstream {} missing; run `git submodule update --init vendor/zenoh-pico`",

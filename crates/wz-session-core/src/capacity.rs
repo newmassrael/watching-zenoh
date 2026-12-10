@@ -1187,8 +1187,7 @@ mod tests {
 
     /// The document the numbers are explained in, read from the workspace this test runs in.
     fn scaling_document() -> std::string::String {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../docs/router-data-plane-scaling.md");
+        let path = wz_codegen_build::data("docs/router-data-plane-scaling.md");
         // A checkout with CRLF line endings (Windows) reads the same document: the tests match
         // text that spans a line break, and the break is not what they are about.
         std::fs::read_to_string(&path)

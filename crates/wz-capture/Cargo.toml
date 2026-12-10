@@ -332,6 +332,10 @@ regex-automata = { version = "0.4", default-features = false, optional = true, f
 [dev-dependencies.wz-packet-fixtures]
 path = "../wz-packet-fixtures"
 
+# The files of the checkout the tests read at run time, each named by its tree path.
+[dev-dependencies.wz-codegen-build]
+path = "../wz-codegen-build"
+
 # Item 895 — the INDEPENDENT oracle for the transport build door's tests. Its
 # bytes are laid by hand, per the zenoh-pico transport layout, and deliberately
 # not by the encoder the door calls, so a test that builds the same message

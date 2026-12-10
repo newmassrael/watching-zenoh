@@ -2036,6 +2036,8 @@ wz-keyexpr-match = { path = "../wz-keyexpr-match", default-features = false, fea
 # path-dep boundary keeps zero test-only code in the production
 # artifact regardless of workspace-level Cargo feature unification.
 wz-session-core-test-support = { path = "../wz-session-core-test-support" }
+# The files of the checkout the tests read at run time, each named by its tree path.
+wz-codegen-build = { path = "../wz-codegen-build" }
 # R311fu — owned->wire `TestWire` projection SSOT for the request/
 # response builder byte-compare tests (request_build / response_build /
 # query). This crate's `codec-request` / `codec-response` features

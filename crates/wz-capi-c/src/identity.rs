@@ -351,9 +351,8 @@ mod tests {
         assert!(!again.made, "both files there: nothing is made");
         assert_eq!(zid(&again), first_zid);
 
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let printed = Command::new("python3")
-            .arg(root.join("scripts/lib/wz_node.py"))
+            .arg(wz_codegen_build::data("scripts/lib/wz_node.py"))
             .arg("--zid-of")
             .arg(dir.0.join("cert.pem"))
             .output()

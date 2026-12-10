@@ -177,6 +177,13 @@ never runs this module to learn them: its tables name every lane's programs, and
 it would read them all. A part's digest reads its own legs alone
 (`leg_slice`, `lane_digest.py`), so a change reruns only the gates whose inputs it touched.
 
+Layer C1ay is the first lane of tests parted the same way. Its legs are `cargo test` calls, the
+router's suite in one feature set each and the session core's counters and retry schedule, and
+none leans on another, so each leg is a part. A part's digest reads the closure of the crate its
+call tests alone: a change to the router reruns the legs that build it and not the session core's
+two. A test lane is parted this way when its legs are independent calls; one whose legs share a
+build step joins them with `--after`, and they stay one part.
+
 Layer Z8 is the fourth. Run whole it read 3,675 s on the fleet and about 2,550 s of rows on a
 hosted runner (run 47129797247). Its parts are shards of the rows of `docs/z8-expected.tsv`
 dealt by their measured seconds (`z8_upstream_suite.py parts`, `shard-K-of-N`), and one part
@@ -447,6 +454,7 @@ PARTED_LANES: dict[str, tuple[str, list[str]]] = {
     "Cmut": ("WZ_CMUT_PART", ["python3", "scripts/lib/runci_plan.py", "--scope-parts", "deploy/mutation_ratchet.json"]),
     "C1cs": ("WZ_C1CS_PART", ["python3", "scripts/lib/capability_cost_gate.py", "--parts"]),
     "C0": ("WZ_C0_PART", ["python3", "scripts/lib/runci_plan.py", "--leg-parts", "C0"]),
+    "C1ay": ("WZ_C1AY_PART", ["python3", "scripts/lib/runci_plan.py", "--leg-parts", "C1ay"]),
     "Z8": ("WZ_Z8_PART", ["python3", "scripts/lib/z8_upstream_suite.py", "parts"]),
     "C1bzr": ("WZ_C1BZR_PART", ["python3", "scripts/lib/reduced_docs_gate.py", "parts"]),
     "C1bz": ("WZ_C1BZ_PART", ["python3", "scripts/lib/reduced_docs_gate.py", "parts", "--members"]),
@@ -470,7 +478,7 @@ def scope_parts(text: str) -> list[str]:
 
 #: The parted lanes whose parts are the components of their leg ledger (see "A lane in parts"): a
 #: part runs its legs alone and its digest reads them alone (`leg_slice`).
-LEG_PARTED = ("C0",)
+LEG_PARTED = ("C0", "C1ay")
 #: The parted lanes whose part reads less of the tree than the lane run whole: a part of one is a
 #: crate and a feature (`<crate>+<feature>`), and its digest reads the crate's closure and, of the
 #: crate's own sources, those `doc_part_sources.py` selects for the feature (`lane_digest._narrow`).

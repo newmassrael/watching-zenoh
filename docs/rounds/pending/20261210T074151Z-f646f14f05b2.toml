@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+- The runtime-read gate runs in Layer C0, and the test lane C1ay runs as one unit per leg, each keyed by the crate closure its cargo call tests.
+'''
+changes = '''
+- 7e4365593c build(ci): wire runtime_read_gate into C0
+- 4819c5b84c feat(lane-digest): split the test lane C1ay into its legs
+- 262ce46c86 docs(design): E1 and the C0 wiring
+- f646f14f05 merge of origin/main, conflicts none
+'''
+verification = '''
+- lane_digest --selftest 326 (new case red first), runci_plan --selftest 71 and --check OK, wz-plan digest_a_ 15 by bx, clippy wz-plan rc 0; 14 static gates rc 0.
+'''
+carry = '''
+- Other test lanes join LEG_PARTED one at a time (lane testenv).
+'''

@@ -1731,6 +1731,15 @@ fn places(
         for s in strings {
             string_places(path, &owner, s, out);
         }
+        // A declared run-time read is written from the tree's root, not from the source.
+        let data = if narrowed {
+            &scan.kept_data
+        } else {
+            &scan.data
+        };
+        for s in data {
+            out.extend(norm(s));
+        }
         if narrowed {
             for name in &scan.mods {
                 out.extend(mod_places(path, name, None));
@@ -2311,7 +2320,9 @@ mod tests {
                 "w/gen/src/lib.rs",
                 Some(concat!(
                     "include!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/../../out/gen/\", \"table.rs\"));\n",
-                    "const S: &str = include_str!(\"../../../share/data.txt\");\n"
+                    "const S: &str = include_str!(\"../../../share/data.txt\");\n",
+                    "fn d(x: X) { wz_codegen_build::data(\"share/declared.txt\"); ",
+                    "x.data(\"share/method.txt\"); }\n"
                 )),
             ),
             (
@@ -2322,7 +2333,8 @@ mod tests {
                 "w/dep/src/lib.rs",
                 Some(concat!(
                     "pub fn f() {}\nconst V: &str = include_str!(\"../../../vendor/sub/v.txt\");\n",
-                    "#[cfg(test)]\nmod t {\n    const T: &str = include_str!(\"../../../share/test-only.txt\");\n}\n"
+                    "#[cfg(test)]\nmod t {\n    const T: &str = include_str!(\"../../../share/test-only.txt\");\n",
+                    "    fn d() { data_dir(\"share/dep-tests\"); }\n}\n"
                 )),
             ),
             (
@@ -2339,6 +2351,9 @@ mod tests {
             ("build/dep.rs", Some("fn main() {}\n")),
             ("share/data.txt", Some("d\n")),
             ("share/test-only.txt", Some("t\n")),
+            ("share/declared.txt", Some("r\n")),
+            ("share/method.txt", Some("m\n")),
+            ("share/dep-tests/one.txt", Some("1\n")),
         ];
         let sub = "2".repeat(40);
         let rev = fx.commit(&files, &[("vendor/sub", Some(sub.as_str()))]);
@@ -2373,6 +2388,14 @@ mod tests {
             !files.contains("share/test-only.txt") && !files.contains("out/other/x.rs"),
             "{files:?}"
         );
+        // Red if a declared run-time read is resolved from the source and not the tree's root, or a
+        // method of the same name is read as a declaration.
+        assert!(
+            files.contains("share/declared.txt") && !files.contains("share/method.txt"),
+            "{files:?}"
+        );
+        // Red if a dependency's test-only declaration is followed when its tests are not built.
+        assert!(!files.contains("share/dep-tests/one.txt"), "{files:?}");
         // Red if a manifest's member or path dependency is read as a file the build reads.
         assert!(!files.iter().any(|p| p.starts_with("w/lone/")), "{files:?}");
         // Red if a place inside a submodule is dropped for not being in the tree's table.
@@ -2394,6 +2417,10 @@ mod tests {
         .unwrap();
         // Red if a package whose own tests are built is read narrowed: its test-only literal counts.
         assert!(dep_files.contains("share/test-only.txt"), "{dep_files:?}");
+        assert!(
+            dep_files.contains("share/dep-tests/one.txt"),
+            "{dep_files:?}"
+        );
     }
 
     fn s(v: &str) -> Toml {
