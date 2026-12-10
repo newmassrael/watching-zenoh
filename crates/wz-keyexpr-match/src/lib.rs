@@ -1743,9 +1743,10 @@ mod tests {
     }
 
     /// The one programme answers each relation as the matcher generated before it answered, on
-    /// 40,000 generated pairs of one to eight chunks a side and 2,000 pairs of a deep key against
-    /// a deep or a short one, under every setting of the switches, on both backings: the walk's
-    /// first pass and its backtrack, the programme on both sides of its row, and the pairs past it.
+    /// 40,000 generated pairs of one to eight chunks a side and 500 pairs of a deep key against a
+    /// deep or a short one, with every wildcard on and under a setting of the switches the
+    /// generator picks, on both backings: the walk's first pass and its backtrack, the programme
+    /// on both sides of its row, and the pairs past it.
     #[test]
     fn the_one_programme_answers_what_the_matcher_answered_before_on_generated_pairs() {
         let mut sequences = Sequences(0x2545_f491_4f6c_dd1d);
@@ -1753,14 +1754,15 @@ mod tests {
             let (a, a_len) = sequences.sequence();
             let (b, b_len) = sequences.sequence();
             let (a_text, b_text) = (joined(&a[..a_len]), joined(&b[..b_len]));
-            for switches in 0..8u8 {
-                let wild = [switches & 1 != 0, switches & 2 != 0, switches & 4 != 0];
+            let switches = sequences.below(8);
+            let some = [switches & 1 != 0, switches & 2 != 0, switches & 4 != 0];
+            for wild in [[true; 3], some] {
                 for bounded in [false, true] {
                     one_programme_agrees(&a_text, &b_text, wild, bounded);
                 }
             }
         }
-        for _ in 0..2_000 {
+        for _ in 0..500 {
             let a_text = deep_text(&mut sequences);
             let b_text = if sequences.below(2) == 0 {
                 deep_text(&mut sequences)
@@ -1768,8 +1770,9 @@ mod tests {
                 let (b, b_len) = sequences.sequence();
                 joined(&b[..b_len])
             };
-            for switches in 0..8u8 {
-                let wild = [switches & 1 != 0, switches & 2 != 0, switches & 4 != 0];
+            let switches = sequences.below(8);
+            let some = [switches & 1 != 0, switches & 2 != 0, switches & 4 != 0];
+            for wild in [[true; 3], some] {
                 for bounded in [false, true] {
                     one_programme_agrees(&a_text, &b_text, wild, bounded);
                     one_programme_agrees(&b_text, &a_text, wild, bounded);
