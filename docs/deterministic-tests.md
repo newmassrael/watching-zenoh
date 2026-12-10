@@ -470,7 +470,10 @@ the system layer's.
 - the wall clock: `Instant::now`, `SystemTime`, `thread::sleep`, `PosixClock`;
 - the host's sockets: `UdpSocket`, `TcpListener`, `TcpStream`, `PosixLinks`, `host_links(`,
   `PosixTcpDial`, the host stand-in `Router::start`, and the host's Unix sockets and raw
-  sockets (`UnixStream`, `UnixListener`, `UnixDatagram`, `socket2::`);
+  sockets (`UnixStream`, `UnixListener`, `UnixDatagram`, `socket2::`), and the shared test
+  support's port pickers and binders (`free_port`, `refusing_port`, `bind_unautoselected`),
+  each of which binds a host socket and hands back a port that is free only until another process
+  takes it;
 - threads of its own: `thread::spawn`, `thread::Builder`, `thread::scope`, and a runtime's
   workers or blocking pool (`spawn_blocking`, `new_multi_thread`, `worker_threads`); a thread
   the subject starts itself, such as `start_read_task`, is the subject's and not the test's. A
@@ -561,13 +564,16 @@ text read with no build:
   every crate joined, with the `global` source and a runtime's workers and the Unix and raw
   sockets: 267 modules took a row (265 `pending`, each reason naming the seam it is owed a
   move to; the two of `wz-integration-tests` `system`), and 80 rows took a source they reach.
+  Later that day the shared test support's port pickers joined `socket`: 22 modules took a row
+  and 100 rows took `socket`.
 - **Census**: `--rows` prints to stdout, and writes nothing, a row for each module of the tree
   that reaches a source and has no row, in the table's form; the table is changed by a commit
   that adds what it printed.
-- **Wiring**, beside the census coverage gate: the pre-push list (`.githooks/pre-push`, after
-  `"logic_census_coverage_gate.py --check"`), and in Layer C0 of `scripts/run-ci.sh` the two legs
-  `deterministic_test_layer_gate.selftest` and `deterministic_test_layer_gate`, the second
-  `--after` the first.
+- **Wiring**: pre-push gate 1g (`.githooks/pre-push`), on the commit a landing puts on main, so a
+  table the code has left is refused before it lands; and in Layer C0 of `scripts/run-ci.sh` the
+  two legs `deterministic_test_layer_gate.selftest` and `deterministic_test_layer_gate`, the
+  second `--after` the first. Layer C0 alone ran it until 2026-12-10, after the landing, and a
+  change of the needles landed a table with 62 stale sources that no landing was refused for.
 - **Selftest**: a fixture tree whose modules each hold one way to reach a source: a needle named
   directly, an item imported from the test root, an item of the root that names another, a type
   whose impl block names one, `super::super` from an inline module, a path in code; and, held
@@ -590,7 +596,8 @@ text read with no build:
   no product item's needle; an inline test module of another crate reaches what it names, and
   as a CONTROL a test file holds no inline test module of its own. Each source's needles are
   held one case each (an environment write, a working directory, a mutable static, a blocking
-  pool, a runtime's workers, a Unix socket pair, a raw socket), beside CONTROLs that reach
+  pool, a runtime's workers, a Unix socket pair, a raw socket, each of the three port pickers),
+  beside CONTROLs that reach
   nothing: an environment read, a child's environment (`process` alone), a static that is not
   `mut`, a runtime of the current thread.
 
