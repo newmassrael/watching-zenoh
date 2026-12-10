@@ -5038,17 +5038,29 @@ class _CrateReach(NamedTuple):
     facts: dict
 
 
-def _crate_reach(ctx: Ctx, lane: str, canon: bytes, part: str, whole: Analysis,
-                 member: str | None = None) -> tuple[_CrateReach, str]:
+def _locally(ctx: Ctx) -> Callable[[str], bool]:
+    """Whether a path is a local package's: it or a directory above it is one's directory."""
+    owned = {d for space in ctx.spaces.values() for p in space.packages.values() if not p.source for d in p.dirs}
+
+    def local(path: str) -> bool:
+        if path in owned:
+            return True
+        at = path.rfind("/")
+        while at > 0:
+            if path[:at] in owned:
+                return True
+            at = path.rfind("/", 0, at)
+        return False
+
+    return local
+
+
+def _crate_reach(ctx: Ctx, lane: str, canon: bytes, part: str, whole: Analysis) -> tuple[_CrateReach, str]:
     """The crate's `_CrateReach` and the part's feature, none for a lane of
-    `runci_plan.CRATE_PARTED`, whose part is a member alone, or for a `member` given (the package
-    of a leg of a lane of `runci_plan.LEG_TABLE_PARTED`); DigestError for a part that is no
+    `runci_plan.CRATE_PARTED`, whose part is a member alone; DigestError for a part that is no
     `<crate>.<feature>` (no `<crate>` for such a lane) of one member of `crates/`."""
-    by_member = member is not None or lane in runci_plan.CRATE_PARTED
-    if member is not None:
-        crate, plus, feature = member, "", ""
-    else:
-        crate, plus, feature = part.partition(runci_plan.FEATURE_PART_SEP)
+    by_member = lane in runci_plan.CRATE_PARTED
+    crate, plus, feature = part.partition(runci_plan.FEATURE_PART_SEP)
     shaped = not plus if by_member else bool(plus and feature)
     tree = ctx.tree
     memo = (tree.commit, lane, canon, crate)
@@ -5061,19 +5073,7 @@ def _crate_reach(ctx: Ctx, lane: str, canon: bytes, part: str, whole: Analysis,
                           f"of one member of crates/")
     root, key = found[0]
     reach, reach_links, reach_lock = lane_graph.inputs(tree, ctx.spaces[root], {key})
-    owned = {d for space in ctx.spaces.values() for p in space.packages.values() if not p.source for d in p.dirs}
-
-    def local(path: str) -> bool:
-        # A path is a local package's when it or a directory above it is one's directory.
-        if path in owned:
-            return True
-        at = path.rfind("/")
-        while at > 0:
-            if path[:at] in owned:
-                return True
-            at = path.rfind("/", 0, at)
-        return False
-
+    local = _locally(ctx)
     dirs = ctx.spaces[root].packages[key].dirs
     sources = frozenset(p for p in reach if p.endswith(".rs") and any(p.startswith(d + "/src/") for d in dirs))
     # A member's part keeps every source, so what each says is never asked.
@@ -5085,15 +5085,54 @@ def _crate_reach(ctx: Ctx, lane: str, canon: bytes, part: str, whole: Analysis,
     return made, feature
 
 
-def _leg_narrow(ctx: Ctx, lane: str, canon: bytes, part: str, whole: Analysis) -> Analysis:
+class _LegReach(NamedTuple):
+    """What the build of a leg's package reads, the package's own tests run: the files it
+    compiles and the ones those name, what it lists a dependency's source with in place of its
+    blob (`lane_graph.test_free`), its gitlinks and its lock entries."""
+    files: frozenset[str]
+    views: dict[str, str]
+    links: frozenset[str]
+    lock: list[str]
+
+
+#: `_LegReach` by (commit, workspace root, package, the packages the leg's form compiles): two
+#: forms that compile the same packages read the same files.
+_LEG_REACH: dict[tuple[str, str, str, frozenset[str]], _LegReach] = {}
+
+
+def _leg_ask(leg: row_table.Leg) -> lane_graph.Ask:
+    """What a leg asks of its package: every feature token of its row, and the default set unless
+    the token `-default` leaves it out. A token `@env:` is no feature (`leg_feature_args`)."""
+    names = frozenset(t for t in leg.tokens if t != "-default" and not t.startswith("@env:"))
+    return lane_graph.Ask(names, "-default" not in leg.tokens)
+
+
+def _leg_reach(ctx: Ctx, root: str, key: str, ask: lane_graph.Ask) -> _LegReach:
+    """The `_LegReach` of a test of the package `key` in the form `ask`: the packages that form
+    compiles (`lane_graph.feature_closure`), a dependency without its tests, and what they name
+    outside themselves, a run-time read a test declares among it."""
+    tree = ctx.tree
+    asks = {key: ask}
+    memo = (tree.commit, root, key, frozenset(lane_graph.feature_closure(tree, ctx.spaces[root], asks)))
+    if memo not in _LEG_REACH:
+        paths, links, lock = lane_graph.inputs(tree, ctx.spaces[root], {key}, asks)
+        dropped, views = lane_graph.test_free(tree, ctx.spaces, {root: {key}}, paths, {root: asks})
+        kept = paths - dropped
+        named, named_links = lane_graph.named_reach(tree, ctx.spaces, kept, views)
+        _LEG_REACH[memo] = _LegReach(frozenset(kept | named), views, frozenset(links) | frozenset(named_links),
+                                     sorted({f"{root}: {e}" for e in lock}))
+    return _LEG_REACH[memo]
+
+
+def _leg_narrow(ctx: Ctx, lane: str, part: str, whole: Analysis) -> Analysis:
     """The analysis of a part of a lane of `runci_plan.LEG_TABLE_PARTED`: one leg of the table of
     legs its entry declares (`legs`), the leg whose part `row_table.leg_part` names. The part
-    builds the leg's package alone, so of the files of local packages it keeps that package's
-    closure, as a member's part does (`_crate_reach`), and it reads the table for that leg's rows
-    alone: the table is listed with them (`LEG_ROWS` and their hash) in place of its blob, so a
-    row another leg owns moves no other part. Everything else of the lane's key (its scripts,
-    its definitions, the files outside every local package) is the whole lane's. DigestError for
-    a part no leg of the table is."""
+    builds the leg's package alone, in the leg's form, so of the files of local packages it keeps
+    what that build reads (`_leg_reach`), and it reads the table for that leg's rows alone: the
+    table is listed with them (`LEG_ROWS` and their hash) in place of its blob, so a row another
+    leg owns moves no other part. Everything else of the lane's key (its scripts, its
+    definitions, the files outside every local package) is the whole lane's. DigestError for a
+    part no leg of the table is, or of a package that is no one member of `crates/`."""
     entry = ctx.decls.get(lane)
     table = entry.legs if entry is not None else ""
     try:
@@ -5104,15 +5143,20 @@ def _leg_narrow(ctx: Ctx, lane: str, canon: bytes, part: str, whole: Analysis) -
     if leg is None:
         raise DigestError(f"lane {lane} at {ctx.tree.commit[:12]}: part {part} is no leg of {table or 'its table'} "
                           "(row_table.leg_part)")
-    crate, _ = _crate_reach(ctx, lane, canon, part, whole, member=leg.package)
-    files = set(crate.files)
+    found = lane_graph.resolve(ctx.spaces, f"crates:{leg.package}")
+    if len(found) != 1:
+        raise DigestError(f"lane {lane} at {ctx.tree.commit[:12]}: part {part} is a leg of {leg.package}, "
+                          "which is no one member of crates/")
+    reach = _leg_reach(ctx, *found[0], _leg_ask(leg))
+    local = _locally(ctx)
+    files = {p for p in whole.files if p in reach.files or not local(p)}
     scripts = dict(whole.scripts)
     rows = "\0".join((leg.name, leg.row))
     scripts[table] = LEG_ROWS + hashlib.sha256(rows.encode("utf-8")).hexdigest()
     files.discard(table)
-    return Analysis(whole.runci, scripts, files, dict(crate.links), list(crate.lock), whole.opaque,
-                    {p: v for p, v in whole.views.items() if p in files}, whole.reads, whole.why, whole.via,
-                    whole.probes)
+    views = {p: v for p, v in (*whole.views.items(), *reach.views.items()) if p in files}
+    return Analysis(whole.runci, scripts, files, {p: c for p, c in whole.links.items() if p in reach.links},
+                    list(reach.lock), whole.opaque, views, whole.reads, whole.why, whole.via, whole.probes)
 
 
 def _narrow(ctx: Ctx, lane: str, canon: bytes, part: str, whole: Analysis) -> Analysis:
@@ -5124,7 +5168,7 @@ def _narrow(ctx: Ctx, lane: str, canon: bytes, part: str, whole: Analysis) -> An
     closure's. Everything else of the lane's key (its scripts, its definitions, the files outside
     every local package) is the whole lane's."""
     if lane in runci_plan.LEG_TABLE_PARTED:
-        return _leg_narrow(ctx, lane, canon, part, whole)
+        return _leg_narrow(ctx, lane, part, whole)
     crate, feature = _crate_reach(ctx, lane, canon, part, whole)
     left_out = (frozenset() if lane in runci_plan.CRATE_PARTED
                 else crate.sources - doc_part_sources.selected(crate.facts, feature))
@@ -9001,12 +9045,15 @@ def selftest() -> int:
             expect(f"a part that is no <crate> of a member has no digest ({bad})", refused)
     # Red if a part of a lane parted by its table of legs (`runci_plan.LEG_TABLE_PARTED`) reads
     # another leg's rows (a form's own change would run every leg), stops reading its own (a form
-    # changed would land unjudged), or reads another package than its leg's closure. The fixture's
-    # lane W becomes C1bnl, whose entry declares a table of three legs: two of core, one of app.
+    # changed would land unjudged), reads another package than its leg's closure, or reads of that
+    # closure what its leg's build does not compile: an optional dependency its features leave off,
+    # a dependency's tests. The fixture's lane W becomes C1bnl, whose entry declares a table of
+    # four legs: two of core, and two of app, whose feature `x` turns on its dependency on leaf.
     table_of = "scripts/lib/legs.toml"
+    app_manifest, graph_lock = "crates/app/Cargo.toml", "crates/Cargo.lock"
 
     def legs_table(core_tokens: str) -> str:
-        return row_table.legs_text(["core|lane|x||", f"core|lane|{core_tokens}|m::|", "app|lane|x||"])
+        return row_table.legs_text(["core|lane|x||", f"core|lane|{core_tokens}|m::|", "app|lane|x||", "app|lane|||"])
 
     leg_files = {**parted_files,
                  RUNCI: _RUNCI_FIXTURE.replace("run_layer W layer_w_workspace", "run_layer C1bnl layer_w_workspace"),
@@ -9014,34 +9061,52 @@ def selftest() -> int:
                      'id = "W"\nfn = "layer_w_workspace"\nclass = "E"\n',
                      f'id = "C1bnl"\nfn = "layer_w_workspace"\nclass = "E"\nlegs = "{table_of}"\n'),
                  WORKFLOWS[0]: _CI_FIXTURE.replace("--layer W", "--layer C1bnl"),
+                 app_manifest: FIXTURE[app_manifest].replace(
+                     "[dev-dependencies]", 'leaf = { path = "../leaf", optional = true }\n\n[dev-dependencies]')
+                 + '\n[features]\nx = ["dep:leaf"]\n',
+                 graph_lock: FIXTURE[graph_lock].replace(' "core",\n "support",\n', ' "core",\n "leaf",\n "support",\n'),
                  table_of: legs_table("-default,y")}
     one_leg = {leg.name: row_table.leg_part(leg.name)
                for leg in row_table.legs(row_table.parse(leg_files[table_of]))}
     expect("the leg fixture renames lane W, declares its table and C1bnl is parted by its legs",
            f'legs = "{table_of}"' in leg_files[lane_decl.DECL_PATH]
-           and "C1bnl" in runci_plan.LEG_TABLE_PARTED and set(one_leg) == {"core:*:0", "core:m:::1", "app:*:2"},
-           one_leg)
+           and 'x = ["dep:leaf"]' in leg_files[app_manifest] and ' "leaf",\n "support"' in leg_files[graph_lock]
+           and "C1bnl" in runci_plan.LEG_TABLE_PARTED
+           and set(one_leg) == {"core:*:0", "core:m:::1", "app:*:2", "app:*:3"}, one_leg)
     with Fixture() as fx6:
         start = fx6.commit(leg_files, lane_graph.FIXTURE_LINKS)
         form = fx6.commit({table_of: legs_table("-default,y,z")}, None)
         app_src = fx6.commit({"crates/app/src/main.rs": "fn main() { 4; }\n"}, None)
         core_src = fx6.commit({"crates/core/src/b.rs": "pub fn plain() { 5; }\n"}, None)
+        leaf_src = fx6.commit({"crates/leaf/src/lib.rs": "pub fn g() { 6; }\n"}, None)
+        unit_test = "pub fn plain() { 5; }\n#[cfg(test)]\nmod t {\n    #[test]\n    fn u() { %s }\n}\n"
+        core_test = fx6.commit({"crates/core/src/b.rs": unit_test % 1, "crates/core/tests/it.rs": "// 1\n"}, None)
+        core_tests = fx6.commit({"crates/core/src/b.rs": unit_test % 2, "crates/core/tests/it.rs": "// 2\n"}, None)
+        declared = fx6.commit({"crates/app/src/main.rs": 'fn main() {}\n#[cfg(test)]\nmod t {\n    #[test]\n    fn d() '
+                                                         '{ wz_codegen_build::data_dir("crates/leaf/src"); }\n}\n'}, None)
+        leaf_again = fx6.commit({"crates/leaf/src/lib.rs": "pub fn g() { 7; }\n"}, None)
 
         def dl(rev: str, leg: str | None) -> str:
             return digest(fx6.root, rev, "C1bnl" if leg is None else f"C1bnl:{one_leg[leg]}", env_reader=reader)
 
         def moved(a: str, b: str) -> list[str | None]:
-            return [leg for leg in (None, "core:*:0", "core:m:::1", "app:*:2") if dl(a, leg) != dl(b, leg)]
+            return [leg for leg in (None, "core:*:0", "core:m:::1", "app:*:2", "app:*:3") if dl(a, leg) != dl(b, leg)]
 
         got = {
             "a change of one leg's form moves the lane and that leg's part alone":
                 moved(start, form) == [None, "core:m:::1"],
             "a source of a package moves the legs of that package and none of another":
-                moved(form, app_src) == [None, "app:*:2"],
+                moved(form, app_src) == [None, "app:*:2", "app:*:3"],
             "a source of a dependency moves the legs of every package whose closure holds it":
-                moved(app_src, core_src) == [None, "core:*:0", "core:m:::1", "app:*:2"],
+                moved(app_src, core_src) == [None, "core:*:0", "core:m:::1", "app:*:2", "app:*:3"],
+            "a source of an optional dependency moves no leg whose features leave it off":
+                moved(core_src, leaf_src) == [None, "core:*:0", "core:m:::1", "app:*:2"],
+            "a test of a dependency moves the legs of its own package alone":
+                moved(core_test, core_tests) == [None, "core:*:0", "core:m:::1"],
+            "a file a leg's test declares it reads moves that leg, whatever package holds it":
+                moved(declared, leaf_again) == [None, "core:*:0", "core:m:::1", "app:*:2", "app:*:3"],
         }
-        expect("a leg's part reads its leg's rows and its package's closure and nothing else", all(got.values()),
+        expect("a leg's part reads its leg's rows and its form's build and nothing else", all(got.values()),
                [name for name, held in got.items() if not held])
         for bad in ("core", one_leg["core:*:0"].replace("core.", "app."), "core.000000000000"):
             try:
