@@ -44,7 +44,8 @@ and it ends; a process still past `HARD_FACTOR` times the budget at a later read
 forked worker is read the same way against the same budget: the workers of one tool share it.
 The timer is not inherited by a fork and is set again in a forked child, so a program the tool
 runs (a fork, then an exec) is not read; it is stopped at exit, before the interpreter gives
-SIGPROF back its default action. `room_mb` is what a tool may still take, for a pool to size
+SIGPROF back its default action. A copy of a tool in a tree with no table (a selftest's scratch
+tree) is not held. `room_mb` is what a tool may still take, for a pool to size
 itself by. A platform with no CPU-time timer or no /proc (Windows, macOS) reads the budget and
 does not hold it.
 
@@ -69,7 +70,6 @@ Exit codes: 0 pass (or the measurement made); 1 a finding, or a measured run tha
 
 from __future__ import annotations
 
-import argparse
 import atexit
 import os
 import pathlib
@@ -77,7 +77,6 @@ import re
 import signal
 import subprocess
 import sys
-import tempfile
 import time
 from dataclasses import dataclass
 
@@ -279,6 +278,9 @@ def hold(script: str, argv: list[str] | None = None, root: pathlib.Path | None =
     base = root if root is not None else path.parents[2]
     name = path.name
     argv = sys.argv[1:] if argv is None else argv
+    if not (base / TABLE).is_file():
+        # A copy of the tool outside its tree (a selftest's scratch tree): no table, nothing held.
+        return 0
     budget = budget_of(read_table(base), name, argv)
     if budget is None:
         raise LookupError(f"{name} holds itself to its budget, and {TABLE} has no table "
@@ -510,6 +512,8 @@ def census(out_path: pathlib.Path | None, cap_mb: int, timeout: float, also: lis
 
 
 def selftest() -> int:
+    import tempfile  # noqa: PLC0415 -- only the selftest makes a tree; a held tool does not pay for it
+
     failures = cases = 0
 
     def expect(what: str, ok: bool, got: object = None) -> None:
@@ -651,6 +655,14 @@ def selftest() -> int:
         norow = subprocess.run([sys.executable, "-I", str(lib / "norow.py")], capture_output=True, text=True)
         expect("a tool that holds itself with no table stops on its first run",
                norow.returncode != 0 and "has no table" in norow.stderr, norow.stderr[-300:])
+        with tempfile.TemporaryDirectory() as away:
+            copy = pathlib.Path(away) / LIB / "grows.py"
+            copy.parent.mkdir(parents=True)
+            copy.write_text((lib / "grows.py").read_text().replace("while True:", "for _ in range(30):"))
+            loose = subprocess.run([sys.executable, "-I", str(copy)], capture_output=True, text=True)
+            # Red if hold read a table that is not there: the copy would end 1 with no table.
+            expect("a copy of a tool in a tree with no table runs unheld", loose.returncode == 0,
+                   (loose.returncode, loose.stderr[-300:]))
         spawn_ok = subprocess.run([sys.executable, "-I", str(lib / "holds.py"), "8", "0.3"])
         expect("a held tool that ends within its budget ends 0", spawn_ok.returncode == 0, spawn_ok.returncode)
 
@@ -681,6 +693,8 @@ def selftest() -> int:
 
 
 def main(argv: list[str]) -> int:
+    import argparse  # noqa: PLC0415 -- a held tool imports this module and does not parse with it
+
     parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--selftest", action="store_true")
