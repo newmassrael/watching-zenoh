@@ -47,7 +47,7 @@ Rulings that bind every step:
 | 2f | (this file first) | the unframed transport messages, section 4 | no |
 | D4a-3 | | a stream link's held batch, the remaining drivers, `tx_slot_*` deleted on the cooperative path (section 5) | next, after 2f lands |
 
-What 2e-2 settled, approved by the coordinator:
+What 2e-2 settled, approved by the owner's delegate:
 
 - A message past the negotiated batch, in a build that cuts no chain, is refused. A heap build
   answers `Codec(BufferOverflow)`. A lend-only build answers `LinkRefused(Oversize)` and counts it.

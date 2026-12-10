@@ -91,11 +91,14 @@ docs/abi/pending/<name>.toml, the change a lane declares, with exactly these key
     family = "capi-c"                    the family it changes; a record without one is capi-pico's
     reason = "..."                       required of a meaning and a break, refused of an addition
     approved_by = "..."                  required of a meaning and a break, refused of an addition:
-                                         who approved it (the coordinator), on one line
+                                         who approved it, by role (section Approvers)
     adds = ["<catalog name>", ...]       rows of the family's catalog to give a row
     retires = ["<catalog name>", ...]    rows of the register to retire
     release = true                       the current major has shipped
     corrects = <n>                       a correction's: the filed revision it corrects
+    baseline_reason = '''...'''          a correction's of a pico revision whose breaks the
+                                         baselines record: the reason they record in place of
+                                         theirs (section Corrections)
 
 The kinds of change, which capi_abi_baseline_gate.py holds to what the pico headers show (its
 section Declared changes):
@@ -106,10 +109,20 @@ section Declared changes):
   break     a signature, a value or a layout changes, or a row is retired.
   correction  nothing of the ABI changes: the words a filed revision says to a reader are wrong
             (section Corrections); it takes no adds, retires or release.
-A meaning, a break and a correction are a decision of the coordinator: the record names who
-approved it and why.
+A meaning, a break and a correction are a decision the record names its approver of, and why.
 The register's row keeps both with the record's summary, and a pico break's reason goes to the
 baselines' changes as well.
+
+## Approvers
+
+Who approved a change is said to every reader of the register, of the baselines and of the data a
+manual is made from, so it is said by role and never by the name of a session, an agent or the
+workflow that relayed the decision: approved_by is one of APPROVERS ("the owner", or "the owner's
+delegate" for a decision made under the owner's delegation), optionally followed by ", YYYY-MM-DD".
+The same holds of every approval line ("A break, approved by <approver>: ...") a correction's
+summary or baseline_reason says. Rows the merge base holds are the record of what was filed and are
+not judged again (check 6); every pending record, and every revision and correction row the tree
+adds, is.
 
 ## How a landing numbers the pending records (assign)
 
@@ -139,6 +152,12 @@ correction record files a [[correction]] row, appended as revisions are, and num
 revision, no generated file, no baseline, and a token beside a correction alone is refused. What a
 reader is told of a revision is its last correction's summary, else its own (shown_summary).
 
+The baselines record a break's approval line as their reason for its revision. A correction of such
+a revision states the reason they record in its place (baseline_reason), and the filing has
+`capi_abi_baseline_gate.py --restate <revision> --reason <text>` write it into each baseline that
+records a change of that revision; a baseline_reason no baseline holds a change of refuses the
+filing.
+
 ## Check
 
 For each family:
@@ -152,7 +171,8 @@ For each family:
    record of the family;
 6. against the merge base with origin/main, the register only grows (growth_findings): no row
    the base holds changes, but for the retired mark of a new revision, new revisions and rows
-   follow the base's last ones, and the released majors start with the base's.
+   follow the base's last ones, and the released majors start with the base's; each revision and
+   correction row the base does not hold names its approvers by role (section Approvers).
 
    The merge base's corrections are the first rows of the register's, as its revisions are;
    What a revision says reaches no package: a manual carries no revision history (owner,
@@ -173,6 +193,7 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -192,8 +213,14 @@ TOKEN = "@abi-revision"
 TOKEN_SUFFIXES = (".h", ".rs")
 NAME_RE = re.compile(r"[a-z0-9][a-z0-9-]*")
 CHANGES = ("addition", "meaning", "break", "correction")
-# The kinds the coordinator approves: each names who approved it and why.
+# The kinds an approver approves: each names who approved it and why.
 APPROVED = ("meaning", "break")
+# Who approves, by role (section Approvers): a reader is told the role, never the name of the
+# session, agent or workflow that relayed the decision.
+APPROVERS = ("the owner", "the owner's delegate")
+# The longest role first, so a match within a line does not stop at a role another one extends.
+APPROVER_RE = re.compile("(?:" + "|".join(re.escape(role) for role in sorted(APPROVERS, key=len, reverse=True))
+                         + r")(?:, \d{4}-\d{2}-\d{2})?")
 # The words a revision's approval line opens with, by its kind: a sentence a reader of the release
 # notes and the manual reads, never the register's word for the kind set into a frame.
 APPROVAL_OPENING = {"meaning": "A change of meaning", "break": "A break"}
@@ -206,7 +233,7 @@ SYMBOL_KEYS = ("name", "since", "retired")
 CORRECTION_KEYS = ("revision", "records", "summary", "reason", "approved_by")
 CORRECTION_REQUIRED = ("revision", "summary", "reason", "approved_by")
 RECORD_KEYS = ("summary", "change", "family", "reason", "approved_by", "adds", "retires", "release",
-               "corrects")
+               "corrects", "baseline_reason")
 # The family of a record that names none: every record was the pico ABI's before capi-c joined.
 DEFAULT_FAMILY = "capi-pico"
 #: What a ''' string cannot hold as it is (round_descriptor.py says why).
@@ -321,6 +348,29 @@ def _keys(row: dict, known: tuple[str, ...], required: tuple[str, ...], where: s
     missing = [key for key in required if key not in row]
     if missing:
         raise Refusal(f"{where}: key(s) {', '.join(missing)} missing")
+
+
+def approver_finding(value: str) -> str | None:
+    """Why 'value' is no approver of section Approvers, or None when it is one."""
+    if APPROVER_RE.fullmatch(value.strip()):
+        return None
+    return (f"approved by {value.strip()!r}, which is no role: an approver is "
+            f"{' or '.join(repr(role) for role in APPROVERS)}, optionally followed by ', YYYY-MM-DD', "
+            "and never the name of a session, an agent or the workflow that relayed the decision")
+
+
+def approval_line_findings(text: str) -> list[str]:
+    """Why each approval line of 'text' (an APPROVAL_OPENING, ', approved by ', the approver, ': ')
+    names no approver of section Approvers."""
+    out = []
+    for opening in re.finditer("(?:" + "|".join(re.escape(o) for o in APPROVAL_OPENING.values())
+                               + "), approved by ", text):
+        rest = text[opening.end():]
+        said = APPROVER_RE.match(rest)
+        if said is None or not rest.startswith(": ", said.end()):
+            head = (rest.split(": ", 1)[0].splitlines() or [""])[0]
+            out.append(approver_finding(head) or f"approved by {head!r}, not followed by ': '")
+    return out
 
 
 def read_register(text: str, family: Family | None = None, where: str | None = None) -> dict:
@@ -487,9 +537,24 @@ def read_record(text: str, name: str, trees: dict[str, dict]) -> dict:
             raise Refusal(f"{where}: a {change} names its reason")
         if not _line(data.get("approved_by")):
             raise Refusal(f"{where}: a {change} names who approved it (approved_by), on one line")
+        why = approver_finding(data["approved_by"])
+        if why:
+            raise Refusal(f"{where}: {why}")
     for key in ("reason", "approved_by"):
         if change == "addition" and key in data:
             raise Refusal(f"{where}: an addition has no {key}; it is a meaning's or a break's")
+    said = approval_line_findings(data["summary"])
+    if said:
+        raise Refusal(f"{where}: its summary says {said[0]}")
+    baseline_reason = data.get("baseline_reason")
+    if baseline_reason is not None:
+        if change != CORRECTION or family.baselines is None:
+            raise Refusal(f"{where}: baseline_reason is a correction's of a family with baselines")
+        if not _prose(baseline_reason):
+            raise Refusal(f"{where}: baseline_reason must be prose a ''' string holds")
+        said = approval_line_findings(baseline_reason)
+        if said:
+            raise Refusal(f"{where}: its baseline_reason says {said[0]}")
     lists = {}
     for key in ("adds", "retires"):
         lists[key] = data.get(key, [])
@@ -533,11 +598,12 @@ def read_record(text: str, name: str, trees: dict[str, dict]) -> dict:
         raise Refusal(f"{where}: releases major {major}, which the register records as released")
     return {"name": name, "family": family_name, "summary": data["summary"].strip("\n") + "\n",
             "change": change, "reason": data.get("reason"), "approved_by": data.get("approved_by"),
-            "adds": lists["adds"], "retires": lists["retires"], "release": release, "corrects": corrects}
+            "adds": lists["adds"], "retires": lists["retires"], "release": release, "corrects": corrects,
+            "baseline_reason": None if baseline_reason is None else baseline_reason.strip()}
 
 
 def approval(record: dict) -> str:
-    """What a record of a kind the coordinator approves states of it, a line of its own: its kind,
+    """What a record of a kind an approver approves states of it, a line of its own: its kind,
     who approved it and why; empty for an addition."""
     if record["change"] not in APPROVED:
         return ""
@@ -819,6 +885,12 @@ def growth_findings(base: dict, now: dict, family: Family | None = None) -> list
     if now.get("corrections", [])[:len(old_fixes)] != old_fixes:
         out.append("the merge base's corrections are not the first ones: a filed correction never "
                    "changes, and a new one is appended")
+    for row in now["revisions"][len(old):]:
+        out += [f"revision {row['revision']}: {why}" for why in approval_line_findings(row["summary"])]
+    for at, row in enumerate(now.get("corrections", [])[len(old_fixes):], start=len(old_fixes) + 1):
+        why = approver_finding(row["approved_by"])
+        out += [f"correction row {at}: {why}" for why in ([why] if why else [])
+                + approval_line_findings(row["summary"])]
     return out
 
 
@@ -954,12 +1026,15 @@ def stated_register(root: Path, family: str) -> dict:
     return register
 
 
-def file_tree(root: Path, write_baselines, families: tuple[Family, ...] = FAMILIES) -> list[tuple[str, dict]]:
+def file_tree(root: Path, write_baselines, families: tuple[Family, ...] = FAMILIES,
+              restate_baselines=None) -> list[tuple[str, dict]]:
     """File the pending records of the checkout at 'root', as a landing does (section Filing): the
     family and revision row of each family it filed, none when there is no pending record and
     nothing is written. 'write_baselines(root, reason)' writes the pico baselines from the headers
-    as they now stand and raises Refusal when it cannot. On any refusal every file is put back as it
-    was."""
+    as they now stand and raises Refusal when it cannot; 'restate_baselines(root, revision,
+    reason)' writes a correction's baseline_reason into them (section Corrections), by default
+    with the baseline gate. On any refusal every file is put back as it was."""
+    restate_baselines = restate_baselines or restate_baselines_with_the_gate
     read = read_fs(root)
     trees = _trees(read, families)
     records = pending_records(read, pending_fs(root), trees)
@@ -968,6 +1043,7 @@ def file_tree(root: Path, write_baselines, families: tuple[Family, ...] = FAMILI
     writes: dict[Path, str] = {}
     filed_rows: list[tuple[str, dict]] = []
     baselines: list[tuple[Path, str | None]] = []
+    restates: list[tuple[Path, int, str]] = []
     for family in families:
         mine = [record for record in records if record["family"] == family.name]
         if not mine:
@@ -976,6 +1052,9 @@ def file_tree(root: Path, write_baselines, families: tuple[Family, ...] = FAMILI
         writes[family.register] = render_register(filed, family)
         fixes = [(family.name, row) for row in filed["corrections"]
                  if row["records"] and set(row["records"]) <= {record["name"] for record in mine}]
+        if family.baselines is not None:
+            restates += [(family.baselines, record["corrects"], record["baseline_reason"])
+                         for record in mine if record["baseline_reason"] is not None]
         if all(record["change"] == CORRECTION for record in mine):
             filed_rows += fixes
             continue
@@ -992,7 +1071,8 @@ def file_tree(root: Path, write_baselines, families: tuple[Family, ...] = FAMILI
                       if record["change"] == "break"]
             baselines.append((family.baselines, "; ".join(breaks) or None))
     gone = [PENDING / f"{record['name']}.toml" for record in records]
-    in_baselines = {path.relative_to(root) for directory, _ in baselines
+    directories = {directory for directory, _ in baselines} | {directory for directory, _, _ in restates}
+    in_baselines = {path.relative_to(root) for directory in directories
                     for path in (root / directory).glob("*") if path.is_file()}
     held = sorted(set(writes) | set(gone) | in_baselines)
     before = {path: (root / path).read_bytes() if (root / path).is_file() else None for path in held}
@@ -1002,10 +1082,12 @@ def file_tree(root: Path, write_baselines, families: tuple[Family, ...] = FAMILI
             (root / path).write_text(text, encoding="utf-8")
         for _, reason in baselines:
             write_baselines(root, reason)
+        for _, revision, reason in restates:
+            restate_baselines(root, revision, reason)
         for path in gone:
             (root / path).unlink()
     except BaseException:
-        for directory, _ in baselines:
+        for directory in sorted(directories):
             for path in sorted((root / directory).glob("*")):
                 if path.is_file() and path.relative_to(root) not in before:
                     path.unlink()
@@ -1028,6 +1110,17 @@ def write_baselines_with_the_gate(root: Path, reason: str | None) -> None:
     if done.returncode != 0:
         raise Refusal(f"capi_abi_baseline_gate.py --write exited {done.returncode}: the baselines "
                       "are not written, so nothing is filed")
+
+
+def restate_baselines_with_the_gate(root: Path, revision: int, reason: str) -> None:
+    """A correction's baseline_reason written by `capi_abi_baseline_gate.py --restate` into each
+    baseline that records a change of 'revision'; a refusal of the gate is a Refusal."""
+    command = [sys.executable, "-I", "-B", str(root / "scripts/lib/capi_abi_baseline_gate.py"),
+               "--restate", str(revision), "--reason", reason]
+    done = subprocess.run(command, cwd=root)
+    if done.returncode != 0:
+        raise Refusal(f"capi_abi_baseline_gate.py --restate {revision} exited {done.returncode}: the "
+                      "baselines are not restated, so nothing is filed")
 
 
 def merge_base_register(family: Family, head: str = "HEAD") -> tuple[str | None, str]:
@@ -1170,12 +1263,12 @@ def selftest() -> int:
         ("a change of no kind", "r", record_text("rename"), "one of addition, meaning, break"),
         ("a break with no reason", "r", record_text("break"), "a break names its reason"),
         ("a break with no approval", "r", record_text("break", reason="why"), "names who approved it"),
-        ("a meaning with no reason", "r", record_text("meaning", approved_by="the coordinator"), "a meaning names its reason"),
+        ("a meaning with no reason", "r", record_text("meaning", approved_by="the owner"), "a meaning names its reason"),
         ("a meaning with no approval", "r", record_text("meaning", reason="why"), "names who approved it"),
         ("an approval on two lines", "r", record_text("meaning", reason="why", approved_by="a\nb"),
          "on one line"),
         ("an addition with a reason", "r", record_text(reason="why"), "has no reason"),
-        ("an addition with an approval", "r", record_text(approved_by="the coordinator"), "has no approved_by"),
+        ("an addition with an approval", "r", record_text(approved_by="the owner"), "has no approved_by"),
         ("an id the catalog lacks", "r", record_text(adds=["zeta"]), "does not hold"),
         ("an id of the core alone", "r", record_text(adds=["core-only"]), "does not hold"),
         ("an id the register numbered", "r", record_text(adds=["alpha"]), "numbered as id 1"),
@@ -1184,10 +1277,32 @@ def selftest() -> int:
         ("a retire of a retired id", "r", record_text(retires=["gamma"]), "revision 2 retired"),
         ("a release that is not true or false", "r", record_text(release="yes"), "true or false"),
         ("a name of capitals", "Big", record_text(), "lowercase"),
+        ("an approver named by a session", "r",
+         record_text("break", reason="why", approved_by="watching-zenoh-dll (coordinator), 2026-12-09"),
+         "which is no role"),
+        ("an approver named by the workflow", "r",
+         record_text("meaning", reason="why", approved_by="the coordinator"), "which is no role"),
+        ("an approver with the workflow beside a role", "r",
+         record_text("meaning", reason="why", approved_by="coordinator, delegated by owner 2026-12-05"),
+         "which is no role"),
+        ("a role whose date is not after a comma", "r",
+         record_text("break", reason="why", approved_by="the owner 2026-12-09"), "which is no role"),
+        ("a summary whose approval line names a session", "r",
+         record_text().replace("What it does.", "What it does.\nA break, approved by main session: why"),
+         "its summary says approved by 'main session'"),
+        ("a baseline reason of a break", "r",
+         record_text("break", reason="why", approved_by="the owner", baseline_reason="a: why"),
+         "is a correction's"),
     ]
     for name, stem, bad, needle in record_refusals:
         ok, detail = refused(lambda stem=stem, bad=bad: read_record(bad, stem, pico_trees(base)), needle)
         arm(f"record: {name} is refused", ok, detail)
+    roles = [read_record(record_text("break", reason="why", approved_by=who), "r", pico_trees(base))["approved_by"]
+             for who in ("the owner", "the owner, 2026-12-09", "the owner's delegate",
+                         "the owner's delegate, 2026-12-10")]
+    arm("record: an approver named by role, with or without its date, is read",
+        roles == ["the owner", "the owner, 2026-12-09", "the owner's delegate", "the owner's delegate, 2026-12-10"],
+        roles)
     released = dict(base, released=[1])
     ok, detail = refused(lambda: read_record(record_text(release=True), "r", pico_trees(released)),
                          "records as released")
@@ -1209,26 +1324,26 @@ def selftest() -> int:
     retire = assign(base, [record("r", retires=["beta"])])
     arm("assign: a retire marks the row with the new revision and keeps its id",
         retire["rows"][1] == {"id": 2, "name": "beta", "since": None, "retired": 3}, retire)
-    unreleased = assign(base, [record("a", "break", reason="why", approved_by="the coordinator"),
-                               record("b", "break", reason="why", approved_by="the coordinator")])
+    unreleased = assign(base, [record("a", "break", reason="why", approved_by="the owner"),
+                               record("b", "break", reason="why", approved_by="the owner")])
     arm("assign: breaks of an unreleased major leave the major", unreleased["revisions"][-1]["major"] == 1)
-    moved = assign(released, [read_record(record_text("break", reason="why", approved_by="the coordinator"), "a",
+    moved = assign(released, [read_record(record_text("break", reason="why", approved_by="the owner"), "a",
                                           pico_trees(released))])
     arm("assign: a break of a released major moves it by one", moved["revisions"][-1]["major"] == 2)
-    meant = assign(released, [read_record(record_text("meaning", reason="Sends in place.", approved_by="the coordinator"),
+    meant = assign(released, [read_record(record_text("meaning", reason="Sends in place.", approved_by="the owner"),
                                           "m", pico_trees(released))])
     arm("assign: a meaning of a released major moves the revision and leaves the major",
         meant["revisions"][-1]["revision"] == 3 and meant["revisions"][-1]["major"] == 1, meant)
     arm("assign: the row keeps the kind, the approval and the reason of a meaning",
         meant["revisions"][-1]["summary"]
-        == "What it does.\nA change of meaning, approved by the coordinator: Sends in place.\n",
+        == "What it does.\nA change of meaning, approved by the owner: Sends in place.\n",
         meant["revisions"][-1]["summary"])
-    mixed = assign(base, [record("a", adds=["delta"]), record("b", "break", reason="why", approved_by="the coordinator")])
+    mixed = assign(base, [record("a", adds=["delta"]), record("b", "break", reason="why", approved_by="the owner")])
     arm("assign: an addition's summary carries no approval line",
         mixed["revisions"][-1]["summary"]
-        == "What it does.\n\nWhat it does.\nA break, approved by the coordinator: why\n",
+        == "What it does.\n\nWhat it does.\nA break, approved by the owner: why\n",
         mixed["revisions"][-1]["summary"])
-    arm("approval: each kind the coordinator approves opens its line with words of its own, and a "
+    arm("approval: each kind an approver approves opens its line with words of its own, and a "
         "break's line is a sentence, not the kind set into a frame",
         set(APPROVAL_OPENING) == set(APPROVED)
         and approval({"change": "break", "approved_by": "the owner", "reason": "why"})
@@ -1367,6 +1482,7 @@ def selftest() -> int:
         len(found) == 1 and "docs/abi/pending/lane.toml" in found[0], found)
     filing_arms(arm, base, text)
     correction_arms(arm, base, text)
+    restate_process_arms(arm)
     landing_arms(arm, base, text)
     capi_c_arms(arm, base, text)
 
@@ -1401,7 +1517,7 @@ def filing_arms(arm, base: dict, text: str) -> None:
             reasons.append(reason)
             (at / baseline).write_text('{"revision": 3}\n', encoding="utf-8")
 
-        lay(("lane", record_text(adds=["delta"])), ("fix", record_text("break", reason="why", approved_by="the coordinator")))
+        lay(("lane", record_text(adds=["delta"])), ("fix", record_text("break", reason="why", approved_by="the owner")))
         filed_rows = file_tree(root, writer, (PICO,))
         row = filed_rows[0][1] if len(filed_rows) == 1 and filed_rows[0][0] == PICO.name else filed_rows
         filed = read_register((root / PICO_REGISTER).read_text(encoding="utf-8"))
@@ -1414,7 +1530,7 @@ def filing_arms(arm, base: dict, text: str) -> None:
         arm("file: the token is replaced by the revision",
             (root / door).read_text(encoding="utf-8") == "/// Since revision 3.\n")
         arm("file: the pending records are gone", pending_fs(root) == [])
-        approved = "fix: A break, approved by the coordinator: why"
+        approved = "fix: A break, approved by the owner: why"
         arm("file: the baselines are written once, with the breaks' reasons and approvals",
             reasons == [approved] and (root / baseline).read_text(encoding="utf-8") == '{"revision": 3}\n',
             reasons)
@@ -1460,7 +1576,7 @@ def correction_arms(arm, base: dict, text: str) -> None:
     trees = {PICO.name: {"family": PICO, "register": base, "catalog": catalog}}
 
     def fix(name: str = "fix", **keys: object) -> str:
-        keys = {"corrects": 1, "reason": "why", "approved_by": "the coordinator", **keys}
+        keys = {"corrects": 1, "reason": "why", "approved_by": "the owner", **keys}
         return record_text(CORRECTION, **{k: v for k, v in keys.items() if v is not None})
 
     for name, bad, needle in (
@@ -1494,7 +1610,7 @@ def correction_arms(arm, base: dict, text: str) -> None:
     arm("correction: it makes no revision and appends a correction, the filed words kept",
         fixed["revisions"] == base["revisions"] and fixed["rows"] == base["rows"]
         and fixed["corrections"] == [{"revision": 1, "records": ["fix"], "summary": "What it does.\n",
-                                      "reason": "why\n", "approved_by": "the coordinator"}], fixed)
+                                      "reason": "why\n", "approved_by": "the owner"}], fixed)
     arm("correction: a reader is told the correction's words, the other revisions their own",
         shown_summary(fixed, 1) == "What it does.\n" and shown_summary(fixed, 2) == "Second.\n"
         and shown_summary(base, 1) == "First.\n")
@@ -1505,7 +1621,7 @@ def correction_arms(arm, base: dict, text: str) -> None:
             ("a correction of no filed revision", written.replace("[[correction]]\nrevision = 1",
                                                                    "[[correction]]\nrevision = 3"),
              "no revision of the register"),
-            ("a correction with no approval", written.replace('approved_by = "the coordinator"\n', ""),
+            ("a correction with no approval", written.replace('approved_by = "the owner"\n', ""),
              "approved_by missing")):
         try:
             read_register(bad)
@@ -1517,6 +1633,37 @@ def correction_arms(arm, base: dict, text: str) -> None:
     rewritten = dict(fixed, corrections=[dict(fixed["corrections"][0], summary="Else.\n")])
     arm("correction: a filed correction rewritten is refused",
         any("never changes" in f for f in growth_findings(fixed, rewritten)), growth_findings(fixed, rewritten))
+    by_name = dict(base, corrections=[dict(fixed["corrections"][0], approved_by="the coordinator")])
+    found = growth_findings(base, by_name)
+    arm("correction: a correction row the base lacks that names the workflow as approver is a finding",
+        len(found) == 1 and found[0].startswith("correction row 1: approved by 'the coordinator'"), found)
+    session_line = "Second.\nA break, approved by watching-zenoh-dll (coordinator), 2026-12-09: why\n"
+    grown = dict(base, revisions=base["revisions"] + [dict(base["revisions"][-1], revision=3,
+                                                            summary=session_line)])
+    found = growth_findings(base, grown)
+    arm("growth: a revision row the base lacks whose approval line names a session is a finding",
+        len(found) == 1 and found[0].startswith("revision 3: approved by 'watching-zenoh-dll (coordinator)"),
+        found)
+    arm("growth: the same line in a row the base holds is the filed record, not judged again",
+        growth_findings(grown, grown) == [], growth_findings(grown, grown))
+    for name, bad, needle in (
+            ("whose summary names a session as approver",
+             fix().replace("What it does.", "What it does.\nA break, approved by watching-zenoh-dll: why"),
+             "its summary says approved by 'watching-zenoh-dll'"),
+            ("whose baseline reason names the workflow as approver",
+             fix(baseline_reason="fix: A break, approved by the coordinator (main session), 2026-12-09: why"),
+             "its baseline_reason says approved by 'the coordinator (main session), 2026-12-09'")):
+        ok, detail = False, "not refused"
+        try:
+            read_record(bad, "fix", trees)
+        except Refusal as err:
+            ok, detail = needle in str(err), str(err)
+        arm(f"correction: a record {name} is refused", ok, detail)
+    restating = read_record(fix(baseline_reason="\nfix: A break, approved by the owner's delegate, 2026-12-09: why\n"),
+                            "fix", trees)
+    arm("correction: a baseline reason by role is read, its blank lines trimmed",
+        restating["baseline_reason"] == "fix: A break, approved by the owner's delegate, 2026-12-09: why",
+        restating)
 
     named = dict(base, revisions=[dict(base["revisions"][0], summary="The core's doors.\n"), base["revisions"][1]])
     named_text = render_register(named)
@@ -1569,6 +1716,66 @@ def correction_arms(arm, base: dict, text: str) -> None:
             and TOKEN in (root / "crates/wz-capi-pico/src/door.rs").read_text(encoding="utf-8"), rows)
         found = growth_findings(named, filed)
         arm("file: the filed correction is growth of the register before it", found == [], found)
+
+        restated_reason = "fix: A break, approved by the owner's delegate, 2026-12-09: why"
+        lay(named_text, ("fix", fix(baseline_reason=restated_reason)))
+        restates: list[object] = []
+        rows = file_tree(root, lambda at, reason: reasons.append(reason), (PICO,),
+                         lambda at, revision, reason: restates.append((revision, reason)))
+        arm("file: a correction with a baseline reason restates the baselines of its revision, once",
+            restates == [(1, restated_reason)] and reasons == [] and pending_fs(root) == []
+            and len(rows) == 1, (restates, rows))
+        lay(named_text, ("fix", fix(baseline_reason=restated_reason)))
+        (root / BASELINES).mkdir(parents=True, exist_ok=True)
+        (root / BASELINES / "arm--target.json").write_text('{"revision": 1}\n', encoding="utf-8")
+        before = {p.relative_to(root): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+
+        def refusing(at: Path, revision: int, reason: str) -> None:
+            (at / BASELINES / "arm--target.json").write_text("half written\n", encoding="utf-8")
+            raise Refusal("no baseline records a change of revision 1")
+
+        try:
+            file_tree(root, lambda at, reason: None, (PICO,), refusing)
+            refused_restate = False
+        except Refusal:
+            refused_restate = True
+        after = {p.relative_to(root): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+        arm("file: a refused restatement leaves every file as it was, the baselines too",
+            refused_restate and after == before)
+
+
+def restate_process_arms(arm) -> None:
+    """The baseline gate's --restate called as the filing calls it: a process of its own, running
+    the gate of this tree's scripts on a copy of them, so the call is held to the options of the
+    gate it lands beside, and a reason of two lines reaches it as one argument."""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / "scripts/lib").mkdir(parents=True)
+        for path in (ROOT / "scripts/lib").glob("*.py"):
+            shutil.copy2(path, root / "scripts/lib" / path.name)
+        (root / BASELINES).mkdir(parents=True)
+        held = {"revision": 2, "changes": [{"major": 1, "revision": 2, "breaks": ["b"],
+                                            "reason": "a: A break, approved by a session: why\nand more"}]}
+        other = json.dumps({"revision": 2, "changes": []}, indent=1) + "\n"
+        (root / BASELINES / "arm--target.json").write_text(json.dumps(held, indent=1) + "\n", encoding="utf-8")
+        (root / BASELINES / "arm--other.json").write_text(other, encoding="utf-8")
+        reason = "a: A break, approved by the owner's delegate, 2026-12-09: why\nand more"
+        try:
+            restate_baselines_with_the_gate(root, 2, reason)
+            why = None
+        except Refusal as err:
+            why = str(err)
+        written = json.loads((root / BASELINES / "arm--target.json").read_text(encoding="utf-8"))
+        arm("file: the tree's baseline gate, as its own process, restates the reason of the revision",
+            why is None and written["changes"] == [dict(held["changes"][0], reason=reason)]
+            and (root / BASELINES / "arm--other.json").read_text(encoding="utf-8") == other, why or written)
+        try:
+            restate_baselines_with_the_gate(root, 7, reason)
+            why = None
+        except Refusal as err:
+            why = str(err)
+        arm("file: a restatement of a revision no baseline records a change of is refused by the gate",
+            why is not None and "--restate 7 exited 1" in why, why)
 
 
 def landing_arms(arm, base: dict, text: str) -> None:
@@ -1697,13 +1904,16 @@ def capi_c_arms(arm, pico_base: dict, pico_text: str) -> None:
         ("a function the header lacks", c_record(adds=["wz_capi_c_absent"]), "does not hold as a function"),
         ("a function the register holds", c_record(adds=["wz_capi_c_layout"]), "holds since revision 2"),
         ("a name that is no function", c_record(adds=["alpha"]), "must be names of the capi-c catalog"),
-        ("a retire of a function never held", c_record("break", reason="why", approved_by="the coordinator",
+        ("a retire of a function never held", c_record("break", reason="why", approved_by="the owner",
                                                    retires=["wz_capi_c_new"]), "never held"),
-        ("a retire of a retired function", c_record("break", reason="why", approved_by="the coordinator",
+        ("a retire of a retired function", c_record("break", reason="why", approved_by="the owner",
                                                 retires=["wz_capi_c_old"]), "revision 2 retired"),
         ("a meaning with no approval", c_record("meaning", reason="why"), "names who approved it"),
         ("a meaning with no reason", c_record("meaning", approved_by="the owner"), "names its reason"),
         ("a pico capability", record_text(family="capi-c", adds=["delta"]), "must be names of the capi-c catalog"),
+        ("a baseline reason of a family with no baselines",
+         c_record(CORRECTION, corrects=1, reason="why", approved_by="the owner", baseline_reason="a: why"),
+         "of a family with baselines"),
     ]
     for name, bad, needle in record_refusals:
         ok, detail = refused(lambda bad=bad: read_record(bad, "r", trees), needle)
