@@ -2,9 +2,9 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! Control messages written from the caller's own text, with nothing built on a
-//! heap: a `Declare`, an `Interest` or a `ResponseFinal` as the codec's BORROWED
-//! view over the keyexpr the caller holds, ready to be encoded straight into the
-//! slot its link lends (fixed-memory step S9d).
+//! heap: a `Declare` as the codec's BORROWED view, and an `Interest` or a
+//! `ResponseFinal` as the codec's parts, over the keyexpr the caller holds, ready to
+//! be encoded straight into the slot its link lends (fixed-memory step S9d).
 //!
 //! # What this replaces
 //!
@@ -59,13 +59,18 @@
 //! literal-keyexpr sentinel, and a declaration of it
 //! has no meaning).
 
-use sce_forge_runtime::codec::{Bounded, CodecError, FromEntries, Maybe};
+use sce_forge_runtime::codec::{Bounded, CodecError, Maybe};
 #[cfg(feature = "codec-declare")]
-use sce_forge_runtime::codec::{Bytes, SceSink, SliceSink};
+use sce_forge_runtime::codec::{Bytes, FromEntries, SceSink, SliceSink};
+use wz_codecs::ext_entry::{ExtEntryParts, ExtEntryPartsBody};
+#[cfg(feature = "codec-declare")]
 use wz_codecs::ext_zint::ExtZint;
-use wz_codecs::lent::{
-    ExtEntry, ExtEntryVariant, Interest, InterestBody, Wireexpr, WireexprLocal, WireexprVariant,
-};
+use wz_codecs::ext_zint::ExtZintParts;
+use wz_codecs::interest::InterestParts;
+use wz_codecs::interest_body::InterestBodyParts;
+#[cfg(feature = "codec-declare")]
+use wz_codecs::lent::{ExtEntry, ExtEntryVariant, Wireexpr, WireexprLocal, WireexprVariant};
+use wz_codecs::wireexpr::{WireexprParts, WireexprPartsBody};
 
 #[cfg(feature = "codec-declare")]
 use crate::policy::DeclareQosExt;
@@ -87,6 +92,7 @@ use crate::sample::QosLevel;
 
 use crate::lent_layout::Layout;
 
+#[cfg(feature = "codec-declare")]
 /// The chain a control message carries when it carries one extension: the one
 /// entry, in the codec's own fixed-capacity list of eight. The build checks that
 /// the list and the chain's bounds hold one entry.
@@ -99,6 +105,7 @@ fn chain_of<'a, L: FromEntries<ExtEntry<'a>>, const MAX: usize, const MIN: usize
 /// An `ext_qos` entry carrying `qos`: `zextz64!(0x1, false)`, terminal (no
 /// chain-continuation bit, since it is the only entry). The borrowed twin of
 /// [`crate::declare_ext_qos::qos_ext`].
+#[cfg(feature = "codec-declare")]
 pub(crate) fn qos_entry<'a>(qos: QosLevel) -> ExtEntry<'a> {
     ExtEntry {
         header: QOS_EXT_HEADER,
@@ -305,6 +312,7 @@ fn envelope_chain<'a, L: FromEntries<ExtEntry<'a>>>(
 /// interest, names its keyexpr with. `LengthOutOfRange` for a suffix past its
 /// `u16` length ([`crate::codec_owned::sent_suffix`]), and so for every composer
 /// below that names a key.
+#[cfg(feature = "codec-declare")]
 pub(crate) fn local<'a>(
     mapping_id: crate::wire_id::ExprId,
     suffix: Option<&'a str>,
@@ -321,24 +329,8 @@ pub(crate) fn local<'a>(
     })
 }
 
-/// [`local`] as the codec's parts, refused as it is: the key a declaration laid out from its
-/// parts names (`LentDeclaration`).
-#[cfg(all(
-    feature = "codec-declare",
-    any(
-        all(feature = "session-multicast", feature = "alloc"),
-        all(
-            any(not(feature = "alloc"), feature = "tx-lend-only"),
-            any(
-                feature = "declare-keyexpr",
-                feature = "declare-subscriber",
-                feature = "declare-queryable",
-                feature = "declare-token",
-                feature = "liveliness-token"
-            )
-        )
-    )
-))]
+/// [`local`] as the codec's parts, refused as it is: the key a declaration and an Interest laid
+/// out from their parts name (`LentDeclaration`, [`interest`]).
 fn local_parts(
     mapping_id: crate::wire_id::ExprId,
     suffix: Option<&str>,
@@ -861,6 +853,33 @@ pub fn declare_final_reply<'a>(form: DeclareQosExt, interest_id: u64) -> Declare
 
 // ── Interest ─────────────────────────────────────────────────────────────────
 
+/// [`qos_entry`] as the codec's parts: the one entry of the chain an Interest and a
+/// `ResponseFinal` carry, laid out by the one entry writer every message laid out from its parts
+/// shares.
+const fn qos_entry_parts(qos: QosLevel) -> ExtEntryParts<'static> {
+    ExtEntryParts {
+        header: QOS_EXT_HEADER,
+        body: ExtEntryPartsBody::CodecZenohExtZint(ExtZintParts {
+            value: qos.raw as u64,
+        }),
+    }
+}
+
+/// The declare `ext_qos` chain ([`QOS_DECLARE`]) every propagated Interest carries
+/// ([`interest_propagated`]): a constant, so an Interest's parts borrow it whoever holds them.
+static DECLARE_QOS_CHAIN: [ExtEntryParts<'static>; 1] = [qos_entry_parts(QOS_DECLARE)];
+
+/// The `Local`-arm wireexpr as the codec's parts ([`local_parts`]): the key an Interest that
+/// names one is asked on.
+fn local_wireexpr(
+    mapping_id: crate::wire_id::ExprId,
+    suffix: Option<&str>,
+) -> Result<WireexprParts<'_>, CodecError> {
+    Ok(WireexprParts {
+        body: WireexprPartsBody::WireexprLocal(local_parts(mapping_id, suffix)?),
+    })
+}
+
 /// An `Interest` asking for `kinds` on `(keyexpr_mapping_id, keyexpr_suffix)`,
 /// CURRENT and/or FUTURE, optionally aggregated.
 /// `crate::interest_build::build_interest_kinds_with_aggregate`, written in
@@ -874,24 +893,24 @@ pub fn interest<'a>(
     aggregate: bool,
     keyexpr_mapping_id: crate::wire_id::ExprId,
     keyexpr_suffix: Option<&'a str>,
-) -> Result<Interest<'a>, CodecError> {
+) -> Result<InterestParts<'a>, CodecError> {
     // Neither CURRENT nor FUTURE is the Final form, which asks for nothing and holds no body.
     if !(current || future) {
         return Err(CodecError::PresentIfMismatch);
     }
-    Ok(Interest {
+    Ok(InterestParts {
         header: interest_header(current, future),
         interest_id,
         header_c_or_f: interest_body_arm(
             current,
             future,
-            InterestBody {
+            InterestBodyParts {
                 header: interest_body_header(
                     InterestKinds::KEYEXPRS | kinds,
                     Some(keyexpr_suffix.is_some()),
                     aggregate,
                 ),
-                keyexpr: Maybe::some(local(keyexpr_mapping_id, keyexpr_suffix)?),
+                keyexpr: Maybe::some(local_wireexpr(keyexpr_mapping_id, keyexpr_suffix)?),
             },
         ),
         extensions: Maybe::none(),
@@ -908,18 +927,18 @@ pub fn interest_unrestricted<'a>(
     current: bool,
     future: bool,
     aggregate: bool,
-) -> Interest<'a> {
+) -> InterestParts<'a> {
     assert!(
         current || future,
         "an Interest with neither CURRENT nor FUTURE is a Final, which asks for nothing",
     );
-    Interest {
+    InterestParts {
         header: interest_header(current, future),
         interest_id,
         header_c_or_f: interest_body_arm(
             current,
             future,
-            InterestBody {
+            InterestBodyParts {
                 header: interest_body_header(InterestKinds::KEYEXPRS | kinds, None, aggregate),
                 keyexpr: Maybe::none(),
             },
@@ -933,9 +952,9 @@ pub fn interest_unrestricted<'a>(
 /// extension attached and the header's `Z` set.
 /// `crate::interest_build::build_interest_liveliness_subscriber` and
 /// `crate::interest_build::build_interest_propagated`, written in place.
-pub fn interest_propagated(mut interest: Interest<'_>) -> Interest<'_> {
+pub fn interest_propagated(mut interest: InterestParts<'_>) -> InterestParts<'_> {
     interest.header = with_z(interest.header);
-    interest.extensions = Maybe::some(chain_of(qos_entry(QOS_DECLARE)));
+    interest.extensions = Maybe::some(Bounded::from(&DECLARE_QOS_CHAIN));
     interest
 }
 
@@ -949,18 +968,18 @@ pub fn interest_exact<'a>(
     current: bool,
     future: bool,
     keyexpr: Option<(crate::wire_id::ExprId, Option<&'a str>)>,
-) -> Result<Interest<'a>, CodecError> {
-    let body = InterestBody {
+) -> Result<InterestParts<'a>, CodecError> {
+    let body = InterestBodyParts {
         header: interest_body_header(kinds, keyexpr.map(|(_, suffix)| suffix.is_some()), false),
         keyexpr: keyexpr
-            .map(|(mapping_id, suffix)| local(mapping_id, suffix))
+            .map(|(mapping_id, suffix)| local_wireexpr(mapping_id, suffix))
             .transpose()?
             .into(),
     };
     let Some(arm) = interest_body_arm(current, future, body) else {
         return Err(CodecError::PresentIfMismatch);
     };
-    Ok(Interest {
+    Ok(InterestParts {
         header: interest_header(current, future),
         interest_id,
         header_c_or_f: Some(arm),
@@ -970,8 +989,8 @@ pub fn interest_exact<'a>(
 
 /// The `Interest` that cancels `interest_id` (no body).
 /// `crate::interest_build::build_interest_final`, written in place.
-pub fn interest_final<'a>(interest_id: u64) -> Interest<'a> {
-    Interest {
+pub fn interest_final<'a>(interest_id: u64) -> InterestParts<'a> {
+    InterestParts {
         header: interest_header(false, false),
         interest_id,
         header_c_or_f: None,
@@ -981,7 +1000,7 @@ pub fn interest_final<'a>(interest_id: u64) -> Interest<'a> {
 
 /// [`interest_final`] carrying the declare `ext_qos`: the cancel a propagating
 /// broker sends. `crate::interest_build::build_interest_final_propagated`.
-pub fn interest_final_propagated<'a>(interest_id: u64) -> Interest<'a> {
+pub fn interest_final_propagated<'a>(interest_id: u64) -> InterestParts<'a> {
     interest_propagated(interest_final(interest_id))
 }
 
@@ -990,7 +1009,7 @@ pub fn interest_final_propagated<'a>(interest_id: u64) -> Interest<'a> {
 /// with, not generic, so the codec's writer of an `Interest` is compiled once, over the one
 /// layout, whoever sends it.
 #[derive(Clone, Copy)]
-pub struct InterestOf<'a, 'i>(pub &'a Interest<'i>);
+pub struct InterestOf<'a, 'i>(pub &'a InterestParts<'i>);
 
 impl crate::tx_buf::WireWrite for InterestOf<'_, '_> {
     // Out of line: a sender that hands it on through a closure of its own calls this body and
@@ -1008,10 +1027,10 @@ impl crate::tx_buf::WireWrite for InterestOf<'_, '_> {
 
 // ── ResponseFinal ────────────────────────────────────────────────────────────
 
-/// The bytes [`response_final`] encodes to for the same arguments: what a sender asks a link to
-/// lend for it, since a `ResponseFinal` has no size constant (its extension chain may carry a
-/// u32-long body). Its own frame, not inlined, so the value it counts is on the stack only while
-/// it counts.
+/// The bytes the final of `request_id` with `qos` encodes to ([`ResponseFinalOf`]): what a
+/// sender asks a link to lend for it, since a `ResponseFinal` has no size constant (its extension
+/// chain may carry a u32-long body). Its own frame, not inlined, so the value it counts is on the
+/// stack only while it counts.
 ///
 /// Counted by the final's one layout (`Layout::count`), so the codec's writer of a
 /// `ResponseFinal` is one copy, over the layout, for the count and the store.
@@ -1019,34 +1038,12 @@ impl crate::tx_buf::WireWrite for InterestOf<'_, '_> {
 #[inline(never)]
 pub fn response_final_len(request_id: crate::wire_id::RequestId, qos: QosLevel) -> usize {
     let mut out = Layout::count();
-    let Ok(()) = response_final(request_id, qos).encode(&mut out);
+    let Ok(()) = ResponseFinalOf { request_id, qos }.encode(&mut out);
     out.counted()
 }
 
-/// A `ResponseFinal` closing the reply stream of `request_id`, carrying `qos` as
-/// `ext_qos` unless it is the default (the omit-on-default rule of
-/// `crate::declare_ext_qos::set_response_final_qos`).
-/// `crate::response_final_build::build_response_final`, written in place.
-#[cfg(feature = "codec-response-final")]
-pub fn response_final<'a>(
-    request_id: crate::wire_id::RequestId,
-    qos: QosLevel,
-) -> wz_codecs::lent::ResponseFinal<'a> {
-    let (header, extensions) = if qos == QosLevel::DEFAULT {
-        (0x1A, Maybe::none())
-    } else {
-        (with_z(0x1A), Maybe::some(chain_of(qos_entry(qos))))
-    };
-    wz_codecs::lent::ResponseFinal {
-        header,
-        request_id,
-        extensions,
-    }
-}
-
-/// The final of the replies to a query, as the arguments of its writer ([`response_final`]): the
-/// one writer a link and a group write it with, not generic, so it is compiled once whoever sends
-/// it.
+/// The final of the replies to a query, as the arguments of its writer: the one writer a link and
+/// a group write it with, not generic, so it is compiled once whoever sends it.
 #[cfg(feature = "codec-response-final")]
 #[derive(Clone, Copy)]
 pub struct ResponseFinalOf {
@@ -1054,6 +1051,29 @@ pub struct ResponseFinalOf {
     pub request_id: crate::wire_id::RequestId,
     /// The query's QoS, which its `ext_qos` carries unless it is the default.
     pub qos: QosLevel,
+}
+
+#[cfg(feature = "codec-response-final")]
+impl ResponseFinalOf {
+    /// The `ResponseFinal` closing the reply stream of its query, laid out over `w` from the
+    /// codec's parts, carrying its QoS as `ext_qos` unless it is the default (the omit-on-default
+    /// rule of `crate::declare_ext_qos::set_response_final_qos`); the chain's one entry is held in
+    /// this frame while it is written. `crate::response_final_build::build_response_final`,
+    /// written in place.
+    pub fn encode<K: sce_forge_runtime::codec::SceSink>(&self, w: &mut K) -> Result<(), K::Error> {
+        let qos = [qos_entry_parts(self.qos)];
+        let stated = self.qos != QosLevel::DEFAULT;
+        wz_codecs::response_final::ResponseFinalParts {
+            header: if stated { with_z(0x1A) } else { 0x1A },
+            request_id: self.request_id,
+            extensions: if stated {
+                Maybe::some(Bounded::from(&qos))
+            } else {
+                Maybe::none()
+            },
+        }
+        .encode(w)
+    }
 }
 
 #[cfg(feature = "codec-response-final")]
@@ -1065,7 +1085,7 @@ impl crate::tx_buf::WireWrite for ResponseFinalOf {
         // A buffer that hands out no window (a count of a transmit buffer, the fragment window)
         // is written in turn.
         crate::lent_layout::store_tx(sink, true, &|out: &mut Layout<'_>| {
-            let Ok(()) = response_final(self.request_id, self.qos).encode(out);
+            let Ok(()) = self.encode(out);
             Ok(())
         })
     }
@@ -1350,23 +1370,13 @@ impl LentDeclaration<'_> {
     #[inline(never)]
     fn lay(&self, form: DeclareQosExt, out: &mut Layout<'_>) -> Result<(), CodecError> {
         use wz_codecs::declare::{DeclareEnvelopeParts, DeclareWire};
-        use wz_codecs::ext_entry::{ExtEntryParts, ExtEntryPartsBody};
-        use wz_codecs::ext_zint::ExtZintParts;
-        use wz_codecs::wireexpr::{WireexprParts, WireexprPartsBody};
 
-        let qos_value = ExtZintParts {
-            value: u64::from(QOS_DECLARE.raw),
-        };
-        let qos = [ExtEntryParts {
-            header: QOS_EXT_HEADER,
-            body: ExtEntryPartsBody::CodecZenohExtZint(qos_value),
-        }];
         let form = crate::declare_ext_qos::written_form(form);
         let envelope = |interest_id: Option<u64>| DeclareEnvelopeParts {
             header: envelope_header(form, interest_id),
             interest_id: interest_id.into(),
             extensions: match form {
-                DeclareQosExt::Stamped => Maybe::some(Bounded::from(&qos)),
+                DeclareQosExt::Stamped => Maybe::some(Bounded::from(&DECLARE_QOS_CHAIN)),
                 DeclareQosExt::Implied => Maybe::none(),
             },
         };
@@ -1833,6 +1843,29 @@ mod tests {
 
     fn owned_interest(interest: &InterestOwned) -> Vec<u8> {
         interest.try_as_borrowed().expect("a view").encode_to_vec()
+    }
+
+    /// The bytes of a message laid out from the codec's parts, read as the codec's own forms give
+    /// theirs, so a test compares the two alike.
+    trait LaidOut {
+        fn encode_to_vec(&self) -> Vec<u8>;
+    }
+
+    impl LaidOut for InterestParts<'_> {
+        fn encode_to_vec(&self) -> Vec<u8> {
+            let mut bytes = Vec::new();
+            let Ok(()) = self.encode(&mut sce_forge_runtime::codec::VecSink::new(&mut bytes));
+            bytes
+        }
+    }
+
+    #[cfg(feature = "codec-response-final")]
+    impl LaidOut for ResponseFinalOf {
+        fn encode_to_vec(&self) -> Vec<u8> {
+            let mut bytes = Vec::new();
+            let Ok(()) = self.encode(&mut sce_forge_runtime::codec::VecSink::new(&mut bytes));
+            bytes
+        }
     }
 
     /// The `MAX_KEYEXPR_BYTES` a session holds when its creator states none.
@@ -3060,7 +3093,7 @@ mod tests {
             for qos in levels {
                 let built = crate::response_final_build::build_response_final(request_id, qos);
                 assert_eq!(
-                    response_final(request_id, qos).encode_to_vec(),
+                    ResponseFinalOf { request_id, qos }.encode_to_vec(),
                     built.try_as_borrowed().expect("a view").encode_to_vec(),
                     "{request_id} {qos:?}"
                 );
@@ -3069,8 +3102,16 @@ mod tests {
         // The default level writes no extension and the others do: the pair is what
         // makes the equality above mean something.
         assert_ne!(
-            response_final(1, levels[0]).encode_to_vec(),
-            response_final(1, levels[1]).encode_to_vec()
+            ResponseFinalOf {
+                request_id: 1,
+                qos: levels[0]
+            }
+            .encode_to_vec(),
+            ResponseFinalOf {
+                request_id: 1,
+                qos: levels[1]
+            }
+            .encode_to_vec()
         );
     }
 
@@ -3174,11 +3215,7 @@ mod tests {
             for qos in levels {
                 let writer = ResponseFinalOf { request_id, qos };
                 let bytes = written_by(&writer).expect("written");
-                assert_eq!(
-                    bytes,
-                    response_final(request_id, qos).encode_to_vec(),
-                    "{request_id} {qos:?}"
-                );
+                assert_eq!(bytes, writer.encode_to_vec(), "{request_id} {qos:?}");
                 assert_eq!(
                     response_final_len(request_id, qos),
                     bytes.len(),
