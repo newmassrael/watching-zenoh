@@ -1124,10 +1124,11 @@ id = "e2d-T2-3"
 title = "a placed link's parts hold its session half, end and handle as fields"
 design = "docs/design/e2d-face-site-steps.md"
 section = "3"
-status = "not-started"
+status = "branch"
+branch = "sizemisc-1210"
 families = ["peers"]
 cases = ["*"]
-owner = "e2"
+owner = "sizemisc"
 estimate = [50, 200]
 
 [[step]]
@@ -1138,7 +1139,7 @@ section = "3"
 status = "not-started"
 families = ["peers"]
 cases = ["*"]
-owner = "e2"
+owner = "sizemisc"
 estimate = [0, 300]
 
 [[step]]
@@ -1149,7 +1150,7 @@ section = "3"
 status = "not-started"
 families = ["peers", "publish-tx"]
 cases = ["*"]
-owner = "e2"
+owner = "sizemisc"
 
 [[step]]
 id = "pp-F2"
