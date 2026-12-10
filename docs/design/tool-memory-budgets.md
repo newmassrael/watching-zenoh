@@ -1,0 +1,127 @@
+# Tool memory budgets
+
+Every python tool of `scripts/lib` has a memory budget, written once in
+`scripts/lib/tool_budgets.toml`, held by the tool itself while it runs, and measured
+on the tool's representative input by a gate. A tool that starts to grow with its input
+is stopped by its own budget before it can take the machine, and a change that makes it
+grow is refused by the gate before it lands. `scripts/lib/tool_memory.py` is the one
+module that reads the table, holds a process to it and measures a run.
+
+## What happened
+
+On 2026-12-10, on a 31 GB workstation, one python process of a session held 13.4 GB of
+anonymous memory and 14 GB of swap (28.4 GB of address space) when the kernel's global
+OOM killer stopped it, and the session's scope with it; half an hour before, the same
+scope had reached 19.8 GB of memory and 17.1 GB of swap. At the kill, eighteen python
+processes of consecutive pids each held 1.0 to 1.6 GB, nearly all of it in swap: the
+shape of `lane_digest`'s forked workers, which each start from the parent's caches.
+The parent forked them when it held about 1.2 GB and grew afterwards. Nothing in the tree
+said how much a tool may hold, and nothing measured it, so the growth was found by the
+kernel.
+
+## The causes, as classes
+
+A python tool grows with its input when it keeps what it has read:
+
+1. **Unbounded caches keyed by content.** `functools.lru_cache(maxsize=None)` over a
+   whole text (a parse, an AST, an unparsed reach) and module dicts keyed by commit keep
+   every text and every derived structure for the life of the process. A process that
+   reads two trees keeps both; one that reads a range keeps all of it. An AST costs tens
+   of times its source.
+2. **Forking after the caches are built.** A worker forked from a 1.2 GB parent shares its
+   pages until either writes them. CPython's reference counts write a page whenever an
+   object on it is touched, so every worker comes to hold its own copy of what it reads,
+   and a pool of one worker per core multiplies the parent by the core count.
+3. **A whole output as one string.** `subprocess.run(..., capture_output=True)` of a
+   listing whose length is the input's (`nm`, `objdump -d`, `git log`, `git cat-file
+   --batch`), then `splitlines()`, holds the output twice before the first line is read.
+4. **Every record of a run in one structure,** kept to the end when each could be
+   written as it is made.
+
+## The structure
+
+### Streaming first
+
+A tool reads its input as a stream: lines of a pipe (`Popen(...).stdout` iterated), a
+generator over records, the columns it needs kept and the rest dropped as each record
+goes by, results written as they are made. A cache is bounded (`lru_cache(maxsize=N)`)
+or scoped to the unit of work (the commit, the file) and dropped with it. A pool sizes
+itself by memory as well as by cores: `tool_memory.room_mb()` is what the tool may
+still take.
+
+### The table
+
+`scripts/lib/tool_budgets.toml` is the single source. Each run of a tool is a table:
+
+```toml
+[tool."lane_digest.py --check"]
+mem_mb = 6144
+where = "bx"
+```
+
+`[tool."<script> <flag>"]` is a run with that flag; `[tool."<script>"]` is the tool's
+budget for any run whose flag has no table. `mem_mb` is the most MB the run may hold,
+counted as the proportional anonymous memory and swap (`Pss_Anon` + `SwapPss`) of the
+tool's process and every process it forks, so a page shared by N processes counts once.
+`where` is `local` or `bx`: the session guard reads the table and refuses a `bx` run on a
+session's own machine (`bx -- python3 scripts/lib/<tool> <flag>` is the way to run it).
+The form is fixed (sorted tables, two keys in order, one blank line between) and read
+without `tomllib`, which the floor interpreter (3.10) lacks; the selftest reads the
+tree's table with `tomllib` too where the interpreter has it, and requires the same.
+
+### Held while it runs
+
+A tool's `__main__` block calls `tool_memory.hold(__file__)` first. `hold` picks the
+run's table and reads the process every 50 ms of the CPU time it spends:
+
+* **A CPU-time timer, not a thread.** `ITIMER_PROF` fires only while the process runs,
+  which is the only time its memory grows, and no thread is started: a thread would make
+  every fork of the tool a fork of a threaded process. The timer is not inherited by a
+  fork; `hold` sets it again in every forked child (`os.register_at_fork`). A program the
+  tool runs (fork, then exec) has no timer and is not read against the tool's budget.
+* **Own memory each read, the group's every twentieth.** A process's own resident
+  anonymous memory and swap is a lower bound of its group's proportional sum (every page
+  it holds is counted, once, among the processes that share it), so one process past the
+  budget is a group past it; the group read walks the tool's forks (descendants that
+  still run the tool's command line) and sums their `smaps_rollup`.
+* **Ended, not swapped.** Past the budget a process says so on stderr and raises
+  `OverBudget`, a `SystemExit` of status 75: no `except Exception` catches it, its finally
+  blocks run, and it ends. A process that catches it anyway and is still past 1.25 times
+  the budget at a later read ends at once. A forked worker is held to the same budget as
+  its parent: the workers share it.
+* **Not held where it cannot be.** On a platform with no CPU-time timer or no /proc
+  (Windows, macOS) `hold` reads the budget and does not hold it.
+
+Why not `RLIMIT_AS` or `RLIMIT_DATA`: a limit is inherited by every program the tool
+runs, so a cargo build under a gate would be held to the gate's budget, and `RLIMIT_AS`
+counts address space, which a python process reserves far beyond what it holds. Why not
+a cgroup per tool: a process cannot make one without a delegated hierarchy, which hosted
+runners and build hosts do not give, and a cgroup holds the programs the tool runs too.
+
+### Measured on its representative input
+
+`tool_memory.py --check` is red where
+
+* a tool of `scripts/lib` (a file with a `__main__` block) has no `[tool."<script>"]`,
+  or its `__main__` does not call `tool_memory.hold(__file__)`;
+* a tool with a `--selftest` has no `[tool."<script> --selftest"]`;
+* a table names no tool, or a flag its tool does not name, or is out of the form;
+* a `--selftest` run of a tool the change touches (of every tool with `--all`, and of
+  every tool when the table changes) held more than its table allows, or failed.
+
+A run is measured in a child that writes its own `ru_maxrss` at exit; the group is read
+from /proc while it runs, and a cap stops the whole group, so a measurement cannot take
+a machine down the way the tool it measures did. A selftest takes seconds, so the check
+is a gate a push can run; `--all` is the lane's.
+
+`tool_memory.py --census` measures every `--selftest` and `--check` of `scripts/lib` and
+`scripts/host-bench` one after another, a line each as it ends; it is how the budgets
+were first set, and runs through bx.
+
+## How a budget is set
+
+A `--selftest` budget is its measured peak with room for the interpreter's variance; a
+run's budget on real input (`[tool."<script>"]`, `--check`) is its census peak with room
+for the tree to grow. A budget is raised only in a change that says why the tool holds
+more, measured; a tool that holds more because it reads more is restructured to stream
+instead.

@@ -45,7 +45,8 @@ forked worker is read the same way against the same budget: the workers of one t
 The timer is not inherited by a fork and is set again in a forked child, so a program the tool
 runs (a fork, then an exec) is not read; it is stopped at exit, before the interpreter gives
 SIGPROF back its default action. `room_mb` is what a tool may still take, for a pool to size
-itself by.
+itself by. A platform with no CPU-time timer or no /proc (Windows, macOS) reads the budget and
+does not hold it.
 
 ## Measured (`--check`, `--census`)
 
@@ -282,6 +283,9 @@ def hold(script: str, argv: list[str] | None = None, root: pathlib.Path | None =
     if budget is None:
         raise LookupError(f"{name} holds itself to its budget, and {TABLE} has no table "
                           f'[tool."{name}"] or [tool."{name} <flag>"] for this run')
+    if not hasattr(signal, "setitimer") or not os.path.exists(f"/proc/{os.getpid()}/status"):
+        # No CPU-time timer (Windows) or no /proc (macOS): the budget is read and not held there.
+        return budget.mem_mb
     limit = budget.mem_mb * 1024
     owner = os.getpid()
     state = {"reads": 0, "over": False}
