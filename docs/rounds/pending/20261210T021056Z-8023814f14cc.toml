@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+- A measurement command requires the quiet-measurement capability as well as tolerating the measure taint, so it runs only on the measurement machine.
+'''
+changes = '''
+- 8023814f14 build(bx): Require a quiet measurement machine for measurement commands
+'''
+verification = '''
+- bx --explain-candidates --command pico-perf names pc5 as the only candidate.
+'''
+carry = '''
+- none
+'''
