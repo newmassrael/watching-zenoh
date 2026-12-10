@@ -345,17 +345,18 @@ where = "local"
 
 # Digests trees through lane_digest, which holds what an analysis of a tree holds.
 [tool."commit_verdict.py"]
-mem_mb = 6144
+mem_mb = 12288
 where = "local"
 
 [tool."commit_verdict.py --selftest"]
 mem_mb = 128
 where = "local"
 
-# One commit's verdict: 0.6 to 1.4 GB a run as seen on 12-10, unmeasured; what a run reserves
-# of the machine's share.
+# One commit's verdict: 3.6 GB at 77 s when a 3522 MB bx grant ended it (12-10), its lanes
+# analysed by lane_digest, which holds 7 GB analysing a tree alone; what a run reserves of the
+# machine's share, so a caller that starts one per commit and lane runs them one by one here.
 [tool."commit_verdict.py --sha"]
-mem_mb = 1536
+mem_mb = 12288
 where = "local"
 
 [tool."completeness_gate.py"]
@@ -444,7 +445,7 @@ where = "local"
 
 # Digests trees through lane_digest, which holds what an analysis of a tree holds.
 [tool."dll_lanes.py"]
-mem_mb = 6144
+mem_mb = 12288
 where = "local"
 
 # Census 2026-12-10 (bx): 26 MB its own, 2071 MB with what it runs.
@@ -598,7 +599,7 @@ where = "local"
 
 # Digests trees through lane_digest, which holds what an analysis of a tree holds.
 [tool."gate_ledger.py"]
-mem_mb = 6144
+mem_mb = 12288
 where = "local"
 
 [tool."gate_ledger.py --selftest"]
@@ -631,7 +632,7 @@ where = "local"
 
 # Digests trees through lane_digest, which holds what an analysis of a tree holds.
 [tool."gitlinks.py"]
-mem_mb = 6144
+mem_mb = 12288
 where = "local"
 
 [tool."gitlinks.py --selftest"]
@@ -746,14 +747,16 @@ where = "local"
 mem_mb = 128
 where = "local"
 
-# Analyses whole trees: the census of 2026-12-10 measured its --check at 2642 MB of its own and
-# 10186 MB with one forked worker per core; its workers now share this budget (lane_digest._WORKER_MB).
+# Analyses whole trees. Measured 12-10 through bx: --check at 2642 MB of its own with a worker
+# per core; with one worker it makes every analysis itself and held 7122 MB when a 7168 MB cap
+# stopped it. Its caches of a made analysis stay in the process; until they go with the analysis
+# the budget is what it holds, and its workers fit the room beside it (tool_memory.room_for).
 [tool."lane_digest.py"]
-mem_mb = 6144
+mem_mb = 12288
 where = "local"
 
 [tool."lane_digest.py --check"]
-mem_mb = 6144
+mem_mb = 12288
 where = "bx"
 
 [tool."lane_digest.py --selftest"]
@@ -770,7 +773,7 @@ where = "local"
 
 # Digests trees through lane_digest, which holds what an analysis of a tree holds.
 [tool."lane_input_closure.py"]
-mem_mb = 6144
+mem_mb = 12288
 where = "local"
 
 [tool."lane_input_closure.py --selftest"]
@@ -787,11 +790,11 @@ where = "local"
 
 # Digests trees through lane_digest, which holds what an analysis of a tree holds.
 [tool."lane_verdicts.py"]
-mem_mb = 6144
+mem_mb = 12288
 where = "local"
 
 [tool."lane_verdicts.py --check"]
-mem_mb = 6144
+mem_mb = 12288
 where = "bx"
 
 [tool."lane_verdicts.py --selftest"]
@@ -1033,7 +1036,7 @@ where = "local"
 
 # Digests trees through lane_digest, which holds what an analysis of a tree holds.
 [tool."preflight_shapes.py"]
-mem_mb = 6144
+mem_mb = 12288
 where = "local"
 
 [tool."preflight_shapes.py --selftest"]
@@ -1086,11 +1089,11 @@ where = "local"
 
 # Digests trees through lane_digest, which holds what an analysis of a tree holds.
 [tool."red_lanes.py"]
-mem_mb = 6144
+mem_mb = 12288
 where = "local"
 
 [tool."red_lanes.py --check"]
-mem_mb = 6144
+mem_mb = 12288
 where = "bx"
 
 [tool."red_lanes.py --selftest"]
@@ -1432,7 +1435,7 @@ where = "local"
 
 # Digests trees through lane_digest, which holds what an analysis of a tree holds.
 [tool."unit_times.py"]
-mem_mb = 6144
+mem_mb = 12288
 where = "local"
 
 [tool."unit_times.py --selftest"]
