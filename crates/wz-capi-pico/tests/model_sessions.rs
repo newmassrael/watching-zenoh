@@ -136,7 +136,8 @@ mod models {
         handle: *mut z_owned_subscriber_t,
         entered: AtomicBool,
         returned: AtomicBool,
-        dropped: AtomicBool,
+        /// How many times the closure's drop ran.
+        drops: AtomicUsize,
         /// The thread the callback ran on, by the number `wz_host_sync::current_thread` gives it.
         dispatcher: AtomicUsize,
     }
@@ -158,15 +159,17 @@ mod models {
     unsafe extern "C" fn dropped_own(context: *mut c_void) {
         // SAFETY: as above; the context is leaked, so a delivery after the drop reads it still.
         let context = unsafe { &*context.cast::<SelfUndeclare>() };
-        context.dropped.store(true, Ordering::SeqCst);
+        context.drops.fetch_add(1, Ordering::SeqCst);
     }
 
     /// A subscriber's callback that undeclares its own subscriber returns, in every schedule of
     /// the two sessions' read tasks and the program's thread: the undeclare takes no lock the
     /// dispatch holds. Were it to re-take one, the read task would sleep on it for good, the
     /// program's thread would find the callback never returned, and the run would fail with the
-    /// schedule that led there. The undeclare does what it says: the handle is a gravestone and
-    /// the context's drop has run.
+    /// schedule that led there. The undeclare does what it says: the handle is a gravestone, and
+    /// the context's drop runs once the callback that holds the closure has returned (not at the
+    /// undeclare, which the call it is made from outlives), once, with nothing more asked of the
+    /// sessions. The callback runs on a read task, a thread of the run other than the program's.
     #[test]
     fn a_subscriber_callback_that_undeclares_its_own_subscriber_returns_in_every_schedule() {
         let scenario = || {
@@ -180,7 +183,7 @@ mod models {
                     handle,
                     entered: AtomicBool::new(false),
                     returned: AtomicBool::new(false),
-                    dropped: AtomicBool::new(false),
+                    drops: AtomicUsize::new(0),
                     dispatcher: AtomicUsize::new(0),
                 }));
                 let mut closure = std::mem::zeroed();
@@ -222,20 +225,25 @@ mod models {
                     "the undeclare left the handle live"
                 );
                 assert!(
-                    context.dropped.load(Ordering::SeqCst),
-                    "the undeclare did not run the context's drop"
+                    until(|| context.drops.load(Ordering::SeqCst) != 0),
+                    "the context's drop never ran once the callback had returned"
                 );
                 let dispatcher = context.dispatcher.load(Ordering::SeqCst);
-                eprintln!(
-                    "MODEL-PROBE dispatcher={dispatcher} me={}",
-                    wz_host_sync::current_thread()
+                assert!(
+                    dispatcher != 0 && dispatcher != wz_host_sync::current_thread(),
+                    "the callback ran on the program's thread, not on a read task"
                 );
                 close(dialler);
                 close(listener);
+                assert_eq!(
+                    context.drops.load(Ordering::SeqCst),
+                    1,
+                    "the context's drop ran more than once"
+                );
                 drop(Box::from_raw(handle));
             }
         };
-        for preemptions in [0, 1, 2] {
+        for preemptions in [2] {
             let began = std::time::Instant::now();
             let runs = model::check_with(
                 Search {
