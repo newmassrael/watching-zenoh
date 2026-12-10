@@ -95,19 +95,18 @@ const SOURCES: &[(&str, &[&str])] = &[
     (
         "socket",
         &[
-            // A socket type named by a path that ends in it (`Framing::TcpStream`) is a variant or
-            // an import, no socket: a type is read where nothing paths into it or a path goes on
-            // past it (`std::net::TcpStream::connect`).
-            r"\bUdpSocket\b(?:::|(?<!::UdpSocket))",
-            r"\bTcpListener\b(?:::|(?<!::TcpListener))",
-            r"\bTcpStream\b(?:::|(?<!::TcpStream))",
+            // Each type of the host's is read after the variants that bear its name go
+            // ([`SOCKET_VARIANT`]).
+            r"\bUdpSocket\b",
+            r"\bTcpListener\b",
+            r"\bTcpStream\b",
             r"\bPosixLinks\b",
             r"\bhost_links\b",
             r"\bPosixTcpDial\b",
             r"\bRouter::start",
-            r"\bUnixStream\b(?:::|(?<!::UnixStream))",
-            r"\bUnixListener\b(?:::|(?<!::UnixListener))",
-            r"\bUnixDatagram\b(?:::|(?<!::UnixDatagram))",
+            r"\bUnixStream\b",
+            r"\bUnixListener\b",
+            r"\bUnixDatagram\b",
             r"\bsocket2::",
             // The shared test support's port pickers and binders: each binds a host socket to
             // find or hold a port, and a port it hands back is free only until another process
@@ -153,9 +152,8 @@ const SOURCES: &[(&str, &[&str])] = &[
     ),
 ];
 
-/// Each source's needles: the text a match must hold (the pattern's leading words and paths,
-/// without its `\b`s and the lookbehind that opens it), which is searched for first, and the
-/// pattern.
+/// Each source's needles: the text a match must hold (the pattern without its `\b`s and the
+/// lookbehind that opens it), which is searched for first, and the pattern.
 static NEEDLES: LazyLock<Vec<Vec<(String, Re)>>> = LazyLock::new(|| {
     SOURCES
         .iter()
@@ -163,17 +161,23 @@ static NEEDLES: LazyLock<Vec<Vec<(String, Re)>>> = LazyLock::new(|| {
             patterns
                 .iter()
                 .map(|p| {
-                    let literal = p
-                        .replace(r"\b", "")
-                        .replace("(?<!')", "")
-                        .chars()
-                        .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | ':' | ' '))
-                        .collect();
+                    let literal = p.replace(r"\b", "").replace("(?<!')", "");
                     (literal, Re::new(p, pyre::NONE))
                 })
                 .collect()
         })
         .collect()
+});
+
+/// An enum's variant that bears the name of one of the host's socket types (`Framing::TcpStream`):
+/// a path through a type ends in it, where a module's path, which begins in lower case, ends in
+/// the host's type (`net::TcpStream`). A path that goes on past the name (`Net::UdpSocket::bind`)
+/// is the type's.
+static SOCKET_VARIANT: LazyLock<Re> = LazyLock::new(|| {
+    re(
+        r"\b[A-Z][A-Za-z0-9_]*::(?:Udp|Tcp|Unix)(?:Socket|Listener|Stream|Datagram)\b(?!::)",
+        pyre::NONE,
+    )
 });
 
 /// What joins a product file's path to the inline modules that hold an inline test module.
@@ -254,6 +258,8 @@ fn source_names(set: Sources) -> Vec<&'static str> {
 
 /// The sources whose needles the text names.
 fn direct(text: &str) -> Sources {
+    let plain = SOCKET_VARIANT.sub_str(text, "");
+    let text = plain.as_str();
     let mut set = 0;
     for (i, needles) in NEEDLES.iter().enumerate() {
         if needles
@@ -2402,6 +2408,16 @@ fn needle_cases() -> Vec<Case> {
         (
             "a socket type in a use list is a socket",
             of("use std::net::{TcpListener, UdpSocket};\n"),
+            Py::strs(&["socket"]),
+        ),
+        (
+            "a socket type at the end of a module's path is a socket",
+            of("fn t(host: &Host<host::UdpSocket>) {}\n"),
+            Py::strs(&["socket"]),
+        ),
+        (
+            "a socket type imported under another name is a socket",
+            of("use std::net::UdpSocket as PeerSocket;\n"),
             Py::strs(&["socket"]),
         ),
         (

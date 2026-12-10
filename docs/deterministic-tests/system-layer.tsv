@@ -202,8 +202,6 @@ crates/wz-capi-core/src/live_gets.rs::tests	pending	clock,thread	owed a move to 
 crates/wz-capi-core/src/scouting_node.rs::tests	pending	clock	owed a move to the simulated world (census 2026-12-10): time from the injected clock (the engine's now, a time base the test moves)
 crates/wz-capi-dissect/benches/live_keys_cost.rs	pending	clock	census 2026-11-28: reached before the crate joined the gate
 crates/wz-capi-dissect/src/lib.rs::tests	pending	clock	owed a move to the simulated world (census 2026-12-10): time from the injected clock (the engine's now, a time base the test moves)
-crates/wz-capi-dissect/src/tests/transport_build.rs	pending	socket	census 2026-11-28: reached before the crate joined the gate
-crates/wz-capi-dissect/src/tests/transport_layout.rs	pending	socket	census 2026-11-28: reached before the crate joined the gate
 crates/wz-capi-pico/src/connectivity.rs::history_tests	system	thread	the declaring thread's identity is the subject: a declare made on a thread of the host, joined, whose history must run on that thread, over sessions of the simulated world; the join orders every effect and the wait has no deadline, so no schedule or time reaches the verdict
 crates/wz-capi-pico/src/drive_mode.rs::tests	system	thread	the drive's thread is the subject: a second thread of the host, started and joined, asks for a step and a call and is refused as no drive thread; the join orders every effect, so neither schedule nor time reaches the verdict
 crates/wz-capi-pico/src/drive_mode.rs::world_tests	system	clock,thread	the drive's thread is the subject: sessions of the simulated world stepped by its turns, and a second thread of the host, started and joined, whose step and close are refused; the join orders every effect, so neither schedule nor time reaches the verdict
@@ -400,8 +398,6 @@ crates/wz-capture/benches/decode_cost.rs	pending	clock	census 2026-11-28: reache
 crates/wz-capture/benches/fields_row_cost.rs	pending	clock	census 2026-11-28: reached before the crate joined the gate
 crates/wz-capture/benches/row_facts_cost.rs	pending	clock	census 2026-11-28: reached before the crate joined the gate
 crates/wz-capture/src/selector_term_tests.rs	system	thread	the captures judged on as many threads as the host has cores, joined in the population's order so the verdict and its examples are one thread's: the host's cores fit the population into its job's time budget
-crates/wz-capture/src/transport_build_tests.rs	pending	socket	census 2026-11-28: reached before the crate joined the gate
-crates/wz-capture/src/transport_layout_json_tests.rs	pending	socket	census 2026-11-28: reached before the crate joined the gate
 crates/wz-codegen-build/src/fixture.rs::tests	system	process	the door a test asks a fixture through runs the fixture program as a process of its own: that program's run and its answer are the subject; runs a process of its own
 crates/wz-codegen-build/tests/provenance.rs	pending	clock,process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-ext-pubsub/src/advanced_subscriber/host/tests.rs	system	clock,thread	a teardown made on one thread against a get's call or a reply's delivery running on another, met at barriers, and a call that must return run on a thread of its own: the host's threads meeting at the subscriber's machine and its teardown's wait are its subject; the clock is read by the sleeps of its polls for what another thread does (a retraction, a callback let go)
