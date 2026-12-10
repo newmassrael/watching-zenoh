@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!-- A timestamp stack as zenoh reads it
+     (`commons/zenoh-codec/src/network/timestamp_stack.rs` @
+     `let ts_stack: TimestampStack = self.codec.read(&mut *reader)?;`):
+     flags that are not zero, a count of at most `MAX_STACK_SIZE`
+     (`commons/zenoh-protocol/src/network/timestamp_stack.rs` @
+     `pub const MAX_STACK_SIZE: usize = 255;`) and that many interceptions.
+     zenoh-pico has no reader of it and reads the entry past. -->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       sce:kind="codec" sce:default-endian="big" name="ts_stack" sce:encode-may-fail="true">
+  <sce:import src="ts_interception.scxml" kind="codec" as="codec_zenoh_ts_interception"/>
+  <datamodel>
+    <sce:field id="conf_flags" sce:type="uint8" sce:byte="0" sce:bit-size="8"
+               sce:range="1.."/>
+    <sce:field id="count" sce:type="uint64" sce:byte="1" sce:bit-size="vle"
+               sce:range="..255"/>
+    <sce:repeat id="stack" type="codec_zenoh_ts_interception" sce:byte="2"
+                count="count"/>
+  </datamodel>
+</scxml>

@@ -42,6 +42,15 @@
                    entry-id="header" entry-id-except="header.Z"
                    unknown-mandatory="refuse" mandatory-flag="header.M"
                    reserved-flag="header.enc" reserved-value="0b11">
+      <!-- Each identity with the mark upstream declares it with; an entry
+           of the identity that bears the other mark is of no identity the
+           chain knows (docs/adr/0199, amendment A1, of the pinned SCE).
+           0x21 mandatory: `commons/zenoh-protocol/src/transport/fragment.rs` @
+             `pub type QoS = zextz64!(0x1, true);`
+           0x02: `commons/zenoh-protocol/src/transport/fragment.rs` @
+             `pub type First = zextunit!(0x2, false);`
+           0x03: `commons/zenoh-protocol/src/transport/fragment.rs` @
+             `pub type Drop = zextunit!(0x3, false);` -->
       <sce:known id="0x21" mandatory="true"/>
       <sce:known id="0x02" mandatory="false"/>
       <sce:known id="0x03" mandatory="false"/>

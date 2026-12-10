@@ -49,6 +49,15 @@
                    entry-id="header" entry-id-except="header.Z"
                    unknown-mandatory="refuse" mandatory-flag="header.M"
                    reserved-flag="header.enc" reserved-value="0b11">
+      <!-- Each identity with the mark upstream declares it with; an entry
+           of the identity that bears the other mark is of no identity the
+           chain knows (docs/adr/0199, amendment A1, of the pinned SCE).
+           0x41 mandatory: `commons/zenoh-protocol/src/transport/join.rs` @
+             `pub type QoS = zextzbuf!(0x1, true);`
+           0x42 mandatory: `commons/zenoh-protocol/src/transport/join.rs` @
+             `pub type Shm = zextzbuf!(0x2, true);`
+           0x27: `commons/zenoh-protocol/src/transport/join.rs` @
+             `pub type Patch = zextz64!(0x7, false); // use the same id as Init` -->
       <sce:known id="0x41" mandatory="true"/>
       <sce:known id="0x42" mandatory="true"/>
       <sce:known id="0x27" mandatory="false"/>

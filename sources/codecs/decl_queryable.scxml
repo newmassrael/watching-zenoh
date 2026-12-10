@@ -66,6 +66,11 @@
                    entry-id="header" entry-id-except="header.Z"
                    unknown-mandatory="refuse" mandatory-flag="header.M"
                    reserved-flag="header.enc" reserved-value="0b11">
+      <!-- Each identity with the mark upstream declares it with; an entry
+           of the identity that bears the other mark is of no identity the
+           chain knows (docs/adr/0199, amendment A1, of the pinned SCE).
+           0x21: `commons/zenoh-protocol/src/network/declare.rs` @
+             `pub type QueryableInfo = zextz64!(0x01, false);` -->
       <sce:known id="0x21" mandatory="false"/>
     </sce:tlv-chain>
   </datamodel>

@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!-- One interception of a timestamp stack: a flags byte and a
+     length-prefixed run of bytes, as zenoh reads it
+     (`commons/zenoh-codec/src/network/timestamp_stack.rs` @
+     `let timestamp: Vec<u8> = self.codec.read(&mut *reader)?;`). -->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       sce:kind="codec" sce:default-endian="big" name="ts_interception">
+  <datamodel>
+    <sce:field id="flags" sce:type="uint8" sce:byte="0" sce:bit-size="8"/>
+    <sce:field id="timestamp_len" sce:type="uint64" sce:byte="1" sce:bit-size="vle"/>
+    <sce:field id="timestamp" sce:type="bytes" sce:byte="2" sce:bit-size="length-ref"
+               sce:length-field="timestamp_len"/>
+  </datamodel>
+</scxml>
