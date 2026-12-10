@@ -6987,6 +6987,27 @@
       "carry_forward_bullets": [
         "Step 2 returns module-path filters for each moved leg part (lane testenv)."
       ]
+    },
+    "Round 5130": {
+      "decision_summary": "The guide says land.sh submits and ends and land.sh --wait waits, as the submit and wait split does; the owner approved the wording on 2026-12-10.",
+      "changes_bullets": [
+        "docs(claude): Say that land.sh submits and land.sh --wait waits.",
+        "feat(land): Submit an item and end; wait for it as a request of its own.",
+        "docs(land): Design submitting and waiting as two requests.",
+        "feat(wz-verify): Keep the gates binary in a host store by its content.",
+        "feat(land): Judge on the submit side only what the item decides.",
+        "feat(land): Time each step land.sh runs on the submitting machine.",
+        "docs(land): Design the submit side of a landing as cheap and local."
+      ],
+      "verification_bullets": [
+        "Text of CLAUDE.md only; the commit hooks passed. Hosted CI judges after landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None beyond the hosted run of this landing."
+      ]
     }
   },
   "inventory_entries": {
