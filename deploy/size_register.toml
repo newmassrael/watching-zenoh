@@ -429,8 +429,20 @@ section = "4b"
 status = "not-started"
 families = ["read-turn", "tasks"]
 cases = ["*"]
-owner = "u-lane"
+owner = "sessionsback"
 estimate = [1500, 2500]
+
+[[step]]
+id = "close-D1"
+title = "a table of one face closes its link by the link's own end"
+design = "docs/size/steps/close-drain.md"
+section = "3"
+status = "branch"
+branch = "sessionsback-p7-1210"
+families = ["peers", "open-close"]
+cases = ["pico-client-coop-nostd"]
+owner = "sessionsback"
+estimate = [250, 450]
 
 [[step]]
 id = "rem-P8"
@@ -1437,6 +1449,10 @@ about = "The work of wz's sessions, driver and transport areas, against zenoh-pi
 [[document]]
 path = "docs/size/steps/b1-read-turn.md"
 about = "B1: the read turn, read against zenoh-pico's read task"
+
+[[document]]
+path = "docs/size/steps/close-drain.md"
+about = "a link's close by one path, and the read turn's wait"
 
 [[document]]
 path = "docs/size/steps/codec-parity.md"

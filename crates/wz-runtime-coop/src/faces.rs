@@ -4931,8 +4931,10 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
     /// (`io/zenoh-transport/src/unicast/universal/transport.rs` @
     /// `p.push_transport_message(msg, Priority::Background);`), and the links are drained side by
     /// side (`Self::drain_closes`), so the end waits for its slowest link and not for the sum of
-    /// them. Each face's life is closed, which lets go of what it held; the dial role's face
-    /// stays, with no link and no redial; the others go.
+    /// them. A table of one face has no link beside its own to drain: its link's own end tells
+    /// its peer and drains the close on the link's stream ([`FaceSession::end`]), the one path a
+    /// close takes there. Each face's life is closed, which lets go of what it held; the dial
+    /// role's face stays, with no link and no redial; the others go.
     pub fn end_faces<P: FacePlaces<F, N, Dial = L::Dial>, W: LinkWaits>(
         &mut self,
         faces: &mut P,
@@ -4958,13 +4960,13 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
             if let Some(life) = face.life_mut(face_row) {
                 let _ = life.input(LinkInput::Close, 0);
             }
-            if tells_peers {
+            if P::TAKES && tells_peers {
                 if let Some(wire) = face.link().wire() {
                     wire.tell_close();
                 }
             }
         }
-        if tells_peers {
+        if P::TAKES && tells_peers {
             Self::drain_closes(faces, drain);
         }
         for (_, place) in faces.placed_mut() {
@@ -7749,6 +7751,68 @@ mod tests {
             1,
             "its close left to the end that follows"
         );
+    }
+
+    /// A table of one face ends its link by the link's own end, which tells the peer and drains
+    /// the close on the link's stream: the link is told nothing apart and no turn of a drain beside
+    /// other links is taken, so its close has one path. The CONTROL is the same link in a table
+    /// that takes faces, told apart and drained beside the others. Turned red by an end that drains
+    /// a table of one face side by side (the tell, the drain's turn that ends the link).
+    #[test]
+    fn a_table_of_one_face_ends_its_link_by_the_links_own_end() {
+        let link = DrainWire::new(3_000, Some(WaitOn::Socket(3)));
+        let seen = link.seen();
+        let dial = DrainFace {
+            id: 100,
+            link: Link::Placed(link),
+            life: idle_life(),
+        };
+        let mut faces: Supervised<Net, DrainFace> =
+            Supervised::new(Net, dial, 1, 2).expect("the heap holds two waits");
+        assert!(faces.takes_faces(), "CONTROL: a table that takes faces");
+        let ticks = RoomTicks::default();
+        let clock = alloc::sync::Arc::clone(&ticks.clock_us);
+        faces.end_faces_draining(CloseDrain {
+            waits: &ticks,
+            now_us: &mut || clock.load(Ordering::SeqCst),
+            sleep_ms: &mut |_| panic!("the link names its room"),
+        });
+        assert_eq!(seen.told.get(), 1, "CONTROL: told apart");
+        assert_eq!(
+            seen.ended_at_us.get(),
+            Some(3_000),
+            "CONTROL: drained beside the others"
+        );
+        assert_eq!(seen.ended.get(), 1, "CONTROL: ended once");
+
+        let link = DrainWire::new(3_000, Some(WaitOn::Socket(3)));
+        let seen = link.seen();
+        let dial = DrainFace {
+            id: 100,
+            link: Link::Placed(link),
+            life: idle_life(),
+        };
+        let mut faces: Supervised<Net, DrainFace, 1> =
+            Supervised::new(Net, dial, 1, 2).expect("the heap holds two waits");
+        assert!(
+            !faces.takes_faces(),
+            "a table of the dial role's face alone"
+        );
+        let ticks = RoomTicks::default();
+        faces.end_faces_draining(CloseDrain {
+            waits: &ticks,
+            now_us: &mut || 0,
+            sleep_ms: &mut |_| panic!("no drain sleeps"),
+        });
+        assert_eq!(
+            seen.told.get(),
+            0,
+            "told nothing apart: its own end tells it"
+        );
+        assert_eq!(seen.ended_at_us.get(), None, "no turn of a drain beside it");
+        assert_eq!(ticks.waits.load(Ordering::SeqCst), 0, "no wait of a drain");
+        assert_eq!(seen.ended.get(), 1, "ended once, by its own end");
+        assert_eq!(seen.aborted.get(), 1, "let go of once");
     }
 
     /// The faces owe a write while a face's link owes its stack the rest of a frame, and not once
