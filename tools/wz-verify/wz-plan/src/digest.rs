@@ -2920,11 +2920,13 @@ impl Digester {
     /// `_unit`: the planner's unit for the lane (or one part of it).
     fn unit(&mut self, b: &Base, lane: &str, part: Option<&str>) -> Result<J, Error> {
         if !self.asks.contains_key(commit_of(&b.tree)) {
+            let doors = runci_plan::tree_doors(&b.tree).map_err(Error::Uncaught)?;
             let asks = runci_plan::lane_asks(
                 &b.text,
                 &runci_plan::lane_commands(),
                 &runci_plan::table(runci_plan::LANE_PACKAGES),
                 &runci_plan::table(runci_plan::LANE_TOOLS),
+                &doors,
             )
             .map_err(Error::Uncaught)?;
             self.asks.insert(commit_of(&b.tree).to_string(), asks);
@@ -3134,12 +3136,14 @@ impl Digester {
                 path
             }
         };
+        let doors = runci_plan::tree_doors(&b.tree).map_err(Error::Uncaught)?;
         let units = runci_plan::plan(
             &b.text,
             &b.hosted,
             &planned,
             &cwd,
             build_checkout.as_deref(),
+            &doors,
         )
         .map_err(|err| match err {
             PlanError::Refused(m) => {
