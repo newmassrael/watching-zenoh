@@ -309,13 +309,18 @@ its read buffer at the batch (`vendor/zenoh-pico/src/transport/common/rx.c` @
   only what one batch of this side carries. The build's constant shapes (`PlanShape::dial_only`
   and the constructors over it) name a session that may open a stream, so a build-planned region
   (P1) is unchanged by T1a alone.
-- **T1b**: the pico ABI's `Z_FEATURE_LINK_TCP` as a switch of its own (`link-tcp`, on by
-  default), today class `always` in `deploy/wz-config.toml`. Arm P's image is built with it
-  off (`deploy/zephyr-mcu-speed/CMakeLists.txt` @ `Z_FEATURE_QUERY Z_FEATURE_LINK_TCP`) and
-  `CONFIG_NET_TCP=n`; arm W, built without it, carries no stream dial (`NoDial`), refuses a
-  `tcp/` endpoint as unsupported, and lays its regions out by `PlanShape::datagrams_only`, so
-  the static block of P1 shrinks by the same 598 B a link. The cases of the size ledger whose
-  zenoh-pico reference is built with TCP name the feature, so no case loses the link.
+- **T1b** (branch `mcuram-t1-1210`): the pico ABI's `Z_FEATURE_LINK_TCP` as a capability of
+  its own (`link-tcp`, on by default, class `maps` in `deploy/wz-config.toml`; `link-tls`
+  implies it). Arm P's image is built with it off (`deploy/zephyr-mcu-speed/CMakeLists.txt` @
+  `Z_FEATURE_QUERY Z_FEATURE_LINK_TCP`) and `CONFIG_NET_TCP=n`; arm W, built without it,
+  carries no stream dial (`NoDial`) and refuses a `tcp/` endpoint as a scheme no link of the
+  build opens. Whether a session's links may open a stream is read from the links' type
+  (`SessionLinks::STREAMS`: an `IpLinks` that names a stream dial, a pair of stacks where
+  either does, every other stack), and both the open's shape and the build's regions are
+  narrowed by it (`PlanShape::over`), so the two never disagree and the static block of P1
+  shrinks by the same 598 B a link. Every build list that named the pico crate's features
+  without its default (the size ledger's cases, the test legs, the CI's builds) names
+  `link-tcp`, so no case loses the link.
 
 Figure: arm W `ram_bytes` -598 a link (est.), in the image's static block once P1 lands.
 
