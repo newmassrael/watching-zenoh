@@ -529,7 +529,19 @@ inlined there where the table check was), api twin 599,675 -> 598,298 (-1,377: `
 -1,343, the parts' drop glue -223, `declare_entity` +188), `pico-default` 485,283 -> 484,683
 (-600: `declare_row` -456, `declare_entity` -145). The client's share is under the estimate,
 the api twin's far over it: there the parts were a value of every kind, each kind's drop and
-move inlined under the lock. Estimate:
+move inlined under the lock.
+
+**The refused ask folded into its order (2026-12-10).** After P1r three values a refused
+declaration hands back were let go of after the lock, each of its own type and each with its drop
+inlined: the order the key step refused (`unmade`), the callback and key the tables refused
+(`unwritten`), and a row taken back (`refused`). The tables now hand back a refused listener's ask
+whole (`declare_listener_on` answers `Refused<ListenerAsk<C>>`), the key carried in the ask from
+the order's narrowing on (`built_ask`), and the declaration puts it back into the order it was
+taken from, so the order and the refused ask are one value let go of once. Read by
+`scripts/size-verdict.sh --base be7caf3a57 --head 794b3ae193`: client -110 (`declare_entity`
+-101, `declare_row` -9), api twin -311 (`declare_row` -290, `declare_entity` -21),
+`pico-default` -123 (`declare_row`), over the estimate of -40 to -80: the key carried in the ask
+from the narrowing on also took the separate move of the key into the order in `declare_entity`. Estimate:
 client -150 to -300, api twin about 0 (its engine keeps every kind the port states, so neither
 refusal is code there and only the parts' step goes). Built on `sessionsback-p8-1210`.
 
