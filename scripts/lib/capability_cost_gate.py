@@ -1239,7 +1239,12 @@ CASES: tuple[Case, ...] = (
          # zenoh-pico's 329,664, by `budget_for`. The 1,049,200 it carried was pico-client-coop's
          # budget of 2026-11-21, taken when the case was added as a ceiling the form sat under
          # until its first reading set its own; no reading had replaced it.
-         242_800,
+         # 2026-12-10 -- its build host reading at `9026cc8cb8`, 253,891, to the hundred: the
+         # hosted run read 241,612 at `3cd93e51f1` as a build host did, so no margin. +12,279
+         # from there: a blocking chain kept per sender (b6077c078e), a request's key named and
+         # declared in one take, each link's own transmit ring, close turns drained, a walk's
+         # first unit taken ahead, the endpoints an open cannot read passed over.
+         253_900,
          forbid=(ACCEPT, RESPONDER, SCOUTING, GOSSIP, CLOCK, ADVANCED, THREADED, CONNECTIVITY,
                  MULTICAST, TOKIO_ENGINE, COOP_LISTEN, STD_RUNTIME, KECCAK, LOG_FACADE, HEAP_ABORT,
                  CONFIG_LIMITS, POOL_COUNTS, PACED_TRANSFER, REFUSAL_EXCLUDES, REASSEMBLY_ROUTER,
@@ -1272,7 +1277,9 @@ CASES: tuple[Case, ...] = (
     Case("pico-client-coop-nostd-on-use", "wz-capi-pico", "libwz_capi_pico.so",
          # 2026-11-28 -- set from its reading at `33bd90da25`, 240,432, by `budget_for`: the
          # first reading's 246,600 ratcheted down by the on-use bodies taken back since.
-         "os-host,link-udp,single-thread,tables-on-use", 245_300,
+         # 2026-12-10 -- its build host reading at `9026cc8cb8`, 258,491, to the hundred, with
+         # no margin as pico-client-coop-nostd's of this day; its growth is that case's.
+         "os-host,link-udp,single-thread,tables-on-use", 258_500,
          forbid=(ACCEPT, RESPONDER, SCOUTING, GOSSIP, CLOCK, ADVANCED, THREADED, CONNECTIVITY,
                  MULTICAST, TOKIO_ENGINE, COOP_LISTEN, STD_RUNTIME, KECCAK, LOG_FACADE, HEAP_ABORT,
                  CONFIG_LIMITS, POOL_COUNTS, REASSEMBLY_ROUTER, *COOP_REMOVED),
@@ -2135,20 +2142,29 @@ CASES: tuple[Case, ...] = (
     # move the default. Each budget is what its first reading sets (`budget_for`), read on one
     # build host on 2026-12-06: capic-client-coop 1,422,561, capic-client-small-coop 1,297,430,
     # capic-scout-coop 1,477,889, capic-peer-coop 1,646,023 and capic-default-lean-coop 5,936,993.
-    Case("capic-client-coop", "wz-capi-c", "libwz_capi_c.so", "os-host", 1_451_100,
+    # 2026-12-10 -- the client, small, scout and peer budgets are each case's build host reading
+    # at `9026cc8cb8` and 176, to the hundred: 176 the most a hosted run was read above a build
+    # host at one commit (capic-client-coop at `6f3cf01b2a`), and no margin else. Read by symbol
+    # and section from `3cd93e51f1`: +40.2K of code (the send ring and paced batch, the fragment
+    # receive in place, blocked sends by generation, stream socket and endpoint options, the
+    # link's interface list, the config doors) with +29K of unwind, relocation and constant data
+    # in proportion; +21.6K after `e714d4b6f1`, 9.6K of it the log door's std output. The config
+    # doors behind `config-surface` and the log door's output without std took 13K back.
+    # capic-default-lean-coop keeps its budget until a hosted reading sets it, its host gap unread.
+    Case("capic-client-coop", "wz-capi-c", "libwz_capi_c.so", "os-host", 1_507_400,
          forbid=(TOKIO_ENGINE, ROUTER_NODE, COOP_LISTEN, ADVANCED, CONFIG_VERDICT, *COOP_REMOVED),
          require=(COOP_ENGINE,),
          note="the client of the C ABI on the cooperative engine"),
-    Case("capic-client-small-coop", "wz-capi-c", "libwz_capi_c.so", "os-host", 1_323_400,
+    Case("capic-client-small-coop", "wz-capi-c", "libwz_capi_c.so", "os-host", 1_376_600,
          forbid=(TOKIO_ENGINE, ROUTER_NODE, COOP_LISTEN, ADVANCED, CONFIG_VERDICT, *COOP_REMOVED),
          require=(COOP_ENGINE,),
          profile="capi-small",
          note="the capic-client-small build on the cooperative engine"),
-    Case("capic-scout-coop", "wz-capi-c", "libwz_capi_c.so", "os-host,scout", 1_507_500,
+    Case("capic-scout-coop", "wz-capi-c", "libwz_capi_c.so", "os-host,scout", 1_575_500,
          forbid=(TOKIO_ENGINE, ROUTER_NODE, COOP_LISTEN, ADVANCED, *COOP_REMOVED),
          require=(COOP_ENGINE, COOP_SCOUT),
          note="the scouting client of the C ABI on the cooperative engine"),
-    Case("capic-peer-coop", "wz-capi-c", "libwz_capi_c.so", "os-host,peer", 1_679_000,
+    Case("capic-peer-coop", "wz-capi-c", "libwz_capi_c.so", "os-host,peer", 1_730_300,
          forbid=(TOKIO_ENGINE, ROUTER_NODE, ADVANCED, GOSSIP_CORE, COOP_GROUP, *COOP_REMOVED),
          require=(COOP_ENGINE, COOP_SCOUT, COOP_LISTEN, UDP),
          note="the peer of the C ABI on the cooperative engine"),
