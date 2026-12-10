@@ -3343,6 +3343,20 @@ pub struct ListenerAsk<C> {
     callback: C,
 }
 
+impl<C> ListenerAsk<C> {
+    /// The ask with `with` beside its callback, the facts as they were: what the maker of the row's
+    /// callback is handed with it where the tables write the row
+    /// ([`SessionTables::declare_listener_on`]), and what a refusal hands back with it, so a value
+    /// the row is made of is carried as one with the callback and never made into a row of its own.
+    pub fn carrying<W>(self, with: W) -> ListenerAsk<(W, C)> {
+        let Self { facts, callback } = self;
+        ListenerAsk {
+            facts,
+            callback: (with, callback),
+        }
+    }
+}
+
 // The row's facts and its callback are made here, once, as the row keeps them: the declaration
 // then moves one value of every kind, where an ask per kind was taken apart and made again.
 impl<S, L, T, Q> ListenerAsk<EntityCallback<S, L, T, Q>> {
