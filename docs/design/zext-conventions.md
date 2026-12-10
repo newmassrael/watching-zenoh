@@ -847,6 +847,7 @@ A parameter written as `zext_loaned_X_t *` without `const` is an L1 change.
 | `zext_config_link_settings` | zext/links.h | `z_result_t zext_config_set_link_settings(z_loaned_config_t *config, const char *locator, const zext_link_settings_t *settings)` | L7 | link-settings | W2-session |
 | `zext_sample_link_peer` | zext/links.h | `z_result_t zext_sample_get_link_peer(const z_loaned_sample_t *sample, z_id_t *out)` | L7 | link-peer | W2-session |
 | `zext_query_link_peer` | zext/links.h | `z_result_t zext_query_get_link_peer(const z_loaned_query_t *query, z_id_t *out)` | L7 | link-peer, Z_FEATURE_QUERYABLE | W2-session |
+| `zext_query_get_request_id` | zext/links.h | `z_result_t zext_query_get_request_id(const z_loaned_query_t *query, uint32_t *out)` | L7 | query-request-id, Z_FEATURE_QUERYABLE | W2-session |
 | `zext_reply_link_peer` | zext/links.h | `z_result_t zext_reply_get_link_peer(const z_loaned_reply_t *reply, z_id_t *out)` | L7 | link-peer, Z_FEATURE_QUERY | W2-session |
 | `zext_declare_link_events_listener` | zext/links.h | `z_result_t zext_declare_link_events_listener(const z_loaned_session_t *session, z_owned_link_events_listener_t *listener, zext_moved_closure_link_event_with_cause_t *callback, z_link_events_listener_options_t *options)` | C1 | Z_FEATURE_CONNECTIVITY, link-event-cause | W2-session |
 | `zext_link_event_cause` | zext/links.h | `z_result_t zext_link_event_get_cause(const zext_loaned_link_event_with_cause_t *event, zext_link_cause_t *out)` | L7 L2 | Z_FEATURE_CONNECTIVITY, link-event-cause | W2-session |
@@ -899,6 +900,7 @@ A parameter written as `zext_loaned_X_t *` without `const` is an L1 change.
 | `zext_publisher_delete_with_retry` | zext/publication.h | merged into `zext_publisher_delete` | N1 (ext.retry) | publish-retry | W2-routing |
 | `zext_locality_allows_local` | zext/publication.h | as today | - | locality-check | W2-routing |
 | `zext_locality_allows_remote` | zext/publication.h | as today | - | locality-check | W2-routing |
+| `zext_locality_is_valid` | zext/publication.h | `bool zext_locality_is_valid(z_locality_t locality)` | - | locality-check | W2-routing |
 | `zext_encoding_parts` | zext/publication.h | `z_result_t zext_encoding_get_parts(const z_loaned_encoding_t *encoding, zext_encoding_parts_t *out)` | L7 | encoding-parts | W2-routing |
 | `zext_publication_options_default` | zext/publication.h | removed: one default per verb, `zext_put_options_default`, `zext_delete_options_default`, `zext_publisher_put_options_default`, `zext_publisher_delete_options_default` | N1 | publication-options | W2-routing |
 | `zext_put` | zext/publication.h | `z_result_t zext_put(const z_loaned_session_t *session, const z_loaned_keyexpr_t *keyexpr, z_moved_bytes_t *payload, const z_put_options_t *options, const zext_put_options_t *ext)` | N1 (qos, links, retry bundles) | any of publication-options / publish-retry / switch-doors | W2-routing |
@@ -963,6 +965,7 @@ A parameter written as `zext_loaned_X_t *` without `const` is an L1 change.
 | `zext_clock_source_register` | zext/node.h | `z_result_t zext_clock_source_register(uint32_t *out_handle, zext_clock_read_fn *read, void *context)` | L6 C1 | clock-source | W2-node |
 | `zext_clock_source_unregister` | zext/node.h | as today | - | clock-source | W2-node |
 | `zext_clock_report` | zext/node.h | `z_result_t zext_clock_report(zext_clock_event_t event)` | S3 | clock-source | W2-node |
+| `zext_clock_get_time` | zext/node.h | `z_result_t zext_clock_get_time(uint64_t *secs, uint32_t *nanos)` | L7 | clock-source | W2-node |
 | `zext_event_emit` | zext/node.h | as today | - | event-ring | W2-node |
 | `zext_event_read` | zext/node.h | as today | - | event-ring | W2-node |
 | `zext_event_release` | zext/node.h | `z_result_t zext_event_advance(uint64_t upto)` | L4 | event-ring | W2-node |
