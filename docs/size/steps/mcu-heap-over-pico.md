@@ -143,6 +143,52 @@ The multi-threaded arm's tasks' stacks are a static array, not heap
 `K_THREAD_STACK_ARRAY_DEFINE(thread_stack_area, Z_THREADS_NUM, Z_PTHREAD_STACK_SIZE_DEFAULT);`), as
 arm W's read task's is (`deploy/zephyr-mcu-speed/arm_w_mt.conf`).
 
+### 2.3 The allocation trace of put 8 B, both arms (step M0)
+
+Run `20261209T235506`, over the `mcumem-s2-1209` lane (H4 and H5 in), single-threaded unless said:
+
+| arm | step | allocations | bytes | site |
+|---|---|---:|---:|---|
+| W | `z_config_default` | 1 | 36,516 | the process pools' region (`process_pool::Reserved::region`) |
+| W | `z_open` | 1 | 22,244 (mt 22,756) | the session's image and its arena (`wz_capi_coop::image::take_block`) |
+| W | `z_open` | 1 | 12 | a row of the engines' table on the heap policy (`EngineRows<0, true>::claim`) |
+| W | `z_open` | 1 | 24 | a link cell no table is lent for (`link_cells::heap_head`) |
+| W | `z_open` | 1 | 60 | the room of a read's waits (`faces::WaitRoom::reserved`) |
+| W | `z_open`, mt | 2 | 16 | the read task's start (`start_reader`, the kernel's own) |
+| W | `z_declare` | 1 | 8 | the buffer a key is composed in, of the heap policy (`KeyexprBuf`) |
+| W | the window | 0 | 0 | |
+| P | `z_config_default` | 25 | 248 | the config's strings, lists and map |
+| P | `z_open` | 31 | 14,232 | the session (3,056), the read and write buffers (6,144 and 4,350), the transport and the rest |
+| P | `z_declare` | 24 | 808 | the declaration's lists, slices and filter |
+| P | the window | 2,000 | 24,000 | `_z_svec_copy`, 12 bytes for each put, each freed again |
+
+Arm W allocates nothing after its open; arm P frees 2,027 of its 2,080 blocks. The two vectors' growth
+(`finish_grow`) is read off the image's code (`arm-none-eabi-objdump -d` of `W-st.elf`): it has two
+callers, `grow_amortized`, called only from `wz_session_core::bounded::push_heap_bytes` (the heap
+policy's text, here `KeyexprBuf`), and `try_reserve_exact`, called only from `WaitRoom::reserved`
+(`crates/wz-runtime-coop/src/faces.rs` @ `waits_room.try_reserve_exact(waits).ok()?;`).
+
+Static RAM outside `noinit`: W 23.2 KB (`bss` 21,220), P 19.9 KB (`bss` 18,088). The RAM of the
+cell, static plus heap: W 82.7 KB, P 28.3 KB (2.9 times); of the 54.4 KB between them, the two blocks of
+the first two rows are 58.8 KB, so the gap is the region and the image, and what P1 moves.
+
+What P1 moves:
+
+- the region: one block of static storage of the bytes of the build's plan, a constant of the build
+  (`crates/wz-capi-pico/src/process_pool.rs` @ `const BUILT_REGION_BYTES: usize`);
+- the image: `caps::HELD_SESSIONS` blocks, each the largest image an open by one of the build's
+  regions takes, sized by the open's own layout (`Session::image_block_layout`,
+  `crates/wz-capi-pico/src/session.rs` @ `const SESSION_IMAGE_BYTES: usize`);
+- the key buffer: `KeyexprBuf` is the fixed `KeyexprRow` where the session's storage is fixed
+  (`session-fixed-storage`, which the C library names), so a key past `MAX_KEYEXPR_BYTES`, which
+  such a build's tables already refuse, is refused here too.
+
+The image blocks are `HELD_SESSIONS` (2) where the heap held one image for the one session the
+cell opens: the static RAM holds a second image (about 22 KB) that the cell does not use. That is
+the price of a bound the build states rather than of the cell; a build that holds one session states
+`HELD_SESSIONS` 1. Left on the heap after P1: the row claim (12), the link cell (24), the waits'
+room (60) and, mt, the read task's start (16): T4.
+
 ## 3. The three kinds of term
 
 ### 3.1 The price of a contract arm W keeps and arm P does not
