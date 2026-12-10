@@ -14035,7 +14035,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(not(wz_on_use))]
                 &links,
                 #[cfg(feature = "lookup-walk")]
-                config.look_ask().map(|ask| ask.port.layout()),
+                config
+                    .look_ask()
+                    .map(|ask| crate::look_up::lookup_place(ask.port)),
                 #[cfg(not(wz_on_use))]
                 tables,
             )?,

@@ -1142,7 +1142,7 @@ impl HeldPlaces {
     };
 
     /// These places, with a place of `layout` for what the dial walk of a session that looks its
-    /// node up holds ([`crate::look_up::LookupPort::layout`]): the sockets it asks by, opened in it
+    /// node up holds ([`crate::look_up::lookup_place`]): the sockets it asks by, opened in it
     /// as each look begins and let go of as it ends, and the bytes each look reads into, so a look
     /// takes no memory after the open. A `const fn`, so a build whose walk is known when it is
     /// built states it as a constant.

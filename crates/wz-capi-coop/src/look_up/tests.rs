@@ -74,7 +74,7 @@ impl Drop for Held {
 static PORT: LookupPort = LookupPort::of::<Held>();
 
 /// The bytes of a place of the test's port and one more, so a place can start one byte in.
-const PLACE_BYTES: usize = LookupPort::of::<Held>().layout().size() + 1;
+const PLACE_BYTES: usize = lookup_place(&LookupPort::of::<Held>()).size() + 1;
 
 /// The place a lookup's sockets and buffers lie in, aligned for any of them.
 #[repr(C, align(16))]
@@ -138,8 +138,9 @@ fn ask(budget_ms: u64, asks_again: bool) -> LookAsk {
 fn lookup(place: &mut Place) -> Lookup {
     let at = NonNull::from(&mut place.0).cast::<u8>();
     // SAFETY: the place outlives the lookup in each test, which reaches it alone.
-    let at = unsafe { PortPlace::new(&PORT, at, place.0.len()) }.expect("the place holds them");
-    Lookup::over(at)
+    let (at, buffers) =
+        unsafe { Lookup::placed(&PORT, at, place.0.len()) }.expect("the place holds them");
+    Lookup::over(at, buffers)
 }
 
 /// The sixteen-byte zid of the node `zid` (four bytes of it).
@@ -308,18 +309,23 @@ fn a_looks_scouts_name_the_zid_it_was_begun_with() {
     assert!(scout_names(Some(SessionZid::from([0x5a; 4]))));
 }
 
-/// A place too small for the port's sockets, or aligned short of them, is refused. Turned red by
-/// a place taken whatever its size or its alignment.
+/// A place too small for the port's sockets, or aligned short of them, is refused, and a
+/// lookup's place too small for its sockets and its buffers ([`lookup_place`]) or aligned short
+/// of them is refused as well. Turned red by a place taken whatever its size or its alignment.
 #[test]
 fn a_place_short_of_the_sockets_is_refused() {
     let mut place = Place([0; PLACE_BYTES]);
     let base = NonNull::from(&mut place.0).cast::<u8>();
     let size = PORT.layout().size();
+    let whole = lookup_place(&PORT).size();
     // SAFETY: each place is of the bytes named, within `place`.
     unsafe {
         assert!(PortPlace::new(&PORT, base, size - 1).is_none());
         assert!(PortPlace::new(&PORT, base.add(1), size).is_none());
         assert!(PortPlace::new(&PORT, base, size).is_some(), "CONTROL");
+        assert!(Lookup::placed(&PORT, base, whole - 1).is_none());
+        assert!(Lookup::placed(&PORT, base.add(1), whole).is_none());
+        assert!(Lookup::placed(&PORT, base, whole).is_some(), "CONTROL");
     }
 }
 
@@ -359,7 +365,7 @@ fn a_lookups_record_and_buffer_lie_in_its_place() {
         "the lookup holds no buffer of a Hello's bytes"
     );
     assert!(
-        PORT.layout().size()
+        lookup_place(&PORT).size()
             >= core::mem::size_of::<Option<Held>>()
                 + core::mem::size_of::<FirstHello>()
                 + FIRST_HELLO_BYTES,

@@ -288,11 +288,9 @@ impl<
                     // Its input waits in the stack until another link gives a receive buffer
                     // back, which that link's own input wakes the read for.
                     WireLook::WaitsForBuffer => {}
-                    // Its read waits for room, not for the input it leaves where it lies.
-                    WireLook::WaitsForRoom => match wire.room_wait() {
-                        Some(on) => look_again |= !put_wait(&mut waits, LinkWait::room(on)),
-                        None => own_loop = true,
-                    },
+                    // A link that owes its stack a write, or its reader answers it had no room
+                    // for, is waited on for its room as well as its input: its read goes on, so
+                    // its peer's stream drains and the peer finds room for what it owes in turn.
                     look => match wire.input_wait() {
                         Some(on) => {
                             // A link whose stack has a timer of its own is stepped when it falls
@@ -310,10 +308,15 @@ impl<
                                 dial_left_ms =
                                     Some(dial_left_ms.map_or(left_ms, |held| held.min(left_ms)));
                             }
-                            let wait = if look == WireLook::OwesWrite {
-                                LinkWait::input_or_room(on)
-                            } else {
-                                LinkWait::input(on)
+                            // A link whose reader stopped reading it is woken by its room alone:
+                            // the input it holds stays unread until the room lets the reader
+                            // send what it owes, and a wait on that input would end at once.
+                            let wait = match look {
+                                WireLook::StoppedForRoom => LinkWait::room(on),
+                                WireLook::OwesWrite | WireLook::WaitsForRoom => {
+                                    LinkWait::input_or_room(on)
+                                }
+                                _ => LinkWait::input(on),
                             };
                             look_again |= !put_wait(&mut waits, wait);
                         }
