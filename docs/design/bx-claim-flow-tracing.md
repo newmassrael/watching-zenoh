@@ -127,7 +127,7 @@ written, epoch seconds, so UTC), `host` and `writer`. The kinds of `ev`:
 | `end` | span, ended_at, outcome, attrs | a producer as it ends |
 | `span` | the fields of both | an adapter that reads a finished record |
 | `mark` | name, actor, time, attrs | a stateless producer (a hook); spans are folded from an actor's marks by declared pairs |
-| `gauge` | resource, name, value, time | a resource's own view of its state (a queue's length, an agent's runs waiting) |
+| `gauge` | resource, name, value, time, counts | a resource's own view of its state (a queue's length, an agent's runs waiting); `counts` is `in_system` or `waiting`, so the check pairs it with L or with L_q |
 | `alias` | from, to, time | a provisional trace stands for a change; a worktree's alias holds for the work up to its time |
 | `marker` | name, scope, time, attrs | a fleet change (section 9) |
 
@@ -172,6 +172,7 @@ Two lines of the same span:
 | a set of checks or actions | `bx.set`, a child `bx.batch` per machine, a child `bx.unit` per unit; a kept verdict is a unit of no length, `attrs.cache=hit`; a unit another caller runs is a wait, reason dependency | the batch's machine | the unit's status |
 | bx-wt | `bx-wt.new` with children: checkout, submodules, seed; `bx-wt.rm`, `bx-wt.restore`, `bx-wt.adopt` | `host:<machine>`; the store's lock as a wait, reason lock | ok, error |
 | the landing queue, `bx --land` (submitter) | `land.wait`, the submitter's wait from submit to the item's end, keyed by the submitted commit | `bx:land` | the item's end: ok, returned (with cause), cancelled |
+| a return | `change.rework`: from a return to the next submit of a change sharing its Change-Id, its actor the submitter | `author:<session>` | ok when it is submitted again; open while not |
 | the landing queue (integrator) | `land.item`: queued at submit, started at the PICK (recorded, no longer derived), ended at land, return or cancel; children `land.merge`, `land.derive` (its job, a `bx.job` child), `land.judge` (the pre-push hook), `land.push` | `integrator:<queue>` | queue; returned with cause conflict, derive, judge; a gauge of the queue's length at each event |
 | provisioning, converge, upgrade, drain, taint | `fleet.<verb>` spans of the machine they act on, and a marker (section 9) | `host:<machine>` | ok, error |
 | sync and remote execution | `bx.sync` (a tree sent to a slot), `bx.remote` (a step of remote execution) | `bx:transfer`, `host:<machine>` | slot |
@@ -246,7 +247,7 @@ Claude Code settings, not a repository's.
   its spans cover (an open span to the window's end) against lambda W from the arrivals that left;
   they differ beyond boundary effects only where spans began and never ended or ended unseen.
   Where the resource samples its own queue (a gauge), the gauge's time-weighted mean is held to
-  the spans' L_q. Each departure beyond a tolerance (25% at 10 arrivals or more) is a finding.
+  the spans' L or L_q, as the gauge says it counts. Each departure beyond a tolerance (25% at 10 arrivals or more) is a finding.
 - OUTPUTS: `bx --flow report` (the constraint table, by window), `bx --flow waterfall <change>`
   (each span in time, its wait and service, the critical path marked), `bx --flow use`,
   `bx --flow check` (the findings, exit 1 on any), `bx --flow compare` (section 9).
@@ -329,7 +330,73 @@ its own name (commit e27daa0eca), so its readings of the landing flow are of the
 
 ## 12. The one-off reading of what is left (evidence)
 
-The coordinator runs the reading of section 1.2 on the records left; its tables go here.
+Read once on 2026-12-10 by the coordinator, with the reference implementation of section 8, from
+the remote queue's log with the integrator's accounts (6,321 records), this workstation's bx jobs
+with their logs and `peaks.tsv` (61,555 records), window 2026-12-04 00:00 to 2026-12-10 09:07 UTC
+(pc6 joined at 09:07:28). Horizon: landed. Not read: the hosted runs (the reading of the API
+failed on a TLS handshake timeout), and 1,043 bx jobs whose log names its machine in free text
+(`# where: remote (hkl001)`), which the reading did not parse: a structured host field in bx's own
+record is what section 5 asks.
+
+### 12.1 Where the 872 changes' lead time went
+
+Lead time per change p50/p90/max: 63s/19m02s/18h24m. On the critical paths: wait 32.6%, service
+41.9%, unrecorded 25.4%.
+
+| resource on the critical paths | wait | service | share | wait per change p50/p90/max |
+|---|---|---|---|---|
+| `integrator:main` (the queue and the landing) | 2d09h | 2d08h | 64.4% | 3m11s/39m02s/5h06m |
+| unrecorded (no span covers it) | 45h05m | - | 25.4% | in 54 changes |
+| the author (tip commit to submit) | - | 18h02m | 10.2% | - |
+
+Constraint of the whole window: the landing queue's wait (`integrator:main`, reason queue). By day:
+
+| day (UTC) | changes | lead p50/p90/max | queue wait on the paths | its share | unrecorded |
+|---|---|---|---|---|---|
+| 2026-12-04 | 63 | 11m55s/3h43m/18h24m | 43h36m | 46% | 25% |
+| 2026-12-05 | 206 | 62s/31m21s/2h19m | 6h32m | 22% | 9% |
+| 2026-12-06 | 131 | 46s/1m32s/4h14m | 1m52s | 0% | 71% |
+| 2026-12-07 | 225 | 58s/3m37s/2h42m | 18m33s | 2% | 52% |
+| 2026-12-08 | 146 | 62s/4m59s/46m11s | 29s | 0% | 15% |
+| 2026-12-09 | 34 | 4m58s/8m16s/88m40s | 17m01s | 6% | 30% |
+| 2026-12-10 | 67 | 8m20s/52m08s/2h07m | 7h02m | 35% | 16% |
+
+What the unrecorded quarter is, read from the slowest changes' waterfalls: the time from a
+return to the next submit of the same change. The slowest change (18h24m) was returned 38 s after
+its first submit and submitted again 18h17m later; the second slowest (8h47m) was cancelled,
+returned once after 1h49m of queue, and waited 3h17m in the queue on its third submit. The rework
+after a return, a session's fixing of a conflict or a judgement, has no span anywhere: section 5
+asks bx to open one at a return (`change.rework`, the author's, from the return to the next submit
+of a change sharing its Change-Id) so the record names it. On 2026-12-06 and 2026-12-07, when the
+queue barely waited, that rework was most of the lead time.
+
+### 12.2 The machines, by USE (every bx span, the whole window)
+
+bx's runs do not reach a change's critical path in this reading: no run carries the change it
+served (no propagation), so the machines are read by USE alone. That is the second gap section 2
+closes.
+
+| machine | U | L_s | L_q | most waiting | admission wait p50/p90/max | runs | 137 (killed) | other errors |
+|---|---|---|---|---|---|---|---|---|
+| the workstation (runs placed here) | 77.2% | 4.87 | 0.02 | 9 | 21s/74s/9m51s | 30,276 | 41 | error 5,615, timeout 10, cancelled 4, lost 1 |
+| hkl001 | 46.2% | 2.19 | 0.04 | 11 | 53s/3m08s/9m46s | 5,731 | 52 | error 1,228, timeout 4 |
+| pc2 | 40.4% | 1.76 | 0.04 | 9 | 52s/5m10s/19m43s | 3,867 | 12 | error 794, timeout 2 |
+| pc5 | 30.5% | 1.18 | 0.07 | 11 | 1m50s/21m57s/74m26s | 1,265 | 14 | error 274 |
+| pc4 | 19.9% | 0.64 | 0.03 | 5 | 1m30s/4m43s/11m54s | 1,377 | 52 | error 260 |
+
+The `error` counts are the commands' own non-zero exits (a failing test is a run that worked), not
+bx's. bx's own steps: placement served 5.2% of the window at 0.09 at once; the transfer, the
+admission's round trip and the conclusion were each under 0.2%.
+
+### 12.3 Whether the record is whole
+
+Little's law held for every resource read from spans (L against lambda W within 3%), so the spans
+that exist are consistent. The findings: 14 bx jobs and 1 run began and never ended (lost); and
+the queue's own length (its log's count of the items open, 0.934 on average) is 43% apart from the
+items' L_q (0.533). The gauge counts the item being landed as well as the ones waiting, so it is
+the queue's L, not its L_q; the reading paired it with L_q, and the departure is that pairing.
+Section 3's gauge therefore names what it counts (in the system, or waiting), and the check pairs a
+gauge with L or with L_q by that name.
 
 ## 13. References
 
