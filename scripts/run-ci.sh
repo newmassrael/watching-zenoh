@@ -29449,7 +29449,7 @@ layer_qzp_pico_abi_mcu_image() {
     fi
 
     # One receiving cell's command line (`cell_args` of mcu_speed.py: the locator, the workload, the
-    # size, the window, the warm-up and the unused timeout), over the matrix's guest MAC. The image
+    # size, the window, the warm-up and the hold switch, off), over the matrix's guest MAC. The image
     # opens its session up to thirty times a second apart, so the backstop leaves room for all of them.
     # Both console patterns end in `[[:space:]]*$` because QEMU's serial console writes CRLF.
     timeout 300 scripts/qemu-arm.sh -machine mps2-an385 -cpu cortex-m3 -nographic -monitor none \
