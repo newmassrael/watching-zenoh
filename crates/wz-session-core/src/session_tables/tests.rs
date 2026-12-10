@@ -1400,6 +1400,7 @@ fn only_a_change_of_the_subscribers_moves_their_epoch() {
 /// A filter holds its entity's writes until its entity lifts it, and lifting one says nothing of
 /// another, nor of a row let go of. Turned red by `SessionTables::lift_write_filter` writing
 /// another row, or answering for one that went.
+#[cfg(feature = "alloc")]
 #[test]
 fn a_filter_holds_its_entitys_writes_until_it_is_lifted() {
     let mut tables = of_build::<Calls>();
