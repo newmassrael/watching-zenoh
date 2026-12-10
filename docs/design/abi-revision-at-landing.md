@@ -216,9 +216,9 @@ verification to minutes):
 4. **catalog**: the pico capabilities of `deploy/wz-config.toml` are exactly the ids of the
    register that are not retired, less the `retires` of the pending records, plus their `adds`;
 5. **tokens**: each `@abi-revision(<record>)` token names a record a revision of the family lists,
-   or a pending record of the family that numbers one; a token that names no record is refused,
-   and no note states a revision by its number but the ones `abi_register.NUMBERED_NOTES`
-   carries, whose revision lists no record (a carried note that is gone is a finding);
+   a correction that names a revision filed before the register kept records, or a pending record
+   of the family that does; a token that names no record is refused, and no note states a
+   revision by its number;
 6. **main holds no pending record**: pre-push gate 1b (`abi_register.py --landed <sha>:`)
    refuses a push to `main` whose commit holds a file under `docs/abi/pending/`.
 

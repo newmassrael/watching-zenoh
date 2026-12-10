@@ -1,0 +1,8 @@
+change = "correction"
+family = "capi-c"
+corrects = 8
+reason = '''
+It was filed before the register kept the records a revision is filed from, so the note of
+wz_capi_c.h that says what it brought had no record to name; this names it, its words kept.
+'''
+approved_by = "the owner's delegate, 2026-12-10"
