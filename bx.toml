@@ -816,12 +816,11 @@ outputs = ["deploy/test-sets/*.txt", "deploy/test-sets/times/*.txt", "deploy/tes
 when = ["deploy/test-sets/pending/*.txt", "deploy/test-sets/pending/gone/*.txt",
         "deploy/test-sets/pending/times/*.txt"]
 
-# THE SHERIFF OF HOSTED REDS (docs/design/red-lifecycle.md 5): on every candidate it reads main's
-# hosted runs and opens the row of a unit red at its newest verdict, and closes the row of one a run
-# saw go, in deploy/red-lanes.json. Its reading is of the runs, not of the tree, so it has no `when`
-# and no `cache`: it runs on every candidate. A reading that fails (no `gh` credential on the
-# slot, the API down) changes no row, writes why in the file's `sheriff` note and exits 0, so it
-# holds no landing.
+# THE SHERIFF OF HOSTED REDS (docs/design/red-lifecycle.md 5) reads main's hosted runs, which no key
+# of the tree names, so it is no derivation of the landing: `[land] derive` no longer names it. It
+# stays declared for one landing more, because the integrator takes the derive list from main and
+# runs it against the candidate's declaration: an item that took the list entry and the action out
+# together would be refused by the list it removes. The next item removes the action.
 [actions.red-sheriff]
 run = "python3 -I scripts/lib/red_life.py --sheriff --apply"
 inputs = [
@@ -927,7 +926,7 @@ shared = [".debug", ".local/mn", "wz-kit-lane", ".cache/watching-zenoh/oracles/s
 [land]
 remote         = "origin"
 ref            = "main"
-derive         = ["abi-file", "file-round", "test-sets", "red-sheriff"]
+derive         = ["abi-file", "file-round", "test-sets"]
 derived        = "commit"
 derive_message = "docs: File the landed item's round, ABI numbers and test records"
 strategy       = "merge"
