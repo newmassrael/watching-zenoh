@@ -18,7 +18,7 @@
 name = "wz-example-pinned-library"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.83"
+rust-version = "1.95"
 license = "LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial"
 publish = false
 description = "A pinning repository's pico C library over wz-capi-pico under its own name, built by reference to wz alone."

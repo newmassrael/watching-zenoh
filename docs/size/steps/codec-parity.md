@@ -238,6 +238,21 @@ a set's own body codec for an identity, read in place of the identity's `body` u
 Until then the consumer keeps those three rules in its hook's `entry`, behind its
 `ext-body-rules` build feature, which the zenoh-pico preset leaves off.
 
+SR11 and SR12 are built in SCE (ADR 0199, amendment of 2026-12-10), in the form
+`<sce:body chain="C" id="V" codec="A"/>`: the set names the chain, since a set is handed to every
+chain of a frame. The documents are written against it (section 11.4, C9a).
+
+**SR13 (wanted). A codec's named bound resolved per read.** Extends ADR 0077 section 8. A bound
+that names a limit gets its number when the tree is generated, so one tree has one number; a
+workspace whose builds unify their features links one tree for every deployment (section 7). Asked:
+a named bound whose number the read and the encode are handed, as a read is handed its admission
+set (ADR 0199 D1): the document writes `sce:max-size="schema_max=255"` and marks the limit as
+one a read supplies; the generated decode, every form of it, and the encode take a value that
+answers each such limit (the default where the value names none) and refuse past it as past the
+bound (`LengthOutOfRange`); the size analysis reads the default or a ceiling the build states.
+What wz needs it for: an encoding's schema, bounded to 255 by zenoh and by nothing by zenoh-pico,
+each the contract of its preset (section 12).
+
 ## 7. Tests that keep the wire bytes identical
 
 Every step keeps the bytes; these hold them, and the main session runs them on the step's merge:
@@ -481,7 +496,7 @@ reverted. No byte on the wire changes in any of them: section 7's tests hold tha
 | step | change | deletes (B, 2026-12-09) | api est. | after |
 |---|---|---|---:|---|
 | **C9a** | (on SR11) every chain's document states its admission: three sets (`pico`: zenoh-pico's reading; `strict`: the reserved encoding and a body's unread bytes refused; `scouting-read-past`: an unknown mandatory entry read past), each identity its reader declares as `<sce:known>` with its repeat, its keep and its body codec, the shared-memory marker under its feature; regenerated. `ext_admit` unchanged | none (adds the scan's judgement and the body reads) | +1,000 / +2,000 | - |
-| **C9b** | `ChainAdmission` answers `admission(site)` with the set its rules and its scouting rule choose and turns `refused` into `ExtAdmission`; `judge_entry`, the rule in `show`, `show_query` and `note`, `may_refuse` and the carrier spaces go. C33's rules a document cannot state per set (a zid held to its id, a suffix to UTF-8, a schema to 255 bytes) stay in the hook's `entry`, behind `ext-body-rules` | `ext_admit` 4,304 less the hook's mapping | -2,500 / -4,000 | C9a |
+| **C9b** | `ChainAdmission` answers `admission(site)` with the set its rules and its scouting rule choose and turns `refused` into `ExtAdmission`; `judge_entry`, the rule in `show`, `show_query` and `note`, `may_refuse` and the carrier spaces go. C33's body rules are the `strict` set's own bodies (SR12): no rule stays in the hook's `entry`, and `ext_body_rules` goes with `body_rule` | `ext_admit` 4,304 less the hook's mapping | -2,500 / -4,000 | C9a |
 | **C6** | the readers and the consumers read the entries the view keeps (`keep`); `take_*_exts`, `keep_in`, `read_folded`'s second walk go (D7-R2 folded here) | `QueryExtEntryView::keep_in` 529, `read_folded` 643, the moves in `read_request`, `read_response`, `read_push` | -1,000 / -2,500 | C9b |
 | **C8** | the network message's record walk a generated variant read (ADR 0100), its arms the kinds' reads, once C9b and C6 leave each `read_*` with no glue of its own | `lend_next` 851, `lend_slot` 277, the `read_*` heads | 0 / -700 | C6 |
 | **C11** | the cold codecs in the smaller of their two forms (`xtask`: `ColdCodecs::Smaller`, ADR 0203): a table of the one interpreter where SCE's size model reads it smaller, printed otherwise; a codec whose move raises the received put's or the declare's Ir row is then named hot | the printed cold bodies and their `cold` calls that become tables, less the interpreter | 0 / -5,000 | - |
@@ -524,10 +539,34 @@ What C9a must carry besides the documents, read from the runtime at the pin:
   an owned value already reads as an observer. C9a lists those reads from the regenerated tree and
   gives each its hook in the same commit.
 - **The shared-memory marker is known under a feature.** `<sce:known id="0x02" mandatory="true"
-  feature="shm">` on the Put's and the Err's chains; `wz-codecs` declares `shm` (default on, as
-  ADR 0201 asks of a crate that compiles such a codec) and `wz-session-core`'s `transport-shm`
-  forwards to it, so a build without shared memory refuses the marked message as upstream's
-  default build does (`reads_mandatory`).
+  feature="shm">` on the Put's and the Err's chains; `wz-codecs` declares `shm` and
+  `wz-session-core`'s `transport-shm` forwards to it, so a build without shared memory refuses
+  the marked message as upstream's default build does (`reads_mandatory`). The feature is off by
+  default, where ADR 0201 suggests on: several crates take `wz-codecs` with its defaults
+  (`wz-session-core-test-support` among them), and feature unification would turn the marker on
+  in a participant built without shared memory.
+- **The documents and the bodies are written** (branch `sz-codec-c9a-1210`): every chain the
+  naming table's rows stand for states its known identities, their mandatory marks and the body
+  codecs of the identities a hand reader judges (`timestamp_ext`, `source_info_ext` over
+  `source_info` and `entity_global_id`, `responder_ext`, `query_target`, `wire_expr_ext`);
+  the chains that read none state their admission with no known identity. Network, zenoh and
+  transport documents name the sets `pico` and `strict`, the scouting ones `read-past` and
+  `strict-read-past` besides. The generated tree waits for the pin move that reads
+  `mandatory=`; `wz-codecs/src/lib.rs` gains the new modules in the regeneration commit.
+- **The red test** is `ext_admit::tests::documented_admission`, a final's and an oam's chains read
+  under the `pico` set and compared with `judge_entries` under `ChainRules::Pico`; it runs in
+  `--features codec-frame,codec-response-final,rx-response,rx-control` and fails today on the
+  first unknown mandatory entry. The strict set's comparison is C9b's.
+- **Every known identity carries the mark its upstream declaration states**, whole (SR11 as built:
+  an entry that bears the other mark is of no known identity). Each chain cites its
+  declarations, `zextunit!`, `zextz64!` and `zextzbuf!` of `commons/zenoh-protocol`; the
+  sixty-five identities were checked against them and none differed.
+- **The strict set reads C33's bodies by codecs of its own** (SR12 as built): a timestamp and an
+  entity's id whose zid is an id (`sce:nonzero`, one to sixteen bytes), a source info and a
+  responder read through it, an undeclaration's suffix as a text, and the timestamp stack
+  (`ts_stack`: flags not zero, at most 255 interceptions), which the `pico` set reads past as
+  zenoh-pico does. A Query's schema is already bounded to 255 bytes by the entry codec under every
+  set (`encoding.scxml`), so the set names no body for it.
 
 Tests written first, red before each step:
 
@@ -538,3 +577,105 @@ Tests written first, red before each step:
 - C9b: the same test with the hand rule's tables as fixed expectations (the hand rule is deleted),
   and `the_hook_hands_the_set_its_rules_choose` (new; red if `admission` answers the document
   set under `ChainRules::Body` or ignores the scouting rule).
+
+### 11.5 C6: the readers read the entries the view keeps
+
+**Cause.** The pin's runtime keeps an entry by its row (ADR 0180, D6): `<sce:known keep="F">` adds
+a field `F` to the codec's view, a `Maybe` of the entry's view, filled in the read's one scan with
+the last entry of the identity (`repeat="last"`, upstream's rule, `ext_view::last_by_eid`).
+wz keeps the same entries a second time, by hand: each reader hands `ChainAdmission` a record of
+its own (`PushExts`, `RequestExts`, `ResponseExts`), the hook's `entry` matches each entry's
+identity against the record's places and copies it in (`ExtEntryView::keep_in`, 529 B, one body
+per entry type), and the Frame's and the Fragment's heads walk their chain again to fold the QoS
+and the markers (`InPlaceExtChain::read_folded`, 643 B). The undeclarations' consumers read the
+wire-expression entry by a walk of the chain they were handed
+(`declare_ext_keyexpr::keyexpr_ext_walked`), the walk the scan already made. The record a reader
+fills and the record the view holds are one record twice.
+
+**What the documents keep** (branch `sz-codec-c6-1210`, on C9a's): the Push's QoS and timestamp
+stack (`qos`, `ts_stack`); the Put's and the Del's source info and attachment (`source_info`,
+`attachment`); the Request's target, QoS and timestamp stack (`target`, `qos`, `ts_stack`);
+the Query's source info, value and attachment (`source_info`, `value`, `attachment`); the
+Response's responder, QoS and timestamp stack; the Frame's QoS; the Fragment's QoS and its two
+markers (`qos`, `first`, `drop`); each undeclaration's wire expression (`wire_expr`). Each is
+an identity the document already knows (C9a), and each is a place one of the records above holds
+today, so no consumer reads anything the view does not keep. An entry of a feature the build does
+not compile (the attachment, the source info, the timestamp stack) is kept by the view whatever the
+feature: the place is a `Maybe` of a view, a few words, and a delivery that reads none of them
+does not name it. Whether a feature on the `<sce:known>` should drop the place too is read on the
+measured tip, not assumed.
+
+**Steps**, each on the regenerated tree of C9a, each measured against its base:
+
+| step | change | deletes |
+|---|---|---|
+| C6a | the readers of the Push, the Request and the Response read `view.qos`, `view.target`, ... and the Put's or the Del's kept entries in place of their `*Exts` records; `ChainAdmission` keeps nothing (`push`, `request`, `response`, their `keep_*_entry` and the record fields go) | `keep_in`, the three `*Exts` records and the hook's keeping arms |
+| C6b | the Frame's and the Fragment's heads read their kept QoS and markers from the view; `InPlaceExtChain` holds the view's verdict and its kept entries | `read_folded` |
+| C6c | the undeclarations' consumers (`read_declare`, `DirectSink`, `RemoteDeclTable`, `GroupStep::step`) read `wire_expr` from the view | the second walk of each undeclaration's chain |
+
+C6a comes first because it is the step the Ir rows read (the received put); C6b and C6c are
+independent of each other.
+
+**Tests.** The holding tests exist: `push_read::tests::agree` compares what the hook kept with
+the last entry of each identity a walk of the view's chains finds (`DeliveryExts::kept` against
+`DeliveryExts::walked`), and the Request's and the Response's readers have the same comparison.
+C6a turns `DeliveryExts::kept` into a read of the view's kept fields, so the same corpus holds the
+generated keeping to the walk. The red test of C6, written in the regeneration commit (the kept
+fields do not exist before it): `push_read::tests::an_observers_read_keeps_what_a_delivery_reads`,
+a Push read with an observer hook (`ADMITS = false`) whose kept entries equal
+`DeliveryExts::walked`; red on today's tree, where only `ChainAdmission::push` keeps and an
+observer's read keeps nothing. Every `agree` case stays green, and the declare-recv row of the perf
+matrix (`read_declare`, 483 Ir an op) stays at or under today's.
+
+**Open at the pin.** Whether a chain split by the shared-memory marker (the Put's
+`extensions_has_0x12`) keeps the entries after the marker in the same field: SR10 asks for that
+walk to be the hooked one, and C6a reads the regenerated Put view before it removes
+`keep_body_entry`.
+
+## 12. An encoding's schema: one grammar, the bound the preset chooses
+
+**The departure.** Every encoding wz reads or writes holds its schema to 255 bytes
+(`sources/codecs/encoding.scxml`, `sce:max-size="255"`): the Put's and the Err's encoding, a
+Reply's and a Query's value. zenoh 1.10.2 reads and writes the schema's length as a ZInt bounded
+to a byte's range (`commons/zenoh-codec/src/core/encoding.rs` @
+`schema = Some(zodec.read(&mut *reader)?);`), so the bound is zenoh's. zenoh-pico 1.10.2 reads a
+schema of any length (`vendor/zenoh-pico/src/protocol/codec.c` @
+`_Z_RETURN_IF_ERR(_z_string_decode(&en->schema, zbf));`) and builds one of any length. The
+zenoh-pico preset's contract is zenoh-pico's reading, so under it wz refuses a message zenoh-pico
+reads, and refuses to build an encoding zenoh-pico builds: a PARTIAL of that preset, filed as a
+debt of its own.
+
+**Why it is structural.** The bound is the codec's, in the one generated tree every preset links
+(the workspace's builds unify their features, so a tree per preset cannot exist: ADR 0077 section 7
+of the pinned SCE). ADR 0077 section 8 lets a bound name a limit (`sce:max-size="schema_max=255"`),
+but the build gives it its number when the tree is generated, so one tree still has one number.
+The admission sets (ADR 0199) are chosen per read and could carry it, but they govern a chain's
+entries, and the schema is a positional field of a body. Neither a lenient and a strict codec
+(two grammars for one language) nor a check in wz's readers after the decode (a second rule beside
+the document's) is the structure: the language is one, and the bound is a value of the deployment.
+
+**The structure.** One grammar: the schema's length is the ZInt the protocol writes, and the
+bound is a named limit the read and the encode are handed, the number the preset chooses: no bound
+past what the frame holds for the zenoh-pico preset, 255 for the zenoh preset and for a build that
+names none. Past it a frame is refused as past its bound (`LengthOutOfRange`), by every form, a
+view and a lent decode included, and the encode refuses a value past it. The program-side room an
+encoding is built into (`WZ_LIMIT_MAX_ENCODING_SCHEMA_BYTES`, the pool slot of the C ABI) stays a
+capacity of its own, raised past 255 in the zenoh-pico preset so a program builds what zenoh-pico
+lets it build.
+
+**Steps.**
+
+| step | change | needs |
+|---|---|---|
+| SB1 | SCE: a named codec bound resolved by a value the read and the encode are handed, so one tree serves every preset (SR13) | SCE |
+| SB2 | `encoding.scxml` names the bound (`schema_max`); wz hands each read and encode the preset's number from the build's limits; regenerated | SB1 |
+| SB3 | wz's holders of a schema (`lent_push`, `lent_request`, `query_parts`, the C ABI's encoding pool) take their room from `WZ_LIMIT_MAX_ENCODING_SCHEMA_BYTES` and refuse past it as a capacity, not as a malformed frame; the limit's range opens past 255 | SB2 |
+| SB4 | the departure leaves the zenoh-pico preset's parity rows | SB3 |
+
+**Tests, red first.** A Put whose encoding's schema is 256 bytes and one of 1,000: read under the
+zenoh-pico preset, admitted with the schema whole; under the zenoh preset, refused as past its
+bound; the same bytes against zenoh-pico's decode and zenoh's in the differential test that already
+reads zenoh's answer for 255 and 256 (`conformance/differential/tests/zenoh_codec_core.rs`,
+`encoding_rows`). Red today on the first case. A program of the pico C ABI building an encoding
+whose schema is 256 bytes: accepted under the zenoh-pico preset, red today
+(`_Z_ERR_SYSTEM_OUT_OF_MEMORY` at the 255 room).

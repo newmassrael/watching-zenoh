@@ -1282,7 +1282,7 @@ mod tests {
 
     impl Drop for Spaced {
         fn drop(&mut self) {
-            if core::ptr::from_mut(self) as usize % core::mem::align_of::<Self>() != 0 {
+            if !(core::ptr::from_mut(self) as usize).is_multiple_of(core::mem::align_of::<Self>()) {
                 SPACED_MISALIGNED.fetch_add(1, AtomicOrdering::Relaxed);
             }
             SPACED_DROPS.fetch_add(1, AtomicOrdering::Relaxed);

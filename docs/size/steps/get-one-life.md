@@ -320,3 +320,61 @@ Read that way, at head `f476c03ca1`, on the twin alone:
 
 Each is still measured on its own against one base and reverted if the twin does not shrink.
 G1 itself shrank the twin by 185 B; the cooperative cells' size excess lies outside the get.
+
+## 8. G1b, G2 and G3 as written
+
+Lane `sz-get`, branch `sz-get-1210`, from `66025eb6bf`. Each step is measured on the twin by the
+coordinator against the commit before it; the cooperative cells build no get (section 7).
+
+**G1b (`6554f24b43`, `d3c4da5d23`), withdrawn by `ad744736f7`.** The issue's columns of the
+same type became one record, `get_legs::LegOutcomes`: one set of bits per outcome of a leg, its
+marks, takes and walk out of line once (`LegOutcomes::next`), and `GetSend` kept the record in
+one cell instead of three columns. Measured on the twin against `66025eb6bf` it grew by 295 B:
+the out-of-line walk itself (115 B), `GetSend`'s send (101 and 31 B), the drop of a group's row
+hold (30 B) and the session (18 B). With one word to a column (`LEG_FACES` fits in 64 bits) the
+inlined walk of a column is a few instructions at each use, cheaper than a call into a shared walk
+that must also select the outcome's word; the record moved the column's bytes rather than removing
+them. So G1b is reverted as section 7 requires, and the issue keeps its columns. A column record
+pays only where the columns span several words, which the twin's leg count does not reach.
+
+*What G1b kept, and why.* Section 7 also planned to read `GroupFace::finals_of` once, in the
+group's write hold, with the plan owing the group's bit alone. That part was not done: the plan
+hold owes a group the member count it reads there, and that count is what refuses a group past the
+groups the row's column counts (`LegHeld::PastGroups`) and a group with no member, in the same
+hold, before any Final can come. Owing the bit alone would move both refusals after the write,
+where a Final of another leg can already have ended the get. So `finals_of` stays in the plan
+hold, and the group's hold reads it again as section 4 says.
+
+**G2 (`bbdb8dfb19`, `1851639c68`).** `SessionTables::settle_leg(handle, LegSettle)` is the one
+out-of-line write of a get's column: `Owe`, `Unsent`, `Final`, `Lost` and `Whole` each look
+the row up once and read the end in one place (an empty column ends the get answered).
+`owe_leg`, `unsent_leg`, `answer_leg`, `answer_leg_from` and `settle_get` are its arms by
+name; `answer_leg_of` goes; `lose_face_legs` settles each row through it. A loss takes the
+face's bit whatever the get's end, so the face that takes the place next is owed nothing of it.
+Measured on the twin against `d3c4da5d23`, with G1b under it: -722 B. Its measure without G1b
+under it is the revert's (`ad744736f7`) read with it.
+
+**G3 (`9e42a21a3b`, `6705ff405b`, `26f0d3aec7`, `9fec812107`).** Two steps:
+- *The table's walk.* `SessionTables::next_get(cursor, GetPick)` reads the ended gets
+  (`GetPick::Ended`) and an asker's or every get (`GetPick::Of`) by one body, and reads no row
+  while no ended get is owed. `time_out_gets(now)` times the due gets out and sets the due time
+  to the earliest deadline of a get that still stands in one walk; `next_expired_get`,
+  `settle_get_due`, `next_ended_get` and `next_get_of` go.
+- *The engine's walk.* `Session::retire_gets_by` ends every walk: `GetsEnder::Ended` hands out
+  the ended gets (what each held, one reply a hold, then its timeout) by the body that cancels an
+  owner's gets, a token's one get and the close's. The next get is found in the hold that ended
+  the one before (`next_get_to_end`, out of line), so no walk takes the session once more only to
+  find none; a cancellation of one get takes the session once instead of twice. The room a held
+  reply is copied into lies in `hand_held_of`'s own frame, which a cancellation and the close never
+  take. `hand_out_ended_gets`, `cancel_next_get` and `ending_gets` go; the cancellation's hold is
+  `unreleased`, which reaches the same session `live` and then `unreleased` did, in one take.
+Measured on the twin against `1851639c68`: -1,180 B.
+
+| step | test | red if |
+|---|---|---|
+| G2 | `a_faces_loss_takes_its_bit_from_an_ended_get_and_ends_no_get_another_face_owes` | `Lost` keeps an ended get's bit, or ends a get another face owes |
+| G3 | `after_the_gets_time_out_the_due_time_is_the_earliest_standing_deadline` | the walk reads the deadline of a get no longer standing |
+| G3 | `a_cancellation_takes_the_session_once_for_each_get_it_ends` (red on `6705ff405b`: 2 takes for 1) | the walk takes the session again after its last get |
+
+The policy of what a get held at its deadline stays pinned end to end by
+`wz-capi-pico`'s `a_latest_get_its_deadline_ends_hands_what_it_held_as_the_policy_says`.

@@ -50,7 +50,7 @@ fn encoded_size(body: &crate::frame_encode::BodyEncoder<'_>) -> Option<usize> {
 /// it, with `f` not called.
 #[cfg(all(feature = "alloc", feature = "codec-push"))]
 pub fn multicast_tx_interest<R>(
-    interest: &wz_codecs::lent::Interest<'_>,
+    interest: &wz_codecs::interest::InterestParts<'_>,
     f: impl FnOnce(&crate::transport_tx::OutboundMessage<'_>) -> R,
 ) -> Option<R> {
     let body = crate::lent_control::InterestOf(interest);
@@ -447,7 +447,7 @@ pub fn multicast_tx_declaration_reply<R>(
 }
 
 /// `f` handed the final of the replies to `request_id`, written from its two numbers as a link's
-/// writer writes it ([`crate::lent_control::response_final`]), as a message lent for the call:
+/// writer writes it ([`crate::lent_control::ResponseFinalOf`]), as a message lent for the call:
 /// framed and counted as the owned final of the same numbers is, on the band `qos` names
 /// and the reliable channel. `None` when its writer refuses it, with `f` not called.
 #[cfg(all(

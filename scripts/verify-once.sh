@@ -34,6 +34,10 @@
 #                                            one fails
 #   --keep-going                             when a shape fails, run the lanes none of whose
 #                                            shapes this run saw fail (exit 1 still)
+#   --narrow                                 run of each lane's guarded legs only the tests the
+#                                            branch moves (gate_ledger.py narrowings), and write
+#                                            no receipt: such a run does not stand for the lane,
+#                                            which stays to run whole; with --plan, print them
 #
 # It is not a landing step (owner decision 2026-12-05): a landing is judged by the hooks'
 # publication, pin and SSOT gates alone, and hosted CI runs every lane on each push to main,
@@ -77,10 +81,11 @@ check_only=0
 summary_only=0
 preflight=0
 keep_going=0
+narrow=0
 tier="presubmit"
 
 usage() {
-    sed -n '5,36p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '5,40p' "$0" | sed 's/^# \{0,1\}//'
 }
 set_mode() {
     if [[ "$mode" != "changed" ]]; then
@@ -129,6 +134,10 @@ while [[ $# -gt 0 ]]; do
         keep_going=1
         shift
         ;;
+    --narrow)
+        narrow=1
+        shift
+        ;;
     --tier)
         [[ $# -ge 2 && ( "$2" == presubmit || "$2" == postsubmit ) ]] \
             || { echo "verify-once: --tier is presubmit or postsubmit" >&2; exit 2; }
@@ -157,6 +166,10 @@ if [[ -n "$reason" && "$mode" != "all" ]]; then
 fi
 if [[ ($check_only -eq 1 || $summary_only -eq 1) && "$mode" != "changed" ]]; then
     echo "verify-once: --check and --summary read the lanes the branch moved; no other mode" >&2
+    exit 2
+fi
+if [[ $narrow -eq 1 && ("$mode" != "changed" || $check_only -eq 1 || $summary_only -eq 1) ]]; then
+    echo "verify-once: --narrow narrows the lanes the branch moved, run or planned; no other mode" >&2
     exit 2
 fi
 if [[ $summary_only -eq 1 ]]; then
@@ -234,6 +247,11 @@ if [[ $plan_only -eq 1 && -s "$work/ids" ]]; then
     python3 -I scripts/lib/unit_times.py plan --set ci --tier "$tier" --ids "$(cat "$work/ids")" \
         || echo "verify-once: the expected time could not be read (above)" >&2
     lap "expected time"
+    if [[ $narrow -eq 1 ]]; then
+        python3 -I "$ledger" narrowings --base "$base" --head "$head" --ids "$(cat "$work/ids")" \
+            || echo "verify-once: the tests the branch moves could not be read (above)" >&2
+        lap "narrowings"
+    fi
     if [[ $preflight -eq 1 ]]; then
         bash scripts/preflight-shapes.sh --plan --lanes "$(cat "$work/ids")" \
             || echo "verify-once: the compile shapes could not be planned (above)" >&2
@@ -316,12 +334,24 @@ started="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 started_s=$SECONDS
 echo "verify-once: running ${ids//,/ } in one \`bx --checks ci\` call"
 bx_rc=0
+units_args=(units --head "$head" --ids "$ids")
+if [[ $narrow -eq 1 ]]; then
+    units_args+=(--narrow-base "$base")
+fi
 # `--show-passing`: a passing lane's output is where its layers print the tests they ran
 # (`test-sets ran:`) and the timings they took (`test-sets timed:`), judged and pended below.
 "$bx_bin" --checks ci --show-passing --results "$work/results.jsonl" -- \
-    python3 -I "$ledger" units --head "$head" --ids "$ids" 2>&1 | tee "$work/bx.out" || bx_rc=$?
+    python3 -I "$ledger" "${units_args[@]}" 2>&1 | tee "$work/bx.out" || bx_rc=$?
 echo "verify-once: bx --checks ended $bx_rc after $(( (SECONDS - started_s + 59) / 60 )) min of lanes" \
     "($(( (SECONDS + 59) / 60 )) min in all, tier $tier); recording what it measured"
+
+# A narrowed run ran some tests of each lane: no receipt, no test record and no pending file
+# stands on it (docs/design/test-fixtures.md, "Receipts"); the lanes stay to run whole.
+if [[ $narrow -eq 1 ]]; then
+    echo "verify-once: a narrowed run writes no receipt; the lanes it ran stay to run whole"
+    [[ $bx_rc -eq 0 ]] || exit 1
+    exit 0
+fi
 
 # A passing lane whose output bx kept only part of, so that the tests it ran cannot all be read,
 # is refused: its pass is written as no verdict (`gate_ledger.py record --unjudged`), since a

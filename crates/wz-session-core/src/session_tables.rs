@@ -2363,6 +2363,14 @@ pub enum GetEnd {
     TimedOut,
 }
 
+/// Which gets a walk of the table reads ([`SessionTables::next_get`]), `R` the gets' callback.
+pub enum GetPick<'p, R> {
+    /// The gets their answer or their deadline ended, still to be handed out and retired.
+    Ended,
+    /// Every get, standing or ended, whose callback the test names: one asker's, or every one.
+    Of(&'p dyn Fn(&R) -> bool),
+}
+
 impl GetEnd {
     /// Whether a get ended so hands what it held before its end, by `at_deadline`, the session's
     /// `held-replies-at-deadline` policy: a get its deadline ended under `discard` hands none, and
@@ -3659,6 +3667,25 @@ pub struct Unwatched<R> {
     pub held: Option<KeyexprHandle>,
 }
 
+/// One change of a standing get's debt, its column, at the place of a face of the engine's face
+/// table (`SessionTables::settle_leg`): every transition of a get's legs is one of these.
+#[derive(Clone, Copy, Debug)]
+pub enum LegSettle<'m> {
+    /// A leg asked of the face at `at`, owing what `leg` says; ends nothing.
+    Owe {
+        at: usize,
+        leg: crate::get_legs::LegOwes,
+    },
+    /// The leg of the face at `at` went out to nobody and is taken back whole; ends nothing.
+    Unsent { at: usize },
+    /// A Final came from the face at `at`, from `member` of a group where the engine names one.
+    Final { at: usize, member: Option<&'m [u8]> },
+    /// The face at `at` lost its link: what it owed is taken, standing or ended.
+    Lost { at: usize },
+    /// The hold that asked or took back the get's legs is done with them: its end is read.
+    Whole,
+}
+
 /// What ending one leg of a get left of it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LegEnded {
@@ -3815,8 +3842,8 @@ pub struct SessionTables<F: RowCallbacks, P: Storage = Profile> {
     get_bounds: GetBounds,
     /// At or before the earliest deadline of a standing get, past by one so that zero is none and
     /// the tables' zero bytes hold no deadline: lowered as gets begin, left where it is as they stop
-    /// standing, and worked out again by the walk that finds it passed with no get expired
-    /// ([`Self::next_expired_get`]), so a driver's wait reads it with no walk
+    /// standing, and worked out again by the walk that times out the gets past it
+    /// ([`Self::time_out_gets`]), so a driver's wait reads it with no walk
     /// ([`Self::next_get_deadline`]).
     get_due: u64,
     /// How many gets their answer or their deadline ended and that are not retired yet: what a
@@ -6969,19 +6996,29 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             .release_over(at.as_ptr().cast_const())
     }
 
-    /// The next get at or after `cursor` still in the table, standing or ended, whose callback
-    /// `picks` names: what a caller that ends every get of one asker (a cancellation) or of the
-    /// session (its close) retires. A walk from cursor `0` to `None` finds each such get once,
-    /// and a get retired on the way is not found again.
-    pub fn next_get_of(
+    /// The next get at or after `cursor` that `pick` names, and how it stands: what a walk that
+    /// ends gets reads, one get at a time, letting go of the session between two. A walk from
+    /// cursor `0` to `None` finds each such get once, and a get retired on the way is not found
+    /// again. A walk of the ended gets reads no row while none is owed ([`Self::owes_ended_get`]).
+    // Out of line: the hand-out of the ended gets, a cancellation of an asker's gets and the close
+    // walk the table by this one body.
+    #[inline(never)]
+    pub fn next_get(
         &self,
         cursor: &mut usize,
-        picks: impl Fn(&F::Reply) -> bool,
-    ) -> Option<PendingGetHandle> {
+        pick: GetPick<'_, F::Reply>,
+    ) -> Option<(PendingGetHandle, GetEnd)> {
+        if matches!(pick, GetPick::Ended) && !self.owes_ended_get() {
+            return None;
+        }
         loop {
             let (handle, row) = self.next_kept_pending_get(cursor)?;
-            if picks(&row.callback) {
-                return Some(handle);
+            let picked = match pick {
+                GetPick::Ended => row.end != GetEnd::Standing,
+                GetPick::Of(picks) => picks(&row.callback),
+            };
+            if picked {
+                return Some((handle, row.end));
             }
         }
     }
@@ -7000,7 +7037,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         mark: impl Fn(&F::Reply),
     ) -> Option<(PendingGetHandle, Removal<PendingGet<F, P>>)> {
         loop {
-            let handle = self.next_get_of(cursor, &picks)?;
+            let (handle, _) = self.next_get(cursor, GetPick::Of(&picks))?;
             if let Some(removal) = self.cancel_get(handle, &mark) {
                 return Some((handle, removal));
             }
@@ -7062,18 +7099,42 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         removed
     }
 
-    /// What is left of the standing get `handle` names: ended answered where no face owes it a
-    /// Final any more, read once a change of its legs is whole (its legs asked, a Final, a lost
-    /// face). `None` for a get that no longer stands. Its caller asks it once each of the holds
-    /// that asked or took back a leg, so no leg taken back while others are still to be asked ends
+    /// The one write of a standing get's debt, its column (`crate::get_legs::LegColumn`): `settle`
+    /// says which change, and what is left of the get comes back. `None` where the change changed
+    /// nothing: a handle that names no live get, a get that no longer stands (a loss alone takes
+    /// its bit all the same), a leg not owed or owed already, a stray Final. A leg owed or taken
+    /// back reads no end ([`LegEnded::Owed`]): the hold that asked or took back its legs reads it
+    /// once ([`LegSettle::Whole`]), so no leg taken back while others are still to be asked ends
     /// the get, as zenoh-pico counts a query's Finals before it sends it
     /// (`vendor/zenoh-pico/src/net/primitives.c` @ `pq->_remaining_finals = (uint32_t)remaining_finals;`).
-    // Out of line: each end of a get's leg, by its answer, its face or the issue's hold, reads it.
+    /// A Final, a loss and the hold's read end the get answered once its column owes nothing.
+    // Out of line: every change of a get's legs, by its issue, a Final, a face's loss or a hold's
+    // read, looks its row up here once.
     #[inline(never)]
-    pub fn settle_get(&mut self, handle: PendingGetHandle) -> Option<LegEnded> {
+    pub fn settle_leg(
+        &mut self,
+        handle: PendingGetHandle,
+        settle: LegSettle<'_>,
+    ) -> Option<LegEnded> {
         use crate::get_legs::LegColumn;
         let row = self.kept_pending_get_mut(handle)?;
-        if row.end != GetEnd::Standing {
+        let stands = row.end == GetEnd::Standing;
+        let reads_end = match settle {
+            // A loss takes the face's bit whatever the get's end, so the face that takes the place
+            // next is owed nothing of it.
+            LegSettle::Lost { at } => row.owed.take(at) > 0 && stands,
+            _ if !stands => false,
+            LegSettle::Owe { at, leg } => {
+                row.owed.owe(at, leg)?;
+                return Some(LegEnded::Owed);
+            }
+            LegSettle::Unsent { at } => {
+                return (row.owed.take(at) > 0).then_some(LegEnded::Owed);
+            }
+            LegSettle::Final { at, member } => row.answered_by(member) && row.owed.answer(at),
+            LegSettle::Whole => true,
+        };
+        if !reads_end {
             return None;
         }
         if !row.owed.is_empty() {
@@ -7084,30 +7145,34 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         Some(LegEnded::Over)
     }
 
+    /// What is left of the standing get `handle` names once a change of its legs is whole (its legs
+    /// asked or taken back by a hold of its issue): [`Self::settle_leg`]'s [`LegSettle::Whole`].
+    pub fn settle_get(&mut self, handle: PendingGetHandle) -> Option<LegEnded> {
+        self.settle_leg(handle, LegSettle::Whole)
+    }
+
     /// A leg of the standing get `handle` names is asked of the face at place `at` of the
     /// engine's face table, owing what `leg` says: its bit set in the get's row, a group's with
     /// its members' count. Whether it was held: an ended or retired get, a face asked already, a
     /// place past the row's column or a group past its count of groups holds none and changes
-    /// nothing.
+    /// nothing. [`Self::settle_leg`]'s [`LegSettle::Owe`].
     pub fn owe_leg(
         &mut self,
         handle: PendingGetHandle,
         at: usize,
         leg: crate::get_legs::LegOwes,
     ) -> bool {
-        use crate::get_legs::LegColumn;
-        self.kept_pending_get_mut(handle)
-            .is_some_and(|row| row.end == GetEnd::Standing && row.owed.owe(at, leg).is_some())
+        self.settle_leg(handle, LegSettle::Owe { at, leg })
+            .is_some()
     }
 
     /// The leg [`Self::owe_leg`] held on the face at place `at` for the get `handle` names
     /// went out to nobody: what it owed is taken back, a group's whole count, and nothing is ended
     /// here: the hold that took it back reads the get's end once ([`Self::settle_get`]). Whether
     /// a leg was taken: none of a get that no longer stands or holds no leg on that face.
+    /// [`Self::settle_leg`]'s [`LegSettle::Unsent`].
     pub fn unsent_leg(&mut self, handle: PendingGetHandle, at: usize) -> bool {
-        use crate::get_legs::LegColumn;
-        self.kept_pending_get_mut(handle)
-            .is_some_and(|row| row.end == GetEnd::Standing && row.owed.take(at) > 0)
+        self.settle_leg(handle, LegSettle::Unsent { at }).is_some()
     }
 
     /// Take, for the get `handle` names, only the replies and the Final of the node `node`, by
@@ -7130,13 +7195,14 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// when that face owes it one ([`crate::get_legs::LegColumn::answer`]), a group's member taking
     /// one from its group's count. What is left of the get, `None` for a stray Final: of a face the
     /// get was not asked of, or that owes it nothing more, or of a get no longer standing.
+    /// [`Self::settle_leg`]'s [`LegSettle::Final`].
     pub fn answer_leg(&mut self, handle: PendingGetHandle, at: usize) -> Option<LegEnded> {
-        self.answer_leg_of(handle, at, None)
+        self.settle_leg(handle, LegSettle::Final { at, member: None })
     }
 
     /// [`Self::answer_leg`] of a Final that came from `member`, the member of the group that sent
-    /// it, as `Self::admit_reply_from` reads a reply's: a get narrowed to one node ends its leg on that member's Final alone, and a Final
-    /// of another member is stray.
+    /// it, as `Self::admit_reply_from` reads a reply's: a get narrowed to one node ends its leg on
+    /// that member's Final alone, and a Final of another member is stray.
     #[cfg(feature = "addressed-gets")]
     pub fn answer_leg_from(
         &mut self,
@@ -7144,36 +7210,17 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         at: usize,
         member: Option<&[u8]>,
     ) -> Option<LegEnded> {
-        self.answer_leg_of(handle, at, member)
-    }
-
-    fn answer_leg_of(
-        &mut self,
-        handle: PendingGetHandle,
-        at: usize,
-        member: Option<&[u8]>,
-    ) -> Option<LegEnded> {
-        use crate::get_legs::LegColumn;
-        let row = self.kept_pending_get_mut(handle)?;
-        if row.end != GetEnd::Standing || !row.answered_by(member) || !row.owed.answer(at) {
-            return None;
-        }
-        self.settle_get(handle)
+        self.settle_leg(handle, LegSettle::Final { at, member })
     }
 
     /// The face at place `at` lost its link and sends no Final now: each standing get it owes
     /// ends what it owed ([`crate::get_legs::LegColumn::take`]: a link's one leg, a group's own
-    /// count), the last ending a get answered, and no get keeps its bit, standing or ended.
+    /// count), the last ending a get answered, and no get keeps its bit, standing or ended
+    /// ([`LegSettle::Lost`]).
     pub fn lose_face_legs(&mut self, at: usize) {
-        use crate::get_legs::LegColumn;
         let mut cursor = 0;
         while let Some((handle, _)) = self.next_kept_pending_get(&mut cursor) {
-            let Some(row) = self.kept_pending_get_mut(handle) else {
-                continue;
-            };
-            if row.owed.take(at) > 0 {
-                let _ = self.settle_get(handle);
-            }
+            let _ = self.settle_leg(handle, LegSettle::Lost { at });
         }
     }
 
@@ -7255,21 +7302,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     }
 
     /// Whether a get ended by its answer or its deadline is still to be handed out and retired:
-    /// what a delivery reads before it walks the gets for it ([`Self::next_ended_get`]).
+    /// what a delivery reads before it walks the gets for it ([`GetPick::Ended`]).
     pub fn owes_ended_get(&self) -> bool {
         self.ended_gets != 0
-    }
-
-    /// The next get at or after `cursor` that ended, and how: what the caller hands out (what it
-    /// held, then its timeout) before it retires it. A walk from cursor `0` to `None` finds every
-    /// such get, each once.
-    pub fn next_ended_get(&self, cursor: &mut usize) -> Option<(PendingGetHandle, GetEnd)> {
-        loop {
-            let (handle, row) = self.next_kept_pending_get(cursor)?;
-            if row.end != GetEnd::Standing {
-                return Some((handle, row.end));
-            }
-        }
     }
 
     #[cfg(feature = "storage-profile")]
@@ -7298,28 +7333,32 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         self.held.refused()
     }
 
-    /// The next standing get at or after `cursor` whose deadline is at or before `now`. The walk's
-    /// miss, past the last row, settles the gets' due time (`Self::settle_get_due`), so a walk
-    /// from cursor `0` to `None` leaves it the next standing get's.
-    pub fn next_expired_get(&mut self, now: u64, cursor: &mut usize) -> Option<PendingGetHandle> {
-        loop {
-            let next = self
-                .next_kept_pending_get(cursor)
-                .map(|(handle, row)| (handle, row.end == GetEnd::Standing && row.deadline <= now));
-            match next {
-                Some((handle, true)) => return Some(handle),
-                Some(_) => {}
-                None => {
-                    self.settle_get_due(now);
-                    return None;
-                }
+    /// Time out every standing get whose deadline is at or before `now`, whatever its legs still
+    /// owe ([`Self::time_out_get`]), and settle the gets' due time on the earliest deadline of a
+    /// get that still stands, in one walk of the table. No walk while the due time is ahead of
+    /// `now`: no get is due then, and as a lower bound the due time is still a true one.
+    pub fn time_out_gets(&mut self, now: u64) {
+        if !self.next_get_deadline().is_some_and(|due| due <= now) {
+            return;
+        }
+        self.get_due = 0;
+        let mut cursor = 0;
+        while let Some((handle, row)) = self.next_kept_pending_get(&mut cursor) {
+            if row.end != GetEnd::Standing {
+                continue;
+            }
+            let deadline = row.deadline;
+            if deadline <= now {
+                self.time_out_get(handle);
+            } else {
+                self.lower_get_due(deadline);
             }
         }
     }
 
     /// At or before the nearest deadline of a standing get: what a driver's wait is cut short to.
     /// Read with no walk of the gets. A get that stopped standing leaves it where it was, so it may
-    /// name a deadline no get has now; the wake it makes walks the gets ([`Self::next_expired_get`])
+    /// name a deadline no get has now; the wake it makes walks the gets ([`Self::time_out_gets`])
     /// and finds the next one.
     pub fn next_get_deadline(&self) -> Option<u64> {
         self.get_due.checked_sub(1)
@@ -7331,24 +7370,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let due = deadline.wrapping_add(1);
         if due != 0 && (self.get_due == 0 || due < self.get_due) {
             self.get_due = due;
-        }
-    }
-
-    /// The gets' due time has passed by `now` with none of them expired: it named a get that
-    /// stopped standing since, so it is worked out again from the standing ones. Nothing while it
-    /// is still ahead, as a lower bound it is then still a true one.
-    fn settle_get_due(&mut self, now: u64) {
-        if !self.next_get_deadline().is_some_and(|due| due <= now) {
-            return;
-        }
-        self.get_due = 0;
-        let earliest = self
-            .kept_pending_get_rows()
-            .filter(|(_, row)| row.end == GetEnd::Standing)
-            .map(|(_, row)| row.deadline)
-            .min();
-        if let Some(earliest) = earliest {
-            self.lower_get_due(earliest);
         }
     }
 
@@ -7870,6 +7891,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
 
     /// Every pending get, in the table's order, each step one call: none where the tables keep
     /// no pending get.
+    #[cfg(feature = "liveliness-get")]
     fn kept_pending_get_rows(
         &self,
     ) -> impl Iterator<Item = (PendingGetHandle, &PendingGet<F, P>)> + '_ {
