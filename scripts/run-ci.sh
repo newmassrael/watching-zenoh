@@ -3108,6 +3108,11 @@ layer_c0_test_discipline() {
     # a module that leaned on it ran when called one way and failed the other. An ast read.
     _runci_leg sibling_import_path_gate.selftest -- python3 scripts/lib/sibling_import_path_gate.py --selftest
     _runci_leg sibling_import_path_gate --after sibling_import_path_gate.selftest -- python3 scripts/lib/sibling_import_path_gate.py --check
+    # A generated file under out/** still states the digest of the documents it is generated
+    # from, recomputed by the pinned SCE's rule without SCE: the commit hook asks it of the
+    # index, this of the tree, so a commit that never ran the hook is judged too.
+    _runci_leg out_source_hash_gate.selftest -- python3 scripts/lib/out_source_hash_gate.py --selftest
+    _runci_leg out_source_hash_gate --after out_source_hash_gate.selftest -- python3 scripts/lib/out_source_hash_gate.py --check
     # R311y606 — the DISCARDED-EVIDENCE lint. Layer E failed twice in six
     # sweeps with nothing to read but `exited ExitStatus(65280)`: the harness
     # captured each foreign child's stdout, printed it in the panic, and sent
