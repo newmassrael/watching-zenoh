@@ -333,7 +333,10 @@ at C6a's measured tip; AX-2b starts after C6a and after C8's record walk, whose 
   reply with a head and an address for each of `MAX_PENDING_REPLIES`, so what is held and what
   is refused is what each store held and refused. A reply's first part is its address (the query
   it answers and what its writer said of it); a kept Request's, its resolved key. Measured against
-  `a5c9ccfb4d`; reverted if it does not shrink.
+  `a5c9ccfb4d` in the API twin it grew, 643,580 to 644,313 (+733 B), so it is reverted: the store
+  in two parts. `send_first_at`, generic over its sender, put the byte-read walk and the move down
+  in each of its two callers (`send_answers_owed` +632, `send_owed_before` +351), where
+  `Held::release` had been one body of 338 B.
 - *The bound of the Finals* (the coordinator, 2026-12-11). A Final its link had no room for keeps
   its query's place in `MAX_PENDING_FINALS` today because its row stays (`FinalHolds`, stage
   `Unsent`), and that is what bounds the Finals owed. AX-2a'-2 moves the Final into the log and
