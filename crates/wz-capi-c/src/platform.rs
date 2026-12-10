@@ -451,8 +451,8 @@ mod tests {
     fn time_now_as_str_writes_the_wall_clock_terminated() {
         let (before, _) = wz_host_sync::wall_clock().expect("a host clock after 1970");
         let mut buf = [0x7f as c_char; 64];
-        // SAFETY: a live local of the length passed.
-        let out = unsafe { z_time_now_as_str(buf.as_ptr(), buf.len()) };
+        // SAFETY: a live local of the length passed, written through its mutable pointer.
+        let out = unsafe { z_time_now_as_str(buf.as_mut_ptr().cast_const(), buf.len()) };
         assert_eq!(out, buf.as_ptr(), "the caller's buffer is returned");
         // SAFETY: terminated by the door.
         let text = unsafe { std::ffi::CStr::from_ptr(buf.as_ptr()) }
@@ -467,8 +467,8 @@ mod tests {
         );
 
         let mut short = [0x7f as c_char; 4];
-        // SAFETY: a live local of the length passed.
-        unsafe { z_time_now_as_str(short.as_ptr(), short.len()) };
+        // SAFETY: a live local of the length passed, written through its mutable pointer.
+        unsafe { z_time_now_as_str(short.as_mut_ptr().cast_const(), short.len()) };
         // SAFETY: terminated by the door.
         let cut = unsafe { std::ffi::CStr::from_ptr(short.as_ptr()) }.to_bytes();
         assert_eq!(
