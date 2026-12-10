@@ -361,7 +361,8 @@ Built so far:
 - **The resolver.** `crates/wz-codegen-build/src/data.rs`: `data` and `data_dir` take a
   `&'static str`, refuse a path that is not written from the tree's root (`..`, `.`, a leading
   `/`) and fail the test when the checkout holds no such file or directory.
-- **The gate.** `wz-verify runtime_read_gate` (`tools/wz-verify/wz-verify/src/gates/`). It reads
+- **The gate.** `wz-verify runtime_read_gate` (`tools/wz-verify/wz-verify/src/gates/`), run in
+  Layer C0 with its selftest. It reads
   every `.rs` file under `crates/` and `deploy/` but build scripts and the resolver's own crate,
   and refuses `env!("CARGO_MANIFEST_DIR")` outside an `include!` family macro or a `concat!` of
   literals, `var("CARGO_MANIFEST_DIR")`, `checkout_root()`, an `fs` open of a relative literal,
@@ -388,7 +389,21 @@ Not yet held:
   own scripts.
 - Python and shell tests under `scripts/` read the tree through their own roots; the gate reads
   Rust only.
-- The gate joins Layer C0 once the migration has landed and its run over the tree is green.
+
+### First step: a test lane in parts of one call each
+
+The leg ledger already cuts Layer C0 into parts whose digest reads their own legs alone
+(`runci_plan.LEG_PARTED`, `leg_slice`). A test lane whose legs are independent `cargo test`
+calls is cut the same way: each leg is a part, a unit of its own (`<lane>:<leg>`), and its key
+holds the closure of the crate its call tests, in the feature set it names, and nothing another
+leg builds. Layer C1ay is the first such lane (51 legs: the router suite in each feature set,
+the session core's counters and retry schedule, the demo's binaries, the clippy forms). A change
+to the session core alone moves the legs that build it, and a change to the demo moves only the
+demo's legs; before, either reran the whole lane.
+
+This is the unit E narrows below: a leg is one cargo call, the finer unit one test of it. The
+remaining test lanes join `LEG_PARTED` one at a time, each after reading that no leg of it uses a
+product another leg made without `--after` naming it.
 
 ### How it fits the current pieces
 
