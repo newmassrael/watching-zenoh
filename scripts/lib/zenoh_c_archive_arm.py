@@ -293,6 +293,9 @@ CAPABILITY_FEATURES = frozenset({
     # The layout report (`wz_capi_c_layout`, `wz_capi_c_layout_name`): two wz-own doors that read
     # the types' footprints and move none; off in the default and in every arm.
     "layout-doors",
+    # The config surface (`wz_capi_c_config_honoured*`, `wz_capi_c_config_disposition`): three
+    # wz-own doors over the reader's tables, no zenoh-c type; off in the default and in every arm.
+    "config-surface",
     # The statements of a call beyond the zenoh-c options (`wz_capi_c_*_ext`): seven wz-own doors
     # and the structs they take, no zenoh-c type; off in the default and in every arm.
     "switch-doors",

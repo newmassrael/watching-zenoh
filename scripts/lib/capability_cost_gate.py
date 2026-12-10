@@ -1875,9 +1875,11 @@ CASES: tuple[Case, ...] = (
          forbid=(PICO_ADV_ARMS, ADVANCED, ZENOH_ADV_ARMS, PERIODIC_AT_DECLARE, CONFIG_VERDICT),
          require=(ROUTER_NODE, ACCEPT, RESPONDER, SCOUTING, GOSSIP, UDP, CLOCK, MULTICAST,
                   ACCEPT_HANDSHAKE, COOKIE_MAC),
-         # 717 exports: the layout report (`wz_capi_c_layout`, `wz_capi_c_layout_name`) is behind
-         # the default-off `layout-doors` (fbd05d14a4, filed a break), 719 before.
-         exports=717,
+         # 714 exports: the config surface (`wz_capi_c_config_honoured_count`,
+         # `wz_capi_c_config_honoured`, `wz_capi_c_config_disposition`) is behind the default-off
+         # `config-surface` (a break), 717 before; the layout report (`wz_capi_c_layout`,
+         # `wz_capi_c_layout_name`) behind the default-off `layout-doors` (fbd05d14a4), 719 before.
+         exports=714,
          note="zenoh-c's default build: its links and authentications, the router node, gossip, "
               "the multicast transport and timestamps, with none of wz's extensions"),
     # The control of the extensions the crate's default carried until it became zenoh-c's own: the
@@ -2026,8 +2028,10 @@ CASES: tuple[Case, ...] = (
          require=(ROUTER_NODE, ACCEPT, RESPONDER, SCOUTING, GOSSIP, UDP, CLOCK, ADVANCED,
                   MULTICAST, ACCEPT_HANDSHAKE, COOKIE_MAC, CONFIG_VERDICT, ZENOH_ADV_ARMS,
                   PERIODIC_AT_DECLARE),
-         exports=836,
-         note="836 exports with the layout report's two doors behind the default-off "
+         exports=833,
+         note="833 exports with the config surface's three doors behind the default-off "
+              "`config-surface`, 836 before. "
+              "836 exports with the layout report's two doors behind the default-off "
               "`layout-doors` (fbd05d14a4), 838 before. "
               "838 exports with the door that answers what a config's access control decides "
               "(`wz_capi_c_config_acl_verdicts`, c87d823ca, `config-verdict` with `interceptors`), "

@@ -12711,9 +12711,10 @@ layer_c1ch_capi_c_config_surface() {
     # lifecycle doors (`lifecycle-doors`), the statement doors (`switch-doors`), the segment
     # sender (`segment-sender`), the offloaded subscriber (`rx-callback-offload`), the time
     # base a program supplies (`time-base`), the end-to-end sender, config verdict and group
-    # doors (`e2e-sender`, `config-verdict`, `group`) and the layout report (`layout-doors`), off by
-    # default as in zenoh-c's own build.
-    local plane="clock-source,event-ring,supervision,resource-snapshot,identity-make,lifecycle-doors,switch-doors,segment-sender,rx-callback-offload,time-base,e2e-sender,config-verdict,group,layout-doors"
+    # doors (`e2e-sender`, `config-verdict`, `group`), the layout report (`layout-doors`) and the
+    # config surface (`config-surface`, the doors `capi_c_config_surface.py` calls), off by default
+    # as in zenoh-c's own build.
+    local plane="clock-source,event-ring,supervision,resource-snapshot,identity-make,lifecycle-doors,switch-doors,segment-sender,rx-callback-offload,time-base,e2e-sender,config-verdict,group,layout-doors,config-surface"
     # A leg ledger (open-debt item 938): the two gates read different builds,
     # so a red debug build does not hide what the release pin says, and each
     # build is a function defined here so the lane's text stays the lane's.
@@ -27036,8 +27037,9 @@ _runci_build_capi_c_for_oracle() {
     # library. `segment-sender`, `rx-callback-offload`, `time-base`, `e2e-sender`,
     # `config-verdict` and `group` are in the plane for the same reason, so their doors are in the
     # library the arm graded. `layout-doors` is the report the footprint legs read the library's
-    # types through.
-    local plane="clock-source,event-ring,supervision,resource-snapshot,identity-make,lifecycle-doors,switch-doors,segment-sender,rx-callback-offload,time-base,e2e-sender,config-verdict,group,layout-doors"
+    # types through, and `config-surface` puts the config doors in the library the doors' on form
+    # reads.
+    local plane="clock-source,event-ring,supervision,resource-snapshot,identity-make,lifecycle-doors,switch-doors,segment-sender,rx-callback-offload,time-base,e2e-sender,config-verdict,group,layout-doors,config-surface"
     if [[ "$engine" == coop ]]; then
         engine_args="$(python3 scripts/lib/wz_config.py --default-on-engine c coop)" || return 1
         echo "  Layer $lane: the drop-in on the cooperative engine ($engine_args)"

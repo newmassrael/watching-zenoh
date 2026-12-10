@@ -412,6 +412,7 @@ pub(crate) fn link_schemes() -> &'static [&'static str] {
 /// copy is made for is acted on whole there. The `plugins` section is stated as the engine it
 /// runs on was read and not checked against its open: no plan check runs for this engine, which is
 /// leaving (docs/design/tokio-engine-exit.md).
+#[cfg(feature = "config-surface")]
 pub(crate) const SESSION_REACH: wz_capi_core::open_plan::SessionReach =
     wz_capi_core::open_plan::SessionReach {
         publication_qos: true,
