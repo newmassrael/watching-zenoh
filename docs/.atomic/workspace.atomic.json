@@ -6013,6 +6013,23 @@
       "carry_forward_bullets": [
         "The pin's 146 lanes are an over-read of a variable interpreter in guarded-test.sh (lane verifyinc)."
       ]
+    },
+    "Round 5074": {
+      "decision_summary": "- A face table that cannot take another face closes its one link by the link's own end, so the parallel close drain leaves the client image.",
+      "changes_bullets": [
+        "b55447ee5a refactor(runtime-coop): Close a lone face's link by its own end",
+        "f9f72e09a6 docs(size): Record close-D1's reading and two steps withdrawn",
+        "b9051a1047 docs(size): render the register's README"
+      ],
+      "verification_bullets": [
+        "Measured by bx: client nostd -909 B (driver -588), on-use, peer and api 0; runtime-coop faces tests 84, capi-coop default form close tests 29; clippy -D warnings in nostd, heap and cdylib forms; 14 static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "edge-LK3b and rem-P7 (lane sessionsback)."
+      ]
     }
   },
   "inventory_entries": {
