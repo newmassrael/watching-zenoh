@@ -18,9 +18,12 @@ A tool runs in a child python started by `measure`: the child runs the script as
 (`runpy`), and when it ends it writes its own `ru_maxrss` (RUSAGE_SELF) to a pipe. That is the
 peak of the tool's own resident memory and nothing else: a cargo build or an `nm` the tool
 starts is the tool's child and is not counted, because what is judged is the python's own
-structure. While the child runs, its `/proc` status is read every `POLL_SECONDS`; resident
-anonymous memory plus swap above the cap (`--cap-mb`) stops the child's whole process group, so
-a measurement cannot take a machine down the way the tool it measures did.
+structure. While the child runs, its `/proc` status is read every `POLL_SECONDS`, and every
+`GROUP_POLLS` polls the proportional anonymous memory and swap (`Pss_Anon` + `SwapPss`) of every
+process of its group, which counts the workers a tool forks once each and its build children too.
+Either above the cap (`--cap-mb`) stops the whole group, so a measurement cannot take a machine
+down the way the tool it measures did. A ceiling is judged against the larger of the tool's own
+peak and its group's, so a tool cannot pass by moving its work into forked workers.
 
 ## The ceilings
 
@@ -61,6 +64,8 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 TABLE = "scripts/lib/tool_budgets.toml"
 #: How often a running child's memory is read against the cap.
 POLL_SECONDS = 0.1
+#: Every how many polls the whole group is read (a walk of /proc).
+GROUP_POLLS = 5
 #: What a measurement lets a child hold before it stops it, when no --cap-mb is given.
 DEFAULT_CAP_MB = 4096
 DEFAULT_TIMEOUT = 600.0
@@ -83,17 +88,19 @@ _BOOT = (
 class Measured:
     """One run: `peak_kb` the child's own resident peak (its `ru_maxrss`, or the most `/proc`
     showed when it ended without reporting), `held_kb` the most resident anonymous memory and
-    swap `/proc` showed, `rc` its exit status (None when it was stopped), `stopped` why it was
-    stopped ("" when it ended by itself), `seconds` how long it ran."""
+    swap `/proc` showed of it, `group_kb` the most its whole process group held (`_group_kb`),
+    `rc` its exit status (None when it was stopped), `stopped` why it was stopped ("" when it
+    ended by itself), `seconds` how long it ran."""
     peak_kb: int
     held_kb: int
+    group_kb: int
     rc: int | None
     stopped: str
     seconds: float
 
     @property
     def peak_mb(self) -> float:
-        return max(self.peak_kb, self.held_kb) / 1024
+        return max(self.peak_kb, self.held_kb, self.group_kb) / 1024
 
 
 def _status_kb(pid: int) -> tuple[int, int]:
@@ -111,6 +118,27 @@ def _status_kb(pid: int) -> tuple[int, int]:
     return fields.get("VmHWM", 0), fields.get("RssAnon", 0) + fields.get("VmSwap", 0)
 
 
+def _group_kb(pgid: int) -> int:
+    """The anonymous memory and swap the processes of a group hold, each page counted once over
+    the processes that share it (`Pss_Anon` + `SwapPss` of smaps_rollup), in KB."""
+    total = 0
+    for entry in os.scandir("/proc"):
+        if not entry.name.isdigit():
+            continue
+        try:
+            stat = pathlib.Path(entry.path, "stat").read_text(encoding="ascii", errors="replace")
+            if int(stat[stat.rindex(")") + 2:].split()[2]) != pgid:
+                continue
+            rollup = pathlib.Path(entry.path, "smaps_rollup").read_text(encoding="ascii", errors="replace")
+        except (OSError, ValueError, IndexError):
+            continue
+        for line in rollup.splitlines():
+            name, _, rest = line.partition(":")
+            if name in ("Pss_Anon", "SwapPss"):
+                total += int(rest.split()[0])
+    return total
+
+
 def measure(script: str, args: list[str], cap_mb: int = DEFAULT_CAP_MB,
             timeout: float = DEFAULT_TIMEOUT, cwd: pathlib.Path = ROOT,
             out: int | None = subprocess.DEVNULL) -> Measured:
@@ -123,13 +151,16 @@ def measure(script: str, args: list[str], cap_mb: int = DEFAULT_CAP_MB,
                                  pass_fds=(write_end,), start_new_session=True)
     finally:
         os.close(write_end)
-    hwm = held = 0
+    hwm = held = group = polls = 0
     stopped = ""
     while child.poll() is None:
         now_hwm, now_held = _status_kb(child.pid)
         hwm, held = max(hwm, now_hwm), max(held, now_held)
-        if held > cap_mb * 1024:
-            stopped = f"held {held // 1024} MB, over the cap of {cap_mb} MB"
+        if polls % GROUP_POLLS == 0:
+            group = max(group, _group_kb(child.pid))
+        polls += 1
+        if max(held, group) > cap_mb * 1024:
+            stopped = f"held {max(held, group) // 1024} MB, over the cap of {cap_mb} MB"
         elif time.monotonic() - start > timeout:
             stopped = f"ran past {timeout:g} s"
         if stopped:
@@ -144,7 +175,7 @@ def measure(script: str, args: list[str], cap_mb: int = DEFAULT_CAP_MB,
     with os.fdopen(read_end, "rb") as pipe:
         reported = pipe.read().split()
     peak = int(reported[-1]) if reported else hwm
-    return Measured(max(peak, 0), held, None if stopped else child.returncode, stopped, seconds)
+    return Measured(max(peak, 0), held, group, None if stopped else child.returncode, stopped, seconds)
 
 
 def command_of(key: str) -> tuple[str, list[str]]:
@@ -218,13 +249,16 @@ def census_commands(root: pathlib.Path = ROOT) -> list[tuple[str, list[str]]]:
     return out
 
 
-def census(out_path: pathlib.Path | None, cap_mb: int, timeout: float) -> int:
-    """Measure every census command one after another, each line written as its run ends."""
+def census(out_path: pathlib.Path | None, cap_mb: int, timeout: float, also: list[str]) -> int:
+    """Measure every census command and each `also` command line (a script from the root and its
+    arguments) one after another, each line written as its run ends: the tool's own peak, the most
+    it held, the most its group held (KB), seconds, status and the command."""
     sink = open(out_path, "w", encoding="utf-8", buffering=1) if out_path else None
     try:
-        for script, args in census_commands():
+        extra = [(words[0], words[1:]) for words in (line.split() for line in also) if words]
+        for script, args in [*extra, *census_commands()]:
             got = measure(script, args, cap_mb=cap_mb, timeout=timeout)
-            line = (f"{got.peak_kb}\t{got.held_kb}\t{got.seconds:.1f}\t"
+            line = (f"{got.peak_kb}\t{got.held_kb}\t{got.group_kb}\t{got.seconds:.1f}\t"
                     f"{got.rc if got.rc is not None else 'stopped'}\t{script} {' '.join(args)}"
                     f"{chr(9) + got.stopped if got.stopped else ''}")
             print(line, flush=True)
@@ -253,13 +287,14 @@ def selftest() -> int:
         lib.mkdir(parents=True)
         # A tool that holds N MB of its own, touched so that it is resident.
         (lib / "holds.py").write_text(
-            "import sys\nblock = bytearray(int(sys.argv[1]) << 20)\n"
-            "for i in range(0, len(block), 4096):\n    block[i] = 1\n")
+            "import sys, time\nblock = bytearray(int(sys.argv[1]) << 20)\n"
+            "for i in range(0, len(block), 4096):\n    block[i] = 1\n"
+            "time.sleep(float(sys.argv[2]) if len(sys.argv) > 2 else 0)\n")
         # A tool whose child holds the memory and which holds little itself.
         (lib / "spawns.py").write_text(
             "import pathlib, subprocess, sys\n"
             "here = pathlib.Path(__file__).parent\n"
-            "subprocess.run([sys.executable, str(here / 'holds.py'), '96'], check=True)\n")
+            "subprocess.run([sys.executable, str(here / 'holds.py'), '96', '1.2'], check=True)\n")
         # A tool that grows until it is stopped.
         (lib / "grows.py").write_text(
             "import time\nheld = []\nwhile True:\n    held.append(bytearray(8 << 20))\n"
@@ -277,8 +312,10 @@ def selftest() -> int:
                large)
         spawned = measure("scripts/lib/spawns.py", [], cwd=root)
         # Red if the measurement counted the tool's children (RUSAGE_BOTH, or a wait4 rusage).
-        expect("memory a tool's child holds is not the tool's", spawned.rc == 0
-               and spawned.peak_mb < small.peak_mb + 40, (small, spawned))
+        expect("memory a tool's child holds is not the tool's own peak", spawned.rc == 0
+               and spawned.peak_kb < small.peak_kb + (40 << 10), (small, spawned))
+        # Red if the group were not read: the child's 96 MB would be seen nowhere.
+        expect("memory a tool's child holds is the group's", spawned.group_kb >= 80 << 10, spawned)
         grown = measure("scripts/lib/grows.py", [], cap_mb=64, cwd=root)
         expect("a tool past the cap is stopped, its status None", grown.rc is None
                and "over the cap of 64 MB" in grown.stopped, grown)
@@ -339,18 +376,21 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--cap-mb", type=int, default=DEFAULT_CAP_MB)
     parser.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT)
     parser.add_argument("--out", type=pathlib.Path)
+    parser.add_argument("--also", action="append", default=[], metavar="'SCRIPT ARGS'",
+                        help="with --census: measure this command line first (repeatable)")
     parser.add_argument("command", nargs="*")
     args = parser.parse_args(argv)
     if args.selftest:
         return selftest()
     if args.census:
-        return census(args.out, args.cap_mb, args.timeout)
+        return census(args.out, args.cap_mb, args.timeout, args.also)
     if args.measure:
         if not args.command:
             parser.error("--measure takes -- SCRIPT [ARGS...]")
         got = measure(args.command[0], args.command[1:], args.cap_mb, args.timeout,
                       cwd=pathlib.Path.cwd(), out=None)
-        print(f"tool_memory: {got.peak_mb:.0f} MB peak, {got.held_kb // 1024} MB held at most, "
+        print(f"tool_memory: {got.peak_kb // 1024} MB own peak, {got.held_kb // 1024} MB held at most, "
+              f"{got.group_kb // 1024} MB by its group, "
               f"{got.seconds:.1f} s, {got.stopped or f'ended {got.rc}'} :: {' '.join(args.command)}",
               file=sys.stderr)
         return 0 if got.rc == 0 else 1
