@@ -42,7 +42,7 @@ fn a_session_reports_the_face_it_stands_on() {
         assert_eq!(face.links.len(), 1);
         let link = &face.links[0];
         assert_eq!(link.kind, Some(LinkKind::Udp), "the stand-in speaks UDP");
-        assert_eq!(link.dst, format!("udp/{STAND_IN_AT}"));
+        assert_eq!(link.dst.as_str(), format!("udp/{STAND_IN_AT}"));
         assert!(
             link.src.starts_with(&format!("udp/{SESSION_HOST}:")),
             "{}",
