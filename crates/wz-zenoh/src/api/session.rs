@@ -12239,13 +12239,17 @@ mod tests {
             kind: Option<wz_session_core::link::LinkKind>,
         ) -> wz_session_core::face::LinkSnapshot {
             wz_session_core::face::LinkSnapshot {
-                src: src.to_owned(),
-                dst: dst.to_owned(),
+                src: src.try_into().expect("a locator"),
+                dst: dst.try_into().expect("a locator"),
                 kind,
-                interfaces: Some(vec!["eth0".to_owned(), "eth1".to_owned()]),
+                interfaces: wz_session_core::link::InterfaceNames::listed(
+                    wz_session_core::link::InterfaceBounds::BUILD,
+                    ["eth0", "eth1"],
+                ),
                 mtu: 1200,
                 group: None,
-                cert_common_name: Some("alice".to_owned()),
+                cert_common_name: wz_session_core::credential_identity::held_common_name("alice")
+                    .ok(),
                 priorities: None,
                 reliable: None,
                 cause: wz_session_core::link::LinkCause::UNSTATED,
@@ -12259,13 +12263,17 @@ mod tests {
         ) -> wz_session_core::face::FaceSnapshot {
             let mut zid = [0u8; 16];
             zid[..3].copy_from_slice(&[0xa1, 0xb2, 0xc3]);
+            let mut held = wz_session_core::face::FaceLinks::new();
+            for link in links {
+                assert!(held.push(link), "a test face within the build's links");
+            }
             wz_session_core::face::FaceSnapshot {
                 zid,
                 whatami,
                 is_qos,
                 is_multicast: false,
                 is_shm: false,
-                links,
+                links: held,
                 closed_whole: false,
             }
         }
@@ -12360,10 +12368,7 @@ mod tests {
                 "udp/10.0.0.2:5000",
                 Some(LinkKind::Udp),
             );
-            member.group = Some(GroupLink {
-                locator: "udp/224.0.0.224:7446".to_owned(),
-                endpoint: "udp/224.0.0.224:7446#iface=lo".to_owned(),
-            });
+            member.group = Some(GroupLink::of_endpoint("udp/224.0.0.224:7446#iface=lo"));
             member.interfaces = None;
             let mut snapshot = snapshot_face(0, false, vec![member]);
             snapshot.is_multicast = true;

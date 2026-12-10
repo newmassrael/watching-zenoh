@@ -812,7 +812,11 @@ fn link_of(transport: &Transport, link: &LinkSnapshot) -> Option<Link> {
         mtu: link.mtu,
         is_streamed: link.is_streamed(),
         // Upstream reads a lookup that failed as no interface at all, and so does this.
-        interfaces: link.interfaces.clone().unwrap_or_default(),
+        interfaces: link
+            .interfaces
+            .as_ref()
+            .map(|names| names.iter().map(String::from).collect())
+            .unwrap_or_default(),
         auth_identifier: link.auth_identifier().map(str::to_owned),
         // A transport that negotiated QoS reports the priorities its links carry, all of them
         // when the endpoint names none, from the highest priority, the lowest number
