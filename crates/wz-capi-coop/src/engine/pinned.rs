@@ -33,6 +33,7 @@ use wz_session_core::driver_loop::{InPlaceRecord, OwedToProjection};
 use wz_session_core::pubsub::{KeptNaming, NotKept};
 #[cfg(feature = "queryable")]
 use wz_session_core::query::pinned::PinnedQuery;
+#[cfg(feature = "queryable")]
 use wz_session_core::row_callback::ListenerKind;
 use wz_session_core::sample::Sample;
 use wz_session_core::session_tables::{PinReach, PinnedFanOut, PinnedSubscribers};
@@ -479,7 +480,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return self
                     .plane
                     .admit_call(generation, rid, || {
-                        super::query::QueryableCall::<Abi>::begin(row)
+                        row.begin().map(super::query::QueryableCall::<Abi>::of)
                     })
                     .map(super::query::QueryableCall::into_row_call);
             }
@@ -497,7 +498,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// not this one, and one a callback undeclares keeps its slot until its call here ended and is
     /// let go of then with no lock held. A subscriber undeclared meanwhile is still handed the
     /// sample; a liveliness subscriber is not handed the token, as no call follows its
-    /// undeclaration (`LivelinessCall::hand`). A callback that closes the session leaves the rows
+    /// undeclaration (`Session::tell_token`). A callback that closes the session leaves the rows
     /// after its own unhanded, unless `past_close`. A queryable is handed the query whether or
     /// not the session closed meanwhile, as its call let go of the hold its pin took on the
     /// query's Final (`run_queryable`), which hands an undeclared one nothing. `whole` says
@@ -537,11 +538,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 while let Some(call) = calls.take() {
                     let open = past_close || !self.closed.load(Ordering::Acquire);
                     // SAFETY: the call was begun on its row by the pin, which lies where it began
-                    // until this call ended.
-                    let kind = unsafe { call.row() }.kind();
-                    let end = match kind {
-                        ListenerKind::Samples => {
-                            let call = SubscriberCall::<Abi>::new(call);
+                    // until this call ended; nothing writes a row's record after it is declared.
+                    let entity = unsafe { call.row() };
+                    // Each arm reads its kind's record off the row once, and ends the call by the
+                    // one end every kind's call shares.
+                    let end = match entity.callback() {
+                        Listener::Samples(row) => {
                             if let (true, &Walk::Sample(sample, _)) = (open, &walk) {
                                 #[cfg(feature = "sample-verdict")]
                                 let judged;
@@ -556,46 +558,48 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                                     }
                                     None => sample,
                                 };
-                                // A side row is walked through the column its route names, and a
-                                // row whose callbacks share a machine through that machine.
+                                // A side row is walked through the column its route names, unless
+                                // undeclared since, and a row whose callbacks share a machine
+                                // through that machine. A plain row is handed the sample whether
+                                // or not it was undeclared since its call was begun.
                                 #[cfg(feature = "advanced")]
-                                if let Some(row) = call.row() {
-                                    match row.sink.column_route() {
-                                        Some(route) => {
-                                            if !call.retired() {
-                                                wz_capi_port::SessionApi::walk_column(
-                                                    self,
-                                                    route.row,
-                                                    wz_capi_port::column::Entry::Side(
-                                                        route.side, sample,
-                                                    ),
-                                                );
-                                            }
+                                match row.sink.column_route() {
+                                    Some(route) => {
+                                        if !entity.retired() {
+                                            wz_capi_port::SessionApi::walk_column(
+                                                self,
+                                                route.row,
+                                                wz_capi_port::column::Entry::Side(
+                                                    route.side, sample,
+                                                ),
+                                            );
                                         }
-                                        None if row.column().is_some() => self.walk_turn(
-                                            row,
-                                            wz_capi_port::column::Entry::Sample(sample),
-                                        ),
-                                        None => call.hand_pinned(sample),
                                     }
+                                    None if row.column().is_some() => self.walk_turn(
+                                        row,
+                                        wz_capi_port::column::Entry::Sample(sample),
+                                    ),
+                                    None => row.hand(sample),
                                 }
                                 #[cfg(not(feature = "advanced"))]
-                                call.hand_pinned(sample);
+                                row.hand(sample);
                                 reached = reached.saturating_add(1);
                             }
-                            call.end()
+                            // SAFETY: the call was begun on its row by the pin and is ended once,
+                            // with no lock held.
+                            unsafe { super::finish(call) }
                         }
                         #[cfg(feature = "liveliness")]
-                        ListenerKind::Tokens => {
-                            let call = LivelinessCall::<Abi>::new(call);
+                        Listener::Tokens(row) => {
                             if let (true, &Walk::Token(sample, _, leg)) = (open, &walk) {
-                                self.tell_token(&call, sample, leg);
+                                self.tell_token(row, entity.retired(), sample, leg);
                             }
-                            call.end()
+                            // SAFETY: as a subscriber's.
+                            unsafe { super::finish(call) }
                         }
                         // Only a query's walk pins a queryable's row.
                         #[cfg(feature = "queryable")]
-                        ListenerKind::Queries => {
+                        Listener::Queries(_) => {
                             let call = super::query::QueryableCall::<Abi>::of(call);
                             if let Walk::Query(query, from) = &walk {
                                 let record = query.record();
@@ -611,19 +615,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             call.end()
                         }
                         // Only a verdict's walk pins a matching listener's row.
-                        ListenerKind::Matching => {
+                        Listener::Matching(listener) => {
                             if let Walk::Verdict(matching) = walk {
-                                super::tell_matching::<Abi>(&call, matching);
+                                MatchingCallback::tell(&listener.callback().sink, matching);
                             }
-                            // SAFETY: the call was begun on its row by the pin and is ended once,
-                            // with no lock held.
+                            // SAFETY: as a subscriber's.
                             unsafe { super::finish(call) }
                         }
                         // A token's row begins no call, and a build keeps no call of a kind it
                         // holds no row of.
                         #[allow(unreachable_patterns)]
                         _ => {
-                            // SAFETY: as the matching listener's.
+                            // SAFETY: as a subscriber's.
                             unsafe { super::finish(call) }
                         }
                     };

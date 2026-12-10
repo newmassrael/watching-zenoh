@@ -59,6 +59,7 @@ use wz_session_core::query::QueryResponder;
 use wz_session_core::query_sink::{QueryRef, ReplyError, ReplyOut};
 use wz_session_core::reply_acceptance::ReplyKeyExpr;
 use wz_session_core::reply_stage::{ReplyParts, StagesReplies};
+#[cfg(any(feature = "router", feature = "local-queryable"))]
 use wz_session_core::row_callback::ListenerKind;
 
 use crate::calls::CoopCalls;
@@ -94,13 +95,16 @@ impl super::RowShown for QueryableShown {
     }
 }
 
+/// A call begun on a row of the one table of entities: where the row lies.
+type EntityCall<Abi> = wz_session_core::row_callback::RowCall<super::EntityLatched<Abi>>;
+
 /// A call of a queryable's callback the session began under its lock as a query arrived: where its
 /// row lies, and nothing else, since the row whose last call it ends is found by its latch. Neither
 /// copied nor dropped unended: each is ended once ([`Self::end`]), or its row would keep its slot
 /// for good.
 #[must_use = "a call is ended, or its row is never let go of"]
 pub(crate) struct QueryableCall<Abi: EngineCallbacks> {
-    call: super::EntityCall<Abi>,
+    call: EntityCall<Abi>,
 }
 
 // SAFETY: a call reaches its row through a shared borrow alone, and of the row it reads only what
@@ -113,6 +117,7 @@ unsafe impl<Abi: EngineCallbacks> Send for QueryableCall<Abi> {}
 impl<Abi: EngineCallbacks> QueryableCall<Abi> {
     /// A call begun on `row`'s latch, under the session's lock as a query arrives: `None` for a
     /// row of another kind, and past the most calls the latch counts, which hands the row nothing.
+    #[cfg(any(feature = "router", feature = "local-queryable"))]
     pub(super) fn begin(row: &super::EntityLatched<Abi>) -> Option<Self> {
         row.begin_of(ListenerKind::Queries)
             .map(|call| Self { call })
@@ -120,13 +125,13 @@ impl<Abi: EngineCallbacks> QueryableCall<Abi> {
 
     /// The call a pin of the one table of entities began on a queryable's row, as the pin holds
     /// it beside the calls of the other kinds.
-    pub(super) fn of(call: super::EntityCall<Abi>) -> Self {
+    pub(super) fn of(call: EntityCall<Abi>) -> Self {
         Self { call }
     }
 
     /// The call as a pin of the one table of entities holds it, beside the calls of the other
     /// kinds: [`Self::of`] takes it back.
-    pub(super) fn into_row_call(self) -> super::EntityCall<Abi> {
+    pub(super) fn into_row_call(self) -> EntityCall<Abi> {
         self.call
     }
 

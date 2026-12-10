@@ -552,7 +552,7 @@ use wz_session_core::query_options::DEFAULT_QUERY_TIMEOUT_MS;
 #[cfg(feature = "liveliness")]
 mod liveliness;
 #[cfg(feature = "liveliness")]
-pub(crate) use liveliness::{LivelinessCall, LivelinessRow};
+pub(crate) use liveliness::LivelinessRow;
 #[cfg(feature = "liveliness")]
 use {
     registry::HistoryCursor,
@@ -8012,9 +8012,11 @@ impl<S: PortSample> RowRecord<S, SubscriberShown> {
 
     /// Hand `sample` to the callback: the one place a sample is handed to a subscriber's
     /// callback. The sample is lent as it lies to every subscriber; the sink leaves out a timestamp
-    /// its callback is not to see. Whether a call begun before an undeclaration still hands it is
-    /// the call's to say (`SubscriberCall`).
-    fn hand(&self, sample: &SampleRef<'_>) {
+    /// its callback is not to see. A call begun before an undeclaration still hands it, as
+    /// zenoh-pico calls each subscription of the list it took under its lock
+    /// (`vendor/zenoh-pico/src/session/subscription.c` @ `_z_trigger_subscriptions_impl`): the
+    /// count of rows a delivery reached is the count of callbacks it called (`pinned`).
+    pub(crate) fn hand(&self, sample: &SampleRef<'_>) {
         // A row whose callbacks share a machine is handed its samples by the machine's walk alone
         // (`Session::walk_turn`), never by its callback.
         #[cfg(feature = "advanced")]
@@ -8040,12 +8042,12 @@ const _: () = assert!(
 );
 
 /// The row of the one table of entities a call of one of the session's own entities is begun on:
-/// the entity's record, its kind the variant, beside the latch its calls are counted on.
+/// the entity's record, its kind the variant, beside the latch its calls are counted on. Named
+/// where a call is begun on one row the caller names (a column's walk, a queryable's call, a Push
+/// handed apart); the pins of a record begin theirs through the tables.
+#[cfg(any(feature = "advanced", feature = "queryable", wz_pushes_apart))]
 pub(crate) type EntityLatched<Abi> =
     wz_session_core::session_tables::SubscriberCallback<CoopRows<Abi>>;
-
-/// A call of an entity's callback, begun on its row's latch: where the row lies.
-pub(crate) type EntityCall<Abi> = wz_session_core::row_callback::RowCall<EntityLatched<Abi>>;
 
 /// How the end of a call left its row ([`finish`]), for its ender to act on with no lock held.
 #[must_use = "the last call of a retired row lets it go or wakes the undeclaration that waits"]
@@ -8090,16 +8092,6 @@ impl<M: MatchingCallback> ListenerRow<M> {
     }
 }
 
-/// Tell the callback of the matching listener whose row `call` was begun on `matching`; its
-/// caller ends the call, by the one end every kind's call shares in the hand-out.
-fn tell_matching<Abi: EngineCallbacks>(call: &EntityCall<Abi>, matching: bool) {
-    // SAFETY: the row lies where the call began until its last call ended, and this one has not;
-    // nothing writes a row's sink after it is declared.
-    if let Some(listener) = unsafe { call.row() }.matching() {
-        MatchingCallback::tell(&listener.callback().sink, matching);
-    }
-}
-
 /// What a row's callback is shown, told as the row is retired, where it still lies: the tables
 /// move a retired row out of its slot to let it go, so what the shown part is listed by where it
 /// lies is taken off that list here (a get's token link, `get::GetShown`). Nothing, for the rest.
@@ -8132,65 +8124,6 @@ impl<S, A: RowShown, K> RowCallback for RowRecord<S, A, K> {
     #[inline]
     fn numbered(&mut self, id: wz_session_core::wire_id::EntityId) {
         self.shown.numbered(id);
-    }
-}
-
-/// A call of a subscriber's callback the session began under its lock and a delivery makes after
-/// it: where its row lies, and nothing else, since the row whose last call it ends is found by
-/// where it lies and not by a handle. Neither copied nor dropped unended: each is ended once
-/// ([`Self::end`]), or its row would keep its slot for good.
-#[must_use = "a call is ended, or its row is never let go of"]
-pub(crate) struct SubscriberCall<Abi: EngineCallbacks> {
-    call: EntityCall<Abi>,
-}
-
-impl<Abi: EngineCallbacks> SubscriberCall<Abi> {
-    /// `call`, begun on a subscriber's row.
-    pub(crate) fn new(call: EntityCall<Abi>) -> Self {
-        Self { call }
-    }
-
-    /// The subscriber's record, which stands until the call ends: a pinned call of a row whose
-    /// callbacks share a machine is walked through the row's column, not handed the sample. `None`
-    /// for a row of another kind, on which no call of this one is begun.
-    #[inline]
-    pub(crate) fn row(&self) -> Option<&SubscriberRow<Abi>> {
-        // SAFETY: the row lies where the call began until its last call ended, and this one has
-        // not; nothing writes a row's sink or its timestamp choice after it is declared.
-        unsafe { self.call.row() }.samples()
-    }
-
-    /// Whether the subscriber was undeclared since the call was begun.
-    #[cfg(feature = "advanced")]
-    pub(crate) fn retired(&self) -> bool {
-        // SAFETY: as `Self::row`'s.
-        unsafe { self.call.row() }.retired()
-    }
-
-    /// Hand `sample` to the row's callback, whether or not the subscriber was undeclared since the
-    /// call was begun: a call pinned in the one hold of the session that read or put the sample,
-    /// beside every row that hold found, each of which is handed it as zenoh-pico calls each
-    /// subscription of the list it took under its lock
-    /// (`vendor/zenoh-pico/src/session/subscription.c` @ `_z_trigger_subscriptions_impl`). So a row
-    /// an earlier callback of the same sample undeclared is still handed it, and the count of rows
-    /// a delivery reached is the count of callbacks it called. The read that hands each record out
-    /// pins its rows in the hold that reads the record (`pinned`), and a put its own subscribers'
-    /// in the hold of its leg to them (`Session::publish_to_subscribers`).
-    #[inline]
-    pub(crate) fn hand_pinned(&self, sample: &SampleRef<'_>) {
-        if let Some(row) = self.row() {
-            row.hand(sample);
-        }
-    }
-
-    /// End the call: what its ender does of the row, the last call of an undeclared subscriber
-    /// letting it go or waking its undeclaration ([`CallEnd`]).
-    #[inline]
-    pub(crate) fn end(self) -> CallEnd {
-        // SAFETY: the row lies where the call began (the tables never move a row, asserted above)
-        // and keeps its slot until its last call ended, which this one is not yet; a call ends with
-        // no lock held (asserted above).
-        unsafe { finish(self.call) }
     }
 }
 
@@ -21620,31 +21553,36 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.deliveries.within(|_| self.tell_history(handle));
     }
 
-    /// Hand `sample` to the liveliness subscriber `call` was begun on, made where this engine hands
-    /// the call: a side row's is walked through the column of the row its route names, a callback's
-    /// handed to it, through the leg `leg` names where the token came through one, neither once the
-    /// subscriber was undeclared.
+    /// Hand `sample` to the liveliness subscriber `row` is the record of, a call of it begun, made
+    /// where this engine hands the call: a side row's is walked through the column of the row its
+    /// route names, a callback's handed to it, through the leg `leg` names where the token came
+    /// through one, neither once the subscriber was undeclared (`retired`): no call follows a
+    /// liveliness subscriber's undeclaration.
     #[cfg(feature = "liveliness")]
     pub(super) fn tell_token(
         &self,
-        call: &LivelinessCall<Abi>,
+        row: &LivelinessRow<Abi>,
+        retired: bool,
         sample: LivelinessSample<'_>,
         leg: Option<u64>,
     ) {
+        use wz_capi_port::PortLiveliness as _;
+        use wz_session_core::callbacks::LivelinessCallback as _;
+        if retired {
+            return;
+        }
         #[cfg(feature = "advanced")]
-        if let Some(row) = call.route() {
-            if !call.retired() {
-                wz_capi_port::SessionApi::walk_column(
-                    self,
-                    row,
-                    wz_capi_port::column::Entry::Token(&sample),
-                );
-            }
+        if let Some(route) = row.sink.column_route() {
+            wz_capi_port::SessionApi::walk_column(
+                self,
+                route,
+                wz_capi_port::column::Entry::Token(&sample),
+            );
             return;
         }
         match leg {
-            Some(leg) => call.hand_through(leg, sample),
-            None => call.hand(sample),
+            Some(leg) => row.sink.hand_through(leg, sample),
+            None => row.sink.hand(sample),
         }
     }
 }
@@ -23967,18 +23905,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let Some(core) = self.live() else {
                 return;
             };
-            column_entity(tables(&core.0.app), row)
-                .and_then(EntityLatched::<Abi>::begin)
-                .map(SubscriberCall::<Abi>::new)
+            column_entity(tables(&core.0.app), row).and_then(EntityLatched::<Abi>::begin)
         };
         let Some(call) = call else {
             return;
         };
-        if let Some(row) = call.row() {
+        // SAFETY: the row lies where the call began until its last call ended, and this one has
+        // not; only a subscriber's row is begun here (`column_entity`).
+        if let Some(row) = unsafe { call.row() }.samples() {
             self.walk_turn(row, entry);
         }
         // A row undeclared while the walk held it is let go of by the call that ends last.
-        self.entity_call_ended(call.end());
+        // SAFETY: as above; the call ends once, with no lock held.
+        self.entity_call_ended(unsafe { finish(call) });
     }
 
     /// The session's [`SessionApi::answer_query`].
