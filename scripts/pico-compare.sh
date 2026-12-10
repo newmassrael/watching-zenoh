@@ -2757,12 +2757,16 @@ wz_build_env=${build_env[*]}"
 }
 
 # parity_engine_words <engine> <header>: the cargo words of a wz-capi-c build on <engine> (engine-tokio or os-host)
-# with the peer role and the answer to a peer's Interest, and the layout arm of <header>, which the programs are
-# compiled against (parity_c_cargo_words). The answer is the one capability of the default beside the role a pair
-# needs: a publisher that connects after its subscriber declared learns of it only from the answer to its Interest,
-# and a peer without it is told of no subscriber to put to.
+# with the peer role, the answer to a peer's Interest and the reads of several faces at once, and the layout arm of
+# <header>, which the programs are compiled against (parity_c_cargo_words). The answer is the capability of the
+# default a pair needs beside the role: a publisher that connects after its subscriber declared learns of it only
+# from the answer to its Interest, and a peer without it is told of no subscriber to put to. The reads are how
+# zenoh-c reads its links, each on a task of its own, and the default carries them (`concurrent-reads`): the tokio
+# engine reads each face on a thread of its own whatever is named, the cooperative engine only with that
+# capability, so an arm W without it reads every face on one thread and the fan-in cells weigh one reader against
+# as many as there are publishers.
 parity_engine_words() {
-    parity_c_cargo_words "--no-default-features --features $1,peer,interest-answer" "$2"
+    parity_c_cargo_words "--no-default-features --features $1,peer,interest-answer,concurrent-reads" "$2"
 }
 
 # The engine pair: wz-capi-c on the tokio engine (arm P) and on the cooperative engine (arm W), each its own build
@@ -3588,9 +3592,9 @@ time.sleep(30)' "$port" &
         "$(parity_c_cargo_words "--no-default-features --features peer" "$dir/zenoh_configure.h")" \
         "--no-default-features --features peer --features wz-capi-c/advanced"
     printf '%s\n' '#define Z_FEATURE_TRANSPORT_TCP' >"$dir/zenoh_configure.h"
-    selftest_check "parity_engine_words: an arm of the engine pair is its engine and the peer role, with the header's arm" \
+    selftest_check "parity_engine_words: an arm of the engine pair is its engine, the peer role and the concurrent reads, with the header's arm" \
         "$(parity_engine_words os-host "$dir/zenoh_configure.h")" \
-        "--no-default-features --features os-host,peer,interest-answer --features wz-capi-c/zenoh-c-no-unstable-api"
+        "--no-default-features --features os-host,peer,interest-answer,concurrent-reads --features wz-capi-c/zenoh-c-no-unstable-api"
     held="$(parity_c_cargo_words "--no-default-features" "$dir/absent.h")"
     held="$held rc=$?"
     selftest_check "parity_c_cargo_words: a header absent is refused" "$held" \
