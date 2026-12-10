@@ -13105,7 +13105,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     ))]
     fn dispatch_interest_lent(
         &self,
-        interest: &wz_codecs::lent::Interest<'_>,
+        interest: &wz_codecs::interest::InterestParts<'_>,
         qos: crate::sample::QosLevel,
     ) -> Result<(), SendWireError> {
         let encode = crate::lent_control::InterestOf(interest);
