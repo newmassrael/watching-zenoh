@@ -226,12 +226,27 @@ THEOREM RefStepCoopSendAnswered == ASSUME IndInv, RefInv, NEW w \in Writers, Coo
   BY <1>0 DEF SendHeld, LinkInv, L1, L3, L4, L5, L8, Busy
 <1>b. PICK L \in Links : L = ll
   BY <1>0
+<1>fr. \A j \in Links : j # L =>
+          (StOf(j)' = StOf(j) /\ CallOf(j)' = CallOf(j) /\ DrainOwedOf(j)' = DrainOwedOf(j)
+           /\ closeCalls'[j] = closeCalls[j])
+  <2> SUFFICES ASSUME NEW j \in Links, j # L
+               PROVE  StOf(j)' = StOf(j) /\ CallOf(j)' = CallOf(j) /\ DrainOwedOf(j)' = DrainOwedOf(j)
+                      /\ closeCalls'[j] = closeCalls[j]
+    OBVIOUS
+  <2>1. m'[j] = m[j] /\ freed'[j] = freed[j]
+    BY <1>b, <1>0 DEF CoopSendAnswered, TV1, TV3
+  <2>2. /\ released' = released /\ closeDue' = closeDue /\ drainDue' = drainDue
+        /\ closeOut' = closeOut /\ drainOut' = drainOut /\ openOut' = openOut
+        /\ hostPh' = hostPh /\ hostL' = hostL /\ closeCalls' = closeCalls
+    BY DEF CoopSendAnswered
+  <2>. QED
+    BY <2>1, <2>2, <1>t DEF StOf, CallOf, DrainOwedOf
 <1>1. CASE ~freed[L] /\ m[L] = "Open" /\ ((tk[w].ans = "took" /\ L \in Datagram /\ tk[w].k < tk[w].n) \/ tk[w].ans \in {"closed", "failed"})
   <2>1. StOf(L) = "up" /\ StOf(L)' = "gone" /\ CallOf(L)' = CallOf(L) /\ DrainOwedOf(L)' = DrainOwedOf(L)
     BY <1>b, <1>0, <1>p, <1>q, <1>r, <1>s, <1>t, <1>u, <1>v, <1>1 DEF CoopSendAnswered, StOf, CallOf, DrainOwedOf, TV1, TV2, TV3, TV4, TV5, TV6, TV7, TV8, TV9, TV10, TV11, TV12, TV13, TV14, TV15, TV16, TV17, TV18, TV19, TV20, TV21, TV22, TV23, TV24, TV25, TV26, TV27, TV28, TV29, TV30, TV31, TV32, TV33, TV34, TV35, TV36, TV37, G1, G2, G3, G4, G5, G6, G7, G8, G9, G10, G11, G12, LinkInv, L1, L2, L3, L4, L5, L6, L7, L8, L9, L10, L11, L12, L13, L14, L15, L16, L17, L18, L19, L20, L21, L22, L23, L24, L25, L26, L27, L28, L29, L30, L31, L32, L33, L34, L35, L36, L37, L38, L39, L40, L41, L42, L43, RefInv, R1, R2, R3, R4, R5, R6, Busy, SendHeld, HostHolds, ProgramBusy, OnLink, IdleTicket, Ticket, Machine, Answers, Held, Done, MayCall, SawNewWritable, Named, Lends
   <2>2. \A j \in Links : j # L =>
       (StOf(j)' = StOf(j) /\ CallOf(j)' = CallOf(j) /\ DrainOwedOf(j)' = DrainOwedOf(j) /\ closeCalls'[j] = closeCalls[j])
-    BY <1>b, <1>0, <1>p, <1>q, <1>r, <1>s, <1>t, <1>u, <1>v, <1>1 DEF CoopSendAnswered, StOf, CallOf, DrainOwedOf, TV1, TV2, TV3, TV4, TV5, TV6, TV7, TV8, TV9, TV10, TV11, TV12, TV13, TV14, TV15, TV16, TV17, TV18, TV19, TV20, TV21, TV22, TV23, TV24, TV25, TV26, TV27, TV28, TV29, TV30, TV31, TV32, TV33, TV34, TV35, TV36, TV37, G1, G2, G8, IdleTicket
+    BY <1>fr
   <2>3. AbsSt' = [AbsSt EXCEPT ![L] = "gone"]
     BY <2>1, <2>2 DEF AbsSt
   <2>4. AbsCall' = AbsCall
@@ -252,7 +267,7 @@ THEOREM RefStepCoopSendAnswered == ASSUME IndInv, RefInv, NEW w \in Writers, Coo
     BY <1>b, <1>0, <1>p, <1>q, <1>r, <1>s, <1>t, <1>u, <1>v, <1>2 DEF CoopSendAnswered, StOf, CallOf, DrainOwedOf, TV1, TV2, TV3, TV4, TV5, TV6, TV7, TV8, TV9, TV10, TV11, TV12, TV13, TV14, TV15, TV16, TV17, TV18, TV19, TV20, TV21, TV22, TV23, TV24, TV25, TV26, TV27, TV28, TV29, TV30, TV31, TV32, TV33, TV34, TV35, TV36, TV37, G1, G2, G3, G4, G5, G6, G7, G8, G9, G10, G11, G12, LinkInv, L1, L2, L3, L4, L5, L6, L7, L8, L9, L10, L11, L12, L13, L14, L15, L16, L17, L18, L19, L20, L21, L22, L23, L24, L25, L26, L27, L28, L29, L30, L31, L32, L33, L34, L35, L36, L37, L38, L39, L40, L41, L42, L43, RefInv, R1, R2, R3, R4, R5, R6, Busy, SendHeld, HostHolds, ProgramBusy, OnLink, IdleTicket, Ticket, Machine, Answers, Held, Done, MayCall, SawNewWritable, Named, Lends
   <2>2. \A j \in Links : j # L =>
       (StOf(j)' = StOf(j) /\ CallOf(j)' = CallOf(j) /\ DrainOwedOf(j)' = DrainOwedOf(j) /\ closeCalls'[j] = closeCalls[j])
-    BY <1>b, <1>0, <1>p, <1>q, <1>r, <1>s, <1>t, <1>u, <1>v, <1>2 DEF CoopSendAnswered, StOf, CallOf, DrainOwedOf, TV1, TV2, TV3, TV4, TV5, TV6, TV7, TV8, TV9, TV10, TV11, TV12, TV13, TV14, TV15, TV16, TV17, TV18, TV19, TV20, TV21, TV22, TV23, TV24, TV25, TV26, TV27, TV28, TV29, TV30, TV31, TV32, TV33, TV34, TV35, TV36, TV37, G1, G2, G8, IdleTicket
+    BY <1>fr
   <2>3. AbsSt' = AbsSt
     BY <2>1, <2>2 DEF AbsSt
   <2>4. AbsCall' = AbsCall
