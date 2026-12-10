@@ -150,27 +150,45 @@ pub(super) const SEEDS_VARIABLE: &str = "WZ_SIM_SEEDS";
 /// not read is refused, not run as [`SEEDS`] alone: a lane that named seeds would otherwise pass on
 /// the fixed ones and report seeds it never ran.
 fn seeds_of(named: Option<&str>) -> Result<Vec<u64>, String> {
-    let _ = named;
-    Ok(SEEDS.to_vec())
+    let mut seeds = SEEDS.to_vec();
+    let words = named
+        .unwrap_or_default()
+        .split(|c: char| c == ',' || c.is_whitespace())
+        .filter(|word| !word.is_empty());
+    for word in words {
+        let read = match word.strip_prefix("0x").or_else(|| word.strip_prefix("0X")) {
+            Some(hex) => u64::from_str_radix(hex, 16),
+            None => word.parse::<u64>(),
+        };
+        seeds.push(read.map_err(|why| format!("`{word}` is not a seed ({why})"))?);
+    }
+    Ok(seeds)
 }
 
-/// The seeds of this run: [`seeds_of`] what [`SEEDS_VARIABLE`] holds. A value that does not read
-/// fails the test that asked, naming the variable.
-fn run_seeds() -> Vec<u64> {
-    let named = std::env::var_os(SEEDS_VARIABLE);
-    let read = match named.as_deref().map(std::ffi::OsStr::to_str) {
-        None => seeds_of(None),
-        Some(Some(text)) => seeds_of(Some(text)),
-        Some(None) => Err("the value is not UTF-8".to_string()),
-    };
-    read.unwrap_or_else(|why| panic!("{SEEDS_VARIABLE}: {why}"))
+/// The seeds of this run: [`seeds_of`] what [`SEEDS_VARIABLE`] holds, read once for the process
+/// and handed to every world as a value, so no test reads the environment. A value that does not
+/// read fails each test that asks, naming the variable.
+fn run_seeds() -> &'static [u64] {
+    static RUN: std::sync::OnceLock<Result<Vec<u64>, String>> = std::sync::OnceLock::new();
+    let read = RUN.get_or_init(|| {
+        let named = std::env::var_os(SEEDS_VARIABLE);
+        match named.as_deref().map(std::ffi::OsStr::to_str) {
+            None => seeds_of(None),
+            Some(Some(text)) => seeds_of(Some(text)),
+            Some(None) => Err("the value is not UTF-8".to_string()),
+        }
+    });
+    match read {
+        Ok(seeds) => seeds,
+        Err(why) => panic!("{SEEDS_VARIABLE}: {why}"),
+    }
 }
 
 /// Run `test` under each seed of the run ([`run_seeds`]) in order. The first seed it fails under
 /// fails the test, that seed named in the message: a run of one seed is a function of it, so the
 /// seed is all a failure needs to be had again.
 pub(super) fn each_seed(test: impl Fn(u64)) {
-    for seed in run_seeds() {
+    for &seed in run_seeds() {
         if let Err(failure) = std::panic::catch_unwind(AssertUnwindSafe(|| test(seed))) {
             let said = failure
                 .downcast_ref::<String>()
@@ -4434,7 +4452,7 @@ fn a_named_seed_that_does_not_read_refuses_the_list() {
 
 /// The seed decides the schedule, and the same seed the same schedule: which waits turn the world,
 /// and on a network that disorders the order of the datagrams queued at one end and the ones lost.
-/// Over the fixed seeds the schedule is no constant: some wait passes without a turn, some datagram
+/// Over the seeds of the run (the fixed ones, and those it names) the schedule is no constant: some wait passes without a turn, some datagram
 /// overtakes one sent before it, and some is lost, while no wait in more than
 /// [`MOST_DEFERRED_WAITS`] + 1 passes without one. Turned red by a schedule drawn from anything but
 /// the seed, and by a network that disorders nothing.
@@ -4443,7 +4461,7 @@ fn the_seed_decides_the_schedule_and_the_same_seed_the_same_one() {
     let mut deferred = false;
     let mut overtaken = false;
     let mut lost = false;
-    for seed in SEEDS {
+    for &seed in run_seeds() {
         let (turns, arrived) = schedule_of(seed);
         assert_eq!(
             (turns.clone(), arrived.clone()),
