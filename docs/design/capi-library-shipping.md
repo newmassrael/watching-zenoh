@@ -630,8 +630,10 @@ commit that makes the change on.
 The commit's definition is read from git's objects alone: its tree is unpacked into a temporary
 directory, with what cargo reads of each submodule at the commit's gitlink, read from the
 submodule's repository among the clone's git directories (`<common dir>/modules/<path>`, then
-the worktree's own), never from the submodule checked out in the caller's work tree. A gitlink no
-such repository holds is fetched from that repository's `origin`; one still missing refuses the
+the worktree's own), never from the submodule checked out in the caller's work tree
+(`gitlinks.py`; the hosted plan's check that cargo loads a commit reads them the same way). A
+gitlink no such repository holds is fetched from that repository's `origin`, one commit deep when
+that repository is shallow; one still missing refuses the
 derivation (exit 2, `the commit cannot be derived: <path> <sha> is in no repository of the
 submodule (...)`), so a derivation is a function of the commit alone. The code that reads it is
 the code that runs, never the commit's own: a pinned commit is older than the reader and may hold

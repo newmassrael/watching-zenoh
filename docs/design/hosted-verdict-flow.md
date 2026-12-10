@@ -598,7 +598,13 @@ passed (`needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'`). A
 not plan (it exits non-zero) has the outputs it may have written emptied by the plan step, so the
 plan job's outputs fall back to every job and every row, and the step keeps a plan of schema
 `wz-hosted-lane-plan-unmade/1` with the run's event and inputs; the upload of the plan runs
-whenever the run goes on (`!cancelled()`).
+whenever the run goes on (`!cancelled()`). A plan not made, by a planner that exited non-zero or
+one that failed and said so (`failed`), runs every job and reuses nothing, so the plan job's last
+step (`lane_verdicts.py --made`) fails it then: the run is red for it, and every job still runs by
+its guard. From 2026-12-09 to 2026-12-10 every plan failed so (cargo could not load the workspace
+of a checkout made without its submodules) and no run said it; the plan job now checks its
+submodules out, and a commit other than its checkout's is read with each submodule at that
+commit's gitlink (`scripts/lib/gitlinks.py`).
 
 **The check.** `lane_verdicts.py --check` (`check_runs`) evaluates each job's `if` as GitHub does,
 with its implicit `success()`, its loose equality and its lazy `&&` and `||`, on every run the
