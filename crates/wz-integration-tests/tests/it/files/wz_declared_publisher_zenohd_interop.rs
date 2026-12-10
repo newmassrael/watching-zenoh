@@ -309,8 +309,10 @@ fn sequence_of(data: &str) -> Option<u64> {
         let six = ALPHABET.iter().position(|&a| a == c)?;
         bits.extend((0..6).rev().map(|at| (six >> at) & 1));
     }
-    let bytes: Vec<u8> = bits
-        .chunks_exact(8)
+    // The bits past the last whole byte are the encoding's padding.
+    let (whole, _padding) = bits.as_chunks::<8>();
+    let bytes: Vec<u8> = whole
+        .iter()
         .map(|byte| byte.iter().fold(0u8, |acc, &bit| acc << 1 | bit as u8))
         .collect();
     Some(u64::from_le_bytes(bytes.try_into().ok()?))
