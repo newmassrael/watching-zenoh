@@ -75,15 +75,14 @@ A tool's `__main__` block calls `tool_memory.hold(__file__)` first. `hold` picks
 run's table, and holds the tool to its `mem_mb`, or to 15/16 of a smaller bx grant
 (`BX_GRANT_MEM_MB`: the grant is a cgroup, which ends the whole run at once):
 
-* **The whole tree, as the grant counts it.** What the tool holds is its own process and
-  every process it starts, its forks and the programs it runs (git, cargo) alike, summed as
-  proportional anonymous memory and swap (`Pss_Anon` + `SwapPss`), each page once. A first
-  version counted the tool's forks only and left its programs to their own limits; a bx
-  run of `lane_digest --check` then went past its 8192 MB grant while its own count said
-  6144 was not reached. A budget that leaves out what the tool runs is not the memory the
-  machine gives it.
+* **Its own process and its forks.** What the tool holds is summed as proportional anonymous
+  memory and swap (`Pss_Anon` + `SwapPss`), each page once. A program it runs (git, cmake,
+  cargo) is not counted: what a build holds is its compilers' and its job count's, and a
+  budget that counted it stopped `fixtures.py` at 517 of 512 MB in the middle of a CMake
+  build that did nothing wrong. A tool a tool runs holds itself. What bounds a run whole,
+  its programs with it, is the grant's cgroup.
 * **Wall time in the first process, CPU time in a fork.** The tool's first process reads
-  its own memory every 50 ms of wall time (`ITIMER_REAL`) and the whole tree every second:
+  its own memory every 50 ms of wall time (`ITIMER_REAL`) and its forks' every second:
   a process waiting on its workers or on a program spends no CPU time, and a CPU-time timer
   would not read it while what it waits on grows. A fork reads its own memory every 50 ms
   of its CPU time (`ITIMER_PROF`; a fork has no timer of its parent's). No thread is
@@ -101,7 +100,7 @@ run's table, and holds the tool to its `mem_mb`, or to 15/16 of a smaller bx gra
   that forked it ends (`PR_SET_PDEATHSIG`), and ends at once if that process is already gone:
   a worker of a killed pool no longer runs on under init (63 of them held 29 GB on 12-10). A
   tool ended by SIGTERM tells what it runs to end and runs its finally blocks. Near its limit
-  (past 3/4) the tool's first process reads its tree at every read, not every second.
+  (past 3/4) the tool's first process reads its forks at every read, not every second.
 * **The machine's share.** A budget bounds one run; a caller that starts a tool once per
   commit and lane starts dozens at once (65 runs of `commit_verdict`, 30 GB, on 12-10). So a
   tool outside bx reserves its MB, before it runs, in a ledger every held tool of the machine
@@ -113,7 +112,7 @@ run's table, and holds the tool to its `mem_mb`, or to 15/16 of a smaller bx gra
 * **Not held where it cannot be.** On a platform with no interval timer or no /proc
   (Windows, macOS) `hold` reads the budget and does not hold it.
 * **Pools.** `pool_size(most, per_mb)` is how many workers of a size the limit has room
-  for beside what the tree holds now.
+  for beside what the tool and its forks hold now.
 
 Why not `RLIMIT_AS` or `RLIMIT_DATA`: a limit is inherited by every program the tool
 runs, so a cargo build under a gate would be held to the gate's budget, and `RLIMIT_AS`
