@@ -708,7 +708,7 @@ needs = ["bwrap"]
 # starts with needs (a grant of 2498MB ended it there), and the want is what the judge took on its
 # own on a 32GB machine: a heap of 10815MB and 5408MB off it.
 [commands.formal-models]
-run = "env WZ_FORMAL_INSTALL=1 WZ_SCE_ORACLE_REQUIRE=1 bash scripts/run-ci.sh --layer FM"
+run = "env WZ_SCE_ORACLE_REQUIRE=1 bash scripts/run-ci.sh --layer FM"
 memory = { floor_mb = 8192, want_mb = 16384 }
 
 # Regenerating the committed `out/**` from the SCXML sources (`scripts/regen-codegen.sh`): it builds
