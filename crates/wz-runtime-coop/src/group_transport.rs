@@ -310,7 +310,7 @@ pub trait GroupReceive {
     /// Whether the half holds a datagram it took off its socket already, which the next
     /// [`Self::recv_with`] lends with no receive: a receive posted into its buffer that completed,
     /// on a stack whose receives complete into the buffer they are given (a socket on a completion
-    /// port, docs/win-budget/win-io-structure.md section 4.1), is the datagram it keeps. Its reader
+    /// port, docs/size/win-budget/win-io-structure.md section 4.1), is the datagram it keeps. Its reader
     /// steps it before any wait, which would not end for a datagram no longer queued. The provided
     /// answer is no, for a half that takes each datagram in the receive that lends it.
     fn holds_input(&self) -> bool {

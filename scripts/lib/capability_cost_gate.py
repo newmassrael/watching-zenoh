@@ -342,7 +342,7 @@ DISCARD_UNWIND_SCRIPT = "wz-capi-pico/link/discard-unwind-tables.ld"
 DISCARD_UNWIND_LINK = f"-Wl,-T,{DISCARD_UNWIND_SCRIPT}"
 # The library without `std` on Linux with the code a traced run of the perf matrix executed laid out
 # together ahead of the rest of its text (`crates/.cargo/capi-run-text.toml`,
-# docs/win-budget/rss.md section 5.4): where functions lie, not what they are, so a size reading
+# docs/size/win-budget/rss.md section 5.4): where functions lie, not what they are, so a size reading
 # moves by alignment alone. The order is wz's own: its zenoh-pico reference is not linked with the
 # script (`reference_build` passes on no argument it does not name).
 RUN_TEXT_CONFIG = ".cargo/capi-run-text.toml"
@@ -523,10 +523,10 @@ CONTROL_PENDING: dict[str, str] = {
 }
 # The operations a session runs with every face's send place held, each wrapped in a value of its
 # own whose one method ran it (`HeldOperation`, `UnderHeldFaces`): a copy of the wrapper for each
-# operation, which docs/c-abi-migration/peer-rows.md R6 took out of the source: an operation runs in
+# operation, which docs/size/steps/peer-rows.md R6 took out of the source: an operation runs in
 # its caller under one hold of the faces, which keeps each place in its face.
 HELD_OPERATION = r"HeldOperation|UnderHeldFaces"
-# The cooperative engine's second bodies that a step made one (docs/c-abi-migration/peer-rows.md,
+# The cooperative engine's second bodies that a step made one (docs/size/steps/peer-rows.md,
 # R2): the turn of the one face of a build that takes no other, which every face now takes through
 # the engine's one turn body, and the face table of that one face, which is now the one table with
 # its place inline. No build links either, so none can be required.
@@ -718,7 +718,7 @@ COOP_GROUP = r"wz_capi_coop::host_group::Host(Groups|GroupTransport)<"
 ACCEPT_HANDSHAKE = r"accept_cookie::encode_accept_cookie"
 # The MAC that seals that cookie (`accept-cookie`): HMAC-SHA-256 over the state the cookie carries
 # (`signing_key::compute_hmac_sha256_full`) and the SHA-256 compression under it, 13,651 bytes of
-# text on the preset's first run before SHA-256 was compiled small (docs/win-budget/rss.md section
+# text on the preset's first run before SHA-256 was compiled small (docs/size/win-budget/rss.md section
 # 5.2). Nothing else of a pico build without a TLS link hashes, so a listening build that holds each
 # accept, as zenoh-pico's peer does, links neither.
 COOKIE_MAC = r"signing_key::compute_hmac|sha2::sha256::"
@@ -1227,7 +1227,7 @@ CASES: tuple[Case, ...] = (
     # 2026-11-21 -- step 4b rounds 2 to 4, as pico-client's note of this day says: +15,600 on
     # one machine.
     # The single-threaded cooperative client as every pico library is built: on the host's own calls
-    # without `std` (`os-host`; docs/win-budget/std-heap.md, S1: a C library has no `std` form), the
+    # without `std` (`os-host`; docs/size/win-budget/std-heap.md, S1: a C library has no `std` form), the
     # C library's heap and `abort` in its place, and no unwinding (`capi-nostd`, whose configuration
     # drops the unwind tables). The dated notes above read the same client built with `std`, a form
     # the crate no longer has; its row went with it, and this case is the client's own ceiling row.
@@ -1261,7 +1261,7 @@ CASES: tuple[Case, ...] = (
               "`#[no_mangle]` item of a cdylib is exported. `_Unwind_Resume`, which the prebuilt "
               "crates' cleanup paths call, is defined too, local to the library and so not "
               "exported: left undefined, the C compiler's as-needed link mapped `libgcc_s` into "
-              "every program of the library for that one name (docs/win-budget/rss.md, R4). "
+              "every program of the library for that one name (docs/size/win-budget/rss.md, R4). "
               "No `critical-section` "
               "implementation: the locks are the host's own calls through `wz-host-sync`"),
     # The same client in the form the zenoh-pico preset ships once its axis of the moment names
@@ -1633,7 +1633,9 @@ CASES: tuple[Case, ...] = (
          require=(UDP, THREADED, CONNECTIVITY, COOP_ENGINE, COOP_SCOUT, COOP_LISTEN, CONFIG_LIMITS,
                   CONCURRENT_READS, REFUSAL_EXCLUDES, REASSEMBLY_ROUTER, POOL_COUNTS),
          profile="capi-nostd", cargo_configs=(NOSTD_CONFIG,),
-         exports=1225, features_from="host-peer-all",
+         # 1227 exports: `zext_scout_storage_size` and `zext_scout_in`, the profile's
+         # `scout-storage` (9b30ea9718, an addition), 1225 before.
+         exports=1227, features_from="host-peer-all",
          # It carries work zenoh-pico has no switch of, so it is no zenoh-pico bundle and has no
          # win target: it may not grow (owner, 2026-11-28, docs/upstream-parity.md D9 rule 10).
          ceiling_target=TARGET_RATCHET,
@@ -1873,7 +1875,9 @@ CASES: tuple[Case, ...] = (
          forbid=(PICO_ADV_ARMS, ADVANCED, ZENOH_ADV_ARMS, PERIODIC_AT_DECLARE, CONFIG_VERDICT),
          require=(ROUTER_NODE, ACCEPT, RESPONDER, SCOUTING, GOSSIP, UDP, CLOCK, MULTICAST,
                   ACCEPT_HANDSHAKE, COOKIE_MAC),
-         exports=719,
+         # 717 exports: the layout report (`wz_capi_c_layout`, `wz_capi_c_layout_name`) is behind
+         # the default-off `layout-doors` (fbd05d14a4, filed a break), 719 before.
+         exports=717,
          note="zenoh-c's default build: its links and authentications, the router node, gossip, "
               "the multicast transport and timestamps, with none of wz's extensions"),
     # The control of the extensions the crate's default carried until it became zenoh-c's own: the
@@ -2022,8 +2026,10 @@ CASES: tuple[Case, ...] = (
          require=(ROUTER_NODE, ACCEPT, RESPONDER, SCOUTING, GOSSIP, UDP, CLOCK, ADVANCED,
                   MULTICAST, ACCEPT_HANDSHAKE, COOKIE_MAC, CONFIG_VERDICT, ZENOH_ADV_ARMS,
                   PERIODIC_AT_DECLARE),
-         exports=838,
-         note="838 exports with the door that answers what a config's access control decides "
+         exports=836,
+         note="836 exports with the layout report's two doors behind the default-off "
+              "`layout-doors` (fbd05d14a4), 838 before. "
+              "838 exports with the door that answers what a config's access control decides "
               "(`wz_capi_c_config_acl_verdicts`, c87d823ca, `config-verdict` with `interceptors`), "
               "837 before. 837 with the conformance digest's door (`wz_capi_c_conformance_digest`, "
               "decision C15), 836 before. "

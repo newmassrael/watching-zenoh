@@ -40,7 +40,7 @@
 # list over it; an empty list is `default` alone. Any other list is the whole of the build's
 # capabilities, as a profile resolves them, over `os-host`. The library is the C library's crate, `wz-capi-pico-lib`, each feature named
 # through its dependency on the ABI crate (`abi/`). It has no `std` form
-# (docs/win-budget/std-heap.md, S1), so it is built as the host library without `std` is: the
+# (docs/size/win-budget/std-heap.md, S1), so it is built as the host library without `std` is: the
 # `capi-nostd` profile and its configuration (`crates/.cargo/capi-nostd.toml`), for the host's
 # own target, so it lives in a target directory of its own. WZ_PICO_ENGINE and WZ_PICO_FORM, when
 # set, name that engine (`coop`) and that form (`nostd`); any other is refused.

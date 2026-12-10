@@ -242,7 +242,7 @@ pub trait DatagramSocket: Sized {
 
     /// Whether a receive of this socket by its link is posted into the buffer it is given and
     /// completes there after the call returns, as a socket on a completion port does
-    /// (docs/win-budget/win-io-structure.md section 4.1): the link then receives through
+    /// (docs/size/win-budget/win-io-structure.md section 4.1): the link then receives through
     /// [`Self::recv_posted`], keeps its buffer where it is while a receive is posted
     /// ([`Self::posted_read`]), takes a completed datagram as the one a wait kept for the next
     /// receive, and makes no receive of its own while it waits. The provided answer is no; a build
