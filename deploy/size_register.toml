@@ -981,10 +981,11 @@ id = "edge-LK1"
 title = "the open from its plan"
 design = "docs/design/edge-parity-2.md"
 section = "5"
-status = "not-started"
+status = "branch"
+branch = "sizeedge2-1210"
 families = ["links", "open-close"]
 cases = ["*"]
-owner = "edge"
+owner = "sizeedge2"
 estimate = [1950, 2150]
 
 [[step]]
