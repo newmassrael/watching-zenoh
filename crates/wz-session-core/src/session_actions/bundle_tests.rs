@@ -10113,6 +10113,110 @@ mod room_ask {
             "the retraction reached the peer, ahead of the declaration after it"
         );
     }
+
+    /// A retraction its link had no room for is sent by the session once the link has room
+    /// (`send_owed_retractions`), and once; while it is owed a declaration finds no room either
+    /// and is kept by none; one asked again by its caller is the one owed, not a second; and a
+    /// peer that holds nothing (a replay begun) is sent none. Turned red by an owed retraction left
+    /// unsent with room, sent twice, a declaration sent ahead of it, or one sent to a new peer.
+    #[cfg(all(
+        feature = "session-reconnect",
+        feature = "declare-subscriber",
+        feature = "declare-undeclare"
+    ))]
+    #[test]
+    fn a_retraction_refused_for_room_is_sent_once_the_link_has_room() {
+        let link = RoomLink::new(true);
+        let actions = session(&link);
+        actions.set_room_ask(RoomAsk::Tries);
+        assert_eq!(actions.send_declare_subscriber(3, key()), Ok(()));
+        link.room.store(false, Ordering::SeqCst);
+        assert_eq!(
+            actions.send_undeclare_subscriber(3),
+            Err(SendWireError::NoRoom)
+        );
+        assert_eq!(
+            actions.send_owed_retractions(),
+            Err(SendWireError::NoRoom),
+            "still no room"
+        );
+        assert_eq!(
+            actions.send_declare_subscriber(4, key()),
+            Err(crate::send_declare_error::SendDeclareError::NoRoom),
+            "a declaration does not go ahead of it"
+        );
+        assert!(
+            actions.declaration_cache_snapshot().is_empty(),
+            "and is kept by none"
+        );
+        assert_eq!(link.sent().len(), 1, "nothing more left");
+        link.free();
+        assert_eq!(actions.send_owed_retractions(), Ok(()));
+        assert_eq!(
+            link.sent().len(),
+            2,
+            "the retraction left once there was room"
+        );
+        assert_eq!(actions.send_owed_retractions(), Ok(()));
+        assert_eq!(link.sent().len(), 2, "and once");
+
+        // Asked again by its caller, the retraction owed is the one sent.
+        assert_eq!(actions.send_declare_subscriber(5, key()), Ok(()));
+        link.room.store(false, Ordering::SeqCst);
+        assert_eq!(
+            actions.send_undeclare_subscriber(5),
+            Err(SendWireError::NoRoom)
+        );
+        link.free();
+        assert_eq!(actions.send_undeclare_subscriber(5), Ok(()));
+        assert_eq!(link.sent().len(), 4, "the declaration and one retraction");
+        assert_eq!(actions.send_owed_retractions(), Ok(()));
+        assert_eq!(link.sent().len(), 4, "none owed after it");
+
+        // A new peer holds nothing and is owed no retraction.
+        assert_eq!(actions.send_declare_subscriber(6, key()), Ok(()));
+        link.room.store(false, Ordering::SeqCst);
+        assert_eq!(
+            actions.send_undeclare_subscriber(6),
+            Err(SendWireError::NoRoom)
+        );
+        actions.begin_paced_replay();
+        link.free();
+        assert_eq!(actions.send_owed_retractions(), Ok(()));
+        assert_eq!(
+            link.sent().len(),
+            5,
+            "no retraction for a peer that holds nothing"
+        );
+    }
+
+    /// The session's turn sends a retraction owed once its link has room, as it does a KeepAlive
+    /// owed (`drive::check_keepalive_deadline`). Turned red by a turn that does not send it.
+    #[cfg(all(
+        feature = "session-reconnect",
+        feature = "transport-keepalive",
+        feature = "declare-subscriber",
+        feature = "declare-undeclare"
+    ))]
+    #[test]
+    fn a_turn_with_room_sends_the_retraction_owed() {
+        let link = RoomLink::new(true);
+        let actions = session(&link);
+        actions.set_room_ask(RoomAsk::Tries);
+        assert_eq!(actions.send_declare_subscriber(3, key()), Ok(()));
+        link.room.store(false, Ordering::SeqCst);
+        assert_eq!(
+            actions.send_undeclare_subscriber(3),
+            Err(SendWireError::NoRoom)
+        );
+        let _ = crate::drive::check_keepalive_deadline(&*actions, 0);
+        assert_eq!(link.sent().len(), 1, "a turn without room sends nothing");
+        link.free();
+        let _ = crate::drive::check_keepalive_deadline(&*actions, 0);
+        assert_eq!(link.sent().len(), 2, "the turn with room sent it");
+        let _ = crate::drive::check_keepalive_deadline(&*actions, 0);
+        assert_eq!(link.sent().len(), 2, "and once");
+    }
 }
 
 /// A link's own transport messages leave by its own door (`TxRoute::send_unframed`), each on

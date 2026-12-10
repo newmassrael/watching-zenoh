@@ -373,6 +373,33 @@ impl core::fmt::Display for ReplayDeclarationsError {
 
 impl core::error::Error for ReplayDeclarationsError {}
 
+/// What the caller of a live retraction does about the peer, as
+/// [`DeclarationCache::retract_owing`] decides it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[must_use = "the caller sends the retraction when this says so, and not otherwise"]
+pub enum Retraction {
+    /// A running replay had not told the peer of the entry: nothing is sent.
+    Silent,
+    /// No entry is cached for it: the caller sends the retraction it was asked to send, and
+    /// nothing of it is kept.
+    Unrecorded,
+    /// The retraction of this entry is owed, and its send is the caller's now; the caller says
+    /// what the send came to ([`DeclarationCache::retraction_sent`]).
+    Send(CachedDeclaration),
+    /// The retraction is owed behind one owed before it, or was owed already: it is sent in its
+    /// turn ([`DeclarationCache::next_owed`]).
+    Behind,
+}
+
+/// A retraction the peer is owed: the entry it retracts, whether it names the entry's key, and
+/// whether a send of it is on its way.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct OwedRetraction {
+    entry: CachedDeclaration,
+    names_key: bool,
+    sending: bool,
+}
+
 /// What one turn of a paced replay did ([`SessionLinkActions::replay_turn`]).
 ///
 /// [`SessionLinkActions::replay_turn`]: crate::session_actions::SessionLinkActions::replay_turn
@@ -402,6 +429,10 @@ pub struct ReplayTurn {
 pub struct DeclarationCache {
     entries: alloc::vec::Vec<CachedDeclaration>,
     replay: Option<crate::replay_cursor::ReplayCursor>,
+    /// The retractions the peer is owed, in the order their entries went: each entry the peer was
+    /// told is kept here from its retraction until a send of the retraction was taken by the link,
+    /// so a retraction its link had no room for is sent once it has room and is never lost.
+    retractions: alloc::vec::Vec<OwedRetraction>,
     /// Counts every change to the set of declarations (a record, or a retraction that removed an
     /// entry), so a wait for the declarations to be stable can tell that one was made while it
     /// waited.
@@ -414,6 +445,7 @@ impl DeclarationCache {
         Self {
             entries: alloc::vec::Vec::new(),
             replay: None,
+            retractions: alloc::vec::Vec::new(),
             generation: 0,
         }
     }
@@ -469,33 +501,113 @@ impl DeclarationCache {
         &mut self,
         pred: impl Fn(&CachedDeclaration) -> bool,
     ) -> crate::replay_cursor::Removal {
-        let Some(place) = self.entries.iter().position(pred) else {
-            return crate::replay_cursor::Removal::Retract;
+        self.take(pred)
+            .map_or(crate::replay_cursor::Removal::Retract, |(_, removal)| {
+                removal
+            })
+    }
+
+    /// [`Self::retract`] for a caller that sends the retraction: the entry the peer was told is
+    /// kept as owed until the send of its retraction is taken
+    /// ([`Self::retraction_sent`]), so a send its link has no room for leaves it owed. What the
+    /// caller does is the answer: [`Retraction::Send`] when no retraction is owed before it, and
+    /// [`Retraction::Behind`] when one is, or when `pred` names a retraction owed already, so the
+    /// retractions reach the peer in the order their entries went. `names_key` is whether the
+    /// retraction names the entry's key as well as its id, which a send of it later does too.
+    pub fn retract_owing(
+        &mut self,
+        pred: impl Fn(&CachedDeclaration) -> bool,
+        names_key: bool,
+    ) -> Retraction {
+        match self.take(&pred) {
+            Some((_, crate::replay_cursor::Removal::Silent)) => Retraction::Silent,
+            Some((entry, crate::replay_cursor::Removal::Retract)) => {
+                let behind = !self.retractions.is_empty();
+                self.retractions.push(OwedRetraction {
+                    entry: entry.clone(),
+                    names_key,
+                    sending: !behind,
+                });
+                if behind {
+                    Retraction::Behind
+                } else {
+                    Retraction::Send(entry)
+                }
+            }
+            None if self.retractions.iter().any(|owed| pred(&owed.entry)) => Retraction::Behind,
+            None => Retraction::Unrecorded,
+        }
+    }
+
+    /// Whether a retraction is owed to the peer.
+    pub fn owes_retractions(&self) -> bool {
+        !self.retractions.is_empty()
+    }
+
+    /// The first retraction owed, with whether it names its key, now the caller's to send: `None`
+    /// when none is owed, or when the first is being sent already, since a later one does not go
+    /// ahead of it.
+    pub fn next_owed(&mut self) -> Option<(CachedDeclaration, bool)> {
+        let first = self.retractions.first_mut()?;
+        if first.sending {
+            return None;
+        }
+        first.sending = true;
+        Some((first.entry.clone(), first.names_key))
+    }
+
+    /// The send of the retraction of `entry` ended: refused for want of room, it stays owed to the
+    /// next send; otherwise, taken or refused for good, it is owed no more. A retraction the cache
+    /// does not owe (one a new peer was given no account of) changes nothing.
+    pub fn retraction_sent(&mut self, entry: &CachedDeclaration, refused_for_room: bool) {
+        let Some(place) = self
+            .retractions
+            .iter()
+            .position(|owed| owed.sending && owed.entry == *entry)
+        else {
+            return;
         };
-        self.entries.remove(place);
+        if refused_for_room {
+            self.retractions[place].sending = false;
+        } else {
+            self.retractions.remove(place);
+        }
+    }
+
+    /// Remove the first entry `pred` matches and say what it was and what the peer was told of it.
+    fn take(
+        &mut self,
+        pred: impl Fn(&CachedDeclaration) -> bool,
+    ) -> Option<(CachedDeclaration, crate::replay_cursor::Removal)> {
+        let place = self.entries.iter().position(pred)?;
+        let entry = self.entries.remove(place);
         self.generation = self.generation.wrapping_add(1);
-        match &mut self.replay {
+        let removal = match &mut self.replay {
             Some(cursor) => {
                 let removal = cursor.removed(place);
                 self.settle();
                 removal
             }
             None => crate::replay_cursor::Removal::Retract,
-        }
+        };
+        Some((entry, removal))
     }
 
     /// Start a paced replay from the beginning, discarding any replay already running (a session
-    /// that closed or reconnected mid-replay has a peer that holds nothing). An empty cache has
-    /// nothing to replay and no replay is left running.
+    /// that closed or reconnected mid-replay has a peer that holds nothing, so it is owed no
+    /// retraction either). An empty cache has nothing to replay and no replay is left running.
     pub fn begin_replay(&mut self) {
+        self.retractions.clear();
         self.replay = Some(crate::replay_cursor::ReplayCursor::begin(
             self.entries.len(),
         ));
         self.settle();
     }
 
-    /// Stop any replay: the session ended, and the next one begins its own.
+    /// Stop any replay: the session ended, and the next one begins its own, owing its peer no
+    /// retraction.
     pub fn abandon_replay(&mut self) {
+        self.retractions.clear();
         self.replay = None;
     }
 
@@ -699,6 +811,97 @@ mod declaration_cache_tests {
             Removal::Retract,
             "an entry that is not cached is still retracted, as before"
         );
+    }
+
+    /// A retraction the peer was told the entry of is kept, owed, until its send is taken: one
+    /// refused for want of room stays owed and is handed out again, and none is handed out twice
+    /// while a send of it is out. Turned red by a retraction dropped as it is made, one dropped by a
+    /// refusal for room, or one handed to a second sender while the first has it.
+    #[test]
+    fn a_retraction_is_owed_until_a_send_of_it_is_taken() {
+        let mut cache = filled(2);
+        assert_eq!(
+            cache.retract_owing(is_keyexpr(1), true),
+            Retraction::Send(keyexpr(1))
+        );
+        assert_eq!(
+            cache.entries(),
+            [keyexpr(2)],
+            "the entry left the declarations"
+        );
+        assert!(cache.owes_retractions(), "and is owed");
+        assert_eq!(cache.next_owed(), None, "its send is out with its caller");
+        cache.retraction_sent(&keyexpr(1), true);
+        assert!(cache.owes_retractions(), "refused for room, it stays owed");
+        assert_eq!(cache.next_owed(), Some((keyexpr(1), true)));
+        assert_eq!(cache.next_owed(), None, "not handed out twice");
+        cache.retraction_sent(&keyexpr(1), false);
+        assert!(!cache.owes_retractions(), "taken, it is owed no more");
+        assert_eq!(cache.next_owed(), None);
+    }
+
+    /// Retractions go in the order their entries went: one made while another is owed goes behind
+    /// it, and one asked again while owed is behind and not owed twice. A key never cached is
+    /// retracted by its caller and kept by none. CONTROL: the first retraction is the caller's to
+    /// send. Turned red by a later retraction sent ahead of an earlier one, or one owed twice.
+    #[test]
+    fn a_retraction_made_while_one_is_owed_goes_behind_it() {
+        let mut cache = filled(3);
+        assert_eq!(
+            cache.retract_owing(is_keyexpr(1), false),
+            Retraction::Send(keyexpr(1)),
+            "CONTROL: nothing owed before it"
+        );
+        cache.retraction_sent(&keyexpr(1), true);
+        assert_eq!(cache.retract_owing(is_keyexpr(2), true), Retraction::Behind);
+        assert_eq!(
+            cache.retract_owing(is_keyexpr(1), false),
+            Retraction::Behind
+        );
+        assert_eq!(
+            cache.retract_owing(is_keyexpr(9), false),
+            Retraction::Unrecorded
+        );
+        assert_eq!(cache.entries(), [keyexpr(3)]);
+        assert_eq!(cache.next_owed(), Some((keyexpr(1), false)));
+        cache.retraction_sent(&keyexpr(1), false);
+        assert_eq!(cache.next_owed(), Some((keyexpr(2), true)));
+        cache.retraction_sent(&keyexpr(2), false);
+        assert!(!cache.owes_retractions(), "each was owed once");
+    }
+
+    /// A peer that holds nothing is owed no retraction: a replay begun, or a session closed, drops
+    /// every retraction owed, and a send of one that ends after it changes nothing. A retraction of
+    /// an entry a running replay had not told is silent and owed to none. Turned red by a new peer
+    /// sent the retraction of an id it never held.
+    #[test]
+    fn a_peer_that_holds_nothing_is_owed_no_retraction() {
+        let mut cache = filled(3);
+        assert_eq!(
+            cache.retract_owing(is_keyexpr(1), false),
+            Retraction::Send(keyexpr(1))
+        );
+        cache.begin_replay();
+        assert!(!cache.owes_retractions(), "a replay owes its peer none");
+        cache.retraction_sent(&keyexpr(1), true);
+        assert!(
+            !cache.owes_retractions(),
+            "and a send that ends after it owes none"
+        );
+        assert_eq!(cache.turn(1), 0..1);
+        assert_eq!(
+            cache.retract_owing(is_keyexpr(3), false),
+            Retraction::Silent,
+            "an entry the replay had not told"
+        );
+        assert!(!cache.owes_retractions());
+        assert_eq!(
+            cache.retract_owing(is_keyexpr(2), false),
+            Retraction::Send(keyexpr(2))
+        );
+        cache.retraction_sent(&keyexpr(2), true);
+        cache.abandon_replay();
+        assert!(!cache.owes_retractions(), "a closed session owes none");
     }
 
     #[test]
