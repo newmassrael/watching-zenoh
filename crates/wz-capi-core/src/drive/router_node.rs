@@ -65,7 +65,7 @@ pub struct RouterState {
     /// State of the ABI that holds the node, which the core cannot name (zenoh-c's shared-memory
     /// provider is one): the one place the shim attaches it, as it does on a
     /// [`SessionState`](super::SessionState). Set once, right after the open.
-    abi_extension: std::sync::OnceLock<Box<dyn std::any::Any + Send + Sync>>,
+    abi_extension: wz_platform::os::OnceLock<Box<dyn std::any::Any + Send + Sync>>,
     /// What the node's own session applies itself above its faces, as the open was told
     /// ([`OpenStance::session_defaults`]).
     session_defaults: crate::session_defaults::SessionDefaults,
@@ -101,9 +101,7 @@ impl RouterState {
     /// Attach this ABI's per-node state. Once: a second call is refused and returns the value it
     /// was handed, so a shim cannot silently replace state a live handle already reads.
     pub fn set_abi_extension<E: std::any::Any + Send + Sync>(&self, ext: E) -> Result<(), E> {
-        self.abi_extension
-            .set(Box::new(ext))
-            .map_err(|boxed| *boxed.downcast::<E>().expect("the value just boxed"))
+        self.abi_extension.set_with(ext, |ext| Box::new(ext))
     }
 
     /// This ABI's per-node state, if the shim attached one of type `E`.
@@ -904,7 +902,7 @@ pub(crate) fn open_router_blocking(
                 shutdown,
                 stop,
                 driver: StdMutex::new(Some(handle)),
-                abi_extension: std::sync::OnceLock::new(),
+                abi_extension: wz_platform::os::OnceLock::new(),
                 session_defaults,
                 session_policy,
                 session_limits,
