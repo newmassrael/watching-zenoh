@@ -38,15 +38,29 @@ fn socket_drops(port: u16) -> u64 {
         .expect("the router's socket has a row")
 }
 
-/// How many puts overflow a receive buffer of the host's default size, whatever each costs it:
-/// a datagram takes more of the buffer than its bytes, so one in 256 bytes of it is a bound.
+/// How many puts overflow a receive buffer of the size a socket is given unasked, as the router's
+/// is, whatever each costs it: a datagram takes more of the buffer than its bytes, so one in 256
+/// bytes of it is a bound. Read off a socket of the test's own, since a network namespace that is
+/// not the host's first shows none of the host's `/proc/sys/net/core`.
 fn overflowing_puts() -> usize {
-    let buffer: usize = std::fs::read_to_string("/proc/sys/net/core/rmem_default")
-        .expect("the host states its default receive buffer")
-        .trim()
-        .parse()
-        .expect("a byte count");
-    buffer / 256 + 1_000
+    use std::os::fd::AsRawFd;
+    let socket = std::net::UdpSocket::bind("127.0.0.1:0").expect("a loopback socket");
+    let mut buffer: libc::c_int = 0;
+    let mut len =
+        libc::socklen_t::try_from(core::mem::size_of::<libc::c_int>()).expect("an int's size");
+    // SAFETY: the descriptor is the open socket's, and `buffer` and `len` are an int and its size,
+    // which the call writes within.
+    let read = unsafe {
+        libc::getsockopt(
+            socket.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_RCVBUF,
+            (&mut buffer as *mut libc::c_int).cast(),
+            &mut len,
+        )
+    };
+    assert_eq!(read, 0, "{}", std::io::Error::last_os_error());
+    usize::try_from(buffer).expect("a byte count") / 256 + 1_000
 }
 
 /// Puts the router reads none of while it is held fill its socket's receive buffer, and what the
