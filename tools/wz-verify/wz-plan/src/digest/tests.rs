@@ -349,6 +349,7 @@ fn digest_moves_with_what_each_lane_reads_and_nothing_else() {
         default: true,
         targets: None,
         outside: false,
+        dev: true,
     };
     let (pairs, _links, why) = resolve_call(&ctx.base, &call).expect("a resolution");
     let names: Vec<String> = pairs
@@ -1317,7 +1318,7 @@ fn digest_a_test_leg_part_reads_the_crate_its_call_tests_alone() {
     let runci = RUNCI_FIXTURE
         .replace(
             "layer_c_app() {\n    _fixture_helper\n    (cd crates && cargo test -p app) || return 1\n",
-            "layer_c_app() {\n    _runci_legs_open C1ay \"${WZ_C1AY_PART:-}\" \"${WZ_C1AY_PART_LEGS:-}\" || return 1\n    _runci_leg leaf -- cargo test -p leaf --lib g\n    _runci_leg support -- \\\n        cargo test -p support --lib h\n    wz_test_args leaf t\n    _runci_leg leaf-file -- cargo test -p leaf \"${WZ_TEST_ARGS[@]}\" --quiet\n    _runci_legs_close\n",
+            "layer_c_app() {\n    _runci_legs_open C1ay \"${WZ_C1AY_PART:-}\" \"${WZ_C1AY_PART_LEGS:-}\" || return 1\n    _runci_leg leaf -- cargo test -p leaf --lib g\n    _runci_leg support -- \\\n        cargo test -p support --lib h\n    wz_test_args leaf t\n    _runci_leg leaf-file -- cargo test -p leaf \"${WZ_TEST_ARGS[@]}\" --quiet\n    _runci_leg app-build -- cargo build -p app\n    _runci_leg app-test -- cargo test -p app --lib\n    _runci_legs_close\n",
         )
         .replace("run_layer C layer_c_app", "run_layer C1ay layer_c_app");
     assert!(runci.contains("_runci_leg support") && runci.contains("run_layer C1ay layer_c_app"));
@@ -1411,6 +1412,18 @@ fn digest_a_test_leg_part_reads_the_crate_its_call_tests_alone() {
         at(&tests_only, "C1ay:leaf-file"),
         at(&other_test, "C1ay:leaf-file"),
         "a leg of one test file keys no other test of its package"
+    );
+    // Red if a build that links no dev-dependency is keyed by its package's dev-dependencies, or
+    // a test build of the same package is not (`compiles_dev`, `Ask::dev`).
+    assert_eq!(
+        at(&leaf, "C1ay:app-build"),
+        at(&support, "C1ay:app-build"),
+        "a plain build is not moved by a dev-dependency"
+    );
+    assert_ne!(
+        at(&leaf, "C1ay:app-test"),
+        at(&support, "C1ay:app-test"),
+        "a test build is moved by a dev-dependency"
     );
 }
 

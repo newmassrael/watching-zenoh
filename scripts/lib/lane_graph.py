@@ -7,8 +7,8 @@ files, for the closure RFC 0001 keys a lane by.
 RFC 0001 (`docs/rfc/0001-a-lane-lands-alone-and-a-verdict-is-keyed-by-what-it-read.md`,
 sections 4.3 and 5.3) puts into a lane's key the files of every package its cargo calls build:
 the package, everything reachable from it by normal and build edges, and its own dev-dependencies
-with their closure, but not a dependency's dev-dependencies (cargo does not build those for a
-dependent). This module computes that set for a commit's tree without a checkout, a network or a
+with their closure when the call compiles a target that links them (a test, example or bench, or a
+test build), but not a dependency's dev-dependencies (cargo does not build those for a dependent). This module computes that set for a commit's tree without a checkout, a network or a
 build.
 
 ## Why the lock file and not `cargo metadata`
@@ -839,11 +839,14 @@ def feature_model(text: str, workspace_text: str) -> FeatureModel | None:
 
 class Ask(NamedTuple):
     """What a build asks of a package it names: its features (None for every one), whether with
-    the default set, and the targets of the package it compiles (`TARGET_KINDS` and
-    `<kind>:<name>`; None for every one)."""
+    the default set, the targets of the package it compiles (`TARGET_KINDS` and
+    `<kind>:<name>`; None for every one), and whether it compiles one that links the package's
+    dev-dependencies (a test or bench build of any target, a test, example or bench target): a
+    build that does not compiles neither those dependencies nor the package's test-only code."""
     features: frozenset[str] | None
     default: bool
     targets: frozenset[str] | None = None
+    dev: bool = True
 
 
 #: A package built with every feature: what a call this reader does not read the features of asks.
@@ -854,7 +857,7 @@ def merge_asks(a: Ask, b: Ask) -> Ask:
     """One ask for a package two builds name: their union, which builds no less than either."""
     feats = None if a.features is None or b.features is None else a.features | b.features
     targets = None if a.targets is None or b.targets is None else a.targets | b.targets
-    return Ask(feats, a.default or b.default, targets)
+    return Ask(feats, a.default or b.default, targets, a.dev or b.dev)
 
 
 def _enabled(m: FeatureModel, asked: set[str], default: bool, every: bool) -> dict[str, set[str]] | None:
@@ -906,7 +909,8 @@ def _enabled(m: FeatureModel, asked: set[str], default: bool, every: bool) -> di
 
 def feature_closure(tree, ws: Workspace, asks: dict[str, Ask]) -> set[str]:
     """The packages a build of `asks` (key -> what is asked of it) compiles (see the section above),
-    never more than `closure` of its keys."""
+    never more than `closure` of its keys. A key's dev-dependencies are built only when its ask
+    compiles a target that links them (`Ask.dev`)."""
     root_manifest = f"{ws.root}/Cargo.toml" if ws.root else "Cargo.toml"
     workspace_text = tree.text(root_manifest) or ""
     models: dict[str, FeatureModel | None] = {}
@@ -919,7 +923,7 @@ def feature_closure(tree, ws: Workspace, asks: dict[str, Ask]) -> set[str]:
             models[key] = feature_model(text, workspace_text) if text is not None else None
         return models[key]
 
-    roots = set(asks)
+    roots = {k for k, a in asks.items() if a.dev}
     feats: dict[str, set[str]] = {}
     default: dict[str, bool] = {}
     every: set[str] = set()
@@ -1791,8 +1795,10 @@ def test_free(tree, spaces: dict[str, Workspace], builds: dict[str, set[str]],
     lane reads of a package it builds only as a dependency (see the section above): (the paths
     left out, {path: what it is listed with in place of its blob}). A package that is a root in
     any workspace is read whole but for the targets no build of it compiles (`asks`, each root
-    key's `Ask`; a key without one compiles every target), and a file whose deepest package is
-    outside the closure is read whole."""
+    key's `Ask`; a key without one compiles every target), and one whose every build compiles no
+    target that links its dev-dependencies (`Ask.dev`) is read as a dependency is, since none
+    compiles its test-only code; a file whose deepest package is outside the closure is read
+    whole."""
     level: dict[str, int] = {}
     for ws in spaces.values():
         for p in ws.packages.values():
@@ -1800,9 +1806,11 @@ def test_free(tree, spaces: dict[str, Workspace], builds: dict[str, set[str]],
                 level.setdefault(d, 0)
     for root, keys in builds.items():
         ws = spaces[root]
+        held = (asks or {}).get(root, {})
         for k in closure(ws, keys):
+            tested = k in keys and (k not in held or held[k].dev)
             for d in ws.packages[k].dirs:
-                level[d] = max(level.get(d, 0), 2 if k in keys else 1)
+                level[d] = max(level.get(d, 0), 2 if tested else 1)
     owners = {p: _owner(p, level) for p in paths}
     deps: dict[str, list[str]] = {}
     for p in sorted(paths):
@@ -2087,6 +2095,16 @@ def selftest() -> int:
     expect("a dev edge does not carry a change past its dependent", rev_leaf == ["core", "leaf"], rev_leaf)
     expect("a leaf no one depends on stays alone", names(reverse_closure(ws, app)) == ["app"])
     paths, links, lock = inputs(tree, ws, app)
+    # Red if a build that compiles no target linking dev-dependencies still builds them, or a test
+    # build stops (`Ask.dev` in `feature_closure`, `merge_asks`).
+    plain_ask = Ask(frozenset(), True, frozenset({"lib", "bins"}), False)
+    tested_ask = Ask(frozenset(), True, frozenset({"lib"}), True)
+    plain = names(feature_closure(tree, ws, {app[0]: plain_ask}))
+    tested = names(feature_closure(tree, ws, {app[0]: tested_ask}))
+    expect("a build that links no dev-dependency builds none", "support" not in plain and "core" in plain, plain)
+    expect("a test build builds its dev-dependencies", "support" in tested, tested)
+    expect("two builds of which one links them link them", merge_asks(plain_ask, tested_ask).dev
+           and not merge_asks(plain_ask, plain_ask).dev)
     expect("the closure's files are inputs", "crates/core/src/lib.rs" in paths and "crates/support/src/lib.rs" in paths, sorted(paths))
     expect("a file outside the closure is not", "crates/leaf/src/lib.rs" not in paths and "README.md" not in paths)
     expect("the workspace's own files are inputs", {"crates/Cargo.toml", "rust-toolchain.toml", ".cargo/config.toml"} <= paths)
@@ -2393,6 +2411,34 @@ def selftest() -> int:
         held = {} if merged is None else {"t": {tkey: merged}}
         return test_free(ttree, tspaces, {"t": {tkey}}, tpaths, held)[0]
 
+    # Red if a root whose every build links no dev-dependency is read with its test-only code, or
+    # one a test build names is read without it (`Ask.dev` in `test_free`).
+    unit_files = {
+        "u/Cargo.toml": '[workspace]\nmembers = ["uu"]\n',
+        "u/Cargo.lock": 'version = 3\n\n[[package]]\nname = "uu"\nversion = "0.1.0"\n',
+        "u/uu/Cargo.toml": '[package]\nname = "uu"\nversion = "0.1.0"\n',
+        "u/uu/src/lib.rs": "pub fn f() {}\n#[cfg(test)]\nmod tests;\n",
+        "u/uu/src/tests.rs": "#[test]\nfn t() {}\n",
+        "u/uu/tests/a.rs": "#[test]\nfn a() {}\n",
+    }
+    utree = MemoryTree(unit_files, {})
+    uspaces = workspaces(utree)
+    ukey = uspaces["u"].find("uu")[0]
+    upaths, _ul, _uk = inputs(utree, uspaces["u"], [ukey], {ukey: Ask(frozenset(), True)})
+
+    def unit_read(*dev: bool) -> tuple[set[str], dict[str, str]]:
+        held = {"u": {ukey: Ask(frozenset(), True, frozenset({"lib", "bins"}), dev[0])}}
+        for d in dev[1:]:
+            held["u"][ukey] = merge_asks(held["u"][ukey], Ask(frozenset(), True, frozenset({"lib"}), d))
+        return test_free(utree, uspaces, {"u": {ukey}}, upaths, held)
+
+    plain_out, plain_views = unit_read(False)
+    expect("a build that links no dev-dependency reads none of its package's test code",
+           {"u/uu/src/tests.rs", "u/uu/tests/a.rs"} <= plain_out
+           and plain_views.get("u/uu/src/lib.rs", "").startswith(TEST_FREE), (sorted(plain_out), plain_views))
+    test_out, test_views = unit_read(False, True)
+    expect("a test build of the same package reads its unit tests",
+           "u/uu/src/tests.rs" not in test_out and "u/uu/src/lib.rs" not in test_views, (sorted(test_out), test_views))
     # Red if a build that names its library alone keeps a test, an example or a bench.
     expect("a build of the library alone reads none of its tests, examples or benches",
            left_out(frozenset({"lib"})) == own, sorted(left_out(frozenset({"lib"}))))
