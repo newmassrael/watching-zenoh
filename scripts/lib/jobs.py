@@ -8,9 +8,11 @@ The one count every pool follows, by the rule of the Rust tools' `wz_corpus::job
 override), else what the run was given, read from the run's resources: the fewest of the CPUs
 this process may run on (its affinity mask), the cgroup's CPU quota (the tightest `cpu.max` of
 the process's cgroup and those above it, rounded up), the cores bx granted the run
-(`BX_GRANT_CORES`), and the workers of WORKER_MB that fit the memory the run may still take (the
-least of `MemAvailable`, each cgroup's `memory.max` less its `memory.current`, and the
-memory bx granted, `BX_GRANT_MEM_MB`); at least one, and never more than the CPU mask. A fixed
+(`BX_GRANT_CORES`), and the workers of WORKER_MB that fit the memory the run may still take beside
+the process that starts them (the least of what reserves it: each cgroup's `memory.max` less its
+`memory.current`, `GRANT_SHARE` of the memory bx granted, `BX_GRANT_MEM_MB`, less what the process
+holds, and a held tool's room, `tool_memory.room_mb`; where nothing reserves it, `MemAvailable` up
+to `UNRESERVED_MB` less what it holds, said so); at least one, and never more than the CPU mask. A fixed
 default of one left a run without `WZ_JOBS` on one core whatever it held, and a fixed wider one
 is what a run that shares its memory with others is killed for.
 
@@ -54,6 +56,15 @@ MEM_GRANT_ENV = "BX_GRANT_MEM_MB"
 #: shares with the process it forked from are counted once, in that process. Rounded up to a
 #: multiple of 256 MB. A pool whose workers hold less is bound by it all the same: one rule.
 WORKER_MB = 768
+#: Where nothing reserves the run's memory (no bx grant, no cgroup limit, no budget of a held
+#: tool), `MemAvailable` is every process's on the machine to count: two runs side by side would
+#: each count all of it. The run takes at most this much of it, and says so.
+UNRESERVED_MB = 2048
+#: Of a bx grant, the share the workers may fill (`tool_memory.GRANT_SHARE`): the grant is a
+#: cgroup that ends the run at once.
+GRANT_SHARE = 15 / 16
+#: What bound the memory where it was a held tool's budget (`tool_memory.room_mb`).
+HELD_BUDGET = "the tool's budget"
 #: The cgroup v2 hierarchy, and where a process names its cgroup in it.
 CGROUP_ROOT = Path("/sys/fs/cgroup")
 PROC_CGROUP = Path("/proc/self/cgroup")
@@ -139,17 +150,43 @@ def available_mb(text: str) -> int | None:
     return int(found.group(1)) // 1024 if found else None
 
 
+def own_mb() -> int:
+    """What this process holds now, in MB: its resident anonymous memory and swap."""
+    found = dict(re.findall(r"^(RssAnon|VmSwap):\s+(\d+) kB$", _text(Path("/proc/self/status")) or "", re.M))
+    return sum(int(v) for v in found.values()) // 1024
+
+
+def held_room() -> int | None:
+    """What a held tool may still take (`tool_memory.room_mb`: its budget, or its share of a smaller
+    grant, less what it and everything it runs hold now); None where this process is not held."""
+    held = sys.modules.get("tool_memory")
+    if held is None or not isinstance(getattr(held, "_HELD", {}).get("limit_mb"), int):
+        return None
+    return held.room_mb()
+
+
 def limits(env: Mapping[str, str] | None = None, proc_cgroup: Path = PROC_CGROUP, cgroup_root: Path = CGROUP_ROOT,
-           meminfo: Path = MEMINFO) -> Limits:
-    """What this process was given (`Limits`): its CPU mask, its cgroup's quota and the least
-    memory of `MemAvailable`, its cgroups' room and `BX_GRANT_MEM_MB` of `env`."""
+           meminfo: Path = MEMINFO, room: Callable[[], int | None] = held_room,
+           holds: Callable[[], int] = own_mb) -> Limits:
+    """What this process was given (`Limits`): its CPU mask, its cgroup's quota, and the least memory
+    it may still take of what reserves it: its cgroups' room, `GRANT_SHARE` of `BX_GRANT_MEM_MB`
+    less what it holds (`holds`), and a held tool's room (`room`). Where nothing reserves it,
+    `MemAvailable` up to `UNRESERVED_MB`, less what it holds, said as such: the workers fit what is
+    left beside the process that starts them, which has read its tree and holds its caches."""
     env = os.environ if env is None else env
     cgroup = cgroup_of(_text(proc_cgroup) or "")
-    known = [(available_mb(_text(meminfo) or ""), "MemAvailable"),
-             (cgroup_memory_mb(cgroup_root, cgroup), "cgroup memory.max"),
-             (count(env.get(MEM_GRANT_ENV)), MEM_GRANT_ENV)]
+    grant = count(env.get(MEM_GRANT_ENV))
+    own = holds()
+    known = [(cgroup_memory_mb(cgroup_root, cgroup), "cgroup memory.max"),
+             (None if grant is None else max(0, int(grant * GRANT_SHARE) - own), MEM_GRANT_ENV),
+             (room(), HELD_BUDGET)]
     held = [(mb, name) for mb, name in known if mb is not None]
-    memory, memory_from = min(held, key=lambda h: h[0]) if held else (None, "")
+    if held:
+        memory, memory_from = min(held, key=lambda h: h[0])
+    else:
+        free = available_mb(_text(meminfo) or "")
+        memory = None if free is None else max(0, min(free, UNRESERVED_MB) - own)
+        memory_from = "" if free is None else f"MemAvailable, reserved by nothing: {UNRESERVED_MB} MB at most"
     return Limits(cpus(), cpu_quota(cgroup_root, cgroup), memory, memory_from)
 
 
@@ -324,12 +361,28 @@ def selftest() -> int:
         expect("a cgroup's quota and room, from it and those above it",
                read_cgroup == ("/a/b", 3, 3072, None, None), read_cgroup)
         (root / "a" / "cpu.max").write_text("100000 100000\n", encoding="ascii")
-        given = [limits({}, proc, root, meminfo), limits({MEM_GRANT_ENV: "2048"}, proc, root, meminfo),
-                 limits({}, proc, Path(tmp) / "none", meminfo), limits({}, Path(tmp) / "none", root, Path(tmp) / "none")]
+        free, holds_none, holds_much = (lambda: None), (lambda: 0), (lambda: 1500)
+        given = [limits({}, proc, root, meminfo, free, holds_none),
+                 limits({MEM_GRANT_ENV: "2048"}, proc, root, meminfo, free, holds_none),
+                 limits({}, proc, Path(tmp) / "none", meminfo, free, holds_none),
+                 limits({}, Path(tmp) / "none", root, Path(tmp) / "none", free, holds_none)]
         mask = cpus()
-        expect("the limits: the tightest quota, the least of the three memories",
-               given == [Limits(mask, 1, 3072, "cgroup memory.max"), Limits(mask, 1, 2048, MEM_GRANT_ENV),
-                         Limits(mask, None, 32000, "MemAvailable"), Limits(mask, None, None, "")], given)
+        unreserved = f"MemAvailable, reserved by nothing: {UNRESERVED_MB} MB at most"
+        expect("the limits: the tightest quota, the least of the memories that reserve the run",
+               given == [Limits(mask, 1, 3072, "cgroup memory.max"), Limits(mask, 1, 1920, MEM_GRANT_ENV),
+                         Limits(mask, None, UNRESERVED_MB, unreserved), Limits(mask, None, None, "")], given)
+        # Red if the workers were given the whole grant: the process that starts them holds 1500
+        # MB of it already, and the grant's cgroup ends the run when they fill the rest.
+        parent = [limits({MEM_GRANT_ENV: "2048"}, proc, Path(tmp) / "none", meminfo, free, holds_much),
+                  limits({}, proc, Path(tmp) / "none", meminfo, free, holds_much),
+                  limits({}, proc, Path(tmp) / "none", meminfo, lambda: 700, holds_much)]
+        expect("the workers fit what the grant, the machine or the tool's budget leaves beside their parent",
+               parent == [Limits(mask, None, 420, MEM_GRANT_ENV), Limits(mask, None, UNRESERVED_MB - 1500, unreserved),
+                          Limits(mask, None, 700, HELD_BUDGET)], parent)
+        # Red if MemAvailable alone counted as the run's: two runs side by side would each take it.
+        lone = derive(None, None, limits({}, proc, Path(tmp) / "none", meminfo, free, holds_none))
+        expect("a run nothing reserves takes a few workers of the machine's memory, and says why",
+               lone[0] <= UNRESERVED_MB // WORKER_MB and "reserved by nothing" in lone[2], lone)
     mask = cpus()
     open_ = Limits(mask)
     seen = [jobs({}, open_), jobs({JOBS_ENV: str(mask + 7)}, open_), jobs({GRANT_ENV: str(mask + 7)}, open_),
