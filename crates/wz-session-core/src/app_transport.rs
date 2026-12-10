@@ -557,48 +557,70 @@ mod tests {
         );
     }
 
-    /// A group's endpoint is held to the group's bound and not to a locator's: one of
-    /// `MAX_GROUP_ENDPOINT_LEN` bytes reaches the port as written, and one a byte longer is refused
-    /// without asking it. The CONTROL is a stream locator of that same length, past a locator's
-    /// bound, which is refused. Turned red by a bound read off the locator's for every kind (the
-    /// group's endpoint refused) or off the group's for every kind (the stream locator asked for).
+    /// Each kind's locator is held to its own bound: a group endpoint of `MAX_GROUP_ENDPOINT_LEN`
+    /// bytes and a stream locator of a locator's bound each reach the port as written, and each
+    /// one a byte longer is refused without asking it. Between the two bounds the kinds part: a
+    /// locator a byte past the shorter bound is refused for the kind that bound is, and asked for
+    /// the other (the CONTROL), whichever bound a build makes the longer. Turned red by a bound
+    /// read off one kind's for every kind.
     #[test]
     fn a_group_endpoint_is_handed_to_its_own_bound_and_refused_past_it() {
         use crate::app_link_table::OpenProgress;
-        use crate::caps::{MAX_GROUP_ENDPOINT_LEN, MAX_LOCATOR_LEN};
+        use crate::caps::MAX_GROUP_ENDPOINT_LEN;
         let (calls, transport) = transport();
-        let head = "udp/239.7.7.7:7447#iface=lan7;pad=";
-        let at_bound = alloc::format!("{head}{}", "1".repeat(MAX_GROUP_ENDPOINT_LEN - head.len()));
-        assert_eq!(at_bound.len(), MAX_GROUP_ENDPOINT_LEN);
-        const {
-            assert!(
-                MAX_GROUP_ENDPOINT_LEN > MAX_LOCATOR_LEN,
-                "the bounds this test tells apart"
-            )
-        };
+        let group = AppLinkKind::Group.longest_locator();
+        let stream = AppLinkKind::StreamDial.longest_locator();
+        assert_eq!(group, MAX_GROUP_ENDPOINT_LEN);
+        assert_ne!(group, stream, "the bounds this test tells apart");
         assert_eq!(
             AppLinkKind::LONGEST_LOCATOR,
-            MAX_GROUP_ENDPOINT_LEN,
+            group.max(stream),
             "a port's row holds the longest kind's locator"
         );
-        let asked = transport.begin_open(AppLinkKind::Group, &at_bound, Quota::at_most(64));
-        assert_eq!(calls.opens.lock().unwrap().as_slice(), [asked]);
-        assert_eq!(
-            calls.locators.lock().unwrap().as_slice(),
-            core::slice::from_ref(&at_bound),
-            "the endpoint reaches the port as written"
-        );
+        let head = "udp/239.7.7.7:7447#iface=lan7;pad=";
+        let open = |kind: AppLinkKind, len: usize| {
+            let locator = if kind == AppLinkKind::Group {
+                alloc::format!("{head}{}", "1".repeat(len - head.len()))
+            } else {
+                "t".repeat(len)
+            };
+            assert_eq!(locator.len(), len);
+            let handle = transport.begin_open(kind, &locator, Quota::at_most(64));
+            (handle, locator)
+        };
 
-        let past = alloc::format!("{at_bound}1");
-        let refused = transport.begin_open(AppLinkKind::Group, &past, Quota::at_most(64));
-        let stream = "t".repeat(MAX_GROUP_ENDPOINT_LEN);
-        let control = transport.begin_open(AppLinkKind::StreamDial, &stream, Quota::at_most(64));
+        let (mut asked, mut written, mut refused) = (Vec::new(), Vec::new(), Vec::new());
+        for (kind, bound) in [
+            (AppLinkKind::Group, group),
+            (AppLinkKind::StreamDial, stream),
+        ] {
+            let (handle, locator) = open(kind, bound);
+            asked.push(handle);
+            written.push(locator);
+            refused.push(open(kind, bound + 1).0);
+        }
+        let (shorter, longer) = if group < stream {
+            (AppLinkKind::Group, AppLinkKind::StreamDial)
+        } else {
+            (AppLinkKind::StreamDial, AppLinkKind::Group)
+        };
+        let between = group.min(stream) + 1;
+        refused.push(open(shorter, between).0);
+        let (control, locator) = open(longer, between);
+        asked.push(control);
+        written.push(locator);
+
         assert_eq!(
             calls.opens.lock().unwrap().as_slice(),
-            [asked],
-            "neither a group endpoint past its bound nor a stream locator past its own is asked"
+            asked.as_slice(),
+            "no locator past its own kind's bound is asked, and every other one is"
         );
-        for handle in [refused, control] {
+        assert_eq!(
+            calls.locators.lock().unwrap().as_slice(),
+            written.as_slice(),
+            "each locator asked reaches the port as written"
+        );
+        for handle in refused {
             assert_eq!(
                 transport.with(|table| table.poll_open(handle, None)),
                 OpenProgress::Closed
