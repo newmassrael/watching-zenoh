@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-use super::{LegColumn, LegOwes, OwedLegs};
+use super::{LegColumn, LegOutcome, LegOutcomes, LegOwes, OwedLegs};
 
 /// Each group's count is kept by its place: a member's Final takes from its own group's, the bit
 /// clearing at the last, a group's loss ends its own count alone, and a group past the column's
@@ -75,4 +75,64 @@ fn the_walk_of_the_owing_places_finds_each_from_where_it_starts() {
         from = at + 1;
     }
     assert_eq!((seen, walked), (3, [3, 64, 127]));
+}
+
+/// Each outcome of an issue's record is marked apart: a mark of one outcome at a place is no mark
+/// of another there, taking it leaves the others, and clearing one outcome clears it alone. Turned
+/// red by a record whose operations read one row whatever the outcome (`marks` indexed by
+/// anything but `outcome`), or a `clear` that clears every row.
+#[test]
+fn each_outcome_of_an_issue_is_marked_apart_from_the_others() {
+    let mut legs = LegOutcomes::<2>::NONE;
+    assert!(legs.note(LegOutcome::Planned, 3));
+    assert!(legs.note(LegOutcome::Took, 3));
+    assert!(legs.note(LegOutcome::Group, 70));
+    assert!(!legs.note(LegOutcome::Planned, 3), "marked once");
+    assert!(legs.has(LegOutcome::Planned, 3) && legs.has(LegOutcome::Took, 3));
+    assert!(
+        !legs.has(LegOutcome::Ended, 3),
+        "CONTROL: an outcome not marked"
+    );
+    assert!(!legs.has(LegOutcome::Group, 3) && !legs.has(LegOutcome::Planned, 70));
+    assert!(legs.take(LegOutcome::Took, 3));
+    assert!(!legs.take(LegOutcome::Took, 3), "taken once");
+    assert!(
+        legs.has(LegOutcome::Planned, 3),
+        "taking one outcome leaves the other"
+    );
+    assert!(legs.is_empty(LegOutcome::Took) && !legs.is_empty(LegOutcome::Planned));
+    legs.clear(LegOutcome::Group);
+    assert!(legs.is_empty(LegOutcome::Group));
+    assert!(
+        legs.has(LegOutcome::Planned, 3),
+        "clearing one outcome leaves the others"
+    );
+}
+
+/// The walk of one outcome finds each of its places in order across the words and none of another
+/// outcome's, and a place past the words is never marked. Turned red by a `next` that reads another
+/// outcome's row, stops at the first word, or a `note` that marks a place past the words.
+#[test]
+fn the_walk_of_an_outcome_finds_its_places_alone_across_the_words() {
+    let mut legs = LegOutcomes::<2>::NONE;
+    for at in [1, 64, 127] {
+        assert!(legs.note(LegOutcome::Untaken, at));
+    }
+    assert!(legs.note(LegOutcome::Answered, 2));
+    assert!(!legs.note(LegOutcome::Untaken, 128), "past the words");
+    let mut walked = [0usize; 3];
+    let (mut from, mut seen) = (0, 0);
+    while let Some(at) = legs.next(LegOutcome::Untaken, from) {
+        walked[seen] = at;
+        seen += 1;
+        from = at + 1;
+    }
+    assert_eq!((seen, walked), (3, [1, 64, 127]));
+    assert_eq!(legs.next(LegOutcome::Answered, 0), Some(2));
+    assert_eq!(legs.next(LegOutcome::Answered, 3), None);
+    assert_eq!(
+        LegOutcomes::<2>::NONE.next(LegOutcome::Planned, 0),
+        None,
+        "CONTROL: an empty record walks nothing"
+    );
 }
