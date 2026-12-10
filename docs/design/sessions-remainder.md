@@ -547,8 +547,15 @@ refusal is code there and only the parts' step goes). Built on `sessionsback-p8-
 
 The 171 B of `Vacant::insert` in `declare_row` that P1b names below is the write filter's row
 (`put_filter` is inlined into `declare_row`); an entity's row is written by
-`write_listener`, out of line, and its insert is the 46 B in that body. P1b's first share is
-therefore the write filter's row.
+`write_listener`, out of line, and its insert is the 46 B in that body.
+
+**P1b withdrawn, read on the machine code (2026-12-10).** The client's `declare_row` at
+`200d58a73c` (5,133 B, disassembled by its address range) writes the write filter's row field by
+field through the slot's pointer once the slot is taken (`take_span_slot`) and the row numbered
+(`number_and_hold`): about thirty stores, the zeroed columns among them, and no copy of a row
+built in the frame. The few values read off the stack there are fields computed before the take
+(the key, the schema, the Interest's name), not a row moved. So the 171 B are the row's write
+itself, and writing it "in its slot" takes nothing: the compiler already does.
 
 **P1b, a declaration's row built in its slot (after P5).** `declare_row` builds the entity's
 row in its own frame and then takes the slot and moves the row in (`Vacant::insert`): on the
