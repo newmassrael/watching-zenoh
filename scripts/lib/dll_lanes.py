@@ -455,6 +455,43 @@ def overlaps(records: dict[str, dict], files: set[str], links: set[str], present
     return out
 
 
+def place_graph(lane_graph, subtree, into: Path) -> int:
+    """Write below `into` what cargo reads of `subtree` to load its package graph and nothing
+    else (`lane_graph.manifest_inputs`: the manifests, locks, toolchain pins and cargo
+    configurations, and the paths that decide which targets cargo discovers); the count written."""
+    paths, _links = lane_graph.manifest_inputs(subtree)
+    written = 0
+    for path in sorted(paths):
+        data = subtree.read(path)
+        if data is None:
+            continue
+        dest = into / path
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(data)
+        written += 1
+    return written
+
+
+def place_submodules(git_tree, lane_graph, root: Path, tree, into: Path) -> list[str]:
+    """Each submodule of `tree` at its pinned commit, read from its repository in the checkout
+    `root`, placed below `into` as far as cargo reads it (`place_graph`): `git archive` leaves
+    a gitlink empty, and the configuration's resolver asks cargo for the workspace's manifests,
+    which name path dependencies inside a submodule. The gitlinks whose commit the checkout does
+    not hold, which a cargo call that needs them then names."""
+    missing = []
+    for path, commit in sorted(tree.gitlinks().items()):
+        if not (root / path / ".git").exists():
+            missing.append(path)
+            continue
+        try:
+            sub = git_tree.GitTree(root / path, commit)
+        except git_tree.GitError:
+            missing.append(path)
+            continue
+        place_graph(lane_graph, sub, into / path)
+    return missing
+
+
 def _no_machine(_channel: str | None) -> dict[str, str]:
     """The machine's report a record holds: none, since only its inputs are read here."""
     return {}
@@ -474,7 +511,14 @@ def derive(root: Path, rev: str) -> dict:
     import yaml  # noqa: E402
 
     tree = git_tree.GitTree(root, rev)
-    builds = shipped_builds(pwp, wz_config)
+    here = Path(__file__).resolve().parents[2]
+    # Only a tree this program unpacked is written into; a checkout holds its own submodules.
+    missing = [] if (here / ".git").exists() else place_submodules(git_tree, lane_graph, root, tree, here)
+    try:
+        builds = shipped_builds(pwp, wz_config)
+    except OSError as err:
+        held = f"; submodule(s) not held at their pinned commit in {root}: {', '.join(missing)}" if missing else ""
+        raise Refusal(f"the DLL's builds at {rev}: {err}{held}") from err
     spaces = lane_graph.workspaces(tree)
     found = lane_graph.resolve(spaces, pwp.LIB_CRATE)
     if len(found) != 1:
@@ -734,6 +778,17 @@ def selftest() -> int:
         expect("each build's closure is the DLL's", sorted(crates) == ["abi", "extra", "lib"], sorted(crates))
     finally:
         lane_graph.SCAN_STORE, lane_graph.SPACES_STORE = stores
+
+    # What a submodule gives the unpacked tree: what cargo reads of its graph, nothing else.
+    sub = git_tree.MemoryTree({"rt/Cargo.toml": '[package]\nname = "rt"\nversion = "0.1.0"\n',
+                               "rt/src/lib.rs": "pub fn r() {}\n", "rt/build.rs": "fn main() {}\n",
+                               "docs/big.md": "not read\n", "tools/x.py": "print()\n"}, {})
+    with tempfile.TemporaryDirectory(prefix="wz-dll-lanes-selftest-") as tmp:
+        placed = place_graph(lane_graph, sub, Path(tmp) / "vendor" / "sub")
+        listed = sorted(str(p.relative_to(tmp)) for p in Path(tmp).rglob("*") if p.is_file())
+    expect("a submodule's manifests and target files are placed, its other files not",
+           placed == 3 and listed == ["vendor/sub/rt/Cargo.toml", "vendor/sub/rt/build.rs", "vendor/sub/rt/src/lib.rs"],
+           (placed, listed))
 
     # The jobs and steps that run each lane, from a fake workflow.
     doc = {"jobs": {
