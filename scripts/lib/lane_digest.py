@@ -312,6 +312,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import weakref
 from pathlib import Path
 from typing import Callable, Iterable, Iterator, NamedTuple
 
@@ -1908,8 +1909,18 @@ def _is_main_guard(stmt: ast.stmt) -> bool:
 _INERT_BUILDERS = frozenset({"dict", "frozenset", "list", "set", "tuple"})
 
 
-@functools.lru_cache(maxsize=None)
+#: `_inert_bindings` of each module some reader still holds.
+_INERT: weakref.WeakKeyDictionary[ast.Module, dict[str, list[ast.stmt]]] = weakref.WeakKeyDictionary()
+
+
 def _inert_bindings(module: ast.Module) -> dict[str, list[ast.stmt]]:
+    """`_read_inert_bindings` of a module, once while the module lives."""
+    if module not in _INERT:
+        _INERT[module] = _read_inert_bindings(module)
+    return _INERT[module]
+
+
+def _read_inert_bindings(module: ast.Module) -> dict[str, list[ast.stmt]]:
     """The module's top-level assignments of an inert value to plain names, by the names they bind.
 
     A value is inert when evaluating it runs no code of the tree and opens nothing: a literal, a
@@ -2082,12 +2093,25 @@ class _PyText(NamedTuple):
     nodes: list[ast.AST]
     #: the node each node is a child of, by the child's id
     parents: dict[int, ast.AST]
+    #: the nodes its runs and importers reach, by the question (`_lib_reached_of`, `_py_reached_of`):
+    #: what reads them compares them with `nodes` by identity, so they are this parse's
+    reached: dict[tuple[str, frozenset[str]], list[ast.AST] | None]
 
 
-@functools.lru_cache(maxsize=None)
+#: The parses of the python texts read last, up to `_PARSED_CHARS` characters of text. A parse
+#: takes some 200 times its text, and what is read of it is kept in the store (`TEXTS_STORE`),
+#: so it is held while one text is read and not for the life of the process.
+_PARSED_CHARS = 1 << 20
+_PARSED = git_tree.Bounded(_PARSED_CHARS, lambda text, _parsed: len(text))
+
+
 def _py_text(text: str) -> _PyText | None:
-    """The parse of a python text and what of it no call site changes, once per text; None when
-    it does not parse."""
+    """The parse of a python text and what of it no call site changes; None when it does not
+    parse."""
+    return _PARSED.take(text, lambda: _parse_py(text))
+
+
+def _parse_py(text: str) -> _PyText | None:
     try:
         module = ast.parse(text)
     except (SyntaxError, ValueError):
@@ -2096,7 +2120,7 @@ def _py_text(text: str) -> _PyText | None:
     bare = frozenset(id(n.value) for n in nodes if isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant)
                      and isinstance(n.value.value, str))
     parents = {id(child): node for node in nodes for child in ast.iter_child_nodes(node)}
-    return _PyText(module, text.splitlines(), _module_constants(module), bare, nodes, parents)
+    return _PyText(module, text.splitlines(), _module_constants(module), bare, nodes, parents, {})
 
 
 #: What a value of the environment is read by: a method of `os.environ` given its name.
@@ -2156,7 +2180,7 @@ def _environ_reads(nodes: list[ast.AST], parents: dict[int, ast.AST], consts: di
     return out
 
 
-#: Where `python_refs` and `py_options` keep what they read of a text, one file per text and
+#: Where `python_refs`, `py_options` and `_reached_code` keep what they read of a text, one file per text and
 #: question, under the reader's version: what they read is the text's syntax alone, so a text read
 #: at one commit reads alike at every other, and a plan whose analyses the store cannot carry (a
 #: manifest moved) parses only the texts no plan read before. None keeps them in this process
@@ -2627,7 +2651,7 @@ class _Reads:
         return out
 
 
-@functools.lru_cache(maxsize=None)
+@functools.lru_cache(maxsize=512)
 def python_refs(text: str, given: frozenset[str] | None = None,
                 used: frozenset[str] | None = None) -> PyRefs | None:
     """What a python text names, read by its syntax: a docstring, a bare string statement and a
@@ -2684,9 +2708,9 @@ def _read_python_refs(text: str, given: frozenset[str] | None, used: frozenset[s
     module, lines, consts, bare = parsed.module, parsed.lines, parsed.consts, parsed.bare
     reached = None
     if used is not None:
-        reached = _lib_reached_of(text, used)
+        reached = _lib_reached_of(parsed, used)
     elif given is not None:
-        reached = _py_reached_of(text, given)
+        reached = _py_reached_of(parsed, py_options(text), given)
     consumed: set[int] = set()
     imports: list[str] = []
     found: list[tuple[str, bool]] = []
@@ -2852,7 +2876,7 @@ def _dest(names: list[str], kw: dict[str, ast.expr]) -> str:
     return (longs or names)[0].lstrip("-").replace("-", "_")
 
 
-@functools.lru_cache(maxsize=None)
+@functools.lru_cache(maxsize=512)
 def py_options(text: str) -> PyOptions | None:
     """What of a script's command line its call sites decide: its `store_true` options of argparse
     when it parses its own command line once and nothing else can set one (`_UNREAD_OPTIONS`, a
@@ -3696,7 +3720,7 @@ def call_modes(text: str, path: str, opts: PyOptions | None, shell: str | None =
 
 
 #: `names_in` of a tree that is a commit, by the tree, its directory set and the arguments.
-_NAMED: dict[tuple, tuple[Named, frozenset[tuple]]] = {}
+_NAMED: dict[tuple, tuple[Named, tuple]] = {}
 #: What `_names_in` reads of a tree that is a commit, by the commit: its paths and which of them
 #: are gitlinks.
 _NAMED_TREES: dict[str, tuple[str, tuple[str, ...]]] = {}
@@ -4856,9 +4880,10 @@ class Analysis(NamedTuple):
     why: dict[str, list] = {}
     #: the text that first ran, imported or declared each text the analysis read
     via: dict[str, str] = {}
-    #: what the analysis asked of the tree's paths (`git_tree.probe`): a tree that adds or removes
-    #: a path changes the analysis only where it answers one of them otherwise (`_carried`)
-    probes: frozenset[tuple] = frozenset()
+    #: what the analysis asked of the tree's paths, by its name (`git_tree.gather`): a tree that
+    #: adds or removes a path changes the analysis only where it answers one of the questions
+    #: otherwise (`_carried`)
+    probes: str = ""
 
 
 def _split_id(lane_id: str) -> tuple[str, str | None]:
@@ -5191,7 +5216,7 @@ def _make_all(ctx: Ctx, wanted: list[tuple[str, str | None]], jobs: int | None =
         return tuple(_analyse(ctx, *wanted[i]))
 
     for i, (fields, pid, seconds) in _forked(work, 1, len(wanted), jobs).items():
-        out[i] = None if fields is None else Analysis(*fields)
+        out[i] = None if fields is None else _shared(Analysis(*fields))
         _note(wanted[i], seconds, pid)
     made = [out[i] if i in out else _timed(ctx, *wanted[i], 0)[0] for i in range(len(wanted))]
     _spent_making(len(wanted), started)
@@ -5366,6 +5391,8 @@ def _try_analyse(ctx: Ctx, lane: str, part: str | None) -> Analysis | None:
 #: Where analyses are kept between runs, one file per (lane, entry, part) holding the latest; None
 #: keeps them in this process only. In the clone's plan store (`plan_store.py`).
 STORE: Path | None = plan_store.store("lane-digest/analyses")
+#: Where what the analyses asked of their trees' paths is kept, for all of them once.
+git_tree.PROBES_STORE = plan_store.store("lane-digest/probes")
 
 
 class Delta(NamedTuple):
@@ -5423,14 +5450,23 @@ def _carried(root: Path, then: str | None, now: str, a: Analysis) -> bool:
     if d is None or d.context or not d.shifted.isdisjoint(a.reads):
         return False
     # A path added or removed leaves the analysis as it was where it answers nothing the analysis
-    # asked of the tree's paths otherwise (`git_tree.moved`).
-    if d.shifted and git_tree.moved(a.probes, _tree(root, then), _tree(root, now), d.shifted):
+    # asked of the tree's paths otherwise (`git_tree.Shift`).
+    if d.shifted and _shift(root, then, now).moves_gathered(a.probes):
         return False
     # A Rust source of a package the lane builds is read through its scan alone (`test_free`):
     # one whose scan reads alike leaves the analysis as it was, as a line of a test body does.
     return all(p.endswith(".rs") and p not in a.scripts
                and lane_graph.reads_alike(_tree(root, then), _tree(root, now), p, p in a.views)
                for p in d.paths & a.reads)
+
+
+@functools.lru_cache(maxsize=16)
+def _shift(root: Path, then: str, now: str) -> git_tree.Shift:
+    """What the paths added and removed between two commits answer otherwise, once for all the
+    analyses of `then`: each gathered reading is asked once (`git_tree.Shift`)."""
+    d = delta(root, then, now)
+    assert d is not None
+    return git_tree.Shift(_tree(root, then), _tree(root, now), d.shifted)
 
 
 _TREES: dict[tuple[str, str], GitTree] = {}
@@ -5534,8 +5570,9 @@ def _store_file(lane: str, canon: bytes, part: str | None) -> Path | None:
 #: How many analyses of one (lane, entry, part) the store keeps, the latest first: a plan reads a
 #: base and a changed tree, and the next plan reads both again.
 _STORE_DEPTH = 4
-#: The store's files read in this process, by path: [(commit, analysis)], the latest first.
-_STORED: dict[Path, list[tuple[str, Analysis]]] = {}
+#: The store's files read last, by path: [(commit, analysis)], the latest first. What a plan takes
+#: of one it keeps (`_ANALYSIS`); the analyses of other commits beside it are not held.
+_STORED = git_tree.Bounded(8, lambda _path, _kept: 1)
 
 
 def _stored(lane: str, canon: bytes, part: str | None) -> list[tuple[str, Analysis]]:
@@ -5544,25 +5581,41 @@ def _stored(lane: str, canon: bytes, part: str | None) -> list[tuple[str, Analys
     path = _store_file(lane, canon, part)
     if path is None:
         return []
-    if path not in _STORED:
-        out: list[tuple[str, Analysis]] = []
-        try:
-            doc = json.loads(plan_store.read_text(path))
-            if isinstance(doc, dict) and doc.get("lane") == lane and doc.get("part") == part:
-                for e in doc["entries"]:
-                    a = e["analysis"]
-                    out.append((e["commit"], Analysis(a["runci"], dict(a["scripts"]), set(a["files"]),
-                                                      dict(a["links"]), list(a["lock"]), list(a["opaque"]),
-                                                      dict(a["views"]), frozenset(a["reads"]),
-                                                      dict(a["why"]), dict(a["via"]),
-                                                      frozenset(tuple(p) for p in a["probes"]))))
-        except FileNotFoundError:
-            out = []
-        except (OSError, ValueError, KeyError, TypeError):
-            COUNTS["unreadable"] += 1
-            out = []
-        _STORED[path] = out
-    return _STORED[path]
+    return _STORED.take(path, lambda: _read_stored(path, lane, part))
+
+
+def _read_stored(path: Path, lane: str, part: str | None) -> list[tuple[str, Analysis]]:
+    out: list[tuple[str, Analysis]] = []
+    try:
+        doc = json.loads(plan_store.read_text(path))
+        if isinstance(doc, dict) and doc.get("lane") == lane and doc.get("part") == part:
+            for e in doc["entries"]:
+                a = e["analysis"]
+                out.append((e["commit"], _shared(Analysis(
+                    a["runci"], dict(a["scripts"]), set(a["files"]), dict(a["links"]), list(a["lock"]),
+                    list(a["opaque"]), dict(a["views"]), frozenset(a["reads"]), dict(a["why"]), dict(a["via"]),
+                    str(a["probes"])))))
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError, KeyError, TypeError):
+        COUNTS["unreadable"] += 1
+        return []
+    return out
+
+
+def _shared(a: Analysis) -> Analysis:
+    """An analysis read from the store or made by another process, each string of it the one every
+    other analysis holds: the analyses of a tree's lanes name the same files, thousands each."""
+    def of(value):
+        if isinstance(value, str):
+            return sys.intern(value)
+        if isinstance(value, dict):
+            return {of(k): of(v) for k, v in value.items()}
+        if isinstance(value, (list, tuple, set, frozenset)):
+            return type(value)(map(of, value))
+        return value
+
+    return Analysis(*map(of, a))
 
 
 def _store(lane: str, canon: bytes, part: str | None, commit: str, a: Analysis) -> None:
@@ -5575,7 +5628,7 @@ def _store(lane: str, canon: bytes, part: str | None, commit: str, a: Analysis) 
            "entries": [{"commit": c, "analysis": {"runci": e.runci, "scripts": e.scripts, "files": sorted(e.files),
                                                   "links": e.links, "lock": e.lock, "opaque": e.opaque,
                                                   "views": e.views, "reads": sorted(e.reads),
-                                                  "why": e.why, "via": e.via, "probes": sorted(e.probes)}}
+                                                  "why": e.why, "via": e.via, "probes": e.probes}}
                        for c, e in kept]}
     try:
         plan_store.write_text(path, json.dumps(doc, sort_keys=True))
@@ -5781,24 +5834,34 @@ def _lines_of(node: ast.AST) -> tuple[int, int] | None:
     return None if first is None or last is None else (first, last)
 
 
-@functools.lru_cache(maxsize=None)
-def _lib_reached_of(text: str, used: frozenset[str]) -> list[ast.AST] | None:
-    """`_lib_reached` of a text, once per text and names: what it says and what the key holds of
-    it (`_reached_code`) read the same nodes."""
-    parsed = _py_text(text)
-    return None if parsed is None else _lib_reached(parsed.module, used, parsed.lines)
+def _lib_reached_of(parsed: _PyText, used: frozenset[str]) -> list[ast.AST] | None:
+    """`_lib_reached` of a parse, once per names: what it says and what the key holds of it
+    (`_reached_code`) read the same nodes."""
+    asked = ("lib", used)
+    if asked not in parsed.reached:
+        parsed.reached[asked] = _lib_reached(parsed.module, used, parsed.lines)
+    return parsed.reached[asked]
 
 
-@functools.lru_cache(maxsize=None)
-def _py_reached_of(text: str, given: frozenset[str]) -> list[ast.AST] | None:
-    """`_py_reached` of a text, once per text and run (None where its options cannot be read)."""
-    parsed = _py_text(text)
-    opts = py_options(text)
-    return None if parsed is None or opts is None else _py_reached(parsed.module, opts, given)
+def _py_reached_of(parsed: _PyText, opts: PyOptions | None, given: frozenset[str]) -> list[ast.AST] | None:
+    """`_py_reached` of a parse, once per run (None where its options cannot be read)."""
+    asked = ("run", given)
+    if asked not in parsed.reached:
+        parsed.reached[asked] = None if opts is None else _py_reached(parsed.module, opts, given)
+    return parsed.reached[asked]
 
 
-@functools.lru_cache(maxsize=None)
+@functools.lru_cache(maxsize=4096)
 def _reached_code(text: str, runs: tuple[frozenset[str], ...], names: tuple[frozenset[str], ...]) -> str | None:
+    """`_read_reached_code` of a python text, kept by the text (`TEXTS_STORE`)."""
+    if not (runs or names):
+        return None
+    return _kept_text(_text_file(f"reached by {len(runs)} run(s)", text, *runs, *names),
+                      lambda: _read_reached_code(text, runs, names), lambda code: code,
+                      lambda doc: None if doc is None else str(doc))
+
+
+def _read_reached_code(text: str, runs: tuple[frozenset[str], ...], names: tuple[frozenset[str], ...]) -> str | None:
     """What of a python text the runs `runs` and the importers' names `names` reach, as the key
     holds it: "code:" and SHA-256 over its reached lines in order, without their numbers, so an
     edit of a definition none of them reaches, or a line added above, keeps it. A line is reached
@@ -5807,17 +5870,17 @@ def _reached_code(text: str, runs: tuple[frozenset[str], ...], names: tuple[froz
     it and what it takes. None, the blob, when the text does not parse, a run's options cannot be
     read, or any of them reaches the whole text."""
     parsed = _py_text(text)
-    if parsed is None or not (runs or names):
+    if parsed is None:
         return None
     module, lines = parsed.module, parsed.lines
     nodes: list[ast.AST] = []
     for given in runs:
-        got = _py_reached_of(text, given)
+        got = _py_reached_of(parsed, py_options(text), given)
         if got is None:
             return None
         nodes.extend(got)
     for used in names:
-        got = _lib_reached_of(text, used)
+        got = _lib_reached_of(parsed, used)
         if got is None:
             return None
         nodes.extend(got)
@@ -6273,7 +6336,7 @@ def _analyse(ctx: Ctx, lane: str, part: str | None = None) -> Analysis:
     """`_analysis` with what it asked of the tree's paths (`Analysis.probes`)."""
     with git_tree.recording() as asked:
         made = _analysis(ctx, lane, part)
-    return made._replace(probes=frozenset(asked))
+    return made._replace(probes=git_tree.gather(asked))
 
 
 def _analysis(ctx: Ctx, lane: str, part: str | None = None) -> Analysis:
@@ -8008,6 +8071,7 @@ def selftest() -> int:
     global PROGRAM_KEYS_STORE, TEXTS_STORE
     # The selftest's trees are its own; it keeps no analysis of them beyond the process but where
     # a case says so.
+    git_tree.PROBES_STORE = None
     STORE = PARTS_STORE = READER_STORE = CONTEXT_STORE = DIGEST_STORE = PROGRAMS_STORE = EXPLAIN_STORE = None
     PROGRAM_KEYS_STORE = TEXTS_STORE = None
     lane_graph.SPACES_STORE = lane_graph.SCAN_STORE = None
@@ -9185,10 +9249,10 @@ def selftest() -> int:
                analyse(context(fx3.root, read), "G") is not carried)
         at_read = analyse(context(fx3.root, read), "G")
         # Red if an analysis is made again at a tree that adds a path it asked nothing about
-        # (`Analysis.probes`, `git_tree.moved`).
+        # (`Analysis.probes`, `git_tree.Shift`).
         expect("an analysis is carried to a tree with a path it asked nothing about",
-               analyse(context(fx3.root, added), "G") is at_read and ("at", "docs/new.md") not in at_read.probes,
-               sorted(at_read.probes)[:20])
+               analyse(context(fx3.root, added), "G") is at_read
+               and not git_tree.asks(at_read.probes, ("at", "docs/new.md")), at_read.probes)
         kept = {lane: digest(fx3.root, quiet, lane, env_reader=reader) for lane in ("C", "G", "W")}
         _ANALYSIS.clear()
         _LATEST.clear()
@@ -9244,8 +9308,8 @@ def selftest() -> int:
                     # Red if an analysis is carried over an added or removed path to a tree where
                     # it is not the analysis made afresh (a probe a reading made and did not record).
                     expect(f"an analysis carried over a shifted path is the one made there ({lane})",
-                           _analyse(context(fx3.root, now), lane)._replace(probes=frozenset())
-                           == was._replace(probes=frozenset()))
+                           _analyse(context(fx3.root, now), lane)._replace(probes="")
+                           == was._replace(probes=""))
         expect("some analyses are carried over a shifted path, so the case above holds something",
                len(stood_shift) >= 2, stood_shift)
         built_now = _analyse(context(fx3.root, table_back), "W")
@@ -9263,8 +9327,24 @@ def selftest() -> int:
             # cache (`git_tree.kept`): every lane reads the code outside the functions, and the second
             # takes its reading made by the first, which looked for a path the tree adds next.
             expect("a lane whose reading came from a cache is not carried to a tree that adds a path it named",
-                   all(("at", "docs/absent.md") in a.probes and not _carried(fx_absent.root, absent, present, a)
-                       for a in made_in_turn), [sorted(p for p in a.probes if "absent" in str(p)) for a in made_in_turn])
+                   all(git_tree.asks(a.probes, ("at", "docs/absent.md"))
+                       and not _carried(fx_absent.root, absent, present, a) for a in made_in_turn), made_in_turn)
+        with Fixture() as fx_said, tempfile.TemporaryDirectory(prefix="wz-lane-digest-said-") as store:
+            said_rs = "pub const SAID: &[&str] = &[" + ", ".join(f'"no such file {i}"' for i in range(3000)) + "];\n"
+            said_at = fx_said.commit({**FIXTURE, "crates/core/src/said.rs": said_rs}, lane_graph.FIXTURE_LINKS)
+            said_then = fx_said.commit({"crates/core/no such file 2999": "here\n"}, None)
+            STORE = Path(store)
+            said = analyse(context(fx_said.root, said_at), "W")
+            said_file = _store_file("W", _entry_key(context(fx_said.root, said_at), "W", None)[1], None)
+            STORE = None
+            # Red if an analysis holds each question its sources' strings ask of the tree's paths (9000
+            # of them here, a million and a half of a real lane) in place of the name they are kept
+            # under, or the questions are lost with them.
+            expect("an analysis of sources of many strings is small, and what they ask is asked",
+                   said_file is not None and said_file.stat().st_size < 64 << 10
+                   and git_tree.asks(said.probes, ("at", "crates/core/no such file 2999"))
+                   and not _carried(fx_said.root, said_at, said_then, said),
+                   None if said_file is None else said_file.stat().st_size)
         # Red if analyses made side by side differ from the ones made one by one, or a lane whose
         # analysis fails is given one.
         ctx3 = context(fx3.root, noted)
@@ -9531,9 +9611,35 @@ def selftest() -> int:
         expect("a kept reading is what a plan reads, and a file that does not read back is read again",
                doctored is not None and doctored.imports == ["kept"] and again == made[0]
                and COUNTS["unreadable"] == unreadable + 1, (doctored, again))
+        questions = [((frozenset({"a"}),), ()), ((), (frozenset({"a"}),)), ((frozenset({"a"}), frozenset({"b"})), ())]
+
+        def read_code() -> list:
+            _reached_code.cache_clear()
+            return [_reached_code(moded, *q) for q in questions]
+
+        before = COUNTS["texts made"]
+        code = read_code()
+        once = COUNTS["texts made"] - before
+        # Red if what runs and importers reach of a text is parsed for again in the next process, or
+        # a run's question and an importer's share a file.
+        expect("what is reached of a text is read back from the store as made",
+               read_code() == code == [_read_reached_code(moded, *q) for q in questions]
+               and COUNTS["texts made"] - before == once == len(questions), (code, once))
         TEXTS_STORE = None
         python_refs.cache_clear()
         py_options.cache_clear()
+        _reached_code.cache_clear()
+    parses = []
+    for i in range(6):
+        text = f"def f{i}():\n    return 1\n\n\nNAMED = 'docs/{i}.md'\n# " + "x" * (_PARSED_CHARS // 2)
+        python_refs(text, None, frozenset({f"f{i}"}))
+        python_refs(text, frozenset())
+        parses.append(weakref.ref(_py_text(text).module))
+    gc.collect()
+    # Red if the parse of a text read, or a table of one module's names, is held for the life of the
+    # process: the parses of this directory's tools are gigabytes.
+    expect("a parse is let go once later texts are read", [m() is None for m in parses] == [True] * 5 + [False]
+           and _PARSED.held <= _PARSED_CHARS, ([m() is None for m in parses], _PARSED.held))
 
     def moded_reads(text: str, given: frozenset[str]) -> list[str]:
         refs = python_refs(text, given)
