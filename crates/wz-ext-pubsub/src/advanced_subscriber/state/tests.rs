@@ -1486,12 +1486,12 @@ fn a_timestamped_sample_held_for_the_history_takes_no_memory() {
     assert_eq!(during, 0, "the row and the held samples took no memory");
 }
 
-/// The state's lock is handed out while healthy, and refused with the state's own message once a
-/// panic of its holder poisoned it, as `std`'s `expect` refused it. Turned red by a `lock_state`
-/// that hands a poisoned lock out or panics with another message.
+/// The state's lock, let go by the unwind of a holder that panicked, is handed out again with the
+/// state as the holder left it. Turned red by a `lock_state` that refuses a lock a panic let go, or
+/// a guard that keeps the lock on an unwind (the try is refused).
 #[cfg(feature = "std")]
 #[test]
-fn a_state_lock_its_holder_panicked_in_is_refused_with_the_state_message() {
+fn a_state_lock_its_holder_panicked_in_is_taken_again() {
     let lock = std::sync::Arc::new(StateLock::new(State::new(
         owned_samples(|_| {}),
         MissHandlers::default(),
@@ -1505,14 +1505,8 @@ fn a_state_lock_its_holder_panicked_in_is_refused_with_the_state_message() {
         })
     };
     assert!(holder.join().is_err(), "the holder panicked");
-    let refused = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| {
-        drop(lock_state(&lock));
-    }));
-    let payload = refused.expect_err("a poisoned state lock is refused");
-    assert_eq!(
-        payload.downcast_ref::<String>().map(String::as_str),
-        Some(STATE_POISONED)
-    );
+    assert!(lock.try_lock().is_some(), "the unwind let the lock go");
+    drop(lock_state(&lock));
 }
 
 /// A program's closure is called through the one form a lent callback takes, as often as a sample

@@ -21,10 +21,7 @@ use wz_session_core::sample::{SourceInfo, TimestampHint};
 
 use super::chunks::{self, CacheTable};
 use super::{CacheConfig, CacheRoom, CacheRows, SampleBody, TimeFilter};
-use crate::sync::{lock_or_panic, Mutex};
-
-/// What the lock of a lent cache panics with when a panic of its holder poisoned it.
-const LENT_POISONED: &str = "lent advanced cache mutex poisoned";
+use crate::sync::Mutex;
 
 /// What a cache does with a sample it has no room for. A subscriber's hold-back reads it too, for a
 /// sample its ring has no room for (`advanced_subscriber::HoldBack`).
@@ -91,7 +88,7 @@ impl LentCache {
     /// Call `with` with the cache's table, under the lock, while the bytes are lent; nothing once
     /// they were let go of.
     fn with_table<R>(&self, with: impl FnOnce(&mut CacheTable) -> R) -> Option<R> {
-        lock_or_panic(&self.table, LENT_POISONED).as_mut().map(with)
+        self.table.lock_called().as_mut().map(with)
     }
 
     /// Admit `body`, asked before the put takes a time or a number: the room it will be kept in,
@@ -156,7 +153,7 @@ impl LentCache {
     // this one body.
     #[inline(never)]
     pub fn let_go(&self) {
-        if let Some(mut table) = lock_or_panic(&self.table, LENT_POISONED).take() {
+        if let Some(mut table) = self.table.lock_called().take() {
             self.rows.queue.retract(&mut table);
         }
     }
