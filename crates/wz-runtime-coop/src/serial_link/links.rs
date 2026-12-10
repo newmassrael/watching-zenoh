@@ -885,6 +885,13 @@ where
         self.links.dial_in_flight(in_flight);
     }
 
+    // The stack's own framing carries no zenoh length a handshake could run past; the links it
+    // wraps are told.
+    #[cfg(feature = "handshake-sieve")]
+    fn read_handshakes_through(&mut self, through: bool) {
+        self.links.read_handshakes_through(through);
+    }
+
     // The stack's own links and those of the stack it wraps are held alike.
     #[cfg(feature = "link-interfaces")]
     fn hold_interfaces_to(&mut self, bounds: wz_session_core::link::InterfaceBounds) {

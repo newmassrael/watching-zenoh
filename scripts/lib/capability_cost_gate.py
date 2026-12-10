@@ -474,6 +474,11 @@ HEAP_ABORT = r"handle_alloc_error"
 # allocation it makes (`take_rows`) is not named: nothing keeps it out of line, so the optimiser
 # folds it into its one caller in one build and not in the next.
 ON_USE_ROWS = r"wz_session_core::on_use::take_column"
+# The reader that passes over the extensions of a handshake message longer than a stream link's
+# buffer (`handshake-sieve`, out of line by `#[inline(never)]`): a library that reads such a
+# message through links it, and one that ends the link on it, as zenoh-pico's does, calls it from
+# nowhere.
+HANDSHAKE_SIEVE = r"wz_session_core::handshake_sieve::HandshakeSieve>::take"
 # The count of the process pools' takes by size class, kept only where the doors that report the
 # pools read it (`object-pool`, docs/c-abi-migration/base-doors.md F1): the out-of-line body every
 # take and refusal ends in there. A library without those doors hands a take back as it was, so it
@@ -1257,7 +1262,7 @@ CASES: tuple[Case, ...] = (
          forbid=(ACCEPT, RESPONDER, SCOUTING, GOSSIP, CLOCK, ADVANCED, THREADED, CONNECTIVITY,
                  MULTICAST, TOKIO_ENGINE, COOP_LISTEN, STD_RUNTIME, KECCAK, LOG_FACADE, HEAP_ABORT,
                  CONFIG_LIMITS, POOL_COUNTS, REFUSAL_EXCLUDES, REASSEMBLY_ROUTER,
-                 PORT_SINKS, *COOP_REMOVED),
+                 PORT_SINKS, HANDSHAKE_SIEVE, *COOP_REMOVED),
          require=(UDP, SINGLE_THREADED, COOP_ENGINE, TRANSFER),
          # 443 exports: `zext_callbacks_refused` (d80d315d1).
          exports=443, **NOSTD_RELEASE_FORM,
@@ -1291,7 +1296,7 @@ CASES: tuple[Case, ...] = (
          "os-host,link-udp,link-tcp,single-thread,tables-on-use", 258_500,
          forbid=(ACCEPT, RESPONDER, SCOUTING, GOSSIP, CLOCK, ADVANCED, THREADED, CONNECTIVITY,
                  MULTICAST, TOKIO_ENGINE, COOP_LISTEN, STD_RUNTIME, KECCAK, LOG_FACADE, HEAP_ABORT,
-                 CONFIG_LIMITS, POOL_COUNTS, REASSEMBLY_ROUTER, *COOP_REMOVED),
+                 CONFIG_LIMITS, POOL_COUNTS, REASSEMBLY_ROUTER, HANDSHAKE_SIEVE, *COOP_REMOVED),
          require=(UDP, SINGLE_THREADED, COOP_ENGINE, ON_USE_ROWS),
          exports=443, **NOSTD_RELEASE_FORM,
          note="pico-client-coop-nostd with its tables on use: each allocation of the form answers "
@@ -1514,7 +1519,7 @@ CASES: tuple[Case, ...] = (
          # each accept held with an empty cookie, so no cookie codec and no MAC is linked.
          forbid=(ACCEPT, RESPONDER, SCOUTING, GOSSIP, CLOCK, ADVANCED, THREADED, CONNECTIVITY,
                  MULTICAST, TOKIO_ENGINE, ACCEPT_HANDSHAKE, COOKIE_MAC, CONFIG_LIMITS,
-                 *COOP_REMOVED),
+                 HANDSHAKE_SIEVE, *COOP_REMOVED),
          require=(UDP, SINGLE_THREADED, COOP_ENGINE, COOP_SCOUT, COOP_LISTEN),
          profile="capi-nostd", cargo_configs=(NOSTD_CONFIG,),
          note="the pico-client-coop-scout build with the listening role, which `peer` brings "
@@ -1548,10 +1553,12 @@ CASES: tuple[Case, ...] = (
          # buffer for each reliability, as zenoh-pico's peer entries do, so no Router is linked.
          # Nor zenoh's arms of the advanced rules: the door hands zenoh-pico's contract alone.
          # Nor the subscriber's one job from its declaration: the door hands one for each source.
+         # Nor `handshake-sieve`: a handshake message longer than a link's buffer ends the link,
+         # as zenoh-pico's does, so no sieve is linked.
          forbid=(SINGLE_THREADED, ACCEPT, RESPONDER, SCOUTING, GOSSIP, TOKIO_ENGINE, KECCAK,
                  STD_RUNTIME, COOKIE_MAC, CONFIG_LIMITS, CONCURRENT_READS,
                  REFUSAL_EXCLUDES, REASSEMBLY_ROUTER, ZENOH_ADV_ARMS, PERIODIC_AT_DECLARE,
-                 PORT_SINKS, *COOP_REMOVED),
+                 PORT_SINKS, HANDSHAKE_SIEVE, *COOP_REMOVED),
          require=(UDP, THREADED, CONNECTIVITY, COOP_ENGINE, COOP_SCOUT, COOP_LISTEN, TRANSFER,
                   PICO_ADV_ARMS),
          **NOSTD_RELEASE_FORM, features_from=pico_windows_package.LIKE_PROFILE,
@@ -1618,7 +1625,7 @@ CASES: tuple[Case, ...] = (
          forbid=(SINGLE_THREADED, ACCEPT, RESPONDER, SCOUTING, GOSSIP, TOKIO_ENGINE, KECCAK,
                  STD_RUNTIME, ADVANCED, CONNECTIVITY, COOKIE_MAC, CONFIG_LIMITS, CONCURRENT_READS,
                  POOL_COUNTS, REFUSAL_EXCLUDES, REASSEMBLY_ROUTER, PORT_SINKS,
-                 *COOP_REMOVED),
+                 HANDSHAKE_SIEVE, *COOP_REMOVED),
          # Its tables take their memory at their first row, as zenoh-pico's do (`tables-on-use`).
          require=(UDP, THREADED, COOP_ENGINE, COOP_SCOUT, COOP_LISTEN, ON_USE_ROWS),
          exports=612, profile="capi-nostd", cargo_configs=(NOSTD_CONFIG,),
@@ -1642,12 +1649,14 @@ CASES: tuple[Case, ...] = (
          # A session's limits stated through the key (`config-limits`), read from several threads
          # at once (`concurrent-reads`), fragments rejoined in each face's Router
          # (`reassembly-router`), a destination that refuses a change excluded
-         # (`declaration-refusal-excludes`), the pools' takes counted (`object-pool`) and the
-         # connectivity doors: the controls that hold every other case's absence of the key's
-         # reader, of the reads that lead and follow each other, of the Router, of the exclusion
-         # and of the counting body to a symbol that exists.
+         # (`declaration-refusal-excludes`), the pools' takes counted (`object-pool`), a long
+         # handshake read through (`handshake-sieve`) and the connectivity doors: the controls that
+         # hold every other case's absence of the key's reader, of the reads that lead and follow
+         # each other, of the Router, of the exclusion, of the counting body and of the sieve to a
+         # symbol that exists.
          require=(UDP, THREADED, CONNECTIVITY, COOP_ENGINE, COOP_SCOUT, COOP_LISTEN, CONFIG_LIMITS,
-                  CONCURRENT_READS, REFUSAL_EXCLUDES, REASSEMBLY_ROUTER, POOL_COUNTS),
+                  CONCURRENT_READS, REFUSAL_EXCLUDES, REASSEMBLY_ROUTER, POOL_COUNTS,
+                  HANDSHAKE_SIEVE),
          profile="capi-nostd", cargo_configs=(NOSTD_CONFIG,),
          # 1227 exports: `zext_scout_storage_size` and `zext_scout_in`, the profile's
          # `scout-storage` (9b30ea9718, an addition), 1225 before.
@@ -4511,6 +4520,7 @@ def cmd_selftest() -> int:
         (CONFIG_VERDICT, "wz_capi_c_config_device_requires"),
         (CONFIG_LIMITS, "wz_capi_pico::config_limits::state_over"),
         (ON_USE_ROWS, "wz_session_core::on_use::take_column"),
+        (HANDSHAKE_SIEVE, "<wz_session_core::handshake_sieve::HandshakeSieve>::take"),
         (CONCURRENT_READS, "<wz_capi_coop::engine::Session<L, C>>::lead_read"),
         (CONCURRENT_READS, "<wz_capi_coop::engine::Session<L, C>>::step_lent::<F>"),
         (HAND_BACK, "<wz_capi_coop::engine::HandBack>::wake_behind"),

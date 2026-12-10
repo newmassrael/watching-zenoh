@@ -104,6 +104,9 @@ default = [
     # One transport to a node, as zenoh's session holds (deploy/wz-config.toml, `link-admission`):
     # the name this crate carries for the capability, which zenoh's original turns on.
     "link-admission",
+    # A handshake message longer than a link's buffer read through, as zenoh's reader passes over
+    # every extension it does not know (deploy/wz-config.toml, `handshake-sieve`).
+    "handshake-sieve",
     # Each link's auth identifier and priorities, as zenoh's link reports them
     # (deploy/wz-config.toml, `link-accessors`).
     "link-accessors",
@@ -519,6 +522,11 @@ link-admission = ["wz-session-core/carries-link-admission"]
 # core with its defaults, the stateless acceptor among them, so the feature only carries the
 # capability's name.
 accept-cookie = []
+# A handshake message longer than a link's buffer read through (`wz-capi-pico/handshake-sieve`,
+# `wz-capi-c/handshake-sieve`): the cooperative links' reader, which this engine's runtime does not
+# link, its own reading its handshakes into buffers of its own, so the policy's domain holds
+# zenoh's `on`, which a build of zenoh's preset states.
+handshake-sieve = ["wz-session-core/carries-handshake-sieve"]
 # The host's interface list read without the heap (`wz-capi-pico/interface-list-no-heap`): the
 # host runtime's walk, which this engine's runtime does not link, so the feature only carries the
 # capability's name.

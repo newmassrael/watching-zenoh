@@ -6,7 +6,8 @@
 //! `dial-in-flight`: a stream dial is left under way, or connects and waits in the call that
 //! begins it. `dial-address-reader`: a dial reads the address its endpoint writes with wz's reader,
 //! or hands the resolver every host. `link-interfaces`: a link keeps no more of the interfaces its
-//! stack names than the process's runtime lends.
+//! stack names than the process's runtime lends. `handshake-sieve`: a stream link reads a handshake
+//! message longer than its buffer through, or ends on it.
 
 use std::sync::{Arc, Mutex};
 
@@ -17,6 +18,8 @@ use wz_runtime_posix::host;
 use wz_session_core::policy::DialAddressReader;
 #[cfg(feature = "dial-in-flight")]
 use wz_session_core::policy::DialInFlight;
+#[cfg(feature = "handshake-sieve")]
+use wz_session_core::policy::HandshakeSieve;
 use wz_session_core::policy::SessionPolicy;
 use wz_session_core::transport_refusal::LinkOpenError;
 
@@ -32,6 +35,8 @@ struct Heard {
     reads_dial_addresses: Vec<bool>,
     #[cfg(feature = "link-interfaces")]
     interfaces: Vec<wz_session_core::link::InterfaceBounds>,
+    #[cfg(feature = "handshake-sieve")]
+    reads_through: Vec<bool>,
 }
 
 /// The host's links, whose every dial is refused at once, keeping what the session tells them.
@@ -96,6 +101,16 @@ impl SessionLinks<LinkCount> for Told {
     #[cfg(feature = "dial-address-reader")]
     fn reads_dial_addresses(&self) -> bool {
         self.inner.reads_dial_addresses()
+    }
+
+    #[cfg(feature = "handshake-sieve")]
+    fn read_handshakes_through(&mut self, through: bool) {
+        self.heard
+            .lock()
+            .expect("what was told")
+            .reads_through
+            .push(through);
+        self.inner.read_handshakes_through(through);
     }
 
     #[cfg(feature = "link-interfaces")]
@@ -196,6 +211,28 @@ fn a_session_tells_its_links_to_read_dial_addresses_only_under_its_policy() {
             [reads],
             "{value:?}"
         );
+    }
+}
+
+/// A session tells its links, once and before it dials, the `handshake-sieve` policy it opened
+/// with: on, a stream link reads a handshake message longer than its buffer through; off, the
+/// default, it ends on one as zenoh-pico's link does. The build carries the capability, so both
+/// values are selected. Turned red by an open that tells its links nothing (the links read every
+/// long handshake through whatever the policy), or tells them anything but the policy.
+#[cfg(feature = "handshake-sieve")]
+#[test]
+fn a_session_tells_its_links_to_read_long_handshakes_through_only_under_its_policy() {
+    assert_eq!(
+        told_under(SessionPolicy::defaults()).reads_through,
+        [SessionPolicy::defaults().handshake_sieve()],
+        "the build's default"
+    );
+    for (value, through) in [(HandshakeSieve::On, true), (HandshakeSieve::Off, false)] {
+        let mut policy = SessionPolicy::defaults();
+        policy
+            .select_handshake_sieve(value)
+            .expect("a build carrying handshake-sieve admits both values");
+        assert_eq!(told_under(policy).reads_through, [through], "{value:?}");
     }
 }
 

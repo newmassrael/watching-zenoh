@@ -479,6 +479,7 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             "carries-multicast-send-hold",
             "carries-link-admission",
             "carries-handshake-regions",
+            "carries-handshake-sieve",
             "carries-ext-body-rules",
             "carries-outbound-key-canon",
             "carries-listen-in-background",

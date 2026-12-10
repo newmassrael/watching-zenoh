@@ -866,6 +866,8 @@ session-unicast-accept = [
     # the session core's defaults.
     "wz-runtime-coop?/interest-answer",
     "wz-runtime-coop?/accept-cookie",
+    # A peer's handshake message longer than a link's buffer is read through, as zenoh reads it.
+    "wz-runtime-coop?/handshake-sieve",
     # The zenoh-pico C library's engine accepts on the cooperative runtime, so it mints the cookie
     # where the runtime does.
     "wz-capi-pico?/accept-cookie",
@@ -873,6 +875,10 @@ session-unicast-accept = [
 session-unicast-open = [
     "wz-runtime-tokio?/session-unicast-open",
     "wz-runtime-coop?/session-unicast-open",
+    # The opening node reads a handshake message longer than a link's buffer through, as zenoh's
+    # reader passes over every extension it does not know; the zenoh-pico C library's images name
+    # neither role here, so its preset keeps the link's refusal.
+    "wz-runtime-coop?/handshake-sieve",
 ]
 
 # ----- domain: storage (4 active: storage-backend + storage-history +

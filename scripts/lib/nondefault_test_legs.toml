@@ -2449,6 +2449,7 @@
 "wz-capi-pico:*:24b1f6a5 face-send-places" = ""
 "wz-capi-pico:*:24b1f6a5 get-to-peer" = ""
 "wz-capi-pico:*:24b1f6a5 handshake-regions" = ""
+"wz-capi-pico:*:24b1f6a5 handshake-sieve" = ""
 "wz-capi-pico:*:24b1f6a5 interest-answer" = ""
 "wz-capi-pico:*:24b1f6a5 interest-future" = ""
 "wz-capi-pico:*:24b1f6a5 link-admission" = ""
@@ -2608,6 +2609,7 @@
 "wz-capi-pico:--test-target=it:80ccec16 face-send-places" = ""
 "wz-capi-pico:--test-target=it:80ccec16 get-to-peer" = ""
 "wz-capi-pico:--test-target=it:80ccec16 handshake-regions" = ""
+"wz-capi-pico:--test-target=it:80ccec16 handshake-sieve" = ""
 "wz-capi-pico:--test-target=it:80ccec16 interest-answer" = ""
 "wz-capi-pico:--test-target=it:80ccec16 interest-future" = ""
 "wz-capi-pico:--test-target=it:80ccec16 link-admission" = ""
@@ -4841,6 +4843,17 @@
 "wz-runtime-coop:stream_link::tests::a_dial_that_sizes_nothing_refuses_an_endpoint_that_states_a_buffer:446353e1 alloc" = ""
 "wz-runtime-coop:stream_link::tests::a_dial_that_sizes_nothing_refuses_an_endpoint_that_states_a_buffer:446353e1 stream-socket-buffers" = ""
 
+# A stream link built without the handshake sieve (`handshake-sieve`, a default of the crate, left
+# out, as the zenoh-pico preset builds the cooperative engine): a handshake message longer than
+# the buffer ends the link as any unit past it does, as zenoh-pico refuses a length its buffer
+# cannot take. The same test in the default build keeps the link from reading through.
+"wz-runtime-coop:stream_link::tests::a_link_kept_from_reading_through_ends_on_a_handshake_longer_than_the_buffer:3c8c9534" = "wz-runtime-coop|hook|stream_link::tests::a_link_kept_from_reading_through_ends_on_a_handshake_longer_than_the_buffer|"
+"wz-runtime-coop:stream_link::tests::a_link_kept_from_reading_through_ends_on_a_handshake_longer_than_the_buffer:3c8c9534 -default" = ""
+"wz-runtime-coop:stream_link::tests::a_link_kept_from_reading_through_ends_on_a_handshake_longer_than_the_buffer:3c8c9534 alloc" = ""
+"wz-runtime-coop:stream_link::tests::a_link_kept_from_reading_through_ends_on_a_handshake_longer_than_the_buffer:3c8c9534 session-unicast" = ""
+"wz-runtime-coop:stream_link::tests::a_link_kept_from_reading_through_ends_on_a_handshake_longer_than_the_buffer:3c8c9534 session-unicast-accept" = ""
+"wz-runtime-coop:stream_link::tests::a_link_kept_from_reading_through_ends_on_a_handshake_longer_than_the_buffer:3c8c9534 session-unicast-open" = ""
+
 # The window a session's own senders write for a link with no writer (`paced-window`): a burst
 # leaves in two writes, a one-way stream's put at the quiet floor is held to the batching time
 # limit, and the window's end writes what it holds.
@@ -6051,6 +6064,7 @@
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-dial-in-flight" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-ext-body-rules" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-handshake-regions" = ""
+"wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-handshake-sieve" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-interest-answer" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-interest-future" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-link-admission" = ""

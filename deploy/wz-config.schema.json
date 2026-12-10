@@ -647,6 +647,18 @@
               "x-zext-mutability": "fixed",
               "x-zext-wire": "visible"
             },
+            "handshake-sieve": {
+              "description": "Whether a stream link reads a handshake message longer than its buffer through.",
+              "enum": [
+                "off",
+                "on"
+              ],
+              "default": "off",
+              "x-zext-scope": "link",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
+            },
             "interest-future": {
               "description": "Whether the answer to a peer's subscriber Interest keeps a row of it.",
               "enum": [

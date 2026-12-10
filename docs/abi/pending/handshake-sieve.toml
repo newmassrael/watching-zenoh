@@ -1,0 +1,10 @@
+summary = '''
+A handshake message longer than a stream link's buffer read through (the handshake-sieve
+capability): the extensions the session does not run are passed over as their bytes arrive, so an
+extension of a later release or the authentication of credentials this session does not hold opens
+the link, as zenoh reads it. Off, as in the zenoh-pico preset, such a message ends the link, as
+zenoh-pico refuses a handshake message longer than its batch. No door and no layout changes; the
+release profiles turn it on.
+'''
+change = "addition"
+adds = ["handshake-sieve"]

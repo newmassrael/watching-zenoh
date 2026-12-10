@@ -1589,6 +1589,8 @@ pub const ORIGINAL_DEFAULTS: &[(&str, Original, &str)] = &[
     ("local-queryable", Original::Zenoh, "on"),
     ("scout-wildcard-ask", Original::ZenohC, "on"),
     ("scout-wildcard-ask", Original::Zenoh, "on"),
+    ("handshake-sieve", Original::ZenohC, "on"),
+    ("handshake-sieve", Original::Zenoh, "on"),
     ("interest-future", Original::ZenohC, "on"),
     ("interest-future", Original::Zenoh, "on"),
     ("interest-answer", Original::ZenohC, "on"),
@@ -1838,6 +1840,11 @@ pub struct SessionPolicy {
     /// getaddrinfo, an address as well as a name, so an address is read by the C library's
     /// grammar.
     dial_address_reader: DialAddressReaderBound,
+    /// `handshake-sieve`. Upstream: zenoh-pico reads each handshake message into one buffer
+    /// of its unicast batch and refuses a stream length that buffer cannot take
+    /// (`vendor/zenoh-pico/src/transport/common/rx.c` @
+    /// `return _Z_ERR_TRANSPORT_NO_SPACE;`), so a longer message ends the handshake.
+    handshake_sieve: HandshakeSieveBound,
     /// `interest-future`. Upstream: zenoh-pico's answer to an Interest on its multicast
     /// transport reads neither the FUTURE nor the AGGREGATE flag and keeps nothing of it
     /// (`vendor/zenoh-pico/src/session/interest.c` @
@@ -2019,6 +2026,7 @@ impl SessionPolicy {
             tx_held_wait: Bound::build_default(),
             dial_in_flight: Bound::build_default(),
             dial_address_reader: Bound::build_default(),
+            handshake_sieve: Bound::build_default(),
             interest_future: Bound::build_default(),
             interest_answer: Bound::build_default(),
             lookup_after_loss: Bound::build_default(),
@@ -2067,6 +2075,7 @@ impl SessionPolicy {
             local_subscriber: Bound::inside(LocalSubscriber::of_original(original)),
             local_queryable: Bound::inside(LocalQueryable::of_original(original)),
             scout_wildcard_ask: Bound::inside(ScoutWildcardAsk::of_original(original)),
+            handshake_sieve: Bound::inside(HandshakeSieve::of_original(original)),
             interest_future: Bound::inside(InterestFuture::of_original(original)),
             interest_answer: Bound::inside(InterestAnswer::of_original(original)),
             lookup_after_loss: Bound::inside(LookupAfterLoss::of_original(original)),
@@ -2793,6 +2802,20 @@ impl SessionPolicy {
         value: DialAddressReader,
     ) -> Result<(), OutsideDomain<DialAddressReader>> {
         self.dial_address_reader = Bound::select(value)?;
+        Ok(())
+    }
+
+    /// `handshake-sieve` as this snapshot holds it: `true` for `on`.
+    pub const fn handshake_sieve(&self) -> bool {
+        self.handshake_sieve.get().is_on()
+    }
+
+    /// Selects `handshake-sieve`, when the build's domain holds `value`.
+    pub fn select_handshake_sieve(
+        &mut self,
+        value: HandshakeSieve,
+    ) -> Result<(), OutsideDomain<HandshakeSieve>> {
+        self.handshake_sieve = Bound::select(value)?;
         Ok(())
     }
 
@@ -7851,6 +7874,175 @@ impl PolicyField for DialAddressReader {
     }
 }
 
+/// `handshake-sieve` as a value; [`SessionPolicy`] reads it as a `bool`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HandshakeSieve {
+    /// `off`, upstream's behaviour.
+    Off,
+    /// `on`.
+    On,
+}
+
+impl HandshakeSieve {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::On => "on",
+        }
+    }
+
+    /// The value as the `bool` the accessor of [`SessionPolicy`] reads.
+    pub const fn is_on(self) -> bool {
+        matches!(self, Self::On)
+    }
+
+    const fn from_bool(on: bool) -> Self {
+        if on {
+            Self::On
+        } else {
+            Self::Off
+        }
+    }
+
+    const fn stated() -> Option<bool> {
+        let stated = option_env!("WZ_POLICY_HANDSHAKE_SIEVE");
+        policy_bool(stated)
+    }
+}
+
+impl From<bool> for HandshakeSieve {
+    fn from(on: bool) -> Self {
+        Self::from_bool(on)
+    }
+}
+
+impl From<HandshakeSieve> for bool {
+    fn from(value: HandshakeSieve) -> Self {
+        value.is_on()
+    }
+}
+
+impl Default for HandshakeSieve {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// How `handshake-sieve` is held: in no byte when its domain is one value.
+type HandshakeSieveBound = Bound<HandshakeSieve, { HandshakeSieve::HELD }>;
+
+impl PolicyValue for HandshakeSieve {
+    const POLICY: &'static str = "handshake-sieve";
+    const ALL: &'static [Self] = &[Self::Off, Self::On];
+    const IDS: &'static [&'static str] = &["off", "on"];
+    const NAMES: &'static str = "handshake-sieve\0off\0on";
+    const DOMAIN: Domain<Self> = Domain::from_stated_carried(
+        &[
+            option_env!("WZ_POLICY_HANDSHAKE_SIEVE_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_HANDSHAKE_SIEVE_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+        cfg!(feature = "carries-handshake-sieve"),
+    )
+    .keeping(
+        option_env!("WZ_POLICY_HANDSHAKE_SIEVE_ALLOWS_ON"),
+        Self::On as usize,
+        !Self::STATED
+            && cfg!(feature = "original-zenoh-c")
+            && cfg!(feature = "carries-handshake-sieve"),
+    )
+    .keeping(
+        option_env!("WZ_POLICY_HANDSHAKE_SIEVE_ALLOWS_ON"),
+        Self::On as usize,
+        !Self::STATED
+            && cfg!(feature = "original-zenoh")
+            && cfg!(feature = "carries-handshake-sieve"),
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(on) => Self::from_bool(on),
+        None => Self::Off,
+    };
+    const SCOPE: Scope = Scope::Link;
+    const BINDING: Binding = Binding::Open;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::Visible;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl HandshakeSieve {
+    /// The domain the build states of `handshake-sieve`, read as though it carried
+    /// `carries-handshake-sieve`: [`PolicyValue::DOMAIN`] where it does; where it does not,
+    /// that domain is the first value, upstream's, alone.
+    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_HANDSHAKE_SIEVE_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_HANDSHAKE_SIEVE_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
+}
+
+impl HandshakeSieve {
+    /// Whether the build's environment states `handshake-sieve` (`WZ_POLICY_HANDSHAKE_SIEVE`), which
+    /// then holds over every original's own value.
+    pub const STATED: bool = option_env!("WZ_POLICY_HANDSHAKE_SIEVE").is_some();
+
+    /// The value a session of an ABI that stands in for `original` opens at: what the
+    /// build's environment states, else that original's own where the build's domain
+    /// holds it, else the build default.
+    pub const fn of_original(original: Original) -> Self {
+        let own = match original {
+            Original::ZenohC => Self::On,
+            Original::Zenoh => Self::On,
+            _ => Self::DEFAULT,
+        };
+        if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
+            own
+        } else {
+            Self::DEFAULT
+        }
+    }
+
+    /// Whether the build's environment states the allowance of `original`'s own value, which
+    /// then decides alone whether the domain holds it.
+    pub const fn own_allowance_stated(original: Original) -> bool {
+        let stated = match original {
+            Original::ZenohC => option_env!("WZ_POLICY_HANDSHAKE_SIEVE_ALLOWS_ON"),
+            Original::Zenoh => option_env!("WZ_POLICY_HANDSHAKE_SIEVE_ALLOWS_ON"),
+            _ => None,
+        };
+        stated.is_some()
+    }
+}
+
+const _: () = assert!(
+    HandshakeSieve::stated().is_some(),
+    "a WZ_POLICY_* value of a bool policy is neither `on` nor `off`"
+);
+
+const _: () = assert!(
+    default_is_allowed::<HandshakeSieve>(HandshakeSieve::DEFAULT as usize),
+    "the default of handshake-sieve is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+impl PolicyField for HandshakeSieve {
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_handshake_sieve(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.handshake_sieve.get()
+    }
+}
+
 /// `interest-future` as a value; [`SessionPolicy`] reads it as a `bool`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InterestFuture {
@@ -10833,7 +11025,7 @@ impl PolicyField for LinkActivation {
 
 /// Whether the build carries the capability of each policy one turns on, in the order of
 /// [`POLICIES`]: a policy it does not carry has no row there.
-const CARRIED: [bool; 29] = [
+const CARRIED: [bool; 30] = [
     cfg!(feature = "carries-multicast-declarations"),
     cfg!(feature = "carries-local-subscriber"),
     cfg!(feature = "carries-local-queryable"),
@@ -10848,6 +11040,7 @@ const CARRIED: [bool; 29] = [
     cfg!(feature = "carries-tx-held-wait"),
     cfg!(feature = "carries-dial-in-flight"),
     cfg!(feature = "carries-dial-address-reader"),
+    cfg!(feature = "carries-handshake-sieve"),
     cfg!(feature = "carries-interest-future"),
     cfg!(feature = "carries-interest-answer"),
     cfg!(feature = "carries-listen-in-background"),
@@ -10951,6 +11144,8 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
     PolicyEntry::of::<DialInFlight>(),
     #[cfg(feature = "carries-dial-address-reader")]
     PolicyEntry::of::<DialAddressReader>(),
+    #[cfg(feature = "carries-handshake-sieve")]
+    PolicyEntry::of::<HandshakeSieve>(),
     #[cfg(feature = "carries-interest-future")]
     PolicyEntry::of::<InterestFuture>(),
     #[cfg(feature = "carries-interest-answer")]
@@ -11065,6 +11260,8 @@ const PROFILE_STANDARD: Profile = Profile {
         Statement::new("dial-in-flight", "off"),
         #[cfg(feature = "carries-dial-address-reader")]
         Statement::new("dial-address-reader", "off"),
+        #[cfg(feature = "carries-handshake-sieve")]
+        Statement::new("handshake-sieve", "off"),
         #[cfg(feature = "carries-interest-future")]
         Statement::new("interest-future", "off"),
         #[cfg(feature = "carries-interest-answer")]
@@ -11185,6 +11382,8 @@ const PROFILE_FIXED_KEYS: Profile = Profile {
         Statement::new("dial-in-flight", "off"),
         #[cfg(feature = "carries-dial-address-reader")]
         Statement::new("dial-address-reader", "off"),
+        #[cfg(feature = "carries-handshake-sieve")]
+        Statement::new("handshake-sieve", "off"),
         #[cfg(feature = "carries-interest-future")]
         Statement::new("interest-future", "off"),
         #[cfg(feature = "carries-interest-answer")]
@@ -11301,6 +11500,8 @@ const PROFILE_EXTENDED: Profile = Profile {
         Statement::new("dial-in-flight", "on"),
         #[cfg(feature = "carries-dial-address-reader")]
         Statement::new("dial-address-reader", "on"),
+        #[cfg(feature = "carries-handshake-sieve")]
+        Statement::new("handshake-sieve", "on"),
         #[cfg(feature = "carries-interest-future")]
         Statement::new("interest-future", "on"),
         #[cfg(feature = "carries-interest-answer")]

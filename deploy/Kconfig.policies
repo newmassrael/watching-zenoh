@@ -2058,6 +2058,40 @@ config WZ_POLICY_DIAL_ADDRESS_READER_ALLOWS_ON
 	  A target with no operating system, or a build where nothing selects a policy after it,
 	  keeps only the default unless this is set here.
 
+config WZ_POLICY_HANDSHAKE_SIEVE
+	bool "handshake-sieve"
+	default y if !WZ_POLICY_RUN_TIME_SELECTION
+	depends on WZ_CAP_HANDSHAKE_SIEVE
+	help
+	  Whether a stream link reads a handshake message longer than its buffer through.
+	  Off, as zenoh-pico's link, such a message ends the link as any unit longer than
+	  the buffer does. On, the message is read in the memory the link holds, the
+	  extensions the session does not run passed over as their bytes arrive, so an
+	  extension of a later release or the authentication of credentials this session
+	  does not hold opens the link, as zenoh's reader passes over every extension it
+	  does not know. A build without the handshake-sieve capability has only off.
+	  Upstream: zenoh-pico reads each handshake message into one buffer of its
+	  unicast batch and refuses a stream length that buffer cannot take
+	  (`vendor/zenoh-pico/src/transport/common/rx.c` @
+	  `return _Z_ERR_TRANSPORT_NO_SPACE;`), so a longer message ends the handshake.
+
+config WZ_POLICY_HANDSHAKE_SIEVE_ALLOWS_OFF
+	bool "handshake-sieve allows off" if WZ_POLICY_HANDSHAKE_SIEVE
+	default y
+	help
+	  Whether `off` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_HANDSHAKE_SIEVE_ALLOWS_ON
+	bool "handshake-sieve allows on" if !WZ_POLICY_HANDSHAKE_SIEVE
+	default y
+	depends on WZ_CAP_HANDSHAKE_SIEVE
+	help
+	  Whether `on` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
 config WZ_POLICY_INTEREST_FUTURE
 	bool "interest-future"
 	default y if !WZ_POLICY_RUN_TIME_SELECTION

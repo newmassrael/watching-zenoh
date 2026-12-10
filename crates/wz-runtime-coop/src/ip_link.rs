@@ -174,6 +174,10 @@ pub(crate) struct WrappedShape<N: CountKind> {
     /// (`SessionLinks::hold_interfaces_to`).
     #[cfg(feature = "link-interfaces")]
     pub(crate) interfaces: wz_session_core::link::InterfaceBounds,
+    /// Whether every stream link reads a handshake message longer than its buffer through
+    /// (`SessionLinks::read_handshakes_through`).
+    #[cfg(feature = "handshake-sieve")]
+    pub(crate) reads_through: bool,
 }
 
 // Not derived: a derive would ask `N: Clone` and `N: Default` of a kind of count.
@@ -213,6 +217,8 @@ impl<N: CountKind> Default for WrappedShape<N> {
             tx_capacity: 0,
             #[cfg(feature = "link-interfaces")]
             interfaces: wz_session_core::link::InterfaceBounds::BUILD,
+            #[cfg(feature = "handshake-sieve")]
+            reads_through: true,
         }
     }
 }
@@ -239,6 +245,8 @@ impl<N: CountKind> WrappedShape<N> {
             tx_capacity: self.tx_capacity,
             #[cfg(feature = "link-interfaces")]
             interfaces: self.interfaces,
+            #[cfg(feature = "handshake-sieve")]
+            reads_through: self.reads_through,
         }
     }
 
@@ -262,6 +270,8 @@ impl<N: CountKind> WrappedShape<N> {
             }
             #[cfg(feature = "link-interfaces")]
             link.hold_interfaces_to(self.interfaces);
+            #[cfg(feature = "handshake-sieve")]
+            link.read_handshakes_through(self.reads_through);
             link
         })?;
         Ok(T::opened(placed))

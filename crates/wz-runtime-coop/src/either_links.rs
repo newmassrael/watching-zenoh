@@ -845,6 +845,19 @@ where
         }
     }
 
+    #[cfg(feature = "handshake-sieve")]
+    fn read_handshakes_through(&mut self, through: bool) {
+        match self {
+            Self::Left(links) => links.read_handshakes_through(through),
+            Self::Right(links) => links.read_handshakes_through(through),
+            #[cfg(feature = "link-settings")]
+            Self::Both(both) => {
+                both.system.read_handshakes_through(through);
+                both.program.read_handshakes_through(through);
+            }
+        }
+    }
+
     #[cfg(feature = "link-interfaces")]
     fn hold_interfaces_to(&mut self, bounds: wz_session_core::link::InterfaceBounds) {
         match self {

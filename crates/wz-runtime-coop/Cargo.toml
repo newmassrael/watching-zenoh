@@ -97,10 +97,11 @@ feature-sets = [
 # wz-runtime-core dep is feature-gated so the no-alloc build stays
 # trait-skeleton-free.
 #
-# The defaults are behaviours of the links (`dial-in-flight` and `dial-address-reader`, below),
-# which pull no dependency, so a build with default features still pulls only the sync primitives.
+# The defaults are behaviours of the links (`dial-in-flight`, `dial-address-reader` and
+# `handshake-sieve`, below), which pull no dependency, so a build with default features still
+# pulls only the sync primitives.
 [features]
-default = ["dial-in-flight", "dial-address-reader"]
+default = ["dial-in-flight", "dial-address-reader", "handshake-sieve"]
 # R311bb — alloc lane now pulls portable-atomic{,-util} so Arc /
 # AtomicBool / AtomicU64 stay available on thumbv6m (Cortex-M0+),
 # closing the M0+ alloc gap that R311av documented. Native-atomic
@@ -420,6 +421,13 @@ interest-answer = ["dep:wz-session-core", "wz-session-core/interest-future"]
 # role, the cooperative engine's own build), and left out by the zenoh-pico preset's peer, whose
 # acceptor holds each accept and draws nothing for it.
 accept-cookie = ["dep:wz-session-core", "wz-session-core/accept-cookie"]
+# A handshake message longer than a stream link's buffer read through, the extensions the session
+# does not run passed over as their bytes arrive (`wz_session_core::handshake_sieve`), as zenoh's
+# reader passes over every extension it does not know. A behaviour of the links, on by default and
+# named by the pico ABI's capability of the same name, which the zenoh-pico preset leaves off:
+# without it such a message ends the link as any unit past the buffer does, as zenoh-pico refuses a
+# length its batch cannot take, and the link links none of the sieve's bodies.
+handshake-sieve = []
 # No `session-close-ingress` here: the lifecycle verbs compile only beside a
 # secure channel (decision D2 of docs/session-lifecycle-intent.md), and this
 # runtime cannot promise one, so a feature naming the verbs here would name a

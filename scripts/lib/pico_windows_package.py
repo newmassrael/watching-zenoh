@@ -581,7 +581,7 @@ RELEASE_BEHAVIOURS = (
     "accept-cookie", "accept-pending-close", "advanced-node-clock",
     "advanced-source-retention", "advanced-time-grammar", "concurrent-reads",
     "dial-address-reader", "dial-in-flight", "ext-body-rules", "handshake-regions",
-    "interest-answer", "interest-future", "interface-list-no-heap", "link-admission",
+    "handshake-sieve", "interest-answer", "interest-future", "interface-list-no-heap", "link-admission",
     "listen-in-background", "multicast-send-hold", "outbound-key-canon", "query-replies-with-final", "reassembly-router",
     "scout-group-socket", "scout-rx-verdicts", "scouting-ext-read-past", "tx-fragment-credit",
     "tx-held-wait",

@@ -192,6 +192,7 @@ default = [
     "query-replies-with-final",
     "multicast-send-hold",
     "accept-cookie",
+    "handshake-sieve",
     "face-send-places",
     "concurrent-reads",
     "reassembly-router",
@@ -776,6 +777,16 @@ multicast-send-hold = [
 # configured cookie (empty), nothing is drawn for a cookie or its key, and the library links no
 # cookie codec. It changes nothing in a build that does not listen.
 accept-cookie = ["wz-session-core/accept-cookie", "wz-runtime-coop/accept-cookie"]
+# `handshake-sieve`: a handshake message longer than a stream link's buffer read through, the
+# extensions the session does not run passed over as they arrive (`wz-runtime-coop`'s feature of
+# the same name), as zenoh's reader passes over every extension it does not know. On in this
+# crate's own build and named by the pico ABI's capability of the same name, which the zenoh-pico
+# preset leaves off: without it such a message ends the link, as zenoh-pico refuses a handshake
+# message longer than its batch, and the library links none of the sieve's bodies.
+handshake-sieve = [
+    "wz-runtime-coop/handshake-sieve",
+    "wz-session-core/carries-handshake-sieve",
+]
 # `face-send-places`: each face its own send place, in a build whose read takes faces past the
 # dial role's (`listen`, `group`): an operation holds the place of every face before the session's
 # lock and sends to each through the wire its hold holds (`Session::live_on_link`), and a

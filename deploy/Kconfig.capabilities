@@ -1116,6 +1116,13 @@ config WZ_CAP_ACCEPT_COOKIE
 	  The stateless acceptor, upstream zenoh's: the InitAck carries what the handshake negotiated, sealed (HMAC-SHA256) under a key drawn for each attempt and bound to it by a nonce, the acceptor holds nothing of the accept until the OpenSyn, and only an OpenSyn that echoes that cookie is admitted. Off, each accept is held by its link's session until the OpenSyn, as under handshake-cookie = fixed whatever that policy states, and the InitAck carries the session's configured cookie, empty unless one is stated, as zenoh-pico's acceptor answers with an empty cookie; nothing is drawn for it and no cookie codec is linked.
 	  Exported by: pico.
 
+config WZ_CAP_HANDSHAKE_SIEVE
+	bool "handshake-sieve"
+	default n
+	help
+	  A handshake message longer than a stream link's buffer is read through in the memory the link holds, the extensions the session does not run passed over as their bytes arrive, so an extension of a later release or the authentication of credentials this session does not hold opens the link, as zenoh's reader passes over every extension it does not know (wz-own). Off, such a message ends the link as any unit longer than its buffer does, as zenoh-pico reads each handshake message into one buffer of its batch and refuses a longer one, and the library links none of the sieve's bodies.
+	  Exported by: pico, c.
+
 config WZ_CAP_INTERFACE_LIST_NO_HEAP
 	bool "interface-list-no-heap"
 	default n

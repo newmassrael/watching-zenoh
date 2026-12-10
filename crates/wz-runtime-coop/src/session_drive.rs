@@ -2158,6 +2158,19 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
         let _ = in_flight;
     }
 
+    /// Whether every stream link the stack makes from now on, dialled or taken off a port, reads a
+    /// handshake message longer than its buffer through, the extensions its session does not run
+    /// passed over ([`StreamFlow::read_handshakes_through`]), or ends on it as zenoh-pico's link
+    /// does: the `handshake-sieve` policy of the session the links serve, told before the session
+    /// dials or listens. A stack told nothing reads them through. The default ignores it, as a
+    /// stack whose links read no stream does.
+    ///
+    /// [`StreamFlow::read_handshakes_through`]: crate::stream_link::StreamFlow::read_handshakes_through
+    #[cfg(feature = "handshake-sieve")]
+    fn read_handshakes_through(&mut self, through: bool) {
+        let _ = through;
+    }
+
     /// The most every link the stack makes from now on keeps of the interfaces its stack names:
     /// `bounds`, what the process's runtime lends, at most the build's, told before the session
     /// dials. A link whose set is past them tells none, as one past the build's does. A stack

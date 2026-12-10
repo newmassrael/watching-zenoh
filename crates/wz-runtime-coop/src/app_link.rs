@@ -1773,11 +1773,19 @@ pub type AppSockets = OneOf<AppStreamSocket, AppDatagramSocket>;
 #[derive(Debug, Clone, Copy)]
 struct LinkMaking {
     owner_waits: bool,
+    /// Whether each stream link reads a handshake message longer than its buffer through
+    /// (`SessionLinks::read_handshakes_through`).
+    #[cfg(feature = "handshake-sieve")]
+    reads_through: bool,
 }
 
 impl LinkMaking {
-    /// Links waited on in their loop.
-    const DEFAULT: Self = Self { owner_waits: false };
+    /// Links waited on in their loop, each stream link reading a long handshake through.
+    const DEFAULT: Self = Self {
+        owner_waits: false,
+        #[cfg(feature = "handshake-sieve")]
+        reads_through: true,
+    };
 
     /// A stream link as the links open it, set where it lies.
     fn stream<P: PlacedSockets, C: CellFlag>(
@@ -1787,6 +1795,8 @@ impl LinkMaking {
         if self.owner_waits {
             link.wait_by_owner();
         }
+        #[cfg(feature = "handshake-sieve")]
+        link.read_handshakes_through(self.reads_through);
         link
     }
 
@@ -1972,6 +1982,13 @@ where
 
     fn waits(&self) -> AppWaits {
         self.waits.clone()
+    }
+
+    // Every stream link these links open from now on, and every one a listener opened after this
+    // takes, carries it (`LinkMaking`).
+    #[cfg(feature = "handshake-sieve")]
+    fn read_handshakes_through(&mut self, through: bool) {
+        self.making.reads_through = through;
     }
 
     fn open_acceptor(&self, _port: u16) -> Result<OpenedLink<Self::Pump, N>, LinkOpenError> {

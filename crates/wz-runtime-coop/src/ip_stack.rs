@@ -397,6 +397,8 @@ impl<N: CountKind> LinkShape<N> {
                 cells: Default::default(),
                 #[cfg(feature = "link-interfaces")]
                 interfaces: self.place.interfaces,
+                #[cfg(feature = "handshake-sieve")]
+                reads_through: self.place.reads_through,
             },
             #[cfg(feature = "dial-in-flight")]
             dials_in_flight: self.dials_in_flight,
@@ -419,6 +421,10 @@ struct LinkPlace<N: CountKind> {
     /// ([`SessionLinks::hold_interfaces_to`]).
     #[cfg(feature = "link-interfaces")]
     interfaces: wz_session_core::link::InterfaceBounds,
+    /// Whether every stream link reads a handshake message longer than its buffer through
+    /// ([`SessionLinks::read_handshakes_through`]).
+    #[cfg(feature = "handshake-sieve")]
+    reads_through: bool,
 }
 
 // Not derived, as `LinkShape`'s are not.
@@ -440,6 +446,8 @@ impl<N: CountKind> Default for LinkPlace<N> {
             cells: Default::default(),
             #[cfg(feature = "link-interfaces")]
             interfaces: wz_session_core::link::InterfaceBounds::BUILD,
+            #[cfg(feature = "handshake-sieve")]
+            reads_through: true,
         }
     }
 }
@@ -470,6 +478,8 @@ impl<N: CountKind> LinkPlace<N> {
                 }
                 #[cfg(feature = "link-interfaces")]
                 flow.hold_interfaces_to(self.interfaces);
+                #[cfg(feature = "handshake-sieve")]
+                flow.read_handshakes_through(self.reads_through);
                 flow
             })
         })
@@ -991,6 +1001,14 @@ where
     #[cfg(feature = "dial-in-flight")]
     fn dial_in_flight(&mut self, in_flight: bool) {
         self.shape.dials_in_flight = in_flight;
+    }
+
+    /// Every stream link these links make from now on, dialled or taken off a port that is
+    /// listened on after this, reads a handshake message longer than its buffer through, or ends
+    /// on it, as `through` says.
+    #[cfg(feature = "handshake-sieve")]
+    fn read_handshakes_through(&mut self, through: bool) {
+        self.shape.place.reads_through = through;
     }
 
     /// Every link these links make from now on, dialled or taken off a port, keeps no more of

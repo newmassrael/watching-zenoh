@@ -14545,6 +14545,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // `dial-address-reader` policy, and hands the resolver every host otherwise.
         #[cfg(feature = "dial-address-reader")]
         links.read_dial_addresses(policy.dial_address_reader());
+        // A stream link reads a handshake message longer than its buffer through only under the
+        // session's `handshake-sieve` policy, and ends on it otherwise; told before the session
+        // dials or listens.
+        #[cfg(feature = "handshake-sieve")]
+        links.read_handshakes_through(policy.handshake_sieve());
         // SAFETY: the place reserved above, the arena's or the allocation of its own, was lent for
         // the rooms alone, aligned for them and valid for writes of them, where they stay.
         let rooms = unsafe {

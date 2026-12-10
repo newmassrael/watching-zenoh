@@ -385,6 +385,13 @@ where
         self.links.dial_in_flight(in_flight);
     }
 
+    // The stack's own stream links and those of the links it wraps are told alike.
+    #[cfg(feature = "handshake-sieve")]
+    fn read_handshakes_through(&mut self, through: bool) {
+        self.shape.reads_through = through;
+        self.links.read_handshakes_through(through);
+    }
+
     // The family's own links and the IP links it wraps are held alike.
     #[cfg(feature = "link-interfaces")]
     fn hold_interfaces_to(&mut self, bounds: wz_session_core::link::InterfaceBounds) {

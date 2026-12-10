@@ -1109,6 +1109,18 @@ link-admission = [
 # session's configured cookie, empty, as zenoh-pico's does; nothing is drawn for a cookie or its
 # key, and the library links no cookie codec and no MAC.
 accept-cookie = ["peer", "wz-capi-coop?/accept-cookie"]
+# `handshake-sieve`: a handshake message longer than a stream link's buffer read through, the
+# extensions the session does not run passed over as their bytes arrive (`wz-capi-coop`'s feature
+# of the same name), as zenoh's reader passes over every extension it does not know, so an
+# extension of a later release or the authentication of credentials this session does not hold
+# opens the link. Off, as zenoh-pico reads each handshake message into one buffer of its batch and
+# refuses a longer one (`vendor/zenoh-pico/src/transport/common/rx.c` @
+# `return _Z_ERR_TRANSPORT_NO_SPACE;`), such a message ends the link, and the library links none
+# of the sieve's bodies.
+handshake-sieve = [
+    "wz-capi-coop?/handshake-sieve",
+    "wz-session-core/carries-handshake-sieve",
+]
 # `interface-list-no-heap`: on Linux the host's interface list read from the kernel's routing socket
 # into a buffer of the walk's own (`wz-runtime-posix`'s feature of the same name), so a link made
 # after a session opens takes nothing from any heap. Off, as zenoh-pico's link, the walk reads
@@ -1526,6 +1538,7 @@ pinning-lock = [
     "interest-future",
     "link-admission",
     "accept-cookie",
+    "handshake-sieve",
     "interface-list-no-heap",
     "transport-qos",
     "face-send-places",

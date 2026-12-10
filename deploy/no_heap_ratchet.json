@@ -725,6 +725,11 @@
         "behaviours-link-redial"
       ]
     },
+    "handshake-sieve": {
+      "families": [
+        "behaviours-link-redial"
+      ]
+    },
     "instance-key": {
       "families": [
         "instance-key"

@@ -131,6 +131,9 @@ impl HandshakeSieve {
     /// passed over are taken out of `unit` where they lie; the answer is how many stay at its
     /// front. While the unit is not whole, those leave one byte of the room free, so the stream
     /// can be read on for what is passed over.
+    // Out of line, so a library's symbols name the sieve wherever it is linked
+    // (`scripts/lib/capability_cost_gate.py`, `HANDSHAKE_SIEVE`).
+    #[inline(never)]
     pub fn take(&mut self, unit: &mut [u8], kept: usize) -> Result<usize, SieveRefused> {
         let arrived = unit.len().saturating_sub(kept);
         self.unread = self

@@ -141,6 +141,9 @@ default = [
     # One transport to a node, a second link to a node the session holds refused in its
     # handshake, as zenoh-c's session holds one (`deploy/wz-config.toml`, `link-admission`).
     "link-admission",
+    # A handshake message longer than a link's buffer read through, as zenoh-c's links read it
+    # (`deploy/wz-config.toml`, `handshake-sieve`).
+    "handshake-sieve",
     # Each link's auth identifier and priorities, which zenoh-c's link doors answer
     # (`deploy/wz-config.toml`, `link-accessors`).
     "link-accessors",
@@ -367,6 +370,16 @@ link-admission = [
     "peer",
     "wz-capi-coop?/link-admission",
     "wz-session-core/carries-link-admission",
+]
+# A handshake message longer than a stream link's buffer read through, the extensions the session
+# does not run passed over as their bytes arrive (`wz-capi-coop`'s `handshake-sieve`), as zenoh's
+# reader passes over every extension it does not know. The session's `handshake-sieve` policy turns
+# it on, and the zenoh-c original's own value is on (`deploy/wz-config.toml`). Off, such a message
+# ends the link. The tokio engine reads its handshakes into buffers of its own whatever is named, so
+# it forwards nothing to it.
+handshake-sieve = [
+    "wz-capi-coop?/handshake-sieve",
+    "wz-session-core/carries-handshake-sieve",
 ]
 # The answering end of a peer's Interest on a unicast face, the session's declarations it reaches
 # and its `DeclareFinal`, and the row a peer's subscriber Interest keeps, through which a later

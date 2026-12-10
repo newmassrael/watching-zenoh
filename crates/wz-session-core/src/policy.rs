@@ -602,6 +602,7 @@ mod tests {
         carried!(TxHeldWait, "carries-tx-held-wait");
         carried!(DialInFlight, "carries-dial-in-flight");
         carried!(DialAddressReader, "carries-dial-address-reader");
+        carried!(HandshakeSieve, "carries-handshake-sieve");
         carried!(ListenInBackground, "carries-listen-in-background");
         carried!(AcceptPendingClose, "carries-accept-pending-close");
         carried!(ConcurrentReads, "carries-concurrent-reads");
