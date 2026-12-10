@@ -12,7 +12,8 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
 use wz_session_core::bounded::{
-    heap_copy, insert_heap_row, push_heap_bytes, push_heap_text, CapacityFull, TextBacking,
+    heap_copy, insert_heap_row, push_heap_bytes, push_heap_text, BoundedVec, CapacityFull, Heap,
+    TextBacking,
 };
 use wz_session_core::encoding_hint::try_parts_to_bytes;
 use wz_session_core::json5::{parse, Json5Value};
@@ -283,4 +284,27 @@ fn a_grown_row_the_heap_has_no_room_for_is_not_added() {
         Some(1)
     );
     assert_eq!(GrownRows::rows(&rows), &[7, 9]);
+}
+
+/// A table of the heap policy met by a full heap refuses the row, the slice and the room to make,
+/// and holds what it held; with room each is taken. Turned red by the heap's sequence growing with
+/// `Vec::push` or `Vec::extend_from_slice`, which end the process on the refusal, or by a push
+/// that answers `Ok` without the row.
+#[test]
+fn a_heap_table_refuses_a_row_the_heap_has_no_room_for() {
+    // Empty, so it holds no room and every row asks the heap.
+    let mut rows: BoundedVec<u8, 4, Heap> = BoundedVec::default();
+    assert!(matches!(refused(|| rows.push(2)), Err(CapacityFull(2))));
+    assert!(refused(|| rows.extend_from_slice(&[2, 3])).is_err());
+    let mut made = false;
+    assert!(!refused(|| rows.push_with(|| {
+        made = true;
+        2
+    })));
+    assert!(!made, "a row with no room is not made");
+    assert!(rows.is_empty());
+    assert!(rows.push(1).is_ok());
+    assert!(rows.extend_from_slice(&[2, 3]).is_ok());
+    assert!(rows.push_with(|| 4));
+    assert_eq!(&rows[..], &[1, 2, 3, 4]);
 }
