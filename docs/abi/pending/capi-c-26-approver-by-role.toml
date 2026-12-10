@@ -1,0 +1,51 @@
+summary = '''
+Two codes of wz-capi-c, outside zenoh-c's `Z_E*` range as its other own codes are:
+`WZ_CAPI_C_E_NOT_OPEN` (-103), a door of the event log called before the process's instruments
+were opened, and `WZ_CAPI_C_E_RELEASED` (-104), one called after they were let go.
+
+In a build with `clock-source` the registry of the clocks a program registers is the process's
+instruments', which the program's first config opens over pages of the system, its places as many
+as `CLOCK_SOURCES` of the runtime limits says; before, it was a registry of the build's size the
+library held from its start. `wz_capi_c_clock_source_register`,
+`wz_capi_c_clock_source_unregister` and `wz_capi_c_clock_report` called before the first config
+answer `WZ_CAPI_C_E_NOT_OPEN`, and, in a process that links the pico ABI too, after its
+`zext_object_pool_release` let them go, the clocks registered with them, and before a next config
+opened them again, `WZ_CAPI_C_E_RELEASED`, nothing registered, removed or reported. A release
+waits for a read of a registered clock under way, so a read makes and drops none of the library's
+objects. The two ABIs of one process share the one registry.
+A change of meaning, approved by the owner's delegate, 2026-12-08: The registry is the process's, which no door names by a handle: one owner holds it beside the
+event log, opened once by the first object of either ABI and allocating nothing after it, so a
+door that finds no registry says which of the two states it found rather than register where no
+place is.
+
+In a build with `event-ring` the event log is the process's instruments', which the program's
+first config opens over pages of the system, of as many slots as `EVENT_RING_SLOTS` of the
+runtime limits says; before, it was a ring of the build's size the library held from its start.
+`wz_capi_c_event_emit`, `wz_capi_c_event_read` and `wz_capi_c_event_release` called before the
+first config answer `WZ_CAPI_C_E_NOT_OPEN`, and, in a process that links the pico ABI too, after
+its `zext_object_pool_release` let them go and before a next config opened them again,
+`WZ_CAPI_C_E_RELEASED`, nothing written or read; `wz_capi_c_event_dropped` answers 0 then. The
+two ABIs of one process share the one log: the second to open it uses it as it is.
+A change of meaning, approved by the owner's delegate, 2026-12-08: The log is the process's, which no door names by a handle: it is opened once by the first object
+of either ABI and allocates nothing after it, so a door that finds no log says which of the two
+states it found rather than write where no log is.
+
+The resource snapshot's record states its histogram's bucket count in its header (byte 4) and its
+size (bytes 2 and 3), as it did; what changes is that the count is the record's own and a reader
+reads it from there: a record carries at most the build's `SNAPSHOT_HISTOGRAM_BUCKETS`, and fewer
+where the runtime limits of the node that took it stated fewer. `wz_capi_c_snapshot_size` is the
+most bytes `wz_capi_c_snapshot_read` writes, and `length` the size the record's header states.
+The bytes of the layout and its version (1) do not change; a reader that takes the build's count
+for the record's refuses a record of fewer buckets, and misreads none.
+A change of meaning, approved by the owner's delegate, 2026-12-09: A record whose reader must know its bucket count before reading it ties every reader to one
+build's value; the count is already in the header, so the record describes itself.
+'''
+change = "correction"
+family = "capi-c"
+corrects = 26
+reason = '''
+The approval line named the workflow that relayed the decision, or a role in words of the
+repository's own, where a reader is told who approved a change by role: the owner, or the owner's
+delegate for a decision made under the owner's delegation.
+'''
+approved_by = "the owner's delegate, 2026-12-10"

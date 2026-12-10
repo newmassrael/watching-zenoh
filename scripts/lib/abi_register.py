@@ -23,6 +23,10 @@ every file that states a number is generated from the register.
                                  reads no compiler
     abi_register.py --landed S   refuse a commit (S '<rev>:') that holds a pending record: main
                                  never does, because the landing filed them (pre-push gate 1b)
+    abi_register.py --shown [S]  print, as JSON by family, what each revision says to a reader
+                                 (shown_summary: its last correction's words, else its own), of
+                                 the checkout or of the index or a commit (S as for --check): the
+                                 one reading a text outside this repository takes them by
     abi_register.py --selftest   every rule on fixture trees, and two landings on a temporary
                                  git repository
 
@@ -172,7 +176,10 @@ For each family:
 6. against the merge base with origin/main, the register only grows (growth_findings): no row
    the base holds changes, but for the retired mark of a new revision, new revisions and rows
    follow the base's last ones, and the released majors start with the base's; each revision and
-   correction row the base does not hold names its approvers by role (section Approvers).
+   correction row the base does not hold names its approvers by role (section Approvers);
+6a. what each revision says to a reader, with the tree's pending corrections filed, names its
+   approvers by role: a filed revision that does not is corrected, so no reader is told a name
+   (section Approvers).
 
    The merge base's corrections are the first rows of the register's, as its revisions are;
    What a revision says reaches no package: a manual carries no revision history (owner,
@@ -972,8 +979,24 @@ def check(read, names: list[str], tokens: dict[str, list[str]], bases: dict[str,
                                             register, family)
             except Refusal as err:
                 findings.append(str(err))
+        findings += told_findings(register, mine, family)
         findings += text_findings(read, family)
     return findings
+
+
+def told_findings(register: dict, records: list[dict], family: Family) -> list[str]:
+    """Each approval line out of section Approvers in what a revision of 'family' says to a reader,
+    'register' with the corrections among 'records' filed (check 6a)."""
+    told = assign(register, [record for record in records if record["change"] == CORRECTION], family)
+    return [f"{family.register}: revision {row['revision']} tells a reader {why}: a correction names "
+            "its approver by role"
+            for row in told["revisions"] for why in approval_line_findings(shown_summary(told, row["revision"]))]
+
+
+def shown_revisions(register: dict) -> list[dict]:
+    """Each revision of 'register' as a reader is told it (--shown)."""
+    return [{"revision": row["revision"], "major": row["major"],
+             "summary": shown_summary(register, row["revision"])} for row in register["revisions"]]
 
 
 def text_findings(read, family: Family) -> list[str]:
@@ -1659,6 +1682,21 @@ def correction_arms(arm, base: dict, text: str) -> None:
         except Refusal as err:
             ok, detail = needle in str(err), str(err)
         arm(f"correction: a record {name} is refused", ok, detail)
+    told_bad = dict(base, revisions=[dict(base["revisions"][0],
+                                          summary="First.\nA break, approved by the coordinator (main session): why\n"),
+                                     base["revisions"][1]])
+    found = told_findings(told_bad, [], PICO)
+    arm("told: a filed revision whose words name the workflow as approver is a finding",
+        len(found) == 1 and "revision 1 tells a reader approved by 'the coordinator (main session)'" in found[0], found)
+    corrected = read_record(fix().replace("What it does.",
+                                          "First.\nA break, approved by the owner's delegate, 2026-12-09: why"), "fix",
+        {PICO.name: {"family": PICO, "register": told_bad, "catalog": catalog}})
+    found = told_findings(told_bad, [corrected], PICO)
+    arm("told: a pending correction that names the approver by role clears it", found == [], found)
+    shown = shown_revisions(assign(told_bad, [corrected]))
+    arm("shown: a reader outside the repository is told the correction's words",
+        shown[0]["summary"] == "First.\nA break, approved by the owner's delegate, 2026-12-09: why\n"
+        and shown[1]["summary"] == base["revisions"][1]["summary"] and shown[0]["major"] == 1, shown)
     restating = read_record(fix(baseline_reason="\nfix: A break, approved by the owner's delegate, 2026-12-09: why\n"),
                             "fix", trees)
     arm("correction: a baseline reason by role is read, its blank lines trimmed",
@@ -2139,6 +2177,16 @@ def main(argv: list[str]) -> int:
             print(f"abi_register: PASS {family.name} revision {last['revision']}, major {last['major']}, "
                   f"{len(register['rows'])} {family.rows} row(s), "
                   f"{sum(r['family'] == family.name for r in records)} pending record(s)")
+        return 0
+    if argv[:1] == ["--shown"] and len(argv) <= 2 and (len(argv) == 1 or argv[1].endswith(":")):
+        read = read_fs(ROOT) if len(argv) == 1 else read_git(argv[1])
+        try:
+            shown = {family.name: shown_revisions(read_register(text, family))
+                     for family in FAMILIES if (text := read(family.register)) is not None}
+        except Refusal as err:
+            print(f"abi_register: FAIL {err}", file=sys.stderr)
+            return 1
+        print(json.dumps(shown, indent=1, ensure_ascii=False))
         return 0
     if len(argv) == 2 and argv[0] == "--landed" and argv[1].endswith(":") and argv[1] != ":":
         try:
