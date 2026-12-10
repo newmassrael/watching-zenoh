@@ -242,7 +242,7 @@ class Sheriffed(NamedTuple):
 
 def sheriff(text: str | None, order: list[str], seen: dict[str, list[Seen]], claims: dict[str, list[str]],
             today: dt.date, quarantined: Callable[[str, str], bool], lane_ids: set[str],
-            job_ids: dict[str, list[str]] | None, line_of: Callable[[Seen], str]) -> Sheriffed:
+            job_ids: dict[str, list[str]] | None, evidence_of: Callable[[Seen], dict]) -> Sheriffed:
     """The file after the sheriff's reading (module docstring); ValueError when `text` does not read."""
     rows, problems = red_lanes.load(text)
     if problems:
@@ -277,10 +277,12 @@ def sheriff(text: str | None, order: list[str], seen: dict[str, list[Seen]], cla
             skipped.append(f"{unit}: red at {fail.commit[:12]}, held by deploy/quarantine.json")
             continue
         first = min((s for s in group if s.verdict == FAIL), key=lambda s: (s.when, s.run))
-        evidence = {"run": first.run, "job": first.job, "unit": first.hosted}
-        line = line_of(first)
-        if line:
-            evidence["line"] = line[:LINE_MAX]
+        evidence: dict = {"run": first.run, "job": first.job, "unit": first.hosted}
+        more = evidence_of(first)
+        if more.get("line"):
+            evidence["line"] = str(more["line"])[:LINE_MAX]
+        if more.get("tests"):
+            evidence["tests"] = list(more["tests"])[:red_lanes.TESTS_MAX]
         row = {"lane": unit, "digest": digest, "tip": tip, "culprit": None,
                "since": (first.when[:10] if re.match(r"^\d{4}-\d{2}-\d{2}", first.when) else today.isoformat()),
                "source": "hosted", "evidence": evidence}
@@ -315,6 +317,9 @@ def row_line(row: dict, got: Life) -> str:
     parts = [f"{row.get('lane')}@{str(row.get('tip'))[:12]}", got.state, f"owner {row.get('owner') or '-'}"]
     if seen:
         parts.append(f"run {seen.get('run')} / {seen.get('job')}" + (f' "{seen["line"]}"' if seen.get("line") else ""))
+    if seen.get("tests"):
+        parts.append(f"failed: {', '.join(seen['tests'][:3])}" + (f" and {len(seen['tests']) - 3} more"
+                                                                  if len(seen["tests"]) > 3 else ""))
     if got.claim:
         parts.append(f"repay landed at {got.claim[:12]}")
     parts.append(got.why)
@@ -526,6 +531,21 @@ def read_runs(root: Path, repo: str, since: dt.date, order: list[str]) -> tuple[
     return seen, unread
 
 
+def failed_tests(log: str, layer: str) -> list[str]:
+    """The tests a job's log says the legs of `layer` failed (`test_legs.FAILED` rows), first seen
+    first, each name as the leg wrote it: the test case is `<unit> :: <name>` (red-lifecycle.md 10)."""
+    row = re.compile(re.escape(red_lanes.test_legs.FAILED) + r": (\S+) (.*\S)\s*$")
+    out: list[str] = []
+    for line in log.splitlines():
+        m = row.search(line)
+        if not m or m.group(1) != layer:
+            continue
+        _label, sep, name = m.group(2).rpartition(red_lanes.test_legs.SEP)
+        if sep and re.fullmatch(red_lanes.TEST_NAME, name) and name not in out:
+            out.append(name)
+    return out
+
+
 def first_failure(annotations: list[dict]) -> str:
     """The first failure annotation's title and the first line of its message."""
     for a in annotations:
@@ -535,20 +555,30 @@ def first_failure(annotations: list[dict]) -> str:
     return ""
 
 
-def annotation_line(repo: str) -> Callable[[Seen], str]:
-    """The first error annotation of an observation's failed job, its first line; "" when none."""
+def job_evidence(repo: str) -> Callable[[Seen], dict]:
+    """What an observation's failed job says of its red: `line`, its first error annotation's
+    first line, and for a lane step `tests`, the tests its log says the lane's legs failed. What
+    cannot be read is left out, never invented."""
     import commit_verdict
 
-    def line(s: Seen) -> str:
+    def evidence(s: Seen) -> dict:
+        out: dict = {}
         if s.job_id is None:
-            return ""
+            return out
         try:
             got = json.loads(commit_verdict.gh_fetch(f"repos/{repo}/check-runs/{s.job_id}/annotations?per_page=50"))
+            out["line"] = first_failure(got if isinstance(got, list) else [])
         except (commit_verdict.Unreadable, ValueError):
-            return ""
-        return first_failure(got if isinstance(got, list) else [])
+            pass
+        if not s.unit.startswith(f"{red_lanes.JOB}:"):
+            try:
+                log = commit_verdict.gh_fetch(f"repos/{repo}/actions/jobs/{s.job_id}/logs")
+                out["tests"] = failed_tests(log.decode("utf-8", "replace"), red_lanes.lane_of(s.unit))
+            except commit_verdict.Unreadable:
+                pass
+        return out
 
-    return line
+    return evidence
 
 
 def quarantine_reader(root: Path, today: dt.date) -> Callable[[str, str], bool]:
@@ -618,7 +648,7 @@ def cmd_sheriff(root: Path, repo: str | None, days: int, apply: bool, today: dt.
             raise Unread("; ".join(unread[:3]) + (f" and {len(unread) - 3} more" if len(unread) > 3 else ""))
         lane_ids = set(lane_decl.ids((root / lane_decl.DECL_PATH).read_text(encoding="utf-8")))
         return sheriff(text, order, seen, claims, today, quarantine_reader(root, today), lane_ids,
-                       red_lanes.hosted_jobs(root), annotation_line(named))
+                       red_lanes.hosted_jobs(root), job_evidence(named))
 
     got, said = sheriffed(text, read, today)
     for line in said:
@@ -808,7 +838,7 @@ def selftest() -> int:
             "G1": [s(c[1], FAIL, unit="G1"), s(c[2], PASS, new_d, unit="G1")]}
     got = sheriff(text, order, seen, {"Z8": [c[3]]}, dt.date(2026, 12, 10),
                   lambda unit, _d: unit == "job:w", lanes, {"w": ["ci.yml"]},
-                  lambda o: f"[A4-3] run {o.run}")
+                  lambda o: {"line": f"[A4-3] run {o.run}", "tests": ["wz-x|src/lib.rs|a::two"]})
     rows, _ = red_lanes.load(got.text)
     by = {r["lane"]: r for r in rows}
     # Red when a verified hosted row stays, a fleet row is touched, or an owner is lost.
@@ -821,7 +851,8 @@ def selftest() -> int:
            "the first red's evidence",
            n1.get("tip") == c[2] and n1.get("digest") == new_d and n1.get("since") == "2026-12-10"
            and n1.get("source") == "hosted" and n1.get("culprit") is None
-           and n1.get("evidence") == {"run": 7, "job": "test", "unit": "test/N1", "line": "[A4-3] run 7"}, n1)
+           and n1.get("evidence") == {"run": 7, "job": "test", "unit": "test/N1", "line": "[A4-3] run 7",
+                                      "tests": ["wz-x|src/lib.rs|a::two"]}, n1)
     expect("no row for a quarantined unit, a unit with no fingerprint read, or one green now",
            "job:w" not in by and "P1" not in by and "G1" not in by
            and any("quarantine" in x for x in got.skipped) and any("no fingerprint" in x for x in got.skipped),
@@ -830,7 +861,7 @@ def selftest() -> int:
            red_lanes.sheriff_of(got.text) is None and red_lanes.check(json.loads(got.text), lanes) == [],
            red_lanes.check(json.loads(got.text), lanes))
     again = sheriff(got.text, order, seen, {"Z8": [c[3]]}, dt.date(2026, 12, 10), lambda *_: False, lanes,
-                    {"w": ["ci.yml"]}, lambda o: "")
+                    {"w": ["ci.yml"]}, lambda o: {})
     expect("a second reading of the same runs opens nothing it opened", "N1" not in [r["lane"] for r in again.opened],
            again.opened)
     states = [(r, life(r, order, seen.get(r["lane"], []), {"Z8": [c[3]]}.get(r["lane"], []))) for r in rows]
@@ -845,6 +876,15 @@ def selftest() -> int:
         expect("an owner of a unit with no row is refused", False)
     except ValueError:
         expect("an owner of a unit with no row is refused", True)
+    log = ("2026-12-10T01:00:00.1Z   L3 FAIL: a|src/lib.rs: failed: m::x\n"
+           "2026-12-10T01:00:00.2Z test-sets failed: N1 L3 :: wz-x|src/lib.rs|m::x\n"
+           "2026-12-10T01:00:00.3Z test-sets failed: N1 doc leg :: leaf|doc|src/lib.rs - f (line 3)\n"
+           "2026-12-10T01:00:00.4Z test-sets failed: Q1 L9 :: other|src/lib.rs|y\n"
+           "2026-12-10T01:00:00.5Z test-sets failed: N1 L3 :: wz-x|src/lib.rs|m::x\n")
+    # Red when a test of another layer, or a malformed or repeated row, is read as this lane's.
+    expect("a lane's failed tests are read from its legs' rows in a job log, once each",
+           failed_tests(log, "N1") == ["wz-x|src/lib.rs|m::x", "leaf|doc|src/lib.rs - f (line 3)"]
+           and failed_tests(log, "Z8") == [], failed_tests(log, "N1"))
     expect("the first failure annotation is read as its title and first line",
            first_failure([{"annotation_level": "warning", "message": "w"},
                           {"annotation_level": "failure", "title": "Layer A4", "message": "[A4-3] x\nmore"}])

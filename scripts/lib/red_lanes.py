@@ -45,7 +45,8 @@ each closing and reopening.
           "owner":   "..."            optional: who repays it (a lane, a session)
           "source":  "hosted"         optional: "hosted" or "postsubmit", who judged it red
           "evidence": {               optional: where it was seen red first
-            "run": 123, "job": "...", "unit": "<hosted unit id>", "line": "<first failing line>"
+            "run": 123, "job": "...", "unit": "<hosted unit id>", "line": "<first failing line>",
+            "tests": ["<package>|<target>|<test path>", ...]   the tests its leg failed (test_legs FAILED)
           }
         }
       ],
@@ -131,7 +132,9 @@ ABOUT = ("The units the postsubmit tier confirmed red on main, each closing the 
 REQUIRED = ("lane", "digest", "tip", "culprit", "since")
 OPTIONAL = ("note", "owner", "source", "evidence")
 SOURCES = ("hosted", "postsubmit")
-EVIDENCE = {"run": int, "job": str, "unit": str, "line": str}
+EVIDENCE = {"run": int, "job": str, "unit": str, "line": str, "tests": list}
+#: The most failed tests a row's evidence names.
+TESTS_MAX = 20
 #: The prefix of a hosted job unit's id: a job that runs no lane step (lane_verdicts.py, "Units").
 JOB = "job"
 #: A test case: `<unit> :: <name>`, the unit that runs it (a lane, or a part of one) and the test's
@@ -141,8 +144,9 @@ JOB = "job"
 #: docs/design/red-lifecycle.md 10). A unit name has no space (`runci_plan.UNIT_NAME`), so an id is
 #: a test case when it holds the separator. The name is taken as a leg wrote it, never built here.
 #: Only a test case's row closes the queue (MOVES).
+TEST_NAME = r"[^|\s]+\|[^|\s]+\|\S(?:.*\S)?"
 TEST_CASE = re.compile(r"^(?P<unit>[A-Za-z0-9_.-]+(?::[A-Za-z0-9_.-]+)?)" + re.escape(test_legs.SEP)
-                       + r"(?P<name>[^|\s]+\|[^|\s]+\|\S(?:.*\S)?)$")
+                       + r"(?P<name>" + TEST_NAME + r")$")
 
 EXIT_OK, EXIT_FAIL, EXIT_USAGE = 0, 1, 2
 
@@ -200,8 +204,11 @@ def check_row(i: int, row, lane_ids: set[str], job_ids: dict[str, list[str]] | N
     if "evidence" in row:
         seen = row["evidence"]
         if not isinstance(seen, dict) or not {"run", "job"} <= set(seen) or not set(seen) <= set(EVIDENCE) \
-                or any(type(seen[k]) is not EVIDENCE[k] for k in seen):
-            out.append(f"FIELD {tag}: `evidence` is {{run (a number), job, and optionally unit, line}}")
+                or any(type(seen[k]) is not EVIDENCE[k] for k in seen) \
+                or ("tests" in seen and not (0 < len(seen["tests"]) <= TESTS_MAX and all(
+                    isinstance(t, str) and re.fullmatch(TEST_NAME, t) for t in seen["tests"]))):
+            out.append(f"FIELD {tag}: `evidence` is {{run (a number), job, and optionally unit, line, and tests "
+                       f"(1 to {TESTS_MAX} names a test leg writes)}}")
     shapes = (("digest", DIGEST, "64 hex digits"), ("tip", COMMIT, "a commit id, 40 hex digits"),
               ("since", DATE, "an ISO date"))
     for key, shape, what in shapes:
@@ -549,12 +556,15 @@ def selftest() -> int:
         expect(f"a malformed {key} is refused", kinds(dict(good, **{key: bad})) == ["FIELD"], kinds(dict(good, **{key: bad})))
     expect("a missing field is refused", kinds({k: v for k, v in good.items() if k != "tip"}) == ["FIELD"])
     expect("an unknown field is refused", kinds(dict(good, keeper="x")) == ["FIELD"])
-    seen = {"run": 48530782076, "job": "validate (Layers A + C0)", "unit": "validate/A4", "line": "[A4-3] x"}
+    seen = {"run": 48530782076, "job": "validate (Layers A + C0)", "unit": "validate/A4", "line": "[A4-3] x",
+            "tests": ["wz-x|src/lib.rs|a::two", "leaf|doc|src/lib.rs - f (line 3)"]}
     hosted = dict(good, owner="reds-1210", source="hosted", evidence=seen)
     # Red when a hosted row's owner, source or evidence is not read, or a malformed one is.
     expect("a hosted row with its owner, source and evidence holds", kinds(hosted) == [], check({"rows": [hosted]}, lanes))
     for key, bad in (("owner", ""), ("source", "night"), ("evidence", {"run": "48530782076", "job": "j"}),
-                     ("evidence", {"run": 1, "job": "j", "colour": "red"}), ("evidence", {"job": "j"})):
+                     ("evidence", {"run": 1, "job": "j", "colour": "red"}), ("evidence", {"job": "j"}),
+                     ("evidence", dict(seen, tests=[])), ("evidence", dict(seen, tests=["a::two"])),
+                     ("evidence", dict(seen, tests=["p|t|x"] * (TESTS_MAX + 1)))):
         expect(f"a malformed {key} is refused", kinds(dict(hosted, **{key: bad})) == ["FIELD"],
                kinds(dict(hosted, **{key: bad})))
     jobs = {"pico-dll-windows": ["platform.yml"], "twice": ["ci.yml", "nightly.yml"]}

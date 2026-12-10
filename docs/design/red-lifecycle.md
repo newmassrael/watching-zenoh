@@ -247,17 +247,24 @@ that runs one test file (`scripts/lib/test_target.sh`, `wz_test_args`) are the t
 (`lane_digest`, `lane_graph`, `runci_plan`, `wz-plan`). This lane reads them and owns nothing of
 them. On that key:
 
-- an observation per test, read from the step's log: libtest's `test <name> ... FAILED` and
-  `... ok` lines, which run-ci.sh already lifts into the failed job's annotation. The names a layer
-  runs are already recorded (`deploy/test-sets`, `scripts/lib/test_sets.py`), and the
-  observation is read beside that record, not kept in a second store of names;
+- an observation per test, read from the failed job's log: a leg prints one row per test it
+  failed, `test-sets failed: <layer> <label> :: <name>` (`test_legs.FAILED`), the name written
+  as the rows of the tests it ran (`test-sets ran:`), so the failed test's id is
+  `<unit> :: <name>` with no name built again. The names a layer runs are already recorded
+  (`deploy/test-sets`, `scripts/lib/test_sets.py`), and the observation is read beside that
+  record, not kept in a second store of names. Now the sheriff writes them into the lane's row
+  (`evidence.tests`, `red_life.failed_tests`), so the session that repays a red reads which
+  tests failed without opening the run;
 - a red per test case, whose row unit is the test case's id: the row closes the queue to the changes
   that move that test's key (section 5), and its claim is `Repays: <test case id>` (the trailer's
   grammar in the commit-msg hook and in `red_lanes.REPAYS` already takes that id);
 - a confirmation that runs the failing tests by name first (the leg's test filter), then the leg.
 
-The rows, the trailer and gate 0t take that id now. Reading a test's observations waits for the
-testenv lane's test key to land (test-fixtures.md E2 (3)). Until then a red is a lane step's, a leg part's or a hosted
+The rows, the trailer and gate 0t take that id now, and the failed tests are in the lane row's
+evidence. A row per test case, which closes the queue only to the changes that reach that test,
+waits for the testenv lane's test key (test-fixtures.md E2, its fourth step: the part's digest
+with the part's private test modules replaced by the test's defining file). Under the lane's digest
+a test case's row would close the queue as wide as the lane's, which section 5 refuses. Until then a red is a lane step's, a leg part's or a hosted
 job's (section 11, step 9).
 
 ## 11. Steps (each a commit; each selftest case written red first)
