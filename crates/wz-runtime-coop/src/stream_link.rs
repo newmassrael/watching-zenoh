@@ -1661,6 +1661,17 @@ impl Behind {
     fn need(self) -> Option<usize> {
         (self != Self::UNREAD && self != Self::WHOLE).then_some(usize::from(self.0))
     }
+
+    /// What a receive leaves behind its spent bytes when `last` is the front it read last, or
+    /// `None` when it leaves the front to be read again. One conversion at the receive's one end,
+    /// so the clamp of a part's need is made once in its body.
+    fn after(last: Option<Front>) -> Self {
+        match last {
+            Some(Front::Batch { .. } | Front::Skip(_)) => Self::WHOLE,
+            Some(Front::Partial { need }) => Self::part(need),
+            Some(Front::TooLong | Front::Closed) | None => Self::UNREAD,
+        }
+    }
 }
 
 use tx_half::{TxHalf, TxHold, CLOSE_ENDED, CLOSE_UNTIMED};
@@ -2247,11 +2258,12 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             Some(need) => Front::Partial { need },
             None => Front::Skip(0),
         };
-        let behind = loop {
+        // The loop ends with the front it read last, or none where the next receive reads it again.
+        let last = loop {
+            if lent {
+                break Some(unit);
+            }
             match unit {
-                Front::Batch { .. } | Front::Skip(_) if lent => break Behind::WHOLE,
-                Front::Partial { need } if lent => break Behind::part(need),
-                _ if lent => break Behind::UNREAD,
                 Front::Skip(used) => start = start.wrapping_add(used),
                 Front::Batch { at, len, used } => {
                     let body = start.wrapping_add(at);
@@ -2272,7 +2284,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                     Some(stays) => held = stays,
                     None => {
                         self.end(LostCause::PeerClosed);
-                        break Behind::UNREAD;
+                        break None;
                     }
                 },
                 // The peer's end inside the framing is answered as the framing answers it, with
@@ -2283,7 +2295,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                         self.write_owed(&tx);
                     }
                     self.end(LostCause::PeerClosed);
-                    break Behind::UNREAD;
+                    break None;
                 }
                 Front::Partial { need } => {
                     // Nothing before the part of a batch is lent any more: it moves to the front,
@@ -2303,11 +2315,11 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                         });
                         if shared {
                             if !buf.leave(start, held) {
-                                break Behind::UNREAD;
+                                break None;
                             }
                             (bytes, holders) = match buf.bytes_watched() {
                                 Some(view) => view,
-                                None => break Behind::UNREAD,
+                                None => break None,
                             };
                             #[cfg(test)]
                             self.rx.switches.set(self.rx.switches.get() + 1);
@@ -2333,7 +2345,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                     match self.read_room(bytes.get_mut(held..room).unwrap_or_default(), pooled) {
                         Ok(Some(0)) => {
                             self.end(LostCause::PeerClosed);
-                            break Behind::UNREAD;
+                            break None;
                         }
                         // A read fills at most the room after `held`.
                         Ok(Some(n)) => {
@@ -2346,7 +2358,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                                     Some(stays) => held = stays,
                                     None => {
                                         self.end(LostCause::PeerClosed);
-                                        break Behind::UNREAD;
+                                        break None;
                                     }
                                 }
                                 unit = self.front_of(bytes, start, held, !lent);
@@ -2354,11 +2366,11 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                             }
                         }
                         // Nothing was added to the part of a batch the front found.
-                        Ok(None) => break Behind::part(need),
+                        Ok(None) => break Some(unit),
                         Err(e) => {
                             self.error.set(e);
                             self.end(e.cause());
-                            break Behind::UNREAD;
+                            break None;
                         }
                     }
                     // Short of what the front needs, it would answer as it did: the stream is read
@@ -2371,18 +2383,18 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             }
             unit = self.front_of(bytes, start, held, !lent);
         };
-        self.rx.spent.set(start);
-        self.rx.held.set(held);
-        self.rx.behind.set(behind);
         // Nothing of the link's own is left in the buffer, no part of a batch and no batch kept:
         // a pooled buffer goes back for any link to read into. The facts of a part of a batch are
         // this link's (`held`, `spent`), so its buffer stays its own while one is there; no read
         // is posted into it (`Self::read_room`).
         if pooled && start == held {
-            self.rx.spent.set(0);
-            self.rx.held.set(0);
+            start = 0;
+            held = 0;
             buf.idle();
         }
+        self.rx.spent.set(start);
+        self.rx.held.set(held);
+        self.rx.behind.set(Behind::after(last));
         lent
     }
 
@@ -5556,6 +5568,28 @@ mod tests {
         assert_ne!(Behind::part(usize::MAX), Behind::WHOLE);
         assert_eq!(Behind::UNREAD.need(), None);
         assert_eq!(Behind::WHOLE.need(), None);
+    }
+
+    /// A receive that ends on a whole unit leaves it whole for the next, one that ends on the part
+    /// of one leaves its need, and one that ends on any other front, or on none, leaves the front
+    /// to be read again. Turned red by a unit passed over left as unread, or a length past the
+    /// buffer left as a whole batch.
+    #[test]
+    fn a_receive_leaves_what_the_front_it_read_last_says() {
+        let batch = Front::Batch {
+            at: 2,
+            len: 3,
+            used: 5,
+        };
+        assert_eq!(Behind::after(Some(batch)), Behind::WHOLE);
+        assert_eq!(Behind::after(Some(Front::Skip(2))), Behind::WHOLE);
+        assert_eq!(
+            Behind::after(Some(Front::Partial { need: 9 })),
+            Behind::part(9)
+        );
+        assert_eq!(Behind::after(Some(Front::TooLong)), Behind::UNREAD);
+        assert_eq!(Behind::after(Some(Front::Closed)), Behind::UNREAD);
+        assert_eq!(Behind::after(None), Behind::UNREAD);
     }
 
     #[test]
