@@ -5,9 +5,9 @@
   "capic-default": {
    "reaching": 191,
    "reaching_or_indirect": 307,
-   "sites": 9099,
+   "sites": 9098,
    "ending": 188,
-   "end_sites": 6717
+   "end_sites": 6716
   },
   "pico-client": {
    "reaching": 52,
