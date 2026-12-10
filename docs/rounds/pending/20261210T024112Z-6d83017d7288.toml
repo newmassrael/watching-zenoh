@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+- A shipped header speaks of functions, not of the internal word door.
+'''
+changes = '''
+- 6d83017d72 fix(capi): Say function, not door, in the shipped error and testing headers
+'''
+verification = '''
+- Every include directory was searched for door; the two prose uses left in the zext headers are changed, capability names are kept.
+'''
+carry = '''
+- wz_dissect.h and wz_replay.h use door throughout; the design-word check is to cover every header a product ships (lane nr-prov).
+'''
