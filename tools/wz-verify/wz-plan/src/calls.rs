@@ -95,6 +95,44 @@ fn literal_word_re() -> &'static Re {
     re(&RE, r#"(["']?)([A-Za-z0-9_.+-]+)\1"#)
 }
 
+/// `_TEST_ARGS_CALL`: a `wz_test_args <crate> <file> [test]` command, the crate and the file in
+/// its first two words.
+fn test_args_call_re() -> &'static Re {
+    static RE: OnceLock<Re> = OnceLock::new();
+    RE.get_or_init(|| {
+        Re::new(
+            &format!(r"{COMMAND_LEAD}wz_test_args[ \t]+([^\s;&|)]+)[ \t]+([^\s;&|)]+)"),
+            pyre::NONE,
+        )
+    })
+}
+
+/// `_BLOCK_OPEN`: a word that opens a compound command.
+fn block_open_re() -> &'static Re {
+    static RE: OnceLock<Re> = OnceLock::new();
+    RE.get_or_init(|| {
+        Re::new(
+            &format!(r"{COMMAND_LEAD}(?:if|case|for|while|until|select)(?![\w-])"),
+            pyre::NONE,
+        )
+    })
+}
+
+/// `_BLOCK_CLOSE`: a word that closes a compound command.
+fn block_close_re() -> &'static Re {
+    static RE: OnceLock<Re> = OnceLock::new();
+    RE.get_or_init(|| {
+        Re::new(
+            &format!(r"{COMMAND_LEAD}(?:fi|esac|done)(?![\w-])"),
+            pyre::NONE,
+        )
+    })
+}
+
+/// `_TEST_ARRAYS`: the words that expand the arrays `wz_test_args` (scripts/lib/test_target.sh)
+/// sets: each names the test target that holds the file the last `wz_test_args` named.
+const TEST_ARRAYS: [&str; 2] = ["${WZ_TEST_ARGS[@]}", "${WZ_TEST_TARGET[@]}"];
+
 fn rebinds_re() -> &'static Re {
     static RE: OnceLock<Re> = OnceLock::new();
     re(&RE, r"\b(?:read|local|declare|typeset|mapfile|readarray)\b")
@@ -328,8 +366,10 @@ const VALUE_FLAGS: [&str; 15] = [
 /// `_targets_of`: the targets a cargo call compiles of the packages it names: those its words
 /// name, else its subcommand's own set; none for every one (`--all-targets`, a subcommand
 /// [`default_targets`] does not know, a name given as a pattern, or a word this reader cannot
-/// read). Words after `--` are the program's.
-pub fn targets_of(sub: &str, args: &str) -> Option<BTreeSet<String>> {
+/// read). A word of [`TEST_ARRAYS`] names the test target of each file of `held`
+/// (`testfile:<file>`, [`crate::lane_graph::untargeted`]), the files the arrays may hold for the
+/// call's package; none when `held` is none. Words after `--` are the program's.
+pub fn targets_of(sub: &str, args: &str, held: Option<&[String]>) -> Option<BTreeSet<String>> {
     let words = shell_words(args)?;
     let mut named = BTreeSet::new();
     let mut i = 0;
@@ -344,6 +384,11 @@ pub fn targets_of(sub: &str, args: &str) -> Option<BTreeSet<String>> {
         };
         if VALUE_FLAGS.contains(&flag) {
             i += if value.is_some() { 1 } else { 2 };
+            continue;
+        }
+        if let Some(held) = held.filter(|h| !h.is_empty() && TEST_ARRAYS.contains(&w)) {
+            named.extend(held.iter().map(|name| format!("testfile:{name}")));
+            i += 1;
             continue;
         }
         if w.contains(['$', '\x60']) || w == "--all-targets" {
@@ -382,9 +427,52 @@ pub fn cargo_calls(text: &str) -> Vec<Call> {
     let mut assigned: IndexMap<String, String> = IndexMap::new();
     let mut looped: IndexMap<String, Vec<String>> = IndexMap::new();
     let mut last_cd: Option<String> = None;
+    // What the arrays of `wz_test_args` may hold: (crate, file) of each statement that may have
+    // set them last, none for one whose words this reader cannot read or before any. A statement
+    // the text runs whatever happens (the first word of a line outside every compound command,
+    // after a line that does not end in an operator) replaces what they held; any other adds to
+    // it.
+    let mut holds: Vec<Option<(String, String)>> = vec![None];
+    let mut depth: usize = 0;
+    let mut before = String::new();
     let body = executed(text);
     let constant = constant_words(&body);
     for line in py::splitlines(&body) {
+        let mut said = false;
+        for given in test_args_call_re().finditer(line) {
+            said = true;
+            let crate_word = literal_word_re()
+                .fullmatch(given.g(1))
+                .map(|m| m.g(2).to_string());
+            let file_word = literal_word_re()
+                .fullmatch(given.g(2))
+                .map(|m| m.g(2).to_string());
+            let got = crate_word.zip(file_word);
+            let first = py::lstrip(line)
+                .strip_prefix("wz_test_args")
+                .is_some_and(|rest| !rest.starts_with(|c: char| c.is_alphanumeric() || c == '_'));
+            let after = before.trim_end();
+            let sure = depth == 0
+                && given.start() == 0
+                && first
+                && !(after.ends_with("&&") || after.ends_with('|'));
+            if sure {
+                holds = vec![got];
+            } else {
+                holds.push(got);
+            }
+        }
+        // A mention this reader does not read as a command (in a string, with no file) may set
+        // them.
+        if line.contains("wz_test_args") && !said {
+            holds.push(None);
+        }
+        let opens = block_open_re().finditer(line).len();
+        let closes = block_close_re().finditer(line).len();
+        depth = (depth + opens).saturating_sub(closes);
+        if !py::strip(line).is_empty() {
+            before = line.to_string();
+        }
         if let Some(a) = assign_re().match_(line) {
             let v = expand(a.g(3), &assigned);
             assigned.insert(a.g(1).to_string(), v);
@@ -490,6 +578,21 @@ pub fn cargo_calls(text: &str) -> Vec<Call> {
                 continue;
             }
             let (features, default) = features_of(m.g(2), &assigned);
+            let held: Option<Vec<String>> = holds
+                .iter()
+                .all(|h| {
+                    h.as_ref()
+                        .is_some_and(|(c, _)| packages.len() == 1 && packages[0] == *c)
+                })
+                .then(|| {
+                    holds
+                        .iter()
+                        .flatten()
+                        .map(|(_, f)| f.clone())
+                        .collect::<BTreeSet<String>>()
+                        .into_iter()
+                        .collect()
+                });
             out.push(Call {
                 sub: m.g(1).to_string(),
                 packages,
@@ -499,7 +602,7 @@ pub fn cargo_calls(text: &str) -> Vec<Call> {
                 unresolved: bad,
                 features,
                 default,
-                targets: targets_of(m.g(1), m.g(2)),
+                targets: targets_of(m.g(1), m.g(2), held.as_deref()),
             });
         }
     }
@@ -696,8 +799,59 @@ mod tests {
         for (sub, words, want) in cases {
             let want: Option<BTreeSet<String>> =
                 want.map(|w| w.iter().map(|s| s.to_string()).collect());
-            assert_eq!(targets_of(sub, words), want, "cargo {sub} {words}");
+            assert_eq!(targets_of(sub, words, None), want, "cargo {sub} {words}");
         }
+        let held = ["t".to_string(), "u".to_string()];
+        assert_eq!(
+            targets_of("test", "-p x \"${WZ_TEST_ARGS[@]}\"", Some(&held[..1])),
+            Some(BTreeSet::from(["testfile:t".to_string()]))
+        );
+        assert_eq!(
+            targets_of("test", "-p x \"${WZ_TEST_ARGS[@]}\"", Some(&held)),
+            Some(BTreeSet::from([
+                "testfile:t".to_string(),
+                "testfile:u".to_string()
+            ]))
+        );
+        assert_eq!(
+            targets_of("test", "-p x \"${WZ_TEST_ARGS[@]}\"", None),
+            None
+        );
+    }
+
+    /// `cargo_calls` reads the arrays `wz_test_args` sets as the file the statements before the
+    /// call may have set: the last one the text runs whatever happens, with each conditional one
+    /// after it; none for one of another crate or one whose words are not literal.
+    #[test]
+    fn calls_read_the_arrays_wz_test_args_sets() {
+        let calls = cargo_calls(concat!(
+            "wz_test_args leaf t\n",
+            "_runci_leg a -- cargo test -p leaf \"${WZ_TEST_ARGS[@]}\" --quiet\n",
+            "_runci_leg b -- cargo clippy -p leaf \"${WZ_TEST_TARGET[@]}\" -- -D warnings\n",
+            "wz_test_args leaf u\n",
+            "cargo test -p leaf \"${WZ_TEST_ARGS[@]}\"\n",
+            "if [[ -n \"$x\" ]]; then\n    wz_test_args leaf v\nfi\n",
+            "cargo test -p leaf \"${WZ_TEST_ARGS[@]}\"\n",
+            "wz_test_args leaf w\ncargo test -p other \"${WZ_TEST_ARGS[@]}\"\n",
+            "wz_test_args leaf \"$s\"\ncargo test -p leaf \"${WZ_TEST_ARGS[@]}\"\n",
+            "wz_test_args leaf y\ncargo test -p leaf --lib\n",
+        ));
+        let set = |names: &[&str]| -> Option<BTreeSet<String>> {
+            Some(names.iter().map(|n| n.to_string()).collect())
+        };
+        let got: Vec<Option<BTreeSet<String>>> = calls.into_iter().map(|c| c.targets).collect();
+        assert_eq!(
+            got,
+            [
+                set(&["testfile:t"]),
+                set(&["testfile:t"]),
+                set(&["testfile:u"]),
+                set(&["testfile:u", "testfile:v"]),
+                None,
+                None,
+                set(&["lib"]),
+            ]
+        );
     }
 
     /// A call as a test shows it: its subcommand, packages, manifest and directory.

@@ -1271,7 +1271,7 @@ fn digest_a_test_leg_part_reads_the_crate_its_call_tests_alone() {
     let runci = RUNCI_FIXTURE
         .replace(
             "layer_c_app() {\n    _fixture_helper\n    (cd crates && cargo test -p app) || return 1\n",
-            "layer_c_app() {\n    _runci_legs_open C1ay \"${WZ_C1AY_PART:-}\" \"${WZ_C1AY_PART_LEGS:-}\" || return 1\n    _runci_leg leaf -- cargo test -p leaf --lib g\n    _runci_leg support -- \\\n        cargo test -p support --lib h\n    _runci_legs_close\n",
+            "layer_c_app() {\n    _runci_legs_open C1ay \"${WZ_C1AY_PART:-}\" \"${WZ_C1AY_PART_LEGS:-}\" || return 1\n    _runci_leg leaf -- cargo test -p leaf --lib g\n    _runci_leg support -- \\\n        cargo test -p support --lib h\n    wz_test_args leaf t\n    _runci_leg leaf-file -- cargo test -p leaf \"${WZ_TEST_ARGS[@]}\" --quiet\n    _runci_legs_close\n",
         )
         .replace("run_layer C layer_c_app", "run_layer C1ay layer_c_app");
     assert!(runci.contains("_runci_leg support") && runci.contains("run_layer C1ay layer_c_app"));
@@ -1288,6 +1288,14 @@ fn digest_a_test_leg_part_reads_the_crate_its_call_tests_alone() {
             *text = ci.clone();
         }
     }
+    files.push((
+        "crates/leaf/tests/t.rs".to_string(),
+        "#[test]\nfn t0() {}\n".to_string(),
+    ));
+    files.push((
+        "crates/leaf/tests/u.rs".to_string(),
+        "#[test]\nfn u() {}\n".to_string(),
+    ));
     let fx = Fixture::new();
     let first_files: Vec<(&str, Option<&str>)> = files
         .iter()
@@ -1305,6 +1313,10 @@ fn digest_a_test_leg_part_reads_the_crate_its_call_tests_alone() {
     );
     let tests_only = fx.commit(
         &[("crates/leaf/tests/t.rs", Some("#[test]\nfn t() {}\n"))],
+        &[],
+    );
+    let other_test = fx.commit(
+        &[("crates/leaf/tests/u.rs", Some("#[test]\nfn u() { 1; }\n"))],
         &[],
     );
     let mut dg = Digester::new(fx.root());
@@ -1341,6 +1353,18 @@ fn digest_a_test_leg_part_reads_the_crate_its_call_tests_alone() {
         at(&support, "C1ay:leaf"),
         at(&tests_only, "C1ay:leaf"),
         "a leg of the library alone is not moved by its package's tests"
+    );
+    // Red if a leg that runs one test file through `wz_test_args` is not moved by that file, or
+    // is moved by another test of its package.
+    assert_ne!(
+        at(&support, "C1ay:leaf-file"),
+        at(&tests_only, "C1ay:leaf-file"),
+        "a leg of one test file keys that file"
+    );
+    assert_eq!(
+        at(&tests_only, "C1ay:leaf-file"),
+        at(&other_test, "C1ay:leaf-file"),
+        "a leg of one test file keys no other test of its package"
     );
 }
 
