@@ -112,6 +112,7 @@ WAIT_SECONDS = 0.25
 NEAR = 0.75
 #: prctl's option that names the signal a process gets when the thread that forked it ends.
 PR_SET_PDEATHSIG = 1
+PR_GET_PDEATHSIG = 2
 #: Past this many times its budget at a read after the first, a process ends at once.
 HARD_FACTOR = 1.25
 #: How often a measured child is read, and every how many reads its whole group.
@@ -351,7 +352,7 @@ def hold(script: str, argv: list[str] | None = None, root: pathlib.Path | None =
     owner = os.getpid()
     state = {"reads": 0, "over": False, "tree": 0, "parent": owner}
     _HELD.update(budget=budget, owner=owner, limit_mb=mb)
-    deathsig = _deathsig()
+    _prctl()
 
     def read(_signum: int, _frame: object) -> None:
         state["reads"] += 1
@@ -383,10 +384,7 @@ def hold(script: str, argv: list[str] | None = None, root: pathlib.Path | None =
         # A fork ends with the process that forked it, which no longer reads it once gone, and is
         # ended by a SIGTERM (a pool's terminate). It has no timer of its parent's (fork clears
         # them): it reads its own memory as it runs; the tool's first process reads the tree.
-        if deathsig is not None:
-            deathsig(PR_SET_PDEATHSIG, signal.SIGKILL, 0, 0, 0)
-        if os.getppid() != state["parent"]:
-            os._exit(1)
+        die_with_parent(state["parent"])
         signal.signal(signal.SIGTERM, signal.SIG_DFL)
         state["reads"] = 0
         signal.setitimer(signal.ITIMER_PROF, HOLD_SECONDS, HOLD_SECONDS)
@@ -416,16 +414,45 @@ def reads_tree(reads: int, last_kb: int, limit_kb: int) -> bool:
     return reads % GROUP_EVERY == 0 or last_kb > NEAR * limit_kb
 
 
-def _deathsig():  # noqa: ANN202 -- a ctypes function, or None
-    """libc's prctl, loaded before any fork (a fork child loads nothing), or None off Linux."""
-    if not sys.platform.startswith("linux"):
-        return None
-    try:
-        import ctypes  # noqa: PLC0415 -- held tools on Linux only
+_PRCTL: list = []
 
-        return ctypes.CDLL(None, use_errno=True).prctl
-    except (OSError, AttributeError):
+
+def _prctl():  # noqa: ANN202 -- a ctypes function, or None
+    """libc's prctl, loaded once (before a fork, by `hold`), or None off Linux."""
+    if not _PRCTL:
+        found = None
+        if sys.platform.startswith("linux"):
+            try:
+                import ctypes  # noqa: PLC0415 -- held tools on Linux only
+
+                found = ctypes.CDLL(None, use_errno=True).prctl
+            except (OSError, AttributeError):
+                found = None
+        _PRCTL.append(found)
+    return _PRCTL[0]
+
+
+def die_with_parent(parent: int) -> None:
+    """In a forked worker: have the kernel end it when `parent` (the process that forked it) ends,
+    and end now if `parent` is already gone. Off Linux, nothing."""
+    prctl = _prctl()
+    if prctl is None:
+        return
+    prctl(PR_SET_PDEATHSIG, signal.SIGKILL, 0, 0, 0)
+    if os.getppid() != parent:
+        os._exit(1)
+
+
+def death_signal() -> int | None:
+    """The signal this process gets when its parent ends (0: none), None off Linux."""
+    prctl = _prctl()
+    if prctl is None:
         return None
+    import ctypes  # noqa: PLC0415
+
+    got = ctypes.c_int(0)
+    prctl(PR_GET_PDEATHSIG, ctypes.byref(got), 0, 0, 0)
+    return got.value
 
 
 def _started(pid: int) -> str:
@@ -527,6 +554,19 @@ def room_mb() -> int:
         return 0
     held = _group_kb(int(_HELD["owner"]), False) // 1024  # type: ignore[arg-type]
     return max(0, mb - held)
+
+
+def room_for(most: int, per_mb: int) -> int:
+    """How many more workers of about `per_mb` each a held tool has room for now, 0 to `most`;
+    `most` where the tool is not held."""
+    if not isinstance(_HELD.get("limit_mb"), int):
+        return most
+    return max(0, min(most, room_mb() // max(per_mb, 1)))
+
+
+def pss_mb(pid: int) -> int:
+    """A process's proportional anonymous memory and swap, in MB: what one more like it costs."""
+    return _pss_kb(pid) // 1024
 
 
 def pool_size(most: int, per_mb: int) -> int:
@@ -1089,6 +1129,21 @@ def selftest() -> int:
         expect("a tool that is not held starts the workers it asks for", free == 32, free)
         expect("a held tool starts the workers its room holds", 7 <= roomy <= 10, roomy)
         expect("a held tool with no room for one starts one", tight == 1, tight)
+        try:
+            _HELD.update(limit_mb=_group_kb(os.getpid(), False) // 1024 + 10 * 64, owner=os.getpid())
+            more = (room_for(32, 64), room_for(32, 1 << 20))
+        finally:
+            _HELD.clear()
+        expect("a held tool has room for no more workers where its room holds none", 7 <= more[0] <= 10
+               and more[1] == 0 and room_for(5, 1 << 20) == 5, more)
+        if sys.platform.startswith("linux"):
+            probe = os.fork()
+            if probe == 0:
+                die_with_parent(os.getppid())
+                os._exit(0 if death_signal() == signal.SIGKILL else 1)
+            _, probed = os.waitpid(probe, 0)
+            expect("a worker that dies with its parent says SIGKILL is its death signal",
+                   os.waitstatus_to_exitcode(probed) == 0, probed)
 
         found = check(root)
         want = ("grows.py --selftest: ended 75, stopped by its own budget",
