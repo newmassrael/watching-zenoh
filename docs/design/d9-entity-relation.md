@@ -626,3 +626,17 @@ the tables of 1.2; the readings of 9.1 and 9.2 replace them, and they do not com
   kind byte and the kind directory of D9.1, and is not taken without them.
 - A step of this note comes back only with a reading of its build in which neither image rises against
   the base it is built on.
+
+### 10.5 Read on main `66025eb6bf` (lane sz-dleft-1210, 2026-12-10)
+
+Read by the source at that commit, not by a build. 10.4's first item is in by another path: the
+one pin over the entity table (`wz_session_core::session_tables::PinReach`, a fan, a query or a
+verdict), through which the cooperative engine pins and calls every kind (`pin_and_call`,
+`call_pinned`; `54ff885f90`, `17abee41fc`); `pin_queryables` is gone and `pin_subscribers` is
+that pin's fan arm. 10.4's second item stands on D9.1, which 10.2 refused. Every other step of the
+relation was refused by its reading (10.2) or not built for the same reason.
+
+So D9 leaves no step that a reading has not refused. Its row in the size register is withdrawn with
+this as its reason; the cells it named are reached by the steps that hold their bodies (the
+declarations' rem-P4 and S2, the gets' G1b to G3, the matching's D4-left). A step of this note
+comes back only as 10.4's last item says.

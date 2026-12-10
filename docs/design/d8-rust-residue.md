@@ -382,3 +382,36 @@ document stays `u32`. No `get_unchecked` in the generated code.
   Rust" (Yanovski, Dang, Jung, Dreyer, ICFP 2021), whose tokens carry a generative brand.
 - The branded index: A. Beingessner, "You can't spell trust without Rust" (2015), section 6.3,
   and the `indexing` crate (bluss), which `bounded::slot` follows.
+
+## 7. What is left, read on main `66025eb6bf` (lane sz-dleft-1210, 2026-12-10)
+
+Read by the source at that commit, not by a build.
+
+| step | on main | evidence |
+|---|---|---|
+| D8.0 | in | `443772d4e4` |
+| D8.1 | removed with lane D9 (section 4) | section 4 |
+| D8.6 | in: the entropy holds its own lock where reads lead, no `RefCell<PosixEntropy>` is left | `832dc66aba` |
+| D8.5, `KeptHello` | in: plain data, held by a `needs_drop` assertion | `crates/wz-capi-pico/src/scout.rs` |
+| D8.2 | not in: `ExtListenerRows::retract`, `retract_owner` and `row_at` still find then look up | `crates/wz-session-core/src/ext_listeners.rs` |
+| D8.3 | not in | section 2.1, 3 |
+| D8.4 | not in: `PlainCallback` lets itself go in a `Drop`, so every row that holds it carries glue | `crates/wz-capi-port/src/lib.rs` @ `impl<M> Drop for PlainCallback<M>` |
+| D8.5, the rest | not in: `PicoSessionExt` keeps its `Drop`; `QueryMarshal`, `KeyText`, `EntityOrder` to read | `crates/wz-capi-pico/src/session_ext.rs` |
+| D8.7 | not in: the `str` slicing sites stand | `crates/wz-session-core/src/keyexpr_canon.rs`, `transport_refusal.rs` |
+
+**Why the cells stand.** The residue cells (sessions 1,807 B, driver 1,396 B, against zenoh-pico's 0)
+are drop glue (`drop_in_place`, `::drop`) and iterator adapters inlined under wz's owners, and
+the rest cells (sessions 3,612 against 1,080; transport 755 against 400) what no family names.
+Since D3-3 the pico library holds its callbacks in its own set (`PicoCallbacks`, `CClosure`), so
+which of 2.3's types are still in the pico images is read on the lane's explain reports before each
+step: a type the image no longer holds is not a step of this row.
+
+| step | change | test, red when | estimate (api / client) |
+|---|---|---|---|
+| D8-L1 | D8.7: a text that enters as ASCII is sliced as bytes | `a_text_is_ascii_or_refused_where_it_enters` (red when a non-ASCII text is let in and sliced off a boundary) | 0 to 283 / 0 |
+| D8-L2 | D8.4 for the types the images still hold: the callback a `Copy` record released once at retraction or refusal, each row with the `needs_drop` assertion | 4's two tests (red when a callback is released twice or not at all; red at build when a row regains glue) | 0 to 2,700 / 0 to 300 |
+| D8-L3 | D8.5's rest: `PicoSessionExt` and what else the images hold as plain data with one release at its door | each door's suite; the `needs_drop` assertions | 0 to 1,600 / 0 to 50 |
+| D8-L4 | D8.2: a scan hands back its row | `a_retracted_row_is_not_found` per table | 0 to 800 / 0 to 150 |
+
+Order: D8-L1, then D8-L2 to D8-L4 as the explain reports name their types; D8.3 (the face
+columns as one table) waits on the face row the sessions lane's steps rewrite (rem-P8, cfg-L1).
