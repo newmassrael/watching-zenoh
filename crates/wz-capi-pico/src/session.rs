@@ -3822,9 +3822,112 @@ static PRESET_OPEN: PresetOpen = PresetOpen {
 pub(crate) const PRESET_MEMORY: &dyn wz_capi_coop::arena::ArenaMemory =
     &wz_capi_coop::arena::HostPages;
 
-/// An image's session arena is its heap's, written where a row must read empty, and so is its
-/// process pools' region.
-#[cfg(not(all(feature = "os-host", any(unix, windows))))]
+/// An image's sessions lie in its static storage, laid out when it is compiled: one block for
+/// each session the program holds at once (`caps::HELD_SESSIONS`), each the largest image an open
+/// by one of the build's regions takes ([`SESSION_IMAGE_BYTES`]), so the build reserves nothing at
+/// run time and what its sessions hold is its image's own RAM. An open past the blocks is refused
+/// for want of memory, as one the heap has no room for is.
+#[cfg(all(
+    wz_preset_regions,
+    not(feature = "tables-on-use"),
+    not(all(feature = "os-host", any(unix, windows)))
+))]
+pub(crate) const PRESET_MEMORY: &dyn wz_capi_coop::arena::ArenaMemory = &SESSION_IMAGES;
+
+/// The blocks an image's sessions lie in ([`PRESET_MEMORY`]).
+#[cfg(all(
+    wz_preset_regions,
+    not(feature = "tables-on-use"),
+    not(all(feature = "os-host", any(unix, windows)))
+))]
+static SESSION_IMAGES: wz_capi_coop::arena::StaticBlocks<
+    { wz_session_core::caps::HELD_SESSIONS },
+    SESSION_IMAGE_BYTES,
+> = wz_capi_coop::arena::StaticBlocks::new();
+
+/// The bytes of each block of an image's sessions: the largest block an open by one of the build's
+/// regions, over each stack of links the build opens on, takes for its session's image
+/// (`Engine::image_block_layout`), so the open's own layout sizes it and no estimate does.
+#[cfg(all(
+    wz_preset_regions,
+    any(
+        test,
+        all(
+            not(feature = "tables-on-use"),
+            not(all(feature = "os-host", any(unix, windows)))
+        )
+    )
+))]
+const SESSION_IMAGE_BYTES: usize = {
+    let most = largest_image(&PRESET);
+    #[cfg(feature = "app-transport")]
+    let most = max_of(most, largest_image(&PRESET_APP));
+    #[cfg(all(feature = "app-transport", feature = "link-settings"))]
+    let most = max_of(most, largest_image(&PRESET_BOTH));
+    most
+};
+
+/// The larger of two byte counts, where it is compiled.
+#[cfg(all(
+    wz_preset_regions,
+    feature = "app-transport",
+    any(
+        test,
+        all(
+            not(feature = "tables-on-use"),
+            not(all(feature = "os-host", any(unix, windows)))
+        )
+    )
+))]
+const fn max_of(one: usize, other: usize) -> usize {
+    if one > other {
+        one
+    } else {
+        other
+    }
+}
+
+/// The largest block an open by one of `regions` takes for its session's image; refused where the
+/// build is compiled when a region's image lies past the address space or asks an alignment the
+/// static storage does not give.
+#[cfg(all(
+    wz_preset_regions,
+    any(
+        test,
+        all(
+            not(feature = "tables-on-use"),
+            not(all(feature = "os-host", any(unix, windows)))
+        )
+    )
+))]
+const fn largest_image(regions: &PresetRegions) -> usize {
+    let regions: &wz_capi_coop::arena::OpenRegions = regions;
+    let all = regions.regions();
+    let mut most = 0;
+    let mut at = 0;
+    while at < all.len() {
+        if let Ok(region) = &all[at] {
+            match Engine::image_block_layout(region) {
+                Some(layout) if layout.align() <= wz_capi_coop::arena::STATIC_BLOCK_ALIGN => {
+                    if layout.size() > most {
+                        most = layout.size();
+                    }
+                }
+                _ => panic!("a session's image of this build lies in no block of static storage"),
+            }
+        }
+        at += 1;
+    }
+    most
+}
+
+/// An image's session arena is its heap's, written where a row must read empty, where the build
+/// lays no region out when it is compiled (its config may state its limits) or its tables take
+/// their memory at their first row (`tables-on-use`).
+#[cfg(all(
+    not(all(wz_preset_regions, not(feature = "tables-on-use"))),
+    not(all(feature = "os-host", any(unix, windows)))
+))]
 pub(crate) const PRESET_MEMORY: &dyn wz_capi_coop::arena::ArenaMemory =
     &wz_capi_coop::arena::AllocatorMemory;
 
@@ -3882,12 +3985,43 @@ mod preset_open_tests {
         let storage = PRESET_OPEN.over_host();
         assert_eq!(
             storage.memory.reserves_zeroed(),
-            cfg!(all(feature = "os-host", any(unix, windows)))
+            cfg!(any(
+                all(feature = "os-host", any(unix, windows)),
+                all(wz_preset_regions, not(feature = "tables-on-use"))
+            ))
         );
         #[cfg(wz_preset_regions)]
         assert!(opens_by(storage.plan, &super::PRESET_REGIONS));
         #[cfg(not(wz_preset_regions))]
         assert!(walks_its_config(storage.plan));
+    }
+
+    /// Each block an image's sessions lie in holds the image an open by any of the build's regions
+    /// takes (`Engine::image_block_layout`), on the alignment the static storage gives, and is no
+    /// larger than the largest of them where the build opens on one stack. Turned red by a block
+    /// sized off a region of the build, or by an estimate in place of the open's own layout.
+    #[cfg(wz_preset_regions)]
+    #[test]
+    fn a_block_of_an_images_sessions_holds_the_image_of_every_region() {
+        let regions: &wz_capi_coop::arena::OpenRegions = &super::PRESET;
+        let laid: Vec<core::alloc::Layout> = regions
+            .regions()
+            .iter()
+            .filter_map(|region| region.as_ref().ok())
+            .map(|region| {
+                super::Engine::image_block_layout(region).expect("the image lies in memory")
+            })
+            .collect();
+        assert!(!laid.is_empty(), "the build lays a region out");
+        for layout in &laid {
+            assert!(layout.size() <= super::SESSION_IMAGE_BYTES);
+            assert!(layout.align() <= wz_capi_coop::arena::STATIC_BLOCK_ALIGN);
+        }
+        #[cfg(not(feature = "app-transport"))]
+        assert_eq!(
+            laid.iter().map(|layout| layout.size()).max(),
+            Some(super::SESSION_IMAGE_BYTES)
+        );
     }
 
     /// An open over the program's transport reads the same memory, and the regions laid out over
