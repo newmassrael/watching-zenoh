@@ -23,8 +23,9 @@ declaration (`deploy/wz-config.toml`) together.
   judged: `default`, and the implicit feature of an optional dependency whose body is
   exactly that dependency (the rule `upstream_feature_census.py` documents). The pinned
   source is the checkout `scripts/install-zenoh-c.sh` provisions (`$WZ_ZENOH_C_REF`,
-  default `~/zenoh-c-ref`), which only the lanes that install the oracle have, so this
-  arm runs with `--zenoh-c` and the default run PRINTS that it was deferred.
+  default the `zenoh-c` test fixture's source tree), which only the lanes that ask for the
+  oracle have, so this arm runs with `--zenoh-c` and the default run PRINTS that it was
+  deferred.
 
 Both pins are read from the shared deriver (`upstream_release_distance`); this file
 spells no version. The zenoh-pico pin is the submodule's tag (`git describe --tags`),
@@ -103,6 +104,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_sources  # noqa: E402
 import upstream_release_distance as urd  # noqa: E402
 import wz_config  # noqa: E402
+import zenoh_c_archive_arm  # noqa: E402
 
 WORKSPACE_MANIFEST = ROOT / "crates" / "Cargo.toml"
 PICO_URL = "https://github.com/eclipse-zenoh/zenoh-pico"
@@ -458,7 +460,7 @@ def zenoh_c_expected(decl: dict, rows, default_features: set[str]) -> dict[str, 
 
 
 def zenoh_c_source() -> Path:
-    return Path(os.environ.get("WZ_ZENOH_C_REF", Path.home() / "zenoh-c-ref"))
+    return zenoh_c_archive_arm.oracle_source()
 
 
 def zenoh_c_switches(source: Path) -> tuple[str, set[str], dict[str, str], set[str]]:

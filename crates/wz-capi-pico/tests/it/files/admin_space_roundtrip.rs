@@ -10,28 +10,45 @@
 //! the admin space runs. "Nothing answered" alone is satisfied by a broken get or
 //! session, so each negative arm sits beside a positive one on the same pair of
 //! sessions.
+//!
+//! The sessions are sessions of the simulated world (`crate::world`) over streams of the
+//! program's transport (`crate::streams`): every wait is a count of turns, so the outcome is the
+//! same on every host.
 
-// A peer's get asks the admin space of the session it dialled.
-#![cfg(all(feature = "peer", feature = "query", feature = "admin-space"))]
+// A peer's get asks the admin space of the session it dialled; the sessions are driven by the
+// program on its own time over the program's transport.
+#![cfg(all(
+    feature = "peer",
+    feature = "query",
+    feature = "admin-space",
+    feature = "app-transport",
+    feature = "time-base",
+    feature = "session-step",
+    feature = "config-drive"
+))]
 
 use std::ffi::{c_void, CStr, CString};
-use std::sync::Mutex;
-use std::time::Duration;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use wz_capi_pico::admin_space::{zp_start_admin_space, zp_stop_admin_space};
 use wz_capi_pico::zid::{z_id_to_string, z_info_zid};
 use wz_capi_pico::{
-    z_bytes_to_string, z_close, z_closure_reply, z_closure_reply_move, z_config_default,
-    z_config_loan_mut, z_config_move, z_encoding_to_string, z_get, z_get_options_default,
-    z_get_options_t, z_keyexpr_as_view_string, z_loaned_reply_t, z_loaned_string_t, z_open,
-    z_open_options_default, z_open_options_t, z_owned_config_t, z_owned_session_t,
-    z_owned_string_t, z_reply_is_ok, z_reply_ok, z_sample_encoding, z_sample_keyexpr,
-    z_sample_payload, z_session_drop, z_session_loan, z_session_loan_mut, z_session_move,
+    z_bytes_to_string, z_closure_reply, z_closure_reply_move, z_config_default, z_config_loan_mut,
+    z_encoding_to_string, z_get, z_get_options_default, z_get_options_t, z_keyexpr_as_view_string,
+    z_loaned_reply_t, z_loaned_string_t, z_open_options_default, z_open_options_t,
+    z_owned_config_t, z_owned_session_t, z_owned_string_t, z_reply_is_ok, z_reply_ok,
+    z_sample_encoding, z_sample_keyexpr, z_sample_payload, z_session_loan, z_session_loan_mut,
     z_string_data, z_string_drop, z_string_len, z_string_loan, z_string_move,
     z_view_keyexpr_from_str, z_view_keyexpr_loan, z_view_keyexpr_t, z_view_string_loan,
-    z_view_string_t, zp_config_insert, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_OK,
+    z_view_string_t, zp_config_insert, Z_CONFIG_LISTEN_KEY, Z_OK,
 };
-use wz_host_test_support::free_port;
+
+use crate::streams::Streams;
+use crate::world::{Node, World};
+
+/// How many gets may end without the reply asked for before the test fails by name.
+const ASKS: usize = 100;
 
 /// One reply as the C side read it: key, payload, encoding.
 type Reply = (String, String, String);
@@ -43,6 +60,8 @@ type Reply = (String, String, String);
 struct Probe {
     replies: Mutex<Vec<Reply>>,
     errors: Mutex<Vec<String>>,
+    /// The gets that have ended: their reply closures were dropped.
+    ended: AtomicUsize,
 }
 
 impl Probe {
@@ -109,34 +128,44 @@ unsafe extern "C" fn on_reply(reply: *mut z_loaned_reply_t, ctx: *mut c_void) {
     probe.replies.lock().unwrap().push((key, payload, encoding));
 }
 
-unsafe fn open_with(
-    key: u8,
-    endpoint: &CStr,
-    options: *const z_open_options_t,
-) -> Option<z_owned_session_t> {
-    let mut cfg: z_owned_config_t = std::mem::zeroed();
-    assert_eq!(z_config_default(&mut cfg), Z_OK);
-    assert_eq!(
-        zp_config_insert(z_config_loan_mut(&mut cfg), key, endpoint.as_ptr()),
-        Z_OK
-    );
-    let mut session: z_owned_session_t = std::mem::zeroed();
-    if z_open(&mut session, z_config_move(&mut cfg), options) == Z_OK {
-        Some(session)
-    } else {
-        None
-    }
+/// The reply closure's drop: the get has ended.
+unsafe extern "C" fn on_reply_drop(ctx: *mut c_void) {
+    let probe = &*(ctx as *const Probe);
+    probe.ended.fetch_add(1, Ordering::SeqCst);
 }
 
-/// Dial `endpoint`, retrying while the listener's bind settles.
-unsafe fn dial(endpoint: &CStr) -> z_owned_session_t {
-    for _ in 0..250 {
-        if let Some(session) = open_with(Z_CONFIG_CONNECT_KEY, endpoint, std::ptr::null()) {
-            return session;
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    panic!("the dialler's z_open never succeeded");
+/// A config at its defaults.
+unsafe fn config() -> z_owned_config_t {
+    let mut cfg: z_owned_config_t = std::mem::zeroed();
+    assert_eq!(z_config_default(&mut cfg), Z_OK);
+    cfg
+}
+
+/// A listener of `world` over `streams` opened with `options`, and a session that dials it,
+/// its link up: a get from a session with no link up is refused.
+unsafe fn pair(
+    world: &World,
+    streams: &Arc<Streams>,
+    options: *const z_open_options_t,
+) -> (Node, Node) {
+    let mut cfg = config();
+    assert_eq!(
+        zp_config_insert(
+            z_config_loan_mut(&mut cfg),
+            Z_CONFIG_LISTEN_KEY,
+            Streams::LOCATOR.as_ptr()
+        ),
+        Z_OK
+    );
+    streams.carry(&mut cfg);
+    let listener = world
+        .open_with_options(&mut cfg, options)
+        .expect("the listener opens");
+    let dialer = streams.open_dialling(world, &mut config());
+    world.until("the dialer's link to come up", || {
+        world.faces_up(&dialer) > 0
+    });
+    (listener, dialer)
 }
 
 /// The zid of `session` as `z_id_to_string` spells it.
@@ -147,14 +176,21 @@ unsafe fn zid_of(session: &z_owned_session_t) -> String {
     take_text(&mut owned)
 }
 
-/// Issue one `z_get` on `keyexpr` from `session`, its replies read into `probe`.
-unsafe fn get_once(session: &z_owned_session_t, keyexpr: &CStr, probe: &Probe) {
+/// Issue one `z_get` on `keyexpr` from `session`, its replies read into `probe`, and turn
+/// `world` until it has ended; the replies seen by then.
+unsafe fn ask(
+    world: &World,
+    session: &z_owned_session_t,
+    keyexpr: &CStr,
+    probe: &Probe,
+) -> Vec<Reply> {
+    let asked = probe.ended.load(Ordering::SeqCst);
     let mut ke: z_view_keyexpr_t = std::mem::zeroed();
     assert_eq!(z_view_keyexpr_from_str(&mut ke, keyexpr.as_ptr()), Z_OK);
     let mut closure = std::mem::zeroed();
     let ctx = probe as *const Probe as *mut c_void;
     assert_eq!(
-        z_closure_reply(&mut closure, Some(on_reply), None, ctx),
+        z_closure_reply(&mut closure, Some(on_reply), Some(on_reply_drop), ctx),
         Z_OK
     );
     let mut options: z_get_options_t = std::mem::zeroed();
@@ -169,22 +205,27 @@ unsafe fn get_once(session: &z_owned_session_t, keyexpr: &CStr, probe: &Probe) {
         ),
         Z_OK
     );
+    world.until("the get ends", || {
+        probe.ended.load(Ordering::SeqCst) > asked
+    });
+    probe.replies()
 }
 
-/// Ask until a reply on `wanted` arrives, bounded; the replies seen by then.
+/// Ask until a reply on `wanted` arrives, each get ended before the next; the replies seen by
+/// then.
 unsafe fn ask_until(
+    world: &World,
     session: &z_owned_session_t,
     keyexpr: &CStr,
     probe: &Probe,
     wanted: &str,
 ) -> Vec<Reply> {
-    for _ in 0..250 {
-        get_once(session, keyexpr, probe);
-        std::thread::sleep(Duration::from_millis(20));
-        let replies = probe.replies();
+    for _ in 0..ASKS {
+        let replies = ask(world, session, keyexpr, probe);
         if replies.iter().any(|(key, _, _)| key == wanted) {
             return replies;
         }
+        world.for_ms(20);
     }
     panic!(
         "no reply on `{wanted}` arrived; replies seen: {:?}",
@@ -192,28 +233,15 @@ unsafe fn ask_until(
     );
 }
 
-/// One get, then long enough for any reply to land; the replies seen.
-unsafe fn ask_once_and_wait(
-    session: &z_owned_session_t,
-    keyexpr: &CStr,
-    probe: &Probe,
-) -> Vec<Reply> {
-    get_once(session, keyexpr, probe);
-    std::thread::sleep(Duration::from_millis(600));
-    probe.replies()
-}
-
 #[test]
 fn a_peer_reads_the_admin_space_while_it_runs_and_not_before_or_after() {
     let _program = crate::programs::admit();
-    let port = free_port();
-    let endpoint = CString::new(format!("tcp/127.0.0.1:{port}")).unwrap();
+    let world = World::new();
+    let streams = Streams::new();
     let probe = Probe::default();
 
     unsafe {
-        let mut listener = open_with(Z_CONFIG_LISTEN_KEY, &endpoint, std::ptr::null())
-            .expect("listener z_open failed");
-        let mut dialer = dial(&endpoint);
+        let (mut listener, dialer) = pair(&world, &streams, std::ptr::null());
         let listener_zid = zid_of(&listener);
         let dialer_zid = zid_of(&dialer);
         let query = CString::new(format!("@/{listener_zid}/pico/**")).unwrap();
@@ -221,20 +249,20 @@ fn a_peer_reads_the_admin_space_while_it_runs_and_not_before_or_after() {
         let peer_key = format!("@/{listener_zid}/pico/session/transports/0/peers/{dialer_zid}");
 
         // Before the start nothing answers.
-        let before = ask_once_and_wait(&dialer, &query, &probe);
+        let before = ask(&world, &dialer, &query, &probe);
         assert!(before.is_empty(), "replies before the start: {before:?}");
 
         assert_eq!(
-            zp_start_admin_space(z_session_loan_mut(&mut listener)),
+            zp_start_admin_space(z_session_loan_mut(&mut *listener)),
             Z_OK
         );
         assert_eq!(
-            zp_start_admin_space(z_session_loan_mut(&mut listener)),
+            zp_start_admin_space(z_session_loan_mut(&mut *listener)),
             Z_OK,
             "a second start is pico's no-op, not an error"
         );
 
-        let replies = ask_until(&dialer, &query, &probe, &peer_key);
+        let replies = ask_until(&world, &dialer, &query, &probe, &peer_key);
         probe.assert_no_callback_errors();
         let (_, root_doc, root_encoding) = replies
             .iter()
@@ -243,9 +271,9 @@ fn a_peer_reads_the_admin_space_while_it_runs_and_not_before_or_after() {
         assert_eq!(root_encoding, "application/json");
         let head = format!("{{\"session\":{{\"zid\":\"{listener_zid}\",\"whatami\":\"peer\",");
         assert!(root_doc.starts_with(&head), "{root_doc}");
-        let address = format!("\"address\":\"127.0.0.1:{port}\"");
+        let address = "\"address\":\"192.0.2.1:7447\"";
         assert!(
-            root_doc.contains(&address),
+            root_doc.contains(address),
             "the link is the listen locator: {root_doc}"
         );
         let peer_doc = format!("{{\"zid\":\"{dialer_zid}\",\"whatami\":\"client\"}}");
@@ -257,7 +285,7 @@ fn a_peer_reads_the_admin_space_while_it_runs_and_not_before_or_after() {
         let expected_root = format!(
             "{{\"session\":{{\"zid\":\"{listener_zid}\",\"whatami\":\"peer\",\"transports\":[{{\
              \"type\":\"unicast\",\"link\":{{\"type\":\"tcp\",\"endpoint\":{{\"locator\":{{\
-             \"metadata\":{{}},\"protocol\":\"tcp\",\"address\":\"127.0.0.1:{port}\"}},\
+             \"metadata\":{{}},\"protocol\":\"tcp\",\"address\":\"192.0.2.1:7447\"}},\
              \"config\":{{}}}},\"capabilities\":{{\"transport\":\"unicast\",\"flow\":\"stream\",\
              \"is_reliable\":true}}}},\"peers\":[{peer_doc}]}}]}}}}"
         );
@@ -268,39 +296,39 @@ fn a_peer_reads_the_admin_space_while_it_runs_and_not_before_or_after() {
             .expect("ask_until returned without the peer reply");
         assert_eq!(*peer_reply, peer_doc);
 
-        // Let the gets still in flight land before the stop, so a late reply to
-        // one of them cannot be read as an answer after it.
-        std::thread::sleep(Duration::from_millis(600));
-        assert_eq!(zp_stop_admin_space(z_session_loan_mut(&mut listener)), Z_OK);
+        // Every get has ended, so no late reply to one of them can be read as an answer after
+        // the stop.
         assert_eq!(
-            zp_stop_admin_space(z_session_loan_mut(&mut listener)),
+            zp_stop_admin_space(z_session_loan_mut(&mut *listener)),
+            Z_OK
+        );
+        assert_eq!(
+            zp_stop_admin_space(z_session_loan_mut(&mut *listener)),
             Z_OK,
             "a second stop is pico's no-op, not an error"
         );
         probe.clear();
-        let after = ask_once_and_wait(&dialer, &query, &probe);
+        let after = ask(&world, &dialer, &query, &probe);
         assert!(after.is_empty(), "replies after the stop: {after:?}");
 
         // A stopped admin space starts again.
         assert_eq!(
-            zp_start_admin_space(z_session_loan_mut(&mut listener)),
+            zp_start_admin_space(z_session_loan_mut(&mut *listener)),
             Z_OK
         );
-        ask_until(&dialer, &query, &probe, &root);
+        ask_until(&world, &dialer, &query, &probe, &root);
         probe.assert_no_callback_errors();
 
-        z_close(z_session_loan_mut(&mut dialer), std::ptr::null());
-        z_session_drop(z_session_move(&mut dialer));
-        z_close(z_session_loan_mut(&mut listener), std::ptr::null());
-        z_session_drop(z_session_move(&mut listener));
+        world.close(dialer);
+        world.close(listener);
     }
 }
 
 #[test]
 fn the_open_option_starts_the_admin_space_and_defaults_off() {
     let _program = crate::programs::admit();
-    let port = free_port();
-    let endpoint = CString::new(format!("tcp/127.0.0.1:{port}")).unwrap();
+    let world = World::new();
+    let streams = Streams::new();
     let probe = Probe::default();
 
     unsafe {
@@ -312,23 +340,22 @@ fn the_open_option_starts_the_admin_space_and_defaults_off() {
             "pico's default leaves the admin space stopped"
         );
         options.auto_start_admin_space = true;
-        let mut listener =
-            open_with(Z_CONFIG_LISTEN_KEY, &endpoint, &options).expect("listener z_open failed");
-        let mut dialer = dial(&endpoint);
+        let (mut listener, dialer) = pair(&world, &streams, &options);
         let listener_zid = zid_of(&listener);
         let session_key = format!("@/{listener_zid}/pico/session");
         let query = CString::new(session_key.clone()).unwrap();
-        let replies = ask_until(&dialer, &query, &probe, &session_key);
+        let replies = ask_until(&world, &dialer, &query, &probe, &session_key);
         probe.assert_no_callback_errors();
         assert!(
             replies.iter().all(|(key, _, _)| *key == session_key),
             "an exact query is answered on its own key only: {replies:?}"
         );
 
-        assert_eq!(zp_stop_admin_space(z_session_loan_mut(&mut listener)), Z_OK);
-        z_close(z_session_loan_mut(&mut dialer), std::ptr::null());
-        z_session_drop(z_session_move(&mut dialer));
-        z_close(z_session_loan_mut(&mut listener), std::ptr::null());
-        z_session_drop(z_session_move(&mut listener));
+        assert_eq!(
+            zp_stop_admin_space(z_session_loan_mut(&mut *listener)),
+            Z_OK
+        );
+        world.close(dialer);
+        world.close(listener);
     }
 }

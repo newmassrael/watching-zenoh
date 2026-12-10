@@ -57,6 +57,7 @@ impl RowCallbacks for Latched {
     type LivelinessPresence = Present;
     type FilterPresence = Present;
     type GetPresence = Present;
+    type Told<K> = crate::session_tables::told::Untold<K>;
     type GetLegs = crate::get_legs::OwedLegs<1, 2>;
     type Published<Row> = Told<Row>;
 }
@@ -202,6 +203,7 @@ impl RowCallbacks for Calls {
     type LivelinessPresence = Present;
     type FilterPresence = Present;
     type GetPresence = Present;
+    type Told<K> = crate::session_tables::told::Untold<K>;
     type GetLegs = crate::get_legs::OwedLegs<1, 2>;
     type Published<Row> = Unpublished;
 }
@@ -3698,7 +3700,7 @@ fn placed_tables_hold_the_rows_they_are_limited_to() {
 /// bound there: held to two subscribers' rows and one liveliness subscriber's, the table refuses a
 /// third subscriber while a row stands free, and a second liveliness subscriber while a
 /// subscriber's row stands free. A sample reaches no liveliness subscriber's row. The CONTROL is
-/// each kind declared up to its bound. Turned red by `subscriber_kind_has_room` counting the other
+/// each kind declared up to its bound. Turned red by `subscriber_kind_room` counting the other
 /// kind's rows or no kind's, by `subscriber_rows` lending the table one kind's rows alone, or by a
 /// walk of the samples that does not pass a liveliness subscriber's row by
 /// (`SubscriberRows::each_row_mut`).
@@ -3761,7 +3763,7 @@ fn both_kinds_of_subscriber_share_one_table_each_held_to_its_own_bound() {
 /// a token through a word of any of the table's names, and undeclared through such a word as a
 /// token, its retraction read off its row. The CONTROL is the subscriber on the same key, which a
 /// sample reaches. Turned red by `declare_token` writing a row of another kind or none, by
-/// `subscriber_kind_has_room` counting another kind's rows for a token, by a walk of the samples or
+/// `subscriber_kind_room` counting another kind's rows for a token, by a walk of the samples or
 /// of a peer's tokens that does not pass a token's row by, or by `undeclare_row` handing a token
 /// back as another kind.
 #[test]
@@ -3950,7 +3952,7 @@ fn held_tables(rows: &TableRows) -> SessionTables<Calls, Region> {
 /// The rows kept for history caches are lent beside the application's queryables, taken by a
 /// cache's queryable and never by an application's, and a cache past them takes a row of
 /// `MAX_QUERYABLES`. Turned red by `TableRows::queryable_rows` leaving the kept rows out of the
-/// one table, by `queryables_have_room` letting an application take a kept row or counting a
+/// one table, by `queryables_room` letting an application take a kept row or counting a
 /// cache within the share against the application's bound, or by `queryables_held` counting the
 /// rows by another mark than the row's.
 #[test]
@@ -4058,7 +4060,7 @@ fn a_share_is_stated_within_the_kept_rows() {
 /// queryable through a word of any of the table's names, and undeclared through such a word as a
 /// queryable. The CONTROL is the subscriber on the same key, which a sample reaches and a query
 /// does not. Turned red by `declare_queryable` writing a row of another kind or none, by
-/// `subscriber_kind_has_room` counting another kind's rows for a queryable, by a walk of the
+/// `subscriber_kind_room` counting another kind's rows for a queryable, by a walk of the
 /// samples or of the queryables that does not pass a row of the other kind by, by a row that drops
 /// its completeness, or by `undeclare_row` handing a queryable back as another kind.
 #[test]
@@ -4314,7 +4316,7 @@ fn a_refused_insert_gives_back_every_hold_it_took() {
 /// refused while the table has room and another kind is admitted, and each kind's walk reads its
 /// own rows alone.
 ///
-/// Turned red by `subscriber_kind_has_room` reading another kind's count, or by a view's walk
+/// Turned red by `subscriber_kind_room` reading another kind's count, or by a view's walk
 /// that reads every kind.
 #[test]
 fn a_kind_at_its_bound_is_refused_while_another_kind_admits() {
@@ -4591,6 +4593,7 @@ impl RowCallbacks for NoQueryables {
     type LivelinessPresence = Present;
     type FilterPresence = Present;
     type GetPresence = Present;
+    type Told<K> = crate::session_tables::told::Untold<K>;
     type GetLegs = crate::get_legs::OwedLegs<1, 2>;
     type Published<Row> = Unpublished;
 }
@@ -4645,6 +4648,7 @@ impl RowCallbacks for NoneKept {
     type LivelinessPresence = Absent;
     type FilterPresence = Absent;
     type GetPresence = Absent;
+    type Told<K> = crate::session_tables::told::Untold<K>;
     type GetLegs = crate::get_legs::OwedLegs<0, 0>;
     type Published<Row> = Unpublished;
 }
@@ -5762,6 +5766,7 @@ impl RowCallbacks for Sinks {
     type LivelinessPresence = Present;
     type FilterPresence = Present;
     type GetPresence = Present;
+    type Told<K> = crate::session_tables::told::Untold<K>;
     type GetLegs = crate::get_legs::OwedLegs<1, 2>;
     type Published<Row> = Unpublished;
 }
@@ -6428,6 +6433,7 @@ impl RowCallbacks for FrameSinks {
     type LivelinessPresence = Present;
     type FilterPresence = Present;
     type GetPresence = Present;
+    type Told<K> = crate::session_tables::told::Untold<K>;
     type GetLegs = crate::get_legs::OwedLegs<1, 2>;
     type Published<Row> = Unpublished;
 }

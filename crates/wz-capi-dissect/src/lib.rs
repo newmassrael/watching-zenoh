@@ -636,8 +636,9 @@ pub unsafe extern "C" fn wz_dissect_record_layout(out: *mut usize, cap: usize) -
 /// ```
 ///
 /// (The document also carries `payload_field_types`, `value_families` and
-/// `doors`, described where each arrived; `payload_formats` is the list of
-/// payload formats this build decodes without a declared layout.)
+/// `functions`, described where each arrived; `payload_formats` is the list of
+/// payload formats this build decodes without a declared layout. At revision 6
+/// the function list also goes out under its retiring key, `doors`.)
 ///
 /// Strings rather than arrays, and deliberately: they are the SAME strings the
 /// command line prints, so a consumer rendering them beside a capture shows
@@ -713,27 +714,34 @@ pub unsafe extern "C" fn wz_dissect_readable_surfaces(out: *mut *mut c_char) -> 
     s.push_str(",\"value_families\":[");
     wz_capture::doc_revision::value_families_into(&mut s);
     s.push(']');
-    s.push_str(",\"doors\":[");
+    let mut functions = String::from("[");
     let mut first = true;
     let mut door = Some(Door::FIRST);
     while let Some(d) = door {
         if !first {
-            s.push(',');
+            functions.push(',');
         }
         first = false;
-        s.push_str("{\"name\":");
-        wz_session_core::json::escape_into(d.name(), &mut s);
+        functions.push_str("{\"name\":");
+        wz_session_core::json::escape_into(d.name(), &mut functions);
         match d.subsumed_by() {
             Some(current) => {
-                s.push_str(",\"subsumed_by\":");
-                wz_session_core::json::escape_into(current.name(), &mut s);
+                functions.push_str(",\"subsumed_by\":");
+                wz_session_core::json::escape_into(current.name(), &mut functions);
             }
-            None => s.push_str(",\"subsumed_by\":null"),
+            None => functions.push_str(",\"subsumed_by\":null"),
         }
-        s.push('}');
+        functions.push('}');
         door = d.next();
     }
-    s.push_str("]}");
+    functions.push(']');
+    // The list's old key carries it once more: revision 6 announces that key as
+    // retiring, and a consumer reading it by name keeps its answer until the next.
+    s.push_str(",\"functions\":");
+    s.push_str(&functions);
+    s.push_str(",\"doors\":");
+    s.push_str(&functions);
+    s.push('}');
     write_string(s, out)
 }
 
@@ -7653,9 +7661,9 @@ mod tests {
             .split("\"value_families\":[")
             .nth(1)
             .expect("the catalogue carries the value_families array")
-            .split("],\"doors\"")
+            .split("],\"functions\"")
             .next()
-            .expect("the array is followed by the doors array");
+            .expect("the array is followed by the functions array");
         // ⚠ R2184 (open-debt item 556) — THE ROWS ARE WALKED, NOT SPLIT ON
         // `"},{"`. That split was this test's own reading of the array until
         // the `carries` axis put OBJECTS inside a row, at which point the
@@ -7801,9 +7809,9 @@ mod tests {
             .split("\"value_families\":[")
             .nth(1)
             .expect("the catalogue carries the value_families array")
-            .split("],\"doors\"")
+            .split("],\"functions\"")
             .next()
-            .expect("the array is followed by the doors array");
+            .expect("the array is followed by the functions array");
         let mut emitted: Vec<(String, String, String)> = Vec::new();
         for scope in wz_capture::doc_revision::object_scopes(rows) {
             let entry = |key: &str| -> Option<String> {
@@ -11590,9 +11598,11 @@ mod tests {
         // `carries`: which keys arrive beside each word.
         // Revision 5, because it grew `payload_formats`: which payload formats
         // this build decodes without a declared layout.
+        // Revision 6, because the function list took the key `functions` and its
+        // old key retires.
         assert!(
             doc.starts_with(
-                "{\"document\":{\"name\":\"readable_surfaces\",\"revision\":5},\"link_types\":\""
+                "{\"document\":{\"name\":\"readable_surfaces\",\"revision\":6},\"link_types\":\""
             ),
             "the document is one JSON object opening with its revision: {doc}"
         );
@@ -11678,6 +11688,28 @@ mod tests {
     /// either direction: a door added to the header and not the walk would be
     /// undescribed, and a name misspelled in the walk would describe a door
     /// that does not exist.
+    /// The function list goes out under `functions` and, at the revision that announces its
+    /// old key retiring, under that key with the same rows. Red if either key is dropped
+    /// from the emitter or the two lists come apart.
+    #[test]
+    fn the_function_list_goes_out_under_its_name_and_its_retiring_key_alike() {
+        let doc = call_readable_surfaces();
+        let list = |key: &str| -> String {
+            let opens = format!(",\"{key}\":[");
+            let at = doc
+                .find(&opens)
+                .unwrap_or_else(|| panic!("no `{key}` list in {doc}"));
+            let rest = &doc[at + opens.len() - 1..];
+            rest[..=rest.find(']').expect("the list closes")].to_owned()
+        };
+        let functions = list("functions");
+        assert!(
+            functions.starts_with(&format!("[{{\"name\":\"{}\"", Door::FIRST.name())),
+            "the list opens with the first function: {functions}"
+        );
+        assert_eq!(list("doors"), functions);
+    }
+
     #[test]
     fn every_pcap_door_the_header_exports_says_whether_it_is_current() {
         const HEADER: &str = include_str!("../include/wz_dissect.h");

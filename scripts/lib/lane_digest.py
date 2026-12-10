@@ -307,6 +307,7 @@ import lane_decl  # noqa: E402
 import lane_graph  # noqa: E402
 import runci_plan  # noqa: E402
 import plan_store  # noqa: E402
+import doc_part_sources  # noqa: E402
 import jobs as wz_jobs  # noqa: E402  (the one count of every pool's workers)
 from wz_config import read_decl_toml  # noqa: E402
 from git_tree import Fixture, GitError, GitTree, git, glob_regex, in_scratch, repo_env, scratch_objects  # noqa: E402
@@ -3521,9 +3522,11 @@ def analyse(ctx: Ctx, lane: str, part: str | None = None) -> Analysis:
     """What lane `lane` runs and reads at this tree (see the module docstring), once per tree
     and entry: a tree read with another tree's entry for the lane is another analysis. `part`
     counts only for a lane parted by its leg ledger (`runci_plan.LEG_PARTED`), whose part runs
-    its own legs alone; any other part runs the lane's whole text with a key set. An analysis
+    its own legs alone; any other part runs the lane's whole text with a key set, and a part of a
+    lane parted by what it reads (`runci_plan.INPUT_PARTED`) reads less of the tree (`_narrow`). An analysis
     made at another commit, here or in the store (`STORE`), stands for this one when what it
     read is the same here (`_carried`)."""
+    asked = part
     part, canon = _entry_key(ctx, lane, part)
     commit = ctx.tree.commit
     key = (commit, lane, canon, part)
@@ -3536,7 +3539,93 @@ def analyse(ctx: Ctx, lane: str, part: str | None = None) -> Analysis:
             _made(commit, lane, canon, part, made)
         else:
             _remember(commit, lane, canon, part, found)
-    return _ANALYSIS[key]
+    whole = _ANALYSIS[key]
+    if asked is None or lane not in runci_plan.INPUT_PARTED or whole.opaque:
+        return whole
+    narrowed = (commit, lane, canon, asked)
+    if narrowed not in _NARROWED:
+        _NARROWED[narrowed] = _narrow(ctx, lane, canon, asked, whole)
+    return _NARROWED[narrowed]
+
+
+#: The analysis of each part of a lane `runci_plan.INPUT_PARTED` names, by (commit, lane, entry,
+#: part): made from the lane's whole analysis at that commit (`_narrow`) and never carried to
+#: another, since which of the crate's sources it reads is read from that commit's texts.
+_NARROWED: dict[tuple[str, str, bytes, str], Analysis] = {}
+#: What every part of one crate reads alike, by (commit, lane, entry, crate): `_CrateReach`.
+_CRATE_REACH: dict[tuple[str, str, bytes, str], "_CrateReach"] = {}
+
+
+class _CrateReach(NamedTuple):
+    """What every part of one crate of an `INPUT_PARTED` lane reads alike: of the whole lane's
+    files, those of the crate's closure and those outside every local package (`files`), with
+    the closure's gitlinks and lock, the root of its workspace, the crate's own sources under
+    `src/` and what each of them says (`doc_part_sources.facts`). A part then only leaves out
+    the sources its feature does not select."""
+    root: str
+    files: frozenset[str]
+    links: dict[str, str]
+    lock: list[str]
+    sources: frozenset[str]
+    facts: dict
+
+
+def _crate_reach(ctx: Ctx, lane: str, canon: bytes, part: str, whole: Analysis) -> tuple[_CrateReach, str]:
+    """The crate's `_CrateReach` and the part's feature, none for a lane of
+    `runci_plan.CRATE_PARTED`, whose part is a member alone; DigestError for a part that is no
+    `<crate>+<feature>` (no `<crate>` for such a lane) of one member of `crates/`."""
+    by_member = lane in runci_plan.CRATE_PARTED
+    crate, plus, feature = part.partition("+")
+    shaped = not plus if by_member else bool(plus and feature)
+    tree = ctx.tree
+    memo = (tree.commit, lane, canon, crate)
+    if memo in _CRATE_REACH and shaped:
+        return _CRATE_REACH[memo], feature
+    found = lane_graph.resolve(ctx.spaces, f"crates:{crate}") if shaped and crate else []
+    if len(found) != 1:
+        shape = "<crate>" if by_member else "<crate>+<feature>"
+        raise DigestError(f"lane {lane} at {tree.commit[:12]}: part {part} is no {shape} "
+                          f"of one member of crates/")
+    root, key = found[0]
+    reach, reach_links, reach_lock = lane_graph.inputs(tree, ctx.spaces[root], {key})
+    owned = {d for space in ctx.spaces.values() for p in space.packages.values() if not p.source for d in p.dirs}
+
+    def local(path: str) -> bool:
+        # A path is a local package's when it or a directory above it is one's directory.
+        if path in owned:
+            return True
+        at = path.rfind("/")
+        while at > 0:
+            if path[:at] in owned:
+                return True
+            at = path.rfind("/", 0, at)
+        return False
+
+    dirs = ctx.spaces[root].packages[key].dirs
+    sources = frozenset(p for p in reach if p.endswith(".rs") and any(p.startswith(d + "/src/") for d in dirs))
+    # A member's part keeps every source, so what each says is never asked.
+    read = {} if by_member else doc_part_sources.facts({p: tree.text(p) or "" for p in sorted(sources)})
+    made = _CrateReach(root, frozenset(p for p in whole.files if p in reach or not local(p)),
+                       {p: c for p, c in whole.links.items() if p in reach_links},
+                       sorted({f"{root}: {e}" for e in reach_lock}), sources, read)
+    _CRATE_REACH[memo] = made
+    return made, feature
+
+
+def _narrow(ctx: Ctx, lane: str, canon: bytes, part: str, whole: Analysis) -> Analysis:
+    """The analysis of a part `<crate>+<feature>` of an `INPUT_PARTED` lane: its whole analysis
+    less what the part does not read. The part builds the crate alone, so of the files of local
+    packages it keeps the crate's closure (`lane_graph.inputs`), and of the crate's own sources
+    under `src/` those `doc_part_sources.selected` names for the feature, or every one for a
+    part `<crate>` of a lane of `runci_plan.CRATE_PARTED`; its gitlinks and its lock are the
+    closure's. Everything else of the lane's key (its scripts, its definitions, the files outside
+    every local package) is the whole lane's."""
+    crate, feature = _crate_reach(ctx, lane, canon, part, whole)
+    left_out = (frozenset() if lane in runci_plan.CRATE_PARTED
+                else crate.sources - doc_part_sources.selected(crate.facts, feature))
+    files = set(crate.files - left_out)
+    return Analysis(whole.runci, whole.scripts, files, dict(crate.links), list(crate.lock), whole.opaque,
+                    {p: v for p, v in whole.views.items() if p in files}, whole.reads, whole.why, whole.via)
 
 
 def analyse_all(ctx: Ctx, wanted: list[tuple[str, str | None]]) -> None:
@@ -4800,16 +4889,27 @@ def _env(ctx: Ctx, reader: EnvReader, tools: dict) -> dict:
 # -- the public functions --------------------------------------------------------------------------
 
 
-#: What each lane asks of a machine, by the text of the dispatch script.
+#: What each lane asks of a machine, by the tree whose dispatch script and tests it reads.
 _ASKS: dict[str, dict[str, runci_plan.Asks]] = {}
+#: The network doors of each tree, by tree id (`runci_plan.tree_doors`).
+_DOORS: dict[str, list] = {}
+
+
+def _doors(ctx: Ctx) -> list:
+    """The network doors of the tree `ctx` reads: a lane that runs a test behind one asks for a
+    stack of its own, and the test is the tree's, not the checkout's the digest runs in."""
+    if ctx.tree.tree not in _DOORS:
+        _DOORS[ctx.tree.tree] = runci_plan.tree_doors(ctx.tree)
+    return _DOORS[ctx.tree.tree]
 
 
 def _unit(ctx: Ctx, lane: str, part: str | None) -> dict:
     """The planner's unit for the lane (or one part of it), as `bx --checks ci` receives it."""
-    if ctx.text not in _ASKS:
-        _ASKS[ctx.text] = runci_plan.lane_asks(ctx.text, runci_plan.lane_commands(), runci_plan.LANE_PACKAGES,
-                                               runci_plan.LANE_TOOLS)
-    return runci_plan.unit(lane, _ASKS[ctx.text].get(lane, runci_plan.Asks()), part)
+    if ctx.tree.tree not in _ASKS:
+        _ASKS[ctx.tree.tree] = runci_plan.lane_asks(ctx.text, runci_plan.lane_commands(),
+                                                    runci_plan.LANE_PACKAGES, runci_plan.LANE_TOOLS,
+                                                    doors=_doors(ctx))
+    return runci_plan.unit(lane, _ASKS[ctx.tree.tree].get(lane, runci_plan.Asks()), part)
 
 
 #: The records made in this process, by root, commit, unit, the commit whose declaration was read
@@ -5091,7 +5191,8 @@ def _planned(root: Path, rev: str, *, tables: dict | None = None, decls_from: st
             SPENT["listing"] += time.monotonic() - started
         try:
             units = runci_plan.plan(ctx.text, None, ctx.hosted, tables.get("commands"),
-                                    tables.get("packages"), parted, listed, tables.get("tools"))
+                                    tables.get("packages"), parted, listed, tables.get("tools"),
+                                    doors=_doors(ctx))
         except ValueError as err:
             raise DigestError(f"the planner refuses the tree of {rev}: {err}") from err
     undeclared = sorted({u["name"].split(":")[0] for u in units} - set(ctx.decls))
@@ -5992,7 +6093,7 @@ run_layer A layer_a_audit || overall=1
 exit "$overall"
 """
 
-_DECL_FIXTURE = """schema = "wz-lanes/4"
+_DECL_FIXTURE = """schema = "wz-lanes/5"
 
 [[lane]]
 id = "C"
@@ -6839,6 +6940,82 @@ def selftest() -> int:
         except DigestError:
             refused = True
         expect("a part the ledger does not have has no digest", refused)
+    # Red if a part of a lane parted by what it reads (`runci_plan.INPUT_PARTED`) reads a source of
+    # its crate that no link the feature can break is in (every part would rerun on any change of
+    # the crate), or stops reading one that is: a source that takes a link to an item the feature
+    # gates, or a package outside the crate's closure. The fixture's lane W, which builds the whole
+    # workspace, becomes C1bzr; its part `core+f` reads `a.rs`, which gates an item on `f`.
+    parted_files = {**FIXTURE,
+                    RUNCI: _RUNCI_FIXTURE.replace("run_layer W layer_w_workspace", "run_layer C1bzr layer_w_workspace"),
+                    lane_decl.DECL_PATH: _DECL_FIXTURE.replace('id = "W"', 'id = "C1bzr"'),
+                    WORKFLOWS[0]: _CI_FIXTURE.replace("--layer W", "--layer C1bzr"),
+                    "crates/core/src/lib.rs": "pub mod a;\npub mod b;\n",
+                    "crates/core/src/a.rs": '#[cfg(feature = "f")]\npub fn gated() {}\n',
+                    "crates/core/src/b.rs": "pub fn plain() {}\n"}
+    expect("the parted fixture renames lane W and C1bzr is parted by what it reads",
+           "run_layer C1bzr layer_w_workspace" in parted_files[RUNCI] and "C1bzr" in runci_plan.INPUT_PARTED)
+    with Fixture() as fx4:
+        start = fx4.commit(parted_files, lane_graph.FIXTURE_LINKS)
+        plain_b = fx4.commit({"crates/core/src/b.rs": "pub fn plain() { 1; }\n"}, None)
+        linking_b = fx4.commit({"crates/core/src/b.rs": "/// See [`crate::a::gated`].\npub fn plain() { 1; }\n"}, None)
+        app = fx4.commit({"crates/app/src/main.rs": "fn main() { 2; }\n"}, None)
+        gating = fx4.commit({"crates/core/src/a.rs": '#[cfg(feature = "f")]\npub fn gated() { 3; }\n'}, None)
+
+        def dp(rev: str, unit: str) -> str:
+            return digest(fx4.root, rev, unit, env_reader=reader)
+
+        got = {
+            "a source with no link the feature can break moves the lane and not the part":
+                dp(start, "C1bzr") != dp(plain_b, "C1bzr") and dp(start, "C1bzr:core+f") == dp(plain_b, "C1bzr:core+f"),
+            "a link added to an item the feature gates moves the part":
+                dp(plain_b, "C1bzr:core+f") != dp(linking_b, "C1bzr:core+f"),
+            "a package outside the crate's closure moves no part of the crate":
+                dp(linking_b, "C1bzr:core+f") == dp(app, "C1bzr:core+f"),
+            "the source that gates the item moves the part": dp(app, "C1bzr:core+f") != dp(gating, "C1bzr:core+f"),
+            "another feature's part does not read that source": dp(app, "C1bzr:core+g") == dp(gating, "C1bzr:core+g"),
+        }
+        expect("a part reads what its feature can break and nothing else", all(got.values()),
+               [name for name, held in got.items() if not held])
+        for bad in ("core", "nope+f"):
+            try:
+                dp(start, f"C1bzr:{bad}")
+                refused = False
+            except DigestError:
+                refused = True
+            expect(f"a part that is no <crate>+<feature> of a member has no digest ({bad})", refused)
+    # Red if a part of a lane parted by member (`runci_plan.CRATE_PARTED`) stops reading a source of
+    # its crate (a link written there would land unjudged), or reads a package outside the crate's
+    # closure (every member would run on any change). The fixture's lane W becomes C1bz.
+    member_files = {**parted_files,
+                    RUNCI: _RUNCI_FIXTURE.replace("run_layer W layer_w_workspace", "run_layer C1bz layer_w_workspace"),
+                    lane_decl.DECL_PATH: _DECL_FIXTURE.replace('id = "W"', 'id = "C1bz"'),
+                    WORKFLOWS[0]: _CI_FIXTURE.replace("--layer W", "--layer C1bz")}
+    expect("the member fixture renames lane W and C1bz is parted by member",
+           "run_layer C1bz layer_w_workspace" in member_files[RUNCI]
+           and "C1bz" in runci_plan.CRATE_PARTED and "C1bz" in runci_plan.INPUT_PARTED)
+    with Fixture() as fx5:
+        start = fx5.commit(member_files, lane_graph.FIXTURE_LINKS)
+        plain_b = fx5.commit({"crates/core/src/b.rs": "pub fn plain() { 1; }\n"}, None)
+        app = fx5.commit({"crates/app/src/main.rs": "fn main() { 2; }\n"}, None)
+
+        def dm(rev: str, unit: str) -> str:
+            return digest(fx5.root, rev, unit, env_reader=reader)
+
+        got = {
+            "a source of the crate that gates nothing moves the member's part":
+                dm(start, "C1bz:core") != dm(plain_b, "C1bz:core"),
+            "a package outside the crate's closure moves no part of the crate":
+                dm(plain_b, "C1bz:core") == dm(app, "C1bz:core"),
+        }
+        expect("a member's part reads its crate's closure and nothing else", all(got.values()),
+               [name for name, held in got.items() if not held])
+        for bad in ("core+f", "nope"):
+            try:
+                dm(start, f"C1bz:{bad}")
+                refused = False
+            except DigestError:
+                refused = True
+            expect(f"a part that is no <crate> of a member has no digest ({bad})", refused)
     # The planner and the hosted workflows: what every lane runs through, and what none reads but
     # a lane that names them. The fixture's code outside the functions holds a pattern that spells
     # the workflows' directory, as run-ci.sh's annotation of a hosted red does.

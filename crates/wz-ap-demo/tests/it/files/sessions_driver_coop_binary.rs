@@ -13,6 +13,8 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
+#[cfg(feature = "scouting-active")]
+use wz_codegen_build::{enter_network, libtest_name, NetworkRun};
 
 const DEADLINE: Duration = Duration::from_secs(20);
 
@@ -346,11 +348,19 @@ fn a_pull_on_the_cooperative_engine_drains_what_was_published() {
 /// The `scout` role of a session on the cooperative engine asks the group of a listening peer on
 /// the same engine and prints it, as the tokio run prints a Hello: its zid, its role and the
 /// locator its `READY` line names, then the count when the window closes. The group is this
-/// test's own, on the loopback interface at both ends.
+/// test's own, on the loopback interface at both ends, in a network stack of the test's own, so
+/// neither the host's routes nor another process on the group decide it.
 #[cfg(feature = "scouting-active")]
 #[test]
-#[ignore = "binary-dep e2e: needs a multicast route; runs via --ignored"]
 fn the_scout_role_of_a_cooperative_session_finds_a_cooperative_peer() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(the_scout_role_of_a_cooperative_session_finds_a_cooperative_peer),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     const GROUP: &str = "224.0.0.241:17484";
     let dir = Dir::new("scout");
     let listener_doc = dir.write(

@@ -305,8 +305,8 @@ pub struct zext_replay_subscriber_counts_t {
     pub unjoined_pieces: u64,
     /// Declarations of the publishers' queryables the session's watch lost
     /// (`ZEXT_DECLARATION_LOST`): when not zero, the rounds may miss a publisher that appeared, or
-    /// wait on one that went, until the subscriber is made again. Since revision 6, so a struct of
-    /// an older program ends before it.
+    /// wait on one that went, until the subscriber is made again. Since revision
+    /// @abi-revision(replay-declarations-lost), so a struct of an older program ends before it.
     pub declarations_lost: u64,
 }
 

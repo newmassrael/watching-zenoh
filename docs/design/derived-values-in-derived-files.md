@@ -46,13 +46,15 @@ change to one of them met main's in a conflict only the comparison of both sides
   A pending record is numbered as the landing on that tree would number it, as `abi_register.py
   generate` numbers it, and a token that names no record is refused there, so a shipped copy holds
   no token.
+- A revision filed before the register kept records (the pico revisions 1 to 19, the wz-capi-c
+  revisions 1 to 21) lists none, so a correction record names it: its `[[correction]]` row's
+  record is a name of that revision, and a correction that only names one states no summary, so
+  what a reader is told of the revision is unchanged. Which revision a note belongs to is read
+  from git: the commit that wrote the note and the commit that moved the number to that revision.
 - `abi_register.py --check` (check 5): each token in a family's token directories names a record
-  of one of the family's revisions or a pending record of the family that numbers one; a token
-  that names no record is refused; and no note there states a revision by its number, but for the
-  notes whose revision has no record to name (the pico revisions 1 to 19 and the wz-capi-c
-  revisions 1 to 21, filed before the register kept records, and the replay library's own
-  revision, which no register holds): `abi_register.NUMBERED_NOTES` carries them by file and
-  number, and a carried note that is gone is a finding, so the list only shrinks.
+  of one of the family's revisions, a correction that names one, or a pending record of the family
+  that does; a token that names no record is refused; and no note there states a revision by its
+  number.
 
 ## The outputs
 
@@ -70,4 +72,8 @@ which `scripts/lib/derive_outputs_gate.py` holds:
 
 - The 33 gate headers the filing had numbered (rounds 4972 to 5038) cite `R<landing>` again,
   and their rounds are their rows.
-- The 32 notes whose revision has a record name it; the 54 whose revision has none are carried.
+- The 32 notes whose revision has a record name it. Of the 54 whose revision had none, 52 name
+  one of 20 correction records that give their revisions a name, and two that were no note of a
+  revision (an example message, a document's own revision) say it without a number. The pico
+  notes said 11 where git shows the declarations arrived at 12, and the replay counts' note said
+  6 of the pico ABI, not of the replay library.

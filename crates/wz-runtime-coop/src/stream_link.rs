@@ -179,6 +179,12 @@ pub trait StreamSocket: Sized {
     /// before every frame, its write saying nothing of the room left.
     const WRITES_NOW: bool = false;
 
+    /// Whether a stream of this type can be made at all: `false` for [`NoStream`], the stream of a
+    /// dial a stack does not carry. A stack that names no stream it can make holds links with none
+    /// of the stream flow's code (`crate::ip_stack::SlotFlows`). The datagram twin is
+    /// `DatagramSocket::CARRIED`.
+    const CARRIED: bool = true;
+
     /// Write `bytes`, in order, as far as the stream takes them: how many it took. A stream that
     /// writes without waiting ([`Self::WRITES_NOW`]) takes what it has room for, `0` when
     /// it has none and fewer than all when it has some; one that does not returns once it has
@@ -1025,6 +1031,8 @@ pub enum NoStream {}
 
 impl StreamSocket for NoStream {
     type Error = core::convert::Infallible;
+
+    const CARRIED: bool = false;
 
     fn ends(&self) -> StreamEnds<'_> {
         match *self {}

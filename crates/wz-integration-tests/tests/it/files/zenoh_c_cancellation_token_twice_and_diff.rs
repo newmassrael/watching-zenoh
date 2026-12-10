@@ -58,7 +58,7 @@
 //! Each session opens with ONE endpoint in ONE role, the intersection of what
 //! both ABIs open (see `zenoh_c_local_queryable_matching_twice_and_diff`).
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 use wz_integration_tests::bounded::BoundedOutput as _;
@@ -66,21 +66,6 @@ use wz_integration_tests::common::{
     assert_zenoh_c_arm_pairing, compile_zenoh_c_example, wz_capi_c_cdylib, zenoh_c_oracle,
     zenoh_c_shared_library, PortReservation,
 };
-
-/// The oracle, or `None` with a LOUD note naming what to do about it.
-fn oracle_or_note() -> Option<PathBuf> {
-    match zenoh_c_oracle() {
-        Some((include, _libdir, _examples)) => Some(include),
-        None => {
-            eprintln!(
-                "skip: the zenoh-c ORACLE is absent. This leg needs zenoh-c's headers \
-                 and libzenohc.so (default prefix ~/.local, override WZ_ZENOH_C_PREFIX). \
-                 Layer C1cc with WZ_C1CC_REQUIRE=1 fails instead of skipping."
-            );
-            None
-        }
-    }
-}
 
 const PROBE: &str = r#"#include <stdio.h>
 #include <string.h>
@@ -272,7 +257,7 @@ fn run_both_arms(include: &Path) -> (String, String) {
         )
     });
 
-    let reference = zenoh_c_shared_library().expect("the oracle resolved above");
+    let reference = zenoh_c_shared_library();
     let libdir_ref = reference
         .parent()
         .expect("libzenohc.so has a parent")
@@ -324,9 +309,7 @@ fn run_both_arms(include: &Path) -> (String, String) {
 #[ignore = "opens a session and reads a zenoh-c oracle; run by run-ci Layer C1cc \
             (which builds the matching ABI arm this needs)"]
 fn a_cancellation_token_stops_a_get_identically_on_wz_and_libzenohc() {
-    let Some(include) = oracle_or_note() else {
-        return;
-    };
+    let (include, _, _) = zenoh_c_oracle();
     // The token family and the three option fields exist only in the unstable
     // arm, upstream's and wz's alike, so an oracle built without it has nothing
     // to adjudicate. READ from the oracle's own configure header, the file

@@ -51,20 +51,10 @@ struct Oracle {
     tests_dir: PathBuf,
 }
 
-/// The oracle, at the pinned version, or `None` with a loud note when it is absent. A checkout at
-/// another version is a failure and not an absence: it is a different upstream than this tree
-/// pins, which is what `scripts/install-zenoh-c.sh` refuses too.
-fn oracle() -> Option<Oracle> {
-    let Some((include, _libdir, examples)) = zenoh_c_oracle() else {
-        let note = "the zenoh-c ORACLE is absent (headers, libzenohc.so and the clone of \
-                    zenoh-c: `bash scripts/install-zenoh-c.sh`)";
-        assert!(
-            std::env::var_os("WZ_C1CC_REQUIRE").is_none(),
-            "{note}; WZ_C1CC_REQUIRE is set, so this is a failure"
-        );
-        eprintln!("skip: {note}");
-        return None;
-    };
+/// The oracle, at the pinned version. A checkout at another version is a failure: it is a
+/// different upstream than this tree pins, which is what `scripts/install-zenoh-c.sh` refuses too.
+fn oracle() -> Oracle {
+    let (include, _libdir, examples) = zenoh_c_oracle();
     let checkout = examples
         .parent()
         .expect("the examples directory has a parent")
@@ -91,10 +81,10 @@ fn oracle() -> Option<Oracle> {
             checkout.display()
         );
     });
-    Some(Oracle {
+    Oracle {
         include,
         tests_dir: checkout.join("tests"),
-    })
+    }
 }
 
 /// Whether the oracle's own header has the feature `name` (`#define Z_FEATURE_...`).
@@ -117,9 +107,7 @@ struct Needs(&'static [&'static str]);
 /// Compile upstream's `tests/<name>.c` and run it. `leak` runs it under valgrind through
 /// upstream's script.
 fn run_upstream_test(name: &str, needs: Needs, leak: bool) {
-    let Some(oracle) = oracle() else {
-        return;
-    };
+    let oracle = oracle();
     if let Some(missing) = needs.0.iter().find(|f| !header_has(&oracle, f)) {
         eprintln!(
             "not built: upstream's CMake does not build {name} where the header lacks {missing}, \
@@ -143,7 +131,7 @@ fn run_upstream_test(name: &str, needs: Needs, leak: bool) {
             "wz_capi_c",
         )
     } else {
-        let real = zenoh_c_shared_library().expect("the real libzenohc is installed");
+        let real = zenoh_c_shared_library();
         (
             real.parent().expect("libzenohc has a parent").to_path_buf(),
             "zenohc",

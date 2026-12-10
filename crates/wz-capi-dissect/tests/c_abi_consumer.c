@@ -5064,8 +5064,10 @@ int main(void) {
      * `shapes` under it: which keys arrive beside each word, or `null` when the
      * word decides none.
      * 5 when it gained `payload_formats`: the names of the payload formats this
-     * build decodes without a declared layout. An addition; nothing retires. */
-    revisioned[3].revision = 5;
+     * build decodes without a declared layout. An addition; nothing retires.
+     * 6 when the function list took the key `functions`, its old key carrying
+     * the same rows once more as it retires. */
+    revisioned[3].revision = 6;
     revisioned[3].doc = NULL;
     rc = wz_dissect_readable_surfaces(&revisioned[3].doc);
     CHECK(rc == WZ_DISSECT_OK, "surfaces rc=%d", rc);

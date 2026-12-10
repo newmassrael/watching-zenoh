@@ -224,6 +224,7 @@
 # a build made as the reference is compiles none of.
 "wz-capi-c:*:ad9df26f" = "wz-capi-c|hook||"
 "wz-capi-c:*:ad9df26f clock-source" = ""
+"wz-capi-c:*:ad9df26f config-surface" = ""
 "wz-capi-c:*:ad9df26f event-ring" = ""
 "wz-capi-c:*:ad9df26f identity-make" = ""
 "wz-capi-c:*:ad9df26f layout-doors" = ""
@@ -2439,9 +2440,13 @@
 # (`snapshot_admin_space`, which also needs the admin space and the query).
 "wz-capi-pico:*:a05ceba3" = "wz-capi-pico|hook||"
 "wz-capi-pico:*:a05ceba3 admin-space" = ""
+"wz-capi-pico:*:a05ceba3 app-transport" = ""
+"wz-capi-pico:*:a05ceba3 config-drive" = ""
 "wz-capi-pico:*:a05ceba3 peer" = ""
 "wz-capi-pico:*:a05ceba3 query" = ""
 "wz-capi-pico:*:a05ceba3 resource-snapshot" = ""
+"wz-capi-pico:*:a05ceba3 session-step" = ""
+"wz-capi-pico:*:a05ceba3 time-base" = ""
 
 # The declaration listener driven from C (`zext_declare_declaration_listener`): the unit tests
 # of the module and the target that watches a peer's subscriber, queryable and token come and
@@ -2553,6 +2558,8 @@
 "wz-capi-pico:--test-target=it:a33780ce -default" = ""
 "wz-capi-pico:--test-target=it:a33780ce admin-space" = ""
 "wz-capi-pico:--test-target=it:a33780ce advanced" = ""
+"wz-capi-pico:--test-target=it:a33780ce app-transport" = ""
+"wz-capi-pico:--test-target=it:a33780ce config-drive" = ""
 "wz-capi-pico:--test-target=it:a33780ce config-limits" = ""
 "wz-capi-pico:--test-target=it:a33780ce config-policy" = ""
 "wz-capi-pico:--test-target=it:a33780ce conformance-digest" = ""
@@ -2570,6 +2577,8 @@
 "wz-capi-pico:--test-target=it:a33780ce query" = ""
 "wz-capi-pico:--test-target=it:a33780ce queryable" = ""
 "wz-capi-pico:--test-target=it:a33780ce scout" = ""
+"wz-capi-pico:--test-target=it:a33780ce session-step" = ""
+"wz-capi-pico:--test-target=it:a33780ce time-base" = ""
 "wz-capi-pico:--test-target=it:a33780ce transport-link-quic" = ""
 "wz-capi-pico:--test-target=it:a33780ce transport-link-serial" = ""
 "wz-capi-pico:--test-target=it:a33780ce transport-link-tls" = ""
@@ -2785,9 +2794,13 @@
 # half behind `peer` too). The module's unit tests (`segment_sender::tests::`), a result a byte
 # short of its struct refused untouched, run over the same build.
 "wz-capi-pico:--test=segment_sender_doors:6056c827" = "wz-capi-pico|hook|--test=segment_sender_doors|"
+"wz-capi-pico:--test=segment_sender_doors:6056c827 app-transport" = ""
+"wz-capi-pico:--test=segment_sender_doors:6056c827 config-drive" = ""
 "wz-capi-pico:--test=segment_sender_doors:6056c827 object-pool" = ""
 "wz-capi-pico:--test=segment_sender_doors:6056c827 peer" = ""
 "wz-capi-pico:--test=segment_sender_doors:6056c827 segment-sender" = ""
+"wz-capi-pico:--test=segment_sender_doors:6056c827 session-step" = ""
+"wz-capi-pico:--test=segment_sender_doors:6056c827 time-base" = ""
 "wz-capi-pico:--test=session_memory_door:af8920e9" = "wz-capi-pico|hook|--test=session_memory_door|"
 "wz-capi-pico:--test=session_memory_door:af8920e9 object-pool" = ""
 "wz-capi-pico:--test=session_memory_door:af8920e9 session-memory" = ""
@@ -2801,8 +2814,12 @@
 # The two sides together, each made from its own door (`transfer_doors`, whose module is behind
 # both features, and its loopback half, a put on a real publisher, behind `peer` too).
 "wz-capi-pico:--test=transfer_doors:6f1ecd49" = "wz-capi-pico|hook|--test=transfer_doors|"
+"wz-capi-pico:--test=transfer_doors:6f1ecd49 app-transport" = ""
+"wz-capi-pico:--test=transfer_doors:6f1ecd49 config-drive" = ""
 "wz-capi-pico:--test=transfer_doors:6f1ecd49 object-pool" = ""
 "wz-capi-pico:--test=transfer_doors:6f1ecd49 peer" = ""
+"wz-capi-pico:--test=transfer_doors:6f1ecd49 session-step" = ""
+"wz-capi-pico:--test=transfer_doors:6f1ecd49 time-base" = ""
 "wz-capi-pico:--test=transfer_doors:6f1ecd49 transfer-receiver" = ""
 "wz-capi-pico:--test=transfer_doors:6f1ecd49 transfer-sender" = ""
 "wz-capi-pico:additional::tests:::43e412fe" = "wz-capi-pico|hook|additional::tests::|"
@@ -3083,9 +3100,13 @@
 # Two peers that each dial a third come to hold a link to each other, and stay apart under a
 # document that gives gossip nobody to dial (`files::coop_gossip_mesh::`, the `it` target).
 "wz-capi-pico:files::coop_gossip_mesh:::941f65f7" = "wz-capi-pico|hook|files::coop_gossip_mesh::|"
+"wz-capi-pico:files::coop_gossip_mesh:::941f65f7 app-transport" = ""
 "wz-capi-pico:files::coop_gossip_mesh:::941f65f7 config-document" = ""
+"wz-capi-pico:files::coop_gossip_mesh:::941f65f7 config-drive" = ""
 "wz-capi-pico:files::coop_gossip_mesh:::941f65f7 gossip" = ""
 "wz-capi-pico:files::coop_gossip_mesh:::941f65f7 object-pool" = ""
+"wz-capi-pico:files::coop_gossip_mesh:::941f65f7 session-step" = ""
+"wz-capi-pico:files::coop_gossip_mesh:::941f65f7 time-base" = ""
 
 # Sends of one session that overlap on its faces (`files::coop_sends_overlap::`, the `it`
 # target): threads that put, by key and through publishers, blocking and dropping, and get on a
@@ -3099,6 +3120,8 @@
 "wz-capi-pico:files::decl_watch_doors:::095ffda9" = "wz-capi-pico|lane|files::decl_watch_doors::|"
 "wz-capi-pico:files::decl_watch_doors:::095ffda9 -default" = ""
 "wz-capi-pico:files::decl_watch_doors:::095ffda9 advanced" = ""
+"wz-capi-pico:files::decl_watch_doors:::095ffda9 app-transport" = ""
+"wz-capi-pico:files::decl_watch_doors:::095ffda9 config-drive" = ""
 "wz-capi-pico:files::decl_watch_doors:::095ffda9 connectivity" = ""
 "wz-capi-pico:files::decl_watch_doors:::095ffda9 declarations-synced-event" = ""
 "wz-capi-pico:files::decl_watch_doors:::095ffda9 link-udp" = ""
@@ -3113,10 +3136,14 @@
 "wz-capi-pico:files::decl_watch_doors:::095ffda9 queryable" = ""
 "wz-capi-pico:files::decl_watch_doors:::095ffda9 remote-declaration-watch" = ""
 "wz-capi-pico:files::decl_watch_doors:::095ffda9 scout" = ""
+"wz-capi-pico:files::decl_watch_doors:::095ffda9 session-step" = ""
+"wz-capi-pico:files::decl_watch_doors:::095ffda9 time-base" = ""
 "wz-capi-pico:files::decl_watch_doors:::095ffda9 unstable-api" = ""
 "wz-capi-pico:files::decl_watch_doors:::89e120c3" = "wz-capi-pico|lane|files::decl_watch_doors::|"
 "wz-capi-pico:files::decl_watch_doors:::89e120c3 -default" = ""
 "wz-capi-pico:files::decl_watch_doors:::89e120c3 advanced" = ""
+"wz-capi-pico:files::decl_watch_doors:::89e120c3 app-transport" = ""
+"wz-capi-pico:files::decl_watch_doors:::89e120c3 config-drive" = ""
 "wz-capi-pico:files::decl_watch_doors:::89e120c3 connectivity" = ""
 "wz-capi-pico:files::decl_watch_doors:::89e120c3 link-udp" = ""
 "wz-capi-pico:files::decl_watch_doors:::89e120c3 liveliness" = ""
@@ -3130,6 +3157,8 @@
 "wz-capi-pico:files::decl_watch_doors:::89e120c3 queryable" = ""
 "wz-capi-pico:files::decl_watch_doors:::89e120c3 remote-declaration-watch" = ""
 "wz-capi-pico:files::decl_watch_doors:::89e120c3 scout" = ""
+"wz-capi-pico:files::decl_watch_doors:::89e120c3 session-step" = ""
+"wz-capi-pico:files::decl_watch_doors:::89e120c3 time-base" = ""
 "wz-capi-pico:files::decl_watch_doors:::89e120c3 unstable-api" = ""
 
 # A reply and a sample with no encoding after one with an encoding, between two sessions of
@@ -3180,6 +3209,8 @@
 "wz-capi-pico:files::get_to_peer_door:::eb8bcc6a" = "wz-capi-pico|lane|files::get_to_peer_door::|"
 "wz-capi-pico:files::get_to_peer_door:::eb8bcc6a -default" = ""
 "wz-capi-pico:files::get_to_peer_door:::eb8bcc6a advanced" = ""
+"wz-capi-pico:files::get_to_peer_door:::eb8bcc6a app-transport" = ""
+"wz-capi-pico:files::get_to_peer_door:::eb8bcc6a config-drive" = ""
 "wz-capi-pico:files::get_to_peer_door:::eb8bcc6a connectivity" = ""
 "wz-capi-pico:files::get_to_peer_door:::eb8bcc6a get-to-peer" = ""
 "wz-capi-pico:files::get_to_peer_door:::eb8bcc6a link-udp" = ""
@@ -3193,6 +3224,8 @@
 "wz-capi-pico:files::get_to_peer_door:::eb8bcc6a query" = ""
 "wz-capi-pico:files::get_to_peer_door:::eb8bcc6a queryable" = ""
 "wz-capi-pico:files::get_to_peer_door:::eb8bcc6a scout" = ""
+"wz-capi-pico:files::get_to_peer_door:::eb8bcc6a session-step" = ""
+"wz-capi-pico:files::get_to_peer_door:::eb8bcc6a time-base" = ""
 "wz-capi-pico:files::get_to_peer_door:::eb8bcc6a unstable-api" = ""
 
 # The puts and gets by a shared id through the C doors (`files::key_ids::`), whose file names no
@@ -3200,11 +3233,17 @@
 # pools' door its target requires; the multi-threaded leg of the same file is the lane's (above).
 # Loopback only.
 "wz-capi-pico:files::key_ids:::d5298e47" = "wz-capi-pico|hook|files::key_ids::|"
+"wz-capi-pico:files::key_ids:::d5298e47 app-transport" = ""
+"wz-capi-pico:files::key_ids:::d5298e47 config-drive" = ""
 "wz-capi-pico:files::key_ids:::d5298e47 object-pool" = ""
+"wz-capi-pico:files::key_ids:::d5298e47 session-step" = ""
 "wz-capi-pico:files::key_ids:::d5298e47 shared-key-ids" = ""
+"wz-capi-pico:files::key_ids:::d5298e47 time-base" = ""
 "wz-capi-pico:files::key_ids:::ecab29a3" = "wz-capi-pico|lane|files::key_ids::|"
 "wz-capi-pico:files::key_ids:::ecab29a3 -default" = ""
 "wz-capi-pico:files::key_ids:::ecab29a3 advanced" = ""
+"wz-capi-pico:files::key_ids:::ecab29a3 app-transport" = ""
+"wz-capi-pico:files::key_ids:::ecab29a3 config-drive" = ""
 "wz-capi-pico:files::key_ids:::ecab29a3 connectivity" = ""
 "wz-capi-pico:files::key_ids:::ecab29a3 link-udp" = ""
 "wz-capi-pico:files::key_ids:::ecab29a3 liveliness" = ""
@@ -3217,7 +3256,9 @@
 "wz-capi-pico:files::key_ids:::ecab29a3 query" = ""
 "wz-capi-pico:files::key_ids:::ecab29a3 queryable" = ""
 "wz-capi-pico:files::key_ids:::ecab29a3 scout" = ""
+"wz-capi-pico:files::key_ids:::ecab29a3 session-step" = ""
 "wz-capi-pico:files::key_ids:::ecab29a3 shared-key-ids" = ""
+"wz-capi-pico:files::key_ids:::ecab29a3 time-base" = ""
 "wz-capi-pico:files::key_ids:::ecab29a3 unstable-api" = ""
 "wz-capi-pico:files::link_facts_doors:::37120f9b" = "wz-capi-pico|hook|files::link_facts_doors::|"
 "wz-capi-pico:files::link_facts_doors:::37120f9b app-transport" = ""
@@ -3228,11 +3269,15 @@
 "wz-capi-pico:files::link_facts_doors:::37120f9b time-base" = ""
 "wz-capi-pico:files::listener_multipeer::declare_subscriber_rejects_a_pico_unsafe_keyexpr:95bb39c7" = "wz-capi-pico|hook|files::listener_multipeer::declare_subscriber_rejects_a_pico_unsafe_keyexpr|"
 "wz-capi-pico:files::listener_multipeer::declare_subscriber_rejects_a_pico_unsafe_keyexpr:95bb39c7 -default" = ""
+"wz-capi-pico:files::listener_multipeer::declare_subscriber_rejects_a_pico_unsafe_keyexpr:95bb39c7 app-transport" = ""
+"wz-capi-pico:files::listener_multipeer::declare_subscriber_rejects_a_pico_unsafe_keyexpr:95bb39c7 config-drive" = ""
 "wz-capi-pico:files::listener_multipeer::declare_subscriber_rejects_a_pico_unsafe_keyexpr:95bb39c7 link-udp" = ""
 "wz-capi-pico:files::listener_multipeer::declare_subscriber_rejects_a_pico_unsafe_keyexpr:95bb39c7 multi-thread" = ""
 "wz-capi-pico:files::listener_multipeer::declare_subscriber_rejects_a_pico_unsafe_keyexpr:95bb39c7 object-pool" = ""
 "wz-capi-pico:files::listener_multipeer::declare_subscriber_rejects_a_pico_unsafe_keyexpr:95bb39c7 os-host" = ""
 "wz-capi-pico:files::listener_multipeer::declare_subscriber_rejects_a_pico_unsafe_keyexpr:95bb39c7 peer" = ""
+"wz-capi-pico:files::listener_multipeer::declare_subscriber_rejects_a_pico_unsafe_keyexpr:95bb39c7 session-step" = ""
+"wz-capi-pico:files::listener_multipeer::declare_subscriber_rejects_a_pico_unsafe_keyexpr:95bb39c7 time-base" = ""
 
 # A publisher for its own session alone counted against a peer's subscriber, the listener and
 # its dialler driven by the program on its own time over streams of its transport: the option
@@ -3297,8 +3342,12 @@
 "wz-capi-pico:files::outbound_key_policy_faces:::f9bc9a73 time-base" = ""
 "wz-capi-pico:files::outbound_key_policy_faces:::f9bc9a73 unstable-api" = ""
 "wz-capi-pico:files::placed_channel_doors:::97b9ce0d" = "wz-capi-pico|hook|files::placed_channel_doors::|"
+"wz-capi-pico:files::placed_channel_doors:::97b9ce0d app-transport" = ""
+"wz-capi-pico:files::placed_channel_doors:::97b9ce0d config-drive" = ""
 "wz-capi-pico:files::placed_channel_doors:::97b9ce0d object-pool" = ""
 "wz-capi-pico:files::placed_channel_doors:::97b9ce0d placed-channels" = ""
+"wz-capi-pico:files::placed_channel_doors:::97b9ce0d session-step" = ""
+"wz-capi-pico:files::placed_channel_doors:::97b9ce0d time-base" = ""
 
 # What a querier's get moves in, between two sessions of the simulated world of `it`
 # (`files::querier_get_moved_parts::`): the program's transport, the time base and the drive
@@ -3312,6 +3361,8 @@
 "wz-capi-pico:files::replay_cache_doors:::875ca7de" = "wz-capi-pico|lane|files::replay_cache_doors::|"
 "wz-capi-pico:files::replay_cache_doors:::875ca7de -default" = ""
 "wz-capi-pico:files::replay_cache_doors:::875ca7de advanced" = ""
+"wz-capi-pico:files::replay_cache_doors:::875ca7de app-transport" = ""
+"wz-capi-pico:files::replay_cache_doors:::875ca7de config-drive" = ""
 "wz-capi-pico:files::replay_cache_doors:::875ca7de config-policy" = ""
 "wz-capi-pico:files::replay_cache_doors:::875ca7de connectivity" = ""
 "wz-capi-pico:files::replay_cache_doors:::875ca7de link-udp" = ""
@@ -3327,6 +3378,8 @@
 "wz-capi-pico:files::replay_cache_doors:::875ca7de queryable" = ""
 "wz-capi-pico:files::replay_cache_doors:::875ca7de replay-cache" = ""
 "wz-capi-pico:files::replay_cache_doors:::875ca7de scout" = ""
+"wz-capi-pico:files::replay_cache_doors:::875ca7de session-step" = ""
+"wz-capi-pico:files::replay_cache_doors:::875ca7de time-base" = ""
 "wz-capi-pico:files::replay_cache_doors:::875ca7de unstable-api" = ""
 
 # A scout through `zext_scout_in` over storage the test lends (`scout-storage`): the Hellos

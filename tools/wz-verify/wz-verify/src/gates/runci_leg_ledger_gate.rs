@@ -1233,7 +1233,7 @@ fn arms() -> Vec<Arm> {
         ),
         arm(
             "a decline printed through _runci_skip",
-            in_b("_runci_skip \"Layer B SKIP (no tool)\""),
+            in_b("_runci_skip environment \"Layer B SKIP (no tool)\""),
             None,
         ),
         arm(

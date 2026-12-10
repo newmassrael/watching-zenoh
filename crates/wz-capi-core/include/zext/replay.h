@@ -313,11 +313,12 @@ typedef struct zext_replay_subscriber_counts_t {
   uint64_t abandoned;
   uint64_t frames_given_up; /* segmented: a piece never came */
   uint64_t unjoined_pieces; /* segmented: not a piece, bad CRC, no place */
-  uint64_t declarations_lost; /* since revision 6: declarations of the
-                                 publishers' queryables the watch lost
-                                 (ZEXT_DECLARATION_LOST); not zero, the rounds
-                                 may miss a publisher or wait on one that
-                                 went */
+  uint64_t declarations_lost; /* since revision
+                                 @abi-revision(replay-declarations-lost):
+                                 declarations of the publishers' queryables
+                                 the watch lost (ZEXT_DECLARATION_LOST); not
+                                 zero, the rounds may miss a publisher or wait
+                                 on one that went */
 } zext_replay_subscriber_counts_t;
 
 typedef struct zext_owned_replay_subscriber_t {

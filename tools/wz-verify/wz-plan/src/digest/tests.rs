@@ -62,7 +62,7 @@ run_layer A layer_a_audit || overall=1
 exit "$overall"
 "##;
 
-const DECL_FIXTURE: &str = r#"schema = "wz-lanes/4"
+const DECL_FIXTURE: &str = r#"schema = "wz-lanes/5"
 
 [[lane]]
 id = "C"
@@ -1149,6 +1149,7 @@ fn digest_tier_findings_refuse_an_opaque_presubmit_lane() {
         sample: None,
         sample_reason: String::new(),
         cadence: "push".to_string(),
+        cadence_reason: String::new(),
     };
     let decls: IndexMap<String, LaneDecl> =
         [("P", "presubmit"), ("Q", "postsubmit"), ("R", "presubmit")]
@@ -1247,6 +1248,218 @@ fn digest_a_ledger_part_reads_its_own_legs_alone() {
         ),
         "a part the ledger does not have has no digest"
     );
+}
+
+#[test]
+fn digest_an_input_part_reads_what_its_feature_can_break() {
+    let machine: Machine = [
+        ("rustc", "rustc 1.0.0 (fixture)"),
+        ("cargo", "cargo 1.0.0"),
+        ("cc", "cc"),
+        ("python", "Python 3"),
+        ("machine", "m1"),
+    ]
+    .iter()
+    .map(|(k, v)| (k.to_string(), v.to_string()))
+    .collect();
+    let reading = |_: Option<&str>| machine.clone();
+    let reader: EnvReader = &reading;
+    // The fixture's lane W, which builds the whole workspace, becomes C1bzr, the lane
+    // `runci_plan::INPUT_PARTED` names; its part `core+f` reads `a.rs`, which gates an item.
+    assert!(runci_plan::INPUT_PARTED.contains(&"C1bzr"));
+    let runci = RUNCI_FIXTURE.replace(
+        "run_layer W layer_w_workspace",
+        "run_layer C1bzr layer_w_workspace",
+    );
+    assert!(runci.contains("run_layer C1bzr layer_w_workspace"));
+    let mut files = fixture();
+    let overrides = [
+        (RUNCI, runci),
+        (
+            lane_decl::DECL_PATH,
+            DECL_FIXTURE.replace("id = \"W\"", "id = \"C1bzr\""),
+        ),
+        (WORKFLOW, CI_FIXTURE.replace("--layer W", "--layer C1bzr")),
+        (
+            "crates/core/src/lib.rs",
+            "pub mod a;\npub mod b;\n".to_string(),
+        ),
+        (
+            "crates/core/src/a.rs",
+            "#[cfg(feature = \"f\")]\npub fn gated() {}\n".to_string(),
+        ),
+        ("crates/core/src/b.rs", "pub fn plain() {}\n".to_string()),
+    ];
+    for (path, text) in overrides {
+        match files.iter_mut().find(|(p, _)| p == path) {
+            Some(found) => found.1 = text,
+            None => files.push((path.to_string(), text)),
+        }
+    }
+    let fx = Fixture::new();
+    let first_files: Vec<(&str, Option<&str>)> = files
+        .iter()
+        .map(|(p, t)| (p.as_str(), Some(t.as_str())))
+        .collect();
+    let links: Vec<(&str, Option<&str>)> = LINKS.iter().map(|(p, c)| (*p, Some(*c))).collect();
+    let start = fx.commit(&first_files, &links);
+    let plain_b = fx.commit(
+        &[("crates/core/src/b.rs", Some("pub fn plain() { 1; }\n"))],
+        &[],
+    );
+    let linking_b = fx.commit(
+        &[(
+            "crates/core/src/b.rs",
+            Some("/// See [`crate::a::gated`].\npub fn plain() { 1; }\n"),
+        )],
+        &[],
+    );
+    let app = fx.commit(
+        &[("crates/app/src/main.rs", Some("fn main() { 2; }\n"))],
+        &[],
+    );
+    let gating = fx.commit(
+        &[(
+            "crates/core/src/a.rs",
+            Some("#[cfg(feature = \"f\")]\npub fn gated() { 3; }\n"),
+        )],
+        &[],
+    );
+    let mut dg = Digester::new(fx.root());
+    let mut at = |rev: &str, unit: &str| -> String {
+        dg.digest(rev, unit, Some(reader), None).expect("a digest")
+    };
+    assert_ne!(
+        at(&start, "C1bzr"),
+        at(&plain_b, "C1bzr"),
+        "the lane reads b.rs"
+    );
+    assert_eq!(
+        at(&start, "C1bzr:core+f"),
+        at(&plain_b, "C1bzr:core+f"),
+        "a source with no link the feature can break moves no part"
+    );
+    assert_ne!(
+        at(&plain_b, "C1bzr:core+f"),
+        at(&linking_b, "C1bzr:core+f"),
+        "a link added to an item the feature gates moves the part"
+    );
+    assert_eq!(
+        at(&linking_b, "C1bzr:core+f"),
+        at(&app, "C1bzr:core+f"),
+        "a package outside the crate's closure moves no part of the crate"
+    );
+    assert_ne!(
+        at(&app, "C1bzr:core+f"),
+        at(&gating, "C1bzr:core+f"),
+        "the source that gates the item moves the part"
+    );
+    assert_eq!(
+        at(&app, "C1bzr:core+g"),
+        at(&gating, "C1bzr:core+g"),
+        "another feature's part does not read that source"
+    );
+    let mut dg = Digester::new(fx.root());
+    for bad in ["C1bzr:core", "C1bzr:nope+f"] {
+        assert!(
+            matches!(
+                dg.digest(&start, bad, Some(reader), None),
+                Err(Error::Digest(_))
+            ),
+            "a part that is no <crate>+<feature> of a member has no digest: {bad}"
+        );
+    }
+}
+
+/// Red if a part of a lane parted by member (`runci_plan::CRATE_PARTED`) stops reading a source of
+/// its crate (a link written there would land unjudged), or reads a package outside the crate's
+/// closure (every member would run on any change).
+#[test]
+fn digest_a_member_part_reads_its_crates_closure() {
+    let machine: Machine = [
+        ("rustc", "rustc 1.0.0 (fixture)"),
+        ("cargo", "cargo 1.0.0"),
+        ("cc", "cc"),
+        ("python", "Python 3"),
+        ("machine", "m1"),
+    ]
+    .iter()
+    .map(|(k, v)| (k.to_string(), v.to_string()))
+    .collect();
+    let reading = |_: Option<&str>| machine.clone();
+    let reader: EnvReader = &reading;
+    // The fixture's lane W, which builds the whole workspace, becomes C1bz, the lane
+    // `runci_plan::CRATE_PARTED` names; its part `core` reads every source of the crate.
+    assert!(runci_plan::CRATE_PARTED.contains(&"C1bz"));
+    assert!(runci_plan::INPUT_PARTED.contains(&"C1bz"));
+    let runci = RUNCI_FIXTURE.replace(
+        "run_layer W layer_w_workspace",
+        "run_layer C1bz layer_w_workspace",
+    );
+    assert!(runci.contains("run_layer C1bz layer_w_workspace"));
+    let mut files = fixture();
+    let overrides = [
+        (RUNCI, runci),
+        (
+            lane_decl::DECL_PATH,
+            DECL_FIXTURE.replace("id = \"W\"", "id = \"C1bz\""),
+        ),
+        (WORKFLOW, CI_FIXTURE.replace("--layer W", "--layer C1bz")),
+        (
+            "crates/core/src/lib.rs",
+            "pub mod a;\npub mod b;\n".to_string(),
+        ),
+        (
+            "crates/core/src/a.rs",
+            "#[cfg(feature = \"f\")]\npub fn gated() {}\n".to_string(),
+        ),
+        ("crates/core/src/b.rs", "pub fn plain() {}\n".to_string()),
+    ];
+    for (path, text) in overrides {
+        match files.iter_mut().find(|(p, _)| p == path) {
+            Some(found) => found.1 = text,
+            None => files.push((path.to_string(), text)),
+        }
+    }
+    let fx = Fixture::new();
+    let first_files: Vec<(&str, Option<&str>)> = files
+        .iter()
+        .map(|(p, t)| (p.as_str(), Some(t.as_str())))
+        .collect();
+    let links: Vec<(&str, Option<&str>)> = LINKS.iter().map(|(p, c)| (*p, Some(*c))).collect();
+    let start = fx.commit(&first_files, &links);
+    let plain_b = fx.commit(
+        &[("crates/core/src/b.rs", Some("pub fn plain() { 1; }\n"))],
+        &[],
+    );
+    let app = fx.commit(
+        &[("crates/app/src/main.rs", Some("fn main() { 2; }\n"))],
+        &[],
+    );
+    let mut dg = Digester::new(fx.root());
+    let mut at = |rev: &str, unit: &str| -> String {
+        dg.digest(rev, unit, Some(reader), None).expect("a digest")
+    };
+    assert_ne!(
+        at(&start, "C1bz:core"),
+        at(&plain_b, "C1bz:core"),
+        "a source of the crate that gates nothing moves the member's part"
+    );
+    assert_eq!(
+        at(&plain_b, "C1bz:core"),
+        at(&app, "C1bz:core"),
+        "a package outside the crate's closure moves no part of the crate"
+    );
+    let mut dg = Digester::new(fx.root());
+    for bad in ["C1bz:core+f", "C1bz:nope"] {
+        assert!(
+            matches!(
+                dg.digest(&start, bad, Some(reader), None),
+                Err(Error::Digest(_))
+            ),
+            "a part that is no <crate> of a member has no digest: {bad}"
+        );
+    }
 }
 
 /// The planner and the hosted workflows: what every lane runs through, and what none reads but a

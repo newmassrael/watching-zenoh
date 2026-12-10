@@ -2118,6 +2118,7 @@ mod tests {
     use core::ffi::c_int;
     // The tests open concrete sockets, whose datagram methods are the trait's; the code above
     // reaches them through the `MulticastSocket` bound alone.
+    use wz_codegen_build::{enter_network, libtest_name, NetworkRun};
     use wz_runtime_coop::udp_link::DatagramSocket;
 
     const GROUP: Ipv4Addr = Ipv4Addr::new(239, 255, 77, 9);
@@ -3533,6 +3534,14 @@ mod tests {
     #[test]
     #[ignore = "environment-dependent: needs a multicast route on this host (Layer M runs it)"]
     fn two_group_links_on_one_port_read_their_own_groups_alone() {
+        if enter_network(
+            "multicast-loopback",
+            &libtest_name!(two_group_links_on_one_port_read_their_own_groups_alone),
+            &[],
+        ) == NetworkRun::RanInChild
+        {
+            return;
+        }
         let iface = test_group_iface();
         let talk = port_cross_talk::<PosixUdpSocket>(
             IpAddr::V4(Ipv4Addr::new(239, 255, 77, 31)),
@@ -3563,6 +3572,14 @@ mod tests {
     #[test]
     #[ignore = "environment-dependent: needs a multicast route on this host (Layer M runs it)"]
     fn two_group_links_on_one_port_read_unjudged_report_the_hosts_crossing() {
+        if enter_network(
+            "multicast-loopback",
+            &libtest_name!(two_group_links_on_one_port_read_unjudged_report_the_hosts_crossing),
+            &[],
+        ) == NetworkRun::RanInChild
+        {
+            return;
+        }
         let iface = test_group_iface();
         let talk = port_cross_talk::<PosixUdpSocket>(
             IpAddr::V4(Ipv4Addr::new(239, 255, 77, 33)),
@@ -3588,6 +3605,14 @@ mod tests {
     #[test]
     #[ignore = "environment-dependent: needs a multicast route on this host (Layer M runs it)"]
     fn a_link_drops_the_datagrams_of_a_group_its_socket_also_joined() {
+        if enter_network(
+            "multicast-loopback",
+            &libtest_name!(a_link_drops_the_datagrams_of_a_group_its_socket_also_joined),
+            &[],
+        ) == NetworkRun::RanInChild
+        {
+            return;
+        }
         let iface = test_group_iface();
         let read = foreign_membership::<PosixUdpSocket>(
             IpAddr::V4(Ipv4Addr::new(239, 255, 77, 36)),
@@ -3615,6 +3640,14 @@ mod tests {
     #[test]
     #[ignore = "environment-dependent: needs a multicast route on this host (Layer M runs it)"]
     fn a_link_unjudged_reads_a_group_its_socket_also_joined() {
+        if enter_network(
+            "multicast-loopback",
+            &libtest_name!(a_link_unjudged_reads_a_group_its_socket_also_joined),
+            &[],
+        ) == NetworkRun::RanInChild
+        {
+            return;
+        }
         let iface = test_group_iface();
         let read = foreign_membership::<PosixUdpSocket>(
             IpAddr::V4(Ipv4Addr::new(239, 255, 77, 38)),

@@ -205,21 +205,20 @@ impl<T> Once<T> {
     }
 
     /// Keep `value`, once; the value comes back from a second call.
-    fn set(&'static self, value: T) -> Result<&'static mut T, T> {
-        // SAFETY: one thread, and `Some` is never replaced, so no other reference to the contents
-        // exists while this one is made.
+    fn set(&'static self, value: T) -> Result<&'static T, T> {
+        // SAFETY: one thread, and a slot is written only while it is `None`, before any shared
+        // reference to its contents exists.
         let slot = unsafe { &mut *self.0.get() };
         if slot.is_some() {
             return Err(value);
         }
-        Ok(slot.insert(value))
+        Ok(&*slot.insert(value))
     }
 
     /// The value, if kept.
-    fn get(&'static self) -> Option<&'static mut T> {
-        // SAFETY: as `set`; the callers do not nest (the admin node's step is not reached from
-        // inside the admin node).
-        unsafe { (*self.0.get()).as_mut() }
+    fn get(&'static self) -> Option<&'static T> {
+        // SAFETY: as `set`: a kept value is never written again, so shared references to it hold.
+        unsafe { (*self.0.get()).as_ref() }
     }
 }
 
@@ -248,7 +247,9 @@ type Node = AcceptingAdminNode<
 
 struct ServerParts {
     local: CoopLocalSet<Clock>,
-    node: &'static mut Node,
+    // Stepped from the client's dial as well as from the round: a nested step panics here
+    // instead of aliasing the node.
+    node: RefCell<&'static mut Node>,
 }
 
 static SERVER_PARTS: Once<ServerParts> = Once::new();
@@ -260,7 +261,10 @@ fn step_server() {
         return;
     };
     parts.local.run_until_idle();
-    parts.node.tick(Clock::default().now_us() / 1000);
+    parts
+        .node
+        .borrow_mut()
+        .tick(Clock::default().now_us() / 1000);
 }
 
 /// A stream whose wait for its peer gives the admin node a round first.
@@ -642,7 +646,7 @@ impl NodeApp for Witness {
         };
         // The zid the admin node's own session says the key of its peer proved.
         let mut observed: Option<DirectoryZid> = None;
-        for session in parts.node.accepted() {
+        for session in parts.node.borrow().accepted() {
             let actions = session.actions();
             if actions.is_established() && actions.peer_identity_verified() {
                 observed = actions.peer_zid_array();
@@ -791,7 +795,7 @@ fn start_server(
         .set([client_zid])
         .map_err(|_| c"wz: FAIL - the commander list was written twice")?;
     let commanders = Commanders {
-        status: &*listed,
+        status: listed,
         ..Commanders::NONE
     };
     let open = OPEN
@@ -799,7 +803,7 @@ fn start_server(
         .map_err(|_| c"wz: FAIL - the verbs were bound twice")?;
 
     let mut zid_text: FixedText<33> = FixedText::new();
-    let _ = write_zenoh_hex(&zid, &mut zid_text);
+    write_zenoh_hex(&zid, &mut zid_text);
     let limits = resolve_limits();
     let observer = install_observer(zid_text.prefix(), &[], open, limits)?;
 
@@ -833,13 +837,12 @@ fn start_server(
     let parts = SERVER
         .run
         .put(|| {
-            let host = SessionHost::new(
+            SessionHost::new(
                 CoopLocalSet::new(&runtime),
                 &SERVER.sessions,
                 &SERVER.pumps,
                 stack,
-            );
-            host
+            )
         })
         .ok_or(c"wz: FAIL - the admin node's arena is too small")?;
     let host: &'static SessionHost<Clock, Stack, ZephyrEntropy, SESSIONS, SESSIONS> = parts;
@@ -875,7 +878,10 @@ fn start_server(
         .put(|| node)
         .ok_or(c"wz: FAIL - the admin node's arena is too small")?;
     SERVER_PARTS
-        .set(ServerParts { local, node })
+        .set(ServerParts {
+            local,
+            node: RefCell::new(node),
+        })
         .map_err(|_| c"wz: FAIL - the admin node was started twice")?;
     Ok(())
 }

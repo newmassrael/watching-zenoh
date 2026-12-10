@@ -286,6 +286,10 @@ lifecycle-doors = []
 # zenoh-c ABI's own (`wz-capi-c/layout-doors`) over its own types, so this feature only carries the
 # capability's name, as `lifecycle-doors` does.
 layout-doors = []
+# This build's config surface. The model has nothing behind it: the doors are the zenoh-c ABI's own
+# (`wz-capi-c/config-surface`) over the reader's tables, which every build has, so this feature only
+# carries the capability's name, as `layout-doors` does.
+config-surface = []
 # The sending side of a declared segment profile. The model has nothing behind it: the doors are
 # each C ABI's own (`wz-capi-c/segment-sender`, `wz-capi-pico/segment-sender`) over the piece
 # writer of `wz-app-frame`, so this feature only carries the capability's name, as `e2e-sender`'s

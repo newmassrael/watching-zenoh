@@ -966,6 +966,11 @@ pub struct SessionCore<R: SessionRuntime, T: TimeSource> {
     /// written and read as `room_once` is.
     #[cfg(feature = "alloc")]
     drops_for_room: R::Flag,
+    /// Whether each Final is sent as a message that may not be dropped, whatever QoS it carries
+    /// ([`SessionLinkActions::send_finals_in`]): written by the session's owner as the link is made,
+    /// before it sends anything.
+    #[cfg(feature = "codec-response-final")]
+    finals_block: R::Flag,
     /// The last answer this session sent in its establishment (the acceptor's InitAck, the
     /// initiator's OpenSyn), as the bytes that went out, for `handshake-stray-message =
     /// ignore-and-replay` to send again when the peer repeats the step it answers. The bytes and
@@ -1041,6 +1046,11 @@ pub struct SessionCore<R: SessionRuntime, T: TimeSource> {
     /// departure tells a program of why its link went. Cleared by
     /// [`SessionLinkActions::reset_for_reopen`].
     end_cause: AtomicU64,
+    /// How many replies handed to this session it could not write
+    /// ([`SessionLinkActions::unwritable_replies`]). Kept across a reopen: the replies it counts
+    /// were the queryables', not the link's.
+    #[cfg(all(feature = "codec-response", feature = "storage-profile"))]
+    unwritable_replies: AtomicU32,
     /// Whether the session's transport was closed whole rather than lost with its link
     /// ([`SessionLinkActions::note_closed_whole`]): which of upstream's two ends a face's
     /// departure is. Cleared by [`SessionLinkActions::reset_for_reopen`]. Only a build whose
@@ -3265,77 +3275,25 @@ impl<R: SessionRuntime, T: TimeSource> OwnMappingSpace for SessionLinkActions<R,
 }
 
 impl<R: SessionRuntime, T: TimeSource> ResponseSink for SessionLinkActions<R, T> {
-    // A reply is written as the codec's borrowed `Response` from the parts it was described
-    // by and encoded into the lent slot: no `QueryReply`, no `ResponseOwned`. Routed as
-    // `dispatch_response` routes a response: on the band and with the express bit of the
-    // reply's own `ext_qos`, reliable, and an express reply drains the open batch. This
-    // surface has no error channel, so a transport-down reject drops the emit as the dead
-    // link would.
-    //
-    // The same writer serves both storage policies, and a reply the wire cannot carry is
-    // skipped under either: the owned path refuses the same replies (a reply that names no
-    // key), and the heap drain skips one whose bounded field overflows. A reply to a query
-    // that named its key by an id of the link's dictionary (`shared-key-ids`) names it as
-    // the query did. The OWNED record is built only where something reads it: the session's
-    // egress policy asks a verdict of it, or a routing namespace decorates its key. Those go the
-    // way every owned reply goes, through [`Self::send_response`]. The transport's statistics
-    // classify the reply off its parts, as they classify the owned record of the same parts.
-    // Out of line: each reply a queryable writes where it is made sends through
-    // this one body rather than a copy of the writer and the dispatch apiece.
+    // A reply that cannot be written is counted and its requester is told by an Err in its place,
+    // so its get does not end as if nothing had matched. An Err that cannot be written either is
+    // counted once, with the reply it stands for, and has nothing in its place.
     #[cfg(all(feature = "codec-response", feature = "storage-profile"))]
-    #[inline(never)]
     fn send_reply_parts(&self, parts: crate::reply_stage::ReplyParts<'_>) {
-        // A buffer of shared memory goes as its descriptor where the face can read it; the lent
-        // writer below writes a reply's bytes.
-        #[cfg(all(feature = "transport-shm", feature = "codec-response"))]
-        if self.send_reply_as_descriptor(&parts) {
+        if self.dispatch_reply_parts(parts).is_ok() {
             return;
         }
-        // The parts as the wire carries them: an Err under `reply-err-key` = `empty` names no key.
-        let wire = parts.with_err_key(self.params.policy.reply_err_key());
-        #[cfg(feature = "alloc")]
-        if !self.reply_can_be_written_from_parts() {
-            if let Ok(response) = crate::query::QueryReply::from_parts(&wire).into_response() {
-                self.send_response(response);
-            }
-            return;
-        }
-        let Ok(writer) = crate::lent_response::ResponseWriter::new(wire) else {
-            return;
-        };
-        #[cfg(feature = "shared-key-ids")]
-        let writer = writer.naming(self.with_facts(|facts| {
-            let keys = &mut facts.link_keys;
-            keys.reply_key(parts.rid, parts.keyexpr)
-        }));
-        let qos = parts.qos;
-        #[cfg(feature = "transport-stats")]
-        let class = self.stats_keys_of(
-            crate::network_message::reply_parts_stats_class(&parts),
-            || Some(parts.keyexpr),
-        );
-        #[cfg(not(feature = "transport-stats"))]
-        let class = crate::stats::NetworkStatsClass::unread();
-        // The reply's own size: a Response has no size constant (its payload's bound is a u32
-        // length), and the link lends a slot of this size. A reply the writer refuses is refused
-        // by the encode below too.
-        let size = crate::transport_tx::size_hint(|| writer.encoded_len().unwrap_or(0));
-        let _ = self
-            .dispatch_network_message_at(
-                DispatchStage::Fresh,
-                crate::transport_tx::OutboundMessage::reply(
-                    qos,
-                    true,
-                    size,
-                    class,
-                    as_encoder(&|sink| writer.encode_tx(sink)),
-                )
-                .on(self.reply_conduit(qos.priority(), true)),
-            )
-            .map(|_| ());
-        #[cfg(feature = "transport-batching")]
-        if qos.is_express() {
-            self.flush_express(qos.priority());
+        self.unwritable_replies.fetch_add(1, Ordering::Relaxed);
+        crate::diag_warn!("a reply to request {} could not be written", parts.rid);
+        #[cfg(feature = "query-reply-err")]
+        if matches!(parts.kind, crate::reply_stage::PartsKind::Reply { .. }) {
+            let _ = self.dispatch_reply_parts(crate::reply_stage::ReplyParts {
+                kind: crate::reply_stage::PartsKind::Err {
+                    encoding: None,
+                    payload: UNWRITABLE_REPLY,
+                },
+                ..parts
+            });
         }
     }
     #[cfg(feature = "codec-response-final")]
@@ -3384,6 +3342,112 @@ impl<R: SessionRuntime, T: TimeSource> ResponseSink for SessionLinkActions<R, T>
                     self.flush_open_batch()
                 });
         }
+    }
+}
+
+/// A reply whose own bytes the session could not write: past what the codec or the wire carries,
+/// or refused by the writer of its parts.
+#[cfg(all(feature = "codec-response", feature = "storage-profile"))]
+struct UnwritableReply;
+
+/// The payload of the Err a session sends in the place of a reply it could not write.
+#[cfg(all(
+    feature = "codec-response",
+    feature = "storage-profile",
+    feature = "query-reply-err"
+))]
+const UNWRITABLE_REPLY: &[u8] = b"the reply could not be written";
+
+#[cfg(all(feature = "codec-response", feature = "storage-profile"))]
+impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
+    /// How many replies handed to this session it could not write, each counted once: their own
+    /// bytes are past what the codec or the wire carries. Each is answered by an Err in its place
+    /// where the build writes one (`query-reply-err`) and that Err can be written.
+    pub fn unwritable_replies(&self) -> u32 {
+        self.unwritable_replies.load(Ordering::Relaxed)
+    }
+
+    // A reply is written as the codec's borrowed `Response` from the parts it was described
+    // by and encoded into the lent slot: no `QueryReply`, no `ResponseOwned`. Routed as
+    // `dispatch_response` routes a response: on the band and with the express bit of the
+    // reply's own `ext_qos`, reliable, and an express reply drains the open batch. This
+    // surface has no error channel, so a transport-down reject drops the emit as the dead
+    // link would.
+    //
+    // The same writer serves both storage policies, and a reply the wire cannot carry is
+    // refused under either: the owned path refuses the same replies (a reply that names no
+    // key), and the heap drain skips one whose bounded field overflows. A reply to a query
+    // that named its key by an id of the link's dictionary (`shared-key-ids`) names it as
+    // the query did. The OWNED record is built only where something reads it: the session's
+    // egress policy asks a verdict of it, or a routing namespace decorates its key. Those go the
+    // way every owned reply goes, through [`Self::send_response`]. The transport's statistics
+    // classify the reply off its parts, as they classify the owned record of the same parts.
+    // Out of line: each reply a queryable writes where it is made sends through
+    // this one body rather than a copy of the writer and the dispatch apiece. `Err` for a reply
+    // whose own bytes cannot be written, which [`ResponseSink::send_reply_parts`] answers.
+    #[cfg(all(feature = "codec-response", feature = "storage-profile"))]
+    #[inline(never)]
+    fn dispatch_reply_parts(
+        &self,
+        parts: crate::reply_stage::ReplyParts<'_>,
+    ) -> Result<(), UnwritableReply> {
+        // A buffer of shared memory goes as its descriptor where the face can read it; the lent
+        // writer below writes a reply's bytes.
+        #[cfg(all(feature = "transport-shm", feature = "codec-response"))]
+        if self.send_reply_as_descriptor(&parts) {
+            return Ok(());
+        }
+        // The parts as the wire carries them: an Err under `reply-err-key` = `empty` names no key.
+        let wire = parts.with_err_key(self.params.policy.reply_err_key());
+        #[cfg(feature = "alloc")]
+        if !self.reply_can_be_written_from_parts() {
+            let response = crate::query::QueryReply::from_parts(&wire)
+                .into_response()
+                .map_err(|_| UnwritableReply)?;
+            self.send_response(response);
+            return Ok(());
+        }
+        let Ok(writer) = crate::lent_response::ResponseWriter::new(wire) else {
+            return Err(UnwritableReply);
+        };
+        #[cfg(feature = "shared-key-ids")]
+        let writer = writer.naming(self.with_facts(|facts| {
+            let keys = &mut facts.link_keys;
+            keys.reply_key(parts.rid, parts.keyexpr)
+        }));
+        let qos = parts.qos;
+        #[cfg(feature = "transport-stats")]
+        let class = self.stats_keys_of(
+            crate::network_message::reply_parts_stats_class(&parts),
+            || Some(parts.keyexpr),
+        );
+        #[cfg(not(feature = "transport-stats"))]
+        let class = crate::stats::NetworkStatsClass::unread();
+        // The reply's own size: a Response has no size constant (its payload's bound is a u32
+        // length), and the link lends a slot of this size. A reply the writer refuses is refused
+        // by the encode below too.
+        let size = crate::transport_tx::size_hint(|| writer.encoded_len().unwrap_or(0));
+        let sent = self.dispatch_network_message_at(
+            DispatchStage::Fresh,
+            crate::transport_tx::OutboundMessage::reply(
+                qos,
+                true,
+                size,
+                class,
+                as_encoder(&|sink| writer.encode_tx(sink)),
+            )
+            .on(self.reply_conduit(qos.priority(), true)),
+        );
+        #[cfg(feature = "transport-batching")]
+        if qos.is_express() {
+            self.flush_express(qos.priority());
+        }
+        // A refusal of the reply's own bytes is the reply's; any other is the link's, which drops
+        // it as a dead link would.
+        if matches!(sent, Err(SendWireError::Codec(_))) {
+            return Err(UnwritableReply);
+        }
+        Ok(())
     }
 }
 
@@ -4187,6 +4251,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 chain_sender: <R::Word as crate::runtime_cell::WordCell>::new(0),
                 #[cfg(feature = "alloc")]
                 drops_for_room: <R::Flag as crate::runtime_cell::FlagCell>::new(true),
+                #[cfg(feature = "codec-response-final")]
+                finals_block: <R::Flag as crate::runtime_cell::FlagCell>::new(false),
                 #[cfg(wz_held_answer)]
                 held_answer: core::array::from_fn(|_| R::new_mutex(HeldAnswer::default())),
                 clock: clock,
@@ -4199,6 +4265,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 shm_auth: R::own_lock(crate::extshm::ShmAuthDispatch::empty()),
                 peer_declarations_final: core::sync::atomic::AtomicBool::new(false),
                 end_cause: AtomicU64::new(0),
+                #[cfg(all(feature = "codec-response", feature = "storage-profile"))]
+                unwritable_replies: AtomicU32::new(0),
                 #[cfg(feature = "transport-closed-whole")]
                 closed_whole: core::sync::atomic::AtomicBool::new(false),
                 #[cfg(feature = "declaration-sync-watch")]
@@ -6257,6 +6325,21 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let before = crate::runtime_cell::FlagCell::load(&self.drops_for_room, Ordering::Relaxed);
         crate::runtime_cell::FlagCell::store(&self.drops_for_room, drops, Ordering::Relaxed);
         before
+    }
+
+    /// Send each Final of this session as `dialect` sends it: zenoh-pico's as a message that may
+    /// not be dropped whatever QoS it carries, zenoh's, as a session starts, with the congestion
+    /// control of the QoS it carries ([`WireDialect::finals_block`]). What the Final writes is the
+    /// QoS it is handed either way.
+    ///
+    /// [`WireDialect::finals_block`]: crate::wire_dialect::WireDialect::finals_block
+    #[cfg(feature = "codec-response-final")]
+    pub fn send_finals_in(&self, dialect: crate::wire_dialect::WireDialect) {
+        crate::runtime_cell::FlagCell::store(
+            &self.finals_block,
+            dialect.finals_block(),
+            Ordering::Relaxed,
+        );
     }
 
     /// Whether a send place of this session keeps a chain for `sender`
@@ -16518,10 +16601,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             let len = crate::transport_tx::size_hint(|| {
                 crate::lent_control::response_final_len(request_id, qos)
             });
-            // Routed by the QoS it carries, made one that may not be dropped where the queue sends
-            // every Final so (`TxQueueConf::finals_block`): the wire says nothing of how the
-            // sender sent it.
-            let routed = if self.params.tx_queue.finals_block {
+            // Sent in the class its dialect sends it in, or the class the queue sends every Final
+            // in (`TxQueueConf::finals_block`), neither of which the wire carries: a Final dropped
+            // for room leaves its requester's get waiting out its timeout.
+            let sent = if self.params.tx_queue.finals_block
+                || crate::runtime_cell::FlagCell::load(&self.finals_block, Ordering::Relaxed)
+            {
                 qos.with_congestion(crate::qos::CongestionControl::Block)
             } else {
                 qos
@@ -16530,12 +16615,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 .dispatch_network_message_at(
                     DispatchStage::Fresh,
                     crate::transport_tx::OutboundMessage::response_final(
-                        routed,
+                        sent,
                         true,
                         len,
                         as_encoder(&encode),
                     )
-                    .on(self.reply_conduit(routed.priority(), true)),
+                    .on(self.reply_conduit(sent.priority(), true)),
                 )
                 .map(|_| ());
         }

@@ -1372,6 +1372,38 @@ delegate for a decision made under the owner's delegation.
 '''
 approved_by = "the owner's delegate, 2026-12-10"
 
+[[correction]]
+revision = 6
+records = ["replay-declarations-lost"]
+summary = '''
+It moved to 6 when the bytes of payload became three pools of fixed blocks: the counts a
+program states (`zext_object_pool_counts_t`) gave `payload_bytes` up, refusing one not zero
+with `Z_EINVAL`, and took `small_payload_blocks`, `medium_payload_blocks` and
+`large_payload_blocks` at the end; and the report of a size class counts the payload blocks of
+its size among its slots. So a program built against 5 that states payload bytes has its
+counts refused.
+A library of 6 or later also counts the declarations of the publishers' queryables a replay
+subscriber's watch lost, `declarations_lost`, at the end of `zext_replay_subscriber_counts_t`:
+the field reached the library at 5, whose rule is that a field added at a sized struct's end moves
+no revision, so 6 is the first revision whose every library writes it.
+'''
+reason = '''
+Its words did not say that every library of 6 counts declarations_lost, which the notes of
+zext/replay.h and replay_subscriber.rs state; they name this revision by this record.
+'''
+approved_by = "the owner's delegate, 2026-12-10"
+
+[[correction]]
+revision = 12
+records = ["zext-final-form"]
+reason = '''
+It was filed before the register kept the records a revision is filed from. The notes of the
+zext/ headers whose final form it brought said 11, the number their branch expected before the
+outbound key gate took 11 on main, so no library of 11 has what they describe; they name this
+revision by this record, its words kept.
+'''
+approved_by = "the owner's delegate, 2026-12-10"
+
 [[capability]]
 id = 1
 name = "link-udp"

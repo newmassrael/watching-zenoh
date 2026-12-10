@@ -73,7 +73,7 @@ extern "C" {
  * facility vocabulary. The config is read as z_open reads it, and is not
  * consumed. Requires: the device-requires capability (on in a build that
  * names nothing, off in the zenoh-pico preset), which implies the unstable
- * API. Since revision 11.
+ * API. Since revision @abi-revision(zext-final-form).
  *
  * Z_OK with the object, or the code z_open would refuse the config with,
  * the string then naming the reason. */
@@ -92,7 +92,7 @@ zext_config_get_device_requires(const z_loaned_config_t *config,
  * build's policies and limits), zext_config_apply_document the
  * config-document capability (it links a JSON5 reader); a build whose
  * domain of a policy holds one value refuses every other value of it. Since
- * revision 11.
+ * revision @abi-revision(zext-final-form).
  *
  * Each call is checked at once against the build, as the open will compose
  * it: a policy, value or profile the build does not have, a value the
@@ -220,7 +220,7 @@ zext_config_apply_file(z_loaned_config_t *config, const char *path);
  * Each is at most the build's value, which sizes what the build reserves; a
  * limit the document does not state keeps the build's value, and a second
  * call replaces the first. Requires: the config-document capability. Since
- * revision 11.
+ * revision @abi-revision(zext-final-form).
  *
  * ORDER. The process's first such machine takes the limits: the first call
  * of a zext_supervision_* function, zext_stream_supervisor_new,
@@ -252,7 +252,7 @@ zext_runtime_limits_apply_document(const char *json5);
  *
  * The type of each function above, for a program that looks the function up in
  * a library it loads itself (GetProcAddress, dlsym): declared in every build,
- * as a type is. Since revision 11. */
+ * as a type is. Since revision @abi-revision(zext-final-form). */
 typedef z_result_t (ZEXT_CALL *zext_pfn_config_get_device_requires_t)(
     const z_loaned_config_t *config, z_owned_string_t *out_requirement);
 typedef z_result_t (ZEXT_CALL *zext_pfn_config_set_policy_t)(

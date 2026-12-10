@@ -1360,12 +1360,14 @@ def engine_routers(bins: pathlib.Path, logs: pathlib.Path) -> dict:
     scripts/pico-compare.sh builds its engine pair (`parity_build_c_engines`), so the one thing the
     two differ in is the engine."""
     import capability_cost_gate as ccg
+    import zenoh_c_archive_arm
     from artifact_root import artifact
 
-    ref = pathlib.Path(os.environ.get("WZ_ZENOH_C_REF") or pathlib.Path.home() / "zenoh-c-ref")
+    ref = zenoh_c_archive_arm.oracle_source()
     prefix = artifact("target/zenoh-c-nounstable")
     if not (ref / "examples" / "z_ping.c").is_file():
-        capture(["bash", "scripts/install-zenoh-c.sh"], logs / "zenoh-c-source.log", {"WZ_ZENOH_C_REF": str(ref)})
+        # The zenoh-c fixture, unless the caller names its own oracle (install-zenoh-c.sh).
+        capture(["bash", "scripts/install-zenoh-c.sh"], logs / "zenoh-c-source.log")
     capture(["bash", "scripts/install-zenoh-c-arm.sh", "nounstable", str(prefix)], logs / "zenoh-c.log",
             {"WZ_ZENOH_C_REF": str(ref)})
     layout = capture(["python3", "-I", "scripts/lib/wz_config.py", "--drop-in-features", "c",

@@ -21,6 +21,7 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
+use wz_codegen_build::{enter_network, libtest_name, NetworkRun};
 
 const DEADLINE: Duration = Duration::from_secs(20);
 
@@ -132,6 +133,14 @@ fn listening_on(ready: &str) -> String {
 #[test]
 #[ignore = "binary-dep e2e: needs a multicast route; runs via --ignored"]
 fn the_scout_role_reports_the_hello_of_a_listening_peer() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(the_scout_role_reports_the_hello_of_a_listening_peer),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     let dir = Dir::new("peer");
     let listener_doc = dir.write(
         "listener.json5",

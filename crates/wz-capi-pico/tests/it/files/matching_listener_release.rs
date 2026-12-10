@@ -3,12 +3,11 @@
 
 //! A publisher's matching listener on the cooperative engine, through the exported `z_*` symbols,
 //! between two peers on the loopback: the listening one publishes, the dialling one subscribes.
-//!
-//! - A listener declared once the publisher already matches is told so once, as it is declared.
-//! - An undeclare of the listener, and the drop of the publisher that holds a background one,
-//!   return only once the listener's callback running on the read task has returned and its
-//!   closure's `drop(context)` has run, as zenoh-pico's do: a program frees what the callback
-//!   reads the moment either returns.
+//! An undeclare of the listener, and the drop of the publisher that holds a background one,
+//! return only once the listener's callback running on the read task has returned and its
+//! closure's `drop(context)` has run, as zenoh-pico's do: a program frees what the callback
+//! reads the moment either returns. What a listener declared on a match is told is
+//! `matching_listener_told_once`'s, in the simulated world.
 //!
 //! ```text
 //! cargo test -p wz-capi-pico --no-default-features \
@@ -19,14 +18,14 @@
 
 use std::ffi::{c_void, CStr, CString};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use wz_capi_pico::matching::{
     z_closure_matching_status, z_closure_matching_status_move, z_matching_listener_move,
     z_matching_status_t, z_owned_closure_matching_status_t, z_owned_matching_listener_t,
     z_publisher_declare_background_matching_listener, z_publisher_declare_matching_listener,
-    z_publisher_get_matching_status, z_undeclare_matching_listener,
+    z_undeclare_matching_listener,
 };
 use wz_capi_pico::{
     z_close, z_closure_sample, z_closure_sample_move, z_config_default, z_config_loan_mut,
@@ -74,11 +73,6 @@ unsafe extern "C" fn on_drop_late(ctx: *mut c_void) {
     let probe = &*(ctx as *const Probe);
     std::thread::sleep(Duration::from_millis(200));
     probe.dropped.store(true, Ordering::SeqCst);
-}
-
-unsafe extern "C" fn on_status_logged(status: *const z_matching_status_t, ctx: *mut c_void) {
-    let seen = &*(ctx as *const Mutex<Vec<bool>>);
-    seen.lock().unwrap().push((*status).matching);
 }
 
 unsafe extern "C" fn on_sample(_sample: *const z_loaned_sample_t, _ctx: *mut c_void) {}
@@ -168,15 +162,6 @@ unsafe fn closure(
     closure
 }
 
-unsafe fn matching_now(publisher: &z_owned_publisher_t) -> bool {
-    let mut status = z_matching_status_t { matching: false };
-    assert_eq!(
-        z_publisher_get_matching_status(z_publisher_loan(publisher), &mut status),
-        Z_OK
-    );
-    status.matching
-}
-
 fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
     let deadline = Instant::now() + DEADLINE;
     while !done() {
@@ -188,46 +173,6 @@ fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
 unsafe fn close(session: &mut z_owned_session_t) {
     z_close(z_session_loan_mut(session), std::ptr::null());
     z_session_drop(z_session_move(session));
-}
-
-/// A listener declared on a publisher that already matches is told `true`, once: the match is
-/// reported as the listener registers, and nothing after it says the same again.
-#[test]
-fn a_listener_declared_on_a_match_is_told_once() {
-    let _program = crate::programs::admit();
-    let seen: Arc<Mutex<Vec<bool>>> = Arc::new(Mutex::new(Vec::new()));
-    // SAFETY: every handle is made here and let go of once; `seen` outlives the listener, whose
-    // closure has no drop of its own to run.
-    unsafe {
-        let (mut listener, mut dialler) = pair();
-        let mut publisher = publisher(&listener);
-        let mut subscriber = subscriber(&dialler);
-        wait_for("the publisher to match the peer's subscriber", || {
-            matching_now(&publisher)
-        });
-
-        let mut closure = closure(on_status_logged, None, Arc::as_ptr(&seen) as *mut c_void);
-        let mut handle: z_owned_matching_listener_t = std::mem::zeroed();
-        assert_eq!(
-            z_publisher_declare_matching_listener(
-                z_publisher_loan(&publisher),
-                &mut handle,
-                z_closure_matching_status_move(&mut closure),
-            ),
-            Z_OK
-        );
-        wait_for("the listener to be told it matches", || {
-            !seen.lock().unwrap().is_empty()
-        });
-        std::thread::sleep(Duration::from_millis(500));
-        assert_eq!(*seen.lock().unwrap(), [true], "told once, and true");
-
-        z_undeclare_matching_listener(z_matching_listener_move(&mut handle));
-        z_undeclare_subscriber(z_subscriber_move(&mut subscriber));
-        z_publisher_drop(z_publisher_move(&mut publisher));
-        close(&mut dialler);
-        close(&mut listener);
-    }
 }
 
 /// The undeclare of a listener whose callback runs on the read task returns once the callback

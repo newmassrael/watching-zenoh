@@ -23,9 +23,9 @@
 //! in either form. Transport messages (the handshake, keep-alives) are not compared: a keep-alive
 //! goes out on a timer, and the handshake's cookie is the listener's own.
 //!
-//! The forms are a build product: `scripts/pico-additional-forms.sh` builds both under the artifact
-//! root (`crates/target/pico-forms`). Absent, the test says so and passes, unless
-//! `WZ_PICO_FORMS_REQUIRE=1` makes it fail, which a lane that builds the forms sets.
+//! The forms are the `pico-forms` test fixture (`scripts/lib/fixtures.toml`), which
+//! `scripts/pico-additional-forms.sh` builds under the artifact root (`crates/target/pico-forms`).
+//! The test asks for it, and fails with the reason when it cannot be made.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -49,30 +49,23 @@ fn forms_dir() -> PathBuf {
     artifact("crates").join("target/pico-forms")
 }
 
-/// The forms, or `None` with a note naming what to run; a hard failure under
-/// `WZ_PICO_FORMS_REQUIRE=1`.
-fn forms_or_note() -> Option<PathBuf> {
+/// The forms, made present by their fixture.
+fn forms() -> PathBuf {
+    wz_codegen_build::ensure_fixture("pico-forms");
     let dir = forms_dir();
-    let present = [
+    for rel in [
         "single/libwz_capi_pico.so",
         "split/libwz_capi_pico.so",
         "split/libzext_pico.so",
-    ]
-    .iter()
-    .all(|rel| dir.join(rel).is_file());
-    if present {
-        return Some(dir);
+        "include",
+    ] {
+        assert!(
+            dir.join(rel).exists(),
+            "{} is absent although the pico-forms fixture (scripts/lib/fixtures.toml) was made",
+            dir.join(rel).display()
+        );
     }
-    let note = format!(
-        "the two forms of the pico library are not built in {}: run \
-         scripts/pico-additional-forms.sh first",
-        dir.display()
-    );
-    if std::env::var("WZ_PICO_FORMS_REQUIRE").as_deref() == Ok("1") {
-        panic!("{note} (WZ_PICO_FORMS_REQUIRE=1)");
-    }
-    eprintln!("skip: {note}");
-    None
+    dir
 }
 
 /// The scenario compiled against one form: `libs` are the libraries of the form, linked in that
@@ -197,9 +190,7 @@ fn surplus(of: &BTreeMap<String, usize>, over: &BTreeMap<String, usize>) -> Vec<
 
 #[test]
 fn the_one_library_and_the_two_put_the_same_messages_on_the_wire() {
-    let Some(forms) = forms_or_note() else {
-        return;
-    };
+    let forms = forms();
     let out_dir = tempfile::tempdir().expect("a directory for the programs");
     let single = compile(
         &forms,

@@ -10,6 +10,7 @@ use crate::calls::{
     call_words, cargo_calls, given_texts, plain_word_re, positional_re, spawns_cargo_re, Call,
     COMMAND_LEAD,
 };
+use crate::doc_part_sources;
 use crate::error::Error;
 use crate::lane_decl::{self, LaneDecl};
 use crate::lane_graph::{self, Workspace};
@@ -1197,6 +1198,18 @@ fn program_environ() -> Env {
 }
 
 /// What `python_refs` reads a text by: the text, and the modes and the names it is read for.
+/// `_CrateReach`: what every part of one crate of a lane of [`runci_plan::INPUT_PARTED`] reads
+/// alike: of the whole lane's files, those of the crate's closure and those outside every local
+/// package, the closure's gitlinks and lock, the crate's own sources under `src/` and what each
+/// of them says.
+struct CrateReach {
+    files: BTreeSet<String>,
+    links: IndexMap<String, String>,
+    lock: Vec<String>,
+    sources: BTreeSet<String>,
+    facts: BTreeMap<String, doc_part_sources::Facts>,
+}
+
 type RefsKey = (String, Option<Vec<String>>, Option<Vec<String>>);
 
 /// Where a digester's time goes: for each step, how many times it ran and its time, each time
@@ -1233,6 +1246,11 @@ pub struct Digester {
     pub spent: Spent,
     bases: HashMap<String, Rc<Base>>,
     analyses: HashMap<(String, String, String, Option<String>), Rc<Analysis>>,
+    /// `_NARROWED`: each part's analysis of a lane of [`runci_plan::INPUT_PARTED`], by (commit,
+    /// lane, entry, part), never carried to another commit
+    narrowed: HashMap<(String, String, String, String), Rc<Analysis>>,
+    /// `_CRATE_REACH`: what every part of one crate reads alike, by (commit, lane, entry, crate)
+    crate_reach: HashMap<(String, String, String, String), Rc<CrateReach>>,
     asks: HashMap<String, IndexMap<String, Asks>>,
     machine: HashMap<Option<String>, Machine>,
     refs: HashMap<RefsKey, Option<Rc<PyRefs>>>,
@@ -1264,6 +1282,8 @@ impl Digester {
             root: root.to_path_buf(),
             bases: HashMap::new(),
             analyses: HashMap::new(),
+            narrowed: HashMap::new(),
+            crate_reach: HashMap::new(),
             asks: HashMap::new(),
             machine: HashMap::new(),
             refs: HashMap::new(),
@@ -1559,6 +1579,7 @@ impl Digester {
         lane: &str,
         part: Option<&str>,
     ) -> Result<Rc<Analysis>, Error> {
+        let asked = part;
         let part = part.filter(|_| runci_plan::LEG_PARTED.contains(&lane));
         let entry = ctx
             .decls
@@ -1568,17 +1589,186 @@ impl Digester {
         let key = (
             commit_of(&ctx.base.tree).to_string(),
             lane.to_string(),
-            entry,
+            entry.clone(),
             part.map(str::to_string),
         );
-        if let Some(found) = self.analyses.get(&key) {
+        let whole = match self.analyses.get(&key) {
+            Some(found) => found.clone(),
+            None => {
+                let since = Instant::now();
+                let got = Rc::new(self.analyse_now(ctx, lane, part)?);
+                self.spent.add("analyse", since);
+                self.analyses.insert(key, got.clone());
+                got
+            }
+        };
+        let Some(asked) =
+            asked.filter(|_| runci_plan::INPUT_PARTED.contains(&lane) && whole.opaque.is_empty())
+        else {
+            return Ok(whole);
+        };
+        let key = (
+            commit_of(&ctx.base.tree).to_string(),
+            lane.to_string(),
+            entry,
+            asked.to_string(),
+        );
+        if let Some(found) = self.narrowed.get(&key) {
             return Ok(found.clone());
         }
-        let since = Instant::now();
-        let got = Rc::new(self.analyse_now(ctx, lane, part)?);
-        self.spent.add("analyse", since);
-        self.analyses.insert(key, got.clone());
+        let got = Rc::new(self.narrow(ctx, lane, &key.2, asked, &whole)?);
+        self.narrowed.insert(key, got.clone());
         Ok(got)
+    }
+
+    /// `_crate_reach`: what every part of one crate of a lane of [`runci_plan::INPUT_PARTED`]
+    /// reads alike ([`CrateReach`]), with the part's feature, none for a lane of
+    /// [`runci_plan::CRATE_PARTED`], whose part is a member alone; an error for a part that is no
+    /// `<crate>+<feature>` (no `<crate>` for such a lane) of one member of `crates/`.
+    fn crate_reach<'p>(
+        &mut self,
+        ctx: &Ctx,
+        lane: &str,
+        entry: &str,
+        part: &'p str,
+        whole: &Analysis,
+    ) -> Result<(Rc<CrateReach>, &'p str), Error> {
+        let b = &ctx.base;
+        let tree = &b.tree;
+        let by_member = runci_plan::CRATE_PARTED.contains(&lane);
+        let (krate, feature) = part.split_once('+').unwrap_or((part, ""));
+        let shaped = if by_member {
+            !part.contains('+')
+        } else {
+            !feature.is_empty()
+        };
+        let memo = (
+            commit_of(tree).to_string(),
+            lane.to_string(),
+            entry.to_string(),
+            krate.to_string(),
+        );
+        if shaped {
+            if let Some(found) = self.crate_reach.get(&memo) {
+                return Ok((found.clone(), feature));
+            }
+        }
+        let found = if shaped && !krate.is_empty() {
+            lane_graph::resolve(&b.spaces, &format!("crates:{krate}"))
+        } else {
+            Vec::new()
+        };
+        let [(root, key)] = found.as_slice() else {
+            let shape = if by_member {
+                "<crate>"
+            } else {
+                "<crate>+<feature>"
+            };
+            return Err(digest_error(format!(
+                "lane {lane} at {}: part {part} is no {shape} of one member of crates/",
+                short(commit_of(tree))
+            )));
+        };
+        let ws = &b.spaces[root];
+        let (reach, reach_links, reach_lock) =
+            lane_graph::inputs(tree, ws, &BTreeSet::from([key.clone()]), None)?;
+        let owned: HashSet<&str> = b
+            .spaces
+            .values()
+            .flat_map(|space| space.packages.values())
+            .filter(|p| p.source.is_empty())
+            .flat_map(|p| p.dirs.iter().map(String::as_str))
+            .collect();
+        // A path is a local package's when it or a directory above it is one's directory.
+        let local = |path: &str| {
+            owned.contains(path)
+                || path
+                    .match_indices('/')
+                    .any(|(at, _)| at > 0 && owned.contains(&path[..at]))
+        };
+        let dirs = &ws.packages[key].dirs;
+        let sources: BTreeSet<String> = reach
+            .iter()
+            .filter(|p| {
+                p.ends_with(".rs") && dirs.iter().any(|d| p.starts_with(&format!("{d}/src/")))
+            })
+            .cloned()
+            .collect();
+        // A member's part keeps every source, so what each says is never asked.
+        let facts = if by_member {
+            BTreeMap::new()
+        } else {
+            let mut texts: Vec<(&str, &str)> = Vec::new();
+            for p in &sources {
+                texts.push((p.as_str(), tree.text(p)?.unwrap_or_default()));
+            }
+            doc_part_sources::facts(texts)
+        };
+        let lock: BTreeSet<String> = reach_lock.iter().map(|e| format!("{root}: {e}")).collect();
+        let made = Rc::new(CrateReach {
+            files: whole
+                .files
+                .iter()
+                .filter(|p| reach.contains(*p) || !local(p.as_str()))
+                .cloned()
+                .collect(),
+            links: whole
+                .links
+                .iter()
+                .filter(|(p, _)| reach_links.contains_key(*p))
+                .map(|(p, c)| (p.clone(), c.clone()))
+                .collect(),
+            lock: lock.into_iter().collect(),
+            sources,
+            facts,
+        });
+        self.crate_reach.insert(memo, made.clone());
+        Ok((made, feature))
+    }
+
+    /// `_narrow`: the analysis of a part `<crate>+<feature>` of a lane of
+    /// [`runci_plan::INPUT_PARTED`], its whole analysis less what the part does not read: of the
+    /// files of local packages, the crate's closure, and of the crate's own sources under `src/`,
+    /// those [`doc_part_sources::selected`] names for the feature, or every one for a part
+    /// `<crate>` of a lane of [`runci_plan::CRATE_PARTED`]; the closure's gitlinks and lock. The
+    /// rest of the key is the whole lane's.
+    fn narrow(
+        &mut self,
+        ctx: &Ctx,
+        lane: &str,
+        entry: &str,
+        part: &str,
+        whole: &Analysis,
+    ) -> Result<Analysis, Error> {
+        let (krate, feature) = self.crate_reach(ctx, lane, entry, part, whole)?;
+        let by_member = runci_plan::CRATE_PARTED.contains(&lane);
+        let kept = if by_member {
+            krate.sources.clone()
+        } else {
+            doc_part_sources::selected(&krate.facts, feature)
+        };
+        let files: BTreeSet<String> = krate
+            .files
+            .iter()
+            .filter(|p| !krate.sources.contains(*p) || kept.contains(*p))
+            .cloned()
+            .collect();
+        Ok(Analysis {
+            runci: whole.runci.clone(),
+            scripts: whole.scripts.clone(),
+            links: krate.links.clone(),
+            lock: krate.lock.clone(),
+            opaque: whole.opaque.clone(),
+            views: whole
+                .views
+                .iter()
+                .filter(|(p, _)| files.contains(*p))
+                .map(|(p, v)| (p.clone(), v.clone()))
+                .collect(),
+            files,
+            why: whole.why.clone(),
+            via: whole.via.clone(),
+        })
     }
 
     fn analyse_now(
@@ -2730,11 +2920,13 @@ impl Digester {
     /// `_unit`: the planner's unit for the lane (or one part of it).
     fn unit(&mut self, b: &Base, lane: &str, part: Option<&str>) -> Result<J, Error> {
         if !self.asks.contains_key(commit_of(&b.tree)) {
+            let doors = runci_plan::tree_doors(&b.tree).map_err(Error::Uncaught)?;
             let asks = runci_plan::lane_asks(
                 &b.text,
                 &runci_plan::lane_commands(),
                 &runci_plan::table(runci_plan::LANE_PACKAGES),
                 &runci_plan::table(runci_plan::LANE_TOOLS),
+                &doors,
             )
             .map_err(Error::Uncaught)?;
             self.asks.insert(commit_of(&b.tree).to_string(), asks);
@@ -2944,12 +3136,14 @@ impl Digester {
                 path
             }
         };
+        let doors = runci_plan::tree_doors(&b.tree).map_err(Error::Uncaught)?;
         let units = runci_plan::plan(
             &b.text,
             &b.hosted,
             &planned,
             &cwd,
             build_checkout.as_deref(),
+            &doors,
         )
         .map_err(|err| match err {
             PlanError::Refused(m) => {
