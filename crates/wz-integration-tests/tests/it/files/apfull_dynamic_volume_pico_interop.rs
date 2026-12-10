@@ -62,8 +62,8 @@ use std::time::{Duration, Instant};
 
 use wz_integration_tests::bounded::BoundedChild as _;
 use wz_integration_tests::common::{
-    artifact, read_captured, wait_for_substring, wz_ap_demo_binary, zenoh_pico_cli_binary,
-    ChildGuard, PortReservation,
+    read_captured, wait_for_substring, wz_ap_demo_binary, zenoh_pico_cli_binary, ChildGuard,
+    PortReservation,
 };
 
 /// The host's per-client terminator. Not unique — every client produces one —
@@ -85,45 +85,23 @@ const DATA_VALUE: &str = "value-on-a-dlopened-volume";
 const LEGACY_NAME: &str = "legacy";
 const LEGACY_MOUNT: &str = "demo/legacy/**";
 
-/// One of the workspace's cdylibs, by cargo's own output naming.
-fn cdylib(stem: &str) -> PathBuf {
-    let mut p = artifact("crates/target/debug");
-    p.push(if cfg!(target_os = "macos") {
-        format!("lib{stem}.dylib")
-    } else {
-        format!("lib{stem}.so")
-    });
-    p
-}
-
-/// The example volume `.so`, or fail NOW naming the build command.
-///
-/// A hard failure rather than a skip: this file's entire subject is a `dlopen` of
-/// this file, so continuing without it would be a green run that proved nothing —
-/// and Layer E14 builds it first.
+/// The example volume's library, the test fixture of that name. Nothing links it, so what it is
+/// built from is in no dep-info: its sources and its build script's are declared beside it.
 fn volume_so() -> PathBuf {
-    let p = cdylib("wz_volume_example");
-    assert!(
-        p.exists(),
-        "{} not built — run `cargo build -p wz-volume-example` (Layer E14 does). \
-         Every leg in this file dlopens it, so there is nothing to witness without it.",
-        p.display()
-    );
-    p
+    wz_codegen_build::data_dir("crates/wz-volume-example");
+    wz_codegen_build::data_dir("crates/wz-volume-abi");
+    wz_codegen_build::data_dir("crates/wz-cdylib-build");
+    wz_codegen_build::ensure_fixture("wz-volume-example")
 }
 
-/// The example PLUGIN `.so` — a real shared object that is emphatically not a
-/// volume. Leg 4's honest negative.
+/// The example PLUGIN's library, a real shared object that is emphatically not a volume: leg 4's
+/// honest negative. A file crafted to fail would not test the entry-symbol distinction. Declared
+/// as [`volume_so`]'s is.
 fn plugin_so() -> PathBuf {
-    let p = cdylib("wz_plugin_example");
-    assert!(
-        p.exists(),
-        "{} not built — run `cargo build -p wz-plugin-example` (Layer E14 does). \
-         Leg 4 needs a REAL loadable shared object that is not a volume; a file \
-         crafted to fail would not test the entry-symbol distinction.",
-        p.display()
-    );
-    p
+    wz_codegen_build::data_dir("crates/wz-plugin-example");
+    wz_codegen_build::data_dir("crates/wz-plugin-abi");
+    wz_codegen_build::data_dir("crates/wz-cdylib-build");
+    wz_codegen_build::ensure_fixture("wz-plugin-example")
 }
 
 /// Fail NOW, naming the feature list, if the binary at the shared demo path is not

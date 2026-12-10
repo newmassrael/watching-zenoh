@@ -249,6 +249,23 @@ recipe = ["bash", "scripts/build-wz-fixture.sh", "package", "wz-e2e-declare-obse
 inputs = ["scripts/build-wz-fixture.sh", "scripts/lib/wz-builds.sh", "scripts/lib/artifact-root.sh"]
 locate = ["bash", "scripts/build-wz-fixture.sh", "package", "wz-e2e-declare-observer", "--where"]
 
+# The shared libraries a test loads at run time, each in a target directory of its own. Its file
+# name is the host's (`.so`, `.dylib`), so each is located by asking the recipe where it is.
+
+[[fixture]]
+name = "wz-plugin-example"
+store = "cargo"
+recipe = ["bash", "scripts/build-wz-fixture.sh", "cdylib", "wz-plugin-example"]
+inputs = ["scripts/build-wz-fixture.sh", "scripts/lib/wz-builds.sh", "scripts/lib/artifact-root.sh"]
+locate = ["bash", "scripts/build-wz-fixture.sh", "cdylib", "wz-plugin-example", "--where"]
+
+[[fixture]]
+name = "wz-volume-example"
+store = "cargo"
+recipe = ["bash", "scripts/build-wz-fixture.sh", "cdylib", "wz-volume-example"]
+inputs = ["scripts/build-wz-fixture.sh", "scripts/lib/wz-builds.sh", "scripts/lib/artifact-root.sh"]
+locate = ["bash", "scripts/build-wz-fixture.sh", "cdylib", "wz-volume-example", "--where"]
+
 # The zenoh-c ABI's library in the forms the tests read, each in a target directory of its own
 # (scripts/lib/wz-builds.sh). The oracle form is built in the arm of the zenoh-c oracle the caller
 # compares against and on the engine it names (`WZ_ZENOH_C_PREFIX`, `WZ_CAPI_C_ENGINE`), so its

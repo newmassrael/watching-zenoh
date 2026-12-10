@@ -8,6 +8,9 @@
 #   bash scripts/build-wz-fixture.sh package <package>     a workspace binary, its default features
 #                                                          and WZ_FIXTURE_FEATURES (a comma list)
 #   bash scripts/build-wz-fixture.sh package <package> --where   where that form is
+#   bash scripts/build-wz-fixture.sh cdylib <package>      a workspace package's shared library, its
+#                                                          default features, which a test loads
+#   bash scripts/build-wz-fixture.sh cdylib <package> --where   where that library is
 #   bash scripts/build-wz-fixture.sh hold-a-listener       the listening pico node (Layer C1co)
 #   bash scripts/build-wz-fixture.sh dial-a-listener       the dialing pico session (Layer C1co)
 #   bash scripts/build-wz-fixture.sh pico-library <form>   the pico C library, reference|default
@@ -18,9 +21,9 @@
 #   bash scripts/build-wz-fixture.sh capi-c oracle --where where the oracle form is
 #   bash scripts/build-wz-fixture.sh declared-node <node>  the packaged node a declaration names
 #
-# Each but `package` runs the build scripts/lib/wz-builds.sh states, the one the lanes of
-# scripts/run-ci.sh run, into the target directory those lanes read; `package` is a test's alone,
-# so its build is stated here. Cargo's fingerprint is the key: a build whose inputs
+# Each but `package` and `cdylib` runs the build scripts/lib/wz-builds.sh states, the one the lanes
+# of scripts/run-ci.sh run, into the target directory those lanes read; those two are a test's
+# alone, so their build is stated here. Cargo's fingerprint is the key: a build whose inputs
 # have not moved builds nothing, and cargo's lock of the target directory keeps two from building
 # it at once. Run through `python3 scripts/lib/fixtures.py ensure <name>`, which holds the tree to
 # the products the declaration names.
@@ -35,7 +38,7 @@ wz_artifact_root_init "$ROOT" || exit 2
 # shellcheck source=scripts/lib/wz-builds.sh
 source scripts/lib/wz-builds.sh
 
-# wz_build_package <package> <target dir> [<features>]: a binary package of the workspace with its
+# wz_build_package <package> <target dir> [<features>]: a package of the workspace with its
 # default features and `<features>` (a comma list), into a target directory of its own, so no build
 # of the same package at another feature set is replaced by it.
 wz_build_package() {
@@ -67,9 +70,17 @@ wz_package_fixture_dir() {
     echo "$WZ_ARTIFACTS/crates/target/fixtures/$1+${digest:0:12}"
 }
 
+# wz_cdylib_file <package>: the file name cargo gives the shared library of <package>, for this host.
+wz_cdylib_file() {
+    local suffix=so
+    [[ "$(uname -s)" == Darwin ]] && suffix=dylib
+    echo "lib${1//-/_}.$suffix"
+}
+
 refuse() {
     echo "build-wz-fixture: $*" >&2
-    echo "  usage: build-wz-fixture.sh package <package> [--where] | hold-a-listener | dial-a-listener |" >&2
+    echo "  usage: build-wz-fixture.sh package <package> [--where] | cdylib <package> [--where] |" >&2
+    echo "         hold-a-listener | dial-a-listener |" >&2
     echo "         pico-library reference|default | pico-arm <arm> |" >&2
     echo "         capi-c default|lifecycle|oracle [--where] |" >&2
     echo "         declared-node <node>" >&2
@@ -89,6 +100,16 @@ case "${1:-}" in
         features="$(wz_fixture_features)"
         wz_build_package "$2" "$dir" "$features"
         printf '%s\n' "$features" >"$dir/features"
+        ;;
+    cdylib)
+        [[ -n "${2:-}" ]] || refuse "cdylib names no package"
+        dir="$WZ_ARTIFACTS/crates/target/fixtures/$2"
+        if [[ "${3:-}" == --where ]]; then
+            echo "$dir/debug/$(wz_cdylib_file "$2")"
+            exit 0
+        fi
+        [[ -z "${3:-}" ]] || refuse "cdylib takes --where or nothing after its name, not '$3'"
+        wz_build_package "$2" "$dir"
         ;;
     hold-a-listener)
         wz_build_hold_a_listener "$WZ_ARTIFACTS/crates/target/fixtures/hold-a-listener"
