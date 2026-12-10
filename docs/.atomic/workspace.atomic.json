@@ -6200,6 +6200,22 @@
       "carry_forward_bullets": [
         "Config doors still reach options_h expect_failed by identical-code folding; QuicStreams::offer, GroupMemberLink::udp, MarshalCache::with_view and SubscriberTable::numbered_by are next (lane nopanic)."
       ]
+    },
+    "Round 5085": {
+      "decision_summary": "- The tell of one message to a face is named as a type, and a queryable test is gated by its feature instead of a cfg the build script no longer sets, so the interest-answer clippy form and the queryable lib-test form of wz-capi-coop pass again.",
+      "changes_bullets": [
+        "d19bef2d34 fix(capi-coop): Name the tell of one message to a face as a type",
+        "3da1271034 fix(capi-coop): Gate a queryable test by its feature, not a gone cfg"
+      ],
+      "verification_bullets": [
+        "By bx: clippy -p wz-capi-coop --features interest-answer --all-targets -D warnings rc 0; cargo check -p wz-capi-coop --no-default-features --features std,listen,query,queryable,key-matching-listener --lib --tests rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Nothing is carried."
+      ]
     }
   },
   "inventory_entries": {
