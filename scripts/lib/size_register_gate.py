@@ -31,10 +31,11 @@ of work inside one area of one case, read from the explain report the size ledge
   family `rest` is last, has no patterns and every area: what no family names. `kind` is the
   structural cause as the work census reads it (P: both do the work, wz in more code; M: the
   no-heap form's work; W: work zenoh-pico does not do; PM: both; unread).
-- `[[step]]`: one change that takes bytes back, with the design that states it (`design`, and
-  `section` when the design holds several), its `status` (landed, branch, not-started,
-  withdrawn), the commit that landed it or the branch it is built on, the `families` and
-  `cases` it reaches (`*` every case), its estimate before measurement (`estimate`, bytes
+- `[[step]]`: one change that takes bytes back, with the design that states it (`design`, a note
+  under `docs/`: a size step's under `docs/size/`, a lane's where the lane keeps it; and `section`
+  when the design holds several), its `status` (landed, branch, not-started, folded: carried by
+  the steps it names in `into`, withdrawn), the commit that landed it or the branch it is
+  built on, the `families` and `cases` it reaches (`*` every case), its estimate before measurement (`estimate`, bytes
   removed, low and high), what was measured (`measured`, `case=+-bytes`), its `owner`, the
   bodies it deletes (`deletes`) and the steps it follows (`after`).
 - `[[accept]]`: a losing cell no step is to take back, with the reason (an owner's ruling).
@@ -72,9 +73,10 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 REGISTER = pathlib.Path("deploy/size_register.toml")
 LEDGER = pathlib.Path("deploy/size_ledger.json")
 DOCS = pathlib.Path("docs/size")
+DESIGNS = pathlib.Path("docs")
 VIEW = DOCS / "README.md"
 
-STATUSES = ("landed", "branch", "not-started", "withdrawn")
+STATUSES = ("landed", "branch", "not-started", "folded", "withdrawn")
 LIVE = ("branch", "not-started")
 KINDS = ("P", "M", "W", "PM", "unread")
 REST = "rest"
@@ -87,7 +89,8 @@ KEYS = {
     "family": {"id": str, "kind": str, "areas": list, "wz": list, "pico": list, "about": str},
     "step": {"id": str, "title": str, "design": str, "status": str, "families": list,
              "cases": list, "owner": str, "section": str, "commit": str, "branch": str,
-             "estimate": list, "measured": list, "deletes": list, "after": list},
+             "estimate": list, "measured": list, "deletes": list, "after": list,
+             "into": list},
     "accept": {"case": str, "area": str, "family": str, "reason": str},
     "document": {"path": str, "about": str, "replaces": list},
     "reading": {"case": str, "commit": str, "date": str, "pin": str},
@@ -332,9 +335,16 @@ def check(text: str, root: pathlib.Path, git: Git, view: str | None,
         for other in step.get("after", []):
             if other not in step_ids or other == step["id"]:
                 found.append(f"{label}: follows `{other}`, no other step of the register")
+        if step["status"] == "folded" and not step.get("into"):
+            found.append(f"{label}: folded into no step")
+        if step["status"] != "folded" and "into" in step:
+            found.append(f"{label}: names what it went into and is not folded")
+        for other in step.get("into", []):
+            if other not in step_ids or other == step["id"]:
+                found.append(f"{label}: folded into `{other}`, no other step of the register")
         design = root / step["design"]
-        if not step["design"].startswith(f"{DOCS.as_posix()}/") or not design.is_file():
-            found.append(f"{label}: design {step['design']} is no file under {DOCS.as_posix()}/")
+        if not step["design"].startswith(f"{DESIGNS.as_posix()}/") or not design.is_file():
+            found.append(f"{label}: design {step['design']} is no file under {DESIGNS.as_posix()}/")
         elif "section" in step:
             heading = re.compile(rf"^#{{1,6}}\s+(?:§\s*)?{re.escape(step['section'])}(?=[.:\s]|$)", re.M)
             if not heading.search(design.read_text(encoding="utf-8")):
@@ -497,6 +507,8 @@ def render_view(register: Register) -> str:
             state += f" `{step['commit']}`"
         elif "branch" in step:
             state += f" `{step['branch']}`"
+        elif "into" in step:
+            state += f" into {', '.join(step['into'])}"
         out.append(f"| {step['id']}: {step['title']} | {state} | {', '.join(step['families'])} | "
                    f"{', '.join(step['cases'])} | {estimate} | {', '.join(step.get('measured', [])) or '-'} | "
                    f"[{where}]({where.split(' ')[0]}) | {step['owner']} |")
@@ -564,6 +576,8 @@ def fixture_tree(base: pathlib.Path) -> pathlib.Path:
                                             "areas": ["sessions", "codec"]}), encoding="utf-8")
     (base / DOCS / "steps").mkdir(parents=True)
     (base / DOCS / "steps" / "s1.md").write_text("# S1\n\n## 2. The step\n", encoding="utf-8")
+    (base / "docs" / "design").mkdir(parents=True)
+    (base / "docs" / "design" / "lane.md").write_text("# a lane\n\n## 3. Steps\n", encoding="utf-8")
     return base
 
 
@@ -649,6 +663,31 @@ def selftest() -> int:
         (root / DOCS / "steps" / "stray.md").write_text("# stray\n", encoding="utf-8")
         refused("a file under docs/size that is no document is refused", text, "no document of the register")
         (root / DOCS / "steps" / "stray.md").unlink()
+        refused("a design outside docs/ is refused",
+                text.replace('design = "docs/size/steps/s1.md"', 'design = "scripts/s1.md"'), "is no file under docs/")
+        lane = text.replace('design = "docs/size/steps/s1.md"\nsection = "2"',
+                            'design = "docs/design/lane.md"\nsection = "3"')
+        reg, _ = parse(lane)
+        found_now, _ = check(lane, root, git, render_view(reg), None)
+        expect("a step whose design is a lane's note under docs/ passes", found_now == [], found_now)
+        # a step folded into another.
+        folded = text.replace("[[document]]", '[[step]]\nid = "S0"\ntitle = "the ranking\'s first"\n'
+                              'design = "docs/size/steps/s1.md"\nstatus = "folded"\ninto = ["S1"]\n'
+                              'families = ["declare"]\ncases = ["peer"]\nowner = "size"\n\n[[document]]', 1)
+        reg, _ = parse(folded)
+        found_now, _ = check(folded, root, git, render_view(reg), None)
+        expect("a step folded into another passes", found_now == [], found_now)
+        expect("the view says what a folded step went into", "folded into S1" in render_view(reg),
+               render_view(reg))
+        refused("a folded step that names no step is refused", folded.replace('into = ["S1"]\n', ''),
+                "folded into no step")
+        refused("a step folded into one the register lacks is refused",
+                folded.replace('into = ["S1"]', 'into = ["S9"]'), "folded into `S9`")
+        refused("a folded step reaches no losing row",
+                folded.replace('status = "not-started"', 'status = "withdrawn"'), "no step to land")
+        refused("a step that is not folded names nothing it went into",
+                text.replace('status = "not-started"', 'status = "not-started"\ninto = ["S1"]'),
+                "is not folded")
         # (c) a landed step measures.
         refused("a landed step with nothing measured is refused",
                 text.replace('status = "not-started"', 'status = "landed"\ncommit = "aaa111"'),
