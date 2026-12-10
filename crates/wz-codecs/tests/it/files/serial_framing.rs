@@ -29,25 +29,24 @@
 
 #![cfg(feature = "codec-serial")]
 
-use sce_forge_runtime::codec::{CodecError, SceBytes, SceCursor};
+use sce_forge_runtime::algorithm::AlgorithmError;
+use sce_forge_runtime::codec::{SceBytes, SceCursor};
 use sce_forge_runtime::portable::Inline;
-use wz_codecs::cobs_decode::cobs_decode as cobs_decode_into;
-use wz_codecs::cobs_encode::cobs_encode as cobs_encode_into;
 use wz_codecs::crc32::crc32;
 use wz_codecs::serial_envelope::SerialEnvelope;
 
 /// The generated stuffer writes into a destination its caller holds; the
 /// tests keep the value-returning shape they were written in.
-fn cobs_encode(data: &[u8]) -> Result<SceBytes<1516, Inline>, CodecError> {
+fn cobs_encode(data: &[u8]) -> Result<SceBytes<1516, Inline>, AlgorithmError> {
     let mut out = SceBytes::<1516, Inline>::new();
-    cobs_encode_into(data, &mut out).map_err(CodecError::from)?;
+    wz_codecs::cobs_encode::cobs_encode(data, &mut out)?;
     Ok(out)
 }
 
 /// As [`cobs_encode`], for the destuffer.
-fn cobs_decode(data: &[u8]) -> Result<SceBytes<1507, Inline>, CodecError> {
+fn cobs_decode(data: &[u8]) -> Result<SceBytes<1507, Inline>, AlgorithmError> {
     let mut out = SceBytes::<1507, Inline>::new();
-    cobs_decode_into(data, &mut out).map_err(CodecError::from)?;
+    wz_codecs::cobs_decode::cobs_decode(data, &mut out)?;
     Ok(out)
 }
 
@@ -409,4 +408,25 @@ fn cobs_codec_does_not_clip_the_input_length_to_16_bits() {
     if let Ok(decoded) = cobs_decode(&tail) {
         assert!(decoded.as_slice().len() > 1000);
     }
+}
+
+/// The stuffer and the destuffer write into a fixed buffer and refuse an
+/// output past it as capacity-exceeded, never a frame cut to fit: a frame of
+/// the MFS stuffs within the stuffed bound, a longer one does not, and line
+/// noise as long as the stuffed bound destuffs past the MFS.
+#[test]
+fn cobs_refuses_an_output_past_its_buffer_as_capacity_exceeded() {
+    let mfs = vec![0x11u8; 1507];
+    let stuffed = cobs_encode(&mfs).expect("an MFS frame stuffs within 1516 bytes");
+    // Five full groups of 254 bytes and one of 237: six code bytes.
+    assert_eq!(stuffed.as_slice().len(), 1513);
+    assert_eq!(
+        cobs_encode(&vec![0x11u8; 1600]).err(),
+        Some(AlgorithmError::CapacityExceeded)
+    );
+    // Every `02 xx` group after the first destuffs to two bytes: 1515 in all.
+    assert_eq!(
+        cobs_decode(&vec![0x02u8; 1516]).err(),
+        Some(AlgorithmError::CapacityExceeded)
+    );
 }

@@ -5867,6 +5867,169 @@
         "The coop hold path and the group and multicast sinks drop an unwritable reply the same way (lane nr-c1co).",
         "C1nh: a history sample over several cache chunks is answered whole once the SCE pin carries SR18 (lanes scepin and nr-c1co)."
       ]
+    },
+    "Round 5065": {
+      "decision_summary": "- A row names the capture section and interface of each packet's first byte, the interface term judges each packet's own interface, and the time term compares at the capture's own resolution with no rounding.",
+      "changes_bullets": [
+        "9100a50e1c feat(capture): read iface per packet and time at capture resolution",
+        "95cafd8baf fix(capture): name the interface key and move the revision pins"
+      ],
+      "verification_bullets": [
+        "wz-capture check and clippy -D warnings default and dissect; wz-capture dissect tests selector_iface, selector_time, capture_time, ip_facts and clock written red first, then pass; wz-capi-dissect header, selector, memory, revision, numbered, row_facts and first_byte tests 40 pass."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A flow seen on two interfaces in turn grows its interface runs past the count bound's discard path (lane za-iface-time).",
+        "c_abi_consumer.c is compiled and run by its lane on the hosted run."
+      ]
+    },
+    "Round 5066": {
+      "decision_summary": "- A socket is read as the one type its place names, so a stack that fixes its socket calls it directly with no table between.",
+      "changes_bullets": [
+        "645af9dfc4 docs(size): fixed socket calls design and step drv-F1",
+        "ff844ae29d refactor(runtime-coop): Read a socket as the type its place names",
+        "99a352ecbd fix(runtime-coop): the stream link test place holds both pipes"
+      ],
+      "verification_bullets": [
+        "Three new runtime-coop tests pass; runtime-coop changed modules 74 of 75 (the one red, quic_link a_failed_send_apart_ends_the_link, is red on the base too); stream_link tests 61 pass; check and clippy -D warnings pass for runtime-coop slot and heap, capi-pico, capi-coop, runtime-posix, session-lwip; size by bx: client driver 28350 to 26741, peer 43913 to 42254."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "quic_link a_failed_send_apart_ends_the_link and session-lwip a_peer_that_never_reads_ends_the_link_at_its_lease are red on main (lane flakezero).",
+        "Client driver over its ceiling by 4.8K: edge-LK3 and the faces drain and wait (lane sessionsback)."
+      ]
+    },
+    "Round 5067": {
+      "decision_summary": "- Every reply that cannot be written is answered by an Err in the same envelope, counted once, on the link, hold and group paths alike.",
+      "changes_bullets": [
+        "3c7eb0356b fix(reply): Answer every unwritable reply by an Err, held or grouped"
+      ],
+      "verification_bullets": [
+        "Red first on a witness commit (hold write and group stage); after: staged_replies ran 5 and 2, sink ran 1, session-mcu stage ran 1; clippy -D warnings rc 0 on session-core, session-mcu, coop, tokio; 14 static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "coop engine-level test of reply_behind_owed and the Denied branch (lane nr-c1co)."
+      ]
+    },
+    "Round 5068": {
+      "decision_summary": "- A Final's blocking send is a queue policy: TxQueueConf::finals_block owns it, the wire dialect no longer carries it.",
+      "changes_bullets": [
+        "96a19a5185 refactor(session): Leave a Final's send class to the queue alone"
+      ],
+      "verification_bullets": [
+        "Two dialect tests ran and passed on the 991a4e99 leg features, and both were red with the queue branch reverted; clippy -D warnings rc 0 for session-core default and coop send-lock form; 16 static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5069": {
+      "decision_summary": "- The SCE pin moves to 1706d1499b7 (SR18): the generated code proves its appends, and the COBS algorithms declare that they may fail on capacity.",
+      "changes_bullets": [
+        "78cfd224e0 pin and locks; 4222db8596 engine-clock anchor; ef93c75579 COBS may-fail",
+        "1602d32d58 regenerated out; 08255633c8, 8cfc05b137 COBS comment and tests",
+        "0e29278b73 vector sidecars; 0b34692571 sce-forge-runtime dependency; d516c9f23c prose dependency gate"
+      ],
+      "verification_bullets": [
+        "wz-codecs tests ran 21, it_zenoh_pico_sys cobs ran 2; clippy rc 0 on wz-codecs, integration-tests, link-lwip, runtime-coop; check rc 0 on seven crates; 16 static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Size, stack and text rows may move with the regenerated codecs; hosted lanes read them (lane scepin)."
+      ]
+    },
+    "Round 5070": {
+      "decision_summary": "- A link's read stops before the next record once it owes answers past one batch of kept Requests or holds an unsent refused Final; no Request is refused for lack of room, and a link face holds at most one refused Final by a const assert.",
+      "changes_bullets": [
+        "5db16e9647 merge of origin/main, conflicts only; dc2fd93b7e fold main's reader ask into the link contract",
+        "de28a18b82 wait on a link whose read stopped for its room",
+        "fda383d1a8 stop a link's read past a batch of kept Requests; ee027d5265, a74dd097e3, 8439aa18b1 tests",
+        "49960b1c7b, 037bf4d4f9 design and size docs"
+      ],
+      "verification_bullets": [
+        "Three new tests red before the fix; after: queryable and parked tests 31, 31, 29, 30, 31 in five forms, group form 120, runtime-coop faces 4; clippy -D warnings in 7 capi-coop and 2 runtime-coop forms; 16 static gates and merge_keeps_parents rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Kept-Requests store grows 2048 to 6410 B per pico session (lane nr-neg2).",
+        "Replay counts void sends that met NoRoom as sent (lane nr-neg2)."
+      ]
+    },
+    "Round 5071": {
+      "decision_summary": "- A held reply that cannot be written reaches the router as its Err once the link has room, in order and before the Final.",
+      "changes_bullets": [
+        "6e39d76e1f test(reply): Hear a held unwritable reply as its Err at the router"
+      ],
+      "verification_bullets": [
+        "Red first on a witness over 8aeb097612; after: the new test ran 1, tests::queryable::a ran 22; clippy wz-capi-coop -D warnings rc 0; 14 static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5072": {
+      "decision_summary": "- dll_lanes judges every commit with the running reader: each commit's own tree, overlaid with today's scripts/lib, names only its DLL lane set, and commit_verdict reads the verdicts.",
+      "changes_bullets": [
+        "26a8d05831 and the commits before it on dlllanes2-1210: reds read by commit_verdict for any commit"
+      ],
+      "verification_bullets": [
+        "dll_lanes --reds on e708617dab and b189f7c197 rc 0 after the disk recovered: the pin derives 146 lanes with 3 reds (C0, C1, C1ch) and 149 unjudged units; b189f7c197 derives 76 lanes, 0 reds, 99 unjudged."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A commit with unjudged units is not compared by reds alone (lane dllverdict)."
+      ]
+    },
+    "Round 5073": {
+      "decision_summary": "- A DLL candidate is compared by reds only when none of its units is unjudged; an incomparable candidate asks for the run that would judge it.",
+      "changes_bullets": [
+        "8ae37970e5 dll_lanes: comparable, --ask and --pick"
+      ],
+      "verification_bullets": [
+        "--selftest 35 (comparable stub red first), --check rc 0 (76 of 171 lanes, 160 s), 16 static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The pin's 146 lanes are an over-read of a variable interpreter in guarded-test.sh (lane verifyinc)."
+      ]
+    },
+    "Round 5074": {
+      "decision_summary": "- A face table that cannot take another face closes its one link by the link's own end, so the parallel close drain leaves the client image.",
+      "changes_bullets": [
+        "b55447ee5a refactor(runtime-coop): Close a lone face's link by its own end",
+        "f9f72e09a6 docs(size): Record close-D1's reading and two steps withdrawn",
+        "b9051a1047 docs(size): render the register's README"
+      ],
+      "verification_bullets": [
+        "Measured by bx: client nostd -909 B (driver -588), on-use, peer and api 0; runtime-coop faces tests 84, capi-coop default form close tests 29; clippy -D warnings in nostd, heap and cdylib forms; 14 static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "edge-LK3b and rem-P7 (lane sessionsback)."
+      ]
     }
   },
   "inventory_entries": {

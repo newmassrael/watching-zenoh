@@ -5318,7 +5318,7 @@ mod staged_replies {
         control.send_reply_parts(ReplyParts {
             kind: PartsKind::Err {
                 encoding: None,
-                payload: crate::session_actions::UNWRITABLE_REPLY,
+                payload: ReplyParts::UNWRITABLE_PAYLOAD,
             },
             ..refused
         });
@@ -5334,6 +5334,88 @@ mod staged_replies {
             .clone();
         assert_eq!(err.len(), 1, "CONTROL: the Err is one frame");
         assert_eq!(sent, err, "the refused reply's place holds its Err");
+    }
+
+    /// The writer of a reply held for its link writes the Err in the place of a reply whose own bytes
+    /// it cannot write, counted once as the send counts it, in the bytes the Err of the same
+    /// envelope is written as; a reply that does not fit the bytes it is handed is none and counted
+    /// nowhere, as it may be held again where there is room.
+    ///
+    /// Turned red by a `write_reply_parts` that answers `None` for such a reply, as a refusal for
+    /// room, or that counts a reply refused for room.
+    #[cfg(all(feature = "query-reply-err", feature = "pubsub-encoding"))]
+    #[test]
+    fn a_held_reply_the_codec_refuses_is_written_as_its_err() {
+        let schema = [b's'; 300];
+        let refused = past_its_schema(&schema);
+        let (actions, _link) = established_bundle();
+        let mut out = [0u8; 512];
+        let written = actions
+            .write_reply_parts(refused, &mut out)
+            .expect("the Err in its place is written");
+        assert_eq!(
+            actions.unwritable_replies(),
+            1,
+            "the refused reply is counted"
+        );
+        let (control, _control_link) = established_bundle();
+        let mut control_out = [0u8; 512];
+        let err = control
+            .write_reply_parts(
+                refused
+                    .err_in_place()
+                    .expect("an Err stands in a reply's place"),
+                &mut control_out,
+            )
+            .expect("CONTROL: the Err is written");
+        assert_eq!(control.unwritable_replies(), 0, "CONTROL: and not counted");
+        assert_eq!(
+            out[..written.len],
+            control_out[..err.len],
+            "the refused reply's place holds its Err"
+        );
+        let mut small = [0u8; 4];
+        assert_eq!(
+            control.write_reply_parts(staged("demo/asked", Some((&[1, 2, 3, 4], 5))), &mut small),
+            None,
+            "a reply past the bytes it is handed"
+        );
+        assert_eq!(control.unwritable_replies(), 0, "is not counted");
+    }
+
+    /// A send answers the parts that went to the link: the reply's own, the Err in the place of a
+    /// reply whose own bytes it could not write, or none where the Err could not be written either,
+    /// that reply counted once. What a caller holding a reply for its link holds.
+    ///
+    /// Turned red by a `send_reply_or_err` that answers the refused reply's own parts, or counts a
+    /// reply and its Err twice.
+    #[cfg(all(feature = "query-reply-err", feature = "pubsub-encoding"))]
+    #[test]
+    fn a_send_answers_the_parts_that_went_to_the_link() {
+        let schema = [b's'; 300];
+        let (actions, _link) = established_bundle();
+        let taken = actions.send_reply_or_err(staged("demo/asked", Some((&[1, 2, 3, 4], 5))));
+        assert!(
+            matches!(taken.map(|parts| parts.kind), Some(PartsKind::Reply { .. })),
+            "a reply it writes goes as its own"
+        );
+        let in_place = actions
+            .send_reply_or_err(past_its_schema(&schema))
+            .map(|parts| parts.kind);
+        assert!(
+            matches!(
+                in_place,
+                Some(PartsKind::Err { payload, .. }) if payload == ReplyParts::UNWRITABLE_PAYLOAD
+            ),
+            "the Err goes in the place of a reply it cannot write"
+        );
+        assert!(
+            actions
+                .send_reply_or_err(staged("demo/asked", Some((&[], 1))))
+                .is_none(),
+            "neither the reply of no identity nor its Err"
+        );
+        assert_eq!(actions.unwritable_replies(), 2, "each counted once");
     }
 
     /// A build that writes no Err counts a reply whose own bytes the codec refuses and sends
@@ -9512,16 +9594,16 @@ mod room_ask {
     }
 
     /// A Final its link has no room for, on a session that waits, written with the default QoS,
-    /// which names the congestion control that drops: zenoh's dialect waits for room as a
-    /// droppable message does (CONTROL), and zenoh-pico's as a blocking put does
-    /// (`WireDialect::finals_block`), so its Final is never the congestion drop of a message
-    /// that may be dropped. With room, the two dialects write the same bytes: the class a Final
-    /// is sent in is not written. Turned red by a Final sent in the class of the QoS it carries in
-    /// zenoh-pico's dialect, or by that class written into it.
+    /// which names the congestion control that drops: a queue that sends it by that QoS (zenoh's)
+    /// waits for room as a droppable message does (CONTROL), and one that sends every Final as one
+    /// that may not be dropped (`TxQueueConf::finals_block`, pico's) as a blocking put does, so its
+    /// Final is never the congestion drop of a message that may be dropped. With room, the two
+    /// queues write the same bytes: the class a Final is sent in is not written. Turned red by a
+    /// Final sent in the class of the QoS it carries under pico's queue, or by that class written
+    /// into it.
     #[cfg(all(feature = "codec-response-final", feature = "pubsub-qos"))]
     #[test]
-    fn a_final_of_zenoh_picos_dialect_waits_for_room_as_a_blocking_message() {
-        use crate::wire_dialect::WireDialect;
+    fn a_final_of_picos_queue_waits_for_room_as_a_blocking_message() {
         let qos = crate::sample::QosLevel::DEFAULT;
         let blocking = {
             let link = RoomLink::new(false);
@@ -9534,26 +9616,35 @@ mod room_ask {
             !blocking.is_empty() && blocking != [drop_wait_us()],
             "CONTROL: a blocking put waits otherwise than a droppable one: {blocking:?}"
         );
-        for (dialect, waited) in [
-            (WireDialect::Zenoh, alloc::vec![drop_wait_us()]),
-            (WireDialect::Pico, blocking),
-        ] {
+        // The Final of a session over `link` whose queue sends every Final blocking when `blocks`.
+        let send_final = |link: &Arc<RoomLink>, blocks: bool| {
+            let mut params = params();
+            params.tx_queue.finals_block = blocks;
+            let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
+            let actions = SessionLinkActions::<PlainRuntime, StillClock>::new_generic(
+                sink, params, StillClock,
+            )
+            .expect("the heap has room");
+            actions.enter_established();
+            actions.send_response_final(7, qos);
+        };
+        for (blocks, waited) in [(false, alloc::vec![drop_wait_us()]), (true, blocking)] {
             let link = RoomLink::new(false);
-            let actions = session(&link);
-            actions.send_finals_in(dialect);
-            actions.send_response_final(7, qos);
-            assert_eq!(link.asked(), waited, "the wait of the Final ({dialect:?})");
-            assert!(link.sent().is_empty(), "nothing left ({dialect:?})");
+            send_final(&link, blocks);
+            assert_eq!(
+                link.asked(),
+                waited,
+                "the wait of the Final (blocks: {blocks})"
+            );
+            assert!(link.sent().is_empty(), "nothing left (blocks: {blocks})");
         }
-        let written = [WireDialect::Zenoh, WireDialect::Pico].map(|dialect| {
+        let written = [false, true].map(|blocks| {
             let link = RoomLink::new(true);
-            let actions = session(&link);
-            actions.send_finals_in(dialect);
-            actions.send_response_final(7, qos);
+            send_final(&link, blocks);
             link.sent()
         });
         assert_eq!(written[0].len(), 1, "the Final left once there was room");
-        assert_eq!(written[0], written[1], "the same bytes in both dialects");
+        assert_eq!(written[0], written[1], "the same bytes from both queues");
     }
 
     /// `SessionLinkActions::try_send_push_qos` on a session that tries answers a put its link has

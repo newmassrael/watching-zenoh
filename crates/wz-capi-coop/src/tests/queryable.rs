@@ -15,6 +15,8 @@ use wz_capi_port::{QueryRow, QueryableSink, SessionApi, SessionDrive, WireKey};
 use wz_session_core::limit_binding::Quota;
 use wz_session_core::locality::Locality;
 use wz_session_core::query_sink::{QueryRef, ReplyError};
+#[cfg(wz_finals_kept)]
+use wz_session_core::reply_stage::ReplyParts;
 
 use super::entity_tables::{lowered, open_under};
 use super::sim::{each_seed, SetClock, Sim, SimEngine, STAND_IN_AT};
@@ -1171,6 +1173,96 @@ fn a_reply_past_the_replies_held_for_a_link_with_no_room_is_refused_and_counted(
             router.seen(|s| s.answers.clone()),
             heard,
             "every reply answered `Ok` reaches the router, the Final after them"
+        );
+    });
+}
+
+/// While the session's link to the router takes no bytes, a callback's replies whose own bytes the
+/// codec refuses (an encoding schema past the protocol's `u8` length), made between replies it
+/// writes, are held as the Err in their place: once the link takes bytes again the router hears
+/// every reply answered `Ok` in the order made, each unwritable one as its Err, and the query's
+/// Final after them. The CONTROL is the reply past those held, refused for room, which shows the
+/// replies before it were held. Turned red by a held reply whose Err is not written in its place
+/// (`SessionLinkActions::write_reply_parts`), which refuses the reply to its callback as if the
+/// held replies had no room for it, or by a reply the link had no room for that holds the reply
+/// rather than what went to the link (`reply_behind_owed`).
+#[cfg(wz_finals_kept)]
+#[test]
+fn an_unwritable_reply_held_for_a_link_with_no_room_reaches_the_router_as_its_err() {
+    /// More replies than a link's batch and the replies held take together.
+    const REPLIES_AT_MOST: usize = 2000;
+    /// Whether a reply was the unwritable one, and how the session answered it.
+    type Made = (bool, Result<(), ReplyError>);
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
+        let engine = sim.open_ip(CoopConfig {
+            zid: config_zid(0xf7),
+            endpoints: vec![format!("tcp/{STAND_IN_AT}")],
+            ..sim.config()
+        });
+        let made: Arc<Mutex<Vec<Made>>> = Arc::default();
+        let into = made.clone();
+        let schema = "s".repeat(300);
+        declare(&engine, "demo/unwritable/**", move |engine, query, row| {
+            let mut made = into.lock().unwrap();
+            let key = query.keyexpr;
+            for n in 0..REPLIES_AT_MOST {
+                let unwritable = n % 2 == 1;
+                let answer = if unwritable {
+                    AnswerParts::keyed_encoded_parts(key, b"answer", (5 << 1) | 1, Some(&schema))
+                } else {
+                    AnswerParts::keyed(key, &[0x5a; 512])
+                };
+                let answer = engine.reply_query(row, key, &answer.into());
+                let refused = answer.is_err();
+                made.push((unwritable, answer));
+                if refused {
+                    break;
+                }
+            }
+        });
+        sim.steps_until(&engine, 0, "the router to see the queryable", || {
+            router.seen(|s| s.declares) >= 1
+        });
+        sim.rest(&engine);
+        sim.withhold_room(STAND_IN_AT);
+        router.send(Command::Query(5, "demo/unwritable/a"));
+        sim.steps_until(&engine, 0, "the callback to run", || {
+            !made.lock().unwrap().is_empty()
+        });
+        let made = made.lock().unwrap().clone();
+        let (last, sent) = made.split_last().expect("the callback replied");
+        assert_eq!(
+            last.1,
+            Err(ReplyError::NoRoom),
+            "CONTROL: a reply past those held"
+        );
+        assert!(
+            sent.iter().all(|(_, answer)| answer.is_ok()),
+            "CONTROL: each reply before it is taken or held"
+        );
+        assert!(
+            sent.iter().filter(|(unwritable, _)| *unwritable).count() >= 2,
+            "the unwritable replies are held as their Errs, not refused for room"
+        );
+        sim.give_room(STAND_IN_AT);
+        sim.rest(&engine);
+        let heard: Vec<Option<Vec<u8>>> = sent
+            .iter()
+            .map(|(unwritable, _)| unwritable.then(|| ReplyParts::UNWRITABLE_PAYLOAD.to_vec()))
+            .collect();
+        assert_eq!(
+            router.seen(|s| s.responses.clone()),
+            heard,
+            "each reply answered `Ok` reaches the router in its order, an unwritable one as its Err"
+        );
+        let mut answers = vec!["reply"; sent.len()];
+        answers.push("final");
+        assert_eq!(
+            router.seen(|s| s.answers.clone()),
+            answers,
+            "the Final after them"
         );
     });
 }

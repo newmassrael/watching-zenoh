@@ -9561,10 +9561,6 @@ struct LinkMaking<'a, Abi: EngineCallbacks> {
     /// The name of every send of a session its program drives (`Session::program_sender`),
     /// which each of its links makes its own sends under from its making; `None` in any other.
     program_sender: Option<u64>,
-    /// The dialect the session's wire is written in ([`CoopConfig::wire_dialect`]), which each
-    /// link sends its Finals as from its making.
-    #[cfg(feature = "queryable")]
-    finals_in: WireDialect,
 }
 
 impl<Abi: EngineCallbacks> LinkMaking<'_, Abi> {
@@ -9597,10 +9593,6 @@ impl<Abi: EngineCallbacks> LinkMaking<'_, Abi> {
             actions.set_chain_sender(program);
             actions.set_drops_for_room(false);
         }
-        // A Final the link sends, owed or answered at once, is sent in its dialect's class from
-        // the first: zenoh-pico's is never dropped for room, whatever its wire leaves out.
-        #[cfg(feature = "queryable")]
-        actions.send_finals_in(self.finals_in);
         // The namespace decorates the link's sends and filters its receive before the link
         // carries anything, as upstream installs it on the session's face at its open.
         #[cfg(feature = "routing-namespace")]

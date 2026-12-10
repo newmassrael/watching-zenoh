@@ -70,10 +70,9 @@
 //! (see Cargo.toml), so this runs under the Layer C1 `cargo test
 //! --workspace` lane with its sibling byte-parity tests.
 
-use sce_forge_runtime::codec::{CodecError, SceBytes};
+use sce_forge_runtime::algorithm::AlgorithmError;
+use sce_forge_runtime::codec::SceBytes;
 use sce_forge_runtime::portable::Inline;
-use wz_codecs::cobs_decode::cobs_decode as cobs_decode_into;
-use wz_codecs::cobs_encode::cobs_encode as cobs_encode_into;
 use wz_codecs::crc32::crc32;
 use wz_session_core::serial_link::{
     decode_frame, encode_frame, SerialFrameReader, SERIAL_MAX_COBS_BUF, SERIAL_MFS,
@@ -84,16 +83,16 @@ use zenoh_pico_sys::{
 
 /// The generated stuffer writes into a destination its caller holds; the
 /// comparisons keep the value-returning shape they were written in.
-fn cobs_encode(data: &[u8]) -> Result<SceBytes<SERIAL_MAX_COBS_BUF, Inline>, CodecError> {
+fn cobs_encode(data: &[u8]) -> Result<SceBytes<SERIAL_MAX_COBS_BUF, Inline>, AlgorithmError> {
     let mut out = SceBytes::<SERIAL_MAX_COBS_BUF, Inline>::new();
-    cobs_encode_into(data, &mut out).map_err(CodecError::from)?;
+    wz_codecs::cobs_encode::cobs_encode(data, &mut out)?;
     Ok(out)
 }
 
 /// As [`cobs_encode`], for the destuffer.
-fn cobs_decode(data: &[u8]) -> Result<SceBytes<SERIAL_MFS, Inline>, CodecError> {
+fn cobs_decode(data: &[u8]) -> Result<SceBytes<SERIAL_MFS, Inline>, AlgorithmError> {
     let mut out = SceBytes::<SERIAL_MFS, Inline>::new();
-    cobs_decode_into(data, &mut out).map_err(CodecError::from)?;
+    wz_codecs::cobs_decode::cobs_decode(data, &mut out)?;
     Ok(out)
 }
 

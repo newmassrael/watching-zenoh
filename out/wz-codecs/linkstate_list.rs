@@ -6,15 +6,16 @@
 
 use sce_forge_runtime::codec::{CodecError, SceCursor, SceReader, SceSink};
 // RFC §synth-5-B: `VecSink` and the heap-backed `encode_to_vec` facade
-// are gated on the `alloc` feature (see
+// exist where the runtime is built with its `alloc` feature (see
 // `backends/rust/forge-runtime/src/codec.rs`). MCU / `no_std` consumers see
-// only the sink-based primary `encode` + `SliceSink` paths.
-#[cfg(feature = "alloc")]
-extern crate alloc;
-#[cfg(feature = "alloc")]
-use alloc::vec::Vec;
-#[cfg(feature = "alloc")]
-use sce_forge_runtime::codec::VecSink;
+// only the sink-based primary `encode` + `SliceSink` paths. The runtime's
+// `with_alloc!` reads that choice where the runtime is built, so this unit
+// names no feature of the crate that includes it (docs/adr/0053, amendment
+// of 2026-12-07).
+sce_forge_runtime::with_alloc! {
+    use sce_forge_runtime::__private::Vec;
+    use sce_forge_runtime::codec::VecSink;
+}
 
 use sce_forge_runtime::codec::{Bounded, ListView};
 use super::linkstate::LinkstateView;
@@ -240,23 +241,25 @@ impl<S: LinkstateListStorage> LinkstateListIn<S> {
         LinkstateListWire::encode_form(self, w)
     }
 
-    /// Heap-backed convenience facade. It reserves nothing, since the
-    /// largest frame passes `u32` (docs/adr/0077 §7), and delegates to
-    /// `encode` over a
-    /// `VecSink`, and returns the freshly-encoded bytes: the encode refuses
-    /// no value and the vector cannot run out of room. Callers targeting
-    /// zero-alloc hot paths should call `encode` directly against a
-    /// caller-owned sink.
-    ///
-    /// Gated on the `alloc` feature — `VecSink` lives behind the
-    /// same gate (see `backends/rust/forge-runtime/src/codec.rs`). MCU /
-    /// `no_std` builds without `alloc` only see the sink-based
-    /// primary `encode`.
-    #[cfg(feature = "alloc")]
-    pub fn encode_to_vec(&self) -> Vec<u8> where S: LinkstateListWrite {
-        let mut _sce_v: Vec<u8> = Vec::new();
-        let Ok(()) = self.encode(&mut VecSink::new(&mut _sce_v));
-        _sce_v
+    sce_forge_runtime::with_alloc! {
+        /// Heap-backed convenience facade. It reserves nothing, since the
+        /// codec has no largest frame or one past `u32` (docs/adr/0077 §7), and
+        /// delegates to `encode` over a
+        /// `VecSink`, and returns the freshly-encoded bytes: the encode refuses
+        /// no value and the vector cannot run out of room. Callers targeting
+        /// zero-alloc hot paths should call `encode` directly against a
+        /// caller-owned sink.
+        ///
+        /// Present exactly where `sce-forge-runtime` is built with its `alloc`
+        /// feature, as `VecSink` is: the runtime's `with_alloc!` reads that
+        /// choice, so the crate that includes this unit declares nothing for it
+        /// (docs/adr/0053, amendment of 2026-12-07). `no_std` builds without
+        /// `alloc` see only the sink-based primary `encode`.
+        pub fn encode_to_vec(&self) -> Vec<u8> where S: LinkstateListWrite {
+            let mut _sce_v: Vec<u8> = Vec::new();
+            let Ok(()) = self.encode(&mut VecSink::new(&mut _sce_v));
+            _sce_v
+        }
     }
 }
 
@@ -272,7 +275,7 @@ impl<S: LinkstateListStorage> LinkstateListIn<S> {
 #[doc(hidden)]
 pub trait LinkstateListForm: ::sce_forge_runtime::__private::Form {
     /// The `link_states` field.
-    fn link_states(&self) -> ::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::linkstate::LinkstateForm> + Clone, { usize::MAX }>;
+    fn link_states(&self) -> ::sce_forge_runtime::codec::BoundedIter<impl ExactSizeIterator<Item = impl super::linkstate::LinkstateForm> + Clone, { usize::MAX }>;
 
     /// Write the value into `w` by the form the build gives the codec: its
     /// printed body, or its table. A parent writes a value it holds
@@ -281,7 +284,7 @@ pub trait LinkstateListForm: ::sce_forge_runtime::__private::Form {
 }
 
 impl<T: LinkstateListForm + ?Sized> LinkstateListForm for &T {
-    fn link_states(&self) -> ::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::linkstate::LinkstateForm> + Clone, { usize::MAX }> {
+    fn link_states(&self) -> ::sce_forge_runtime::codec::BoundedIter<impl ExactSizeIterator<Item = impl super::linkstate::LinkstateForm> + Clone, { usize::MAX }> {
         (**self).link_states()
     }
     #[inline]
@@ -318,7 +321,7 @@ pub struct LinkstateListParts<'a> {
 impl<'a> ::sce_forge_runtime::__private::Form for LinkstateListParts<'a> {}
 
 impl<'a> LinkstateListForm for LinkstateListParts<'a> {
-    fn link_states(&self) -> ::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::linkstate::LinkstateForm> + Clone, { usize::MAX }> {
+    fn link_states(&self) -> ::sce_forge_runtime::codec::BoundedIter<impl ExactSizeIterator<Item = impl super::linkstate::LinkstateForm> + Clone, { usize::MAX }> {
         self.link_states.iter()
     }
     #[inline]
@@ -349,7 +352,7 @@ impl<'a> LinkstateListParts<'a> {
 impl<S: LinkstateListWrite> ::sce_forge_runtime::__private::Form for LinkstateListOwned<S> {}
 
 impl<S: LinkstateListWrite> LinkstateListForm for LinkstateListOwned<S> {
-    fn link_states(&self) -> ::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::linkstate::LinkstateForm> + Clone, { usize::MAX }> {
+    fn link_states(&self) -> ::sce_forge_runtime::codec::BoundedIter<impl ExactSizeIterator<Item = impl super::linkstate::LinkstateForm> + Clone, { usize::MAX }> {
         self.link_states.list_iter()
     }
     #[inline]
@@ -361,7 +364,7 @@ impl<S: LinkstateListWrite> LinkstateListForm for LinkstateListOwned<S> {
 impl<'a> ::sce_forge_runtime::__private::Form for LinkstateListView<'a> {}
 
 impl<'a> LinkstateListForm for LinkstateListView<'a> {
-    fn link_states(&self) -> ::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::linkstate::LinkstateForm> + Clone, { usize::MAX }> {
+    fn link_states(&self) -> ::sce_forge_runtime::codec::BoundedIter<impl ExactSizeIterator<Item = impl super::linkstate::LinkstateForm> + Clone, { usize::MAX }> {
         self.link_states.iter()
     }
     #[inline]
@@ -401,13 +404,19 @@ impl LinkstateListWire {
         Ok(())
     }
 
-    /// The bytes [`Self::write_printed`] writes for `src`, counted with
-    /// nothing written.
-    #[doc(hidden)]
-    pub fn count_printed<S: LinkstateListForm + ?Sized>(src: &S) -> usize {
-        let mut _c = ::sce_forge_runtime::codec::CountSink::new();
-        let Ok(()) = Self::write_printed(src, &mut _c);
-        _c.len()
+    /// The bytes [`Self::encode_form`] writes for `src`, found without
+    /// writing them: the sum of the widths of its fields, each codec it
+    /// holds by its own `size_of` (docs/adr/0200).
+    #[allow(unused_variables, unused_assignments)]
+    pub fn size_of<S: LinkstateListForm + ?Sized>(src: &S) -> usize {
+        let mut _n: usize = 0;
+        let _k_link_states: usize = src.link_states().len();
+        let _d_num_link_states: u64 = ::sce_forge_runtime::codec::widen_usize(_k_link_states);
+        _n += ::sce_forge_runtime::codec::vle_width(_d_num_link_states, 64);
+        for _e in src.link_states() {
+            _n += super::linkstate::LinkstateWire::size_of(&_e);
+        }
+        _n
     }
 }
 
@@ -416,6 +425,11 @@ impl<S: LinkstateListForm + ?Sized> ::sce_forge_runtime::codec::SourceWrite<S> f
 
     fn write<K: SceSink>(src: &S, w: &mut K) -> Result<(), K::Error> where CodecError: From<K::Error> {
         <S as LinkstateListForm>::write_form(src, w)
+    }
+
+    #[inline]
+    fn size(src: &S) -> Result<usize, Self::Error<::core::convert::Infallible>> {
+        Ok(Self::size_of(src))
     }
 }
 
@@ -475,6 +489,34 @@ pub trait LinkstateListHook<'f>: super::linkstate::LinkstateHook<'f> {
         }
         None
     }
+
+    /// The set of rules the `ChainHook` of the type of `entry` judges the entries
+    /// of the chain `site` by (docs/adr/0199, D1); `None` for an entry of a type no
+    /// chain the read reaches holds.
+    #[doc(hidden)]
+    fn table_admission(
+        &self,
+        entry: &'static ::sce_forge_runtime::table::TableKey,
+        site: ::sce_forge_runtime::codec::ChainSite,
+    ) -> Option<&'static ::sce_forge_runtime::codec::AdmissionSet> {
+        if let Some(set) = <Self as super::linkstate::LinkstateHook<'f>>::table_admission(self, entry, site) {
+            return Some(set);
+        }
+        None
+    }
+
+    /// Hand `refused`, the entry of the chain `site` its admission refused, to the
+    /// `ChainHook` of the type of `entry` (docs/adr/0199, D5); false for an entry of
+    /// a type no chain the read reaches holds.
+    #[doc(hidden)]
+    fn table_refused(
+        &mut self,
+        entry: &'static ::sce_forge_runtime::table::TableKey,
+        site: ::sce_forge_runtime::codec::ChainSite,
+        refused: ::sce_forge_runtime::codec::RefusedEntry,
+    ) -> bool {
+        <Self as super::linkstate::LinkstateHook<'f>>::table_refused(self, entry, site, refused)
+    }
 }
 
 impl<'f, H: ?Sized> LinkstateListHook<'f> for H where H: super::linkstate::LinkstateHook<'f> {}
@@ -498,6 +540,24 @@ impl<'f, H: ?Sized + LinkstateListHook<'f>> ::sce_forge_runtime::table::TableHoo
         entry: ::sce_forge_runtime::table::ShownEntry<'_, 'f>,
     ) -> Result<(), ::sce_forge_runtime::codec::EntryRefused> {
         <H as LinkstateListHook<'f>>::show_table_entry(self.0, site, bytes, entry).unwrap_or(Ok(()))
+    }
+
+    fn admission(
+        &self,
+        entry: &'static ::sce_forge_runtime::table::TableKey,
+        site: ::sce_forge_runtime::codec::ChainSite,
+    ) -> &'static ::sce_forge_runtime::codec::AdmissionSet {
+        <H as LinkstateListHook<'f>>::table_admission(self.0, entry, site)
+            .unwrap_or(&::sce_forge_runtime::codec::AdmissionSet::DOCUMENT)
+    }
+
+    fn refused(
+        &mut self,
+        entry: &'static ::sce_forge_runtime::table::TableKey,
+        site: ::sce_forge_runtime::codec::ChainSite,
+        refused: ::sce_forge_runtime::codec::RefusedEntry,
+    ) {
+        <H as LinkstateListHook<'f>>::table_refused(self.0, entry, site, refused);
     }
 }
 
@@ -689,13 +749,14 @@ impl<'a> LinkstateListView<'a> {
         LinkstateListWire::encode_form(self, w)
     }
 
-    /// Heap-backed convenience facade over [`Self::encode`], which refuses no
-    /// value (docs/adr/0065).
-    #[cfg(feature = "alloc")]
-    pub fn encode_to_vec(&self) -> Vec<u8> {
-        let mut _sce_v: Vec<u8> = Vec::new();
-        let Ok(()) = self.encode(&mut VecSink::new(&mut _sce_v));
-        _sce_v
+    sce_forge_runtime::with_alloc! {
+        /// Heap-backed convenience facade over [`Self::encode`], which refuses no
+        /// value (docs/adr/0065).
+        pub fn encode_to_vec(&self) -> Vec<u8> {
+            let mut _sce_v: Vec<u8> = Vec::new();
+            let Ok(()) = self.encode(&mut VecSink::new(&mut _sce_v));
+            _sce_v
+        }
     }
 }
 

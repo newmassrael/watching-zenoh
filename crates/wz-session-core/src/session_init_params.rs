@@ -643,9 +643,11 @@ pub struct TxQueueConf {
     /// A build without the capability holds none.
     pub replies_with_final: bool,
     /// How a query's `Final` is sent: as a message that may not be dropped whatever the
-    /// congestion control of the QoS it carries (`true`), as zenoh-pico's queryable sends each,
-    /// with no QoS written into it
-    /// (`vendor/zenoh-pico/src/session/rx.c` @
+    /// congestion control of the QoS it carries (`true`), as zenoh-pico sends each, the one ending
+    /// a query's replies and the one answering a put or a delete sent as a request, with no QoS
+    /// written into it (`vendor/zenoh-pico/src/net/query.c` @
+    /// `z_result_t ret = _z_send_n_msg(session, &z_msg, Z_RELIABILITY_RELIABLE, Z_CONGESTION_CONTROL_BLOCK, NULL);`,
+    /// `vendor/zenoh-pico/src/session/rx.c` @
     /// `z_result_t ret = _z_send_n_msg(zn, &final, Z_RELIABILITY_RELIABLE, Z_CONGESTION_CONTROL_BLOCK, NULL);`),
     /// or by that congestion control (`false`), as zenoh's queue reads it off the `Final`'s
     /// `ext_qos`
