@@ -7,14 +7,14 @@
 //! analysis per tree and entry, one machine reading per channel).
 
 use crate::calls::{
-    cargo_calls, given_sites, given_texts, parameters_re, plain_word_re, spawns_cargo_re, units,
-    Call, COMMAND_LEAD, FORWARDS_WHY,
+    assign_re, cargo_calls, given_sites, given_texts, parameters_re, plain_word_re,
+    spawns_cargo_re, units, Call, COMMAND_LEAD, FORWARDS_WHY,
 };
 use crate::error::Error;
 use crate::lane_decl::{self, LaneDecl};
 use crate::lane_graph::{self, Workspace};
 use crate::pyrefs::{
-    self, call_modes, dir_word_re, escaped, path_re, root_vars_re, said, sibling_re, Names,
+    self, call_modes, dir_word_re, escaped, globs, path_re, root_vars_re, said, sibling_re, Names,
     PyOptions, PyRefs, Runs, CARGO_ASKS, CARGO_READS,
 };
 use crate::runci_plan::{self, Asks, Env, Hosted, Parted, PlanError, Table};
