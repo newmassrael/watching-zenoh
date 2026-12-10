@@ -678,7 +678,8 @@ picker reads:
 
     {"sha": SHA, "at": REV, "run": id or null | "runs": [id, ...], "lanes": [lane, ...],
      "jobs": [job, ...], "reds": [{"lane", "job", "conclusion"}, ...],
-     "unjudged": [{"lane", "job", "why", "owed_by"?}, ...]}
+     "unjudged": [{"lane", "job", "why", "owed_by"?, "class"}, ...],
+     "unjudged_by": {"no-run": N, "elsewhere": N, "night-only": N, "other": N}}
 
 - `at` is the commit whose definition names the lanes, `SHA` itself unless `--at` names another.
 - A derivation is kept by the hash of `at`'s tree and of the running reader (every module of
@@ -701,12 +702,14 @@ picker reads:
   and in `unjudged` when it is `unjudged`, with the reader's `why` (`cancelled`, `skipped`,
   `not run`, `in progress`, `no job`, `no run`) and its `owed_by` where the reader gives one. A
   DLL lane no unit of `at` runs is unjudged `not owed`. Not judged is never red.
+- Each unit not judged has a `class`, and `unjudged_by` counts them (8.4).
 - A line is `comparable` only when every DLL lane is judged; otherwise `"comparable": false,
   "because": "unjudged N"`, and its reds are not counted against another commit's. A commit whose
   tree has no lane declaration is not comparable either, with empty `reds` and `unjudged` and
   `"because": "<sha12> predates the lane declaration (scripts/lib/lanes.toml)"`. With `--ask` it
   asks the dispatcher (`night_dispatch.ask`) for the candidate's runs that judge what it has not,
-  unless an ask newer than its runs waits, and names the ask in `asked`.
+  unless an ask newer than its runs waits or a run of the commit has not ended, and names the ask
+  in `asked` (8.4).
 - `--pick PINNED CANDIDATE...` answers the pin, the candidates given newest first: the first
   that is comparable and holds fewer reds than the pinned commit, itself comparable; when the
   pinned commit holds none, the first that holds none either, so a green pin moves to the newest
@@ -714,8 +717,40 @@ picker reads:
   (`because`: `reds X < Y, ...`, `reds 0 = 0, the newest green candidate, ...`, or `no
   comparable candidate ...`). Whether a candidate qualifies depends on its line and the pinned
   commit's alone, so the candidates are read newest first and the first that qualifies ends the
-  reading: an older one cannot be first. `lines` holds what was read. Each line read is said on
-  stderr with its judgement and the seconds of its derivation and verdict, the source of a flow
-  record of the pick.
+  reading: an older one cannot be first. With `--ask`, a pinned commit not comparable reads the
+  newest candidate too, so the runs of both are asked at once. `lines` holds what was read, with
+  each line's `unjudged_by`. Each line read is said on stderr with its judgement, its classes
+  when it has units not judged, and the seconds of its derivation and verdict, the source of a
+  flow record of the pick.
 - Exit 0 answered; 4 the runs could not be read; 2 a usage error, or a definition that cannot be
   derived at `REV` (the reason on stderr). On 4 or 2 the SHA it names and those after it have no line.
+
+### 8.4 Why a unit is not judged, and the runs asked for it
+
+A verdict is a unit's at its content, not a commit's. `commit_verdict` carries one across commits
+two ways: a pass a run's plan reused for the unit's key is the pass of the run and commit the
+plan names (`inherited`), and a run of a neighbouring commit gives the unit its verdict when the
+unit's fingerprint, its lane digest with its job's definition, is the same at both commits
+(`in_range`). A unit neither reaches is not judged, and `unjudged_class` says why, from the
+reader's unit and the runs of the commit itself (a neighbour's run is not one of them, nor a run
+of a kind that does not owe the unit: a push run lists a night's job as skipped):
+
+| class | the unit | what judges it |
+|---|---|---|
+| `no-run` (a) | owed by the push; no run of the commit that owes it ran it (none, or one cancelled before it, a push run a newer one replaced) | the candidate's push run, asked |
+| `elsewhere` (b) | skipped by a run of the commit whose ci.yml has a plan job and whose plan is not read (expired): the skip may be a reuse | a run of the commit, asked |
+| `night-only` (c) | as (a), owed only by dispatched runs (the night, a change run) | the candidate's night, asked |
+| `other` (d) | not owed, a run of the commit still coming, or one that ended without judging it (cancelled after it started, skipped after a red step) | a run of the commit, asked unless one is coming or none can |
+
+`--ask` asks for the runs a line lacks (`ask_titles`): a unit the push owes by the candidate's
+push run (`CI @ <sha>`), one a night owes by the night (`CI night @ <sha>`, `night` true), one
+only a change run owes by every run of the candidate. A unit not owed, or one a run is running,
+asks for none, and a commit a run of which has not ended asks for nothing: that run may judge it.
+An ask of the same runs made after the newest run read waits for its runs and is not asked again
+(`pending_ask`, read from the dispatcher's runs, the one record every machine that asks shares).
+Each ask made or found is appended to `asks.tsv` beside the derivations (`asked_at`, `sha`,
+`titles`, the dispatcher's run or `refused`, whether it is new, the line's classes), for a
+person to read. Nothing waits for the runs: the next `--pick` reads their verdicts.
+
+A plan that is not made (`lane_verdicts.py`, "The jobs a run did not judge") runs every job and
+reuses nothing, so no unit of its run is (b): what such a run did not judge is (a), (c) or (d).
