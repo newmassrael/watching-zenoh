@@ -4069,3 +4069,139 @@ fn digest_narrow_reads_the_modules_a_change_of_private_test_files_moves() {
         "{got:?}"
     );
 }
+
+/// The table of legs of the leg-part fixture: two legs of `core`, the second's tokens `tokens`,
+/// and one of `app`, as `row_table.legs_text` writes them.
+fn legs_table(tokens: &[&str]) -> String {
+    let mut text = String::from(
+        "# legs\n\n\"app:*:2\" = \"app|lane||\"\n\"app:*:2 x\" = \"\"\n\
+         \"core:*:0\" = \"core|lane||\"\n\"core:*:0 x\" = \"\"\n\"core:m:::1\" = \"core|lane|m::|\"\n",
+    );
+    for token in tokens {
+        text.push_str(&format!("\"core:m:::1 {token}\" = \"\"\n"));
+    }
+    text
+}
+
+/// Red if a part of a lane parted by its table of legs (`runci_plan::LEG_TABLE_PARTED`) reads
+/// another leg's rows (a form's own change would run every leg), stops reading its own (a form
+/// changed would land unjudged), or reads another package than its leg's closure.
+#[test]
+fn digest_a_leg_part_reads_its_rows_and_its_packages_closure() {
+    let machine: Machine = [
+        ("rustc", "rustc 1.0.0 (fixture)"),
+        ("cargo", "cargo 1.0.0"),
+        ("cc", "cc"),
+        ("python", "Python 3"),
+        ("machine", "m1"),
+    ]
+    .iter()
+    .map(|(k, v)| (k.to_string(), v.to_string()))
+    .collect();
+    let reading = |_: Option<&str>| machine.clone();
+    let reader: EnvReader = &reading;
+    // The fixture's lane W, which builds the whole workspace, becomes C1bnl, whose entry
+    // declares a table of three legs: two of core, one of app.
+    assert!(runci_plan::LEG_TABLE_PARTED.contains(&"C1bnl"));
+    assert!(runci_plan::INPUT_PARTED.contains(&"C1bnl"));
+    let table = "scripts/lib/legs.toml";
+    let decl = DECL_FIXTURE.replace(
+        "id = \"W\"\nfn = \"layer_w_workspace\"\nclass = \"E\"\n",
+        &format!("id = \"C1bnl\"\nfn = \"layer_w_workspace\"\nclass = \"E\"\nlegs = \"{table}\"\n"),
+    );
+    assert!(decl.contains(&format!("legs = \"{table}\"")));
+    let mut files = fixture();
+    let overrides = [
+        (
+            RUNCI,
+            RUNCI_FIXTURE.replace(
+                "run_layer W layer_w_workspace",
+                "run_layer C1bnl layer_w_workspace",
+            ),
+        ),
+        (lane_decl::DECL_PATH, decl),
+        (WORKFLOW, CI_FIXTURE.replace("--layer W", "--layer C1bnl")),
+        (
+            "crates/core/src/lib.rs",
+            "pub mod a;\npub mod b;\n".to_string(),
+        ),
+        (
+            "crates/core/src/a.rs",
+            "#[cfg(feature = \"f\")]\npub fn gated() {}\n".to_string(),
+        ),
+        ("crates/core/src/b.rs", "pub fn plain() {}\n".to_string()),
+        (table, legs_table(&["-default", "y"])),
+    ];
+    for (path, text) in overrides {
+        match files.iter_mut().find(|(p, _)| p == path) {
+            Some(found) => found.1 = text,
+            None => files.push((path.to_string(), text)),
+        }
+    }
+    let fx = Fixture::new();
+    let first_files: Vec<(&str, Option<&str>)> = files
+        .iter()
+        .map(|(p, t)| (p.as_str(), Some(t.as_str())))
+        .collect();
+    let links: Vec<(&str, Option<&str>)> = LINKS.iter().map(|(p, c)| (*p, Some(*c))).collect();
+    let start = fx.commit(&first_files, &links);
+    let formed = legs_table(&["-default", "y", "z"]);
+    let form = fx.commit(&[(table, Some(formed.as_str()))], &[]);
+    let app_src = fx.commit(
+        &[("crates/app/src/main.rs", Some("fn main() { 4; }\n"))],
+        &[],
+    );
+    let core_src = fx.commit(
+        &[("crates/core/src/b.rs", Some("pub fn plain() { 5; }\n"))],
+        &[],
+    );
+    let units: Vec<String> = std::iter::once("C1bnl".to_string())
+        .chain(
+            ["core:*:0", "core:m:::1", "app:*:2"]
+                .iter()
+                .map(|leg| format!("C1bnl:{}", row_table::leg_part(leg))),
+        )
+        .collect();
+    let mut dg = Digester::new(fx.root());
+    let mut moved = |a: &str, b: &str| -> Vec<usize> {
+        (0..units.len())
+            .filter(|&n| {
+                dg.digest(a, &units[n], Some(reader), None)
+                    .expect("a digest")
+                    != dg
+                        .digest(b, &units[n], Some(reader), None)
+                        .expect("a digest")
+            })
+            .collect()
+    };
+    assert_eq!(
+        moved(&start, &form),
+        vec![0, 2],
+        "a change of one leg's form moves the lane and that leg's part alone"
+    );
+    assert_eq!(
+        moved(&form, &app_src),
+        vec![0, 3],
+        "a source of a package moves the legs of that package and none of another"
+    );
+    assert_eq!(
+        moved(&app_src, &core_src),
+        vec![0, 1, 2, 3],
+        "a source of a dependency moves the legs of every package whose closure holds it"
+    );
+    let mut dg = Digester::new(fx.root());
+    let core_leg = row_table::leg_part("core:*:0");
+    for bad in [
+        "C1bnl:core".to_string(),
+        format!("C1bnl:{}", core_leg.replacen("core.", "app.", 1)),
+        "C1bnl:core.000000000000".to_string(),
+    ] {
+        assert!(
+            matches!(
+                dg.digest(&start, &bad, Some(reader), None),
+                Err(Error::Digest(_))
+            ),
+            "a part that is no leg of the table has no digest: {bad}"
+        );
+    }
+}

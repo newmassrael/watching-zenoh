@@ -508,11 +508,64 @@ for the part. A test the listing gains since that run has no receipt, so the par
 3. The filters in the unit's argv and `WZ_<LANE>_PART_TESTS` in `_runci_guarded_test` and
    `test_legs`. `verify-once.sh --plan` shows them. A leg that already passes libtest a filter
    of its own runs the tests both select, not either.
-4. Test-case receipts in `gate_ledger` and the second pass form.
+4. Each form leg of the non-default table a unit of its own (below, "A form leg is a unit").
+5. Narrowed receipts in `gate_ledger` and the second pass form.
 
-Until step 4 lands, a narrowed run is a speed-up only: its pass is not recorded as the part's.
-Steps 1 and 2 touch `lane_graph`, `lane_digest` and `wz-plan`. Steps 3 and 4 touch
+Step 3 as built: `gate_ledger.py units --narrow-base` appends `--tests <filter>` to a moved unit's
+argv, and `narrowings` prints them; `runci_plan.py --layer L --tests ...` hands them to the lane
+as `WZ_<LANE>_PART_TESTS` (`runci_plan.tests_key`), dropping one the caller's environment held.
+`_runci_guarded_test` reads that key of the layer it runs in. `test_legs.py --narrow` keeps, of
+what the leg's own listing selects, the tests of its package and of a target a filter names whose
+path the filter's prefix starts. A leg's own filter already narrowed that listing, so the result is
+the tests both select. The leg then runs them by name with `--exact` in its own form, its own
+filters dropped (libtest ORs filters, so keeping them would run the whole filter again). Its
+verdict reads the narrowed listing. A leg that lists none of them prints a SKIP. A leg whose package
+is not one word of its command runs whole. A narrowed leg leaves no names for the layer's record.
+`verify-once.sh --narrow` runs the moved lanes so and writes no receipt; `--plan --narrow` prints
+the filters.
+
+Step 5 as built: the second pass form needs no key per test. A narrowed run's receipt sits at the
+unit's digest at head and carries `narrowed`: the unit's digest at the merge base (`from`, read with
+head's declaration, as `narrow` compared the two) and the filters it ran. `narrow` returned filters
+only because every input the two digests differ in is a private module file of a test target, so
+every test outside the filters read the same inputs at `from`. Its pass is therefore a pass of the
+unit when a pass stands at `from`, itself whole or narrowed, and `gate_ledger.stood` reads it so
+wherever a receipt is read (`receipts`, `line_verdict`); with no pass there it reads as
+unmeasured, with why, and a chain that returns to a digest it left stands on nothing. A narrowed
+failure is a failure. `verify-once.sh --narrow` records the receipts with `record --narrow-base`
+and pends no test record, since a narrowed leg prints no names for its layer's.
+Steps 1 and 2 touch `lane_graph`, `lane_digest` and `wz-plan`. Steps 3 and 5 touch
 `runci_plan`, `test_legs`, `guarded-test.sh`, `verify-once.sh` and `gate_ledger`.
+
+**A form leg is a unit.** A leg of the non-default table (`scripts/lib/nondefault_test_legs.toml`,
+Layer C1bnl) builds its package in one feature form and runs its tests there. The lane is one unit
+today, so a change that moves any form's input moves the whole lane, and the change tier cannot
+afford it: the lane runs at night. The night reds of that lane that the red-verification lane
+collected were all of one kind: a fix that moved the input of one form, whose leg runs only at
+night (a group build alone, one thread with shared key ids, tables on use, the open plan,
+on-use with listen, the app transport's listen without value locks, a build without default
+features or threads, the read-team plan, a query without the send lock). Choosing legs by hand
+into the change tier answers one red and misses the next. The structure is the one this design
+already has for parts: each leg is a part of the lane (`INPUT_PARTED`, as `C1bz` parts by
+member), its digest the inputs of that leg alone: the cargo closure of its package under its
+feature set (`lane_graph.feature_closure`), the sources its filter's tests are in, and the table
+row itself. The change tier runs a leg whose digest the change moved; the night run sweeps every
+leg, moved or not. What a leg costs is paid once per input set: a leg whose inputs did not move has
+its pass at its digest from an earlier run, by the per-lane landing ruling of 2026-12-10. The red
+test of this step is a change that moves the input of one form only (a source under that form's
+feature, or its row) and selects that leg, and no other leg of the lane, in the change tier.
+
+As built (step 4). `runci_plan.LEG_TABLE_PARTED` names C1bnl, a lane of `INPUT_PARTED` whose part
+is one leg: `row_table.leg_part`, the package and twelve hex digits of the SHA-256 of the leg's
+name, which stays when the leg's rows change. `nondefault_legs.py parts` lists them and
+`--only-part` plans that one leg; run-ci.sh hands the part key to the gate as `WZ_LEGS_PART`,
+which refuses it with shards. `lane_digest._leg_narrow` (and `Digester::leg_narrow` in wz-plan)
+keys a part by its package's closure, as a member's part, and by the leg's name and row in place
+of the table's blob (`LEG_ROWS`), so a row of one leg moves that leg alone; a source of a package
+moves every leg whose package's closure holds it. Two steps narrower are left: the closure under
+the leg's own features (`feature_closure`, which drops the optional dependencies the form does
+not turn on), and the crate's sources a cfg of a feature outside the form leaves out. Both are
+selections the night sweep holds, as the C1bzr part's are.
 
 ### How it fits the current pieces
 
