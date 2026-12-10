@@ -1595,6 +1595,10 @@ path = "docs/size/steps/mcu-heap-over-pico.md"
 about = "MCU heap over zenoh-pico: what each arm holds, and the structure for each term"
 
 [[document]]
+path = "docs/size/steps/one-session-config.md"
+about = "one session config the runtime holds, each link borrowing it"
+
+[[document]]
 path = "docs/size/steps/panic-report-parts.md"
 about = "a panic's report written as its parts, with no buffer and no formatting state"
 
@@ -1605,6 +1609,10 @@ about = "The peer step in proportion: what it adds over the client, by owner, an
 [[document]]
 path = "docs/size/steps/peer-rows.md"
 about = "Faces as rows of one transport: one body for every face, the state as data (peer-rows)"
+
+[[document]]
+path = "docs/size/steps/row-latch.md"
+about = "a row's calls counted on one latch the row keeps, its kind a value"
 
 [[document]]
 path = "docs/size/steps/s1-link-life-owner.md"
