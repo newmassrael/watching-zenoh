@@ -947,6 +947,12 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
     /// session's reader writes once their links have room.
     #[cfg(wz_send_lock)]
     fn owing_faces(&mut self) -> super::ToldFaces;
+
+    /// The faces, `only` the one at that place where it names one, that are up, take changes and
+    /// are owed something of the declarations: a turn of a replay under way, a change, or the end
+    /// of their transfer. Read with no reach of a face to change it.
+    #[cfg(wz_send_lock)]
+    fn owing_faces_among(&self, only: Option<usize>) -> super::ToldFaces;
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
@@ -1132,14 +1138,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             super::tables_mut(&mut self.app).tell_again(declared);
             let links = super::tables(&self.app).links_of(declared);
             return self
-                .engine
-                .transport
-                .links
-                .places_mut(&mut self.faces)
+                .faces
                 .placed()
-                .filter(|(_, held)| {
-                    held.face.up_wire(held.row).is_some()
-                        && links.admits(link_sets::face_link(held.row))
+                .filter(|(_, place)| {
+                    place.face.up_wire(place.row).is_some()
+                        && links.admits(link_sets::face_link(place.row))
                 })
                 .count();
         }
@@ -1477,6 +1480,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if !self.engine.speaks_on_faces() {
             return out;
         }
+        // A face owed nothing is not reached to change it, which the bookkeeping would count as
+        // a move of the faces (`Seen`).
+        if !self.owing_faces_among(Some(at)).has(at) {
+            return out;
+        }
         let pacing = self.replay_pacing;
         #[cfg(feature = "interest-answer")]
         let asks = self.engine.asks_faces();
@@ -1484,9 +1492,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(held) = self.engine.transport.links.place_mut(&mut self.faces, at) else {
             return out;
         };
-        if held.row.life.phase() != LinkPhase::Up {
-            return out;
-        }
         let face = held.face;
         let Some(wire) = face.link.wire() else {
             return out;
@@ -1637,22 +1642,35 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     #[cfg(wz_send_lock)]
-    fn owing_faces(&mut self) -> super::ToldFaces {
+    fn owing_faces_among(&self, only: Option<usize>) -> super::ToldFaces {
         let tables = super::tables(&self.app);
         let mut owing = super::ToldFaces::NONE;
-        for (at, held) in self
-            .engine
-            .transport
-            .links
-            .places_mut(&mut self.faces)
-            .placed()
-        {
-            let replay = &held.face.up.replay;
-            if held.row.life.phase() == LinkPhase::Up
-                && replay.finished()
-                && (tables.owes_face(at) || replay.owes_end())
+        for (at, place) in self.faces.placed() {
+            if only.is_some_and(|only| only != at) {
+                continue;
+            }
+            let replay = &place.face.up.replay;
+            if place.row.life.phase() == LinkPhase::Up
+                && place.face.link.wire().is_some()
+                && replay.admits_changes()
+                && (!replay.finished() || tables.owes_face(at) || replay.owes_end())
             {
                 owing.set(at);
+            }
+        }
+        owing
+    }
+
+    #[cfg(wz_send_lock)]
+    fn owing_faces(&mut self) -> super::ToldFaces {
+        let mut owing = self.owing_faces_among(None);
+        for at in owing.places() {
+            let finished = self
+                .faces
+                .place(at)
+                .is_some_and(|place| place.face.up.replay.finished());
+            if !finished {
+                owing.clear(at);
             }
         }
         owing

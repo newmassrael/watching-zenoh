@@ -12150,7 +12150,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// session is closed.
     #[cfg(not(wz_plans))]
     fn replay_face(&self, at: usize, now_us: u64) -> Option<TurnEnd> {
-        self.live_on_link(|core, tx| self.turn_replay(core, at, now_us, &mut Legs::now(tx, None)))
+        self.live_on_link(|core, tx| {
+            let turn = self.turn_replay(core, at, now_us, &mut Legs::now(tx, None));
+            // A turn that ended the replay may leave the face owed what was made meanwhile, which
+            // the face's read writes once its link has room.
+            #[cfg(wz_send_lock)]
+            let _ = self.note_owing(core);
+            turn
+        })
     }
 
     /// The turn of the replay the look owed the face at `at` (`Self::turn_replay`), decided into a
