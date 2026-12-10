@@ -1707,13 +1707,37 @@ def _kind_targets(files: list[str], d: str, kind: str, auto: bool,
     return out
 
 
+def _test_file_target(files: list[str], d: str, tests: dict[str, tuple[str, ...]], name: str) -> str | None:
+    """The test target `wz_test_args <crate> <name>` (scripts/lib/test_target.sh) names of the
+    package in `d`, whose files are `files` and whose test targets are `tests`: the target of the
+    file `tests/<name>.rs`, else the first, by name, of the directory targets that hold
+    `tests/<target>/files/<name>.rs`; None when that is no target of the package."""
+    base = _join(d, "tests") + "/"
+    if base + name + ".rs" in files:
+        return name if name in tests else None
+    for target in sorted(tests):
+        if f"{base}{target}/files/{name}.rs" in files:
+            return target
+    return None
+
+
 def untargeted(tree, d: str, files: list[str], targets: frozenset[str]) -> set[str]:
     """Of `files`, the files of the package in `d`, those below `tests`, `examples` and
     `benches` that belong to no target of `targets` (`Ask.targets`): a whole directory whose kind
     has no target named, else the places of each target of the kind not named. A place that holds
-    a target named, or the library's or a binary's declared root, is never left out."""
+    a target named, or the library's or a binary's declared root, is never left out. A
+    `testfile:<name>` is the test target `_test_file_target` finds, or every test when it finds
+    none."""
     kinds, shared = package_targets(tree.text(_join(d, "Cargo.toml")) or "")
     found = {kind: _kind_targets(files, d, kind, auto, declared) for kind, (auto, declared) in kinds.items()}
+    resolved: set[str] = set()
+    for t in targets:
+        if t.startswith("testfile:"):
+            target = _test_file_target(files, d, found["tests"], t.split(":", 1)[1])
+            resolved.add("tests" if target is None else f"{TARGET_TABLES['tests'][0]}:{target}")
+        else:
+            resolved.add(t)
+    targets = frozenset(resolved)
     keep: set[str] = {p for path in shared for p in _root_places(d, path)}
     for kind, (one, _) in TARGET_TABLES.items():
         for name, places in found[kind].items():
@@ -2322,6 +2346,7 @@ def selftest() -> int:
         "t/tgt/tests/helper/mod.rs": "pub fn h() {}\n",
         "t/tgt/tests/it/main.rs": "mod files;\n",
         "t/tgt/tests/it/files/mod.rs": "#[test]\nfn i() {}\n",
+        "t/tgt/tests/it/files/merged.rs": "#[test]\nfn m() {}\n",
         "t/tgt/tests/it/files/fixture.txt": "f\n",
         "t/tgt/examples/ex.rs": "fn main() {}\n",
         "t/tgt/benches/bn.rs": "fn main() {}\n",
@@ -2358,6 +2383,13 @@ def selftest() -> int:
            "t/tgt/tests/it/files/fixture.txt" not in b and "t/tgt/tests/it/main.rs" in b, sorted(b))
     # Red if a subcommand's own set is not what is kept, or a build that names no target, or two
     # builds of which one names none, read less than the whole package.
+    # Red if the file `wz_test_args` names is not read as the target that compiles it: its own
+    # target, the merged target whose `files` hold it, or, when no target holds it, every test.
+    expect("a test file of its own is its target",
+           left_out(frozenset({"lib", "testfile:a"})) == one, sorted(left_out(frozenset({"lib", "testfile:a"}))))
+    expect("a file of a merged target is that target", left_out(frozenset({"testfile:merged"})) == it)
+    expect("a test file no target holds keeps every test",
+           left_out(frozenset({"testfile:nope"})) == left_out(frozenset({"tests"})))
     expect("cargo test's own set drops the benches alone",
            left_out(frozenset({"lib", "bins", "tests", "examples"})) == {"t/tgt/benches/bn.rs"})
     expect("a build with every target, or merged with one, reads the whole package",

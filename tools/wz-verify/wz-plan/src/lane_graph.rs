@@ -1873,10 +1873,33 @@ fn kind_targets(
     out
 }
 
+/// `_test_file_target`: the test target `wz_test_args <crate> <name>` (scripts/lib/test_target.sh)
+/// names of the package in `d`, whose files are `files` and whose test targets are `tests`: the
+/// target of the file `tests/<name>.rs`, else the first, by name, of the directory targets that
+/// hold `tests/<target>/files/<name>.rs`; none when that is no target of the package.
+fn test_file_target(
+    files: &[&String],
+    d: &str,
+    tests: &BTreeMap<String, Vec<String>>,
+    name: &str,
+) -> Option<String> {
+    let base = format!("{}/", join(d, "tests"));
+    let holds = |path: String| files.iter().any(|f| **f == path);
+    if holds(format!("{base}{name}.rs")) {
+        return tests.contains_key(name).then(|| name.to_string());
+    }
+    tests
+        .keys()
+        .find(|target| holds(format!("{base}{target}/files/{name}.rs")))
+        .cloned()
+}
+
 /// `untargeted`: of `files`, the files of the package in `d`, those below `tests`, `examples` and
 /// `benches` that belong to no target of `targets` ([`Ask::targets`]): a whole directory whose
 /// kind has no target named, else the places of each target of the kind not named. A place that
-/// holds a target named, or the library's or a binary's declared root, is never left out.
+/// holds a target named, or the library's or a binary's declared root, is never left out. A
+/// `testfile:<name>` is the test target [`test_file_target`] finds, or every test when it finds
+/// none.
 pub fn untargeted(
     tree: &Corpus,
     d: &str,
@@ -1887,15 +1910,32 @@ pub fn untargeted(
     let (kinds, shared) = package_targets(text);
     let mut keep: HashSet<String> = shared.iter().flat_map(|p| root_places(d, p)).collect();
     let mut found: BTreeMap<&str, BTreeMap<String, Vec<String>>> = BTreeMap::new();
-    for (kind, one, _) in TARGET_TABLES {
+    for (kind, _, _) in TARGET_TABLES {
         let (auto, declared) = &kinds[kind];
-        let got = kind_targets(files, d, kind, *auto, declared);
-        for (name, places) in &got {
+        found.insert(kind, kind_targets(files, d, kind, *auto, declared));
+    }
+    let test_table = TARGET_TABLES
+        .iter()
+        .find_map(|(kind, one, _)| (*kind == "tests").then_some(*one))
+        .unwrap_or("test");
+    let targets: BTreeSet<String> = targets
+        .iter()
+        .map(|t| match t.strip_prefix("testfile:") {
+            Some(name) => match test_file_target(files, d, &found["tests"], name) {
+                Some(target) => format!("{test_table}:{target}"),
+                None => "tests".to_string(),
+            },
+            None => t.clone(),
+        })
+        .collect();
+    let targets = &targets;
+    for (kind, one, _) in TARGET_TABLES {
+        let got = &found[kind];
+        for (name, places) in got {
             if targets.contains(kind) || targets.contains(&format!("{one}:{name}")) {
                 keep.extend(places.iter().cloned());
             }
         }
-        found.insert(kind, got);
     }
     let mut out = BTreeSet::new();
     for (kind, one, _) in TARGET_TABLES {
@@ -2553,6 +2593,7 @@ mod tests {
             ("t/tgt/tests/it/main.rs", Some("mod files;\n")),
             ("t/tgt/tests/it/files/mod.rs", Some("#[test]\nfn i() {}\n")),
             ("t/tgt/tests/it/files/fixture.txt", Some("f\n")),
+            ("t/tgt/tests/it/files/merged.rs", Some("#[test]\nfn m() {}\n")),
             ("t/tgt/examples/ex.rs", Some("fn main() {}\n")),
             ("t/tgt/benches/bn.rs", Some("fn main() {}\n")),
         ];
@@ -2621,6 +2662,22 @@ mod tests {
         assert!(
             !it.contains("t/tgt/tests/it/files/mod.rs") && it.contains("t/tgt/tests/a.rs"),
             "a declared target keeps its directory, and no other target: {it:?}"
+        );
+        // Red if a file `wz_test_args` names is not read as the test target that compiles it.
+        assert_eq!(
+            left_out(&[Some(&["lib", "testfile:a"])]),
+            left_out(&[Some(&["lib", "test:a"])]),
+            "a test file of its own is its target"
+        );
+        assert_eq!(
+            left_out(&[Some(&["testfile:merged"])]),
+            it,
+            "a file of a merged target is that target"
+        );
+        assert_eq!(
+            left_out(&[Some(&["testfile:nope"])]),
+            left_out(&[Some(&["tests"])]),
+            "a file no target holds is every test"
         );
         let b = left_out(&[Some(&["test:b"])]);
         assert!(

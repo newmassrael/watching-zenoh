@@ -3141,11 +3141,24 @@ _VALUE_FLAGS = frozenset({"-p", "--package", "--features", "-F", "--manifest-pat
                           "--exclude"})
 
 
-def _targets_of(sub: str, args: str) -> frozenset[str] | None:
+#: The words that expand the arrays `wz_test_args` (scripts/lib/test_target.sh) sets: each names
+#: the test target that holds the file the last `wz_test_args` named.
+_TEST_ARRAYS = frozenset({"${WZ_TEST_ARGS[@]}", "${WZ_TEST_TARGET[@]}"})
+#: A `wz_test_args <crate> <file> [test]` command, the crate and the file in its first two words.
+_TEST_ARGS_CALL = re.compile(_COMMAND_LEAD + r"wz_test_args[ \t]+([^\s;&|)]+)[ \t]+([^\s;&|)]+)")
+#: A word that opens a compound command, and one that closes it: what a line between them runs may
+#: not run.
+_BLOCK_OPEN = re.compile(_COMMAND_LEAD + r"(?:if|case|for|while|until|select)(?![\w-])")
+_BLOCK_CLOSE = re.compile(_COMMAND_LEAD + r"(?:fi|esac|done)(?![\w-])")
+
+
+def _targets_of(sub: str, args: str, held: tuple[str, ...] | None = None) -> frozenset[str] | None:
     """The targets a cargo call compiles of the packages it names (see `Call`): those its words
     name, else its subcommand's own set; None for every one (`--all-targets`, a subcommand not
     in `_DEFAULT_TARGETS`, a name given as a pattern, or a word this reader cannot read, which may
-    name any). Words after `--` are the program's."""
+    name any). A word of `_TEST_ARRAYS` names the test target of each file of `held`
+    (`testfile:<file>`, `lane_graph.untargeted`), the files the arrays may hold for the call's
+    package; None when `held` is. Words after `--` are the program's."""
     words = _shell_words(args)
     if words is None:
         return None
@@ -3158,6 +3171,10 @@ def _targets_of(sub: str, args: str) -> frozenset[str] | None:
         flag, eq, value = w.partition("=")
         if flag in _VALUE_FLAGS:
             i += 1 if eq else 2
+            continue
+        if w in _TEST_ARRAYS and held:
+            named.update(f"testfile:{name}" for name in held)
+            i += 1
             continue
         if "$" in w or "`" in w or w == "--all-targets":
             return None
@@ -3199,8 +3216,27 @@ def _cargo_calls(text: str) -> tuple[Call, ...]:
     assigned: dict[str, str] = {}
     looped: dict[str, list[str]] = {}
     last_cd: str | None = None
+    # What the arrays of `wz_test_args` may hold: (crate, file) of each statement that may have set
+    # them last, None for one whose words this reader cannot read or before any. A statement the
+    # text runs whatever happens (the first word of a line outside every compound command, after
+    # a line that does not end in an operator) replaces what they held; any other adds to it.
+    holds: list[tuple[str, str] | None] = [None]
+    depth = 0
+    before = ""
     constant = _constant_words(executed(text))
     for line in executed(text).splitlines():
+        for given in _TEST_ARGS_CALL.finditer(line):
+            words = [_LITERAL_WORD.fullmatch(w) for w in given.groups()]
+            got = (words[0].group(2), words[1].group(2)) if words[0] and words[1] else None
+            sure = (depth == 0 and given.start() == 0 and re.match(r"\s*wz_test_args\b", line)
+                    and not re.search(r"(?:&&|\|\|?)\s*$", before))
+            holds = [got] if sure else [*holds, got]
+        # A mention this reader does not read as a command (in a string, with no file) may set them.
+        if "wz_test_args" in line and not _TEST_ARGS_CALL.search(line):
+            holds = [*holds, None]
+        depth = max(0, depth + len(_BLOCK_OPEN.findall(line)) - len(_BLOCK_CLOSE.findall(line)))
+        if line.strip():
+            before = line
         a = _ASSIGN.match(line)
         if a:
             assigned[a.group(1)] = _expand(a.group(3), assigned)
@@ -3263,8 +3299,10 @@ def _cargo_calls(text: str) -> tuple[Call, ...]:
             if quoted and not packages and manifest is None:
                 continue
             features, default = _features_of(m.group(2), assigned)
+            held = (tuple(sorted({h[1] for h in holds if h is not None}))
+                    if all(h is not None and [h[0]] == packages for h in holds) else None)
             out.append(Call(m.group(1), tuple(packages), manifest, whole, cwd, bad, features, default,
-                            _targets_of(m.group(1), m.group(2))))
+                            _targets_of(m.group(1), m.group(2), held)))
     return tuple(out)
 
 
@@ -7015,8 +7053,11 @@ def selftest() -> int:
         'layer_c_app() {\n    _runci_legs_open C1ay "${WZ_C1AY_PART:-}" "${WZ_C1AY_PART_LEGS:-}" || return 1\n'
         '    _runci_leg leaf -- cargo test -p leaf --lib g\n'
         '    _runci_leg support -- \\\n        cargo test -p support --lib h\n'
+        '    wz_test_args leaf t\n'
+        '    _runci_leg leaf-file -- cargo test -p leaf "${WZ_TEST_ARGS[@]}" --quiet\n'
         '    _runci_legs_close\n').replace("run_layer C layer_c_app", "run_layer C1ay layer_c_app")
     test_files = {**FIXTURE, RUNCI: test_runci,
+                  "crates/leaf/tests/t.rs": "#[test]\nfn t0() {}\n", "crates/leaf/tests/u.rs": "#[test]\nfn u() {}\n",
                   lane_decl.DECL_PATH: _DECL_FIXTURE.replace('id = "C"', 'id = "C1ay"'),
                   WORKFLOWS[0]: _CI_FIXTURE.replace("--layer C\n", "--layer C1ay\n")}
     expect("the test ledger fixture renames lane C and parts it by its legs",
@@ -7039,6 +7080,12 @@ def selftest() -> int:
         tests_only = fx3.commit({"crates/leaf/tests/t.rs": "#[test]\nfn t() {}\n"}, None)
         expect("a leg of the library alone is not moved by its package's tests",
                dt(support, "C1ay:leaf") == dt(tests_only, "C1ay:leaf"))
+        # Red if a leg that runs one test file through `wz_test_args` is not moved by that file, or
+        # is moved by another test of its package.
+        other_test = fx3.commit({"crates/leaf/tests/u.rs": "#[test]\nfn u() { 1; }\n"}, None)
+        got = [dt(support, "C1ay:leaf-file") != dt(tests_only, "C1ay:leaf-file"),
+               dt(tests_only, "C1ay:leaf-file") == dt(other_test, "C1ay:leaf-file")]
+        expect("a leg of one test file keys that file and no other test of its package", all(got), got)
     # Red if a call's targets are read as fewer than it compiles: a word that may expand to any
     # (`--all-targets`) must leave them unread, a value of a flag that names none must not.
     for sub, words, want in [
@@ -7055,6 +7102,29 @@ def selftest() -> int:
             ("fmt", "--all", None)]:
         got_targets = _targets_of(sub, words)
         expect(f"cargo {sub} {words} compiles {want}",
+               got_targets == (None if want is None else frozenset(want)), got_targets)
+    # Red if the arrays `wz_test_args` sets are read as a file another statement named (a leg would
+    # be keyed by the wrong test), or as one when they may hold another (a conditional statement,
+    # one of another crate, one whose words are not literal), or are not read at all.
+    arrays = cargo_calls(
+        "wz_test_args leaf t\n"
+        "_runci_leg a -- cargo test -p leaf \"${WZ_TEST_ARGS[@]}\" --quiet\n"
+        "_runci_leg b -- cargo clippy -p leaf \"${WZ_TEST_TARGET[@]}\" -- -D warnings\n"
+        "wz_test_args leaf u\n"
+        "cargo test -p leaf \"${WZ_TEST_ARGS[@]}\"\n"
+        "if [[ -n \"$x\" ]]; then\n    wz_test_args leaf v\nfi\n"
+        "cargo test -p leaf \"${WZ_TEST_ARGS[@]}\"\n"
+        "wz_test_args leaf w\ncargo test -p other \"${WZ_TEST_ARGS[@]}\"\n"
+        "wz_test_args leaf \"$s\"\ncargo test -p leaf \"${WZ_TEST_ARGS[@]}\"\n"
+        "wz_test_args leaf y\ncargo test -p leaf --lib\n")
+    want_arrays = [{"testfile:t"}, {"testfile:t"}, {"testfile:u"}, {"testfile:u", "testfile:v"}, None, None,
+                   {"lib"}]
+    got_arrays = [None if c.targets is None else set(c.targets) for c in arrays]
+    expect("the arrays of wz_test_args name the file the statements before the call may have set",
+           got_arrays == want_arrays, got_arrays)
+    for held, want in [(("t",), {"testfile:t"}), (("t", "u"), {"testfile:t", "testfile:u"}), (None, None)]:
+        got_targets = _targets_of("test", '-p x "${WZ_TEST_ARGS[@]}"', held)
+        expect(f"the arrays holding {held} compile {want}",
                got_targets == (None if want is None else frozenset(want)), got_targets)
     # Red if a part of a lane parted by what it reads (`runci_plan.INPUT_PARTED`) reads a source of
     # its crate that no link the feature can break is in (every part would rerun on any change of
