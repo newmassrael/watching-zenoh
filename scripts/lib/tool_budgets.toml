@@ -843,6 +843,15 @@ where = "local"
 mem_mb = 128
 where = "local"
 
+# Not in the census of 2026-12-10, so at the floor until a census measures them.
+[tool."leg_filter_gate.py"]
+mem_mb = 512
+where = "local"
+
+[tool."leg_filter_gate.py --selftest"]
+mem_mb = 128
+where = "local"
+
 [tool."logic_census_coverage_gate.py"]
 mem_mb = 512
 where = "local"
