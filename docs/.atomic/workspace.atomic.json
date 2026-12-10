@@ -6399,6 +6399,53 @@
       "carry_forward_bullets": [
         "The one-off bottleneck table for section 12 follows when its readings finish; bx takes the claim as an RFC after the pc6 work (bx session)."
       ]
+    },
+    "Round 5096": {
+      "decision_summary": "- P1b is withdrawn on the record: the client declare_row disassembly shows the write-filter row written field by field through its slot pointer, with no frame-to-slot copy for building in place to remove.",
+      "changes_bullets": [
+        "bdeb1a7968 docs(size): withdraw rem-P1b with the disassembly reading",
+        "2077422432 docs(size): render the register's README"
+      ],
+      "verification_bullets": [
+        "size_register_gate --render matches the README; the reading is of objdump of declare_row (0x29230, 5133 B) in pico-client-coop-nostd at 200d58a73c."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Nothing is carried."
+      ]
+    },
+    "Round 5097": {
+      "decision_summary": "- A tool's install reads only what its declaration names: the ARM toolchain installer fetches and verifies the pinned release itself instead of calling the SCE submodule, zig's install declares the cargo shim it reads, and a gate follows every install command's shell and Python reads and refuses a file missing from install_inputs, a submodule read, or a listed input the tree lacks.",
+      "changes_bullets": [
+        "257238fd7a feat(wz-verify): tool_install_inputs_gate and its C0 legs",
+        "cce9f3e83f fix(tools): the ARM toolchain installs from its own pins; zig declares the shim"
+      ],
+      "verification_bullets": [
+        "The gate's tests failed on the gate-only commit (3 findings: arm read vendor/sce twice, zig shim missing) and pass on the fix: 7 passed; clippy wz-verify -D warnings clean; sce_pin_copies --selftest and --check rc 0; bash -n of the installer rc 0; 14 static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Paths assembled from pieces are not followed by the gate (documented); pc6 rebuilds the ARM toolchain on bx-provision's next pass."
+      ]
+    },
+    "Round 5098": {
+      "decision_summary": "- The claim's bottleneck table is filled from the records of 12-04 to 12-10: the constraint over the window is the main landing queue's integrator, and a quarter of critical-path time is unrecorded rework between a return and its re-submission, which the claim now asks bx to record as its own span.",
+      "changes_bullets": [
+        "2050a9789b docs(flow): the one-off bottleneck table and the rework span claim"
+      ],
+      "verification_bullets": [
+        "16 static gates rc 0; the table is read from 6,321 queue records and 61,555 bx records; hosted runs were not read (TLS timeout) and 1,043 bx jobs name their host in free text."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Nothing is carried."
+      ]
     }
   },
   "inventory_entries": {
