@@ -1944,8 +1944,10 @@ jobs:
   #
   # THREE SHARDS, by night 48197397628: cancelled at 1800s, its checkout 341s (235s
   # the full history only C0 read) and 80 of 123 members built in 1360s. One commit
-  # is fetched, and each shard builds every third member (near 700s); each member
-  # prints a `C1cf cost:` line. `shard` lists [0 .. WZ_C1CF_SHARDS-1].
+  # is fetched, and each member prints a `C1cf cost:` line. The shards are dealt
+  # by those seconds (scripts/lib/c1cf_member_weights.tsv): by position, run
+  # 48540162073 read 358, 441 and 1,301 s, and the first shard tripped the 20%
+  # floor with nothing failed. `shard` lists [0 .. WZ_C1CF_SHARDS-1].
   defaults-off:
     name: default-off builds (Layer C1cf, shard ${{ matrix.shard }}/3)
     needs: plan
@@ -2006,6 +2008,11 @@ jobs:
 
       - name: Install Rust toolchain (pinned by rust-toolchain.toml)
         run: bash scripts/lib/rust-toolchain-pinned.sh
+
+      - name: Build the gates binary (tools/wz-verify)
+        # The sweep deals its members to the shards through census_shard_plan.
+        uses: ./.github/actions/wz-verify
+        with: {save: "${{ !inputs.sha }}"}
 
       - name: Cache Cargo registry + build artifacts
         # A READER of the `ci` job's entry (class `rust-ci`); see there.
