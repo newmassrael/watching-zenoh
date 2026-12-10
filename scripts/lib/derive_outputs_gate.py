@@ -48,6 +48,15 @@ ledger is the filing's), is refused unless a `[land.merge]` driver takes the pat
 the store; a driver's merge comes before the derive rule. A derived value has its own file
 (docs/design/derived-values-in-derived-files.md).
 
+And no action of the tree sits keyless in another's chain (`chain_findings`). bx runs, before an
+action, every action whose outputs its inputs can meet, and serves one it did not run only from a
+result kept under its key, so an uncached action there either runs inside every run of the later
+one or has the run refused. The landed red sheriff was such an action: `deploy/**` of
+regen-codegen met its `deploy/red-lanes.json`, so a regeneration ran a reading of GitHub, and one
+whose tree took the sheriff's declaration while it ran was refused ("did not run, and has no
+key"). A derive passes there when its `when` names only the pending inputs it consumes: main never
+holds one, so on main's trees it is a recorded no-op.
+
 No action writes a source an item edits: a round and a revision are written as rows of files
 the actions write whole (docs/design/derived-values-in-derived-files.md), so every path under
 scripts/lib and the C ABIs' source directories is out of the 4.5a rule: a conflict there is the
@@ -142,6 +151,25 @@ def is_wild(pattern: str) -> bool:
     return "*" in pattern or "?" in pattern
 
 
+def may_overlap(a: str, b: str) -> bool:
+    """Whether some path could be covered by both patterns, as bx reads two (bx_agent::glob::may_overlap):
+    component by component, two literals meet when equal, a literal and a wildcard when the wildcard
+    matches it, two wildcards always, and `**` meets anything; once one pattern is used up the two
+    meet, since it covers what is under it. It errs toward saying two meet."""
+    for x, y in zip(a.split("/"), b.split("/")):
+        if x == "**" or y == "**":
+            return True
+        if is_wild(x) and is_wild(y):
+            continue
+        if is_wild(x) or is_wild(y):
+            wild, literal = (x, y) if is_wild(x) else (y, x)
+            if not _component(wild).fullmatch(literal):
+                return False
+        elif x != y:
+            return False
+    return True
+
+
 def minimal(patterns: list[str]) -> list[str]:
     """'patterns' without repeats and without a literal path another of them covers."""
     unique = sorted(set(patterns))
@@ -231,6 +259,7 @@ def check(bx_text: str, read: Read, segments: list[str]) -> list[str]:
     merged = [path for merge in ((decl.get("land") or {}).get("merge") or {}).values()
               if isinstance(merge, dict) for path in merge.get("paths") or []]
     findings: list[str] = []
+    consumed: dict[str, set[str]] = {}
     for name in derive:
         action = actions.get(name)
         if action is None:
@@ -242,6 +271,7 @@ def check(bx_text: str, read: Read, segments: list[str]) -> list[str]:
         except Unreadable as err:
             findings.append(f"[actions.{name}]: {err}")
             continue
+        consumed[name] = {p for p, how in want.items() if how == CONSUMED}
         for pattern in declared:
             why = problem(pattern)
             if why:
@@ -261,6 +291,37 @@ def check(bx_text: str, read: Read, segments: list[str]) -> list[str]:
             pattern = (atomic_ledger.STORE.parent / SEGMENT).as_posix()
             findings += [f"{seg}: a ledger segment the store lists and {pattern!r} does not cover"
                          for seg in segments if not covers(pattern, seg)]
+    return findings + chain_findings(actions, consumed)
+
+
+def chain_findings(actions: dict, consumed: dict[str, set[str]]) -> list[str]:
+    """Each action that runs before another and has no key (bx RFC 0029, 4.8). bx puts an action
+    before every action whose inputs can meet its outputs or products, or that names it in `deps`,
+    and runs it there: the later action's run is a chain of them. An action of a chain that is not
+    cached has no key, so no kept result serves it, and a run that did not run it is refused; one
+    that runs it runs whatever it runs inside the later action, a reading of the network among them.
+    Such an action passes only when a `when` keeps it idle off main: every `when` pattern a pending
+    input it consumes (`consumed`, of a derive action), which main never holds, so on any tree of
+    main it is a recorded no-op."""
+    findings: list[str] = []
+    for later, a in sorted(actions.items()):
+        if not isinstance(a, dict):
+            continue
+        for earlier, p in sorted(actions.items()):
+            if earlier == later or not isinstance(p, dict) or not str(p.get("run") or "").strip():
+                continue
+            met = [(o, i) for i in a.get("inputs") or []
+                   for o in (p.get("outputs") or []) + (p.get("products") or []) if may_overlap(i, o)]
+            if not met and earlier not in (a.get("deps") or []):
+                continue
+            when = p.get("when") or []
+            if p.get("cache") is True or (when and all(w in consumed.get(earlier, set()) for w in when)):
+                continue
+            edge = (f"its output {met[0][0]!r} meets input {met[0][1]!r}" if met
+                    else "it is named in `deps`")
+            findings.append(f"[actions.{earlier}] runs before [actions.{later}] ({edge}) and has no key: it "
+                            "is not cached, and no `when` of pending inputs main never holds keeps it idle, "
+                            f"so every run of {later} runs it and bx serves no keyless action of a chain")
     return findings
 
 
@@ -372,6 +433,40 @@ def selftest() -> int:
     expect("a pattern bx would refuse is named",
            any("stands for whole components" in f
                for f in check(bx(exact + ["scripts/lib/x**"]), read, [])))
+
+    # Red when an action that reads the network and has no key sits in another action's chain: the
+    # landed red sheriff's shape, which every run of regen-codegen ran, or refused to serve.
+    regen = '[actions.regen]\nrun = "bash gen.sh"\ninputs = ["deploy/**", "scripts/**"]\noutputs = ["out/**"]\n'
+    sheriff = ('[actions.sheriff]\nrun = "python3 sheriff.py"\ninputs = ["scripts/lib/**"]\n'
+               'outputs = ["deploy/red-lanes.json"]\n')
+    filed = bx(exact).replace('outputs = [', 'when = ["docs/rounds/pending/*.toml"]\noutputs = [', 1)
+    chained = check(filed + regen + sheriff, read, [])
+    expect("a keyless action in another action's chain is named, with the edge that put it there",
+           chained == ["[actions.sheriff] runs before [actions.regen] (its output 'deploy/red-lanes.json' "
+                       "meets input 'deploy/**') and has no key: it is not cached, and no `when` of pending "
+                       "inputs main never holds keeps it idle, so every run of regen runs it and bx serves no "
+                       "keyless action of a chain"], chained)
+    expect("a cached action in a chain passes",
+           check(filed + regen + sheriff + "cache = true\n", read, []) == [])
+    # Red when a derive whose `when` names only the pending inputs it consumes is refused in a chain:
+    # it is idle on every tree of main.
+    reader = '[actions.reader]\nrun = "x"\ninputs = ["deploy/**"]\n'
+    expect("a derive held idle off main by its pending inputs passes in a chain",
+           check(filed + reader, read, []) == [], check(filed + reader, read, []))
+    wide = bx(exact).replace('outputs = [', 'when = ["deploy/**"]\noutputs = [', 1)
+    expect("a `when` wider than the pending inputs keeps nothing idle",
+           len(check(wide + reader, read, [])) == 1, check(wide + reader, read, []))
+    named = '[actions.after]\nrun = "y"\ndeps = ["sheriff"]\n'
+    expect("an action named in `deps` is in the chain as well",
+           any("[actions.sheriff] runs before [actions.after] (it is named in `deps`)" in f
+               for f in check(bx(exact) + sheriff + named, read, [])))
+    # Red when the overlap reads two patterns as bx does not.
+    expect("two patterns meet as bx reads them",
+           may_overlap("backends/rust/*/Cargo.toml", "backends/rust/tests/Cargo.toml")
+           and not may_overlap("backends/rust/*/Cargo.toml", "backends/rust/tests/src/x/**")
+           and may_overlap("gen/*", "gen/a/b") and not may_overlap("gen/*.rs", "gen/a.go")
+           and may_overlap("gen", "gen/a/b") and not may_overlap("a/*/c", "a/b/d")
+           and may_overlap("deploy/**", "deploy/red-lanes.json"))
 
     # The pattern reader, as bx reads one.
     expect("`*` stays in one component", covers("scripts/lib/*.py", "scripts/lib/a.py")

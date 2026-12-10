@@ -155,8 +155,14 @@ It is not a derive action of the landing queue, though it was one first. A deriv
 the candidate's declared inputs, cached and run again by its key (bx RFC 0024): one that reads the
 network has an output its key does not name, needs a credential on every slot the integrator
 places it on, and wrote, on the first landing, the note "No such remote 'origin'" of a slot that
-holds no remote at all. The integrator's derivations stay pure; reading GitHub is the bot's, and its
-result is judged by the pre-push hook like every item's.
+holds no remote at all. It also sat in another action's chain with no key: `deploy/**` of
+`regen-codegen` meets `deploy/red-lanes.json`, so every regeneration ran a reading of GitHub, and
+one whose tree took the sheriff's declaration while it ran was refused. `derive_outputs_gate.py`
+now refuses an action without a key in another action's chain. The integrator's derivations stay
+pure; reading GitHub is the bot's, and its result is judged by the pre-push hook like every item's.
+It left in two landings, because the integrator takes `[land] derive` from main and runs it against
+the candidate's declaration: an item that removed the list entry and the action together was
+refused by the list it removed.
 
 The same file is written by items too: the coordinator names an owner, and the fleet writes its
 rows. So the sheriff's items and the others meet in one file, and `[land.merge.red-lanes]` merges it
