@@ -3840,6 +3840,7 @@ mod told_tests {
 /// it is dropped, so one let go of under the session's lock fails the debug build's mark of a held
 /// lock (`wz_platform::sync::SessionHeld`) at once instead of waiting on itself.
 #[cfg(all(test, feature = "peer"))]
+#[cfg(feature = "link-tcp")]
 mod session_row_tests {
     use super::*;
     use core::sync::atomic::{AtomicUsize, Ordering};

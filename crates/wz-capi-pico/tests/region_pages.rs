@@ -36,47 +36,47 @@
 //! forms. The test is `#[ignore]`d, a MEASUREMENT: it asserts only that each step answers `Z_OK`
 //! and that the peer admits a face. Linux only: the pages are read from `/proc`.
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "link-tcp"))]
 use std::ffi::CString;
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "link-tcp"))]
 use std::io::{BufRead, BufReader, Read, Write};
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "link-tcp"))]
 use std::process::{Child, Command, Stdio};
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "link-tcp"))]
 use std::time::Duration;
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "link-tcp"))]
 use wz_capi_pico::{
     z_close, z_config_default, z_config_loan_mut, z_config_move, z_open, z_owned_config_t,
     z_owned_session_t, z_session_drop, z_session_loan_mut, z_session_move, zp_config_insert,
     zp_start_read_task, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_CONFIG_MODE_KEY, Z_OK,
 };
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "link-tcp"))]
 use wz_host_test_support::free_port;
 
 /// The bytes of a page, as `/proc/self/pagemap` counts them.
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "link-tcp"))]
 const PAGE: usize = 4096;
 
 /// How long a step is given to settle: a link made or ended reaches the peer's read task.
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "link-tcp"))]
 const SETTLE: Duration = Duration::from_millis(300);
 
 /// The variable that runs the test as a client of the endpoint it names.
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "link-tcp"))]
 const CLIENT_OF: &str = "WZ_REGION_PAGES_CLIENT_OF";
 
 /// The line a client prints once its session is open.
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "link-tcp"))]
 const CLIENT_OPEN: &str = "region-pages-client: open";
 
 /// The clients a run dials at most: each is a process with its links' files open, so a run of
 /// a build's thousand faces would meet the host's bound of open files first.
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "link-tcp"))]
 const MOST_CLIENTS: usize = 10;
 
 /// The test's own name, which a client is run as.
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "link-tcp"))]
 const MEASURED: &str = "a_listening_sessions_resident_pages_measured";
 
 /// The ranges `maps` names, one `start-end` each, from the lines of `/proc/self/maps`.
@@ -135,7 +135,7 @@ fn added(before: &[(usize, usize)], after: &[(usize, usize)]) -> Vec<(usize, usi
 /// page's entry of `/proc/self/pagemap`) and mapped exclusively (bit 56), as a page the process
 /// wrote is. A page only read is the system's shared page of zeros, present and not exclusive:
 /// counted apart (`read_pages`), as `Rss` does not count it.
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "link-tcp"))]
 fn resident_pages(start: usize, end: usize) -> usize {
     present_pages(start, end)
         .into_iter()
@@ -145,7 +145,7 @@ fn resident_pages(start: usize, end: usize) -> usize {
 
 /// The pages of `[start, end)` mapped and not the process's own: pages read and never written,
 /// each the system's shared page of zeros.
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "link-tcp"))]
 fn read_pages(start: usize, end: usize) -> usize {
     page_entries(start, end)
         .into_iter()
@@ -154,7 +154,7 @@ fn read_pages(start: usize, end: usize) -> usize {
 }
 
 /// Whether the process holds each page of `[start, end)` as its own, in page order.
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "link-tcp"))]
 fn present_pages(start: usize, end: usize) -> Vec<bool> {
     page_entries(start, end)
         .into_iter()
@@ -163,7 +163,7 @@ fn present_pages(start: usize, end: usize) -> Vec<bool> {
 }
 
 /// The `/proc/self/pagemap` entry of each page of `[start, end)`, in page order.
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "link-tcp"))]
 fn page_entries(start: usize, end: usize) -> Vec<u64> {
     use std::io::{Read, Seek, SeekFrom};
     let mut map = std::fs::File::open("/proc/self/pagemap").expect("the process's page map");
@@ -248,7 +248,7 @@ fn anonymous_kib(rollup: &str) -> Option<u64> {
 }
 
 /// The process's written pages now, in KiB (`anonymous_kib`).
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "link-tcp"))]
 fn written_kib() -> u64 {
     let rollup =
         std::fs::read_to_string("/proc/self/smaps_rollup").expect("the process's rolled-up map");
@@ -258,7 +258,7 @@ fn written_kib() -> u64 {
 /// Print the reading at `point`, `faces` clients dialled in: the process's pages written since
 /// `before` KiB were (`grown_kib`), which reads a session whose tables come from the allocator
 /// as well as one that maps a reservation, and the reservation's pages where the open mapped one.
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "link-tcp"))]
 fn report(point: &str, faces: usize, reservation: Option<(usize, usize)>, before: u64) {
     let written = written_kib();
     println!(
@@ -285,7 +285,7 @@ fn report(point: &str, faces: usize, reservation: Option<(usize, usize)>, before
 }
 
 /// A config of `mode` with `endpoint` under `key`.
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "link-tcp"))]
 unsafe fn config(mode: &std::ffi::CStr, key: u8, endpoint: &str) -> z_owned_config_t {
     let mut cfg: z_owned_config_t = unsafe { std::mem::zeroed() };
     assert_eq!(unsafe { z_config_default(&mut cfg) }, Z_OK);
@@ -308,7 +308,7 @@ unsafe fn config(mode: &std::ffi::CStr, key: u8, endpoint: &str) -> z_owned_conf
 }
 
 /// Open a session of `cfg`.
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "link-tcp"))]
 unsafe fn open(mut cfg: z_owned_config_t) -> z_owned_session_t {
     let mut session: z_owned_session_t = unsafe { std::mem::zeroed() };
     assert_eq!(
@@ -319,7 +319,7 @@ unsafe fn open(mut cfg: z_owned_config_t) -> z_owned_session_t {
 }
 
 /// Start the read task of `session`.
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "link-tcp"))]
 unsafe fn read_task(session: &mut z_owned_session_t) {
     assert_eq!(
         unsafe { zp_start_read_task(z_session_loan_mut(session), std::ptr::null()) },
@@ -329,7 +329,7 @@ unsafe fn read_task(session: &mut z_owned_session_t) {
 
 /// The client's part, in a process of its own: open a client session of `endpoint`, say so, and
 /// hold it until the peer's process closes this one's input.
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "link-tcp"))]
 fn be_a_client(endpoint: &str) {
     // SAFETY: the handles are this process's, made and used on this thread.
     let mut session = unsafe { open(config(c"client", Z_CONFIG_CONNECT_KEY, endpoint)) };
@@ -343,7 +343,7 @@ fn be_a_client(endpoint: &str) {
 
 /// Run this test again as a client of `endpoint`, and give it back once its session is open;
 /// none when its open was refused (the peer holds every face it admits).
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "link-tcp"))]
 fn dial(endpoint: &str) -> Option<Child> {
     let mut child = Command::new(std::env::current_exe().expect("the test's executable"))
         .args([
@@ -373,7 +373,7 @@ fn dial(endpoint: &str) -> Option<Child> {
 }
 
 /// Close `session` and let its handle go.
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "link-tcp"))]
 unsafe fn close(mut session: z_owned_session_t) {
     unsafe {
         z_close(z_session_loan_mut(&mut session), std::ptr::null());
@@ -381,7 +381,7 @@ unsafe fn close(mut session: z_owned_session_t) {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "link-tcp"))]
 #[test]
 #[ignore = "a measurement of a listening session's resident pages; run with --ignored --nocapture"]
 fn a_listening_sessions_resident_pages_measured() {
@@ -511,7 +511,7 @@ fn the_written_pages_are_the_rolled_up_maps_anonymous() {
 
 /// The present bit is read off the page map: a block whose pages this test wrote has each of
 /// them present. Turned red by a read of another bit, or of entries off the block's pages.
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "link-tcp"))]
 #[test]
 fn the_pages_a_block_wrote_are_read_present() {
     let mut block = vec![0u8; 16 * PAGE];

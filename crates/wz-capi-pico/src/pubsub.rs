@@ -2360,7 +2360,7 @@ pub struct z_moved_publisher_t {
 }
 
 impl z_owned_publisher_t {
-    #[cfg(all(test, feature = "peer"))]
+    #[cfg(all(test, feature = "peer", feature = "link-tcp"))]
     #[inline]
     fn null_value() -> Self {
         Self {
@@ -3105,6 +3105,7 @@ mod put_options_tests {
     /// read no row) or hands over another door's row or kind.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn each_write_door_reads_its_options_through_its_row() {
         use super::send_rows::last;
         use super::WriteOf;
@@ -5380,6 +5381,7 @@ mod tests {
         feature = "liveliness"
     ))]
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn each_entity_reaches_its_engine_through_its_places_one_count() {
         use crate::liveliness::{
             z_liveliness_declare_token, z_liveliness_token_move, z_liveliness_undeclare_token,
@@ -5515,6 +5517,7 @@ mod tests {
     /// answered `Z_OK` (`return vacant;` in `obj_retire`).
     #[cfg(all(feature = "peer", feature = "liveliness"))]
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn an_undeclaration_after_its_sessions_close_answers_what_pico_does() {
         use crate::liveliness::{
             z_liveliness_declare_token, z_liveliness_token_move, z_liveliness_undeclare_token,
@@ -5584,6 +5587,7 @@ mod tests {
     /// the retraction.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn a_subscribers_lent_key_is_the_sessions_record_and_a_copy_holds_its_declaration() {
         use crate::abi::z_owned_keyexpr_t;
         use crate::keyexpr::{
@@ -5720,6 +5724,7 @@ mod tests {
     /// back.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn a_publishers_lent_key_is_the_records_and_a_copy_holds_its_declaration() {
         use crate::abi::z_owned_keyexpr_t;
         use crate::keyexpr::{z_keyexpr_clone, z_keyexpr_drop, z_keyexpr_loan, z_keyexpr_move};
@@ -5895,6 +5900,7 @@ mod tests {
     /// reads the schema from the row alone. Turned red by a put that reads its facts from the row.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn a_publishers_put_reads_no_row_beside_its_send() {
         use crate::encoding::{
             z_encoding_from_str, z_encoding_loan_mut, z_encoding_move,
@@ -6013,6 +6019,7 @@ mod tests {
     /// encoding not laid over a put, or a handle that outlives its filter.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn a_publisher_is_its_engine_and_filter_and_its_row_keeps_its_encoding() {
         use crate::encoding::{
             z_encoding_from_str, z_encoding_loan_mut, z_encoding_move,

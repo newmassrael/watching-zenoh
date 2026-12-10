@@ -2100,11 +2100,13 @@ unsafe fn behaviours(config: &mut wz_capi_pico::z_owned_config_t) {
 }
 
 impl Bench {
+    #[cfg(feature = "link-tcp")]
     unsafe fn open() -> Self {
         Self::open_with(bench_config)
     }
 
     /// As `open`, each session's config handed `shape` before it opens.
+    #[cfg(feature = "link-tcp")]
     unsafe fn open_with(shape: pipe_pair::Shape) -> Self {
         let pair = Pair::open_shaped(true, shape);
         let batch_len =
@@ -3090,6 +3092,7 @@ impl ScoutGroup {
     /// loopback interface must reach it first: a host whose loopback carries no multicast cannot
     /// hold what the stage reads, and is refused by name rather than read as a scout that took
     /// nothing because it asked nobody.
+    #[cfg(feature = "link-udp")]
     fn open() -> Self {
         use std::net::{Ipv4Addr, UdpSocket};
         use std::time::Duration;
@@ -4437,6 +4440,7 @@ impl Stage {
 
     /// The stage's pair, open; `None` in a build without the stage's capability, whose rounds are
     /// then all unbuilt.
+    #[cfg(feature = "link-tcp")]
     unsafe fn open(self) -> Option<Open> {
         match self {
             Stage::Pipe => Some(Open::Pipe(Box::new(Bench::open()))),
@@ -5163,6 +5167,7 @@ const SHARED_ID: u16 = 40;
 /// Hand a config of the shared pair the dictionary and state the pipe's endpoint `shared`, so
 /// what either session sends over it names `DATA_KEY` by its id, with no declaration first.
 #[cfg(feature = "shared-key-ids")]
+#[cfg(feature = "link-tcp")]
 unsafe fn state_key_ids(config: &mut wz_capi_pico::z_owned_config_t) {
     use wz_capi_pico::key_ids::{zext_config_set_key_ids, zext_config_set_key_wire_form};
     let ids = [SHARED_ID];
@@ -5756,12 +5761,14 @@ struct TimeBasePair {
 #[cfg(feature = "time-base")]
 impl TimeBasePair {
     /// The time base, and the pair opened on it with its route made.
+    #[cfg(feature = "link-tcp")]
     unsafe fn open() -> Self {
         Self::open_with(on_the_pairs_time_base)
     }
 
     /// As `open`, each session's config handed `shape`, which hands it the pair's time base
     /// (`on_the_pairs_time_base`).
+    #[cfg(feature = "link-tcp")]
     unsafe fn open_with(shape: pipe_pair::Shape) -> Self {
         Self::open_over(|| Pair::open_shaped(true, shape))
     }
@@ -5931,6 +5938,7 @@ impl TimeBasePair {
     /// `MAX_ACCEPT_PENDING` keeps: a link accepted beside the pair whose peer never speaks, which
     /// the program's time, standing still, never lets go. A second link, past the place, closed at
     /// once, says the first holds it.
+    #[cfg(feature = "link-tcp")]
     unsafe fn open_holding_a_handshake() -> Self {
         let held = Self::open_with(holding_one_handshake);
         assert!(
@@ -5944,6 +5952,7 @@ impl TimeBasePair {
     /// One round of the `accept-pending-close` family: the program hands the listener a link
     /// while the one place of its handshakes is held, and the listener takes it and closes it at
     /// once; the round ends when the program is told it closed.
+    #[cfg(feature = "link-tcp")]
     unsafe fn close_past_the_bound(&self) {
         let pipe = &self.pair.pipe;
         let closed = pipe.beside_closed();
@@ -5967,6 +5976,7 @@ impl TimeBasePair {
 impl TimeBasePair {
     /// The listening session of `Stage::ListenBehind` alone, on the pair's time base, over a
     /// pipe that refuses its listen: its open tried the listen once and went on.
+    #[cfg(feature = "link-tcp")]
     unsafe fn open_listening_behind() -> Self {
         let held = Self::open_over(|| Pair::open_refusing_listens(listening_behind));
         assert_eq!(
@@ -6294,6 +6304,7 @@ struct Stated {
     )
 ))]
 impl Stated {
+    #[cfg(feature = "link-tcp")]
     unsafe fn open() -> Self {
         let pair = Pair::open_shaped(true, state_statements);
         #[cfg(any(feature = "publication-options", feature = "get-to-peer"))]
@@ -6561,6 +6572,7 @@ const NEAR_THE_RING_END: u64 = 0x3FFF - 8;
 
 /// State 16-bit sequence numbers starting near the end of their ring for the pipe's link.
 #[cfg(feature = "link-settings")]
+#[cfg(feature = "link-tcp")]
 unsafe fn state_link_settings(config: &mut wz_capi_pico::z_owned_config_t) {
     use wz_capi_pico::link_settings::{
         zext_config_set_link_settings, zext_link_settings_default, zext_link_settings_t,
@@ -6625,6 +6637,7 @@ fn leaked_region(bytes: usize) -> *mut u8 {
 /// twice over and with room to spare: the probe listens on a socket and carries no pipe, whose
 /// link may ask more of the arena.
 #[cfg(feature = "object-pool-region")]
+#[cfg(feature = "link-tcp")]
 unsafe fn region_bytes() -> usize {
     use wz_capi_pico::session_region::{
         zext_config_set_session_region, zext_session_region_get_state, zext_session_region_state_t,
@@ -6691,6 +6704,7 @@ unsafe fn in_the_next_region(config: &mut wz_capi_pico::z_owned_config_t) {
 
 /// Two sessions over the pipe, each laying its arena in a region of the program's.
 #[cfg(feature = "object-pool-region")]
+#[cfg(feature = "link-tcp")]
 unsafe fn open_in_regions() -> Pair {
     let bytes = region_bytes();
     REGION_BYTES.store(bytes, Ordering::SeqCst);
@@ -7018,6 +7032,7 @@ unsafe fn least_link_bound_stated(config: &mut wz_capi_pico::z_owned_config_t) {
 /// RECEIVE BOUND). The short put is the control: its frame goes in at once.
 #[cfg(feature = "config-limits")]
 #[test]
+#[cfg(feature = "link-tcp")]
 fn frames_of_a_whole_batch_cross_links_held_to_the_least_bound() {
     unsafe {
         let pair = Pair::open_shaped(true, least_link_bound_stated);

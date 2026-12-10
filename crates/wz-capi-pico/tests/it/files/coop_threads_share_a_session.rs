@@ -27,6 +27,7 @@
 //! cargo test -p wz-capi-pico --features object-pool --test it \
 //!     files::coop_threads_share_a_session::
 //! ```
+#![cfg(feature = "link-tcp")]
 #![cfg(all(
     feature = "os-host",
     feature = "peer",

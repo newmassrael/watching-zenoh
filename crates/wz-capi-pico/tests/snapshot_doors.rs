@@ -89,6 +89,7 @@ fn a_snapshot_is_taken_on_its_period_and_read_as_bytes() {
 }
 
 /// The arms, in order, on the simulation's clock.
+#[cfg(feature = "link-tcp")]
 fn arms() {
     assert_eq!(ZEXT_SNAPSHOT_HAS_CPU, HAS_CPU);
     assert_eq!(ZEXT_SNAPSHOT_HAS_HEAP, HAS_HEAP);

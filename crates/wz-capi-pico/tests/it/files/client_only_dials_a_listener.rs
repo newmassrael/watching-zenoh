@@ -23,6 +23,7 @@
 //!
 //! A missing example is a failure and not a skip: a test that passes by not running would say a
 //! stripped build connects when nothing has shown it.
+#![cfg(feature = "link-tcp")]
 #![cfg(not(feature = "peer"))]
 
 use std::collections::BTreeSet;

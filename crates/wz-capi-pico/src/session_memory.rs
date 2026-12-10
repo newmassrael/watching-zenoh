@@ -590,15 +590,18 @@ mod tests {
     /// A session that only dials holds one link; a listener on the tokio engine holds links to no
     /// bound, and on the cooperative engine its faces' bound, its dial one of them when it dials
     /// and holding no link when it does not: the build's `MAX_FACES` for a session that states
-    /// none, and the value a session lowers it to.
+    /// none, and the value a session lowers it to. A build without `peer` takes no face beside
+    /// its dial role's (`wz_capi_coop::arena::admitted_faces`), so its listener is lent none and a
+    /// listener that dials holds its dial's link alone.
     #[test]
     fn a_dial_holds_one_link_and_a_listener_its_engines_bound() {
+        let accepted = |bound: usize| if cfg!(feature = "peer") { bound } else { 0 };
         let limits = SessionLimits::defaults();
         assert_eq!(links_of(None, true, 0, &limits), Some(1));
         {
             assert_eq!(
                 links_of(Some("tcp/127.0.0.1:7447"), false, 0, &limits),
-                Some(wz_session_core::caps::MAX_FACES)
+                Some(accepted(wz_session_core::caps::MAX_FACES))
             );
             let mut lowered = SessionLimits::defaults();
             if lowered
@@ -608,12 +611,12 @@ mod tests {
                 // A listener that dials nothing lends its dial role no link.
                 assert_eq!(
                     links_of(Some("tcp/127.0.0.1:7447"), false, 0, &lowered),
-                    Some(10)
+                    Some(accepted(10))
                 );
                 // A listener that dials a peer holds it as one of its ten, as pico's does.
                 assert_eq!(
                     links_of(Some("tcp/127.0.0.1:7447"), true, 0, &lowered),
-                    Some(10)
+                    Some(accepted(9) + 1)
                 );
                 assert_eq!(
                     links_of(None, true, 0, &lowered),
