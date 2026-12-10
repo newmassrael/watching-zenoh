@@ -5793,6 +5793,43 @@
         "wz-plan parity against the Python planner is read on the hosted run (lane testenv).",
         "The runtime read resolver and its gate (lane testenv)."
       ]
+    },
+    "Round 5061": {
+      "decision_summary": "- A UDP-only link body holds only the flows its stack carries, a stack without IPv6 checks an end for IPv4 without writing it, and the text and chain rows move to the kit's reading of this tree.",
+      "changes_bullets": [
+        "46de81deb7 refactor: the link body holds only its stack's flows",
+        "86c9db9dc5 build(stack): rules for reply bursts and the TLS server name",
+        "8bed594f5f fix: a stack without IPv6 does not write an end to measure it",
+        "179ad00824 build(text): four text rows at the measured size",
+        "08dedf8e16 build(stack): admin-tls and fixed-tcp chain rows",
+        "212d69eade build(stack): client chain rows at the kit's reading"
+      ],
+      "verification_bullets": [
+        "Kit build at 08dedf8e16 by bx: text gate holds client-fixed 142376, batching 143392, get 158684; chains 1936, 1984, 1968, 1936; pico-ceiling WIN in all four cells (flash -4684, ram -11428); coop tests a_stack_without_ipv6_admits_ipv4_ends_alone and udp_link 31 pass; clippy passes slot and heap."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Qzk stack-bound stays red until the socket calls through a register are claimed; it follows the sessions direct-call lane (lanes nr-build2 and sessionsback)."
+      ]
+    },
+    "Round 5062": {
+      "decision_summary": "- A commit's verdict is stored by its key, lanes that change run on change runs and the night, a change run's red is bisected to its commit, and a run cancelled while waiting is read through the run that covered it.",
+      "changes_bullets": [
+        "cb2badb740..6f3d0a2e55 feat(ci): store verdict keys, change cadence, change-run bisection, main runs never cancelled",
+        "38e0ce2fe6 docs: commit verdict design",
+        "75fa36100d docs: adapt the design to the landed reader"
+      ],
+      "verification_bullets": [
+        "Selftests lane_decl 45, lanes_gate 55, lane_verdicts 88, night_dispatch 105, commit_verdict 37, hosted_ranges 49 pass; lanes_gate, lane_verdicts, night_dispatch and commit_verdict checks pass; wz-plan lane_decl and wz-verify workflow_cache_save tests pass; merge_keeps_parents_gate passes."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Change runs and their bisection are first read on the hosted run (lane cijudge)."
+      ]
     }
   },
   "inventory_entries": {
