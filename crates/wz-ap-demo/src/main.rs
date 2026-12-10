@@ -795,22 +795,16 @@ fn demo_main() -> ExitCode {
             // same peer N times, e.g. `--connect a,a`, or a mutual connect). Non-numeric
             // or `0` warns and falls back to `1` (single-link), mirroring --max-payload's
             // graceful-degrade rather than aborting the run.
+            // A count past the links a face of the build holds is refused, as an open of a
+            // document is (`args::parse_max_links`).
             #[cfg(feature = "transport-multilink")]
-            let max_links: usize = parse_pair(rest, "--max-links")
-                .map(|s| match s.trim().parse::<usize>() {
-                    Ok(n) if n >= 1 => n,
-                    Ok(_) => {
-                        eprintln!("wz-ap-demo: --max-links must be >= 1; using 1 (single-link)");
-                        1
-                    }
-                    Err(_) => {
-                        eprintln!(
-                            "wz-ap-demo: --max-links '{s}' is not a number; using 1 (single-link)"
-                        );
-                        1
-                    }
-                })
-                .unwrap_or(1);
+            let max_links: usize = match crate::args::parse_max_links(rest) {
+                Ok(max_links) => max_links,
+                Err(past) => {
+                    eprintln!("wz-ap-demo: {past}");
+                    return ExitCode::from(2);
+                }
+            };
             // R2758 — `--max-sessions <N>` bounds how many peers this node
             // holds at once (zenoh `unicast.max_sessions`). UNGATED, unlike
             // `--max-links` above: aggregation is a `transport-multilink`
