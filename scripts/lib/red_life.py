@@ -6,7 +6,7 @@ to the run that saw it go, read from the hosted runs, the rows of `deploy/red-la
 `Repays:` trailers of main's history (docs/design/red-lifecycle.md).
 
     red_life.py [--repo OWNER/NAME] [--days N] [--json]
-    red_life.py --sheriff [--apply] [--repo OWNER/NAME] [--days N]
+    red_life.py --sheriff [--apply | --land] [--repo OWNER/NAME] [--days N]
     red_life.py --confirm [--apply] [--repo OWNER/NAME] [--days N]
     red_life.py --own UNIT --owner NAME
     red_life.py --selftest
@@ -51,7 +51,11 @@ the run, job, hosted unit and first failing line as its `evidence` (the failed j
 annotation, red-lifecycle.md 3). It removes the row of a hosted red that is `verified` or `cleared`.
 A row it did not write (the fleet's postsubmit tier's) it never touches; a row's owner it keeps; a
 unit `deploy/quarantine.json` holds gets no row. With `--apply` it writes the file; without, it
-prints what it would write. When the runs cannot be read, it changes no row and writes the reason
+prints what it would write. With `--land` it commits the file alone on a branch named for the commit
+it read at and submits it to the landing queue (`land_change`), when the file changed; a reading
+that changes nothing lands nothing. What it writes is a function of the tree, the runs and the day:
+the rows sorted by unit, each read from the runs as they are, so two readings of the same runs on
+one day land one file. When the runs cannot be read, it changes no row and writes the reason
 in the file's `sheriff` note (`red_lanes.with_sheriff`), and it exits 0: a reading that failed is
 no verdict and holds no landing.
 
@@ -67,7 +71,9 @@ only the runs since the oldest repay that landed. Without `--apply` it says what
 ## Exit codes
 
 0 answered (a red is data); 3 answered with some runs unread; 4 the runs could not be read; 2 usage
-or a file that does not read. `--sheriff` exits 0 unless its file does not read (2).
+or a file that does not read. `--sheriff` exits 0 unless its file does not read (2); with `--land`,
+its item's end as `scripts/land.sh --wait` gives it (0 landed or nothing to land, 1 returned), or
+the submission's exit when the queue took nothing.
 """
 
 from __future__ import annotations
@@ -631,7 +637,7 @@ def cmd_read(root: Path, repo: str, days: int, as_json: bool, today: dt.date) ->
     return EXIT_PARTIAL if unread else EXIT_OK
 
 
-def cmd_sheriff(root: Path, repo: str | None, days: int, apply: bool, today: dt.date) -> int:
+def cmd_sheriff(root: Path, repo: str | None, days: int, apply: bool, today: dt.date, land: bool = False) -> int:
     import lane_decl
 
     path = root / WRITES
@@ -654,11 +660,95 @@ def cmd_sheriff(root: Path, repo: str | None, days: int, apply: bool, today: dt.
     got, said = sheriffed(text, read, today)
     for line in said:
         print(line)
+    if land:
+        rc, why = land_change(root, got.text, land_message(text, got), submit_item)
+        print(f"red-sheriff: {why}")
+        return rc
     if apply and got.text != (text or ""):
         path.write_text(got.text, encoding="utf-8")
     elif not apply and got.text != (text or ""):
         print("red-sheriff: would write the file (dry run)")
     return EXIT_OK
+
+
+#: The subject of the sheriff's item.
+LAND_SUBJECT = "chore(ci): Write the red rows main's hosted runs show"
+#: A commit message's longest line, in bytes (COMMIT_FORMAT.md).
+LINE_BYTES = 72
+
+
+def _bullet(what: str, units: list[str]) -> str:
+    """`- <what> <units>`, as many units as fit a line, the rest counted."""
+    shown: list[str] = []
+    for i, unit in enumerate(units):
+        rest = len(units) - i - 1
+        line = f"- {what} {', '.join(shown + [unit])}" + (f" and {rest} more" if rest else "")
+        if len(line.encode()) > LINE_BYTES:
+            break
+        shown.append(unit)
+    if not shown:
+        return f"- {what} {len(units)} unit(s)"[:LINE_BYTES]
+    rest = len(units) - len(shown)
+    return f"- {what} {', '.join(shown)}" + (f" and {rest} more" if rest else "")
+
+
+def land_message(before: str | None, got: Sheriffed) -> str:
+    """The message of the sheriff's item: what it opens, what it closes, and the note, a bullet each;
+    a function of the change alone, so one reading writes one message."""
+    bullets = []
+    if got.opened:
+        bullets.append(_bullet("opens", [str(r["lane"]) for r in got.opened]))
+    if got.closed:
+        bullets.append(_bullet("closes", [unit for unit, _ in got.closed]))
+    note, was = red_lanes.sheriff_of(got.text), red_lanes.sheriff_of(before)
+    if note and note != was:
+        bullets.append(f"- the runs could not be read: {note.get('unread', '')}"[:LINE_BYTES].rstrip())
+    elif was and not note:
+        bullets.append("- the runs read again, so the note of the unread reading goes")
+    return LAND_SUBJECT + "\n\n" + "\n".join(bullets or ["- no row changes, only the file's form"]) + "\n"
+
+
+def land_item(said: str) -> str | None:
+    """The item `scripts/land.sh` says it submitted (`LAND_ITEM=<id>`), or None."""
+    found = re.findall(r"^LAND_ITEM=(\S+)$", said, re.M)
+    return found[-1] if found else None
+
+
+def submit_item(root: Path) -> int:
+    """Submits the checkout's HEAD to the landing queue, as a session does (`scripts/land.sh`), and
+    waits for its end (`--wait`): the next reading is then of a main that holds this one's rows or
+    of one that returned them, never of one with this item still open, which would submit them twice.
+    The exit is the wait's (0 landed, 1 returned), or the submission's when nothing was submitted."""
+    done = subprocess.run(["bash", "scripts/land.sh"], cwd=root, check=False,
+                          capture_output=True, text=True)
+    sys.stdout.write(done.stdout + done.stderr)
+    item = land_item(done.stdout)
+    if done.returncode != 0 or item is None:
+        return done.returncode or EXIT_USAGE
+    return subprocess.run(["bash", "scripts/land.sh", "--wait", item], cwd=root, check=False).returncode
+
+
+def land_change(root: Path, text: str, message: str, submit: Callable[[Path], int]) -> tuple[int, str]:
+    """`--land`: the file written as `text`, committed alone on a branch named for the commit it
+    is read at, and submitted (`submit`), when it differs from the checkout's; nothing when it does
+    not, so a reading that changes nothing lands nothing. The checkout must be clean: what is
+    committed is the sheriff's reading and nothing else."""
+    path = root / WRITES
+    if git(root, "status", "--porcelain").strip():
+        return EXIT_USAGE, "the checkout is not clean, so its change would not be the sheriff's alone"
+    if (path.read_text(encoding="utf-8") if path.is_file() else "") == text:
+        return EXIT_OK, "no row changes: nothing to land"
+    base = git(root, "rev-parse", "HEAD").strip()
+    git(root, "switch", "-q", "-C", f"red-sheriff-{base[:12]}")
+    path.write_text(text, encoding="utf-8")
+    import tempfile
+
+    with tempfile.TemporaryDirectory(prefix="red-sheriff-") as scratch:
+        msg = Path(scratch) / "message"
+        msg.write_text(message, encoding="utf-8")
+        git(root, "commit", "-q", "-F", str(msg), "--", WRITES)
+    rc = submit(root)
+    return rc, f"submitted the rows read at {base[:12]} to the landing queue (land.sh exit {rc})"
 
 
 def sheriffed(text: str | None, read: Callable[[], Sheriffed], today: dt.date) -> tuple[Sheriffed, list[str]]:
@@ -924,6 +1014,9 @@ def selftest() -> int:
             return g("rev-parse", "HEAD")
 
         g("init", "-q", "-b", "main")
+        g("config", "user.name", "fixture")
+        g("config", "user.email", "fixture@invalid")
+        g("config", "commit.gpgsign", "false")
         first = commit({"a": "0", red_lanes.RED_LANES: red_lanes.closed(None, row)}, "base")
         direct = commit({"a": "1"}, "fix: a\n\n- b\n\nRepays: Z8\n")
         g("checkout", "-q", "-b", "side")
@@ -941,6 +1034,33 @@ def selftest() -> int:
         history = file_history(repo, "HEAD", dt.date(2000, 1, 1))
         expect("the file's history is its units at each commit that changed it",
                [units for _, units in history] == [["Z8"], []], history)
+
+        submitted: list[Path] = []
+
+        def submit(at: Path) -> int:
+            submitted.append(at)
+            return 0
+
+        same = (repo / red_lanes.RED_LANES).read_text(encoding="utf-8")
+        rc, why = land_change(repo, same, "x\n", submit)
+        # Red when a reading that changes nothing lands an item, or a dirty checkout's change is
+        # committed as the sheriff's.
+        expect("a reading that changes no row lands nothing",
+               rc == 0 and not submitted and g("rev-parse", "HEAD") == landing, why)
+        (repo / "a").write_text("dirty", encoding="utf-8")
+        rc, why = land_change(repo, text, "x\n", submit)
+        expect("a checkout that is not clean lands nothing", rc == EXIT_USAGE and not submitted, why)
+        g("checkout", "-q", "--", "a")
+        message = land_message(same, got)
+        rc, why = land_change(repo, got.text, message, submit)
+        changed = g("show", "--name-only", "--format=", "HEAD").split()
+        expect("a reading that changes rows is one commit of the file alone, on a branch named for its "
+               "base, submitted once",
+               rc == 0 and submitted == [repo] and changed == [red_lanes.RED_LANES]
+               and g("rev-parse", "HEAD^") == landing
+               and g("rev-parse", "--abbrev-ref", "HEAD") == f"red-sheriff-{landing[:12]}"
+               and (repo / red_lanes.RED_LANES).read_text(encoding="utf-8") == got.text
+               and g("log", "-1", "--format=%B") == message.strip(), (why, changed))
 
 
     night_kinds = {"N1": ("Nightly",), "N2": ("CI night", "Nightly"), "P1": ("push", "Nightly"),
@@ -993,6 +1113,27 @@ def selftest() -> int:
            read_got.text == got.text and any(x.startswith("red-sheriff: opens N1") for x in read_said)
            and any(x.startswith("red-sheriff: closes Z8") for x in read_said), read_said)
 
+    # Red when the item the queue took is misread, so the wait waits for another or none.
+    expect("the submitted item is read from land.sh's own line",
+           land_item("preflight ok\nLAND_ITEM=1503\n") == "1503" and land_item("refused\n") is None
+           and land_item("x LAND_ITEM=9\n") is None, None)
+
+    # Red when the item's message breaks COMMIT_FORMAT.md (a line over 72 bytes, more than three
+    # bullets) or says other than the change.
+    msg = land_message(text, got)
+    lines = msg.splitlines()
+    expect("the item's message says what it opens and closes, within the commit format",
+           lines[0] == LAND_SUBJECT and lines[1] == "" and lines[2:] == ["- opens N1", "- closes Z8", "- the runs read again, so the note of the unread reading goes"]
+           and all(len(x.encode()) <= LINE_BYTES for x in lines), lines)
+    many = got._replace(opened=[{"lane": f"C1unit{i:02d}"} for i in range(30)], closed=[])
+    expect("a long list of units is cut to a line and counted",
+           all(len(x.encode()) <= LINE_BYTES for x in land_message(text, many).splitlines())
+           and land_message(text, many).splitlines()[2].endswith("more"), land_message(text, many))
+    unread_msg = land_message(red_lanes.with_sheriff(text, None, "2026-12-10"), unread_got).splitlines()
+    expect("a reading that fails lands its note, and a reading after it lands the note's going",
+           unread_msg[2:] == ["- the runs could not be read: Unread: gh: HTTP 401"]
+           and land_message(after, got).splitlines()[-1].startswith("- the runs read again"), unread_msg)
+
     print(f"red-life selftest: {'OK' if not failures else 'FAILED: ' + ', '.join(failures)}")
     return 1 if failures else 0
 
@@ -1003,6 +1144,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--sheriff", action="store_true")
     parser.add_argument("--confirm", action="store_true")
     parser.add_argument("--apply", action="store_true")
+    parser.add_argument("--land", action="store_true")
     parser.add_argument("--own")
     parser.add_argument("--owner")
     parser.add_argument("--repo")
@@ -1020,8 +1162,11 @@ def main(argv: list[str]) -> int:
             print("red-life: --own UNIT --owner NAME", file=sys.stderr)
             return EXIT_USAGE
         return cmd_own(ROOT, args.own, args.owner)
+    if args.land and not args.sheriff:
+        print("red-life: --land goes with --sheriff", file=sys.stderr)
+        return EXIT_USAGE
     if args.sheriff:
-        return cmd_sheriff(ROOT, args.repo, args.days, args.apply, today)
+        return cmd_sheriff(ROOT, args.repo, args.days, args.apply or args.land, today, args.land)
     if args.apply and not args.confirm:
         print("red-life: --apply goes with --sheriff or --confirm", file=sys.stderr)
         return EXIT_USAGE
