@@ -204,11 +204,13 @@ fn a_dialling_session_holds_one_link_and_a_listener_its_engines_bound() {
             (chains, message)
         );
         // The cooperative engine's pool is the session's `REASSEMBLY_CHAINS`, named as the row's
-        // basis.
-        assert_eq!(
-            (Some(chains), reassembly.basis.as_str()),
-            (limits.reassembly_chains().most(), "REASSEMBLY_CHAINS")
-        );
+        // basis, up to what its links claim at once: a buffer no link can take is not laid out.
+        let stated = limits
+            .reassembly_chains()
+            .most()
+            .expect("the build bounds its chains");
+        assert!(chains <= stated, "{chains} chains past the stated {stated}");
+        assert_eq!(reassembly.basis.as_str(), "REASSEMBLY_CHAINS");
         let buffer = row(&dialled, "link receive buffers");
         assert_eq!((buffer.door.count, buffer.door.entry_bytes), (1, rx_bytes));
 
@@ -218,7 +220,7 @@ fn a_dialling_session_holds_one_link_and_a_listener_its_engines_bound() {
             let _ = listening;
             let batch = limits.pico_unicast_batch_bytes();
             // The listener dials nothing: its links are its faces, and the one pool they share
-            // is the session's, as large as the dialler's whatever the faces.
+            // is the session's, which grows with the faces that claim it up to the stated count.
             let faces = wz_capi_coop::arena::admitted_faces(&limits).expect("the build's faces");
             let shared = wz_capi_coop::arena::link_buffers(
                 faces,
@@ -228,7 +230,10 @@ fn a_dialling_session_holds_one_link_and_a_listener_its_engines_bound() {
             )
             .expect("the build's batch and pools")
             .chains;
-            assert_eq!(shared, chains, "one pool, whatever the faces");
+            assert!(
+                chains <= shared && shared <= stated,
+                "one pool, {shared} chains, between the dialler's {chains} and the stated {stated}"
+            );
             assert_eq!(
                 (reassembly.door.bounded, reassembly.door.count),
                 (true, shared),

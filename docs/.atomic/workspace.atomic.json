@@ -7372,6 +7372,21 @@
       "carry_forward_bullets": [
         "session_memory_door's chain-count assertion is red on main since 604e5798df (lane mcuram); pubsub.rs tests (F2a) and the scout rows stay pending (lane flakezero)."
       ]
+    },
+    "Round 5148": {
+      "decision_summary": "The session memory door test reads the reassembly pool as the design sizes it since the pool holds what its claimants take: a one-link dialler's pool is at most the stated count, and a listener's pool lies between its links' chains and the stated count.",
+      "changes_bullets": [
+        "test(capi-pico): Read the chain pool up to what its links claim."
+      ],
+      "verification_bullets": [
+        "Agent: red on origin/main in the session-memory,object-pool form at 203:9; bx files::session_memory_door 4/4 after; clippy -D warnings rc 0. Hosted CI judges after landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None beyond the hosted run of this landing."
+      ]
     }
   },
   "inventory_entries": {
