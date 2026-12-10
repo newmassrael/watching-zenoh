@@ -61,11 +61,11 @@ type Allowed = [(&'static str, usize, &'static str)];
 
 const ALLOWED: &Allowed = &[
     (
-        "crates/wz-host-sync/src/std_lock.rs",
-        7,
-        "the door: `std`'s lock, condition variable and reader-writer lock, which the crate root \
-         chooses in a build with `std` on a host where they lie in their own bytes; the lock is \
-         made in two places, by value and in the place it stays (`Mutex::init_at`)",
+        "crates/wz-host-sync/src/model.rs",
+        1,
+        "the model checker of a build with the `model` feature, which only a crate's tests turn \
+         on: the state of the schedule it searches is held under `std`'s lock and condition \
+         variable, outside the threads it schedules, whose locks are the crate's own",
     ),
     (
         "crates/wz-session-core/src/session_actions.rs",
@@ -666,7 +666,7 @@ mod tests {
     #[test]
     fn host_lock_gate_holds_its_allowed_files_to_the_tree() {
         let corpus = Corpus::in_memory([
-            ("crates/wz-host-sync/src/std_lock.rs", ""),
+            ("crates/wz-host-sync/src/model.rs", ""),
             ("crates/wz-session-core/src/session_actions.rs", ""),
         ]);
         assert!(allowed_failures(&corpus).is_empty());

@@ -53,6 +53,7 @@ scripts/lib/plan_store.py	system	clock,process	its subject is the host file syst
 scripts/lib/platform_surface_matrix.py	pending	clock,thread,process	census 2026-11-28: reached before the gate
 scripts/lib/reason_citation_gate.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/red_lanes.py	system	process	its subject is a landing range as git gives it: the selftest reads main's rows at the base, the trailers of every commit of the range and the paths it changes from a fixture repository it makes; whether a unit moved it hands
+scripts/lib/red_life.py	system	process	its subject is main's first-parent history as git gives it: the selftest commits a fixture repository it makes and reads from git the landing each repay came in by and the units the red lanes file held at each commit that changed it
 scripts/lib/relicense_spdx.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/row_table.py	system	process	its subject is git's text merge a refused merge leaves: the selftest has git merge-file merge three copies it writes and reads its markers at the size git asked the driver for
 scripts/lib/runci_plan.py	pending	process	census 2026-11-28: reached before the gate

@@ -37,14 +37,9 @@ use crate::result::{
 /// `E2E_SENDER_SLOTS`, and none in a build without `e2e-sender-demux`, whose judge keeps one
 /// stream.
 fn slot_limit() -> usize {
-    // The row is a field of the process's rows only in a build whose judges keep slots by sender,
-    // so the read is compiled there alone.
-    #[cfg(feature = "e2e-sender-demux")]
-    {
-        wz_session_core::process_limits::snapshot::take().e2e_sender_slots
-    }
-    #[cfg(not(feature = "e2e-sender-demux"))]
-    {
+    if cfg!(feature = "e2e-sender-demux") {
+        wz_session_core::process_limits::snapshot::take().e2e_sender_slots()
+    } else {
         0
     }
 }

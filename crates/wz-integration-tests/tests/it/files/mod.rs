@@ -22,7 +22,7 @@ mod hal_timer_routing;
 mod ip_protocol_opinion_split;
 mod layer3_inbound_declare;
 mod link_emitter_b6;
-mod network_isolation;
+mod network_isolation_netns;
 mod pcap_dlt_header_adjudicator;
 mod pico_abi_symbol_census;
 mod pico_accept_replies_twice_and_diff;

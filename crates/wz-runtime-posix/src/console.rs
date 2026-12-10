@@ -32,7 +32,10 @@ impl Sink for Stream {
 /// Write `bytes` to `stream`, as far as it takes them: a stream that refuses a write (closed, or
 /// a Windows program without a console) ends it, and a write a signal interrupted is made again.
 pub fn write(stream: Stream, bytes: &[u8]) {
-    sys::write(stream, bytes);
+    #[cfg(unix)]
+    unix::write(stream, bytes);
+    #[cfg(windows)]
+    windows::write(stream, bytes);
 }
 
 /// A line formatted into a buffer of `N` bytes and handed to its sink a buffer at a time: a line
@@ -92,7 +95,7 @@ impl<S: Sink, const N: usize> fmt::Write for Line<S, N> {
 }
 
 #[cfg(unix)]
-mod sys {
+mod unix {
     use super::Stream;
 
     pub(super) fn write(stream: Stream, mut bytes: &[u8]) {
@@ -114,7 +117,7 @@ mod sys {
 }
 
 #[cfg(windows)]
-mod sys {
+mod windows {
     use super::Stream;
     use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
     use windows_sys::Win32::Storage::FileSystem::WriteFile;

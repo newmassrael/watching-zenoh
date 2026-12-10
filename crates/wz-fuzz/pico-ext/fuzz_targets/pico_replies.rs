@@ -213,7 +213,7 @@ struct GetOptions {
     fallback: u8,
     /// The end is asked for in a struct the door reads.
     told: bool,
-    /// The struct is cut short of its own.
+    /// The struct is cut short of its first version, which the size rule refuses.
     cut: bool,
 }
 
@@ -260,7 +260,9 @@ impl GetOptions {
         options.destination = self.destination();
         options.fallback = self.fallback;
         if self.cut {
-            options.struct_size -= 1;
+            // A byte short of the whole is a program built before `report`, which is taken: the
+            // first version ends where `report` begins (zext/routing.h, get-link-report).
+            options.struct_size = core::mem::offset_of!(zext_get_options_t, report) - 1;
         }
         options
     }
@@ -322,7 +324,7 @@ fn get(far: &FarEnd, asked: &Asked, a: &mut Reader) {
         )
     };
     if ext.cut {
-        assert_eq!(rc, Z_EINVAL, "zext_get with options short of their struct");
+        assert_eq!(rc, Z_EINVAL, "zext_get with options short of their base");
     }
     if !ext.cut && ext.fallback != 0 {
         assert_ne!(rc, Z_OK, "zext_get took a fallback it does not have");

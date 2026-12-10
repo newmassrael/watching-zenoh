@@ -151,3 +151,24 @@ fn rust_items_read_a_module_as_private_only_where_nothing_reaches_past_it() {
         assert_eq!(rust_scan(text).private, want, "{text:?}");
     }
 }
+
+/// Red if a text that may load a module elsewhere than its name says is read as plain (the module
+/// path of a file under it would be read from a place it does not load), or one that cannot is not.
+#[test]
+fn rust_items_read_a_text_as_plain_only_where_each_module_is_where_its_name_says() {
+    let cases: [(&str, bool); 7] = [
+        (
+            "mod a;\npub mod b;\n#[cfg(test)]\nmod c;\nmod d { fn f() {} }\nfn g() { m!(); }\n",
+            true,
+        ),
+        ("macro_rules! m { () => {} }\nmod a;\n", true),
+        ("mod d { mod a; }\n", false),
+        ("#[path = \"x.rs\"]\nmod a;\n", false),
+        ("#[macro_use]\nmod a;\n", false),
+        ("mods!{ a }\n", false),
+        ("include!(\"more.rs\");\n", false),
+    ];
+    for (text, want) in cases {
+        assert_eq!(rust_scan(text).plain_mods, want, "{text:?}");
+    }
+}
