@@ -433,10 +433,13 @@ end), an open whose `transport/unicast/max_links` is past `MAX_FACE_LINKS` (`Z_E
 | build | locator, group row, common name, interfaces | `LinkSnapshot` | `FaceSnapshot` | read |
 |---|---|---|---|---|
 | default, 64-bit host | 270, 96, 256, 4 of 40 | 1,272 | 1,304 (one link), 10,208 (8 links) | measured: `a_snapshot_holds_its_fields_in_place_and_nothing_besides` |
-| MCU image (`deploy/zephyr-capi-pico`, `zephyr-mcu-speed` arm W, `zephyr-admin-node`), 32-bit | 64, 96, 256, 4 of 40 | about 860 | about 890 (one link) | computed from the parts above, not measured |
+| an image for a target with no operating system, 32-bit | 64, 96, 256, 4 of 40 | about 860 | about 890 (one link) | computed from the parts above, not measured |
 
 The test pins the default's bytes and the formula in every build, so a field added to either
 snapshot turns it red. On an MCU image the group row, not the locator, sets an end's size: a
 `MAX_LOCATOR_LEN` below 96 shrinks the node's locator rows but not a snapshot's ends, and the
-common name is the largest single part. The images state 64, the value the default was before it
-moved to 270 to hold a host named by the longest name RFC 1035 allows.
+common name is the largest single part. A build for a target with no operating system defaults
+the locator to 64 (`[limit.no_os]` in `deploy/wz-config.toml`), the value the default was before
+it moved to 270 to hold a host named by the longest name RFC 1035 allows: the generated Rust reads
+the target, so an image takes it however it is built, and a Zephyr image's Kconfig takes it under
+`WZ_LIMITS_NO_OS`. An image that states the limit keeps what it states.
