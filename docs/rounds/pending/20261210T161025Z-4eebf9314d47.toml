@@ -1,0 +1,20 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Repay the C0 and night reds that had no owner: the Windows DLL refusal texts name no core config key, lane_verdicts names jobs GitHub cut at 100 characters, A4 legs of the zenoh-c oracle declare their adjudicator, the retired crossimpl script carries its roots in the Rust port, and the store-reader and cache-class lints read what the tree now holds.
+'''
+changes = '''
+- fix(wz-verify): Take only the scripts of scripts/lib for store readers.
+- fix(wz-verify): Read a lane's script run under interpreter options.
+- docs(census): Name the face-links row of slice S7.
+- fix(scripts): Name the build-script variable each_feature reads.
+- fix(ci): Declare the caches the C1ef and C1cf jobs keep.
+- fix(wz-verify): Carry the demo and zenoh-c resolvers into the port.
+- fix(ci): Keep the each-feature job to the night run.
+- fix(test): Declare what the zenoh-c oracle legs prove.
+'''
+verification = '''
+- Agent: bx named tests per fix (3 session-core, 10 lint tests, lane_verdicts selftest 106/106 and --check 0 findings), clippy of session-core default and session-slot -D warnings rc 0, bx cargo check wz-verify rc 0; merged origin/main with no conflicts. A4, lanes_gate and dll_lanes are judged by hosted CI after landing.
+'''
+carry = '''
+- FOREIGN_ADJUDICATOR_LINKS 1104 to 1109 is counted from the diff, not measured; the A4 lane reads it. The remaining C0 legs (python_selftest_layer and others) go on in lane reds.
+'''
