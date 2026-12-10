@@ -5567,6 +5567,12 @@
 "wz-session-core:extshm::tests:::114ae5fa pubsub-put" = ""
 "wz-session-core:extshm::tests:::114ae5fa transport-shm" = ""
 
+# A put read while it is kept again, under the model checker's sampled schedules and stores
+# (`wz-host-sync`'s `model`, through this crate's `model`); `codec-push` builds the prepared puts.
+"wz-session-core:filter_verdicts::prepared::tests::a_put_read_while_it_is_kept_again:92c0b978" = "wz-session-core|hook|filter_verdicts::prepared::tests::a_put_read_while_it_is_kept_again|"
+"wz-session-core:filter_verdicts::prepared::tests::a_put_read_while_it_is_kept_again:92c0b978 codec-push" = ""
+"wz-session-core:filter_verdicts::prepared::tests::a_put_read_while_it_is_kept_again:92c0b978 model" = ""
+
 # A group endpoint's keys zenoh-pico's multicast link does not read left out
 # (`multicast-locator-keys`, a default of the crate), as the zenoh-pico preset builds the session
 # core: the crate's defaults without it, spelled out. The filter is the endpoint reader's own
@@ -6599,10 +6605,22 @@
 "wz-session-core:session_tables::tests::a_get_narrowed_to_one_node_takes_that_members_replies_and_final_alone:c5959e5b" = "wz-session-core|hook|session_tables::tests::a_get_narrowed_to_one_node_takes_that_members_replies_and_final_alone|"
 "wz-session-core:session_tables::tests::a_get_narrowed_to_one_node_takes_that_members_replies_and_final_alone:c5959e5b addressed-gets" = ""
 
+# A write filter's verdict read while its row's slot is taken again, under the model checker's
+# every schedule and its memory-order model (`model`); the build of the prepared puts' row.
+"wz-session-core:session_tables::tests::a_verdict_read_while_its_rows_slot:92c0b978" = "wz-session-core|hook|session_tables::tests::a_verdict_read_while_its_rows_slot|"
+"wz-session-core:session_tables::tests::a_verdict_read_while_its_rows_slot:92c0b978 codec-push" = ""
+"wz-session-core:session_tables::tests::a_verdict_read_while_its_rows_slot:92c0b978 model" = ""
+
 # The row an aggregate's subscribers stand on and the filter its publishers share
 # (`declaration-aggregation`), which no default build keeps.
 "wz-session-core:session_tables::tests::an_aggregate:ab253ff5" = "wz-session-core|hook|session_tables::tests::an_aggregate|"
 "wz-session-core:session_tables::tests::an_aggregate:ab253ff5 declaration-aggregation" = ""
+
+# Deliveries racing an undeclaration of their row, under the model checker's every schedule
+# (`model`); the build of the prepared puts' row.
+"wz-session-core:session_tables::tests::an_undeclaration_racing_deliveries:92c0b978" = "wz-session-core|hook|session_tables::tests::an_undeclaration_racing_deliveries|"
+"wz-session-core:session_tables::tests::an_undeclaration_racing_deliveries:92c0b978 codec-push" = ""
+"wz-session-core:session_tables::tests::an_undeclaration_racing_deliveries:92c0b978 model" = ""
 
 # The key ids every node of a deployment shares and the reader of a document's `zext/key-ids`
 # (`shared_key_ids`, a module built with `shared-key-ids` alone). Pure functions over a
