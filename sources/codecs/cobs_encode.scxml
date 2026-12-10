@@ -46,12 +46,12 @@
      Every `data[...]` read below is guarded by `q < n` / `k < q`.
 
      The return declares may-fail because the capacity failure is real
-     and no proof can remove it: `data` states no bound, and even under
-     the MFS the stuffed length is up to n + ceil(n / 254) + 1, a quotient that
-     SCE's append analysis (a zone of differences between lengths and
-     counters) cannot express. The failure reaches the caller as
-     capacity-exceeded; every read and every counter step is still
-     proven, so only the appends are checked.
+     and no proof removes it: `data` states no bound, and even under the
+     MFS the stuffed length reaches n + ceil(n / 254) + 1, a quotient that
+     SCE's append analysis (differences between lengths and counters)
+     cannot express. The failure reaches the caller as capacity-exceeded.
+     The counter steps stay proven; the appends and the reads of `data`
+     are checked where the analysis does not prove them.
 
      The group's length is counted (`run`) rather than taken as
      `q - p`: the two are equal, but `q >= p` is a relation between
