@@ -298,6 +298,12 @@ impl PlannedOpen {
                 feature: "transport-multilink",
             }));
         }
+        // A face's snapshot holds its links in place, as many as the build's bound: a count past
+        // it would have the session hold links no snapshot of the face shows.
+        #[cfg(feature = "transport-multilink")]
+        if plan.max_links > wz_session_core::face::FACE_LINKS {
+            return Err(PlanNotOpened::Refused(OpenRefusal::LinksPastBuild));
+        }
         #[cfg(feature = "transport-stats")]
         let stats = stats_of(&plan)?;
         // A session asked for an admin space it cannot answer would open without one, and the
@@ -1621,6 +1627,35 @@ mod tests {
         assert_eq!(
             max_links(r#"{ mode: "client", transport: { unicast: { max_links: 4 } } }"#),
             Some(4)
+        );
+    }
+
+    /// A document that states more links to one peer than a face of the build holds is refused by
+    /// the key, and one that states the bound opens with it (CONTROL). Turned red by a factory that
+    /// holds a count past `FACE_LINKS`, which a face's snapshot would then leave links out of.
+    #[cfg(feature = "transport-multilink")]
+    #[test]
+    fn a_document_past_the_links_a_face_holds_is_refused() {
+        let bound = wz_session_core::face::FACE_LINKS;
+        let made = |count: usize| {
+            PlannedOpen::of(
+                plan(
+                    &format!(r#"{{ mode: "client", transport: {{ unicast: {{ max_links: {count} }} }} }}"#),
+                    Some("client"),
+                    ROUTER,
+                )
+                .expect("a document the reader reads"),
+                choices(),
+            )
+            .map(|open| open.config.max_links.map(crate::SessionMaxLinks::get))
+        };
+        assert_eq!(
+            made(bound),
+            Ok(crate::SessionMaxLinks::new(bound).map(crate::SessionMaxLinks::get))
+        );
+        assert_eq!(
+            made(bound + 1),
+            Err(PlanNotOpened::Refused(OpenRefusal::LinksPastBuild))
         );
     }
 
