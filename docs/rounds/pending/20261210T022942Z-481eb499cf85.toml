@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+- The Zephyr images and the pico fuzz crate, workspaces outside crates/, compile on every push in Layer C2, not only at night.
+'''
+changes = '''
+- afef938c79 the Zephyr app reads Received and drops a cut datagram; admin-loopback copies through RunRef::each
+- 4f9ee89c31 pico_tls names the two link counters the stats record now has
+- 481eb499cf Layer C2 checks the Zephyr images and the pico fuzz crate
+'''
+verification = '''
+- Before the fix the three checks failed with E0308, E0277 and E0063; after it they pass, with clippy of zephyr-app and pico_tls clean.
+'''
+carry = '''
+- The Qzb and Qzk pinned stack and text values are red on the same night job (lane nr-build).
+'''
