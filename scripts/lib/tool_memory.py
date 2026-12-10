@@ -44,7 +44,8 @@ and it ends; a process still past `HARD_FACTOR` times the budget at a later read
 forked worker is read the same way against the same budget: the workers of one tool share it.
 The timer is not inherited by a fork and is set again in a forked child, so a program the tool
 runs (a fork, then an exec) is not read; it is stopped at exit, before the interpreter gives
-SIGPROF back its default action. A copy of a tool in a tree with no table (a selftest's scratch
+SIGPROF back its default action. `pool_size` is how many workers of a size a tool has room for.
+A copy of a tool in a tree with no table (a selftest's scratch
 tree) is not held. `room_mb` is what a tool may still take, for a pool to size
 itself by. A platform with no CPU-time timer or no /proc (Windows, macOS) reads the budget and
 does not hold it.
@@ -332,6 +333,15 @@ def room_mb() -> int:
         return 0
     held = _group_kb(int(_HELD["owner"]), True) // 1024  # type: ignore[arg-type]
     return max(0, budget.mem_mb - held)
+
+
+def pool_size(most: int, per_mb: int) -> int:
+    """How many workers of about `per_mb` each a held tool has room for beside what its group holds
+    now: at most `most`, at least 1; `most` where the tool is not held. A forked worker comes to
+    hold, as its own, each page of its parent it touches (a reference count is a write)."""
+    if not isinstance(_HELD.get("budget"), Budget):
+        return most
+    return max(1, min(most, room_mb() // max(per_mb, 1)))
 
 
 # -- measured ----------------------------------------------------------------------------------------
@@ -675,6 +685,20 @@ def selftest() -> int:
                    (loose.returncode, loose.stderr[-300:]))
         spawn_ok = subprocess.run([sys.executable, "-I", str(lib / "holds.py"), "8", "0.3"])
         expect("a held tool that ends within its budget ends 0", spawn_ok.returncode == 0, spawn_ok.returncode)
+
+        # Red if pool_size did not read the room: a held tool would start every worker it asked for.
+        try:
+            _HELD.clear()
+            free = pool_size(32, 64)
+            _HELD.update(budget=Budget("x.py", _status_kb(os.getpid())[1] // 1024 + 10 * 64, "local"),
+                         owner=os.getpid())
+            roomy = pool_size(32, 64)
+            tight = pool_size(32, 1 << 20)
+        finally:
+            _HELD.clear()
+        expect("a tool that is not held starts the workers it asks for", free == 32, free)
+        expect("a held tool starts the workers its room holds", 7 <= roomy <= 10, roomy)
+        expect("a held tool with no room for one starts one", tight == 1, tight)
 
         found = check(root)
         want = ("grows.py --selftest: ended 75, stopped by its own budget",
