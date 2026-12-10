@@ -1,8 +1,12 @@
 ---- MODULE AppTransportProofStepSendAnswered ----
 (***************************************************************************)
 (* IndInv is kept by SendAnswered.                                          *)
+(* Each SMT obligation is bounded by a deterministic z3 rlimit budget,     *)
+(* USE SMTT("r10") below (30,000,000), never by a wall-clock timeout.      *)
 (***************************************************************************)
 EXTENDS AppTransportProofBase
+
+USE SMTT("r10")
 
 THEOREM StepSendAnswered == ASSUME IndInv, NEW w \in Writers, SendAnswered(w) PROVE IndInv'
 <1> USE Assumptions DEF PartsIn, IndInv, IndRest
@@ -36,7 +40,7 @@ THEOREM StepSendAnswered == ASSUME IndInv, NEW w \in Writers, SendAnswered(w) PR
       /\ ~openOut[ll] /\ sending[ll] /\ tcalls[ll] = 1
   BY <1>0 DEF SendHeld, LinkInv, L1, L3, L4, L5, L8, Busy
 <1>1. TV1'
-  BY <1>0, <1>p, <1>q, <1>r, <1>s, <1>t, <1>u, <1>v DEF SendAnswered, TV1, TypeOK, TV1, TV2, TV3, TV4, TV5, TV6, TV7, TV8, TV9, TV10, TV11, TV12, TV13, TV14, TV15, TV16, TV17, TV18, TV19, TV20, TV21, TV22, TV23, TV24, TV25, TV26, TV27, TV28, TV29, TV30, TV31, TV32, TV33, TV34, TV35, TV36, TV37, Ticket, Answers, Machine, IdleTicket, OnLink, SawNewWritable, Done
+  BY DEF SendAnswered, TypeOK, TV1, Machine
 <1>2. TV2'
   BY <1>0, <1>p, <1>q, <1>r, <1>s, <1>t, <1>u, <1>v DEF SendAnswered, TV2, TypeOK
 <1>3. TV3'
@@ -164,7 +168,44 @@ THEOREM StepSendAnswered == ASSUME IndInv, NEW w \in Writers, SendAnswered(w) PR
   <2>12. L12(j)'
     BY <2>0 , <1>0, <1>p, <1>q, <1>r, <1>s, <1>t, <1>u, <1>v DEF SendAnswered, L12, LinkInv, L1, L2, L3, L4, L5, L6, L7, L8, L9, L10, L11, L12, L13, L14, L15, L16, L17, L18, L19, L20, L21, L22, L23, L24, L25, L26, L27, L28, L29, L30, L31, L32, L33, L34, L35, L36, L37, L38, L39, L40, L41, L42, L43, TypeOK, TV1, TV2, TV3, TV4, TV5, TV6, TV7, TV8, TV9, TV10, TV11, TV12, TV13, TV14, TV15, TV16, TV17, TV18, TV19, TV20, TV21, TV22, TV23, TV24, TV25, TV26, TV27, TV28, TV29, TV30, TV31, TV32, TV33, TV34, TV35, TV36, TV37, G1, G2, G3, G4, G5, G6, G7, G8, G9, G10, G11, G12, Busy, SendHeld, HostHolds, ProgramBusy, OnLink, IdleTicket, Ticket, Machine, Answers, Held, Done, MayCall, SawNewWritable, Named, Lends
   <2>13. L13(j)'
-    BY <2>0 , <1>0, <1>p, <1>q, <1>r, <1>s, <1>t, <1>u, <1>v DEF SendAnswered, L13, LinkInv, L1, L2, L3, L4, L5, L6, L7, L8, L9, L10, L11, L12, L13, L14, L15, L16, L17, L18, L19, L20, L21, L22, L23, L24, L25, L26, L27, L28, L29, L30, L31, L32, L33, L34, L35, L36, L37, L38, L39, L40, L41, L42, L43, TypeOK, TV1, TV2, TV3, TV4, TV5, TV6, TV7, TV8, TV9, TV10, TV11, TV12, TV13, TV14, TV15, TV16, TV17, TV18, TV19, TV20, TV21, TV22, TV23, TV24, TV25, TV26, TV27, TV28, TV29, TV30, TV31, TV32, TV33, TV34, TV35, TV36, TV37, G1, G2, G3, G4, G5, G6, G7, G8, G9, G10, G11, G12, Busy, SendHeld, HostHolds, ProgramBusy, OnLink, IdleTicket, Ticket, Machine, Answers, Held, Done, MayCall, SawNewWritable, Named, Lends
+    <3>0. L13(j) /\ L11(ll) /\ L33(ll)
+      BY <2>0, <1>0 DEF LinkInv
+    <3>1. taken' = taken
+      BY DEF SendAnswered
+    <3>2. CASE j # ll
+      <4>1. off'[j] = off[j] /\ m'[j] = m[j]
+        BY <3>2 DEF SendAnswered, TypeOK, TV1, TV20
+      <4>2. (\E v \in Writers : tk[v].ph = "heard" /\ tk[v].l = j)'
+              <=> (\E v \in Writers : tk[v].ph = "heard" /\ tk[v].l = j)
+        BY <1>q, <1>0 DEF IdleTicket
+      <4>. QED
+        BY <3>0, <3>1, <4>1, <4>2, <1>s, <3>2 DEF L13
+    <3>3. CASE j = ll
+      <4>1. taken[ll] = off[ll] + t.k
+        BY <3>0, <1>0 DEF L11
+      <4>2. t.ans # "took" => t.k = 0
+        BY <1>0 DEF G7
+      <4>3. ~freed[ll]
+        BY <3>0, <1>v DEF L33, Busy
+      <4>4. CASE t.ans = "took" /\ m[ll] \notin {"Closing", "Closed"}
+        <5>1. off'[ll] = off[ll] + t.k
+          BY <4>3, <4>4, <1>0 DEF SendAnswered, TypeOK, TV20
+        <5>. QED
+          BY <5>1, <4>1, <3>1, <3>3 DEF L13
+      <4>5. CASE t.ans = "took" /\ m[ll] \in {"Closing", "Closed"}
+        <5>1. m'[ll] = m[ll]
+          BY <4>5 DEF SendAnswered
+        <5>. QED
+          BY <5>1, <4>5, <3>3 DEF L13
+      <4>6. CASE t.ans # "took"
+        <5>1. off'[ll] = off[ll]
+          BY <4>6 DEF SendAnswered
+        <5>. QED
+          BY <5>1, <4>1, <4>2, <4>6, <3>1, <3>3 DEF L13, TypeOK, TV20
+      <4>. QED
+        BY <4>4, <4>5, <4>6
+    <3>. QED
+      BY <3>2, <3>3
   <2>14. L14(j)'
     BY <2>0 , <1>0, <1>p, <1>q, <1>r, <1>s, <1>t, <1>u, <1>v DEF SendAnswered, L14, LinkInv, L1, L2, L3, L4, L5, L6, L7, L8, L9, L10, L11, L12, L13, L14, L15, L16, L17, L18, L19, L20, L21, L22, L23, L24, L25, L26, L27, L28, L29, L30, L31, L32, L33, L34, L35, L36, L37, L38, L39, L40, L41, L42, L43, TypeOK, TV1, TV2, TV3, TV4, TV5, TV6, TV7, TV8, TV9, TV10, TV11, TV12, TV13, TV14, TV15, TV16, TV17, TV18, TV19, TV20, TV21, TV22, TV23, TV24, TV25, TV26, TV27, TV28, TV29, TV30, TV31, TV32, TV33, TV34, TV35, TV36, TV37, G1, G2, G3, G4, G5, G6, G7, G8, G9, G10, G11, G12, Busy, SendHeld, HostHolds, ProgramBusy, OnLink, IdleTicket, Ticket, Machine, Answers, Held, Done, MayCall, SawNewWritable, Named, Lends
   <2>15. L15(j)'
@@ -220,7 +261,16 @@ THEOREM StepSendAnswered == ASSUME IndInv, NEW w \in Writers, SendAnswered(w) PR
   <2>40. L40(j)'
     BY <2>0 DEF SendAnswered, L40, LinkInv, TypeOK, TV1, TV2, TV3, TV4, TV5, TV6, TV7, TV8, TV9, TV10, TV11, TV12, TV13, TV14, TV15, TV16, TV17, TV18, TV19, TV20, TV21, TV22, TV23, TV24, TV25, TV26, TV27, TV28, TV29, TV30, TV31, TV32, TV33, TV34, TV35, TV36, TV37, G1, G2, G3, G4, G5, G6, G7, G8, G9, G10, G11, G12, Busy, SendHeld, HostHolds, ProgramBusy, OnLink, IdleTicket, Ticket, Machine, Answers, Held, Done, MayCall, SawNewWritable, Named, Lends
   <2>41. L41(j)'
-    BY <2>0 DEF SendAnswered, L41, LinkInv, TypeOK, TV1, TV2, TV3, TV4, TV5, TV6, TV7, TV8, TV9, TV10, TV11, TV12, TV13, TV14, TV15, TV16, TV17, TV18, TV19, TV20, TV21, TV22, TV23, TV24, TV25, TV26, TV27, TV28, TV29, TV30, TV31, TV32, TV33, TV34, TV35, TV36, TV37, G1, G2, G3, G4, G5, G6, G7, G8, G9, G10, G11, G12, Busy, SendHeld, HostHolds, ProgramBusy, OnLink, IdleTicket, Ticket, Machine, Answers, Held, Done, MayCall, SawNewWritable, Named, Lends
+    <3>0. L41(j)
+      BY <2>0 DEF LinkInv
+    <3>1. \A v \in Writers : v # w /\ Lends(v, j) => j # ll
+      BY <1>0 DEF G10, Lends
+    <3>2. j # ll => off'[j] = off[j]
+      BY DEF SendAnswered, TypeOK, TV20
+    <3>3. wanted' = wanted
+      BY DEF SendAnswered
+    <3>. QED
+      BY <3>0, <3>1, <3>2, <3>3, <1>q DEF L41, Lends, IdleTicket
   <2>42. L42(j)'
     BY <2>0 DEF SendAnswered, L42, LinkInv, TypeOK, TV1, TV2, TV3, TV4, TV5, TV6, TV7, TV8, TV9, TV10, TV11, TV12, TV13, TV14, TV15, TV16, TV17, TV18, TV19, TV20, TV21, TV22, TV23, TV24, TV25, TV26, TV27, TV28, TV29, TV30, TV31, TV32, TV33, TV34, TV35, TV36, TV37, G1, G2, G3, G4, G5, G6, G7, G8, G9, G10, G11, G12, Busy, SendHeld, HostHolds, ProgramBusy, OnLink, IdleTicket, Ticket, Machine, Answers, Held, Done, MayCall, SawNewWritable, Named, Lends
   <2>43. L43(j)'

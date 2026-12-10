@@ -13,6 +13,8 @@
 (* a module of its own (AppTransportRefStep<Action>): the mapped value of  *)
 (* the link the action is on before and after, every other link's kept,  *)
 (* and both lifted to the four mapped functions.                           *)
+(* Each SMT obligation is bounded by a deterministic z3 rlimit budget,     *)
+(* USE SMTT("r10") below (30,000,000), never by a wall-clock timeout.      *)
 (***************************************************************************)
 EXTENDS AppTransportProof, AppTransportRefStepReserve, AppTransportRefStepWrite,
         AppTransportRefStepOpenCall, AppTransportRefStepOpenHeard, AppTransportRefStepSessionRead,
@@ -25,6 +27,8 @@ EXTENDS AppTransportProof, AppTransportRefStepReserve, AppTransportRefStepWrite,
         AppTransportRefStepHostCall, AppTransportRefStepAccept, AppTransportRefStepTakeAccept,
         AppTransportRefStepLend, AppTransportRefStepCoopBeginSend,
         AppTransportRefStepCoopSendAnswered, AppTransportRefStepGiveBack
+
+USE SMTT("r10")
 
 THEOREM InitRefInv == Init => RefInv
   BY DEF Init, RefInv, R1, R2, R3, R4, R5, R6, OnLink, SendHeld, IdleTicket

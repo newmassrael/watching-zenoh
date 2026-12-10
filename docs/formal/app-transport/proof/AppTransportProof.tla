@@ -6,6 +6,8 @@
 (* safety invariants. Each action's step is the THEOREM of a module of    *)
 (* its own (AppTransportProofStep<Action>), checked by a tlapm run of its  *)
 (* own; this module checks the rest and the case split of Next.            *)
+(* Each SMT obligation is bounded by a deterministic z3 rlimit budget,     *)
+(* USE SMTT("r10") below (30,000,000), never by a wall-clock timeout.      *)
 (***************************************************************************)
 EXTENDS AppTransportProofStepReserve, AppTransportProofStepWrite, AppTransportProofStepOpenCall,
         AppTransportProofStepOpenHeard, AppTransportProofStepSessionRead,
@@ -18,6 +20,8 @@ EXTENDS AppTransportProofStepReserve, AppTransportProofStepWrite, AppTransportPr
         AppTransportProofStepHostCall, AppTransportProofStepAccept, AppTransportProofStepTakeAccept,
         AppTransportProofStepLend, AppTransportProofStepCoopBeginSend,
         AppTransportProofStepCoopSendAnswered, AppTransportProofStepGiveBack
+
+USE SMTT("r10")
 
 THEOREM InitIndInv == Init => IndInv
 <1> SUFFICES ASSUME Init PROVE IndInv
