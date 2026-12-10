@@ -2095,7 +2095,7 @@ def keep_frames(case_id: str, digest: str, frames: Iterable[Frame]) -> list[str]
 # A file of the standard library, as the toolchain's own build or the rust-src component names it,
 # and one of a crate the standard library vendors.
 _STD_SOURCE = re.compile(r"(?:^/rustc/[0-9a-f]+|/lib/rustlib/src/rust)/library/(.+)$")
-_STD_VENDORED = re.compile(r"^/rust/deps/([A-Za-z0-9_.-]+?)-\d[^/]*/(.+)$")
+_STD_VENDORED = re.compile(r"^/cargo/registry/[0-9a-f]{16}/([A-Za-z0-9_.-]+?)-\d[^/]*/(.+)$")
 # A header of a C toolchain: the C library's (`/usr/include`, a sysroot's `usr/include`, a cross C
 # library's `<target triple>/include`) and the compiler's own (GCC's
 # `lib/gcc/<triple>/<version>/include`, clang's `lib/clang/<version>/include`), where libgcc's
@@ -6877,7 +6877,7 @@ def cmd_selftest() -> int:
            and std_owner("/rustc/2d8144b7/library/stdarch/crates/core_arch/src/x86/sse2.rs")
            == "core_arch::x86::sse2"
            and std_owner("/x/lib/rustlib/src/rust/library/core/src/option.rs") == "core::option"
-           and std_owner("/rust/deps/compiler_builtins-0.1.160/src/mem/mod.rs")
+           and std_owner("/cargo/registry/0123456789abcdef/compiler_builtins-0.1.160/src/mem/mod.rs")
            == "compiler_builtins::mem"
            and std_owner("/wz/crates/wz-x/src/lib.rs") is None)
     split = build_normalization.Prefixes("/h/w", "/h/w/art", "/h/c")
@@ -7043,7 +7043,7 @@ def cmd_selftest() -> int:
            "toolchain's header, and no file of a crate or of zenoh-pico",
            language_runtime_file(ptr_rs)
            and language_runtime_file("/x/lib/rustlib/src/rust/library/alloc/src/vec/mod.rs")
-           and language_runtime_file("/rust/deps/hashbrown-0.15.2/src/raw/mod.rs")
+           and language_runtime_file("/cargo/registry/0123456789abcdef/hashbrown-0.15.2/src/raw/mod.rs")
            and language_runtime_file(fortified)
            and language_runtime_file("/usr/lib/gcc/x86_64-linux-gnu/13/include/stddef.h")
            and language_runtime_file("/opt/a/lib/gcc/arm-none-eabi/13.2.1/include/stdint.h")
