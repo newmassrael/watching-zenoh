@@ -36,4 +36,9 @@ own builds and `upstream_off` for the zenoh-pico preset, as the peer's W switche
 message is longer than its buffer, as zenoh-pico does, and links none of the sieve's bodies; a build
 with it reads the message through as today. Both forms are tested, and the census and the
 capability-cost legs name both. The preset keeps parity with zenoh-pico; wz keeps the work above it.
-Owner: lane `mcuram`.
+Owner: lane `sizemisc`.
+
+The capability carries the code and the session policy of the same name turns it on
+(`docs/design/behaviour-capabilities-as-policies.md`): a build that carries it opens a session at
+off, as zenoh-pico's, and at on under zenoh's and zenoh-c's originals and the extended profile. A
+link no session told reads the message through.

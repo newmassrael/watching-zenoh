@@ -390,7 +390,7 @@ section = "4"
 status = "not-started"
 families = ["publish-tx", "links"]
 cases = ["*"]
-owner = "u-lane"
+owner = "sizemisc"
 estimate = [2000, 3000]
 after = ["ltx-S5"]
 
@@ -1082,7 +1082,19 @@ section = "4"
 status = "not-started"
 families = ["publish-tx", "links"]
 cases = ["*"]
-owner = "ltx"
+owner = "sizemisc"
+after = ["tokio-T9"]
+
+[[step]]
+id = "tokio-T9"
+title = "the tokio runtime's last consumers moved and its crate deleted"
+design = "docs/design/tokio-engine-exit.md"
+section = "3"
+status = "branch"
+branch = "tokioexit-1210"
+families = []
+cases = ["*"]
+owner = "tokioexit"
 
 [[step]]
 id = "drv-F1"
@@ -1560,10 +1572,11 @@ id = "img-S12"
 title = "build policy: opt-level \"s\" on cold crates, both sides measured at it"
 design = "docs/size/readings/whole-image-2026-12-02.md"
 section = "6"
-status = "not-started"
+status = "branch"
+branch = "sizemisc-1210"
 families = []
 cases = ["*"]
-owner = "mcuram"
+owner = "sizemisc"
 
 [[step]]
 id = "AX-1"
