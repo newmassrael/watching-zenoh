@@ -9970,10 +9970,11 @@ def cmd_selftest() -> int:
            "hands nothing to the core",
            check_manifest(decl, "c", nofwd, names_only | {"query"}) == []
            and not any("wz-capi-core" in x for xs in good.values() for x in xs))
-    # The Kconfig path reaches the very builds the size gate grades: a config that selects
-    # nothing derives the features of `pico-client` and of `capic-client`, and one that selects
-    # `peer` those of `pico-peer` and `capic-peer`. Were the two to part, the budget would grade
-    # a build nobody can ask for.
+    # The Kconfig path reaches the very builds the size gate grades: a config whose only
+    # capability is the pico ABI's tcp/ link derives the features of `pico-client`, one that
+    # selects nothing those of `capic-client`, whose zenoh-c opens tcp/ in every build, and one
+    # that adds `peer` those of `pico-peer` and `capic-peer`. Were the two to part, the budget
+    # would grade a build nobody can ask for.
     sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
     import capability_cost_gate as cost
 
@@ -9985,13 +9986,12 @@ def cmd_selftest() -> int:
     def graded_features(case_id: str) -> set[str]:
         return {f for f in graded[case_id].features.split(",") if f}
 
-    expect("an empty selection is the graded pico-client",
-           derived("pico", set()) == graded_features("pico-client"))
+    expect("the tcp/ link alone is the graded pico-client",
+           derived("pico", {"link-tcp"}) == graded_features("pico-client"))
     expect("an empty selection is the graded capic-client",
            derived("c", set()) == graded_features("capic-client"))
-    expect("peer is the graded pico-peer",
-           derived("pico", {"peer"}) >= graded_features("pico-peer") - {"peer"}
-           and "peer" in derived("pico", {"peer"}))
+    expect("the tcp/ link and peer are the graded pico-peer",
+           derived("pico", {"link-tcp", "peer"}) >= graded_features("pico-peer"))
     expect("peer is the graded capic-peer",
            derived("c", {"peer"}) >= {"peer", "scout", "link-udp"}
            and graded_features("capic-peer") == {"engine-tokio", "peer"})
