@@ -666,7 +666,7 @@ mod tests {
     #[test]
     fn host_lock_gate_holds_its_allowed_files_to_the_tree() {
         let corpus = Corpus::in_memory([
-            ("crates/wz-host-sync/src/std_lock.rs", ""),
+            ("crates/wz-host-sync/src/model.rs", ""),
             ("crates/wz-session-core/src/session_actions.rs", ""),
         ]);
         assert!(allowed_failures(&corpus).is_empty());

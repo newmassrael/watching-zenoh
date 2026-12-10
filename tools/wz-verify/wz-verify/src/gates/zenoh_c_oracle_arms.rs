@@ -480,8 +480,8 @@ mod tests {
         assert_eq!(
             lines,
             [
+                "  oracle-arms: target/zenoh-c -> unstable-shm (scripts/run-ci.sh)",
                 "  oracle-arms: target/zenoh-c-unstable -> unstable (scripts/run-ci.sh)",
-                "  oracle-arms: ~/.local -> unstable-shm (scripts/run-ci.sh)",
                 "  oracle-arms: 2 prefix(es), 2 of 4 arm(s) covered (unstable, unstable-shm)",
             ]
         );
