@@ -61,8 +61,10 @@ listed, and one red after a job whose artifacts it reads did not pass (`unjudged
 `--record` reads a run's plan (its `lane-plan` artifact) and its jobs. A unit that ran and judged
 enters the manifest under its K, keyed by the image its job ran on, with its verdict: a pass, which a
 plan reuses, or a red (failed, timed out), which no plan reuses and which says what the key was
-judged; a unit of a job that ran which judged nothing (cancelled, skipped) loses the entry at its K;
-a unit drawn for the audit that failed under a K held as a pass is an audit red: the K is distrusted
+judged; a unit of a job that ran which judged nothing (cancelled, skipped) loses a pass held at its
+K and keeps a red; a pass at a K that holds a red does not replace it but marks it `flaky`, which no
+plan reuses: a pass after a red at the same inputs is a flake, never a pass (`enter_verdict`,
+docs/design/red-lifecycle.md 8); a unit drawn for the audit that failed under a K held as a pass is an audit red: the K is distrusted
 for good and the record exits 1 naming the unit and both runs. Each entry names the job instance and
 the run and commit that judged it; `scripts/lib/commit_verdict.py` reads a commit's verdicts from
 its runs. `--record --pending` records every finished run of the last `RECORD_DAYS` the manifest has
@@ -420,6 +422,9 @@ def decide(found: list[Unit], key_of: KeyOf, manifest: Manifest, audit_day: str 
         if held is None:
             out.append(Planned(unit, digest, key, None, False,
                                "distrusted by an audit" if key in manifest.distrusted
+                               else f"flaky at this key: run {red.get('run')} failed and run "
+                                    f"{red['flaky'].get('run')} passed, and a pass after a red is no pass"
+                               if red and red.get("flaky")
                                else f"red at this key in run {red.get('run')}, and a red is judged again" if red
                                else "no pass at this key"))
         elif audit_day is not None and audited(key, audit_day):
@@ -515,6 +520,32 @@ def _stamp_time(text: object) -> dt.datetime:
     return dt.datetime.fromisoformat(str(text).replace("Z", "+00:00"))
 
 
+def enter_verdict(entries: dict[str, dict], key: str, fresh: dict | None) -> dict | None:
+    """Writes one unit's verdict at `key` into `entries` and returns the entry it held before.
+    `fresh` is the new entry ({verdict, run, attempt, commit, at, used, ...}), or None when the
+    unit judged nothing or its pass cannot be kept (its image unread). A red is the one verdict that
+    must be seen to go (docs/design/red-lifecycle.md 8):
+
+    - nothing judged drops a pass held at the key (it was not seen again) and keeps a red;
+    - a pass at a key that holds a red does not replace it: the red stays, marked `flaky` with the
+      run, attempt and commit that passed, and no plan reuses it;
+    - a red replaces what the key held and keeps the key's `flaky` mark."""
+    held = entries.get(key)
+    red = held is not None and held.get("verdict", PASS) == FAIL
+    if fresh is None:
+        if not red:
+            entries.pop(key, None)
+        return held
+    if red and fresh.get("verdict") == PASS:
+        flaky = held.get("flaky") or {k: fresh.get(k) for k in ("run", "attempt", "commit", "at")}
+        entries[key] = {**held, "flaky": flaky, "used": fresh.get("used") or held.get("used")}
+        return held
+    if red and held.get("flaky") and fresh.get("verdict") == FAIL:
+        fresh = {**fresh, "flaky": held["flaky"]}
+    entries[key] = fresh
+    return held
+
+
 def record(manifest: Manifest, plan: dict, steps: dict[tuple[str, str], str | None], jobs: dict[str, str | None],
            run: str, attempt: int, now: dt.datetime, rekey: Callable[[dict], tuple[str, dict] | None],
            seen: dict[str, tuple[str, str]] | None = None) -> tuple[Manifest, list[str]]:
@@ -549,11 +580,12 @@ def record(manifest: Manifest, plan: dict, steps: dict[tuple[str, str], str | No
         verdict = PASS if got == "success" else FAIL if got in ("failure", "timed_out") else None
         if verdict == PASS and not keyed:
             continue
-        held = entries.pop(key, None)
+        fresh = None
         if verdict is not None and keyed:
-            entries[key] = {"unit": u["id"], "lane": u.get("lane"), "job": u.get("job_name"), "verdict": verdict,
-                            "run": run, "attempt": attempt, "commit": commit, "at": stamp, "used": stamp,
-                            "digest": u["digest"], "image": keyed[1]}
+            fresh = {"unit": u["id"], "lane": u.get("lane"), "job": u.get("job_name"), "verdict": verdict,
+                     "run": run, "attempt": attempt, "commit": commit, "at": stamp, "used": stamp,
+                     "digest": u["digest"], "image": keyed[1]}
+        held = enter_verdict(entries, key, fresh)
         if verdict == PASS:
             continue
         held = held if held is not None and held.get("verdict", PASS) == PASS else None
@@ -2304,6 +2336,32 @@ def selftest() -> int:
           and after.pass_of(keys["a/X"]) is None and after.entries[keys["a/X"]]["verdict"] == FAIL, reds)
     again, reds2 = record(after, apd, {("Job A", "Layer X"): "failure"}, {"Job A": "failure"}, "11", 1, now, same)
     check("a red after a red is no audit red: only a pass held at the key is contradicted", not reds2, reds2)
+    # A pass after a red at one key is a flake, never a pass a plan reuses (red-lifecycle.md 8).
+    win = keys["w/windows-latest/windows"]
+    rpd = plan_doc(red_plan, "x.yml", "12", "d" * 40, {}, uses, night, [], {})
+    win_job = {"w (windows-latest, windows)": "success"}
+    retried, _ = record(new, rpd, {}, win_job, "12", 1, now, same)
+    # Red if the pass replaces the red, so the next plan reuses it.
+    check("a pass at a key that held a red keeps the red, marks it flaky, and no plan reuses it",
+          retried.pass_of(win) is None and retried.entries[win]["verdict"] == FAIL
+          and retried.entries[win]["run"] == "9"
+          and retried.entries[win].get("flaky", {}).get("run") == "12"
+          and "flaky at this key" in next(p for p in decide(found, key_of, retried, None)
+                                          if p.unit.id == "w/windows-latest/windows").why, retried.entries.get(win))
+    attempt2, _ = record(new, plan_doc(red_plan, "x.yml", "9", "c" * 40, {}, uses, night, [], {}), {}, win_job,
+                         "9", 2, now, same)
+    check("a second attempt of the run that failed, passing, is a flake too",
+          attempt2.pass_of(win) is None and attempt2.entries[win].get("flaky", {}).get("attempt") == 2,
+          attempt2.entries.get(win))
+    refailed, _ = record(retried, rpd, {}, {"w (windows-latest, windows)": "failure"}, "13", 1, now, same)
+    check("a red after a flake keeps the key flaky",
+          refailed.entries[win]["verdict"] == FAIL and refailed.entries[win]["run"] == "13"
+          and refailed.entries[win].get("flaky", {}).get("run") == "12", refailed.entries.get(win))
+    cut, _ = record(new, rpd, {}, {"w (windows-latest, windows)": "cancelled"}, "14", 1, now, same)
+    # Red if a cancelled run forgets the red, so the pass after it reads as a first pass.
+    check("a unit cancelled at a key that held a red keeps the red",
+          cut.entries.get(win, {}).get("verdict") == FAIL and cut.entries[win]["run"] == "9", cut.entries.get(win))
+    check("the manifest reads back a flaky entry", Manifest.read(retried.text()) == retried)
     finished = [{"id": 5, "status": "completed", "head_branch": "main", "event": "push", "run_attempt": 1,
                  "updated_at": "2026-12-09T03:00:00Z", "head_repository": {"full_name": "o/r"}},
                 {"id": 4, "status": "completed", "head_branch": "main", "event": "workflow_dispatch",
