@@ -7,6 +7,7 @@ to the run that saw it go, read from the hosted runs, the rows of `deploy/red-la
 
     red_life.py [--repo OWNER/NAME] [--days N] [--json]
     red_life.py --sheriff [--apply] [--repo OWNER/NAME] [--days N]
+    red_life.py --confirm [--apply] [--repo OWNER/NAME] [--days N]
     red_life.py --own UNIT --owner NAME
     red_life.py --selftest
 
@@ -51,6 +52,15 @@ unit `deploy/quarantine.json` holds gets no row. With `--apply` it writes the fi
 prints what it would write. When the runs cannot be read, it changes no row and writes the reason
 in the file's `sheriff` note (`red_lanes.with_sheriff`), and it exits 0: a reading that failed is
 no verdict and holds no landing.
+
+## The confirmation run (red-lifecycle.md 9)
+
+`--confirm` asks for the run that judges a `claimed` unit when only a night does: for each night
+title owing such a unit, one ask (`night_dispatch.ask`) at the newest landing that claims one
+(`confirmation`). A unit a push run or a change run judges is asked nothing; a night asked within
+`night_dispatch.PERIOD_H` hours, or in flight, at the landing or later is not asked again. It reads
+only the runs since the oldest repay that landed. Without `--apply` it says what it would ask.
+`night-dispatch.yml` runs it after each dispatch.
 
 ## Exit codes
 
@@ -322,6 +332,74 @@ def owned(text: str | None, unit: str, owner: str) -> str:
     return red_lanes.closed(text, {**row, "owner": owner})
 
 
+# -- the confirmation run (red-lifecycle.md 9) ------------------------------------------------------
+
+
+def kinds_by_unit(owed: Iterable) -> dict[str, tuple[str, ...]]:
+    """The kinds of run that owe each unit (`commit_verdict.Owed` rows): a lane by its lane steps, a
+    job unit (`job:<job id>`) by its job."""
+    out: dict[str, list[str]] = {}
+    for o in owed:
+        unit = o.lane if o.lane else f"{red_lanes.JOB}:{o.job_id}"
+        out.setdefault(unit, [])
+        out[unit] += [k for k in o.kinds if k not in out[unit]]
+    return {unit: tuple(kinds) for unit, kinds in out.items()}
+
+
+def owing(unit: str, kinds: dict[str, tuple[str, ...]]) -> tuple[str, ...]:
+    """The kinds of run that owe a row's unit: a part's and a test case's are their lane's."""
+    if unit in kinds:
+        return kinds[unit]
+    head = unit.split(red_lanes.test_legs.SEP, 1)[0]
+    return kinds.get(head, kinds.get(red_lanes.lane_of(unit), ()))
+
+
+class Confirm(NamedTuple):
+    #: the landing to ask the runs of, or None when nothing is asked
+    sha: str | None
+    #: the runs asked for, in the table's order
+    titles: list[str]
+    #: why each claimed unit is or is not asked for
+    lines: list[str]
+
+
+def confirmation(claimed: list[tuple[str, str]], kinds: dict[str, tuple[str, ...]], nights: list[str],
+                 changes: set[str], push: str, order: list[str], covered: list[tuple[str, str]]) -> Confirm:
+    """What to ask so the next run that can judge each claimed unit runs it at its repay
+    (red-lifecycle.md 9): `claimed` the units and the landings that claim them, `kinds` the kinds
+    of run owing each unit, `nights` the titles a commit can be asked for in the table's order (no
+    change run: the dispatcher owes one at the head on its own), `covered` the (title, commit) of
+    each run asked or in flight. A unit a push run or a change run judges is asked nothing; a unit
+    only nights judge asks its first night, unless one is asked or in flight at the landing or
+    later. One ask names every title, at the newest landing that wants one: it holds every earlier
+    landing of main's first parents."""
+    pos = {c: i for i, c in enumerate(order)}
+    lines: list[str] = []
+    wanted: dict[str, int] = {}
+    for unit, landing in claimed:
+        by = owing(unit, kinds)
+        at = pos.get(landing, -1)
+        if not by:
+            lines.append(f"{unit}: no run owes it, so no run can confirm its repay")
+        elif push in by:
+            lines.append(f"{unit}: the next push run judges it")
+        elif any(k in changes for k in by):
+            lines.append(f"{unit}: the change run the dispatcher owes the head judges it")
+        else:
+            title = next((t for t in nights if t in by), None)
+            if title is None:
+                lines.append(f"{unit}: only runs a commit cannot be asked for owe it ({', '.join(by)})")
+            elif any(t == title and pos.get(s, -1) >= at for t, s in covered):
+                lines.append(f"{unit}: '{title}' is asked or in flight at its repay or later")
+            else:
+                wanted[title] = max(wanted.get(title, -1), at)
+                lines.append(f"{unit}: asks '{title}', the first run that can be asked for that judges it")
+    if not wanted:
+        return Confirm(None, [], lines)
+    newest = max(wanted.values())
+    return Confirm(order[newest], [t for t in nights if t in wanted], lines)
+
+
 # -- reading ---------------------------------------------------------------------------------------
 
 
@@ -571,6 +649,78 @@ def sheriffed(text: str | None, read: Callable[[], Sheriffed], today: dt.date) -
     return got, said
 
 
+def covered_runs(repo: str, since_h: int) -> list[tuple[str, str]]:
+    """(title, commit) of each ask made in the last `since_h` hours, whatever became of it, and of
+    each asked run or night in flight: an ask answered by a run that judged nothing is asked again
+    only after that."""
+    import night_dispatch as nd
+
+    now = dt.datetime.now(dt.timezone.utc)
+    out: list[tuple[str, str]] = []
+    for a in nd.asks_of(nd.read_dispatched(repo, nd.DISPATCHER, nd.ASKS_READ)):
+        if (now - nd._when(a.created_at)).total_seconds() <= since_h * 3600:
+            out += [(title, a.sha) for title in a.titles]
+    for workflow in sorted({night.workflow for night in nd.ASKABLE}):
+        for run in nd.read_dispatched(repo, workflow):
+            if run.get("status") not in nd.IN_FLIGHT:
+                continue
+            title = str(run.get("display_title") or "")
+            asked = re.fullmatch(r"(.+) @ ([0-9a-f]{40})", title)
+            if asked:
+                out.append((asked.group(1), asked.group(2)))
+            else:
+                out += [(night.title, str(run.get("head_sha") or "")) for night in nd.ASKABLE
+                        if night.workflow == workflow and nd.is_night(run, night)]
+    return out
+
+
+def cmd_confirm(root: Path, repo: str, days: int, apply: bool, today: dt.date) -> int:
+    import commit_verdict
+    import lane_verdicts
+    import night_dispatch as nd
+
+    path = root / red_lanes.RED_LANES
+    rows, problems = red_lanes.load(path.read_text(encoding="utf-8") if path.is_file() else None)
+    if problems:
+        print(f"red-confirm: {'; '.join(problems)}", file=sys.stderr)
+        return EXIT_USAGE
+    try:
+        order = first_parents(root, "HEAD", today - dt.timedelta(days=days))
+        claims = claims_of(root, order)
+        pos = {c: i for i, c in enumerate(order)}
+        landings = [c for row in rows for c in claims.get(str(row.get("lane")), []) if c in pos]
+        if not landings:
+            print("red-confirm: no repay of a red has landed")
+            return EXIT_OK
+        # Whether a run judged a unit at its repay or later is read from the runs since the oldest
+        # repay alone: an hourly reading of every run of the window would spend the token's quota.
+        oldest = min(landings, key=lambda c: pos[c])
+        since = dt.date.fromisoformat(git(root, "show", "-s", "--format=%cs", oldest).strip())
+        seen, _unread = read_runs(root, repo, since, order)
+        claimed = [(str(row.get("lane")), got.claim) for row in rows
+                   if (got := life(row, order, seen.get(str(row.get("lane")), []),
+                                   claims.get(str(row.get("lane")), []))).state == CLAIMED]
+        if not claimed:
+            print("red-confirm: a run has judged each repay that landed")
+            return EXIT_OK
+        dispatched = commit_verdict.kinds_of((root / commit_verdict.NIGHTS).read_text(encoding="utf-8"))
+        owed = []
+        for wf in lane_verdicts.WORKFLOWS:
+            doc = commit_verdict.workflow_doc((root / commit_verdict.WORKFLOW_DIR / wf).read_text(encoding="utf-8"))
+            owed += commit_verdict.owed(wf, doc, commit_verdict.contexts_of(wf, doc, dispatched))
+        got = confirmation(claimed, kinds_by_unit(owed), [n.title for n in nd.CANDIDATE],
+                           {n.title for n in nd.CHANGES}, commit_verdict.PUSH, order,
+                           covered_runs(repo, nd.PERIOD_H))
+    except (Unread, ValueError, OSError, subprocess.CalledProcessError) as err:
+        print(f"red-confirm: the runs could not be read: {err}", file=sys.stderr)
+        return EXIT_UNREAD
+    for line in got.lines:
+        print(f"red-confirm: {line}")
+    if got.sha is None:
+        return EXIT_OK
+    return nd.ask(repo, got.sha, got.titles, apply)
+
+
 def cmd_own(root: Path, unit: str, owner: str) -> int:
     path = root / red_lanes.RED_LANES
     try:
@@ -752,6 +902,40 @@ def selftest() -> int:
                [units for _, units in history] == [["Z8"], []], history)
 
 
+    night_kinds = {"N1": ("Nightly",), "N2": ("CI night", "Nightly"), "P1": ("push", "Nightly"),
+                   "H1": ("CI change", "Nightly"), "job:w": ("Platform night",)}
+    tables = (["CI", "Nightly", "CI night", "Platform night"], {"CI change"}, "push")
+
+    def asked(claimed, covered=()):
+        return confirmation(claimed, night_kinds, *tables, order, list(covered))
+
+    # Red when a unit only a night judges is not asked for, or one a push or change run judges is.
+    one = asked([("N1", c[3])])
+    expect("a repay of a unit only a night judges asks that night at its landing",
+           one.sha == c[3] and one.titles == ["Nightly"], one)
+    expect("a repay of a unit a push run or a change run judges asks nothing",
+           asked([("P1", c[3]), ("H1", c[3])]).sha is None, asked([("P1", c[3]), ("H1", c[3])]))
+    both = asked([("N2", c[2]), ("job:w", c[5]), ("N1", c[4])])
+    # Red when two claims ask twice, or the ask is at an older landing than one it must hold.
+    expect("claims of several nights are one ask at the newest landing, a night each, in the table's order",
+           both.sha == c[5] and both.titles == ["Nightly", "Platform night"], both)
+    expect("a night asked or in flight at the landing or later is not asked again; one at an older "
+           "commit is", asked([("N1", c[3])], [("Nightly", c[4])]).sha is None
+           and asked([("N1", c[3])], [("Nightly", c[2])]).titles == ["Nightly"]
+           and asked([("N1", c[3])], [("CI night", c[6])]).titles == ["Nightly"])
+    expect("a unit no run owes is said, and asks nothing",
+           asked([("Q9", c[3])]).sha is None and "no run owes it" in asked([("Q9", c[3])]).lines[0])
+    expect("a part's and a test case's kinds are their lane's",
+           owing("N1:shard-0-of-2", night_kinds) == ("Nightly",)
+           and owing("N1 :: p|src/lib.rs|t", night_kinds) == ("Nightly",))
+    import commit_verdict as cv_owed
+
+    expect("a lane is owed by every lane step's kinds, a job unit by its job's",
+           kinds_by_unit([cv_owed.Owed("ci.yml", "test", "test", "Layer N1", "N1", ("push",)),
+                          cv_owed.Owed("nightly.yml", "n", "n", "Layer N1", "N1", ("Nightly",)),
+                          cv_owed.Owed("platform.yml", "w", "w", "", "", ("Platform night",))])
+           == {"N1": ("push", "Nightly"), "job:w": ("Platform night",)})
+
     def refused() -> Sheriffed:
         raise Unread("gh: HTTP 401")
 
@@ -776,6 +960,7 @@ def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="red_life.py", description=__doc__.splitlines()[0])
     parser.add_argument("--selftest", action="store_true")
     parser.add_argument("--sheriff", action="store_true")
+    parser.add_argument("--confirm", action="store_true")
     parser.add_argument("--apply", action="store_true")
     parser.add_argument("--own")
     parser.add_argument("--owner")
@@ -796,8 +981,8 @@ def main(argv: list[str]) -> int:
         return cmd_own(ROOT, args.own, args.owner)
     if args.sheriff:
         return cmd_sheriff(ROOT, args.repo, args.days, args.apply, today)
-    if args.apply:
-        print("red-life: --apply goes with --sheriff", file=sys.stderr)
+    if args.apply and not args.confirm:
+        print("red-life: --apply goes with --sheriff or --confirm", file=sys.stderr)
         return EXIT_USAGE
     try:
         import commit_verdict
@@ -806,6 +991,8 @@ def main(argv: list[str]) -> int:
     except Exception as err:  # noqa: BLE001 -- commit_verdict.Refusal: named on stderr
         print(f"red-life: {err}", file=sys.stderr)
         return EXIT_USAGE
+    if args.confirm:
+        return cmd_confirm(ROOT, repo, args.days, args.apply, today)
     return cmd_read(ROOT, repo, args.days, args.json, today)
 
 

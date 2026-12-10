@@ -222,8 +222,12 @@ A repaired red must be judged by the next run that can judge it, and that run mu
   --apply` asks for it: for each night title that owes a `claimed` unit, one ask
   (`night_dispatch.ask`) of that night at the newest landing that claims one. That commit contains
   every earlier claim, so one run confirms them all. An ask pending for the same title and commit,
-  or a night already in flight past the landing, is not asked again. `night-dispatch.yml` runs it
-  after each dispatch, so a landing that claims a nightly unit is asked for within the hour.
+  or a night already in flight past the landing, is not asked again. An ask made within
+  `night_dispatch.PERIOD_H` hours counts as asked whatever became of it, so a run that answered
+  and judged nothing is asked again a day later, not every hour. `night-dispatch.yml` runs it in
+  its job `confirm` beside each dispatch, so a landing that claims a nightly unit is asked for
+  within the hour. It reads the runs since the oldest repay alone, which keeps an hourly reading
+  inside the token's quota.
 
 ## 10. Per test case
 
