@@ -303,3 +303,83 @@ fn a_retraction_is_named_and_a_final_is_the_links_alone() {
     #[cfg(feature = "group")]
     assert!(!Sent::Final(0).tells_groups());
 }
+
+/// A retraction names the declaration it ends: the entity of the same kind and id, the key
+/// expression of the same mapping id, and the Interest of the same id, a write filter's whole or
+/// of the groups alone; never another of those, nor a retraction. The CONTROL is a subscriber's
+/// retraction naming its declaration. Turned red by `retracts` matching an id across kinds or
+/// tables, or by a filter whose ask of the groups alone is not named by its end.
+#[test]
+fn a_retraction_names_the_declaration_it_ends() {
+    let key = NamedKey::literal("demo/r").expect("a key");
+    let entity = |id| Sent::Entity {
+        kind: DeclaredKind::Subscriber,
+        id,
+        key,
+        complete: false,
+        #[cfg(feature = "group")]
+        origin: Locality::Remote,
+    };
+    let gone = |id| Sent::EntityGone {
+        kind: DeclaredKind::Subscriber,
+        id,
+        names: None,
+        #[cfg(feature = "group")]
+        groups: None,
+        #[cfg(feature = "interest-answer")]
+        key: None,
+    };
+    let ends = |id| Sent::InterestEnds {
+        id,
+        #[cfg(feature = "group")]
+        links: true,
+        #[cfg(feature = "group")]
+        groups: None,
+    };
+    assert!(gone(5).retracts(&entity(5)), "CONTROL");
+    assert!(!gone(6).retracts(&entity(5)), "another entity");
+    assert!(
+        !gone(5).retracts(&gone(5)),
+        "a retraction ends no retraction"
+    );
+    assert!(Sent::KeyexprGone(5).retracts(&Sent::Keyexpr(5, "demo")));
+    assert!(!Sent::KeyexprGone(5).retracts(&Sent::Keyexpr(4, "demo")));
+    assert!(
+        !Sent::KeyexprGone(5).retracts(&entity(5)),
+        "a mapping id names no entity"
+    );
+    assert!(
+        !ends(5).retracts(&entity(5)),
+        "an entity's id names no Interest"
+    );
+    let interest = Interest {
+        id: 9,
+        kind: InterestKind::Subscribers,
+        key: "demo/f",
+        mapping_id: 0,
+        aggregate: false,
+        suffix: None,
+    };
+    #[cfg(not(feature = "group"))]
+    let asked = Sent::Interest(interest);
+    #[cfg(feature = "group")]
+    let asked = Sent::Filter {
+        links: Some(interest),
+        groups: None,
+    };
+    assert!(ends(9).retracts(&asked));
+    assert!(!ends(8).retracts(&asked), "another Interest");
+    #[cfg(feature = "group")]
+    assert!(
+        ends(7).retracts(&Sent::Filter {
+            links: None,
+            groups: Some(FilterAsk {
+                id: 7,
+                plane: Plane::Subscribers,
+                keyexpr: "demo/g",
+                names: (0, None),
+            }),
+        }),
+        "a filter that asks the groups alone ends by that ask's id"
+    );
+}

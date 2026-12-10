@@ -1093,6 +1093,8 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-control/src/change/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-session-control/src/lib.rs` | S7 | |
 | `crates/wz-session-control/src/message.rs` | S7 | |
+| `crates/wz-session-control/src/owed.rs` | S7 | |
+| `crates/wz-session-control/src/owed/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-session-core/src/accept_cookie.rs` | S1 | |
 | `crates/wz-session-core/src/accept_state.rs` | S1 | |
 | `crates/wz-session-core/src/action_trace.rs` | S3 | |
@@ -1432,6 +1434,8 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/session_state.rs` | S2 | |
 | `crates/wz-session-core/src/session_tables.rs` | S2 | |
 | `crates/wz-session-core/src/session_tables/tests.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-session-core/src/session_tables/told.rs` | S7 | |
+| `crates/wz-session-core/src/session_tables/told/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-session-core/src/session_timeouts.rs` | S1 | |
 | `crates/wz-session-core/src/session_timers.rs` | S1 | |
 | `crates/wz-session-core/src/session_zid.rs` | S10 | |

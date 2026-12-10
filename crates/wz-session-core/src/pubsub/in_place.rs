@@ -1896,6 +1896,7 @@ mod tests {
         type LivelinessPresence = crate::session_tables::Present;
         type FilterPresence = crate::session_tables::Present;
         type GetPresence = crate::session_tables::Present;
+        type Told<K> = crate::session_tables::told::Untold<K>;
         type GetLegs = crate::get_legs::OwedLegs<1, 2>;
         type Published<Row> = crate::session_tables::Unpublished;
     }

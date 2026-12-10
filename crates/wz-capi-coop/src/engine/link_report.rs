@@ -3,10 +3,11 @@
 
 //! A get's report of its sends, link by link (`link-report`), as the issue fills it. Each face the
 //! walk asks is noted as its leg is decided, by its link's slot and its peer's identity, read under
-//! the decision's hold. Where the build writes its sends after that hold, from a plan, the write
-//! knows a face by its place alone, so each entry is kept by the face's place and settled once the
-//! write came to it (`GetSend::told`), from the columns the issue reads after the write. A group is
-//! noted once its leg was written or not, by its slot alone: no one node answers for a group.
+//! the decision's hold. Where the build writes its sends after that hold, from a plan or under the
+//! send lock, the write knows a face by its place alone, so each entry is kept by the face's place
+//! and settled once the write came to it (`GetSend::told`), from the columns the issue reads after
+//! the write. A group is noted once its leg was written or not, by its slot alone: no one node
+//! answers for a group.
 
 pub(super) use wz_session_core::link_report::LinkOutcome;
 use wz_session_core::link_report::LinkReport;
@@ -15,14 +16,14 @@ use wz_session_core::send_wire_error::SendWireError;
 use wz_session_core::session_zid::SessionZid;
 
 /// The index of no entry: a place not noted, or noted past the report's room.
-#[cfg(wz_plans)]
+#[cfg(any(wz_plans, wz_send_lock))]
 const UNNOTED: u16 = u16::MAX;
 
-/// The caller's report of one get, and, where a plan's write settles them, the entry each face's
-/// place was noted under.
+/// The caller's report of one get, and, where a write after the hold settles them, the entry each
+/// face's place was noted under.
 pub(super) struct ReportedLegs<'r> {
     report: &'r dyn LinkReport,
-    #[cfg(wz_plans)]
+    #[cfg(any(wz_plans, wz_send_lock))]
     entries: [u16; super::registry::LEG_FACES],
 }
 
@@ -30,7 +31,7 @@ impl<'r> ReportedLegs<'r> {
     pub(super) fn new(report: &'r dyn LinkReport) -> Self {
         Self {
             report,
-            #[cfg(wz_plans)]
+            #[cfg(any(wz_plans, wz_send_lock))]
             entries: [UNNOTED; super::registry::LEG_FACES],
         }
     }
@@ -45,13 +46,13 @@ impl<'r> ReportedLegs<'r> {
         outcome: LinkOutcome,
     ) {
         let entry = self.report.note(slot_of(link), node, outcome);
-        #[cfg(wz_plans)]
+        #[cfg(any(wz_plans, wz_send_lock))]
         if let Some(kept) = self.entries.get_mut(at) {
             *kept = entry
                 .and_then(|entry| u16::try_from(entry).ok())
                 .unwrap_or(UNNOTED);
         }
-        #[cfg(not(wz_plans))]
+        #[cfg(not(any(wz_plans, wz_send_lock)))]
         let _ = (at, entry);
     }
 
@@ -63,7 +64,7 @@ impl<'r> ReportedLegs<'r> {
 
     /// The send of the face at place `at` came to `outcome` at the plan's write. A place never
     /// noted, or noted past the report's room, settles nothing.
-    #[cfg(wz_plans)]
+    #[cfg(any(wz_plans, wz_send_lock))]
     pub(super) fn settle(&self, at: usize, outcome: LinkOutcome) {
         if let Some(&entry) = self.entries.get(at).filter(|entry| **entry != UNNOTED) {
             self.report.settle(usize::from(entry), outcome);
@@ -180,7 +181,7 @@ mod tests {
     /// were noted in, and a place noted past the report's room settles nothing. Turned red by an
     /// entry kept by the order of the notes rather than by the place, or by a place noted past the
     /// room settling the entry another note took.
-    #[cfg(wz_plans)]
+    #[cfg(any(wz_plans, wz_send_lock))]
     #[test]
     fn the_write_settles_the_entry_its_face_was_noted_under() {
         // A build that writes plans holds two places at least: the dial role's and another.

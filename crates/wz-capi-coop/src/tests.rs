@@ -482,6 +482,9 @@ struct Seen {
     /// The id of each subscriber the router was told went, in the order the retractions arrived
     /// (the direct read's tests read it).
     undeclared_subscribers: Vec<u64>,
+    /// Each subscriber's declaration (`true`) and retraction (`false`) the router was told, by
+    /// id, in the one order they arrived in.
+    subscriber_changes: Vec<(bool, u64)>,
     /// The id of each key expression the router was declared, in the order the declarations
     /// arrived.
     keyexprs: Vec<u64>,
@@ -1052,6 +1055,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                                 subscriber,
                             ) => {
                                 seen.subscribers.push(subscriber.id);
+                                seen.subscriber_changes.push((true, subscriber.id));
                                 seen.declared_kinds.push("subscriber");
                                 #[cfg(any(feature = "routing-namespace", feature = "open-plan"))]
                                 if let (0, Some(whole), _) =
@@ -1083,6 +1087,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                                 gone,
                             ) => {
                                 seen.undeclared_subscribers.push(gone.id);
+                                seen.subscriber_changes.push((false, gone.id));
                             }
                             #[cfg(feature = "queryable")]
                             wz_codecs::declare::DeclareViewVariant::CodecZenohDeclQueryable(
