@@ -388,3 +388,82 @@ red.)
   `every_chain_inside_a_message_ends_admissible` (new; red if a body or a declaration has no
   named space), and the hook tests of the final, the Oam, the Declare and the readers of
   `push_read`, `request_read`, `response_read` and `inbound::read_control`.
+
+## 11. The rows at 2026-12-10: what landed elsewhere, and the steps left
+
+The size register's lane `sz-codec-1210` owns C5, C6, C8 to C12 from 2026-12-10. Before any code
+this section reads each against main (`66025eb6bf`) and the API twin's explain report written on
+2026-12-09 (codec job 58,639 B against zenoh-pico's 36,707; the register's reading at `f4a5cf0e13`
+is 58,762). Figures named with a body are that report's, by body, every owner's lines summed.
+
+### 11.1 What main already holds
+
+| step | taken by | what is left of it |
+|---|---|---|
+| C5 | D7-G1a `42265c66dc`, D7-G1c `37cdc37bfc`, D7-G1b `c88bec1f0c` (each measured in the register): `LentDeclaration::lay` hands `DeclareEnvelopeParts` and the kind's parts to `DeclareWire::encode_codec_zenoh_decl_*` over `Layout` | nothing. The one entry writer over `TxSink` left (`ExtEntryWire::write_parts_in::<TxSink>`, 280) is the handshake's and the fragment head's (D7's W2), which C11 answers |
+| C6 | `71bc2e1f3a` (a lent reply, query or token handed by one body: `hand_lent_reply` is gone) and D7-R1 `fa6074742a` (the entries the hook keeps moved into the record in place) | the readers still keep the Query's and the Response's entries by hand: `QueryExtEntryView::read` 1,232, `QueryExtEntryView::keep_in` 529, `InPlaceExtChain::read_folded` 643, `ext_view` lines 1,101 in 12 bodies. D7-R2 (consumers read the entry the hook kept) is the same work and is folded into C6 |
+| C8 | `ce9aaee96e` (every kind of record lent from one body: the seven `lend_body` instances are one) | `pull::lend_next` 851, `pull::lend_slot` 277, `walk_records` 228: one peek and one match, whose arms are each kind's hook and admission (section 8) |
+| C10 | the SCE pin move `08a844299f` (SCE `c195a42bf6a`, ADR 0173 decision 3) and C4's `341ea43f98` (`ColdCodecs::Printed`): a printed cold body reads and writes through `sce_forge_runtime::cold` (296 generated lines) | nothing of SR3. The `reader` lines still inlined (3,809 B in 43 bodies) are the hot roots' (`MsgPutView::read_with` 456, `read_push` 162) and wz's hand readers' own (`read_declare` 407, `read_control` 190, `join_at` 174), which C9 and C11 take |
+| C12 | the SCE pin moves to ADR 0195 (`8fef94f525` to `fb57614a12`): a chain's scan is one instance per entry type, its judge handed as a value | nothing: the image holds two walks, `walk_chain_with::<ExtEntryWalk, ChainAdmission, AdmitsEvery, 0>` 875 and `walk_chain::<QueryExtensionsWalk, ..>` 133, one per entry type |
+
+C10's and C12's bytes were taken by pin moves that carried other changes, so no step of the
+register measured them; their measurement (each pin move against its parent, the codec cell of
+`pico-api-coop-nostd`) is asked of the coordinator, and each is marked landed when it arrives.
+
+### 11.2 SCE has answered SR1 to SR6
+
+At the pin (`1706d1499b7`) SCE holds what section 6 asked: a cold variant as a table and a table
+that states its inputs (ADR 0173), one interpreter over a table of a value's layout with the build
+naming the codecs it keeps printed (ADR 0180, D1: `--printed`, which is SR7), a chain walked and
+admitted by its rule as data (ADR 0173 decisions 4 and 5, ADR 0195), the admission sets a read
+chooses, the known identities' bodies read by their codecs, an identity known under a build
+feature and the refused entry handed to the hook (ADR 0199), and ADR 0100's identity dispatch
+(C13, landed). No step of this lane waits on SCE; what is left is wz's consumption.
+
+### 11.3 The structural causes left in the codec cell
+
+- **K1. The admission is judged twice: by hand, and (where a document states it) by the scan.**
+  No document of `sources/codecs` states its admission (`<sce:admission-set>`, `<sce:known>`):
+  every chain is scanned with `AdmitsEvery` and judged by `ext_admit` by hand, entry by entry
+  (`ext_admit` lines 4,304 B in 18 bodies: `judge_entry` 953, `ChainAdmission::show` 545, `note`
+  350, `show_query` 201, and the rule's lines in each `read_*`). zenoh-pico judges with
+  `_z_msg_ext_skip_non_mandatories` and the typed readers of the declared extensions
+  (`ext.c` 911 B). The rule is the document's (which identities each message knows, their bodies,
+  the mandatory bit, the reserved encoding, the bytes a body leaves), so its place is the
+  document and its one judgement is the runtime's.
+- **K2. The entries a reader needs are kept by hand.** A known entry's place in the record is a
+  fact of the document (`<sce:known keep="...">`, ADR 0180 D6), which wz restates per reader
+  (`take_*_exts`, `QueryExtEntryView::keep_in`, `InPlaceExtChain::read_folded`).
+- **K3. Every cold codec is printed.** C4 measured ADR 0155's tables larger than the printed
+  bodies; ADR 0180 replaced that walker with one interpreter over a value's layout and lets the
+  build keep printed each codec whose table reads larger. No build has measured it.
+
+### 11.4 The steps, in order
+
+Each is a branch of this lane; the coordinator measures each step's tip on the codec cell (and the
+client's) and the perf matrix's received-put row, and a step that does not shrink its cell is
+reverted. No byte on the wire changes in any of them: section 7's tests hold that.
+
+| step | change | deletes (B, 2026-12-09) | api est. | after |
+|---|---|---|---:|---|
+| **C9a** | every chain's document states its admission: three sets (`pico`: zenoh-pico's reading; `strict`: the reserved encoding and a body's unread bytes refused; `scouting-read-past`: an unknown mandatory entry read past), each identity its reader declares as `<sce:known>` with its repeat, its keep and its body codec, the shared-memory marker under its feature; regenerated. `ext_admit` unchanged | none (adds the scan's judgement and the body reads) | +1,000 / +2,000 | - |
+| **C9b** | `ChainAdmission` answers `admission(site)` with the set its rules and its scouting rule choose and turns `refused` into `ExtAdmission`; `judge_entry`, the rule in `show`, `show_query` and `note`, `may_refuse` and the carrier spaces go. C33's rules a document cannot state per set (a zid held to its id, a suffix to UTF-8, a schema to 255 bytes) stay in the hook's `entry`, behind `ext-body-rules` | `ext_admit` 4,304 less the hook's mapping | -2,500 / -4,000 | C9a |
+| **C6** | the readers and the consumers read the entries the view keeps (`keep`); `take_*_exts`, `keep_in`, `read_folded`'s second walk go (D7-R2 folded here) | `QueryExtEntryView::keep_in` 529, `read_folded` 643, the moves in `read_request`, `read_response`, `read_push` | -1,000 / -2,500 | C9b |
+| **C8** | the network message's record walk a generated variant read (ADR 0100), its arms the kinds' reads, once C9b and C6 leave each `read_*` with no glue of its own | `lend_next` 851, `lend_slot` 277, the `read_*` heads | 0 / -700 | C6 |
+| **C11** | the cold codecs as ADR 0180 tables (`xtask`: `ColdCodecs::Tables` with the codecs kept printed named), in two commits: every cold codec a table, measured codec by codec; then each codec whose table reads larger named printed | the printed cold bodies and their `cold` calls, less the interpreter | 0 / -5,000 | C9b |
+
+C9a alone grows the cell, so C9a and C9b are measured as one (the coordinator measures C9b's tip
+against C9a's base). Its acceptance rows: the codec cell lower on both cases; the received put's Ir
+(`docs/size/win-budget/ir-receive.md` section 1) at or under today's, since the Push's and the
+Put's chains are judged by the scan in place of the inlined screen; every `ext_admit` test kept
+green with the same verdicts (the tests read `ExtAdmission`, which the hook still answers).
+
+Tests written first, red before each step:
+
+- C9a: `ext_admit::tests::every_documented_admission_judges_as_the_hand_rule` (new): for every
+  carrier and a corpus of entry headers and bodies (`test_entries`), a view read under each
+  document set gives the verdict `judge_ext_entries` gives under the matching rules. Red before
+  the documents state their admission, since the scan then admits every entry.
+- C9b: the same test with the hand rule's tables as fixed expectations (the hand rule is deleted),
+  and `the_hook_hands_the_set_its_rules_choose` (new; red if `admission` answers the document
+  set under `ChainRules::Body` or ignores the scouting rule).
