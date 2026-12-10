@@ -2208,6 +2208,13 @@ impl PlainPublisher {
     /// general way with the new levels, and one in flight is sent wholly with the levels it read.
     /// Two changes on two threads are each laid over the other's, as the word is stored only over
     /// the word `change` read.
+    ///
+    /// A change of the destination is told to the filter's row too, which its matching listeners
+    /// and its status count by, once the word holds it: a write reads its reach in the word and
+    /// the engine judges it by that reach (`wz_session_core::filter_verdicts::FilterVerdicts::way`),
+    /// so the row only has to end at the destination the word ends at. Each telling reads the word
+    /// anew under the engine's hold, and is told again while the word moved past it, so of two
+    /// changes on two threads the row keeps the one the word keeps.
     #[cfg(feature = "publisher-settings")]
     fn change_levels(
         &self,
@@ -2231,9 +2238,30 @@ impl PlainPublisher {
                 .bits
                 .compare_exchange(seen.0, bits.0, Ordering::Relaxed, Ordering::Relaxed)
             {
-                Ok(_) => return Ok(()),
+                Ok(_) => {
+                    if levels.destination != seen.levels().destination {
+                        self.reach_as_the_word(engine);
+                    }
+                    return Ok(());
+                }
                 Err(now) => seen = PublisherBits(now),
             }
+        }
+    }
+
+    /// Tell the filter's row the destination the word holds, until the word holds the one told:
+    /// a change on another thread that stored its word after this read it tells its own, or this
+    /// loop tells it again.
+    #[cfg(feature = "publisher-settings")]
+    fn reach_as_the_word(&self, engine: &crate::session::EngineHold) {
+        let mut told = self.bits().levels().destination;
+        loop {
+            self.filter.reach(engine, told);
+            let now = self.bits().levels().destination;
+            if now == told {
+                return;
+            }
+            told = now;
         }
     }
 
@@ -2313,6 +2341,12 @@ impl PublisherHandle {
         change: impl Fn(QosLevels) -> Result<QosLevels, ZResult>,
     ) -> Result<(), ZResult> {
         self.publisher.change_levels(&self.engine, change)
+    }
+
+    /// Whether every write of the publisher is addressed to one node, as it was declared.
+    #[cfg(feature = "publisher-settings")]
+    pub(crate) fn addressed(&self) -> bool {
+        self.publisher.filter.addressed(&self.engine)
     }
 
     /// The encoding the publisher was declared with ([`PlainPublisher::declared_encoding`]).

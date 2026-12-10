@@ -1810,6 +1810,18 @@ impl CountsOwn {
     }
 }
 
+/// Whether a write filter lets a write through, by the reach its row keeps and by each half of a
+/// reach ([`SessionTables::write_filter_row_answer`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FilterAnswer {
+    /// By the reach its row keeps: [`SessionTables::write_filter_row_open`].
+    pub by_row: bool,
+    /// By the session's own entities.
+    pub own: bool,
+    /// By the peers' declarations.
+    pub peers: bool,
+}
+
 /// A publisher's or a querier's write filter: whether a put or a get is sent at all.
 #[derive(Debug)]
 pub struct WriteFilterRow<Key: KeyBacking> {
@@ -1821,14 +1833,14 @@ pub struct WriteFilterRow<Key: KeyBacking> {
     /// The declaration the entity's key is named by, which the row holds as an entity's row holds
     /// its own ([`EntityKey::named`]), so the entity keeps no hold of its key; `None` for none.
     own: Option<KeyexprHandle>,
-    count_local: CountsOwn,
+    count_local: Cell<CountsOwn>,
     /// Whether the peers' declarations count: not for an entity that sends to its own session
     /// alone ([`WRITE_FILTERS_KEEP_PEERS`]).
     #[cfg(any(
         feature = "carries-local-subscriber",
         feature = "carries-local-queryable"
     ))]
-    count_peers: bool,
+    count_peers: Cell<bool>,
     /// Who it is declared for: an entity, or a matching listener declared on a key, which owns it,
     /// counts apart from the publishers' and the queriers' bounds, and takes it with it.
     owner: FilterOwner,
@@ -2162,7 +2174,7 @@ impl<Key: KeyBacking> WriteFilterRow<Key> {
 
     /// Whether the session's own entities count.
     pub fn count_local(&self) -> bool {
-        self.count_local.get()
+        self.count_local.get().get()
     }
 
     /// Whether the peers' declarations count: always in a build whose rows keep no column for it
@@ -2173,7 +2185,7 @@ impl<Key: KeyBacking> WriteFilterRow<Key> {
             feature = "carries-local-queryable"
         ))]
         {
-            self.count_peers
+            self.count_peers.get()
         }
         #[cfg(not(any(
             feature = "carries-local-subscriber",
@@ -6293,12 +6305,12 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             },
             key: key.key,
             own: key.prefix,
-            count_local: CountsOwn::new(plane, count_local),
+            count_local: Cell::new(CountsOwn::new(plane, count_local)),
             #[cfg(any(
                 feature = "carries-local-subscriber",
                 feature = "carries-local-queryable"
             ))]
-            count_peers,
+            count_peers: Cell::new(count_peers),
             owner,
             listeners: 0,
             loan: KeyLoan::zero(),
@@ -6664,7 +6676,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let node = row.node();
         // A write addressed to one node reaches none of the session's own subscribers.
         let entity_local = |tables: &Self| {
-            node.is_none() && row.count_local.get() && tables.local_declares(row.plane, key)
+            node.is_none() && row.count_local() && tables.local_declares(row.plane, key)
         };
         // A listener on a key reads what zenoh's matching status reads: the session's own
         // entities whatever their origin, and the peers' only where it counts them. An entity's
@@ -6672,7 +6684,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         #[cfg(feature = "key-matching-listener")]
         let (local, asks_peers, on_key) = match row.owner {
             FilterOwner::KeyListener { peers: counted } => (
-                row.count_local.get() && self.local_matches(row.plane, key),
+                row.count_local() && self.local_matches(row.plane, key),
                 counted,
                 true,
             ),
@@ -6688,11 +6700,25 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         if !asks_peers {
             return false;
         }
+        Self::peers_answer(row, key, node.as_ref(), on_key, peers)
+    }
+
+    /// What the peers answer write filter `row` on `key`, addressed to `node` or to every node, by
+    /// the rule of a matching status for a listener on a key (`on_key`): kept by the row until
+    /// their tables change ([`PeerDeclarations::written`]).
+    #[inline(always)]
+    fn peers_answer(
+        row: &WriteFilterRow<P::Key>,
+        key: &str,
+        node: Option<&SessionZid>,
+        on_key: bool,
+        peers: &impl PeerDeclarations,
+    ) -> bool {
         let written = peers.written();
         match row.verdict.get() {
             Some((at, verdict)) if at == written => verdict,
             _ => {
-                let verdict = match &node {
+                let verdict = match node {
                     Some(node) => peers.declares_at(row.plane, key, node.as_slice()),
                     // A listener on a key holds no write back, so it counts the peers by the
                     // rule of a matching status, which is not always where a write goes.
@@ -6703,6 +6729,80 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 verdict
             }
         }
+    }
+
+    /// Whether write filter `row` lets a write through by the reach its row keeps, and by each half
+    /// of a reach whatever reach the row keeps: the session's own entities, where the session
+    /// delivers to them (`own_delivered`) and the row is addressed to no node, and the peers. The
+    /// halves are what a write that carries its own reach is judged by
+    /// (`crate::filter_verdicts::FilterVerdicts::way`), so a write read before a change of its
+    /// entity's reach and one read after are each judged by the reach they carry. A row that is
+    /// no entity's holds no write back by a reach: both halves are its own answer. Each side is
+    /// read once: the row's answer is made of the halves.
+    pub fn write_filter_row_answer(
+        &self,
+        row: &WriteFilterRow<P::Key>,
+        peers: &impl PeerDeclarations,
+        own_delivered: bool,
+    ) -> FilterAnswer {
+        if !row.is_entitys() {
+            let open = self.write_filter_row_open(row, peers);
+            return FilterAnswer {
+                by_row: open,
+                own: open,
+                peers: open,
+            };
+        }
+        let key = text(&row.key);
+        let node = row.node();
+        let own = node.is_none()
+            && CountsOwn::new(row.plane, own_delivered).get()
+            && self.local_declares(row.plane, key);
+        let peers = Self::peers_answer(row, key, node.as_ref(), false, peers);
+        FilterAnswer {
+            // The row's own count asks no more than the session delivers, so its half is the
+            // reach's half where it asks it.
+            by_row: (row.count_local() && own) || (row.counts_peers() && peers),
+            own,
+            peers,
+        }
+    }
+
+    /// Change the reach of write filter `filter`'s entity (a publisher whose destination changed):
+    /// from now on its answer and its listeners count the session's own entities where
+    /// `count_local` says and the peers' declarations where `count_peers` says, as a filter
+    /// declared with them would. The answer kept for the reach before is let go of, and so is the
+    /// plain way, which was worked out from that reach. Whether the tables hold the filter; one
+    /// they do not keeps nothing. The caller reads the listeners again
+    /// ([`Self::next_matching_change`]) and writes the words a write reads.
+    pub fn reach_write_filter(
+        &self,
+        filter: WriteFilterHandle,
+        count_local: bool,
+        count_peers: bool,
+    ) -> bool {
+        let Some(row) = self
+            .kept_write_filters()
+            .and_then(|filters| filters.get(filter))
+        else {
+            return false;
+        };
+        row.count_local.set(CountsOwn::new(row.plane, count_local));
+        #[cfg(any(
+            feature = "carries-local-subscriber",
+            feature = "carries-local-queryable"
+        ))]
+        row.count_peers.set(count_peers);
+        #[cfg(not(any(
+            feature = "carries-local-subscriber",
+            feature = "carries-local-queryable"
+        )))]
+        let _ = count_peers;
+        #[cfg(feature = "alloc")]
+        row.plain.set(None);
+        #[cfg(all(feature = "alloc", feature = "codec-push"))]
+        row.planned.set(false);
+        true
     }
 
     /// Limit every write of write filter `filter`'s entity that states no set of its own to
