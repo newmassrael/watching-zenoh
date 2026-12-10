@@ -713,15 +713,33 @@ the tokio exit lane, 2026-12-10). Crates: `wz-session-core`, `wz-capi-port`, `wz
 ### 8.11 AV3, one admission over the source row
 
 Already in the code: a source's held records are one chain in the ring (`5644c73f5f`), held and
-drained by one body over the order (`Outlet::hold`, `Outlet::drain` over `Order`). Left:
-`State::admit` 2,181 and `Outlet::hold_back` 2,093, `deliver` 776, `pass` 433, `drain_contiguous`
-382: the sequenced and the timestamped arms are still two paths through admit, each with its own
-flush (`flush_sequenced`, `flush_timestamped`).
+drained by one body over the order (`Outlet::hold`, `Outlet::drain` over `Order`), and the two
+flushes are thin calls of that drain. So the premise that each arm has its own flush is stale.
 
-Stages: (a) red: `two_sources_interleaved_hand_each_in_its_order` and
-`a_timestamped_and_a_sequenced_source_each_hand_by_their_own_order`; (b) one admit over the order
-the source's row names, inserting into the chain or handing on, and one drain; the two flushes
-deleted. Estimate twin -1,280 / -1,660.
+The structural cause is one level up: the row itself has two shapes. `SourceRow` is an enum of
+`SourceState` (a `u32` last number) and `TimestampedState` (a whole `TimestampHint` as the last
+instant, plus a second form for a build without history). Each shape has its own admission:
+`ingest_sequenced` and `deliver_unsequenced`, each with its own `sources.entry` and retention
+touch. A third admission is the non-recovery `State::handle`. Every drain is reached through a
+dyn closure (`in_order_goes`, `newer_goes`) that reads each held record's timestamp. The
+host's get end then carries the kind again (`Finish::Sequenced` / `Finish::Timestamped`), so
+`finish_recovery` and `finish_timestamped_recovery` are two bodies.
+
+Why one shape is exact: a sample's place in its source's order is a number in either kind. A
+sequence number, or an instant's time: every instant of one timestamped row carries that row's
+timestamp id, so the time alone orders them as uhlc's `(time, id)` does. This is upstream's own
+shape (`SourceState<T>` in both of its tables).
+
+Stages: (a) guard `two_sources_interleaved_hand_each_in_its_order`, beside the existing
+`a_timestamped_and_a_sequenced_source_each_hand_by_their_own_order`. Two sequenced sources with
+holes and a timestamped one, interleaved; each get end releases its own source alone. It goes red
+if a get end drains another source, or if a timestamped key is read in the sequenced order. (b)
+one `SourceState` with `last_delivered: Option<u64>` in the source's order, `SourceRow` and
+`TimestampedState` deleted. One fork (`ordered_by`) gives the source key and its key. One
+admission (`State::admit`) works over it in the recovery build and `State::handle` without
+recovery, both deciding through one `goes`. `Outlet::hold_back`, `drain` and `spill` take the
+source and its row, with no closure and no per-record timestamp read. One `finish_recovery`
+serves both kinds, and the host's `Finish` is `History | Source`. Estimate twin -1,280 / -1,660.
 
 ### 8.12 SW2, the scout's delivery over the stepped window
 

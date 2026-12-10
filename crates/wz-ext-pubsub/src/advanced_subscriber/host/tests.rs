@@ -2900,22 +2900,18 @@ fn shared_holding_back_in(
     shared
 }
 
-/// A get's end runs the finish the tag its row kept names, which reads the same finish back for
-/// each kind, a source's tag kept whole. Turned red by a tag that drops the kind's bits or the
-/// source's, or reads them back at another place (`Finish::tag`, `Finish::of_tag`).
+/// A get's end runs the finish the tag its row kept names, which reads the same finish back, a
+/// source's tag kept whole. Turned red by a tag that drops the kind's bit or the source's, or
+/// reads them back at another place (`Finish::tag`, `Finish::of_tag`).
 #[test]
 fn a_gets_end_runs_the_finish_its_tag_names() {
     let source = super::super::state::SourceTag::of_word(3);
-    for finish in [
-        super::Finish::History,
-        super::Finish::Sequenced(source),
-        super::Finish::Timestamped(source),
-    ] {
+    for finish in [super::Finish::History, super::Finish::Source(source)] {
         assert_eq!(super::Finish::of_tag(finish.tag()), finish);
     }
     assert_ne!(
-        super::Finish::Sequenced(source).tag(),
-        super::Finish::Timestamped(source).tag(),
+        super::Finish::History.tag(),
+        super::Finish::Source(source).tag(),
         "the kind is in the tag"
     );
 }

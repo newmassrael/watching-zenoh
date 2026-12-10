@@ -21,8 +21,6 @@ use core::time::Duration;
 
 #[cfg(feature = "advanced-recovery")]
 use wz_session_core::caps;
-#[cfg(feature = "advanced-history")]
-use wz_session_core::sample::{timestamp_strictly_newer, TimestampHint};
 use wz_session_core::sample::{EntityGlobalId, Sample, TimestampZid};
 use wz_session_core::sink::SampleRef;
 
@@ -561,9 +559,8 @@ impl core::fmt::Debug for SampleMissListener {
 /// (`zenoh-ext/src/advanced_subscriber.rs` @ `} else if state.alive {`), so a
 /// sweep shipped without `alive` reclaims LIVE sources and destroys their
 /// `last_delivered`, turning the next sample from that publisher into a false
-/// gap. And `alive` shipped without the sweep is the write-only flag
-/// [`TimestampedState`]'s own doc refuses — "a condition that can never be false
-/// reads as coverage while grading nothing". Neither half is shippable alone,
+/// gap. And `alive` shipped without the sweep would be a write-only flag — "a
+/// condition that can never be false reads as coverage while grading nothing". Neither half is shippable alone,
 /// which is why they arrive in one type in one round.
 ///
 /// A state is created through `entry(..).or_insert_with(..)` at the moment its
@@ -618,28 +615,32 @@ impl Retention {
     }
 }
 
+/// One source's state, of either kind (its key's, [`SourceKey`]): upstream's `SourceState<T>`,
+/// which its sequenced and its timestamped tables both hold
+/// (`zenoh-ext/src/advanced_subscriber.rs` @ `timestamped_states: LruCache<ID, SourceState<Timestamp>>,`).
+/// One shape serves both because a sample's place in its source's order is a number in either: a
+/// sequence number, or an instant's time, every instant of one timestamped row carrying the row's
+/// timestamp id, so the time alone orders them as uhlc's `(time, id)` does.
 struct SourceState {
-    /// R2621 — see [`Retention`]. Carried by both shapes, because the gap this
-    /// closes is the SUBSCRIBER surface's and not either shape's.
+    /// R2621 — see [`Retention`].
     #[cfg(feature = "advanced-retention")]
     retention: Retention,
-    /// Last in-order delivered sequence number (`None` before the first
-    /// sample from this source).
-    last_delivered: Option<u32>,
-    /// In-flight recovery GETs for this source (zenoh `pending_queries`): a
-    /// sample, a beacon or a period asks only when this is 0, a late
-    /// publisher's every token asks whatever it is, as does zenoh-pico's beacon
-    /// for a source nothing of which was delivered, and the buffer is flushed
-    /// when it returns to 0. Upstream counts in a `u64`; a get in flight holds
-    /// a row of the engine's table of gets, far fewer than a `u32` counts.
+    /// The key of the last sample handed on, in the source's order (`None` before the first):
+    /// a sequenced source's number, which [`sn_of`] reads back, or a timestamped one's time.
+    last_delivered: Option<u64>,
+    /// In-flight gets of this source (zenoh `pending_queries`): a sequenced source's recovery
+    /// and late-publisher gets, a timestamped one's history gets. A sample, a beacon or a period
+    /// asks only when this is 0, a late publisher's every token asks whatever it is, as does
+    /// zenoh-pico's beacon for a source nothing of which was delivered, and the held samples go
+    /// on when it returns to 0. Upstream counts in a `u64`; a get in flight holds a row of the
+    /// engine's table of gets, far fewer than a `u32` counts.
     #[cfg(feature = "advanced-recovery")]
     pending_queries: u32,
-    /// The samples this source holds back, in sequence order, as a chain of the subscriber's
-    /// chunks.
+    /// The samples this source holds back, in its order, as a chain of the subscriber's chunks.
     #[cfg(feature = "advanced-recovery")]
     held: Chain,
-    /// Whether this source's periodic job was asked to start, where the machine runs one per
-    /// source (`State::source_jobs`): asked once, as zenoh-pico spawns it once, a refused start
+    /// Whether this sequenced source's periodic job was asked to start, where the machine runs one
+    /// per source (`State::source_jobs`): asked once, as zenoh-pico spawns it once, a refused start
     /// not asked again.
     #[cfg(feature = "advanced-recovery")]
     job: bool,
@@ -663,129 +664,25 @@ impl SourceState {
             job: false,
         }
     }
-}
 
-/// R2553 — per-TIMESTAMPED-source state: the sibling of [`SourceState`] for a
-/// publisher that orders by its timestamp's own id rather than by a sequence
-/// number (the `uhlc` discriminator `AdvPublisherSource::Timestamped` names).
-///
-/// # Why a separate struct rather than the same one
-///
-/// Upstream shares it. At
-/// `zenoh-ext/src/advanced_subscriber.rs` @ `timestamped_states: LruCache<ID, SourceState<Timestamp>>,`
-/// it is the SAME
-/// `SourceState<T>` the sequenced map holds, parameterised on `Timestamp`
-/// instead of a sequence number. wz's [`SourceState`] is NOT generic (its
-/// `last_delivered` is a `u32` and its held samples are found by sequence number), so
-/// sharing it here would mean making the sequenced side generic over a
-/// parameter only one arm ever varies. The fields that survive the change of
-/// parameter are exactly the two below; the ones that do not — the miss
-/// arithmetic — are the ones upstream never runs for a timestamped source
-/// either. So the split follows the arithmetic rather than the type.
-///
-/// # What upstream carries here that this does not, and why it is not dropped quietly
-///
-/// * `pending_samples` — the reorder buffer. Absent by the deferral
-///   `State::timestamped` documents; it is the NEXT part of this build.
-/// * `alive` — upstream sets it from the liveliness Put/Delete pair and reads
-///   it in ONE place:
-///   `zenoh-ext/src/advanced_subscriber.rs` @ `} else if state.alive {`,
-///   which is its LRU retention sweep. wz has no
-///   retention sweep and no LRU: neither this map nor `sequenced` is ever
-///   reclaimed, so an `alive` flag here would be written by the Delete arm and
-///   read by nobody. That is the shape this module's own `timestamped` doc
-///   calls out — "a condition that can never be false reads as coverage while
-///   grading nothing" — so the flag waits for the sweep that would read it, and
-///   the absence is recorded as a residual of the SUBSCRIBER surface (it is
-///   missing for the sequenced shape in exactly the same way) rather than of
-///   the `uhlc` shape this round builds.
-#[cfg(feature = "advanced-history")]
-struct TimestampedState {
-    /// R2621 — see [`Retention`]. The `alive` flag this doc used to say was
-    /// waiting for a sweep now HAS that sweep, so it lands here.
-    #[cfg(feature = "advanced-retention")]
-    retention: Retention,
-    /// Newest instant delivered for this timestamp-id (`None` before the
-    /// first). Upstream's `last_delivered: Option<T>` at `T = Timestamp`.
-    last_delivered: Option<wz_session_core::sample::TimestampHint>,
-    /// In-flight history GETs for this source, the timestamped twin of
-    /// [`SourceState::pending_queries`]: each `uhlc` late-publisher token
-    /// opens one and the GET's terminal Final closes it, and the source's held
-    /// samples wait until none is open.
-    pending_queries: u32,
-    /// The samples this source holds back, in time order, as a chain of the subscriber's chunks.
-    held: Chain,
-}
-
-#[cfg(feature = "advanced-history")]
-impl TimestampedState {
-    /// A timestamp-id first seen at `now_ms`.
-    fn new(now_ms: u64) -> Self {
-        #[cfg(not(feature = "advanced-retention"))]
-        let _ = now_ms;
-        Self {
-            #[cfg(feature = "advanced-retention")]
-            retention: Retention::new(now_ms),
-            last_delivered: None,
-            pending_queries: 0,
-            held: Chain::default(),
-        }
-    }
-
-    /// How many of this source's history gets are in flight: 0 or 1.
-    fn queries_in_flight(&self) -> u32 {
-        self.pending_queries
-    }
-
-    /// How many samples this source holds back.
-    fn held_back(&self) -> usize {
-        self.held.len()
-    }
-}
-
-/// The timestamped ordering state when the history feature is OFF: the `uhlc`
-/// late-publisher GET does not exist in that build, so there is no query to
-/// count. Kept as a distinct definition rather than a `#[cfg]`-d-away field so
-/// the history-off build carries no `pending_queries` it could never move —
-/// the same reason [`SourceState`] gates its own two recovery fields.
-#[cfg(not(feature = "advanced-history"))]
-struct TimestampedState {
-    /// R2621 — see [`Retention`]. Present in the history-off build too: an
-    /// unreclaimed map grows the same either way, so the retention surface is
-    /// not a history feature — though it IS a recovery one, because that is
-    /// where its period is configured.
-    #[cfg(feature = "advanced-retention")]
-    retention: Retention,
-    /// Newest instant delivered for this timestamp-id (`None` before the first).
-    last_delivered: Option<wz_session_core::sample::TimestampHint>,
-}
-
-#[cfg(not(feature = "advanced-history"))]
-impl TimestampedState {
-    /// A timestamp-id first seen at `now_ms`.
-    fn new(now_ms: u64) -> Self {
-        #[cfg(not(feature = "advanced-retention"))]
-        let _ = now_ms;
-        Self {
-            #[cfg(feature = "advanced-retention")]
-            retention: Retention::new(now_ms),
-            last_delivered: None,
-        }
-    }
-
-    /// How many of this source's history gets are in flight: none, as a build without history
-    /// asks for none.
+    /// Whether this source may give its row to a new one: it holds no sample back and waits on no
+    /// get.
     #[cfg(feature = "advanced-recovery")]
-    fn queries_in_flight(&self) -> u32 {
-        0
+    fn idle(&self) -> bool {
+        self.pending_queries == 0 && self.held.len() == 0
     }
 
-    /// How many samples this source holds back: none, as a build without history holds back no
-    /// timestamped sample.
+    /// The sequence number a sequenced source delivered last.
     #[cfg(feature = "advanced-recovery")]
-    fn held_back(&self) -> usize {
-        0
+    fn last_sn(&self) -> Option<u32> {
+        self.last_delivered.map(sn_of)
     }
+}
+
+/// The sequence number a sequenced source's key holds: its keys are the `u32` numbers they were
+/// written from, so the low half is the whole of it.
+fn sn_of(key: u64) -> u32 {
+    key as u32
 }
 
 /// The name a source is ordered under, which is also its kind: the subscriber keeps both kinds in
@@ -801,45 +698,17 @@ enum SourceKey {
     Timestamped(TimestampZid),
 }
 
-/// What a source's row holds, of its kind: the kind is a column of the row, written with it from
-/// the key, and a row read as the other kind is no row of the source asked for.
-enum SourceRow {
-    /// A sequenced source's state ([`SourceState`]).
-    Sequenced(SourceState),
-    /// A timestamped source's state ([`TimestampedState`]).
-    Timestamped(TimestampedState),
-}
-
-impl SourceRow {
-    /// Whether this source may give its row to a new one: it holds no sample back and waits on no
-    /// get.
+impl SourceKey {
+    /// The order the source's samples are held back in. A build without history holds no
+    /// timestamped sample back, so its timestamped rows' chains stay empty and are read in none.
     #[cfg(feature = "advanced-recovery")]
-    fn idle(&self) -> bool {
+    fn order(&self) -> Order {
         match self {
-            Self::Sequenced(state) => state.pending_queries == 0 && state.held.len() == 0,
-            Self::Timestamped(state) => state.queries_in_flight() == 0 && state.held_back() == 0,
-        }
-    }
-
-    /// The samples this source holds back, for a sweep that lets it go or the subscriber's
-    /// teardown: none for a timestamped source of a build without history, which holds none back.
-    #[cfg(any(feature = "advanced-retention", feature = "engine-host"))]
-    fn held_mut(&mut self) -> Option<&mut Chain> {
-        match self {
-            Self::Sequenced(state) => Some(&mut state.held),
+            Self::Sequenced(_) => Order::Sn,
             #[cfg(feature = "advanced-history")]
-            Self::Timestamped(state) => Some(&mut state.held),
+            Self::Timestamped(_) => Order::Time,
             #[cfg(not(feature = "advanced-history"))]
-            Self::Timestamped(_) => None,
-        }
-    }
-
-    /// The source's retention, whatever its kind.
-    #[cfg(feature = "advanced-retention")]
-    fn retention(&mut self) -> &mut Retention {
-        match self {
-            Self::Sequenced(state) => &mut state.retention,
-            Self::Timestamped(state) => &mut state.retention,
+            Self::Timestamped(_) => Order::Sn,
         }
     }
 }
@@ -1098,12 +967,6 @@ impl Report for HostOut {
     }
 }
 
-/// What a drain asks of each held record's key and timestamp, the hole listeners at hand: whether
-/// the record goes on (`Outlet::drain`).
-#[cfg(feature = "advanced-recovery")]
-type Goes<'g> =
-    dyn FnMut(u64, Option<&wz_session_core::sample::TimestampHint>, &mut dyn Report) -> bool + 'g;
-
 /// What a source's samples go on through: the hold-back that holds them back, the sample callback
 /// and the miss listeners, or, where the machine's host walks it, the host's outs.
 struct Outlet<'a> {
@@ -1260,38 +1123,38 @@ impl Outlet<'_> {
             .is_some_and(|held| held.hold_in(chain, order, sample.walked()))
     }
 
-    /// Hold `sample`, under `key` read in `order`, back in `chain` until
-    /// what comes before it is in: the one admission of a source's held samples, whose order is its
-    /// arm. Whether the sample is held, or one is held under its key.
+    /// Hold `sample`, under `key` in its source's order, back in the source's chain until what
+    /// comes before it is in: the one admission of a source's held samples, of either kind.
+    /// Whether the sample is held, or one is held under its key.
     ///
     /// A sample numbered as one held takes its place, as an insert into upstream's map does; at an
     /// instant held the first stays, upstream's `entry(..).or_insert(sample)`.
     ///
     /// A sample too few chunks are free for is not held. Under [`Overflow::EvictOldest`] what the
-    /// chain holds goes on first through `goes`, in order, with a [`Miss`] for each hole it gives
-    /// up, and then the sample when `goes` lets it: the span's bound gives up the wait, never a
-    /// sample or its order. Under [`Overflow::RefuseNew`] it goes no further and what is held
-    /// stays: a numbered sample is a hole its source's recovery asks for again or reports once it
-    /// is given up, one of no number is counted lost on the subscriber.
-    // Out of line, over a callback of one type: both arms and every site of each hold through it.
+    /// source holds goes on first ([`Self::drain`]), in order, with a [`Miss`] for each hole it
+    /// gives up, and then the sample when [`goes`] lets it: the span's bound gives up the wait,
+    /// never a sample or its order. Under [`Overflow::RefuseNew`] it goes no further and what is
+    /// held stays: a numbered sample is a hole its source's recovery asks for again or reports once
+    /// it is given up, one of no number is counted lost on the subscriber.
+    // Out of line: both kinds and every site of each hold through it.
     #[cfg(feature = "advanced-recovery")]
     #[inline(never)]
     fn hold_back(
         &mut self,
-        chain: &mut Chain,
-        order: Order,
+        source: &SourceKey,
+        state: &mut SourceState,
         key: u64,
         sample: Delivery<'_>,
-        goes: &mut Goes<'_>,
     ) -> bool {
-        if let Some(id) = self.find(chain, order, key) {
+        let order = source.order();
+        if let Some(id) = self.find(&state.held, order, key) {
             match order {
-                Order::Sn => self.let_go(chain, id),
+                Order::Sn => self.let_go(&mut state.held, id),
                 #[cfg(feature = "advanced-history")]
                 Order::Time => return true,
             }
         }
-        if self.hold(chain, order, &sample) {
+        if self.hold(&mut state.held, order, &sample) {
             return true;
         }
         if self.overflow == Overflow::RefuseNew {
@@ -1302,9 +1165,8 @@ impl Outlet<'_> {
             }
             return false;
         }
-        self.drain(chain, order, goes);
-        let stamp = sample.timestamp_hint();
-        if goes(key, stamp.as_ref(), self.report()) {
+        self.drain(source, state);
+        if goes(source, &mut state.last_delivered, key, self.report()) {
             self.deliver(sample);
         }
         false
@@ -1341,27 +1203,61 @@ impl Outlet<'_> {
         held.let_go(kept);
     }
 
-    /// Go through every record of `chain`, least key by `order` first, handing each on
-    /// ([`Self::pass`]) when `goes` says so of its key and its timestamp, and letting it go
-    /// otherwise. `goes` is handed where a hole is told ([`Self::report`]), to report one it gives
-    /// up. The one walk of a source's held records, which the sequenced and the timestamped arms
-    /// share.
-    // Out of line, over a callback of one type: every flush of either arm is this one body.
+    /// Go through every record `source` holds back, least key in its order first, handing each
+    /// on ([`Self::pass`]) when [`goes`] admits it past the last delivered, and letting it go
+    /// otherwise, a hole it gives up told where holes are ([`Self::report`]). The one walk of a
+    /// source's held records, of either kind.
+    // Out of line: every flush of either kind is this one body.
     #[cfg(feature = "advanced-recovery")]
     #[inline(never)]
-    fn drain(&mut self, chain: &mut Chain, order: Order, goes: &mut Goes<'_>) {
+    fn drain(&mut self, source: &SourceKey, state: &mut SourceState) {
         let Some(mut held) = self.held else {
             return;
         };
-        while let Some((key, id)) = held.chain_first(chain, order) {
-            let stamp = held.chained(chain, id).map(|runs| runs.timestamp());
-            let goes_on = stamp.is_some_and(|stamp| goes(key, stamp.as_ref(), self.report()));
-            if goes_on {
-                let kept = held.chain_unlink(chain, id);
+        let order = source.order();
+        while let Some((key, id)) = held.chain_first(&state.held, order) {
+            if goes(source, &mut state.last_delivered, key, self.report()) {
+                let kept = held.chain_unlink(&mut state.held, id);
                 self.pass(held, kept);
             } else {
-                held.chain_let_go(chain, id);
+                held.chain_let_go(&mut state.held, id);
             }
+        }
+    }
+
+    /// What `source` holds back goes on once it is past its bound. A sequenced source hands on its
+    /// least number and what follows it with no hole (R2503: the oldest is delivered, never
+    /// dropped, as a "bounded" buffer that dropped would pass a length check and lose a sample);
+    /// a timestamped one, with no get of it out, hands on all it holds, as a clock defines no hole
+    /// to wait for (`zenoh-ext/src/advanced_subscriber.rs` @ `fn flush_timestamped_source(`).
+    #[cfg(feature = "advanced-recovery")]
+    fn spill(&mut self, source: &SourceKey, state: &mut SourceState) {
+        match source {
+            SourceKey::Sequenced(_) => {
+                if let Some((first, at)) = self.first(&state.held, Order::Sn) {
+                    self.hand_on(&mut state.held, at);
+                    state.last_delivered = Some(first);
+                    self.drain_contiguous(state);
+                }
+            }
+            SourceKey::Timestamped(_) => {
+                if state.pending_queries == 0 {
+                    self.drain(source, state);
+                }
+            }
+        }
+    }
+
+    /// Hand on what a sequenced source holds back from the number after the last delivered on,
+    /// for as long as the run has no hole.
+    #[cfg(feature = "advanced-recovery")]
+    fn drain_contiguous(&mut self, state: &mut SourceState) {
+        while let Some(next) = state.last_sn().map(|sn| sn.wrapping_add(1)) {
+            let Some(at) = self.find(&state.held, Order::Sn, u64::from(next)) else {
+                return;
+            };
+            self.hand_on(&mut state.held, at);
+            state.last_delivered = Some(u64::from(next));
         }
     }
 }
@@ -1390,11 +1286,11 @@ pub struct RecoveryRequest {
 /// which answers whether the get goes out.
 #[cfg(feature = "advanced-recovery")]
 fn each_periodic(
-    sources: &mut Sources<SourceKey, SourceRow>,
+    sources: &mut Sources<SourceKey, SourceState>,
     mut each: impl FnMut(RecoveryRequest) -> bool,
 ) {
-    for (tag, key, row) in sources.iter_mut() {
-        if let (SourceKey::Sequenced(source), SourceRow::Sequenced(state)) = (key, row) {
+    for (tag, key, state) in sources.iter_mut() {
+        if let SourceKey::Sequenced(source) = key {
             ask_periodic(*source, tag, state, true, &mut each);
         }
     }
@@ -1418,7 +1314,7 @@ fn ask_periodic(
     let asked = ask(RecoveryRequest {
         source,
         tag,
-        from_sn: state.last_delivered.map(|s| s.wrapping_add(1)),
+        from_sn: state.last_sn().map(|s| s.wrapping_add(1)),
         to_sn: None,
     });
     // A get that does not go out never ends, so nothing would take its mark back and the source
@@ -1493,8 +1389,8 @@ pub fn owned_samples(
 /// callback from different worker threads (the storage-service idiom).
 ///
 /// R311y95 (review L1) — the `on_sample` / miss-listener callbacks are invoked
-/// WHILE this `State` mutex is held (`deliver_and_flush` / `flush_sequenced` /
-/// the ingest path all call them under the guard). This matches zenoh holding
+/// WHILE this `State` mutex is held (the admission and every drain of a
+/// source call them under the guard). This matches zenoh holding
 /// the `zlock` across `callback.call` (advanced_subscriber.rs): a callback that
 /// re-enters this same subscriber's `State` (e.g. by inspecting it) would
 /// deadlock, so callbacks must stay self-contained. Issuing a recovery / history
@@ -1502,66 +1398,18 @@ pub fn owned_samples(
 /// the host's `issue_recovery_get`) for exactly this reason.
 pub struct State {
     /// Every source the subscriber orders, of both kinds, in one table of
-    /// `MAX_ADVANCED_SOURCES` rows keyed by the source's name ([`SourceKey`]), each row's kind a
-    /// column of it ([`SourceRow`]): a sequenced source by its `(zid, eid)`, a timestamped one by
-    /// its timestamp's id. Both kinds share the rows, so a subscriber that hears both orders as
-    /// many sources as one that hears one kind.
+    /// `MAX_ADVANCED_SOURCES` rows keyed by the source's name ([`SourceKey`]), each row one
+    /// [`SourceState`]: a sequenced source by its `(zid, eid)`, a timestamped one by its
+    /// timestamp's id. Both kinds share the rows, so a subscriber that hears both orders as many
+    /// sources as one that hears one kind.
     ///
-    /// # The timestamped kind
-    ///
-    /// R2522 — TIMESTAMP-mode ordering: the newest instant delivered per
-    /// timestamp-id, which is the second of upstream's three `handle_sample`
-    /// arms (`zenoh-ext/src/advanced_subscriber.rs` @ `} else if let Some(timestamp) = sample.timestamp() {`).
-    ///
-    /// # Why the key is the TIMESTAMP's id and not a source_info zid
-    ///
-    /// These samples carry no source_info at all — that is what makes them the
-    /// timestamped case. Upstream keys on `*timestamp.get_id()`, so the identity
-    /// is the clock's, and two publishers sharing a zid share a state exactly as
-    /// they do upstream.
-    ///
-    /// # Why a bare instant and not a `SourceState`, and what that gives up
-    ///
-    /// Read at the pin rather than assumed, because the assumption was wrong:
-    /// upstream does NOT keep a bare instant. `zenoh-ext/src/advanced_subscriber.rs`
-    /// @ `timestamped_states: LruCache<ID, SourceState<Timestamp>>,` reuses the
-    /// SAME struct as the sequenced side, so the timestamped state carries
-    /// `pending_samples` and `pending_queries` too.
-    ///
-    /// Two of those fields genuinely do not apply here and one does:
-    ///
-    /// * `Miss` / `nb` — never computed for a timestamped source in either
-    ///   implementation. "The sample after this one" is not a thing a clock
-    ///   defines, and upstream's timestamped arm calls no miss handler.
-    /// * `pending_queries` — R2553 BUILT it ([`TimestampedState`]), because the
-    ///   `uhlc` late-publisher GET needs the same one-in-flight gate the
-    ///   sequenced side has.
-    /// * `pending_samples` — still absent, and still the named residual: upstream
-    ///   buffers a timestamped sample while a history GET is in flight
-    ///   (`if (states.global_pending_queries == 0 && state.pending_queries == 0)
-    ///   || states.max_history_depth == 1`) so the older recovered samples
-    ///   deliver before the live ones, spilling through
-    ///   `flush_timestamped_source` at the depth bound. wz's map holds the
-    ///   ordering core plus the query gate, so a timestamped source seen DURING
-    ///   the startup history query still delivers live-first.
-    ///
-    /// That remaining gap is a named residual of `ext-pubsub-advanced-history`,
-    /// not an oversight of this field: it is the same buffering the sequenced
-    /// side gets from `history_pending` + `max_history_depth` above, and the
-    /// order this doc prescribed — the `uhlc` shape first, so the buffering has
-    /// a subject — is the order R2552 + R2553 took.
-    ///
-    /// The comparison is `wz_session_core::sample::timestamp_strictly_newer`,
-    /// which already implements uhlc's `(time, 16-byte LE id)` `Ord` — the
-    /// primitive the storage plane's newer-wins gate keys off. STRICTLY newer,
-    /// so a retransmission at an equal instant is dropped; upstream's
-    /// `last_delivered.map(|t| t < *timestamp)` says the same.
-    ///
-    /// Ungated on purpose: `ext-pubsub-advanced-subscriber` (this module's own
-    /// gate) now pulls `pubsub-timestamp`, so a `#[cfg]` here would be
-    /// vacuously true — a condition that can never be false reads as coverage
-    /// while grading nothing.
-    sources: Sources<SourceKey, SourceRow>,
+    /// R2522 — a timestamped source is keyed by its TIMESTAMP's id and not a source_info zid: its
+    /// samples carry no source_info, and upstream keys on `*timestamp.get_id()`, so two
+    /// publishers sharing a zid share a state exactly as they do upstream. Its instants are
+    /// admitted only STRICTLY newer than the last delivered, as upstream's
+    /// `last_delivered.map(|t| t < *timestamp)` admits them, so a retransmission at an equal
+    /// instant is dropped.
+    sources: Sources<SourceKey, SourceState>,
     /// The samples the sources hold back until they may go on: chains of the chunks of the
     /// subscriber's own share, each source's chain headed in its row. A sequenced source's
     /// are found by their sequence number and a timestamped source's by their time alone, since
@@ -1842,10 +1690,8 @@ impl State {
         let Some(mut held) = self.held else {
             return;
         };
-        for (_, _, row) in self.sources.iter_mut() {
-            if let Some(chain) = row.held_mut() {
-                held.chain_let_go_all(chain);
-            }
+        for (_, _, state) in self.sources.iter_mut() {
+            held.chain_let_go_all(&mut state.held);
         }
     }
 
@@ -1918,14 +1764,8 @@ impl State {
     /// trigger, which the mark left standing would refuse for good.
     #[cfg(feature = "engine-host")]
     pub(crate) fn take_back_source(&mut self, tag: SourceTag) {
-        match self.sources.tagged_mut(tag) {
-            Some((_, SourceRow::Sequenced(state))) => {
-                state.pending_queries = state.pending_queries.saturating_sub(1);
-            }
-            Some((_, SourceRow::Timestamped(state))) => {
-                state.pending_queries = state.pending_queries.saturating_sub(1);
-            }
-            None => {}
+        if let Some((_, state)) = self.sources.tagged_mut(tag) {
+            state.pending_queries = state.pending_queries.saturating_sub(1);
         }
     }
 
@@ -1957,7 +1797,7 @@ impl State {
     /// The table of the sources, and what their samples go on through.
     // Out of line: each step of a source's samples inlined the hold-back's place and the outlet.
     #[inline(never)]
-    fn parts(&mut self) -> (&mut Sources<SourceKey, SourceRow>, Outlet<'_>) {
+    fn parts(&mut self) -> (&mut Sources<SourceKey, SourceState>, Outlet<'_>) {
         // Under zenoh-pico's contract a source's job waits for the history get's end.
         #[cfg(feature = "advanced-history")]
         let jobs_now =
@@ -1991,252 +1831,88 @@ impl State {
             },
         )
     }
-
-    /// R2522 — upstream's SECOND and THIRD `handle_sample` arms: what to do
-    /// with a sample that carries no `source_info`, and therefore no sequence
-    /// number to order on.
-    ///
-    /// Upstream splits that case in two — `zenoh-ext/src/advanced_subscriber.rs` @ `} else if let Some(timestamp) = sample.timestamp() {`
-    /// is the first half and its trailing `else` the second — and so does this:
-    ///
-    /// * WITH a timestamp — order by the clock. The sample is admitted only
-    ///   when its instant is STRICTLY newer than the newest already delivered
-    ///   for the same timestamp-id, so a retransmission at an equal instant and
-    ///   a late arrival at an older one are both dropped. Upstream's
-    ///   `state.last_delivered.map(|t| t < *timestamp).unwrap_or(true)` is the
-    ///   same predicate; [`wz_session_core::sample::timestamp_strictly_newer`]
-    ///   is the uhlc `(time, 16-byte LE id)` comparison it resolves to.
-    /// * WITHOUT one — there is nothing to order by and nothing to
-    ///   de-duplicate against, so deliver unconditionally. This is the arm wz
-    ///   already had, and the reason it must stay LAST: it is the fallback, not
-    ///   the rule.
-    ///
-    /// R2554 — ONE arm table, reached by every ingest path in every build. It
-    /// used to be two (a `&SampleRef<'_>` copy for the live paths and an owned
-    /// `Sample` copy for the recovered one), which is the duplication
-    /// [`State::route_sample`] documents the cost of.
-    /// R2555 — and it now BUFFERS as well as orders, which is the arm's second
-    /// half and this atom's last residual. Upstream holds a timestamped sample
-    /// while a history GET is in flight so the older recovered samples deliver
-    /// ahead of it: `zenoh-ext/src/advanced_subscriber.rs` @ `if (states.global_pending_queries == 0 && state.pending_queries == 0)`
-    /// selects between delivering now and buffering, and the buffer drains
-    /// through `flush_timestamped_source`. wz's `history_pending` is that
-    /// `global_pending_queries == 0` test and [`TimestampedState::pending_queries`]
-    /// the per-source one.
-    ///
-    /// THE `max_history_depth == 1` ESCAPE IS UPSTREAM'S AND IS KEPT: a buffer
-    /// of one can hold nothing that reordering would help, so that build
-    /// delivers live rather than storing a single sample to hand straight back.
-    fn deliver_unsequenced(&mut self, sample: Delivery<'_>, now_ms: u64) {
-        let Some(ts) = sample.timestamp_hint() else {
-            self.parts().1.deliver(sample);
-            return;
-        };
-        #[cfg(feature = "advanced-history")]
-        let history_pending = self.global_pending_queries != 0;
-        #[cfg(feature = "advanced-history")]
-        let max_history_depth = self.max_history_depth;
-        let (sources, mut out) = self.parts();
-        #[cfg(feature = "advanced-recovery")]
-        let may_go = |_: usize, row: &SourceRow| row.idle();
-        #[cfg(not(feature = "advanced-recovery"))]
-        let may_go = |_: usize, _: &SourceRow| true;
-        let key = SourceKey::Timestamped(ts.zid.clone());
-        let made = || SourceRow::Timestamped(TimestampedState::new(now_ms));
-        let Some((_, SourceRow::Timestamped(state))) = sources.entry(&key, made, may_go) else {
-            // A source the table has no row for goes on as it came, ordered by nothing.
-            out.deliver(sample);
-            return;
-        };
-        // R2621 — a sample IS being heard from, so the retention clock restarts.
-        #[cfg(feature = "advanced-retention")]
-        state.retention.touch(now_ms);
-
-        // STRICTLY newer, so a retransmission at an equal instant and a late
-        // arrival at an older one are both dropped before anything else.
-        if let Some(last) = &state.last_delivered {
-            if !wz_session_core::sample::timestamp_strictly_newer(&ts, last) {
-                return;
-            }
-        }
-
-        #[cfg(feature = "advanced-history")]
-        if (history_pending || state.pending_queries != 0) && max_history_depth != 1 {
-            // Past the depth the source is flushed, as upstream's bound flushes it.
-            let held = out.hold_back(
-                &mut state.held,
-                Order::Time,
-                ts.time,
-                sample,
-                &mut newer_goes(&mut state.last_delivered),
-            );
-            if held && state.held.len() >= max_history_depth {
-                flush_timestamped(state, &mut out);
-            }
-            return;
-        }
-
-        state.last_delivered = Some(ts);
-        out.deliver(sample);
-    }
-
-    /// R2554 — THE SHAPE FORK, and there is exactly one of it.
-    ///
-    /// Upstream's `handle_sample` is a single function with three arms, called
-    /// from nine sites; wz had the arms spread over THREE independent forks on
-    /// `source_info` — the recovery-off live path, the recovery-on live path,
-    /// and the reply path — and that is not a tidiness observation, it is the
-    /// measured generator of a shipped defect. R2522 built the timestamped arm
-    /// into TWO of the three; its commit message names the two it knew about
-    /// ("shared by handle and handle_live") and its diff never touches the
-    /// third, which sat 700 lines away over a different input type. A
-    /// timestamped publisher's whole cache was therefore unreachable through
-    /// every GET this module issues, for thirty rounds, and nothing could say
-    /// so because no single place listed the arms.
-    ///
-    /// So the fork lives here, once, and the terminal arms are taken here:
-    ///
-    /// * WITH a timestamp and no `source_info` — order by the clock
-    ///   ([`Self::deliver_unsequenced`]), STRICTLY newer per timestamp-id.
-    /// * WITH neither — nothing to order by and nothing to de-duplicate
-    ///   against, so deliver unconditionally. It must stay LAST: it is the
-    ///   fallback, not the rule.
-    /// * WITH `source_info` — the SEQUENCED arm, which is the one case this
-    ///   cannot finish itself, because what a forward gap may do differs by
-    ///   build (a recovery-off build reports a [`Miss`] and advances; a
-    ///   recovery-on build buffers and asks for a retransmission). That case is
-    ///   handed back to the caller with the source identity already read off
-    ///   the sample, so no caller re-derives it.
-    ///
-    /// Returning the identity rather than taking a `key` argument also removes
-    /// a state that could previously be constructed: the old
-    /// `ingest_sequenced(key, sn, sample, ..)` let a caller pass a key that
-    /// DISAGREED with the sample's own `source_info`. Every test did pass them
-    /// redundantly; production could not, but nothing said so.
-    ///
-    /// R2814 — the identity comes back as an [`EntityGlobalId`] plus the
-    /// sequence number, and a record whose zid is outside `1..=16` bytes takes
-    /// the unsequenced arm. That is [`wz_session_core::sample::SourceInfo`]'s
-    /// own contract ("any value outside `1..=16` should be treated by consumers
-    /// as an absence-of-source"), and it is now decided here, once, instead of
-    /// every sequenced arm keying on an empty zid.
-    fn route_sample<'a>(
-        &mut self,
-        sample: Delivery<'a>,
-        now_ms: u64,
-    ) -> Option<(EntityGlobalId, u32, Delivery<'a>)> {
-        let sequenced = sample
-            .source_info()
-            .and_then(|info| info.source_id().map(|id| (id, info.sn)));
-        match sequenced {
-            Some((source, sn)) => Some((source, sn, sample)),
-            None => {
-                self.deliver_unsequenced(sample, now_ms);
-                None
-            }
-        }
-    }
 }
 
-/// R2555 — flush ONE timestamped source's reorder buffer, oldest instant
-/// first. The wz mirror of `zenoh-ext/src/advanced_subscriber.rs` @ `fn flush_timestamped_source(`,
-/// including both of its guards and its whole-buffer drain.
+/// R2554 — THE SHAPE FORK, and there is exactly one of it: the source a sample is ordered under
+/// and its key in that source's order, read once for every ingest path of every build, where the
+/// arms of upstream's one `handle_sample` would otherwise be forked again at each path:
 ///
-/// ⚠ THE `pending_queries != 0` GUARD IS UPSTREAM'S AND IS NOT A MISTAKE TO
-/// CORRECT HERE, though it reads like one: it means the depth-bound spill
-/// does NOTHING while this source's own GET is outstanding, so the buffer
-/// can exceed the bound until that GET completes. Upstream carries exactly
-/// that, and the guard is what makes the flush safe to call from all three
-/// of its sites without each re-testing it. The bound is honoured the
-/// moment the GET's terminal Final runs
-/// ([`State::finish_timestamped_recovery`]).
-///
-/// ⚠⚠ It drains the WHOLE buffer where the sequenced spill (R2503) pops
-/// only the oldest. That difference is upstream's too, and it follows from
-/// the ordering: the sequenced buffer is waiting for a specific missing
-/// sequence number to arrive and must keep the rest, while a clock defines
-/// no hole to wait for — everything held is simply older than now.
-///
-/// The held samples are the records of the source's own chain, each compared by its
-/// own timestamp through [`wz_session_core::sample::timestamp_strictly_newer`]
-/// rather than an open-coded `u64` test.
-#[cfg(feature = "advanced-history")]
-fn flush_timestamped(state: &mut TimestampedState, out: &mut Outlet<'_>) {
-    if state.pending_queries != 0 {
-        return;
+/// * WITH `source_info` — the SEQUENCED arm, keyed by the publisher's `(zid, eid)` and ordered
+///   by the sample's number. A zid outside `1..=16` bytes names no source
+///   ([`wz_session_core::sample::SourceInfo`]'s own contract) and takes the next arm.
+/// * WITH a timestamp — the TIMESTAMPED arm
+///   (`zenoh-ext/src/advanced_subscriber.rs` @ `} else if let Some(timestamp) = sample.timestamp() {`),
+///   keyed by the timestamp's id and ordered by its time.
+/// * WITH neither — nothing to order by and nothing to de-duplicate against: `None`, and the
+///   sample goes on as it came. It stays LAST: it is the fallback, not the rule.
+fn ordered_by(sample: &Delivery<'_>) -> Option<(SourceKey, u64)> {
+    let sequenced = sample
+        .source_info()
+        .and_then(|info| info.source_id().map(|id| (id, info.sn)));
+    if let Some((source, sn)) = sequenced {
+        return Some((SourceKey::Sequenced(source), u64::from(sn)));
     }
-    out.drain(
-        &mut state.held,
-        Order::Time,
-        &mut newer_goes(&mut state.last_delivered),
-    );
+    sample
+        .timestamp_hint()
+        .map(|ts| (SourceKey::Timestamped(ts.zid), ts.time))
 }
 
-/// What a timestamped source's held sample goes on by: only when it is newer than the last handed
-/// on, which it then is; the others are let go.
-#[cfg(feature = "advanced-history")]
-fn newer_goes(
-    last_delivered: &mut Option<TimestampHint>,
-) -> impl FnMut(u64, Option<&TimestampHint>, &mut dyn Report) -> bool + '_ {
-    move |_: u64, ts: Option<&TimestampHint>, _: &mut dyn Report| match ts {
-        Some(ts)
-            if last_delivered
-                .as_ref()
-                .is_none_or(|last| timestamp_strictly_newer(ts, last)) =>
-        {
-            *last_delivered = Some(ts.clone());
-            true
+/// Whether the sample of `source` at `key`, its place in the source's order, goes on now past
+/// `last_delivered`, which then moves to it. A sequenced source's goes when it is the first, the
+/// next, or one past a hole, which is told as a [`Miss`] (zenoh advanced_subscriber.rs:521-535);
+/// a timestamped source's when it is strictly newer. A duplicate or a late one does not.
+fn goes(
+    source: &SourceKey,
+    last_delivered: &mut Option<u64>,
+    key: u64,
+    report: &mut dyn Report,
+) -> bool {
+    match source {
+        SourceKey::Sequenced(id) => {
+            let sn = sn_of(key);
+            match last_delivered.map(sn_of) {
+                None => {}
+                Some(last) if sn == last.wrapping_add(1) => {}
+                Some(last) if sn_follows(last, sn) => report.fire(Miss {
+                    source: *id,
+                    nb: sn_gap(last, sn),
+                }),
+                Some(_) => return false,
+            }
         }
-        _ => false,
+        SourceKey::Timestamped(_) => {
+            if last_delivered.is_some_and(|last| key <= last) {
+                return false;
+            }
+        }
     }
+    *last_delivered = Some(key);
+    true
 }
 
 #[cfg(not(feature = "advanced-recovery"))]
 impl State {
-    /// The zenoh `handle_sample` state machine (retransmission-off subset).
-    ///
-    /// R2554 — the shape decision is NOT made here any more; it is made once,
-    /// in [`State::route_sample`], which also takes the two terminal arms. What
-    /// is left here is the part that genuinely differs by build: a forward gap
-    /// in a build with no retransmission reports a [`Miss`] and advances past
-    /// it, where the recovery build buffers and asks.
+    /// The zenoh `handle_sample` state machine (retransmission-off subset): each source's samples
+    /// go on as [`goes`] admits them, a forward gap told as a [`Miss`] and passed, where the
+    /// recovery build holds them back and asks.
     pub fn handle(&mut self, view: &SampleRef<'_>, now_ms: u64) {
         let walked = WalkedSample::of(view);
-        let Some((source, sn, sample)) = self.route_sample(Delivery(&walked), now_ms) else {
+        let sample = Delivery(&walked);
+        let ordered = ordered_by(&sample);
+        let (sources, mut out) = self.parts();
+        let Some((source, key)) = ordered else {
+            out.deliver(sample);
             return;
         };
-        let (sources, mut out) = self.parts();
         // With nothing held back and no get, every row may go to a new source.
-        let key = SourceKey::Sequenced(source);
-        let made = || SourceRow::Sequenced(SourceState::new(now_ms));
-        let Some((_, SourceRow::Sequenced(state))) = sources.entry(&key, made, |_, _| true) else {
+        let Some((_, state)) = sources.entry(&source, || SourceState::new(now_ms), |_, _| true)
+        else {
             // A table of no rows orders nothing.
             out.deliver(sample);
             return;
         };
-        match state.last_delivered {
-            // First sample from this source: deliver, record.
-            None => {
-                out.deliver(sample);
-                state.last_delivered = Some(sn);
-            }
-            // In order: deliver, advance.
-            Some(last) if sn == last.wrapping_add(1) => {
-                out.deliver(sample);
-                state.last_delivered = Some(sn);
-            }
-            // Forward gap (no retransmission): report the miss, deliver,
-            // advance past it (zenoh advanced_subscriber.rs:521-535).
-            Some(last) if sn_follows(last, sn) => {
-                out.report().fire(Miss {
-                    source,
-                    nb: sn_gap(last, sn),
-                });
-                out.deliver(sample);
-                state.last_delivered = Some(sn);
-            }
-            // At or before the last delivered on the ring: duplicate / out-of-order-late — drop.
-            Some(_) => {}
+        if goes(&source, &mut state.last_delivered, key, out.report()) {
+            out.deliver(sample);
         }
     }
 }
@@ -2287,118 +1963,100 @@ impl State {
         self.admit(Delivery(sample), live, now_ms)
     }
 
-    /// [`Self::ingest`] of a sample lent, held or walked.
+    /// [`Self::ingest`] of a sample lent, held or walked: THE ONE ADMISSION of a sample of either
+    /// kind of source (zenoh `handle_sample`, advanced_subscriber.rs:497-540 and its timestamped
+    /// arm), over the order its source's key names ([`ordered_by`]).
     fn admit(&mut self, sample: Delivery<'_>, live: bool, now_ms: u64) -> Option<RecoveryRequest> {
-        let (source, sn, sample) = self.route_sample(sample, now_ms)?;
-        self.ingest_sequenced(source, sn, sample, live, now_ms)
-    }
-
-    /// The sequenced-ordering arm (zenoh `handle_sample`
-    /// advanced_subscriber.rs:497-540), reached only through [`Self::ingest`].
-    ///
-    /// R2554 — the `key` / `sn` parameters are gone: they were always the
-    /// sample's own `source_info` read back out, and passing them separately
-    /// let a caller state an identity the sample contradicted.
-    fn ingest_sequenced(
-        &mut self,
-        source: EntityGlobalId,
-        sn: u32,
-        sample: Delivery<'_>,
-        live: bool,
-        now_ms: u64,
-    ) -> Option<RecoveryRequest> {
         let retransmission = self.retransmission;
         #[cfg(feature = "advanced-history")]
-        let history_pending = self.global_pending_queries != 0;
+        let held_for_history = self.global_pending_queries != 0;
+        #[cfg(not(feature = "advanced-history"))]
+        let held_for_history = false;
         #[cfg(feature = "advanced-history")]
         let max_history_depth = self.max_history_depth;
         // With no history config there is no bound, which is upstream's answer (below).
         #[cfg(not(feature = "advanced-history"))]
         let max_history_depth = usize::MAX;
+        let ordered = ordered_by(&sample);
         let (sources, mut out) = self.parts();
+        let Some((source, key)) = ordered else {
+            out.deliver(sample);
+            return None;
+        };
         let Some(Met {
             tag,
             made,
-            value: SourceRow::Sequenced(state),
-        }) = sources.entry_met(
-            &SourceKey::Sequenced(source),
-            || SourceRow::Sequenced(SourceState::new(now_ms)),
-            |_, row| row.idle(),
-        )
+            value: state,
+        }) = sources.entry_met(&source, || SourceState::new(now_ms), |_, row| row.idle())
         else {
             // Every row holds samples back or waits on a get: a source with none goes on as it
             // came, ordered by nothing.
             out.deliver(sample);
             return None;
         };
-        // R2621 — delivery is activity, as on the two paths above.
+        // R2621 — delivery is activity.
         #[cfg(feature = "advanced-retention")]
         state.retention.touch(now_ms);
 
-        // R311y86 — while the startup history GET is in flight, a first sample (live or
-        // recovered) is HELD so the whole history delivers in order on completion (zenoh
-        // advanced_subscriber.rs:504-516). The trigger below still asks the source from no number,
-        // as both upstreams' subscriber callbacks ask after the sample whatever get is out:
-        // `zenoh-ext/src/advanced_subscriber.rs` @ `&& !state.pending_samples.is_empty()`, and
-        // `vendor/zenoh-pico/src/api/advanced_subscriber.c` @
-        // `if (state != NULL && states->_retransmission && state->_pending_queries == 0 &&`.
-        #[cfg(feature = "advanced-history")]
-        let held_for_history = history_pending;
-        #[cfg(not(feature = "advanced-history"))]
-        let held_for_history = false;
-        // How many held samples spill the oldest, where the sample is held: the history's depth
-        // for a first sample, and past a forward gap with retransmission no bound but the span's,
-        // as both upstreams hold a gap until its get ends, the history's depth bounding only the
-        // history arm and the timestamped one (`zenoh-ext/src/advanced_subscriber.rs` @
-        // `if states.retransmission {`, and `vendor/zenoh-pico/src/api/advanced_subscriber.c` @
-        // `if (states->_retransmission) {`); the recovery GET (below) back-fills the hole.
-        let hold_depth = match state.last_delivered {
-            None => held_for_history.then_some(max_history_depth),
-            Some(last) => (retransmission && sn != last.wrapping_add(1) && sn_follows(last, sn))
-                .then_some(usize::MAX),
-        };
-        if let Some(depth) = hold_depth {
-            let held = out.hold_back(
-                &mut state.held,
-                Order::Sn,
-                u64::from(sn),
-                sample,
-                &mut in_order_goes(&mut state.last_delivered, source),
-            );
-            // R2503 — SPILL, and note the order: upstream inserts FIRST and then checks, so the
-            // buffer transiently holds depth + 1; check, then insert would drop the sample that
-            // just arrived instead of the oldest one. The spill DELIVERS the oldest and drains
-            // its contiguous successors rather than dropping it: a "bounded" buffer that dropped
-            // would pass a length assertion and silently lose a sample.
-            if held && state.held.len() >= depth {
-                if let Some((first, at)) = out.first(&state.held, Order::Sn) {
-                    out.hand_on(&mut state.held, at);
-                    state.last_delivered = u32::try_from(first).ok();
-                    drain_contiguous(state, &mut out);
+        // How many held samples spill, where the sample is held back.
+        //
+        // A sequenced source: R311y86 — while the startup history GET is in flight, a first
+        // sample (live or recovered) is HELD so the whole history delivers in order on completion
+        // (zenoh advanced_subscriber.rs:504-516), spilling at the history's depth; past a forward
+        // gap with retransmission no bound but the span's, as both upstreams hold a gap until its
+        // get ends, the history's depth bounding only the history arm and the timestamped one
+        // (`zenoh-ext/src/advanced_subscriber.rs` @ `if states.retransmission {`, and
+        // `vendor/zenoh-pico/src/api/advanced_subscriber.c` @ `if (states->_retransmission) {`);
+        // the recovery GET (below) back-fills the hole.
+        //
+        // A timestamped source: STRICTLY newer, so a retransmission at an equal instant and a
+        // late arrival at an older one are both dropped before anything else; held while a
+        // history get is out, of all sources or of this one
+        // (`zenoh-ext/src/advanced_subscriber.rs` @ `if (states.global_pending_queries == 0 && state.pending_queries == 0)`),
+        // and spilled at the history's depth. THE `max_history_depth == 1` ESCAPE IS UPSTREAM'S:
+        // a buffer of one can hold nothing that reordering would help, so that build delivers live.
+        let hold_depth = match &source {
+            SourceKey::Sequenced(_) => match state.last_sn() {
+                None => held_for_history.then_some(max_history_depth),
+                Some(last) => {
+                    let sn = sn_of(key);
+                    (retransmission && sn != last.wrapping_add(1) && sn_follows(last, sn))
+                        .then_some(usize::MAX)
                 }
+            },
+            SourceKey::Timestamped(_) => {
+                if state.last_delivered.is_some_and(|last| key <= last) {
+                    return None;
+                }
+                ((held_for_history || state.pending_queries != 0) && max_history_depth != 1)
+                    .then_some(max_history_depth)
             }
-        } else {
-            match state.last_delivered {
-                // First sample / in order: deliver, advance, drain contiguous buffer.
-                None => deliver_and_flush(state, sn, sample, &mut out),
-                Some(last) if sn == last.wrapping_add(1) => {
-                    deliver_and_flush(state, sn, sample, &mut out)
-                }
-                // Forward gap, no retransmission: report the miss, deliver, advance.
-                Some(last) if sn_follows(last, sn) => {
-                    out.report().fire(Miss {
-                        source,
-                        nb: sn_gap(last, sn),
-                    });
-                    out.deliver(sample);
-                    state.last_delivered = Some(sn);
-                }
-                // At or before the last delivered on the ring: duplicate / out-of-order-late —
-                // drop.
-                Some(_) => {}
+        };
+        // A sequenced sample that is the first or the next one runs on into what follows it held.
+        let in_run = matches!(source, SourceKey::Sequenced(_))
+            && state
+                .last_sn()
+                .is_none_or(|last| sn_of(key) == last.wrapping_add(1));
+        if let Some(depth) = hold_depth {
+            let held = out.hold_back(&source, state, key, sample);
+            // R2503 — upstream inserts FIRST and then checks, so the buffer transiently holds
+            // depth + 1; check, then insert would drop the sample that just arrived instead of the
+            // oldest one.
+            if held && state.held.len() >= depth {
+                out.spill(&source, state);
+            }
+        } else if goes(&source, &mut state.last_delivered, key, out.report()) {
+            out.deliver(sample);
+            if in_run {
+                out.drain_contiguous(state);
             }
         }
 
+        // What follows is a sequenced source's: a timestamped one runs no job and asks no
+        // recovery.
+        let SourceKey::Sequenced(source) = source else {
+            return None;
+        };
         // A source first met by a live sample asks for its periodic job, after the sample, as
         // zenoh-pico's subscriber callback spawns it
         // (`vendor/zenoh-pico/src/api/advanced_subscriber.c` @
@@ -2406,17 +2064,19 @@ impl State {
         if live && made {
             out.start_job(state, tag);
         }
-
-        // Sample-driven trigger (zenoh sub_callback advanced_subscriber.rs:
-        // 704-712): a live sample that left the buffer non-empty with no GET
-        // in flight issues one for `_sn=last_delivered+1..`.
+        // Sample-driven trigger (zenoh sub_callback advanced_subscriber.rs: 704-712): a live
+        // sample that left the buffer non-empty with no GET in flight issues one for
+        // `_sn=last_delivered+1..`, after the sample, as both upstreams' subscriber callbacks
+        // ask whatever get is out: `zenoh-ext/src/advanced_subscriber.rs` @
+        // `&& !state.pending_samples.is_empty()`, and
+        // `vendor/zenoh-pico/src/api/advanced_subscriber.c` @
+        // `if (state != NULL && states->_retransmission && state->_pending_queries == 0 &&`.
         if live && retransmission && state.pending_queries == 0 && state.held.len() != 0 {
             state.pending_queries += 1;
-            let from_sn = state.last_delivered.map(|s| s.wrapping_add(1));
             Some(RecoveryRequest {
                 source,
                 tag,
-                from_sn,
+                from_sn: state.last_sn().map(|s| s.wrapping_add(1)),
                 to_sn: None,
             })
         } else {
@@ -2424,32 +2084,29 @@ impl State {
         }
     }
 
-    /// A recovery GET completed (its terminal Final fired): decrement the
-    /// in-flight count and, when it reaches 0, flush the reorder buffer —
-    /// delivering recovered + buffered samples in order and reporting a
-    /// [`Miss`] for any hole the recovery did not fill (zenoh
-    /// `SequencedRepliesHandler::drop` -> `flush_sequenced_source`,
-    /// advanced_subscriber.rs:1362-1382 / 1266-1306).
+    /// A source's get completed (its terminal Final fired): a sequenced source's recovery or
+    /// late-publisher GET, or a timestamped one's history GET. Decrement the in-flight count and,
+    /// when it reaches 0, hand on what the source holds back in its order, reporting a [`Miss`]
+    /// for any hole the recovery did not fill (zenoh `SequencedRepliesHandler::drop` ->
+    /// `flush_sequenced_source`, advanced_subscriber.rs:1362-1382 / 1266-1306, and
+    /// `zenoh-ext/src/advanced_subscriber.rs` @ `impl Drop for TimestampedRepliesHandler`).
+    /// `saturating_sub` because the failed-to-issue rollback runs this too.
     pub fn finish_recovery(&mut self, tag: SourceTag) {
         // R311y87 (review C2) — do NOT flush while the startup history GET is
-        // still in flight: a per-source recovery GET (heartbeat/periodic) can
-        // complete mid-history; flushing then advances `last_delivered`, so a
-        // later (older-sn) history reply for this source hits the dup-drop arm
-        // and is silently LOST. Defer the flush to `finish_history` (zenoh gates
-        // SequencedRepliesHandler::drop on `global_pending_queries == 0`,
-        // advanced_subscriber.rs:1368).
+        // still in flight: a per-source GET can complete mid-history; flushing then advances
+        // `last_delivered`, so a later (older) history reply for this source hits the dup-drop
+        // arm and is silently LOST. Defer the flush to `finish_history` (zenoh gates both
+        // handlers' drop on `global_pending_queries == 0`, advanced_subscriber.rs:1368).
         #[cfg(feature = "advanced-history")]
         let history_pending = self.global_pending_queries != 0;
         let (sources, mut out) = self.parts();
-        if let Some((SourceKey::Sequenced(source), SourceRow::Sequenced(state))) =
-            sources.tagged_mut(tag)
-        {
+        if let Some((source, state)) = sources.tagged_mut(tag) {
             state.pending_queries = state.pending_queries.saturating_sub(1);
             let may_flush = state.pending_queries == 0;
             #[cfg(feature = "advanced-history")]
             let may_flush = may_flush && !history_pending;
             if may_flush {
-                flush_sequenced(state, *source, &mut out);
+                out.drain(source, state);
             }
         }
     }
@@ -2488,10 +2145,10 @@ impl State {
         let (sources, mut out) = self.parts();
         // The sequenced sources first, then the timestamped ones, as upstream's handler drains
         // its two maps.
-        for (tag, key, row) in sources.iter_mut() {
-            if let (SourceKey::Sequenced(source), SourceRow::Sequenced(state)) = (key, row) {
+        for (tag, key, state) in sources.iter_mut() {
+            if let SourceKey::Sequenced(_) = key {
                 if state.pending_queries == 0 {
-                    flush_sequenced(state, *source, &mut out);
+                    out.drain(key, state);
                 }
                 // Each source met while the history was out asks for its periodic job now, as
                 // zenoh-pico's history end spawns the job of each source that has none
@@ -2504,9 +2161,11 @@ impl State {
                 }
             }
         }
-        for (_, _, row) in sources.iter_mut() {
-            if let SourceRow::Timestamped(state) = row {
-                flush_timestamped(state, &mut out);
+        for (_, key, state) in sources.iter_mut() {
+            if let SourceKey::Timestamped(_) = key {
+                if state.pending_queries == 0 {
+                    out.drain(key, state);
+                }
             }
         }
     }
@@ -2556,19 +2215,19 @@ impl State {
         // A source that goes lets go of what it holds back with it, as upstream's state takes its
         // buffer when it is popped.
         // And its periodic job, by the tag the row held it under.
-        let mut sweep = |tag: SourceTag, row: &mut SourceRow| {
-            let keep = stays(row.retention(), now_ms, retention_period_ms);
+        let mut sweep = |tag: SourceTag, state: &mut SourceState| {
+            let keep = stays(&mut state.retention, now_ms, retention_period_ms);
             if !keep {
-                if let (Some(back), Some(chain)) = (out.held.as_mut(), row.held_mut()) {
-                    back.chain_let_go_all(chain);
+                if let Some(back) = out.held.as_mut() {
+                    back.chain_let_go_all(&mut state.held);
                 }
-                if let SourceRow::Sequenced(SourceState { job: true, .. }) = row {
+                if state.job {
                     out.stop_job(tag);
                 }
             }
             keep
         };
-        sources.retain(|tag, _, row| sweep(tag, row))
+        sources.retain(|tag, _, state| sweep(tag, state))
     }
 
     /// R2621 — the liveliness token's writer for the retention's `alive` flag, both
@@ -2588,15 +2247,15 @@ impl State {
     /// is the dead code this module already refuses.
     #[cfg(all(feature = "advanced-history", feature = "advanced-retention"))]
     pub fn set_source_alive(&mut self, zid: &[u8], eid: Option<u32>, alive: bool) {
-        for (_, key, row) in self.sources.iter_mut() {
-            if let (SourceKey::Sequenced(source), SourceRow::Sequenced(state)) = (key, row) {
+        for (_, key, state) in self.sources.iter_mut() {
+            if let SourceKey::Sequenced(source) = key {
                 if source.zid() == zid && eid.is_none_or(|e| e == source.eid()) {
                     state.retention.alive = alive;
                 }
             }
         }
         let sources = &mut self.sources;
-        if let Some((_, SourceRow::Timestamped(state))) =
+        if let Some((_, state)) =
             TimestampZid::new(zid).and_then(|id| sources.get_mut(&SourceKey::Timestamped(id)))
         {
             state.retention.alive = alive;
@@ -2647,9 +2306,7 @@ impl State {
             }
             Job::Source(word) => {
                 let tag = SourceTag::of_word(word);
-                let Some((SourceKey::Sequenced(source), SourceRow::Sequenced(state))) =
-                    sources.tagged_mut(tag)
-                else {
+                let Some((SourceKey::Sequenced(source), state)) = sources.tagged_mut(tag) else {
                     out.stop_job(tag);
                     return;
                 };
@@ -2738,11 +2395,9 @@ impl State {
         }
         let sources = &mut self.sources;
         // A beacon from a source the table has no row for asks nothing: every row is busy.
-        let Some((slot, SourceRow::Sequenced(state))) = sources.entry(
-            &key,
-            || SourceRow::Sequenced(SourceState::new(now_ms)),
-            |_, row| row.idle(),
-        ) else {
+        let Some((slot, state)) =
+            sources.entry(&key, || SourceState::new(now_ms), |_, row| row.idle())
+        else {
             return None;
         };
         // R2621 — a beacon is the publisher saying it is still there, which is
@@ -2759,7 +2414,7 @@ impl State {
         // zenoh-pico whatever is in flight, every beacon one more GET
         // (`vendor/zenoh-pico/src/api/advanced_subscriber.c` @
         // `(_z_seqnumber_diff(heartbeat_sn, state->_last_delivered) > 0 && state->_pending_queries == 0)) {`).
-        let asks = match state.last_delivered {
+        let asks = match state.last_sn() {
             Some(last) => sn_follows(last, hb_sn) && state.pending_queries == 0,
             None => match contract {
                 AdvancedContract::Zenoh => state.pending_queries == 0,
@@ -2770,7 +2425,7 @@ impl State {
             return None;
         }
         state.pending_queries += 1;
-        let from_sn = state.last_delivered.map(|s| s.wrapping_add(1));
+        let from_sn = state.last_sn().map(|s| s.wrapping_add(1));
         Some(RecoveryRequest {
             source,
             tag: sources.tag(slot),
@@ -2798,33 +2453,7 @@ impl State {
     ) -> Option<SourceTag> {
         // A token's zid is 1..=16 bytes; no other names a source to recover.
         let source = EntityGlobalId::new(zid, eid)?;
-        let (sources, mut out) = self.parts();
-        let Some(Met {
-            tag,
-            made,
-            value: SourceRow::Sequenced(state),
-            ..
-        }) = sources.entry_met(
-            &SourceKey::Sequenced(source),
-            || SourceRow::Sequenced(SourceState::new(now_ms)),
-            |_, row| row.idle(),
-        )
-        else {
-            // Every row is busy: the history of a source with none is not asked for.
-            return None;
-        };
-        // A source first met by its token asks for its periodic job before its history is asked
-        // for, as zenoh-pico's liveliness callback spawns it
-        // (`vendor/zenoh-pico/src/api/advanced_subscriber.c` @
-        // `if (state != NULL && new_source) {`, the second of the two).
-        if made {
-            out.start_job(state, tag);
-        }
-        // Every token asks, a get of the source out or not, as both upstreams' liveliness
-        // callbacks do (`zenoh-ext/src/advanced_subscriber.rs` @
-        // `// we should query with the appropriate range to avoid unnecessary retransmissions`).
-        state.pending_queries += 1;
-        Some(tag)
+        self.late_source(SourceKey::Sequenced(source), now_ms)
     }
 
     /// R2553 — the same trigger for a TIMESTAMPED publisher, keyed by zid
@@ -2843,7 +2472,7 @@ impl State {
     /// Every token asks, as [`Self::handle_late_publisher`]'s does; the RETURN,
     /// the source's tag or none for a source no row is left for, is what says
     /// whether to issue, and the tag is what the GET's end closes
-    /// ([`Self::finish_timestamped_recovery`]).
+    /// ([`Self::finish_recovery`]).
     #[cfg(feature = "advanced-history")]
     pub fn handle_late_timestamped_publisher(
         &mut self,
@@ -2851,17 +2480,32 @@ impl State {
         now_ms: u64,
     ) -> Option<SourceTag> {
         let id = TimestampZid::new(zid)?;
-        let sources = &mut self.sources;
-        let Some((slot, SourceRow::Timestamped(state))) = sources.entry(
-            &SourceKey::Timestamped(id),
-            || SourceRow::Timestamped(TimestampedState::new(now_ms)),
-            |_, row| row.idle(),
-        ) else {
-            // Every row is busy: the history of a source with none is not asked for.
-            return None;
-        };
+        self.late_source(SourceKey::Timestamped(id), now_ms)
+    }
+
+    /// The late-publisher trigger of either kind ([`Self::handle_late_publisher`],
+    /// [`Self::handle_late_timestamped_publisher`]): the source's row, made for it when it has
+    /// none, opens one more get. Every token asks, a get of the source out or not, as both
+    /// upstreams' liveliness callbacks do (`zenoh-ext/src/advanced_subscriber.rs` @
+    /// `// we should query with the appropriate range to avoid unnecessary retransmissions`).
+    /// None when every row is busy: the history of a source with none is not asked for.
+    #[cfg(feature = "advanced-history")]
+    fn late_source(&mut self, source: SourceKey, now_ms: u64) -> Option<SourceTag> {
+        let (sources, mut out) = self.parts();
+        let Met {
+            tag,
+            made,
+            value: state,
+        } = sources.entry_met(&source, || SourceState::new(now_ms), |_, row| row.idle())?;
+        // A sequenced source first met by its token asks for its periodic job before its history
+        // is asked for, as zenoh-pico's liveliness callback spawns it
+        // (`vendor/zenoh-pico/src/api/advanced_subscriber.c` @
+        // `if (state != NULL && new_source) {`, the second of the two).
+        if made && matches!(source, SourceKey::Sequenced(_)) {
+            out.start_job(state, tag);
+        }
         state.pending_queries += 1;
-        Some(sources.tag(slot))
+        Some(tag)
     }
 
     /// R2555 — open a GLOBAL history slot for a publisher with no readable
@@ -2876,107 +2520,7 @@ impl State {
     pub fn open_global_history_slot(&mut self) {
         self.global_pending_queries += 1;
     }
-
-    /// R2553 — a timestamped publisher's history GET completed: close the slot
-    /// its trigger opened. The twin of [`Self::finish_recovery`], and upstream's
-    /// `zenoh-ext/src/advanced_subscriber.rs` @ `impl Drop for TimestampedRepliesHandler`.
-    /// `saturating_sub` for the same reason the sequenced side uses it: the
-    /// failed-to-issue rollback runs this too.
-    ///
-    /// R2555 — and it now FLUSHES, which R2553 recorded as the missing half:
-    /// the buffer this closes the last query on is the buffer
-    /// `flush_timestamped` drains, and upstream's handler does both in that
-    /// order. The `!history_pending` test is upstream's
-    /// `global_pending_queries == 0` guard — a per-source GET can complete
-    /// while the startup history GET is still running, and flushing then would
-    /// advance `last_delivered` past instants the startup GET is about to
-    /// return, dropping them on the strictly-newer test. That is the same trap
-    /// [`Self::finish_recovery`] documents on the sequenced side.
-    #[cfg(feature = "advanced-history")]
-    pub fn finish_timestamped_recovery(&mut self, tag: SourceTag) {
-        let history_pending = self.global_pending_queries != 0;
-        let (sources, mut out) = self.parts();
-        if let Some((_, SourceRow::Timestamped(state))) = sources.tagged_mut(tag) {
-            state.pending_queries = state.pending_queries.saturating_sub(1);
-            if !history_pending {
-                flush_timestamped(state, &mut out);
-            }
-        }
-    }
 }
 
 #[cfg(test)]
 mod tests;
-
-/// Deliver `sample` (sn = `sn`), advance `last_delivered`, then drain every
-/// contiguous buffered sample (`last+1`, `last+2`, ...) in order. The wz
-/// mirror of zenoh's `deliver_and_flush` (advanced_subscriber.rs:482-495).
-#[cfg(feature = "advanced-recovery")]
-fn deliver_and_flush(state: &mut SourceState, sn: u32, sample: Delivery<'_>, out: &mut Outlet<'_>) {
-    out.deliver(sample);
-    state.last_delivered = Some(sn);
-    drain_contiguous(state, out);
-}
-
-/// Hand on what the source holds back from the sequence number after the last delivered on, for
-/// as long as the run has no hole.
-#[cfg(feature = "advanced-recovery")]
-fn drain_contiguous(state: &mut SourceState, out: &mut Outlet<'_>) {
-    while let Some(next) = state.last_delivered.map(|sn| sn.wrapping_add(1)) {
-        let Some(at) = out.find(&state.held, Order::Sn, u64::from(next)) else {
-            return;
-        };
-        out.hand_on(&mut state.held, at);
-        state.last_delivered = Some(next);
-    }
-}
-
-/// Whether the `sn` of `source` goes on now, past `last_delivered`: the first, the next, or
-/// one past a hole, which is reported to the listeners as a [`Miss`]. One at or before the last
-/// delivered is a duplicate or late, and does not. Moves the last delivered to `sn` when it goes.
-#[cfg(feature = "advanced-recovery")]
-fn admit_in_order(
-    last_delivered: &mut Option<u32>,
-    source: EntityGlobalId,
-    sn: u32,
-    miss_handlers: &mut dyn Report,
-) -> bool {
-    match *last_delivered {
-        None => {}
-        Some(last) if sn == last.wrapping_add(1) => {}
-        Some(last) if sn_follows(last, sn) => miss_handlers.fire(Miss {
-            source,
-            nb: sn_gap(last, sn),
-        }),
-        Some(_) => return false,
-    }
-    *last_delivered = Some(sn);
-    true
-}
-
-/// Flush the reorder buffer after a recovery GET completed: drain it
-/// sn-ordered, delivering each contiguous sample and reporting a [`Miss`] for
-/// any hole the recovery did not fill (zenoh `flush_sequenced_source`,
-/// advanced_subscriber.rs:1266-1306). Caller guarantees `pending_queries == 0`.
-#[cfg(feature = "advanced-recovery")]
-fn flush_sequenced(state: &mut SourceState, source: EntityGlobalId, out: &mut Outlet<'_>) {
-    out.drain(
-        &mut state.held,
-        Order::Sn,
-        &mut in_order_goes(&mut state.last_delivered, source),
-    );
-}
-
-/// What a sequenced source's held sample goes on by: [`admit_in_order`] of its number.
-#[cfg(feature = "advanced-recovery")]
-fn in_order_goes(
-    last_delivered: &mut Option<u32>,
-    source: EntityGlobalId,
-) -> impl FnMut(u64, Option<&wz_session_core::sample::TimestampHint>, &mut dyn Report) -> bool + '_
-{
-    move |key: u64,
-          _: Option<&wz_session_core::sample::TimestampHint>,
-          miss_handlers: &mut dyn Report| {
-        u32::try_from(key).is_ok_and(|sn| admit_in_order(last_delivered, source, sn, miss_handlers))
-    }
-}

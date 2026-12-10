@@ -467,14 +467,13 @@ unsafe impl<E: SubscriberHost> Sync for Shared<E> {}
 enum Finish {
     /// The startup get, or a late publisher's whose source is not identified.
     History,
-    /// A sequenced source's recovery or late-publisher get.
-    Sequenced(SourceTag),
-    /// A timestamped late publisher's get.
-    Timestamped(SourceTag),
+    /// A source's get, of either kind: a sequenced source's recovery or late-publisher get, a
+    /// timestamped late publisher's get. The tag names the row, whose key is its kind.
+    Source(SourceTag),
 }
 
 /// The bits of a get's tag its finish's kind takes, below its source's tag.
-const FINISH_KIND_BITS: u32 = 2;
+const FINISH_KIND_BITS: u32 = 1;
 
 const _: () = assert!(
     SourceTag::WORD_BITS + FINISH_KIND_BITS <= u64::BITS,
@@ -485,8 +484,7 @@ impl Finish {
     fn run(self, state: &mut State) {
         match self {
             Self::History => state.finish_history(),
-            Self::Sequenced(tag) => state.finish_recovery(tag),
-            Self::Timestamped(tag) => state.finish_timestamped_recovery(tag),
+            Self::Source(tag) => state.finish_recovery(tag),
         }
     }
 
@@ -494,7 +492,7 @@ impl Finish {
     fn take_back(self, state: &mut State) {
         match self {
             Self::History => state.take_back_history(),
-            Self::Sequenced(tag) | Self::Timestamped(tag) => state.take_back_source(tag),
+            Self::Source(tag) => state.take_back_source(tag),
         }
     }
 
@@ -505,17 +503,14 @@ impl Finish {
     fn tag(self) -> u64 {
         match self {
             Self::History => 0,
-            Self::Sequenced(source) => 1 | (source.word() << FINISH_KIND_BITS),
-            Self::Timestamped(source) => 2 | (source.word() << FINISH_KIND_BITS),
+            Self::Source(source) => 1 | (source.word() << FINISH_KIND_BITS),
         }
     }
 
     /// The finish [`Self::tag`] made `tag` of.
     fn of_tag(tag: u64) -> Self {
-        let source = || SourceTag::of_word(tag >> FINISH_KIND_BITS);
         match tag & ((1 << FINISH_KIND_BITS) - 1) {
-            1 => Self::Sequenced(source()),
-            2 => Self::Timestamped(source()),
+            1 => Self::Source(SourceTag::of_word(tag >> FINISH_KIND_BITS)),
             _ => Self::History,
         }
     }
@@ -1863,10 +1858,10 @@ fn walk_late_publisher(
     let finish = match &source {
         AdvPublisherSource::Sequenced { zid, eid } => state
             .handle_late_publisher(zid, *eid, now)
-            .map(Finish::Sequenced),
+            .map(Finish::Source),
         AdvPublisherSource::Timestamped { zid } => state
             .handle_late_timestamped_publisher(zid, now)
-            .map(Finish::Timestamped),
+            .map(Finish::Source),
         AdvPublisherSource::Unidentified => {
             // Counted globally, since there is no source to count it against.
             state.open_global_history_slot();
@@ -1921,7 +1916,7 @@ fn mark_alive(state: &mut State, zid: &[u8], eid: Option<u32>) {
 // Out of line: a live sample's gap, a walked one's and a heartbeat's ask through this one body.
 #[inline(never)]
 fn ask_recovery(state: &mut State, request: RecoveryRequest) {
-    let finish = Finish::Sequenced(request.tag);
+    let finish = Finish::Source(request.tag);
     if !state.ask(ask_of_recovery(request)) {
         finish.take_back(state);
     }
@@ -1933,7 +1928,7 @@ fn ask_recovery(state: &mut State, request: RecoveryRequest) {
 #[inline(never)]
 fn ask_of_recovery(request: RecoveryRequest) -> Ask {
     Ask {
-        tag: Finish::Sequenced(request.tag).tag(),
+        tag: Finish::Source(request.tag).tag(),
         on: AskOn::Source(request.source),
         range: Some(SnRange::new(request.from_sn, request.to_sn)),
     }
