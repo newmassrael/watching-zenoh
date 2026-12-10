@@ -1788,7 +1788,7 @@ fn held_place_of<Abi: EngineCallbacks>(
 
 /// The tables of declarations read in [`ORDER`] at rising places, each table found once as the
 /// places pass into it: the scan of a transfer.
-#[cfg(not(wz_send_lock))]
+#[cfg(any(not(wz_send_lock), feature = "interest-answer", feature = "group"))]
 struct Scan<'t, Abi: EngineCallbacks> {
     tables: &'t super::CoopTables<Abi>,
     /// The tables after the current one.
@@ -1799,7 +1799,7 @@ struct Scan<'t, Abi: EngineCallbacks> {
     first: usize,
 }
 
-#[cfg(not(wz_send_lock))]
+#[cfg(any(not(wz_send_lock), feature = "interest-answer", feature = "group"))]
 impl<'t, Abi: EngineCallbacks> Scan<'t, Abi> {
     fn new(tables: &'t super::CoopTables<Abi>) -> Self {
         let mut order = ORDER.iter();
