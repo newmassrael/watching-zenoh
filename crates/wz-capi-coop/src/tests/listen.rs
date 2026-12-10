@@ -2027,6 +2027,41 @@ fn a_lent_link_word_lowers_the_rows_bound() {
     });
 }
 
+/// The session's own due, which every hold leaves in a word the read task reads with no take of
+/// the lock, reads back as the instant it was left at, to the microsecond: a wait on the kept set
+/// that the word bounds ends at the due and not up to a millisecond short of it, which would cost
+/// a pass that finds nothing owed. The due is a periodic job's, on whole milliseconds of the
+/// clock, and the session opened 300 us past one, so the job's time lies off a millisecond of
+/// the epoch the word counts from (the CONTROL), with no look owed at once. Turned red by a word
+/// that holds the due in whole milliseconds of that epoch (`Timing::quiet_due_us` rounding to
+/// them). Run under each seed of `SEEDS`.
+#[cfg(feature = "ticker")]
+#[test]
+fn the_sessions_own_due_reads_back_to_the_microsecond() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        sim.advance_us(300);
+        let (listener, _client, _handed, _heard) = quiet_beside_a_keeping_client(&sim);
+        let id = listener
+            .start_ticker(50, wz_capi_port::Tick::shared(|| true))
+            .expect("the engine runs periodic jobs");
+        let (left_us, read_us, epoch_us) = listener.session_due_left_and_read_us();
+        assert_ne!(left_us, u64::MAX, "CONTROL: the session is due by time");
+        assert_ne!(
+            left_us.saturating_sub(epoch_us) % 1_000,
+            0,
+            "CONTROL: the due lies off a millisecond of the epoch ({epoch_us} us)"
+        );
+        assert!(read_us.is_some(), "CONTROL: no look is owed at once");
+        assert_eq!(
+            read_us,
+            Some(left_us),
+            "the word reads back the due the hold left"
+        );
+        listener.stop_ticker(id);
+    });
+}
+
 /// The face table is one table: the session's record of each face lies in that face's own place
 /// of the session's face table, and no table of records is kept apart. CONTROL: the dial role's record and the
 /// client's face's are held. Turned red by a face table that keeps its records apart from the rows

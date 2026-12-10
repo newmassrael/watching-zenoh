@@ -14014,6 +14014,30 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         (self.timers.0.next_us(), dues)
     }
 
+    /// The session's own due as one hold leaves it, from what it is read off (the bookkeeping's
+    /// due and the timers'), and as the read task reads it back from the word that hold's let-go
+    /// wrote (`SessionDue`), with the epoch the word counts from; all on the session's clock in
+    /// microseconds, the read-back `None` for a look owed at once.
+    #[cfg(all(
+        test,
+        feature = "std",
+        feature = "listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads"
+    ))]
+    pub(crate) fn session_due_left_and_read_us(&self) -> (u64, Option<u64>, u64) {
+        let left_us = {
+            let held = self.lock();
+            let core = &held.0;
+            core.engine
+                .ledger
+                .next_due_us()
+                .min(core.left_dues().timers_us)
+        };
+        (left_us, self.due.due_us(self.epoch_us), self.epoch_us)
+    }
+
     /// The rows' one bound, the one a wait reads, after a walk of the rows and after a
     /// link's word is lent with the bound links are lent (`Self::due_bound`): a word of the test's
     /// own, so no link's lend is touched. The rows walked again after, the bound left as it was.
