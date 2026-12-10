@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+- runtime_read_gate and its selftest run in Layer C0, so a test that reads the checkout without declaring it turns C0 red.
+'''
+changes = '''
+- 7e4365593c build(ci): run runtime_read_gate and its selftest in Layer C0
+'''
+verification = '''
+- The gate over the whole tree passed by bx with 0 findings; 14 static gates rc 0.
+'''
+carry = '''
+- E1 test lane legs (lane testenv).
+'''
