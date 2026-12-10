@@ -1671,6 +1671,7 @@ branch = "sizemisc-1210"
 families = ["sieve"]
 cases = ["*"]
 owner = "sizemisc"
+measured = ["pico-api-coop-nostd=-2018", "pico-client-coop-nostd=-2009"]
 
 [[step]]
 id = "kx-C1"
