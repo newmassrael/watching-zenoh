@@ -536,6 +536,69 @@ mod tests {
         );
     }
 
+    /// One timing out of the gets leaves the due time at the earliest deadline of a get that still
+    /// stands, whatever the deadlines of the gets that ended before it or by it: an answered get
+    /// due earliest, two gets due before the time and one due after it. Turned red by a walk that
+    /// reads the deadline of a get no longer standing (the due stays at the answered get's or the
+    /// timed out one's), or that times out a get not yet due.
+    #[test]
+    fn after_the_gets_time_out_the_due_time_is_the_earliest_standing_deadline() {
+        use crate::query_mode::ConsolidationMode;
+        use crate::reply_acceptance::ReplyAcceptance;
+        use crate::reply_sink::DeadlineTold;
+        use crate::session_tables::{GetEnd, GetKind, LegEnded, PendingGetAsk, PendingGetHandle};
+        let ask = |deadline| PendingGetAsk {
+            kind: GetKind::Query,
+            accept: ReplyAcceptance::Any,
+            mode: ConsolidationMode::None,
+            deadline,
+            told: DeadlineTold::Reply,
+        };
+        let end = |state: &SessionState<WithGets>, get: PendingGetHandle| {
+            state.tables().kept_pending_get(get).map(|row| row.end())
+        };
+        let mut state = new_state::<WithGets>();
+        let answered = state.tables_mut().begin_get(ask(30), ()).unwrap().handle;
+        let early = state.tables_mut().begin_get(ask(50), ()).unwrap().handle;
+        let late = state.tables_mut().begin_get(ask(120), ()).unwrap().handle;
+        let middle = state.tables_mut().begin_get(ask(80), ()).unwrap().handle;
+        assert_eq!(
+            state.tables_mut().settle_get(answered),
+            Some(LegEnded::Over),
+            "CONTROL: a get that owes nothing ends answered"
+        );
+        assert_eq!(
+            state.next_get_deadline_ms(),
+            Some(30),
+            "CONTROL: an end leaves the due time where it was"
+        );
+        state.time_out_gets(90);
+        assert_eq!(
+            (
+                end(&state, answered),
+                end(&state, early),
+                end(&state, middle),
+                end(&state, late)
+            ),
+            (
+                Some(GetEnd::Answered),
+                Some(GetEnd::TimedOut),
+                Some(GetEnd::TimedOut),
+                Some(GetEnd::Standing)
+            )
+        );
+        assert_eq!(
+            state.next_get_deadline_ms(),
+            Some(120),
+            "the due time is the deadline of the one get that stands"
+        );
+        state.time_out_gets(100);
+        assert_eq!(end(&state, late), Some(GetEnd::Standing), "not due yet");
+        state.time_out_gets(120);
+        assert_eq!(end(&state, late), Some(GetEnd::TimedOut));
+        assert_eq!(state.next_get_deadline_ms(), None, "no get stands");
+    }
+
     /// The state numbers the session's entities by the ids its tables hand out, each once.
     #[test]
     fn the_state_takes_each_entity_id_from_its_tables_once() {
