@@ -42,5 +42,6 @@
 "test_sets.py" = "4988"
 "tokio_exit_ratchet.py" = "4974"
 "tokio_share_gate.py" = "4974"
+"tool_memory.py" = "5142"
 "tree_root.py" = "5004"
 "zephyr_patch_queue.py" = "5024"
