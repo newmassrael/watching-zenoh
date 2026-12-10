@@ -1,0 +1,20 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+- A get owes every leg in its first hold; one place reads its end.
+- Measured: the twin's text is 185 B smaller; coop cells build no get.
+'''
+changes = '''
+- dd9e9aaefb docs(size): Attribute G1's measured size and estimate G2 
+- f476c03ca1 refactor(get): Owe every leg of a get in the issue's firs
+- abe0f2d289 test(get): Pin a get that stands through a hand-out insid
+- 8658a2fdf3 docs(size): Answer G1's three questions from the issue's 
+- bc79a0aec5 docs(size): Design the get's life as one row and one end 
+'''
+verification = '''
+- size_ledger_gate --measure base and head: three coop cases identical, pico-api-coop-nostd total 580,290 -> 580,105.
+- session-core get tests 109; coop get tests 137, 58 and 81; clippy.
+'''
+carry = '''
+- G1b one leg-result record, G2 settle_leg, G3 one end walk (twin only).
+- Failing no-default form test without declaration-refusal-excludes.
+'''
