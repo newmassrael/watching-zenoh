@@ -2106,20 +2106,30 @@ fn endpoint_keys(cfg: &ConfigState) -> (crate::config::KeyValues<'_>, Option<&st
 
 #[cfg(test)]
 mod open_persistence_tests {
+    use super::{open_flag, open_persistence, open_timeout, ConfigState, OpenPersistence, WhatAmI};
+    use crate::result::Z_ERR_CONFIG_INVALID_VALUE;
+    // The locators' tests read `tcp/` locators, which only a build with the link takes.
+    #[cfg(feature = "link-tcp")]
     use super::{
-        dialled_endpoints, judged_endpoints, open_config, open_flag, open_persistence,
-        open_timeout, opened_group, ConfigState, OpenPersistence, WhatAmI, ZResult,
+        dialled_endpoints, judged_endpoints, open_config, opened_group, ZResult,
         Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_CONFIG_MODE_KEY,
     };
+    #[cfg(feature = "link-tcp")]
     use crate::endpoint::checked_endpoint;
-    use crate::result::{Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_TRANSPORT_OPEN_FAILED};
+    #[cfg(feature = "link-tcp")]
+    use crate::result::Z_ERR_TRANSPORT_OPEN_FAILED;
 
+    #[cfg(feature = "link-tcp")]
     const GOOD: &str = "tcp/127.0.0.1:7447";
+    #[cfg(feature = "link-tcp")]
     const ALSO_GOOD: &str = "tcp/127.0.0.1:7448";
     /// A scheme no build has a link for.
+    #[cfg(feature = "link-tcp")]
     const UNKNOWN: &str = "vsock/2:7447";
     /// A config pair pico's reading refuses.
+    #[cfg(feature = "link-tcp")]
     const UNREAD: &str = "tcp/127.0.0.1:7447#tout";
+    #[cfg(feature = "link-tcp")]
     const GROUP: &str = "udp/224.0.0.224:7447#iface=lo";
 
     /// An open told to go on past every locator it cannot open.
@@ -2181,10 +2191,12 @@ mod open_persistence_tests {
         cfg
     }
 
+    #[cfg(feature = "link-tcp")]
     fn code(endpoint: &str) -> ZResult {
         checked_endpoint(endpoint).expect_err("the reading refuses it")
     }
 
+    #[cfg(feature = "link-tcp")]
     fn judged(entries: &[(u8, &str)], persistence: OpenPersistence) -> Result<(), ZResult> {
         let cfg = config(entries);
         let open = open_config(&cfg).expect("a mode pico takes");
@@ -2302,6 +2314,7 @@ mod open_persistence_tests {
     /// The connect locators an open dials are those the reading takes, in the order pico tries
     /// them. Turned red by a filter that keeps a refused one or reorders them.
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn the_dialled_locators_pass_over_those_the_reading_refuses() {
         let cfg = config(&[
             (Z_CONFIG_CONNECT_KEY, GOOD),
@@ -2320,6 +2333,7 @@ mod open_persistence_tests {
     /// with the code of the last. Turned red by an open that refuses the first it cannot read, or
     /// answers another's code.
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn a_refused_connect_locator_is_passed_over_and_the_last_is_answered_when_none_is_left() {
         let mixed = [
             (Z_CONFIG_CONNECT_KEY, GOOD),
@@ -2344,6 +2358,7 @@ mod open_persistence_tests {
     /// on the first it tries where it listens on nothing, and on the last where it listens.
     /// Turned red by a peer that goes on past it, or answers the other end's code.
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn a_peer_told_to_fail_fails_on_a_refused_connect_locator() {
         let connects = [
             (Z_CONFIG_CONNECT_KEY, GOOD),
@@ -2376,6 +2391,7 @@ mod open_persistence_tests {
     /// no transport where it has none. Turned red by a listener refused or passed over the other
     /// way round.
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn a_refused_listen_locator_fails_the_open_only_where_it_is_told_to() {
         let alone = [(Z_CONFIG_LISTEN_KEY, UNKNOWN)];
         assert_eq!(judged(&alone, EXITING), Err(code(UNKNOWN)));
@@ -2388,6 +2404,7 @@ mod open_persistence_tests {
     /// a connect locator the reading refuses, or past a listen locator it refuses, and none beside
     /// a unicast listener. Turned red by a group read of a refused locator's place.
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn the_group_is_read_past_the_locators_the_reading_refuses() {
         let cfg = config(&[
             (Z_CONFIG_CONNECT_KEY, GROUP),
@@ -2417,6 +2434,7 @@ mod open_persistence_tests {
     /// Turned red by a reading that counts the listen key's own value alone.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn a_second_listen_locator_is_refused() {
         // A key pico's open does not read, in the listen key's bucket.
         const MATE: u8 = 0x62;
@@ -2626,6 +2644,7 @@ mod read_open_tests {
     /// reading that keeps `scouts` from another config's locators, or reads it before the mode.
     #[cfg(any(feature = "scout", feature = "scout-mcu"))]
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn the_reading_says_whether_the_open_scouts() {
         let scouts = |entries: &[(u8, &str)]| {
             let mut cfg = ConfigState::default();
@@ -2647,6 +2666,7 @@ mod read_open_tests {
     /// order: a mode pico has no role for before an id its reader cannot take, and that id before
     /// anything read after it. Turned red by a reading that judges the id before the mode.
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn the_first_step_that_refuses_a_config_refuses_it() {
         let dial = (Z_CONFIG_CONNECT_KEY, "tcp/127.0.0.1:7447");
         let zid = (Z_CONFIG_SESSION_ZID_KEY, "not-a-uuid");
