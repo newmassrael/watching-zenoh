@@ -2319,12 +2319,7 @@ mod turn_tests {
     /// How many times charging `units` to `turn` suspends the task before it returns, which
     /// is how many rounds the other tasks of the thread get.
     fn yields(turn: &mut Turn, units: u32) -> usize {
-        struct NoWake;
-        impl std::task::Wake for NoWake {
-            fn wake(self: Arc<Self>) {}
-        }
-        let waker = std::task::Waker::from(Arc::new(NoWake));
-        let mut cx = std::task::Context::from_waker(&waker);
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
         let mut charged = core::pin::pin!(turn.after_event(units));
         let mut suspended = 0;
         while charged.as_mut().poll(&mut cx).is_pending() {

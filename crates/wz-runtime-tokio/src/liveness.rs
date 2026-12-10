@@ -803,12 +803,7 @@ mod tests {
     /// loop enters next to name.
     #[test]
     fn a_polled_future_is_busy_inside_its_poll_and_rests_when_pending() {
-        struct Nothing;
-        impl std::task::Wake for Nothing {
-            fn wake(self: Arc<Self>) {}
-        }
-        let waker = std::task::Waker::from(Arc::new(Nothing));
-        let mut cx = Context::from_waker(&waker);
+        let mut cx = Context::from_waker(std::task::Waker::noop());
 
         let heartbeat = Heartbeat::unwatched("polled", STEPS, None);
         let step_seen_inside = Arc::new(AtomicUsize::new(RESTING));

@@ -10512,27 +10512,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     #[cfg(any(feature = "listen", feature = "group"))]
     fn holds_else(&self, without: Without) -> bool {
-        // Each holding is read in the order it was, a bool of its own build where a feature takes
-        // it out, so the function has one shape in every feature combination.
+        // Each holding is read in the order it was, the ones a feature takes out a bool or a
+        // closure of its own build, so the function has one shape in every feature combination
+        // and a later holding is read only when the earlier ones hold nothing.
         #[cfg(feature = "listen")]
         let listens = self.engine.transport.listens();
         #[cfg(not(feature = "listen"))]
         let listens = false;
-        listens
-            || (without != Without::Dial
-                && self.engine.transport.endpoints.dials() > 0
-                && self.faces.get(0).is_some_and(|place| {
-                    place.row.life.phase() != wz_session_core::link_life::LinkPhase::Closed
-                }))
-            || self.a_group_stands_besides(without)
-    }
-
-    /// Whether a group the session joins stands, besides the listener `without` leaves out; a
-    /// build without groups joins none.
-    #[cfg(any(feature = "listen", feature = "group"))]
-    fn a_group_stands_besides(&self, without: Without) -> bool {
         #[cfg(feature = "group")]
-        {
+        let a_group_stands = || {
             let besides = match without {
                 Without::Listen(at) => at,
                 Without::Dial => None,
@@ -10541,12 +10529,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .groups
                 .placed()
                 .any(|(at, group)| Some(at) != besides && group.stands())
-        }
+        };
         #[cfg(not(feature = "group"))]
-        {
-            let _ = without;
-            false
-        }
+        let a_group_stands = || false;
+        listens
+            || (without != Without::Dial
+                && self.engine.transport.endpoints.dials() > 0
+                && self.faces.get(0).is_some_and(|place| {
+                    place.row.life.phase() != wz_session_core::link_life::LinkPhase::Closed
+                }))
+            || a_group_stands()
     }
 }
 
