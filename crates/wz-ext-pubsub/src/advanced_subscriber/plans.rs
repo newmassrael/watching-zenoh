@@ -236,7 +236,7 @@ fn seconds_text(age: Duration) -> wz_session_core::text_out::FixedText<{ U64_DIG
         // A nonzero fraction ends in a nonzero digit after at most eight of these.
         let mut places: usize = 9;
         // `%`: `u32::is_multiple_of` is newer than the workspace's `rust-version`.
-        while fraction % 10 == 0 {
+        while fraction.is_multiple_of(10) {
             fraction /= 10;
             places = places.saturating_sub(1);
         }

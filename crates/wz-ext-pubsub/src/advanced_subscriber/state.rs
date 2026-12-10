@@ -1000,12 +1000,11 @@ impl HoldBack {
     /// it until that subscriber's core is given back (`LentCore::new`).
     pub unsafe fn lent(span: NonNull<[u8]>, overflow: Overflow) -> Option<Self> {
         let least = hold_back_bytes(1, 0)?;
-        (span.cast::<u8>().as_ptr() as usize % SPAN_ALIGN == 0 && span.len() >= least).then_some(
-            Self {
+        ((span.cast::<u8>().as_ptr() as usize).is_multiple_of(SPAN_ALIGN) && span.len() >= least)
+            .then_some(Self {
                 from: HoldFrom::Lent(span),
                 overflow,
-            },
-        )
+            })
     }
 }
 

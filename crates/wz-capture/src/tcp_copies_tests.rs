@@ -113,8 +113,10 @@ fn frame(w: &Wire) -> Vec<u8> {
     ip.extend_from_slice(&src);
     ip.extend_from_slice(&dst);
     let sum = ip
-        .chunks_exact(2)
-        .map(|word| u32::from(u16::from_be_bytes([word[0], word[1]])))
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|word| u32::from(u16::from_be_bytes(*word)))
         .sum::<u32>();
     let folded = (sum & 0xffff) + (sum >> 16);
     let checksum = !(((folded & 0xffff) + (folded >> 16)) as u16);

@@ -1459,7 +1459,7 @@ fn the_crc_cache_gives_the_bytes_the_full_computation_gives() {
             let mut cached = 0;
             for _ in 0..200 {
                 let stream = (rng.next() % 2) as usize;
-                if rng.next() % 3 != 0 || payloads[stream].is_empty() {
+                if !rng.next().is_multiple_of(3) || payloads[stream].is_empty() {
                     let len = (rng.next() % 40) as usize;
                     payloads[stream] = (0..len).map(|_| rng.next() as u8).collect();
                 }
