@@ -1131,6 +1131,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// Hold the slot of the row at `place` of `table`, of `generation`, for as long as a face is
     /// told the row: past the row's going, until every face it was told to took its retraction,
     /// when the retraction is dropped and the slot let go of.
+    // Out of line: every write of a told set ends here, and a forget calls it in its loop.
+    #[inline(never)]
     fn hold_told_slot(&mut self, table: ToldTable, place: usize, generation: u16) {
         type T<F, P> = <F as RowCallbacks>::Told<<P as Storage>::Key>;
         let Some(handle) = RawHandle::at(place, generation) else {
