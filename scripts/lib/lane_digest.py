@@ -305,7 +305,6 @@ import gc
 import multiprocessing
 import os
 import posixpath
-import queue
 import re
 import signal
 import subprocess
@@ -5296,92 +5295,18 @@ def _prescan(ctx: Ctx, jobs: int, floor: int = _POOL_FLOOR) -> None:
     SPENT["scanning"] += time.monotonic() - started
 
 
-def _forked(work: Callable[[int], object], start: int, stop: int, jobs: int) -> dict[int, tuple[object, int, float]]:
-    """`work(i)` for each i from `start` to `stop` in `jobs` forked processes, each taking the next i
-    in turn: {i: (what it returned, or None where it raised; the worker's pid; the seconds it
-    took)}. Each value goes back pickled, so it is plain data, which any process reads whatever
-    module this one was loaded as. An i whose worker died is missing."""
-    # A worker flushes the streams it was forked with as it ends: what this process holds unwritten
-    # would be written twice.
-    sys.stdout.flush()
-    sys.stderr.flush()
-    forked = multiprocessing.get_context("fork")
-    turn = forked.Value("i", start)
-    results = forked.Queue()
-    planned = min(jobs, stop - start)
-    workers: list = []
+def _forked(work: Callable[[int], object], start: int, stop: int, jobs: int) -> dict[int, wz_jobs.Made]:
+    """`wz_jobs.forked` of `work` in `jobs` workers. One worker starts first: what it holds once it
+    has made an analysis is what one analysis costs. A worker holds at most `_RETIRE_MB` and one
+    analysis more before it ends and a fresh fork takes its place, so the rest start as many as the
+    tool's room holds of that (`tool_memory.room_for`)."""
+    def room(more: int, pids: list[int]) -> int:
+        return tool_memory.room_for(more, _RETIRE_MB + max([tool_memory.pss_mb(p) for p in pids] + [1]))
 
-    def add(n: int) -> None:
-        for _ in range(n):
-            w = forked.Process(target=_work, args=(work, stop, turn, results, os.getpid()), daemon=True)
-            w.start()
-            workers.append(w)
-
-    # What this process made before the fork is left out of the workers' collections: a collection
-    # writes the header of every object it walks, and each page it writes a worker holds a copy of.
-    gc.freeze()
-    # One worker first: what it holds once it has made an analysis is what one analysis costs. A
-    # worker holds at most `_RETIRE_MB` and one analysis more before it retires, so the rest start
-    # as many as the tool's room holds of that (`tool_memory.room_for`).
-    add(1)
-    sized = planned <= 1
-    out: dict[int, tuple[object, int, float]] = {}
-    replaced: set[int] = set()
-
-    def replace() -> None:
-        # A worker that ended well with work left retired (`_RETIRE_MB`): a fresh fork of this
-        # process takes its place. One that died is not replaced; what it held is made here.
-        for w in list(workers):
-            if w.pid not in replaced and w.exitcode == 0:
-                replaced.add(w.pid)
-                if turn.value < stop:
-                    add(1)
-
-    try:
-        while len(out) < stop - start:
-            if not sized and out:
-                sized = True
-                each = max([tool_memory.pss_mb(w.pid) for w in workers if w.is_alive()] + [1])
-                add(tool_memory.room_for(planned - 1, _RETIRE_MB + each))
-            replace()
-            try:
-                i, value, pid, seconds = results.get(timeout=1.0 if any(w.is_alive() for w in workers) else 0.2)
-            except queue.Empty:
-                replace()
-                if any(w.is_alive() for w in workers):
-                    continue
-                # Every worker has ended and what was put is read: a worker died holding the rest.
-                break
-            out[i] = (value, pid, seconds)
-    finally:
-        POOLS.append(len(workers))
-        gc.unfreeze()
-        for w in workers:
-            w.join(timeout=10)
-            if w.is_alive():
-                w.terminate()
-                w.join()
+    out, started = wz_jobs.forked(work, start, stop, jobs, room=room,
+                                  full=lambda: tool_memory.pss_mb(os.getpid()) > _RETIRE_MB)
+    POOLS.append(started)
     return out
-
-
-def _work(work: Callable[[int], object], stop: int, turn, results, parent: int) -> None:
-    """A worker of `_forked`: it ends with `parent`, the process that forked it, rather than run on
-    under init when that one is killed, and once it holds more than `_RETIRE_MB` of its own."""
-    tool_memory.die_with_parent(parent)
-    while True:
-        with turn.get_lock():
-            i = turn.value
-            turn.value += 1
-        if i >= stop:
-            return
-        start = time.monotonic()
-        try:
-            value = work(i)
-        except Exception:  # noqa: BLE001 -- the caller makes it again itself, and raises there
-            value = None
-        results.put((i, value, os.getpid(), time.monotonic() - start))
-        if tool_memory.pss_mb(os.getpid()) > _RETIRE_MB:
-            return
 
 
 #: The analyses made, by the process that made them (0 for this one), and the slowest ones made
