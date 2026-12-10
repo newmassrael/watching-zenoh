@@ -569,13 +569,15 @@ fi
 # sibling without inserting its own directory first ran when called the one way
 # and failed with ModuleNotFoundError when called the other. The gate reads the
 # index (`':'`), so it grades what this commit carries, in about 3 s; a commit
-# that stages no module of scripts/lib pays nothing.
-staged_lib_py=$(_staged_matching '^scripts/lib/[^/]+\.py$') || exit 1
+# that stages no module of scripts/lib and no workflow pays nothing. A workflow is
+# read for its sparse checkouts: one that leaves out a module its scripts import
+# ends that job at its first line, on the runner only.
+staged_lib_py=$(_staged_matching '^(scripts/lib/[^/]+\.py|\.github/.+\.ya?ml)$') || exit 1
 if [[ -n "$staged_lib_py" ]]; then
     sibling_rc=0
     python3 -I scripts/lib/sibling_import_path_gate.py --check ':' || sibling_rc=$?
     if (( sibling_rc )); then
-        echo "  Put the line before the import and stage the module again." >&2
+        echo "  Do what each finding says and stage the file again." >&2
         exit 1
     fi
 fi
