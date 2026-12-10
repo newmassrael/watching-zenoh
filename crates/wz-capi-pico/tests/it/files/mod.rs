@@ -29,6 +29,7 @@ mod e2e_doors;
 mod encoding_absent_reads_as_default;
 mod ext_handles_across_threads;
 mod fragmentation_roundtrip;
+mod get_completion;
 mod get_roundtrip;
 mod get_to_peer_door;
 mod history_queryables_door;
