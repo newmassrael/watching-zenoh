@@ -2706,17 +2706,25 @@
 # `--test=local_delivery` covers that target by construction. Here with the option
 # fields that name each entity's locality.
 "wz-capi-pico:--test=local_delivery:993993b7" = "wz-capi-pico|hook|--test=local_delivery|"
+"wz-capi-pico:--test=local_delivery:993993b7 app-transport" = ""
+"wz-capi-pico:--test=local_delivery:993993b7 config-drive" = ""
 "wz-capi-pico:--test=local_delivery:993993b7 config-policy" = ""
 "wz-capi-pico:--test=local_delivery:993993b7 locality-options-query" = ""
 "wz-capi-pico:--test=local_delivery:993993b7 locality-options-sub" = ""
 "wz-capi-pico:--test=local_delivery:993993b7 object-pool" = ""
+"wz-capi-pico:--test=local_delivery:993993b7 session-step" = ""
+"wz-capi-pico:--test=local_delivery:993993b7 time-base" = ""
 
 # The same delivery with upstream's default layout, under its policies on and off.
 "wz-capi-pico:--test=local_delivery:b32d534d" = "wz-capi-pico|hook|--test=local_delivery|"
+"wz-capi-pico:--test=local_delivery:b32d534d app-transport" = ""
+"wz-capi-pico:--test=local_delivery:b32d534d config-drive" = ""
 "wz-capi-pico:--test=local_delivery:b32d534d config-policy" = ""
 "wz-capi-pico:--test=local_delivery:b32d534d local-queryable" = ""
 "wz-capi-pico:--test=local_delivery:b32d534d local-subscriber" = ""
 "wz-capi-pico:--test=local_delivery:b32d534d object-pool" = ""
+"wz-capi-pico:--test=local_delivery:b32d534d session-step" = ""
+"wz-capi-pico:--test=local_delivery:b32d534d time-base" = ""
 
 # The library's own log handed to a sink through its doors (`tests/log_sink.rs`): the level, the
 # sink replaced and refused from inside its write, a message cut at the bound, an open refused by
@@ -3288,19 +3296,27 @@
 # A matching listener past the table a document lowered, refused with pico's out of memory and
 # its slot left null (`files::matching_listener_refused::`, its test behind `config-document`).
 "wz-capi-pico:files::matching_listener_refused:::6775da02" = "wz-capi-pico|hook|files::matching_listener_refused::|"
+"wz-capi-pico:files::matching_listener_refused:::6775da02 app-transport" = ""
 "wz-capi-pico:files::matching_listener_refused:::6775da02 config-document" = ""
+"wz-capi-pico:files::matching_listener_refused:::6775da02 config-drive" = ""
 "wz-capi-pico:files::matching_listener_refused:::6775da02 object-pool" = ""
+"wz-capi-pico:files::matching_listener_refused:::6775da02 session-step" = ""
+"wz-capi-pico:files::matching_listener_refused:::6775da02 time-base" = ""
 
 # The files of `it` that drive the doors in the same build without the outbound key gate, with
 # the pools' door the target requires: each reads the switch and holds the form the build has.
 # NOT YET MEASURED.
 "wz-capi-pico:files::noncanon_keys_refused:::95bb39c7" = "wz-capi-pico|hook|files::noncanon_keys_refused::|"
 "wz-capi-pico:files::noncanon_keys_refused:::95bb39c7 -default" = ""
+"wz-capi-pico:files::noncanon_keys_refused:::95bb39c7 app-transport" = ""
+"wz-capi-pico:files::noncanon_keys_refused:::95bb39c7 config-drive" = ""
 "wz-capi-pico:files::noncanon_keys_refused:::95bb39c7 link-udp" = ""
 "wz-capi-pico:files::noncanon_keys_refused:::95bb39c7 multi-thread" = ""
 "wz-capi-pico:files::noncanon_keys_refused:::95bb39c7 object-pool" = ""
 "wz-capi-pico:files::noncanon_keys_refused:::95bb39c7 os-host" = ""
 "wz-capi-pico:files::noncanon_keys_refused:::95bb39c7 peer" = ""
+"wz-capi-pico:files::noncanon_keys_refused:::95bb39c7 session-step" = ""
+"wz-capi-pico:files::noncanon_keys_refused:::95bb39c7 time-base" = ""
 
 # The files of the merged target `it` are built only with the pools' door, which the two rows
 # above leave out: the scouting window of the program's time runs with it, over the build of
