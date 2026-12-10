@@ -2778,9 +2778,13 @@
 # half behind `peer` too). The module's unit tests (`segment_sender::tests::`), a result a byte
 # short of its struct refused untouched, run over the same build.
 "wz-capi-pico:--test=segment_sender_doors:6056c827" = "wz-capi-pico|hook|--test=segment_sender_doors|"
+"wz-capi-pico:--test=segment_sender_doors:6056c827 app-transport" = ""
+"wz-capi-pico:--test=segment_sender_doors:6056c827 config-drive" = ""
 "wz-capi-pico:--test=segment_sender_doors:6056c827 object-pool" = ""
 "wz-capi-pico:--test=segment_sender_doors:6056c827 peer" = ""
 "wz-capi-pico:--test=segment_sender_doors:6056c827 segment-sender" = ""
+"wz-capi-pico:--test=segment_sender_doors:6056c827 session-step" = ""
+"wz-capi-pico:--test=segment_sender_doors:6056c827 time-base" = ""
 "wz-capi-pico:--test=session_memory_door:af8920e9" = "wz-capi-pico|hook|--test=session_memory_door|"
 "wz-capi-pico:--test=session_memory_door:af8920e9 object-pool" = ""
 "wz-capi-pico:--test=session_memory_door:af8920e9 session-memory" = ""
@@ -2794,8 +2798,12 @@
 # The two sides together, each made from its own door (`transfer_doors`, whose module is behind
 # both features, and its loopback half, a put on a real publisher, behind `peer` too).
 "wz-capi-pico:--test=transfer_doors:6f1ecd49" = "wz-capi-pico|hook|--test=transfer_doors|"
+"wz-capi-pico:--test=transfer_doors:6f1ecd49 app-transport" = ""
+"wz-capi-pico:--test=transfer_doors:6f1ecd49 config-drive" = ""
 "wz-capi-pico:--test=transfer_doors:6f1ecd49 object-pool" = ""
 "wz-capi-pico:--test=transfer_doors:6f1ecd49 peer" = ""
+"wz-capi-pico:--test=transfer_doors:6f1ecd49 session-step" = ""
+"wz-capi-pico:--test=transfer_doors:6f1ecd49 time-base" = ""
 "wz-capi-pico:--test=transfer_doors:6f1ecd49 transfer-receiver" = ""
 "wz-capi-pico:--test=transfer_doors:6f1ecd49 transfer-sender" = ""
 "wz-capi-pico:additional::tests:::43e412fe" = "wz-capi-pico|hook|additional::tests::|"
