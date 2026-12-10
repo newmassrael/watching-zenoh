@@ -943,10 +943,16 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
     /// session's reader writes once their links have room.
     fn owing_faces(&mut self) -> super::ToldFaces;
 
-    /// The faces, `only` the one at that place where it names one, that are up, take changes and
-    /// are owed something of the declarations: a turn of a replay under way, a change, or the end
-    /// of their transfer. Read with no reach of a face to change it.
-    fn owing_faces_among(&self, only: Option<usize>) -> super::ToldFaces;
+    /// Whether the face at `at` is up, takes changes and is owed something of the declarations: a
+    /// turn of a replay under way, a change, or the end of its transfer. Read off that face's place
+    /// alone, with no reach of a face to change it.
+    fn owes_changes(&self, at: usize) -> bool;
+
+    /// The faces [`Self::owes_changes`] holds for, found among the faces the tables mark as owed
+    /// (`SessionTables::next_owing_face`) alone: a face is marked as the declarations change, as
+    /// its link comes up, and while its replay owes a turn or its end, so no other face can owe.
+    /// The mark of a place that holds no face is taken off on the way.
+    fn owing_changes(&mut self) -> super::ToldFaces;
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
@@ -1460,6 +1466,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if let Some(face) = self.engine.transport.links.face_mut(&mut self.faces, at) {
             face.up.replay.owe_initial_final(owed);
         }
+        if owed {
+            super::tables_mut(&mut self.app).owe_face(at);
+        }
     }
 
     // Out of line: the one body of every write of what a face is owed, an operation's, a turn's
@@ -1482,7 +1491,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         // A face owed nothing is not reached to change it, which the bookkeeping would count as
         // a move of the faces (`Seen`).
-        if !self.owing_faces_among(Some(at)).has(at) {
+        if !self.owes_changes(at) {
             return out;
         }
         let pacing = self.replay_pacing;
@@ -1607,6 +1616,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 pacing,
             );
         }
+        // The write settles the tables' mark of the face by the declarations alone: a replay that
+        // still owes a turn or its end keeps the face marked, so the next walk reaches it.
+        if face.up.replay.owes_turn() || face.up.replay.owes_end() {
+            tables.owe_face(at);
+        }
         out
     }
 
@@ -1617,7 +1631,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         let whole = legs.whole();
         let mut refused = false;
-        for at in 0..self.faces.places() {
+        // The faces owed something are found once: a face's write changes what its own place
+        // owes and nothing of another's, so a face found owing nothing here is written nothing.
+        for at in self.owing_changes().places() {
             let turn = self.tell_owed(
                 at,
                 now_ms,
@@ -1632,27 +1648,45 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         refused
     }
 
-    fn owing_faces_among(&self, only: Option<usize>) -> super::ToldFaces {
-        let tables = super::tables(&self.app);
+    fn owes_changes(&self, at: usize) -> bool {
+        let Some(place) = self.faces.place(at) else {
+            return false;
+        };
+        let replay = &place.face.up.replay;
+        place.row.life.phase() == LinkPhase::Up
+            && place.face.link.wire().is_some()
+            && replay.admits_changes()
+            && (replay.owes_turn() || super::tables(&self.app).owes_face(at) || replay.owes_end())
+    }
+
+    fn owing_changes(&mut self) -> super::ToldFaces {
+        let places = self.faces.places();
         let mut owing = super::ToldFaces::NONE;
-        for (at, place) in self.faces.placed() {
-            if only.is_some_and(|only| only != at) {
-                continue;
+        let mut from = 0;
+        while let Some(at) = super::tables(&self.app).next_owing_face(from) {
+            if at >= places {
+                break;
             }
-            let replay = &place.face.up.replay;
-            if place.row.life.phase() == LinkPhase::Up
-                && place.face.link.wire().is_some()
-                && replay.admits_changes()
-                && (replay.owes_turn() || tables.owes_face(at) || replay.owes_end())
-            {
+            from = at.saturating_add(1);
+            if self.owes_changes(at) {
                 owing.set(at);
+            } else if self.faces.place(at).is_none() {
+                // A face placed here later is marked as its link comes up (`start_replay`).
+                super::tables_mut(&mut self.app).owes_nothing(at);
             }
+        }
+        #[cfg(test)]
+        for (at, _) in self.faces.placed() {
+            assert!(
+                !self.owes_changes(at) || owing.has(at),
+                "the face at {at} is owed changes its mark does not name"
+            );
         }
         owing
     }
 
     fn owing_faces(&mut self) -> super::ToldFaces {
-        let mut owing = self.owing_faces_among(None);
+        let mut owing = self.owing_changes();
         for at in owing.places() {
             let turning = self
                 .faces
@@ -3585,6 +3619,43 @@ impl Told {
             Some(delta) => ControlMsg::Change(&delta).send_to(actions),
             None => own.is_none_or(|own| own.send_to(actions)),
         }
+    }
+}
+
+/// The faces owed changes of the declarations, read in one walk (`Replays::owing_changes`) and
+/// place by place (`Replays::owes_changes`), each face first marked owed every change where
+/// `owe_every` says so: what a test holds the two reads equal by.
+#[cfg(all(test, feature = "std"))]
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
+    super::Session<L, C, Abi>
+{
+    pub(crate) fn owing_read_both_ways(&self, owe_every: bool) -> (Vec<usize>, Vec<usize>) {
+        let Some(mut live) = self.live() else {
+            return (Vec::new(), Vec::new());
+        };
+        let core = &mut live.0;
+        if owe_every {
+            super::tables_mut(&mut core.app).owe_every();
+        }
+        let walked = core.owing_changes().places().collect();
+        let each = (0..core.faces.places())
+            .filter(|&at| core.owes_changes(at))
+            .collect();
+        (walked, each)
+    }
+
+    /// The places the tables mark as owed (`SessionTables::owes_face`), and how many places the
+    /// face table has.
+    pub(crate) fn marked_owed(&self) -> (Vec<usize>, usize) {
+        let Some(live) = self.live() else {
+            return (Vec::new(), 0);
+        };
+        let core = &live.0;
+        let places = core.faces.places();
+        let marked = (0..places)
+            .filter(|&at| super::tables(&core.app).owes_face(at))
+            .collect();
+        (marked, places)
     }
 }
 

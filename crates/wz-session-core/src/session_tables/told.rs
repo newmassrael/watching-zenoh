@@ -115,6 +115,11 @@ impl<const WORDS: usize> FaceBits<WORDS> {
             Some(at)
         })
     }
+
+    /// The lowest place of the set at or after `from`.
+    pub fn first_from(&self, from: usize) -> Option<usize> {
+        first_bit_from(&self.0, from)
+    }
 }
 
 /// The tables whose rows keep a told set beside them.
@@ -201,6 +206,12 @@ pub unsafe trait ToldState<K>: ZeroEmpty + Default {
 
     /// Whether the face at `at` may be owed anything.
     fn owes(&self, at: usize) -> bool;
+
+    /// The lowest place at or after `from` whose face may be owed anything.
+    fn next_owing(&self, from: usize) -> Option<usize>;
+
+    /// The face at `at` may be owed something.
+    fn owe(&mut self, at: usize);
 
     /// Every face may be owed something.
     fn owe_every(&mut self);
@@ -300,6 +311,12 @@ unsafe impl<K> ToldState<K> for Untold<K> {
     fn owes(&self, _: usize) -> bool {
         false
     }
+
+    fn next_owing(&self, _: usize) -> Option<usize> {
+        None
+    }
+
+    fn owe(&mut self, _: usize) {}
 
     fn owe_every(&mut self) {}
 
@@ -698,6 +715,14 @@ unsafe impl<K, const WORDS: usize> ToldState<K> for ToldRows<K, WORDS> {
         self.owes.has(at)
     }
 
+    fn next_owing(&self, from: usize) -> Option<usize> {
+        self.owes.first_from(from)
+    }
+
+    fn owe(&mut self, at: usize) {
+        self.owes.set(at);
+    }
+
     fn owe_every(&mut self) {
         self.owes = FaceBits::EVERY;
     }
@@ -915,6 +940,18 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// ([`Self::owes_nothing`]).
     pub fn owes_face(&self, at: usize) -> bool {
         self.told.owes(at)
+    }
+
+    /// The lowest place at or after `from` whose face may be owed anything
+    /// ([`Self::owes_face`]): what a walk of only those faces steps through.
+    pub fn next_owing_face(&self, from: usize) -> Option<usize> {
+        self.told.next_owing(from)
+    }
+
+    /// The face at `at` may be owed something: what a face whose replay still owes a turn or its
+    /// end marks, so a walk of the faces [`Self::next_owing_face`] names reaches it.
+    pub fn owe_face(&mut self, at: usize) {
+        self.told.owe(at);
     }
 
     /// Every face may be owed something: what a change of the declarations marks.
