@@ -156,6 +156,8 @@ impl<S: InterestStorage> Default for InterestIn<S> {
 // `Interest` is not a table of its value's layout (docs/adr/0180, D1):
 // a gate decides a group of its fields, which no table states, so every build reads and writes it by its printed body.
 
+// `Interest` by the size model (docs/adr/0203): printed: no table states it, since a gate decides a group of its fields, which no table states.
+
 /// How the chain `extensions` is read (docs/adr/0136): where it ends, and
 /// how each entry is read, what it carries to the next and the kinds the
 /// gates ask of it, each a part of this type, so the runtime's read of the
