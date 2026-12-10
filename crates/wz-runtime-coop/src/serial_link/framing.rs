@@ -14,7 +14,9 @@ use wz_session_core::serial_link::{
     decode_frame_in, stuff_frame, DestuffBuffer, StuffBuffer, SERIAL_EOP, SERIAL_MTU,
 };
 
-use crate::session_drive::{SerialLine, SerialLocator};
+use wz_session_core::locator_grammar::SerialAddress;
+
+use crate::session_drive::SerialLocator;
 use crate::stream_link::Front;
 
 /// The header of a frame that carries a batch: no flag set. The receiver reads no header on the
@@ -148,13 +150,9 @@ impl SerialFraming {
     /// A device's path names both ends, as upstream names a dialled serial link's; a pin pair has
     /// no name a locator row holds.
     pub(crate) fn link_ends(&self) -> Option<LinkEnds<'_>> {
-        match &self.at.line {
-            SerialLine::Device(path) => Some(LinkEnds::named(
-                LinkKind::Serial,
-                path.as_str(),
-                path.as_str(),
-            )),
-            SerialLine::Pins { .. } => None,
+        match self.at.address() {
+            SerialAddress::Device(path) => Some(LinkEnds::named(LinkKind::Serial, path, path)),
+            SerialAddress::Pins { .. } => None,
         }
     }
 
@@ -167,9 +165,9 @@ impl SerialFraming {
     pub(crate) fn interfaces(&self) -> Option<wz_session_core::link::InterfaceNames> {
         wz_session_core::link::LinkSubject::serial_device_names(
             wz_session_core::link::InterfaceBounds::BUILD,
-            match &self.at.line {
-                SerialLine::Device(path) => Some(path.as_str()),
-                SerialLine::Pins { .. } => None,
+            match self.at.address() {
+                SerialAddress::Device(path) => Some(path),
+                SerialAddress::Pins { .. } => None,
             },
         )
     }

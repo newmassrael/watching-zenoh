@@ -1393,6 +1393,7 @@ api-compat-pico = [
     "wz-capi-pico/advanced",
     "wz-capi-pico/gossip",
     "wz-capi-pico/link-udp",
+    "wz-capi-pico/link-tcp",
     "wz-capi-pico/peer",
     "wz-capi-pico/scout",
 ]

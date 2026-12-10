@@ -364,6 +364,11 @@ pub const PARTED_LANES: &[(&str, &str, &[&str])] = &[
             "--members",
         ],
     ),
+    (
+        "C1ef",
+        "WZ_C1EF_PART",
+        &["python3", "scripts/lib/each_feature.py", "parts"],
+    ),
 ];
 
 /// `LEG_PARTED`: the parted lanes whose parts are the components of their leg ledger.
@@ -372,7 +377,7 @@ pub const LEG_PARTED: &[&str] = &["C0", "C1ay", "C1mc"];
 /// `INPUT_PARTED`: the parted lanes whose part (`<crate>.<feature>`, or `<crate>` for a lane of
 /// [`CRATE_PARTED`]) reads less of the tree than the lane run whole
 /// ([`crate::digest::Digester::analyse`]).
-pub const INPUT_PARTED: &[&str] = &["C1bzr", "C1bz"];
+pub const INPUT_PARTED: &[&str] = &["C1bzr", "C1bz", "C1ef"];
 
 /// `FEATURE_PART_SEP`: what parts a crate from its feature in a part of [`INPUT_PARTED`]: a unit
 /// carries it ([`is_unit_name`]), a crate's name never holds it and a feature's name holds it only
@@ -395,7 +400,7 @@ pub fn is_unit_name(name: &str) -> bool {
 
 /// `CRATE_PARTED`: the lanes of [`INPUT_PARTED`] whose part is a member alone (`<crate>`), which
 /// reads the crate's closure and every source of the crate.
-pub const CRATE_PARTED: &[&str] = &["C1bz"];
+pub const CRATE_PARTED: &[&str] = &["C1bz", "C1ef"];
 
 /// One `_runci_leg` statement: its first and last line, its name and its `--after` legs.
 type LegStatement = (usize, usize, String, Vec<String>);

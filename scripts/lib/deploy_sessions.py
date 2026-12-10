@@ -2082,4 +2082,8 @@ def _report(repo_root: Path, deploy_file: Path, machine_name: str) -> int:
 
 
 if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import tool_memory
+
+    tool_memory.hold(__file__)
     sys.exit(main(sys.argv))

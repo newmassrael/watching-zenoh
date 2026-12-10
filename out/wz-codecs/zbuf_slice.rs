@@ -141,6 +141,51 @@ impl<S: ZbufSliceStorage> Default for ZbufSliceIn<S> {
 }
 
 #[allow(dead_code)]
+impl<S: ZbufSliceStated> ZbufSliceIn<S> {
+    /// The rows of the value's table, one per field in wire order
+    /// (docs/adr/0180, D3).
+    const LAYOUT_ROWS: &'static [::sce_forge_runtime::table::CodecRow] = &[
+        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, kind), ::sce_forge_runtime::table::Form::ZInt { bits: 32, into: Some(<u32 as ::sce_forge_runtime::table::StatedScalar>::SCALAR) }),
+        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, len), ::sce_forge_runtime::table::Form::ZInt { bits: 64, into: Some(<u64 as ::sce_forge_runtime::table::StatedScalar>::SCALAR) }).keeping(0).deriving(&[::sce_forge_runtime::table::Derivation { shift: 0, width: 64, from: ::sce_forge_runtime::table::DerivedFrom::Count(2) }]),
+        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, bytes), ::sce_forge_runtime::table::Form::Bytes { count: ::sce_forge_runtime::table::Count::Kept { of: ::sce_forge_runtime::table::Bits { from: ::sce_forge_runtime::table::Source::Row(0), shift: 0, mask: u64::MAX }, plus: 0 }, bound: ::sce_forge_runtime::table::Bound::new(0, 4294967295), held: <S as ::sce_forge_runtime::table::StatesBytes<ZbufSliceBytesField>>::BYTES }),
+    ];
+}
+
+impl<S: ZbufSliceStated> ::sce_forge_runtime::__private::Sealed for ZbufSliceIn<S> {}
+
+// SAFETY: each row's offset is its field's own (`offset_of!`), the place of
+// each field has the type its row's form writes, which the calls below name,
+// and every field is a row, which the destructure below names; the size and
+// the alignment are the type's own, which `CodecTable::new` and `LAID_OUT`
+// hold the table to.
+unsafe impl<S: ZbufSliceStated> ::sce_forge_runtime::table::TableType for ZbufSliceIn<S> {
+    const TABLE: &'static ::sce_forge_runtime::table::CodecTable = {
+        ::sce_forge_runtime::table::place_is::<Self, u32>(|v| &v.kind);
+        ::sce_forge_runtime::table::place_is::<Self, u64>(|v| &v.len);
+        ::sce_forge_runtime::table::place_is::<Self, ::sce_forge_runtime::codec::Bounded<<S as ::sce_forge_runtime::codec::HoldsBytes<ZbufSliceBytesField>>::Bytes, 4294967295>>(|v| &v.bytes);
+        let _: fn(&Self) = |v| {
+            let Self { kind: _, len: _, bytes: _ } = v;
+        };
+        &::sce_forge_runtime::table::CodecTable::new(
+            ::sce_forge_runtime::table::TableKey {
+                document: 0,
+                codec: "zbuf_slice",
+                form: ::sce_forge_runtime::table::TableForm::Owned { profile: <S as ::sce_forge_runtime::table::StatedProfile>::NAME },
+            },
+            ::core::mem::size_of::<Self>(),
+            ::core::mem::align_of::<Self>(),
+            Self::LAYOUT_ROWS,
+        )
+    };
+}
+
+// SAFETY: every place the table writes as lent is a byte string or a text of
+// the profile `S`, here and in each codec the value holds, and `S` takes a
+// frame of `'f` (`LendsFor<'f>`).
+unsafe impl<'f, S: ZbufSliceStated + ::sce_forge_runtime::table::LendsFor<'f>> ::sce_forge_runtime::table::TableLayout<'f> for ZbufSliceIn<S> {}
+
+
+#[allow(dead_code)]
 impl<S: ZbufSliceStorage> ZbufSliceIn<S> {
     /// Construct an instance with every field at its own type's
     /// [`Default`]. Generated procedure_l2 code stores codec instances
@@ -544,6 +589,46 @@ impl ZbufSliceWire {
         Ok(sink.position())
     }
 }
+
+
+#[allow(dead_code)]
+impl<'a> ZbufSliceParts<'a> {
+    /// The rows of the value's table, one per field in wire order
+    /// (docs/adr/0180, D3).
+    const LAYOUT_ROWS: &'static [::sce_forge_runtime::table::CodecRow] = &[
+        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, kind), ::sce_forge_runtime::table::Form::ZInt { bits: 32, into: Some(<u32 as ::sce_forge_runtime::table::StatedScalar>::SCALAR) }),
+        ::sce_forge_runtime::table::CodecRow::new(0, ::sce_forge_runtime::table::Form::ZInt { bits: 64, into: None }).keeping(0).deriving(&[::sce_forge_runtime::table::Derivation { shift: 0, width: 64, from: ::sce_forge_runtime::table::DerivedFrom::Count(2) }]),
+        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, bytes), ::sce_forge_runtime::table::Form::Run { count: ::sce_forge_runtime::table::Count::Kept { of: ::sce_forge_runtime::table::Bits { from: ::sce_forge_runtime::table::Source::Row(0), shift: 0, mask: u64::MAX }, plus: 0 }, bound: ::sce_forge_runtime::table::Bound::new(0, 4294967295) }),
+    ];
+}
+
+impl<'a> ::sce_forge_runtime::__private::Sealed for ZbufSliceParts<'a> {}
+
+// SAFETY: each row's offset is its field's own (`offset_of!`), the place of
+// each field has the type its row's form writes, which the calls below name,
+// and every field is a row, which the destructure below names; the size and
+// the alignment are the type's own, which `CodecTable::new` and `LAID_OUT`
+// hold the table to.
+unsafe impl<'a> ::sce_forge_runtime::table::TableType for ZbufSliceParts<'a> {
+    const TABLE: &'static ::sce_forge_runtime::table::CodecTable = {
+        ::sce_forge_runtime::table::place_is::<Self, u32>(|v| &v.kind);
+        ::sce_forge_runtime::table::place_is::<Self, ::sce_forge_runtime::codec::Bounded<::sce_forge_runtime::codec::FrameRun<'a>, 4294967295>>(|v| &v.bytes);
+        let _: fn(&Self) = |v| {
+            let Self { kind: _, bytes: _ } = v;
+        };
+        &::sce_forge_runtime::table::CodecTable::new(
+            ::sce_forge_runtime::table::TableKey {
+                document: 0,
+                codec: "zbuf_slice",
+                form: ::sce_forge_runtime::table::TableForm::Parts,
+            },
+            ::core::mem::size_of::<Self>(),
+            ::core::mem::align_of::<Self>(),
+            Self::LAYOUT_ROWS,
+        )
+    };
+}
+
 
 
 // ── View (ADR 0049) ──────────────────────────────────────────────────

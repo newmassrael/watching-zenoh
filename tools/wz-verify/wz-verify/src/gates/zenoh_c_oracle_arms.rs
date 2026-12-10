@@ -229,7 +229,7 @@ pub fn scan_files(corpus: &Corpus) -> Files {
 
 // ── selftest ─────────────────────────────────────────────────────────────────
 
-const INSTALLER_ARCHIVE: &str = "PREFIX=\"${WZ_ZENOH_C_PREFIX:-$HOME/.local}\"\n";
+const INSTALLER_ARCHIVE: &str = "PREFIX=\"${WZ_ZENOH_C_PREFIX:-$WZ_ARTIFACTS/target/zenoh-c}\"\n";
 const INSTALLER_SHM: &str = concat!(
     "PREFIX=\"${WZ_ZENOH_C_SHM_PREFIX:-$ROOT/target/zenoh-c-shm}\"\n",
     "exec bash \"$ROOT/scripts/install-zenoh-c-arm.sh\" unstable-shm \"$PREFIX\"\n",
@@ -238,7 +238,7 @@ const INSTALLER_UNSTABLE: &str = concat!(
     "PREFIX=\"${WZ_ZENOH_C_UNSTABLE_PREFIX:-$ROOT/target/zenoh-c-unstable}\"\n",
     "exec bash \"$ROOT/scripts/install-zenoh-c-arm.sh\" unstable \"$PREFIX\"\n",
 );
-const ARCHIVE_CONSUMER: &str = "a=\"${WZ_ZENOH_C_PREFIX:-$HOME/.local}\"\n";
+const ARCHIVE_CONSUMER: &str = "a=\"${WZ_ZENOH_C_PREFIX:-$WZ_ARTIFACTS/target/zenoh-c}\"\n";
 
 type Case = (&'static str, bool, Vec<(&'static str, String)>);
 
@@ -480,8 +480,8 @@ mod tests {
         assert_eq!(
             lines,
             [
+                "  oracle-arms: target/zenoh-c -> unstable-shm (scripts/run-ci.sh)",
                 "  oracle-arms: target/zenoh-c-unstable -> unstable (scripts/run-ci.sh)",
-                "  oracle-arms: ~/.local -> unstable-shm (scripts/run-ci.sh)",
                 "  oracle-arms: 2 prefix(es), 2 of 4 arm(s) covered (unstable, unstable-shm)",
             ]
         );
@@ -489,7 +489,7 @@ mod tests {
         assert!(!ok);
         assert!(lines[2].starts_with(
             "oracle-arms FAIL: 2 DISTINCT oracle prefixes carry the same arm `unstable-shm` -- \
-             target/zenoh-c-shm, ~/.local."
+             target/zenoh-c, target/zenoh-c-shm."
         ));
     }
 

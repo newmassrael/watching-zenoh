@@ -23,6 +23,7 @@
 //! hands the message where the buffer holds it.
 
 use crate::chain_staging::ChainBytes;
+use crate::chain_staging::ChainClaims;
 use crate::chain_staging::ChainStaging;
 use crate::driver_loop::ReassemblyDropReason;
 use crate::extfragment::FragmentMarkers;
@@ -127,6 +128,9 @@ struct RejoinPair<C> {
     reliable: RejoinBuf<C>,
     best_effort: RejoinBuf<C>,
 }
+
+/// The buffers one peer's pair holds at once: one for each reliability.
+const PAIR_CHAINS: usize = 2;
 
 impl<C> RejoinPair<C> {
     const fn empty() -> Self {
@@ -269,6 +273,14 @@ pub struct FaceRejoin<const SLOTS: usize, const CAP: usize, S: ChainStaging<SLOT
     peer: RejoinPair<S::Chain>,
 }
 
+// A face's peer holds a buffer for each reliability, and hands the message its last fragment
+// completes in that same buffer.
+impl<const SLOTS: usize, const CAP: usize, S: ChainStaging<SLOTS, CAP>> ChainClaims
+    for FaceRejoin<SLOTS, CAP, S>
+{
+    const AT_ONCE: Option<usize> = Some(PAIR_CHAINS);
+}
+
 impl<const SLOTS: usize, const CAP: usize, S: ChainStaging<SLOTS, CAP>> FaceRejoin<SLOTS, CAP, S> {
     /// The buffers of a face whose chains claim their buffers of `staging`, none claimed yet.
     pub const fn new(staging: S) -> Self {
@@ -335,6 +347,23 @@ pub struct MemberRejoin<
     /// rows: made as a member's first fragment reaches its row, and let go with every member
     /// ([`Self::let_go_every`]), as the table sheds its grown rows when it is reset.
     grown: G::Rows<RejoinPair<S::Chain>>,
+}
+
+// Each member row holds a pair; a table that adds rows past its fixed ones claims as many more
+// as the group admits members, which the session's stated pool bounds.
+impl<
+        const MEMBERS: usize,
+        const SLOTS: usize,
+        const CAP: usize,
+        S: ChainStaging<SLOTS, CAP>,
+        G: TableGrowth,
+    > ChainClaims for MemberRejoin<MEMBERS, SLOTS, CAP, S, G>
+{
+    const AT_ONCE: Option<usize> = if G::GROWS {
+        None
+    } else {
+        MEMBERS.checked_mul(PAIR_CHAINS)
+    };
 }
 
 impl<
@@ -591,6 +620,48 @@ mod tests {
         assert_eq!(cells.in_use(), 1, "the delivery holds the buffer");
         drop(kept);
         assert_eq!(cells.in_use(), 0, "and gives it back when it drops it");
+    }
+
+    /// A face's peer holds at most the buffers its pair declares ([`ChainClaims::AT_ONCE`]), the
+    /// message its last fragment completes handed in its own buffer: a table of that many takes
+    /// the most a face claims (a chain open on each reliability, one completed and handed while the
+    /// other is staged, then the next on the first), and a table one short refuses the second
+    /// channel's first fragment. Turned red by a declared count under what a face claims, or by a
+    /// handed message that holds its buffer past the delivery, so the next chain claims another.
+    #[test]
+    fn a_faces_chains_take_at_most_the_buffers_its_pair_declares() {
+        const AT_ONCE: usize = match <Face as ChainClaims>::AT_ONCE {
+            Some(at_once) => at_once,
+            None => usize::MAX,
+        };
+        assert_eq!(AT_ONCE, 2, "one buffer for each reliability");
+        let mut table = Table::<AT_ONCE>::new();
+        let cells = table.cells();
+        let mut face = Face::new(LentStaging::over(&cells, AT_ONCE));
+        assert_eq!(read(&mut face, frag(true, true, b"ab")), (STAGED, None));
+        assert_eq!(read(&mut face, frag(false, true, b"xy")), (STAGED, None));
+        assert_eq!(
+            read(&mut face, frag(true, false, b"c")),
+            (HANDED, Some(b"abc".to_vec()))
+        );
+        assert_eq!(
+            read(&mut face, frag(true, true, b"de")),
+            (STAGED, None),
+            "the next reliable chain claims the buffer its message gave back"
+        );
+        assert_eq!(cells.in_use(), AT_ONCE);
+        let mut short = Table::<{ AT_ONCE - 1 }>::new();
+        let short_cells = short.cells();
+        let mut face = Face::new(LentStaging::over(&short_cells, AT_ONCE));
+        assert_eq!(
+            read(&mut face, frag(true, true, b"ab")),
+            (STAGED, None),
+            "CONTROL: the first channel finds its buffer"
+        );
+        assert_eq!(
+            read(&mut face, frag(false, true, b"xy")).0.rejoin,
+            Rejoin::NoBuffer
+        );
     }
 
     /// A message rejoined in a buffer of the allocator's table is handed lent, as the very buffer

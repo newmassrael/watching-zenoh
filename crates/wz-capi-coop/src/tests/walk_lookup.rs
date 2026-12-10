@@ -87,6 +87,54 @@ fn a_looked_up_sessions_dial_rows_are_those_its_look_asks_for() {
     assert_eq!(crate::engine::dial_rows(&config), 1);
 }
 
+/// A region laid out for a session that dials the endpoints its config lists holds no place for
+/// the lookup's sockets, and one laid out for a session that looks its node up holds it: a set of
+/// both admits each config by its own region, the listed one asked first, and the listed region
+/// alone refuses the session that looks up. Turned red by the lookup's place laid out for every
+/// region that holds the ABI's (`ArenaPlan::lay_held`), or by a listed region that admits a
+/// session that looks up (`admit_shape`).
+#[test]
+fn only_the_region_of_a_session_that_looks_up_holds_its_sockets_place() {
+    use crate::arena::{ArenaLimit, ArenaRefused, HeldPlaces, OpenRegions, PlanShape, RegionSet};
+
+    let sim = Sim::new(SEED);
+    let listed = sim.config();
+    let looked = looking(&sim, false);
+    assert!(
+        !listed.looks_up() && looked.looks_up(),
+        "CONTROL: one session of each"
+    );
+    let looked_shape = PlanShape::of(&looked);
+    let listed_shape = PlanShape {
+        looks_up: false,
+        ..looked_shape
+    };
+    assert_eq!(looked_shape, listed_shape.looking_up());
+    let held = HeldPlaces::NONE.with_lookup(SIM_LOOKUP.layout());
+    let both = SimEngine::open_regions(looked.limits, [Ok(listed_shape), Ok(looked_shape)], held);
+    let set: &OpenRegions = &both;
+    let [Ok(first), Ok(second)] = set.regions() else {
+        panic!("both shapes lay out: {:?}", set.regions());
+    };
+    let first = first.reserved_bytes().expect("the region's bytes");
+    let second = second.reserved_bytes().expect("the region's bytes");
+    assert!(
+        second >= first + SIM_LOOKUP.layout().size(),
+        "{second} B looking up, {first} B dialling what it lists"
+    );
+    let shape_of = |config: &CoopConfig| set.admitted(config).map(|region| *region.shape());
+    assert_eq!(shape_of(&listed), Ok(listed_shape));
+    assert_eq!(shape_of(&looked), Ok(looked_shape));
+    let alone = SimEngine::open_regions(looked.limits, [Ok(listed_shape)], held);
+    assert!(matches!(
+        alone.admitted(&looked),
+        Err(ArenaRefused::Limit {
+            limit: ArenaLimit::ShapeDiffersFromBuild,
+            ..
+        })
+    ));
+}
+
 /// The open of `config` on the world's links, its waits spending the world's clock.
 fn opened(sim: &Sim, config: CoopConfig) -> Result<crate::EngineHold<SimEngine>, OpenError> {
     sim.spend_idle_waits();

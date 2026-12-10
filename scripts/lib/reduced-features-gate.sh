@@ -59,9 +59,11 @@
 #                                       # the pre-push shape: bare and reduced
 #
 # The sweep runs in shards when `WZ_C1CF_SHARDS` names more than one: shard
-# `WZ_C1CF_SHARD` builds every N-th crate the sweep would build, counted from
-# its own index, so the shards partition the sweep. Each crate's seconds are
-# printed as a `C1cf cost:` line, the measurement a later split is read from.
+# `WZ_C1CF_SHARD` builds the members `census_shard_plan` deals it, heaviest
+# first to the least loaded shard, over each member's measured seconds
+# (`c1cf_member_weights.tsv`). Every shard computes the same deal from the same
+# tree, so the shards partition the sweep whatever the weights say. Each crate's
+# seconds are printed as a `C1cf cost:` line, which the weights are read from.
 set -uo pipefail
 
 # Tier 2: bare is checked LIB-ONLY. Their test targets need the alloc-backed
@@ -161,17 +163,22 @@ else
     fi
 fi
 
+# A member and the tier it is checked in, as `--list-members` prints it.
+member_line() {
+    if [[ " $excluded " == *" $1 "* ]]; then
+        echo "$1 excluded"
+    elif [[ " $lib_only " == *" $1 "* ]]; then
+        echo "$1 lib-only"
+    elif [[ -n "$(profile_of "$1")" ]]; then
+        echo "$1 profile"
+    else
+        echo "$1 all-targets"
+    fi
+}
+
 if [[ $list_members -eq 1 ]]; then
     for pkg in "${members[@]}"; do
-        if [[ " $excluded " == *" $pkg "* ]]; then
-            echo "$pkg excluded"
-        elif [[ " $lib_only " == *" $pkg "* ]]; then
-            echo "$pkg lib-only"
-        elif [[ -n "$(profile_of "$pkg")" ]]; then
-            echo "$pkg profile"
-        else
-            echo "$pkg all-targets"
-        fi
+        member_line "$pkg"
     done
     exit 0
 fi
@@ -195,17 +202,31 @@ if [[ $# -eq 0 ]]; then
     fi
 fi
 
+# The members this shard builds: a position says nothing about cost, and two members hold
+# two fifths of the sweep (c1cf_member_weights.tsv).
+declare -A dealt=()
+if ((shards > 1)); then
+    if ! planned="$(for pkg in "${members[@]}"; do if [[ -n "$pkg" ]]; then member_line "$pkg"; fi; done |
+        bash "$lib_dir/../wz-verify.sh" census_shard_plan --weights "$lib_dir/c1cf_member_weights.tsv" \
+            --shards "$shards" --shard "$shard")"; then
+        echo "  reduced-features FAIL: census_shard_plan could not deal shard $shard of $shards"
+        exit 1
+    fi
+    while read -r pkg; do
+        [[ -n "$pkg" ]] && dealt[$pkg]=1
+    done <<<"$planned"
+    echo "  reduced-features: shard $shard of $shards builds ${#dealt[@]} member(s)"
+fi
+
 fail=0
 checked=0
-position=0
 host_triple=""
 for pkg in "${members[@]}"; do
     [[ -n "$pkg" ]] || continue
     if [[ " $excluded " == *" $pkg "* ]]; then
         continue
     fi
-    position=$((position + 1))
-    if (((position - 1) % shards != shard)); then
+    if ((shards > 1)) && [[ -z "${dealt[$pkg]:-}" ]]; then
         continue
     fi
     profile="$(profile_of "$pkg")"

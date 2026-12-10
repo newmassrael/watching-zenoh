@@ -347,7 +347,9 @@ fn an_on_use_sessions_links_take_their_batch_of_the_heap() {
         "each link takes a buffer and its slots of the session's batch"
     );
     let links = links_of(&config).expect("within the address space");
-    let report = link_buffers(links, config.batch_size, &config.limits).expect("the plan's batch");
+    let streams = crate::arena::PlanShape::of(&config).streams;
+    let report =
+        link_buffers(links, config.batch_size, streams, &config.limits).expect("the plan's batch");
     assert_eq!(
         (report.receive, report.transmit, report.bytes),
         (links, links, batch),

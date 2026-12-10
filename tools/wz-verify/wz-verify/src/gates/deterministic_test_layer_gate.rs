@@ -106,6 +106,12 @@ const SOURCES: &[(&str, &[&str])] = &[
             r"\bUnixListener\b",
             r"\bUnixDatagram\b",
             r"\bsocket2::",
+            // The shared test support's port pickers and binders: each binds a host socket to
+            // find or hold a port, and a port it hands back is free only until another process
+            // takes it.
+            r"\bfree_port\b",
+            r"\brefusing_port\b",
+            r"\bbind_unautoselected\b",
         ],
     ),
     (
@@ -2421,6 +2427,26 @@ fn needle_cases() -> Vec<Case> {
             "a socket made through socket2 is a host socket",
             of("fn t() {\n    let _ = socket2::Socket::new;\n}\n"),
             Py::strs(&["socket"]),
+        ),
+        (
+            "a port the shared picker hands is one it found by binding a host socket",
+            of("fn t() {\n    let port = wz_host_test_support::free_port();\n}\n"),
+            Py::strs(&["socket"]),
+        ),
+        (
+            "a port held refusing is a host socket held open",
+            of("use wz_host_test_support::refusing_port;\n"),
+            Py::strs(&["socket"]),
+        ),
+        (
+            "a listener bound off the host's own choice of port is a host socket",
+            of("fn t() {\n    let (listener, port) = bind_unautoselected();\n}\n"),
+            Py::strs(&["socket"]),
+        ),
+        (
+            "CONTROL: a port a test names in a locator of the simulated world binds nothing",
+            of("fn t() {\n    let locator = Streams::at(7447);\n}\n"),
+            Py::strs::<&str>(&[]),
         ),
     ]
 }

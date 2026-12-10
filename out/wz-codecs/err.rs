@@ -160,6 +160,8 @@ impl<S: ErrStorage> Default for ErrIn<S> {
     }
 }
 
+// `Err` by the size model (docs/adr/0203): printed: no table states it, since it holds `encoding`, whose value states no layout in this build.
+
 /// How the chain `extensions` is read (docs/adr/0136): where it ends, and
 /// how each entry is read, what it carries to the next and the kinds the
 /// gates ask of it, each a part of this type, so the runtime's read of the
