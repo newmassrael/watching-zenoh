@@ -129,8 +129,8 @@ pub type RowSessionOf<T> = RowSession<LinkRuntime<T>, LinkTime<T>>;
 /// (`TransportState::place_actions`). Dropped whole, the two go in the order they are declared,
 /// the cell first, whose actions' drop reaches no kernel. The kernel of a face a second link
 /// joins is held by both links' actions and may outlive the cell of the link the face came up on,
-/// so with `transport-multilink` the two are dropped apart as well ([`RowSession::drop_cell`],
-/// [`RowSession::drop_kernel`]).
+/// so with `transport-multilink` the two are dropped apart as well (`RowSession::drop_cell`,
+/// `RowSession::drop_kernel`).
 pub struct RowSession<R: SessionRuntime, T: TimeSource> {
     cell: ActionsCell<R, T>,
     kernel: SessionCore<R, T>,
@@ -1046,11 +1046,7 @@ impl<T: TransportFaces> TransportState<T> {
                 .read_face(rows, at, id, now_us, answer, dialled, &self.endpoints);
         // The face is read out of line, so its role is a value here; a table of the dial role's
         // face alone holds no other role, which this step then knows when compiled.
-        let role = if <FaceRowsOf<T> as FacePlaces<T::Face, CountOf<T>>>::TAKES {
-            role
-        } else {
-            LinkRole::Dial
-        };
+        let role = <FaceRowsOf<T> as FacePlaces<T::Face, CountOf<T>>>::known_role(role);
         let effects = self
             .links
             .place_mut(rows, at)

@@ -1216,7 +1216,13 @@ HOST_GATED_CI_TARGETS: dict[str, str] = {
 # (`codec-init-body zenohd->wz`) and reassembles the chain wz cut to it
 # (`transport-fragmentation wz->zenohd`): 1 test x 2 atoms = 2; its twin declares `none`.
 # Counted from the diff, not yet measured.
-FOREIGN_ADJUDICATOR_LINKS = 1111
+# The tokio engine's exit -- 1111 -> 1104, FALLING by seven: the in-process legs that moved onto
+# the cooperative engine build without the tokio engine, whose features are the only code
+# `transport-link-udp` (four legs), `storage-backend`, `storage-mgr-complete-flag` and
+# `storage-mgr-multi-storage-host` gate, and Layer A4-5 refused those claims. They are retired;
+# the multicast and storage claims the cooperative engine compiles stay. Measured by
+# `audit-crossimpl-proof.sh` (`measured 1104, declared 1111`).
+FOREIGN_ADJUDICATOR_LINKS = 1104
 
 # ── Execution disclosure ────────────────────────────────────────────────────────
 #

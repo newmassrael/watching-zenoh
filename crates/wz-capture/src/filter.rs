@@ -46,7 +46,7 @@
 //! | `dir` | `a` / `b`, either case | `==` `!=` | never |
 //! | `kind` | `put` `del` `query` `reply` `err` | `==` `!=` | never |
 //! | `bytes` | an integer | `==` `!=` `<` `<=` `>` `>=` | the record carries a payload this build cannot size |
-//! | `time` | an integer, ms since the Unix epoch; an ISO 8601 date, with a clock time and an offset or without; a clock time alone, on the capture's day; a date or a clock time with a POSIX TZ rule in brackets | `==` `!=` `<` `<=` `>` `>=` | the capture carried no clock; for a clock time alone, also the plane was not told the origin, or its rule skips or repeats it on the capture's day |
+//! | `time` | an integer, ms since the Unix epoch; an ISO 8601 date, with a clock time (its seconds to nine places) and an offset or without; a clock time alone, on the capture's day; a date or a clock time with a POSIX TZ rule in brackets | `==` `!=` `<` `<=` `>` `>=` | the capture carried no clock; the packet's clock is coarser than the value and its tick straddles a bound the term compares with (see below); for a clock time alone, also the plane was not told the origin, or its rule skips or repeats it on the capture's day |
 //! | `elapsed` | an interval since the capture began: an integer of ms, or a number and a unit (`250ms`, `1.5s`) | `==` `!=` `<` `<=` `>` `>=` | no clock, or the plane was not told the origin |
 //! | `offset` | an integer, bytes into the framing unit | `==` `!=` `<` `<=` `>` `>=` | never — every record was walked out of a unit |
 //! | `delay` | an interval, as `elapsed` writes one, from the source's stamp to arrival | `==` `!=` `<` `<=` `>` `>=` | no source clock, no arrival clock, or the source's clock is ahead |
@@ -76,8 +76,8 @@
 //! | `row` | an integer, the row's place in the documents' row order, from 0 | `==` `!=` `<` `<=` `>` `>=` | the plane was not given the row's facts, or was not told where the documents place it (a build without `dissect`, which has no document to place a row) |
 //! | `zids` | either end's zid, the sender's or the receiver's, as `zid` takes it | `==` `!=` | an end that is not the node is one this capture never saw name itself, or the value is an ambiguous prefix |
 //! | `session` | the two zids of a session, either order, `a/b`, each as `zid` takes it | `==` `!=` | an end that is one of the two is matched with one this capture never saw name itself, or a value is an ambiguous prefix |
-//! | `iface` | the name a capture interface's description gives it (`eth0`), a word or a quoted text: `yes` when ANY interface the row's direction was read off has it | `==` `!=` | no interface of the direction has the name and one of them is an interface the capture cannot name (see below), or the plane was not given the row's interfaces |
-//! | `iface.all` | the same name: `yes` when EVERY interface the row's direction was read off has it | `==` `!=` | every interface of the direction this capture can name has the name and one of them it cannot name, or the plane was not given the row's interfaces |
+//! | `iface` | the name a capture interface's description gives it (`eth0`), a word or a quoted text: `yes` when the packet that carried the row's first byte was read off an interface of that name | `==` `!=` | the capture cannot name that packet's interface (see below), or the plane was not given the row's interface |
+//! | `iface.all` | the same name, read the same way: a row's first byte came in one packet, so any and every interface agree | `==` `!=` | as `iface` |
 //!
 //! The table is the language's field list as it is WRITTEN. The list the
 //! parser reads and the one the field list document prints are one
@@ -99,7 +99,7 @@
 //!
 //! ## `time` takes a date or a clock time, and the intervals a unit
 //!
-//! `time` compares milliseconds since the Unix epoch, and takes them written as
+//! `time` compares instants since the Unix epoch, and takes them written as
 //! a person reads them as well: an ISO 8601 date with a clock time and an
 //! offset (`2026-11-23T12:04:00+09:00`), a date alone (its midnight), or a
 //! clock time alone (`12:04`, `12:04:00.250`), which names that time on the
@@ -119,6 +119,33 @@
 //! `2min`) that comes to a whole number of milliseconds. `filter::clock` and
 //! `filter::tz` have the rules.
 //!
+//! ## `time` compares at the capture's own resolution
+//!
+//! A packet's stamp is a tick of the clock that stamped it: the interface's
+//! `if_tsresol` in a pcapng, the microsecond or the nanosecond a classic pcap's
+//! magic names. A tick names a stretch of time and not a point
+//! ([`crate::capture_time`]), and so does a written value: the unit of its last
+//! digit, which is a millisecond for an integer and for a time written to the
+//! millisecond or coarser, and a microsecond or a nanosecond for one written to
+//! six or nine places of a second (`12:04:00.000250`,
+//! `2026-11-23T12:04:00.000000250Z`). Up to nine places are read; a tenth names
+//! an instant finer than the nanosecond the dissection keeps, and is refused
+//! rather than rounded.
+//!
+//! `time == v` is `yes` when the packet's tick lies inside `v`'s unit, `<`
+//! when it ends by the unit's start, `<=` when it ends by the unit's end, and
+//! `>` and `>=` the mirror of the two; `!=` is the negation of `==`. Both
+//! sides are integers over a common unit, so the comparison loses nothing, and
+//! two packets of one millisecond on a microsecond or a nanosecond clock are
+//! told apart by a value written to their digits. A clock COARSER than the
+//! value leaves undecided only the packets whose tick straddles a bound the
+//! term compares with: on a one-second clock `time < 12:04:00.250` is
+//! undecided for the packets stamped 12:04:00 and decided for every other, and
+//! on a clock of a millisecond or finer a value written to the millisecond is
+//! decided for every packet, as it always was. A packet whose clock is not
+//! known (a row the plane was not given the facts of, the serial line, a source
+//! that states none) is compared at the nanosecond the dissection keeps.
+//!
 //! ## `zids` and `session` name the nodes at BOTH ends
 //!
 //! `zid` is the sender's. `zids` is either end's, so `zids == a1b2c3d4` is
@@ -129,42 +156,37 @@
 //! saw name itself leaves undecided what it could have decided, as `zid` does.
 //! Both read a value as `zid` reads one, a prefix included.
 //!
-//! ## `iface` reads the interfaces a row's direction was captured on
+//! ## `iface` reads the interface a row's packet was captured on
 //!
 //! A pcapng capture numbers its interfaces in each section's Interface
-//! Description Blocks, and each packet names the one it was read off. A flow
-//! keeps, per direction, the first [`crate::ip_facts::IDS_HELD`] interface ids
-//! its packets carried and whether there were more ([`crate::ip_facts`]); an
-//! `iface` term compares the NAMES the capture's descriptions give those ids
-//! (`if_name`) with the value, byte for byte. A direction read off two
-//! interfaces (a capture of every interface, a bond, a tap on both sides of a
-//! bridge) has two names to answer with, and the field says how they combine:
+//! Description Blocks, and each packet names the one it was read off. The
+//! dissection keeps, for each direction of a flow, the interface each packet
+//! was read off ([`crate::ip_facts::InterfaceRuns`]). A row's interface is the
+//! one the packet that carried its first byte was read off (the documents'
+//! `first_byte`, whose `section` and `interface_id` name it), and an `iface`
+//! term compares the NAME that section's description of it gives (`if_name`)
+//! with the value, byte for byte. A flow read off two interfaces (two taps, a
+//! bond, a capture of every interface) has rows of each, and each row answers
+//! for its own packet:
 //!
-//! * `iface == eth0` is `yes` when ANY interface of the direction is `eth0`,
-//!   as `addr` is either end's and `msg` any message's. `!=` is its negation:
-//!   `iface != eth0` is `no` on every row whose direction was read off
-//!   `eth0`, whatever other interface it was read off too. `in {eth0, eth1}`
-//!   is `== eth0 or == eth1`.
-//! * `iface.all == eth0` is `yes` when EVERY interface of the direction is
-//!   `eth0`: the rows read off `eth0` and nothing else. `!=` is its negation.
-//!   `in` is refused: read term by term it would be "all `eth0`, or all
-//!   `eth1`", which is not "every interface is one of these".
+//! * `iface == eth0` is `yes` on the rows whose packet came off `eth0` and
+//!   `no` on the rows whose packet came off an interface of another name.
+//!   `!=` is its negation, and `in {eth0, eth1}` is `== eth0 or == eth1`.
+//! * `iface.all` reads the same interface: a row's first byte came in one
+//!   packet, so any interface the row was read off and every one are that one.
+//!   `in` stays refused on it.
 //!
 //! An interface the capture cannot name is UNDECIDED, never another name: its
-//! description states no name; two sections number its id and name it
-//! differently (a flow keeps an id without its section, so the capture cannot
-//! say which was meant); no description numbers it (a classic pcap names no
-//! interface at all); or the direction was read off more interfaces than its
-//! flow keeps (the document's `network.interface_ids_more`). Such an interface
-//! leaves the answer undecided only where it could change it, the rule of the whole
-//! language: `iface == eth0` is `yes` over a direction read off `eth0` and
-//! an unnamed interface, and `iface.all == eth0` is `no` over one read off
-//! `wlan0` and an unnamed one. A row of the serial line, whose interfaces no
-//! flow keeps, and a row a plane judges with no census of its lists are
-//! undecided. The names are read against the capture once, before any row is
+//! description states no name, or no description numbers it (a classic pcap
+//! names no interface at all). A row whose packet's interface is not kept is
+//! undecided too: a row of the serial line, whose interfaces no flow keeps, a
+//! row a plane judges with no census of its lists, a row the reader cannot
+//! place at a packet, and one whose packet a release of the flow's packets let
+//! go of. The names are read against the capture once, before any row is
 //! judged ([`crate::filter::Filter::interfaces_named_by`]), by the
-//! whole-capture entry points, and a fold kept between calls begins again when
-//! a direction is read off one more interface or the names move.
+//! whole-capture entry points. A packet's interface is fixed when the packet is
+//! read, and the description that names it comes before it, so the answer about
+//! a row already judged never moves.
 //!
 //! ## Any other word is a PATH into the record's dissection
 //!
@@ -530,10 +552,12 @@ pub struct RecordView<'a> {
     /// The payload's BYTES, where [`Self::payload_bytes`] is only their count.
     /// Asked by the `value` term; see [`Content`] for what each answer means.
     pub value: Content<'a>,
-    /// The capture clock as of the frame that carried it, or `None` when the
-    /// capture format carried no timestamp
-    /// ([`PassiveFrame::observed_at_ms`](wz_session_core::passive::PassiveFrame::observed_at_ms)).
-    pub observed_at_ms: Option<u64>,
+    /// The capture clock as of the frame that carried it, in nanoseconds since
+    /// the Unix epoch, or `None` when the capture format carried no timestamp
+    /// ([`PassiveFrame::observed_at_ns`](wz_session_core::passive::PassiveFrame::observed_at_ns)).
+    /// A `time` term reads it as a tick of the clock of the row's interface
+    /// ([`RowFacts::interface`]), and at the nanosecond where none is known.
+    pub observed_at_ns: Option<u64>,
     /// R311y638 (§1.1r) — milliseconds from the capture's first instant to
     /// this record's, or `None` when either end is unknown.
     ///
@@ -700,10 +724,12 @@ pub struct RowFacts<'a> {
     /// so a row's answer to a `zenoh` term is as true as the capture it was
     /// judged over, and the since door reports the rows it moved as revised.
     pub zenoh: Option<crate::session_table::ZenohVerdict>,
-    /// The capture interfaces the row's direction of its flow was read off, or
-    /// `None` where the plane was handed none (a list no census named, the
-    /// serial line): what an `iface` term reads ([`Self::with_interfaces`]).
-    pub interfaces: Option<DirectionInterfaces>,
+    /// The capture interface the packet that carried the row's first byte was
+    /// read off ([`Self::packet`]), or `None` where the plane was handed none
+    /// (a list no census named, the serial line, a row placed at no packet):
+    /// what an `iface` term reads, and the clock a `time` term compares at
+    /// ([`Self::with_interface`]).
+    pub interface: Option<crate::ip_facts::PacketInterface>,
 }
 
 /// The names of the messages one record or row rode in, outermost first, held
@@ -779,14 +805,14 @@ impl<'a> RowFacts<'a> {
             src,
             dst,
             zenoh,
-            interfaces: None,
+            interface: None,
         }
     }
 
-    /// These facts, with the capture interfaces the row's direction was read
-    /// off: what a plane that holds a census of the lists hands an `iface` term.
-    pub fn with_interfaces(self, interfaces: Option<DirectionInterfaces>) -> Self {
-        Self { interfaces, ..self }
+    /// These facts, with the capture interface the row's packet was read off:
+    /// what a plane that holds a census of the lists hands an `iface` term.
+    pub fn with_interface(self, interface: Option<crate::ip_facts::PacketInterface>) -> Self {
+        Self { interface, ..self }
     }
 
     /// These facts for the unread remainder of the row's batch: a record that
@@ -799,128 +825,68 @@ impl<'a> RowFacts<'a> {
     }
 }
 
-/// The capture interfaces one direction of a flow was read off, as an `iface`
-/// term reads them: the interface ids its packets carried, the first
-/// [`crate::ip_facts::IDS_HELD`] in order of first sight, and whether more
-/// were seen. Each id is numbered within its section, as a packet names it.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct DirectionInterfaces {
-    ids: [u32; crate::ip_facts::IDS_HELD],
-    len: u8,
-    more: bool,
-}
+/// An interface as a packet names it: its pcapng section and its id within
+/// that section.
+type InterfaceAt = (u32, u32);
 
-impl DirectionInterfaces {
-    /// The interfaces a direction's packets were counted on
-    /// ([`crate::ip_facts::HalfFacts::interfaces`]).
-    pub fn of(seen: &crate::ip_facts::Ids) -> Self {
-        let mut out = Self {
-            more: seen.more,
-            ..Self::default()
-        };
-        for &id in &seen.held {
-            let Some(slot) = out.ids.get_mut(usize::from(out.len)) else {
-                out.more = true;
-                break;
-            };
-            *slot = id;
-            out.len += 1;
-        }
-        out
-    }
-
-    /// The ids, in order of first sight.
-    pub fn ids(&self) -> &[u32] {
-        &self.ids[..usize::from(self.len)]
-    }
-
-    /// Whether the direction was read off an interface [`Self::ids`] does not
-    /// hold.
-    pub fn more(&self) -> bool {
-        self.more
-    }
-
-    /// The answer of an `iface` term over this direction, its name already read
-    /// against the capture: `matching` the ids the capture names by it, `other`
-    /// the ids it names by another name. An id in neither is one the capture
-    /// cannot name. `every` asks whether every interface has the name, and
-    /// otherwise whether any has.
-    fn judge(&self, every: bool, matching: &[u32], other: &[u32]) -> Truth {
-        let ids = self.ids();
-        let untold = self.more
-            || ids.is_empty()
-            || ids
-                .iter()
-                .any(|id| !matching.contains(id) && !other.contains(id));
-        let (decides, answer) = if every {
-            (ids.iter().any(|id| other.contains(id)), Truth::No)
-        } else {
-            (ids.iter().any(|id| matching.contains(id)), Truth::Yes)
-        };
-        if decides {
-            answer
-        } else if untold {
-            Truth::Unknown
-        } else {
-            answer.not()
-        }
-    }
-}
-
-/// THE NAMES ONE CAPTURE GIVES ITS INTERFACE IDS, as an `iface` term is read
+/// THE NAMES ONE CAPTURE GIVES ITS INTERFACES, as an `iface` term is read
 /// against them ([`Filter::interfaces_named_by`]).
 ///
-/// A flow keeps the id a packet named its interface by and not the section the
-/// id is numbered in, so an id is named only where every description that
-/// numbers it, in every section, states one and the same name. An id no
-/// description numbers, one a description numbers with no name, and one two
-/// sections name differently are ids this capture cannot name.
+/// An interface is named by its section and its id within it, as a packet
+/// names the one it was read off; ids restart in each pcapng section, so the
+/// same id in two sections is two interfaces. One no description numbers,
+/// one a description numbers with no name, and one described twice with two
+/// names are interfaces this capture cannot name.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct InterfaceNames {
-    /// `(id, name)` for each id the capture names, sorted by id.
-    named: Vec<(u32, String)>,
+    /// `((section, id), name)` for each interface the capture names, sorted.
+    named: Vec<(InterfaceAt, String)>,
 }
 
 impl InterfaceNames {
     /// The names `described` give, in the walk's order
     /// ([`crate::Dissection::interface_names`]).
     pub fn of(described: &[crate::pcapng::InterfaceName]) -> Self {
-        let mut ids: Vec<u32> = described.iter().map(|i| i.id).collect();
-        ids.sort_unstable();
-        ids.dedup();
-        let named = ids
+        let key =
+            |i: &crate::pcapng::InterfaceName| (u32::try_from(i.section).unwrap_or(u32::MAX), i.id);
+        let mut keys: Vec<InterfaceAt> = described.iter().map(key).collect();
+        keys.sort_unstable();
+        keys.dedup();
+        let named = keys
             .into_iter()
-            .filter_map(|id| {
+            .filter_map(|at| {
                 let mut names = described
                     .iter()
-                    .filter(|i| i.id == id)
+                    .filter(|i| key(i) == at)
                     .map(|i| i.name.as_deref());
                 let first = names.next()??;
                 names
                     .all(|name| name == Some(first))
-                    .then(|| (id, String::from(first)))
+                    .then(|| (at, String::from(first)))
             })
             .collect();
         Self { named }
     }
 
-    /// The name the capture gives `id`, or `None` where it cannot name it.
-    pub fn name_of(&self, id: u32) -> Option<&str> {
+    /// The name the capture gives interface `id` of section `section`, or
+    /// `None` where it cannot name it.
+    pub fn name_of(&self, section: u32, id: u32) -> Option<&str> {
         self.named
-            .binary_search_by_key(&id, |(at, _)| *at)
+            .binary_search_by_key(&(section, id), |(at, _)| *at)
             .ok()
             .map(|at| self.named[at].1.as_str())
     }
 
-    /// The ids named `name`, and the ids named anything else, each sorted.
-    fn split(&self, name: &str) -> (Vec<u32>, Vec<u32>) {
+    /// The interfaces named `name`, and the interfaces named anything else,
+    /// each sorted.
+    fn split(&self, name: &str) -> (Vec<InterfaceAt>, Vec<InterfaceAt>) {
         let mut matching = Vec::new();
         let mut other = Vec::new();
-        for (id, named) in &self.named {
+        for (at, named) in &self.named {
             if named == name {
-                matching.push(*id);
+                matching.push(*at);
             } else {
-                other.push(*id);
+                other.push(*at);
             }
         }
         (matching, other)
@@ -929,16 +895,12 @@ impl InterfaceNames {
 
 /// Which of the row facts that MOVE after a row was judged a selector reads:
 /// the flow's word for whether its bytes are zenoh, which moves when the flow's
-/// first Init arrives, and the interfaces a direction was read off, which grow
-/// as its packets arrive and whose names move when a later section names an id
-/// again. A fold kept between calls begins again when a fact it reads moved
-/// (`crate::node::SessionGrouping`'s `continues_as`).
+/// first Init arrives. A fold kept between calls begins again when a fact it
+/// reads moved (`crate::node::SessionGrouping`'s `continues_as`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct MovingFacts {
     /// A `zenoh` term.
     pub(crate) word: bool,
-    /// An `iface` or `iface.all` term.
-    pub(crate) interfaces: bool,
 }
 
 /// What a record's payload is, as the `value` term reads it.
@@ -1397,21 +1359,23 @@ enum Term {
         op: Op,
         value: u64,
     },
-    /// An instant in milliseconds since the Unix epoch: an integer, or a date
-    /// read at its offset or its zone rule (`clock`, `tz`). `unzoned` is
-    /// where a date written with neither sits, for a binder that zones it.
+    /// An instant and the unit its last digit names: an integer of
+    /// milliseconds, or a date read at its offset or its zone rule (`clock`,
+    /// `tz`). `unzoned` is where a date written with neither sits, for a
+    /// binder that zones it.
     Time {
         op: Op,
-        value: u64,
+        value: clock::WrittenInstant,
         unzoned: Option<Unzoned>,
     },
-    /// A clock time with no date, milliseconds after the midnight of the clock
-    /// `zone` keeps: the instant is that time on the day the clock reads the
-    /// capture's first instant in (`clock::anchor`, `tz::anchor_in`).
-    /// `unzoned` as for `Term::Time`.
+    /// A clock time with no date, nanoseconds after the midnight of the clock
+    /// `zone` keeps, and the unit of its last digit: the instant is that time
+    /// on the day the clock reads the capture's first instant in
+    /// (`clock::anchor`, `tz::anchor_in`). `unzoned` as for `Term::Time`.
     Clock {
         op: Op,
-        of_day_ms: u64,
+        of_day_ns: u64,
+        unit_ns: u64,
         zone: ClockZone,
         unzoned: Option<Unzoned>,
     },
@@ -1559,22 +1523,21 @@ enum Term {
         rows: Vec<(u64, u64)>,
         lists: Vec<u64>,
     },
-    /// An interface of the row's direction has this name (`iface`), or every
-    /// one has (`iface.all`, `every`), before the name was read against a
-    /// capture: no plane can name an interface by it, so it is undecided
+    /// The interface the row's packet was read off has this name (`iface`,
+    /// `iface.all`), before the name was read against a capture: no plane can
+    /// name an interface by it, so it is undecided
     /// ([`Filter::interfaces_named_by`]). `!=` is built as the negation.
     Iface {
-        every: bool,
         name: String,
     },
     /// An `iface` term read against a capture's interface names: `matching`
-    /// the ids it names `name`, `other` the ids it names otherwise, each
-    /// sorted. An id in neither is one the capture cannot name.
+    /// the `(section, id)` of the interfaces it names `name`, `other` of
+    /// those it names otherwise, each sorted. An interface in neither is one
+    /// the capture cannot name.
     IfaceIn {
-        every: bool,
         name: String,
-        matching: Vec<u32>,
-        other: Vec<u32>,
+        matching: Vec<InterfaceAt>,
+        other: Vec<InterfaceAt>,
     },
 }
 
@@ -1772,13 +1735,19 @@ impl Term {
             // say, and `no` would drop the row as one read off another.
             Self::Iface { .. } => Truth::Unknown,
             Self::IfaceIn {
-                every,
-                matching,
-                other,
-                ..
-            } => match record.row.and_then(|row| row.interfaces) {
+                matching, other, ..
+            } => match record.row.and_then(|row| row.interface) {
                 None => Truth::Unknown,
-                Some(seen) => seen.judge(*every, matching, other),
+                Some(read_off) => {
+                    let at = (read_off.section, read_off.id);
+                    if matching.binary_search(&at).is_ok() {
+                        Truth::Yes
+                    } else if other.binary_search(&at).is_ok() {
+                        Truth::No
+                    } else {
+                        Truth::Unknown
+                    }
+                }
             },
             // Undecided where the judge could not be asked; a part the record
             // does not carry (every part of a record that is not a frame) is
@@ -1885,14 +1854,14 @@ impl Term {
                 None => Truth::Unknown,
                 Some(bytes) => Truth::of(op.apply(bytes, *value)),
             },
-            Self::Time { op, value, .. } => match record.observed_at_ms {
+            Self::Time { op, value, .. } => match record.observed_at_ns {
                 // The second undecidable case: pcap carries a timestamp per
                 // packet and a raw byte-stream fixture carries none, so a
                 // `time` term over a clockless capture is a question this
                 // observation cannot answer. R311y615 made this representable
                 // by keeping the clock an `Option` all the way up.
                 None => Truth::Unknown,
-                Some(at) => Truth::of(op.apply(at, *value)),
+                Some(ns) => instant_truth(*op, stamp_of(record, ns), *value),
             },
             // A clock time is a day's time until the capture says which day,
             // and the capture's first instant is the record's less its elapsed
@@ -1901,14 +1870,22 @@ impl Term {
             // day that skips or repeats it, as on a capture with no clock.
             Self::Clock {
                 op,
-                of_day_ms,
+                of_day_ns,
+                unit_ns,
                 zone,
                 ..
             } => match (
-                record.observed_at_ms,
-                clock_instant(record, *of_day_ms, zone),
+                record.observed_at_ns,
+                clock_instant(record, *of_day_ns, zone),
             ) {
-                (Some(at), Some(instant)) => Truth::of(op.apply(at, instant)),
+                (Some(ns), Some(instant)) => instant_truth(
+                    *op,
+                    stamp_of(record, ns),
+                    clock::WrittenInstant {
+                        ns: instant,
+                        unit_ns: *unit_ns,
+                    },
+                ),
                 _ => Truth::Unknown,
             },
             // R311y638 (§1.1r) — undecidable for either of two reasons, and
@@ -2147,14 +2124,62 @@ fn same_node(a: &[u8], b: &[u8]) -> bool {
     wz_session_core::zid_hex::canonical_zid(a) == wz_session_core::zid_hex::canonical_zid(b)
 }
 
-/// The instant a clock-time term compares the record's own with: the clock time
-/// on the day the capture began, whose first instant is the record's instant
-/// less its elapsed time.
-fn clock_instant(record: &RecordView<'_>, of_day_ms: u64, zone: &ClockZone) -> Option<u64> {
-    let origin = record.observed_at_ms?.checked_sub(record.elapsed_ms?)?;
-    match zone {
+/// The instant, in nanoseconds since the Unix epoch, a clock-time term
+/// compares the record's own with: the clock time on the day the capture
+/// began, whose first instant is the record's instant less its elapsed time.
+///
+/// The day and the zone are read in milliseconds: a day and an offset are
+/// whole seconds, so the part of a millisecond the clock time carries is
+/// added after them unchanged.
+fn clock_instant(record: &RecordView<'_>, of_day_ns: u64, zone: &ClockZone) -> Option<u128> {
+    let observed_ms = record.observed_at_ns? / clock::NANOS_PER_MILLI;
+    let origin = observed_ms.checked_sub(record.elapsed_ms?)?;
+    let of_day_ms = of_day_ns / clock::NANOS_PER_MILLI;
+    let anchored_ms = match zone {
         ClockZone::Fixed(offset_ms) => clock::anchor(origin, of_day_ms, *offset_ms),
         ClockZone::Rule(rule) => tz::anchor_in(origin, of_day_ms, rule),
+    }?;
+    Some(
+        u128::from(anchored_ms) * u128::from(clock::NANOS_PER_MILLI)
+            + u128::from(of_day_ns % clock::NANOS_PER_MILLI),
+    )
+}
+
+/// The stamp of a record observed at `ns`: a tick of the clock of the
+/// interface its row's packet was read off, or the nanosecond the dissection
+/// keeps where the plane holds no interface for it.
+fn stamp_of(record: &RecordView<'_>, ns: u64) -> crate::capture_time::Stamp {
+    let resolution = record
+        .row
+        .and_then(|row| row.interface)
+        .map(|interface| interface.resolution);
+    crate::capture_time::Stamp::of(ns, resolution)
+}
+
+/// A `time` term's answer about a packet stamped `at` against the written
+/// `value`, the stretch `[value.ns, value.ns + value.unit_ns)`: `yes` when
+/// every moment of the stamp satisfies the comparison, `no` when none does,
+/// undecided when the stamp straddles a bound the comparison reads.
+fn instant_truth(op: Op, at: crate::capture_time::Stamp, value: clock::WrittenInstant) -> Truth {
+    let from = value.ns;
+    let to = value.ns.saturating_add(u128::from(value.unit_ns));
+    let (yes, no) = match op {
+        Op::Lt => (at.ends_at_or_before(from), at.starts_at_or_after(from)),
+        Op::Le => (at.ends_at_or_before(to), at.starts_at_or_after(to)),
+        Op::Gt => (at.starts_at_or_after(to), at.ends_at_or_before(to)),
+        Op::Ge => (at.starts_at_or_after(from), at.ends_at_or_before(from)),
+        Op::Eq => (
+            at.starts_at_or_after(from) && at.ends_at_or_before(to),
+            at.ends_at_or_before(from) || at.starts_at_or_after(to),
+        ),
+        Op::Ne => return instant_truth(Op::Eq, at, value).not(),
+    };
+    if yes {
+        Truth::Yes
+    } else if no {
+        Truth::No
+    } else {
+        Truth::Unknown
     }
 }
 
@@ -2165,7 +2190,7 @@ fn time_term(op: Op, value: &str, at: usize, place: Unzoned) -> Result<Term, Fil
     if reads_as_integer(value) {
         return Ok(Term::Time {
             op,
-            value: integer(value, at)?,
+            value: clock::WrittenInstant::of_millis(integer(value, at)?),
             unzoned: None,
         });
     }
@@ -2181,18 +2206,20 @@ fn time_term(op: Op, value: &str, at: usize, place: Unzoned) -> Result<Term, Fil
     };
     let unzoned = |zoned: bool| (!zoned).then_some(place);
     Ok(match clock::time_literal(value).ok_or_else(refused)? {
-        clock::TimeLiteral::Instant { ms, zoned } => Term::Time {
+        clock::TimeLiteral::Instant { at: instant, zoned } => Term::Time {
             op,
-            value: ms,
+            value: instant,
             unzoned: unzoned(zoned),
         },
         clock::TimeLiteral::Clock {
-            of_day_ms,
+            of_day_ns,
+            unit_ns,
             offset_ms,
             zoned,
         } => Term::Clock {
             op,
-            of_day_ms,
+            of_day_ns,
+            unit_ns,
             zone: ClockZone::Fixed(offset_ms),
             unzoned: unzoned(zoned),
         },
@@ -2227,12 +2254,24 @@ fn time_in_rule(
     match clock::time_literal(time).ok_or_else(not_a_time)? {
         clock::TimeLiteral::Instant { zoned: true, .. }
         | clock::TimeLiteral::Clock { zoned: true, .. } => Err(not_a_time()),
-        clock::TimeLiteral::Instant { ms, .. } => {
-            let local = i64::try_from(ms).map_err(|_| not_a_time())?;
-            match rule.resolve(local) {
+        clock::TimeLiteral::Instant { at: local, .. } => {
+            // The rule's transitions fall on whole seconds, so the millisecond
+            // the local time falls in is in force where the time is.
+            let local_ms = local
+                .millis()
+                .and_then(|ms| i64::try_from(ms).ok())
+                .ok_or_else(not_a_time)?;
+            match rule.resolve(local_ms) {
                 tz::Local::One(east_ms) => Ok(Term::Time {
                     op,
-                    value: u64::try_from(local - east_ms).map_err(|_| not_a_time())?,
+                    value: clock::WrittenInstant {
+                        ns: u128::try_from(
+                            i128::try_from(local.ns).map_err(|_| not_a_time())?
+                                - i128::from(east_ms) * i128::from(clock::NANOS_PER_MILLI),
+                        )
+                        .map_err(|_| not_a_time())?,
+                        unit_ns: local.unit_ns,
+                    },
                     unzoned: None,
                 }),
                 tz::Local::Skipped => Err(refusal(FilterErrorKind::SkippedLocalTime {
@@ -2243,9 +2282,12 @@ fn time_in_rule(
                 })),
             }
         }
-        clock::TimeLiteral::Clock { of_day_ms, .. } => Ok(Term::Clock {
+        clock::TimeLiteral::Clock {
+            of_day_ns, unit_ns, ..
+        } => Ok(Term::Clock {
             op,
-            of_day_ms,
+            of_day_ns,
+            unit_ns,
             zone: ClockZone::of(rule),
             unzoned: None,
         }),
@@ -2472,9 +2514,8 @@ impl Filter {
             .any_term(&|term| matches!(term, Term::Zenoh { .. }))
     }
 
-    /// `true` when some term reads the capture interfaces a row's direction
-    /// was read off (`iface`, `iface.all`): a row fact that moves after a row
-    /// was judged, as the flow's word does.
+    /// `true` when some term reads the capture interface a row's packet was
+    /// read off (`iface`, `iface.all`).
     pub fn reads_interfaces(&self) -> bool {
         self.root
             .any_term(&|term| matches!(term, Term::Iface { .. } | Term::IfaceIn { .. }))
@@ -2485,7 +2526,6 @@ impl Filter {
     pub(crate) fn moving_facts(&self) -> MovingFacts {
         MovingFacts {
             word: self.reads_flow_word(),
-            interfaces: self.reads_interfaces(),
         }
     }
 
@@ -2602,14 +2642,13 @@ impl Filter {
     }
 
     /// Read this selector's `iface` terms against the names ONE capture gives
-    /// its interface ids, and return the filter that judges by them.
+    /// its interfaces, and return the filter that judges by them.
     ///
-    /// Each term's name is read into the ids the capture names by it and the
-    /// ids it names otherwise, once, before any row is judged; an id in
-    /// neither is one the capture cannot name, and leaves a row undecided where
-    /// it could change the answer. A term already read is read again, so the
-    /// filter a capture that grew is judged by names what the capture names
-    /// now.
+    /// Each term's name is read into the interfaces the capture names by it
+    /// and the ones it names otherwise, once, before any row is judged; an
+    /// interface in neither is one the capture cannot name, and leaves a row
+    /// read off it undecided. A term already read is read again, so the filter
+    /// a capture that grew is judged by names what the capture names now.
     pub fn interfaces_named_by(&self, names: &InterfaceNames) -> Filter {
         Filter {
             root: self.root.interfaces_named(names),
@@ -2644,10 +2683,9 @@ impl Node {
                 Self::And(nodes.iter().map(|n| n.interfaces_named(names)).collect())
             }
             Self::Not(inner) => Self::Not(alloc::boxed::Box::new(inner.interfaces_named(names))),
-            Self::Term(Term::Iface { every, name } | Term::IfaceIn { every, name, .. }) => {
+            Self::Term(Term::Iface { name } | Term::IfaceIn { name, .. }) => {
                 let (matching, other) = names.split(name);
                 Self::Term(Term::IfaceIn {
-                    every: *every,
                     name: name.clone(),
                     matching,
                     other,
@@ -2947,7 +2985,7 @@ impl Node {
                 unzoned: Some(place),
                 ..
             }) => out.push(UnzonedTime::Date {
-                local_ms: *value,
+                local_ms: value.millis(),
                 place: *place,
             }),
             Self::Term(Term::Clock {
@@ -3776,8 +3814,12 @@ enum Zone<'a> {
 /// A `time` value written with no offset, as a binder finds it.
 #[derive(Clone, Copy)]
 enum UnzonedTime {
-    /// A date, read as UTC, so `local_ms` is the local time it writes.
-    Date { local_ms: u64, place: Unzoned },
+    /// A date, read as UTC, so `local_ms` is the millisecond of the local
+    /// time it writes (`None` past any a `u64` holds).
+    Date {
+        local_ms: Option<u64>,
+        place: Unzoned,
+    },
     /// A clock time.
     Clock { place: Unzoned },
 }
@@ -3816,7 +3858,9 @@ impl Zone<'_> {
         match time {
             UnzonedTime::Date { local_ms, place } => {
                 let refused = |repeated| ZoneTimeError::Local { repeated, place };
-                let local = i64::try_from(local_ms).map_err(|_| refused(false))?;
+                let local = local_ms
+                    .and_then(|ms| i64::try_from(ms).ok())
+                    .ok_or_else(|| refused(false))?;
                 match rule.resolve(local) {
                     tz::Local::One(east_ms) => out.push((place.insert_at, offset_of(east_ms))),
                     tz::Local::Skipped => return Err(refused(false)),
@@ -5457,16 +5501,12 @@ fn build_fixed(
             return Ok(negate_if(negated, term));
         }
         // A name compared byte for byte with the one an interface description
-        // states. An interface can be named more than once on a row (a
-        // direction read off two), so `!=` is the negation of `==`, as for an
-        // address.
+        // states, of the one interface the row's packet was read off, which
+        // any and every interface of the row are. `!=` is the negation of
+        // `==`, so an interface the capture cannot name stays undecided.
         Field::Iface | Field::IfaceAll => {
             let negated = equality_negation(op, known.name(), op_at)?;
-            let term = Term::Iface {
-                every: known == Field::IfaceAll,
-                name: value,
-            };
-            return Ok(negate_if(negated, term));
+            return Ok(negate_if(negated, Term::Iface { name: value }));
         }
         Field::Flow => Term::Flow {
             op,
@@ -5658,7 +5698,7 @@ mod tests {
             // line below states: a test that means to drive the content axis
             // writes `RecordView { value: Content::Whole(..), ..put(..) }`.
             value: Content::Unavailable,
-            observed_at_ms,
+            observed_at_ns: observed_at_ms.map(|ms| ms * clock::NANOS_PER_MILLI),
             // R2757 (open debt 790) — `None`, on the same rule the line below
             // states for the capture origin: a helper's default should put a
             // new axis in its UNDECIDABLE state, so a pre-existing test that
@@ -6178,7 +6218,7 @@ mod tests {
     fn a_time_that_is_no_date_and_no_clock_time_is_refused() {
         for value in [
             "25:00",
-            "12:04:00.2500",
+            "12:04:00.0000000001",
             "2023-02-29",
             "1969-12-31",
             "12:04+24:00",

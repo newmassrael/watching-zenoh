@@ -149,7 +149,7 @@ os-zephyr = [
     "wz-capi-coop/c-library-form",
     "wz-session-core/no_std",
 ]
-# `os-host`: the library on a host, without `std` (`docs/win-budget/std-heap.md`, S1: a C
+# `os-host`: the library on a host, without `std` (`docs/size/win-budget/std-heap.md`, S1: a C
 # library has no `std` form). The cooperative engine over the host's sockets, clock and random
 # source (`wz-runtime-posix`: Linux, Android, QNX Neutrino and macOS through POSIX, Windows through
 # Winsock, the performance counter and the system's generator), the host layer of `src/os/unix.rs`
@@ -166,7 +166,7 @@ os-zephyr = [
 # SHAKE128 of them: zenoh-pico draws that origin from its random source, so the derivation is no
 # part of this ABI's contract, and the Keccak permutation is not linked. Its one SHA-256, the
 # acceptor's cookie MAC, is compiled small (`sha256-compact`): the same digest, a handshake's few
-# compressions rolled (`docs/win-budget/rss.md`, section 5.2, C1). An address's text is the host C
+# compressions rolled (`docs/size/win-budget/rss.md`, section 5.2, C1). An address's text is the host C
 # library's, written by `inet_ntop` and read by `inet_pton` (`host-address-text`), as zenoh-pico's
 # links write and read theirs. The rows of the process's table of engines are carved from the host's
 # pages (`wz-capi-coop`'s `host-pages`), so a program whose sessions all closed holds no block of
@@ -1366,7 +1366,7 @@ transport-link-quic = [
 # The cooperative library on a host as a library with `std`: its allocator, panic handler and C
 # runtime are `std`'s (`c_library_runtime!` names none), so a link whose code links `std`
 # (`transport-link-quic`) can be built into it. The library a release ships has no `std`
-# (docs/win-budget/std-heap.md, S1), so no release profile names this or what needs it
+# (docs/size/win-budget/std-heap.md, S1), so no release profile names this or what needs it
 # (`wz_config.py`, the release libraries' guard): it is a host build's explicit opt-in. The
 # runtime crate is told, so it loads no C runtime of an MSVC target beside `std`'s.
 host-std = ["os-host", "wz-cdylib-runtime/host-std"]

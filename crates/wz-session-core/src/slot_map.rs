@@ -19,6 +19,14 @@
 //! is handed back by the last [`SlotsMut::unpin`], so whatever it owns is dropped after the last
 //! call of it has returned (P11).
 //!
+//! # Kept slots
+//!
+//! A slot may be kept ([`RawSlots::keep`]): its row leaves it as any row does, handed back now or
+//! by its last unpin, but no row takes the slot, and it keeps its generation and its place in the
+//! table's count, until it is let go of ([`RawSlots::let_go_kept`]). What the peers of a session
+//! still hold of a row that went is told off its slot so, and a table whose slots are kept is full
+//! to the next row as any table at its bound is.
+//!
 //! # One untyped core
 //!
 //! The free list, the generations, the pins and the bound are kept in a column of metadata and
@@ -97,7 +105,7 @@ pub struct Handle<K> {
 
 impl<K> Handle<K> {
     /// The handle of the row at `at`, taken at `generation`; `None` past [`MAX_SLOTS`].
-    fn at(at: usize, generation: u16) -> Option<Self> {
+    pub(crate) fn at(at: usize, generation: u16) -> Option<Self> {
         Some(Self {
             index: index_at(at)?,
             generation,
@@ -108,6 +116,11 @@ impl<K> Handle<K> {
     /// The place of the row in its table.
     pub(crate) fn place(self) -> usize {
         usize::from(self.index.get()).saturating_sub(1)
+    }
+
+    /// The generation of the row: a row that takes its slot again is of another.
+    pub(crate) fn generation(self) -> u16 {
+        self.generation
     }
 
     /// The handle as the word a port names its row by ([`Self::to_bits`], widened): what a get's
@@ -308,6 +321,8 @@ enum State {
     Live,
     /// A row removed while pinned, kept until its last pin is given back.
     Retired,
+    /// No row, and off the free list: a slot kept past its row ([`Core::keep`]).
+    Kept,
 }
 
 impl State {
@@ -329,6 +344,8 @@ struct Meta {
     next: u16,
     pins: u16,
     state: State,
+    /// Whether the slot is kept once its row leaves it ([`Core::keep`]).
+    keep: bool,
 }
 
 impl Meta {
@@ -339,6 +356,7 @@ impl Meta {
         next: NIL,
         pins: 0,
         state: State::Free,
+        keep: false,
     };
 }
 
@@ -446,8 +464,12 @@ impl Core {
         let Some(slot) = meta.get_mut(at) else {
             return;
         };
-        slot.state = State::Free;
         slot.pins = 0;
+        if slot.keep {
+            slot.state = State::Kept;
+            return;
+        }
+        slot.state = State::Free;
         slot.generation = slot.generation.wrapping_add(1);
         slot.next = self.free;
         self.free = link(at);
@@ -472,6 +494,33 @@ impl Core {
             slot.state = State::Retired;
             Some(Retired::Deferred)
         }
+    }
+
+    /// Keep the slot of the live or retired row at `place` taken at `generation` once its row
+    /// leaves it: no row takes it until [`Self::let_go`]. `false` when it names no such row.
+    #[inline(never)]
+    fn keep(meta: &mut [Meta], place: usize, generation: u16) -> bool {
+        let Some(at) = Self::find(meta, place, generation, true) else {
+            return false;
+        };
+        meta.get_mut(at).map(|slot| slot.keep = true).is_some()
+    }
+
+    /// Let go of the slot at `place` kept at `generation` ([`Self::keep`]): freed now where its
+    /// row left it, or by its row's leaving. `false` when it names no slot kept.
+    #[inline(never)]
+    fn let_go(&mut self, meta: &mut [Meta], place: usize, generation: u16) -> bool {
+        let Some(slot) = meta.get_mut(place) else {
+            return false;
+        };
+        if slot.generation != generation || !slot.keep {
+            return false;
+        }
+        slot.keep = false;
+        if slot.state == State::Kept {
+            self.free(meta, place);
+        }
+        true
     }
 
     /// Pin the live row at `place` taken at `generation`; `false` when it names none or its pins
@@ -1032,6 +1081,20 @@ impl RawSlots<'_> {
     /// count's end.
     pub fn pin(&mut self, handle: RawHandle) -> bool {
         Core::pin(self.meta, handle.place(), handle.generation)
+    }
+
+    /// Keep the slot of the live or retired row `handle` names once its row leaves it, at its
+    /// generation, so no row takes it and `handle` names it still to [`Self::let_go_kept`]:
+    /// `false` when it names no such row.
+    pub fn keep(&mut self, handle: RawHandle) -> bool {
+        Core::keep(self.meta, handle.place(), handle.generation)
+    }
+
+    /// Let go of the slot `handle` names, kept ([`Self::keep`]): free now where its row left it,
+    /// or once its row leaves it. `false` when `handle` names no slot kept.
+    pub fn let_go_kept(&mut self, handle: RawHandle) -> bool {
+        self.core
+            .let_go(self.meta, handle.place(), handle.generation)
     }
 
     /// Give back a pin of the row `handle` names: the place of the row when that was the last pin
@@ -2229,8 +2292,8 @@ impl<K, T, const N: usize, P: Storage> SlotMap<K, T, N, P> {
     /// added first where none is free ([`Self::lend_for_insert`]): `None`, nothing taken, when the
     /// table is at its bound or has no slot to add. The caller writes its row in the slot, built
     /// there, so no row is moved through a refusal. The slot is taken by one body for every table of
-    /// the region and the on-use policies, whatever its rows' type ([`take_span_slot`],
-    /// [`take_first_use_slot`]): a body for each table type was the take's glue again, for tables
+    /// the region and the on-use policies, whatever its rows' type (`take_span_slot`,
+    /// `take_first_use_slot`): a body for each table type was the take's glue again, for tables
     /// one caller inserts into.
     pub fn vacant_in(&mut self, lend: SlotsLend<T, N, P>) -> Option<Vacant<'_, K, T>> {
         let raw = if let Some((cols, handle)) = self.cols.spans(lend) {

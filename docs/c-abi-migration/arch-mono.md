@@ -6,7 +6,7 @@ two generic bodies of the release DLL that multiplied between the readings of 20
 `wz_session_core::tx_buf::...::write_wire` in 20 (11,273). This note counts the same families on
 the two Linux cases that have them or not, reads what each copy is made of and which type parameter
 makes it, and states the steps that leave one body where a parameter does not change what the body
-does. It extends `docs/c-abi-architecture.md` and the driver lane's `docs/win-budget/size.md`
+does. It extends `docs/c-abi-architecture.md` and the driver lane's `docs/size/win-budget/size.md`
 section 9 (on its branch); it changes neither.
 
 ## 1. Where the readings come from

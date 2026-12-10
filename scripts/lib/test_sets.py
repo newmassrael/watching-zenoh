@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
-"""R4988 (no register item) -- a test leg is judged by the names its harness lists, and a
+"""R<landing> (no register item) -- a test leg is judged by the names its harness lists, and a
 layer's tests may only go away by a row that says why.
 
 ## The defect

@@ -56,9 +56,8 @@
 //! `false` is the whole point: it is what a correct negotiation against a peer
 //! that never agreed must produce, and before the fix leg 2 produced `true`.
 //!
-//! Requires `ZENOHD_SHM=1 scripts/build-zenohd.sh` (a SOURCE build) and a
-//! `wz-ap-demo` built `--features session-extshm`. SKIPs where the oracle is
-//! absent — it is not provisioned in hosted CI, the vsock precedent.
+//! Requires the `zenohd-shm` test fixture (scripts/lib/fixtures.toml, a SOURCE build), which
+//! each leg asks for and fails without, and a `wz-ap-demo` built `--features session-extshm`.
 
 use std::io::Read;
 use std::process::{Command, Stdio};
@@ -125,13 +124,7 @@ fn tempfile_pair() -> (std::fs::File, std::fs::File) {
 #[test]
 #[ignore = "binary-dep e2e (ZENOHD_SHM=1 build-zenohd.sh + wz-ap-demo --features session-extshm); Layer Z runs via --ignored"]
 fn wz_negotiates_shm_with_a_zenohd_it_dials() {
-    let Some(zenohd) = zenohd_shm_binary() else {
-        eprintln!(
-            "SKIP: no shared-memory zenohd at target/zenohd-shm/zenohd \
-             (run `ZENOHD_SHM=1 scripts/build-zenohd.sh`)"
-        );
-        return;
-    };
+    let zenohd = zenohd_shm_binary();
     let port = PortReservation::pick();
     let addr = format!("127.0.0.1:{}", port.port());
 
@@ -207,13 +200,7 @@ fn wz_negotiates_shm_with_a_zenohd_it_dials() {
 #[test]
 #[ignore = "binary-dep e2e (ZENOHD_SHM=1 build-zenohd.sh + wz-ap-demo --features session-extshm); Layer Z runs via --ignored"]
 fn wz_answers_a_real_zenohd_shm_challenge_when_zenohd_dials() {
-    let Some(zenohd) = zenohd_shm_binary() else {
-        eprintln!(
-            "SKIP: no shared-memory zenohd at target/zenohd-shm/zenohd \
-             (run `ZENOHD_SHM=1 scripts/build-zenohd.sh`)"
-        );
-        return;
-    };
+    let zenohd = zenohd_shm_binary();
     let port = PortReservation::pick();
     let addr = format!("127.0.0.1:{}", port.port());
 
@@ -383,10 +370,7 @@ fn dial_the_shm_zenohd_from_a_namespace(
 #[test]
 #[ignore = "binary-dep e2e (ZENOHD_SHM=1 build-zenohd.sh + wz-ap-demo --features session-extshm + bwrap); Layer Z runs via --ignored"]
 fn wz_dialler_that_shares_dev_shm_negotiates_with_a_zenohd_through_a_namespace() {
-    let Some(zenohd) = zenohd_shm_binary() else {
-        eprintln!("SKIP: no shared-memory zenohd at target/zenohd-shm/zenohd");
-        return;
-    };
+    let zenohd = zenohd_shm_binary();
     if !bwrap_can_hide_dev_shm() {
         eprintln!("SKIP: bwrap cannot build a mount namespace here");
         return;
@@ -431,10 +415,7 @@ fn wz_dialler_that_shares_dev_shm_negotiates_with_a_zenohd_through_a_namespace()
 #[test]
 #[ignore = "binary-dep e2e (ZENOHD_SHM=1 build-zenohd.sh + wz-ap-demo --features session-extshm + bwrap); Layer Z runs via --ignored"]
 fn wz_dialler_that_shares_no_dev_shm_establishes_with_a_zenohd_without_shm() {
-    let Some(zenohd) = zenohd_shm_binary() else {
-        eprintln!("SKIP: no shared-memory zenohd at target/zenohd-shm/zenohd");
-        return;
-    };
+    let zenohd = zenohd_shm_binary();
     if !bwrap_can_hide_dev_shm() {
         eprintln!("SKIP: bwrap cannot build a mount namespace here");
         return;

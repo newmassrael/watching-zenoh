@@ -24,9 +24,11 @@
 //! [`Mutex`], [`Condvar`] and [`RwLock`] are the typed forms, in the shape of `std`'s, that every
 //! crate of a C ABI's graph holds for a lock it makes while a session is open: making, taking,
 //! waiting on and notifying one takes no memory on any host. They are the in-place ones
-//! ([`in_place`]), or in a build with `std` (the `std` feature) `std`'s where `std`'s lie in
-//! their own bytes as well. A lock whose holder panicked is handed out as it was left, and in a
-//! build with `std` reads as poisoned ([`Mutex::is_poisoned`]).
+//! ([`in_place`]) in every build. A lock whose holder panicked is let go by the unwind and handed
+//! out again as the holder left it: no lock is poisoned. Poisoning serves a program that runs on
+//! past a panic; a wz library is proved to reach none from its doors and aborts on one where it is
+//! built to, so reading the panic state at every take and release would only cost the call and
+//! link a path into the panic machinery.
 //!
 //! [`OnceLock`] is a process-wide value made by its first caller at run time, in the shape of
 //! `std`'s, filled and read without memory of the heap.
@@ -64,7 +66,7 @@
 // Nothing here allocates: a lock and a condition variable are a word of their owner's, and a
 // thread's body lies in a record of a static pool.
 
-#[cfg(any(test, feature = "std", feature = "model", feature = "std-thread"))]
+#[cfg(any(test, feature = "model", feature = "std-thread"))]
 extern crate std;
 
 // The raw lock's trait and the body of a build of one thread need no host: they are what a build
@@ -642,53 +644,6 @@ impl Default for RawCondvar {
     }
 }
 
-// The typed forms: the in-place ones, or `std`'s where those lie in their own bytes too (Linux's,
-// Android's and the BSDs' futex, Windows' slim lock and address wait). `std`'s are pthread objects
-// elsewhere (macOS, QNX), which must not move once used, so `std` boxes each the first time it is
-// taken: a lock made after a session opened would allocate on its first take. One name, one
-// contract, whichever answers it. A build with the model checker takes the in-place ones, whose
-// waits the model answers.
-#[cfg(all(
-    not(feature = "model"),
-    feature = "std",
-    any(
-        target_os = "linux",
-        target_os = "android",
-        target_os = "freebsd",
-        target_os = "openbsd",
-        target_os = "dragonfly",
-        windows
-    )
-))]
-mod std_lock;
-#[cfg(not(all(
-    not(feature = "model"),
-    feature = "std",
-    any(
-        target_os = "linux",
-        target_os = "android",
-        target_os = "freebsd",
-        target_os = "openbsd",
-        target_os = "dragonfly",
-        windows
-    )
-)))]
-#[cfg(any(unix, windows))]
-use in_place as chosen;
-#[cfg(all(
-    not(feature = "model"),
-    feature = "std",
-    any(
-        target_os = "linux",
-        target_os = "android",
-        target_os = "freebsd",
-        target_os = "openbsd",
-        target_os = "dragonfly",
-        windows
-    )
-))]
-use std_lock as chosen;
-
 pub mod in_place;
 #[cfg(any(unix, windows))]
 mod once;
@@ -699,8 +654,10 @@ pub mod pages;
 #[cfg(target_has_atomic = "ptr")]
 pub mod turn;
 
+// The typed forms are the in-place ones on every host, with `std` or without: one lock, one
+// meaning, and no reading of a panic at a take or a release.
 #[cfg(any(unix, windows))]
-pub use chosen::{
+pub use in_place::{
     CalledGuard, Condvar, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard,
 };
 #[cfg(any(unix, windows))]
@@ -1179,6 +1136,15 @@ pub fn cpus_allowed() -> Option<usize> {
     sys::cpus_allowed()
 }
 
+/// Fill `buf` with the host's cryptographic randomness: whether it did, the bytes unspecified
+/// when it did not. `getrandom(2)` on Linux and Android, `getentropy(2)` on Apple's systems and
+/// another POSIX host, a read of `/dev/urandom` on Neutrino, and `ProcessPrng` on Windows. A
+/// generator that gives nothing fails the fill rather than being waited on.
+#[cfg(any(unix, windows))]
+pub fn random_fill(buf: &mut [u8]) -> bool {
+    sys::random_fill(buf)
+}
+
 /// Sleep the calling thread for at least `us` microseconds, the finest a C program's sleep asks
 /// for, so a library's sleeps of every unit are this one body. Windows sleeps whole milliseconds,
 /// a part of one rounded up.
@@ -1199,6 +1165,22 @@ mod tests {
     use std::time::{Duration, Instant};
     #[cfg(not(feature = "one-thread"))]
     use std::vec::Vec;
+
+    /// A fill longer than one call of the generator is filled whole, two fills differ, and an
+    /// empty one is filled. Turned red by a fill that stops at the first call's bytes (the tail
+    /// left zero) or answers false for a generator that gave.
+    #[test]
+    fn the_host_s_randomness_fills_the_whole_buffer() {
+        let mut first = [0u8; 1000];
+        let mut second = [0u8; 1000];
+        assert!(random_fill(&mut first) && random_fill(&mut second));
+        assert_ne!(first, second, "two fills of a thousand bytes differ");
+        assert!(
+            first[900..].iter().any(|&b| b != 0),
+            "the tail past the first calls is filled"
+        );
+        assert!(random_fill(&mut []), "nothing asked is a fill");
+    }
 
     /// The text the environment holds for a name is handed over whole, and a name it does not hold
     /// reads as none. Turned red by an `env_var` that answers none, or the text of another name.
@@ -2084,38 +2066,29 @@ mod tests {
     static ALLOCATOR: Counting = Counting;
 
     /// The crate's lock, condition variable and reader-writer lock take no memory when first
-    /// taken, waited on or notified, whichever form the build chose for the host, and neither do
-    /// the in-place ones.
+    /// taken, waited on or notified, on every host.
     ///
     /// # Control
     ///
-    /// A `std` build on macOS that chose `std`'s lock, which boxes a pthread mutex on its first
-    /// take, counts an allocation; the box the control makes is counted.
+    /// A lock that boxed a system object on its first take (`std`'s on macOS) counts an
+    /// allocation; the box the control makes is counted.
     #[test]
     fn the_locks_take_no_memory_when_first_taken() {
-        use crate::in_place::{
-            Condvar as InPlaceCondvar, Mutex as InPlaceMutex, RwLock as InPlaceRwLock,
-        };
         assert_eq!(
             allocations(first_use!(Mutex, Condvar, RwLock)),
             0,
-            "the chosen locks live in their own bytes"
-        );
-        assert_eq!(
-            allocations(first_use!(InPlaceMutex, InPlaceCondvar, InPlaceRwLock)),
-            0,
-            "the in-place locks live in their own bytes"
+            "the locks live in their own bytes"
         );
         let control = allocations(|| drop(core::hint::black_box(Box::new(1_u64))));
         assert_eq!(control, 1, "the allocator counts");
     }
 
-    /// A lock whose holder panicked reads as poisoned and still hands out the value as the holder
-    /// left it, whichever form the build chose; one no holder panicked in does not.
-    #[cfg(feature = "std")]
+    /// A lock whose holder panicked is let go by the unwind and taken again, at once, with the
+    /// value as the holder left it: no lock is poisoned. Turned red by a guard whose drop keeps
+    /// the lock on an unwind (the try is refused) or a take that refuses a lock a panic let go.
     #[cfg(not(feature = "one-thread"))]
     #[test]
-    fn a_lock_its_holder_panicked_in_reads_as_poisoned_and_is_handed_out() {
+    fn a_lock_its_holder_panicked_in_is_taken_again_as_the_holder_left_it() {
         let mutex = Arc::new(Mutex::new(1_u32));
         let holder = {
             let mutex = mutex.clone();
@@ -2126,9 +2099,13 @@ mod tests {
             })
         };
         assert!(holder.join().is_err(), "the holder panicked");
-        assert!(mutex.is_poisoned());
-        assert_eq!(*mutex.lock(), 2, "the value as the holder left it");
-        assert!(!Mutex::new(0_u32).is_poisoned());
+        assert_eq!(
+            mutex.try_lock().map(|value| *value),
+            Some(2),
+            "the lock is free, with the value as the holder left it"
+        );
+        *mutex.lock() = 3;
+        assert_eq!(*mutex.lock(), 3, "and is taken and let go as before");
     }
 
     /// The host's locks in their form of one thread (`one-thread`), one module so a run names

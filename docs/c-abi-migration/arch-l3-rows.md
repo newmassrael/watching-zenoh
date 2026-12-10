@@ -66,7 +66,7 @@ What the rows say:
   architecture moves them to L3 (6c, 6d); moving them removes nothing by itself.
 - The doors' bytes of a fact are their own work on it (a key's canonization and its holds, a
   declaration's options and place, a sample's marshal), which section 3.2 of
-  `docs/win-budget/size.md` designs; they are a second holder only where a door keeps a copy of
+  `docs/size/win-budget/size.md` designs; they are a second holder only where a door keeps a copy of
   what L3 keeps, which the subscriber's door does not.
 - The facts held in three or four layers are the entity tables (every case), the keys (every
   case), the pending gets and the query plane (api). The registry is the one L3 fact whose second
@@ -94,7 +94,7 @@ the codec and the language support 34,896: the read of several faces (`face_turn
 handshake (`decode_accept_cookie` +2,286, `send_init_ack` +1,880), the receive of fragments and
 control in place (`fragment_in_place` +3,967, `read_control_in_place` +2,812), the runtime's
 multicast plan (+3,662). The peer step is L0 and L2, the driver lane's and the transport's; L3's
-share of it is about a seventh. `peer-proportion.md` reads the same step owner by owner, and
+share of it is about a seventh. `docs/size/steps/peer-proportion.md` reads the same step owner by owner, and
 parts its scouting from the `peer` step proper.
 
 From the client case to the api case wz grows by 651,639 and zenoh-pico by 109,787. The L3 facts'
@@ -132,7 +132,7 @@ What it shows:
   849, `_z_undeclare_subscriber` and `_z_unregister_subscription` 666). The delivery is at par
   (`hand_row_by_row` 989, `pin_subscribers` 590 and `PinnedFanOut::new` 377, 1,956, against
   `_z_trigger_subscriptions_impl` and `_z_trigger_push` 2,046). Holding the subscriber once is
-  right, and leaves most of its excess where S1 and section 3.2 of `docs/win-budget/size.md` find it.
+  right, and leaves most of its excess where S1 and section 3.2 of `docs/size/win-budget/size.md` find it.
 - The features of three and four layers whose second holders are large are the api case's gets,
   query plane and liveliness, and the registry (H6) in the peer and api cases (7,938 and 18,542).
   Those are where folding into one layer is expected to remove kilobytes; each is measured before
@@ -361,7 +361,7 @@ What landed of it:
   `session_state::tests::a_lost_face_is_the_faces_to_end_and_the_deadline_is_read_off_them`; the
   cancellation tests (`a_cancelled_get_ends_without_a_step`, `a_cancelled_snapshot_ends_without_a_step`,
   `a_cancellable_get_allocates_nothing_and_its_fan_ends_it`) and `a_snapshot_ends_with_its_link`
-  unchanged. The `pending legs` row of `heap-native.md`'s table of first-use refusals goes with it.
+  unchanged. The `pending legs` row of `docs/size/steps/heap-native.md`'s table of first-use refusals goes with it.
 - H7b. A get's callback is minted once, at its first leg, into a row of the plane's, and every
   later leg's entry takes a count of that row: the get as its asker holds it
   (`get_plane::AskedGet`, which `LegAsk` carries through `hold_leg` and the snapshot's issue
@@ -496,12 +496,12 @@ D7's premise as its row states it (the registry becomes the session core's: the 
 faces' sets, a face named by its set's handle) does not hold for this lane on this tree. Read
 against the code and the lanes beside it:
 
-1. The faces' sets are `peer-rows.md` R3's. R3 takes the registry's sets out as a second table
+1. The faces' sets are `docs/size/steps/peer-rows.md` R3's. R3 takes the registry's sets out as a second table
    beside the face table: a face is a row of the face table and is named by that row, not by a
    set's handle; what the peers declare becomes relations with the face as a column, whose peer
    side is a trait of the session core; and what a set holds of the face's own (its staged replies,
    its Finals, its interests' answers, its queries' judge, its pending gets and their due) becomes
-   a part of the face's row (`peer-rows.md` 7.6). R3a landed on `peer-rows-table-1128`
+   a part of the face's row (`docs/size/steps/peer-rows.md` 7.6). R3a landed on `peer-rows-table-1128`
    (`acc6c12841`: `Holders`, `ManyHolders`, `OneHolder` and `RegistryOf<H>` gone, one
    `Registry` body, the places marked in `HeldPlaces`), which this branch does not hold; R3b
    waits on heap-native's relation. Moved into the session core here, the sets would carry into L3
@@ -509,7 +509,7 @@ against the code and the lanes beside it:
    `registry.rs`, `held.rs` and `adding.rs`.
 2. The sets are most of H6's bytes. In the peer and api cases (7,938 and 18,542) the registry's
    bodies are mostly its composition of a face's set (`RegistryOf<ManyHolders>::new` 4,925,
-   `add_face`, `give_back`, `hold_table`, `entity_rows`; `peer-rows.md` section 2.2), which
+   `add_face`, `give_back`, `hold_table`, `entity_rows`; `docs/size/steps/peer-rows.md` section 2.2), which
    R3's expectation counts. What D7 would move besides is the rest.
 3. Of that rest, the index of the gets' deadlines (`Dues`, a leaf a set) is H7's: its queries'
    leaves go into the tables' one watermark with H7c2 (6.7), its snapshots' with H7d.
@@ -665,7 +665,7 @@ What is left of H7c2b is the engine's move onto the row, and two facts found rea
   request id is read before the move lands; where one does, the timeout keeps the id of the leg
   that stood last until H7c2c makes the two one.
 
-H7c2b and H7c2c write `registry.rs`' `Gets` and `FaceTables`, which `peer-rows.md` R3b makes a
+H7c2b and H7c2c write `registry.rs`' `Gets` and `FaceTables`, which `docs/size/steps/peer-rows.md` R3b makes a
 part of the face's row: the merge of the two lanes is the main session's to order, and H7c2c's
 `GetLegs` is the part of the face's row R3b names (its pending gets).
 
@@ -1181,7 +1181,7 @@ left is H6's rest, H7c2c's last part, H7d and H10:
   (`dispatch_to` 102 of them, `rowless_over_zero`, `let_go`) against the 1,101 of section 2:
   R3a took the holders' composition out. The application's half reaches the tables through
   `SessionParts::tables` and has no body of its own; what remains is the faces' sets as a second
-  table beside the face table, which is `peer-rows.md` R3b's. D7 stays with R3b.
+  table beside the face table, which is `docs/size/steps/peer-rows.md` R3b's. D7 stays with R3b.
 - The engine's own sessions bodies in that case are the open (`assemble` 3,095), the put
   (`put_on_links` 1,643), `lend_session` (1,103) and the declarations' announcements: the per-body
   size of section 3.2, not a second holder.
@@ -1219,7 +1219,7 @@ left is H6's rest, H7c2c's last part, H7d and H10:
 ## 7. The receive
 
 None of D1 to D6, D3q and D3t is on the receive or the put; their receive instructions a message
-are expected unchanged (about 3,073 in the lane's reading; `docs/win-budget/size.md` section 8
+are expected unchanged (about 3,073 in the lane's reading; `docs/size/win-budget/size.md` section 8
 reads 3,078). D2 changes two declarations, D3q and D3t two undeclarations, none of which a read
 calls; the queryable's receive bodies (`next_queryable_reached`, `QueryableCall`) take none of
 their code. D9a and D9b are on the receive of an Interest only, which the measured receive (a
@@ -1252,7 +1252,7 @@ read on the receive before it is claimed.
   build of the open key gate `ClassId` has no value (`key_gate_open.rs`), so the look folds to a
   constant and costs nothing; only a closed key set pays it. Not a step of the measured case.
 - The shape of the declaration and the undeclaration (the parts moved by value, the refusal paths)
-  is design S1 of `docs/win-budget/size.md`; the write filter's row is S-FILTER there.
+  is design S1 of `docs/size/win-budget/size.md`; the write filter's row is S-FILTER there.
 - The per-body sizes section 3.2 finds (L3's declaration, the door's declaration pipeline, the
-  engine's announcement) are S1's and section 3.2 of `docs/win-budget/size.md`'s, read on the
+  engine's announcement) are S1's and section 3.2 of `docs/size/win-budget/size.md`'s, read on the
   same bodies.

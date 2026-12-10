@@ -482,6 +482,9 @@ struct Seen {
     /// The id of each subscriber the router was told went, in the order the retractions arrived
     /// (the direct read's tests read it).
     undeclared_subscribers: Vec<u64>,
+    /// Each subscriber's declaration (`true`) and retraction (`false`) the router was told, by
+    /// id, in the one order they arrived in.
+    subscriber_changes: Vec<(bool, u64)>,
     /// The id of each key expression the router was declared, in the order the declarations
     /// arrived.
     keyexprs: Vec<u64>,
@@ -557,6 +560,10 @@ struct Seen {
     /// The request id each of `answers` names, in their order.
     #[cfg(feature = "queryable")]
     answer_ids: Vec<u32>,
+    /// Each Response to the router's queries, in the order they arrived: the payload of an Err,
+    /// `None` for a reply.
+    #[cfg(feature = "queryable")]
+    responses: Vec<Option<Vec<u8>>>,
     /// The header of each ResponseFinal, in the order they arrived: its Z flag says whether an
     /// extension, the QoS of the query it ends, follows.
     #[cfg(feature = "queryable")]
@@ -1052,6 +1059,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                                 subscriber,
                             ) => {
                                 seen.subscribers.push(subscriber.id);
+                                seen.subscriber_changes.push((true, subscriber.id));
                                 seen.declared_kinds.push("subscriber");
                                 #[cfg(any(feature = "routing-namespace", feature = "open-plan"))]
                                 if let (0, Some(whole), _) =
@@ -1083,6 +1091,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                                 gone,
                             ) => {
                                 seen.undeclared_subscribers.push(gone.id);
+                                seen.subscriber_changes.push((false, gone.id));
                             }
                             #[cfg(feature = "queryable")]
                             wz_codecs::declare::DeclareViewVariant::CodecZenohDeclQueryable(
@@ -1197,6 +1206,12 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                     if let Some(response) = record.response() {
                         seen.answers.push("reply");
                         seen.answer_ids.push(response.request_id);
+                        seen.responses.push(match &response.body {
+                            wz_codecs::response::ResponseViewVariant::CodecZenohErr(err) => {
+                                Some(err.payload.into_inner().to_vec())
+                            }
+                            _ => None,
+                        });
                         #[cfg(feature = "routing-namespace")]
                         if let (0, Some(whole), _) =
                             wz_session_core::wireexpr_resolve::id_suffix_and_space_viewed(
@@ -6965,8 +6980,7 @@ fn the_one_lock_form_is_kept_by_exactly_the_threads_builds_without_the_face_lock
 /// The send-lock form (`wz_send_lock`) is kept by exactly the `threads` builds with the face's
 /// locks that take faces past the dial role's and name no `face-send-places`: zenoh-pico's locks,
 /// every face sharing one send place behind the session's send lock. Such a build writes no plan
-/// (`wz_plans`), which every other `threads` build with the face's locks writes, and keeps the
-/// Finals in no row (`wz_finals_kept`). Turned red by a script that keeps the per-face form in a
+/// (`wz_plans`), which every other `threads` build with the face's locks writes. Turned red by a script that keeps the per-face form in a
 /// build without the switch, takes the send-lock form where the switch is named or the dial role's
 /// face is the only one, or writes plans in it.
 #[test]
@@ -6977,10 +6991,6 @@ fn the_send_lock_form_is_kept_by_exactly_the_threads_builds_whose_faces_share_on
     assert_eq!(cfg!(wz_send_lock), send_lock);
     assert!(!(send_lock && cfg!(wz_face_places)));
     assert_eq!(cfg!(wz_plans), threads_with_face_locks && !send_lock);
-    assert_eq!(
-        cfg!(wz_finals_kept),
-        cfg!(wz_plans) && cfg!(feature = "queryable")
-    );
 }
 
 /// How many threads step the faces at once is asked of every build: a build whose read task makes

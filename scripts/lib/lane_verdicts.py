@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
-"""R5004 (no register item) -- a hosted run runs only what moved since a hosted run passed
+"""R<landing> (no register item) -- a hosted run runs only what moved since a hosted run passed
 it; the rest reuses that pass and says whose it is (docs/design/hosted-verdict-flow.md, 2.7).
 
 ## Units
@@ -55,17 +55,22 @@ listed, and one red after a job whose artifacts it reads did not pass (`unjudged
 
 ## The record
 
-`--record` reads a run's plan (its `lane-plan` artifact) and its jobs. A unit that ran and passed
-enters the manifest under its K, keyed by the image its job ran on; a lane step of a job that ran
-which did not pass (red, timed out, cancelled, skipped) and a job unit that did not pass lose the
-pass at their K; a unit drawn for the audit that failed under a K held as a pass is an audit red: the
-K is distrusted for good and the record exits 1 naming the unit and both runs.
+`--record` reads a run's plan (its `lane-plan` artifact) and its jobs. A unit that ran and judged
+enters the manifest under its K, keyed by the image its job ran on, with its verdict: a pass, which a
+plan reuses, or a red (failed, timed out), which no plan reuses and which says what the key was
+judged; a unit of a job that ran which judged nothing (cancelled, skipped) loses the entry at its K;
+a unit drawn for the audit that failed under a K held as a pass is an audit red: the K is distrusted
+for good and the record exits 1 naming the unit and both runs. Each entry names the job instance and
+the run and commit that judged it; `scripts/lib/commit_verdict.py` reads a commit's verdicts from
+its runs. `--record --pending` records every finished run of the last `RECORD_DAYS` the manifest has
+not recorded at its attempt (`pending_runs`), so a record that waited and was replaced loses no run.
 
     lane_verdicts.py --plan --workflow <file> --out <dir> [--manifest <file>] [--audit] [--rev <rev>]
                      [--table <file>] [--run <id>] [--repo <o/r>] [--apply] [--profile]
                      (--profile: the 40 costliest calls after the plan's seconds by phase)
     lane_verdicts.py --record --run <id> --attempt <n> --plan-file <file> --repo <o/r>
                      [--manifest <file>] --out <file>
+    lane_verdicts.py --record --pending --repo <o/r> [--manifest <file>] --out <file>
     lane_verdicts.py --table-key [--rev <rev>]   the cache key of <rev>'s table of lanes
     lane_verdicts.py --unjudged --run <id> --repo <o/r> [--attempt <n>] [--plan-file <file>] [--apply]
                      the jobs of a run its plan meant to run that judged nothing (exit 1 when any);
@@ -133,6 +138,12 @@ UNPLANNED = {
 MANIFEST_PREFIX = "lane-verdicts-"
 #: How long an entry no run has reused stays in the manifest.
 KEEP_DAYS = 30
+#: The two verdicts an entry of the manifest holds (`Manifest`).
+PASS, FAIL = "pass", "fail"
+#: The days of finished runs a record reads for the ones not yet recorded (`pending_runs`), and the
+#: most it records in one go; the rest are read by the next record.
+RECORD_DAYS = 3
+RECORD_MAX = 40
 #: The share of the units a night would reuse that it runs anyway, to find a declaration that
 #: leaves out an input (2.7, "The audit"): first a quarter, raised when an audit red appears.
 AUDIT_SHARE = 0.25
@@ -300,9 +311,22 @@ def run_context(event: str, inputs: dict) -> dict:
     return {"event": event, "inputs": {str(k): str(v) for k, v in sorted(inputs.items()) if k != "sha"}}
 
 
+#: The inputs that choose which jobs a run starts and nothing a started job does: a change run
+#: (scripts/lib/nights.json, `change`) is its night less the jobs whose `if` holds `CHANGE_OFF`.
+#: `check_selecting` holds every other reading of them out of the jobs, so a unit's verdict on a
+#: change run is its verdict on the night, and one key holds both.
+SELECTING = ("change",)
+CHANGE_OFF = "!inputs.change"
+
+
+def key_context(context: dict) -> dict:
+    """The context as a unit's key holds it: `run_context` less the `SELECTING` inputs."""
+    return {**context, "inputs": {k: v for k, v in (context.get("inputs") or {}).items() if k not in SELECTING}}
+
+
 def hosted_key(digest: str, unit: Unit, image: dict, uses: dict[str, str], context: dict) -> str:
     """K: the unit's digest and what a hosted verdict depends on beyond it."""
-    doc = {"schema": SCHEMA, "digest": digest, "context": context, "workflow": unit.workflow, "job": unit.job,
+    doc = {"schema": SCHEMA, "digest": digest, "context": key_context(context), "workflow": unit.workflow, "job": unit.job,
            "name": unit.name,
            "lane": unit.lane, "matrix": [list(p) for p in unit.matrix], "env": unit.env, "job_def": unit.job_def,
            "runs_on": unit.runs_on, "image": {k: image.get(k) for k in ("label", "series", "version")},
@@ -327,27 +351,33 @@ def audited(key: str, day: str, share: float = AUDIT_SHARE) -> bool:
 
 
 class Manifest(NamedTuple):
+    #: K -> the verdict a run gave the unit at K: {unit, lane, job, verdict, run, attempt, commit, at,
+    #: used, digest, image}; `verdict` is PASS or FAIL (an entry written before it is a pass)
     entries: dict[str, dict]
     distrusted: frozenset[str]
     #: the image a job of each runner label last ran on: {label: {series, version, at}}
     images: dict[str, dict] = {}
+    #: the runs recorded: {run id: {attempt, at}}, so that a record reads each finished run once
+    recorded: dict[str, dict] = {}
 
     @staticmethod
     def read(text: str | None) -> "Manifest":
         if not text:
-            return Manifest({}, frozenset(), {})
+            return Manifest({}, frozenset(), {}, {})
         doc = json.loads(text)
         if doc.get("schema") != SCHEMA:
-            return Manifest({}, frozenset(), {})
+            return Manifest({}, frozenset(), {}, {})
         return Manifest(dict(doc.get("entries") or {}), frozenset(doc.get("distrusted") or ()),
-                        dict(doc.get("images") or {}))
+                        dict(doc.get("images") or {}), dict(doc.get("recorded") or {}))
 
     def text(self) -> str:
         return json.dumps({"schema": SCHEMA, "entries": self.entries, "distrusted": sorted(self.distrusted),
-                           "images": self.images}, sort_keys=True, indent=1) + "\n"
+                           "images": self.images, "recorded": self.recorded}, sort_keys=True, indent=1) + "\n"
 
     def pass_of(self, key: str) -> dict | None:
-        return None if key in self.distrusted else self.entries.get(key)
+        """The pass held at `key`, which a plan may reuse: never a red, nor a distrusted key's."""
+        held = None if key in self.distrusted else self.entries.get(key)
+        return held if held is not None and held.get("verdict", PASS) == PASS else None
 
 
 def plan_images(manifest: Manifest, own: dict | None) -> dict[str, dict]:
@@ -382,9 +412,12 @@ def decide(found: list[Unit], key_of: KeyOf, manifest: Manifest, audit_day: str 
             out.append(Planned(unit, digest, None, None, False, why or "no key"))
             continue
         held = manifest.pass_of(key)
+        red = manifest.entries.get(key) if held is None else None
         if held is None:
             out.append(Planned(unit, digest, key, None, False,
-                               "distrusted by an audit" if key in manifest.distrusted else "no pass at this key"))
+                               "distrusted by an audit" if key in manifest.distrusted
+                               else f"red at this key in run {red.get('run')}, and a red is judged again" if red
+                               else "no pass at this key"))
         elif audit_day is not None and audited(key, audit_day):
             out.append(Planned(unit, digest, key, None, True, "drawn for the audit"))
         elif observe:
@@ -494,6 +527,8 @@ def record(manifest: Manifest, plan: dict, steps: dict[tuple[str, str], str | No
     for label, (series, version) in (seen or {}).items():
         images[label] = {"series": series, "version": version, "at": stamp}
     commit = str(plan.get("commit") or "")
+    recorded = dict(manifest.recorded)
+    recorded[str(run)] = {"attempt": attempt, "at": stamp}
     for u in plan.get("units") or []:
         if u.get("key") is None:
             continue
@@ -507,21 +542,27 @@ def record(manifest: Manifest, plan: dict, steps: dict[tuple[str, str], str | No
         got = steps.get((u["job_name"], u["name"])) if u.get("lane") else job
         keyed = rekey(u)
         key = keyed[0] if keyed else u["key"]
-        if got == "success" and keyed:
-            entries[key] = {"unit": u["id"], "lane": u.get("lane"), "run": run, "attempt": attempt, "commit": commit,
-                            "at": stamp, "used": stamp, "digest": u["digest"], "image": keyed[1]}
-            continue
-        if got == "success":
+        verdict = PASS if got == "success" else FAIL if got in ("failure", "timed_out") else None
+        if verdict == PASS and not keyed:
             continue
         held = entries.pop(key, None)
-        if u.get("audit") and held is not None and got in ("failure", "timed_out"):
+        if verdict is not None and keyed:
+            entries[key] = {"unit": u["id"], "lane": u.get("lane"), "job": u.get("job_name"), "verdict": verdict,
+                            "run": run, "attempt": attempt, "commit": commit, "at": stamp, "used": stamp,
+                            "digest": u["digest"], "image": keyed[1]}
+        if verdict == PASS:
+            continue
+        held = held if held is not None and held.get("verdict", PASS) == PASS else None
+        if u.get("audit") and held is not None and verdict == FAIL:
             distrusted.add(key)
             reds.append(f"audit red: {u['id']} failed in run {run} at {commit[:12]} under the key {key[:12]} that "
                         f"run {held.get('run')} at {str(held.get('commit', ''))[:12]} passed: its declaration leaves "
                         "out something it reads")
     horizon = now - dt.timedelta(days=KEEP_DAYS)
     entries = {k: v for k, v in entries.items() if _stamp_time(v.get("used") or v.get("at")) >= horizon}
-    return Manifest(entries, frozenset(distrusted), images), reds
+    since = now - dt.timedelta(days=RECORD_DAYS + 1)
+    recorded = {k: v for k, v in recorded.items() if _stamp_time(v.get("at")) >= since}
+    return Manifest(entries, frozenset(distrusted), images, recorded), reds
 
 
 #: The runner's group naming the image, at the top of a job's log: its name, its version, and the
@@ -853,10 +894,15 @@ def _summary(lines: list[str]) -> None:
 def on_event(job: dict, context: dict) -> bool:
     """Whether a job's `if` lets it run on a run of `context`, as far as its cadence says: a job
     of the night (`NIGHT_RUN`) runs only on a dispatched night, one of the push (`PUSH_RUN`) on
-    every other run; any other job is left to its `if`."""
+    every other run, and one kept to the night (`CHANGE_OFF`) on no change run; any other job is
+    left to its `if`."""
     cond = str(job.get("if") or "")
+    given = context.get("inputs") or {}
     night = (context.get("event") == "workflow_dispatch"
-             and str((context.get("inputs") or {}).get("night", "")).lower() == "true")
+             and str(given.get("night", "")).lower() == "true")
+    if CHANGE_OFF in cond and context.get("event") == "workflow_dispatch" \
+            and str(given.get("change", "")).lower() == "true":
+        return False
     if NIGHT_RUN in cond:
         return night
     if PUSH_RUN in cond:
@@ -1011,13 +1057,70 @@ def _unit_from(d: dict) -> Unit:
     return Unit(**{**d, "matrix": tuple(tuple(p) for p in d.get("matrix") or ()), "uses": tuple(d.get("uses") or ())})
 
 
+def pending_runs(runs: list[dict], recorded: dict[str, dict], repo: str, limit: int = RECORD_MAX) -> list[dict]:
+    """The finished runs a record has yet to read, oldest finished first, at most `limit`: a run of
+    this repository on `main` by a push, the schedule or a dispatch, not recorded at its attempt.
+    The record workflow's group keeps one record running and replaces a waiting one, so a record
+    reads every run not yet read and not only the one whose end started it."""
+    out = []
+    for run in runs:
+        if run.get("status") != "completed" or run.get("head_branch") != "main" \
+                or run.get("event") not in ("push", "schedule", "workflow_dispatch") \
+                or str((run.get("head_repository") or {}).get("full_name") or repo) != repo:
+            continue
+        held = recorded.get(str(run.get("id")))
+        if held is not None and int(held.get("attempt") or 0) >= int(run.get("run_attempt") or 1):
+            continue
+        out.append(run)
+    out.sort(key=lambda r: (str(r.get("updated_at") or ""), int(r.get("id") or 0)))
+    return out[:limit]
+
+
 def cmd_record(repo: str, run: str, attempt: int, plan_file: Path, manifest_in: str | None, out: Path) -> int:
     plan = json.loads(plan_file.read_text())
     text = Path(manifest_in).read_text() if manifest_in and Path(manifest_in).exists() else None
+    new, rc = record_run(Manifest.read(text), repo, run, attempt, plan)
+    out.write_text(new.text())
+    return rc
+
+
+def cmd_record_pending(repo: str, manifest_in: str | None, out: Path) -> int:
+    """Records every finished run of `WORKFLOWS` on main of the last `RECORD_DAYS` that the
+    manifest has not recorded (`pending_runs`), oldest first, each as `--record` records one; a run
+    that kept no plan is recorded as read, with nothing in it."""
+    text = Path(manifest_in).read_text() if manifest_in and Path(manifest_in).exists() else None
     manifest = Manifest.read(text)
+    since = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=RECORD_DAYS)).date().isoformat()
+    runs: list[dict] = []
+    for wf in WORKFLOWS:
+        got = gh("api", "--paginate", f"repos/{repo}/actions/workflows/{wf}/runs?branch=main&status=completed"
+                 f"&created=%3E%3D{since}&per_page=100", "--jq", ".workflow_runs[]")
+        runs += [json.loads(line) for line in got.splitlines() if line.strip()]
+    todo = pending_runs(runs, manifest.recorded, repo)
+    rc = 0
+    for run in todo:
+        run_id, attempt = str(run["id"]), int(run.get("run_attempt") or 1)
+        plan = _run_plan(repo, run_id)
+        if plan is None:
+            stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            manifest = manifest._replace(recorded={**manifest.recorded, run_id: {"attempt": attempt, "at": stamp}})
+            print(f"lane-verdicts: run {run_id} kept no lane-plan artifact (it ran no job, predates the plan, or "
+                  "its plan job did not run): nothing recorded")
+            continue
+        manifest, one = record_run(manifest, repo, run_id, attempt, plan)
+        rc = rc or one
+    out.write_text(manifest.text())
+    print(f"lane-verdicts: {len(todo)} run(s) recorded of the last {RECORD_DAYS} day(s)"
+          + (f", at most {RECORD_MAX} at a time: the next record reads the rest" if len(todo) == RECORD_MAX else ""))
+    return rc
+
+
+def record_run(manifest: Manifest, repo: str, run: str, attempt: int, plan: dict) -> tuple[Manifest, int]:
+    """The manifest after one run (`record`), with a line saying what it changed; 1 for an audit red."""
     if plan.get("schema") != SCHEMA:
         print(f"lane-verdicts: the plan of run {run} is of schema {plan.get('schema')!r}, not {SCHEMA}: nothing recorded")
-        return 0
+        stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        return manifest._replace(recorded={**manifest.recorded, str(run): {"attempt": attempt, "at": stamp}}), 0
     steps, jobs, images, seen = _run_outcomes(repo, run, attempt)
     uses = plan.get("uses") or {}
     context = plan.get("context") or {}
@@ -1031,14 +1134,15 @@ def cmd_record(repo: str, run: str, attempt: int, plan_file: Path, manifest_in: 
         return hosted_key(u["digest"], unit, image, uses, context), image
 
     new, reds = record(manifest, plan, steps, jobs, run, attempt, dt.datetime.now(dt.timezone.utc), rekey, seen)
-    out.write_text(new.text())
-    added = len(set(new.entries) - set(manifest.entries))
-    print(f"lane-verdicts: run {run} attempt {attempt} ({plan.get('workflow')}): {added} pass(es) added, "
+    added = [k for k in new.entries if new.entries[k] != manifest.entries.get(k) and new.entries[k].get("run") == run]
+    passes = sum(1 for k in added if new.entries[k].get("verdict") == PASS)
+    print(f"lane-verdicts: run {run} attempt {attempt} ({plan.get('workflow')}): {passes} pass(es) and "
+          f"{len(added) - passes} red(s) recorded, "
           f"{len(manifest.entries) - len(set(manifest.entries) & set(new.entries))} dropped, {len(new.entries)} held, "
           f"{len(new.distrusted)} key(s) distrusted")
     for line in reds:
         print(f"::error::{line}")
-    return 1 if reds else 0
+    return new, 1 if reds else 0
 
 
 def check_guards(docs: dict[str, dict]) -> tuple[list[str], list[str]]:
@@ -1786,6 +1890,10 @@ def cmd_unjudged(repo: str, run: str, attempt: int | None, plan_file: Path | Non
     doc = yaml.safe_load(base64.b64decode(got["content"])) or {}
     plan = json.loads(plan_file.read_text()) if plan_file else _run_plan(repo, run)
     jobs = _run_jobs(repo, run, attempt or int(info.get("run_attempt") or 1))
+    if replaced(info, jobs):
+        print(f"lane-verdicts: run {run} ({workflow}) was replaced while it waited and ran no job: it meant "
+              "to judge nothing, and its commits are judged by the run that ran after it")
+        return 0
     lines = unjudged(doc, plan, str(info.get("event") or ""), jobs)
     commit = str((plan or {}).get("commit") or info["head_sha"])
     kept = "no plan" if plan is None else ("a plan its planner did not make" if plan.get("failed") else "its plan")
@@ -1805,6 +1913,13 @@ def cmd_unjudged(repo: str, run: str, attempt: int | None, plan_file: Path | Non
     return 1 if lines else 0
 
 
+def replaced(info: dict, jobs: list[dict]) -> bool:
+    """Whether a run ended cancelled with no job: a pending run a newer one replaced in its
+    concurrency group, which meant to run nothing. A run cancelled after a job started (a job's
+    timeout, a manual cancel) ran, and its jobs are read as any run's."""
+    return info.get("conclusion") == "cancelled" and not jobs
+
+
 def cmd_check() -> int:
     import yaml
 
@@ -1817,12 +1932,32 @@ def cmd_check() -> int:
     parts = parts_reader(checkout_at(ROOT, "HEAD"))
     bad += check_calls(callers, parts)
     bad += check_runs(docs, parts)
+    bad += check_selecting(docs)
     for line in notes:
         print(f"  {line}")
     for line in bad:
         print(f"lane-verdicts: FAIL -- {line}")
     print(f"lane-verdicts: {len(bad)} finding(s)")
     return 1 if bad else 0
+
+
+def check_selecting(docs: dict[str, dict]) -> list[str]:
+    """Findings of a `SELECTING` input read anywhere but where it chooses jobs: a job's `if`, the
+    plan job (which chooses the units), and the run's name and concurrency group. A job that read
+    one in a step, its env, its matrix or its name could do on a change run what it does not on the
+    night, and `key_context` would hand the one's pass to the other."""
+    bad: list[str] = []
+    for wf, doc in sorted(docs.items()):
+        for name, job in (doc.get("jobs") or {}).items():
+            if str(name) == PLAN_JOB:
+                continue
+            rest = {k: v for k, v in (job or {}).items() if k != "if"}
+            text = json.dumps(rest, sort_keys=True, default=str)
+            for word in SELECTING:
+                if re.search(rf"\binputs\.{word}\b|inputs\[['\"]{word}['\"]\]", text):
+                    bad.append(f"{wf} [{name}]: it reads `inputs.{word}` outside its `if`, so a change run's "
+                               "verdict of it is not the night's, which one key holds")
+    return bad
 
 
 #: Which jobs of a workflow a night runs: ci.yml's are those whose if names the night or no event.
@@ -2003,6 +2138,17 @@ def selftest() -> int:
           "the event and the inputs", base not in moved and len(set(moved)) == len(moved), moved)
     check("the commit a dispatch names is not in the key",
           base == hosted_key("d" * 64, x, image, uses, run_context("workflow_dispatch", {"night": True, "sha": "def"})))
+    # Red if `key_context` keeps the change input: a change run's pass would not serve the night.
+    check("a change run and the night share the key",
+          base == hosted_key("d" * 64, x, image, uses, run_context("workflow_dispatch", {"night": True, "change": True})))
+    reads = {"ci.yml": {"jobs": {"plan": {"steps": [{"run": "echo ${{ inputs.change }}"}]},
+                                 "j": {"if": f"${{{{ {NIGHT_RUN} && {CHANGE_OFF} }}}}", "steps": [{"run": "true"}]},
+                                 "k": {"steps": [{"run": "x ${{ inputs.change && 'a' || 'b' }}"}]},
+                                 "m": {"env": {"C": "${{ inputs['change'] }}"}}}}}
+    # Red if a job that reads the change input in a step or its env passes, or one that reads it in
+    # its `if` or the plan's is refused.
+    check("the change input is read only where it chooses jobs",
+          [f.split(" ")[1] for f in check_selecting(reads)] == ["[k]:", "[m]:"], check_selecting(reads))
     check("each shard of a matrix job has its own key",
           hosted_key("d" * 64, by["b/Z/0"], image, uses, night) != hosted_key("d" * 64, z1, image, uses, night))
     keys = {u.id: hosted_key("d" * 64, u, image, uses, night) for u in found}
@@ -2040,6 +2186,15 @@ def selftest() -> int:
     check("a night job runs on a dispatched night alone, a push job on every other run, any other on both",
           [on_event(j, c) for c in (push, dispatched) for j in (night_job, push_job, {})]
           == [False, True, True, True, False, True])
+    kept = {"if": f"${{{{ {NIGHT_RUN} && {CHANGE_OFF} }}}}"}
+    change = run_context("workflow_dispatch", {"night": True, "change": True})
+    # Red if a change run starts a job kept to the night, or the night skips one.
+    # Red if a run cancelled after its jobs ran is passed over as replaced, or a replaced one is read.
+    check("a cancelled run with no job was replaced; one with a job ran",
+          replaced({"conclusion": "cancelled"}, []) and not replaced({"conclusion": "cancelled"}, [{"id": 1}])
+          and not replaced({"conclusion": "failure"}, []))
+    check("a job kept to the night runs on the night and on no change run, a night job on both",
+          [on_event(j, c) for c in (dispatched, change) for j in (kept, night_job)] == [True, True, False, True])
     _, idle_jobs, _ = settle(decide(found, key_of, Manifest({}, frozenset()), None), doc, frozenset({"b", "c"}))
     check("a job the run's event skips never runs, nor is pulled in by a job that needs it",
           "b" not in idle_jobs and "c" not in idle_jobs and "a" in idle_jobs, idle_jobs)
@@ -2070,9 +2225,20 @@ def selftest() -> int:
           keys["a/X"] in new.entries and new.entries[keys["a/X"]]["run"] == "9"
           and new.entries[keys["a/X"]]["commit"] == "c" * 40 and keys["b/Z/1"] in new.entries, new.entries)
     check("a cancelled lane step loses the pass its key held", keys["a/Y"] not in new.entries)
-    check("a job unit that failed enters nothing; one reused is kept and marked used",
-          keys["w/windows-latest/windows"] not in new.entries
+    # Red if a red is not kept as the verdict at its key, or a plan could reuse it.
+    check("a job unit that failed enters as a red no plan reuses; one reused is kept and marked used",
+          new.entries.get(keys["w/windows-latest/windows"], {}).get("verdict") == FAIL
+          and new.pass_of(keys["w/windows-latest/windows"]) is None
           and new.entries[keys["w/macos-latest/macos"]]["used"] == "2026-12-09T12:00:00Z" and not reds)
+    check("each entry names the job instance and the verdict, and the run is recorded as read",
+          new.entries[keys["a/X"]].get("job") == "Job A" and new.entries[keys["a/X"]].get("verdict") == PASS
+          and new.recorded.get("9", {}).get("attempt") == 1, (new.entries[keys["a/X"]], new.recorded))
+    red_plan = decide(found, key_of, new, None)
+    check("a plan runs a unit red at its key again, and says whose red it is",
+          next(p for p in red_plan if p.unit.id == "w/windows-latest/windows").reused is None
+          and "red at this key in run 9" in next(p for p in red_plan if p.unit.id == "w/windows-latest/windows").why)
+    check("an entry written before the verdict was kept is a pass",
+          Manifest({"k": {"run": "1"}}, frozenset()).pass_of("k") == {"run": "1"})
     check("the record keeps the image each label last ran on",
           new.images.get("windows-latest", {}).get("version") == "20261129.326.1")
     check("the plan keys its own label by its own image, another by the one last seen",
@@ -2090,7 +2256,24 @@ def selftest() -> int:
     # Red if an audit red is not said, or its key stays reusable.
     check("an audited unit that fails under a held key is an audit red, and the key is distrusted",
           len(reds) == 1 and "a/X" in reds[0] and "run 7" in reds[0] and keys["a/X"] in after.distrusted
-          and keys["a/X"] not in after.entries, reds)
+          and after.pass_of(keys["a/X"]) is None and after.entries[keys["a/X"]]["verdict"] == FAIL, reds)
+    again, reds2 = record(after, apd, {("Job A", "Layer X"): "failure"}, {"Job A": "failure"}, "11", 1, now, same)
+    check("a red after a red is no audit red: only a pass held at the key is contradicted", not reds2, reds2)
+    finished = [{"id": 5, "status": "completed", "head_branch": "main", "event": "push", "run_attempt": 1,
+                 "updated_at": "2026-12-09T03:00:00Z", "head_repository": {"full_name": "o/r"}},
+                {"id": 4, "status": "completed", "head_branch": "main", "event": "workflow_dispatch",
+                 "run_attempt": 2, "updated_at": "2026-12-09T02:00:00Z", "head_repository": {"full_name": "o/r"}},
+                {"id": 3, "status": "in_progress", "head_branch": "main", "event": "push", "run_attempt": 1},
+                {"id": 2, "status": "completed", "head_branch": "main", "event": "pull_request", "run_attempt": 1},
+                {"id": 1, "status": "completed", "head_branch": "main", "event": "push", "run_attempt": 1,
+                 "updated_at": "2026-12-09T01:00:00Z", "head_repository": {"full_name": "fork/r"}},
+                {"id": 6, "status": "completed", "head_branch": "main", "event": "push", "run_attempt": 1,
+                 "updated_at": "2026-12-09T00:00:00Z", "head_repository": {"full_name": "o/r"}}]
+    # Red if a waiting record replaced by the next one loses a run, or one is read twice.
+    check("a record reads every finished run of main not yet recorded at its attempt, oldest first",
+          [r["id"] for r in pending_runs(finished, {"6": {"attempt": 1}, "4": {"attempt": 1}}, "o/r")] == [4, 5]
+          and [r["id"] for r in pending_runs(finished, {}, "o/r", limit=1)] == [6],
+          [r["id"] for r in pending_runs(finished, {"6": {"attempt": 1}, "4": {"attempt": 1}}, "o/r")])
     rekeyed, _ = record(Manifest({}, frozenset()), pd, steps_c, jobs_c, "9", 1, now,
                         lambda u: ("k-other", image) if u["id"] == "a/X" else None)
     check("a pass is kept under the key of the image its job ran on",
@@ -2435,7 +2618,7 @@ def selftest() -> int:
 
 
 #: The words of a call: flags, and options that take the next word as their value.
-FLAGS = ("--plan", "--record", "--audit", "--apply", "--profile", "--table-key", "--unjudged")
+FLAGS = ("--plan", "--record", "--pending", "--audit", "--apply", "--profile", "--table-key", "--unjudged")
 VALUED = ("--workflow", "--out", "--manifest", "--run", "--repo", "--attempt", "--plan-file", "--rev",
           "--simulate", "--table")
 
@@ -2465,7 +2648,11 @@ def parse_call(argv: list[str]) -> tuple[str, dict[str, str]] | None:
         return "plan", opts
     if "--table-key" in opts and set(opts) <= {"--table-key", "--rev"}:
         return "table-key", opts
-    if "--record" in opts and all(k in opts for k in ("--run", "--attempt", "--plan-file", "--repo", "--out")):
+    pending = {"--record", "--pending", "--repo", "--manifest", "--out"}
+    if "--pending" in opts and set(opts) <= pending and {"--record", "--repo", "--out"} <= set(opts):
+        return "record-pending", opts
+    if "--record" in opts and "--pending" not in opts \
+            and all(k in opts for k in ("--run", "--attempt", "--plan-file", "--repo", "--out")):
         return "record", opts
     if "--unjudged" in opts and "--run" in opts and "--repo" in opts \
             and set(opts) <= {"--unjudged", "--run", "--attempt", "--repo", "--plan-file", "--apply"}:
@@ -2491,6 +2678,8 @@ def main(argv: list[str]) -> int:
     if cmd == "unjudged":
         return cmd_unjudged(opts["--repo"], opts["--run"], int(opts["--attempt"]) if opts.get("--attempt") else None,
                             Path(opts["--plan-file"]) if opts.get("--plan-file") else None, "--apply" in opts)
+    if cmd == "record-pending":
+        return cmd_record_pending(opts["--repo"], opts.get("--manifest"), Path(opts["--out"]))
     if cmd == "record":
         return cmd_record(opts["--repo"], opts["--run"], int(opts["--attempt"]), Path(opts["--plan-file"]),
                           opts.get("--manifest"), Path(opts["--out"]))

@@ -22,7 +22,7 @@
   {
    "major": 1,
    "revision": 32,
-   "reason": "local-delivery-policy: A change of break, approved by coordinator under owner delegation 2026-12-07 (owner ruling 2026-12-03; the layout split approved 2026-12-07): config.h states Z_FEATURE_MULTICAST_DECLARATIONS 0 in a build that carries the capability, the session's policy turning it on, and states local-subscriber, local-queryable and multicast-declarations by ZEXT_FEATURE_* macros",
+   "reason": "local-delivery-policy: A break, approved by the owner's delegate: config.h states Z_FEATURE_MULTICAST_DECLARATIONS 0 in a build that carries the capability, the session's policy turning it on, and states local-subscriber, local-queryable and multicast-declarations by ZEXT_FEATURE_* macros",
    "breaks": [
     "macro Z_FEATURE_MULTICAST_DECLARATIONS: = 1 -> = 0"
    ]
@@ -30,7 +30,7 @@
   {
    "major": 1,
    "revision": 38,
-   "reason": "host-peer-all-capacities: A change of break, approved by coordinator 2026-12-08: 6605fe6922 states the host program capacities on host-peer-all and host-peer-all-st, deliberate: Z_FRAG_MAX_SIZE 300000, Z_BATCH_UNICAST_SIZE 65535",
+   "reason": "host-peer-all-capacities: A break, approved by the owner's delegate, 2026-12-08: 6605fe6922 states the host program capacities on host-peer-all and host-peer-all-st, deliberate: Z_FRAG_MAX_SIZE 300000, Z_BATCH_UNICAST_SIZE 65535",
    "breaks": [
     "macro Z_BATCH_UNICAST_SIZE: = 2048 -> = 65535",
     "macro Z_FRAG_MAX_SIZE: = 4096 -> = 300000"

@@ -58,11 +58,11 @@ value moved) or **work** (a behaviour wz has and zenoh-pico does not).
   here 32,964 against 14,742, pico's the same). Its items, against this build:
   - static descent of the machines: **landed in part** (the row walk of SCE ADR 0135:
     `select_transition_from_rows`, `enter_states_from_rows`, `exit_states_from_rows`); what is
-    left is SCE's: `docs/win-budget/size.md` section 6.4 and the reactive turn that branch
+    left is SCE's: `docs/size/win-budget/size.md` section 6.4 and the reactive turn that branch
     `sz-transport2` adds to it as its section 10.3 (`7d8239bfb5`, not on main) (S-SCE below);
   - the session's entity messages out of the transport: **not done, and not a cut**: T10 and T11
     are an area move, as that reading said;
-  - one send frame path: **landed** (`write_n_msg`, `docs/win-budget/size.md` section 6.1); what
+  - one send frame path: **landed** (`write_n_msg`, `docs/size/win-budget/size.md` section 6.1); what
     is left of T7 is the slot lend under it (B3);
   - folding the receive's outcome layers: the receive of this build is in place (`rx-in-place`)
     and links none of the copying path's outcome report; what is left is T2 (hot path, no step)
@@ -73,14 +73,14 @@ value moved) or **work** (a behaviour wz has and zenoh-pico does not).
     `Cell<u64>`: `set_window::<Cell<u64>>`, `begin_drain::<Cell<u64>>`);
   - the client's fixed extension chain: what is left of it here is 105 bytes (`read_walk` 53,
     `extpatch` 52), nothing to walk.
-- `docs/win-budget/size.md` section 6.3 (one body gives the session machine its events):
+- `docs/size/win-budget/size.md` section 6.3 (one body gives the session machine its events):
   **landed** (`deliver_session_event`, 164).
-- No Control barrier on one conduit (branch `sz-transport2`, its `docs/win-budget/size.md`
+- No Control barrier on one conduit (branch `sz-transport2`, its `docs/size/win-budget/size.md`
   section 10.2 and commit `3c25c9e036`): **not on main**; this build has `transport-qos` off, so
   it compiles the barrier (B5).
 - The four send behaviours beyond pico: **landed** (`2d08b9b104`, `d8ed7786a4`) and off in this
   build; the dispatch is now under pico's (T6).
-- The timers rows were **too low**: `docs/win-budget/size.md` section 2.3 (`transport_timers`
+- The timers rows were **too low**: `docs/size/win-budget/size.md` section 2.3 (`transport_timers`
   786 and `keepalive_deadlines` 511 against 626) and branch `sz-transport2`'s section 10 (786
   against 626, +160) counted owners' lines, which are part of three bodies; by bodies the timers
   are 2,487 against 677 (T5).
@@ -95,7 +95,7 @@ too: the preset's contract is zenoh-pico's.
 
 | step | rows | kind | what | expected | receive Ir | before it |
 |------|------|------|------|---------:|------------|-----------|
-| S-SCE | T1 | form, SCE's | the reactive turn, exit paths beside entry paths, `process_event` out of line and the per-machine halves folded (`docs/win-budget/size.md` section 6.4; the reactive turn of branch `sz-transport2`, section 10.3) | -2,000 to -2,900 | none per sample | an SCE session |
+| S-SCE | T1 | form, SCE's | the reactive turn, exit paths beside entry paths, `process_event` out of line and the per-machine halves folded (`docs/size/win-budget/size.md` section 6.4; the reactive turn of branch `sz-transport2`, section 10.3) | -2,000 to -2,900 | none per sample | an SCE session |
 | B3 | T7, T8, T9 | form | for a single-threaded lend-only build, a frame written in place into the link's one batch slot held for the batch: no counting pass (`CountTxBuf`, `try_encoded_len`), no per-frame `TxLease`; a fragment written into the same slot. Split by its lines into B3a to B3d (section 5.3) | -640 to -1,105 | none (send only) | B3a built; B3b first, with a build loop (section 5.3) |
 | B4 | T4 | form | for a session of one peer, the rejoin of a fragment chain into one lent chain per reliability, with the slot machine kept (P8) and the router's ingest folded into it. Split into B4a and B4b (section 5.3) | -350 to -650 | none per sample (a fragment is the cold path) | a line reading of the case's own Router, which the build read in section 5 cannot give (section 5.2) |
 | B1 | T5 (and T7's `emit_on_link`) | form | the four write facts of a link driver (whether it reports its writes, its last write, a class carried apart, that carriage's last write) compiled only with `link-wire-reports`, which only the tokio runtime names | -350 to -500 | lower: no clock read and four indirect calls fewer at each keep-alive deadline read; two fewer at each frame handed over | **built, `248c36d42d`** |

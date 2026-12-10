@@ -56,7 +56,7 @@
 //!
 //! `no_std` with `alloc` outside its tests, on a host (`os-host`) and on an MCU (`os-zephyr`), so
 //! that the pico C ABI is one crate on both (`docs/upstream-parity.md` section 5a): a C library has
-//! no `std` form (`docs/win-budget/std-heap.md`, S1). What the ABI layer asks of an operating
+//! no `std` form (`docs/size/win-budget/std-heap.md`, S1). What the ABI layer asks of an operating
 //! system beyond `alloc` (a mutex, a condition variable, the calling thread's identity) is the
 //! engine port's `os`, made of the host's own calls; what the platform exports hand to the system
 //! is the host layer of this build (`os`), which reads the PEM files of a `tls/` link too.

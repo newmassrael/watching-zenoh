@@ -1011,8 +1011,6 @@ impl<C, P: Storage, I> LocalQueryables for QueryableRegistry<C, P, I> {
 
 /// A table lent exclusively is asked as the table: what a set of tables that hands its own
 /// queryables out as a reference (`QueryTables::queries_mut`) lends.
-///
-/// [`QueryTables::queries_mut`]: crate::slot_observer::QueryTables::queries_mut
 impl<L: LocalQueryables> LocalQueryables for &mut L {
     type Sink = L::Sink;
     type RowId = L::RowId;

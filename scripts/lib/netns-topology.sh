@@ -229,11 +229,17 @@ netns_topology_reattach() {
 # the sandbox's first act is to give itself the host's shape: one multicast
 # capable interface with an address and a default route (`--sandbox-init`).
 netns_sandbox_exec() {
+    _netns_bwrap --sandbox-init "$@"
+}
+
+# The one bwrap a sandbox is made with: its own user and network namespace, the capabilities a
+# topology needs held inside it, and this script's `--sandbox-init` as its first command.
+_netns_bwrap() {
     exec bwrap --bind / / --dev-bind /dev /dev --proc /proc \
         --tmpfs /run --bind-try /run/user /run/user \
         --unshare-user --unshare-net \
         --cap-add CAP_NET_ADMIN --cap-add CAP_SYS_ADMIN --cap-add CAP_NET_RAW \
-        --setenv WZ_NETNS_SANDBOX 1 -- bash "${BASH_SOURCE[0]}" --sandbox-init "$@"
+        --setenv WZ_NETNS_SANDBOX 1 -- bash "${BASH_SOURCE[0]}" "$@"
 }
 
 # Inside the sandbox: an interface the default route leaves by, standing for the
@@ -255,6 +261,25 @@ _netns_sandbox_host_side() {
         return 0
     fi
     echo "netns sandbox: no default-route interface could be made; a witness that needs the host's default route will say so" >&2
+    return 1
+}
+
+# The sandbox's own sysfs on `/sys`: a sysfs shows the network devices of the namespace that
+# mounted it, so the host's, bound in with `/`, would name devices this stack does not have and
+# none it does. `ip netns exec` remounts `/sys` the same way on the sudo path. `mount(8)` refuses
+# a caller whose uid is not 0 even when it holds CAP_SYS_ADMIN, so the system call is made
+# directly.
+_netns_sandbox_sysfs() {
+    local why
+    if why="$(python3 -I -c '
+import ctypes, os, sys
+libc = ctypes.CDLL(None, use_errno=True)
+if libc.mount(b"sysfs", b"/sys", b"sysfs", 0, None) != 0:
+    sys.exit(os.strerror(ctypes.get_errno()))
+' 2>&1)"; then
+        return 0
+    fi
+    NETNS_TOPOLOGY_WHY="the sandbox could not mount its own sysfs on /sys: ${why}"
     return 1
 }
 
@@ -310,12 +335,169 @@ netns_topology_probe() {
     return $rc
 }
 
-# The first command inside the sandbox: give it a host's default route, then run
-# what was asked.
+# ## Networks a test runs in (docs/design/test-fixtures.md, "Network fixtures")
+#
+# A test whose verdict depends on the network states the network it needs, and runs in a fresh
+# stack built for that run, so its verdict is about wz and not about the host's routing or
+# filtering. Each network is declared by name in scripts/lib/fixtures.toml and built by the
+# function `netns_net_<name>` here, run with the namespace's privilege inside the new stack.
+# Its failure is a DEFECT (4): the namespace was made and the profile would not build in it.
+
+# multicast-loopback: every group on one device, the stack's default-route device `wzhost0` (a
+# dummy with multicast on), so a datagram sent to a group loops back to every member in this
+# stack and to nothing outside it. The device is the default route's because a socket that
+# joins or sends with no interface named is put on the route's device, and a scouting socket
+# joins on the interfaces it lists, which leave out the loopback: both must land on the one
+# device every sender uses, or a group member and a sender meet on different devices. `lo` has
+# multicast on as well, for a program pinned to it (`#iface=lo`, zenoh-pico's own CI). With
+# every group on one device, `IP_MULTICAST_ALL` sees every group a socket of the stack joined.
+netns_net_multicast_loopback() {
+    if ! ip link set lo up 2>/dev/null || ! ip link set lo multicast on 2>/dev/null; then
+        NETNS_TOPOLOGY_WHY="\`lo\` would not come up with multicast on"
+        return 4
+    fi
+    if ! ip link show wzhost0 >/dev/null 2>&1 && ! _netns_sandbox_host_side; then
+        NETNS_TOPOLOGY_WHY="no default-route device \`wzhost0\` could be made (a dummy device)"
+        return 4
+    fi
+    if ! ip route replace 224.0.0.0/4 dev wzhost0 metric 1 2>/dev/null; then
+        NETNS_TOPOLOGY_WHY="\`ip route replace 224.0.0.0/4 dev wzhost0\` failed"
+        return 4
+    fi
+    if [[ -d /proc/sys/net/ipv6 ]] \
+        && ! ip -6 route replace multicast ff00::/8 dev wzhost0 table local metric 1 2>/dev/null; then
+        NETNS_TOPOLOGY_WHY="\`ip -6 route replace multicast ff00::/8 dev wzhost0 table local\` failed"
+        return 4
+    fi
+    return 0
+}
+
+# isolated: `lo` alone, up, with no other device, no route off the loopback and no multicast flag.
+# The stack a lane runs every test in (NETNS_BASE_NETWORK): a test that opens a group or reaches
+# past the loopback without entering a network of its own fails there, at the call, instead of
+# passing or failing by the host's routes.
+netns_net_isolated() {
+    if ! ip link set lo up 2>/dev/null; then
+        NETNS_TOPOLOGY_WHY="\`lo\` would not come up"
+        return 4
+    fi
+    return 0
+}
+
+# The network a process may leave for another: a door asked for in it gets a fresh stack of its
+# own, where a process in any other network is refused another (a test runs in one network).
+NETNS_BASE_NETWORK=isolated
+
+# _netns_build_network <network>: run its function here; 4 with the reason on stderr when it
+# fails or no function builds it.
+_netns_build_network() {
+    local net="$1" setup
+    setup="netns_net_${net//-/_}"
+    if ! declare -F "$setup" >/dev/null; then
+        echo "netns-topology: no network '$net': this script defines no $setup" >&2
+        return 4
+    fi
+    if ! "$setup"; then
+        echo "netns-topology: the $net network did not build: $NETNS_TOPOLOGY_WHY" >&2
+        return 4
+    fi
+}
+
+# netns_fixture_exec <network> [--] <command>...: run <command> in a fresh network stack built as
+# <network>, with `WZ_NET_FIXTURE=<network>` saying so. The stack is a bwrap sandbox when this
+# host lets one be made (no sudo, and torn down with the command), else a named namespace made
+# with `sudo -n`, entered as the tree's owner with this environment and deleted after. A process
+# already in that network runs <command> as it is; one already in a sandbox makes the stack in
+# it with `unshare`; one in the base network (`$NETNS_BASE_NETWORK`) leaves it for the new stack,
+# and one in any other is refused. Before <command> runs the codes are this file's: 2, no way to make a
+# stack here; 4, one was made and the network would not build. Then they are <command>'s.
+netns_fixture_exec() {
+    local net="$1"
+    shift
+    [[ "${1:-}" == -- ]] && shift
+    if [[ "${WZ_NET_FIXTURE:-}" == "$net" ]]; then
+        exec "$@"
+    fi
+    if [[ -n "${WZ_NET_FIXTURE:-}" && "${WZ_NET_FIXTURE}" != "$NETNS_BASE_NETWORK" ]]; then
+        echo "netns-topology: this process runs in the ${WZ_NET_FIXTURE} network and asks for $net" >&2
+        return 4
+    fi
+    # The base stack is shared by every test of the binary that runs in it, so a network asked
+    # for from it is a fresh stack of its own, as one asked for from anywhere else is.
+    unset WZ_NET_FIXTURE
+    # In a sandbox the stack is shared too (a lane's wrap, or a base stack), and the process holds
+    # CAP_SYS_ADMIN over its user namespace: it makes the fresh stack, and a mount namespace for
+    # that stack's own /sys, without another user namespace.
+    if [[ "${WZ_NETNS_SANDBOX:-}" == 1 ]]; then
+        if ! command -v unshare >/dev/null 2>&1; then
+            echo "netns-topology: no \`unshare\` to make a stack for the $net network inside the" \
+                 "sandbox" >&2
+            return 2
+        fi
+        exec unshare --net --mount -- bash "${BASH_SOURCE[0]}" --sandbox-init --net "$net" "$@"
+    fi
+    if command -v bwrap >/dev/null 2>&1 \
+        && bwrap --bind / / --unshare-user --unshare-net -- true 2>/dev/null; then
+        _netns_bwrap --sandbox-init --net "$net" "$@"
+    fi
+    if ! _netns_tools_present; then
+        echo "netns-topology: no network stack for the $net network here: no bwrap sandbox" \
+             "(no bwrap, or a policy that refuses its namespaces) and $NETNS_TOPOLOGY_WHY" >&2
+        return 2
+    fi
+    local ns="wzfx$$" owner rc
+    owner="${USER:-$(id -un)}"
+    if ! netns_priv ip netns add "$ns" 2>/dev/null; then
+        echo "netns-topology: \`ip netns add $ns\` failed with the privilege available" >&2
+        return 4
+    fi
+    if ! netns_priv ip netns exec "$ns" bash "${BASH_SOURCE[0]}" --build-network "$net"; then
+        netns_priv ip netns del "$ns" 2>/dev/null
+        return 4
+    fi
+    local -a vars
+    mapfile -d '' vars < <(env -0)
+    netns_priv ip netns exec "$ns" runuser -u "$owner" -- \
+        env -i "${vars[@]}" WZ_NET_FIXTURE="$net" "$@"
+    rc=$?
+    netns_priv ip netns del "$ns" 2>/dev/null
+    return $rc
+}
+
+# The first command inside the sandbox: give it a host's default route, build the network a
+# caller asked for (`--net <network>`), then run what was asked.
 if [[ "${BASH_SOURCE[0]}" == "${0}" && "${1:-}" == "--sandbox-init" ]]; then
     shift
-    _netns_sandbox_host_side || true
+    # A plain sandbox stands for the host; a network's own function gives its stack its shape.
+    if [[ "${1:-}" != --net ]]; then
+        _netns_sandbox_host_side || true
+    fi
+    if ! _netns_sandbox_sysfs; then
+        if [[ "${1:-}" == --net ]]; then
+            echo "netns-topology: the $2 network is not this stack's: $NETNS_TOPOLOGY_WHY" >&2
+            exit 4
+        fi
+        echo "netns sandbox: $NETNS_TOPOLOGY_WHY; /sys/class/net names the host's devices" >&2
+    fi
+    if [[ "${1:-}" == --net ]]; then
+        _netns_build_network "$2" || exit 4
+        export WZ_NET_FIXTURE="$2"
+        shift 2
+    fi
     exec "$@"
+fi
+
+# Inside a named namespace, with its privilege: build a network there.
+if [[ "${BASH_SOURCE[0]}" == "${0}" && "${1:-}" == "--build-network" ]]; then
+    _netns_build_network "$2"
+    exit $?
+fi
+
+# `bash netns-topology.sh --fixture-exec <network> -- <command>...`: the entry a test's door uses.
+if [[ "${BASH_SOURCE[0]}" == "${0}" && "${1:-}" == "--fixture-exec" ]]; then
+    shift
+    netns_fixture_exec "$@"
+    exit $?
 fi
 
 # The inner half of the sandbox probe: it runs INSIDE the sandbox, where the

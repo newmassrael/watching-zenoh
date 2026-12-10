@@ -448,7 +448,7 @@
   {
    "major": 1,
    "revision": 26,
-   "reason": "mcastinterop-1207: A change of break, approved by coordinator under owner delegation 2026-12-05 (preset parity, mcast group batch): the group batch is a term every member of a group states alike; a session opens at the batch of zenoh-pico built with CMake and a config raises it up to the build's capacity",
+   "reason": "mcastinterop-1207: A break, approved by the owner's delegate: the group batch is a term every member of a group states alike; a session opens at the batch of zenoh-pico built with CMake and a config raises it up to the build's capacity",
    "breaks": [
     "macro Z_BATCH_MULTICAST_SIZE: = 8192 -> = 2048"
    ]
@@ -456,7 +456,7 @@
   {
    "major": 1,
    "revision": 30,
-   "reason": "release-carries-behaviours: A change of break, approved by coordinator under owner delegation 2026-12-07 (owner rulings 2026-12-03, 2026-12-06): the release arms carry each behaviour capability, off until a session's policy turns it on, so their config.h states its ZEXT_FEATURE_ macro 1",
+   "reason": "release-carries-behaviours: A break, approved by the owner's delegate: the release arms carry each behaviour capability, off until a session's policy turns it on, so their config.h states its ZEXT_FEATURE_ macro 1",
    "breaks": [
     "macro ZEXT_FEATURE_ACCEPT_COOKIE: = 0 -> = 1",
     "macro ZEXT_FEATURE_ACCEPT_PENDING_CLOSE: = 0 -> = 1",

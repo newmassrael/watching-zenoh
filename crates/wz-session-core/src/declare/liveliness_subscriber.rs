@@ -202,7 +202,7 @@ pub trait LocalLivelinessSubscribers {
 
 /// A table lent exclusively is told as the table, its own news rule kept: what a set of tables
 /// that hands its own liveliness subscribers out as a reference
-/// ([`crate::slot_observer::LivelinessTables::liveliness_mut`]) lends.
+/// (`slot_observer::LivelinessTables::liveliness_mut`) lends.
 impl<L: LocalLivelinessSubscribers> LocalLivelinessSubscribers for &mut L {
     type Sink = L::Sink;
     type RowId = L::RowId;

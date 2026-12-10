@@ -485,7 +485,7 @@ const PROBES_IN_THEIR_SETTING: &[(&str, &str, &str)] = &[
 /// that reaches `reach`) whose probe document resolves to the plan the same document without the
 /// key resolves to: keys read and then left undone, which each engine's own test holds at none.
 /// A key is stated alone against a document that states nothing, or within its setting
-/// ([`PROBES_IN_THEIR_SETTING`]) against the setting alone; a setting the engine refuses gives the
+/// (`PROBES_IN_THEIR_SETTING`) against the setting alone; a setting the engine refuses gives the
 /// key nothing to act in, and the key is not judged there. Each document is opened as an ABI opens
 /// it, in the role its `mode` names and dialling its `connect/endpoints`; the plans are compared as
 /// they print, so every part of a plan, a refusal among them, tells the two apart. A key a session

@@ -12,9 +12,9 @@ of the tree (class D), of the tree and a machine (E) or a statistic (S), and whi
 reads besides the packages it builds. This module is the one reader of that file; `lanes_gate.py`
 holds it to the dispatch table, `lane_digest.py` puts each entry into its lane's key.
 
-## Schema `wz-lanes/4` (stable; a change of shape is a new schema word)
+## Schema `wz-lanes/5` (stable; a change of shape is a new schema word)
 
-    schema = "wz-lanes/4"
+    schema = "wz-lanes/5"
 
     [[lane]]
     id       = "C1"                       the dispatch id of `run_layer <id> <fn>`, once per file
@@ -26,13 +26,19 @@ holds it to the dispatch table, `lane_digest.py` puts each entry into its lane's
                                           when absent; `runci_plan.py --check` refuses a dispatch
                                           lane that declares none
                                           (docs/design/two-tier-verification.md, section 4)
-    cadence  = "nightly"                  "push" (hosted CI judges the lane on every push to
-                                          main) or "nightly" (only a scheduled hosted run does,
-                                          once a day on main). A presubmit lane may be
-                                          nightly: the fleet still judges it at the landing
-                                          of each branch that moves it. Read as "push" when
-                                          absent; `lanes_gate.py` holds it to the jobs that run
-                                          the lane and to their workflows' triggers
+    cadence  = "change"                   which hosted run judges the lane on main: "push" (the
+                                          push run, on every push), "change" (a change run the
+                                          night dispatcher asks at each commit of main, the
+                                          newest first, which judges what moved there and
+                                          reuses the rest) or "nightly" (the night alone, once a
+                                          day). A presubmit lane may be either: the fleet still
+                                          judges it at the landing of each branch that moves
+                                          it. Read as "push" when absent; `lanes_gate.py` holds
+                                          it to the jobs that run the lane and to their
+                                          workflows' triggers (docs/design/commit-verdicts.md)
+    cadence_reason = "..."                required when cadence is "nightly", and only then: why
+                                          no change run can judge the lane, with the hosted
+                                          time that says so
     reason   = "..."                      E and S only, and required there: what the verdict
                                           depends on that the key does not hold
     nondet   = ["wall-clock"]             S only, and required there: words of NONDET
@@ -59,20 +65,20 @@ holds it to the dispatch table, `lane_digest.py` puts each entry into its lane's
 
 Every value is on one line (the floor interpreter's reader, `wz_config.read_decl_toml`).
 `wz-lanes/2` added `tier` to `wz-lanes/1`, `wz-lanes/3` added `sample` and `sample_reason`,
-`wz-lanes/4` added `cadence`.
+`wz-lanes/4` added `cadence`, `wz-lanes/5` the cadence "change" and `cadence_reason`.
 
 ## Interface
 
     DECL_PATH, SCHEMA, CLASSES, NONDET, TIERS, CADENCES, DEFAULT_SAMPLE, MAX_SAMPLE_RUNS
     LaneDecl(id, fn, cls, reason, nondet, decl, packages, legs, tier, sample, sample_reason,
-             cadence)
+             cadence, cadence_reason)
     sample_rule(entry) -> (runs, passes)         an S lane's sample, DEFAULT_SAMPLE when it
                                                  declares none; None for a D or E lane
     parse(text) -> (list[LaneDecl], list[str])   the entries that read, and one finding per
                                                  breach, each naming the entry and the field
     ids(text) -> list[str]                       every entry's id, read or not
     canonical(entry) -> dict                     the entry as a lane's key holds it (no tier,
-                                                 no sample, no cadence)
+                                                 no sample, no cadence nor its reason)
     leg_packages(text) -> list[str]              the package of every leg of a table of legs
 
   python3 scripts/lib/lane_decl.py --selftest
@@ -92,12 +98,13 @@ from wz_config import read_decl_toml  # noqa: E402
 import row_table  # noqa: E402
 
 DECL_PATH = "scripts/lib/lanes.toml"
-SCHEMA = "wz-lanes/4"
+SCHEMA = "wz-lanes/5"
 CLASSES = ("D", "E", "S")
 #: When a lane is judged: at the landing of a branch that moves it, or on main after it.
 TIERS = ("presubmit", "postsubmit")
-#: How often hosted CI judges a lane on main: on every push, or once a day by a scheduled run.
-CADENCES = ("push", "nightly")
+#: Which hosted run judges a lane on main: the push run, the change run asked at each commit, or
+#: the night alone.
+CADENCES = ("push", "change", "nightly")
 #: What an S lane's verdict reads that no key can hold (RFC 0001 section 5.5).
 NONDET = ("wall-clock", "host-buffers", "scheduler", "interfaces", "cores")
 #: An S lane's sample when its entry declares none: (runs, passes), every run must pass.
@@ -105,7 +112,7 @@ DEFAULT_SAMPLE = (5, 5)
 #: The most runs one sample may ask: the stress sample of a quarantine release (RFC 0001 8.3).
 MAX_SAMPLE_RUNS = 60
 _KEYS = ("id", "fn", "class", "reason", "nondet", "decl", "packages", "legs", "tier", "sample",
-         "sample_reason", "cadence")
+         "sample_reason", "cadence", "cadence_reason")
 _ID = re.compile(r"^[A-Za-z0-9]+$")
 _FN = re.compile(r"^layer_[a-z0-9_]+$")
 _PACKAGE = re.compile(r"^(?:(?P<ws>[A-Za-z0-9_./-]+):)?(?P<name>\*|[A-Za-z0-9_-]+)$")
@@ -125,6 +132,7 @@ class LaneDecl(NamedTuple):
     sample: tuple[int, int] | None = None
     sample_reason: str = ""
     cadence: str = "push"
+    cadence_reason: str = ""
 
 
 def _strings(value: object) -> bool:
@@ -245,6 +253,14 @@ def parse(text: str) -> tuple[list[LaneDecl], list[str]]:
         if cadence not in CADENCES:
             bad.append(f"`cadence` is {cadence!r}, want one of {', '.join(CADENCES)}")
             cadence = "push"
+        cadence_reason = entry.get("cadence_reason", "")
+        if not isinstance(cadence_reason, str):
+            bad.append("`cadence_reason` must be one string")
+            cadence_reason = ""
+        elif cadence == "nightly" and not cadence_reason.strip():
+            bad.append("a nightly lane says why no change run can judge it: `cadence_reason`")
+        elif cadence != "nightly" and cadence_reason:
+            bad.append(f"`cadence_reason` on a {cadence} lane, which every run of its cadence judges")
         sample_reason = entry.get("sample_reason", "")
         sample, sample_bad = _sample(entry.get("sample"), cls, sample_reason)
         bad.extend(sample_bad)
@@ -256,7 +272,7 @@ def parse(text: str) -> tuple[list[LaneDecl], list[str]]:
             findings.extend(f"FIELD {DECL_PATH}: lane {lane}: {b}" for b in bad)
             continue
         out.append(LaneDecl(entry["id"], entry["fn"], cls, reason, tuple(nondet), tuple(decl),
-                            tuple(packages), legs, tier, sample, sample_reason, cadence))
+                            tuple(packages), legs, tier, sample, sample_reason, cadence, cadence_reason))
     return out, findings
 
 
@@ -315,12 +331,12 @@ def selftest() -> int:
         cases += 1
 
     good = (
-        'schema = "wz-lanes/4"\n\n'
+        'schema = "wz-lanes/5"\n\n'
         '[[lane]]\nid = "C1"\nfn = "layer_c1_x"\nclass = "D"\ntier = "presubmit"\npackages = ["crates:*"]\n\n'
         '[[lane]]\nid = "E"\nfn = "layer_e_y"\nclass = "E"\nreason = "zenohd of the machine"\n'
         'decl = ["deploy/**"]\nlegs = "scripts/lib/t.sh"\n\n'
         '[[lane]]\nid = "M"\nfn = "layer_m_z"\nclass = "S"\ntier = "postsubmit"\nreason = "multicast"\nnondet = ["interfaces"]\n'
-        'sample = { runs = 5, passes = 5 }\ncadence = "nightly"\n'
+        'sample = { runs = 5, passes = 5 }\ncadence = "nightly"\ncadence_reason = "one run is 5 h (run 1)"\n'
     )
     entries, findings = parse(good)
     expect("a well-formed declaration reads whole", findings == [] and [e.id for e in entries] == ["C1", "E", "M"], findings)
@@ -342,7 +358,11 @@ def selftest() -> int:
         (good.replace('decl = ["deploy/**"]', 'decl = ["/abs/**"]'), "FIELD", "a glob must be relative"),
         (good.replace('fn = "layer_c1_x"\n', 'fn = "layer_c1_x"\nowner = "me"\n'), "FIELD", "unknown keys are refused"),
         (good.replace('id = "E"', 'id = "C1"'), "DUPLICATE", "an id declared twice"),
-        (good.replace('"wz-lanes/4"', '"wz-lanes/3"'), "FIELD", "the schema word"),
+        (good.replace('"wz-lanes/5"', '"wz-lanes/4"'), "FIELD", "the schema word"),
+        (good.replace('cadence_reason = "one run is 5 h (run 1)"\n', ''), "FIELD", "a nightly lane says why"),
+        (good.replace('cadence = "nightly"', 'cadence = "change"'), "FIELD", "a reason on a lane a change run judges"),
+        (good.replace('cadence_reason = "one run is 5 h (run 1)"', 'cadence_reason = 5'), "FIELD",
+         "a reason that is no string"),
         (good.replace('cadence = "nightly"', 'cadence = "weekly"'), "FIELD", "the cadence vocabulary check"),
         (good.replace('tier = "presubmit"', 'tier = "nightly"'), "FIELD", "the tier vocabulary check"),
         (good.replace('tier = "postsubmit"', 'tier = "presubmit"'), "FIELD", "S is never presubmit"),
@@ -379,9 +399,12 @@ def selftest() -> int:
     expect("the cadence is not part of the key", canonical(entries[2]) == canonical(entries[2]._replace(cadence="push")))
     # Red if a nightly lane that gates a landing is refused: the fleet judges it at the landing
     # whatever the hosted cadence, and a push holds only six runners (ci.yml, PUSH TIER).
-    gating, found = parse(good.replace('tier = "presubmit"', 'tier = "presubmit"\ncadence = "nightly"'))
-    expect("a presubmit lane may be nightly",
-           found == [] and (gating[0].tier, gating[0].cadence) == ("presubmit", "nightly"), found)
+    gating, found = parse(good.replace('tier = "presubmit"', 'tier = "presubmit"\ncadence = "change"'))
+    expect("a presubmit lane may be judged by the change runs",
+           found == [] and (gating[0].tier, gating[0].cadence) == ("presubmit", "change"), found)
+    expect("a nightly lane's reason is read, and is not part of the key",
+           entries[2].cadence_reason.startswith("one run is")
+           and canonical(entries[2]) == canonical(entries[2]._replace(cadence_reason="")), entries[2])
     expect("an entry with a finding is left out", [e.id for e in parse(good.replace('class = "D"', 'class = "X"'))[0]] == ["E", "M"])
     legs = row_table.legs_text(["wz-b|lane|f|", "wz-a|hook|f1,f2|filt"])
     expect("a table's legs are read in key order", leg_packages(legs) == ["wz-a", "wz-b"], leg_packages(legs))

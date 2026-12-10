@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
-"""R5002 (no register item) -- the pins copied from the SCE submodule, each held to its own.
+"""R<landing> (no register item) -- the pins copied from the SCE submodule, each held to its own.
 
     sce_pin_copies.py --check
     sce_pin_copies.py --selftest

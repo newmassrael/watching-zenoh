@@ -613,6 +613,10 @@ struct InterestSide<P: Storage = Profile> {
     /// The link of the face this side answers: a subscription restricted to some links is told
     /// to it only where they admit it (`RowLinks::admits`). Zero-sized without a shared half.
     face: FaceLink,
+    /// The storage policy, which only the future half's rows are made of: a side that answers
+    /// the current half alone keeps no row, and is still the side of its session's policy.
+    #[cfg(not(feature = "interest-future"))]
+    _policy: core::marker::PhantomData<P>,
 }
 
 /// The rows of a side's interests, in the policy's sequence of a peer's rows.
@@ -1895,7 +1899,7 @@ impl<'v, Q: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<Q>> {
     /// agnostic (declarations always travel on the reliable channel).
     ///
     /// `subs` are the subscriptions delivered to; it returns one for a Push no subscription took,
-    /// else none, as [`Self::dispatch_record`] does.
+    /// else none, as `Self::dispatch_record` does.
     #[cfg(feature = "alloc")]
     pub fn dispatch<L: LocalSubscribers, X: SampleDelivery<L::Sink, L::RowId>>(
         &mut self,
@@ -4501,6 +4505,8 @@ impl<P: Storage> Default for InterestSide<P> {
             #[cfg(feature = "interest-future")]
             key_quota: crate::limit_binding::Limited::build_default(),
             face: FaceLink::UNNAMED,
+            #[cfg(not(feature = "interest-future"))]
+            _policy: core::marker::PhantomData,
         }
     }
 }
@@ -4558,6 +4564,8 @@ impl InterestSide<crate::bounded::Static> {
             #[cfg(feature = "interest-future")]
             key_quota: crate::limit_binding::Limited::build_default(),
             face: FaceLink::UNNAMED,
+            #[cfg(not(feature = "interest-future"))]
+            _policy: core::marker::PhantomData,
         }
     }
 }
@@ -4864,8 +4872,13 @@ impl<P: Storage> InterestSide<P> {
     }
 
     /// Give the interest rows lent through the side's keys back through them, before the keys
-    /// change or the side goes: nothing on a policy whose sequence keeps its own rows.
-    #[cfg(feature = "interest-future")]
+    /// change or the side goes: nothing on a policy whose sequence keeps its own rows. The side's
+    /// owner does it from the session tier (`release`), the one caller.
+    #[cfg(all(
+        feature = "storage-profile",
+        feature = "declare-subscriber",
+        feature = "interest-future"
+    ))]
     fn release_rows(&mut self, keys: &P::Keys) {
         // SAFETY: as `rows_mut`'s: the keys name the space the rows were attached to.
         unsafe {
@@ -6168,6 +6181,7 @@ mod tests {
             type LivelinessPresence = crate::session_tables::Present;
             type FilterPresence = crate::session_tables::Present;
             type GetPresence = crate::session_tables::Present;
+            type Told<K> = crate::session_tables::told::Untold<K>;
             type GetLegs = crate::get_legs::OwedLegs<1, 2>;
             type Published<Row> = crate::session_tables::Unpublished;
         }

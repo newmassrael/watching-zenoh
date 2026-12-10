@@ -797,7 +797,7 @@ impl<R: SessionRuntime> LinkTx<R> {
     /// link did not write among them), the one message of a chain of fragments once any of them
     /// was lost, and a message dropped for want of room before it entered a frame. Unlike
     /// [`Self::lost_frames`] it starts again at zero where a reconnect places the next link in
-    /// this half's place ([`Self::begin_life`]).
+    /// this half's place (`Self::begin_life`).
     #[cfg(feature = "link-loss-count")]
     pub fn messages_lost_this_life(&self) -> u64 {
         crate::runtime_cell::WordCell::load(
@@ -1092,11 +1092,20 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
     /// with ONLY codec-close / transport-keepalive has no `select_link` caller and
     /// must not carry the dead seam — the same cfg-skew class run-ci caught for
     /// `send_wire`). It names `Reliability` (codec-union-gated import), so a
-    /// `transport-multilink`-only build with no data-send codec omits it too.
+    /// `transport-multilink`-only build with no data-send codec omits it too. An
+    /// establishment codec reaches it through `send_wire` alone, so only where
+    /// `send_wire` takes one: with a role that sends it and the byte door.
     #[cfg(all(
         feature = "transport-multilink",
         feature = "session-unicast",
-        any(feature = "codec-init-body", feature = "codec-open-body", wz_data_send)
+        any(
+            all(
+                not(feature = "tx-lend-only"),
+                any(feature = "codec-init-body", feature = "codec-open-body"),
+                any(feature = "session-unicast-open", feature = "session-unicast-accept")
+            ),
+            wz_data_send
+        )
     ))]
     fn select_link(
         &self,

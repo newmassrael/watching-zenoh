@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
-"""R5019 (no register item) -- the layers of a Cargo workspace and the link-time hooks of
+"""R<landing> (no register item) -- the layers of a Cargo workspace and the link-time hooks of
 its programs, held to one table: a dependency points down, a library leaves a hook to the program
 and never fills it, and every program fills each hook it needs exactly once.
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
-"""R4988 (no register item) -- what a lane runs of a test leg: the leg judged by the names
+"""R<landing> (no register item) -- what a lane runs of a test leg: the leg judged by the names
 its harness lists, and the rows a layer ran, printed for a judge outside the lane.
 
 ## Why this is a module of its own

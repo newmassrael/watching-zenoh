@@ -67,7 +67,8 @@ wz-runtime-coop = { path = "../wz-runtime-coop", default-features = false, featu
 # completion port's calls, `Storage_FileSystem` for the call that skips a completion in place and
 # `System_WindowsProgramming` for its modes, `System_Threading` for the process id a duplicated
 # socket is made for, `Wdk_Storage_FileSystem` for the call that moves a socket to another port,
-# compiled only with `owner-ports`). Already in this workspace's graph at this
+# compiled only with `owner-ports`, `System_Console` for the process's standard streams
+# `console` writes). Already in this workspace's graph at this
 # version (the pico C ABI's Windows host layer takes it), so this adds no new third-party crate.
 [target.'cfg(windows)'.dependencies.windows-sys]
 version = "0.61"
@@ -79,6 +80,7 @@ features = [
     "Win32_Networking_WinSock",
     "Win32_Security_Cryptography",
     "Win32_Storage_FileSystem",
+    "Win32_System_Console",
     "Win32_System_IO",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
@@ -93,6 +95,9 @@ features = [
 # any object it takes, reached or not.
 [dev-dependencies]
 critical-section = { version = "1", features = ["std"] }
+# The network a group test enters for itself (`enter_network`): the group tests of `multicast` need
+# a multicast route, which a network of their own gives them wherever they run.
+wz-codegen-build = { path = "../wz-codegen-build" }
 
 # The configurations this crate has, which Layers C1bf and C1bz build in place of
 # `--all-features` (`scripts/lib/doc_feature_sets.py`). `session-slot` names
@@ -185,7 +190,7 @@ vsock = ["alloc", "wz-runtime-coop/vsock"]
 raweth = ["alloc", "wz-runtime-coop/raweth"]
 # On Windows, a readiness set for each thread of a read team that owns faces: a completion port of
 # its own, each face's socket moved onto it as its link comes up and back as the face leaves
-# (`windows::posted`, docs/win-budget/win-io-structure.md section 4.5), through the I/O manager's
+# (`windows::posted`, docs/size/win-budget/win-io-structure.md section 4.5), through the I/O manager's
 # call that replaces a handle's port (ntdll). Off for a library whose read task is one thread (the
 # zenoh-pico preset's), which then imports nothing of ntdll. Elsewhere it changes nothing: the
 # kernel's own sets need no call of this crate's.

@@ -979,7 +979,7 @@ pub(crate) fn look_ask(
 /// would refuse is refused here with the same `Z_EINVAL`.
 ///
 /// The window's table of Hellos and its read buffer lie in this call's frame
-/// ([`WindowFrame`]), where zenoh-pico keeps its Hellos on the heap: nothing of
+/// (`WindowFrame`), where zenoh-pico keeps its Hellos on the heap: nothing of
 /// the scout outlives the call, and a scout asked on another thread or from
 /// inside this one's callback runs a window of its own.
 ///

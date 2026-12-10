@@ -217,7 +217,7 @@ fn regen_codecs(root: &Path) {
     // fields read and written through the runtime's out-of-line field forms where the pinned SCE
     // has them (docs/adr/0173 decision 3). Not tables (docs/adr/0155): a build links the walker
     // whole for the few cold codecs it uses, and each table's row dispatch is larger than the
-    // printed body it replaces (docs/design/codec-parity.md, C4 measured).
+    // printed body it replaces (docs/size/steps/codec-parity.md, C4 measured).
     let inline_decode = InlineDecode::Codecs(
         body_reads
             .hot_codecs(HOT_DECODE_CODECS)

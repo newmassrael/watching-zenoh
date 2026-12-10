@@ -1014,6 +1014,27 @@ def manifest_inputs(tree) -> tuple[set[str], dict[str, str]]:
     return paths, dict(links)
 
 
+#: The files rustfmt reads beside the sources it formats: its configuration, looked for in each
+#: source's directories, and the toolchain pin that chooses which rustfmt formats.
+FORMAT_CONFIGS = frozenset({"rustfmt.toml", ".rustfmt.toml", "rust-toolchain", "rust-toolchain.toml"})
+
+
+def format_file(path: str) -> bool:
+    """Whether `path` is a file `cargo fmt` reads: a Rust source, a manifest (the targets it
+    follows `mod` items from, and each source's edition) or a file of `FORMAT_CONFIGS`."""
+    name = posixpath.basename(path)
+    return path.endswith(".rs") or name == "Cargo.toml" or name in FORMAT_CONFIGS
+
+
+def format_inputs(tree) -> tuple[set[str], dict[str, str]]:
+    """What `cargo fmt` reads when the caller cannot tell which workspace it formats: every
+    tracked file `format_file` holds, and every submodule gitlink (a workspace's members can be
+    inside one). A document, a script or a data file formats nothing, so none moves it.
+    (tracked paths, {gitlink: commit})."""
+    links = tree.gitlinks()
+    return {p for p in tree.entries if p not in links and format_file(p)}, dict(links)
+
+
 def inputs(tree, ws: Workspace, keys, asks: dict[str, Ask] | None = None
            ) -> tuple[set[str], dict[str, str], list[str]]:
     """What the closure of `keys` reads (see the module docstring): (tracked paths, {gitlink:
@@ -1067,6 +1088,11 @@ class RustScan(NamedTuple):
     kept_strings: tuple[str, ...]
     #: every string literal
     strings: tuple[str, ...]
+    #: the tree path of each `data("..")` and `data_dir("..")` call, which names a file the test
+    #: reads at run time from the tree's root (`wz_codegen_build::data`)
+    data: tuple[str, ...] = ()
+    #: those outside the test-only items
+    kept_data: tuple[str, ...] = ()
 
 
 #: The tokens `rust_scan` reads: punctuation, string literals (plain, prefixed and raw), the
@@ -1076,7 +1102,7 @@ class RustScan(NamedTuple):
 _RUST_MARK = re.compile(
     r"//|/\*|\"|'"
     r"|(?<![A-Za-z0-9_])(?:[bc]\"|(?:r|br|cr)#*\"|b')"
-    r"|(?<![A-Za-z0-9_])(?:cfg|test|all|pub|path|macro_rules|mod)(?![A-Za-z0-9_])"
+    r"|(?<![A-Za-z0-9_])(?:cfg|test|all|pub|path|macro_rules|mod|data|data_dir)(?![A-Za-z0-9_])"
     r"|(?<![A-Za-z0-9_])[A-Za-z_][A-Za-z0-9_]*(?=[ \t\r\n]*!)"
     r"|[{}()\[\];,#!]")
 _BLOCK_MARK = re.compile(r"/\*|\*/")
@@ -1291,6 +1317,8 @@ def _rust_parts(text: str) -> tuple[str | None, RustScan]:
     strings: list[str] = []
     kept_strings: list[str] = []
     mods: list[str] = []
+    data: list[str] = []
+    kept_data: list[str] = []
     for k, (kind, value, _s, _e) in enumerate(toks):
         if kind == "s":
             strings.append(value)
@@ -1299,6 +1327,12 @@ def _rust_parts(text: str) -> tuple[str | None, RustScan]:
         if (not gone[k] and kind == "i" and value == "mod" and k + 2 < len(toks) and toks[k + 1][0] == "i"
                 and _is(toks[k + 2], "p", ";")):
             mods.append(toks[k + 1][1])
+        if (kind == "i" and value in ("data", "data_dir") and k + 3 < len(toks) and _is(toks[k + 1], "p", "(")
+                and toks[k + 2][0] == "s" and _is(toks[k + 3], "p", ")")
+                and not text[:toks[k][2]].rstrip().endswith(".")):
+            data.append(toks[k + 2][1])
+            if not gone[k]:
+                kept_data.append(toks[k + 2][1])
     kept: str | None = None
     if spans:
         parts: list[str] = []
@@ -1308,7 +1342,8 @@ def _rust_parts(text: str) -> tuple[str | None, RustScan]:
             at = e
         parts.append(text[at:])
         kept = "".join(parts)
-    return kept, RustScan(None, tuple(test_mods), tuple(mods), tuple(kept_strings), tuple(strings))
+    return kept, RustScan(None, tuple(test_mods), tuple(mods), tuple(kept_strings), tuple(strings),
+                          tuple(data), tuple(kept_data))
 
 
 def without_test_items(text: str) -> str | None:
@@ -1450,7 +1485,8 @@ def _stored_scan(oid: str) -> RustScan | None:
     try:
         doc = json.loads(plan_store.read_text(SCAN_STORE / _scanner_version() / oid[:2] / f"{oid}.json"))
         return RustScan(doc["free"], tuple((n, p) for n, p in doc["test_mods"]), tuple(doc["mods"]),
-                        tuple(doc["kept_strings"]), tuple(doc["strings"]))
+                        tuple(doc["kept_strings"]), tuple(doc["strings"]), tuple(doc["data"]),
+                        tuple(doc["kept_data"]))
     except (OSError, ValueError, KeyError, TypeError):
         return None
 
@@ -1573,6 +1609,11 @@ def _raw_places(tree, path: str, owner: str | None, narrowed: bool) -> set[str]:
         scan = _scan_of(tree, path)
         for s in scan.kept_strings if narrowed else scan.strings:
             _string_places(path, base, s, out)
+        # A declared run-time read is written from the tree's root, not from the source.
+        for s in scan.kept_data if narrowed else scan.data:
+            c = _norm(s)
+            if c is not None:
+                out.add(c)
         if narrowed:
             for name in scan.mods:
                 out.update(_mod_places(path, name, None))
@@ -2011,6 +2052,13 @@ def selftest() -> int:
            scan.test_mods == (("t", "t.rs"), ("unit", None)) and scan.mods == ("k",), scan)
     expect("the strings outside the test-only items are the kept ones",
            scan.kept_strings == ("CARGO_MANIFEST_DIR", "/tests/b") and len(scan.strings) == 4, scan)
+    declared = rust_scan('fn f(s: S) { data("docs/a.md"); s.data("no"); data(x); wz_codegen_build::data_dir("d"); }\n'
+                         '#[cfg(test)]\nmod t { fn g() { data("docs/t.md"); } }\n')
+    # Red if a declaration is missed, a method's literal or a value is read as one, or a test-only
+    # declaration counts as kept.
+    expect("a declaration of a run-time read is listed, a test-only one apart",
+           declared.data == ("docs/a.md", "d", "docs/t.md") and declared.kept_data == ("docs/a.md", "d"),
+           declared)
     expect("a stripped text is hashed, an untouched one is not",
            scan.free == hashlib.sha256((without_test_items(listed) or "").encode()).hexdigest()
            and rust_scan("fn a() {}\n").free is None, scan.free)
@@ -2068,10 +2116,12 @@ def selftest() -> int:
         "w/lone/src/lib.rs": "pub fn l() {}\n",
         "w/gen/Cargo.toml": '[package]\nname = "gen"\nversion = "0.1.0"\n\n[dependencies]\ndep = { path = "../dep" }\n',
         "w/gen/src/lib.rs": ('include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../out/gen/", "table.rs"));\n'
-                             'const S: &str = include_str!("../../../share/data.txt");\n'),
+                             'const S: &str = include_str!("../../../share/data.txt");\n'
+                             'fn d(x: X) { wz_codegen_build::data("share/declared.txt"); x.data("share/method.txt"); }\n'),
         "w/dep/Cargo.toml": '[package]\nname = "dep"\nversion = "0.1.0"\nbuild = "../../build/dep.rs"\n',
         "w/dep/src/lib.rs": ('pub fn f() {}\nconst V: &str = include_str!("../../../vendor/sub/v.txt");\n'
-                             '#[cfg(test)]\nmod t {\n    const T: &str = include_str!("../../../share/test-only.txt");\n}\n'),
+                             '#[cfg(test)]\nmod t {\n    const T: &str = include_str!("../../../share/test-only.txt");\n'
+                             '    fn d() { data_dir("share/dep-tests"); }\n}\n'),
         "w/Cargo.lock": ('version = 3\n\n[[package]]\nname = "dep"\nversion = "0.1.0"\n\n'
                          '[[package]]\nname = "lone"\nversion = "0.1.0"\n\n'
                          '[[package]]\nname = "gen"\nversion = "0.1.0"\ndependencies = [\n "dep",\n]\n'),
@@ -2081,6 +2131,9 @@ def selftest() -> int:
         "build/dep.rs": "fn main() {}\n",
         "share/data.txt": "d\n",
         "share/test-only.txt": "t\n",
+        "share/declared.txt": "r\n",
+        "share/method.txt": "m\n",
+        "share/dep-tests/one.txt": "1\n",
     }
     tree = MemoryTree(reach_files, {"vendor/sub": "2" * 40})
     spaces = workspaces(tree)
@@ -2099,6 +2152,13 @@ def selftest() -> int:
     # Red if a dependency's test-only literal is followed, or a file nothing names is reached.
     expect("a dependency's test-only literal and an unnamed file are not reached",
            "share/test-only.txt" not in files and "out/other/x.rs" not in files, sorted(files))
+    # Red if a declared run-time read is resolved from the source and not the tree's root, or a
+    # method of the same name is read as a declaration.
+    expect("a declared run-time read is reached from the tree's root, a method's literal is not",
+           "share/declared.txt" in files and "share/method.txt" not in files, sorted(files))
+    # Red if a dependency's test-only declaration is followed when its tests are not built.
+    expect("a dependency's test-only declaration is not reached",
+           "share/dep-tests/one.txt" not in files, sorted(files))
     # Red if a manifest's member or path dependency is read as a file the build reads: the
     # workspace manifest names every member, and none of them is in this build.
     expect("a member a manifest names is no read", not any(p.startswith("w/lone/") for p in files),
@@ -2111,7 +2171,7 @@ def selftest() -> int:
     dep_files, _dl = named_reach(tree, spaces, dep_paths, {})
     # Red if a package whose own tests are built is read narrowed: its test-only literal counts.
     expect("a package built with its tests reaches what its tests name",
-           "share/test-only.txt" in dep_files, sorted(dep_files))
+           "share/test-only.txt" in dep_files and "share/dep-tests/one.txt" in dep_files, sorted(dep_files))
     print(f"lane_graph selftest: {cases} cases pass")
     return 0
 

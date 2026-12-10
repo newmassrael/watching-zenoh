@@ -1214,7 +1214,7 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
     }
 
     /// `sample`, a sample lent of this record, its payload named as its range of the frame the
-    /// record lies in ([`Self::frame`], [`crate::sink::SampleRef::in_frame`]): unchanged for a
+    /// record lies in (`Self::frame`, `sink::SampleRef::in_frame`): unchanged for a
     /// record that lies in no shared frame, and in a build that shares none, where it is the
     /// sample as it was.
     #[inline(always)]

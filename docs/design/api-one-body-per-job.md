@@ -356,7 +356,7 @@ the image before the three steps:
 The engine's drop and its zid, the row's other two names, were not read apart from the open.
 
 Two readings move earlier rows. C1: every lock take and release is already a call (289 takes, 332
-releases), and merging the repeated takes saves at most about 2,700 B (`docs/c-abi-migration/twin-areas.md`
+releases), and merging the repeated takes saves at most about 2,700 B (`docs/size/readings/twin-areas.md`
 6.5); its -8,000 to -12,000 was the in-line copies of reading A, which a later landing already made
 calls. E1: `faces.rs` owns 7,773 B by line, and deleting `LinkSupervisor` moves about 0; R2 (the pump's
 face rows beside the face table's place, 15,607 B at O) is what E1 can still take, judged by E2's
@@ -423,7 +423,7 @@ The ranges are this note's and the cited notes' estimates; none is a reading.
    `size_ledger_gate.py --explain` at its merge-base and at its tip, on the same host class.
    - The total and every job may not exceed the merge-base's.
    - A job may grow only where the commit names the job it moved the bytes from and the two net to 0
-     or less (a move of owner, class (m) of `size-closure-ledger.md`).
+     or less (a move of owner, class (m) of `docs/size/readings/size-closure-ledger.md`).
 2. A structural step lands finished: the new body and the deletion of the old in one branch, read at
    the branch tip by rule 1. Growth on the way is allowed on the branch, not on main
    (`feedback_structural_replacement_over_diets` in the main session's records).

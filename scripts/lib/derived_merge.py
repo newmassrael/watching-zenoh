@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
-"""R4972 (no register item) -- the merge of the files this tree derives: every Cargo.lock, and the files
+"""R<landing> (no register item) -- the merge of the files this tree derives: every Cargo.lock, and the files
 scripts/lib/wz_config.py generates from deploy/wz-config.toml.
 
 ## Why a derived file has a merge of its own
@@ -40,8 +40,25 @@ The merge has two stages.
    lock on that side only when the side's workspace reaches the package. In the replay below one
    merge is exactly that, and stage 1 alone misses the dependency the edit added.
 
-A resolution that needs a crate this machine has not downloaded is refused with the crate named,
-`offline resolution needs <crate>`, and cargo's own lines: the driver never reaches the network.
+Stage 2 takes its inputs in two steps, as a hermetic build does, so the merge is a function of the
+two commits and never of what the machine that runs it downloaded before:
+
+* the fetch: every copy of the lock the merge's commits hold (ours, theirs and each merge base's)
+  is vendored in its own commit's tree, where its manifests are the ones it locks
+  (`cargo vendor --locked`, from the download cache when that holds them, else from the registry
+  and git remotes). It takes exactly the packages those locks name, each checked against the
+  checksum its lock holds, into one directory of the merge's own;
+* the resolution: `cargo metadata --offline` with a download cache of its own, empty, and each
+  source the locks use replaced by that directory, so the crates the locks pin are the only ones
+  it can take.
+
+The resolution never reaches the network; the fetch takes only what a committed lock pins by
+checksum. A merged workspace that needs a crate no copy of the lock pins (a manifest asks for a
+version none holds) is the one conflict left to a person, and is refused with the crate named,
+`offline resolution needs <crate>, which no lock of the merge pins`. A fetch that cannot run is
+refused as that, `fetch failed: <crate>` (a registry or remote that did not give the crate), or
+`fetch failed: the <side> copy of <lock> is not the lock of its own manifests` (a side committed
+a lock its manifests move, so it pins nothing to fetch by), each with cargo's own lines.
 
 ## A generated file
 
@@ -108,7 +125,8 @@ not left to git's text merge unseen.
     merge_locks(base, ours, theirs) -> Lock
     merge_path(path, base, ours, theirs, host) -> Outcome
                                     the merge of one derived path, with the host giving git,
-                                    cargo and the merged tree's generator (GitHost)
+                                    cargo's fetch and resolution and the merged tree's
+                                    generator (GitHost)
     derived_paths(root) -> set[str] every tracked Cargo.lock and every generated file
 
     python3 scripts/lib/derived_merge.py --selftest
@@ -136,14 +154,18 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import hashlib
 import importlib
+import io
 import json
 import os
 import pathlib
 import re
+import shlex
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 from dataclasses import dataclass
 from typing import Iterator
@@ -397,29 +419,44 @@ _NEEDS = (
     re.compile(r"failed to select a version for the requirement `([^`]+)`"),
     re.compile(r"failed to get `([^`]+)` as a dependency"),
 )
+#: cargo's sentences that name a crate a fetch did not get: by its name and version, by the
+#: registry's URL of it (crates.io's `.../crates/<name>/<version>/download`, or a template's
+#: `.../<name>-<version>.crate`), or the dependency whose source did not load.
+_FETCH_FAILED = (
+    re.compile(r"failed to download `([^`]+)`"),
+    re.compile(r"failed to download from `[^`]*/crates/([^/`]+)/([^/`]+)/download`"),
+    re.compile(r"failed to download from `[^`]*/([^/`]+?)-(\d+\.\d+\.\d+[^/`]*)\.crate`"),
+    re.compile(r"failed to get `([^`]+)` as a dependency"),
+    re.compile(r"failed to load source for dependency `([^`]+)`"),
+)
+#: cargo's sentence for a lock its workspace's manifests would change, under --locked (the older
+#: words, then those of cargo 1.85 on), with the lock's path.
+_STALE = re.compile(r"(?:the lock file (\S+) needs to be updated but|cannot update the lock file (\S+) because)"
+                    r" --locked was passed")
 #: The most of cargo's words a refusal carries.
 _DETAIL = 600
 #: cargo's progress lines, a verb set right: not part of what went wrong.
-_PROGRESS = re.compile(r"^\s+(?:Locking|Adding|Updating|Removing|Downgrading|Downloading|Downloaded|Unchanged)\b")
+_PROGRESS = re.compile(r"^\s+(?:Locking|Adding|Updating|Removing|Downgrading|Downloading|Downloaded|Unchanged"
+                       r"|Vendoring)\b")
 
 
-def scrub(text: str, root: str, home: str) -> str:
-    """A machine's paths out of a line that may be read on the public remote: the scratch tree is
-    `<merged tree>` and the home directory `~`."""
-    if root:
-        text = text.replace(root, "<merged tree>")
+def scrub(text: str, places: tuple = (), home: str = "") -> str:
+    """A machine's paths out of a line that may be read on the public remote: each scratch place
+    `(path, name)` by its name (the merged tree is `<merged tree>`), and the home directory `~`."""
+    for path, name in places:
+        if path:
+            text = text.replace(path, name)
     if home and home != "/":
         text = text.replace(home, "~")
     return text
 
 
-def cargo_refusal(stderr: str, workspace: str, root: str = "", home: str = "") -> str:
-    """Why cargo did not resolve the merged workspace, on one line, naming each crate an offline
-    resolution lacked."""
-    lines = [scrub(line.rstrip(), root, home) for line in stderr.splitlines()]
+def _cargo_said(stderr: str, places: tuple, home: str) -> str:
+    """What cargo said went wrong, on one line, its paths scrubbed."""
+    lines = [scrub(line.rstrip(), places, home) for line in stderr.splitlines()]
     lines = [line for line in lines if line.strip() and not _PROGRESS.match(line)]
     first = next((i for i, line in enumerate(lines) if line.startswith("error")), 0)
-    said = [line.strip() for line in lines[first:] if not line.startswith(("note:", "help:"))]
+    said = [line.strip() for line in lines[first:] if not line.strip().startswith(("note:", "help:"))]
     # cargo's first line says what failed and its last the deepest cause; a long chain between
     # them is cut from the middle.
     detail = " | ".join(said) or "no word from cargo"
@@ -428,14 +465,48 @@ def cargo_refusal(stderr: str, workspace: str, root: str = "", home: str = "") -
         while said[1:] and len(" | ".join([said[0], "...", *tail, said[-1]])) <= _DETAIL:
             tail.insert(0, said.pop())
         detail = " | ".join([said[0], "...", *tail])[:_DETAIL]
-    needs: list[str] = []
-    for pattern in _NEEDS:
+    return detail
+
+
+def _named(stderr: str, patterns: tuple) -> list[str]:
+    """The crates cargo's sentences name, each once, in the order the patterns find them."""
+    named: list[str] = []
+    for pattern in patterns:
         for m in pattern.finditer(stderr):
-            if m.group(1) not in needs:
-                needs.append(m.group(1))
+            crate = " v".join(m.groups())
+            if crate not in named:
+                named.append(crate)
+    return named
+
+
+def cargo_refusal(stderr: str, workspace: str, places: tuple = (), home: str = "") -> str:
+    """Why cargo did not resolve the merged workspace from the crates the merge's locks pin, on one
+    line, naming each crate it needed and found none of."""
+    detail = _cargo_said(stderr, places, home)
+    needs = _named(stderr, _NEEDS)
     if needs:
-        return f"offline resolution needs {', '.join(needs)} (cargo metadata --offline in {workspace}): {detail}"
+        return (f"offline resolution needs {', '.join(needs)}, which no lock of the merge pins "
+                f"(cargo metadata --offline in {workspace}): {detail}")
     return f"cargo metadata --offline in {workspace} did not resolve the merged workspace: {detail}"
+
+
+def fetch_refusal(stderr: str, workspace: str, places: tuple = (), home: str = "") -> str:
+    """Why the crates the merge's locks pin were not fetched, on one line: a side's lock its own
+    manifests move, or the crates the registry or a git remote did not give, by name."""
+    detail = _cargo_said(stderr, places, home)
+    what = f"cargo vendor --locked of the merge's copies of {workspace}/{LOCK}"
+    stale = _STALE.search(stderr)
+    if stale is not None:
+        lock = stale.group(1) or stale.group(2)
+        sides = [name[1:-len(" tree>")] for path, name in places
+                 if path and name.endswith(" tree>") and lock.startswith(f"{path}/")]
+        side = f"the {sides[0]} copy" if sides else "a copy"
+        return (f"fetch failed: {side} of {workspace}/{LOCK} is not the lock of its own manifests, so it pins "
+                f"no crates to fetch ({what}): {detail}")
+    failed = _named(stderr, _FETCH_FAILED)
+    if failed:
+        return f"fetch failed: {', '.join(failed)} ({what}): {detail}"
+    return f"fetch failed ({what}): {detail}"
 
 
 # --- the merge of one path ------------------------------------------------------------------------
@@ -479,9 +550,15 @@ def merge_path(path: str, base: str, ours: str, theirs: str, host) -> Outcome:
                 return Outcome(start, note=f"{path}: the lock merged by its packages, not resolved by cargo: {why}")
             return Outcome(None, note=f"{path}: git's text merge, not generated: {why}")
         with host.materialize(tree) as root:
-            text = host.resolve(root, path, start) if is_lock else host.generate(root, path)
-            if not is_lock and path.endswith(".rs"):
-                text = host.rustfmt(root, tree, path, text)
+            if is_lock:
+                # Fetched first, by the locks the merge's commits hold, and resolved after with no
+                # crate but those: the merge is the trees', whatever this machine downloaded before.
+                sides = [("ours", "HEAD"), ("theirs", commit), *(("ancestor", b) for b in host.merge_bases(commit))]
+                text = host.resolve(root, path, start, host.fetch(root, path, sides))
+            else:
+                text = host.generate(root, path)
+                if path.endswith(".rs"):
+                    text = host.rustfmt(root, tree, path, text)
     except Refused as err:
         return Outcome(None, refused=str(err))
     return Outcome(text)
@@ -493,8 +570,15 @@ class GitHost:
         nested() -> bool                    this run is inside the merge the driver asked for
         theirs() -> str | None              the one commit `git merge` merges
         merged_tree(commit) -> (tree, unmerged paths)
+        merge_bases(commit) -> [commit]     the merge bases of HEAD and the commit
         materialize(tree)                   a context: the tree written out, its root
-        resolve(root, path, start) -> str   the lock cargo writes in the merged workspace
+        fetch(root, path, sides) -> Path | None
+                                            the crates each side's (name, commit) copy of the lock
+                                            pins, fetched into the scratch beside root, and the
+                                            cargo configuration that sources them from there
+        resolve(root, path, start, pinned) -> str
+                                            the lock cargo writes in the merged workspace from
+                                            the fetched crates alone
         generate(root, path) -> str         the file the merged tree's wz_config.py writes
         rustfmt(root, tree, path, text) -> str
                                             a generated Rust file's bytes as the commit hook
@@ -554,60 +638,134 @@ class GitHost:
             unmerged.append(name)
         return fields[0], unmerged
 
+    def merge_bases(self, commit: str) -> list[str]:
+        run = subprocess.run(["git", "merge-base", "--all", "HEAD", commit], cwd=self.top, env=self.env,
+                             capture_output=True, text=True, check=False)
+        # Status 1 with nothing said is histories with no base in common.
+        if run.returncode not in (0, 1) or (run.returncode == 1 and run.stderr.strip()):
+            said = [line for line in run.stderr.splitlines() if line.strip()]
+            raise Refused(f"git merge-base HEAD {commit[:10]} failed (status {run.returncode}): "
+                          f"{said[-1] if said else 'no word from git'}")
+        return run.stdout.split()
+
     @contextlib.contextmanager
     def materialize(self, tree: str) -> Iterator[pathlib.Path]:
         scratch = pathlib.Path(tempfile.mkdtemp(prefix="wz-derived-"))
         try:
             root = scratch / "tree"
-            env = {**self.env, "GIT_INDEX_FILE": str(scratch / "index")}
-            self._git("read-tree", tree, env=env)
-            self._git("checkout-index", "--all", f"--prefix={root}/", env=env)
-            self.missing = []
-            for entry in self._git("ls-tree", "-r", "-z", tree).split("\0"):
-                if not entry:
-                    continue
-                meta, sub_path = entry.split("\t", 1)
-                mode, _kind, oid = meta.split()
-                if mode == "160000":
-                    self._submodule(root, sub_path, oid)
+            self.missing = self._write_tree(tree, root)
             yield root
         finally:
             shutil.rmtree(scratch, ignore_errors=True)
 
-    def _submodule(self, root: pathlib.Path, sub_path: str, oid: str) -> None:
-        """A submodule of the merged tree, as this checkout holds it at the merged commit: a link
+    def _write_tree(self, tree: str, root: pathlib.Path) -> list[str]:
+        """The tree written out at root, each submodule as _submodule gives it; the submodules it
+        could not give."""
+        env = {**self.env, "GIT_INDEX_FILE": str(root.parent / f"index-{root.name}")}
+        self._git("read-tree", tree, env=env)
+        self._git("checkout-index", "--all", f"--prefix={root}/", env=env)
+        missing: list[str] = []
+        for entry in self._git("ls-tree", "-r", "-z", tree).split("\0"):
+            if not entry:
+                continue
+            meta, sub_path = entry.split("\t", 1)
+            mode, _kind, oid = meta.split()
+            if mode == "160000" and not self._submodule(root, sub_path, oid):
+                missing.append(sub_path)
+        return missing
+
+    def _submodule(self, root: pathlib.Path, sub_path: str, oid: str) -> bool:
+        """A submodule of a tree written out, as this checkout holds it at the tree's commit: a link
         to this checkout's copy when it is at that commit, the commit written out of the
-        submodule's own objects when it is not, and nothing (named when cargo fails) otherwise."""
+        submodule's own objects when it is not, and nothing (False, named when cargo fails)
+        otherwise."""
         here = self.top / sub_path
         target = root / sub_path
         if target.is_dir() and not any(target.iterdir()):
             target.rmdir()
         if not (here / ".git").exists():
-            self.missing.append(sub_path)
-            return
+            return False
         env = self._foreign_env()
         try:
             head = self._git("rev-parse", "HEAD", cwd=here, env=env).strip()
             if head == oid:
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.symlink_to(here, target_is_directory=True)
-                return
+                return True
             self._git("cat-file", "-e", f"{oid}^{{commit}}", cwd=here, env=env)
             index = {**env, "GIT_INDEX_FILE": str(root.parent / f"index-{oid}")}
             self._git("read-tree", oid, cwd=here, env=index)
             self._git("checkout-index", "--all", f"--prefix={target}/", cwd=here, env=index)
         except Refused:
-            self.missing.append(sub_path)
+            return False
+        return True
 
-    def resolve(self, root: pathlib.Path, path: str, start: str) -> str:
+    def fetch(self, root: pathlib.Path, path: str, sides: list) -> pathlib.Path | None:
+        """The crates the sides' copies of the lock pin, each copy in its own commit's tree, where
+        its manifests are the ones it locks: `cargo vendor --locked` takes exactly the packages a
+        lock names, each checked against the checksum the lock holds, into one directory beside
+        root. From this machine's download cache first, with no network; from the registries and
+        git remotes when the cache lacks one. Returns the configuration that has cargo take the
+        locks' sources from that directory, or None where no copy pins a crate of any source."""
+        scratch = root.parent
+        workspace = pathlib.PurePosixPath(path).parent.as_posix()
+        pinned = scratch / "pinned"
+        places: list[tuple[str, str]] = [(str(pinned), "<pinned crates>")]
+        manifests: list[pathlib.Path] = []
+        missing: list[str] = []
+        seen: set[str] = set()
+        for number, (side, commit) in enumerate(sides):
+            blob = subprocess.run(["git", "rev-parse", "--verify", "-q", f"{commit}:{path}"], cwd=self.top,
+                                  env=self.env, capture_output=True, text=True, check=False).stdout.strip()
+            # A side with no copy (a lock both sides added) pins nothing; a copy another side holds
+            # too pins what that side's does.
+            if not blob or blob in seen:
+                continue
+            seen.add(blob)
+            tree = scratch / f"side-{number}"
+            missing += [f"{side}: {sub}" for sub in self._write_tree(f"{commit}^{{tree}}", tree)]
+            manifests.append(tree / workspace / "Cargo.toml")
+            places.append((str(tree), f"<{side} tree>"))
+        if not manifests:
+            return None
+        command = ["vendor", "--locked", "--respect-source-config", "--manifest-path", str(manifests[0])]
+        for manifest in manifests[1:]:
+            command += ["--sync", str(manifest)]
+
+        def vendor(*network: str) -> subprocess.CompletedProcess:
+            return subprocess.run(["cargo", *network, *command, str(pinned)], cwd=manifests[0].parent,
+                                  env=self._foreign_env(), capture_output=True, text=True, check=False)
+
+        run = vendor("--offline")
+        if run.returncode != 0:
+            run = vendor()
+        if run.returncode != 0:
+            why = fetch_refusal(run.stderr, workspace, tuple(places), os.path.expanduser("~"))
+            if missing:
+                why += f" (submodules not here at their commits: {', '.join(missing)})"
+            raise Refused(why)
+        if not run.stdout.strip():
+            return None
+        config = scratch / "pinned.toml"
+        config.write_text(run.stdout, encoding="utf-8")
+        return config
+
+    def resolve(self, root: pathlib.Path, path: str, start: str, pinned: pathlib.Path | None) -> str:
         lock = root / path
         workspace = pathlib.PurePosixPath(path).parent.as_posix()
         lock.write_bytes(start.encode("utf-8"))
-        run = subprocess.run(["cargo", "metadata", "--offline", "--format-version", "1",
+        # A download cache of its own, empty: the fetched crates are the only ones cargo sees, so
+        # what this machine downloaded for anything else cannot become part of the merge.
+        home = root.parent / "cargo-home"
+        home.mkdir(exist_ok=True)
+        config = [] if pinned is None else ["--config", str(pinned)]
+        run = subprocess.run(["cargo", "metadata", "--offline", "--format-version", "1", *config,
                               "--manifest-path", str(lock.parent / "Cargo.toml")],
-                             cwd=lock.parent, env=self._foreign_env(), capture_output=True, text=True, check=False)
+                             cwd=lock.parent, env={**self._foreign_env(), "CARGO_HOME": str(home)},
+                             capture_output=True, text=True, check=False)
         if run.returncode != 0:
-            why = cargo_refusal(run.stderr, workspace, str(root), os.path.expanduser("~"))
+            places = ((str(root.parent / "pinned"), "<pinned crates>"), (str(root), "<merged tree>"))
+            why = cargo_refusal(run.stderr, workspace, places, os.path.expanduser("~"))
             if self.missing:
                 why += f" (submodules not here at the merged commit: {', '.join(self.missing)})"
             raise Refused(why)
@@ -628,7 +786,7 @@ class GitHost:
         run = subprocess.run([sys.executable, str(generator), "--write"], cwd=root, env=self._foreign_env(),
                              capture_output=True, text=True, check=False)
         if run.returncode != 0:
-            said = [scrub(line, str(root), os.path.expanduser("~"))
+            said = [scrub(line, ((str(root), "<merged tree>"),), os.path.expanduser("~"))
                     for line in (run.stdout + run.stderr).splitlines() if line.strip()]
             raise Refused(f"the merged tree's {WZ_CONFIG} --write failed (status {run.returncode}): "
                           f"{said[-1] if said else 'no word from it'}")
@@ -824,9 +982,11 @@ class _Host:
     """A host of fixtures for merge_path: what it was asked, and the answers it was given."""
 
     def __init__(self, *, nested: bool = False, theirs: str | None = "c0ffee", unmerged: tuple = (),
+                 bases: tuple = ("ba5e",), fetched: pathlib.Path | Exception | None = pathlib.Path("pinned.toml"),
                  resolved: str | Exception = "", generated: str | Exception = "",
                  formatted: str | Exception | None = None) -> None:
         self._nested, self._theirs, self._unmerged = nested, theirs, list(unmerged)
+        self._bases, self._fetched = list(bases), fetched
         self._resolved, self._generated, self._formatted = resolved, generated, formatted
         self.asked: list[tuple] = []
 
@@ -840,13 +1000,23 @@ class _Host:
         self.asked.append(("merged_tree", commit))
         return "tree-of-" + commit, self._unmerged
 
+    def merge_bases(self, commit: str) -> list[str]:
+        self.asked.append(("merge_bases", commit))
+        return self._bases
+
     @contextlib.contextmanager
     def materialize(self, tree: str) -> Iterator[pathlib.Path]:
         self.asked.append(("materialize", tree))
         yield pathlib.Path("merged")
 
-    def resolve(self, root: pathlib.Path, path: str, start: str) -> str:
-        self.asked.append(("resolve", path, start))
+    def fetch(self, root: pathlib.Path, path: str, sides: list) -> pathlib.Path | None:
+        self.asked.append(("fetch", path, sides))
+        if isinstance(self._fetched, Exception):
+            raise self._fetched
+        return self._fetched
+
+    def resolve(self, root: pathlib.Path, path: str, start: str, pinned: pathlib.Path | None) -> str:
+        self.asked.append(("resolve", path, start, pinned))
         if isinstance(self._resolved, Exception):
             raise self._resolved
         return self._resolved
@@ -904,6 +1074,152 @@ def _rustfmt_case(expect) -> bool:
         # Red if a file of no package is formatted, which the hook does not grade.
         expect("a Rust file of no package is merged as generated",
                host.rustfmt(top, tree, "loose.rs", wide) == wide)
+    return True
+
+
+def _crate(name: str, version: str) -> bytes:
+    """A .crate as a registry serves it: the package gzipped in a tar under `<name>-<version>/`."""
+    held = io.BytesIO()
+    with tarfile.open(fileobj=held, mode="w:gz") as tar:
+        for member, text in (("Cargo.toml", f'[package]\nname = "{name}"\nversion = "{version}"\nedition = "2021"\n'),
+                             ("src/lib.rs", "")):
+            data = text.encode("utf-8")
+            info = tarfile.TarInfo(f"{name}-{version}/{member}")
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+    return held.getvalue()
+
+
+def _cargo_case(expect) -> bool:
+    """The driver's lock against the real cargo and git, with no network: a registry on disk (a git
+    index and its crates under file://) stands in for crates.io, a git repository on disk for a git
+    dependency, and each machine's download cache is a CARGO_HOME of the case's own. The sides'
+    locks are the ones cargo writes for their manifests, in a cache of their author's. False where
+    cargo is not on PATH, so the cases did not run."""
+    if shutil.which("cargo") is None:
+        return False
+    with tempfile.TemporaryDirectory(prefix="wz-derived-cargo-") as held:
+        top = pathlib.Path(held)
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "CARGO"))}
+        env.update({"GIT_AUTHOR_NAME": "wz", "GIT_AUTHOR_EMAIL": "wz@example.invalid",
+                    "GIT_COMMITTER_NAME": "wz", "GIT_COMMITTER_EMAIL": "wz@example.invalid"})
+
+        def run(cwd: pathlib.Path, *args: str, home: pathlib.Path | None = None) -> str:
+            done = subprocess.run(list(args), cwd=cwd, capture_output=True, text=True, check=False,
+                                  env=env if home is None else {**env, "CARGO_HOME": str(home)})
+            if done.returncode != 0:
+                raise AssertionError(f"derived_merge selftest: the fixture's {' '.join(args[:2])} failed: "
+                                     f"{done.stderr.strip()[-600:]}")
+            return done.stdout
+
+        def files(at: pathlib.Path, texts: dict) -> None:
+            for name, text in texts.items():
+                (at / name).parent.mkdir(parents=True, exist_ok=True)
+                (at / name).write_text(text, encoding="utf-8")
+
+        def manifest(name: str, version: str = "0.1.0", deps: str = "") -> str:
+            return f'[package]\nname = "{name}"\nversion = "{version}"\nedition = "2021"\n\n[dependencies]\n{deps}'
+
+        registry = top / "registry"
+        index, dl = registry / "index", registry / "dl"
+        dl.mkdir(parents=True)
+        for name in ("wzfx-a", "wzfx-b", "wzfx-p"):
+            data = _crate(name, "1.0.0")
+            (dl / f"{name}-1.0.0.crate").write_bytes(data)
+            entry = {"name": name, "vers": "1.0.0", "deps": [], "cksum": hashlib.sha256(data).hexdigest(),
+                     "features": {}, "yanked": False}
+            files(index, {f"{name[:2]}/{name[2:4]}/{name}": json.dumps(entry) + "\n"})
+        files(index, {"config.json": json.dumps({"dl": dl.as_uri() + "/{crate}-{version}.crate"}) + "\n"})
+        gitdep = top / "gitdep"
+        files(gitdep, {"Cargo.toml": manifest("wzfx-g"), "src/lib.rs": ""})
+        for at in (index, gitdep):
+            run(at, "git", "init", "-q")
+            run(at, "git", "add", "-A")
+            run(at, "git", "commit", "-q", "-m", "fixture")
+
+        def home(name: str) -> pathlib.Path:
+            at = top / name
+            files(at, {"config.toml": f'[source.crates-io]\nreplace-with = "fixture"\n\n'
+                                      f'[source.fixture]\nregistry = "{index.as_uri()}"\n'})
+            return at
+
+        author = home("author")
+        repo = top / "repo"
+        repo.mkdir()
+        run(repo, "git", "init", "-q")
+        run(repo, "git", "config", "merge.wz-derived.driver",
+            f"{shlex.quote(sys.executable)} {shlex.quote(str(pathlib.Path(__file__).resolve()))} --merge %O %A %B %P")
+
+        def commit(texts: dict, lock: bool = True) -> str:
+            files(repo, texts)
+            if lock:
+                run(repo / "ws", "cargo", "generate-lockfile", home=author)
+            run(repo, "git", "add", "-A")
+            run(repo, "git", "commit", "-q", "-m", "fixture")
+            return run(repo, "git", "rev-parse", "HEAD").strip()
+
+        # The workspace patches a crate of the registry with a copy in the tree, as crates/ does.
+        ws = '[workspace]\nmembers = [{}]\nresolver = "2"\n\n[patch.crates-io]\nwzfx-p = {{ path = "../patched" }}\n'
+        base = commit({".gitattributes": "ws/Cargo.lock merge=wz-derived\n",
+                       "ws/Cargo.toml": ws.format('"app"'),
+                       "ws/app/Cargo.toml": manifest("app", deps='wzfx-p = "1"\n'), "ws/app/src/lib.rs": "",
+                       "patched/Cargo.toml": manifest("wzfx-p", "1.0.0"), "patched/src/lib.rs": "",
+                       "extra/Cargo.toml": manifest("extra"), "extra/src/lib.rs": ""})
+        theirs = commit({"ws/Cargo.toml": ws.format('"app", "tool"'),
+                         "ws/tool/Cargo.toml": manifest("tool", deps='wzfx-b = "1"\n'), "ws/tool/src/lib.rs": ""})
+        run(repo, "git", "checkout", "-q", base)
+        unpinned = commit({"ws/Cargo.toml": ws.format('"app", "tool"'),
+                           "ws/tool/Cargo.toml": manifest("tool", deps='extra = { path = "../../extra" }\n'),
+                           "ws/tool/src/lib.rs": ""})
+        run(repo, "git", "checkout", "-q", base)
+        stale = commit({"ws/Cargo.toml": ws.format('"app", "tool"'),
+                        "ws/tool/Cargo.toml": manifest("tool", deps='wzfx-b = "1"\n'), "ws/tool/src/lib.rs": ""},
+                       lock=False)
+        run(repo, "git", "checkout", "-q", base)
+        # Ours pins a registry crate and a git one the other side never had; its edit of extra/,
+        # which its workspace does not reach, asks for a crate its lock therefore does not pin.
+        commit({"ws/app/Cargo.toml": manifest("app", deps=f'wzfx-p = "1"\nwzfx-a = "1"\n'
+                                                           f'wzfx-g = {{ git = "{gitdep.as_uri()}" }}\n'),
+                "extra/Cargo.toml": manifest("extra", deps='wzfx-b = "1"\n')})
+
+        def merge(other: str, cache: pathlib.Path) -> tuple[Outcome, str]:
+            host = GitHost.__new__(GitHost)
+            host.env = {**env, "CARGO_HOME": str(cache), f"GITHEAD_{other}": "theirs"}
+            host.top, host.marker_size, host.missing = repo, MARKER_SIZE, []
+            texts = [run(repo, "git", "show", f"{rev}:ws/Cargo.lock") for rev in (base, "HEAD", other)]
+            return merge_path("ws/Cargo.lock", *texts, host), merge_lock_texts(*texts)
+
+        cold = home("machine")
+        out, stage1 = merge(theirs, cold)
+        # Red if the crates the sides' locks pin are not fetched before the offline resolution:
+        # this machine has downloaded none of them, as a machine that never built ours' tree.
+        expect("a lock whose pinned crates the machine has not downloaded resolves once they are fetched",
+               out == Outcome(stage1) and 'name = "wzfx-g"' in stage1 and 'name = "wzfx-b"' in stage1, out)
+        aside = top / "aside"
+        aside.mkdir()
+        for at in (registry, gitdep):
+            at.rename(aside / at.name)
+        out, _ = merge(theirs, cold)
+        # Red if a fetch the cache already holds reaches for the registry.
+        expect("crates the cache holds are fetched with the registry and the git remote gone",
+               out == Outcome(stage1), out)
+        for at in (registry, gitdep):
+            (aside / at.name).rename(at)
+        out, _ = merge(unpinned, cold)
+        # Red if the resolution takes a crate from the machine's cache that no lock of the merge
+        # pins: the cache holds wzfx-b, fetched for their side above.
+        expect("a crate no lock of the merge pins is refused though the machine holds it",
+               (out.refused or "").startswith("offline resolution needs wzfx-b"), out)
+        (dl / "wzfx-a-1.0.0.crate").rename(aside / "wzfx-a-1.0.0.crate")
+        out, _ = merge(theirs, home("machine-2"))
+        # Red if a fetch the registry fails is taken for a resolution that needs the crate.
+        expect("a pinned crate the registry does not serve is a fetch that failed, named",
+               (out.refused or "").startswith("fetch failed: wzfx-a v1.0.0"), out)
+        (aside / "wzfx-a-1.0.0.crate").rename(dl / "wzfx-a-1.0.0.crate")
+        out, _ = merge(stale, home("machine-3"))
+        # Red if a side whose lock its own manifests move is fetched by what cargo would choose now.
+        expect("a side's lock its own manifests do not hold is refused, named",
+               (out.refused or "").startswith("fetch failed: the theirs copy of ws/Cargo.lock"), out)
     return True
 
 
@@ -1060,10 +1376,30 @@ def selftest() -> int:
     stage1 = merge_lock_texts(b_text, o_text, t_text)
     host = _Host(resolved="cargo's lock")
     out = merge_path("crates/Cargo.lock", b_text, o_text, t_text, host)
-    # Red if cargo does not start from stage 1's lock, or its lock is not the merge.
-    expect("a lock is what cargo resolves from stage 1's", out == Outcome("cargo's lock") and host.asked == [
-        ("merged_tree", "c0ffee"), ("materialize", "tree-of-c0ffee"), ("resolve", "crates/Cargo.lock", stage1)],
-        (out, host.asked))
+    # Red if cargo does not start from stage 1's lock, or its lock is not the merge, or it resolves
+    # before the crates are fetched by every copy of the lock the merge's commits hold, or from
+    # other crates than those.
+    sides = [("ours", "HEAD"), ("theirs", "c0ffee"), ("ancestor", "ba5e")]
+    expect("a lock is what cargo resolves from stage 1's, from the crates the copies pin", out == Outcome("cargo's lock")
+           and host.asked == [("merged_tree", "c0ffee"), ("materialize", "tree-of-c0ffee"), ("merge_bases", "c0ffee"),
+                              ("fetch", "crates/Cargo.lock", sides),
+                              ("resolve", "crates/Cargo.lock", stage1, pathlib.Path("pinned.toml"))],
+           (out, host.asked))
+    host = _Host(bases=("ba5e", "ba5e2"))
+    merge_path("crates/Cargo.lock", b_text, o_text, t_text, host)
+    # Red if a merge of two bases (a criss-cross history) fetches by one of them only.
+    expect("each merge base's copy is fetched by", ("fetch", "crates/Cargo.lock", [
+        ("ours", "HEAD"), ("theirs", "c0ffee"), ("ancestor", "ba5e"), ("ancestor", "ba5e2")]) in host.asked, host.asked)
+    host = _Host(fetched=None)
+    merge_path("crates/Cargo.lock", b_text, o_text, t_text, host)
+    expect("copies that pin no crate resolve with no configuration of fetched crates",
+           host.asked[-1] == ("resolve", "crates/Cargo.lock", stage1, None), host.asked)
+    failed = Refused("fetch failed: serde v1.0.0 (cargo vendor --locked of the merge's copies of crates/Cargo.lock): x")
+    host = _Host(fetched=failed)
+    out = merge_path("crates/Cargo.lock", b_text, o_text, t_text, host)
+    # Red if a fetch that failed is resolved past, or reported as a resolution that needs a crate.
+    expect("a fetch that failed refuses the path as that, before any resolution",
+           out == Outcome(None, refused=str(failed)) and all(a[0] != "resolve" for a in host.asked), (out, host.asked))
     out = merge_path("crates/Cargo.lock", b_text, o_text, t_text, _Host(nested=True))
     expect("the nested merge keeps our copy", out == Outcome(o_text), out)
     host = _Host(theirs=None)
@@ -1083,9 +1419,10 @@ def selftest() -> int:
            (out.refused or ""), out)
     host = _Host(generated="the merged declaration's file")
     out = merge_path("deploy/Kconfig.limits", "b", "o", "t", host)
-    # Red if a generated file is merged as text when its merged tree is known.
+    # Red if a generated file is merged as text when its merged tree is known, or fetches crates.
     expect("a generated file is what the merged tree generates", out == Outcome("the merged declaration's file")
-           and host.asked[-1] == ("generate", "deploy/Kconfig.limits"), (out, host.asked))
+           and host.asked[-1] == ("generate", "deploy/Kconfig.limits")
+           and all(a[0] not in ("merge_bases", "fetch") for a in host.asked), (out, host.asked))
     out = merge_path("deploy/Kconfig.limits", "b", "o", "t", _Host(theirs=None))
     expect("with no commit merged a generated file is git's text merge", out.text is None and out.refused is None
            and "no one commit" in (out.note or ""), out)
@@ -1112,24 +1449,54 @@ def selftest() -> int:
                "required by package `a v0.1.0 (/scratch/wz-derived-1/tree/a)`\n"
                "note: offline mode (via `--offline`) can sometimes cause surprising resolution failures\n"
                "help: if this error is too confusing you may wish to retry without `--offline`\n")
-    said = cargo_refusal(missing, "deploy/a", "/scratch/wz-derived-1/tree", "/home/someone")
+    said = cargo_refusal(missing, "deploy/a", (("/scratch/wz-derived-1/tree", "<merged tree>"),), "/home/someone")
     # Red if the crate is not named, or a machine's path reaches the sentence.
-    expect("a package the index lacks is named", said.startswith("offline resolution needs zzz (cargo metadata "
-           "--offline in deploy/a): error: no matching package") and "/scratch" not in said
+    expect("a package the index lacks is named", said.startswith("offline resolution needs zzz, which no lock of "
+           "the merge pins (cargo metadata --offline in deploy/a): error: no matching package") and "/scratch" not in said
            and "<merged tree>/a" in said and "note:" not in said, said)
     undownloaded = ("     Locking 1 package to highest compatible version\n      Adding serde v1.0.0 (available: v1.0.229)\n"
                     "error: failed to download `serde v1.0.0`\n\nCaused by:\n"
                     "  attempting to make an HTTP request, but --offline was specified\n")
-    said = cargo_refusal(undownloaded, "crates", "/scratch/t", "/home/someone")
-    expect("a crate not downloaded is named", said == "offline resolution needs serde v1.0.0 (cargo metadata --offline "
-           "in crates): error: failed to download `serde v1.0.0` | Caused by: | attempting to make an HTTP "
-           "request, but --offline was specified", said)
+    said = cargo_refusal(undownloaded, "crates", (("/scratch/t", "<merged tree>"),), "/home/someone")
+    expect("a crate not downloaded is named", said == "offline resolution needs serde v1.0.0, which no lock of the "
+           "merge pins (cargo metadata --offline in crates): error: failed to download `serde v1.0.0` | Caused by: | "
+           "attempting to make an HTTP request, but --offline was specified", said)
+    vendored = ("error: failed to select a version for the requirement `zzz = \"^1.1\"`\n"
+                "candidate versions found which didn't match: 1.0.0\n"
+                "location searched: directory source `/scratch/p` (which is replacing registry `crates-io`)\n")
+    said = cargo_refusal(vendored, "crates", (("/scratch/p", "<pinned crates>"), ("/scratch/t", "<merged tree>")))
+    # Red if a version the fetched crates do not hold is not named, or the scratch path shows.
+    expect("a version no lock pins is named", said.startswith('offline resolution needs zzz = "^1.1", which no lock')
+           and "directory source `<pinned crates>`" in said, said)
+    # cargo's words, as the fetch gives them.
+    places = (("/scratch/p", "<pinned crates>"), ("/scratch/side-0", "<ours tree>"), ("/scratch/side-1", "<theirs tree>"))
+    said = fetch_refusal("error: failed to sync\n\nCaused by:\n  failed to download packages\n\nCaused by:\n"
+                         "  failed to download from `https://static.crates.io/crates/flate2/1.1.2/download`\n\n"
+                         "Caused by:\n  [6] Couldn't resolve host name\n", "crates", places)
+    # Red if a download the registry did not give is not named, or is told as a resolution.
+    expect("a crate the registry did not give is a fetch that failed, named", said.startswith(
+        "fetch failed: flate2 v1.1.2 (cargo vendor --locked of the merge's copies of crates/Cargo.lock): "
+        "error: failed to sync") and "offline resolution" not in said, said)
+    said = fetch_refusal("error: failed to download from `file:///r/dl/wzfx-a-1.0.0.crate`\n", "ws", places)
+    expect("a crate a template URL names is named", said.startswith("fetch failed: wzfx-a v1.0.0 ("), said)
+    said = fetch_refusal("error: failed to sync\n\nCaused by:\n  the lock file /scratch/side-1/ws/Cargo.lock needs to "
+                         "be updated but --locked was passed to prevent this\n", "ws", places)
+    # Red if a side's stale lock is fetched past, or not told apart from a download that failed.
+    expect("a side's lock its manifests move is named by its side", said.startswith(
+        "fetch failed: the theirs copy of ws/Cargo.lock is not the lock of its own manifests")
+        and "<theirs tree>/ws/Cargo.lock" in said, said)
+    said = fetch_refusal("error: failed to sync\n\nCaused by:\n  cannot update the lock file /scratch/side-0/ws/Cargo.lock "
+                         "because --locked was passed to prevent this\n  help: to generate the lock file\n", "ws", places)
+    expect("a side's stale lock in cargo's newer words is named by its side", said.startswith(
+        "fetch failed: the ours copy of ws/Cargo.lock is not the lock") and "help:" not in said, said)
+    said = fetch_refusal("error: failed to sync\n\nCaused by:\n  something else\n", "ws", places)
+    expect("a fetch that failed naming no crate says so", said.startswith("fetch failed (cargo vendor"), said)
     chain = "error: failed to load manifest for workspace member\n" + "Caused by:\n  load x\n" * 40 + "Caused by:\n  the deepest cause\n"
     said = cargo_refusal(chain, "crates")
     # Red if a long chain loses its last line, the deepest cause.
     expect("a long chain keeps its first and last lines", said.endswith("the deepest cause") and len(said) < 700
            and "error: failed to load manifest for workspace member | ... | " in said, said)
-    said = cargo_refusal("error: failed to parse manifest at `/home/someone/x/Cargo.toml`\n", "crates", "", "/home/someone")
+    said = cargo_refusal("error: failed to parse manifest at `/home/someone/x/Cargo.toml`\n", "crates", (), "/home/someone")
     expect("another failure is no offline need", said.startswith("cargo metadata --offline in crates did not resolve")
            and "~/x/Cargo.toml" in said, said)
 
@@ -1174,6 +1541,8 @@ def selftest() -> int:
                    status == 1 and got == [size], (status, got))
     if not _rustfmt_case(expect):
         print("derived_merge selftest: rustfmt is not on PATH: the cases of the real rustfmt did not run")
+    if not _cargo_case(expect):
+        print("derived_merge selftest: cargo is not on PATH: the cases of the real cargo did not run")
     print("derived_merge selftest: replay: " + ", ".join(f"{replayed.counts[v]} {v}" for v in VERDICTS))
     print(f"derived_merge selftest: {cases} cases pass")
     return 0

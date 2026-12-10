@@ -273,7 +273,9 @@ fn wire_complete_seen_by_pico(config_complete: bool) -> bool {
 /// false` -> pico decodes `false` (the ext is omitted on the zenoh-faithful
 /// default). Binds to the config->wire threading: the false case is what fails
 /// if the storage stops handing `config.complete` to its queryable.
-// wz-proves: storage-mgr-complete-flag wz->pico
+// The storage here is the cooperative host's, which compiles without `storage-mgr-complete-flag`
+// (that atom gates the tokio engine's storage), so the bit it shows is credited to no atom.
+// wz-proves: none -- the coop storage is not the code the complete-flag atom gates
 #[test]
 fn wz_storage_complete_flag_is_decoded_by_pico_both_ways() {
     assert!(

@@ -3,7 +3,7 @@
  * SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
  *
  * The code a traced run of the perf matrix executed, laid out together ahead of the rest of the
- * library's text (`crates/.cargo/capi-run-text.toml`, docs/win-budget/rss.md section 5.4,
+ * library's text (`crates/.cargo/capi-run-text.toml`, docs/size/win-budget/rss.md section 5.4,
  * docs/design/rss-parity.md section 6). A read fault on the text maps every page of the 64 KiB
  * window around it that the page cache holds, so a run whose functions are spread over the text
  * holds it resident whole however few bytes it runs; with them together, the windows of the rest

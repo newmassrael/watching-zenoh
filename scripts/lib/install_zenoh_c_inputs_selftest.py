@@ -40,6 +40,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 INSTALLER = ROOT / "scripts/install-zenoh-c.sh"
 PIN = ROOT / "scripts/zenoh-c-oracle.pin"
+# What the installer sources from the checkout it lives in, copied beside it in a sandbox checkout.
+SOURCED = ("scripts/lib/artifact-root.sh",)
 
 FAILURES: list[str] = []
 
@@ -102,6 +104,10 @@ class Sandbox:
             self.script = scripts / INSTALLER.name
             self.script.write_bytes(INSTALLER.read_bytes())
             (scripts / PIN.name).write_text(pin, encoding="utf-8")
+            for rel in SOURCED:
+                copy = root / "repo" / rel
+                copy.parent.mkdir(parents=True, exist_ok=True)
+                copy.write_bytes((ROOT / rel).read_bytes())
 
     def _stub(self, name: str, body: str) -> None:
         path = self.stubs / name

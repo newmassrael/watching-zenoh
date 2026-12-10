@@ -176,12 +176,12 @@ holds a set and its rows for every place of the face table.
   construction and is reported, not gated).
 - **Gate.** Over `HostPages`: the region's resident bytes after the open are at most the lent
   form's plus one page, and after `k` faces at most the lent form's after `k` plus one page; the
-  perf matrix's VmHWM cells (`docs/win-budget/rss.md` section 1) do not rise. If the gate fails,
+  perf matrix's VmHWM cells (`docs/size/win-budget/rss.md` section 1) do not rise. If the gate fails,
   the sets' rows stay in arena spans after the head (the lent spans) while the sets' headers move
   to the head, and the measurement is read again.
 - **Where.** A host probe of `wz-capi-pico` beside `perf_probe.c`'s `print_usage`, or a `std`
   test that reads its own smaps; run by the main session on the integration branch (this lane
-  runs nothing). The figures go in `docs/win-budget/rss.md`.
+  runs nothing). The figures go in `docs/size/win-budget/rss.md`.
 
 ### 5.1 The measurement, read, and the fallback taken
 

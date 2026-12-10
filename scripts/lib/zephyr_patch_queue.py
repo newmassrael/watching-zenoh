@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
-"""R5024 (no register item) -- the patches carried over the pinned Zephyr tree, and the tree they make.
+"""R<landing> (no register item) -- the patches carried over the pinned Zephyr tree, and the tree they make.
 
 The Zephyr tree the lanes build with is a commit of Zephyr's own repository, the pin `ZEPHYR_REF` of
 .github/workflows/ci.yml, provisioned once per host (scripts/provision-zephyr.sh) and shared by every

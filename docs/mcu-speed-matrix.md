@@ -151,7 +151,7 @@ share unknown, never a count read at the moment the run stopped it.
 The RAM a library needs is held, not its heap. Where a reservation lies, the kernel's heap or the image's
 own static storage, is the build's choice, and a heap-free open moves every reservation from the one to the
 other: held, the heap would read that move as a gain of every byte it moved while the RAM stays the same
-(docs/design/mcu-heap-over-pico.md 3.3). So a cell's `ram_bytes` adds the image's static RAM, read from
+(docs/size/steps/mcu-heap-over-pico.md 3.3). So a cell's `ram_bytes` adds the image's static RAM, read from
 its ELF at the run (the record's `static_ram_bytes`); `noinit` stays out, since it holds the kernel
 heap's pool, the threads' stacks and the network's buffers, configured alike in both arms, whose use the
 heap and stack figures read. One image runs every cell, so the RAM it needs is its worst cell's: the row

@@ -253,13 +253,10 @@ fn wipe(bytes: &mut [u8]) {
 fn static_c_str(text: &'static str) -> *const c_char {
     use std::collections::BTreeMap;
     use std::ffi::CString;
-    use std::sync::{Mutex, OnceLock};
+    use wz_host_sync::{Mutex, OnceLock};
 
     static TEXTS: OnceLock<Mutex<BTreeMap<&'static str, &'static CStr>>> = OnceLock::new();
-    let mut texts = TEXTS
-        .get_or_init(Default::default)
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut texts = TEXTS.get_or_init(Default::default).lock();
     texts
         .entry(text)
         .or_insert_with(|| {
@@ -351,9 +348,8 @@ mod tests {
         assert!(!again.made, "both files there: nothing is made");
         assert_eq!(zid(&again), first_zid);
 
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let printed = Command::new("python3")
-            .arg(root.join("scripts/lib/wz_node.py"))
+            .arg(wz_codegen_build::data("scripts/lib/wz_node.py"))
             .arg("--zid-of")
             .arg(dir.0.join("cert.pem"))
             .output()

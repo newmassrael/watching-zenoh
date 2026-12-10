@@ -1138,7 +1138,7 @@ pub struct SessionState {
     /// (upstream's `Runtime::get_shm_provider`), and zenoh-pico has no shared
     /// memory at all. Set once, by the shim, right after the open; see
     /// [`Self::set_abi_extension`].
-    abi_extension: std::sync::OnceLock<Box<dyn std::any::Any + Send + Sync>>,
+    abi_extension: wz_platform::os::OnceLock<Box<dyn std::any::Any + Send + Sync>>,
     /// Whether the session's drive is being run: pico's background executor. See
     /// [`ReadGate`].
     read_gate: Arc<ReadGate>,
@@ -1175,9 +1175,7 @@ impl SessionState {
     /// returns the value it was handed, so a shim cannot silently replace
     /// state a live handle already reads.
     pub fn set_abi_extension<E: std::any::Any + Send + Sync>(&self, ext: E) -> Result<(), E> {
-        self.abi_extension
-            .set(Box::new(ext))
-            .map_err(|boxed| *boxed.downcast::<E>().expect("the value just boxed"))
+        self.abi_extension.set_with(ext, |ext| Box::new(ext))
     }
 
     /// This ABI's per-session state, if the shim attached one of type `E`.
@@ -2092,7 +2090,7 @@ async fn drive_client(
 struct PumpWake {
     link: wz_runtime_tokio::face_pump::LinkWaker,
     /// The face's thread, set by the thread as it starts.
-    thread: std::sync::OnceLock<std::thread::Thread>,
+    thread: wz_platform::os::OnceLock<std::thread::Thread>,
 }
 
 #[cfg(unix)]
@@ -2197,7 +2195,7 @@ async fn pump_face(
     };
     let wake = Arc::new(PumpWake {
         link: link.waker(),
-        thread: std::sync::OnceLock::new(),
+        thread: wz_platform::os::OnceLock::new(),
     });
     let ring = Waker::from(Arc::clone(&wake));
     let stop = Arc::new(AtomicBool::new(false));
@@ -5312,7 +5310,7 @@ pub fn open_blocking(
                 shutdown,
                 stop,
                 driver: StdMutex::new(Some(handle)),
-                abi_extension: std::sync::OnceLock::new(),
+                abi_extension: wz_platform::os::OnceLock::new(),
                 read_gate,
                 session_defaults,
                 #[cfg(feature = "time-base")]

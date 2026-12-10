@@ -59,7 +59,7 @@ pub const SAMPLE_HEAD_BYTES: usize = SAMPLE_HEAD + KEPT_HEAD_BYTES + SHARED_BYTE
 /// where a chunk of the header and one byte would chain every sample past eight bytes into two.
 const FIRST_STREAM_BYTES: usize = 16;
 
-/// The bytes of each chunk: a sample's header and [`FIRST_STREAM_BYTES`] of its stream, on a
+/// The bytes of each chunk: a sample's header and `FIRST_STREAM_BYTES` of its stream, on a
 /// chunk's alignment, so a short sample lies in one chunk and every longer one in a chain, wasting
 /// less than a chunk.
 pub const CHUNK_BYTES: usize = (SAMPLE_HEAD_BYTES + FIRST_STREAM_BYTES).next_multiple_of(ALIGN);

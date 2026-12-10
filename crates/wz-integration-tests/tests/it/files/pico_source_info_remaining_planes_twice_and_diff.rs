@@ -66,7 +66,7 @@
 //! The `zid` is per-session and cannot match ACROSS arms, so as in the put
 //! adjudicator only the round-trip boolean is printed, never the bytes.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 use wz_integration_tests::bounded::BoundedOutput as _;
@@ -515,21 +515,6 @@ fn run_both_arms() -> (String, String) {
     (wz_stdout, ref_stdout)
 }
 
-/// The oracle, or `None` with a LOUD note naming what to do about it.
-fn oracle_or_note() -> Option<PathBuf> {
-    let lib = zenoh_pico_library_dir().join("libzenohpico.so");
-    if lib.is_file() {
-        return Some(lib);
-    }
-    eprintln!(
-        "skip: the zenoh-pico ORACLE is absent. This leg needs the CMake-built \
-         libzenohpico.so and its generated config.h — run \
-         scripts/build-zenoh-pico-cli.sh. Hosted CI provisions it before the \
-         sweep that runs this, so a skip here is a LOCAL gap, not a passing run."
-    );
-    None
-}
-
 /// Every line this probe MUST print, on EITHER arm, for the diff below to be
 /// measuring anything.
 ///
@@ -620,9 +605,7 @@ fn assert_anchored(arm: &str, stdout: &str) {
 #[ignore = "links the CMake-built libzenohpico.so oracle; run by run-ci Layer E, \
             whose ignored-test sweep carries no --skip token this file matches"]
 fn the_remaining_source_info_planes_are_identical_on_wz_and_libzenohpico() {
-    if oracle_or_note().is_none() {
-        return;
-    }
+    zenoh_pico_shared_library();
     let (wz_stdout, ref_stdout) = run_both_arms();
 
     // ANCHORS FIRST, on BOTH arms, and note that the reference arm gets the same

@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 #
-# R4988 (no register item) -- bash-floor.sh: the oldest bash a script's own text reads,
+# R<landing> (no register item) -- bash-floor.sh: the oldest bash a script's own text reads,
 # named by the script and held.
 #
 #   source scripts/lib/bash-floor.sh <major> <minor> || exit 2

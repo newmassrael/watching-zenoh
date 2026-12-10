@@ -12,9 +12,12 @@
 //!
 //! The C library's allocator is stood in front of by this executable's own `malloc` and its kin,
 //! which is why the file is an executable of its own, and why it is one of a host whose C library is
-//! glibc, whose allocator names the entries it stands in front of (`__libc_malloc`).
+//! glibc, whose allocator names the entries it stands in front of (`__libc_malloc`). A build of a
+//! sanitizer (`wz_sanitized`, `build.rs`) has none: its runtime stands in front of the same
+//! entries, and the loader enters this `malloc` while that runtime starts, before the shadow
+//! memory the instrumented count reads is mapped.
 
-#![cfg(all(target_os = "linux", target_env = "gnu"))]
+#![cfg(all(target_os = "linux", target_env = "gnu", not(wz_sanitized)))]
 
 use std::backtrace::Backtrace;
 use std::cell::Cell;

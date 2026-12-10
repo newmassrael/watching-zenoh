@@ -37,14 +37,12 @@
 //!
 //! ## The oracle is machine-local
 //!
-//! zenoh-c's headers, its library and its example clone are not in this repo.
-//! Absence is reported LOUDLY and the leg returns, because a silent skip is a
-//! green test that proved nothing; the LANE decides whether that is acceptable
-//! (`WZ_C1CC_REQUIRE` turns it into a hard failure on the job that provisions the
-//! oracle). Override the locations with `WZ_ZENOH_C_PREFIX` /
-//! `WZ_ZENOH_C_EXAMPLES`.
+//! zenoh-c's headers, its library and its examples are the `zenoh-c` test fixture,
+//! which the leg makes present itself; one that cannot be made fails the leg, because
+//! a skip is a green test that proved nothing. Override the locations with
+//! `WZ_ZENOH_C_PREFIX` / `WZ_ZENOH_C_EXAMPLES`.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
@@ -54,24 +52,6 @@ use wz_integration_tests::common::{
     wait_for_substring, wz_ap_demo_binary, wz_capi_c_cdylib, wz_capi_c_staticlib, zenoh_c_oracle,
     ChildGuard, PortReservation,
 };
-
-/// The oracle, or `None` with a LOUD note naming what to do about it.
-fn oracle_or_note() -> Option<(PathBuf, PathBuf, PathBuf)> {
-    match zenoh_c_oracle() {
-        Some(o) => Some(o),
-        None => {
-            eprintln!(
-                "skip: the zenoh-c ORACLE is absent. This leg needs zenoh-c's headers \
-                 and libzenohc.so (default prefix ~/.local, override WZ_ZENOH_C_PREFIX) \
-                 AND a clone of its examples (default ~/zenoh-c-ref/examples, override \
-                 WZ_ZENOH_C_EXAMPLES: `git clone --depth 1 --branch 1.5.0 \
-                 https://github.com/eclipse-zenoh/zenoh-c ~/zenoh-c-ref`). Layer C1cc \
-                 with WZ_C1CC_REQUIRE=1 fails instead of skipping."
-            );
-            None
-        }
-    }
-}
 
 /// One arm: spawn a fresh wz subscriber, run `program` at it, and return what the
 /// subscriber logged.
@@ -192,9 +172,7 @@ fn fired(log: &str) -> Option<(String, usize)> {
 #[ignore = "compiles an upstream zenoh-c example with cc and needs the machine-local \
             zenoh-c oracle; run-ci Layer C1cc drives it"]
 fn upstream_z_put_links_against_wz_capi_c_and_a_real_wz_subscriber_receives_it() {
-    let Some((include, libdir_ref, examples)) = oracle_or_note() else {
-        return;
-    };
+    let (include, libdir_ref, examples) = zenoh_c_oracle();
     let dir = tempfile::tempdir().expect("tempdir for the compiled arms");
     let wz_lib = wz_capi_c_cdylib();
     let libdir_wz = wz_lib.parent().expect("cdylib has a parent").to_path_buf();
@@ -267,9 +245,7 @@ fn upstream_z_put_links_against_wz_capi_c_and_a_real_wz_subscriber_receives_it()
 #[ignore = "compiles an upstream zenoh-c example with cc and needs the machine-local \
             zenoh-c oracle; run-ci Layer C1cc drives it"]
 fn upstream_z_put_linked_statically_against_wz_capi_c_reaches_a_real_wz_subscriber() {
-    let Some((include, _libdir_ref, examples)) = oracle_or_note() else {
-        return;
-    };
+    let (include, _libdir_ref, examples) = zenoh_c_oracle();
     let dir = tempfile::tempdir().expect("tempdir for the compiled program");
     let static_lib = wz_capi_c_staticlib();
     let program =
@@ -355,9 +331,7 @@ fn upstream_z_put_linked_statically_against_wz_capi_c_reaches_a_real_wz_subscrib
 #[ignore = "compiles a C probe against the machine-local zenoh-c headers; run-ci \
             Layer C1cc drives it"]
 fn the_wz_capi_c_type_footprints_equal_upstreams_on_this_installation() {
-    let Some((include, _libdir_ref, _examples)) = oracle_or_note() else {
-        return;
-    };
+    let (include, _libdir_ref, _examples) = zenoh_c_oracle();
     // WHICH zenoh-c build this is, read BEFORE the probe list is built rather
     // than after it. R311y543: the `ze_advanced_*` plane is
     // `#if defined(Z_FEATURE_UNSTABLE_API)` in upstream's header, so on a
@@ -829,9 +803,7 @@ fn the_wz_capi_c_type_footprints_equal_upstreams_on_this_installation() {
             it against BOTH wz's cdylib and the real libzenohc.so; run-ci Layer \
             C1cc drives it"]
 fn upstream_option_defaults_on_wz_capi_c_match_real_libzenohc() {
-    let Some((include, libdir_ref, _examples)) = oracle_or_note() else {
-        return;
-    };
+    let (include, libdir_ref, _examples) = zenoh_c_oracle();
     let dir = tempfile::tempdir().expect("tempdir for the compiled probes");
     let src_dir = dir.path().join("src");
     std::fs::create_dir_all(&src_dir).expect("probe source dir");

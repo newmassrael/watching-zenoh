@@ -21,8 +21,8 @@
 //! the gate `log_facade_gate` (`scripts/wz-verify.sh`) refuses a call of the facade past them.
 //!
 //! A library that hands the records to its program installs the one sink of the process here
-//! ([`install`]), a [`Logger`] over its own [`Sink`], and sets the level below which a record is
-//! refused before its message is formatted ([`set_level`]); it names no logging crate of its own.
+//! (`install`), a `Logger` over its own `Sink`, and sets the level below which a record is
+//! refused before its message is formatted (`set_level`); it names no logging crate of its own.
 //! What the sink holds is handed on at the points a thread holds nothing of the library
 //! ([`flush`]), which the engines call at the end of their passes; without the `log` feature that
 //! call is nothing.
@@ -195,7 +195,7 @@ macro_rules! __diag_log {
     };
 }
 
-/// Hand on what the process's sink holds ([`Sink::flush`]): called by an engine where its thread
+/// Hand on what the process's sink holds (`Sink::flush`): called by an engine where its thread
 /// holds nothing of the library. Nothing without the `log` feature, or before a sink is installed.
 #[inline]
 pub fn flush() {

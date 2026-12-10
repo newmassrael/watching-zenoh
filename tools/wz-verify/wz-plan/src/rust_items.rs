@@ -55,6 +55,11 @@ pub struct RustScan {
     pub kept_strings: Vec<String>,
     /// every string literal
     pub strings: Vec<String>,
+    /// the tree path of each `data("..")` and `data_dir("..")` call, which names a file the test
+    /// reads at run time from the tree's root (`wz_codegen_build::data`)
+    pub data: Vec<String>,
+    /// those outside the test-only items
+    pub kept_data: Vec<String>,
 }
 
 /// After the opening quote at `pos`: the end of the string (after its closing quote), or none
@@ -114,7 +119,16 @@ fn char_end(text: &str, q: usize) -> Option<usize> {
 
 /// The words a test-only `cfg`, a `#[path]` and a `mod` declaration are made of; every other
 /// identifier is read only where it names a macro.
-const KEEP: [&str; 6] = ["cfg", "test", "all", "pub", "path", "macro_rules"];
+const KEEP: [&str; 8] = [
+    "cfg",
+    "test",
+    "all",
+    "pub",
+    "path",
+    "macro_rules",
+    "data",
+    "data_dir",
+];
 
 fn ident_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_'
@@ -428,6 +442,18 @@ fn scan_parts(text: &str) -> (Option<String>, RustScan) {
             && toks.get(k + 2).is_some_and(|w| w.is(Kind::Punct, ";"))
         {
             scan.mods.push(toks[k + 1].value.to_string());
+        }
+        if t.kind == Kind::Ident
+            && matches!(t.value, "data" | "data_dir")
+            && toks.get(k + 1).is_some_and(|w| w.is(Kind::Punct, "("))
+            && toks.get(k + 2).is_some_and(|w| w.kind == Kind::Str)
+            && toks.get(k + 3).is_some_and(|w| w.is(Kind::Punct, ")"))
+            && !text[..t.start].trim_end().ends_with('.')
+        {
+            scan.data.push(toks[k + 2].value.to_string());
+            if !gone[k] {
+                scan.kept_data.push(toks[k + 2].value.to_string());
+            }
         }
     }
     if spans.is_empty() {

@@ -3080,7 +3080,7 @@ def reach_partition(reasons: dict[str, str]) -> dict[str, list[str]]:
     looking for test references. `audit-catalog-status.sh` already trusts it
     for COMPLETE; this asks it the question nobody asked of PARTIAL.
     """
-    graph = atom_test_graph.graph()
+    graph = atom_test_graph.graph(atom_test_graph.catalog(str(ROOT / STORE)))
     out: dict[str, list[str]] = {"reached": [], "unreached": [], "no_symbol": []}
     for atom in sorted(reasons):
         owned, referenced = graph.get(atom, (set(), set()))

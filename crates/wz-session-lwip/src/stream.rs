@@ -395,6 +395,7 @@ mod tests {
         tcp_listen_with_backlog, tcp_new, tcp_output, tcp_pcb, tcp_recv, tcp_recved, tcp_write,
     };
     use wz_link_lwip::lwip_test_link;
+    use wz_runtime_coop::erased_socket::OneStream;
     use wz_runtime_coop::session_drive::LinkProto;
 
     use super::*;
@@ -654,7 +655,7 @@ mod tests {
         let stream = dial(link)
             .dial(SocketAddr::from(([127, 0, 0, 1], 47_303)))
             .expect("dial");
-        let driver: LinkBody<LwipTcpStream<&'static LwipLink, RX>> =
+        let driver: LinkBody<OneStream<LwipTcpStream<&'static LwipLink, RX>>> =
             StreamFlow::with_buffers(stream, 2_048, TxRegion::heap(2, 2_048)).into();
 
         let batch = [7u8; 300];
@@ -720,7 +721,7 @@ mod tests {
         let _accepted = accepted.expect("the connection that arrived");
 
         // Slots for the frame owed, the one that waits behind it and the one that waits a lease.
-        let client: LinkBody<LwipTcpStream<&'static LwipLink, RX>> =
+        let client: LinkBody<OneStream<LwipTcpStream<&'static LwipLink, RX>>> =
             StreamFlow::with_buffers(dialled, 2_048, TxRegion::heap(4, 2_048)).into();
         client.set_lease(u64::from(LEASE_MS));
         let batch = [5u8; 1_000];
@@ -788,9 +789,9 @@ mod tests {
         );
 
         type Stream = LwipTcpStream<&'static LwipLink, RX>;
-        let client: LinkBody<Stream> =
+        let client: LinkBody<OneStream<Stream>> =
             StreamFlow::with_buffers(dialled, 2_048, TxRegion::heap(2, 2_048)).into();
-        let server: LinkBody<Stream> =
+        let server: LinkBody<OneStream<Stream>> =
             StreamFlow::with_buffers(accepted, 2_048, TxRegion::heap(2, 2_048)).into();
 
         fn carry(

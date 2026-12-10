@@ -82,7 +82,7 @@ kept: the description walk is the lend, and it walks l3-queryable's layout.
 - `crates/wz-runtime-coop/src/ip_stack.rs`, `ip_link.rs`: the lane makes a
   stack's links one closed type (`IpLink`), with a variant for a `udp/`
   port's peer; peer-prop made a dialled socket and a port's peer one driver
-  (`LinkSocket`, F6 of `peer-proportion.md`). Both are kept: in a build
+  (`LinkSocket`, F6 of `docs/size/steps/peer-proportion.md`). Both are kept: in a build
   that listens on `udp/` the `Udp` variant is a driver over `LinkSocket`
   and a port's peer opens as that variant (`LinkSocket::Port`), so the
   enum has no `Peer` variant and the driver is one body. `IpLink` and

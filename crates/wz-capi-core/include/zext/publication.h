@@ -271,7 +271,7 @@ typedef struct zext_send_report_t {
  * link was gone; _DROPPED, the link had no room; _REFUSED, the link or its
  * egress gate refused it. node: the zenoh id of the node at the link's far
  * end, all zero for a group or a peer that named none. reserved is written
- * zero. Since revision 50. */
+ * zero. Since revision @abi-revision(get-link-report). */
 typedef struct zext_link_outcome_t {
   uint8_t slot;
   zext_send_outcome_t outcome;
@@ -289,7 +289,7 @@ typedef struct zext_link_outcome_t {
  * struct the library reads and writes, under the SIZED STRUCTS rule; its base
  * is the whole struct as declared here. Z_EINVAL for a NULL entries with a
  * capacity; ZEXT_ERR_UNSUPPORTED for a reserved_size not zero. Since revision
- * 50. */
+ * @abi-revision(get-link-report). */
 typedef struct zext_link_report_t {
   size_t struct_size; /* set by the program */
 #if SIZE_MAX == 0xFFFFFFFFu

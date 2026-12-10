@@ -2230,7 +2230,12 @@ mod asked {
     /// a Final sent past the held place, or one dropped or left in its row once the place is free
     /// (`RecordActions::keeps_finals` of a group, `Session::send_unsent_final`), or by a step
     /// that waits for the place once a member's JOIN re-armed its due (`GroupPump::owes_sends`).
-    #[cfg(all(feature = "threads", feature = "std", wz_finals_kept))]
+    #[cfg(all(
+        feature = "threads",
+        feature = "std",
+        feature = "queryable",
+        not(wz_one_lock)
+    ))]
     #[test]
     fn a_final_owed_while_the_groups_place_is_held_leaves_once_it_is_let_go() {
         use std::sync::atomic::Ordering::Relaxed;
@@ -3641,7 +3646,7 @@ mod cut {
     /// whose Final the row keeps and nothing counts dropped. Turned red by a second Final that is
     /// not counted (`GroupTx::count_reply_drop` left out of `Session::keep_refused_final`),
     /// or one kept in the place of the first.
-    #[cfg(all(feature = "query", feature = "queryable", wz_finals_kept))]
+    #[cfg(all(feature = "query", feature = "queryable"))]
     #[test]
     fn a_refused_final_the_groups_row_has_no_place_for_is_counted_a_reply_drop() {
         use wz_capi_port::{QueryRow, QueryableSink, ReplyCallback};
@@ -6802,7 +6807,7 @@ mod member_interest {
         }
 
         /// How many `ResponseFinal`s member 1 sent from datagram `since` on.
-        #[cfg(wz_finals_kept)]
+        #[cfg(feature = "queryable")]
         fn finals(network: &Network, since: usize) -> usize {
             let datagrams = network.datagrams.lock().unwrap();
             let mut finals = 0;
@@ -6823,7 +6828,7 @@ mod member_interest {
         /// socket refuses. Turned red by a group's Final the records answer at once
         /// (`RecordActions::keeps_finals` of a group), by one no walk sends again
         /// (`Session::send_unsent_final`), or by one sent twice.
-        #[cfg(wz_finals_kept)]
+        #[cfg(feature = "queryable")]
         #[test]
         fn a_final_the_socket_refuses_stays_in_its_row_and_leaves_on_a_later_walk() {
             use wz_capi_port::WireKey;

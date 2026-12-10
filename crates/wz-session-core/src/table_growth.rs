@@ -125,10 +125,11 @@ impl<T> GrownRows<T> for alloc::vec::Vec<T> {
     }
 
     /// The vector's storage is where the row is written, so a row is not a value in this frame.
+    /// The room is asked of the heap, so a heap with none adds no row, as a full table adds none.
     unsafe fn grow_with(&mut self, init: impl FnOnce(&mut MaybeUninit<T>)) -> Option<usize> {
-        self.reserve(1);
+        self.try_reserve(1).ok()?;
         let at = self.len();
-        // `reserve` left room for at least one row past the length: the first spare cell.
+        // `try_reserve` left room for at least one row past the length: the first spare cell.
         let cell = self.spare_capacity_mut().first_mut()?;
         // SAFETY: `init` writes a whole row into the first cell past the length (the caller's
         // contract), so the length may count it. An `init` that unwinds leaves the length as it was.

@@ -463,7 +463,7 @@
   {
    "major": 1,
    "revision": 30,
-   "reason": "release-carries-behaviours: A change of break, approved by coordinator under owner delegation 2026-12-07 (owner rulings 2026-12-03, 2026-12-06): the release arms carry each behaviour capability, off until a session's policy turns it on, so their config.h states its ZEXT_FEATURE_ macro 1",
+   "reason": "release-carries-behaviours: A break, approved by the owner's delegate: the release arms carry each behaviour capability, off until a session's policy turns it on, so their config.h states its ZEXT_FEATURE_ macro 1",
    "breaks": [
     "macro ZEXT_FEATURE_ACCEPT_COOKIE: = 0 -> = 1",
     "macro ZEXT_FEATURE_ACCEPT_PENDING_CLOSE: = 0 -> = 1",

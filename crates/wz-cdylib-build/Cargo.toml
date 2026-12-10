@@ -31,5 +31,9 @@ description = "Shared build-script helper: give a cdylib target its SONAME, so a
 name = "wz_cdylib_build"
 path = "src/lib.rs"
 
+[dev-dependencies]
+# The files of the checkout the tests read at run time, each named by its tree path.
+wz-codegen-build = { path = "../wz-codegen-build" }
+
 [lints]
 workspace = true

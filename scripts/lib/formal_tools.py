@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
-"""R4980 (no register item) -- where wz's formal checks find the TLA+ tools SCE's judge pins.
+"""R<landing> (no register item) -- where wz's formal checks find the TLA+ tools SCE's judge pins.
 
     formal_tools.py --install [--cache DIR]
     formal_tools.py --store java|tlc [--prefix DIR]

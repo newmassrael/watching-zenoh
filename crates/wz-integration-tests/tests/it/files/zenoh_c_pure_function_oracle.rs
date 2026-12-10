@@ -31,28 +31,13 @@
 //! the first — a canonization rule that is wrong is usually wrong in several
 //! places, and the set is the work list.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 use wz_integration_tests::bounded::BoundedOutput as _;
 use wz_integration_tests::common::{
     compile_zenoh_c_example, wz_capi_c_cdylib, zenoh_c_oracle, zenoh_c_shared_library,
 };
-
-/// The oracle, or `None` with a LOUD note naming what to do about it.
-fn oracle_or_note() -> Option<(PathBuf, PathBuf)> {
-    match zenoh_c_oracle() {
-        Some((include, libdir, _examples)) => Some((include, libdir)),
-        None => {
-            eprintln!(
-                "skip: the zenoh-c ORACLE is absent. This leg needs zenoh-c's headers \
-                 and libzenohc.so (default prefix ~/.local, override WZ_ZENOH_C_PREFIX). \
-                 Layer C1cc with WZ_C1CC_REQUIRE=1 fails instead of skipping."
-            );
-            None
-        }
-    }
-}
 
 /// The probe source.
 ///
@@ -954,15 +939,12 @@ fn run_both_arms(include: &Path, libdir_ref: &Path) -> (String, String) {
 #[test]
 #[ignore = "reads the installed zenoh-c oracle; run by run-ci Layer C1cc"]
 fn upstream_pure_functions_on_wz_capi_c_match_real_libzenohc() {
-    let Some((include, _libdir)) = oracle_or_note() else {
-        return;
-    };
+    let (include, _libdir, _) = zenoh_c_oracle();
     // The reference arm is reached through the REGISTERED resolver, not through a
     // path join. That is what lets Layer A4's classifier see this file links a
     // foreign implementation — see `zenoh_c_shared_library`'s own docs for the
     // round where the inlined form cost the sibling ABI five true claims.
-    let reference = zenoh_c_shared_library()
-        .expect("the oracle resolved above, so its libzenohc.so is present");
+    let reference = zenoh_c_shared_library();
     let libdir_ref = reference
         .parent()
         .expect("libzenohc.so has a parent")

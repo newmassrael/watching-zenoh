@@ -36,15 +36,14 @@ path = "src/lib.rs"
 crate-type = ["rlib"]
 
 [features]
-# `std`: a wall-clock instant is `std`'s `SystemTime`, the locks are `wz-host-sync`'s in its `std`
-# build (a panicked holder's lock reads as poisoned), and the node clock and the engine port are
+# `std`: a wall-clock instant is `std`'s `SystemTime`, the locks are `wz-host-sync`'s (a panicked
+# holder's lock is let go as it was left, not poisoned), and the node clock and the engine port are
 # their `std` forms. On by default, which every build has had. Either lock builds the cache
 # (`advanced_cache`), which answers out of a chain of chunks in several slices
 # (`wz-session-core/advanced-cache`).
 default = ["std", "cache-heap"]
 std = [
     "dep:wz-host-sync",
-    "wz-host-sync/std",
     "wz-node-time?/std",
     "wz-capi-port?/std",
     "wz-session-core/advanced-cache",

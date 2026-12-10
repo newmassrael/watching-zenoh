@@ -528,16 +528,16 @@ fi
 # ─── gate 1d — main holds no gate header waiting for its landing's round ──
 # grades: pushed-range
 # A gate written before its landing cites `R<landing> (<item>)`, because the round's number is
-# the store's on the candidate; the landing's `file-round` action files the round and writes its
-# number there (scripts/file-round.sh, `gate_provenance_lint.py --fill`) before this push. A
-# commit for main that still holds one landed with no round filed for it, and the number its gate
-# would cite is then known nowhere. Read from the commit being pushed to main, not from the
-# checkout.
+# the store's on the candidate; the landing's `file-round` action files the round and writes it
+# as the gate's row of deploy/gate-landings.toml (scripts/file-round.sh,
+# `gate_provenance_lint.py --fill`) before this push. A commit for main that holds a gate citing
+# it with no row landed with no round filed for it, and the number its gate would cite is then
+# known nowhere. Read from the commit being pushed to main, not from the checkout.
 if [[ $pushes_main -eq 1 ]]; then
     sha="$main_sha"
     if ! python3 -I -B scripts/lib/gate_provenance_lint.py --landed "${sha}:"; then
         echo "pre-push: [gate 1d] the commit for main holds a gate header with no round (above)." >&2
-        echo "          It lands with a round, whose filing writes the number in its place." >&2
+        echo "          It lands with a round, whose filing writes its row." >&2
         _prepush_refuse
     fi
 fi

@@ -21,7 +21,8 @@ use super::HashSet;
 #[cfg(feature = "advanced-recovery")]
 use crate::prelude::*;
 #[cfg(feature = "advanced-recovery")]
-use crate::sync::{lock_past_poison, CalledGuard, Mutex};
+use crate::sync::Mutex;
+use wz_host_sync::CalledGuard;
 #[cfg(feature = "advanced-recovery")]
 use wz_session_core::byte_run::RunRef;
 #[cfg(feature = "advanced-recovery")]
@@ -449,14 +450,10 @@ impl PendingGets {
         }
     }
 
-    /// Lock, recovering from poisoning rather than propagating it.
-    ///
-    /// A panic in a reply callback poisons this mutex, and the guard below runs
-    /// in `Drop` — where a second panic would abort the process. The data behind
-    /// it is two sets of request ids with no cross-field invariant a panic can leave
-    /// half-applied, so the poisoned guard is exactly as usable as a healthy one.
+    /// Lock. A panic in a reply callback lets the lock go as it was left, which is a whole value:
+    /// two sets of request ids with no cross-field invariant a panic can leave half applied.
     fn lock(&self) -> CalledGuard<'_, Option<InFlight>> {
-        lock_past_poison(&self.inner)
+        self.inner.lock_called()
     }
 
     /// Record a GET that has just been issued. `false` means the subscriber was

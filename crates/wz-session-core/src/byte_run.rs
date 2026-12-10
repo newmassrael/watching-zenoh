@@ -229,6 +229,18 @@ impl<'a> RunRef<'a> {
     }
 }
 
+/// A run is what the codec writes slice by slice where it lies (`FrameRun::walked`): its slices
+/// in order, the first and then those along its chain.
+impl sce_forge_runtime::table::RunWalk for RunRef<'_> {
+    fn len(&self) -> usize {
+        RunRef::len(self)
+    }
+
+    fn each(&self, f: &mut dyn FnMut(&[u8])) {
+        self.slices(f);
+    }
+}
+
 impl<'a> From<&'a [u8]> for RunRef<'a> {
     #[inline]
     fn from(bytes: &'a [u8]) -> Self {

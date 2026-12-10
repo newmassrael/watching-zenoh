@@ -28,8 +28,8 @@ use wz_session_core::session_slot::SlotDriver;
 
 use super::handshake::{answer_request, client_keys, send_request, OPEN_WAIT_US};
 use super::{WsFraming, WsSource};
-use crate::ip_stack::{named, opens_ipv6, IpDriverOf, IpStack, SlotSockets};
-use crate::link_body::LinkBody;
+use crate::ip_stack::{named, opens_ipv6, IpDriverOf, IpStack, SlotBody};
+use crate::link_body::{Held, LinkBody};
 use crate::link_storage::{RxRegion, TxRegion};
 use crate::session_drive::{Accept, Bind, DriverPump, Locator, SlotStack};
 use crate::stream_link::{
@@ -127,13 +127,16 @@ where
         let (rx, tx) = self.ip.claim()?;
         let stream = named(self.ip.dial.dial(at)?)?;
         send_request(&stream, at, &key)?;
-        out.write(LinkBody::Stream(StreamFlow::framed(
+        let flow = StreamFlow::framed(
             stream,
             rx,
             0,
             tx,
             StreamFraming::Ws(WsFraming::client_awaiting(keys, key)),
-        )));
+        );
+        out.write(LinkBody::Stream(
+            Held::stream(flow).ok_or(LinkOpenError::Unsupported)?,
+        ));
         Ok(())
     }
 
@@ -226,7 +229,7 @@ struct Handshake<P> {
 /// each a connection whose opening request is still to be answered. Made by
 /// [`WsStack::acceptor`]; it yields the same [`LinkBody`] a `ws/` dial does, the server's end of
 /// the link, in the same place: the stream it accepts is the stack's plain stream and `L` its
-/// secure channel ([`SlotSockets`]).
+/// secure channel ([`SlotSockets`](crate::ip_stack::SlotSockets)).
 pub struct WsAcceptor<A: StreamListen, U, L, W, const H: usize> {
     listener: A,
     rx: &'static dyn ByteSource,
@@ -287,8 +290,7 @@ where
     }
 }
 
-impl<A, U, L, W, const H: usize> Accept<LinkBody<SlotSockets<U, A::Stream, L>>>
-    for WsAcceptor<A, U, L, W, H>
+impl<A, U, L, W, const H: usize> Accept<SlotBody<U, A::Stream, L>> for WsAcceptor<A, U, L, W, H>
 where
     A: StreamListen,
     A::Stream: 'static,
@@ -299,7 +301,7 @@ where
     /// The server's end of the first link whose request is answered, `Ok(None)` while none is. A
     /// handshake that failed or ran past ten seconds is let go, its connection closed and its
     /// buffers back in the tables, and its row free for the next connection.
-    fn accept(&mut self) -> Result<Option<LinkBody<SlotSockets<U, A::Stream, L>>>, LinkOpenError> {
+    fn accept(&mut self) -> Result<Option<SlotBody<U, A::Stream, L>>, LinkOpenError> {
         self.take_next()?;
         let now = self.source.now_us();
         for row in &mut self.rows {
@@ -318,13 +320,15 @@ where
                     let Some(Handshake { stream, rx, tx, .. }) = row.take() else {
                         continue;
                     };
-                    return Ok(Some(LinkBody::Stream(StreamFlow::framed(
+                    let flow = StreamFlow::framed(
                         stream,
                         RxRegion::table(rx),
                         held,
                         TxRegion::whole(tx),
                         StreamFraming::Ws(WsFraming::server()),
-                    ))));
+                    );
+                    let held = Held::stream(flow).ok_or(LinkOpenError::Unsupported)?;
+                    return Ok(Some(LinkBody::Stream(held)));
                 }
             }
         }

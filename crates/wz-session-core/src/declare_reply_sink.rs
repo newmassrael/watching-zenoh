@@ -36,7 +36,7 @@ pub trait DeclareReplySink {
     /// R283 / R311hn — encode + enqueue the `Declare(DeclFinal)` that
     /// terminates the liveliness interest-response chain for
     /// `interest_id`. Emitted once after the matching
-    /// [`send_declare_token_reply`](Self::send_declare_token_reply) calls (and emitted
+    /// `send_declare_token_reply` calls (and emitted
     /// even when no token matched, so the peer's pending CURRENT query
     /// always resolves). Carries only `interest_id` — no heap — so it
     /// composes on the MCU no-alloc profile.
@@ -45,7 +45,7 @@ pub trait DeclareReplySink {
     /// terminate with it. `DeclFinal` is not a liveliness message: it is the
     /// terminator of ANY interest-response chain, and the session-local
     /// SUBSCRIBER chain
-    /// ([`send_declare_subscriber_reply`](Self::send_declare_subscriber_reply))
+    /// (`send_declare_subscriber_reply`)
     /// needs the identical byte. Its builder already lived in the ungated
     /// `declare_build` module; only this seam's gate was narrower than the
     /// message.
@@ -96,9 +96,9 @@ pub trait DeclareReplySink {
 
     /// Encode + enqueue one `Declare(DeclQueryable)` answering a remote
     /// QUERIER's `Interest` from this session's OWN queryables, terminated by
-    /// [`send_declare_final_reply`](Self::send_declare_final_reply): the
+    /// `send_declare_final_reply`: the
     /// queryable twin of
-    /// [`send_declare_subscriber_reply`](Self::send_declare_subscriber_reply).
+    /// `send_declare_subscriber_reply`.
     ///
     /// A zenoh-pico querier drops every query locally until a matching
     /// `DeclQueryable` stamped with its interest's id reaches its write

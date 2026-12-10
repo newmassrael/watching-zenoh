@@ -249,7 +249,7 @@ zext_interface_time_base_now_ms32(const zext_loaned_time_base_t *time_base,
  *
  * The type of each function above, for a library that looks the function up in
  * the core it loads itself (GetProcAddress, dlsym): declared in every build,
- * as a type is. Since revision 11. */
+ * as a type is. Since revision @abi-revision(zext-final-form). */
 typedef z_result_t (ZEXT_CALL *zext_pfn_interface_version_t)(
     zext_interface_version_t *out);
 typedef z_result_t (ZEXT_CALL *zext_pfn_interface_session_facts_t)(

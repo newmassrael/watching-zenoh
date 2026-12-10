@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 #
-# R4988 (no register item) -- `_runci_guarded_test`: a test command judged by
+# R<landing> (no register item) -- `_runci_guarded_test`: a test command judged by
 # the names its harness lists, for every script that runs a test leg (`run-ci.sh`,
 # `kit-lane.sh`, `zephyr-passive-witness.sh` and the hosted workflows).
 #
@@ -67,6 +67,23 @@ _runci_guarded_python() {
     fi
 }
 
+# Every test a leg runs through cargo runs in the isolated network of
+# scripts/lib/netns-topology.sh (`lo` alone, no route off it): cargo runs each test binary through
+# that script as its runner, so a test that opens a group or reaches past the loopback without
+# entering a network by its door fails at the call, whatever host the leg runs on. A test that
+# enters one leaves the base stack for a fresh stack of that network. Linux has the stacks; on
+# another system the leg runs as it is. Prints the `NAME=VALUE` cargo reads the runner from, or
+# nothing.
+_runci_isolated_runner() {
+    local host
+    [[ "$(uname -s)" == Linux ]] || return 0
+    host="$(rustc -vV 2>/dev/null | sed -n 's/^host: //p')"
+    [[ -n "$host" ]] || return 0
+    host="$(printf '%s' "$host" | tr 'abcdefghijklmnopqrstuvwxyz.-' 'ABCDEFGHIJKLMNOPQRSTUVWXYZ__')"
+    printf 'CARGO_TARGET_%s_RUNNER=bash %s/scripts/lib/netns-topology.sh --fixture-exec isolated --' \
+        "$host" "$_wz_gt_root"
+}
+
 _runci_guarded_test() {
     local rc=0
     _RUNCI_GUARDED_RAN=0
@@ -104,6 +121,12 @@ _runci_guarded_leg() {
         echo "  ${label} FAIL: '$*' gives no command to list and run"
         rm -rf "$work"
         return 1
+    fi
+    local runner
+    runner="$(_runci_isolated_runner)"
+    if [[ -n "$runner" ]]; then
+        list_argv=(env "$runner" "${list_argv[@]}")
+        run_argv=(env "$runner" "${run_argv[@]}")
     fi
     if ! (cd "$_wz_gt_root/crates" && CARGO_TERM_COLOR=never "${list_argv[@]}") \
         >"$work/list" 2>&1; then

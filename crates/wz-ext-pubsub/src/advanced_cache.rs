@@ -60,7 +60,7 @@ use wz_session_core::sample::{
 
 use crate::prelude::*;
 #[cfg(any(test, feature = "cache-heap"))]
-use crate::sync::{lock_or_panic, Mutex};
+use crate::sync::Mutex;
 use crate::time_range::{self, contains_ntp64, ntp64_to_system_time, TimeRange, WallTime};
 
 /// One sample retained in the cache ring for recovery / history replies.
@@ -303,10 +303,6 @@ impl Default for CacheConfig {
         }
     }
 }
-
-/// What the lock of a cache's heap panics with when a panic of its holder poisoned it.
-#[cfg(any(test, feature = "cache-heap"))]
-const HEAP_POISONED: &str = "advanced cache heap mutex poisoned";
 
 pub(crate) mod chunks;
 mod lent;
@@ -584,7 +580,7 @@ impl CacheStore {
         let replies_config = self.replies_config;
         move |view: &QueryRef<'_>, out: &mut dyn ReplyOut| {
             let now_ntp64 = now();
-            let held = lock_or_panic(&samples, HEAP_POISONED);
+            let held = samples.lock_called();
             answer_from_ring(
                 &held.samples,
                 view,
@@ -624,13 +620,13 @@ impl CacheStore {
     /// (zenoh advanced_cache.rs:368-377). What was let go of is dropped after the lock is
     /// released, as [`Self::retain`] drops it.
     pub fn cache_sample(&self, sample: CachedSample) {
-        let evicted = lock_or_panic(&self.samples, HEAP_POISONED).push(sample);
+        let evicted = self.samples.lock_called().push(sample);
         drop(evicted);
     }
 
     /// Number of samples currently retained (test / introspection seam).
     pub fn len(&self) -> usize {
-        lock_or_panic(&self.samples, HEAP_POISONED).samples.len()
+        self.samples.lock_called().samples.len()
     }
 
     /// True when the cache holds no samples.
@@ -733,7 +729,7 @@ impl TimeFilter for ChosenTime {
 }
 
 /// A cache's samples in its session's table of cached samples, as data: a queue of its own there
-/// ([`ChunkQueue`]), what it does with a sample it has no room for, and the QoS its answers carry.
+/// (`ChunkQueue`), what it does with a sample it has no room for, and the QoS its answers carry.
 /// It holds no reach of the table: each call is handed the table, under the one take of its lock
 /// the caller makes, so the cache is data of its publisher's row, which the
 /// publisher's put and its queryable's answer read alike, as zenoh-pico's cache is read under its
@@ -769,7 +765,7 @@ impl CacheRows {
 
     /// Admit `body` to the cache in `table`, asked before its put takes a time or a number: the
     /// room it will be kept in, taken now, so no other cache's put takes it before it is kept
-    /// ([`ChunkQueue::admit`]). Refused with [`PublishError::ExceedsCacheRoom`] when the cache
+    /// (`ChunkQueue::admit`). Refused with [`PublishError::ExceedsCacheRoom`] when the cache
     /// cannot keep it: the put then sends nothing, as a sample sent and not kept would leave empty a
     /// recovering subscriber's `get` that upstream's cache answers.
     pub fn check_room(

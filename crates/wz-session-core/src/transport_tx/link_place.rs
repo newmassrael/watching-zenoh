@@ -82,7 +82,7 @@ impl<R: SessionRuntime> PlaceWire for LinkWire<'_, '_, R> {
     /// counted there, and one whose writer went closes the link's send gate. Where the link
     /// cannot begin it now ([`crate::link::BoxedLinkDriver::tx_offer_copied`]) it is
     /// [`PlaceOffer::Full`], nothing of it taken, for the place to keep and offer again with the
-    /// batches its conduits keep ([`super::TxRoute::offer_kept`]), as upstream's batch waits in
+    /// batches its conduits keep (`TxRoute::offer_kept`), as upstream's batch waits in
     /// its queue for the link (`io/zenoh-transport/src/common/pipeline.rs` @
     /// `self.s_out.move_batch(batch);`): no batch is lost for want of room to write it.
     ///
@@ -122,7 +122,7 @@ impl<R: SessionRuntime> PlaceWire for LinkWire<'_, '_, R> {
     /// No wait: a send holds its conduit's lock here, and the room a kept batch lacks is made by
     /// the link's own writes of the frame before it, which no wait under that lock may hold up.
     /// The place offers the batch once more, and a message behind one still kept finds no room,
-    /// for its sender to wait for with nothing held ([`super::TxRoute::offer_kept`] offers it
+    /// for its sender to wait for with nothing held (`TxRoute::offer_kept` offers it
     /// once the link wrote its way clear).
     fn wait_room(&self, _wait_us: u64) -> Waited {
         Waited {

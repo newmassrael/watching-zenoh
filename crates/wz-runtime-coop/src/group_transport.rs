@@ -227,7 +227,7 @@ pub trait GroupTransport {
     /// Name to `each` the NICs that hold `address`, as the stack the group's sockets live in
     /// knows them, and answer whether the stack could say: asked once per join, for the subject
     /// the group is judged as where its `#iface=` names its NIC by an address
-    /// ([`group_subject`]). A stack that answers `true` and names none says no NIC holds the
+    /// (`group_subject`). A stack that answers `true` and names none says no NIC holds the
     /// address; `false`, the provided answer, leaves it undetermined, which a rule narrowed by
     /// `interfaces` reads as matching. A transport over another names that one's answer.
     fn interfaces_of(&self, address: IpAddr, each: &mut dyn FnMut(&str)) -> bool {
@@ -310,7 +310,7 @@ pub trait GroupReceive {
     /// Whether the half holds a datagram it took off its socket already, which the next
     /// [`Self::recv_with`] lends with no receive: a receive posted into its buffer that completed,
     /// on a stack whose receives complete into the buffer they are given (a socket on a completion
-    /// port, docs/win-budget/win-io-structure.md section 4.1), is the datagram it keeps. Its reader
+    /// port, docs/size/win-budget/win-io-structure.md section 4.1), is the datagram it keeps. Its reader
     /// steps it before any wait, which would not end for a datagram no longer queued. The provided
     /// answer is no, for a half that takes each datagram in the receive that lends it.
     fn holds_input(&self) -> bool {
@@ -1135,7 +1135,7 @@ impl GroupJoiner for NoGroups {
 /// one group: what a join of a group again binds (a group named on port 0 keeps the port its
 /// first join was given), and what refuses a group on a port another group of the session is on
 /// over links that do not keep each datagram by the address it was sent to
-/// ([`GroupJoiner::tells_groups_apart`]). Upstream's multicast link binds each group's socket on
+/// (`GroupJoiner::tells_groups_apart`). Upstream's multicast link binds each group's socket on
 /// the family's unspecified address and the group's port, and refuses no group on another's port
 /// (`io/zenoh-links/zenoh-link-udp/src/multicast.rs` @
 /// `// Bind the socket: let's bind to the unspecified address so we can join and read`); the

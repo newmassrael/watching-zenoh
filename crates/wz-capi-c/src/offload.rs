@@ -43,8 +43,10 @@ use crate::ffi::guarded;
 use crate::result::{ZResult, Z_EINVAL, Z_ENULL, Z_OK};
 use crate::session::session_handle;
 use crate::sub::{declare_subscriber_delivered, offload_of, z_subscriber_options_t, Delivery};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::Arc;
+
 use std::thread::JoinHandle;
+use wz_host_sync::{Condvar, Mutex, MutexGuard};
 
 use wz_session_core::delivery_lane::copied::{Admission, CopiedLane, CopiedStats, LaneSample};
 use wz_session_core::limits::SessionLimits;
@@ -146,7 +148,7 @@ impl Shared {
     /// The lane, locked. Nothing panics while it holds the lock but the lane's own bounds checks,
     /// and a lane they stopped short is still one the stop and the stats may read.
     fn lock(&self) -> MutexGuard<'_, CopiedLane> {
-        self.lane.lock().unwrap_or_else(PoisonError::into_inner)
+        self.lane.lock()
     }
 
     fn stop(&self) {
@@ -180,10 +182,7 @@ fn consume(shared: &Shared, callback: impl Fn(&SampleRef<'_>)) {
                 if let Some(meta) = lane.take_head(&mut scratch) {
                     break meta;
                 }
-                lane = shared
-                    .wake
-                    .wait(lane)
-                    .unwrap_or_else(PoisonError::into_inner);
+                lane = shared.wake.wait(lane);
             }
         };
         callback(&LaneSample::of(&scratch, &meta).record());
@@ -417,7 +416,7 @@ mod tests {
     type Seen = Arc<Mutex<Vec<(u16, ThreadId)>>>;
 
     fn numbers(seen: &Seen) -> Vec<u16> {
-        seen.lock().unwrap().iter().map(|(n, _)| *n).collect()
+        seen.lock().iter().map(|(n, _)| *n).collect()
     }
 
     /// A lane under `overload` whose callback records what it sees, and whose FIRST call waits
@@ -428,7 +427,7 @@ mod tests {
         let lane = SubscriberLane::spawn(&SessionLimits::defaults(), overload, move |view| {
             let n = u16::from_le_bytes([view.payload[0], view.payload[1]]);
             let first = {
-                let mut seen = record.lock().unwrap();
+                let mut seen = record.lock();
                 seen.push((n, std::thread::current().id()));
                 seen.len() == 1
             };
@@ -471,11 +470,7 @@ mod tests {
         let expected: Vec<u16> = (0..events as u16).collect();
         assert_eq!(numbers(&seen), expected);
         let here = std::thread::current().id();
-        assert!(seen
-            .lock()
-            .unwrap()
-            .iter()
-            .all(|(_, thread)| *thread != here));
+        assert!(seen.lock().iter().all(|(_, thread)| *thread != here));
         assert_eq!(lane.overload(), SubscriberOverload::Reject);
     }
 
@@ -533,10 +528,7 @@ mod tests {
             move |view| {
                 let _ = &flag;
                 let n = u16::from_le_bytes([view.payload[0], view.payload[1]]);
-                record
-                    .lock()
-                    .unwrap()
-                    .push((n, std::thread::current().id()));
+                record.lock().push((n, std::thread::current().id()));
             },
         )
         .expect("starts");
@@ -569,14 +561,14 @@ mod tests {
             SubscriberOverload::Reject,
             move |_| {
                 let _ = &flag;
-                let own = held.lock().unwrap().take();
+                let own = held.lock().take();
                 drop(own);
                 told.store(true, Ordering::SeqCst);
             },
         )
         .expect("starts");
         let feed = lane.feed();
-        *slot.lock().unwrap() = Some(lane);
+        *slot.lock() = Some(lane);
         feed_n(&feed, 1);
         assert!(within_stall(|| returned.load(Ordering::SeqCst)));
         assert!(within_stall(|| dropped.load(Ordering::SeqCst)));

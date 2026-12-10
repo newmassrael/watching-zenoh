@@ -95,7 +95,7 @@ run on another machine or at another -icount shift is refused against it.
 THE RAM a library needs is held, not its heap. Where a reservation lies, in the kernel's heap or in the
 image's own static storage, is the build's choice: a figure a reservation's move from one to the other
 changes would read the move as a gain, and the target structure of a heap-free open makes exactly that
-move (docs/design/mcu-heap-over-pico.md 3.3). A cell's ram_bytes is the image's static RAM (static_ram_of:
+move (docs/size/steps/mcu-heap-over-pico.md 3.3). A cell's ram_bytes is the image's static RAM (static_ram_of:
 every section the image lays out in RAM but Zephyr's noinit, which holds the kernel heap's pool, the
 threads' stacks and the network's buffers, sized alike in both arms, whose use heap_peak_bytes and
 stack_bytes read) plus the cell's heap peak. One image runs every cell, so the RAM it needs is its worst

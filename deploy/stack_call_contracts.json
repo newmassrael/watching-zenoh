@@ -238,7 +238,7 @@
     },
     {
       "id": "engine-clock",
-      "where": {"file": "clock.rs", "anchor": "SceClock::Source(read) => read()"},
+      "where": {"file": "clock.rs", "anchor": "SceClock::SourceUs(read) => read()"},
       "callees": "mac_cyt4bf::now_us$",
       "why": "the clock source the engine was given"
     },
@@ -1015,6 +1015,31 @@
       "where": {"file": "slot_host.rs"},
       "callees": "session_slot::release_cell$",
       "why": "the release a slot's claim set (SlotHead::drop_one, the call of rule slot-release), inlined where the last handle of a session slot drops at the end of open_claimed, so the line table gives it the closing brace of that function; a file rule because the line holds no call to anchor on, and its pin is read again when the file gains another call by register"
+    },
+    {
+      "id": "reply-burst-begin",
+      "where": {"file": "wz-session-core/src/reply_pass.rs", "anchor": "self.sink.begin_burst()"},
+      "callees": "response_sink::ResponseSink>::(begin_burst|hold_replies)$",
+      "why": "the window a dispatch's replies leave in, opened on its sink (`FinalsAtOnce::arrive`, a `dyn ResponseSink`). A sink that keeps the default opens none (`false`), a body the compiler shares with the default `hold_replies`, the name the image holds it under"
+    },
+    {
+      "id": "reply-final",
+      "where": {"file": "wz-session-core/src/reply_pass.rs", "anchor": "self.sink.send_response_final(rid, qos)"},
+      "callees": "response_sink::ResponseSink>::send_response_final$",
+      "why": "the `Final` a dispatch owes, written into its sink (`FinalsAtOnce::owe_final`, a `dyn ResponseSink`)"
+    },
+    {
+      "id": "reply-burst-end",
+      "where": {"file": "wz-session-core/src/reply_pass.rs", "anchor": "self.sink.end_burst(opened)"},
+      "callees": "response_sink::ResponseSink>::(end_burst|release_replies)$",
+      "why": "the window `reply-burst-begin` opened, closed on its sink when the dispatch's keeper is dropped. The default closes nothing, a body the compiler shares with the default `release_replies`, the name the image holds it under"
+    },
+    {
+      "id": "ssl-sni",
+      "where": {"function": "^mbedtls_ssl_parse_server_name_ext$"},
+      "callees": "NONE",
+      "absent_reached": "^mbedtls_ssl_conf_sni$",
+      "why": "the server-name callback of a TLS server (`f_sni`), which nothing the bound reaches sets: no code of the repository calls `mbedtls_ssl_conf_sni`"
     }
   ]
 }

@@ -66,7 +66,7 @@ use std::time::Duration;
 
 use wz_integration_tests::bounded::BoundedOutput as _;
 use wz_integration_tests::common::{
-    compile_pico_program, project_root, spawn_zenohd_multicast_scouting_on_any_interface,
+    compile_pico_program, spawn_zenohd_multicast_scouting_on_any_interface,
     zenoh_pico_integration_library_dir, PicoHeaderArm,
 };
 
@@ -307,7 +307,7 @@ struct Compiled {
 /// it, or to the real library when `WZ_PICO_API_ORACLE` is set: the control that says whether a
 /// red is wz's or the program's. `Err` carries the compiler's diagnostics.
 fn compile_upstream_test(name: &str, build: &Build, against_wz: bool) -> Result<Compiled, String> {
-    let tests_dir = project_root().join("vendor/zenoh-pico/tests");
+    let tests_dir = wz_codegen_build::data_dir("vendor/zenoh-pico/tests");
     let upstream = tests_dir.join(format!("{name}.c"));
     assert!(
         upstream.is_file(),

@@ -34,7 +34,7 @@ fn record(tree: Option<&RecordTree>) -> RecordView<'_> {
         kind: crate::filter::Record::Is(RecordKind::Put),
         payload_bytes: Some(2),
         value: Content::Whole(b"hi"),
-        observed_at_ms: None,
+        observed_at_ns: None,
         elapsed_ms: None,
         unit_offset: Some(0),
         source_delay_ms: None,

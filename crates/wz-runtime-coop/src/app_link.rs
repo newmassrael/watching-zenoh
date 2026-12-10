@@ -84,7 +84,7 @@ use wz_session_core::link::{LostCause, DEFAULT_LINK_MTU};
 use wz_session_core::text_out::FixedText;
 
 use crate::datagram_loss::DatagramLoss;
-use crate::erased_socket::{ErasedSocket, HoldsSocket, OneOf};
+use crate::erased_socket::{ErasedSocket, HoldsSocket, OneOf, PlacedSockets};
 use crate::group_transport::{
     GroupBuffer, GroupOpen, GroupReceive, GroupRx, GroupSend, GroupSource, GroupTransport,
     JoinedPorts, SplitGroup,
@@ -1146,7 +1146,7 @@ enum AppDialing<N: CountKind, P> {
     Pending(PendingAppLink<N, P>),
 }
 
-impl<N: CountKind, P: 'static> PendingDial<AppPump<N>, N> for AppDial<N, P>
+impl<N: CountKind, P: PlacedSockets> PendingDial<AppPump<N>, N> for AppDial<N, P>
 where
     N::Flag: HoldsSocket<AppDatagramSocket> + HoldsSocket<AppStreamSocket>,
 {
@@ -1188,7 +1188,7 @@ struct PendingAppLink<N: CountKind, P> {
     place: PhantomData<fn() -> P>,
 }
 
-impl<N: CountKind, P: 'static> PendingDial<AppPump<N>, N> for PendingAppLink<N, P>
+impl<N: CountKind, P: PlacedSockets> PendingDial<AppPump<N>, N> for PendingAppLink<N, P>
 where
     N::Flag: HoldsSocket<AppDatagramSocket> + HoldsSocket<AppStreamSocket>,
 {
@@ -1779,7 +1779,10 @@ impl LinkMaking {
     const DEFAULT: Self = Self { owner_waits: false };
 
     /// A stream link as the links open it, set where it lies.
-    fn stream<P, C: CellFlag>(self, link: &mut StreamFlow<P, C>) -> &mut StreamFlow<P, C> {
+    fn stream<P: PlacedSockets, C: CellFlag>(
+        self,
+        link: &mut StreamFlow<P, C>,
+    ) -> &mut StreamFlow<P, C> {
         if self.owner_waits {
             link.wait_by_owner();
         }
@@ -1787,7 +1790,10 @@ impl LinkMaking {
     }
 
     /// A datagram link as the links open it, set where it lies.
-    fn datagram<P, C: CellFlag>(self, link: &mut DatagramFlow<P, C>) -> &mut DatagramFlow<P, C> {
+    fn datagram<P: PlacedSockets, C: CellFlag>(
+        self,
+        link: &mut DatagramFlow<P, C>,
+    ) -> &mut DatagramFlow<P, C> {
         if self.owner_waits {
             link.wait_by_owner();
         }
@@ -1798,7 +1804,7 @@ impl LinkMaking {
     /// Every datagram link these links dial, finish dialling or accept is placed here: out of
     /// line, since the placement and the driver it builds were a copy at each of the three.
     #[inline(never)]
-    fn place_datagram<N: CountKind, P: 'static>(
+    fn place_datagram<N: CountKind, P: PlacedSockets>(
         self,
         cells: &N::Cells,
         socket: AppDatagramSocket,
@@ -1821,7 +1827,7 @@ impl LinkMaking {
     /// The stream link over `stream`, placed as [`Self::place_datagram`] places a datagram link,
     /// for the same three callers.
     #[inline(never)]
-    fn place_stream<N: CountKind, P: 'static>(
+    fn place_stream<N: CountKind, P: PlacedSockets>(
         self,
         cells: &N::Cells,
         stream: AppStreamSocket,
@@ -1947,7 +1953,7 @@ impl<N: CountKind, P> AppLinks<N, P> {
     }
 }
 
-impl<N: CountKind, P: 'static> SessionLinks<N> for AppLinks<N, P>
+impl<N: CountKind, P: PlacedSockets> SessionLinks<N> for AppLinks<N, P>
 where
     N::Flag: HoldsSocket<AppDatagramSocket> + HoldsSocket<AppStreamSocket>,
 {
@@ -2168,7 +2174,7 @@ struct AppDatagramListener<N: CountKind, P> {
     place: PhantomData<fn() -> P>,
 }
 
-impl<N: CountKind, P: 'static> LinkListener<AppPump<N>, N> for AppDatagramListener<N, P>
+impl<N: CountKind, P: PlacedSockets> LinkListener<AppPump<N>, N> for AppDatagramListener<N, P>
 where
     N::Flag: HoldsSocket<AppDatagramSocket> + HoldsSocket<AppStreamSocket>,
 {
@@ -2229,7 +2235,7 @@ struct AppLinkListener<N: CountKind, P> {
     place: PhantomData<fn() -> P>,
 }
 
-impl<N: CountKind, P: 'static> LinkListener<AppPump<N>, N> for AppLinkListener<N, P>
+impl<N: CountKind, P: PlacedSockets> LinkListener<AppPump<N>, N> for AppLinkListener<N, P>
 where
     N::Flag: HoldsSocket<AppDatagramSocket> + HoldsSocket<AppStreamSocket>,
 {
@@ -2283,7 +2289,7 @@ macro_rules! on_app_port {
     };
 }
 
-impl<N: CountKind, P: 'static> LinkListener<AppPump<N>, N> for AppListener<N, P>
+impl<N: CountKind, P: PlacedSockets> LinkListener<AppPump<N>, N> for AppListener<N, P>
 where
     N::Flag: HoldsSocket<AppDatagramSocket> + HoldsSocket<AppStreamSocket>,
 {

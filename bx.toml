@@ -415,9 +415,19 @@ verify = "bash scripts/run-ci.sh"
 # min after it came to the queue, naming what kept the machine busy, rather than holding it in turns until its
 # deadline. That leaves 1 h 15 min of a job's default four hours for the run itself, the build of the arms
 # included; a caller expecting a longer run gives `bx --timeout`.
+#
+# THE MEASUREMENT MACHINE (bx RFC 0100): a machine the fleet keeps for measurements is tainted `measure` and
+# takes only a run whose command tolerates it, one at a time in the order they came, without the let-go of the
+# starvation bound above, since no other work can come between. Every command here that holds its machine alone
+# is a measurement and says `tolerates = ["measure"]`; a build, a test, a group or trace lane and the counted
+# instructions of `ap-fanout-callgrind` do not, so none of them takes that machine from a measurement. To
+# tolerate is to be let in and not to ask for it: the run still goes to any machine, and `--host <alias>`
+# chooses the measurement machine. A measurement run through ad hoc words says it with `BX_TOLERATE=measure`.
 [commands.pico-perf]
 run = "bash scripts/pico-compare.sh perf 3 8,64,1024"
 alone = true
+tolerates = ["measure"]
+capabilities = ["quiet-measurement"]
 alone_uncovered = { wait_s = 900 }
 alone_quiet_within = "15m"
 alone_on_starve = "retry"
@@ -427,6 +437,8 @@ alone_starve_cycles = 4
 [commands.pico-perf-tcp]
 run = "PICO_CMP_PERF_TRANSPORTS=tcp bash scripts/pico-compare.sh perf 3 8,64,1024"
 alone = true
+tolerates = ["measure"]
+capabilities = ["quiet-measurement"]
 alone_uncovered = { wait_s = 900 }
 alone_quiet_within = "15m"
 alone_on_starve = "retry"
@@ -436,6 +448,8 @@ alone_starve_cycles = 4
 [commands.pico-subprofile]
 run = "bash scripts/pico-compare.sh subprofile 8 12000 10000"
 alone = true
+tolerates = ["measure"]
+capabilities = ["quiet-measurement"]
 alone_uncovered = { wait_s = 900 }
 alone_quiet_within = "15m"
 alone_on_starve = "retry"
@@ -452,6 +466,8 @@ alone_starve_cycles = 4
 [commands.pico-opprofile]
 run = "bash scripts/pico-compare.sh opprofile"
 alone = true
+tolerates = ["measure"]
+capabilities = ["quiet-measurement"]
 alone_uncovered = { wait_s = 900 }
 alone_quiet_within = "15m"
 alone_on_starve = "retry"
@@ -461,6 +477,8 @@ alone_starve_cycles = 4
 [commands.pico-parity-pico]
 run = "bash scripts/pico-compare.sh parity pico 24"
 alone = true
+tolerates = ["measure"]
+capabilities = ["quiet-measurement"]
 alone_uncovered = { wait_s = 900 }
 alone_quiet_within = "15m"
 alone_on_starve = "retry"
@@ -470,6 +488,8 @@ alone_starve_cycles = 4
 [commands.pico-parity-c]
 run = "bash scripts/pico-compare.sh parity c 24"
 alone = true
+tolerates = ["measure"]
+capabilities = ["quiet-measurement"]
 alone_uncovered = { wait_s = 900 }
 alone_quiet_within = "15m"
 alone_on_starve = "retry"
@@ -479,6 +499,8 @@ alone_starve_cycles = 4
 [commands.pico-parity-c-engines]
 run = "bash scripts/pico-compare.sh parity c-engines 24"
 alone = true
+tolerates = ["measure"]
+capabilities = ["quiet-measurement"]
 alone_uncovered = { wait_s = 900 }
 alone_quiet_within = "15m"
 alone_on_starve = "retry"
@@ -496,6 +518,8 @@ alone_starve_cycles = 4
 [commands.ap-router-engines]
 run = "python3 -I scripts/host-bench/ap_matrix.py run --router-engines --cells 'router/fanout/r1/1,router/fanout/r1/16,router/thr/r1/8,router/multihop/r2/8,router/scaling/r1/*,router/heap/r1/1024' --run target/ap-matrix/router-engines/$(date -u +%Y%m%dT%H%M%SZ)"
 alone = true
+tolerates = ["measure"]
+capabilities = ["quiet-measurement"]
 alone_uncovered = { wait_s = 900 }
 alone_quiet_within = "15m"
 alone_on_starve = "retry"
@@ -514,6 +538,8 @@ alone_starve_cycles = 4
 [commands.ap-fanout-m1]
 run = "python3 -I scripts/host-bench/ap_matrix.py plan --cells 'router/fanout/r1/16' && R=target/ap-matrix/fanout-m1/$(date -u +%Y%m%dT%H%M%SZ) && python3 -I scripts/host-bench/ap_matrix.py run --cells 'router/fanout/r1/*,router/thr/r1/8,api/thr/p2p/8,api/thr/r1/8' --reps 5 --run $R; rc=$? && cat $R/reading.json && exit $rc"
 alone = true
+tolerates = ["measure"]
+capabilities = ["quiet-measurement"]
 alone_uncovered = { wait_s = 900 }
 alone_quiet_within = "15m"
 alone_on_starve = "retry"
@@ -529,6 +555,8 @@ alone_starve_cycles = 4
 [commands.ap-fanout-m2]
 run = "python3 -I scripts/host-bench/ap_matrix.py plan --cells 'router/fanout/r1/16' && R=target/ap-matrix/fanout-m2/$(date -u +%Y%m%dT%H%M%SZ) && python3 -I scripts/host-bench/ap_matrix.py run --cells 'router/fanout/r1/1' --reps 3 --run $R/build && perf record -g -a -o $R/fanout16.data -- python3 -I scripts/host-bench/ap_matrix.py run --cells 'router/fanout/r1/16' --reps 3 --bin-dir $R/build/bin --run $R/prof && perf report --no-children --sort comm,dso,sym --percent-limit 0.2 --stdio -i $R/fanout16.data"
 alone = true
+tolerates = ["measure"]
+capabilities = ["quiet-measurement"]
 alone_uncovered = { wait_s = 900 }
 alone_quiet_within = "15m"
 alone_on_starve = "retry"
@@ -546,6 +574,8 @@ run = "O=$PWD/target/fanout-cg/$(date -u +%Y%m%dT%H%M%SZ) && mkdir -p $O && cd c
 [commands.pico-parity-rust]
 run = "bash scripts/pico-compare.sh parity rust 24"
 alone = true
+tolerates = ["measure"]
+capabilities = ["quiet-measurement"]
 alone_uncovered = { wait_s = 900 }
 alone_quiet_within = "15m"
 alone_on_starve = "retry"
@@ -564,6 +594,8 @@ alone_starve_cycles = 4
 run = "bash scripts/pico-compare.sh fanin 24 3 4000000 20 10 block WW,CC"
 memory = { floor_mb = 6144, want_mb = 8192 }
 alone = true
+tolerates = ["measure"]
+capabilities = ["quiet-measurement"]
 alone_uncovered = { wait_s = 900 }
 alone_quiet_within = "15m"
 alone_on_starve = "retry"
@@ -643,8 +675,8 @@ needs = ["bwrap"]
 # against `outputs` before any is written: `bx --action regen-codegen --host <alias>`.
 #
 # The inputs name the top-level entries the run reads and not `**`: an action whose inputs meet
-# another's outputs runs after it (bx RFC 0029, 4.8), and `**` met `file-round`'s
-# (`docs/.atomic/**`, `docs/rounds/pending/**`), so a regen filed the pending rounds first. A bx
+# another's outputs runs after it (bx RFC 0029, 4.8), and `**` met `file-round`'s (the store and
+# the pending descriptors), so a regen filed the pending rounds first. A bx
 # pattern has no exclusion, so the tree is named by its entries instead of `**` less `docs/`: the
 # sources, the generator and the crates it compiles with their `third-party` patches and the
 # `.cargo` config, the pinned SCE and the other submodules, the deploy descriptions the codec leg
@@ -697,8 +729,23 @@ inputs = [
     "scripts/requirements-kconfig.txt",
     "scripts/lib/**",
 ]
-outputs = ["docs/abi/**", "crates/wz-capi-core/include/**", "crates/wz-capi-pico/src/**",
-           "crates/wz-capi-c/include/**", "crates/wz-capi-c/src/**"]
+#
+# The outputs are what `abi_register.py file` writes and no more; scripts/lib/derive_outputs_gate.py
+# reads them from its code and holds this list equal to it. The integrator settles a conflict on a
+# derive output with main's side and derives the path again (bx RFC 0024, 4.5a), so a pattern
+# wider than the code puts an item's change aside where the filing writes nothing: `docs/abi/**`
+# and the whole source directories did. What it writes: the pending records it deletes, each
+# family's register, the files generated from it (`abi_register.generated`) and the pico baselines
+# (`capi_abi_baseline_gate.py`'s `baseline_path`). It writes no source: a note names its record
+# with `@abi-revision(<record>)`, and the revision is written into the copy a package ships alone
+# (scripts/lib/capi_headers.py; docs/design/derived-values-in-derived-files.md).
+outputs = ["docs/abi/pending/*.toml", "docs/abi/capi-pico/register.toml",
+           "docs/abi/capi-pico/*--*.json", "docs/abi/capi-c/register.toml",
+           "crates/wz-capi-core/include/zext/revision.h",
+           "crates/wz-capi-pico/src/revision_generated.rs",
+           "crates/wz-capi-pico/src/capabilities_generated.rs",
+           "crates/wz-capi-c/include/wz_capi_c_revision.h",
+           "crates/wz-capi-c/src/revision_generated.rs"]
 # Run only when a candidate carries a pending record: with none the action files nothing, and it is
 # a recorded no-op decided before any placement (bx debt 197; 161 landings filed 0 records).
 when = ["docs/abi/pending/*.toml"]
@@ -706,9 +753,10 @@ when = ["docs/abi/pending/*.toml"]
 # THE LEDGER ROUND A COMMIT CARRIES (`scripts/file-round.sh`): a descriptor under
 # `docs/rounds/pending/` is the round's prose and impact ids without its number; the action takes the
 # number the store gives it on the candidate (last round + 1), files the round and deletes the
-# descriptor. A candidate with no descriptor changes nothing. The number is written in the gate
-# headers that cite `R<landing>` too (`gate_provenance_lint.py --fill`), which is why the action
-# writes under scripts/lib. This is what a queue integrator runs
+# descriptor. A candidate with no descriptor changes nothing. The first round it files is the
+# round of each gate whose header cites `R<landing>`, written as that gate's row of
+# deploy/gate-landings.toml (`gate_provenance_lint.py --fill`); no gate's own text is written.
+# This is what a queue integrator runs
 # after it cherry-picks an item onto the remote tip (`bx --land`, bx RFC 0024), because the number
 # is a fact of the tree it lands on and not of the commit. `scripts/land.sh` writes a descriptor
 # from an author's append-round arguments and submits it, so there is one way to file a round.
@@ -717,6 +765,15 @@ when = ["docs/abi/pending/*.toml"]
 # descriptors, the store, the workspace declaration and the scripts. A missed input is
 # not silent: the run is judged by what it writes, and a read outside this list is what
 # `bx --action file-round --trace` names.
+#
+# The outputs are what the filing writes and no more; scripts/lib/derive_outputs_gate.py reads them
+# from its code and holds this list equal to it. The integrator settles a conflict on a derive
+# output with main's side and derives the path again (bx RFC 0024, 4.5a), so a pattern wider than
+# the code puts an item's change aside where the filing writes nothing: `scripts/lib/**` did so for
+# every table and every module of a subdirectory there. What it writes: the store mnemosyne-cli
+# appends to and the ledger segments it seals beside it, the descriptors it files and deletes, and
+# the gate landings table, which only the filing writes. No source an item edits is among them
+# (docs/design/derived-values-in-derived-files.md).
 [actions.file-round]
 run = "bash scripts/file-round.sh"
 inputs = [
@@ -726,8 +783,10 @@ inputs = [
     "scripts/file-round.sh",
     "scripts/append-round.sh",
     "scripts/lib/**",
+    "deploy/gate-landings.toml",
 ]
-outputs = ["docs/.atomic/**", "docs/rounds/pending/**", "scripts/lib/**"]
+outputs = ["docs/.atomic/workspace.atomic.json", "docs/.atomic/ledger/segment-*.json",
+           "docs/rounds/pending/*.toml", "deploy/gate-landings.toml"]
 # Run only when a candidate carries a round descriptor; with none it is a recorded no-op.
 when = ["docs/rounds/pending/*.toml"]
 
@@ -739,7 +798,9 @@ when = ["docs/rounds/pending/*.toml"]
 # file into its layer's record and deletes it, on the candidate, so the record is a function of
 # the candidate's tree alone. A fold is a union less the removed names (a timing keeps its latest
 # reading), so two items whose pending files overlap file the same record in either order. No
-# pending file, no run.
+# pending file, no run. The outputs are the records, their timings and the pending files it folds
+# and deletes, and not removed.toml, which it only reads; scripts/lib/derive_outputs_gate.py holds
+# them to the code, since a conflict on a derive output is settled with main's side (4.5a).
 [actions.test-sets]
 run = "python3 -I scripts/lib/test_sets.py --file-pending deploy/test-sets/pending"
 inputs = [
@@ -749,7 +810,8 @@ inputs = [
     "scripts/lib/row_table.py",
     "scripts/lib/runci_sandbox.py",
 ]
-outputs = ["deploy/test-sets/**"]
+outputs = ["deploy/test-sets/*.txt", "deploy/test-sets/times/*.txt", "deploy/test-sets/pending/*.txt",
+           "deploy/test-sets/pending/gone/*.txt", "deploy/test-sets/pending/times/*.txt"]
 when = ["deploy/test-sets/pending/*.txt", "deploy/test-sets/pending/gone/*.txt",
         "deploy/test-sets/pending/times/*.txt"]
 
@@ -838,8 +900,12 @@ local = "never"
 # - .cache/watching-zenoh/rocksdb-engine: the shared RocksDB engine the non-default test legs link
 #   (scripts/lib/rocksdb_engine.py), an entry per source, recipe and compiler, built under a lock of
 #   its own and published by rename; a valid entry is never removed.
+# - .cache/watching-zenoh/oracles/fixtures: the test fixtures (scripts/lib/fixtures.py), an entry per
+#   digest of a fixture's inputs, built in place under a lock of its key and read only once its
+#   marker holds that key. Unshared, every slot built the zenoh-pico fixture again, and a test run by
+#   name in a slot that had not built it could not run.
 shared = [".debug", ".local/mn", "wz-kit-lane", ".cache/watching-zenoh/oracles/sce-codegen",
-          ".cache/watching-zenoh/rocksdb-engine"]
+          ".cache/watching-zenoh/rocksdb-engine", ".cache/watching-zenoh/oracles/fixtures"]
 
 [land]
 remote         = "origin"
@@ -940,15 +1006,20 @@ driver = "python3 scripts/lib/doc_rows.py --merge %O %A %B %P --marker-size=%L"
 # THE DERIVED FILES ARE DERIVED AGAIN (scripts/lib/derived_merge.py). Every Cargo.lock and every file
 # scripts/lib/wz_config.py generates is a function of other files, and two items that each add a
 # dependency or a capability meet in it as a text conflict though their inputs merge. --merge merges
-# a lock by its packages, then has cargo resolve the merged tree's workspace from that lock with
-# --offline, and has the merged tree's wz_config.py --write write a generated file: the merged tree
-# is the one git merge-tree gives for the commit the merge names. A resolution that needs a crate
-# this machine has not downloaded is refused with the crate named ("offline resolution needs
-# <crate>"), which returns the item as a conflict; so is a lock both sides moved a package of to
-# other versions. The paths are listed one by one because a pattern here may not cover a path
-# another merge covers; --check, a leg of scripts/run-ci.sh, holds the list to the tracked locks and
-# the generated files, and .gitattributes names the same driver as `wz-derived` for a session's
-# own clone. The replay of history's lock merges is the driver's --selftest.
+# a lock by its packages, then has cargo resolve the merged tree's workspace from that lock, and
+# has the merged tree's wz_config.py --write write a generated file: the merged tree is the one git
+# merge-tree gives for the commit the merge names. The resolution never reaches the network; the
+# fetch before it takes only what a committed lock pins by checksum: each copy of the lock the
+# merge's commits hold is vendored in its own commit's tree (cargo vendor --locked), and cargo
+# resolves --offline from those crates alone, so the merge does not depend on what the integrator
+# downloaded before. A resolution that needs a crate no copy pins is refused with the crate named
+# ("offline resolution needs <crate>, which no lock of the merge pins"), a fetch that cannot run
+# as that ("fetch failed: <crate>"), and each returns the item as a conflict; so is a lock both
+# sides moved a package of to other versions. The paths are listed one by one because a pattern
+# here may not cover a path another merge covers; --check, a leg of scripts/run-ci.sh, holds the
+# list to the tracked locks and the generated files, and .gitattributes names the same driver as
+# `wz-derived` for a session's own clone. The replay of history's lock merges, and the fetch and
+# resolution on a registry and a git remote on disk, are the driver's --selftest.
 [land.merge.derived]
 paths  = [
     "configs/zenoh-c_defconfig",

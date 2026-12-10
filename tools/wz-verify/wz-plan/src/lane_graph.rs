@@ -1436,6 +1436,35 @@ pub fn graph_file(path: &str) -> bool {
     ) || format!("/{path}").contains("/.cargo/")
 }
 
+/// The files rustfmt reads beside the sources it formats: its configuration, looked for in each
+/// source's directories, and the toolchain pin that chooses which rustfmt formats.
+pub const FORMAT_CONFIGS: [&str; 4] = [
+    "rustfmt.toml",
+    ".rustfmt.toml",
+    "rust-toolchain",
+    "rust-toolchain.toml",
+];
+
+/// `format_file`: whether `path` is a file `cargo fmt` reads: a Rust source, a manifest (the
+/// targets it follows `mod` items from, and each source's edition) or a file of [`FORMAT_CONFIGS`].
+pub fn format_file(path: &str) -> bool {
+    let name = py::basename(path);
+    path.ends_with(".rs") || name == "Cargo.toml" || FORMAT_CONFIGS.contains(&name)
+}
+
+/// `format_inputs`: what `cargo fmt` reads when the caller cannot tell which workspace it
+/// formats: every tracked file [`format_file`] holds, and every submodule gitlink.
+pub fn format_inputs(tree: &Corpus) -> (BTreeSet<String>, IndexMap<String, String>) {
+    let links = tree.gitlinks();
+    let paths = tree
+        .entries()
+        .keys()
+        .filter(|p| !links.contains_key(*p) && format_file(p))
+        .cloned()
+        .collect();
+    (paths, links)
+}
+
 /// What a call that reads the package graph and builds nothing reads.
 pub fn manifest_inputs(tree: &Corpus) -> (BTreeSet<String>, IndexMap<String, String>) {
     let links = tree.gitlinks();
@@ -1701,6 +1730,15 @@ fn places(
         };
         for s in strings {
             string_places(path, &owner, s, out);
+        }
+        // A declared run-time read is written from the tree's root, not from the source.
+        let data = if narrowed {
+            &scan.kept_data
+        } else {
+            &scan.data
+        };
+        for s in data {
+            out.extend(norm(s));
         }
         if narrowed {
             for name in &scan.mods {
@@ -2282,7 +2320,9 @@ mod tests {
                 "w/gen/src/lib.rs",
                 Some(concat!(
                     "include!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/../../out/gen/\", \"table.rs\"));\n",
-                    "const S: &str = include_str!(\"../../../share/data.txt\");\n"
+                    "const S: &str = include_str!(\"../../../share/data.txt\");\n",
+                    "fn d(x: X) { wz_codegen_build::data(\"share/declared.txt\"); ",
+                    "x.data(\"share/method.txt\"); }\n"
                 )),
             ),
             (
@@ -2293,7 +2333,8 @@ mod tests {
                 "w/dep/src/lib.rs",
                 Some(concat!(
                     "pub fn f() {}\nconst V: &str = include_str!(\"../../../vendor/sub/v.txt\");\n",
-                    "#[cfg(test)]\nmod t {\n    const T: &str = include_str!(\"../../../share/test-only.txt\");\n}\n"
+                    "#[cfg(test)]\nmod t {\n    const T: &str = include_str!(\"../../../share/test-only.txt\");\n",
+                    "    fn d() { data_dir(\"share/dep-tests\"); }\n}\n"
                 )),
             ),
             (
@@ -2310,6 +2351,9 @@ mod tests {
             ("build/dep.rs", Some("fn main() {}\n")),
             ("share/data.txt", Some("d\n")),
             ("share/test-only.txt", Some("t\n")),
+            ("share/declared.txt", Some("r\n")),
+            ("share/method.txt", Some("m\n")),
+            ("share/dep-tests/one.txt", Some("1\n")),
         ];
         let sub = "2".repeat(40);
         let rev = fx.commit(&files, &[("vendor/sub", Some(sub.as_str()))]);
@@ -2344,6 +2388,14 @@ mod tests {
             !files.contains("share/test-only.txt") && !files.contains("out/other/x.rs"),
             "{files:?}"
         );
+        // Red if a declared run-time read is resolved from the source and not the tree's root, or a
+        // method of the same name is read as a declaration.
+        assert!(
+            files.contains("share/declared.txt") && !files.contains("share/method.txt"),
+            "{files:?}"
+        );
+        // Red if a dependency's test-only declaration is followed when its tests are not built.
+        assert!(!files.contains("share/dep-tests/one.txt"), "{files:?}");
         // Red if a manifest's member or path dependency is read as a file the build reads.
         assert!(!files.iter().any(|p| p.starts_with("w/lone/")), "{files:?}");
         // Red if a place inside a submodule is dropped for not being in the tree's table.
@@ -2365,6 +2417,10 @@ mod tests {
         .unwrap();
         // Red if a package whose own tests are built is read narrowed: its test-only literal counts.
         assert!(dep_files.contains("share/test-only.txt"), "{dep_files:?}");
+        assert!(
+            dep_files.contains("share/dep-tests/one.txt"),
+            "{dep_files:?}"
+        );
     }
 
     fn s(v: &str) -> Toml {

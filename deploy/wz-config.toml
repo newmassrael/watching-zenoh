@@ -217,7 +217,7 @@ catalog_version = 2
 # the pico ABI, which reads no zenoh configuration, names the features it wants and so never does.
 core = ["rx-busy-poll", "open-plan"]
 # `os-host`: the engine a pico build runs its sessions on, the cooperative one on the host's own
-# calls without `std` (docs/c-abi-engine-and-memory.md, E1 and P1; docs/win-budget/std-heap.md,
+# calls without `std` (docs/c-abi-engine-and-memory.md, E1 and P1; docs/size/win-budget/std-heap.md,
 # S1: a C library has no `std` form). It is not a capability: no plane comes or goes with it, and
 # only a Zephyr image builds the crate without it (`os-zephyr`), from a manifest of its own. The
 # pico ABI has no other engine.
@@ -2075,6 +2075,20 @@ upstream_off = ["zenoh", "zenoh-c"]
 abis = ["core", "c"]
 implies = []
 help = "This build's footprint of each zenoh-c type it lays out, with the type's name, read out of the library by a tool in another language (wz_capi_c_layout, wz_capi_c_layout_name, wz-own doors)."
+
+[[capability]]
+id = "config-surface"
+kconfig = "WZ_CAP_CONFIG_SURFACE"
+# Off by default: zenoh-c has no such doors, its program hands its document to z_open, and the
+# doors' copy of the key list and their walks cost the client library about 4 KB of code (nm,
+# capic-client-coop). The tools that classify a config document or compare two builds' surfaces
+# read a build that turns it on (Layer C1ch's and C1cc's plane).
+default = "off"
+os_needs = []
+upstream_off = ["zenoh", "zenoh-c"]
+abis = ["core", "c"]
+implies = []
+help = "Which keys of a stock zenoh config this build honours, and what it does with one asked by name, read out of the library by a tool in another language (wz_capi_c_config_honoured, wz_capi_c_config_honoured_count, wz_capi_c_config_disposition, wz-own doors)."
 
 [[capability]]
 id = "segment-sender"
@@ -4322,8 +4336,11 @@ The threads a host process runs at once through the library: the records of
 the one pool a host's threads are started from, which lie in static memory, a
 read task of each open session among them (two each for a library whose read
 task is a team). A thread past them is refused as a system that gives no
-thread refuses it, and the open that asked for it fails. An MCU image sizes
-its own kernel's threads in its own Kconfig and holds no such pool.
+thread refuses it, and the open that asked for it fails. A task a program
+starts through the zenoh-c ABI (z_task_init) is a thread of the same pool, so
+the z_task a program runs at once are bound by HOST_THREADS, and one past them
+is refused with Z_EINVAL. An MCU image sizes its own kernel's threads in its
+own Kconfig and holds no such pool.
 '''
 
 [limit.upstream]
@@ -4332,7 +4349,7 @@ reason = "No key of upstream's configuration bounds the threads a process runs: 
 
 [limit.zenoh_preset]
 value = 1024
-reason = "A zenoh preset bounds no sessions of a process, so its threads must not bind before the engine table does: 1024 records start the two-thread read team of 512 sessions, twice the 256 rows of ENGINE_ROWS's fixed table, so the table binds first on the fixed policy and a heap-policy program opens five hundred sessions at once. It costs 1024 records of 88 bytes and sixteen 8-byte words of taken bits, about 88 KiB of zeroed static memory, resident only as records are taken."
+reason = "A zenoh preset bounds no sessions of a process, so its threads must not bind before the engine table does: 1024 records start the two-thread read team of 512 sessions, twice the 256 rows of ENGINE_ROWS's fixed table, so the table binds first on the fixed policy and a heap-policy program opens five hundred sessions at once. It costs 1024 records of 88 bytes and sixteen 8-byte words of taken bits, about 88 KiB of zeroed static memory, resident only as records are taken. The tasks a program starts through the zenoh-c ABI (`z_task_init`) are threads of the same pool, so the z_task a program runs at once are bound by HOST_THREADS and one past them is refused with `Z_EINVAL`, where zenoh-c starts each on a thread of the system with no count of its own."
 
 [[limit]]
 id = "HELD_SAMPLES"
@@ -9772,7 +9789,7 @@ by default.
 '''
 
 # When a session of the cooperative engine takes the memory of its tables
-# (docs/c-abi-migration/heap-native.md, section 9). A form and not a capability: no door or plane
+# (docs/size/steps/heap-native.md, section 9). A form and not a capability: no door or plane
 # comes or goes with it, so it selects none and the option adds its cargo feature to the build the
 # configuration resolves to (`wz_config.py` `axis_option_features`), on the cooperative engine of
 # the pico ABI alone: the tokio engine's runtime and the other ABIs take their memory as their

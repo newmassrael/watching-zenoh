@@ -1350,7 +1350,7 @@ open-plan = [
 runtime-plan = []
 # The session's tables take their memory from the allocator at each table's first row, and a key at
 # its making, rather than at the open (`wz_session_core::bounded::OnUse`,
-# docs/c-abi-migration/heap-native.md section 11): the registry is made by value, each table counted
+# docs/size/steps/heap-native.md section 11): the registry is made by value, each table counted
 # from the limits the open resolved and holding no row, and the session's keys are counted against a
 # budget of its `KEY_ARENA_BYTES`. The budget and the places of the state's own values (its planes,
 # the cells it lends for a step, the rows of its plain tables) lie in a state of the
@@ -1390,6 +1390,9 @@ stamp-received = ["node-clock", "wz-node-time/codec-push"]
 [dev-dependencies]
 # The serial wire of `tests/host_serial.rs`: two pty pairs whose masters the test pumps.
 libc = "0.2"
+# The network a group test enters for itself (`enter_network`): the host's group tests
+# (`tests::host_group`) need a multicast route, which a network of their own gives them.
+wz-codegen-build = { path = "../wz-codegen-build" }
 # A test build with neither `std` nor `host-sys` links the runtime without a host lock, so the
 # runtime's critical sections need an implementation in the test binary: critical-section's std
 # one, as `wz-runtime-coop`'s and `wz-runtime-posix`'s own tests take. A host build's sections

@@ -156,8 +156,26 @@ names a function when it spells the function's name anywhere (`spelled`), an arg
 helper an edit moves moves exactly the lanes whose texts reach it, and a name handed to the
 function that runs it is read as the call it becomes.
 `parse_shell` reads the script as bash tokenizes it (quotes, `$(...)`, `${...}`, heredoc bodies and
-comments are units), so no brace in a string or a heredoc ends a function. A script it sources is a
-file input like any other.
+comments are units), so no brace in a string or a heredoc ends a function.
+
+## A sourced library
+
+A script a shell text sources (`source x.sh`, `. x.sh`) runs in the shell that sources it: its top
+runs there and its functions join that shell's function table (`_Space`), the dispatch script's for
+a text of it, and a program's own for a script run as one. So a library is read as the dispatch
+script is: a lane's key holds its top and the functions the texts of that shell name, transitively,
+and the library is listed with "defs:" and the digest of those (`_key_libraries`), not its blob. A
+library function no lane reaches moves no lane, and its cargo calls are none of a lane's builds.
+A text that may call a function by a name it does not spell (`computed_calls`), and in a program a
+command whose first word is an expansion, which runs what its caller hands it, reach every function
+of the table. A library this reader cannot split, or one a text also runs as a program, is read
+whole.
+
+A definition's cargo call that a positional parameter decides (`-p "$1"`) is read as each call of the
+function runs it, once every text of its shell is read: the words each call gives
+(`call_words`) put in place of the parameters they bind (`given_texts`). A function named other
+than as the first word of a command, called with a word that is not one literal word, or that moves
+its parameters (`shift`, `set --`, `getopts`) leaves the call unresolved, as it was.
 
 A script the reader cannot split is no key of any lane: bash cannot run it either, so every lane of
 that tree fails before it judges anything, and reading it whole would only make every lane opaque
@@ -234,12 +252,17 @@ lane that runs another lane (`run-ci.sh --layer`); unless its entry declares the
 build is bounded by the tree, every package of its workspaces and every submodule, and an argv list
 whose words do not say what it builds is read as building all of that (`_every_package`). A `-p "$x"` whose `x` is the variable of a `for`
 over literal words names those words, and so does one whose `x` the text binds only to literal
-words (`x=wz-a`); a word of a script's argv list that is a name its module binds once to a
+words (`x=wz-a`), and so does a `-p "$1"` of a function each call of which gives that parameter a
+literal word (see "A sourced library"); a word of a script's argv list that is a name its module binds once to a
 string (`PACKAGE = "wz-a"`) is that string. A cargo call that reads the package graph and
 builds nothing (`cargo metadata`, `cargo tree`, `cargo vendor`, from the shell or from a
 script's argv list) is not opaque: it
 reads what `lane_graph.manifest_inputs` lists, the manifests and locks of the tree and what
-decides the targets cargo discovers. An opaque lane's inputs are the WHOLE tree, so its digest is still
+decides the targets cargo discovers. Nor is a `cargo fmt` in a workspace the reader cannot
+tell (`cd "$dir" && cargo fmt`): it formats and builds nothing, so it reads the Rust sources, the
+manifests, rustfmt's configurations and the toolchain pins of the tree and its submodules
+(`lane_graph.format_inputs`), and a document or a script moves none of it. A `cargo` among the
+words a `for` lists is no call. An opaque lane's inputs are the WHOLE tree, so its digest is still
 sound (an equal digest is an equal tree) and moves on every change: it is always selected. The record
 names why (`"opaque": [reasons]`); RFC 0001 counts each as a debt of its entry.
 
@@ -284,6 +307,7 @@ import lane_decl  # noqa: E402
 import lane_graph  # noqa: E402
 import runci_plan  # noqa: E402
 import plan_store  # noqa: E402
+import doc_part_sources  # noqa: E402
 import jobs as wz_jobs  # noqa: E402  (the one count of every pool's workers)
 from wz_config import read_decl_toml  # noqa: E402
 from git_tree import Fixture, GitError, GitTree, git, glob_regex, in_scratch, repo_env, scratch_objects  # noqa: E402
@@ -355,6 +379,18 @@ _GLUED = re.compile(r"(?<![\w:.-])([A-Za-z_][\w:.-]*)[\"']?(?=\$[{(A-Za-z_0-9@*#
 _HEADER = re.compile(r"function[ \t]+([A-Za-z_][\w:.-]*)(?:[ \t]*\([ \t]*\))?|([A-Za-z_][\w:.-]*)[ \t]*\([ \t]*\)")
 #: A word that assigns (`x=`, `x+=`, `x[i]=`); one that ends at the `=` and meets a `(` starts an array.
 _ASSIGNMENT = re.compile(r"[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=")
+#: Where a command starts on a line: its start, an operator or a reserved word that leads one.
+_COMMAND_LEAD = r"(?:^|[;&|({!]|\b(?:then|do|else|elif|if|while|until)\b)[ \t]*"
+#: A command that sources a file into the shell that runs it (`source x`, `. x`), to its end.
+_SOURCES = re.compile(_COMMAND_LEAD + r"(?:source|\.)[ \t]+[^\n;&|)]+", re.M)
+#: A command whose first word is an expansion: it runs what its caller hands it, a function too.
+_EXPANDED_COMMAND = re.compile(_COMMAND_LEAD + r"\"?\$", re.M)
+#: A positional parameter a function is given, `$1` or `${1}`.
+_POSITIONAL = re.compile(r"\$(?:([1-9])|\{([1-9])\})")
+#: What gives a function's positional parameters other values than its call's words.
+_REPOSITIONS = re.compile(r"(?<![\w-])(?:shift|getopts)(?![\w-])|(?<![\w-])set[ \t]+--")
+#: A word a call gives that is one literal word.
+_LITERAL = re.compile(r"[A-Za-z0-9_.+-]+")
 #: The reserved word each closing word closes.
 _CLOSES = {"fi": "if", "done": "do", "esac": "case"}
 #: Reserved words after which a command starts.
@@ -734,6 +770,63 @@ def computed_calls(text: str, funcs: dict[str, str]) -> list[str]:
     return found
 
 
+_LIBRARIES: dict[str, ShellDefs | None] = {}
+
+
+def library(text: str) -> ShellDefs | None:
+    """A sourced shell text's definitions (`parse_shell`), None for one that does not split: that one
+    is read whole (see "A sourced library")."""
+    if text not in _LIBRARIES:
+        try:
+            _LIBRARIES[text] = parse_shell(text)
+        except ShellParseError:
+            _LIBRARIES[text] = None
+    return _LIBRARIES[text]
+
+
+def defined_name(text: str) -> str | None:
+    """The function a text is the definition of, as `parse_shell` cuts one; None for other code."""
+    m = _HEADER.match(text)
+    return (m.group(1) or m.group(2)) if m else None
+
+
+def call_words(texts: Iterable[str], name: str) -> list[list[str]] | None:
+    """The words each call of function `name` in `texts` gives it, quotes taken off; None where a
+    text names it other than as the first word of a command whose words this reader splits (a name
+    handed to another command, which may call it with any words). Its own definition is no call."""
+    pattern = re.compile(rf"(?<![\w:.-]){re.escape(name)}(?![\w:.-])")
+    command = re.compile(_COMMAND_LEAD + r"$")
+    sites: list[list[str]] = []
+    for text in texts:
+        for line in executed(text).splitlines():
+            for m in pattern.finditer(line):
+                after = line[m.end():]
+                if re.match(r"[ \t]*\([ \t]*\)", after) or re.search(r"(?:^|[ \t])function[ \t]+$", line[:m.start()]):
+                    continue
+                if not command.search(line[:m.start()]):
+                    return None
+                words = _shell_words(re.match(r"[^;&|)<>]*", after).group(0))
+                if words is None:
+                    return None
+                sites.append(words)
+    return sites
+
+
+def given_texts(text: str, sites: list[list[str]] | None) -> list[str]:
+    """A function's definition as each call in `sites` runs it: each positional parameter the call
+    gives a literal word replaced by that word (`call_words`). The definition as written where no
+    call is known, or where it moves its parameters (`shift`, `set --`, `getopts`)."""
+    if not sites or _REPOSITIONS.search(executed(text)):
+        return [text]
+
+    def given(words: list[str]) -> str:
+        def word(m: re.Match[str]) -> str:
+            k = int(m.group(1) or m.group(2))
+            return words[k - 1] if k <= len(words) and _LITERAL.fullmatch(words[k - 1]) else m.group(0)
+        return _POSITIONAL.sub(word, text)
+    return sorted({given(words) for words in sites})
+
+
 # -- what a text names ---------------------------------------------------------------------------
 
 _PATH = re.compile(r"[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+")
@@ -947,6 +1040,9 @@ CARGO_READS = frozenset({"metadata", "tree", "locate-project", "pkgid", "verify-
                          "vendor"})
 #: Cargo words that ask cargo about itself and read nothing of the tree (env holds `cargo -V`).
 CARGO_ASKS = frozenset({"-V", "--version", "version", "-vV", "--list"})
+#: The cargo subcommands that format and build nothing: what they read is the sources and their
+#: configuration (`lane_graph.format_inputs`), whichever workspace they run in.
+CARGO_FORMATS = frozenset({"fmt"})
 
 
 def _word(e: ast.expr, consts: dict[str, str]) -> str | None:
@@ -3059,6 +3155,9 @@ def _cargo_calls(text: str) -> tuple[Call, ...]:
         if bare:
             last_cd = _expand(bare.group(1), assigned)
         for m in _CARGO.finditer(line):
+            # `for tool in git cargo rustfmt` lists words; a `cargo` among them runs nothing.
+            if loop and loop.start(2) <= m.start() < loop.end(2):
+                continue
             quoted = line[: m.start()].count('"') % 2 == 1
             toks = [t.strip("\"'") for t in m.group(2).split()]
             packages: list[str] = []
@@ -3423,9 +3522,11 @@ def analyse(ctx: Ctx, lane: str, part: str | None = None) -> Analysis:
     """What lane `lane` runs and reads at this tree (see the module docstring), once per tree
     and entry: a tree read with another tree's entry for the lane is another analysis. `part`
     counts only for a lane parted by its leg ledger (`runci_plan.LEG_PARTED`), whose part runs
-    its own legs alone; any other part runs the lane's whole text with a key set. An analysis
+    its own legs alone; any other part runs the lane's whole text with a key set, and a part of a
+    lane parted by what it reads (`runci_plan.INPUT_PARTED`) reads less of the tree (`_narrow`). An analysis
     made at another commit, here or in the store (`STORE`), stands for this one when what it
     read is the same here (`_carried`)."""
+    asked = part
     part, canon = _entry_key(ctx, lane, part)
     commit = ctx.tree.commit
     key = (commit, lane, canon, part)
@@ -3438,7 +3539,93 @@ def analyse(ctx: Ctx, lane: str, part: str | None = None) -> Analysis:
             _made(commit, lane, canon, part, made)
         else:
             _remember(commit, lane, canon, part, found)
-    return _ANALYSIS[key]
+    whole = _ANALYSIS[key]
+    if asked is None or lane not in runci_plan.INPUT_PARTED or whole.opaque:
+        return whole
+    narrowed = (commit, lane, canon, asked)
+    if narrowed not in _NARROWED:
+        _NARROWED[narrowed] = _narrow(ctx, lane, canon, asked, whole)
+    return _NARROWED[narrowed]
+
+
+#: The analysis of each part of a lane `runci_plan.INPUT_PARTED` names, by (commit, lane, entry,
+#: part): made from the lane's whole analysis at that commit (`_narrow`) and never carried to
+#: another, since which of the crate's sources it reads is read from that commit's texts.
+_NARROWED: dict[tuple[str, str, bytes, str], Analysis] = {}
+#: What every part of one crate reads alike, by (commit, lane, entry, crate): `_CrateReach`.
+_CRATE_REACH: dict[tuple[str, str, bytes, str], "_CrateReach"] = {}
+
+
+class _CrateReach(NamedTuple):
+    """What every part of one crate of an `INPUT_PARTED` lane reads alike: of the whole lane's
+    files, those of the crate's closure and those outside every local package (`files`), with
+    the closure's gitlinks and lock, the root of its workspace, the crate's own sources under
+    `src/` and what each of them says (`doc_part_sources.facts`). A part then only leaves out
+    the sources its feature does not select."""
+    root: str
+    files: frozenset[str]
+    links: dict[str, str]
+    lock: list[str]
+    sources: frozenset[str]
+    facts: dict
+
+
+def _crate_reach(ctx: Ctx, lane: str, canon: bytes, part: str, whole: Analysis) -> tuple[_CrateReach, str]:
+    """The crate's `_CrateReach` and the part's feature, none for a lane of
+    `runci_plan.CRATE_PARTED`, whose part is a member alone; DigestError for a part that is no
+    `<crate>+<feature>` (no `<crate>` for such a lane) of one member of `crates/`."""
+    by_member = lane in runci_plan.CRATE_PARTED
+    crate, plus, feature = part.partition("+")
+    shaped = not plus if by_member else bool(plus and feature)
+    tree = ctx.tree
+    memo = (tree.commit, lane, canon, crate)
+    if memo in _CRATE_REACH and shaped:
+        return _CRATE_REACH[memo], feature
+    found = lane_graph.resolve(ctx.spaces, f"crates:{crate}") if shaped and crate else []
+    if len(found) != 1:
+        shape = "<crate>" if by_member else "<crate>+<feature>"
+        raise DigestError(f"lane {lane} at {tree.commit[:12]}: part {part} is no {shape} "
+                          f"of one member of crates/")
+    root, key = found[0]
+    reach, reach_links, reach_lock = lane_graph.inputs(tree, ctx.spaces[root], {key})
+    owned = {d for space in ctx.spaces.values() for p in space.packages.values() if not p.source for d in p.dirs}
+
+    def local(path: str) -> bool:
+        # A path is a local package's when it or a directory above it is one's directory.
+        if path in owned:
+            return True
+        at = path.rfind("/")
+        while at > 0:
+            if path[:at] in owned:
+                return True
+            at = path.rfind("/", 0, at)
+        return False
+
+    dirs = ctx.spaces[root].packages[key].dirs
+    sources = frozenset(p for p in reach if p.endswith(".rs") and any(p.startswith(d + "/src/") for d in dirs))
+    # A member's part keeps every source, so what each says is never asked.
+    read = {} if by_member else doc_part_sources.facts({p: tree.text(p) or "" for p in sorted(sources)})
+    made = _CrateReach(root, frozenset(p for p in whole.files if p in reach or not local(p)),
+                       {p: c for p, c in whole.links.items() if p in reach_links},
+                       sorted({f"{root}: {e}" for e in reach_lock}), sources, read)
+    _CRATE_REACH[memo] = made
+    return made, feature
+
+
+def _narrow(ctx: Ctx, lane: str, canon: bytes, part: str, whole: Analysis) -> Analysis:
+    """The analysis of a part `<crate>+<feature>` of an `INPUT_PARTED` lane: its whole analysis
+    less what the part does not read. The part builds the crate alone, so of the files of local
+    packages it keeps the crate's closure (`lane_graph.inputs`), and of the crate's own sources
+    under `src/` those `doc_part_sources.selected` names for the feature, or every one for a
+    part `<crate>` of a lane of `runci_plan.CRATE_PARTED`; its gitlinks and its lock are the
+    closure's. Everything else of the lane's key (its scripts, its definitions, the files outside
+    every local package) is the whole lane's."""
+    crate, feature = _crate_reach(ctx, lane, canon, part, whole)
+    left_out = (frozenset() if lane in runci_plan.CRATE_PARTED
+                else crate.sources - doc_part_sources.selected(crate.facts, feature))
+    files = set(crate.files - left_out)
+    return Analysis(whole.runci, whole.scripts, files, dict(crate.links), list(crate.lock), whole.opaque,
+                    {p: v for p, v in whole.views.items() if p in files}, whole.reads, whole.why, whole.via)
 
 
 def analyse_all(ctx: Ctx, wanted: list[tuple[str, str | None]]) -> None:
@@ -3973,6 +4160,10 @@ class _Reach:
         #: whether a text names the dispatch script as a script it runs, not only one it reads
         self.runs_runci = False
         self.reads_graph = False
+        #: whether a text runs `cargo fmt` in a workspace this reader cannot tell
+        #: (`lane_graph.format_inputs`), and the readings that do, as `named_by` holds them
+        self.formats = False
+        self.format_by: set[tuple[str, str]] = set()
         #: what made each file and directory an input, by the path: each reading that names it, as
         #: (the text, the text whose reading queued that one or ""); a gate's port for what the port
         #: declares. `explain` says it of a path that moved
@@ -3997,6 +4188,33 @@ class _Reach:
         # The names each module imported and not run has been read for; an importer that uses
         # another reads it again.
         self.names_read: dict[tuple[str, bool], frozenset[str]] = {}
+        #: each shell's function table, by the path of the script it runs (`_Space`)
+        self.spaces: dict[str, _Space] = {}
+        #: each library a shell sources and splits: what of it a shell reached, its functions' names
+        #: and "" for its top; it is keyed by those (`_key_libraries`)
+        self.libraries: dict[str, set[str]] = {}
+
+
+class _Space:
+    """One shell's function table (see "A sourced library"): the definitions of the script it runs
+    and of each library a text it reads sources, which of them the texts it read reach by name, and
+    those texts, which hold every call of a function that runs."""
+
+    def __init__(self, program: bool) -> None:
+        #: whether a caller runs the script as a program, which may hand it a function's name to run
+        #: as a word its texts do not spell (`_EXPANDED_COMMAND`)
+        self.program = program
+        #: each function by name: the (path, definition) of each text that defines it
+        self.defs: dict[str, list[tuple[str, str]]] = {}
+        self.reached: set[str] = set()
+        self.spelled: set[str] = set()
+        self.libraries: set[str] = set()
+        self.texts: list[str] = []
+        #: whether a text may call a function by a name it does not spell: every one is reached
+        self.everything = False
+        #: the definitions whose cargo calls are read with the words their calls give
+        #: (`given_texts`), once every text that may call them is read: (name, text)
+        self.positional: list[tuple[str, str]] = []
 
 
 #: The fields of a node that hold a block of statements (or of handlers, or of cases).
@@ -4134,6 +4352,18 @@ def _narrow_scripts(tree, r: _Reach) -> None:
             r.scripts[path] = view
 
 
+def _key_libraries(tree, r: _Reach) -> None:
+    """Each library of `r.libraries` keyed by what its shells reached of it: "defs:" and SHA-256 over
+    the digest of its top and of each function reached, as `spec.runci` keys the dispatch script; one
+    a text also runs as a program is read whole and keeps its blob."""
+    for path, names in sorted(r.libraries.items()):
+        parsed = library(tree.text(path) or "")
+        if parsed is None or (path, False) in r.modes_read:
+            continue
+        r.scripts[path] = "defs:" + _sha(_canon({"top": _sha(parsed.top),
+                                                  "defs": [[n, _sha(parsed.funcs[n])] for n in sorted(names - {""})]}))
+
+
 def _reach_gate(tree, gate: str, r: _Reach, reading: tuple[str, str], selftest: bool = False) -> None:
     """Into `r`, what a run of `gate` that `reading` of a text makes (`_Reach.named_by`) reads as
     its port declares it (`gate_reads`, of the selftest alone where `selftest`): the port, the
@@ -4165,8 +4395,9 @@ def _reach_gate(tree, gate: str, r: _Reach, reading: tuple[str, str], selftest: 
 
 #: One reading of a text by `_walk`: (the text, the directory of its file, its kind for
 #: `names_in`, its path, the runs its call sites make (`call_modes`) or None for every mode, the names its
-#: importers use when it is imported and not run, the text whose reading queued this one or "").
-_Reading = tuple[str, str, str, str, "frozenset[frozenset[str]] | None", "frozenset[str] | None", str]
+#: importers use when it is imported and not run, the text whose reading queued this one or "", and
+#: for a shell text the path of the script whose shell runs it (`_Space`), "" for its own).
+_Reading = tuple[str, str, str, str, "frozenset[frozenset[str]] | None", "frozenset[str] | None", str, str]
 
 
 def _walk(ctx: Ctx, queue: list[_Reading], r: _Reach) -> None:
@@ -4175,9 +4406,10 @@ def _walk(ctx: Ctx, queue: list[_Reading], r: _Reach) -> None:
     tree = ctx.tree
     gitlinks = tree.gitlinks()
     while queue:
-        text, base, kind, where, modes, used, parent = queue.pop()
+        text, base, kind, where, modes, used, parent, shell = queue.pop()
         reading = (where, parent)
         body = executed(text)
+        sourced: set[str] = set()
         if kind == "python":
             refs = python_runs_refs(text, modes, used)
             if refs is None:
@@ -4217,12 +4449,26 @@ def _walk(ctx: Ctx, queue: list[_Reading], r: _Reach) -> None:
                 r.unresolved.append("it runs another lane of run-ci.sh")
             if _SPAWNS_CARGO.search(body):
                 r.unresolved.append("a text it runs spawns cargo from an argv list")
+            shell = shell or where
+            space = r.spaces.setdefault(shell, _Space(program=True))
+            name = defined_name(text)
+            # A definition's call that a positional parameter decides is read with its calls' words.
+            given = name is not None and bool(_POSITIONAL.search(body))
+            if given:
+                space.positional.append((name, text))
             for call in cargo_calls(text):
                 if call.sub in CARGO_READS:
                     r.reads_graph = True
                     r.graph_by.add(reading)
                     continue
                 got, call_links, why = _resolve_call(ctx, call)
+                if why and call.sub in CARGO_FORMATS:
+                    # A formatter in a workspace not seen reads the sources of whichever it is.
+                    r.formats = True
+                    r.format_by.add(reading)
+                    continue
+                if given and why:
+                    continue
                 for root, key in got:
                     r.build(root, key, call.ask())
                 for link in call_links:
@@ -4231,6 +4477,8 @@ def _walk(ctx: Ctx, queue: list[_Reading], r: _Reach) -> None:
                     r.unresolved.append(why)
             for gate, words in _GATE_RUN.findall(body + "\n"):
                 _reach_gate(tree, gate, r, reading, _selftest_alone(words.split()))
+            sourced = {p for m in _SOURCES.finditer(body)
+                       for p in names_in(m.group(0), base, tree, ctx.dirs, "shell").scripts if not p.endswith(".py")}
         named = names_in(text, base, tree, ctx.dirs, kind, modes, used)
         for link in named.links:
             r.links[link] = gitlinks[link]
@@ -4246,6 +4494,9 @@ def _walk(ctx: Ctx, queue: list[_Reading], r: _Reach) -> None:
                 # Another lane of it run whole, or the script read by a command of a shell text.
                 r.whole.append(f"a text of {where} names it (another lane run whole, or the script read)")
                 r.runs_runci = True
+                continue
+            if path in sourced:
+                # Read into the shell that sources it, as the functions it reaches (`_read_in_shell`).
                 continue
             data = tree.read(path) or b""
             script = data.decode("utf-8", "replace")
@@ -4264,7 +4515,7 @@ def _walk(ctx: Ctx, queue: list[_Reading], r: _Reach) -> None:
             r.scripts[path] = tree.entries[path].oid
             if sub != "code":
                 r.via.setdefault(path, where)
-            queue.append((script, posixpath.dirname(path), sub, path, mode, None, where))
+            queue.append((script, posixpath.dirname(path), sub, path, mode, None, where, ""))
         for path, names in sorted(named.imported.items(), key=lambda item: item[0]):
             # A module the planner's code imports is code too: it names no input either.
             sub = "code" if kind == "code" else "python"
@@ -4280,7 +4531,69 @@ def _walk(ctx: Ctx, queue: list[_Reading], r: _Reach) -> None:
             if sub != "code":
                 r.via.setdefault(path, where)
             queue.append(((tree.read(path) or b"").decode("utf-8", "replace"), posixpath.dirname(path),
-                          sub, path, None, names, where))
+                          sub, path, None, names, where, ""))
+        if kind == "shell":
+            _read_in_shell(ctx, r, shell, text, where, sourced, queue)
+    for space in r.spaces.values():
+        for name, text in space.positional:
+            _given_calls(ctx, r, space, name, text)
+        space.positional.clear()
+
+
+def _read_in_shell(ctx: Ctx, r: _Reach, shell: str, text: str, where: str, sourced: set[str],
+                   queue: list[_Reading]) -> None:
+    """Into the function table of `shell` (`_Space`), a text its shell runs: the libraries it
+    sources, whose top runs here and whose functions join the table, and every function of the table
+    the texts read so far name, queued to be read in turn."""
+    tree = ctx.tree
+    space = r.spaces[shell]
+    space.texts.append(text)
+    space.spelled |= spelled(text)
+    if computed_calls(text, dict.fromkeys(space.defs, "")) or (space.program and _EXPANDED_COMMAND.search(executed(text))):
+        space.everything = True
+    for path in sorted(sourced - space.libraries):
+        space.libraries.add(path)
+        r.scripts.setdefault(path, tree.entries[path].oid)
+        r.via.setdefault(path, where)
+        lib_text = tree.text(path) or ""
+        parsed = library(lib_text)
+        if parsed is None:
+            # A library this reader cannot split is read whole, as the shell runs it.
+            r.modes_read[(path, False)] = None
+            r.scripts[path] = tree.entries[path].oid
+            queue.append((lib_text, posixpath.dirname(path), "shell", path, None, None, where, shell))
+            continue
+        r.libraries.setdefault(path, set()).add("")
+        for name, definition in parsed.funcs.items():
+            space.defs.setdefault(name, []).append((path, definition))
+        queue.append((parsed.top, posixpath.dirname(path), "shell", path, None, None, where, shell))
+    names = set(space.defs) if space.everything else space.spelled & set(space.defs)
+    for name in sorted(names - space.reached):
+        space.reached.add(name)
+        for path, definition in space.defs[name]:
+            if path in r.libraries:
+                r.libraries[path].add(name)
+            queue.append((definition, posixpath.dirname(path), "shell", path, None, None, where, shell))
+
+
+def _given_calls(ctx: Ctx, r: _Reach, space: _Space, name: str, text: str) -> None:
+    """The cargo calls of definition `text` of `name` that a positional parameter decides, read as
+    each call of it in the texts its shell read runs them (`given_texts`); a call that leaves one
+    unread is unresolved, as the definition alone would be."""
+    gitlinks = ctx.tree.gitlinks()
+    for given in given_texts(text, call_words(space.texts, name)):
+        for call in cargo_calls(given):
+            if call.sub in CARGO_READS:
+                continue
+            got, call_links, why = _resolve_call(ctx, call)
+            if why and call.sub in CARGO_FORMATS:
+                continue
+            for root, key in got:
+                r.build(root, key, call.ask())
+            for link in call_links:
+                r.links[link] = gitlinks[link]
+            if why:
+                r.unresolved.append(why)
 
 
 def _analyse(ctx: Ctx, lane: str, part: str | None = None) -> Analysis:
@@ -4311,23 +4624,21 @@ def _analyse(ctx: Ctx, lane: str, part: str | None = None) -> Analysis:
         for where, text in reached:
             for construct in computed_calls(text, funcs):
                 whole.append(f"{where} may call a function by a name it does not spell ({construct})")
-    runci: dict
-    if whole:
-        runci = {"unit": "file"}
-        texts = [ctx.text]
-    else:
-        runci = {"unit": "definitions", "top": _sha(ctx.preamble),
-                 "defs": [[n, _sha(funcs[n])] for n in functions]}
-        texts = [ctx.preamble] + [funcs[n] for n in functions]
+    texts = [ctx.text] if whole else [ctx.preamble] + [funcs[n] for n in functions]
     tree = ctx.tree
     gitlinks = tree.gitlinks()
     opaque: list[str] = []
     r = _Reach(whole)
+    # The script's shell: its functions, and those of each library a text it runs sources.
+    dispatch = r.spaces[RUNCI] = _Space(program=False)
+    dispatch.defs = {n: [(RUNCI, t)] for n, t in funcs.items()}
+    dispatch.reached = set(funcs) if whole else set(functions)
+    unit_file = bool(whole)
     # (text, the directory of its file, its kind for `names_in`, its path, the options its call
     # sites pass or None for every mode, the names its importers use when it is imported and not
     # run); the dispatch script is in scripts/ and runs from the root, so a name in it is tried
     # against both.
-    queue: list[_Reading] = [(text, "scripts", "shell", RUNCI, None, None, "") for text in texts]
+    queue: list[_Reading] = [(text, "scripts", "shell", RUNCI, None, None, "", RUNCI) for text in texts]
     # Every unit runs through the planner; a tree without one (a selftest's) has nothing to add.
     for path in ([PLANNER] if PLANNER in tree.entries else []) + ([entry.legs] if entry.legs else []):
         if path not in tree.entries:
@@ -4342,9 +4653,21 @@ def _analyse(ctx: Ctx, lane: str, part: str | None = None) -> Analysis:
         mode = (call_modes(" ".join(runci_plan.unit(lane, runci_plan.Asks(), part)["argv"]), path,
                            py_options(text)) if kind == "code" else None)
         r.modes_read[(path, kind == "code")] = mode
-        queue.append((text, posixpath.dirname(path), kind, path, mode, None, ""))
+        queue.append((text, posixpath.dirname(path), kind, path, mode, None, "", ""))
     _walk(ctx, queue, r)
+    if not unit_file and dispatch.everything:
+        whole.append("a library it sources may call a function by a name it does not spell")
+        unit_file = True
+    runci: dict
+    if unit_file:
+        runci = {"unit": "file"}
+    else:
+        # A function of the script a library's function names runs too.
+        functions = sorted(n for n in dispatch.reached if n in funcs)
+        runci = {"unit": "definitions", "top": _sha(ctx.preamble),
+                 "defs": [[n, _sha(funcs[n])] for n in functions]}
     _narrow_scripts(tree, r)
+    _key_libraries(tree, r)
     scripts, files, links, named_dirs, builds = r.scripts, r.files, r.links, r.named_dirs, r.builds
     unresolved, reads_graph = r.unresolved, r.reads_graph
     for d in named_dirs:
@@ -4383,6 +4706,10 @@ def _analyse(ctx: Ctx, lane: str, part: str | None = None) -> Analysis:
         present = {p for p in graph_paths - files if not lane_graph.graph_file(p)}
         files |= graph_paths - present
         links.update(graph_links)
+    if r.formats:
+        format_paths, format_links = lane_graph.format_inputs(tree)
+        files |= format_paths
+        links.update(format_links)
     # A declaration of what the lane builds stands for the calls this reader cannot read.
     if unresolved and not (entry.packages or entry.legs):
         opaque.extend(unresolved)
@@ -4414,6 +4741,8 @@ def _analyse(ctx: Ctx, lane: str, part: str | None = None) -> Analysis:
     why.update({f"glob:{pattern}": [] for pattern in entry.decl})
     if reads_graph:
         why["graph"] = sorted([w, q] for w, q in r.graph_by)
+    if r.formats:
+        why["format"] = sorted([w, q] for w, q in r.format_by)
     why.update({f"build:{root}": sorted(keys) for root, keys in builds.items()})
     return Analysis(runci, scripts, files, links, sorted(lock), sorted(set(opaque)), views,
                     frozenset(scripts) | frozenset(built), why, dict(r.via))
@@ -4560,16 +4889,27 @@ def _env(ctx: Ctx, reader: EnvReader, tools: dict) -> dict:
 # -- the public functions --------------------------------------------------------------------------
 
 
-#: What each lane asks of a machine, by the text of the dispatch script.
+#: What each lane asks of a machine, by the tree whose dispatch script and tests it reads.
 _ASKS: dict[str, dict[str, runci_plan.Asks]] = {}
+#: The network doors of each tree, by tree id (`runci_plan.tree_doors`).
+_DOORS: dict[str, list] = {}
+
+
+def _doors(ctx: Ctx) -> list:
+    """The network doors of the tree `ctx` reads: a lane that runs a test behind one asks for a
+    stack of its own, and the test is the tree's, not the checkout's the digest runs in."""
+    if ctx.tree.tree not in _DOORS:
+        _DOORS[ctx.tree.tree] = runci_plan.tree_doors(ctx.tree)
+    return _DOORS[ctx.tree.tree]
 
 
 def _unit(ctx: Ctx, lane: str, part: str | None) -> dict:
     """The planner's unit for the lane (or one part of it), as `bx --checks ci` receives it."""
-    if ctx.text not in _ASKS:
-        _ASKS[ctx.text] = runci_plan.lane_asks(ctx.text, runci_plan.lane_commands(), runci_plan.LANE_PACKAGES,
-                                               runci_plan.LANE_TOOLS)
-    return runci_plan.unit(lane, _ASKS[ctx.text].get(lane, runci_plan.Asks()), part)
+    if ctx.tree.tree not in _ASKS:
+        _ASKS[ctx.tree.tree] = runci_plan.lane_asks(ctx.text, runci_plan.lane_commands(),
+                                                    runci_plan.LANE_PACKAGES, runci_plan.LANE_TOOLS,
+                                                    doors=_doors(ctx))
+    return runci_plan.unit(lane, _ASKS[ctx.tree.tree].get(lane, runci_plan.Asks()), part)
 
 
 #: The records made in this process, by root, commit, unit, the commit whose declaration was read
@@ -4851,7 +5191,8 @@ def _planned(root: Path, rev: str, *, tables: dict | None = None, decls_from: st
             SPENT["listing"] += time.monotonic() - started
         try:
             units = runci_plan.plan(ctx.text, None, ctx.hosted, tables.get("commands"),
-                                    tables.get("packages"), parted, listed, tables.get("tools"))
+                                    tables.get("packages"), parted, listed, tables.get("tools"),
+                                    doors=_doors(ctx))
         except ValueError as err:
             raise DigestError(f"the planner refuses the tree of {rev}: {err}") from err
     undeclared = sorted({u["name"].split(":")[0] for u in units} - set(ctx.decls))
@@ -5042,7 +5383,7 @@ def program_record(root: Path, rev: str, path: str, argv: list[str], *, cwd: str
         if r.gates[gate] is not None:
             UNKEYED[refused] = r.gates[gate]
             return None
-        _walk(ctx, [(text, posixpath.dirname(path), "shell", path, None, None, "")], r)
+        _walk(ctx, [(text, posixpath.dirname(path), "shell", path, None, None, "", "")], r)
         # What the wrapper builds is the binary the gate runs in: its sources are read by the run.
         for space, keys in sorted(r.builds.items()):
             built, space_links, _ = lane_graph.inputs(tree, ctx.spaces[space], keys, r.asks.get(space))
@@ -5055,8 +5396,9 @@ def program_record(root: Path, rev: str, path: str, argv: list[str], *, cwd: str
     else:
         mode = call_modes(" ".join(argv), path, py_options(text))
         r.modes_read[(path, False)] = mode
-        _walk(ctx, [(text, posixpath.dirname(path), "python", path, mode, None, "")], r)
+        _walk(ctx, [(text, posixpath.dirname(path), "python", path, mode, None, "", "")], r)
         _narrow_scripts(tree, r)
+    _key_libraries(tree, r)
     if r.unresolved or r.builds or r.runs_runci or r.environ:
         built = sorted({k for keys in r.builds.values() for k in keys})
         UNKEYED[refused] = "; ".join(
@@ -5084,6 +5426,10 @@ def program_record(root: Path, rev: str, path: str, argv: list[str], *, cwd: str
         present = {p for p in graph_paths - files if not lane_graph.graph_file(p)}
         files |= graph_paths - present
         links.update(graph_links)
+    if r.formats:
+        format_paths, format_links = lane_graph.format_inputs(tree)
+        files |= format_paths
+        links.update(format_links)
     channel, _ = _tree_env(tree)
     return {
         "schema": SCHEMA,
@@ -5321,6 +5667,8 @@ def _origin(a: Analysis, path: str, graph: Callable[[], set[str]]) -> str:
     if "graph" in a.why and path in graph():
         how = "there or not" if a.views.get(path) == PRESENT else "read"
         return f"{how} for the cargo graph, which {texts(a.why['graph'])} asks about"
+    if "format" in a.why and (lane_graph.format_file(path) or path in a.links):
+        return f"read by cargo fmt, which {texts(a.why['format'])} runs in a workspace this reader cannot tell"
     built = sorted(k[len("build:"):] for k in a.why if k.startswith("build:"))
     # A path under no workspace it builds is a path dependency or a submodule one of them reaches.
     roots = [r for r in built if r == "" or path.startswith(r + "/")] or built
@@ -5745,7 +6093,7 @@ run_layer A layer_a_audit || overall=1
 exit "$overall"
 """
 
-_DECL_FIXTURE = """schema = "wz-lanes/4"
+_DECL_FIXTURE = """schema = "wz-lanes/5"
 
 [[lane]]
 id = "C"
@@ -6592,6 +6940,111 @@ def selftest() -> int:
         except DigestError:
             refused = True
         expect("a part the ledger does not have has no digest", refused)
+    # Red if a part of a test lane parted by its leg ledger reads the crate another leg tests (every
+    # test of the lane would rerun on a change only one leg can see), or stops reading its own. The
+    # fixture's lane C becomes C1ay, a test lane `runci_plan.LEG_PARTED` names, with a leg that
+    # tests each of two crates neither of which depends on the other.
+    test_runci = _RUNCI_FIXTURE.replace(
+        'layer_c_app() {\n    _fixture_helper\n    (cd crates && cargo test -p app) || return 1\n',
+        'layer_c_app() {\n    _runci_legs_open C1ay "${WZ_C1AY_PART:-}" "${WZ_C1AY_PART_LEGS:-}" || return 1\n'
+        '    _runci_leg leaf -- cargo test -p leaf --lib g\n'
+        '    _runci_leg support -- \\\n        cargo test -p support --lib h\n'
+        '    _runci_legs_close\n').replace("run_layer C layer_c_app", "run_layer C1ay layer_c_app")
+    test_files = {**FIXTURE, RUNCI: test_runci,
+                  lane_decl.DECL_PATH: _DECL_FIXTURE.replace('id = "C"', 'id = "C1ay"'),
+                  WORKFLOWS[0]: _CI_FIXTURE.replace("--layer C\n", "--layer C1ay\n")}
+    expect("the test ledger fixture renames lane C and parts it by its legs",
+           "run_layer C1ay layer_c_app" in test_runci and "_runci_leg support" in test_runci
+           and "--layer C1ay\n" in test_files[WORKFLOWS[0]] and "C1ay" in runci_plan.LEG_PARTED)
+    with Fixture() as fx3:
+        base = fx3.commit(test_files, lane_graph.FIXTURE_LINKS)
+        leaf = fx3.commit({"crates/leaf/src/lib.rs": "pub fn g() { 1; }\n"}, None)
+        support = fx3.commit({"crates/support/src/lib.rs": "pub fn h() { 2; }\n"}, None)
+
+        def dt(rev: str, lane: str) -> str:
+            return digest(fx3.root, rev, lane, env_reader=reader)
+
+        got = [dt(base, "C1ay:leaf") != dt(leaf, "C1ay:leaf"), dt(leaf, "C1ay:leaf") == dt(support, "C1ay:leaf"),
+               dt(base, "C1ay:support") == dt(leaf, "C1ay:support"),
+               dt(leaf, "C1ay:support") != dt(support, "C1ay:support"),
+               dt(leaf, "C1ay") != dt(support, "C1ay")]
+        expect("a test leg's part keys its own crate and no other leg's", all(got), got)
+    # Red if a part of a lane parted by what it reads (`runci_plan.INPUT_PARTED`) reads a source of
+    # its crate that no link the feature can break is in (every part would rerun on any change of
+    # the crate), or stops reading one that is: a source that takes a link to an item the feature
+    # gates, or a package outside the crate's closure. The fixture's lane W, which builds the whole
+    # workspace, becomes C1bzr; its part `core+f` reads `a.rs`, which gates an item on `f`.
+    parted_files = {**FIXTURE,
+                    RUNCI: _RUNCI_FIXTURE.replace("run_layer W layer_w_workspace", "run_layer C1bzr layer_w_workspace"),
+                    lane_decl.DECL_PATH: _DECL_FIXTURE.replace('id = "W"', 'id = "C1bzr"'),
+                    WORKFLOWS[0]: _CI_FIXTURE.replace("--layer W", "--layer C1bzr"),
+                    "crates/core/src/lib.rs": "pub mod a;\npub mod b;\n",
+                    "crates/core/src/a.rs": '#[cfg(feature = "f")]\npub fn gated() {}\n',
+                    "crates/core/src/b.rs": "pub fn plain() {}\n"}
+    expect("the parted fixture renames lane W and C1bzr is parted by what it reads",
+           "run_layer C1bzr layer_w_workspace" in parted_files[RUNCI] and "C1bzr" in runci_plan.INPUT_PARTED)
+    with Fixture() as fx4:
+        start = fx4.commit(parted_files, lane_graph.FIXTURE_LINKS)
+        plain_b = fx4.commit({"crates/core/src/b.rs": "pub fn plain() { 1; }\n"}, None)
+        linking_b = fx4.commit({"crates/core/src/b.rs": "/// See [`crate::a::gated`].\npub fn plain() { 1; }\n"}, None)
+        app = fx4.commit({"crates/app/src/main.rs": "fn main() { 2; }\n"}, None)
+        gating = fx4.commit({"crates/core/src/a.rs": '#[cfg(feature = "f")]\npub fn gated() { 3; }\n'}, None)
+
+        def dp(rev: str, unit: str) -> str:
+            return digest(fx4.root, rev, unit, env_reader=reader)
+
+        got = {
+            "a source with no link the feature can break moves the lane and not the part":
+                dp(start, "C1bzr") != dp(plain_b, "C1bzr") and dp(start, "C1bzr:core+f") == dp(plain_b, "C1bzr:core+f"),
+            "a link added to an item the feature gates moves the part":
+                dp(plain_b, "C1bzr:core+f") != dp(linking_b, "C1bzr:core+f"),
+            "a package outside the crate's closure moves no part of the crate":
+                dp(linking_b, "C1bzr:core+f") == dp(app, "C1bzr:core+f"),
+            "the source that gates the item moves the part": dp(app, "C1bzr:core+f") != dp(gating, "C1bzr:core+f"),
+            "another feature's part does not read that source": dp(app, "C1bzr:core+g") == dp(gating, "C1bzr:core+g"),
+        }
+        expect("a part reads what its feature can break and nothing else", all(got.values()),
+               [name for name, held in got.items() if not held])
+        for bad in ("core", "nope+f"):
+            try:
+                dp(start, f"C1bzr:{bad}")
+                refused = False
+            except DigestError:
+                refused = True
+            expect(f"a part that is no <crate>+<feature> of a member has no digest ({bad})", refused)
+    # Red if a part of a lane parted by member (`runci_plan.CRATE_PARTED`) stops reading a source of
+    # its crate (a link written there would land unjudged), or reads a package outside the crate's
+    # closure (every member would run on any change). The fixture's lane W becomes C1bz.
+    member_files = {**parted_files,
+                    RUNCI: _RUNCI_FIXTURE.replace("run_layer W layer_w_workspace", "run_layer C1bz layer_w_workspace"),
+                    lane_decl.DECL_PATH: _DECL_FIXTURE.replace('id = "W"', 'id = "C1bz"'),
+                    WORKFLOWS[0]: _CI_FIXTURE.replace("--layer W", "--layer C1bz")}
+    expect("the member fixture renames lane W and C1bz is parted by member",
+           "run_layer C1bz layer_w_workspace" in member_files[RUNCI]
+           and "C1bz" in runci_plan.CRATE_PARTED and "C1bz" in runci_plan.INPUT_PARTED)
+    with Fixture() as fx5:
+        start = fx5.commit(member_files, lane_graph.FIXTURE_LINKS)
+        plain_b = fx5.commit({"crates/core/src/b.rs": "pub fn plain() { 1; }\n"}, None)
+        app = fx5.commit({"crates/app/src/main.rs": "fn main() { 2; }\n"}, None)
+
+        def dm(rev: str, unit: str) -> str:
+            return digest(fx5.root, rev, unit, env_reader=reader)
+
+        got = {
+            "a source of the crate that gates nothing moves the member's part":
+                dm(start, "C1bz:core") != dm(plain_b, "C1bz:core"),
+            "a package outside the crate's closure moves no part of the crate":
+                dm(plain_b, "C1bz:core") == dm(app, "C1bz:core"),
+        }
+        expect("a member's part reads its crate's closure and nothing else", all(got.values()),
+               [name for name, held in got.items() if not held])
+        for bad in ("core+f", "nope"):
+            try:
+                dm(start, f"C1bz:{bad}")
+                refused = False
+            except DigestError:
+                refused = True
+            expect(f"a part that is no <crate> of a member has no digest ({bad})", refused)
     # The planner and the hosted workflows: what every lane runs through, and what none reads but
     # a lane that names them. The fixture's code outside the functions holds a pattern that spells
     # the workflows' directory, as run-ci.sh's annotation of a hosted red does.
@@ -7378,6 +7831,114 @@ def selftest() -> int:
         # Red if a build this reader cannot resolve is keyed by less than the whole tree.
         expect("a build no package of the tree answers is keyed by the whole tree",
                urec["opaque"] and bmoved({"README.md": "moved\n"}, unknown), urec["opaque"])
+    # A formatter in a workspace the reader cannot tell (`cd "$dir" && cargo fmt`) reads the Rust
+    # sources and their configuration, not the whole tree; a `cargo` a `for` lists runs nothing.
+    fmt_runci = _RUNCI_FIXTURE.replace("run_layer C layer_c_app", (
+        'layer_f_format() {\n'
+        '    local dir tool\n'
+        '    for tool in git cargo rustfmt; do\n'
+        '        command -v "$tool" >/dev/null || return 1\n'
+        '    done\n'
+        '    for dir in $(git ls-files "*Cargo.toml"); do\n'
+        '        (cd "$(dirname "$dir")" && cargo fmt -- --check) || return 1\n'
+        '    done\n'
+        '}\n'
+        'run_layer F layer_f_format || overall=1\n'
+        'run_layer C layer_c_app'))
+    fmt_decl = _DECL_FIXTURE + '\n[[lane]]\nid = "F"\nfn = "layer_f_format"\nclass = "D"\n'
+    fmt_ci = _CI_FIXTURE + "      - run: bash scripts/run-ci.sh --layer F\n"
+    with Fixture() as fxf:
+        frevs = [fxf.commit({**FIXTURE, RUNCI: fmt_runci, lane_decl.DECL_PATH: fmt_decl, WORKFLOWS[0]: fmt_ci,
+                             "rustfmt.toml": "max_width = 100\n"}, lane_graph.FIXTURE_LINKS)]
+
+        def fmoved(change: dict[str, str]) -> bool:
+            frevs.append(fxf.commit(change))
+            return (digest(fxf.root, frevs[-2], "F", env_reader=reader)
+                    != digest(fxf.root, frevs[-1], "F", env_reader=reader))
+
+        frec = record(fxf.root, frevs[0], "F", env_reader=reader)
+        # Red if the formatter's call is read as one this reader cannot resolve (the lane would be
+        # keyed by the whole tree), or the `cargo` of the `for` list is read as a call.
+        expect("a formatter in a directory not seen leaves its lane readable", frec["opaque"] == [], frec["opaque"])
+        fmt_files = {row[0] for row in frec["inputs"]["files"]}
+        # Red if `format_inputs` leaves out a source, a manifest or rustfmt's configuration.
+        expect("a formatter's lane reads the sources, manifests and rustfmt's configuration",
+               {"crates/core/src/inner.rs", "crates/core/Cargo.toml", "rustfmt.toml"} <= fmt_files, sorted(fmt_files))
+        # Red if a document, a script or a data file moves the formatter's lane.
+        expect("a document, a script or a data file moves no formatter's lane",
+               not fmoved({"README.md": "moved\n", "docs/other.md": "moved\n", "deploy/table.json": "[]\n"}))
+        expect("a Rust source moves the formatter's lane", fmoved({"crates/core/src/inner.rs": "pub fn j() {}\n"}))
+        expect("rustfmt's configuration moves the formatter's lane", fmoved({"rustfmt.toml": "max_width = 99\n"}))
+        fctx = context(fxf.root, frevs[-1])
+        text = _origin(analyse(fctx, "F"), "rustfmt.toml", lambda: set())
+        # Red if explain cannot say why a formatter's lane reads a file.
+        expect("explain says a formatter reads the file", text.startswith("read by cargo fmt"), text)
+    # A library a script sources at its top holds definitions as the script does: a lane reads the
+    # library's top and the functions it reaches, and a positional argument its call gives is a word.
+    src_lib = ("#!/usr/bin/env bash\n# the builds a lane may run\nBUILDS_READY=1\n"
+               'b_package() {\n    (cd crates && cargo build -p "$1" --quiet)\n}\n'
+               "b_core() {\n    (cd crates && cargo build -p core --quiet)\n}\n"
+               "b_tool() {\n    cargo build --manifest-path tool/Cargo.toml --quiet\n}\n")
+    src_runci = _RUNCI_FIXTURE.replace("overall=0\n", "overall=0\nsource scripts/lib/builds.sh\n", 1).replace(
+        "run_layer C layer_c_app", (
+            "layer_s_sourced() {\n    b_core || return 1\n    b_package leaf || return 1\n}\n"
+            'layer_v_variable() {\n    local which\n    read -r which\n    b_package "$which" || return 1\n}\n'
+            "run_layer S layer_s_sourced || overall=1\n"
+            "run_layer V layer_v_variable || overall=1\n"
+            "run_layer C layer_c_app"))
+    src_decl = _DECL_FIXTURE + "".join(f'\n[[lane]]\nid = "{i}"\nfn = "{f}"\nclass = "D"\n'
+                                       for i, f in (("S", "layer_s_sourced"), ("V", "layer_v_variable")))
+    src_ci = _CI_FIXTURE + "".join(f"      - run: bash scripts/run-ci.sh --layer {i}\n" for i in "SV")
+    with Fixture() as fxs:
+        srevs = [fxs.commit({**FIXTURE, RUNCI: src_runci, lane_decl.DECL_PATH: src_decl, WORKFLOWS[0]: src_ci,
+                             "scripts/lib/builds.sh": src_lib}, lane_graph.FIXTURE_LINKS)]
+
+        def smoved(change: dict[str, str], lanes: str) -> str:
+            srevs.append(fxs.commit(change))
+            return "".join(lane for lane in lanes if digest(fxs.root, srevs[-2], lane, env_reader=reader)
+                           != digest(fxs.root, srevs[-1], lane, env_reader=reader))
+
+        crec = record(fxs.root, srevs[0], "C", env_reader=reader)
+        # Red if a sourced library is read whole: its build of a positional package would make every
+        # lane of the script opaque, those that call none of its functions too.
+        expect("a lane that calls no function of a sourced library is not opaque for it", crec["opaque"] == [],
+               crec["opaque"])
+        cfiles = {row[0] for row in crec["inputs"]["files"]}
+        expect("a lane builds nothing a sourced library's unreached function builds",
+               "tool/src/main.rs" not in cfiles, sorted(cfiles))
+        srec = record(fxs.root, srevs[0], "S", env_reader=reader)
+        sfiles = {row[0] for row in srec["inputs"]["files"]}
+        # Red if the positional argument of the call is not read as the package the function builds.
+        expect("a library function called with a literal word builds that package", srec["opaque"] == [] and
+               {"crates/leaf/src/lib.rs", "crates/core/src/lib.rs"} <= sfiles and "tool/src/main.rs" not in sfiles,
+               (srec["opaque"], sorted(sfiles)))
+        definition = 'b() {\n    cargo build -p "$1" --target-dir "${2}"\n}'
+        sites = call_words(['b leaf "$dir" || return 1\nif ! b core; then x; fi', definition], "b")
+        # Red if a call's words are not read, a literal word is not put in place of its parameter or
+        # a computed one is, a name handed to another command is read as a call with known words, or
+        # a definition that moves its parameters is read with its calls' words.
+        expect("a call gives its words to the positional parameters",
+               sites == [["leaf", "$dir"], ["core"]]
+               and given_texts(definition, sites) == [definition.replace('"$1"', '"core"'),
+                                                      definition.replace('"$1"', '"leaf"')]
+               and call_words(["retry b leaf"], "b") is None
+               and given_texts("b() {\n    shift\n    cargo build -p \"$1\"\n}", [["leaf", "core"]])
+               == ["b() {\n    shift\n    cargo build -p \"$1\"\n}"], (sites, given_texts(definition, sites)))
+        vrec = record(fxs.root, srevs[0], "V", env_reader=reader)
+        # Red if a positional argument no call site spells as a word is taken as resolved.
+        expect("a library function called with a variable leaves its lane opaque",
+               any("through a variable" in why for why in vrec["opaque"]), vrec["opaque"])
+        unreached = src_lib.replace("tool/Cargo.toml --quiet", "tool/Cargo.toml --quiet --locked")
+        # Red if a library is keyed by its blob: an edit to a function no lane reaches moves them all.
+        expect("an edit to a library function no lane reaches moves no lane",
+               smoved({"scripts/lib/builds.sh": unreached}, "CS") == "", srevs[-2:])
+        reached = unreached.replace("-p core --quiet", "-p core --quiet --locked")
+        expect("an edit to a library function a lane reaches moves that lane alone",
+               smoved({"scripts/lib/builds.sh": reached}, "CS") == "S")
+        top = reached.replace("BUILDS_READY=1", "BUILDS_READY=2")
+        # Red if the library's top, which runs where it is sourced, is left out of a lane's key.
+        expect("an edit to a library's top moves every lane of the script that sources it",
+               smoved({"scripts/lib/builds.sh": top}, "CS") == "CS")
     print(f"lane_digest selftest: {cases} cases pass")
     return 0
 

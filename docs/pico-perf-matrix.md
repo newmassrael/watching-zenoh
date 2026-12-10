@@ -58,7 +58,7 @@ their wz library is zenoh-pico's preset too (`wz_config.py --bench-cargo-args`, 
 (`--bench-config-h`, `target/pico-compare/include-W`).
 
 **The build.** Both arms are zenoh-pico's preset in wz (configs/zenoh-pico_defconfig,
-`wz_config.PICO_BENCH_ORIGINAL`; docs/win-budget/rss.md section 2.2), not the crate's default features,
+`wz_config.PICO_BENCH_ORIGINAL`; docs/size/win-budget/rss.md section 2.2), not the crate's default features,
 which carry planes zenoh-pico's own build has not. `reference` records it (`wz_preset` in
 `reference.json`), the run carries it into `perf.json` (`record.preset`; a reading that names none was
 made of the crate's default features), and the gate refuses a run against a table filled from another
@@ -248,7 +248,7 @@ reference, to be answered by a run that holds one, not a figure of this matrix.
 | `cpu_ns_per_msg` | thr | the two above, summed: the CPU a delivered message cost both sides | lower |
 | `cpu_user_s_*`, `cpu_sys_s_*` | both | each process's whole user and system CPU (`getrusage` of the reaped child), client and server | lower |
 | `rss_kib_client`, `rss_kib_server`, `rss_kib` | both | each process's peak resident set, as the program prints it as its last line (VmHWM of `/proc/self/status`), and their sum; the maxrss of the reaped child is not read, since Linux keeps the resident set a process had before its exec as a floor of it, and a child of the runner is a copy of the runner until that exec | lower |
-| `smaps_<part>_kib`, `smaps_rollup_*` | both, with `PERF_SMAPS=1` | the resident KiB of each part of the two processes (`SMAPS_CLASSES`: the arm's library, libc, the loader, `libgcc_s`, other libraries, the program, the brk heap, the main stack, the anonymous mappings, the kernel's, the rest) and of their `/proc/self/smaps_rollup`, read by each program once its role has run and before its close, so below the peak; each side's mappings are kept in `perf.json` (`smaps_client`, `smaps_server`). Absent from a run that did not ask (docs/win-budget/rss.md, cell R0) | lower |
+| `smaps_<part>_kib`, `smaps_rollup_*` | both, with `PERF_SMAPS=1` | the resident KiB of each part of the two processes (`SMAPS_CLASSES`: the arm's library, libc, the loader, `libgcc_s`, other libraries, the program, the brk heap, the main stack, the anonymous mappings, the kernel's, the rest) and of their `/proc/self/smaps_rollup`, read by each program once its role has run and before its close, so below the peak; each side's mappings are kept in `perf.json` (`smaps_client`, `smaps_server`). Absent from a run that did not ask (docs/size/win-budget/rss.md, cell R0) | lower |
 
 The process CPU of a figure per round trip or per message is read by the process itself
 (`CLOCK_PROCESS_CPUTIME_ID`, all its threads) at the edges of its own span, so time a process spent
@@ -649,7 +649,7 @@ built for (`Win32`) and the compiler's environment (`vcvars` `x86`), and the run
 probes as 32-bit programs, which run under the 64-bit system's 32-bit layer, on the first 32 CPUs. Its rows are
 `deploy/pico_perf_ceiling_windows_x86.json`, every row null until a run fills it; a reading of one width is
 refused against the other width's table, since every kernel entry of a 32-bit program also crosses that layer
-(docs/win-budget/win-io-structure.md section 6.6).
+(docs/size/win-budget/win-io-structure.md section 6.6).
 
 **A run.** On Linux, in a checkout of the commit the package was built from: `windows-plan` derives arm P's
 switches from this tree's declaration, feature table and pinned pico, and refuses a package whose commit differs
@@ -733,7 +733,7 @@ python3 scripts/host-bench/perf_matrix.py --gate "$out/<run>/perf.json" --withou
 (`record.timer_resolution_us`, with the finest and the coarsest, read with `NtQueryTimerResolution`) and its
 power plan (`record.power_plan`), and each measured cell the resolution read while its two programs ran
 (`timer_resolution_us` of the cell). The gate refuses a reading on Windows that states neither, and one whose
-cells of a row read two resolutions (docs/win-budget/win-io-structure.md section 6.1). `-Mode count` traces one
+cells of a row read two resolutions (docs/size/win-budget/win-io-structure.md section 6.1). `-Mode count` traces one
 cell an arm of the selection with xperf from an elevated shell (the kernel's system-call and thread events and the
 Winsock AFD provider) and writes each program's system calls by service, its AFD operations and the messages of
 its side to `counts.jsonl`; `perf_matrix.py windows-counts` divides them a message (that document's W0a and

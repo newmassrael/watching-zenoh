@@ -2043,7 +2043,7 @@ impl LinkSubject {
     /// The subject of a link over IP of `kind`, on the NICs `interfaces` names: what its local
     /// address resolved to when the link was made, `None` where that address could not be read
     /// or resolved, which leaves the set indeterminate rather than empty. A link that presents a
-    /// certificate adds it afterwards ([`Self::with_cert_common_name`]).
+    /// certificate adds it afterwards (`Self::with_cert_common_name`).
     pub fn ip(kind: LinkKind, interfaces: Option<InterfaceNames>) -> Self {
         Self {
             kind: Some(kind),
@@ -2132,7 +2132,7 @@ impl LinkSubject {
     }
 
     /// This subject with the zid its peer certificate's key names filled in,
-    /// for the reason and at the moment [`Self::with_cert_common_name`] is:
+    /// for the reason and at the moment `Self::with_cert_common_name` is:
     /// the chain is readable only inside the link's own wiring.
     #[must_use]
     pub fn with_cert_credential_zid(
@@ -2191,7 +2191,7 @@ impl LinkSubject {
     ///
     /// An EMPTY `protocols` list means the rule does not narrow by protocol at
     /// all, so it matches everything; the same holds for
-    /// [`opt_matches_interfaces`](Self::opt_matches_interfaces). That is what
+    /// `opt_matches_interfaces`. That is what
     /// makes both axes OPT-IN, as zenoh's `Option<NEVec<_>>` config fields are.
     pub fn opt_matches_protocols(subject: Option<&Self>, protocols: &[InterceptorLink]) -> bool {
         protocols.is_empty() || subject.is_none_or(|s| s.matches_protocols(protocols))
@@ -2541,6 +2541,18 @@ pub trait SessionRuntime: Runtime + Sized {
     /// Take the hold of `place` and resolve the link it names; `None` once that link was retired,
     /// which a send answers as a link whose writer is gone ([`LinkDropCause::WriterGone`]).
     fn hold_link(place: &Self::LinkPlace) -> Option<Self::LinkHold<'_>>;
+
+    /// Whether this profile's links wait for room when a send asks them to
+    /// ([`BoxedLinkDriver::wait_for_room`] with a wait), as a queue that blocks its sender up to
+    /// the message's deadline does. A profile whose links answer at once, the wait being made by
+    /// the session's owner with nothing of the session held, says `false`: a send that names no
+    /// way of its own is then asked once, as
+    /// [`RoomAsk::Tries`](crate::session_actions::RoomAsk::Tries) asks, and a message that finds
+    /// no room is handed back to its caller unsent, for the owner to keep or to wait for. A
+    /// congestion is settled only as the expiry of a wait some sender made: the link's own, or
+    /// the owner's, which it names by
+    /// [`RoomAsk::Spent`](crate::session_actions::RoomAsk::Spent).
+    const LINKS_WAIT_FOR_ROOM: bool = true;
 }
 
 /// A runtime that makes its shared handle out of an owned [`SessionLinkActions`] bundle (tokio

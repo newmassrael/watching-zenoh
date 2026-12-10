@@ -1217,6 +1217,98 @@ fn a_queue_that_holds_no_replies_raises_no_hold() {
     }
 }
 
+/// A query's `Final` written with the default QoS, the one zenoh-pico's carries, while another
+/// sender holds its conduit, under a queue that drops a message that may be dropped at once behind
+/// a sender (`HeldDrop::DropAtOnce`): a queue that sends every Final as one that may not be dropped
+/// (`TxQueueConf::finals_block`, pico's) has it wait for the holder and reach the link once the
+/// holder lets go; one that sends it by the QoS it carries (zenoh's) drops it at once, which is the
+/// CONTROL that the conduit was held. The holder is a blocking Final whose body waits for the test
+/// to let it go. Turned red by a Final routed by its written QoS alone
+/// (`SessionLinkActions::send_response_final`).
+#[cfg(feature = "codec-response-final")]
+#[test]
+fn a_final_sent_blocking_waits_for_its_held_conduit_where_one_that_drops_is_dropped() {
+    use std::sync::mpsc::channel;
+    use std::time::{Duration, Instant};
+
+    use crate::qos::CongestionControl;
+    use crate::sample::QosLevel;
+    use crate::session_init_params::HeldDrop;
+
+    for blocks in [false, true] {
+        let link = Arc::new(CountingLink::default());
+        let mut params = params();
+        params.tx_queue.held_drop = HeldDrop::DropAtOnce;
+        params.tx_queue.finals_block = blocks;
+        let actions = SessionLinkActions::<PlainRuntime, StillClock>::new_generic(
+            sink_of(&link),
+            params,
+            StillClock,
+        )
+        .expect("the heap has room");
+        actions.enter_established();
+        let before = link.written.load(Ordering::SeqCst);
+        let (held_tx, held_rx) = channel();
+        let (go_tx, go_rx) = channel::<()>();
+        let holder = {
+            let actions = Arc::clone(&actions);
+            std::thread::spawn(move || {
+                let blocking = QosLevel::DEFAULT.with_congestion(CongestionControl::Block);
+                let first = AtomicBool::new(true);
+                let holding = |sink: &mut crate::tx_buf::TxSink<'_>| {
+                    if first.swap(false, Ordering::SeqCst) {
+                        held_tx.send(()).expect("the test waits for the hold");
+                        go_rx.recv().expect("the test lets the holder go");
+                    }
+                    crate::tx_buf::WireWrite::write_wire(
+                        &crate::lent_control::ResponseFinalOf {
+                            request_id: 9,
+                            qos: blocking,
+                        },
+                        sink,
+                    )
+                };
+                let len = crate::transport_tx::size_hint(|| {
+                    crate::lent_control::response_final_len(9, blocking)
+                });
+                actions
+                    .dispatch_network_message_at(
+                        super::DispatchStage::Fresh,
+                        crate::transport_tx::OutboundMessage::response_final(
+                            blocking,
+                            true,
+                            len,
+                            super::as_encoder(&holding),
+                        ),
+                    )
+                    .is_ok()
+            })
+        };
+        held_rx.recv().expect("the holder took the conduit");
+        let sender = {
+            let actions = Arc::clone(&actions);
+            std::thread::spawn(move || actions.send_response_final(7, QosLevel::DEFAULT))
+        };
+        let deadline = Instant::now() + Duration::from_millis(200);
+        while !sender.is_finished() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let ended_while_held = sender.is_finished();
+        go_tx.send(()).expect("the holder waits to be let go");
+        assert!(
+            holder.join().expect("the holder let go"),
+            "CONTROL: the holder was sent"
+        );
+        sender.join().expect("the Final's sender ended");
+        let written = link.written.load(Ordering::SeqCst) - before;
+        assert_eq!(
+            (ended_while_held, written),
+            (!blocks, 1 + usize::from(blocks)),
+            "a queue whose finals_block is {blocks}: (ended behind the holder, frames written)"
+        );
+    }
+}
+
 /// A sender that may not wait reads the lane bound the established transport's queue took, and
 /// none before it is established. Turned red by a lane bounded before the send limits are
 /// settled, or by a settle that records another shape than the one the session's parameters
@@ -5142,17 +5234,204 @@ mod staged_replies {
     fn a_staged_reply_the_writer_refuses_is_skipped_and_one_it_takes_is_written() {
         let (actions, link) = established_bundle();
         actions.send_reply_parts(staged("demo/asked", Some((&[], 1))));
+        assert_eq!(
+            link.written.load(Ordering::SeqCst),
+            0,
+            "nothing of a refused reply reaches the link, nor an Err of the identity it names"
+        );
+        assert_eq!(actions.unwritable_replies(), 1, "counted once");
         actions.send_reply_parts(staged("", None));
+        // An Err alone goes with no key, so the reply that names none is answered by one.
+        #[cfg(feature = "query-reply-err")]
+        assert_eq!(
+            link.written.load(Ordering::SeqCst),
+            1,
+            "an Err of no key stands in the place of the reply of none"
+        );
+        #[cfg(not(feature = "query-reply-err"))]
         assert_eq!(
             link.written.load(Ordering::SeqCst),
             0,
             "nothing of a refused reply reaches the link"
         );
+        assert_eq!(actions.unwritable_replies(), 2, "each counted once");
+        let before = link.written.load(Ordering::SeqCst);
         actions.send_reply_parts(staged("demo/asked", Some((&[1, 2, 3, 4], 5))));
         assert_ne!(
             link.written.load(Ordering::SeqCst),
-            0,
+            before,
             "CONTROL: a reply the writer takes is written"
+        );
+        assert_eq!(
+            actions.unwritable_replies(),
+            2,
+            "CONTROL: and is not counted"
+        );
+    }
+
+    /// A reply whose encoding names a schema past the protocol's `u8` length: one whose own bytes
+    /// the codec refuses, after the writer of its parts took it.
+    #[cfg(feature = "pubsub-encoding")]
+    fn past_its_schema(schema: &[u8]) -> ReplyParts<'_> {
+        ReplyParts {
+            kind: PartsKind::Reply {
+                body: PartsBody::Put(crate::byte_run::RunRef::of(b"answer")),
+                encoding: Some(crate::reply_stage::ReplyEncoding::of(
+                    crate::reply_stage::EncodingParts {
+                        packed_id: (5 << 1) | 1,
+                        schema: Some(schema),
+                    },
+                )),
+                timestamp: None,
+                attachment: None,
+                source_info: None,
+            },
+            ..staged("demo/asked", Some((&[1, 2, 3, 4], 5)))
+        }
+    }
+
+    /// A reply whose own bytes the codec refuses is counted once and its query is answered by an
+    /// Err in its place, written as the Err of the same envelope is: the requester's get ends with
+    /// a failure it reads, not as if nothing had matched.
+    ///
+    /// Turned red by a `send_reply_parts` that drops such a reply with nothing sent, or that sends
+    /// it on without counting it.
+    #[cfg(all(feature = "query-reply-err", feature = "pubsub-encoding"))]
+    #[test]
+    fn a_reply_the_codec_refuses_is_counted_and_answered_by_an_err() {
+        let schema = [b's'; 300];
+        let refused = past_its_schema(&schema);
+        let (actions, link) = established_bundle();
+        actions.send_reply_parts(refused);
+        assert_eq!(
+            actions.unwritable_replies(),
+            1,
+            "the refused reply is counted"
+        );
+        let sent = link.frames.lock().expect("no write panicked").clone();
+        let (control, control_link) = established_bundle();
+        control.send_reply_parts(ReplyParts {
+            kind: PartsKind::Err {
+                encoding: None,
+                payload: ReplyParts::UNWRITABLE_PAYLOAD,
+            },
+            ..refused
+        });
+        assert_eq!(
+            control.unwritable_replies(),
+            0,
+            "CONTROL: an Err that is written is not counted"
+        );
+        let err = control_link
+            .frames
+            .lock()
+            .expect("no write panicked")
+            .clone();
+        assert_eq!(err.len(), 1, "CONTROL: the Err is one frame");
+        assert_eq!(sent, err, "the refused reply's place holds its Err");
+    }
+
+    /// The writer of a reply held for its link writes the Err in the place of a reply whose own bytes
+    /// it cannot write, counted once as the send counts it, in the bytes the Err of the same
+    /// envelope is written as; a reply that does not fit the bytes it is handed is none and counted
+    /// nowhere, as it may be held again where there is room.
+    ///
+    /// Turned red by a `write_reply_parts` that answers `None` for such a reply, as a refusal for
+    /// room, or that counts a reply refused for room.
+    #[cfg(all(feature = "query-reply-err", feature = "pubsub-encoding"))]
+    #[test]
+    fn a_held_reply_the_codec_refuses_is_written_as_its_err() {
+        let schema = [b's'; 300];
+        let refused = past_its_schema(&schema);
+        let (actions, _link) = established_bundle();
+        let mut out = [0u8; 512];
+        let written = actions
+            .write_reply_parts(refused, &mut out)
+            .expect("the Err in its place is written");
+        assert_eq!(
+            actions.unwritable_replies(),
+            1,
+            "the refused reply is counted"
+        );
+        let (control, _control_link) = established_bundle();
+        let mut control_out = [0u8; 512];
+        let err = control
+            .write_reply_parts(
+                refused
+                    .err_in_place()
+                    .expect("an Err stands in a reply's place"),
+                &mut control_out,
+            )
+            .expect("CONTROL: the Err is written");
+        assert_eq!(control.unwritable_replies(), 0, "CONTROL: and not counted");
+        assert_eq!(
+            out[..written.len],
+            control_out[..err.len],
+            "the refused reply's place holds its Err"
+        );
+        let mut small = [0u8; 4];
+        assert_eq!(
+            control.write_reply_parts(staged("demo/asked", Some((&[1, 2, 3, 4], 5))), &mut small),
+            None,
+            "a reply past the bytes it is handed"
+        );
+        assert_eq!(control.unwritable_replies(), 0, "is not counted");
+    }
+
+    /// A send answers the parts that went to the link: the reply's own, the Err in the place of a
+    /// reply whose own bytes it could not write, or none where the Err could not be written either,
+    /// that reply counted once. What a caller holding a reply for its link holds.
+    ///
+    /// Turned red by a `send_reply_or_err` that answers the refused reply's own parts, or counts a
+    /// reply and its Err twice.
+    #[cfg(all(feature = "query-reply-err", feature = "pubsub-encoding"))]
+    #[test]
+    fn a_send_answers_the_parts_that_went_to_the_link() {
+        let schema = [b's'; 300];
+        let (actions, _link) = established_bundle();
+        let taken = actions.send_reply_or_err(staged("demo/asked", Some((&[1, 2, 3, 4], 5))));
+        assert!(
+            matches!(taken.map(|parts| parts.kind), Some(PartsKind::Reply { .. })),
+            "a reply it writes goes as its own"
+        );
+        let in_place = actions
+            .send_reply_or_err(past_its_schema(&schema))
+            .map(|parts| parts.kind);
+        assert!(
+            matches!(
+                in_place,
+                Some(PartsKind::Err { payload, .. }) if payload == ReplyParts::UNWRITABLE_PAYLOAD
+            ),
+            "the Err goes in the place of a reply it cannot write"
+        );
+        assert!(
+            actions
+                .send_reply_or_err(staged("demo/asked", Some((&[], 1))))
+                .is_none(),
+            "neither the reply of no identity nor its Err"
+        );
+        assert_eq!(actions.unwritable_replies(), 2, "each counted once");
+    }
+
+    /// A build that writes no Err counts a reply whose own bytes the codec refuses and sends
+    /// nothing of it.
+    ///
+    /// Turned red by a `send_reply_parts` that does not count such a reply.
+    #[cfg(all(not(feature = "query-reply-err"), feature = "pubsub-encoding"))]
+    #[test]
+    fn a_reply_the_codec_refuses_is_counted_where_no_err_is_written() {
+        let schema = [b's'; 300];
+        let (actions, link) = established_bundle();
+        actions.send_reply_parts(past_its_schema(&schema));
+        assert_eq!(
+            actions.unwritable_replies(),
+            1,
+            "the refused reply is counted"
+        );
+        assert_eq!(
+            link.written.load(Ordering::SeqCst),
+            0,
+            "nothing of it is sent"
         );
     }
 
@@ -6012,11 +6291,14 @@ mod facts_lock {
     /// link writes declarations at all; and a router is declared and retracted the dictionary's
     /// key too. Turned red by a declaration or a retraction of a dictionary key written to a peer
     /// that holds the dictionary, by one withheld from a router, or by a withheld declaration the
-    /// session no longer resolves by its id.
+    /// link no longer resolves by its id. A build whose session keeps its declarations off the
+    /// link (`session-keeps-keyexprs`) has the link resolve none, withheld or written. The link
+    /// is one that lends no slot, so a build that sends only into lent slots has no such test.
     #[cfg(all(
         feature = "shared-key-ids",
         feature = "declare-keyexpr",
-        feature = "declare-undeclare"
+        feature = "declare-undeclare",
+        not(feature = "tx-lend-only")
     ))]
     #[test]
     fn a_shared_link_declares_and_retracts_no_key_of_the_dictionary() {
@@ -6036,10 +6318,11 @@ mod facts_lock {
         assert_eq!(actions.send_declare_keyexpr(4, "lab/mark"), Ok(()));
         assert!(written() > before, "CONTROL: a key outside it is declared");
 
+        let kept = (!cfg!(feature = "session-keeps-keyexprs")).then_some("lab/rig");
         assert_eq!(
             actions.resolve_outbound_mapping(3).as_deref(),
-            Some("lab/rig"),
-            "only the frame is withheld: the session resolves its declaration by its id"
+            kept,
+            "only the frame is withheld: the link resolves its declaration by its id"
         );
 
         let before = written();
@@ -9218,6 +9501,60 @@ mod room_ask {
         );
     }
 
+    /// A Final its link has no room for, on a session that waits, written with the default QoS,
+    /// which names the congestion control that drops: a queue that sends it by that QoS (zenoh's)
+    /// waits for room as a droppable message does (CONTROL), and one that sends every Final as one
+    /// that may not be dropped (`TxQueueConf::finals_block`, pico's) as a blocking put does, so its
+    /// Final is never the congestion drop of a message that may be dropped. With room, the two
+    /// queues write the same bytes: the class a Final is sent in is not written. Turned red by a
+    /// Final sent in the class of the QoS it carries under pico's queue, or by that class written
+    /// into it.
+    #[cfg(all(feature = "codec-response-final", feature = "pubsub-qos"))]
+    #[test]
+    fn a_final_of_picos_queue_waits_for_room_as_a_blocking_message() {
+        let qos = crate::sample::QosLevel::DEFAULT;
+        let blocking = {
+            let link = RoomLink::new(false);
+            let actions = session(&link);
+            let block = qos.with_congestion(crate::qos::CongestionControl::Block);
+            let _ = actions.send_plain_put_qos(key(), &[0x5a; 8], Some(block), SEND);
+            link.asked()
+        };
+        assert!(
+            !blocking.is_empty() && blocking != [drop_wait_us()],
+            "CONTROL: a blocking put waits otherwise than a droppable one: {blocking:?}"
+        );
+        // The Final of a session over `link` whose queue sends every Final blocking when `blocks`.
+        let send_final = |link: &Arc<RoomLink>, blocks: bool| {
+            let mut params = params();
+            params.tx_queue.finals_block = blocks;
+            let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
+            let actions = SessionLinkActions::<PlainRuntime, StillClock>::new_generic(
+                sink, params, StillClock,
+            )
+            .expect("the heap has room");
+            actions.enter_established();
+            actions.send_response_final(7, qos);
+        };
+        for (blocks, waited) in [(false, alloc::vec![drop_wait_us()]), (true, blocking)] {
+            let link = RoomLink::new(false);
+            send_final(&link, blocks);
+            assert_eq!(
+                link.asked(),
+                waited,
+                "the wait of the Final (blocks: {blocks})"
+            );
+            assert!(link.sent().is_empty(), "nothing left (blocks: {blocks})");
+        }
+        let written = [false, true].map(|blocks| {
+            let link = RoomLink::new(true);
+            send_final(&link, blocks);
+            link.sent()
+        });
+        assert_eq!(written[0].len(), 1, "the Final left once there was room");
+        assert_eq!(written[0], written[1], "the same bytes from both queues");
+    }
+
     /// `SessionLinkActions::try_send_push_qos` on a session that tries answers a put its link has
     /// no room for as its own `Probed::NoRoom`, though its second send is the caller's own, which
     /// the session's way refuses. Turned red by the second send's `NoRoom` refusal handed to the
@@ -9421,14 +9758,15 @@ mod room_ask {
     }
 
     /// A put that may be dropped, long enough to be a chain, on a session that tries, names its
-    /// sender and drops nothing for room (`set_drops_for_room(false)`), is sent as a blocking one:
-    /// the fragment past its first that finds no room has the chain kept for that sender and the
-    /// put refused for want of room with nothing closed, and the same put once there is room goes
-    /// on with the chain at the number the first fragment left it. The CONTROL is the same on a
-    /// session that drops for room, as one starts, whose chain is not kept: the put made again
-    /// once there is room sends it from its first fragment. Turned red by a dispatch that reads
-    /// the message's own droppability past the session's word, which cuts the chain, or drops it
-    /// and answers it sent.
+    /// sender and drops nothing for room (`set_drops_for_room(false)`), is sent as a blocking one.
+    /// The fragment past its first that finds no room has the chain kept for that sender and the
+    /// put refused for want of room with nothing closed, as any named sender's chain is kept. The
+    /// same put once there is room goes on with the chain at the number the first fragment left
+    /// it; the same put back with its wait spent and still no room is an expiry, which closes the
+    /// transport. The CONTROL is the spent return on a session that drops for room, as one starts:
+    /// the chain is cut there as a drop, answered sent, and nothing is closed. Turned red by a
+    /// dispatch that reads the message's own droppability past the session's word, which makes
+    /// the blocking return a drop that closes nothing.
     #[cfg(all(feature = "transport-fragmentation", feature = "pubsub-qos"))]
     #[test]
     fn a_droppable_chain_of_a_session_that_drops_nothing_is_kept_for_its_sender() {
@@ -9437,7 +9775,8 @@ mod room_ask {
             crate::qos::CongestionControl::Drop,
             false,
         );
-        for drops in [false, true] {
+        let stop = usize::from(cfg!(feature = "tx-fragment-credit"));
+        for (drops, room_comes) in [(false, true), (false, false), (true, false)] {
             let link = RoomLink::first_only(false);
             let actions = session(&link);
             actions.set_room_ask(RoomAsk::Tries);
@@ -9450,32 +9789,22 @@ mod room_ask {
                 .negotiated_tx_limits_for(Reliability::Reliable)
                 .expect("the limits are settled at establishment");
             let payload = alloc::vec![0x5a; budget + 16];
-            let first = actions.send_plain_put_qos(key(), &payload, Some(droppable), SEND);
-            if !drops {
-                assert_eq!(
-                    first,
-                    Some(Err(SendWireError::NoRoom)),
-                    "kept: the probe's want of room"
-                );
-                assert!(actions.take_room_refused(), "the put is its sender's again");
-                assert_eq!(link.sent().len(), 1, "the first fragment alone");
-                assert!(!actions.congestion_close_ordered(), "nothing closed");
-            }
-            let before = link.sent().len();
-            link.free();
             assert_eq!(
                 actions.send_plain_put_qos(key(), &payload, Some(droppable), SEND),
-                Some(Ok(()))
+                Some(Err(SendWireError::NoRoom)),
+                "kept: the probe's want of room"
             );
-            let sent = link.sent();
-            if drops {
+            assert!(actions.take_room_refused(), "the put is its sender's again");
+            assert_eq!(link.sent().len(), 1, "the first fragment alone");
+            assert!(!actions.congestion_close_ordered(), "nothing closed");
+
+            if room_comes {
+                link.free();
                 assert_eq!(
-                    sent.len(),
-                    before + 2,
-                    "CONTROL: a session that drops for room keeps no chain, and the put made \
-                     again is a chain of its own"
+                    actions.send_plain_put_qos(key(), &payload, Some(droppable), SEND),
+                    Some(Ok(()))
                 );
-            } else {
+                let sent = link.sent();
                 assert_eq!(
                     sent.len(),
                     2,
@@ -9484,6 +9813,24 @@ mod room_ask {
                 // The second byte of a fragment is its SN while it is below 128.
                 assert_eq!(sent[1][1], 1, "at the number the first fragment left it");
                 assert!(!actions.congestion_close_ordered(), "nothing closed");
+            } else {
+                actions.set_room_ask(RoomAsk::Spent);
+                assert_eq!(
+                    actions.send_plain_put_qos(key(), &payload, Some(droppable), SEND),
+                    Some(Ok(())),
+                    "a spent wait answers the put as sent, an expiry or a drop alike"
+                );
+                assert_eq!(
+                    link.sent().len(),
+                    1 + stop,
+                    "nothing more of the chain, then its stop where the build has one"
+                );
+                assert_eq!(
+                    actions.congestion_close_ordered(),
+                    !drops,
+                    "a session that drops nothing closes at the expiry; CONTROL: one that drops \
+                     for room cuts the chain and closes nothing"
+                );
             }
         }
     }

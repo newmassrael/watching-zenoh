@@ -1,7 +1,7 @@
 # The sessions remainder: what the coop cases carry over zenoh-pico, by body and by step
 
 Status: design, 2026-12-08, on the coordinator's reading of main at `dda08e6d88` (size ledger
-`--explain`, the four cases of `size-closure-ledger.md` section 5). Size lane. Nothing here was
+`--explain`, the four cases of `docs/size/readings/size-closure-ledger.md` section 5). Size lane. Nothing here was
 built or measured by this note: every byte is a body of that reading, and every range an estimate.
 
 ## 1. The reading, by job
@@ -135,7 +135,7 @@ What no step names, and its largest owners:
 | peer | 74,801 | 21,784 | `capi_coop::engine` 5,359, `session_core::slot_map` 2,522, `session_core::row_pool` 1,785, `capi_coop::engine::direct` 1,757, `session_core::scouting_host::window` 1,562 |
 | api-nostd | 195,263 | 63,687 | `capi_coop::engine` 13,715, `capi_coop::engine::direct` 7,798, `session_core::slot_map` 3,953, `session_core::face` 2,988, `session_core::row_pool` 2,737 |
 
-So the remainder of `size-closure-ledger.md` 5.5, which subtracted only S1g, S3, T7 and T9, is not
+So the remainder of `docs/size/readings/size-closure-ledger.md` 5.5, which subtracted only S1g, S3, T7 and T9, is not
 unowned work: 85 % of the client's sessions (59,072 of 69,385 B) and 75 % of the api twin's lie in
 bodies a written step names. Three things keep it from coming back:
 
@@ -149,7 +149,7 @@ bodies a written step names. Three things keep it from coming back:
    layers themselves are what costs: A1's line reading of `declare_row` found 3,697 of its 8,401 B
    (44 %) to be the order taken apart and made again between them.
 3. **Order.** LK2-U S5 (the send place over the link's ring, 6,825 B named on the client) waits on
-   T9; T9 itself returns 0 B (`size-closure-ledger.md` 5.4).
+   T9; T9 itself returns 0 B (`docs/size/readings/size-closure-ledger.md` 5.4).
 
 ## 4. The structure that takes it
 

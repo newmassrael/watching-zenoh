@@ -47,6 +47,9 @@
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
+use crate::bounded::{heap_text_copy, push_heap_row, push_heap_text, CapacityFull};
+use crate::text_out::{HeapText, TextOut};
+
 /// A parsed JSON5 document node.
 ///
 /// `Object` keeps its entries as an ordered `Vec` rather than a map: a config
@@ -143,6 +146,78 @@ impl Json5Value {
         out
     }
 
+    /// [`leaf_entries`](Self::leaf_entries) one leaf at a time, with no list made: `visit` is handed
+    /// each leaf's path and value in document order, the paths written below `below` (`""` for
+    /// the root, which is never a path itself). The path is held in a heap text that asks the heap
+    /// for its room, so a heap with no room for it ends the walk with `E`'s word for that, and an
+    /// `Err` of `visit` ends it with that.
+    pub fn try_for_each_leaf<E: From<CapacityFull<()>>>(
+        &self,
+        below: &str,
+        mut visit: impl FnMut(&str, &Json5Value) -> Result<(), E>,
+    ) -> Result<(), E> {
+        let mut prefix = String::new();
+        push_heap_text(&mut prefix, below)?;
+        self.try_walk_leaves(&mut prefix, &mut visit)
+    }
+
+    fn try_walk_leaves<E: From<CapacityFull<()>>>(
+        &self,
+        prefix: &mut String,
+        visit: &mut impl FnMut(&str, &Json5Value) -> Result<(), E>,
+    ) -> Result<(), E> {
+        match self {
+            Json5Value::Object(entries) if !entries.is_empty() => {
+                for (key, value) in entries {
+                    let restore = prefix.len();
+                    if !prefix.is_empty() {
+                        push_heap_text(prefix, "/")?;
+                    }
+                    push_heap_text(prefix, key)?;
+                    let walked = value.try_walk_leaves(prefix, visit);
+                    // SAFETY: `restore` is a length the text had, so it ends a whole character.
+                    unsafe { prefix.as_mut_vec().truncate(restore) };
+                    walked?;
+                }
+                Ok(())
+            }
+            _ if prefix.is_empty() => Ok(()),
+            _ => visit(prefix, self),
+        }
+    }
+
+    /// A copy of this value on the heap of its own, or the refusal of the heap: each text and
+    /// each sequence of the copy asks the heap for its room, so a heap with no room for it is an
+    /// answer, where `clone` would end the program.
+    pub fn try_clone(&self) -> Result<Json5Value, CapacityFull<()>> {
+        let text = |text: &str| heap_text_copy(text).ok_or(CapacityFull(()));
+        Ok(match self {
+            Json5Value::Null => Json5Value::Null,
+            Json5Value::Bool(value) => Json5Value::Bool(*value),
+            Json5Value::Number(number) => Json5Value::Number(text(number)?),
+            Json5Value::String(string) => Json5Value::String(text(string)?),
+            Json5Value::Array(items) => {
+                let mut copy = Vec::new();
+                copy.try_reserve_exact(items.len())
+                    .map_err(|_| CapacityFull(()))?;
+                for item in items {
+                    push_heap_row(&mut copy, item.try_clone()?).map_err(|_| CapacityFull(()))?;
+                }
+                Json5Value::Array(copy)
+            }
+            Json5Value::Object(entries) => {
+                let mut copy = Vec::new();
+                copy.try_reserve_exact(entries.len())
+                    .map_err(|_| CapacityFull(()))?;
+                for (key, value) in entries {
+                    push_heap_row(&mut copy, (text(key)?, value.try_clone()?))
+                        .map_err(|_| CapacityFull(()))?;
+                }
+                Json5Value::Object(copy)
+            }
+        })
+    }
+
     fn walk_leaves<'a>(&'a self, prefix: &mut String, out: &mut Vec<(String, &'a Json5Value)>) {
         match self {
             Json5Value::Object(entries) if !entries.is_empty() => {
@@ -186,6 +261,20 @@ impl Json5Value {
         let mut out = String::new();
         self.write(&mut out, Numbers::Source);
         out
+    }
+
+    /// [`to_json5_text`](Self::to_json5_text) on a heap text that asks for its room: the text,
+    /// or the refusal of the heap.
+    pub fn try_to_json5_text(&self) -> Result<String, CapacityFull<()>> {
+        let mut out = HeapText::new();
+        self.write_json5_text(&mut out);
+        out.finish()
+    }
+
+    /// The text [`to_json5_text`](Self::to_json5_text) makes, written into `out`: a sink that
+    /// refuses what it has no room for records it, as a [`TextOut`] does.
+    pub fn write_json5_text<W: TextOut + ?Sized>(&self, out: &mut W) {
+        self.write(out, Numbers::Source);
     }
 
     /// This value as STRICT JSON (R2804): [`to_json5_text`](Self::to_json5_text)
@@ -288,7 +377,7 @@ impl Json5Value {
         Ok(())
     }
 
-    fn write(&self, out: &mut String, numbers: Numbers) {
+    fn write<W: TextOut + ?Sized>(&self, out: &mut W, numbers: Numbers) {
         match self {
             Json5Value::Null => out.push_str("null"),
             Json5Value::Bool(true) => out.push_str("true"),
@@ -338,7 +427,7 @@ enum Numbers {
 /// magnitude. A hex literal too wide for 128 bits has no exact JSON integer
 /// here, and is written as the JSON STRING of its source text rather than as a
 /// number rounded on the way.
-fn write_json_number(text: &str, out: &mut String) {
+fn write_json_number<W: TextOut + ?Sized>(text: &str, out: &mut W) {
     let (negative, body) = if let Some(rest) = text.strip_prefix('-') {
         (true, rest)
     } else if let Some(rest) = text.strip_prefix('+') {
@@ -352,7 +441,7 @@ fn write_json_number(text: &str, out: &mut String) {
                 if negative && n != 0 {
                     out.push('-');
                 }
-                out.push_str(&n.to_string());
+                push_u128(out, n);
             }
             Err(_) => crate::json::escape_into(text, out),
         }
@@ -376,6 +465,25 @@ fn write_json_number(text: &str, out: &mut String) {
         out.push_str(if frac.is_empty() { "0" } else { frac });
     }
     out.push_str(exponent);
+}
+
+/// Append `n` in decimal, as `{n}` prints it, with no allocation: its digits are written from the
+/// last into a buffer of the stack.
+fn push_u128<W: TextOut + ?Sized>(out: &mut W, mut n: u128) {
+    // `u128::MAX` is 39 digits long.
+    let mut digits = [0u8; 39];
+    let mut start = digits.len();
+    loop {
+        start = start.saturating_sub(1);
+        if let Some(digit) = digits.get_mut(start) {
+            *digit = b'0'.saturating_add((n % 10) as u8);
+        }
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    out.push_str(core::str::from_utf8(digits.get(start..).unwrap_or_default()).unwrap_or_default());
 }
 
 /// A number literal upstream's config parser refuses, so a document holding it
@@ -550,16 +658,27 @@ struct Parser<'a> {
 }
 
 impl Parser<'_> {
+    /// A scanned string into a heap text. The scan checked the text, so the only failure left is
+    /// the heap's, which answers [`Json5Error::NO_ROOM`].
+    fn decode(&self, s: &Json5Str<'_>) -> Result<String, Json5Error> {
+        let mut out = HeapText::new();
+        s.decode_into(&mut out)?;
+        out.finish().map_err(|_| self.lex.err(Json5Error::NO_ROOM))
+    }
+
     fn value(&mut self) -> Result<Json5Value, Json5Error> {
         match self.lex.peek() {
             Some(b'{') => self.object(),
             Some(b'[') => self.array(),
             Some(b'"' | b'\'') => {
                 let s = self.lex.string()?;
-                Ok(Json5Value::String(decode(&s)?))
+                Ok(Json5Value::String(self.decode(&s)?))
             }
             Some(_) if self.lex.at_number() => {
-                Ok(Json5Value::Number(self.lex.number()?.to_string()))
+                let number = heap_text_copy(self.lex.number()?);
+                number
+                    .map(Json5Value::Number)
+                    .ok_or_else(|| self.lex.err(Json5Error::NO_ROOM))
             }
             Some(_) => Ok(match self.lex.keyword()? {
                 Json5Keyword::True => Json5Value::Bool(true),
@@ -583,12 +702,14 @@ impl Parser<'_> {
                 None => return Err(self.lex.err("} closing an object")),
                 _ => {}
             }
-            let key = decode(&self.lex.member_name()?)?;
+            let name = self.lex.member_name()?;
+            let key = self.decode(&name)?;
             self.lex.skip_trivia()?;
             self.lex.consume(b':', ": after a member name")?;
             self.lex.skip_trivia()?;
             let value = self.value()?;
-            entries.push((key, value));
+            push_heap_row(&mut entries, (key, value))
+                .map_err(|_| self.lex.err(Json5Error::NO_ROOM))?;
             self.lex.skip_trivia()?;
             match self.lex.peek() {
                 Some(b',') => self.lex.bump(),
@@ -611,7 +732,8 @@ impl Parser<'_> {
                 None => return Err(self.lex.err("] closing an array")),
                 _ => {}
             }
-            items.push(self.value()?);
+            let item = self.value()?;
+            push_heap_row(&mut items, item).map_err(|_| self.lex.err(Json5Error::NO_ROOM))?;
             self.lex.skip_trivia()?;
             match self.lex.peek() {
                 Some(b',') => self.lex.bump(),
@@ -620,14 +742,6 @@ impl Parser<'_> {
             }
         }
     }
-}
-
-/// A scanned string into a `String`. The scan checked the text, so the only
-/// failure left would be the destination's, and `String` does not run out.
-fn decode(s: &Json5Str<'_>) -> Result<String, Json5Error> {
-    let mut out = String::new();
-    s.decode_into(&mut out)?;
-    Ok(out)
 }
 
 /// Parse a [`Json5Value::Number`]'s source text as a `u64`, honouring a `0x`
@@ -654,6 +768,99 @@ mod tests {
             Json5Value::Object(e) => e,
             other => panic!("not an object: {other:?}"),
         }
+    }
+
+    /// The fallible copy and text agree with `clone` and `to_json5_text` on a document that
+    /// reaches every variant, an escape and a hex number. Turned red by a copy that drops a member
+    /// or element, or a text that respells what the infallible one writes.
+    #[test]
+    fn the_fallible_copy_and_text_agree_with_clone_and_to_json5_text() {
+        let doc = parse(r#"{a: [1, 0x1f, "x\ny", true, null, {}], b: {c: 'z', d: []}}"#).unwrap();
+        assert_eq!(doc.try_clone().ok(), Some(doc.clone()));
+        assert_eq!(
+            doc.try_to_json5_text().ok(),
+            Some(doc.to_json5_text()),
+            "the same text through the heap sink"
+        );
+        // A hex number past 64 bits keeps its exact decimal value as JSON.
+        assert_eq!(
+            parse("[0xffffffffffffffffffffffffffffffff, 0x0]")
+                .unwrap()
+                .to_json_text(),
+            "[340282366920938463463374607431768211455,0]"
+        );
+    }
+
+    /// The leaf walk hands the leaves `leaf_entries` lists, in its order, below the path it is
+    /// given; a root is never a path, and a scalar below a path is the one leaf there. Turned red
+    /// by a walk that keeps a sibling's segment in the path, or one that hands the root.
+    #[test]
+    fn the_leaf_walk_hands_what_leaf_entries_lists() {
+        let doc = parse("{a: {b: 1, c: {d: 'x'}}, e: [], f: {}}").unwrap();
+        let mut walked = Vec::new();
+        doc.try_for_each_leaf::<CapacityFull<()>>("", |path, value| {
+            walked.push((String::from(path), value.clone()));
+            Ok(())
+        })
+        .unwrap();
+        let listed: Vec<(String, Json5Value)> = doc
+            .leaf_entries()
+            .into_iter()
+            .map(|(path, value)| (path, value.clone()))
+            .collect();
+        assert_eq!(walked, listed);
+
+        let mut below = Vec::new();
+        doc.try_for_each_leaf::<CapacityFull<()>>("root", |path, _| {
+            below.push(String::from(path));
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(below, ["root/a/b", "root/a/c/d", "root/e", "root/f"]);
+
+        let scalar = parse("5").unwrap();
+        let mut at_root = 0;
+        scalar
+            .try_for_each_leaf::<CapacityFull<()>>("", |_, _| {
+                at_root += 1;
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(at_root, 0, "the root is never a path");
+        let mut under = Vec::new();
+        scalar
+            .try_for_each_leaf::<CapacityFull<()>>("mode", |path, _| {
+                under.push(String::from(path));
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(under, ["mode"]);
+    }
+
+    /// A visit that refuses ends the walk with its own error, and no later leaf is visited.
+    #[test]
+    fn a_refused_visit_ends_the_leaf_walk() {
+        #[derive(Debug, PartialEq)]
+        enum Stop {
+            Here(String),
+            NoRoom,
+        }
+        impl From<CapacityFull<()>> for Stop {
+            fn from(_: CapacityFull<()>) -> Self {
+                Stop::NoRoom
+            }
+        }
+        let doc = parse("{a: 1, b: 2, c: 3}").unwrap();
+        let mut seen = Vec::new();
+        let stopped = doc.try_for_each_leaf("", |path, _| {
+            seen.push(String::from(path));
+            if path == "b" {
+                return Err(Stop::Here(String::from(path)));
+            }
+            Ok(())
+        });
+        assert_eq!(stopped, Err(Stop::Here(String::from("b"))));
+        assert_eq!(seen, ["a", "b"]);
     }
 
     #[test]

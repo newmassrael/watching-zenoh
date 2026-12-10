@@ -47,11 +47,13 @@
 #        - resolved ledger entries (entry stale, drift catch)
 #      (R408: round-trip dimension retired; scan is store-direct)
 #
-# Checks 5 to 11 follow: the identity and the home paths a commit would
+# Checks 5 to 13 follow: the identity and the home paths a commit would
 # publish, the locks a staged manifest moves, that every staged shell script
 # parses, that no caller is left of a python module the commit removes, that
 # a module of scripts/lib puts its own directory on sys.path before it imports
-# a sibling, and that the fleet's planner reads the plan the commit carries.
+# a sibling, that the fleet's planner reads the plan the commit carries, that no
+# test leg counts its tests by hand, and that every generated file under out/**
+# still states the digest of the documents it is generated from.
 # Owner decision 2026-12-05: local verification takes minutes,
 # and every other check is judged by hosted CI on each push to main. The lock
 # freshness check over every lock (hosted Layer L) and the pico C ABI register
@@ -610,6 +612,29 @@ if [[ -n "$staged_test_sets" ]]; then
     python3 -I scripts/lib/test_sets.py --check --tree ':' || test_sets_rc=$?
     if (( test_sets_rc )); then
         echo "  Run the command through _runci_guarded_test, or put the record row in its form." >&2
+        exit 1
+    fi
+fi
+
+# ─── Check 13: a generated file still describes its sources (2026-12-10) ─
+# grades: index-content
+#
+# Every file under out/** that opens with SCE's drift header states the digest of
+# the documents it is generated from, imports included (SCE ADR 0094). A commit
+# that edits one of those documents and does not regenerate leaves the header
+# describing the old bytes, and only Layer B2, a lane run after the landing,
+# regenerated to see it: on 2026-12-10 four commits added switches to the session
+# core's feature model, which three statecharts import, and the nightly lane named
+# the three files a day later. The gate recomputes each digest from the STAGED
+# bytes (`':'`) by the pinned SCE's rule, in about a second and without SCE, and
+# names every file to regenerate; a commit that stages no SCXML document, nothing
+# under out/ and no SCE pin pays nothing.
+staged_codegen=$(_staged_matching '(\.scxml$|^out/|^vendor/sce$)') || exit 1
+if [[ -n "$staged_codegen" ]]; then
+    source_hash_rc=0
+    python3 -I scripts/lib/out_source_hash_gate.py --check ':' || source_hash_rc=$?
+    if (( source_hash_rc )); then
+        echo "  Regenerate out/** with the pinned SCE and stage what it writes." >&2
         exit 1
     fi
 fi
