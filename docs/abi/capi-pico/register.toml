@@ -810,6 +810,38 @@ one larger than the bound alone is refused. A program sized before the members h
 channels as before.
 '''
 
+[[revision]]
+revision = 50
+major = 1
+records = ["get-link-report", "scout-storage"]
+summary = '''
+What became of each send of a get, link by link (the link-report capability): zext_get's options
+gain report, a zext_link_report_t the program owns, filled with one zext_link_outcome_t for each
+link or group the engine decided a send for, by the link's slot, the send's ZEXT_SEND_* value and
+the node at the link's far end, with the count of the sends past its room. The options' base ends
+where report begins, so a program built before it states none. Off, as in the zenoh-pico preset, a
+report set is ZEXT_ERR_UNSUPPORTED.
+
+A scout's window in memory the program lends (the scout-storage capability):
+`zext_scout_storage_size` answers the bytes a scout of a config takes, and `zext_scout_in` is
+`z_scout` with its window, its table of Hellos and its read buffer, laid in storage the program
+lends for the call. `z_scout` lays the same window in its own frame, so the library keeps no
+window of its own: a scout asked from inside a scout's callback or beside another thread's runs
+over its own memory, and `ZEXT_ERR_SCOUT_REENTERED` is answered by no door.
+'''
+
+[[revision]]
+revision = 51
+major = 1
+records = ["link-tcp"]
+summary = '''
+The tcp/ link as a capability of its own (link-tcp), zenoh-pico's Z_FEATURE_LINK_TCP: on in a
+build that names nothing, as in zenoh-pico's default build. A build without it refuses a tcp/
+endpoint with _Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN before anything is opened, as a zenoh-pico built
+without the switch does, and a build whose links then open no stream holds each link's transmit
+slots within UDP's link MTU.
+'''
+
 [[correction]]
 revision = 16
 records = ["correct-rev-16-core-name"]
@@ -977,6 +1009,412 @@ reason = '''
 coordinator 2026-12-08: the line of an approved break says "A break, approved by", a sentence of the product, where it set the register's word for the kind into "A change of"
 '''
 approved_by = "coordinator 2026-12-08"
+
+[[correction]]
+revision = 44
+records = ["liveliness-get-on-a-link-set-approver"]
+summary = '''
+zext_liveliness_get_options_t gains links, the set of links a liveliness get's Interest is sent
+on, as zext_get_options_t states a get's set: a set of no slot states none and the snapshot is
+asked of every link, as before. The set is read with the switch-doors capability and refused with
+ZEXT_ERR_UNSUPPORTED without it; the session's entity-link-restriction policy admits it as it
+admits a get's. The struct takes reserved_size after struct_size, since it now holds a uint64_t.
+A break, approved by the owner's delegate, 2026-12-09: On a 32-bit target reserved_size moves ended, destination, fallback and reserved by 4 bytes, so a
+program built against the earlier form sets them at other offsets; on a 64-bit target
+reserved_size holds no byte and nothing before links moves.
+'''
+reason = '''
+The approval line named a working session of the repository, which no reader of the register,
+the baselines or a manual knows; an approver is said by role, and this break was approved under the
+owner's delegation.
+'''
+approved_by = "the owner's delegate, 2026-12-10"
+
+[[correction]]
+revision = 41
+records = ["pico-default-build-and-writer-pool-approver"]
+summary = '''
+The pico C library a build that names nothing makes is zenoh-pico's own: each capability, axis,
+limit and policy is zenoh-pico's default, so its config.h leaves Z_FEATURE_UNSTABLE_API off and the
+library no longer exports the unstable doors and the extension doors that build had on. Its ABI
+stamp states unstable_api false where it stated true. The arms the release packages build (the
+zenoh-pico preset and the pico profiles) name what they turn on and are unchanged.
+A break, approved by the owner's delegate, 2026-12-09: the default build's stamp turned off a capability it stated on, so a program built against that build loses the doors of it
+
+The pico C library keeps the state of each bytes writer and serializer a program holds
+(z_bytes_writer_empty, ze_serializer_empty) in a pool of its own among the process pools, where it
+took a block of the heap at each empty. The pool is kind 23, ZEXT_OBJECT_POOL_KIND_WRITER, so the
+pools of payload blocks, which zext.h numbers after every kind as its last three numbers, move from
+23, 24 and 25 to 24, 25 and 26, and ZEXT_OBJECT_POOL_KINDS from 26 to 27. The counts struct
+zext_object_pool_counts_t gains writers at its end: a program that reserves its own pools states
+how many writers it holds, and one whose struct_size ends before writers holds none. Its count
+is HELD_WRITERS, which the limits key states as it states the other held values.
+A break, approved by the owner's delegate, 2026-12-09: the numbers of the pools of payload blocks moved up by one to keep them the last numbers after the new kind of writers, so a program built against the old numbers reads another pool
+'''
+reason = '''
+The approval lines named the workflow and a working session of the repository, which no reader
+of the register, the baselines or a manual knows; an approver is said by role, and these breaks were
+approved under the owner's delegation.
+'''
+approved_by = "the owner's delegate, 2026-12-10"
+
+[[correction]]
+revision = 26
+records = ["capi-pico-26-approver-by-role"]
+summary = '''
+A session of the pico ABI opens a group at zenoh-pico's CMake default of the group batch, 2048, or
+the build's value where that is less, and its config states another up to the build's value
+(`PICO_MULTICAST_BATCH_BYTES` under `ZEXT_CONFIG_LIMITS_KEY`). The build's value is now the group
+batch's capacity: the release libraries (host-peer-ext-admin, host-peer-ext-admin-st) keep make's
+8192 there, and their config.h states `Z_BATCH_MULTICAST_SIZE` as 2048, the batch a session's Join
+states with nothing stated. Every member of a group states one batch and zenoh-pico refuses a Join
+of another, so a release session joins the groups of zenoh-pico built with its CMake at its
+defaults, and one whose config states 8192 those of zenoh-pico built by make and of a zenohd.
+A break, approved by the owner's delegate: the group batch is a term every member of a group states alike; a session opens at the batch of zenoh-pico built with CMake and a config raises it up to the build's capacity
+'''
+reason = '''
+The approval line named the workflow that relayed the decision, or a role in words of the
+repository's own, where a reader is told who approved a change by role: the owner, or the owner's
+delegate for a decision made under the owner's delegation.
+'''
+approved_by = "the owner's delegate, 2026-12-10"
+
+[[correction]]
+revision = 27
+records = ["capi-pico-27-approver-by-role"]
+summary = '''
+On a session the application drives (ZEXT_DRIVE_APPLICATION) in a build with app-transport, a put
+or a delete with Z_CONGESTION_CONTROL_DROP that its link has no room for now is refused with
+Z_ERR_TRANSPORT_TX_FAILED, as one with Z_CONGESTION_CONTROL_BLOCK is. Before, it was dropped and
+answered Z_OK. A BLOCK one is refused at once on any thread of such a session: before, it waited
+for room up to its blocking wait, which on the drive thread only that thread's own step could make,
+and was refused after it. A build without app-transport runs such a session over the system's
+sockets, whose room the system makes, and keeps both as they were. zext/session.h, THE DRIVE OF A
+SESSION, states it.
+A change of meaning, approved by the owner's delegate: Preset parity: zenoh-pico answers no OK for an unsent message. A DROP message whose transmit
+lock is held is dropped and the error returned (src/transport/common/tx.c @
+"ret = _z_transport_tx_mutex_lock(ztc, cong_ctrl == Z_CONGESTION_CONTROL_BLOCK);"), which the put
+answers as a failed send (src/net/primitives.c @ "ret = _Z_ERR_TRANSPORT_TX_FAILED;"), and a
+stream that does not take the whole frame fails the send too (src/link/link.c @
+"if (link_is_streamed && wb != n) {"). zenoh-pico never answers Z_OK for a message that its
+link did not take. No signature, value or layout changes.
+'''
+reason = '''
+The approval line named the workflow that relayed the decision, or a role in words of the
+repository's own, where a reader is told who approved a change by role: the owner, or the owner's
+delegate for a decision made under the owner's delegation.
+'''
+approved_by = "the owner's delegate, 2026-12-10"
+
+[[correction]]
+revision = 29
+records = ["capi-pico-29-approver-by-role"]
+summary = '''
+`zext_config_apply_file`: a pico config is handed the zenoh JSON5 document in a file, read by the
+reader of `zext_config_apply_document` with its members and its refusals, in a library built with
+`config-document` for a host; the file is at most `ZEXT_CONFIG_FILE_MOST_BYTES`, and the door's
+pointer type is `zext_pfn_config_apply_file_t`.
+
+`zext_config_apply_document` reads the members of the document other than `zext`: `mode`, the
+endpoints and timeouts of `connect` and `listen`, `scouting` and `timestamping` are written to
+the zenoh-pico keys that spell them when the door is called, each locator of `connect/endpoints` a
+value of `Z_CONFIG_CONNECT_KEY` in place of those it held, dialled in the order the list names
+them. A member zenoh has and a pico session has no counterpart of is stepped over. A name zenoh's
+config does not have, a value of a form it does not take (`null` for an object such as `connect` or
+`scouting` among them, which a build with `gossip` took before as stating nothing), a member stated
+twice, `mode` `router`, more than one locator of `listen/endpoints`, an `id` or a `namespace` other
+than `null` and a scouting interface other than `auto` answer `ZEXT_ERR_CONFIG_INVALID_VALUE`, values the keys have no room for
+`ZEXT_ERR_CONFIG_FAILED_INSERT`, and the config is left as it was.
+A change of meaning, approved by the owner's delegate: Until now the door read the zext member alone and stepped over every other member without a word, so a program whose document states its mode, endpoints or scouting opened a session on values the document did not state; that program's document is now applied, or refused where it names a member zenoh's config does not have. zenoh reads the same document so: its Config is #[serde(deny_unknown_fields)] (zenoh-config 1.10.2 commons/zenoh-config/src/lib.rs:496, the Config of validated_struct::validator! at lib.rs:491-498), refusing a name it does not know and applying the rest; its json5 deserializer hands null to a struct's visitor as a unit (json5 0.4.1 src/de.rs:53, structs forwarded at :245-248), which a struct refuses, so scouting: null is refused there too.
+'''
+reason = '''
+The approval line named the workflow that relayed the decision, or a role in words of the
+repository's own, where a reader is told who approved a change by role: the owner, or the owner's
+delegate for a decision made under the owner's delegation.
+'''
+approved_by = "the owner's delegate, 2026-12-10"
+
+[[correction]]
+revision = 30
+records = ["capi-pico-30-approver-by-role"]
+summary = '''
+The pico C ABI library a host program links with its own extension doors (`host-peer-ext`), and the
+Windows release library over it in both of zenoh-pico's threading arms (`host-peer-ext-admin`,
+`host-peer-ext-admin-st`), carry each of its own behaviours a session's policy chooses at the
+open, so their `config.h` states its `ZEXT_FEATURE_*` macro 1 where it stated 0. Each behaviour
+stays off until a session's document or policies turn it on, its policy's default being what
+zenoh-pico's session does, so a program that states no policy sees no change; one that asks
+`zext_capability_present` for such a capability, or reads its macro, is now told it is there.
+`concurrent-reads` is in the multi-threaded arms alone, which it implies. No signature, type or
+layout changes.
+A break, approved by the owner's delegate: the release arms carry each behaviour capability, off until a session's policy turns it on, so their config.h states its ZEXT_FEATURE_ macro 1
+'''
+reason = '''
+The approval line named the workflow that relayed the decision, or a role in words of the
+repository's own, where a reader is told who approved a change by role: the owner, or the owner's
+delegate for a decision made under the owner's delegation.
+'''
+approved_by = "the owner's delegate, 2026-12-10"
+
+[[correction]]
+revision = 32
+records = ["capi-pico-32-approver-by-role"]
+summary = '''
+The option fields zenoh-pico's local delivery switches lay out took capabilities of their own,
+apart from the delivery they filter: `locality-options-sub` (`allowed_origin` of the subscriber
+options, `allowed_destination` of the publisher, put and delete options) and
+`locality-options-query` (`allowed_origin` of the queryable options, `allowed_destination` of
+the get and querier options), each numbered by a `ZEXT_CAP_*` constant and stated by
+`Z_FEATURE_LOCAL_SUBSCRIBER` and `Z_FEATURE_LOCAL_QUERYABLE`, which no longer state
+`local-subscriber` and `local-queryable`. Those two are the delivery alone, which the session's
+policy of the same name turns on: a build may carry it with upstream's default layout, an entity
+then taking every locality, and `config.h` states each by its `ZEXT_FEATURE_*` macro. So is
+`multicast-declarations`, a behaviour the session's policy turns on: `config.h` states
+`Z_FEATURE_MULTICAST_DECLARATIONS` 0, as a session that states nothing behaves, where a build
+that carried it stated 1. No option struct changes in any arm: a build that had the fields has
+the layout capabilities.
+A break, approved by the owner's delegate: config.h states Z_FEATURE_MULTICAST_DECLARATIONS 0 in a build that carries the capability, the session's policy turning it on, and states local-subscriber, local-queryable and multicast-declarations by ZEXT_FEATURE_* macros
+'''
+reason = '''
+The approval line named the workflow that relayed the decision, or a role in words of the
+repository's own, where a reader is told who approved a change by role: the owner, or the owner's
+delegate for a decision made under the owner's delegation.
+'''
+approved_by = "the owner's delegate, 2026-12-10"
+
+[[correction]]
+revision = 34
+records = ["capi-pico-34-approver-by-role"]
+summary = '''
+The module a log record names (`zext_log_record_t.module`, capability `log-sink`) is one of a
+closed set of words: "session" for the library's own work, "link" for a link's end and an endpoint
+that came to no link, "log" for the record of how many records a full ring
+dropped, and "sce" for the statecharts' runtime. A record the library writes with
+no target of its own names "session" where it named the path of the module that wrote it, and
+"link" and "log" were before each a path of the library's own module. No
+symbol, layout or value of the header changes.
+A change of meaning, approved by the owner, 2026-12-07: a record names the part of the library a program can filter by, from a set the header states, and never an internal module path or the name of the library's core
+'''
+reason = '''
+The approval line named the workflow that relayed the decision, or a role in words of the
+repository's own, where a reader is told who approved a change by role: the owner, or the owner's
+delegate for a decision made under the owner's delegation.
+'''
+approved_by = "the owner's delegate, 2026-12-10"
+
+[[correction]]
+revision = 35
+records = ["capi-pico-35-approver-by-role"]
+summary = '''
+Group datagrams told apart by destination over the program's transport (the app-transport
+capability): the door zext_transport_received_meta and its struct zext_datagram_meta_t, the
+optional datagram_facts member at the end of zext_transport_t with the ZEXT_DATAGRAM_FACT_*
+constants, and the code ZEXT_ERR_GROUP_DESTINATION_UNKNOWN (-31), which z_open answers for two
+groups on one port, or one group on two interfaces, whose links cannot tell their datagrams apart,
+where it answered Z_ERR_CONFIG_INVALID_VALUE.
+A change of meaning, approved by the owner, 2026-12-07: The refusal is not a wrong value: each group's locator and options are valid alone, and the same
+config opens in a library with the group-shared-port capability or over a transport whose table
+states each datagram's destination. Its cause is what the session's receive can read, and its
+remedies (state the datagram fact, give each group a port of its own, a library that reads
+destinations) are not those of a malformed value. Under Z_ERR_CONFIG_INVALID_VALUE a program could
+not tell it from a value to correct; a code of its own names the cause, as ZEXT_ERR_LINK_* name
+the link's. A table that states no fact is refused in the same cases as before; only the code
+changes. Symbols and struct layouts are unchanged: not a break.
+
+One session in several multicast groups (the session-groups capability): the door
+zext_config_group, its options struct zext_group_options_t with zext_group_options_default and the
+ZEXT_GROUP_LOOPBACK_* constants, and the zext/groups member of the config document, beside the
+group the listen key names.
+'''
+reason = '''
+The approval line named the workflow that relayed the decision, or a role in words of the
+repository's own, where a reader is told who approved a change by role: the owner, or the owner's
+delegate for a decision made under the owner's delegation.
+'''
+approved_by = "the owner's delegate, 2026-12-10"
+
+[[correction]]
+revision = 37
+records = ["capi-pico-37-approver-by-role"]
+summary = '''
+The coop engine's links each encode their frames into a transmit ring of their own, claimed as the
+link opens and given back as it goes, and write them from there in the order they were lent: no
+link borrows a slot of a pool its session's links share. So the limit `TX_POOL_SLOTS` sizes
+nothing and is gone from the build's limits: a config or a session document that states it is
+refused as stating a limit the build does not have (`UnknownLimit`), and a refusal of an arena
+no longer names it. `zext_session_get_memory` counts the link transmit queues as a ring for each
+link the session may hold, its basis `LINK_TX_SLOTS` in a build that accepts links too (it was
+`TX_POOL_SLOTS`, the slots of the pool), and lists no row of link places or link reserve slots.
+No signature, type or layout changes.
+A change of meaning, approved by the owner, 2026-12-07: each link encodes into a transmit ring of its own, so the shared pool's TX_POOL_SLOTS limit is gone and the memory rows count a ring per link
+'''
+reason = '''
+The approval line named the workflow that relayed the decision, or a role in words of the
+repository's own, where a reader is told who approved a change by role: the owner, or the owner's
+delegate for a decision made under the owner's delegation.
+'''
+approved_by = "the owner's delegate, 2026-12-10"
+
+[[correction]]
+revision = 38
+records = ["capi-pico-38-approver-by-role"]
+summary = '''
+The host program arms of the pico C ABI library (`host-peer-all` and `host-peer-all-st`, on
+each of their eight targets) state the capacities of zenoh-pico's own make build, which runs
+zenoh-pico's programs on them, where they kept the MCU defaults: their config.h states
+Z_FRAG_MAX_SIZE 300000 where it stated 4096, and Z_BATCH_UNICAST_SIZE 65535 where it stated
+2048. A session of those arms rejoins a message of up to 300,000 bytes and advertises and reads
+batches of up to 65,535 bytes. No signature, type or layout changes; the other arms keep theirs.
+A break, approved by the owner's delegate, 2026-12-08: 6605fe6922 states the host program capacities on host-peer-all and host-peer-all-st, deliberate: Z_FRAG_MAX_SIZE 300000, Z_BATCH_UNICAST_SIZE 65535
+
+The program's transport table zext_transport_t ends with a member uint32_t reserved, zero, after
+datagram_facts: it holds the four bytes a 64-bit target left as padding at the table's end, so
+every byte of the table is a member (64 bytes on a 64-bit target, as before, and 36 on a 32-bit
+one, where it was 32). zext_transport_new refuses a table whose reserved is not 0 with
+ZEXT_ERR_UNSUPPORTED, as it refuses a set byte past this library's table. The struct
+zext_datagram_meta_t is declared outside the app-transport guard, as every other type of
+zext/transport.h is: a program sees the type on every arm, and the doors that take it stay
+behind the guard.
+'''
+reason = '''
+The approval line named the workflow that relayed the decision, or a role in words of the
+repository's own, where a reader is told who approved a change by role: the owner, or the owner's
+delegate for a decision made under the owner's delegation.
+'''
+approved_by = "the owner's delegate, 2026-12-10"
+
+[[correction]]
+revision = 40
+records = ["capi-pico-40-approver-by-role"]
+summary = '''
+Two codes of the pico ABI in a new band of `zext/errors.h`, -57 to -64, the process's
+instruments: `ZEXT_ERR_PROCESS_NOT_OPEN` (-57), a door of the event log called before the
+process's first object opened its instruments, and `ZEXT_ERR_PROCESS_RELEASED` (-58), one called
+after `zext_object_pool_release` let them go and before a next first object opened them again.
+Neither value was given to any code before, and no other code changes.
+
+In a build with `clock-source` the registry of the clocks a program registers is the process's
+instruments', its places laid in the block the process's first object reserves, after the event
+log's, as many as `CLOCK_SOURCES` of the runtime limits says (at most the build's), which
+`zext_runtime_limits_apply_document` now states; before, it was a registry of the build's size
+the library held from its start. So `zext_clock_source_register`,
+`zext_clock_source_unregister` and `zext_clock_report` called before the first object answer
+`ZEXT_ERR_PROCESS_NOT_OPEN`, and after `zext_object_pool_release` gave the block back, the
+clocks registered and the reported standing going with it, until a next first object opens a new
+registry, `ZEXT_ERR_PROCESS_RELEASED`, nothing registered, removed or reported; with no clock
+registered `z_timestamp_new` reads the system clock. A release waits for a read of a registered
+clock under way, so a read makes and drops none of the library's objects.
+`zext_object_pool_storage_size` counts the registry's places after the log's slots. No
+signature, value or layout changes.
+A change of meaning, approved by the owner's delegate, 2026-12-08: The registry is the process's, which no door names by a handle: one owner holds it beside the
+event log, opened over the block the process reserves, sized by the runtime limits at that
+opening and allocating nothing after it, and letting go with the block, so a door that finds no
+registry says which of the two states it found rather than register where no place is.
+
+In a build with `event-ring` the event log is the process's instruments', laid in the block the
+process's first object reserves, of as many slots as `EVENT_RING_SLOTS` of the runtime limits
+says (at most the build's); before, it was a ring of the build's size the library held from its
+start. So `zext_event_emit`, `zext_event_read` and `zext_event_advance` called before the first
+object answer `ZEXT_ERR_PROCESS_NOT_OPEN`, and after `zext_object_pool_release` gave the block
+back, until a next first object opens a new log, `ZEXT_ERR_PROCESS_RELEASED`, nothing written or
+read; `zext_event_get_dropped` answers 0 then. The first object takes the runtime limits, so a
+`zext_runtime_limits_apply_document` after it answers `Z_EINVAL`, and
+`zext_object_pool_storage_size` counts the log's slots after the pools. No signature, value or
+layout changes.
+A change of meaning, approved by the owner's delegate, 2026-12-08: The log and the block it lies in are the process's, which no door names by a handle: the log is
+opened over the block the process reserves, sized by the runtime limits at that opening and
+allocating nothing after it, and lets go with the block, so a door that finds no log says which
+of the two states it found rather than write where no log is.
+
+The process's runtime states three more limits through `zext_runtime_limits_apply_document`,
+each at most the build's value: the sender slots one receiving judge keeps (`E2E_SENDER_SLOTS`)
+in a build with `e2e-sender-demux`, and the key fields and instances one instance keyer names and
+tells apart (`INSTANCE_KEY_FIELDS`, `INSTANCES_PER_MESSAGE`) in a build with `instance-key`; a
+build without the capability refuses a statement of its limits by name. A receiver, a keyer and a
+message catalog are made under the stated values. `zext_runtime_facts_t` reports them in three
+members appended after `e2e_supervised_streams`, the build's values where the capability is off,
+and `ZEXT_INTERFACE_MINOR` is 7; a caller of minor version 6 is answered its three words as
+before.
+
+A capability of the pico ABI, off in its default build and in the zenoh-pico preset and on in the
+host-peer-ext and host-peer-all profiles: `serialize-quota`, a quota of the bytes one serializer
+takes, stated at run time as `SERIALIZE_QUOTA_BYTES` through
+`zext_runtime_limits_apply_document`. Under it a `ze_serializer_*` or `ze_serialize_*` value
+past what the quota leaves is refused whole with `Z_ERR_SYSTEM_OUT_OF_MEMORY`, nothing of it
+written. With no quota stated a serializer refuses no value, as before; a build without the
+capability refuses a statement of the limit by name. Nothing a program built against the
+revision before calls changes.
+
+The resource snapshot's record states its histogram's bucket count in its header (byte 4) and its
+size (bytes 2 and 3), as it did; what changes is that the count is the record's own and a reader
+reads it from there: a record carries at most the build's `SNAPSHOT_HISTOGRAM_BUCKETS`, and fewer
+where the runtime limits of the node that took it stated fewer, the counters' tail folded into the
+last bucket on the same scale. `zext_snapshot_get_size` is the most bytes `zext_snapshot_read`
+writes, and `length` the size the record's header states. The bytes of the layout and its version
+(1) do not change; a reader that takes the build's count for the record's refuses a record of
+fewer buckets, and misreads none.
+A change of meaning, approved by the owner's delegate, 2026-12-09: A record whose reader must know its bucket count before reading it ties every reader to one
+build's value; the count is already in the header, so the record describes itself and a session
+may choose how fine a histogram it writes under the build's.
+'''
+reason = '''
+The approval line named the workflow that relayed the decision, or a role in words of the
+repository's own, where a reader is told who approved a change by role: the owner, or the owner's
+delegate for a decision made under the owner's delegation.
+'''
+approved_by = "the owner's delegate, 2026-12-10"
+
+[[correction]]
+revision = 43
+records = ["capi-pico-43-approver-by-role"]
+summary = '''
+zext_tls_memory_place and zext_tls_memory_release are a pair. A place while memory is placed is
+refused with Z_EINVAL and leaves the placed memory where it was, where it used to replace it and
+hand the earlier block back unannounced; a release with no memory placed, before or after the
+start, is refused with Z_EINVAL, where it used to answer Z_OK. Memory placed before a start the
+program made itself is left unused, and one release gives it back.
+A change of meaning, approved by the owner's delegate, 2026-12-09: A place that silently replaced placed memory, and a release that answered Z_OK with nothing to
+give back, told a program its memory had moved when it had not: both are calls the state cannot
+take, which zenoh-pico answers with Z_EINVAL (_Z_ERR_INVALID), so no new code is added.
+'''
+reason = '''
+The approval line named the workflow that relayed the decision, or a role in words of the
+repository's own, where a reader is told who approved a change by role: the owner, or the owner's
+delegate for a decision made under the owner's delegation.
+'''
+approved_by = "the owner's delegate, 2026-12-10"
+
+[[correction]]
+revision = 6
+records = ["replay-declarations-lost"]
+summary = '''
+It moved to 6 when the bytes of payload became three pools of fixed blocks: the counts a
+program states (`zext_object_pool_counts_t`) gave `payload_bytes` up, refusing one not zero
+with `Z_EINVAL`, and took `small_payload_blocks`, `medium_payload_blocks` and
+`large_payload_blocks` at the end; and the report of a size class counts the payload blocks of
+its size among its slots. So a program built against 5 that states payload bytes has its
+counts refused.
+A library of 6 or later also counts the declarations of the publishers' queryables a replay
+subscriber's watch lost, `declarations_lost`, at the end of `zext_replay_subscriber_counts_t`:
+the field reached the library at 5, whose rule is that a field added at a sized struct's end moves
+no revision, so 6 is the first revision whose every library writes it.
+'''
+reason = '''
+Its words did not say that every library of 6 counts declarations_lost, which the notes of
+zext/replay.h and replay_subscriber.rs state; they name this revision by this record.
+'''
+approved_by = "the owner's delegate, 2026-12-10"
+
+[[correction]]
+revision = 12
+records = ["zext-final-form"]
+reason = '''
+It was filed before the register kept the records a revision is filed from. The notes of the
+zext/ headers whose final form it brought said 11, the number their branch expected before the
+outbound key gate took 11 on main, so no library of 11 has what they describe; they name this
+revision by this record, its words kept.
+'''
+approved_by = "the owner's delegate, 2026-12-10"
 
 [[capability]]
 id = 1
@@ -1491,3 +1929,18 @@ since = 40
 id = 123
 name = "interface-list-no-heap"
 since = 42
+
+[[capability]]
+id = 124
+name = "link-report"
+since = 50
+
+[[capability]]
+id = 125
+name = "scout-storage"
+since = 50
+
+[[capability]]
+id = 126
+name = "link-tcp"
+since = 51

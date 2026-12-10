@@ -1,8 +1,12 @@
 ---- MODULE AppTransportProofStepSessionRead ----
 (***************************************************************************)
 (* IndInv is kept by SessionRead.                                           *)
+(* Each SMT obligation is bounded by a deterministic z3 rlimit budget,     *)
+(* USE SMTT("r10") below (30,000,000), never by a wall-clock timeout.      *)
 (***************************************************************************)
 EXTENDS AppTransportProofBase
+
+USE SMTT("r10")
 
 THEOREM StepSessionRead == ASSUME IndInv, NEW l \in Links, SessionRead(l) PROVE IndInv'
 <1> USE Assumptions DEF PartsIn, IndInv, IndRest

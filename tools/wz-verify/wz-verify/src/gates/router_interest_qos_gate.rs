@@ -15,8 +15,8 @@
 //! every Interest they propagate while its api plane stamps it on one site of seven, so a
 //! router-plane emit served by an api-plane builder goes out bare. The stamping and bare builders
 //! are read from `interest_build.rs` by whether each `pub fn build_interest_*` calls
-//! `set_interest_qos`; a file is router-plane when its production region speaks in the router's
-//! `FaceId` (a crate that declares its own `FaceId` names something else by it); and the call sites
+//! `set_interest_qos`, itself or through another builder of the file it wraps; a file is
+//! router-plane when its production region speaks in the router's `FaceId` (a crate that declares its own `FaceId` names something else by it); and the call sites
 //! are every production `build_interest_<name>(` under `crates/`. Every router-plane call must name
 //! a stamping builder. `ROUTER_PLANE_BUILDER` is the one declared name, judged from four sides: it
 //! exists, it stamps, a router-plane site calls it, and no api-plane site does. A router-plane
@@ -225,7 +225,9 @@ fn is_comment(line: &str) -> bool {
     stripped.starts_with("//") || stripped.starts_with('*')
 }
 
-/// (stamping, bare): read out of the builder file's own bodies.
+/// (stamping, bare): read out of the builder file's own bodies. A builder stamps when its body
+/// calls `set_interest_qos`, or calls another builder of the file that stamps: a builder that
+/// wraps another hands on the Interest the other built.
 fn classify_builders(text: &str) -> (BTreeSet<String>, BTreeSet<String>) {
     let lines = py::splitlines(text);
     let in_test = test_lines(BUILDER_FILE, &lines);
@@ -239,21 +241,46 @@ fn classify_builders(text: &str) -> (BTreeSet<String>, BTreeSet<String>) {
                 .map(|m| (i + 1, m.g(1).to_string()))
         })
         .collect();
-    let mut stamping = BTreeSet::new();
-    let mut bare = BTreeSet::new();
-    for (idx, (line_no, name)) in starts.iter().enumerate() {
-        let end = starts.get(idx + 1).map_or(stop, |next| next.0 - 1);
-        let body: Vec<&str> = lines[line_no - 1..end.max(line_no - 1)]
+    let bodies: Vec<(&str, String)> = starts
+        .iter()
+        .enumerate()
+        .map(|(idx, (line_no, name))| {
+            let end = starts.get(idx + 1).map_or(stop, |next| next.0 - 1);
+            let body: Vec<&str> = lines[line_no - 1..end.max(line_no - 1)]
+                .iter()
+                .copied()
+                .filter(|line| !is_comment(line))
+                .collect();
+            (name.as_str(), body.join("\n"))
+        })
+        .collect();
+    let mut stamping: BTreeSet<String> = bodies
+        .iter()
+        .filter(|(_, body)| STAMP_CALL.search(body).is_some())
+        .map(|(name, _)| (*name).to_string())
+        .collect();
+    loop {
+        let wrapping: Vec<String> = bodies
             .iter()
-            .copied()
-            .filter(|line| !is_comment(line))
+            .filter(|(name, body)| {
+                !stamping.contains(*name)
+                    && BUILDER_CALL
+                        .finditer(body)
+                        .iter()
+                        .any(|call| call.g(1) != *name && stamping.contains(call.g(1)))
+            })
+            .map(|(name, _)| (*name).to_string())
             .collect();
-        if STAMP_CALL.search(&body.join("\n")).is_some() {
-            stamping.insert(name.clone());
-        } else {
-            bare.insert(name.clone());
+        if wrapping.is_empty() {
+            break;
         }
+        stamping.extend(wrapping);
     }
+    let bare = bodies
+        .iter()
+        .map(|(name, _)| (*name).to_string())
+        .filter(|name| !stamping.contains(name))
+        .collect();
     (stamping, bare)
 }
 
@@ -615,18 +642,24 @@ fn predicate_failures() -> Vec<String> {
             ));
         }
     }
-    let fixture = "pub fn build_interest_a(\n) -> R {\n    inner()\n}\n\n/// Stamps via `set_interest_qos(..)` because the router plane says so.\npub fn build_interest_b(\n) -> R {\n    let mut i = inner()?;\n    set_interest_qos(&mut i, QOS_DECLARE);\n    Ok(i)\n}\n\n#[cfg(test)]\nmod tests {\n    pub fn build_interest_c() { set_interest_qos(x); }\n}\n";
+    let fixture = "pub fn build_interest_a(\n) -> R {\n    inner()\n}\n\n/// Stamps via `set_interest_qos(..)` because the router plane says so.\npub fn build_interest_b(\n) -> R {\n    let mut i = inner()?;\n    set_interest_qos(&mut i, QOS_DECLARE);\n    Ok(i)\n}\n\npub fn build_interest_d(\n) -> R {\n    build_interest_b()\n}\n\npub fn build_interest_e(\n) -> R {\n    build_interest_a()\n}\n\n#[cfg(test)]\nmod tests {\n    pub fn build_interest_c() { set_interest_qos(x); }\n}\n";
     let (stamping, bare) = classify_builders(fixture);
     let sorted = |set: &BTreeSet<String>| py_str_list(&set.iter().collect::<Vec<_>>());
-    if stamping != BTreeSet::from(["build_interest_b".to_string()]) {
+    let want = |names: [&str; 2]| {
+        names
+            .map(str::to_string)
+            .into_iter()
+            .collect::<BTreeSet<_>>()
+    };
+    if stamping != want(["build_interest_b", "build_interest_d"]) {
         failures.push(format!(
-            "classify_builders stamping = {}, want [build_interest_b]",
+            "classify_builders stamping = {}, want [build_interest_b, build_interest_d]",
             sorted(&stamping)
         ));
     }
-    if bare != BTreeSet::from(["build_interest_a".to_string()]) {
+    if bare != want(["build_interest_a", "build_interest_e"]) {
         failures.push(format!(
-            "classify_builders bare = {}, want [build_interest_a]",
+            "classify_builders bare = {}, want [build_interest_a, build_interest_e]",
             sorted(&bare)
         ));
     }

@@ -24,6 +24,10 @@ pub const NETWORK_PROGRAM: &str = "scripts/lib/netns-topology.sh";
 /// The variable that names the network a process runs in, set by [`NETWORK_PROGRAM`].
 pub const NET_FIXTURE_ENV: &str = "WZ_NET_FIXTURE";
 
+/// The network a lane runs every test in: `lo` alone. A test whose door names another network
+/// leaves it for a fresh stack of that network; a process in any other network is refused one.
+pub const BASE_NETWORK: &str = "isolated";
+
 /// Where the body of a test that called [`enter_network`] runs.
 #[must_use = "a test whose body ran in the network's child returns without running it again"]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,8 +41,8 @@ pub enum NetworkRun {
 /// Where a process that runs in `current` stands for a test that asks for `network`.
 fn placement(network: &str, current: Option<&str>) -> Result<NetworkRun, String> {
     match current {
-        None | Some("") => Ok(NetworkRun::RanInChild),
         Some(here) if here == network => Ok(NetworkRun::Here),
+        None | Some("") | Some(BASE_NETWORK) => Ok(NetworkRun::RanInChild),
         Some(here) => Err(format!(
             "this process runs in the {here} network and the test asks for {network}: a test \
              runs in one network"
@@ -98,9 +102,11 @@ fn child_command(checkout: &Path, network: &str, exe: &Path, test: &str) -> Comm
 
 /// Run the calling test in `network`. `test` is the test's name as libtest knows it (spell it
 /// with [`crate::libtest_name!`]; a bare function name matches nothing in a merged executable).
-/// `fixtures` are the test fixtures the test reads ([`crate::ensure_fixture`]): they are made
-/// before the stack is, because a stack of its own has no route out, so a recipe that fetches
-/// could not run in it; inside, the test finds them made.
+/// `fixtures` are the test fixtures from a store the test reads ([`crate::ensure_fixture`]): they
+/// are made before the stack is, because a stack of its own has no route out, so a recipe that
+/// fetches could not run in it; inside, the test finds them made, and a store fixture missing
+/// there fails the test with this list named. A fixture cargo builds from this tree (store
+/// `cargo`) is not listed: inside, its build runs offline from the tree and the local registry.
 ///
 /// Inside the network this returns [`NetworkRun::Here`]. Outside it, it runs the test in a child
 /// in a fresh stack and returns [`NetworkRun::RanInChild`] when the child ran it and it passed,
@@ -165,6 +171,18 @@ mod tests {
     fn a_process_in_the_network_runs_the_body() {
         assert_eq!(
             placement("multicast-loopback", Some("multicast-loopback")),
+            Ok(NetworkRun::Here)
+        );
+    }
+
+    #[test]
+    fn a_process_in_the_base_network_runs_another_network_in_a_child_and_its_own_here() {
+        assert_eq!(
+            placement("multicast-loopback", Some(BASE_NETWORK)),
+            Ok(NetworkRun::RanInChild)
+        );
+        assert_eq!(
+            placement(BASE_NETWORK, Some(BASE_NETWORK)),
             Ok(NetworkRun::Here)
         );
     }

@@ -1016,6 +1016,7 @@ pub(crate) struct ChainAdmission<'k, 'a> {
     #[cfg(all(
         feature = "codec-frame",
         feature = "session-unicast",
+        feature = "storage-profile",
         any(
             feature = "codec-init-body",
             feature = "codec-open-body",
@@ -1029,6 +1030,7 @@ pub(crate) struct ChainAdmission<'k, 'a> {
     #[cfg(all(
         feature = "codec-frame",
         feature = "session-unicast",
+        feature = "storage-profile",
         feature = "codec-init-body",
         feature = "handshake-regions"
     ))]
@@ -1343,6 +1345,7 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
             #[cfg(all(
                 feature = "codec-frame",
                 feature = "session-unicast",
+                feature = "storage-profile",
                 any(
                     feature = "codec-init-body",
                     feature = "codec-open-body",
@@ -1354,6 +1357,7 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
             #[cfg(all(
                 feature = "codec-frame",
                 feature = "session-unicast",
+                feature = "storage-profile",
                 feature = "codec-init-body",
                 feature = "handshake-regions"
             ))]
@@ -1439,6 +1443,7 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
         feature = "codec-frame",
         feature = "codec-declare",
         feature = "rx-control",
+        feature = "storage-profile",
         any(
             all(test, feature = "alloc"),
             feature = "session-unicast",
@@ -1460,6 +1465,7 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
         feature = "codec-frame",
         feature = "codec-declare",
         feature = "rx-control",
+        feature = "storage-profile",
         any(
             all(test, feature = "alloc"),
             feature = "session-unicast",
@@ -1562,7 +1568,8 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
 
     /// The rule's verdict on the chains the read showed: the first that is not admissible, each
     /// the first verdict the rule answered in it, else the end of the chain against its carrier's
-    /// space; admissible for a message with no chain.
+    /// space; admissible for a message with no chain. Read by the session tier's reads alone.
+    #[cfg(any(test, feature = "storage-profile"))]
     pub(crate) fn verdict(&self) -> ExtAdmission {
         self.settled.unwrap_or_else(|| self.chain_verdict())
     }
@@ -1843,6 +1850,7 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
         #[cfg(all(
             feature = "codec-frame",
             feature = "session-unicast",
+            feature = "storage-profile",
             any(
                 feature = "codec-init-body",
                 feature = "codec-open-body",
@@ -1854,6 +1862,7 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
         #[cfg(all(
             feature = "codec-frame",
             feature = "session-unicast",
+            feature = "storage-profile",
             feature = "codec-init-body",
             feature = "handshake-regions"
         ))]
@@ -2121,6 +2130,7 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
     #[cfg(all(
         feature = "codec-frame",
         feature = "session-unicast",
+        feature = "storage-profile",
         any(
             feature = "codec-init-body",
             feature = "codec-open-body",
@@ -2157,6 +2167,7 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
     #[cfg(all(
         feature = "codec-frame",
         feature = "session-unicast",
+        feature = "storage-profile",
         feature = "codec-init-body",
         feature = "handshake-regions"
     ))]

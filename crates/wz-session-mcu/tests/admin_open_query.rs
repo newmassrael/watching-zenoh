@@ -26,6 +26,7 @@ use std::cell::Cell;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
+use wz_session_core::byte_run::RunRef;
 use wz_session_core::lifecycle_monitor::{Grant, Monitor, NoRecord, Policy};
 use wz_session_core::lifecycle_node::Verb;
 use wz_session_core::lifecycle_wire::{OpenMode, OpenOutcome, RefusedReason};
@@ -179,7 +180,7 @@ impl Written {
                 body: PartsBody::Put(payload),
                 ..
             } => (payload, false),
-            PartsKind::Err { payload, .. } => (payload, true),
+            PartsKind::Err { payload, .. } => (RunRef::of(payload), true),
             PartsKind::Reply { .. } => panic!("an admin reply is a Put"),
         };
         let key = parts.keyexpr.as_bytes();
@@ -190,7 +191,7 @@ impl Written {
         );
         let start = self.bytes.len();
         self.bytes.extend_from_slice(key);
-        self.bytes.extend_from_slice(body);
+        body.each(&mut |slice| self.bytes.extend_from_slice(slice));
         self.replies.push((start, key.len(), body.len(), err));
     }
 

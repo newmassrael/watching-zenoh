@@ -16,6 +16,8 @@
        version="1.0" sce:kind="feature-model" name="wz-session-core">
   <sce:feature name="accept-cookie"/>
   <sce:feature name="action-trace"/>
+  <sce:feature name="addressed-gets"/>
+  <sce:feature name="advanced-cache"/>
   <sce:feature name="alloc" requires="storage-profile"/>
   <sce:feature name="app-link" requires="alloc"/>
   <sce:feature name="attachment-bytes"/>
@@ -52,6 +54,7 @@
   <sce:feature name="carries-tx-held-wait"/>
   <sce:feature name="clock-quality"/>
   <sce:feature name="clock-source" requires="clock-quality"/>
+  <sce:feature name="close-scope-link" requires="codec-close"/>
   <sce:feature name="codec-close"/>
   <sce:feature name="codec-declare" requires="codec-frame"/>
   <sce:feature name="codec-fragment"/>
@@ -117,6 +120,7 @@
   <sce:feature name="link-loss-count"/>
   <sce:feature name="link-peer"/>
   <sce:feature name="link-quic-datagram"/>
+  <sce:feature name="link-report"/>
   <sce:feature name="link-sets"/>
   <sce:feature name="link-settings" requires="alloc codec-open-body"/>
   <sce:feature name="link-wire-reports"/>

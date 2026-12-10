@@ -230,6 +230,35 @@ UNRESOLVED_DECLARED: dict[tuple[str, str, str], str] = {
     ),
 }
 
+# The head SCE writes on every generated buffer pool: `critical-section` closes a sentence
+# about the runtime's feature, and the next sentence's subject is "the crate that includes it",
+# which names no package. The text is SCE's and changes only by regenerating, so each pool the
+# tree includes is declared rather than rewritten.
+_GENERATED_POOL_HEADS = (
+    "out/wz-link-lwip/eth_rx_pool_mcu.rs",
+    "out/wz-link-lwip/scout_rx_pool_mcu.rs",
+    "out/wz-link-lwip/session_rx_pool_mcu.rs",
+    "out/wz-link-lwip/session_rx_pool_mcu_minimal.rs",
+    "out/wz-link-lwip/session_rx_pool_mcu_multicast.rs",
+    "out/wz-link-lwip/session_tx_pool_mcu.rs",
+    "out/wz-runtime-coop/reassembly_pool_mcu.rs",
+    "out/wz-runtime-tokio/reassembly_pool_ap.rs",
+    "out/wz-runtime-tokio/session_rx_pool_ap.rs",
+    "out/wz-runtime-tokio/session_rx_pool_ap_small.rs",
+    "out/wz-runtime-tokio/session_tx_pool_ap.rs",
+    "out/wz-runtime-tokio/session_tx_pool_ap_small.rs",
+    "out/wz-session-core/session_slot_pool_mcu.rs",
+)
+UNRESOLVED_DECLARED.update(
+    {
+        ("clause", path, "critical-section->sce-forge-runtime"): (
+            "SCE's generated pool head: the subject before the full stop is a feature of the "
+            "runtime, and the clause's own subject is the including crate, which no tick names"
+        )
+        for path in _GENERATED_POOL_HEADS
+    }
+)
+
 
 def reachable(edges: set[tuple[str, str]], start: str) -> set[str]:
     """Every package `start` pulls in, at any depth. A denial is about this."""
@@ -565,4 +594,7 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
+    import tool_memory
+
+    tool_memory.hold(__file__)
     sys.exit(main(sys.argv[1:]))

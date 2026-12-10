@@ -15,10 +15,12 @@
 //! The lock is not held across a call: a call can lead the library to call the program back, and
 //! the program to call again, so a nested call is counted and never waits. The thread that drops
 //! a transport must not be inside a call of the same transport. Nothing on the call path
-//! allocates, so a window that counts allocations counts the library's alone.
+//! allocates, so a window that counts allocations counts the library's alone. The lock and the
+//! drop's wait are the host's through `wz-host-sync`, so a run of the model checker sees a thread
+//! that waits on them as waiting, as it sees the library's own.
 #![allow(dead_code)]
 
-use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
+use wz_host_sync::{Condvar, Mutex, MutexGuard};
 
 use wz_capi_pico::app_transport::{
     zext_internal_transport_check, zext_loaned_transport_t, zext_owned_transport_t,
@@ -70,10 +72,10 @@ impl Drop for Inside<'_> {
 }
 
 impl ProgramTransports {
-    /// The table, still usable after a panic elsewhere: an unwinding call is uncounted through
-    /// it, and the counts it holds are whole whenever its lock is free.
+    /// The table: an unwinding call is uncounted through it, and the counts it holds are whole
+    /// whenever its lock is free.
     fn lock(&self) -> MutexGuard<'_, [Slot; 2]> {
-        self.slots.lock().unwrap_or_else(PoisonError::into_inner)
+        self.slots.lock()
     }
 
     /// Make transport `index` over `calls`, owned at a stable address, which the program's own
@@ -136,10 +138,7 @@ impl ProgramTransports {
             let mut slots = self.lock();
             let raw = std::mem::take(&mut slots[index].owned);
             while slots[index].calls > 0 {
-                slots = self
-                    .idle
-                    .wait(slots)
-                    .unwrap_or_else(PoisonError::into_inner);
+                slots = self.idle.wait(slots);
             }
             raw
         };

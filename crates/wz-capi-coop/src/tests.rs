@@ -482,6 +482,9 @@ struct Seen {
     /// The id of each subscriber the router was told went, in the order the retractions arrived
     /// (the direct read's tests read it).
     undeclared_subscribers: Vec<u64>,
+    /// Each subscriber's declaration (`true`) and retraction (`false`) the router was told, by
+    /// id, in the one order they arrived in.
+    subscriber_changes: Vec<(bool, u64)>,
     /// The id of each key expression the router was declared, in the order the declarations
     /// arrived.
     keyexprs: Vec<u64>,
@@ -513,7 +516,25 @@ struct Seen {
     /// queryable is complete, in the order they arrived (`tests::link_interest` reads it).
     #[cfg(all(feature = "listen", feature = "interest-answer", feature = "queryable"))]
     queryable_answers: Vec<(u64, bool)>,
+    /// Each token declaration the router was told: the Interest it answers (`None` for none) and
+    /// its id, in the order they arrived (`tests::link_interest` reads it).
+    #[cfg(all(
+        feature = "listen",
+        feature = "interest-answer",
+        feature = "liveliness"
+    ))]
+    tokens_told: Vec<(Option<u64>, u64)>,
+    /// The id of each token the router was told went, in the order the retractions arrived.
+    #[cfg(all(
+        feature = "listen",
+        feature = "interest-answer",
+        feature = "liveliness"
+    ))]
+    undeclared_tokens: Vec<u64>,
     pushes: usize,
+    /// The sequence number of the frame each Push the router was sent came in, in the order they
+    /// arrived (`tests::udp_loss` reads the numbers a lost datagram leaves missing).
+    push_sns: Vec<u64>,
     /// The key each subscriber declaration names whole on the wire, in the order they arrived
     /// (`tests::namespace` reads what a namespace put the keys under, `tests::aggregation` what
     /// an aggregate declared).
@@ -542,6 +563,10 @@ struct Seen {
     /// The request id each of `answers` names, in their order.
     #[cfg(feature = "queryable")]
     answer_ids: Vec<u32>,
+    /// Each Response to the router's queries, in the order they arrived: the payload of an Err,
+    /// `None` for a reply.
+    #[cfg(feature = "queryable")]
+    responses: Vec<Option<Vec<u8>>>,
     /// The header of each ResponseFinal, in the order they arrived: its Z flag says whether an
     /// extension, the QoS of the query it ends, follows.
     #[cfg(feature = "queryable")]
@@ -1037,6 +1062,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                                 subscriber,
                             ) => {
                                 seen.subscribers.push(subscriber.id);
+                                seen.subscriber_changes.push((true, subscriber.id));
                                 seen.declared_kinds.push("subscriber");
                                 #[cfg(any(feature = "routing-namespace", feature = "open-plan"))]
                                 if let (0, Some(whole), _) =
@@ -1068,6 +1094,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                                 gone,
                             ) => {
                                 seen.undeclared_subscribers.push(gone.id);
+                                seen.subscriber_changes.push((false, gone.id));
                             }
                             #[cfg(feature = "queryable")]
                             wz_codecs::declare::DeclareViewVariant::CodecZenohDeclQueryable(
@@ -1077,6 +1104,23 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                             }
                             wz_codecs::declare::DeclareViewVariant::CodecZenohUndeclKexpr(gone) => {
                                 seen.undeclared_keyexprs.push(gone.id);
+                            }
+                            #[cfg(all(
+                                feature = "listen",
+                                feature = "interest-answer",
+                                feature = "liveliness"
+                            ))]
+                            wz_codecs::declare::DeclareViewVariant::CodecZenohDeclToken(token) => {
+                                seen.tokens_told
+                                    .push((declare.interest_id.as_option().copied(), token.id));
+                            }
+                            #[cfg(all(
+                                feature = "listen",
+                                feature = "interest-answer",
+                                feature = "liveliness"
+                            ))]
+                            wz_codecs::declare::DeclareViewVariant::CodecZenohUndeclToken(gone) => {
+                                seen.undeclared_tokens.push(gone.id);
                             }
                             _ => {}
                         }
@@ -1155,6 +1199,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                     }
                     if let Some(push) = record.push() {
                         seen.pushes += 1;
+                        seen.push_sns.push(record.sn());
                         let (id, rest, _sender) =
                             wz_session_core::wireexpr_resolve::id_suffix_and_space_viewed(
                                 &push.keyexpr.body,
@@ -1165,6 +1210,12 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                     if let Some(response) = record.response() {
                         seen.answers.push("reply");
                         seen.answer_ids.push(response.request_id);
+                        seen.responses.push(match &response.body {
+                            wz_codecs::response::ResponseViewVariant::CodecZenohErr(err) => {
+                                Some(err.payload.into_inner().to_vec())
+                            }
+                            _ => None,
+                        });
                         #[cfg(feature = "routing-namespace")]
                         if let (0, Some(whole), _) =
                             wz_session_core::wireexpr_resolve::id_suffix_and_space_viewed(
@@ -1236,7 +1287,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                     #[cfg(feature = "liveliness-get")]
                     if let (Some((id, key)), Some(interest)) = (strayed.get(), record.interest()) {
                         use wz_session_core::response_sink::DeclareReplySink as _;
-                        stray_sink.send_declare_token_reply(id, key, interest.interest_id);
+                        let _ = stray_sink.send_declare_token_reply(id, key, interest.interest_id);
                     }
                 }
                 #[cfg(all(feature = "liveliness", not(wz_interest_answer)))]
@@ -1280,7 +1331,8 @@ impl<C: ClockSource + 'static> StandInSession<C> {
             }
             Command::AnswerSubscriber(interest, id, key) => {
                 use wz_session_core::response_sink::DeclareReplySink;
-                self.actions
+                let _ = self
+                    .actions
                     .send_declare_subscriber_reply(u64::from(id), key, interest);
             }
             #[cfg(any(
@@ -1323,7 +1375,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                 )
             ))]
             Command::UndeclareQueryable(id) => {
-                self.actions.send_undeclare_queryable(id);
+                let _ = self.actions.send_undeclare_queryable(id);
             }
             #[cfg(wz_initial_final)]
             Command::AskSubscribers(id, key) => {
@@ -1352,7 +1404,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
             }
             #[cfg(all(feature = "listen", feature = "interest-answer"))]
             Command::EndInterest(id) => {
-                self.actions.send_interest_final(id);
+                let _ = self.actions.send_interest_final(id);
             }
             #[cfg(feature = "liveliness-get")]
             Command::MuteInterests => {
@@ -1375,7 +1427,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                 self.observer
                     .borrow_mut()
                     .with_app(|app| app.local_tokens.unregister(id));
-                self.actions.send_undeclare_token(id);
+                let _ = self.actions.send_undeclare_token(id);
             }
             #[cfg(feature = "liveliness-get")]
             Command::StrayToken(id, key) => self.stray.set(Some((id, key))),
@@ -1389,10 +1441,11 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                         .observer
                         .borrow_mut()
                         .with_app(|app| app.local_tokens.register(id, key));
-                    self.actions
+                    let _ = self
+                        .actions
                         .send_declare_token_reply(id, key, INITIAL_INTEREST_ID);
                 }
-                self.actions.send_declare_final_reply(INITIAL_INTEREST_ID);
+                let _ = self.actions.send_declare_final_reply(INITIAL_INTEREST_ID);
                 let _ = self.actions.batch_stop();
             }
             #[cfg(feature = "liveliness")]
@@ -1495,7 +1548,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
             Command::PushThenUndeclareSubscriber(id, key, value) => {
                 let _ = self.actions.batch_start();
                 let _ = self.actions.send_push_literal(key, value, true);
-                self.actions.send_undeclare_subscriber(id);
+                let _ = self.actions.send_undeclare_subscriber(id);
                 let _ = self.actions.batch_stop();
             }
             Command::DeclarePushKeepAlivePush(id, key, first, second) => {
@@ -1520,7 +1573,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                 let _ = self
                     .actions
                     .send_network_message(aliased(first), true, false);
-                self.actions.send_keep_alive();
+                let _ = self.actions.send_keep_alive();
                 let _ = self
                     .actions
                     .send_network_message(aliased(second), true, false);
@@ -1578,7 +1631,8 @@ impl<C: ClockSource + 'static> StandInSession<C> {
             ))]
             Command::FinishInitial => {
                 use wz_session_core::response_sink::DeclareReplySink;
-                self.actions
+                let _ = self
+                    .actions
                     .send_declare_final_reply(wz_session_core::extbound::INITIAL_INTEREST_ID);
             }
             Command::Close => {
@@ -5263,43 +5317,53 @@ fn a_place_given_back_under_its_sessions_lock_fails_instead_of_waiting() {
     let _ = engine.under_the_lock(|| engine.give_back_place(place));
 }
 
-/// A session of the `advanced-cache` build keeps a ring of `ADVANCED_CACHE_BYTES` for its caches,
-/// zeroed at its open and its own: what one call writes the next reads, and another session's
-/// ring is another span.
+/// A session of the `advanced-cache` build keeps a table of its own for its caches, laid by its open
+/// over as many chunks as `ADVANCED_CACHE_BYTES` holds and, in a build with advanced subscribers,
+/// a share for each it holds at once, every one free: what one call takes the next
+/// sees taken, and another session's table is another, whose takes leave this one's chunks free.
+/// Turned red by a table laid at each call (a take lost), one of another count of chunks, or two
+/// sessions sharing chunks.
 #[cfg(feature = "advanced-cache")]
 #[test]
-fn an_open_keeps_a_zeroed_ring_of_its_own_for_its_caches() {
+fn an_open_lays_a_table_of_its_own_for_its_caches() {
+    use wz_session_core::cache_chunk::class_of;
     use wz_session_core::caps::ADVANCED_CACHE_BYTES;
 
     let (router, other_router) = (Router::start(CatchAll::None), Router::start(CatchAll::None));
     let (one, other) = (open(&router), open(&other_router));
-    let ring = one.cache_bytes().expect("the session keeps a ring");
-    let mut seen = (0, false);
-    ring.with_cache_bytes(&mut |bytes| {
-        seen = (bytes.len(), bytes.iter().all(|byte| *byte == 0));
-        if let Some(first) = bytes.first_mut() {
-            *first = 7;
-        }
+    let chunks = one.cache_chunks().expect("the session keeps a table");
+    let mut seen = (0, 0, false);
+    chunks.with_cache_table(&mut |table| {
+        seen = (table.capacity(), table.free(), table.take().is_some());
     });
+    let subscribers = if cfg!(feature = "advanced") {
+        wz_session_core::caps::MAX_ADVANCED_SUBSCRIBERS
+    } else {
+        0
+    };
+    let count = class_of(ADVANCED_CACHE_BYTES).count
+        + subscribers * wz_session_core::cache_chunk::HOLD_BACK_CHUNKS;
+    assert!(count > 0, "the build's default holds a chunk");
     assert_eq!(
         seen,
-        (ADVANCED_CACHE_BYTES, true),
-        "the ring is the limit's, zeroed"
+        (count, count, true),
+        "the limit's chunks, every one free"
     );
+    let mut other_free = 0;
     other
-        .cache_bytes()
-        .expect("the other session keeps a ring")
-        .with_cache_bytes(&mut |bytes| {
-            if let Some(first) = bytes.first_mut() {
-                *first = 9;
-            }
+        .cache_chunks()
+        .expect("the other session keeps a table")
+        .with_cache_table(&mut |table| {
+            let _ = table.take();
+            other_free = table.free();
         });
-    let mut first = None;
-    ring.with_cache_bytes(&mut |bytes| first = bytes.first().copied());
+    assert_eq!(other_free, count - 1);
+    let mut free = None;
+    chunks.with_cache_table(&mut |table| free = Some(table.free()));
     assert_eq!(
-        first,
-        Some(7),
-        "a session's ring is its own and keeps what was written"
+        free,
+        Some(count - 1),
+        "a session's table is its own and keeps what was taken"
     );
 }
 
@@ -6818,6 +6882,9 @@ mod send_lock;
     not(any(feature = "listen", feature = "group", feature = "connectivity"))
 ))]
 mod owed_placement;
+// What a hold's let-go writes, counted through the engine's test seam.
+#[cfg(feature = "std")]
+mod let_go;
 mod plain_put;
 mod program_clock;
 #[cfg(feature = "queryable")]
@@ -6867,6 +6934,10 @@ mod transmit_hold;
 mod tx_pool;
 // A stream link that owes its stream what it did not take: the stall the tests make.
 mod tx_expiry;
+// What a datagram link loses is what its receiver's socket had no room for, read from the host's
+// count of that socket's drops.
+#[cfg(target_os = "linux")]
+mod udp_loss;
 // A send of the session's reader that waits for no room, where a blocking one waits for it with
 // nothing held.
 mod reader_room;
@@ -6923,8 +6994,7 @@ fn the_one_lock_form_is_kept_by_exactly_the_threads_builds_without_the_face_lock
 /// The send-lock form (`wz_send_lock`) is kept by exactly the `threads` builds with the face's
 /// locks that take faces past the dial role's and name no `face-send-places`: zenoh-pico's locks,
 /// every face sharing one send place behind the session's send lock. Such a build writes no plan
-/// (`wz_plans`), which every other `threads` build with the face's locks writes, and keeps the
-/// Finals in no row (`wz_finals_kept`). Turned red by a script that keeps the per-face form in a
+/// (`wz_plans`), which every other `threads` build with the face's locks writes. Turned red by a script that keeps the per-face form in a
 /// build without the switch, takes the send-lock form where the switch is named or the dial role's
 /// face is the only one, or writes plans in it.
 #[test]
@@ -6935,10 +7005,6 @@ fn the_send_lock_form_is_kept_by_exactly_the_threads_builds_whose_faces_share_on
     assert_eq!(cfg!(wz_send_lock), send_lock);
     assert!(!(send_lock && cfg!(wz_face_places)));
     assert_eq!(cfg!(wz_plans), threads_with_face_locks && !send_lock);
-    assert_eq!(
-        cfg!(wz_finals_kept),
-        cfg!(wz_plans) && cfg!(feature = "queryable")
-    );
 }
 
 /// How many threads step the faces at once is asked of every build: a build whose read task makes

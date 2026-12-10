@@ -67,7 +67,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) {
         let mut room = PeerRoom::default();
         let mut key = KeyexprRow::new_static();
-        let owned: Option<Sample>;
         #[cfg(all(test, feature = "std"))]
         let lookups = held.0.delivery.counts.lookups();
         let push = held.0.hand().lend_push(
@@ -78,8 +77,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(wz_pushes_apart)]
             apart.as_deref_mut().map(|apart| &mut apart.naming),
         );
-        #[cfg(test)]
-        let lent = matches!(push, Ok(Some(_)));
         let sample = match push {
             Ok(Some(sample)) => {
                 // The payload lies in the buffer the link lent it from: a subscriber that keeps it
@@ -93,8 +90,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             Ok(None) => None,
             Err(OwedToProjection) => {
-                owned = held.0.hand().project_push(face, record);
-                owned.as_ref().map(|projected| projected.record())
+                return self.hand_projected_push_held(
+                    held,
+                    face,
+                    record,
+                    #[cfg(all(test, feature = "std"))]
+                    lookups,
+                    #[cfg(wz_pushes_apart)]
+                    apart,
+                );
             }
         };
         #[cfg(all(test, feature = "std"))]
@@ -102,6 +106,60 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(sample) = sample else {
             return;
         };
+        self.hand_sample_held(
+            held,
+            face,
+            sample,
+            #[cfg(test)]
+            true,
+            #[cfg(wz_pushes_apart)]
+            apart,
+        );
+    }
+
+    /// Hand the Push `record` of face `face` that the lent form does not represent
+    /// ([`OwedToProjection`]) through its owned projection, under `held`, as
+    /// [`Self::hand_lent_push_held`] hands a lent one. The projection lies in this body's frame,
+    /// which a lent Push's hand never enters, so the read of every Push does not hold room for it.
+    #[inline(never)]
+    fn hand_projected_push_held(
+        &self,
+        mut held: LiveCore<'_, L, C, Abi>,
+        face: HeldFace,
+        record: &InPlaceRecord<'_, '_>,
+        #[cfg(all(test, feature = "std"))] lookups: u64,
+        #[cfg(wz_pushes_apart)] apart: Option<&mut PushApart>,
+    ) {
+        let owned: Option<Sample> = held.0.hand().project_push(face, record);
+        #[cfg(all(test, feature = "std"))]
+        held.0.delivery.counts.counted_push(lookups);
+        let Some(owned) = owned else {
+            return;
+        };
+        self.hand_sample_held(
+            held,
+            face,
+            owned.record(),
+            #[cfg(test)]
+            false,
+            #[cfg(wz_pushes_apart)]
+            apart,
+        );
+    }
+
+    /// Hand `sample`, a Push of face `face` read under `held`, to each subscriber its key reaches
+    /// ([`Self::pin_and_call`]), stamped where the node's clock stamps, and keep what `apart`
+    /// reads of the face: the one tail of a lent Push's hand and of its owned projection's, inlined
+    /// into each so neither adds a frame. `lent` says which, for the tests' counts.
+    #[inline(always)]
+    fn hand_sample_held(
+        &self,
+        held: LiveCore<'_, L, C, Abi>,
+        face: HeldFace,
+        sample: SampleRef<'_>,
+        #[cfg(test)] lent: bool,
+        #[cfg(wz_pushes_apart)] apart: Option<&mut PushApart>,
+    ) {
         // A node whose clock stamps takes a received Put's time into its clock, or stamps a bare
         // one, before any subscriber is handed it, as zenoh's node treats a Put it routes
         // (`zenoh/src/net/routing/dispatcher/pubsub.rs` @ `macro_rules! treat_timestamp {`).
@@ -269,9 +327,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The record lends the put's own key, payload and options: nothing is copied for a
         // subscriber that does not keep the sample.
         #[cfg(feature = "transport-shm")]
-        let view = shm
-            .filter(|_| opts.kind == wz_session_core::sample_kind::SampleKind::Put)
-            .and_then(wz_session_core::extshm::ShmSendHandle::receiver_view);
+        let shm = shm.filter(|_| opts.kind == wz_session_core::sample_kind::SampleKind::Put);
+        // A buffer whose put planned no reference for the session's own subscribers had none
+        // matching when the put was decided: one declared since is not handed it.
+        #[cfg(feature = "transport-shm")]
+        if shm.is_some_and(wz_session_core::extshm::ShmSendHandle::planned_out) {
+            return Ok(0);
+        }
+        #[cfg(feature = "transport-shm")]
+        let view = shm.and_then(wz_session_core::extshm::ShmSendHandle::receiver_view);
         #[cfg(feature = "transport-shm")]
         let sample = match &view {
             Some(view) => opts.loopback_record_shared(keyexpr, view),
@@ -282,6 +346,44 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let _ = shm;
             opts.loopback_record(keyexpr, payload)
         };
+        let mut fan = PinnedFanOut::local(keyexpr);
+        Ok(self.pin_and_call(held, Walk::Sample(&sample, &mut fan), false))
+    }
+
+    /// [`Self::publish_to_subscribers`] of a put whose caller hands its buffer of shared memory over
+    /// once the links are done with it: the view the subscribers are handed is made before the
+    /// put's handle is given back, which is before any of them is called, so the view is the
+    /// buffer's one holder unless its owner kept another, as upstream hands the last of its own
+    /// subscribers the put's own payload (`zenoh/src/api/session.rs` @
+    /// `if let Some((cb, key_expr)) = last {`). A buffer that gives no view is handed its bytes.
+    #[cfg(all(feature = "local-subscriber", feature = "transport-shm"))]
+    pub(super) fn publish_handed_to_subscribers(
+        &self,
+        keyexpr: &str,
+        payload: wz_session_core::extshm::ShmSendHandle,
+        opts: &PublishOptions,
+    ) -> Result<usize, FanoutError> {
+        if !self.local_subscribers || !opts.allowed_destination.allows_local() {
+            return Ok(0);
+        }
+        let view = if opts.kind == wz_session_core::sample_kind::SampleKind::Put {
+            // A put that planned no reference for them had no subscriber of the session matching
+            // when it was decided (`Session::plan_shm_uses`): one declared since is not handed it.
+            if payload.planned_out() {
+                return Ok(0);
+            }
+            payload.receiver_view()
+        } else {
+            None
+        };
+        let Some(view) = view else {
+            return self.publish_to_subscribers(keyexpr, payload.bytes(), opts, None);
+        };
+        drop(payload);
+        let Some(held) = self.live() else {
+            return Ok(0);
+        };
+        let sample = opts.loopback_record_shared(keyexpr, &view);
         let mut fan = PinnedFanOut::local(keyexpr);
         Ok(self.pin_and_call(held, Walk::Sample(&sample, &mut fan), false))
     }
@@ -572,10 +674,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                                         );
                                     }
                                 } else if call.row().column().is_some() {
-                                    self.walk_kept(
+                                    self.walk_turn(
                                         call.row(),
                                         wz_capi_port::column::Entry::Sample(sample),
-                                        Some(sample),
                                     );
                                 } else {
                                     call.hand_pinned(sample);

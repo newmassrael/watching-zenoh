@@ -33,8 +33,9 @@ wz_runtime_coop::with_heap_link_seams! {
     use wz_runtime_coop::session_drive::WaitOn;
 }
 use wz_runtime_coop::serial_link::{SerialDevice, SerialOpen};
-use wz_runtime_coop::session_drive::{SerialLine, SerialLocator, SERIAL_PATH_LEN};
+use wz_runtime_coop::session_drive::{SerialLocator, SERIAL_PATH_LEN};
 use wz_runtime_coop::ClockSource;
+use wz_session_core::locator_grammar::SerialAddress;
 use wz_session_core::transport_refusal::LinkOpenError;
 
 use crate::net::{errno, poll_writable};
@@ -284,9 +285,9 @@ impl SerialOpen for PosixSerialOpen {
     type Device = PosixSerialLine;
 
     fn open(&self, at: &SerialLocator) -> Result<PosixSerialLine, LinkOpenError> {
-        let path = match &at.line {
-            SerialLine::Device(path) => path.as_str(),
-            SerialLine::Pins { .. } => return Err(open_refused(PosixSerialError::Pins)),
+        let path = match at.address() {
+            SerialAddress::Device(path) => path,
+            SerialAddress::Pins { .. } => return Err(open_refused(PosixSerialError::Pins)),
         };
         PosixSerialLine::open(path, at.baudrate, at.options.exclusive).map_err(open_refused)
     }

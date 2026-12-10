@@ -147,7 +147,7 @@ reference_features() {
 # library_args <words>: the cargo words that build the pico C library (`wz-capi-pico-lib`) from
 # the ABI crate's, each feature named through the library's dependency on it (`abi/`).
 library_args() {
-    local word next="" out=()
+    local word next="" rewritten=()
     # shellcheck disable=SC2086 # the cargo arguments are words on purpose
     for word in $1; do
         if [[ "$next" == features ]]; then
@@ -156,9 +156,9 @@ library_args() {
         elif [[ "$word" == --features ]]; then
             next=features
         fi
-        out+=("$word")
+        rewritten+=("$word")
     done
-    echo "${out[*]}"
+    echo "${rewritten[*]}"
 }
 
 IFS=',' read -r -a row_list <<<"$rows"

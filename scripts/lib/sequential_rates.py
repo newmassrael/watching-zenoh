@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
-"""R4983 (no register item) -- Wald's sequential probability ratio test (1945) on how often
+"""R<landing> (no register item) -- Wald's sequential probability ratio test (1945) on how often
 something fails, read after every sample: one failure rate between two bounds (`RateTest`), and two failure rates sampled in
 alternate pairs against each other (`PairTest`).
 
@@ -211,4 +211,9 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
+    import pathlib
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+    import tool_memory
+
+    tool_memory.hold(__file__)
     sys.exit(main(sys.argv[1:]))

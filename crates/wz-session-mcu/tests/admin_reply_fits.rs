@@ -33,6 +33,7 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
 use wz_admin::adminspace::{AdminLink, AdminSession};
+use wz_session_core::byte_run::RunRef;
 use wz_session_core::caps;
 use wz_session_core::network_message::NetworkMessage;
 use wz_session_core::peer_tables::{PeerTables, PEER_LINK};
@@ -145,7 +146,7 @@ impl Written {
                 body: PartsBody::Put(payload),
                 ..
             } => (payload, false),
-            PartsKind::Err { payload, .. } => (payload, true),
+            PartsKind::Err { payload, .. } => (RunRef::of(payload), true),
             PartsKind::Reply { .. } => panic!("an admin reply is a Put"),
         };
         let key = parts.keyexpr.as_bytes();
@@ -156,7 +157,7 @@ impl Written {
         );
         let start = self.bytes.len();
         self.bytes.extend_from_slice(key);
-        self.bytes.extend_from_slice(body);
+        body.each(&mut |slice| self.bytes.extend_from_slice(slice));
         self.replies.push((start, key.len(), body.len(), err));
     }
 

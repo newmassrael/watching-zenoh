@@ -110,6 +110,7 @@ wz-conformance-build = { path = "../wz-conformance-build" }
 default = [
     "os-host",
     "link-udp",
+    "link-tcp",
     "peer",
     "multicast-transport",
     "scout",
@@ -149,7 +150,7 @@ os-zephyr = [
     "wz-capi-coop/c-library-form",
     "wz-session-core/no_std",
 ]
-# `os-host`: the library on a host, without `std` (`docs/win-budget/std-heap.md`, S1: a C
+# `os-host`: the library on a host, without `std` (`docs/size/win-budget/std-heap.md`, S1: a C
 # library has no `std` form). The cooperative engine over the host's sockets, clock and random
 # source (`wz-runtime-posix`: Linux, Android, QNX Neutrino and macOS through POSIX, Windows through
 # Winsock, the performance counter and the system's generator), the host layer of `src/os/unix.rs`
@@ -166,7 +167,7 @@ os-zephyr = [
 # SHAKE128 of them: zenoh-pico draws that origin from its random source, so the derivation is no
 # part of this ABI's contract, and the Keccak permutation is not linked. Its one SHA-256, the
 # acceptor's cookie MAC, is compiled small (`sha256-compact`): the same digest, a handshake's few
-# compressions rolled (`docs/win-budget/rss.md`, section 5.2, C1). An address's text is the host C
+# compressions rolled (`docs/size/win-budget/rss.md`, section 5.2, C1). An address's text is the host C
 # library's, written by `inet_ntop` and read by `inet_pton` (`host-address-text`), as zenoh-pico's
 # links write and read theirs. The rows of the process's table of engines are carved from the host's
 # pages (`wz-capi-coop`'s `host-pages`), so a program whose sessions all closed holds no block of
@@ -276,6 +277,13 @@ raweth-transport = [
 # scouting group being a UDP one. The cooperative engine dials UDP in every build, so this
 # selects no engine.
 link-udp = []
+# `link-tcp` (`Z_FEATURE_LINK_TCP`): a `tcp/` endpoint to dial and to listen on, over the stream
+# sockets of the system the engine runs on. Off, as in a zenoh-pico built without it, a `tcp/`
+# endpoint is a scheme no link of the build opens (`_Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN`), the
+# engine's links name no stream dial, and a build whose links open no stream at all holds each
+# link's transmit slots within UDP's link MTU (`wz-capi-coop`'s `PlanShape::over`). A `tls/`
+# link runs over the same connections, so the `tls/` link turns it on.
+link-tcp = []
 # `scout` (`Z_FEATURE_SCOUTING`): `z_scout`, the one-shot survey of the group and the
 # `z_hello` family that reads its answers, and the lookup `z_open` runs when its config names no
 # locator, which the engine's dial walk runs (`wz-capi-coop`'s `lookup-walk`), on the window's
@@ -882,9 +890,9 @@ lease-expiry-close = [
 ]
 # `ext-body-rules`: the rules of an extension chain's admission zenoh-pico's reader does not have
 # (contract switch C33): an entry of the reserved encoding refused, a timestamp stack read, a zid
-# held to an id, an undeclaration's suffix to UTF-8, a Query's schema to 255 bytes, and the bytes
-# a body's fields leave over refused. On in a build that names nothing and off in the zenoh-pico
-# preset. Off, a chain is read as zenoh-pico's reader reads it and those messages are admitted.
+# held to an id, an undeclaration's suffix to UTF-8, and the bytes a body's fields leave over
+# refused. On in a build that names nothing and off in the zenoh-pico preset. Off, a chain is read
+# as zenoh-pico's reader reads it and those messages are admitted.
 # The session core's feature of the same name, through the cooperative engine's.
 ext-body-rules = [
     "wz-capi-coop?/ext-body-rules",
@@ -1253,6 +1261,18 @@ get-to-peer = ["query", "wz-capi-coop?/get-to-peer"]
 # `get-options`: the `ended` member of `zext_get`'s options and `zext_liveliness_get`, a get whose
 # program is told how it ended.
 get-options = ["unstable-api", "query"]
+# `link-report`: the `report` member of `zext_get`'s options, what became of each send of a get,
+# link by link, in an array the program owns. Its entries hold the `ZEXT_SEND_*` values of the
+# write doors' report, so it implies their family with the get's end; the cooperative engine notes
+# each send as it decides it with its `link-report`, selected here. An entry names its link by
+# slot, which the cooperative engine numbers with its `link-sets`, selected here too.
+link-report = [
+    "get-options",
+    "publication-options",
+    "wz-session-core/link-report",
+    "wz-capi-coop?/link-report",
+    "wz-capi-coop?/link-sets",
+]
 # `callbacks-refused`: `zext_callbacks_get_refused`, how many callbacks the library did not run
 # because the threads inside callbacks filled its table.
 callbacks-refused = []
@@ -1262,6 +1282,13 @@ callbacks-refused = []
 # channels take every part of themselves from the heap; these take none. Off by
 # default, as zenoh-pico has no such doors.
 placed-channels = []
+# `scout-storage`: `zext_scout_storage_size` and `zext_scout_in`, a scout whose window (its table
+# of Hellos and the buffer it reads each datagram into) lies in memory the program lends for the
+# call (`docs/design/zext-close-scout-channel-loss.md`, section 2). `z_scout` lays the same window
+# in its own frame either way, so the library keeps no window past a scout. Off by default, as
+# zenoh-pico keeps its Hellos on the heap and has no such door. The doors are the scouting plane's,
+# so a build with neither `scout` nor `scout-mcu` has none.
+scout-storage = []
 # wz's own doors that zenoh-pico has no switch for and that no build had before they were made, each
 # its own feature and off by default (`deploy/wz-config.toml`), so a build that names nothing links
 # none of them (`docs/design/zext-publication-options.md`).
@@ -1313,6 +1340,11 @@ multi-thread = ["wz-capi-coop?/threads"]
 # this nor `multi-thread` is the single-threaded arm over the host's locks as they are. It is
 # refused beside `multi-thread` (`src/lib.rs`). In a Zephyr image it changes nothing: the locks there are the kernel's.
 single-thread = ["wz-host-sync?/one-thread"]
+# `model`: the model checker of the host's threads (`wz-host-sync`'s `model`). A test's sessions,
+# their read tasks and every lock, wait and clock of theirs run under it one schedule after another,
+# and a deadlock among them fails the test instead of hanging it (`tests/model_sessions.rs`). A
+# test build turns it on; no library a program links carries it.
+model = ["wz-host-sync?/model"]
 # The `unixpipe/<path>[#file_mask=<mode>]` link, dial and accept: a pair of named FIFOs for each
 # peer, made as zenoh's unixpipe link makes them. zenoh-pico has no such link, so this is a link of
 # wz's past the pico preset, off by default. The engine opens it over the host's named FIFOs beside
@@ -1342,7 +1374,7 @@ transport-link-quic = [
 # The cooperative library on a host as a library with `std`: its allocator, panic handler and C
 # runtime are `std`'s (`c_library_runtime!` names none), so a link whose code links `std`
 # (`transport-link-quic`) can be built into it. The library a release ships has no `std`
-# (docs/win-budget/std-heap.md, S1), so no release profile names this or what needs it
+# (docs/size/win-budget/std-heap.md, S1), so no release profile names this or what needs it
 # (`wz_config.py`, the release libraries' guard): it is a host build's explicit opt-in. The
 # runtime crate is told, so it loads no C runtime of an MSVC target beside `std`'s.
 host-std = ["os-host", "wz-cdylib-runtime/host-std"]
@@ -1361,7 +1393,7 @@ transport-link-tls = ["dep:wz-tls-pem", "wz-capi-coop?/tls-rustls", "link-tls"]
 # switch maps to (`deploy/wz-config.toml`). It carries no code: a secure channel provides the link
 # and turns it on, `tls-mbedtls` (Mbed TLS) or `transport-link-tls` (rustls),
 # and a build that names it with neither is refused (`src/lib.rs`).
-link-tls = ["tls-material-at-link", "tls-empty-roots-refused"]
+link-tls = ["link-tcp", "tls-material-at-link", "tls-empty-roots-refused"]
 # The session's policies of the same names over the certificate material of the `tls/` and
 # `quic/` links, which a TLS link provides (`deploy/wz-config.toml`): each puts `on` in its
 # policy's domain, so a build with no TLS link has neither policy's row.
@@ -1406,6 +1438,7 @@ pinning-lock = [
     "multicast-declarations",
     "raweth-transport",
     "link-udp",
+    "link-tcp",
     "scout",
     "scout-mcu",
     "query",
@@ -1503,6 +1536,7 @@ pinning-lock = [
     "get-to-peer",
     "callbacks-refused",
     "get-options",
+    "link-report",
     "testing-doors",
     "transmit-hold",
     "open-declared",
@@ -1511,6 +1545,7 @@ pinning-lock = [
     "link-facts",
     "link-accessors",
     "placed-channels",
+    "scout-storage",
     "locality-check",
     "encoding-parts",
     "publication-options",
@@ -1539,17 +1574,39 @@ pinning-lock = [
 name = "log_sink"
 required-features = ["log-sink"]
 
+# In a simulation of the model checker, whose clock the supervisor reads (`model`).
 [[test]]
 name = "supervision_doors"
-required-features = ["supervision"]
+required-features = ["supervision", "model"]
 
+# Both in a simulation of the model checker, whose clock the instruments read (`model`), with
+# sessions of the simulated world over the program's transport.
 [[test]]
 name = "snapshot_doors"
-required-features = ["resource-snapshot", "peer"]
+required-features = [
+    "resource-snapshot",
+    "peer",
+    "model",
+    "app-transport",
+    "time-base",
+    "session-step",
+    "config-drive",
+]
 
 [[test]]
 name = "observation_links"
-required-features = ["clock-source", "event-ring", "supervision", "resource-snapshot", "peer"]
+required-features = [
+    "clock-source",
+    "event-ring",
+    "supervision",
+    "resource-snapshot",
+    "peer",
+    "model",
+    "app-transport",
+    "time-base",
+    "session-step",
+    "config-drive",
+]
 
 [[test]]
 name = "snapshot_admin_space"
@@ -1557,7 +1614,14 @@ required-features = ["resource-snapshot", "admin-space", "peer", "query"]
 
 [[test]]
 name = "clock_source_stamps"
-required-features = ["peer", "clock-source"]
+required-features = [
+    "peer",
+    "clock-source",
+    "app-transport",
+    "time-base",
+    "session-step",
+    "config-drive",
+]
 
 # The integration tests as one executable (`scripts/lib/merge_tests.py`). libtest runs its tests,
 # each a program of its own, at once in one process, whose pools are sized for one program, so the
@@ -1573,14 +1637,29 @@ required-features = ["object-pool"]
 # which a build reads only with `config-limits`.
 [[test]]
 name = "object_pool_doors"
-required-features = ["object-pool", "peer", "config-limits"]
+required-features = [
+    "object-pool",
+    "peer",
+    "config-limits",
+    "app-transport",
+    "time-base",
+    "session-step",
+    "config-drive",
+]
 
 # The same pools where the key is unread (no `config-limits`): an open asks the build's held values
 # and is refused by pools reserved below them. A process of its own for the same reason; the file is
 # empty in a build that reads the key.
 [[test]]
 name = "object_pool_unread_limits"
-required-features = ["object-pool", "peer"]
+required-features = [
+    "object-pool",
+    "peer",
+    "app-transport",
+    "time-base",
+    "session-step",
+    "config-drive",
+]
 
 # The stress run of Layer S: threads calling while sessions close and open again, over a transport
 # the program supplies that injects faults. An executable of its own because it counts the
@@ -1614,9 +1693,34 @@ required-features = ["os-host", "peer", "multi-thread"]
 # What a queryable's session leaves on the heap once it answered and closed: none of the blocks
 # it took. An executable of its own because its `#[global_allocator]` keeps each block it hands
 # out with the stack that took it.
+# Sessions on their read tasks, checked under every schedule of their threads the model checker's
+# search reaches (`wz-host-sync`'s `model`, through this crate's `model`).
+[[test]]
+name = "model_sessions"
+required-features = [
+    "model",
+    "peer",
+    "query",
+    "queryable",
+    "liveliness",
+    "advanced",
+    "app-transport",
+    "time-base",
+    "session-step",
+    "config-drive",
+]
+
 [[test]]
 name = "query_reply_heap"
-required-features = ["os-host", "peer", "query", "queryable", "multi-thread"]
+required-features = [
+    "peer",
+    "query",
+    "queryable",
+    "app-transport",
+    "time-base",
+    "session-step",
+    "config-drive",
+]
 
 # What a client's put to the peer it dials allocates from its open on: nothing. An executable of
 # its own because its own `malloc` and kin stand in front of the C library's for the process.
@@ -1773,8 +1877,12 @@ features = [
 
 [dev-dependencies]
 # The tests select every value of a policy, with or without the config doors, which
-# `policy-selection` keeps in its domain for the test build alone.
-wz-session-core = { path = "../wz-session-core", default-features = false, features = ["policy-selection"] }
+# `policy-selection` keeps in its domain for the test build alone. A test lends a reply walked
+# (`advanced-cache`), as an advanced publisher's cache of the session answers a get.
+wz-session-core = { path = "../wz-session-core", default-features = false, features = [
+    "advanced-cache",
+    "policy-selection",
+] }
 # The `tls/` link on the cooperative engine (`tests/tls_coop_roundtrip.rs`) states its certificate
 # keys inline, as the stock examples do: the test encodes the PEM of the fixture's certificate.
 base64 = "0.22"

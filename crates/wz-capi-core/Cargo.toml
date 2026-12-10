@@ -56,6 +56,7 @@ default = [
     "rx-busy-poll",
     "open-plan",
     "link-udp",
+    "link-tcp",
     "timestamping",
     "peer",
     "multicast-transport",
@@ -154,6 +155,9 @@ open-plan = ["wz-runtime-tokio/zenoh-config", "wz-open-plan/open-plan"]
 # rides, which is why `scout` implies it. A build without it dials TCP (and what its own link
 # features add) alone.
 link-udp = ["wz-runtime-tokio/transport-link-udp"]
+# The TCP link (`wz-capi-pico/link-tcp`): this engine dials and listens on `tcp/` in every build,
+# so the feature only carries the capability's name.
+link-tcp = []
 # The node's clock, the HLC a role that stamps its messages holds (zenoh's router does by
 # default; a peer or client does not unless its config says). It is the runtime's `time-hlc`,
 # which brings zenoh's `uhlc` and the storage module, and with that module the whole query
@@ -286,6 +290,10 @@ lifecycle-doors = []
 # zenoh-c ABI's own (`wz-capi-c/layout-doors`) over its own types, so this feature only carries the
 # capability's name, as `lifecycle-doors` does.
 layout-doors = []
+# This build's config surface. The model has nothing behind it: the doors are the zenoh-c ABI's own
+# (`wz-capi-c/config-surface`) over the reader's tables, which every build has, so this feature only
+# carries the capability's name, as `layout-doors` does.
+config-surface = []
 # The sending side of a declared segment profile. The model has nothing behind it: the doors are
 # each C ABI's own (`wz-capi-c/segment-sender`, `wz-capi-pico/segment-sender`) over the piece
 # writer of `wz-app-frame`, so this feature only carries the capability's name, as `e2e-sender`'s
@@ -725,10 +733,15 @@ config-drive = ["multi-thread"]
 redeclare = ["unstable-api"]
 get-to-peer = []
 get-options = ["unstable-api"]
+link-report = ["get-options", "publication-options"]
 callbacks-refused = []
 # The channels a program places in its own memory: ABI surface the pico crate exports or not, over a
 # model that delivers to a callback either way.
 placed-channels = []
+# A scout's window in memory the program lends (`wz-capi-pico/scout-storage`): ABI surface the pico
+# crate exports or not over its own scouting window, so the feature only carries the capability's
+# name.
+scout-storage = []
 # wz's own doors of the pico ABI made after the ones above, each a capability off by default
 # (`docs/design/zext-publication-options.md`).
 locality-check = ["unstable-api"]
@@ -741,7 +754,7 @@ publisher-settings = ["unstable-api", "encoding-parts"]
 tls-mbedtls = ["link-tls"]
 # The tls/ link, which a secure channel provides (`deploy/wz-config.toml`): every capability is one
 # of the core's, and this one turns nothing on here.
-link-tls = ["tls-material-at-link", "tls-empty-roots-refused"]
+link-tls = ["link-tcp", "tls-material-at-link", "tls-empty-roots-refused"]
 # The policies of the same names over the certificate material of the tls/ and quic/ links, which
 # a TLS link provides: the plan and the pico ABI read them, not this engine. The material read at
 # the link is zenoh's, so that policy's domain holds zenoh's `on`; the refusal of empty roots is

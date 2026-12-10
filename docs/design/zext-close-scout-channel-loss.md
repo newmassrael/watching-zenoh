@@ -90,7 +90,8 @@ image that scouts once carries it for its whole life.
 **The mechanism.** The window runs over a table and a buffer it is lent for one scout, and the
 static table and buffer are removed: lent memory is the only way a scout gets its memory, so no
 image carries the scout's memory past a scout. A new door lets the program lend it, behind a new
-capability (off by default and in every preset):
+capability, `scout-storage` (Kconfig `WZ_CAP_SCOUT_STORAGE`, header macro
+`ZEXT_FEATURE_SCOUT_STORAGE`), off by default and in every preset:
 
 ```c
 z_result_t zext_scout_storage_size(const z_loaned_config_t *config, size_t *out);
@@ -101,9 +102,12 @@ z_result_t zext_scout_in(z_moved_config_t *config, z_moved_closure_hello_t *call
 `zext_scout_in` is `z_scout` with the window's table and buffer laid in `storage` (16-byte
 aligned, at least what `zext_scout_storage_size` answers for that config's limits): when it
 returns, nothing of the scout is held and the storage is the program's again. `z_scout` keeps its
-signature and lends the same window storage it takes for the call alone: from the heap where the
-build has one, as zenoh-pico keeps its Hellos there, and from its own frame where the build has
-none, a frame the stack-bound rows then carry. The claim that let one window at a time hold the
+signature and lends the same window storage from its own frame, for the call alone
+(`crates/wz-capi-pico/src/scout.rs` @ `struct WindowFrame(`), a frame the stack-bound rows then
+carry. It takes none from the heap where zenoh-pico keeps its Hellos: the C library's no-heap
+contract holds a scout a program asks beside its sessions to no allocation (the `scout` round of
+`crates/wz-capi-pico/tests/no_heap_after_open.rs`), and the library has no form with a heap
+beside it. The claim that let one window at a time hold the
 static table goes with it: two scouts on two threads hold two storages and do not wait for each
 other, and a scout asked from a scout's callback is no longer refused for want of the table.
 
@@ -117,8 +121,8 @@ step is then a check that no scout of its own runs, and its pool layout stays in
   zeroed by the test and scouted again gives the same result; a second scout on another thread
   with its own storage does not wait).
 - The image's `.bss` before and after, read from the size ledger's rows of the pico and MCU
-  builds (the static window is 10,840 B on the default limits today); the frame `z_scout` takes
-  in a build with no heap, read from the stack-bound rows. Neither number is stated before the
+  builds (the static window is 10,840 B on the default limits today); the frame `z_scout` takes,
+  read from the stack-bound rows. Neither number is stated before the
   rows are read.
 
 ## 3. A byte bound on a channel

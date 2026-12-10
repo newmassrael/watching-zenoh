@@ -21,7 +21,9 @@
 
 use core::ffi::{c_char, c_void, CStr};
 use std::ffi::CString;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::Arc;
+
+use wz_host_sync::{Mutex, MutexGuard};
 
 use crate::abi::{z_moved_config_t, z_moved_session_t, z_owned_config_t, z_owned_session_t};
 use crate::app_transport::{
@@ -133,7 +135,7 @@ impl World {
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
-        self.state.lock().expect("an unpoisoned lock")
+        self.state.lock()
     }
 
     /// A session opened by `z_open` from a config stating `entries`, each a key and its JSON5

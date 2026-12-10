@@ -72,8 +72,10 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::ffi::c_void;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+
 use std::time::SystemTime;
+use wz_host_sync::Mutex;
 
 use wz_ext_pubsub::time_range::{contains_ntp64, of_parameters, TimeRange};
 
@@ -266,7 +268,7 @@ impl CacheCore {
             Some(suffix) => format!("{}/{}", sample.keyexpr, suffix),
             None => sample.keyexpr.clone(),
         };
-        let mut rings = self.rings.lock().expect("publication cache ring poisoned");
+        let mut rings = self.rings.lock();
         if let Some(queue) = rings.get_mut(&key) {
             if queue.len() >= self.history {
                 queue.pop_front();
@@ -443,7 +445,7 @@ unsafe extern "C" fn cache_on_query(query: *mut z_loaned_query_t, context: *mut 
     let query_ke = query_ke.to_owned();
     // SAFETY: `query` is the loaned query this callback was handed.
     let time_range = unsafe { query_time_range(query) };
-    let rings = core.rings.lock().expect("publication cache ring poisoned");
+    let rings = core.rings.lock();
     // Upstream branches on the LITERAL presence of `*`, not on "is this a
     // pattern" — reproduced rather than improved, because a difference from
     // upstream here is exactly the defect this family exists to avoid.

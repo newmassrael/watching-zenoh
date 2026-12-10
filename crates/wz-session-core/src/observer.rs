@@ -554,7 +554,7 @@ impl ApplicationLayerObserver {
     }
 
     /// Whether this observer's application half is one the faces of a node share
-    /// ([`Self::sharing`]) rather than its own: what a runtime asks before it installs on the half
+    /// (`Self::sharing`) rather than its own: what a runtime asks before it installs on the half
     /// what belongs to the half, not to one face, which the node then installs once.
     pub fn shares_application_half(&self) -> bool {
         #[cfg(feature = "shared-application-half")]
@@ -730,7 +730,7 @@ impl ApplicationLayerObserver {
     /// Register a local subscription on `keyexpr_pattern` that hears what `allowed_origin`
     /// admits, delivered to `sink`. What it owes this observer's peer (a peer that holds a future
     /// subscriber interest is told of it) is written by the next [`Self::dispatch_event`] or
-    /// [`Self::announce`], which reads the table's moves since the peer last looked.
+    /// `Self::announce`, which reads the table's moves since the peer last looked.
     pub fn register_subscriber(
         &mut self,
         keyexpr_pattern: &str,
@@ -843,7 +843,7 @@ impl ApplicationLayerObserver {
     /// subscriber side first, so a `DeclKexpr` binds before the planes that resolve through it.
     /// A peer's Interest is answered into `answers` as it is read, out of the subscribers,
     /// queryables and tokens this session holds, and so are the FUTURE declarations the
-    /// subscription table owes the peer since it last looked ([`Self::announce`]).
+    /// subscription table owes the peer since it last looked (`Self::announce`).
     ///
     /// `event` is `Copy`; the same reference fans into each table at zero cost.
     pub fn dispatch_event(
@@ -2754,20 +2754,40 @@ mod queryable_interest_reply_tests {
 
     impl DeclareReplySink for RecordingSink {
         #[cfg(feature = "liveliness-token")]
-        fn send_declare_token_reply(&self, _token_id: u64, _keyexpr: &str, _interest_id: u64) {}
+        fn send_declare_token_reply(
+            &self,
+            _token_id: u64,
+            _keyexpr: &str,
+            _interest_id: u64,
+        ) -> crate::response_sink::ReplySent {
+            Ok(())
+        }
 
-        fn send_declare_final_reply(&self, interest_id: u64) {
+        fn send_declare_final_reply(&self, interest_id: u64) -> crate::response_sink::ReplySent {
             self.wire
                 .lock()
                 .unwrap()
                 .push(alloc::format!("final {interest_id}"));
+            Ok(())
         }
 
         #[cfg(feature = "declare-subscriber")]
-        fn send_declare_subscriber_reply(&self, _id: u64, _keyexpr: &str, _interest_id: u64) {}
+        fn send_declare_subscriber_reply(
+            &self,
+            _id: u64,
+            _keyexpr: &str,
+            _interest_id: u64,
+        ) -> crate::response_sink::ReplySent {
+            Ok(())
+        }
 
         #[cfg(all(feature = "declare-subscriber", feature = "declare-undeclare"))]
-        fn send_undeclare_subscriber_reply(&self, _subscriber_id: u64) {}
+        fn send_undeclare_subscriber_reply(
+            &self,
+            _subscriber_id: u64,
+        ) -> crate::response_sink::ReplySent {
+            Ok(())
+        }
 
         fn send_declare_queryable_reply(
             &self,
@@ -2775,10 +2795,11 @@ mod queryable_interest_reply_tests {
             keyexpr: &str,
             complete: bool,
             interest_id: u64,
-        ) {
+        ) -> crate::response_sink::ReplySent {
             self.wire.lock().unwrap().push(alloc::format!(
                 "queryable {queryable_id} {keyexpr} complete={complete} interest={interest_id}"
             ));
+            Ok(())
         }
     }
 

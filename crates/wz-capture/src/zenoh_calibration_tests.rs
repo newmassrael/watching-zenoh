@@ -565,7 +565,7 @@ fn render(c: &Calibration) -> String {
 }
 
 fn generated_path() -> std::path::PathBuf {
-    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/zenoh_calibration_generated.rs")
+    wz_codegen_build::data("crates/wz-capture/src/zenoh_calibration_generated.rs")
 }
 
 /// A probability as the design note's parameter table writes it.
@@ -701,10 +701,8 @@ fn the_generated_calibration_is_current() {
         calibration.sn_fit.1
     );
 
-    let doc = std::fs::read_to_string(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/flow-zenoh-verdict.md"),
-    )
-    .expect("docs/flow-zenoh-verdict.md reads");
+    let doc = std::fs::read_to_string(wz_codegen_build::data("docs/flow-zenoh-verdict.md"))
+        .expect("docs/flow-zenoh-verdict.md reads");
     let mut stale: Vec<String> = doc_rows(&calibration)
         .into_iter()
         .filter(|row| !doc.contains(row.as_str()))

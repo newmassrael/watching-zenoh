@@ -20,6 +20,16 @@ config WZ_LIMITS_ZENOH_PICO
 	  keeps the build's value. On by default, as zenoh-pico's own build is; the zenoh
 	  and zenoh-c defconfigs turn it off. A limit an image states is its own either way.
 
+config WZ_LIMITS_NO_OS
+	bool
+	help
+	  The image's Rust target has no operating system (target_os "none"), as a
+	  microcontroller image's library has: each limit declared with a default for
+	  such a target takes it here, as the Rust build itself does when no value is
+	  stated. It has no prompt: an image's own Kconfig turns it on (the Zephyr
+	  images', deploy/zephyr-common/Kconfig.wz), and a host's configuration cannot.
+	  A limit an image states is its own either way.
+
 config WZ_LIMIT_MAX_KEYEXPR_BYTES
 	int "MAX_KEYEXPR_BYTES"
 	default 256
@@ -286,8 +296,11 @@ config WZ_LIMIT_HOST_THREADS
 	  the one pool a host's threads are started from, which lie in static memory, a
 	  read task of each open session among them (two each for a library whose read
 	  task is a team). A thread past them is refused as a system that gives no
-	  thread refuses it, and the open that asked for it fails. An MCU image sizes
-	  its own kernel's threads in its own Kconfig and holds no such pool.
+	  thread refuses it, and the open that asked for it fails. A task a program
+	  starts through the zenoh-c ABI (z_task_init) is a thread of the same pool, so
+	  the z_task a program runs at once are bound by HOST_THREADS, and one past them
+	  is refused with Z_EINVAL. An MCU image sizes its own kernel's threads in its
+	  own Kconfig and holds no such pool.
 
 config WZ_LIMIT_HELD_SAMPLES
 	int "HELD_SAMPLES"
@@ -445,8 +458,8 @@ config WZ_LIMIT_MAX_ENCODING_SCHEMA_BYTES
 	  holds for one: a slot of the pool of encodings, and a publication handed on to
 	  the next holder of a session. A longer schema is refused with
 	  _Z_ERR_SYSTEM_OUT_OF_MEMORY, never cut short. A schema a peer sends is read
-	  where it lies and is not bound by this. At most 255, the longest schema a
-	  message carries.
+	  where it lies and is not bound by this. At most 255, the longest schema zenoh
+	  reads; zenoh-pico reads and builds a longer one.
 
 config WZ_LIMIT_CONFIG_ENTRIES
 	int "CONFIG_ENTRIES"
@@ -658,11 +671,13 @@ config WZ_LIMIT_ADVANCED_CACHE_BYTES
 	default 1712
 	help
 	  The bytes the caches of a session's advanced publishers keep their samples in
-	  together, reserved when the session opens: one ring of records, each a
-	  sample's header, key, encoding schema, payload and attachment, as long as they
-	  are. A cache keeps at most its own max_samples records; a new record that finds
-	  no room lets the oldest records go first. A put whose record is longer than the
-	  whole ring is refused with _Z_ERR_SYSTEM_OUT_OF_MEMORY, nothing sent.
+	  together, reserved when the session opens: a table of fixed chunks, each cache
+	  a queue in a chunk of its own and each sample a chain of chunks holding its
+	  header, encoding schema, payload and attachment. A cache keeps at most its own
+	  max_samples samples; a sample that finds no chunks free lets that cache's own
+	  oldest samples go, never another cache's. A put its cache cannot hold even with
+	  all of its own let go is refused with _Z_ERR_SYSTEM_OUT_OF_MEMORY before it is
+	  sent, letting nothing go.
 
 config WZ_LIMIT_MAX_ADVANCED_PUBLISHERS
 	int "MAX_ADVANCED_PUBLISHERS"
@@ -718,12 +733,18 @@ config WZ_LIMIT_ADVANCED_SUBSCRIBER_PENDING_BYTES
 
 config WZ_LIMIT_MAX_LOCATOR_LEN
 	int "MAX_LOCATOR_LEN"
-	default 64
+	default 64 if WZ_LIMITS_NO_OS
+	default 270
 	help
 	  The longest locator, in bytes, a node stores: one it is told to connect
-	  to, or one it listens on (for example udp/192.168.1.10:7447). A longer one
-	  is skipped, never cut short. The default fits an IPv6 locator with its
-	  scheme and port.
+	  to, or one it listens on (for example udp/192.168.1.10:7447), and the
+	  longest named end of a link it reports. A program that states a longer one
+	  is refused where it states it, asked to raise this value; one a peer
+	  advertises longer is skipped and counted. Never cut short. The default
+	  holds a host named by the longest name RFC 1035 allows, 253 bytes, after
+	  the longest scheme, with the widest port and the metadata a link writes
+	  (quic/<name>:65535?rel=0, 270 bytes). A build for a target with no
+	  operating system defaults to 64.
 
 config WZ_LIMIT_MAX_GROUP_ENDPOINT_LEN
 	int "MAX_GROUP_ENDPOINT_LEN"
@@ -841,6 +862,27 @@ config WZ_LIMIT_LINK_INTERFACE_NAME_BYTES
 	  link whose stack names a longer one is reported as on interfaces it could not
 	  tell, never with the name cut short.
 
+config WZ_LIMIT_LINK_COMMON_NAME_BYTES
+	int "LINK_COMMON_NAME_BYTES"
+	default 256
+	help
+	  The longest common name, in bytes, a link keeps of its peer's leaf
+	  certificate, which a snapshot of the link reports and a rule narrowed by
+	  certificate names reads. A certificate whose common name is longer is
+	  refused with its link, as one that cannot be read is, never kept cut
+	  short. The default holds the longest common name X.509 allows,
+	  ub-common-name, 64 characters, each of up to four bytes in UTF-8.
+
+config WZ_LIMIT_MAX_FACE_LINKS
+	int "MAX_FACE_LINKS"
+	default 8
+	help
+	  The links one face holds to its peer at most: the most a session of the
+	  build may state as transport/unicast/max_links, and the links a snapshot of
+	  a face holds in place. An open that states more is refused, asked to raise
+	  this value. Read only by a build with multilink; a face of any other build
+	  holds one link.
+
 config WZ_LIMIT_MAX_PEER_NODES
 	int "MAX_PEER_NODES"
 	default 0
@@ -950,7 +992,9 @@ config WZ_LIMIT_REASSEMBLY_CHAINS
 	  whose buffer it cannot allocate, a first fragment of either reliability
 	  that finds none free closes the session. The default holds a chain of each
 	  reliability and the message the last of them rejoined; 0 rejoins no
-	  fragmented message.
+	  fragmented message. The engine lends no more than its links and groups can
+	  hold at once: a link that rejoins in its own buffers holds one for each
+	  reliability, so a session of one such link is lent two.
 
 config WZ_LIMIT_SESSION_MAX_PEER_KEYEXPR_ALIASES
 	int "SESSION_MAX_PEER_KEYEXPR_ALIASES"

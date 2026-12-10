@@ -152,10 +152,11 @@ pub enum SendWireError {
     /// Present only under `tx-lend-only`, the profile that has no heap frame to
     /// fall back on: everywhere else a send the link cannot lend a slot for is
     /// built on the heap and succeeds, so the variant would be unreachable
-    /// there. A property of the moment, as [`Self::FragmentTxBudgetExhausted`]
+    /// there. And only with the session tier (`storage-profile`), whose link
+    /// names the cause and whose transmit half alone raises it. A property of the moment, as [`Self::FragmentTxBudgetExhausted`]
     /// is: the pool refills as frames are written, and the same send repeated
     /// finds a slot.
-    #[cfg(feature = "tx-lend-only")]
+    #[cfg(all(feature = "tx-lend-only", feature = "storage-profile"))]
     LinkRefused(crate::link::LinkDropCause),
     /// The message may be dropped, another sender held its conduit, and the session's queue
     /// profile drops such a message at once
@@ -254,7 +255,7 @@ impl fmt::Display for SendWireError {
                  stop fragment so the peer releases its defragmentation \
                  buffer; retry once the budget is refilled",
             ),
-            #[cfg(feature = "tx-lend-only")]
+            #[cfg(all(feature = "tx-lend-only", feature = "storage-profile"))]
             Self::LinkRefused(cause) => write!(
                 f,
                 "send_wire: the link refused the frame before it was built \

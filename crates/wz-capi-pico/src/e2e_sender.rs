@@ -254,10 +254,12 @@ pub(crate) unsafe fn take_sender(sender: *mut zext_moved_e2e_sender_t) -> Option
 }
 
 /// The defaults [`zext_e2e_sender_options_default`] writes.
-static SENDER_DEFAULTS: Defaults = Defaults::sized::<zext_e2e_sender_options_t>(&[
-    preset!(zext_e2e_sender_options_t, streams: usize = 1),
-    preset!(zext_e2e_sender_options_t, rollover: zext_e2e_rollover_t = ZEXT_E2E_ROLLOVER_REFUSE),
-]);
+static SENDER_DEFAULTS: Defaults = Defaults::sized::<zext_e2e_sender_options_t>(
+    crate::option_defaults::image!(&[
+        preset!(zext_e2e_sender_options_t, streams: usize = 1),
+        preset!(zext_e2e_sender_options_t, rollover: zext_e2e_rollover_t = ZEXT_E2E_ROLLOVER_REFUSE),
+    ]),
+);
 
 /// Fill in the default sender options: one stream, a first counter of 0, refuse after the largest
 /// value, no CRC cache.

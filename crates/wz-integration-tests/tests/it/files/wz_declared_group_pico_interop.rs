@@ -34,15 +34,15 @@
 //! on the one link. The environment decides, so the legs run on the opt-in Layer M, one at a time
 //! (`--test-threads=1`).
 //!
-//! Requires the packaged node (`WZ_DECLARED_NODE_GROUP`) and the pico CLI
-//! (`scripts/build-zenoh-pico-cli.sh`). Every test fn here carries `multicast` in its name, which
-//! is the token Layer E's `--ignored` sweep skips by: a leg named without it is selected by that
-//! sweep, which has no packaged node, and fails on the missing variable (hosted run 40163531279).
+//! Reads the packaged node and the pico CLI, both test fixtures it makes present itself. Every test
+//! fn here carries `multicast` in its name, the token Layer E's `--ignored` sweep skips by, so the
+//! file runs on Layer M alone.
 
 use std::fs::File;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
+use wz_codegen_build::{enter_network, libtest_name, NetworkRun};
 
 use wz_integration_tests::bounded::BoundedOutput as _;
 use wz_integration_tests::common::{
@@ -65,13 +65,11 @@ const VALUE: &str = "WZ-GROUP-IN-VALUE";
 /// How long a leg may wait for the group to carry something.
 const BUDGET: Duration = Duration::from_secs(30);
 
+/// The packaged `slot-group` node, a test fixture.
+const NODE_FIXTURE: &str = "wz-declared-node-slot-group";
+
 fn node_binary() -> PathBuf {
-    let path = PathBuf::from(std::env::var("WZ_DECLARED_NODE_GROUP").expect(
-        "WZ_DECLARED_NODE_GROUP names the packaged slot-group (Layer M builds it with \
-         `wz_package.py --node slot-group`)",
-    ));
-    assert!(path.is_file(), "no node at {}", path.display());
-    path
+    wz_codegen_build::ensure_fixture(NODE_FIXTURE)
 }
 
 /// The locator pico peers join, on the interface the kernel routes the group through.
@@ -207,6 +205,14 @@ fn hex(text: &str) -> String {
 #[test]
 #[ignore = "environment-dependent multicast e2e (the packaged slot-group, which Layer M makes, + the pico CLI); runs via --ignored"]
 fn pico_multicast_subscriber_hears_the_nodes_puts_and_only_on_its_key() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(pico_multicast_subscriber_hears_the_nodes_puts_and_only_on_its_key),
+        &[wz_codegen_build::ZENOH_PICO_FIXTURE, NODE_FIXTURE],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     let (mut node, node_out) = start_node();
     let (mut hears, hears_out) = start_pico("z_sub", BEAT, None, "Declaring Subscriber");
     let (mut other, other_out) =
@@ -240,6 +246,14 @@ fn pico_multicast_subscriber_hears_the_nodes_puts_and_only_on_its_key() {
 #[test]
 #[ignore = "environment-dependent multicast e2e (the packaged slot-group, which Layer M makes, + the pico CLI); runs via --ignored"]
 fn the_multicast_node_keeps_the_latest_sample_a_pico_publisher_puts() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(the_multicast_node_keeps_the_latest_sample_a_pico_publisher_puts),
+        &[wz_codegen_build::ZENOH_PICO_FIXTURE, NODE_FIXTURE],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     let (mut node, node_out) = start_node();
     let (mut publisher, _publisher_out) =
         start_pico("z_pub", KEPT, Some(VALUE), "Declaring publisher");
@@ -297,6 +311,14 @@ fn the_multicast_node_keeps_the_latest_sample_a_pico_publisher_puts() {
 #[test]
 #[ignore = "environment-dependent multicast e2e (the packaged slot-group, which Layer M makes, + the pico CLI); runs via --ignored"]
 fn the_multicast_node_counts_its_members_as_pico_joins_and_its_lease_runs_out() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(the_multicast_node_counts_its_members_as_pico_joins_and_its_lease_runs_out),
+        &[wz_codegen_build::ZENOH_PICO_FIXTURE, NODE_FIXTURE],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     let (mut node, node_out) = start_node();
     // Nobody else is on the group: the node has joined and has admitted no one.
     assert_eq!(members(&node_out), Some(0), "{}", read(&node_out));
@@ -326,6 +348,14 @@ const MEMBER_ROWS: usize = 8;
 #[test]
 #[ignore = "environment-dependent multicast e2e (the packaged slot-group, which Layer M makes, + the pico CLI); runs via --ignored"]
 fn the_multicast_node_says_its_member_table_is_full_when_it_turns_a_peer_away() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(the_multicast_node_says_its_member_table_is_full_when_it_turns_a_peer_away),
+        &[wz_codegen_build::ZENOH_PICO_FIXTURE, NODE_FIXTURE],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     let (mut node, node_out) = start_node();
     // As many pico peers as the table has rows: every one is admitted and nobody is turned away.
     let mut peers = Vec::new();
@@ -415,6 +445,16 @@ fn put_until_kept(node: &File, bytes: usize, fill: char) -> bool {
 #[test]
 #[ignore = "environment-dependent multicast e2e (the packaged slot-group, which Layer M makes, + the pico CLI); runs via --ignored"]
 fn the_multicast_node_reassembles_a_put_pico_cuts_into_fragments_and_drops_one_too_long() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(
+            the_multicast_node_reassembles_a_put_pico_cuts_into_fragments_and_drops_one_too_long
+        ),
+        &[wz_codegen_build::ZENOH_PICO_FIXTURE, NODE_FIXTURE],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     let (mut node, node_out) = start_node();
 
     // A put that fits one frame arrives whole and is kept: the cell holds 64 bytes of it and the

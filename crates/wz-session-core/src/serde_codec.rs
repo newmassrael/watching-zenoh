@@ -458,7 +458,7 @@ pub fn z_serialize<T: Serialize + ?Sized>(t: &T) -> Result<Vec<u8>, ZSerializeEr
 
 /// Serialize `t` onto the end of `sink`, refused whole when its encoding would pass the quota
 /// the storage is held to: the value is measured under the quota before a byte of it is written, so
-/// a refusal ([`QuotaExceeded::Past`]) leaves the storage as it was, and it is counted
+/// a refusal (`QuotaExceeded::Past`) leaves the storage as it was, and it is counted
 /// ([`serialize_refusals`]). What the storage under the quota refuses is answered as its own
 /// ([`QuotaExceeded::Inner`]). The process's quota is [`Quota::of_process`], which
 /// [`ZSerializer`] and [`z_serialize`] are held to.

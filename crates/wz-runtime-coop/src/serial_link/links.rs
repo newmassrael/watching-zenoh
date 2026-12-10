@@ -1218,9 +1218,13 @@ mod tests {
         }
     }
 
+    // A line is held only in a place that names no one stream type: one of two.
     crate::ip_link::places_behind_tables!(
         NoLinks,
-        LineLease<TestLine, <OneTask as CountKind>::Shared>
+        crate::erased_socket::OneOf<
+            LineLease<TestLine, <OneTask as CountKind>::Shared>,
+            crate::stream_link::NoStream,
+        >
     );
 
     fn links(open: &TestOpen) -> SerialLinks<NoLinks, TestOpen> {
@@ -1229,7 +1233,7 @@ mod tests {
 
     fn serial(timeout_us: u64, release_on_close: bool) -> Locator {
         Locator::Serial(SerialLocator {
-            line: SerialLine::Device(SerialPath::new("/dev/ttyTEST0").expect("a path a row holds")),
+            line: SerialLine::device(SerialPath::new("/dev/ttyTEST0").expect("a path a row holds")),
             baudrate: 115_200,
             options: SerialOptions {
                 exclusive: true,
@@ -1677,7 +1681,7 @@ mod tests {
         assert!(sink.link_mtu() <= SERIAL_MTU);
         assert_eq!(sink.link_rx_capacity(), payload_bound(SERIAL_MAX_COBS_BUF));
         let pins = SerialFraming::new(SerialLocator {
-            line: SerialLine::Pins { tx: 1, rx: 2 },
+            line: SerialLine::pins(1, 2),
             baudrate: 115_200,
             options: SerialOptions {
                 exclusive: true,
@@ -1706,7 +1710,7 @@ mod tests {
             .and_then(|subject| subject.interfaces.as_ref())
             .is_some_and(|names| names.iter().eq(["ttyTEST0"])));
         let pins = SerialFraming::new(SerialLocator {
-            line: SerialLine::Pins { tx: 1, rx: 2 },
+            line: SerialLine::pins(1, 2),
             baudrate: 115_200,
             options: SerialOptions {
                 exclusive: true,
@@ -1727,7 +1731,7 @@ mod tests {
     #[test]
     fn a_batch_is_sealed_as_its_frame_over_its_slot() {
         let framing = StreamFraming::Serial(SerialFraming::new(SerialLocator {
-            line: SerialLine::Device(SerialPath::new("/dev/ttyTEST0").expect("a path a row holds")),
+            line: SerialLine::device(SerialPath::new("/dev/ttyTEST0").expect("a path a row holds")),
             baudrate: 115_200,
             options: SerialOptions {
                 exclusive: true,

@@ -15,7 +15,7 @@ not get from wz the four things such a history is:
    and it keeps frames, not samples: no timestamp, source info, encoding, attachment or kind.
 2. **Reply QoS beside program storage.** The advanced publisher's cache answers zenoh's cache queries
    with whole samples on the reply QoS of `ze_advanced_publisher_cache_options_t`, but its storage is
-   the session's ring of cached samples (`ADVANCED_CACHE_BYTES`) on the cooperative engine and the
+   the session's cache memory (`ADVANCED_CACHE_BYTES`) on the cooperative engine and the
    heap on the tokio engine: never the program's.
 3. **Refusing new samples.** No cache could refuse a put rather than let a kept sample go.
 4. **A history clock for one session.** `zext_clock_source_register` sets the process's clock; no clock
@@ -110,9 +110,12 @@ other member of the bundle must then be zero.
 
 ### 4.1 Lent bytes
 
-- `bytes` lies on 8 bytes and `len` is at least `zext_history_storage_size(1, 0)` (the ring's 32-byte
-  state and one record header of 88 bytes). `zext_history_storage_size(n, b)` is the ring's state plus
-  `n` records of `b` bytes of key, payload, encoding schema and attachment, each padded to 8.
+- `bytes` lies on 8 bytes and `len` is at least `zext_history_storage_size(1, 0)`: the table's head
+  and two chunks, one for the cache's queue and one for a sample of no bytes.
+  `zext_history_storage_size(n, b)` is the table's head plus one chunk for the queue and `n` chains
+  of the chunks a sample's header and `b` bytes of payload, encoding schema and attachment take
+  (`lent_span_bytes` in `advanced_cache/lent.rs`). The key is not kept: every sample of a cache is
+  on its publisher's key, which the answer is handed.
 - The library zeroes the bytes and owns them from the call until it calls `release(bytes,
   release_context)`, once, on every path once the options were read: before the door returns when it
   refuses (no cache asked, a null handle, no place, a refused key, an unknown overflow, a reserved
@@ -122,9 +125,9 @@ other member of the bundle must then be zero.
   (refused with `Z_EINVAL`) are not taken and not released.
 - `zext_history_storage_size` and `zext_advanced_subscriber_storage_size` answer the size in an out
   parameter (rule E4): `_Z_ERR_SYSTEM_OUT_OF_MEMORY` and 0 for one past the address space.
-- The records are the advanced cache's own (`advanced_cache/ring.rs`): key, payload, encoding and
-  schema, attachment, timestamp, source info and kind. The answer is the advanced cache's
-  (`answer_from_ring`): `_sn`, `_max` and `_time` filters and the cache options' reply QoS.
+- The samples are the advanced cache's own queue of chunks (`advanced_cache/chunks.rs`): payload,
+  encoding and schema, attachment, timestamp, source info and kind. The answer is the advanced
+  cache's (`answer_from_ring`): `_sn`, `_max` and `_time` filters and the cache options' reply QoS.
 - `options` must enable the cache (`Z_EINVAL` otherwise); `max_samples` bounds the samples kept, as
   the bytes do.
 
@@ -137,8 +140,8 @@ other member of the bundle must then be zero.
   (`_Z_ERR_SYSTEM_OUT_OF_MEMORY`, the code every full fixed room of this ABI answers). The cache counts
   what it admitted and has not kept yet, so two puts in flight cannot both take the last room; a put
   refused after its admission (by the send, by the clock) gives its room back
-  (`SampleKeep::withdraw`). A cache that refuses lets nothing go, so its records lie one after another
-  and the room is exact.
+  (`SampleKeep::withdraw`). A cache that refuses lets nothing go, and a sample's chain is taken whole
+  when it is admitted, so the room is exact.
 
 ### 4.3 The session's history clock
 
@@ -164,7 +167,8 @@ other member of the bundle must then be zero.
   `advanced_subscriber/state.rs`), so a larger span holds more samples, not only longer ones. The span the library keeps for a subscriber
   that is lent none is laid out the same way: `ADVANCED_SUBSCRIBER_PENDING_BYTES` of ring and its
   queues beside it.
-- `zext_advanced_subscriber_storage_size(n, b)` is `zext_history_storage_size(n, b)` padded to 8,
+- `zext_advanced_subscriber_storage_size(n, b)` is the ring's 32-byte state plus `n` records of an
+  88-byte header and `b` bytes of key, payload, encoding schema and attachment, each padded to 8,
   plus the queues of that ring; `zext_advanced_subscriber_storage_size(1, 0)` is the least the door
   takes (`Z_EINVAL` below it).
 - Overflow, for a sample the ring has no room for: `ZEXT_HISTORY_EVICT_OLDEST` gives up the wait, as

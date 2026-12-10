@@ -54,7 +54,12 @@ already judged here, and nothing that admits a candidate to main reads them.
              is written only from what a verification run printed, so that leg
              has never been verified (`unrecorded_at`), and this run writes it.
   only-red   the lanes whose latest measured receipt at their current digest is a
-             failure.
+             failure, and the lanes with no verdict at their current digest that this
+             line of history judged at other inputs (`line_verdict`: a receipt whose
+             commit is the head or an ancestor of it). A repair moves the digest of what
+             it repairs, so reading the current digest alone would drop the repaired lane
+             and call the plan green; a later commit moves the digest of a lane it passed.
+             A lane this line never judged is the changed plan's.
   all        every lane of G(tip); refused when this store already holds a verdict
              at any of their digests, unless a reason is given, which every
              receipt of the run keeps.
@@ -82,6 +87,13 @@ declares no tier, and a presubmit lane that is opaque (its inputs are the whole
 tree, so every change would select it): the declaration is broken, and the checks
 that hold it say so (`runci_plan.py --check`, `lane_digest.py --check`).
 `postsubmit`, or no tier, runs every tier, as the postsubmit runner on main does.
+
+## Build shapes (docs/design/verify-incremental.md)
+
+The compile shapes `scripts/preflight-shapes.sh` runs before the lanes keep their verdicts in the
+same store, under `shapes/<d[0:2]>/<d>/` by S(s, t) (`lane_digest.build_record`), with the same
+publication, soundness and standing rules (`shape_receipts`, `write_shape_receipt`); a shape
+receipt names `"unit": "shape"` where a lane's names its `lane_id`.
 
 ## Quarantine (RFC 0001, 8.3; `deploy/quarantine.json`, `quarantine_gate.py`)
 
@@ -114,7 +126,13 @@ Usage:
         --results results.jsonl --ids C1nh,C1co --started T
     python3 scripts/lib/gate_ledger.py summary --base origin/main --head HEAD
     python3 scripts/lib/gate_ledger.py plan-time --head H --mode changed [--tier T] <step>=<seconds>...
+    python3 scripts/lib/gate_ledger.py without --ids C1h:1,A5 --held C1h
     python3 scripts/lib/gate_ledger.py --selftest
+
+`without` prints the ids whose lane is not held: the lanes `verify-once.sh --keep-going` runs while
+a failed shape holds the others. `verify-once.sh` runs its bx calls as landing work
+(`BX_CLASS=land`, bx RFC 0046, 4) and its plan as none; the selftest holds that against the script's
+text (`land_class_problems`).
 """
 
 from __future__ import annotations
@@ -135,6 +153,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from typing import Callable
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -272,6 +291,12 @@ class LaneDigest:
         keep = getattr(self.module, "keep_stores", None)
         if keep is not None:
             self._read(keep)
+
+    def narrow(self, base: str, head: str, lane_id: str) -> tuple[tuple[tuple[str, str, str], ...] | None, str]:
+        """The tests of the unit the change moves (`lane_digest.narrow`): its filters, () where it
+        does not move, None where it runs whole; and why."""
+        got = self._read(lambda: self.module.narrow(self.root, base, head, lane_id))
+        return got.tests, got.why
 
     def explain(self, base: str, head: str, lane_id: str) -> str | None:
         explain = getattr(self.module, "explain", None)
@@ -480,11 +505,42 @@ def write_receipt(root: Path, record: dict) -> Path:
     return path
 
 
-def receipts(root: Path, lane_id: str, digest: str) -> list[dict]:
+def receipts(root: Path, lane_id: str, digest: str, *, _from: frozenset[str] = frozenset()) -> list[dict]:
     """The sound receipts of one lane at one digest, oldest first. One whose bytes do
     not hash to its name, or that names another lane or digest, is reported and left
-    out: it answers no question this key asks."""
-    here = digest_dir(root, lane_id, digest)
+    out: it answers no question this key asks. A narrowed pass is read as one only where its
+    base stands (`stood`)."""
+    return [stood(root, lane_id, r, _from)
+            for r in _sound_receipts(digest_dir(root, lane_id, digest), digest, "lane_id", lane_id)]
+
+
+def stood(root: Path, lane_id: str, rec: dict, _from: frozenset[str] = frozenset()) -> dict:
+    """A receipt as a plan reads it. A narrowed run (`narrowed`: the digest `from` of the unit at
+    the merge base and the filters it ran, docs/design/test-fixtures.md, "Receipts") ran only the
+    tests of the modules the change moved; every other test of the unit read the same inputs at
+    `from` (`lane_digest.narrow`). So its pass is a pass of the unit where a pass stands at
+    `from`, itself whole or narrowed, and otherwise no verdict: it is read unmeasured, with why.
+    Its failure is a failure either way. A chain that comes back to a digest it left stands on
+    nothing."""
+    narrowed = rec.get("narrowed")
+    if rec.get("verdict") != "pass" or narrowed is None:
+        return rec
+    since = narrowed.get("from") if isinstance(narrowed, dict) else None
+    seen = _from | {str(rec.get("digest"))}
+    if isinstance(since, str) and since not in seen and standing(
+            verdicts_of(receipts(root, lane_id, since, _from=seen))) == "pass":
+        return rec
+    where = since[:12] if isinstance(since, str) else "no digest"
+    return {**rec, "verdict": "unmeasured",
+            "unmeasured_why": f"it ran only the tests the change moved from {where}, where no pass stands"}
+
+
+def _sound_receipts(here: Path, digest: str, field: str, owner: str,
+                    kin: Callable[[object], bool] | None = None) -> list[dict]:
+    """The receipts of one key's directory whose bytes hash to their name and that name the key's
+    digest and owner (`field` of the record equal to `owner`), oldest first. A sound record whose
+    `field` `kin` accepts is another owner's that shares the directory (another part of a parted
+    lane) and is left out without a word."""
     if not here.is_dir():
         return []
     out = []
@@ -498,15 +554,110 @@ def receipts(root: Path, lane_id: str, digest: str) -> list[dict]:
             isinstance(record, dict)
             and hashlib.sha256(data).hexdigest() == path.stem
             and record.get("digest") == digest
-            and record.get("lane_id") == lane_id
+            and record.get(field) == owner
         )
         if not sound:
-            print(f"gate-ledger: ignored receipt {path}: its bytes, digest or lane are not its key",
+            if (kin is not None and isinstance(record, dict) and hashlib.sha256(data).hexdigest() == path.stem
+                    and record.get("digest") == digest and kin(record.get(field))):
+                continue
+            print(f"gate-ledger: ignored receipt {path}: its bytes, digest or owner are not its key",
                   file=sys.stderr)
             continue
         out.append(record)
     out.sort(key=lambda r: (int(r.get("recorded_ns") or 0), str(r.get("ended"))))
     return out
+
+
+#: Where the store keeps the receipts of build shapes, by S(s, t) (`lane_digest.build_record`;
+#: docs/design/verify-incremental.md, 5); no lane is named so.
+SHAPES_DIR = "shapes"
+
+
+def shape_dir(root: Path, digest: str) -> Path:
+    return store_root(root) / SHAPES_DIR / digest[:2] / digest
+
+
+def shape_receipts(root: Path, digest: str) -> list[dict]:
+    """The sound receipts of the build shapes keyed `digest`, oldest first (`receipts`'s rules)."""
+    return _sound_receipts(shape_dir(root, digest), digest, "unit", "shape")
+
+
+def write_shape_receipt(root: Path, record: dict) -> Path:
+    data = encode(record)
+    path = shape_dir(root, record["digest"]) / (hashlib.sha256(data).hexdigest() + ".json")
+    publish(path, data)
+    return path
+
+
+def is_ancestor(root: Path, commit: str, head: str) -> bool:
+    """Whether `commit` is `head` or one of its ancestors; False for a commit this clone lacks."""
+    return _is_ancestor(str(Path(root).resolve()), commit, head)
+
+
+@functools.lru_cache(maxsize=None)
+def _is_ancestor(root: str, commit: str, head: str) -> bool:
+    # A plan asks it of each commit a lane's receipts name, against one head: the answer of two
+    # commits never changes.
+    run = subprocess.run(["git", "-C", root, "merge-base", "--is-ancestor", commit, head],
+                         capture_output=True, text=True, env=git_env())
+    return run.returncode == 0
+
+
+def line_verdict(root: Path, lane_id: str, head: str) -> dict | None:
+    """The newest measured receipt of the lane, at any digest, judged on `head` or an ancestor of
+    it: what this line of history last said of the lane ("The plans", only-red)."""
+    lane, _ = split_id(lane_id)
+    here = store_root(root) / safe(lane)
+    if not here.is_dir():
+        return None
+    found: list[dict] = []
+    for directory in sorted(p for p in here.glob("*/*") if p.is_dir()):
+        sound = _sound_receipts(directory, directory.name, "lane_id", lane_id,
+                                kin=lambda other: isinstance(other, str) and split_id(other)[0] == lane)
+        found += [r for r in (stood(root, lane_id, s) for s in sound)
+                  if r.get("verdict") in ("pass", "fail") and isinstance(r.get("commit"), str)]
+    found.sort(key=lambda r: (int(r.get("recorded_ns") or 0), str(r.get("ended"))))
+    for rec in reversed(found):
+        if is_ancestor(root, rec["commit"], head):
+            return rec
+    return None
+
+
+#: The class `scripts/verify-once.sh` runs bx as: it runs again a red lane main carries, on its
+#: repair, and the landings behind that red wait on it, so it waits in the fleet's fair queue as
+#: landing work (bx RFC 0046, 4), not as a person's. It is no step of a landing.
+LAND_CLASS_LINE = "export BX_CLASS=land"
+_PLAN_EXIT = re.compile(r"^if \[\[ \$plan_only -eq 1 \|\| \$check_only -eq 1 \]\]; then$")
+_BX_CALL = re.compile(r'^\s*(?:\S+=\S*\s+)*(?:"\$bx_bin"|bash scripts/preflight-shapes\.sh(?! --plan))\s')
+
+
+def ids_without(ids: list[str], held: list[str]) -> list[str]:
+    """The lane ids of `ids` whose lane is not one of `held` (a part, `C1h:2`, by its lane), in order:
+    what `verify-once.sh --keep-going` runs while a shape holds those lanes."""
+    out = set(held)
+    return [i for i in ids if split_id(i)[0] not in out]
+
+
+def land_class_problems(text: str) -> list[str]:
+    """What keeps `verify-once.sh`'s text (`text`) from running its bx calls, and only them, as
+    landing work: the class is exported once, after the branch where a plan or a check exits (a
+    person reading a plan charges the fleet nothing), before the first bx call (the shapes' call
+    inherits it), and no line sets another."""
+    lines = text.splitlines()
+    sets = [i for i, line in enumerate(lines) if "BX_CLASS" in line]
+    at = [i for i in sets if lines[i].strip() == LAND_CLASS_LINE]
+    problems: list[str] = []
+    if len(at) != 1:
+        problems.append(f"`{LAND_CLASS_LINE}` is on {len(at)} lines, not one")
+    problems += [f"line {i + 1} sets another class: {lines[i].strip()}" for i in sets if i not in at]
+    if len(at) != 1:
+        return problems
+    plan = next((i for i, line in enumerate(lines) if _PLAN_EXIT.match(line)), None)
+    if plan is None or plan > at[0]:
+        problems.append("the class is set before the branch where a plan or a check exits")
+    problems += [f"line {i + 1} runs bx before the class is set: {line.strip()}"
+                 for i, line in enumerate(lines[:at[0]]) if _BX_CALL.match(line)]
+    return problems
 
 
 def latest_verdict(root: Path, lane_id: str, digest: str) -> dict | None:
@@ -559,7 +710,7 @@ def now() -> str:
 class Row:
     def __init__(self, lane: dict, state: str, digest: str = "", last: dict | None = None,
                  quarantine: dict | None = None, stands: str | None = None,
-                 unrecorded: list[str] | None = None) -> None:
+                 unrecorded: list[str] | None = None, line: dict | None = None) -> None:
         self.lane = lane
         self.id = lane["id"]
         # run | inherited | unchanged | deferred | postsubmit | flaky | quarantined
@@ -572,6 +723,9 @@ class Row:
         self.stands = stands
         # the labels of the lane's legs its layer's test record holds no row of (`unrecorded_at`)
         self.unrecorded = unrecorded or []
+        # of an only-red row with no verdict at its digest, what this line last said of the lane at
+        # other inputs (`line_verdict`)
+        self.line = line
 
 
 class Plan:
@@ -670,15 +824,23 @@ def make_plan(root: Path, provider, mode: str, base: str, head: str,
             rows.append(Row(lane, "unchanged"))
             continue
         digest = provider.digest(head_sha, lane_id)
+        moved_from: dict | None = None
         measured = [r for r in receipts(root, lane_id, digest) if r.get("verdict") in ("pass", "fail")]
         last = measured[-1] if measured else None
         stands = standing(verdicts_of(measured))
         if mode == "all":
             state = "run"
         elif mode == "only-red":
-            if stands not in ("fail", "flaky"):
+            if stands is None:
+                # No verdict at these inputs: red when this line judged the lane at other inputs,
+                # since a repair moves the digest of what it repairs (and a later commit that of a
+                # lane it passed). A lane this line never judged is the changed plan's.
+                moved_from = line_verdict(root, lane_id, head_sha)
+                if moved_from is None:
+                    continue
+            elif stands not in ("fail", "flaky"):
                 continue
-            state = "run" if stands == "fail" else "flaky"
+            state = "flaky" if stands == "flaky" else "run"
         elif told is False or (told is None and lane_id in base_lanes
                                and provider.digest(base_sha, lane_id, decls_from=head_sha) == digest):
             state = "unchanged"
@@ -701,7 +863,8 @@ def make_plan(root: Path, provider, mode: str, base: str, head: str,
         # again would observe the same inputs, so it is printed and not run.
         if entry is not None and (state == "flaky" or (mode == "changed" and stands == "fail")):
             state = "quarantined"
-        rows.append(Row(lane, state, digest, last, entry, stands, unrun if state == "run" else None))
+        rows.append(Row(lane, state, digest, last, entry, stands, unrun if state == "run" else None,
+                        line=moved_from))
     refused = mode == "all" and not reason and any(
         receipts(root, r.id, r.digest) for r in rows if r.state == "run"
     )
@@ -731,6 +894,9 @@ def describe(row: Row) -> str:
     if row.unrecorded:
         why = (f"no test record of its leg(s) {', '.join(row.unrecorded)} ({TEST_SETS}); "
                f"this run writes it")
+    elif row.line is not None:
+        why = (f"no verdict at digest {row.digest[:12]}; this line judged it {row.line.get('verdict')} on "
+               f"{str(row.line.get('commit'))[:12]} at digest {str(row.line.get('digest'))[:12]}")
     elif last is None:
         why = f"no verdict at digest {row.digest[:12]}"
     elif last.get("verdict") == "pass":
@@ -801,14 +967,17 @@ def run_verdict(row: dict) -> tuple[str, int | None, str | None]:
 
 def record(root: Path, provider, mode: str, head: str, results: Path, ids: list[str],
            reason: str | None, started: str, *, log: dict | None = None,
-           today: datetime.date | None = None, unjudged: dict[str, str] | None = None) -> int:
+           today: datetime.date | None = None, unjudged: dict[str, str] | None = None,
+           narrowed: dict[str, tuple[str, tuple[tuple[str, str, str], ...]]] | None = None) -> int:
     """A receipt per lane the results name. A unit with no exit status is written
     unmeasured, which is no verdict, and so is a pass `unjudged` names (lane id -> why): its log
     kept part of the tests it ran (`scripts/lib/test_sets.py --unjudged`), and a pass nothing
     compared with its record would never run again to be compared. `log`, when the caller kept the run's log in the
     store, is its {"sha256", "ref"} (a path under the store), named by every receipt. A lane
     the judged tree's quarantine list holds at its digest is recorded as any other and blocks
-    nothing: its failure, its flake and its unmeasured run are printed with the entry."""
+    nothing: its failure, its flake and its unmeasured run are printed with the entry. `narrowed`
+    (lane id -> the unit's digest at the merge base and the filters it ran, `narrowed_from`) marks
+    the receipts of a narrowed run, whose pass stands only on a pass at that digest (`stood`)."""
     head_sha = resolve(root, head)
     if resolve(root, "HEAD") != head_sha or not tree_is_clean(root):
         print("verify-once: the checkout changed while the lanes ran (dirty, untracked or HEAD "
@@ -866,7 +1035,12 @@ def record(root: Path, provider, mode: str, head: str, results: Path, ids: list[
             "mode": mode,
             "reason": reason or None,
         }
+        if narrowed and lane_id in narrowed:
+            since, tests = narrowed[lane_id]
+            receipt["narrowed"] = {"from": since, "tests": [list(t) for t in tests]}
         write_receipt(root, receipt)
+        read = stood(root, lane_id, receipt)
+        verdict, why = read["verdict"], read.get("unmeasured_why") or why
         print(f"  {verdict:10} {lane_id}" + (f" (exit {exit_status})" if is_exit(exit_status) else "")
               + (f" ({why})" if why else ""))
         flaky = verdict == "pass" and standing(verdicts_of(receipts(root, lane_id, receipt["digest"]))) == "flaky"
@@ -921,6 +1095,9 @@ class FakeDigest:
         # What `told` answers for a lane (none: the digests decide), and each (rev, lane) digested.
         self.told_by: dict[str, bool] = {}
         self.digested: list[tuple[str, str]] = []
+        # What `narrow` answers for a lane (none: it runs whole), and each (base, head) it was asked.
+        self.narrowed: dict[str, tuple[tuple[str, str, str], ...]] = {}
+        self.narrow_reads: list[tuple[str, str]] = []
 
     def lanes(self, rev: str, *, decls_from: str | None = None, judged: bool = True) -> list[dict]:
         self.reads.append((rev, decls_from))
@@ -942,6 +1119,11 @@ class FakeDigest:
 
     def explain(self, base: str, head: str, lane_id: str) -> str | None:
         return f"reads {self.spec[lane_id][1]}"
+
+    def narrow(self, base: str, head: str, lane_id: str) -> tuple[tuple[tuple[str, str, str], ...] | None, str]:
+        self.narrow_reads.append((base, head))
+        tests = self.narrowed.get(lane_id)
+        return tests, "the fake narrows it" if tests is not None else "the fake runs it whole"
 
 
 def selftest() -> int:
@@ -1179,6 +1361,60 @@ def selftest() -> int:
         except LedgerError:
             refused_s = True
         expect("an S lane has no unit here", refused_s)
+        # Red when a narrowed unit loses its filters, an unmoved unit (no filters) or a unit that
+        # runs whole is narrowed, or the change is read from another commit than the merge base.
+        lanes.narrowed = {"B": (("core", "mods", "files::t::"), ("core", "it", "")), "A": ()}
+        # The base is given as a ref, which only the merge base turns into the commit read.
+        units = quiet(lambda: units_for_root(root, lanes, fresh, ["B", "A", "C1:p"], f"{base}^{{commit}}"))
+        expect("a narrowed unit carries a --tests for each filter, and the others run whole",
+               units == [{"name": "B", "argv": ["run", "B", "--tests", "core|mods|files::t::", "--tests", "core|it|"]},
+                         {"name": "A", "argv": ["run", "A"]}, {"name": "C1:p", "argv": ["run", "C1:p"]}]
+               and lanes.narrow_reads[0] == (merge_base(root, base, fresh), resolve(root, fresh)),
+               str((units, lanes.narrow_reads)))
+        expect("the narrowings say each unit's filters or that it runs whole",
+               {k: v[0] for k, v in quiet(lambda: narrowings(root, lanes, base, fresh, ["B", "A"])).items()}
+               == {"B": (("core", "mods", "files::t::"), ("core", "it", "")), "A": None})
+        # Red when a narrowed pass stands without a pass at the digest it was narrowed from, when it
+        # stops standing on one, when a chain that comes back to its own digest stands, or when a
+        # narrowed failure is read as anything but a failure.
+        moved = lanes.narrowed["B"]
+        from_b = narrowed_from(root, lanes, base, fresh, ["B", "A"])
+        expect("a narrowed unit's base is its digest at the merge base, read with head's declaration",
+               from_b == {"B": (lanes.digest(merge_base(root, base, fresh), "B"), moved)}
+               and (merge_base(root, base, fresh), resolve(root, fresh)) in lanes.reads, str(from_b))
+        n_rows = Path(scratch) / "narrowed.jsonl"
+        n_rows.write_text(json.dumps({"name": "N", "exit": 0}) + "\n", encoding="utf-8")
+        lanes.spec["N"] = ("D", "d.txt")
+        d_head = lanes.digest(fresh, "N")
+        orphan = "ab" * 32
+        rc_orphan = quiet(lambda: record(root, lanes, "changed", fresh, n_rows, ["N"], None, now(),
+                                         narrowed={"N": (orphan, moved)}))
+        read = receipts(root, "N", d_head)
+        expect("a narrowed pass with no pass at its base is no verdict, and the run says so",
+               rc_orphan == 1 and [r["verdict"] for r in read] == ["unmeasured"]
+               and read[0]["narrowed"] == {"from": orphan, "tests": [list(t) for t in moved]}
+               and orphan[:12] in read[0]["unmeasured_why"], str((rc_orphan, read)))
+        whole = {"schema": SCHEMA, "lane": "N", "lane_id": "N", "digest": orphan, "verdict": "pass",
+                 "recorded_ns": 1, "ended": "w", "commit": base}
+        write_receipt(root, whole)
+        expect("a narrowed pass stands once a pass stands at its base",
+               [r["verdict"] for r in receipts(root, "N", d_head)] == ["pass"]
+               and standing(verdicts_of(receipts(root, "N", d_head))) == "pass")
+        write_receipt(root, {**whole, "verdict": "fail", "recorded_ns": 2})
+        expect("a narrowed pass stops standing when its base is no longer a pass",
+               [r["verdict"] for r in receipts(root, "N", d_head)] == ["unmeasured"])
+        loop_a, loop_b = "cd" * 32, "ef" * 32
+        for here, there in ((loop_a, loop_b), (loop_b, loop_a)):
+            write_receipt(root, {**whole, "digest": here, "recorded_ns": 3,
+                                 "narrowed": {"from": there, "tests": [["core", "it", ""]]}})
+        expect("a chain of narrowed passes that comes back to its own digest stands on nothing",
+               [r["verdict"] for r in receipts(root, "N", loop_a)] == ["unmeasured"])
+        failing = {**whole, "digest": "12" * 32, "verdict": "fail", "recorded_ns": 4,
+                   "narrowed": {"from": orphan, "tests": [["core", "it", ""]]}}
+        write_receipt(root, failing)
+        expect("a narrowed failure is a failure", [r["verdict"] for r in receipts(root, "N", "12" * 32)] == ["fail"])
+        del lanes.spec["N"]
+        lanes.narrowed, lanes.narrow_reads = {}, []
 
         # Red when the round's verification is not read from the receipts.
         judge("changed", fresh, [("B", 0)])
@@ -1318,12 +1554,168 @@ def selftest() -> int:
         expect("a tree the lane module cannot read is a LedgerError",
                "run-ci.sh" in unreadable, unreadable)
 
+    with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as scratch:
+        root = Path(tmp)
+
+        def sh2(*args: str) -> str:
+            return git(root, "-c", "user.name=t", "-c", "user.email=t@t", "-c",
+                       "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", *args)
+
+        def commit2(path: str, text: str) -> str:
+            (root / path).write_text(text, encoding="utf-8")
+            sh2("add", "-A")
+            sh2("commit", "-q", "-m", path)
+            return resolve(root, "HEAD")
+
+        git(root, "init", "-q", "-b", "main")
+        for name in ("r.txt", "n.txt", "s.txt", "p.txt"):
+            (root / name).write_text("0\n", encoding="utf-8")
+        sh2("add", "-A")
+        sh2("commit", "-q", "-m", "base")
+        line_base = resolve(root, "HEAD")
+        red_lanes_ = FakeDigest(root, {"R": ("D", "r.txt"), "N": ("D", "n.txt"), "S": ("D", "s.txt"),
+                                       "P": ("D", "p.txt")})
+
+        def judge2(head: str, results: list[tuple[str, object]]) -> int:
+            path = Path(scratch) / f"results-{next(_SEQ)}.jsonl"
+            path.write_text("".join(json.dumps({"name": n, "exit": e}) + "\n" for n, e in results),
+                            encoding="utf-8")
+            return quiet(lambda: record(root, red_lanes_, "changed", head, path, [n for n, _ in results], None,
+                                        now()))
+
+        commit2("r.txt", "1\n")
+        commit2("p.txt", "1\n")
+        judged = resolve(root, "HEAD")
+        judge2(judged, [("R", 1), ("P", 0)])
+        sh2("checkout", "-q", "-b", "side", line_base)
+        side = commit2("s.txt", "1\n")
+        judge2(side, [("S", 1)])
+        sh2("checkout", "-q", "main")
+        sh2("merge", "-q", "--no-ff", "--no-edit", "side")
+        commit2("r.txt", "2\n")
+        repaired = commit2("p.txt", "2\n")
+        got = {r.id: r.state for r in make_plan(root, red_lanes_, "only-red", line_base, repaired).rows}
+        # Red when --only-red reads the current digest alone: the repair moved R's digest, R would
+        # drop out, and the plan would say every red lane passes with R never judged again.
+        expect("--only-red follows a red lane the repair moved to its new digest", got.get("R") == "run", str(got))
+        # Red when a lane the line judged and a later commit moved is left out: its pass was at
+        # inputs the branch no longer has.
+        expect("--only-red runs a lane judged on the line whose digest moved since", got.get("P") == "run", str(got))
+        # Red when a lane never judged on the line is called red, or a fail of a merged side branch
+        # judged before the merge is not on the line.
+        expect("--only-red leaves out a lane never judged; a merged side's fail is on the line",
+               "N" not in got and got.get("S") == "run", str(got))
+        said = describe(next(r for r in make_plan(root, red_lanes_, "only-red", line_base, repaired).rows
+                             if r.id == "R"))
+        expect("--only-red names the verdict and commit a lane was last judged on at other inputs",
+               f"judged it fail on {judged[:12]}" in said, said)
+        judge2(repaired, [("R", 0), ("P", 0)])
+        got = {r.id: r.state for r in make_plan(root, red_lanes_, "only-red", line_base, repaired).rows}
+        expect("a pass at the new digest clears it; a fail at unmoved inputs stands", got == {"S": "run"}, str(got))
+        sh2("checkout", "-q", "-b", "other", line_base)
+        other = commit2("n.txt", "1\n")
+        judge2(other, [("N", 1)])
+        sh2("checkout", "-q", "main")
+        got = {r.id: r.state for r in make_plan(root, red_lanes_, "only-red", line_base, repaired).rows}
+        # Red when a fail on a branch the head does not contain is read as this line's.
+        expect("a fail on another line is not this line's", "N" not in got, str(got))
+        write_receipt(root, {"schema": SCHEMA, "lane_id": "Q:1", "digest": "cd" * 32, "verdict": "fail",
+                             "commit": repaired, "recorded_ns": recorded_ns()})
+        said_err = io.StringIO()
+        with contextlib.redirect_stderr(said_err):
+            other_part, own_part = line_verdict(root, "Q:2", repaired), line_verdict(root, "Q:1", repaired)
+        # Red when a part of a parted lane takes another part's verdict, or reads it as a broken
+        # receipt: the parts share their lane's directory.
+        expect("a part's line verdict is its own, and a sibling part's receipt is no warning",
+               other_part is None and own_part is not None and own_part["lane_id"] == "Q:1"
+               and said_err.getvalue() == "", str((other_part, said_err.getvalue())))
+
+        # The store of build shapes (docs/design/verify-incremental.md, 5).
+        shape_digest = "ab" * 32
+        expect("a key with no shape receipt holds none", shape_receipts(root, shape_digest) == [])
+        rec = {"schema": SCHEMA, "unit": "shape", "name": "check:x:00000000", "digest": shape_digest,
+               "verdict": "fail", "exit": 101, "commit": repaired, "recorded_ns": recorded_ns()}
+        write_shape_receipt(root, rec)
+        write_shape_receipt(root, {**rec, "verdict": "pass", "exit": 0, "recorded_ns": recorded_ns()})
+        held = shape_receipts(root, shape_digest)
+        # Red when a shape's receipt is filed under a lane's directory, or read back out of order.
+        expect("a shape's receipts are kept by its key, oldest first",
+               [r["verdict"] for r in held] == ["fail", "pass"]
+               and (store_root(root) / SHAPES_DIR / shape_digest[:2] / shape_digest).is_dir(), str(held))
+        expect("a shape key that passed and failed is flaky", standing(verdicts_of(held)) == "flaky")
+        stray = shape_dir(root, "cd" * 32) / "bad.json"
+        stray.parent.mkdir(parents=True, exist_ok=True)
+        stray.write_bytes(encode({**rec, "digest": "cd" * 32}))
+        # Red when a receipt whose bytes are not its name is read.
+        expect("a shape receipt whose bytes are not its name is ignored",
+               quiet(lambda: shape_receipts(root, "cd" * 32)) == [])
+    # Red when a part of a held lane runs, or a lane a held name only begins with is dropped.
+    expect("--keep-going leaves out every part of a held lane and nothing else",
+           ids_without(["C1h:1", "C1h:2", "C1hx", "A5"], ["C1h", "Z9"]) == ["C1hx", "A5"],
+           str(ids_without(["C1h:1", "C1h:2", "C1hx", "A5"], ["C1h", "Z9"])))
+    # The class verify-once's bx calls wait in the fleet's queue as (bx RFC 0046, 4).
+    plan_exit = ("if [[ $plan_only -eq 1 || $check_only -eq 1 ]]; then\n    exit 1\nfi\n")
+    good = plan_exit + "export BX_CLASS=land\nbash scripts/preflight-shapes.sh --lanes \"$ids\"\n\"$bx_bin\" --checks ci\n"
+    expect("a run that sets the land class after the plan's exit and before bx is sound",
+           land_class_problems(good) == [], str(land_class_problems(good)))
+    # Red when a run's bx call waits as interactive work: no class is set.
+    expect("a run that sets no class is refused",
+           land_class_problems(plan_exit + "\"$bx_bin\" --checks ci\n") != [])
+    # Red when a plan a person only reads is charged as landing work.
+    expect("a class set before the plan's exit is refused",
+           land_class_problems("export BX_CLASS=land\n" + plan_exit + "\"$bx_bin\" --checks ci\n") != [])
+    # Red when the shapes compile before the class is set, or a later line sets another class.
+    expect("a bx call before the class is set is refused",
+           land_class_problems(plan_exit + "bash scripts/preflight-shapes.sh --lanes x\nexport BX_CLASS=land\n") != [])
+    expect("a second class is refused",
+           land_class_problems(good + "BX_CLASS=interactive \"$bx_bin\" --checks ci\n") != [])
+    said = land_class_problems((REPO_ROOT / "scripts/verify-once.sh").read_text(encoding="utf-8"))
+    expect("scripts/verify-once.sh runs its bx calls as landing work, and its plan as none", said == [], str(said))
+    shapes_text = (REPO_ROOT / "scripts/preflight-shapes.sh").read_text(encoding="utf-8")
+    # Red when the shapes' call sets a class of its own and does not take verify-once's.
+    expect("scripts/preflight-shapes.sh takes its caller's class", "BX_CLASS" not in shapes_text)
     print(f"gate-ledger selftest: {'OK' if not failures else 'FAILED: ' + ', '.join(failures)}")
     return 1 if failures else 0
 
 
-def units_for_root(root: Path, provider, head: str, ids: list[str]) -> list[dict]:
+def narrowed_unit(unit: dict, tests: tuple[tuple[str, str, str], ...]) -> dict:
+    """`unit` run for the tests `tests` names only: its argv and a `--tests` for each filter,
+    which `runci_plan.py --layer` hands the lane's guarded legs."""
+    out = dict(unit)
+    out["argv"] = [*unit["argv"], *(word for t in tests for word in ("--tests", "|".join(t)))]
+    return out
+
+
+def narrowings(root: Path, provider, base: str, head: str,
+               ids: list[str]) -> dict[str, tuple[tuple[tuple[str, str, str], ...] | None, str]]:
+    """{lane id: (its filters, or None where it runs whole; why)}, of the change from the merge
+    base of `base` and `head` to `head`. A unit the change does not move runs whole: it is to
+    run for another reason (no pass at its digest), which no narrowing answers."""
+    head = resolve(root, head)
+    since = merge_base(root, base, head)
+    out: dict[str, tuple[tuple[tuple[str, str, str], ...] | None, str]] = {}
+    for lane_id in ids:
+        tests, why = provider.narrow(since, head, lane_id)
+        out[lane_id] = (tests, why) if tests else (None, why)
+    return out
+
+
+def narrowed_from(root: Path, provider, base: str, head: str,
+                  ids: list[str]) -> dict[str, tuple[str, tuple[tuple[str, str, str], ...]]]:
+    """{lane id: (its digest at the merge base, its filters)} of each unit of `ids` the change
+    narrows (`narrowings`): the base digest is read with head's declaration, as `lane_digest.narrow`
+    compared the two."""
+    head = resolve(root, head)
+    since = merge_base(root, base, head)
+    return {lane_id: (provider.digest(since, lane_id, decls_from=head), tests)
+            for lane_id, (tests, _) in narrowings(root, provider, base, head, ids).items() if tests}
+
+
+def units_for_root(root: Path, provider, head: str, ids: list[str], narrow_base: str | None = None) -> list[dict]:
+    """The plan lines of the lanes `ids`, each narrowed to the tests the change from `narrow_base`
+    moves when it is given (`narrowings`); what each runs is said on stderr."""
     lanes = lane_table(provider, resolve(root, head))
+    narrow = narrowings(root, provider, narrow_base, head, ids) if narrow_base is not None else {}
     out = []
     for lane_id in ids:
         lane = lanes.get(lane_id)
@@ -1331,7 +1723,14 @@ def units_for_root(root: Path, provider, head: str, ids: list[str]) -> list[dict
             raise LedgerError(f"no lane {lane_id} in the lane set at {head}")
         if lane["class"] == "S":
             raise LedgerError(f"lane {lane_id} is class S: it is never judged here")
-        out.append(dict(lane["unit"]))
+        unit = dict(lane["unit"])
+        tests, why = narrow.get(lane_id, (None, ""))
+        if tests:
+            unit = narrowed_unit(unit, tests)
+            print(f"gate-ledger: {lane_id}: narrowed to {len(tests)} test filter(s)", file=sys.stderr)
+        elif lane_id in narrow:
+            print(f"gate-ledger: {lane_id}: runs whole ({why})", file=sys.stderr)
+        out.append(unit)
     return out
 
 
@@ -1356,6 +1755,12 @@ def main() -> int:
     p = sub.add_parser("units")
     p.add_argument("--head", default="HEAD")
     p.add_argument("--ids", required=True)
+    p.add_argument("--narrow-base", metavar="REF",
+                   help="narrow each unit to the tests the change from REF's merge base moves")
+    p = sub.add_parser("narrowings")
+    p.add_argument("--base", default="origin/main")
+    p.add_argument("--head", default="HEAD")
+    p.add_argument("--ids", required=True)
     p = sub.add_parser("record")
     p.add_argument("--mode", choices=MODES, required=True)
     p.add_argument("--head", default="HEAD")
@@ -1366,6 +1771,12 @@ def main() -> int:
     p.add_argument("--log", type=Path, help="the run's log: kept in the store, named by every receipt")
     p.add_argument("--unjudged", type=Path,
                    help="lines '<lane id>\\t<why>': passes whose tests were not judged, written unmeasured")
+    p.add_argument("--narrow-base", metavar="REF",
+                   help="the units ran only the tests the change from the merge base with REF moves "
+                        "(narrowed_from): their receipts say so, and a pass stands on one there")
+    p = sub.add_parser("without")
+    p.add_argument("--ids", required=True, help="the lane ids, comma-separated")
+    p.add_argument("--held", required=True, help="the lanes to leave out, comma-separated")
     p = sub.add_parser("plan-time")
     p.add_argument("--head", required=True)
     p.add_argument("--mode", choices=MODES, required=True)
@@ -1400,6 +1811,10 @@ def main() -> int:
             if args.flaky_out:
                 Path(args.flaky_out).write_text(",".join(plan.flaky()), encoding="utf-8")
             return 1 if plan.to_run() else (4 if plan.flaky() else 0)
+        if args.cmd == "without":
+            print(",".join(ids_without([i for i in args.ids.split(",") if i],
+                                       [h for h in args.held.split(",") if h])))
+            return 0
         if args.cmd == "plan-time":
             try:
                 steps = plan_steps(args.steps)
@@ -1410,8 +1825,17 @@ def main() -> int:
             return 0
         if args.cmd == "units":
             ids = [i for i in args.ids.split(",") if i]
-            for unit in units_for_root(REPO_ROOT, provider, args.head, ids):
+            for unit in units_for_root(REPO_ROOT, provider, args.head, ids, args.narrow_base):
                 print(json.dumps(unit, separators=(",", ":")))
+            return 0
+        if args.cmd == "narrowings":
+            ids = [i for i in args.ids.split(",") if i]
+            for lane_id, (tests, why) in narrowings(REPO_ROOT, provider, args.base, args.head, ids).items():
+                if tests:
+                    for t in tests:
+                        print(f"{lane_id}: {'|'.join(t)}")
+                else:
+                    print(f"{lane_id}: whole ({why})")
             return 0
         if args.cmd == "record":
             ids = [i for i in args.ids.split(",") if i]
@@ -1422,8 +1846,11 @@ def main() -> int:
             if args.unjudged is not None:
                 unjudged = dict(line.split("\t", 1) for line in
                                 args.unjudged.read_text(encoding="utf-8").splitlines() if "\t" in line)
+            narrowed = (narrowed_from(REPO_ROOT, provider, args.narrow_base, args.head, ids)
+                        if args.narrow_base else None)
             return record(REPO_ROOT, provider, args.mode, args.head, Path(args.results), ids,
-                          args.reason, args.started or now(), log=kept, unjudged=unjudged)
+                          args.reason, args.started or now(), log=kept, unjudged=unjudged,
+                          narrowed=narrowed)
         lines = summary_lines(REPO_ROOT, provider, args.base, args.head)
         for line in lines:
             print(line)
@@ -1434,5 +1861,8 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    import tool_memory
+
+    tool_memory.hold(__file__)
     os.environ.setdefault("LC_ALL", "C")
     sys.exit(main())

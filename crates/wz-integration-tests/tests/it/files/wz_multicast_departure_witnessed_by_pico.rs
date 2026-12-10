@@ -38,6 +38,7 @@
 use std::process::{Command, Stdio};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
+use wz_codegen_build::{enter_network, libtest_name, NetworkRun};
 
 use wz_integration_tests::common::ChildGuard;
 use zenoh::Wait;
@@ -166,10 +167,17 @@ fn departed(pico: &mut PicoProgram, zid: &str, budget: Duration, how: &str) -> S
 // wz-proves: transport-multicast wz->pico
 // wz-proves: codec-join wz->pico
 // wz-proves: codec-close wz->pico
-// wz-proves: transport-link-udp wz->pico
 #[test]
 #[ignore = "binary-dep multicast e2e (zenoh-pico CLI z_info); Layer M runs via --ignored"]
 fn pico_witnesses_a_wz_multicast_departure() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(pico_witnesses_a_wz_multicast_departure),
+        &[wz_codegen_build::ZENOH_PICO_FIXTURE],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     let locator = group_locator(PORT);
     let mut pico = pico_member("z_info", &locator, &[], DECLARED);
     let wz = group_member(&locator, ANNOUNCED_LEASE_MS);
@@ -194,6 +202,14 @@ fn pico_witnesses_a_wz_multicast_departure() {
 #[test]
 #[ignore = "binary-dep multicast e2e (zenoh-pico CLI z_info); Layer M runs via --ignored"]
 fn pico_infers_a_wz_multicast_departure_from_silence() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(pico_infers_a_wz_multicast_departure_from_silence),
+        &[wz_codegen_build::ZENOH_PICO_FIXTURE],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     if let Ok(locator) = std::env::var(MEMBER_ENV) {
         member_until_killed(&locator);
     }

@@ -643,8 +643,13 @@ impl<const B: usize> Snapshot<B> {
         put(out, 48, &self.messages.to_le_bytes());
         put(out, 56, &self.interval_sum_us.to_le_bytes());
         if let Some(cells) = out.get_mut(HEADER_SIZE..) {
-            for (cell, count) in cells.chunks_exact_mut(8).zip(self.histogram()) {
-                cell.copy_from_slice(&count.to_le_bytes());
+            for (cell, count) in cells
+                .as_chunks_mut::<8>()
+                .0
+                .iter_mut()
+                .zip(self.histogram())
+            {
+                *cell = count.to_le_bytes();
             }
         }
         Some(size)
@@ -669,9 +674,12 @@ impl<const B: usize> Snapshot<B> {
             return Err(Refused::TooShort);
         }
         let mut intervals = [0u64; B];
-        let cells = bytes.get(HEADER_SIZE..).unwrap_or_default().chunks_exact(8);
+        let (cells, _) = bytes
+            .get(HEADER_SIZE..)
+            .unwrap_or_default()
+            .as_chunks::<8>();
         for (count, cell) in intervals.iter_mut().take(buckets).zip(cells) {
-            *count = u64_at(cell, 0);
+            *count = u64::from_le_bytes(*cell);
         }
         Ok(Self {
             sequence: u32_at(bytes, 12),
@@ -1473,9 +1481,8 @@ mod tests {
     }
 
     /// The macro a crate states its features word with reads the features of the crate it is
-    /// expanded in. Here that is this crate, which has three of the four capabilities as
-    /// features: each is in the word exactly when it is on, and the fourth, which it has no
-    /// feature for (the ring is `wz-node-time`'s), is off.
+    /// expanded in. Here that is this crate, which has each of the four capabilities as a
+    /// feature: each is in the word exactly when it is on.
     #[test]
     fn a_crates_features_word_follows_the_features_the_crate_has() {
         let word = crate::built_feature_bits!();
@@ -1491,7 +1498,10 @@ mod tests {
             word & feature_bits::CLOCK_SOURCE != 0,
             cfg!(feature = "clock-source")
         );
-        assert_eq!(word & feature_bits::EVENT_RING, 0);
+        assert_eq!(
+            word & feature_bits::EVENT_RING != 0,
+            cfg!(feature = "event-ring")
+        );
     }
 
     #[test]

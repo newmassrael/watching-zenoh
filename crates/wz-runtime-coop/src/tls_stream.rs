@@ -455,7 +455,9 @@ impl<S: StreamSocket + 'static, C: SealedChannel> TlsStream<S, C> {
         // one it cannot read is refused here, before the link is made, as upstream's dial fails
         // and its accept skips the connection (`io/zenoh-links/zenoh-link-tls/src/unicast.rs` @
         // `let auth_identifier = get_server_cert_common_name(tls_conn)?;` and
-        // `tracing::warn!("Error getting client cert common name: {e}");`).
+        // `tracing::warn!("Error getting client cert common name: {e}");`). One whose common name
+        // is longer than a link keeps is refused the same way, so no link stands whose name a
+        // snapshot of it could not hold.
         #[cfg(all(
             feature = "peer-cert-names",
             feature = "secure-stream",
@@ -465,7 +467,7 @@ impl<S: StreamSocket + 'static, C: SealedChannel> TlsStream<S, C> {
         {
             let mut read = true;
             self.channel.lend_peer_end(&mut |der| {
-                read = wz_session_core::credential_identity::end_common_name(der).is_ok();
+                read = wz_session_core::credential_identity::link_common_name(der).is_ok();
             });
             if !read {
                 return Err(C::Error::UNREAD_CERTIFICATE);
@@ -1868,6 +1870,101 @@ mod tests {
         assert_eq!(unread.connected(), Err(TlsStreamError::Tls(Fault)));
         assert_eq!(
             names_of(&unread, "peer"),
+            (0, 0),
+            "a refused stream names nothing"
+        );
+    }
+
+    /// A DER element of `tag` holding `content`, its length in the short or a two-byte long form.
+    #[cfg(all(
+        feature = "peer-cert-names",
+        feature = "secure-stream",
+        feature = "alloc",
+        not(feature = "session-slot")
+    ))]
+    fn der(tag: u8, content: &[u8]) -> alloc::vec::Vec<u8> {
+        let mut out = alloc::vec![tag];
+        match u8::try_from(content.len()) {
+            Ok(len) if len < 0x80 => out.push(len),
+            _ => {
+                let len = u16::try_from(content.len()).expect("a test's element is short");
+                out.push(0x82);
+                out.extend_from_slice(&len.to_be_bytes());
+            }
+        }
+        out.extend_from_slice(content);
+        out
+    }
+
+    /// [`NAMED_PEER`] named `name`, kept for the test's run.
+    #[cfg(all(
+        feature = "peer-cert-names",
+        feature = "secure-stream",
+        feature = "alloc",
+        not(feature = "session-slot")
+    ))]
+    fn certificate_named(name: &str) -> &'static [u8] {
+        const ALGORITHM: [u8; 7] = [0x30, 0x05, 0x06, 0x03, 0x2a, 0x86, 0x48];
+        let attribute = der(
+            0x30,
+            &[
+                &[0x06, 0x03, 0x55, 0x04, 0x03][..],
+                &der(0x0c, name.as_bytes()),
+            ]
+            .concat(),
+        );
+        let subject = der(0x30, &der(0x31, &attribute));
+        let tbs = [
+            &[0x02, 0x01, 0x01][..],
+            &ALGORITHM,
+            &[0x30, 0x00, 0x30, 0x04, 0x17, 0x00, 0x17, 0x00],
+            &subject,
+            &[0x30, 0x0a],
+            &ALGORITHM,
+            &[0x03, 0x01, 0x00],
+        ]
+        .concat();
+        let whole = der(
+            0x30,
+            &[&der(0x30, &tbs)[..], &ALGORITHM, &[0x03, 0x01, 0x00]].concat(),
+        );
+        alloc::boxed::Box::leak(whole.into_boxed_slice())
+    }
+
+    /// A stream whose link names its peer by its certificate is refused at its handshake's end
+    /// when its peer's common name is longer than a link keeps
+    /// (`caps::LINK_COMMON_NAME_BYTES`), and one of that length opens and names its peer whole
+    /// (CONTROL). Turned red by an opening that reads the name as `end_common_name` does rather
+    /// than `link_common_name`, or by a bound read one byte off.
+    #[cfg(all(
+        feature = "peer-cert-names",
+        feature = "secure-stream",
+        feature = "alloc",
+        not(feature = "session-slot")
+    ))]
+    #[test]
+    fn a_stream_whose_peers_common_name_is_past_the_bound_is_refused_at_its_handshakes_end() {
+        let bound = wz_session_core::caps::LINK_COMMON_NAME_BYTES;
+        assert_eq!(
+            certificate_named("peer"),
+            &NAMED_PEER[..],
+            "the fixture's shape"
+        );
+        let at_bound = "n".repeat(bound);
+        let mut kept = TlsStream::handshaking(
+            Connected,
+            Certified(Some(certificate_named(&at_bound))),
+            false,
+        );
+        assert_eq!(kept.connected(), Ok(true), "CONTROL: a name at the bound");
+        assert_eq!(names_of(&kept, &at_bound), (1, 1));
+
+        let past = "n".repeat(bound + 1);
+        let mut long =
+            TlsStream::handshaking(Connected, Certified(Some(certificate_named(&past))), false);
+        assert_eq!(long.connected(), Err(TlsStreamError::Tls(Fault)));
+        assert_eq!(
+            names_of(&long, &past),
             (0, 0),
             "a refused stream names nothing"
         );

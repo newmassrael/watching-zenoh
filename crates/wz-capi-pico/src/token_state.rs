@@ -237,11 +237,16 @@ mod tests {
         feature = "switch-doors",
         feature = "peer",
         feature = "config-policy",
-        feature = "config-limits"
+        feature = "config-limits",
+        feature = "app-transport",
+        feature = "session-step",
+        feature = "config-drive",
+        feature = "connectivity",
+        feature = "time-base"
     ))]
     mod sessions {
         use super::*;
-        use crate::link_sets::tests::sessions::{close, key, listen_locator, open, until};
+        use crate::link_sets::tests::sessions::{key, open, World};
         use crate::link_sets::{
             zext_liveliness_declare_token, zext_liveliness_token_options_t, DeclareOptions,
         };
@@ -297,15 +302,15 @@ mod tests {
         /// (`Replay::has_told`), or a closed session read as a refusal.
         #[test]
         fn a_token_is_pending_until_a_link_it_may_use_tells_its_peer() {
-            let locator = listen_locator();
+            let world = World::new();
             // SAFETY: every pointer is to a live value of this frame; each owned block starts
             // null and is dropped once below.
             unsafe {
-                let mut listener = open(Z_CONFIG_LISTEN_KEY, &locator, c"on");
+                let mut listener = open(&world, Z_CONFIG_LISTEN_KEY, c"on");
                 let slot_0 = zext_link_set_t { slots: 1 };
-                let mut on_port = token_on(z_session_loan(&listener), "demo/state/port", None);
+                let mut on_port = token_on(z_session_loan(&*listener), "demo/state/port", None);
                 let mut on_dial =
-                    token_on(z_session_loan(&listener), "demo/state/dial", Some(&slot_0));
+                    token_on(z_session_loan(&*listener), "demo/state/dial", Some(&slot_0));
                 let pending = token_reads(&on_port);
                 assert_eq!(
                     (pending.phase, pending.told.slots, pending.told_unnamed),
@@ -313,9 +318,9 @@ mod tests {
                     "no link is up"
                 );
                 assert_eq!(pending.last_error, Z_OK);
-                let dialler = open(Z_CONFIG_CONNECT_KEY, &locator, c"on");
-                let mut dialled = token_on(z_session_loan(&dialler), "demo/state/dialled", None);
-                until("the listener's port to tell its token", || {
+                let dialler = open(&world, Z_CONFIG_CONNECT_KEY, c"on");
+                let mut dialled = token_on(z_session_loan(&*dialler), "demo/state/dialled", None);
+                world.turns_until("the listener's port to tell its token", || {
                     token_reads(&on_port).phase == ZEXT_TOKEN_ACTIVE
                 });
                 assert_eq!(
@@ -328,7 +333,7 @@ mod tests {
                     ZEXT_TOKEN_PENDING,
                     "no link of its set is up"
                 );
-                until("the dialled link to tell the dialler's token", || {
+                world.turns_until("the dialled link to tell the dialler's token", || {
                     token_reads(&dialled).phase == ZEXT_TOKEN_ACTIVE
                 });
                 assert_eq!(
@@ -336,14 +341,13 @@ mod tests {
                     1,
                     "the dialled link is slot 0"
                 );
-                crate::z_close(crate::z_session_loan_mut(&mut listener), core::ptr::null());
+                assert_eq!(world.close(&mut listener), Z_OK);
                 let closed = token_reads(&on_port);
                 assert_eq!((closed.phase, closed.told.slots), (ZEXT_TOKEN_CLOSED, 0));
                 for token in [&mut on_port, &mut on_dial, &mut dialled] {
                     z_liveliness_token_drop(z_liveliness_token_move(token));
                 }
-                close(dialler);
-                crate::z_session_drop(crate::z_session_move(&mut listener));
+                world.end([dialler, listener]);
             }
         }
     }

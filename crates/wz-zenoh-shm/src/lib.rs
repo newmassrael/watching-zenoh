@@ -247,7 +247,7 @@ impl ShmBufInner {
         new_layout: MemoryLayout,
     ) -> Result<(), BufferRelayoutError> {
         let address = self.as_ref().as_ptr() as usize;
-        if address % new_layout.alignment().get_alignment_value().get() != 0 {
+        if !address.is_multiple_of(new_layout.alignment().get_alignment_value().get()) {
             return Err(BufferRelayoutError::IncompatibleAlignment);
         }
 
@@ -358,6 +358,29 @@ impl ShmBufInner {
         unsafe { self.dec_ref_count() }
     }
 
+    /// Let go of this holder without giving its reference back: the reference now belongs to a
+    /// receiver, which gives it back when it lets go. For the transport of the crates of this
+    /// repository, which moves the reference of a buffer its owner gave up into the frame that
+    /// carries the buffer's descriptor, where upstream's sender takes one more for the frame and
+    /// drops its own after (`commons/zenoh-codec/src/core/zbuf.rs` @
+    /// `unsafe { shmb.inc_ref_count() };`). Hidden from the documentation for the reason
+    /// [`Self::release_reference`] is.
+    ///
+    /// # Safety
+    /// The reference this holder counts must have been handed to a receiver that gives it back:
+    /// one nobody gives back keeps the buffer from its provider until the watchdog gives up on it.
+    #[doc(hidden)]
+    pub unsafe fn hand_over_reference(self) {
+        let mut this = std::mem::ManuallyDrop::new(self);
+        // SAFETY: each field is dropped once, in place, in a value never used or dropped again,
+        // and `Drop for ShmBufInner` does not run for it.
+        unsafe {
+            std::ptr::drop_in_place(&mut this.metadata);
+            std::ptr::drop_in_place(&mut this.buf);
+            std::ptr::drop_in_place(&mut this.info);
+        }
+    }
+
     /// Gets a mutable slice.
     ///
     /// # Safety
@@ -385,7 +408,7 @@ impl ShmBufInner {
 /// four billion, a chunk its provider never takes back; stopping at zero costs nothing a correct
 /// holder can see.
 pub(crate) fn release_one_reference(refcount: &AtomicU32) {
-    let _ = refcount.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1));
+    let _ = refcount.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1));
 }
 
 impl Drop for ShmBufInner {

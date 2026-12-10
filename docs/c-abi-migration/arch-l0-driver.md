@@ -61,8 +61,8 @@ layer section 5 step 6 gives it.
 ## 4. Steps, each landing on its own
 
 Bytes are estimates on the size case, area of the owner lines (`link_life` is read in the
-driver's "link's turn" row of `docs/win-budget/size.md` section 2; `engine::direct` in sessions).
-"Receive" is the count of instructions a message of `docs/win-budget/ir-receive.md` (about 3,073
+driver's "link's turn" row of `docs/size/win-budget/size.md` section 2; `engine::direct` in sessions).
+"Receive" is the count of instructions a message of `docs/size/win-budget/ir-receive.md` (about 3,073
 on main); a life is told an input only where its link brings something or its own time came
 (`life_turn`'s `moves_link`, false for an up link that brings nothing), so no step below is on a
 sample's path. A step whose rows do not move by its estimate is reverted.
@@ -79,7 +79,7 @@ sample's path. A step whose rows do not move by its estimate is reverted.
 6b-1 to 6b-5 touch `link_life.rs`, `engine/direct.rs` (`drive_link`, `DirectSlot`), `engine.rs`
 (`poll_face`, `give_face`, `carry_out`) and `faces.rs` (`Dial`, its tests); 6b-6 touches
 `link_life.rs`, `faces.rs` (`read_face`) and `engine/direct.rs` (`next_input`).
-`engine/direct.rs` is shared with the lanes of `docs/win-budget` section 9.3 (S-PLAN, H3,
+`engine/direct.rs` is shared with the lanes of `docs/size/win-budget` section 9.3 (S-PLAN, H3,
 T-READ): each step here changes `drive_link`, `DirectSlot` and its `next_input` alone.
 
 ## 5. What 6b-1 changes in behaviour

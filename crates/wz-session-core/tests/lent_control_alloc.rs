@@ -397,7 +397,10 @@ fn every_control_writer_costs_the_heap_nothing_and_its_builder_costs_it_somethin
     pair!(
         wrong,
         "response_final",
-        lent::response_final(13, QosLevel::DEFAULT),
+        lent::ResponseFinalOf {
+            request_id: 13,
+            qos: QosLevel::DEFAULT
+        },
         build_response_final(13, QosLevel::DEFAULT)
     );
     assert!(wrong.is_empty(), "{wrong:#?}");

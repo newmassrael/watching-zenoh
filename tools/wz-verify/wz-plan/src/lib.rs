@@ -6,10 +6,12 @@
 
 pub mod calls;
 pub mod digest;
+pub mod doc_part_sources;
 pub mod error;
 pub mod lane_decl;
 pub mod lane_graph;
 pub mod ledger;
+pub mod outside;
 pub mod parity;
 pub mod pyrefs;
 pub mod row_table;

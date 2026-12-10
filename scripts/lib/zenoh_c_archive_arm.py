@@ -312,6 +312,9 @@ CAPABILITY_FEATURES = frozenset({
     # The layout report (`wz_capi_c_layout`, `wz_capi_c_layout_name`): two wz-own doors that read
     # the types' footprints and move none; off in the default and in every arm.
     "layout-doors",
+    # The config surface (`wz_capi_c_config_honoured*`, `wz_capi_c_config_disposition`): three
+    # wz-own doors over the reader's tables, no zenoh-c type; off in the default and in every arm.
+    "config-surface",
     # The statements of a call beyond the zenoh-c options (`wz_capi_c_*_ext`): seven wz-own doors
     # and the structs they take, no zenoh-c type; off in the default and in every arm.
     "switch-doors",
@@ -402,7 +405,11 @@ CAPI_C_MANIFEST = "crates/wz-capi-c/Cargo.toml"
 # the lane legs are what make a default that differs from the published build
 # cost something instead of merely being declared.
 RUNCI = "scripts/run-ci.sh"
-ORACLE_FN = "_runci_build_capi_c_for_oracle"
+# The oracle form is a fixture of the shared builds: the arm is chosen by one function there and
+# made into cargo's words by another, and every lane and test that builds the form asks for it.
+BUILDS = "scripts/lib/wz-builds.sh"
+ORACLE_FN = "wz_capi_c_over_default"
+WORDS_FN = "wz_capi_c_oracle_words"
 
 # A period/question/bang that ends a sentence: followed by space and something
 # that starts one. `install-zenoh-c.sh` and `1.10.0` do not match, which is the
@@ -756,6 +763,7 @@ def arm_header(arm: str) -> str:
 
 def check_lattice(manifest: pathlib.Path,
                   runci: pathlib.Path,
+                  builds: pathlib.Path,
                   decl: dict | None = None) -> tuple[int, list[str], list[str]]:
     """Where the DEFAULT sits, and what the divergence it accepts has to cost.
 
@@ -827,14 +835,15 @@ def check_lattice(manifest: pathlib.Path,
         rc = 1
 
     try:
-        selector = shell_function(runci, ORACLE_FN)
+        selector = shell_function(builds, ORACLE_FN)
+        words = shell_function(builds, WORDS_FN)
     except ValueError as exc:
         fail.append(f"  archive-arm FAIL: {exc}. The selector is what turns an "
                     f"installed\n    header into a build; a selector this gate "
                     f"cannot find is one it cannot\n    grade.")
         rc = 1
-        selector = None
-    if selector is not None:
+        selector = words = None
+    if selector is not None and words is not None:
         # The rule the selector applies is the declaration's, so the selector has to call it, and
         # the rule is graded on every arm here: for the header of each, it must add exactly that
         # arm's features to the default. An axis the rule never adds serves that oracle the
@@ -857,8 +866,8 @@ def check_lattice(manifest: pathlib.Path,
                             + (f": it never adds\n    `--features {missing[0]}`." if missing
                                else "."))
                 rc = 1
-        if "--no-default-features" in selector:
-            fail.append(f"  archive-arm FAIL: `{ORACLE_FN}` uses "
+        if "--no-default-features" in selector + words:
+            fail.append(f"  archive-arm FAIL: `{ORACLE_FN}` or `{WORDS_FN}` uses "
                         f"`--no-default-features`.\n    Selecting an arm by "
                         f"SUBTRACTION means the default is no longer the\n    "
                         f"origin, and cargo hands a dependent the default back.")
@@ -937,7 +946,7 @@ def cmd_check() -> int:
     #        SAME verdict over mutated manifests and mutated lane scripts --
     #        grading the shipped path rather than a restatement of it.
     lattice_rc, lattice_report, lattice_fail = check_lattice(manifest,
-                                                             ROOT / RUNCI)
+                                                             ROOT / RUNCI, ROOT / BUILDS)
     for line in lattice_fail:
         print(line, file=sys.stderr)
     for line in lattice_report:
@@ -1248,11 +1257,16 @@ def cmd_selftest() -> int:
             "zenoh-c-shared-memory = []\n"
             "\n[dependencies]\n"
         )
-        good_runci = (
-            "_runci_build_capi_c_for_oracle() {\n"
+        good_builds = (
+            "wz_capi_c_over_default() {\n"
             '    a="$(python3 scripts/lib/wz_config.py --drop-in-features c "$h")"\n'
-            "    cargo build -p wz-capi-c $a --quiet\n"
+            '    echo "$a"\n'
             "}\n"
+            "wz_capi_c_oracle_words() {\n"
+            '    echo "--features $(wz_capi_c_over_default)"\n'
+            "}\n"
+        )
+        good_runci = (
             "layer_c1cc() {\n"
             "    cargo test -p wz-capi-c --quiet\n"
             "    cargo test -p wz-capi-c --features zenoh-c-shared-memory "
@@ -1270,10 +1284,12 @@ def cmd_selftest() -> int:
         ]}
 
         def lattice(manifest_text: str, runci_text: str,
-                    decl: dict = good_decl) -> tuple[int, str]:
+                    decl: dict = good_decl, builds_text: str = good_builds) -> tuple[int, str]:
             (d / "lat.toml").write_text(manifest_text)
             (d / "lat.sh").write_text(runci_text)
-            code, _, failures = check_lattice(d / "lat.toml", d / "lat.sh", decl)
+            (d / "lat-builds.sh").write_text(builds_text)
+            code, _, failures = check_lattice(d / "lat.toml", d / "lat.sh", d / "lat-builds.sh",
+                                              decl)
             return code, "\n".join(failures)
 
         rc_ok, _ = lattice(good_manifest, good_runci)
@@ -1329,19 +1345,23 @@ def cmd_selftest() -> int:
         case("a rule reading an inverse axis the other way round is refused",
              rc_bad == 1 and "serves an oracle on" in why)
 
-        rc_bad, why = lattice(good_manifest, good_runci.replace(
-            "cargo build -p wz-capi-c $a", "cargo build -p wz-capi-c --no-default-features $a"))
+        rc_bad, why = lattice(good_manifest, good_runci, builds_text=good_builds.replace(
+            'echo "--features', 'echo "--no-default-features --features'))
         case("selecting an arm by subtraction is refused",
              rc_bad == 1 and "SUBTRACTION" in why)
 
-        rc_bad, why = lattice(good_manifest, good_runci.replace(
+        rc_bad, why = lattice(good_manifest, good_runci, builds_text=good_builds.replace(
             "--drop-in-features c", "--features pico"))
         case("a selector that does not call the declaration's rule is refused",
              rc_bad == 1 and "does not call" in why)
 
-        rc_bad, why = lattice(good_manifest, good_runci.replace(
-            "_runci_build_capi_c_for_oracle() {", "_some_other_name() {"))
+        rc_bad, why = lattice(good_manifest, good_runci, builds_text=good_builds.replace(
+            "wz_capi_c_over_default() {", "_some_other_name() {"))
         case("a selector this gate cannot find is not a pass",
+             rc_bad == 1 and "no function" in why)
+        rc_bad, why = lattice(good_manifest, good_runci, builds_text=good_builds.replace(
+            "wz_capi_c_oracle_words() {", "_some_other_name() {"))
+        case("a words function this gate cannot find is not a pass",
              rc_bad == 1 and "no function" in why)
 
         # The lattice itself, so the two derivations cannot drift apart.
@@ -1429,4 +1449,7 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    import tool_memory
+
+    tool_memory.hold(__file__)
     sys.exit(main())

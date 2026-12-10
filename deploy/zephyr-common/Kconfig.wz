@@ -6,6 +6,17 @@
 
 menu "wz Zephyr profile"
 
+# Declared with no prompt in deploy/Kconfig.limits, where each limit with a default for a target
+# with no operating system takes it under this symbol.
+config WZ_LIMITS_NO_OS
+	bool
+	default y
+	help
+	  Every wz Zephyr image's Rust library is built for a target with no operating
+	  system (wz_rust_target_for_board in wz_zephyr_board.cmake picks only a
+	  *-none-eabi* triple), so its limits default as such a build's do, the value its
+	  Rust build would take with none stated.
+
 config WZ_ENABLE_CORE_CACHES
 	bool "Enable the core's instruction and data caches at boot"
 	depends on CACHE_MANAGEMENT

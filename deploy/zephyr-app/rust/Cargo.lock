@@ -544,6 +544,7 @@ dependencies = [
  "log",
  "portable-atomic",
  "sce-contract-observer",
+ "sce-forge-runtime",
  "sce-json-text",
  "sce-portable-bytes",
  "thiserror",
@@ -943,7 +944,7 @@ version = "0.1.0"
 dependencies = [
  "heapless",
  "lwip-sys",
- "sce-portable-bytes",
+ "sce-forge-runtime",
  "wz-runtime-core",
 ]
 
@@ -998,7 +999,7 @@ dependencies = [
  "critical-section",
  "portable-atomic",
  "portable-atomic-util",
- "sce-portable-bytes",
+ "sce-forge-runtime",
  "wz-heap",
  "wz-host-sync",
  "wz-runtime-core",

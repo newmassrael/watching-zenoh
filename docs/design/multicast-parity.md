@@ -20,7 +20,7 @@ members sum to 55,697 B, and this note reads that sum. zenoh-pico's GROUP job is
 \`src/transport/multicast.c\` 217, \`udp_multicast.h\` 10. Its send (\`src/transport/common/tx.c\`) is
 the unicast one and lies outside the job, as does \`sync_group.c\`. The excess is **45,099 B**.
 
-**Instructions.** \`docs/win-budget/ir-multicast.md\` 1.2 and 7.9, the fourth reading (the
+**Instructions.** \`docs/size/win-budget/ir-multicast.md\` 1.2 and 7.9, the fourth reading (the
 \`PICO_CMP_TRANSPORT=multicast\` arm, callgrind, inclusive Ir a message):
 
 | cell | wz | zenoh-pico | excess |

@@ -6,7 +6,7 @@ this lane: the stage figures of section 2 are the callgrind files two earlier
 `scripts/host-bench/op_stages.tsv` by a prototype of the reader this lane commits
 (`scripts/host-bench/op_stages.py`, which was not run). Section 3 has no figure of wz's router heap
 by site: no run has read it; it designs the read and the structure. Both cells are rows of the closure
-table (`closure.md`, branch `closure-table-1128`) marked "no design"; this note is that design.
+table (`docs/size/readings/closure.md`, branch `closure-table-1128`) marked "no design"; this note is that design.
 
 **G0 read, 2026-11-28.** The main session ran `scripts/pico-compare.sh opprofile` on this lane's tip
 (`916c720d8f`, run `host-20261128T034036`) and both selftests: the querier's get is 13,428.9 against

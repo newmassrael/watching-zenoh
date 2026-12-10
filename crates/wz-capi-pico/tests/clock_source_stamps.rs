@@ -21,10 +21,25 @@
 //! * ARM 6 (`object-pool`): giving the process's block back lets the registry go with it, its
 //!   clocks too: every door is refused as released. ARM 7: the next first object opens a new
 //!   registry, empty, which a handle of the earlier one names nothing in.
+//!
+//! The session listens in the simulated world (`world`) over streams of the program's transport
+//! (`streams`), made after ARM 0 and let go of before ARM 6, since its time base and transport are
+//! objects of the process: the registry is the subject, and no socket of the host is opened.
 
-#![cfg(feature = "clock-source")]
+#![cfg(all(
+    feature = "clock-source",
+    feature = "app-transport",
+    feature = "time-base",
+    feature = "session-step",
+    feature = "config-drive"
+))]
 
-use std::ffi::{c_void, CString};
+#[path = "support/program_streams.rs"]
+mod streams;
+#[path = "support/program_world.rs"]
+mod world;
+
+use std::ffi::c_void;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use wz_capi_pico::clock_source::{
@@ -35,13 +50,11 @@ use wz_capi_pico::pubsub::{z_timestamp_new, z_timestamp_ntp64_time, z_timestamp_
 use wz_capi_pico::result::{
     ZEXT_ERR_PROCESS_NOT_OPEN, Z_EINVAL, Z_ERR_GENERIC, Z_ERR_OVERFLOW, Z_OK,
 };
-use wz_capi_pico::{
-    z_config_default, z_config_loan_mut, z_config_move, z_open, z_owned_config_t,
-    z_owned_session_t, z_session_drop, z_session_loan, z_session_move, zp_config_insert,
-    Z_CONFIG_LISTEN_KEY,
-};
-use wz_host_test_support::free_port;
+use wz_capi_pico::{z_config_default, z_owned_config_t, z_owned_session_t, z_session_loan};
 use wz_session_core::caps::CLOCK_SOURCES;
+
+use streams::Streams;
+use world::{Node, World};
 
 /// The seconds the registered clock reads, or 0 for a clock that is not set. Set ahead of the
 /// system clock because a session's stamps never go back: a clock behind the last stamp is
@@ -58,24 +71,12 @@ unsafe extern "C" fn read_clock(secs: *mut u64, nanos: *mut u32, _context: *mut 
     0
 }
 
-unsafe fn open_alone() -> z_owned_session_t {
-    let endpoint = CString::new(format!("tcp/127.0.0.1:{}", free_port())).unwrap();
+/// A session of `world` that listens on `streams` and has no peer.
+unsafe fn open_alone(world: &World, streams: &std::sync::Arc<Streams>) -> Node {
     let mut cfg: z_owned_config_t = std::mem::zeroed();
     assert_eq!(z_config_default(&mut cfg), Z_OK);
-    assert_eq!(
-        zp_config_insert(
-            z_config_loan_mut(&mut cfg),
-            Z_CONFIG_LISTEN_KEY,
-            endpoint.as_ptr()
-        ),
-        Z_OK
-    );
-    let mut session: z_owned_session_t = std::mem::zeroed();
-    assert_eq!(
-        z_open(&mut session, z_config_move(&mut cfg), std::ptr::null()),
-        Z_OK
-    );
-    session
+    streams.carry(&mut cfg);
+    streams.open_listening(world, &mut cfg)
 }
 
 /// A timestamp from the session, or the code `z_timestamp_new` refused with.
@@ -107,7 +108,9 @@ fn a_registered_clock_is_the_clock_z_timestamp_new_stamps_with() {
         // ARM 0
         every_door_answers(ZEXT_ERR_PROCESS_NOT_OPEN);
 
-        let mut session = open_alone();
+        let world = World::new();
+        let streams = Streams::new();
+        let session = open_alone(&world, &streams);
 
         // ARM 1
         let system = stamp(&session).expect("the system clock stamps");
@@ -178,7 +181,9 @@ fn a_registered_clock_is_the_clock_z_timestamp_new_stamps_with() {
             "the place freed, taken with no handle asked for"
         );
 
-        z_session_drop(z_session_move(&mut session));
+        world.close(session);
+        drop(streams);
+        drop(world);
         #[cfg(feature = "object-pool")]
         released_and_opened_again(&handles);
     }
@@ -189,7 +194,7 @@ fn a_registered_clock_is_the_clock_z_timestamp_new_stamps_with() {
 unsafe fn released_and_opened_again(earlier: &[u32]) {
     use wz_capi_pico::object_pool::zext_object_pool_release;
     use wz_capi_pico::result::ZEXT_ERR_PROCESS_RELEASED;
-    use wz_capi_pico::z_config_drop;
+    use wz_capi_pico::{z_config_drop, z_config_move};
 
     // ARM 6
     assert_eq!(zext_object_pool_release(), Z_OK, "no object is held");

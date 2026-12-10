@@ -1,8 +1,12 @@
 ---- MODULE AppTransportProofStepRelease ----
 (***************************************************************************)
 (* IndInv is kept by Release.                                               *)
+(* Each SMT obligation is bounded by a deterministic z3 rlimit budget,     *)
+(* USE SMTT("r10") below (30,000,000), never by a wall-clock timeout.      *)
 (***************************************************************************)
 EXTENDS AppTransportProofBase
+
+USE SMTT("r10")
 
 THEOREM StepRelease == ASSUME IndInv, NEW l \in Links, Release(l) PROVE IndInv'
 <1> USE Assumptions DEF PartsIn, IndInv, IndRest
@@ -13,7 +17,7 @@ THEOREM StepRelease == ASSUME IndInv, NEW l \in Links, Release(l) PROVE IndInv'
 <1>3. TV3'
   BY DEF Release, Orphans, RelM, RelCd, RelDd, TV3, TypeOK, TV1, TV2, TV3, TV4, TV5, TV6, TV7, TV8, TV9, TV10, TV11, TV12, TV13, TV14, TV15, TV16, TV17, TV18, TV19, TV20, TV21, TV22, TV23, TV24, TV25, TV26, TV27, TV28, TV29, TV30, TV31, TV32, TV33, TV34, TV35, TV36, TV37, Busy, SendHeld, HostHolds, ProgramBusy, OnLink, IdleTicket, Ticket, Machine, Answers, Held, Done, MayCall, SawNewWritable, Named, Lends
 <1>4. TV4'
-  BY DEF Release, Orphans, RelM, RelCd, RelDd, TV4, TypeOK, TV1, TV2, TV3, TV4, TV5, TV6, TV7, TV8, TV9, TV10, TV11, TV12, TV13, TV14, TV15, TV16, TV17, TV18, TV19, TV20, TV21, TV22, TV23, TV24, TV25, TV26, TV27, TV28, TV29, TV30, TV31, TV32, TV33, TV34, TV35, TV36, TV37, Busy, SendHeld, HostHolds, ProgramBusy, OnLink, IdleTicket, Ticket, Machine, Answers, Held, Done, MayCall, SawNewWritable, Named, Lends
+  BY DEF Release, RelCd, TypeOK, TV4
 <1>5. TV5'
   BY DEF Release, Orphans, RelM, RelCd, RelDd, TV5, TypeOK, TV1, TV2, TV3, TV4, TV5, TV6, TV7, TV8, TV9, TV10, TV11, TV12, TV13, TV14, TV15, TV16, TV17, TV18, TV19, TV20, TV21, TV22, TV23, TV24, TV25, TV26, TV27, TV28, TV29, TV30, TV31, TV32, TV33, TV34, TV35, TV36, TV37, Busy, SendHeld, HostHolds, ProgramBusy, OnLink, IdleTicket, Ticket, Machine, Answers, Held, Done, MayCall, SawNewWritable, Named, Lends
 <1>6. TV6'
@@ -160,7 +164,17 @@ THEOREM StepRelease == ASSUME IndInv, NEW l \in Links, Release(l) PROVE IndInv'
     <3>. QED
       BY <3>1, <3>2
   <2>22. L22(j)'
-    BY <2>0 DEF Release, Orphans, RelM, RelCd, RelDd, L22, L1, L10, L15, L18, L19, L20, L24, L25, L26, L33, L37, L38, L39, L40, L41, L42, L43, LinkInv, TypeOK, TV1, TV2, TV3, TV4, TV5, TV6, TV7, TV8, TV9, TV10, TV11, TV12, TV13, TV14, TV15, TV16, TV17, TV18, TV19, TV20, TV21, TV22, TV23, TV24, TV25, TV26, TV27, TV28, TV29, TV30, TV31, TV32, TV33, TV34, TV35, TV36, TV37, G1, G2, G3, G4, G5, G6, G7, G8, G9, G10, G11, G12, Busy, SendHeld, HostHolds, ProgramBusy, OnLink, IdleTicket, Ticket, Machine, Answers, Held, Done, MayCall, SawNewWritable, Named, Lends
+    <3>1. CASE j \in {l} \cup Orphans(l)
+      <4>1. ~released[j]
+        BY <3>1, <2>0 DEF Release, Orphans, LinkInv, L37
+      <4>2. ~(hostPh = "close" /\ hostL = j)
+        BY <4>1, <2>0 DEF LinkInv, L24
+      <4>. QED
+        BY <4>2 DEF Release, L22
+    <3>2. CASE j \notin {l} \cup Orphans(l)
+      BY <3>2, <2>0 DEF Release, L22, LinkInv, TypeOK, TV4, TV15
+    <3>. QED
+      BY <3>1, <3>2
   <2>23. L23(j)'
     BY <2>0 DEF Release, Orphans, RelM, RelCd, RelDd, L23, L1, L10, L15, L18, L19, L20, L24, L25, L26, L33, L37, L38, L39, L40, L41, L42, L43, LinkInv, TypeOK, TV1, TV2, TV3, TV4, TV5, TV6, TV7, TV8, TV9, TV10, TV11, TV12, TV13, TV14, TV15, TV16, TV17, TV18, TV19, TV20, TV21, TV22, TV23, TV24, TV25, TV26, TV27, TV28, TV29, TV30, TV31, TV32, TV33, TV34, TV35, TV36, TV37, G1, G2, G3, G4, G5, G6, G7, G8, G9, G10, G11, G12, Busy, SendHeld, HostHolds, ProgramBusy, OnLink, IdleTicket, Ticket, Machine, Answers, Held, Done, MayCall, SawNewWritable, Named, Lends
   <2>24. L24(j)'

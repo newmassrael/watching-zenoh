@@ -4072,38 +4072,61 @@ fn a_declarations_leg_to_one_face_is_written_while_another_faces_place_is_held()
     until("the held face's peer to be told", || count() == 2);
 }
 
-/// Two declarations decided one after the other are written to one face in that order, though the
-/// later one's writer came to the face first: the earlier waits for the face's held place, the
-/// later for its ticket's turn, and once the place comes free the face is written the earlier's
-/// ticket, then the later's. The CONTROL is the free face, written each at once. Turned red by a
-/// writer that writes a face whatever its ticket (`plan::FaceLegs::at_turn`), or a turn that a
-/// written leg does not pass on.
-#[cfg(all(wz_plans, debug_assertions, feature = "std"))]
+/// Two declarations decided one after the other reach each face in that order, one face's send
+/// place held by another send while both are decided: each peer's matching listeners hear the
+/// earlier's subscriber, then the later's, by whatever way the session writes them, and neither
+/// declaration returns while the held face is still owed it. The CONTROL is the free face's peer,
+/// told each while the other face's place is held. Turned red by a face told out of the order of
+/// the decisions, by a free face written behind a held face's place, or by a declaration that
+/// returns before the held face is written.
+#[cfg(all(
+    wz_plans,
+    debug_assertions,
+    feature = "std",
+    feature = "key-matching-listener"
+))]
 #[test]
-fn a_faces_legs_are_written_in_the_order_of_their_decisions() {
+fn a_face_is_told_two_declarations_in_the_order_of_their_decisions() {
     let (listener, endpoint) = listening(|config| config.max_faces = 2);
     let peers = [client(&endpoint, 0xc1), client(&endpoint, 0xc2)];
     until("both faces", || listener.faces_up() == 2);
-    let first = [
-        told_of(&peers[0], "demo/order/a"),
-        told_of(&peers[1], "demo/order/a"),
-    ];
-    let second = [
-        told_of(&peers[0], "demo/order/b"),
-        told_of(&peers[1], "demo/order/b"),
-    ];
-    let count = |told: &[_; 2]| told.iter().filter(|told| told()).count();
-    let before = listener.legs_written().len();
+    let heard: [Arc<std::sync::Mutex<Vec<char>>>; 2] = Default::default();
+    for (peer, heard) in peers.iter().zip(&heard) {
+        for (key, tag) in [("demo/order/a", 'a'), ("demo/order/b", 'b')] {
+            let into = Arc::clone(heard);
+            peer.declare_matching_listener(
+                FilterPlane::Subscribers,
+                key,
+                wz_capi_port::MatchingSink::shared(move |matching| {
+                    if matching {
+                        into.lock().unwrap().push(tag);
+                    }
+                }),
+                false,
+            )
+            .expect("the peer declares a matching listener");
+        }
+    }
+    let told = |tag: char| {
+        heard
+            .iter()
+            .filter(|heard| heard.lock().unwrap().contains(&tag))
+            .count()
+    };
     std::thread::scope(|scope| {
         let mut writers = Vec::new();
         let held = holding_place_beside(scope, &listener, 1, || {
             writers.push(scope.spawn(|| subscribe(&listener, "demo/order/a/**")));
-            until("the earlier's leg to the free face", || count(&first) == 1);
+            until("CONTROL: the earlier to reach the free face", || {
+                told('a') == 1
+            });
             writers.push(scope.spawn(|| subscribe(&listener, "demo/order/b/**")));
-            until("the later's leg to the free face", || count(&second) == 1);
-            until(
-                "the later writer to wait for its turn on the held face",
-                || listener.plan_writers_waiting() >= 1,
+            until("CONTROL: the later to reach the free face", || {
+                told('b') == 1
+            });
+            assert!(
+                writers.iter().all(|writer| !writer.is_finished()),
+                "neither declaration returns while the held face is owed it"
             );
         });
         assert!(held, "a client's face holds its link at place 1");
@@ -4111,38 +4134,27 @@ fn a_faces_legs_are_written_in_the_order_of_their_decisions() {
             writer.join().expect("each declaration returns");
         }
     });
-    let written = listener.legs_written();
-    let on = |at: usize| -> Vec<u32> {
-        written[before..]
-            .iter()
-            .filter(|(face, _)| *face == at)
-            .map(|(_, ticket)| *ticket)
-            .collect()
-    };
-    let (held, free) = (on(1), on(2));
-    assert_eq!(free.len(), 2, "CONTROL: the free face was written both");
-    assert!(
-        free[0] < free[1],
-        "CONTROL: the free face in the order of the decisions: {free:?}"
-    );
-    assert_eq!(held.len(), 2, "the held face was written both: {held:?}");
-    assert!(
-        held[0] < held[1],
-        "the held face in the order of the decisions, the later's writer first at it: {held:?}"
-    );
     until("both peers to be told both", || {
-        count(&first) == 2 && count(&second) == 2
+        told('a') == 2 && told('b') == 2
     });
+    for heard in &heard {
+        assert_eq!(
+            *heard.lock().unwrap(),
+            ['a', 'b'],
+            "each peer heard the declarations in the order of their decisions"
+        );
+    }
 }
 
-/// A face that went between an operation's decision and its leg's write is written nothing: its
-/// leg was decided on a link the face holds no more, and is counted as reaching no link, while
-/// the face that stays is told and the operation returns once the gone face's place comes free.
-/// The CONTROL is the face that stays, told while the other's place is held. Turned red by a leg
-/// written on a link that went (`plan::Leg::is_on`, `FaceGate::link`).
+/// A face that went between an operation's decision and its write is written nothing: what was
+/// decided for it, a plan's leg or the change it was owed, meets a place that holds no link and is
+/// counted once as reaching no link, while the face that stays is told and the operation returns
+/// once the gone face's place comes free. The CONTROL is the face that stays, told while the
+/// other's place is held. Turned red by a write made on a link that went (`plan::Leg::is_on`,
+/// `FaceGate::link`), by one not counted, or by a face held up by another face's place.
 #[cfg(all(wz_plans, debug_assertions, feature = "std"))]
 #[test]
-fn a_leg_to_a_face_that_went_before_its_write_reaches_no_link() {
+fn a_write_to_a_face_that_went_before_it_reaches_no_link() {
     let (listener, endpoint) = listening(|config| config.max_faces = 2);
     let mut peers = vec![Some(client(&endpoint, 0xc1)), Some(client(&endpoint, 0xc2))];
     until("both faces", || listener.faces_up() == 2);
@@ -4156,7 +4168,7 @@ fn a_leg_to_a_face_that_went_before_its_write_reaches_no_link() {
             .as_ref()
             .is_some_and(|peer| !peer.write_filter_active(filters[at]))
     };
-    let off_link = listener.takes.legs_off_link.load(Ordering::SeqCst);
+    let off_link = listener.takes.writes_off_link.load(Ordering::SeqCst);
     std::thread::scope(|scope| {
         let mut declaring = None;
         let held = holding_place_beside(scope, &listener, 1, || {
@@ -4176,9 +4188,9 @@ fn a_leg_to_a_face_that_went_before_its_write_reaches_no_link() {
             .expect("the declaration returns once the gone face's place is free");
     });
     assert_eq!(
-        listener.takes.legs_off_link.load(Ordering::SeqCst) - off_link,
+        listener.takes.writes_off_link.load(Ordering::SeqCst) - off_link,
         1,
-        "the gone face's leg reached no link"
+        "the gone face's write reached no link, counted once"
     );
 }
 
@@ -4334,7 +4346,7 @@ fn a_peers_get_whose_one_face_went_before_its_write_asks_nobody() {
     assert_eq!(listener.faces_up(), 1, "CONTROL: the face kept its link");
 
     let waits = listener.takes.plan_place_waits.load(Ordering::SeqCst);
-    let off_link = listener.takes.legs_off_link.load(Ordering::SeqCst);
+    let off_link = listener.takes.writes_off_link.load(Ordering::SeqCst);
     let (issued, leg) = std::thread::scope(|scope| {
         let mut asking = None;
         let held = holding_place_beside(scope, &listener, 1, || {
@@ -4353,7 +4365,7 @@ fn a_peers_get_whose_one_face_went_before_its_write_asks_nobody() {
             .expect("the get returns once the face's place is free")
     });
     assert_eq!(
-        listener.takes.legs_off_link.load(Ordering::SeqCst) - off_link,
+        listener.takes.writes_off_link.load(Ordering::SeqCst) - off_link,
         1,
         "the face's leg reached no link"
     );
@@ -4371,6 +4383,8 @@ fn a_peers_get_whose_one_face_went_before_its_write_asks_nobody() {
 /// and the refused face's peer is asked nothing. The CONTROL is both faces still up after. Turned
 /// red by a refused write left unreported (the get then stands until its deadline, past the wait)
 /// or by a leg counted issued that its link refused.
+// A plan's write is told no refusal by the test's, so the face keeps its link; the send lock's
+// write reads it as its link's own, which ends the link where a refusal excludes.
 #[cfg(all(wz_plans, debug_assertions, feature = "std"))]
 #[test]
 fn a_gets_leg_refused_at_its_write_is_taken_back_by_the_report_with_the_face_kept() {
@@ -4426,6 +4440,90 @@ fn a_gets_leg_refused_at_its_write_is_taken_back_by_the_report_with_the_face_kep
         listener.faces_up(),
         2,
         "CONTROL: both faces kept their links"
+    );
+}
+
+/// A get's report names each face the get was asked of by the face's peer, with what became of
+/// its send: the face whose link refused the message at its write after the hold (a plan's, or
+/// the send lock's) is reported refused, and the other face's send taken, the walk having noted
+/// both as decided. The CONTROL is the other face's reply. Turned red by an
+/// entry left as its decision noted it once the write refused its send (`ReportedLegs::settle`
+/// after the write), or by a face noted under another face's peer.
+#[cfg(all(
+    any(wz_plans, wz_send_lock),
+    debug_assertions,
+    feature = "std",
+    feature = "link-report"
+))]
+#[test]
+fn a_gets_report_names_the_link_that_refused_its_send_and_the_link_that_took_it() {
+    use wz_session_core::link_report::LinkOutcome;
+    let (listener, endpoint) = listening(|config| config.max_faces = 2);
+    let ids = [0xc1, 0xc2];
+    let peers = ids.map(|id| client(&endpoint, id));
+    let asked: [Arc<AtomicUsize>; 2] = Default::default();
+    for (peer, asked) in peers.iter().zip(&asked) {
+        let asked = Arc::clone(asked);
+        peer.declare_entity_on_wire(
+            "demo/report/**",
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::queryable(
+                Locality::Any,
+                false,
+                false,
+                crate::tests::answering(&peer.0, move |query, out| {
+                    asked.fetch_add(1, Ordering::SeqCst);
+                    out.send(AnswerParts::keyed(query.keyexpr, b"r"))
+                        .expect("a reply on the query's key");
+                }),
+            ),
+        )
+        .expect("the engine has queryables in this build");
+    }
+    until("both faces", || listener.faces_up() == 2);
+    // The link of the face at place 1 refuses the get's message at its write.
+    listener.takes.refuse_own_at.store(2, Ordering::SeqCst);
+    let reported = super::get::Reported::with_room(4);
+    let opts: wz_session_core::query_options::QueryOptionsOf<'_> = remote_get();
+    let (issued, leg) = ask(
+        &*listener,
+        "demo/report/x",
+        &opts.with_link_report(&reported),
+        None,
+    );
+    listener.takes.refuse_own_at.store(0, Ordering::SeqCst);
+    assert_eq!(issued, Ok(1), "the other face's leg alone is issued");
+    until("the get to end", || leg.lock().unwrap().ended);
+    assert_eq!(
+        leg.lock().unwrap().replies.len(),
+        1,
+        "CONTROL: the other face's reply"
+    );
+    let entries = reported.entries();
+    assert_eq!(entries.len(), 2, "one entry for each face: {entries:?}");
+    assert_eq!(reported.past_room(), 0);
+    let of = |outcome| {
+        entries
+            .iter()
+            .filter(|entry| entry.2 == outcome)
+            .map(|entry| entry.1)
+            .collect::<Vec<_>>()
+    };
+    // The peer asked nothing is the one behind the refusing link.
+    let refused_peer = asked
+        .iter()
+        .position(|asked| asked.load(Ordering::SeqCst) == 0)
+        .expect("one peer was asked nothing");
+    assert_eq!(
+        of(LinkOutcome::Refused),
+        vec![config_zid(ids[refused_peer])],
+        "the refusing link, by its peer"
+    );
+    assert_eq!(
+        of(LinkOutcome::Sent),
+        vec![config_zid(ids[1 - refused_peer])],
+        "the link that took the send, by its peer"
     );
 }
 

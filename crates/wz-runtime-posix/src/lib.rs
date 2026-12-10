@@ -76,10 +76,10 @@ extern crate std;
 ))]
 extern crate alloc;
 
+// The process's standard output and standard error, over either host's own call.
+pub mod console;
 #[cfg(unix)]
 pub mod control;
-#[cfg(unix)]
-pub mod file;
 #[cfg(unix)]
 pub mod glue;
 // Which refused datagram send loses that datagram alone, over either host's error codes.
@@ -237,7 +237,10 @@ mod windows_arith;
 #[cfg(unix)]
 use wz_runtime_coop::ClockSource;
 
-/// Monotonic [`ClockSource`] over `clock_gettime(CLOCK_MONOTONIC)`.
+/// Monotonic [`ClockSource`] over `clock_gettime(CLOCK_MONOTONIC)`, read through the host's one
+/// monotonic clock (`wz_host_sync::monotonic_ns`): the clock the process's locks and threads time
+/// their waits on, so a deadline the session reads here is the one its waits end on, and a model
+/// checker's run moves both together.
 ///
 /// Zero-sized and `Copy`: the clock is the kernel's. The monotonic contract holds by the
 /// kernel's: `CLOCK_MONOTONIC` never steps back. It is not the wall clock (see [`PosixEpoch`]),
@@ -252,19 +255,7 @@ impl ClockSource for PosixClock {
     // reads the clock on both sides of its poll, would otherwise carry two copies of it.
     #[inline(never)]
     fn now_us(&self) -> u64 {
-        let mut ts = libc::timespec {
-            tv_sec: 0,
-            tv_nsec: 0,
-        };
-        // SAFETY: `ts` is a live `timespec` the call writes; the clock id is a constant the
-        // kernel defines.
-        let rc = unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) };
-        // `CLOCK_MONOTONIC` cannot fail with a valid pointer; a refusal reads as time stood still
-        // rather than as a jump, which the monotonic contract allows.
-        if rc != 0 {
-            return 0;
-        }
-        (ts.tv_sec as u64) * 1_000_000 + (ts.tv_nsec as u64) / 1_000
+        wz_host_sync::monotonic_ns() / 1_000
     }
 }
 

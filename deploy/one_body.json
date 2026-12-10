@@ -131,9 +131,9 @@
           "why": "a heap text or buffer appended to in one body (8bfeb69d00)"
         },
         {
-          "helper": "wz_ext_pubsub::advanced_cache::ring::record_u32",
+          "helper": "wz_ext_pubsub::advanced_subscriber::ring::record_u32",
           "count": 1,
-          "why": "a cache record's header word read in one body (9026fe6e32)"
+          "why": "a held record's header word read in one body (9026fe6e32)"
         },
         {
           "helper": "<wz_session_core::session_tables::SessionTables>::entity_row",
@@ -176,7 +176,7 @@
           "why": "a subscriber state's outlet handed out in one body (dec62043ba)"
         },
         {
-          "helper": "<wz_ext_pubsub::advanced_cache::ring::RecordRing>::let_go",
+          "helper": "<wz_ext_pubsub::advanced_subscriber::ring::RecordRing>::let_go",
           "count": 1,
           "why": "a ring record let go of in one body (c636b5abfa)"
         },

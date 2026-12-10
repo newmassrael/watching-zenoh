@@ -16,7 +16,7 @@ that job reads every push; they are written once.
 **The form a release carries.** The library without `std` (`os-host`, the `capi-nostd` profile),
 as one DLL, is the only form a release carries (owner, 2026-11-23:
 `docs/c-abi-engine-and-memory.md`, E7); the C library has no `std` form
-(`docs/win-budget/std-heap.md`, S1). `package-windows` also builds the split form, the core and
+(`docs/size/win-budget/std-heap.md`, S1). `package-windows` also builds the split form, the core and
 the additional library (`wz-capi-pico-ext`) apart; no release carries it, and the attach job
 refuses a set that holds one. Each package's `RELEASE-NOTES.md` and `README.md` say which form
 its recipient has.

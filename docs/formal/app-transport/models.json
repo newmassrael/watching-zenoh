@@ -231,6 +231,81 @@
           "promise": "broken",
           "why": "CloseOnce is kept twice, by next_due marking a close taken when it hands it out and by OneCallPerLink, with which next_due passes over a link with a call out (HostTakeCloseKeepsDue in place of HostTakeClose takes the first out): with either alone taken out it holds (TLC to the end, exit 0), so this run takes out both"
         }
+      ],
+      "inductive": [
+        {
+          "invariant": "IndInvBounded",
+          "implies": [
+            "OffsetIsTaken",
+            "HandedIsGiven",
+            "OneCall",
+            "BlockedOwed",
+            "CloseOnce",
+            "NothingOnFreed",
+            "OfferFromTaken",
+            "LentRowHeld"
+          ],
+          "runs": [
+            {
+              "config": "AppTransport_inductive.cfg",
+              "expect": "holds"
+            },
+            {
+              "config": "AppTransport_inductive_wide.cfg",
+              "expect": "holds"
+            },
+            {
+              "config": "AppTransport_inductive_accept.cfg",
+              "expect": "holds"
+            },
+            {
+              "config": "AppTransport_inductive_coop.cfg",
+              "expect": "holds"
+            },
+            {
+              "config": "AppTransport_inductive_without_see_writables.cfg",
+              "expect": "violates",
+              "obligation": "step",
+              "without": "SeeWritables"
+            },
+            {
+              "config": "AppTransport_inductive_without_resume_at_offset.cfg",
+              "expect": "violates",
+              "obligation": "step",
+              "without": "ResumeAtOffset"
+            },
+            {
+              "config": "AppTransport_inductive_without_one_call_per_link.cfg",
+              "expect": "violates",
+              "obligation": "step",
+              "without": "OneCallPerLink"
+            },
+            {
+              "config": "AppTransport_inductive_without_refuse_takes_nothing.cfg",
+              "expect": "violates",
+              "obligation": "step",
+              "without": "RefuseTakesNothing"
+            },
+            {
+              "config": "AppTransport_inductive_without_free_when_no_call_out.cfg",
+              "expect": "violates",
+              "obligation": "step",
+              "without": "FreeWhenNoCallOut"
+            },
+            {
+              "config": "AppTransport_inductive_without_one_lender.cfg",
+              "expect": "violates",
+              "obligation": "step",
+              "without": "OneLender"
+            },
+            {
+              "config": "AppTransport_inductive_without_keep_lent_row.cfg",
+              "expect": "violates",
+              "obligation": "step",
+              "without": "KeepLentRow"
+            }
+          ]
+        }
       ]
     },
     {

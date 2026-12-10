@@ -731,6 +731,7 @@ fn the_frame_path_of_an_inbound_frame_is_counted_per_frame_and_per_record() {
 #[cfg(feature = "query-queryable")]
 mod query_and_reply {
     use super::*;
+    use wz_session_core::byte_run::RunRef;
     use wz_session_core::reply_sink::ReplyRef;
     use wz_session_core::wire_id::RequestId;
 
@@ -749,9 +750,13 @@ mod query_and_reply {
         )
     }
 
-    fn record(payload: &[u8], keyexpr: &str, rid: RequestId) -> Handed {
+    fn record(payload: RunRef<'_>, keyexpr: &str, rid: RequestId) -> Handed {
         let mut bytes = [0u8; 8];
-        bytes[..payload.len()].copy_from_slice(payload);
+        assert_eq!(
+            payload.copy_into(&mut bytes),
+            payload.len(),
+            "a payload this test hands fits eight bytes"
+        );
         let mut key = [0u8; 16];
         key[..keyexpr.len()].copy_from_slice(keyexpr.as_bytes());
         (bytes, key, keyexpr.len(), rid)
@@ -899,7 +904,7 @@ mod query_and_reply {
                     false,
                     wz_session_core::query_sink::BoxedQuerySink::new(move |view, _out| {
                         into.lock().expect("not poisoned").push(record(
-                            &[],
+                            RunRef::EMPTY,
                             view.keyexpr,
                             view.rid,
                         ));

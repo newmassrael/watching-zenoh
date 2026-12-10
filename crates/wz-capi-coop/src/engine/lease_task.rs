@@ -8,7 +8,7 @@
 //!
 //! What the thread does next is decided by [`Turns`], which reads only the instant it is given,
 //! whether a batch is owed and whether the task was stopped, and is driven by [`run_turns`]
-//! through a [`TurnsHost`]: the thread's host waits on a condition variable on `std`'s clock, a
+//! through a [`TurnsHost`]: the thread's host waits on a condition variable on the host's monotonic clock, a
 //! test's on the simulated world's. The race between a sender's wake and the thread's wait on the
 //! condition variable (`Told::owe_batch` rings under the lock the wait reads under) is the
 //! thread's host's alone, and no deterministic test reaches it.
@@ -22,10 +22,10 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::task::{Wake, Waker};
-use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use wz_capi_port::EngineCallbacks;
+use wz_host_sync::std_thread::{self, StdThread};
 use wz_host_sync::{Condvar, Mutex};
 use wz_platform::caller_span::CallerSpan;
 use wz_runtime_coop::ClockSource;
@@ -42,7 +42,7 @@ use super::{CoopDrive, CoopLinks, EngineHold, Session};
 /// session it turns is closed, and closes those windows as it ends.
 pub struct LeaseTask {
     told: Arc<Told>,
-    thread: Mutex<Option<JoinHandle<()>>>,
+    thread: Mutex<Option<StdThread>>,
 }
 
 /// What the task's thread waits on between its turns, and what wakes it: its stop, a batch a
@@ -198,25 +198,28 @@ impl Turns {
     }
 }
 
-/// The task's thread's host: `std`'s clock from the thread's start, and its wait on [`Told`].
+/// The task's thread's host: the host's monotonic clock (`wz_host_sync::monotonic_ns`, which a
+/// model checker's run moves) from the thread's start, and its wait on [`Told`].
 struct ThreadHost {
-    started: Instant,
+    started_ns: u64,
     told: Arc<Told>,
 }
 
 impl TurnsHost for ThreadHost {
     fn now_us(&self) -> u64 {
-        u64::try_from(self.started.elapsed().as_micros()).unwrap_or(u64::MAX)
+        wz_host_sync::monotonic_ns().saturating_sub(self.started_ns) / 1_000
     }
 
     fn wait(&self, at_us: u64, wakes: bool) -> bool {
         // An instant past the clock's reach is never come to: the wait is told or stopped.
-        let until = self.started.checked_add(Duration::from_micros(at_us));
+        let until_ns = at_us
+            .checked_mul(1_000)
+            .and_then(|at_ns| self.started_ns.checked_add(at_ns));
         let held = self.told.stopped.lock();
         let (held, _) = self.told.woken.wait_timeout_while(
             held,
-            until.map_or(Duration::MAX, |until| {
-                until.saturating_duration_since(Instant::now())
+            until_ns.map_or(Duration::MAX, |until_ns| {
+                Duration::from_nanos(until_ns.saturating_sub(wz_host_sync::monotonic_ns()))
             }),
             |stopped| {
                 !*stopped
@@ -261,16 +264,16 @@ impl LeaseTask {
     {
         let told = Arc::new(Told::default());
         let host = ThreadHost {
-            started: Instant::now(),
+            started_ns: wz_host_sync::monotonic_ns(),
             told: Arc::clone(&told),
         };
         // In the span current where the turns are started, as upstream's transmit task runs in
         // the span of the open that spawned it.
         let caller = CallerSpan::current();
-        let thread = std::thread::Builder::new()
-            .name("wz-lease".to_owned())
-            .spawn(move || caller.in_scope(|| run_turns(&engine, &host)))
-            .ok()?;
+        let thread = std_thread::spawn("wz-lease".to_owned(), move || {
+            caller.in_scope(|| run_turns(&engine, &host));
+        })
+        .ok()?;
         Some(Self {
             told,
             thread: Mutex::new(Some(thread)),

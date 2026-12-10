@@ -1121,7 +1121,11 @@ pub(crate) mod tests {
             },
             tunnel: Tunnel::none(),
             ip: IpFacts {
-                interface: s.interface,
+                interface: s.interface.map(|id| crate::ip_facts::PacketInterface {
+                    section: 0,
+                    id,
+                    resolution: crate::capture_time::TsResolution::MICROS,
+                }),
                 ..IpFacts::default()
             },
             tcp: TcpHeader {

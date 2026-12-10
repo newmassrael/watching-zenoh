@@ -50,7 +50,7 @@ fn encoded_size(body: &crate::frame_encode::BodyEncoder<'_>) -> Option<usize> {
 /// it, with `f` not called.
 #[cfg(all(feature = "alloc", feature = "codec-push"))]
 pub fn multicast_tx_interest<R>(
-    interest: &wz_codecs::lent::Interest<'_>,
+    interest: &wz_codecs::interest::InterestParts<'_>,
     f: impl FnOnce(&crate::transport_tx::OutboundMessage<'_>) -> R,
 ) -> Option<R> {
     let body = crate::lent_control::InterestOf(interest);
@@ -447,7 +447,7 @@ pub fn multicast_tx_declaration_reply<R>(
 }
 
 /// `f` handed the final of the replies to `request_id`, written from its two numbers as a link's
-/// writer writes it ([`crate::lent_control::response_final`]), as a message lent for the call:
+/// writer writes it ([`crate::lent_control::ResponseFinalOf`]), as a message lent for the call:
 /// framed and counted as the owned final of the same numbers is, on the band `qos` names
 /// and the reliable channel. `None` when its writer refuses it, with `f` not called.
 #[cfg(all(
@@ -2248,7 +2248,7 @@ mod reply_tallies {
                 body,
                 encoding: None,
                 timestamp: None,
-                attachment,
+                attachment: attachment.map(crate::byte_run::RunRef::of),
                 source_info: None,
             },
         )
@@ -2262,7 +2262,10 @@ mod reply_tallies {
     fn a_reply_written_from_its_parts_is_counted_as_its_owned_response() {
         let mut compared = 0usize;
         for keyexpr in ["demo/a", "@/a"] {
-            for body in [PartsBody::Put(b"answer"), PartsBody::Del] {
+            for body in [
+                PartsBody::Put(crate::byte_run::RunRef::of(b"answer")),
+                PartsBody::Del,
+            ] {
                 for attachment in [None, Some(&b"att"[..])] {
                     let parts = parts(keyexpr, body, attachment);
                     let expected = owned(&parts);
@@ -2288,7 +2291,11 @@ mod reply_tallies {
         assert_eq!(
             read(
                 &multicast_tx_reply_parts(
-                    parts("@/a", PartsBody::Put(b"answer"), Some(&b"att"[..])),
+                    parts(
+                        "@/a",
+                        PartsBody::Put(crate::byte_run::RunRef::of(b"answer")),
+                        Some(&b"att"[..])
+                    ),
                     |m| m.count
                 )
                 .expect("written from its parts")

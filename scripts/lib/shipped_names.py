@@ -7,6 +7,7 @@ path of its build and no internal name (docs/design/capi-library-shipping.md sec
 
     shipped_names.py --check PATH... [--own NAME]... [--internal NAME]... [--names-file FILE]
     shipped_names.py --uninhabited PATH...
+    shipped_names.py --imports PATH...
     shipped_names.py --selftest
 
 A file a deployer receives (a C library, its import library, a header) is read as text the way
@@ -36,6 +37,13 @@ checked file by file.
   name as the export directory and the import library record it) are not a finding.
 * In an ELF, a symbol table (`.symtab`) or a debug section: a shipped library keeps its exports
   (`.dynsym`) alone, and its debug information is kept apart (owner, 2026-12-01).
+* In an ELF, a strong symbol it leaves undefined that no library it needs defined, by that
+  library's symbol version (`elf_facts.unbound_imports`): a program that links the library must
+  define it, and a linker refuses the program that does not (a Rust crate's link-time hook, such as
+  `critical-section`'s `_critical_section_1_0_acquire`, left by a graph that links no
+  implementation of it). Every build of a C library a program links is held to this rule alone,
+  a debug one too (`--imports`), against its row of `deploy/library_imports.json`: the symbols it
+  leaves to the program on purpose, and a library with no row is refused.
 * In a shipped text a program or a tool reads (a header, a configuration document; `text_findings`),
   besides the rules above: a directory of the source tree a citation names (`vendor/`, `docs/`,
   `deploy/`), and the name of a file the package ships under another name (wz's extension header
@@ -64,6 +72,7 @@ from __future__ import annotations
 
 import argparse
 import functools
+import json
 import os
 import pathlib
 import re
@@ -200,15 +209,16 @@ ABSENT_KIND = "a file the package ships under another name"
 #: The words of the core's own design, which no text the core writes for a package says: a
 #: program's author has the package and not the core's design documents. A rule's id names a row of
 #: those documents, "door" is their word for what the headers declare, a function, a path under
-#: docs/design/ is one of them, and a round (R2300) or an item of the debt register names a row of
-#: the core's own record. A name that spells the word inside it (the capability switch-doors)
+#: docs/design/ is one of them, and a round (R2300, R311y748, Round 2300) or an item of the debt
+#: register names a row of the core's own record. A name that spells the word inside it (the capability switch-doors)
 #: is a name and not the word.
 DESIGN_WORDS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\b[Rr]ules? [A-Z][0-9]+[a-z]?(?:(?:,| and|, and) [A-Z][0-9]+[a-z]?)*\b"),
      "the id of a rule of the core's design; say what the rule asks"),
     (re.compile(r"(?<![\w-])doors?(?![\w-])", re.I), "the core's word for a function; say function"),
     (re.compile(r"\bdocs/design/"), "a design document of the core, which no package ships"),
-    (re.compile(r"(?<![\w-])R[0-9]{3,5}[a-z]?(?![\w-])"), "a round of the core's record; say what it decided"),
+    (re.compile(r"(?<![\w-])(?:R[0-9]{3,5}(?:[a-z][0-9]*)?|[Rr]ound [0-9]{3,5}[a-z]?)(?![\w-])"),
+     "a round of the core's record; say what it decided"),
     (re.compile(r"\b[Oo]pen[- ]debt\b|\bdebt item\b"), "an item of the core's debt register"),
 )
 DESIGN_WORD_KIND = "a word of the core's design"
@@ -289,8 +299,51 @@ def run_findings(run: str, rule: Rule) -> list[tuple[str, str]]:
     return out
 
 
+#: The finding of a symbol a library leaves to the program that links it (`import_findings`).
+IMPORT_KIND = "a symbol no library it needs defines, which a program linking it must"
+
+
+#: The C libraries a program links and the symbols each leaves to it (`read_import_table`).
+IMPORT_TABLE = pathlib.Path(__file__).resolve().parents[2] / "deploy" / "library_imports.json"
+IMPORT_SCHEMA = "wz-library-imports/1"
+
+
+def import_findings(data: bytes, left: frozenset[str] = frozenset()) -> list[str]:
+    """Each strong symbol an ELF leaves undefined with no version of a library it needs
+    (`elf_facts.unbound_imports`), but those its library's row leaves to the program (`left`);
+    nothing for another format."""
+    if not data.startswith(b"\x7fELF"):
+        return []
+    try:
+        names = elf_facts.unbound_imports(data)
+    except elf_facts.ElfError as err:
+        return [f"an ELF that cannot be read: {err}"]
+    return [f"{IMPORT_KIND}: {name!r}" for name in names if name not in left]
+
+
+def read_import_table(text: str) -> dict[str, frozenset[str]]:
+    """Each library's file name and the symbols its row leaves to the program, from the text of
+    `deploy/library_imports.json`; `ValueError` for a table not in its form."""
+    table = json.loads(text)
+    if not isinstance(table, dict) or set(table) != {"about", "schema", "libraries"}:
+        raise ValueError("the table's keys are not about, schema and libraries")
+    if table["schema"] != IMPORT_SCHEMA:
+        raise ValueError(f"the table's schema is {table['schema']!r}, not {IMPORT_SCHEMA!r}")
+    rows = table["libraries"]
+    if not isinstance(rows, dict) or not rows:
+        raise ValueError("the table names no library")
+    out: dict[str, frozenset[str]] = {}
+    for name, row in rows.items():
+        left = row.get("left_to_the_program") if isinstance(row, dict) and set(row) == {"left_to_the_program"} else None
+        if not isinstance(left, list) or not all(isinstance(s, str) and s for s in left) or left != sorted(set(left)):
+            raise ValueError(f"{name}: its row is not one sorted list of names, left_to_the_program")
+        out[name] = frozenset(left)
+    return out
+
+
 def elf_findings(data: bytes) -> list[str]:
-    """A symbol table or a debug section of an ELF; nothing for another format."""
+    """A symbol table or a debug section of an ELF, and each symbol it leaves to the program that
+    links it (`import_findings`); nothing for another format."""
     if not data.startswith(b"\x7fELF"):
         return []
     try:
@@ -298,7 +351,7 @@ def elf_findings(data: bytes) -> list[str]:
     except elf_facts.ElfError as err:
         return [f"an ELF that cannot be read: {err}"]
     return [f"the section {s.name}, which a shipped library does not keep" for s in secs
-            if s.kind == SHT_SYMTAB or s.name.startswith((".debug", ".zdebug"))]
+            if s.kind == SHT_SYMTAB or s.name.startswith((".debug", ".zdebug"))] + import_findings(data)
 
 
 def findings(data: bytes, rule: Rule, what: str) -> list[str]:
@@ -662,7 +715,9 @@ def selftest() -> int:
     expect("a round of the core's record and an item of its debt register are design words; a short or a "
            "longer name is not",
            [w for _, w, _ in design_words("R2300 (open-debt item 631), a debt item; R12, AR2300, R2300-x, R2303b")]
-           == ["R2300", "R2303b", "debt item", "open-debt"])
+           == ["R2300", "R2303b", "debt item", "open-debt"]
+           and [w for _, w, _ in design_words("Round 2441 and R311y748; round 12, R311y-x, a Round 24")]
+           == ["R311y748", "Round 2441"])
     expect("a rule's id named bare is a design word, once where 'rule' names it too; C11, E2E and a "
            "longer id are not, and no id is read bare unless the caller gives it",
            [(n, w) for n, w, _ in design_words("the L2 forms\n(rule V3a), V3a.\nC11, E2E, L2b, L2-x",
@@ -776,6 +831,37 @@ def selftest() -> int:
     expect("an ELF with a symbol table and a debug section is two findings, one without them none",
            len(elf_found) == 2 and ".symtab" in elf_found[0] and ".debug_info" in elf_found[1]
            and elf_findings(stripped) == [] and elf_findings(b"MZ\x90\x00") == [])
+    leaves = elf_facts.build_test_elf(needed=["libc.so.6"], verneed=[("libc.so.6", ["GLIBC_2.2.5"])],
+                                      symbols=[("memcpy", False, True, "GLIBC_2.2.5", False),
+                                               ("_critical_section_1_0_release", False, False, None, False),
+                                               ("__gmon_start__", False, True, None, True)])
+    bound = elf_facts.build_test_elf(needed=["libc.so.6"], verneed=[("libc.so.6", ["GLIBC_2.2.5"])],
+                                     symbols=[("memcpy", False, True, "GLIBC_2.2.5", False),
+                                              ("__gmon_start__", False, True, None, True)])
+    expect("a strong undefined symbol no needed library's version names is a finding, and a "
+           "versioned or weak one is not",
+           import_findings(leaves) == [IMPORT_KIND + ": '_critical_section_1_0_release'"]
+           and import_findings(bound) == [] and import_findings(b"MZ\x90\x00") == []
+           and any(IMPORT_KIND in finding for finding in elf_findings(leaves)))
+    expect("a symbol its library's row leaves to the program is no finding",
+           import_findings(leaves, frozenset({"_critical_section_1_0_release"})) == [])
+    good = {"about": "a", "schema": IMPORT_SCHEMA, "libraries": {"liba.so": {"left_to_the_program": ["hook"]}}}
+    expect("the table is read into each library's names", read_import_table(json.dumps(good))
+           == {"liba.so": frozenset({"hook"})})
+    for what, broken in [
+        ("another schema", {**good, "schema": "x/1"}),
+        ("a key of its own", {**good, "extra": 1}),
+        ("no library", {**good, "libraries": {}}),
+        ("an unsorted row", {**good, "libraries": {"liba.so": {"left_to_the_program": ["b", "a"]}}}),
+        ("a row with another key", {**good, "libraries": {"liba.so": {"left_to_the_program": [], "x": 1}}}),
+    ]:
+        try:
+            read_import_table(json.dumps(broken))
+            refused = False
+        except ValueError:
+            refused = True
+        expect(f"a table with {what} is refused", refused)
+    expect("this tree's table reads", bool(read_import_table(IMPORT_TABLE.read_text(encoding="utf-8"))))
     with tempfile.TemporaryDirectory() as tmp:
         root = pathlib.Path(tmp)
         (root / "own").mkdir()
@@ -906,6 +992,7 @@ def main(argv: list[str]) -> int:
     mode = ap.add_mutually_exclusive_group(required=True)
     mode.add_argument("--check", nargs="+", metavar="PATH")
     mode.add_argument("--uninhabited", nargs="+", metavar="PATH")
+    mode.add_argument("--imports", nargs="+", metavar="PATH")
     mode.add_argument("--selftest", action="store_true")
     ap.add_argument("--own", action="append", default=[], metavar="NAME")
     ap.add_argument("--internal", action="append", default=[], metavar="NAME")
@@ -922,6 +1009,25 @@ def main(argv: list[str]) -> int:
                 return 2
             for finding in uninhabited_path_findings(path):
                 print(f"  shipped-names FAIL: {finding}", file=sys.stderr)
+                rc = 1
+        return rc
+    if args.imports:
+        try:
+            table = read_import_table(IMPORT_TABLE.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as err:
+            print(f"shipped-names: {IMPORT_TABLE.name}: {err}", file=sys.stderr)
+            return 2
+        rc = 0
+        for name in args.imports:
+            path = pathlib.Path(name)
+            if not path.is_file():
+                print(f"shipped-names: {path} is not a file", file=sys.stderr)
+                return 2
+            if path.name not in table:
+                print(f"shipped-names: {path.name} has no row in deploy/{IMPORT_TABLE.name}", file=sys.stderr)
+                return 2
+            for finding in import_findings(path.read_bytes(), table[path.name]):
+                print(f"  shipped-names FAIL: {path}: {finding}", file=sys.stderr)
                 rc = 1
         return rc
     try:
@@ -943,4 +1049,7 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
+    import tool_memory
+
+    tool_memory.hold(__file__)
     sys.exit(main(sys.argv[1:]))

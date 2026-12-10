@@ -7,4 +7,4 @@
 
 /// The revision `wz_capi_c_abi_version` reports and `wz_capi_c.h` states as
 /// `WZ_CAPI_C_ABI_REVISION`; what each revision changed is its row of the register.
-pub const WZ_CAPI_C_ABI_REVISION: i32 = 28;
+pub const WZ_CAPI_C_ABI_REVISION: i32 = 29;

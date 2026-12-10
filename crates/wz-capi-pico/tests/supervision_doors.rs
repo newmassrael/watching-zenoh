@@ -5,18 +5,18 @@
 //! instrument of the observation plane).
 //!
 //! One test, in a process of its own, because the supervisor is the process's: the arms run in
-//! order against it. They use real time (a deadline of 100 ms and a sleep past it), with no
-//! assertion that depends on how long a thread was kept waiting beyond that: an arm is about what
-//! happened, never about how soon.
+//! order against it. They run in a simulation of the model checker (`wz_host_sync::model`), whose
+//! clock is the one the supervisor reads and moves only where the test sleeps: a deadline of
+//! 100 ms is missed by a sleep of 250 ms and by nothing else, however long the host keeps the
+//! test's thread between two doors.
 //!
 //! The build keeps the default policy, `latch`; the `rearm` policy is the unit test of
 //! `wz-session-core`, which names both values.
 
-#![cfg(feature = "supervision")]
+#![cfg(all(feature = "supervision", feature = "model"))]
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicU32, AtomicU8, Ordering};
-use std::time::Duration;
 
 use wz_capi_pico::closures::{
     zext_closure_supervision, zext_closure_supervision_move, zext_owned_closure_supervision_t,
@@ -85,6 +85,11 @@ fn closure(seen: &'static Seen) -> zext_owned_closure_supervision_t {
 
 #[test]
 fn a_checkpoint_fed_in_time_stays_healthy_and_one_that_is_not_runs_the_hook_once() {
+    wz_host_sync::model::simulate(arms);
+}
+
+/// The arms, in order, on the simulation's clock.
+fn arms() {
     let seen: &'static Seen = Box::leak(Box::default());
     let mut owned = closure(seen);
     // SAFETY: a closure built above, moved once.
@@ -109,7 +114,7 @@ fn a_checkpoint_fed_in_time_stays_healthy_and_one_that_is_not_runs_the_hook_once
 
     // ARM 3: not fed past the deadline, it expires, the hook runs once, and the node is no longer
     // healthy.
-    std::thread::sleep(Duration::from_millis(250));
+    wz_host_sync::sleep_ms(250);
     assert_eq!(zext_supervision_check(), Z_OK);
     assert_eq!(seen.calls.load(Ordering::SeqCst), 1);
     assert_eq!(seen.checkpoint.load(Ordering::SeqCst), 0);
@@ -188,7 +193,7 @@ fn a_checkpoint_fed_in_time_stays_healthy_and_one_that_is_not_runs_the_hook_once
     }
     assert_eq!(seen.drops.load(Ordering::SeqCst), 1);
     assert_eq!(zext_supervision_start(0, 100), Z_OK);
-    std::thread::sleep(Duration::from_millis(250));
+    wz_host_sync::sleep_ms(250);
     assert_eq!(zext_supervision_check(), Z_OK);
     assert_eq!(zext_supervision_get_state(0), ZEXT_SUPERVISION_EXPIRED);
     assert!(!zext_supervision_get_healthy());

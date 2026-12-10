@@ -388,7 +388,7 @@ pub trait SessionDatagramLink: LinkReadiness {
 
 /// Where a read a socket posted into its link's buffer stands, for a socket whose reads complete
 /// into the buffer they are given after the call that posts them (a Windows socket on a completion
-/// port, docs/win-budget/win-io-structure.md section 4): the link keeps its buffer where it is
+/// port, docs/size/win-budget/win-io-structure.md section 4): the link keeps its buffer where it is
 /// while one is posted, and steps the link before any wait once one has completed. A socket whose
 /// reads complete in the call answers [`PostedRead::None`] always.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -475,10 +475,9 @@ impl SessionWake for StackWake {
 /// ends on its input, on its room, or on either. A link that owes its stack the rest of a frame
 /// ([`SessionDatagramLink::owes_write`]) is waited on for both, so the rest is written as soon as
 /// the stack takes it; one that owes nothing for its input alone, so a link with room does not
-/// wake its owner; one whose read stopped until it has room for what its reader owes is waited on
-/// for its room alone, as the input its read leaves where it lies would end every wait at once; one
-/// whose close drains it for its room alone ([`SessionDatagramLink::close_turn`]), so input its
-/// peer still sends, which nothing reads any more, does not wake its closer.
+/// wake its owner; one whose close drains it for its room alone
+/// ([`SessionDatagramLink::close_turn`]), so input its peer still sends, which nothing reads any
+/// more, does not wake its closer.
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LinkWait {
@@ -554,7 +553,7 @@ pub trait LinkWaits: Send + Sync {
     /// Register `on`, the input wait of a link just placed in its session, for as long as the link
     /// lives: what a stack whose waits are made by registration and not gathered each pass needs
     /// once a link (a Windows socket on the session's completion port, the key of its packets
-    /// `on` itself; docs/win-budget/win-io-structure.md section 4.1). Called by the session's one
+    /// `on` itself; docs/size/win-budget/win-io-structure.md section 4.1). Called by the session's one
     /// reader, as the link is placed. Nothing undoes it: the registration ends with the link's
     /// handle, and a packet that names a handle closed meanwhile is a hint the step looks at
     /// again, as every wait's answer is ([`WaitOn`]). What the stack wrote into a link's buffer
@@ -1039,6 +1038,10 @@ impl LinkProto {
 /// stack is asked for any link by one type and answers for the kinds it carries; a kind it does not
 /// carry is [`LinkOpenError::Unsupported`]. The text of a locator is read in one place
 /// (`crate::locator_text`) and written in one ([`Locator::text`]).
+// A path's text is held in place up to MAX_LOCATOR_LEN, with a heap or without one, so the
+// variants that name a path are as large as the bound; a value of this type is a step's, on the
+// stack, never a table's row, and boxing the large ones would take the heap a fixed build has not.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Locator {
     /// A link over IP: `udp/`, `tcp/` or `tls/` to an address and a port.
@@ -1153,19 +1156,46 @@ pub struct SerialLocator {
     pub options: SerialOptions,
 }
 
-/// The line a serial link runs over.
+/// The line a serial link runs over: a device a host opens by its path, or a UART an MCU names
+/// by its transmit and receive pins. The path has one slot, empty for a pin pair, and the line is
+/// read as the grammar names it ([`Self::address`]): a variant holding the path beside one
+/// holding two pins would make the pins as large as the path and set the kinds' sizes apart.
 #[cfg(feature = "serial")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SerialLine {
-    /// A device a host opens by its path.
-    Device(SerialPath),
-    /// A UART an MCU names by its transmit and receive pins.
-    Pins {
-        /// The transmit pin.
-        tx: u32,
-        /// The receive pin.
-        rx: u32,
-    },
+pub struct SerialLine {
+    /// The device's path; empty for a pin pair.
+    device: SerialPath,
+    /// The transmit and receive pins of a pin pair; zero for a device.
+    pins: (u32, u32),
+}
+
+#[cfg(feature = "serial")]
+impl SerialLine {
+    /// The device at `path`.
+    pub const fn device(path: SerialPath) -> Self {
+        Self {
+            device: path,
+            pins: (0, 0),
+        }
+    }
+
+    /// The UART on the transmit pin `tx` and the receive pin `rx`.
+    pub const fn pins(tx: u32, rx: u32) -> Self {
+        Self {
+            device: SerialPath::EMPTY,
+            pins: (tx, rx),
+        }
+    }
+
+    /// The line as the grammar names it: the device's path, or the pin pair.
+    pub fn address(&self) -> SerialAddress<'_> {
+        if self.device.is_empty() {
+            let (tx, rx) = self.pins;
+            SerialAddress::Pins { tx, rx }
+        } else {
+            SerialAddress::Device(self.device.as_str())
+        }
+    }
 }
 
 /// A path held inline so a [`Locator`] stays `Copy`: at most `N` bytes, the most a locator of
@@ -1225,6 +1255,17 @@ pub const UNIXSOCK_PATH_LEN: usize = wz_session_core::locator_directory::LOCATOR
 
 #[cfg(any(feature = "serial", feature = "unixpipe", feature = "unixsock-stream"))]
 impl<const N: usize> LinkPath<N> {
+    /// No path: what a value that names none holds in its place (a serial line of pins).
+    pub const EMPTY: Self = Self {
+        bytes: [0; N],
+        len: 0,
+    };
+
+    /// Whether the path is empty, which [`Self::new`] never makes.
+    pub const fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
     /// The path `path`, or `None` when it is empty or longer than `N` bytes.
     pub fn new(path: &str) -> Option<Self> {
         let mut bytes = [0u8; N];
@@ -1436,10 +1477,7 @@ pub fn quic_ends_fit(datagrams: bool, local: SocketAddr, peer: SocketAddr) -> bo
 impl SerialLocator {
     /// The line as the grammar writes it.
     pub fn address(&self) -> SerialAddress<'_> {
-        match &self.line {
-            SerialLine::Device(path) => SerialAddress::Device(path.as_str()),
-            SerialLine::Pins { tx, rx } => SerialAddress::Pins { tx: *tx, rx: *rx },
-        }
+        self.line.address()
     }
 
     /// Write zenoh's text of the locator into `out`: the scheme, the line and the config the
@@ -1999,6 +2037,12 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
     /// refused before any link is begun (`wz_session_core::transport_refusal::DialRefused::NoResolver`).
     const RESOLVES: bool = false;
 
+    /// Whether the stack opens a link over a stream: a `tcp/` or `tls/` link, or a stream of a
+    /// stack composed beside it. `false` for a stack of datagram sockets alone, whose links never
+    /// frame past their link's MTU, so a session's plan holds each link's transmit slot at that MTU
+    /// and not at the whole batch. `true`, the default, for a stack that may open one.
+    const STREAMS: bool = true;
+
     /// The addresses the host `name` stands for on the stack's network, each at its port, written
     /// to the front of `found` in the order its resolver answers them: how many, `0` for none
     /// (`crate::udp_link::DatagramSocket::resolve`). Blocks for as long as the resolver takes,
@@ -2370,7 +2414,7 @@ pub trait LinkListener<
     /// for that work as it ends for their input. The provided form keeps nothing: a port whose
     /// work every wait on its input finds, or whose links tell of it, as a `udp/` port's do: a
     /// link that read a new source off the socket they share waits as a link waits for a buffer
-    /// ([`SessionDatagramLink::waits_for_buffer`]), and the port names no wait and is asked at
+    /// (`SessionDatagramLink::waits_for_buffer`), and the port names no wait and is asked at
     /// every step while the source waits for it ([`Self::asked_when_ready`]).
     fn wake_on_progress(&self, waker: &core::task::Waker) {
         let _ = waker;
@@ -6167,6 +6211,33 @@ mod slot_step_tests {
         assert!(
             asked_after.is_some_and(|opened| opened >= 1),
             "the link was first asked after {asked_after:?} opens, not after the role's"
+        );
+    }
+}
+
+#[cfg(all(test, feature = "serial"))]
+mod serial_line_tests {
+    use super::{SerialLine, SerialPath};
+    use core::mem::size_of;
+    use wz_session_core::locator_grammar::SerialAddress;
+
+    /// A device line reads back its path and a pin line its pins, the one path slot empty for
+    /// pins; the line is its path's slot and a pin pair, no larger. Red when a pin line reads as
+    /// a device, a device as pins, or the line holds its kinds apart again.
+    #[test]
+    fn a_serial_line_holds_one_path_slot_and_reads_back_its_kind() {
+        let path = SerialPath::new("/dev/ttyACM0").expect("a short path");
+        let device = SerialLine::device(path);
+        assert_eq!(device.address(), SerialAddress::Device("/dev/ttyACM0"));
+        let pins = SerialLine::pins(3, 4);
+        assert_eq!(pins.address(), SerialAddress::Pins { tx: 3, rx: 4 });
+        assert_ne!(device, pins);
+        assert!(SerialPath::EMPTY.is_empty() && !path.is_empty());
+        assert_eq!(
+            size_of::<SerialLine>(),
+            (size_of::<SerialPath>() + 2 * size_of::<u32>())
+                .div_ceil(core::mem::align_of::<SerialLine>())
+                * core::mem::align_of::<SerialLine>()
         );
     }
 }

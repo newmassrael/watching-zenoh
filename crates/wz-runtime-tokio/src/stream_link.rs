@@ -276,8 +276,12 @@ pub(crate) fn peer_chain_deadline(
 /// * THE FIRST COMMON NAME — `iter_common_name().next()`, where a subject may
 ///   carry several. Upstream takes the first and so does this.
 /// * ABSENT IS ABSENT — no chain, an unparsable leaf, a subject with no common
-///   name, or a common name that is not UTF-8 all answer `None`, which is the
-///   single answer upstream's `auth_value: Option<String>` can carry.
+///   name, or a common name that is not UTF-8 all answer `Ok(None)`, which is
+///   the single answer upstream's `auth_value: Option<String>` can carry.
+///
+/// A name longer than a link keeps (`caps::LINK_COMMON_NAME_BYTES`) is refused
+/// (`DialedLink::holding_its_peer_name` refuses the link for it), which
+/// upstream, holding the name on the heap, does not do.
 ///
 /// ⚠ The `#[cfg]` is its CALLER's, matching the sibling above: `tokio_rustls`
 /// and `x509_parser` are `transport-link-tls` dependencies, so an ungated copy
@@ -288,21 +292,42 @@ pub(crate) fn peer_chain_deadline(
 #[cfg(feature = "transport-link-tls")]
 pub(crate) fn peer_chain_common_name(
     chain: Option<&[tokio_rustls::rustls::pki_types::CertificateDer<'_>]>,
-) -> Option<String> {
+) -> Result<
+    Option<wz_session_core::credential_identity::CommonName>,
+    wz_session_core::credential_identity::CommonNameRefused,
+> {
+    leaf_common_name(chain.and_then(<[_]>::first).map(AsRef::as_ref))
+}
+
+/// The first common name of a leaf certificate's subject, read as upstream reads
+/// it, held whole: `Ok(None)` for no leaf, an unparsable one, no common name, or
+/// one that is not UTF-8, and refused when longer than a link keeps. Shared by
+/// the TLS and QUIC links.
+#[cfg(any(feature = "transport-link-tls", feature = "transport-link-quic"))]
+pub(crate) fn leaf_common_name(
+    leaf: Option<&[u8]>,
+) -> Result<
+    Option<wz_session_core::credential_identity::CommonName>,
+    wz_session_core::credential_identity::CommonNameRefused,
+> {
     use x509_parser::prelude::{FromDer, X509Certificate};
 
-    let leaf = chain?.first()?;
-    let (_, parsed) = X509Certificate::from_der(leaf.as_ref()).ok()?;
+    let Some((_, parsed)) = leaf.and_then(|leaf| X509Certificate::from_der(leaf).ok()) else {
+        return Ok(None);
+    };
     // The FIELD, as upstream reads it (`cert.subject`), not the `subject()`
     // accessor: the accessor hands back a value whose borrow dies with the
     // statement, so an iterator over it cannot outlive the expression. Measured
     // — the first draft used the accessor and the borrow checker refused it.
-    let common_name = parsed
+    let Some(common_name) = parsed
         .subject
         .iter_common_name()
         .next()
-        .and_then(|cn| cn.as_str().ok())?;
-    Some(common_name.to_string())
+        .and_then(|cn| cn.as_str().ok())
+    else {
+        return Ok(None);
+    };
+    wz_session_core::credential_identity::held_common_name(common_name).map(Some)
 }
 
 /// The zid the public key of the peer's LEAF certificate names, or `None`
@@ -1431,8 +1456,35 @@ mod tests {
             der_with_common_name("issuer.example"),
         ];
         assert_eq!(
-            peer_chain_common_name(Some(&chain)),
-            Some(String::from("leaf.example")),
+            peer_chain_common_name(Some(&chain))
+                .ok()
+                .flatten()
+                .as_deref(),
+            Some("leaf.example"),
+        );
+    }
+
+    /// A leaf whose common name is longer than a link keeps is refused, so the
+    /// link it would name is refused (`DialedLink::holding_its_peer_name`); one
+    /// of that length is held whole (CONTROL). Turned red by a reading that
+    /// drops or cuts the long name rather than refusing it, or a bound read one
+    /// byte off.
+    #[cfg(feature = "transport-link-tls")]
+    #[test]
+    fn peer_chain_common_name_refuses_a_name_past_the_bound() {
+        use wz_session_core::credential_identity::CommonNameRefused;
+        let bound = wz_session_core::caps::LINK_COMMON_NAME_BYTES;
+        let at_bound = "n".repeat(bound);
+        assert_eq!(
+            peer_chain_common_name(Some(&[der_with_common_name(&at_bound)]))
+                .ok()
+                .flatten()
+                .as_deref(),
+            Some(at_bound.as_str()),
+        );
+        assert_eq!(
+            peer_chain_common_name(Some(&[der_with_common_name(&"n".repeat(bound + 1))])),
+            Err(CommonNameRefused::TooLong { len: bound + 1 }),
         );
     }
 
@@ -1442,8 +1494,12 @@ mod tests {
     #[cfg(feature = "transport-link-tls")]
     #[test]
     fn peer_chain_common_name_answers_none_without_a_certificate() {
-        assert_eq!(peer_chain_common_name(None), None, "no chain");
-        assert_eq!(peer_chain_common_name(Some(&[])), None, "an empty chain");
+        assert_eq!(peer_chain_common_name(None), Ok(None), "no chain");
+        assert_eq!(
+            peer_chain_common_name(Some(&[])),
+            Ok(None),
+            "an empty chain"
+        );
     }
 
     /// A self-signed certificate and its key's `SubjectPublicKeyInfo` as

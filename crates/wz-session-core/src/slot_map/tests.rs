@@ -493,6 +493,62 @@ fn a_pinned_row_removed_leaves_every_lookup_and_comes_back_at_its_last_unpin() {
     assert_eq!(map.get(h), None);
 }
 
+/// A kept slot hands its row back as any removal does, and no row takes it while it is kept: its
+/// handle names no row, the table counts it, and a table it fills refuses the next row, until it
+/// is let go of, which frees it at a generation the old handle does not name. A row pinned as it
+/// goes is handed back by its last unpin, its slot kept. The CONTROL is the row's removal handing
+/// it back. Turned red by a kept slot put on the free list (the next insert takes it), by a
+/// let-go that leaves it off the list, or by a pinned row's slot freed at its last unpin.
+#[test]
+fn a_kept_slot_is_taken_by_no_row_until_it_is_let_go_of() {
+    let mut map = Map::<2>::new();
+    map.limit_to(1);
+    let h = map.insert(7).unwrap();
+    assert!(map.raw().keep(h.erase()));
+    assert_eq!(map.remove(h), Some(Removal::Taken(7)), "CONTROL");
+    assert_eq!(map.get(h), None);
+    assert!(!map.holds_slot(h), "no row is in it");
+    assert_eq!(map.len(), 1, "the table counts it");
+    assert!(map.insert(8).is_err(), "the table is full to the next row");
+    assert!(
+        !map.raw().keep(h.erase()),
+        "a slot with no row is kept already"
+    );
+    assert!(map.raw().let_go_kept(h.erase()));
+    assert!(!map.raw().let_go_kept(h.erase()), "let go of once");
+    assert_eq!(map.len(), 0);
+    let next = map.insert(8).unwrap();
+    assert_eq!(next.place(), h.place());
+    assert_ne!(next, h, "a new generation");
+
+    let pinned = map.pin(next).unwrap();
+    assert!(
+        map.raw().keep(next.erase()),
+        "a pinned row's slot is kept too"
+    );
+    assert_eq!(map.remove(next), Some(Removal::AfterCalls));
+    assert_eq!(map.unpin(pinned), Some(8), "its last unpin hands it back");
+    assert!(map.insert(9).is_err(), "its slot is kept");
+    assert!(map.raw().let_go_kept(next.erase()));
+    assert!(map.insert(9).is_ok());
+}
+
+/// A slot let go of while its row stands is freed by the row's removal as any slot is. The CONTROL
+/// is the keep taken. Turned red by a let-go of a live row's slot that frees it under the row, or
+/// that leaves it kept.
+#[test]
+fn a_slot_let_go_of_while_its_row_stands_is_freed_by_its_removal() {
+    let mut map = Map::<2>::new();
+    map.limit_to(1);
+    let h = map.insert(7).unwrap();
+    assert!(map.raw().keep(h.erase()), "CONTROL");
+    assert!(map.raw().let_go_kept(h.erase()));
+    assert_eq!(map.get(h), Some(&7), "the row stands");
+    assert_eq!(map.remove(h), Some(Removal::Taken(7)));
+    assert_eq!(map.len(), 0);
+    assert!(map.insert(8).is_ok(), "the slot was freed");
+}
+
 #[test]
 fn an_unpin_of_a_live_row_hands_nothing_back() {
     let mut map = Map::<2>::new();
@@ -1302,6 +1358,38 @@ fn the_slots_rank_a_row_by_its_handles_bits_as_the_table_does() {
     assert_eq!(Slots::NONE.nth_live(0), None);
 }
 
+/// A slot names its row at the same place whatever rows before it come and go, where a rank moves
+/// with them: a freed slot and a row removed while pinned hold no live row. Turned red by a place
+/// read as a rank, which a row gone before it moves.
+#[test]
+fn a_slot_holds_its_row_at_one_place_while_rows_before_it_go() {
+    let mut map = Map::<4>::new();
+    let first = map.insert(1).unwrap();
+    let second = map.insert(2).unwrap();
+    let third = map.insert(3).unwrap();
+    let place = third.place();
+    assert!(map.slots().places() > place);
+    assert_eq!(map.slots().live_at(place), Some(third.to_bits()));
+    assert!(matches!(map.remove(first), Some(Removal::Taken(1))));
+    assert_eq!(map.slots().live_at(place), Some(third.to_bits()));
+    assert_eq!(map.slots().live_at(first.place()), None, "a freed slot");
+    assert_eq!(
+        map.slots().nth_live(1),
+        Some(third.to_bits()),
+        "its rank moved down by one"
+    );
+    let _pinned = map.pin(second).unwrap();
+    assert!(matches!(map.remove(second), Some(Removal::AfterCalls)));
+    assert_eq!(map.slots().live_at(second.place()), None, "a retired row");
+    assert_eq!(
+        map.slots().live_at(map.slots().places()),
+        None,
+        "past the last"
+    );
+    assert_eq!(Slots::NONE.places(), 0);
+    assert_eq!(Slots::NONE.live_at(0), None);
+}
+
 /// A row found once by its entry is read, changed and removed through it, and its handle names
 /// nothing after: the one look the entry made still tells a handle kept past its row.
 #[test]
@@ -1434,7 +1522,7 @@ type ContractMap<P> = SlotMap<Test, u32, CONTRACT_ROWS, P>;
 
 /// Hold `map`, made empty to hold `CONTRACT_ROWS` rows, to what a table answers whatever its
 /// storage policy, the shape a policy gives its rows being the only thing a policy changes
-/// (`docs/c-abi-migration/heap-native.md`, section 2.3): its count bounds it and a refusal hands
+/// (`docs/size/steps/heap-native.md`, section 2.3): its count bounds it and a refusal hands
 /// the value back and takes nothing; a row stays where it was put while it stands; a handle names
 /// nothing once its row left, before and after its slot is taken again; a row removed while pinned
 /// leaves every lookup at once and holds its slot until its last unpin hands it back; a limit

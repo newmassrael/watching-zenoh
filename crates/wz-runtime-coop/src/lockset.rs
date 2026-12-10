@@ -142,7 +142,7 @@ impl Lockset {
             .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
             .is_err()
         {
-            core::hint::spin_loop();
+            wz_host_sync::spin_loop();
         }
         // SAFETY: `busy` is this thread's until the store below.
         let state = unsafe { &mut *self.state.get() };
@@ -213,6 +213,9 @@ impl<'a> Serial<'a> {
             .compare_exchange_weak(0, me, Ordering::Acquire, Ordering::Relaxed)
             .is_err()
         {
+            #[cfg(any(unix, windows))]
+            wz_host_sync::yield_now();
+            #[cfg(not(any(unix, windows)))]
             std::thread::yield_now();
         }
         Self(Some(serial))

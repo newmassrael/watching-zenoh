@@ -15,15 +15,23 @@
 //! rustls runs through its unbuffered API, which reads ciphertext from and writes it into slices
 //! the caller holds and never touches a socket, so each call into a session is a computation over
 //! memory that cannot wait, as the stream asks of a channel. The crate links no `std`.
+//!
+//! The channel is the `channel` feature, on by default, and it is what links the cooperative
+//! runtime. Without it the crate is the material alone ([`Identity`], [`Roots`],
+//! [`RustlsTrust`], [`chain_expiry`]): a library that reads an identity as the TLS link reads it,
+//! and runs no channel, links no runtime, and so none of the runtime's critical sections.
 #![cfg_attr(not(test), no_std)]
 
 extern crate alloc;
 
+#[cfg(feature = "channel")]
 mod channel;
 mod expiry;
 mod trust;
+#[cfg(feature = "channel")]
 mod verify;
 
+#[cfg(feature = "channel")]
 pub use channel::{QuicTls, RustlsChannel, RustlsPolicy};
 pub use expiry::chain_expiry;
 /// The error of the PEM reader a [`MaterialCause::Pem`] holds.
@@ -32,7 +40,9 @@ pub use rustls::pki_types::pem::Error as PemError;
 pub use trust::WALL_CLOCK;
 pub use trust::{Clock, Identity, MaterialCause, MaterialError, MaterialPart, Roots, RustlsTrust};
 
+#[cfg(feature = "channel")]
 use wz_runtime_coop::tls_stream::ChannelError;
+#[cfg(feature = "channel")]
 use wz_session_core::transport_refusal::LinkOpenError;
 
 /// Why a channel call, or the making of a policy, failed.
@@ -65,6 +75,7 @@ pub enum RustlsError {
     State,
 }
 
+#[cfg(feature = "channel")]
 impl ChannelError for RustlsError {
     const TRANSPORT: Self = RustlsError::Transport;
     const OUT_OF_MEMORY: Self = RustlsError::OutOfMemory;

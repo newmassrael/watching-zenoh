@@ -11,7 +11,7 @@
 //! and the source INJECTION point
 //! (`wz_storage::storage_state::StorageState::apply_sample`
 //! takes the stamp as a `FnOnce`); only the concrete source IMPLEMENTATION
-//! lives here, std-side, where its physical clock (`std::time::SystemTime`)
+//! lives here, host-side, where its physical clock (the host's wall clock)
 //! and its consumers (the storage service of the tokio runtime, the advanced
 //! publisher) live. (`wz-runtime-core`'s
 //! `TimeSource` trait is the no_std MONOTONIC clock for timeouts/scheduling and
@@ -106,7 +106,7 @@ pub fn wall_clock_ntp64() -> u64 {
 }
 
 /// R2914 — this profile's [`EpochSource`](wz_session_core::epoch::EpochSource):
-/// `std::time::SystemTime` since `UNIX_EPOCH`. The AP's wall clock goes through
+/// the host's wall clock since `UNIX_EPOCH`. The AP's wall clock goes through
 /// the same port the MCU profiles implement (`FreertosEpoch`), so "what time is
 /// it" has one shape on every profile. A system clock set before 1970 is
 /// [`EpochUnavailable`](wz_session_core::epoch::EpochUnavailable).
@@ -122,20 +122,11 @@ impl wz_session_core::epoch::EpochSource for SystemEpoch {
     }
 }
 
-/// The system's wall clock since the Unix epoch, `None` before it: `std`'s `SystemTime`, or in a
-/// library without `std` the host's own clock (`host-sync`, `wz-host-sync`).
+/// The system's wall clock since the Unix epoch, `None` before it: the host's own clock
+/// (`wz-host-sync`) in every build that has one, with `std` or without. Not `std`'s
+/// `SystemTime`, whose read panics when its system call fails, where this one answers `None`.
 fn system_since_epoch() -> Option<(u64, u32)> {
-    #[cfg(feature = "std")]
-    {
-        let since = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .ok()?;
-        Some((since.as_secs(), since.subsec_nanos()))
-    }
-    #[cfg(not(feature = "std"))]
-    {
-        wz_host_sync::wall_clock()
-    }
+    wz_host_sync::wall_clock()
 }
 
 /// The same wall clock as [`wall_clock_ntp64`], in plain milliseconds since
@@ -149,7 +140,7 @@ fn system_since_epoch() -> Option<(u64, u32)> {
 /// times, so aligning against one would de-align the fleet.
 ///
 /// Kept here, beside its NTP64 sibling, rather than derived from it: both are
-/// the same `SystemTime::now()` recipe in different units, and going through
+/// the same wall-clock reading in different units, and going through
 /// NTP64 would route an exact millisecond count through a fraction conversion
 /// that only exists to match uhlc.
 pub fn wall_clock_unix_ms() -> u64 {

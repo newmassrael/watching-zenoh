@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
-"""R4974 (no register item) -- the tokio engine's exit, held as a ratchet over the workspace's manifests: what still depends on
+"""R<landing> (no register item) -- the tokio engine's exit, held as a ratchet over the workspace's manifests: what still depends on
 the tokio engine may only fall, and a row that reached nothing stays there.
 
 ## The target
@@ -1140,4 +1140,7 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
+    import tool_memory
+
+    tool_memory.hold(__file__)
     sys.exit(main(sys.argv[1:]))

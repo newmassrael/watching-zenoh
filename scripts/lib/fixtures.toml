@@ -28,12 +28,16 @@
 #   it makes. A variable is one or the other.
 # products: tree paths (relative to the artifact root) a consumer reads; each is linked to the
 #   entry's copy. A recipe that does not make one of them has failed.
+# fetches: true when the recipe reaches past the machine (curl, wget, git clone or fetch): it cannot
+#   run inside a network fixture, whose stack reaches nothing past itself, so a test there finds it
+#   made or fails saying where to make it. Held to the text of its script inputs (`fixtures.py --check`).
 
 schema = "wz-fixtures/1"
 
 [[fixture]]
 name = "zenoh-pico"
 recipe = ["bash", "scripts/build-zenoh-pico-cli.sh"]
+fetches = true
 inputs = [
     "scripts/build-zenoh-pico-cli.sh",
     "scripts/install-mbedtls.sh",
@@ -65,6 +69,7 @@ products = [
 [[fixture]]
 name = "zenoh-c"
 recipe = ["bash", "scripts/install-zenoh-c.sh"]
+fetches = true
 inputs = ["scripts/install-zenoh-c.sh", "scripts/zenoh-c-oracle.pin", "scripts/lib/artifact-root.sh"]
 env = ["ZENOH_C_VERSION", "WZ_ZENOH_C_SHA256", "WZ_ZENOH_C_SOURCE_SHA256"]
 passes = ["WZ_ZENOH_C_ARCHIVE", "WZ_ZENOH_C_SOURCE", "https_proxy", "HTTPS_PROXY", "http_proxy",
@@ -99,6 +104,7 @@ products = ["target/zenoh-c-unstable"]
 name = "zenohd"
 store = "oracle"
 recipe = ["bash", "scripts/build-zenohd.sh"]
+fetches = true
 inputs = [
     "scripts/build-zenohd.sh",
     "scripts/lib/artifact-root.sh",
@@ -115,6 +121,7 @@ products = ["target/zenohd/zenohd"]
 name = "zenohd-unixpipe"
 store = "oracle"
 recipe = ["env", "ZENOHD_UNIXPIPE=1", "bash", "scripts/build-zenohd.sh"]
+fetches = true
 inputs = [
     "scripts/build-zenohd.sh",
     "scripts/lib/artifact-root.sh",
@@ -130,6 +137,7 @@ products = ["target/zenohd-unixpipe/zenohd"]
 name = "zenohd-vsock"
 store = "oracle"
 recipe = ["env", "ZENOHD_VSOCK=1", "bash", "scripts/build-zenohd.sh"]
+fetches = true
 inputs = [
     "scripts/build-zenohd.sh",
     "scripts/lib/artifact-root.sh",
@@ -145,6 +153,7 @@ products = ["target/zenohd-vsock/zenohd"]
 name = "zenohd-shm"
 store = "oracle"
 recipe = ["env", "ZENOHD_SHM=1", "bash", "scripts/build-zenohd.sh"]
+fetches = true
 inputs = [
     "scripts/build-zenohd.sh",
     "scripts/lib/artifact-root.sh",
@@ -160,6 +169,7 @@ products = ["target/zenohd-shm/zenohd"]
 name = "zenohd-stats"
 store = "oracle"
 recipe = ["env", "ZENOHD_STATS=1", "bash", "scripts/build-zenohd.sh"]
+fetches = true
 inputs = [
     "scripts/build-zenohd.sh",
     "scripts/lib/artifact-root.sh",
@@ -171,72 +181,73 @@ inputs = [
 ]
 products = ["target/zenohd-stats/zenohd"]
 
-# The workspace binaries a test spawns, with their default features, each in a target directory of
-# its own (crates/target/fixtures/<package>): a lane that builds one at another feature set builds it
-# where it always did, and a test reads that build when it is there and this one when it is not.
+# The workspace binaries a test spawns, each form in a target directory of its own: the default
+# features in crates/target/fixtures/<package>, a set of features a test asks for
+# (`WZ_FIXTURE_FEATURES`, `wz_codegen_build::ensure_fixture_with`) beside it, named by the set. The
+# form is the caller's, so each is located by asking the recipe where it is.
 
 [[fixture]]
 name = "wz-ap-demo"
 store = "cargo"
 recipe = ["bash", "scripts/build-wz-fixture.sh", "package", "wz-ap-demo"]
 inputs = ["scripts/build-wz-fixture.sh", "scripts/lib/wz-builds.sh", "scripts/lib/artifact-root.sh"]
-products = ["crates/target/fixtures/wz-ap-demo/debug/wz-ap-demo"]
+locate = ["bash", "scripts/build-wz-fixture.sh", "package", "wz-ap-demo", "--where"]
 
 [[fixture]]
 name = "wz-e2e-pubsub"
 store = "cargo"
 recipe = ["bash", "scripts/build-wz-fixture.sh", "package", "wz-e2e-pubsub"]
 inputs = ["scripts/build-wz-fixture.sh", "scripts/lib/wz-builds.sh", "scripts/lib/artifact-root.sh"]
-products = ["crates/target/fixtures/wz-e2e-pubsub/debug/wz-e2e-pubsub"]
+locate = ["bash", "scripts/build-wz-fixture.sh", "package", "wz-e2e-pubsub", "--where"]
 
 [[fixture]]
 name = "wz-e2e-queryable"
 store = "cargo"
 recipe = ["bash", "scripts/build-wz-fixture.sh", "package", "wz-e2e-queryable"]
 inputs = ["scripts/build-wz-fixture.sh", "scripts/lib/wz-builds.sh", "scripts/lib/artifact-root.sh"]
-products = ["crates/target/fixtures/wz-e2e-queryable/debug/wz-e2e-queryable"]
+locate = ["bash", "scripts/build-wz-fixture.sh", "package", "wz-e2e-queryable", "--where"]
 
 [[fixture]]
 name = "wz-e2e-silent-peer"
 store = "cargo"
 recipe = ["bash", "scripts/build-wz-fixture.sh", "package", "wz-e2e-silent-peer"]
 inputs = ["scripts/build-wz-fixture.sh", "scripts/lib/wz-builds.sh", "scripts/lib/artifact-root.sh"]
-products = ["crates/target/fixtures/wz-e2e-silent-peer/debug/wz-e2e-silent-peer"]
+locate = ["bash", "scripts/build-wz-fixture.sh", "package", "wz-e2e-silent-peer", "--where"]
 
 [[fixture]]
 name = "wz-e2e-admin-probe"
 store = "cargo"
 recipe = ["bash", "scripts/build-wz-fixture.sh", "package", "wz-e2e-admin-probe"]
 inputs = ["scripts/build-wz-fixture.sh", "scripts/lib/wz-builds.sh", "scripts/lib/artifact-root.sh"]
-products = ["crates/target/fixtures/wz-e2e-admin-probe/debug/wz-e2e-admin-probe"]
+locate = ["bash", "scripts/build-wz-fixture.sh", "package", "wz-e2e-admin-probe", "--where"]
 
 [[fixture]]
 name = "wz-e2e-zget"
 store = "cargo"
 recipe = ["bash", "scripts/build-wz-fixture.sh", "package", "wz-e2e-zget"]
 inputs = ["scripts/build-wz-fixture.sh", "scripts/lib/wz-builds.sh", "scripts/lib/artifact-root.sh"]
-products = ["crates/target/fixtures/wz-e2e-zget/debug/wz-e2e-zget"]
+locate = ["bash", "scripts/build-wz-fixture.sh", "package", "wz-e2e-zget", "--where"]
 
 [[fixture]]
 name = "wz-e2e-liveliness"
 store = "cargo"
 recipe = ["bash", "scripts/build-wz-fixture.sh", "package", "wz-e2e-liveliness"]
 inputs = ["scripts/build-wz-fixture.sh", "scripts/lib/wz-builds.sh", "scripts/lib/artifact-root.sh"]
-products = ["crates/target/fixtures/wz-e2e-liveliness/debug/wz-e2e-liveliness"]
+locate = ["bash", "scripts/build-wz-fixture.sh", "package", "wz-e2e-liveliness", "--where"]
 
 [[fixture]]
 name = "wz-e2e-liveliness-token"
 store = "cargo"
 recipe = ["bash", "scripts/build-wz-fixture.sh", "package", "wz-e2e-liveliness-token"]
 inputs = ["scripts/build-wz-fixture.sh", "scripts/lib/wz-builds.sh", "scripts/lib/artifact-root.sh"]
-products = ["crates/target/fixtures/wz-e2e-liveliness-token/debug/wz-e2e-liveliness-token"]
+locate = ["bash", "scripts/build-wz-fixture.sh", "package", "wz-e2e-liveliness-token", "--where"]
 
 [[fixture]]
 name = "wz-e2e-declare-observer"
 store = "cargo"
 recipe = ["bash", "scripts/build-wz-fixture.sh", "package", "wz-e2e-declare-observer"]
 inputs = ["scripts/build-wz-fixture.sh", "scripts/lib/wz-builds.sh", "scripts/lib/artifact-root.sh"]
-products = ["crates/target/fixtures/wz-e2e-declare-observer/debug/wz-e2e-declare-observer"]
+locate = ["bash", "scripts/build-wz-fixture.sh", "package", "wz-e2e-declare-observer", "--where"]
 
 # The zenoh-c ABI's library in the forms the tests read, each in a target directory of its own
 # (scripts/lib/wz-builds.sh). The oracle form is built in the arm of the zenoh-c oracle the caller
@@ -262,6 +273,15 @@ store = "cargo"
 recipe = ["bash", "scripts/build-wz-fixture.sh", "capi-c", "lifecycle"]
 inputs = ["scripts/build-wz-fixture.sh", "scripts/lib/wz-builds.sh", "scripts/lib/artifact-root.sh"]
 products = ["crates/target/fixtures/wz-capi-c-lifecycle/debug/libwz_capi_c.so"]
+
+# The node the `slot-group` declaration names, packaged as a deployer receives it: a member of a
+# multicast group that pico peers join (Layer M, `wz_declared_group_pico_interop`).
+[[fixture]]
+name = "wz-declared-node-slot-group"
+store = "cargo"
+recipe = ["bash", "scripts/build-wz-fixture.sh", "declared-node", "slot-group"]
+inputs = ["scripts/build-wz-fixture.sh", "scripts/lib/wz-builds.sh", "scripts/lib/artifact-root.sh", "scripts/lib/wz_package.py"]
+products = ["crates/target/fixtures/declared-node/slot-group/bin/declared-node"]
 
 # The listening pico node the client-only build and the real zenoh-pico dial (Layer C1co).
 [[fixture]]
@@ -297,6 +317,57 @@ recipe = ["bash", "scripts/build-wz-fixture.sh", "pico-library", "default"]
 inputs = ["scripts/build-wz-fixture.sh", "scripts/lib/wz-builds.sh", "scripts/lib/artifact-root.sh"]
 products = ["crates/target/wz-capi-pico-default-nostd"]
 
+# wz's pico C library of each of zenoh-pico's header arms (`PicoHeaderArm` in
+# wz-integration-tests), built from the arm's config.h the zenoh-pico fixture configures, each in
+# a directory of its own (`pico_build_arm` in scripts/lib/wz-builds.sh).
+[[fixture]]
+name = "wz-capi-pico-arm-st"
+store = "cargo"
+requires = ["zenoh-pico"]
+recipe = ["bash", "scripts/build-wz-fixture.sh", "pico-arm", "st"]
+inputs = ["scripts/build-wz-fixture.sh", "scripts/lib/wz-builds.sh", "scripts/lib/artifact-root.sh"]
+products = ["crates/target/wz-capi-pico-st-coop"]
+
+[[fixture]]
+name = "wz-capi-pico-arm-default"
+store = "cargo"
+requires = ["zenoh-pico"]
+recipe = ["bash", "scripts/build-wz-fixture.sh", "pico-arm", "default"]
+inputs = ["scripts/build-wz-fixture.sh", "scripts/lib/wz-builds.sh", "scripts/lib/artifact-root.sh"]
+products = ["crates/target/wz-capi-pico-default-coop"]
+
+[[fixture]]
+name = "wz-capi-pico-arm-local"
+store = "cargo"
+requires = ["zenoh-pico"]
+recipe = ["bash", "scripts/build-wz-fixture.sh", "pico-arm", "local"]
+inputs = ["scripts/build-wz-fixture.sh", "scripts/lib/wz-builds.sh", "scripts/lib/artifact-root.sh"]
+products = ["crates/target/wz-capi-pico-local-coop"]
+
+[[fixture]]
+name = "wz-capi-pico-arm-mcdecl"
+store = "cargo"
+requires = ["zenoh-pico"]
+recipe = ["bash", "scripts/build-wz-fixture.sh", "pico-arm", "mcdecl"]
+inputs = ["scripts/build-wz-fixture.sh", "scripts/lib/wz-builds.sh", "scripts/lib/artifact-root.sh"]
+products = ["crates/target/wz-capi-pico-mcdecl-coop"]
+
+[[fixture]]
+name = "wz-capi-pico-arm-reth"
+store = "cargo"
+requires = ["zenoh-pico"]
+recipe = ["bash", "scripts/build-wz-fixture.sh", "pico-arm", "reth"]
+inputs = ["scripts/build-wz-fixture.sh", "scripts/lib/wz-builds.sh", "scripts/lib/artifact-root.sh"]
+products = ["crates/target/wz-capi-pico-reth-coop"]
+
+[[fixture]]
+name = "wz-capi-pico-arm-integration"
+store = "cargo"
+requires = ["zenoh-pico"]
+recipe = ["bash", "scripts/build-wz-fixture.sh", "pico-arm", "integration"]
+inputs = ["scripts/build-wz-fixture.sh", "scripts/lib/wz-builds.sh", "scripts/lib/artifact-root.sh"]
+products = ["crates/target/wz-capi-pico-integration-coop"]
+
 # The two forms of wz's own pico library, the one library and the core with the doors' library
 # beside it, built from one feature list with the headers of its arm
 # (scripts/pico-additional-forms.sh, docs/capi-pico-additional-library.md); the recipe replaces
@@ -331,3 +402,13 @@ locate = ["bash", "-c", "source scripts/lib/sce-codegen-oracle.sh && sce_codegen
 # Every multicast group on one device, the stack's default-route device, and nothing outside it.
 [[network]]
 name = "multicast-loopback"
+
+# `lo` and one more device that nothing routes to, for a test that binds to a device other than
+# the loopback.
+[[network]]
+name = "device-beside-loopback"
+
+# `lo` alone: the stack a lane runs every test in, which a test leaves for the network its door
+# names (NETNS_BASE_NETWORK of scripts/lib/netns-topology.sh).
+[[network]]
+name = "isolated"

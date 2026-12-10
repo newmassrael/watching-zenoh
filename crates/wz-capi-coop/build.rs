@@ -42,6 +42,9 @@
 //! form, whose places are flags no thread takes but under the session's lock, and the send-lock
 //! form, whose places a send tries under the session's send lock. A build whose only face is the
 //! dial role's has neither.
+//! A bare put whose plan stands is sent from what the take that found it standing prepared, with
+//! nothing of the session taken but the place it is sent under, as the cfg `wz_prepared_puts`
+//! reads it: where each face's place is apart, and in the send-lock form.
 //! A hold of every face's send place kept across the program's calls (`transmit-hold`) is built,
 //! as the cfg `wz_transmit_hold` reads it, where those places are locks a read task beside the
 //! program's calls waits on: a `threads` build with the face's locks.
@@ -49,9 +52,10 @@
 //! send-lock form, an operation writes its sends to the faces after the session's lock, from a
 //! plan decided under it, as the cfg `wz_plans` reads it (`src/engine/plan.rs`). Where such a build reads from several
 //! threads at once (`concurrent-reads`), the reads lead and follow each other on the reader's seat,
-//! as the cfg `wz_leaders` reads it (`src/engine/leader_seat.rs`). Where such a build answers
-//! queries (`queryable`), a Final a link has no room for stays in its query's row and is sent
-//! again, as the cfg `wz_finals_kept` reads it. Every form waits for a link's room for a blocking
+//! as the cfg `wz_leaders` reads it (`src/engine/leader_seat.rs`). Every build that answers
+//! queries (`queryable`), in every form, keeps what its link has no room for: a Final stays in
+//! its query's row and a reply is held for the link, both sent again once it has room
+//! (`src/engine/owed.rs`). Every form waits for a link's room for a blocking
 //! send with nothing held, by the one wait every such send makes (`src/engine/room_wait.rs`); a
 //! build whose only face is the dial role's and whose read steps it under its own place lets go of
 //! that place for it, as the cfg `wz_dial_alone` reads it. Where another thread's droppable send
@@ -140,11 +144,11 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_face_joins)");
     println!("cargo:rustc-check-cfg=cfg(wz_joins_apart)");
     println!("cargo:rustc-check-cfg=cfg(wz_face_places)");
+    println!("cargo:rustc-check-cfg=cfg(wz_prepared_puts)");
     println!("cargo:rustc-check-cfg=cfg(wz_atomic_tx)");
     println!("cargo:rustc-check-cfg=cfg(wz_one_send_place)");
     println!("cargo:rustc-check-cfg=cfg(wz_transmit_hold)");
     println!("cargo:rustc-check-cfg=cfg(wz_plans)");
-    println!("cargo:rustc-check-cfg=cfg(wz_finals_kept)");
     println!("cargo:rustc-check-cfg=cfg(wz_behind_waiters)");
     println!("cargo:rustc-check-cfg=cfg(wz_dial_alone)");
     println!("cargo:rustc-check-cfg=cfg(wz_leaders)");
@@ -234,6 +238,12 @@ fn main() {
             println!("cargo:rustc-cfg=wz_one_send_place");
         }
     }
+    // A bare put sent as the take of its plan prepared it, with nothing of the session taken but
+    // the place it is sent under: each face's own, or the session's send lock, which a thread
+    // holds beside the session's lock as zenoh-pico's transmit lock.
+    if face_places || send_lock {
+        println!("cargo:rustc-cfg=wz_prepared_puts");
+    }
     // A publish to all of its faces or none promises each face's room under the hold every send on
     // that face is made under, and sends it under its promise: the face's own place where the
     // places are apart, the session's lock where the faces share it as their one place. A session
@@ -251,9 +261,6 @@ fn main() {
     // a heap; in the one-lock form the write is made under that lock.
     if threads && !one_lock && !send_lock {
         println!("cargo:rustc-cfg=wz_plans");
-        if set("CARGO_FEATURE_QUERYABLE") {
-            println!("cargo:rustc-cfg=wz_finals_kept");
-        }
     }
     // The dial role's one face, stepped by the read under its own place (on one thread too): a
     // blocking send holds that place and lets go of it, and not of the session's lock, for its

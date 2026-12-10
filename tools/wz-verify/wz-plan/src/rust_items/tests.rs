@@ -88,6 +88,18 @@ fn rust_items_list_modules_and_strings_on_each_side() {
 }
 
 #[test]
+fn rust_items_list_each_declared_run_time_read_with_the_test_only_ones_apart() {
+    let scan = rust_scan(concat!(
+        "fn f(s: S) { data(\"docs/a.md\"); s.data(\"no\"); data(x); wz_codegen_build::data_dir(\"d\"); }\n",
+        "#[cfg(test)]\nmod t { fn g() { data(\"docs/t.md\"); } }\n"
+    ));
+    // Red if a declaration is missed, a method's literal or a value is read as one, or a test-only
+    // declaration counts as kept.
+    assert_eq!(scan.data, vec!["docs/a.md", "d", "docs/t.md"]);
+    assert_eq!(scan.kept_data, vec!["docs/a.md", "d"]);
+}
+
+#[test]
 fn rust_items_read_literals_as_rustc_does() {
     let text = "const A: char = '\"';\nconst B: u8 = b'\\'';\nconst C: &[u8] = br##\"x\"#y\"##;\nconst D: char = '\\u{1F600}';\nfn e<'a>() -> &'a str { \"q\\\"r\" }\n";
     let scan = rust_scan(text);
@@ -95,4 +107,68 @@ fn rust_items_read_literals_as_rustc_does() {
         scan.strings,
         vec!["x\"#y".to_string(), "q\\\"r".to_string()]
     );
+}
+
+/// Red if a module whose items may reach past it is read as private (a change of it would move
+/// only its own tests), or one whose items cannot is not.
+#[test]
+fn rust_items_read_a_module_as_private_only_where_nothing_reaches_past_it() {
+    let cases: [(&str, bool); 17] = [
+        (
+            "#[test]\nfn t() { assert_eq!(f(), vec![1]); }\nfn f() -> Vec<u8> { vec![1] }\n",
+            true,
+        ),
+        (
+            "#![allow(dead_code)]\nuse super::*;\nmod inner { #[test]\n#[should_panic(expected = \"x\")]\nfn t() {} }\n",
+            true,
+        ),
+        (
+            "macro_rules! m { () => {} }\n#[derive(Debug, Clone)]\nstruct S;\nconst P: &str = \"pub impl\";\n",
+            true,
+        ),
+        (
+            "// pub fn hidden() {}\n#[cfg(test)]\n#[path = \"x.rs\"]\nmod x;\n",
+            true,
+        ),
+        ("pub fn helper() {}\n", false),
+        ("pub(crate) fn helper() {}\n", false),
+        ("struct S;\nimpl S { fn f(&self) {} }\n", false),
+        (
+            "struct S;\nimpl Clone for S { fn clone(&self) -> S { S } }\n",
+            false,
+        ),
+        ("#[macro_export]\nmacro_rules! m { () => {} }\n", false),
+        ("#[macro_use]\nmod m;\n", false),
+        ("define_items!{ a }\nfn f() {}\n", false),
+        ("mod inner { define_items!{ a } }\n", false),
+        ("#[tokio::test]\nasync fn t() {}\n", false),
+        ("#[no_mangle]\nfn f() {}\n", false),
+        ("#[cfg_attr(test, derive(Debug))]\nstruct S;\n", false),
+        ("#[derive(serde::Serialize)]\nstruct S;\n", false),
+        ("extern crate alloc;\n", false),
+    ];
+    for (text, want) in cases {
+        assert_eq!(rust_scan(text).private, want, "{text:?}");
+    }
+}
+
+/// Red if a text that may load a module elsewhere than its name says is read as plain (the module
+/// path of a file under it would be read from a place it does not load), or one that cannot is not.
+#[test]
+fn rust_items_read_a_text_as_plain_only_where_each_module_is_where_its_name_says() {
+    let cases: [(&str, bool); 7] = [
+        (
+            "mod a;\npub mod b;\n#[cfg(test)]\nmod c;\nmod d { fn f() {} }\nfn g() { m!(); }\n",
+            true,
+        ),
+        ("macro_rules! m { () => {} }\nmod a;\n", true),
+        ("mod d { mod a; }\n", false),
+        ("#[path = \"x.rs\"]\nmod a;\n", false),
+        ("#[macro_use]\nmod a;\n", false),
+        ("mods!{ a }\n", false),
+        ("include!(\"more.rs\");\n", false),
+    ];
+    for (text, want) in cases {
+        assert_eq!(rust_scan(text).plain_mods, want, "{text:?}");
+    }
 }

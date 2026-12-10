@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 #
-# R4984 (no register item) -- host-tier.sh: the tier of host a lane's time was measured on, the column a
+# R<landing> (no register item) -- host-tier.sh: the tier of host a lane's time was measured on, the column a
 # `test-sets timed` line carries (scripts/lib/test_sets.py). A key's seconds on
 # one tier say little of another's, so the record keeps each tier apart and
 # converts between two only by the keys both hold.

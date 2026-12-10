@@ -239,10 +239,11 @@ needed_by = ["--layer Cmut"]
 # (`ARM_GNU_TOOLCHAIN_REV` of its installer), because deploy/c11/footprint.tsv holds wz's units to
 # the compiler SCE's own C11 gate weighs with, and a distribution's arm-none-eabi-gcc of the same
 # name is another build (Ubuntu 22.04 carries 10.3). `needed_by` is the lane's own argument.
-# The release and the digests are read from `scripts/arm-gnu-toolchain.pins`, a copy of the
-# installer's, because bx reads a version from a file of this repository and the installer is the
-# submodule's (bx-provision refused this entry while it named the installer);
-# `sce_pin_copies.py --check` (Layer C0) holds the copy to it.
+# The release and the digests are read from `scripts/arm-gnu-toolchain.pins`, a copy of SCE's
+# installer's, and the install is the repository's own script, which reads only that file: bx
+# builds a tool from a copy holding its install_inputs alone, and no submodule is in it (a
+# provisioning run failed on the script that ran SCE's installer, 2026-12-10).
+# `sce_pin_copies.py --check` (Layer C0) holds the copy to SCE's pins.
 [tools.arm-gnu-toolchain]
 version_file = "scripts/arm-gnu-toolchain.pins"
 version_pattern = '^ARM_GNU_TOOLCHAIN_REV="([0-9]+\.[0-9]+\.rel[0-9]+)"'
@@ -292,7 +293,9 @@ path            = "~/.local/mn/{version}/bin/mnemosyne-cli"
 check           = "{version:8}"
 install         = "CARGO_HOME={scratch}/cargo cargo install --git https://github.com/newmassrael/mnemosyne --rev {version} --bin mnemosyne-cli --locked --root {prefix} mnemosyne-cli"
 prefix_file     = "bin/mnemosyne-cli"
-needed_by       = ["file-round", ".githooks/pre-commit", ".githooks/pre-push"]
+# Layers A4 and A5 read the store with it, and a run is given only the tools its command is
+# named in here (docs/rfc/0102, 5.3): without them a build machine runs A4 with no CLI on PATH.
+needed_by       = ["file-round", ".githooks/pre-commit", ".githooks/pre-push", "--layer A4", "--layer A5"]
 
 # THE PINNED ZIG the `abi-file` action writes the pico C ABI's baselines with
 # (scripts/lib/capi_abi_baseline_gate.py, docs/design/abi-revision-at-landing.md). A baseline is the
@@ -310,7 +313,7 @@ version_args    = ["version"]
 check           = "{version}"
 prefix_link     = "~/.local/share/zig/{version}"
 install         = "ZIG_PREFIX={prefix} bash scripts/provision-zig.sh"
-install_inputs  = ["scripts/provision-zig.sh", "scripts/lib/artifact-root.sh"]
+install_inputs  = ["scripts/provision-zig.sh", "scripts/lib/artifact-root.sh", "scripts/lib/artifact-root-bin/cargo"]
 needed_by       = ["abi-file"]
 
 # THE PINNED KCONFIGLIB the same action resolves the baseline gate's arms with: a virtual
@@ -415,9 +418,19 @@ verify = "bash scripts/run-ci.sh"
 # min after it came to the queue, naming what kept the machine busy, rather than holding it in turns until its
 # deadline. That leaves 1 h 15 min of a job's default four hours for the run itself, the build of the arms
 # included; a caller expecting a longer run gives `bx --timeout`.
+#
+# THE MEASUREMENT MACHINE (bx RFC 0100): a machine the fleet keeps for measurements is tainted `measure` and
+# takes only a run whose command tolerates it, one at a time in the order they came, without the let-go of the
+# starvation bound above, since no other work can come between. Every command here that holds its machine alone
+# is a measurement and says `tolerates = ["measure"]`; a build, a test, a group or trace lane and the counted
+# instructions of `ap-fanout-callgrind` do not, so none of them takes that machine from a measurement. To
+# tolerate is to be let in and not to ask for it: the run still goes to any machine, and `--host <alias>`
+# chooses the measurement machine. A measurement run through ad hoc words says it with `BX_TOLERATE=measure`.
 [commands.pico-perf]
 run = "bash scripts/pico-compare.sh perf 3 8,64,1024"
 alone = true
+tolerates = ["measure"]
+capabilities = ["quiet-measurement"]
 alone_uncovered = { wait_s = 900 }
 alone_quiet_within = "15m"
 alone_on_starve = "retry"
@@ -427,6 +440,8 @@ alone_starve_cycles = 4
 [commands.pico-perf-tcp]
 run = "PICO_CMP_PERF_TRANSPORTS=tcp bash scripts/pico-compare.sh perf 3 8,64,1024"
 alone = true
+tolerates = ["measure"]
+capabilities = ["quiet-measurement"]
 alone_uncovered = { wait_s = 900 }
 alone_quiet_within = "15m"
 alone_on_starve = "retry"
@@ -436,6 +451,22 @@ alone_starve_cycles = 4
 [commands.pico-subprofile]
 run = "bash scripts/pico-compare.sh subprofile 8 12000 10000"
 alone = true
+tolerates = ["measure"]
+capabilities = ["quiet-measurement"]
+alone_uncovered = { wait_s = 900 }
+alone_quiet_within = "15m"
+alone_on_starve = "retry"
+alone_starve_backoff = "15m"
+alone_starve_cycles = 4
+
+# What a received message costs on each engine of the zenoh-c ABI (`subprofile-c-engines`): the subscriber's legs of
+# `pico-subprofile` run on the engine pair `parity c-engines` builds, so a cell of an engine swap the cooperative
+# engine loses (deploy/engine_swap_perf.json) is read by the functions each engine spends a message in.
+[commands.subprofile-c-engines]
+run = "bash scripts/pico-compare.sh subprofile-c-engines 8 12000 10000"
+alone = true
+tolerates = ["measure"]
+capabilities = ["quiet-measurement"]
 alone_uncovered = { wait_s = 900 }
 alone_quiet_within = "15m"
 alone_on_starve = "retry"
@@ -452,6 +483,8 @@ alone_starve_cycles = 4
 [commands.pico-opprofile]
 run = "bash scripts/pico-compare.sh opprofile"
 alone = true
+tolerates = ["measure"]
+capabilities = ["quiet-measurement"]
 alone_uncovered = { wait_s = 900 }
 alone_quiet_within = "15m"
 alone_on_starve = "retry"
@@ -461,6 +494,8 @@ alone_starve_cycles = 4
 [commands.pico-parity-pico]
 run = "bash scripts/pico-compare.sh parity pico 24"
 alone = true
+tolerates = ["measure"]
+capabilities = ["quiet-measurement"]
 alone_uncovered = { wait_s = 900 }
 alone_quiet_within = "15m"
 alone_on_starve = "retry"
@@ -470,6 +505,8 @@ alone_starve_cycles = 4
 [commands.pico-parity-c]
 run = "bash scripts/pico-compare.sh parity c 24"
 alone = true
+tolerates = ["measure"]
+capabilities = ["quiet-measurement"]
 alone_uncovered = { wait_s = 900 }
 alone_quiet_within = "15m"
 alone_on_starve = "retry"
@@ -479,6 +516,8 @@ alone_starve_cycles = 4
 [commands.pico-parity-c-engines]
 run = "bash scripts/pico-compare.sh parity c-engines 24"
 alone = true
+tolerates = ["measure"]
+capabilities = ["quiet-measurement"]
 alone_uncovered = { wait_s = 900 }
 alone_quiet_within = "15m"
 alone_on_starve = "retry"
@@ -489,21 +528,71 @@ alone_starve_cycles = 4
 # deploy/engine_swap_perf.json, read off the router pair of the AP matrix with a router node of each
 # engine in place of zenohd and the wz router (`ap_matrix.py run --router-engines`), both on the
 # document the matrix gives its routers and checked to have read it. The cells land in the run's
-# engine_swap.json, which `engine_swap_perf_gate.py --fill` puts in the table. It pins its programs
-# to CPUs 4-19, so it needs a machine of 20 CPUs at the least, and holds it as the measurements
-# above do.
+# engine_swap.json, which `engine_swap_perf_gate.py --fill` puts in the table. It names no CPUs: the
+# client, server and router sides are derived from the machine's topology by the one rule
+# (scripts/host-bench/cpu_layout.py, plan routed), a machine no tier of it fits is refused before the
+# build, and the reading records the layout. It holds the machine as the measurements above do.
 [commands.ap-router-engines]
 run = "python3 -I scripts/host-bench/ap_matrix.py run --router-engines --cells 'router/fanout/r1/1,router/fanout/r1/16,router/thr/r1/8,router/multihop/r2/8,router/scaling/r1/*,router/heap/r1/1024' --run target/ap-matrix/router-engines/$(date -u +%Y%m%dT%H%M%SZ)"
 alone = true
+tolerates = ["measure"]
+capabilities = ["quiet-measurement"]
 alone_uncovered = { wait_s = 900 }
 alone_quiet_within = "15m"
 alone_on_starve = "retry"
 alone_starve_backoff = "15m"
 alone_starve_cycles = 4
 
+# The router fan-out lane (docs/design/router-congested-fanout.md): the AP matrix's fan-out cells and the
+# throughput cells beside them, to judge a step of that lane against the base it was taken on, one tree
+# then the other on one machine (`bx --command ap-fanout-m1 --host <alias>` in each tree). It names no CPUs,
+# so the sides are the ones ap_matrix.py derives on that machine (cpu_layout.py, a fan-out's subscribers' side
+# in proportion to its subscribers) and states in the reading. Both commands first ask `ap_matrix.py plan`
+# whether that machine holds the 16-subscriber cell, by the same derivation, and end with its reason when it
+# does not, before anything is built: a cell the machine cannot hold reads its subscribers. A run placed on
+# a build machine leaves its files there, so each of these commands prints what it read into its log: the
+# reading here, the report and the annotations below. It holds the machine as the measurements above do.
+[commands.ap-fanout-m1]
+run = "python3 -I scripts/host-bench/ap_matrix.py plan --cells 'router/fanout/r1/16' && R=target/ap-matrix/fanout-m1/$(date -u +%Y%m%dT%H%M%SZ) && python3 -I scripts/host-bench/ap_matrix.py run --cells 'router/fanout/r1/*,router/thr/r1/8,api/thr/p2p/8,api/thr/r1/8' --reps 5 --run $R; rc=$? && cat $R/reading.json && exit $rc"
+alone = true
+tolerates = ["measure"]
+capabilities = ["quiet-measurement"]
+alone_uncovered = { wait_s = 900 }
+alone_quiet_within = "15m"
+alone_on_starve = "retry"
+alone_starve_backoff = "15m"
+alone_starve_cycles = 4
+
+# Where the time goes at 16 subscribers: the programs built and measured once at one subscriber, then the
+# 16-subscriber cell again with those programs under `perf record` of the whole machine, so the build is
+# not in the profile and no CPU of the sides need be known before the run (three repetitions to build: a
+# run reads three at the least), and the report sorted by
+# program so the router's share reads apart from the subscribers'. It needs a machine whose
+# `perf_event_paranoid` lets `perf` record every CPU (0 or less).
+[commands.ap-fanout-m2]
+run = "python3 -I scripts/host-bench/ap_matrix.py plan --cells 'router/fanout/r1/16' && R=target/ap-matrix/fanout-m2/$(date -u +%Y%m%dT%H%M%SZ) && python3 -I scripts/host-bench/ap_matrix.py run --cells 'router/fanout/r1/1' --reps 3 --run $R/build && perf record -g -a -o $R/fanout16.data -- python3 -I scripts/host-bench/ap_matrix.py run --cells 'router/fanout/r1/16' --reps 3 --bin-dir $R/build/bin --run $R/prof && perf report --no-children --sort comm,dso,sym --percent-limit 0.2 --stdio -i $R/fanout16.data"
+alone = true
+tolerates = ["measure"]
+capabilities = ["quiet-measurement"]
+alone_uncovered = { wait_s = 900 }
+alone_quiet_within = "15m"
+alone_on_starve = "retry"
+alone_starve_backoff = "15m"
+alone_starve_cycles = 4
+
+# The instructions of the router's fan-out, held and released (`router_congested_fanout_cost`) and where
+# every link has room (`router_hot_path_cost`): each test run under callgrind with no forward and with
+# 400, cargo's runner being valgrind, so the difference over 400 is one forward's count, read function by
+# function off the four annotations it prints. Counted instructions are not disturbed by a neighbour, so
+# the machine is shared. Needs `valgrind`.
+[commands.ap-fanout-callgrind]
+run = "O=$PWD/target/fanout-cg/$(date -u +%Y%m%dT%H%M%SZ) && mkdir -p $O && cd crates && for n in 0 400; do WZ_CONGESTED_N=$n CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER=\"valgrind --tool=callgrind --callgrind-out-file=$O/congested-$n.out\" cargo test --release -p wz-runtime-tokio --features routing-router-hat --test router_congested_fanout_cost congested_fan_out_cost && WZ_HOT_N=$n CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER=\"valgrind --tool=callgrind --callgrind-out-file=$O/hot-$n.out\" cargo test --release -p wz-runtime-tokio --features routing-router-hat --test router_hot_path_cost hot_path_allocation_budget || exit 1; done && for f in congested-0 congested-400 hot-0 hot-400; do echo \"=== fanout-cg $f\" && callgrind_annotate --threshold=100 $O/$f.out || exit 1; done"
+
 [commands.pico-parity-rust]
 run = "bash scripts/pico-compare.sh parity rust 24"
 alone = true
+tolerates = ["measure"]
+capabilities = ["quiet-measurement"]
 alone_uncovered = { wait_s = 900 }
 alone_quiet_within = "15m"
 alone_on_starve = "retry"
@@ -522,11 +611,24 @@ alone_starve_cycles = 4
 run = "bash scripts/pico-compare.sh fanin 24 3 4000000 20 10 block WW,CC"
 memory = { floor_mb = 6144, want_mb = 8192 }
 alone = true
+tolerates = ["measure"]
+capabilities = ["quiet-measurement"]
 alone_uncovered = { wait_s = 900 }
 alone_quiet_within = "15m"
 alone_on_starve = "retry"
 alone_starve_backoff = "15m"
 alone_starve_cycles = 4
+
+# THE MCU SPEED MATRIX (docs/mcu-speed-matrix.md): `bx --command mcu-speed`, the default matrix on the one board.
+# Its held figures are the emulator's instruction counts and memory, which a neighbour does not move, but every
+# cell's samples cross the host's router and the emulator's user network in real time, and a cell that lost them
+# is attributed by the files the run leaves beside its result: each cell's console, probe, QEMU stderr and dump of
+# the guest's link, the router's log and cells.jsonl. They are written under the slot, which the next run on that
+# machine takes, so `artifacts` brings the run's directory back (bx RFC 0008, 4.7); a call through ad hoc words
+# (`bx -- bash scripts/mcu-speed.sh ...`) asks for it with `--artifact target/mcu-speed/runs`.
+[commands.mcu-speed]
+run = "bash scripts/mcu-speed.sh --board mps2/an385 --qemu-machine mps2-an385 --reps 3"
+artifacts = ["target/mcu-speed/runs", "target/mcu-speed/last-run"]
 
 # THE HOST'S MULTICAST GROUP TESTS, each a group joined on the machine's own sockets and sent to with
 # loopback on: they mean something only on a machine whose joined socket gets that datagram back, which
@@ -590,8 +692,8 @@ needs = ["bwrap"]
 # against `outputs` before any is written: `bx --action regen-codegen --host <alias>`.
 #
 # The inputs name the top-level entries the run reads and not `**`: an action whose inputs meet
-# another's outputs runs after it (bx RFC 0029, 4.8), and `**` met `file-round`'s
-# (`docs/.atomic/**`, `docs/rounds/pending/**`), so a regen filed the pending rounds first. A bx
+# another's outputs runs after it (bx RFC 0029, 4.8), and `**` met `file-round`'s (the store and
+# the pending descriptors), so a regen filed the pending rounds first. A bx
 # pattern has no exclusion, so the tree is named by its entries instead of `**` less `docs/`: the
 # sources, the generator and the crates it compiles with their `third-party` patches and the
 # `.cargo` config, the pinned SCE and the other submodules, the deploy descriptions the codec leg
@@ -644,8 +746,23 @@ inputs = [
     "scripts/requirements-kconfig.txt",
     "scripts/lib/**",
 ]
-outputs = ["docs/abi/**", "crates/wz-capi-core/include/**", "crates/wz-capi-pico/src/**",
-           "crates/wz-capi-c/include/**", "crates/wz-capi-c/src/**"]
+#
+# The outputs are what `abi_register.py file` writes and no more; scripts/lib/derive_outputs_gate.py
+# reads them from its code and holds this list equal to it. The integrator settles a conflict on a
+# derive output with main's side and derives the path again (bx RFC 0024, 4.5a), so a pattern
+# wider than the code puts an item's change aside where the filing writes nothing: `docs/abi/**`
+# and the whole source directories did. What it writes: the pending records it deletes, each
+# family's register, the files generated from it (`abi_register.generated`) and the pico baselines
+# (`capi_abi_baseline_gate.py`'s `baseline_path`). It writes no source: a note names its record
+# with `@abi-revision(<record>)`, and the revision is written into the copy a package ships alone
+# (scripts/lib/capi_headers.py; docs/design/derived-values-in-derived-files.md).
+outputs = ["docs/abi/pending/*.toml", "docs/abi/capi-pico/register.toml",
+           "docs/abi/capi-pico/*--*.json", "docs/abi/capi-c/register.toml",
+           "crates/wz-capi-core/include/zext/revision.h",
+           "crates/wz-capi-pico/src/revision_generated.rs",
+           "crates/wz-capi-pico/src/capabilities_generated.rs",
+           "crates/wz-capi-c/include/wz_capi_c_revision.h",
+           "crates/wz-capi-c/src/revision_generated.rs"]
 # Run only when a candidate carries a pending record: with none the action files nothing, and it is
 # a recorded no-op decided before any placement (bx debt 197; 161 landings filed 0 records).
 when = ["docs/abi/pending/*.toml"]
@@ -653,9 +770,10 @@ when = ["docs/abi/pending/*.toml"]
 # THE LEDGER ROUND A COMMIT CARRIES (`scripts/file-round.sh`): a descriptor under
 # `docs/rounds/pending/` is the round's prose and impact ids without its number; the action takes the
 # number the store gives it on the candidate (last round + 1), files the round and deletes the
-# descriptor. A candidate with no descriptor changes nothing. The number is written in the gate
-# headers that cite `R<landing>` too (`gate_provenance_lint.py --fill`), which is why the action
-# writes under scripts/lib. This is what a queue integrator runs
+# descriptor. A candidate with no descriptor changes nothing. The first round it files is the
+# round of each gate whose header cites `R<landing>`, written as that gate's row of
+# deploy/gate-landings.toml (`gate_provenance_lint.py --fill`); no gate's own text is written.
+# This is what a queue integrator runs
 # after it cherry-picks an item onto the remote tip (`bx --land`, bx RFC 0024), because the number
 # is a fact of the tree it lands on and not of the commit. `scripts/land.sh` writes a descriptor
 # from an author's append-round arguments and submits it, so there is one way to file a round.
@@ -664,6 +782,15 @@ when = ["docs/abi/pending/*.toml"]
 # descriptors, the store, the workspace declaration and the scripts. A missed input is
 # not silent: the run is judged by what it writes, and a read outside this list is what
 # `bx --action file-round --trace` names.
+#
+# The outputs are what the filing writes and no more; scripts/lib/derive_outputs_gate.py reads them
+# from its code and holds this list equal to it. The integrator settles a conflict on a derive
+# output with main's side and derives the path again (bx RFC 0024, 4.5a), so a pattern wider than
+# the code puts an item's change aside where the filing writes nothing: `scripts/lib/**` did so for
+# every table and every module of a subdirectory there. What it writes: the store mnemosyne-cli
+# appends to and the ledger segments it seals beside it, the descriptors it files and deletes, and
+# the gate landings table, which only the filing writes. No source an item edits is among them
+# (docs/design/derived-values-in-derived-files.md).
 [actions.file-round]
 run = "bash scripts/file-round.sh"
 inputs = [
@@ -673,8 +800,10 @@ inputs = [
     "scripts/file-round.sh",
     "scripts/append-round.sh",
     "scripts/lib/**",
+    "deploy/gate-landings.toml",
 ]
-outputs = ["docs/.atomic/**", "docs/rounds/pending/**", "scripts/lib/**"]
+outputs = ["docs/.atomic/workspace.atomic.json", "docs/.atomic/ledger/segment-*.json",
+           "docs/rounds/pending/*.toml", "deploy/gate-landings.toml"]
 # Run only when a candidate carries a round descriptor; with none it is a recorded no-op.
 when = ["docs/rounds/pending/*.toml"]
 
@@ -686,7 +815,9 @@ when = ["docs/rounds/pending/*.toml"]
 # file into its layer's record and deletes it, on the candidate, so the record is a function of
 # the candidate's tree alone. A fold is a union less the removed names (a timing keeps its latest
 # reading), so two items whose pending files overlap file the same record in either order. No
-# pending file, no run.
+# pending file, no run. The outputs are the records, their timings and the pending files it folds
+# and deletes, and not removed.toml, which it only reads; scripts/lib/derive_outputs_gate.py holds
+# them to the code, since a conflict on a derive output is settled with main's side (4.5a).
 [actions.test-sets]
 run = "python3 -I scripts/lib/test_sets.py --file-pending deploy/test-sets/pending"
 inputs = [
@@ -696,7 +827,8 @@ inputs = [
     "scripts/lib/row_table.py",
     "scripts/lib/runci_sandbox.py",
 ]
-outputs = ["deploy/test-sets/**"]
+outputs = ["deploy/test-sets/*.txt", "deploy/test-sets/times/*.txt", "deploy/test-sets/pending/*.txt",
+           "deploy/test-sets/pending/gone/*.txt", "deploy/test-sets/pending/times/*.txt"]
 when = ["deploy/test-sets/pending/*.txt", "deploy/test-sets/pending/gone/*.txt",
         "deploy/test-sets/pending/times/*.txt"]
 
@@ -831,6 +963,17 @@ driver = "python3 scripts/lib/atomic_store_merge.py %O %A %B %P"
 paths  = ["deploy/tokio_exit_ratchet.json"]
 driver = "python3 scripts/lib/tokio_exit_ratchet.py --merge %O %A %B --marker-size=%L"
 
+# THE RED LANES FILE IS MERGED BY ITS ROWS. The red sheriff (scripts/lib/red_life.py --sheriff
+# --land, a timer on a machine that reads GitHub) lands the rows of hosted reds in
+# deploy/red-lanes.json as an item of its own, and an item names a row's owner or writes the fleet's
+# rows; two such items meet there as a text conflict though no row conflicts. scripts/lib/red_lanes.py
+# --merge merges row by row: a row one side wrote or closed is that side's, a field both sides
+# changed differently refuses, which returns the item as a conflict (docs/design/red-lifecycle.md 5).
+# .gitattributes names the same driver as `wz-red-lanes` for a session's own clone.
+[land.merge.red-lanes]
+paths  = ["deploy/red-lanes.json"]
+driver = "python3 scripts/lib/red_lanes.py --merge %O %A %B --marker-size=%L"
+
 # THE SIZE LEDGER'S JOB CEILINGS ARE MERGED KEY BY KEY. The postsubmit sheriff lands each case's
 # ceilings lowered to the API twin's reading, and a repay raises one by a size trailer
 # (docs/design/twin-reading-per-landing.md); a case's ceilings are one line of
@@ -891,15 +1034,20 @@ driver = "python3 scripts/lib/doc_rows.py --merge %O %A %B %P --marker-size=%L"
 # THE DERIVED FILES ARE DERIVED AGAIN (scripts/lib/derived_merge.py). Every Cargo.lock and every file
 # scripts/lib/wz_config.py generates is a function of other files, and two items that each add a
 # dependency or a capability meet in it as a text conflict though their inputs merge. --merge merges
-# a lock by its packages, then has cargo resolve the merged tree's workspace from that lock with
-# --offline, and has the merged tree's wz_config.py --write write a generated file: the merged tree
-# is the one git merge-tree gives for the commit the merge names. A resolution that needs a crate
-# this machine has not downloaded is refused with the crate named ("offline resolution needs
-# <crate>"), which returns the item as a conflict; so is a lock both sides moved a package of to
-# other versions. The paths are listed one by one because a pattern here may not cover a path
-# another merge covers; --check, a leg of scripts/run-ci.sh, holds the list to the tracked locks and
-# the generated files, and .gitattributes names the same driver as `wz-derived` for a session's
-# own clone. The replay of history's lock merges is the driver's --selftest.
+# a lock by its packages, then has cargo resolve the merged tree's workspace from that lock, and
+# has the merged tree's wz_config.py --write write a generated file: the merged tree is the one git
+# merge-tree gives for the commit the merge names. The resolution never reaches the network; the
+# fetch before it takes only what a committed lock pins by checksum: each copy of the lock the
+# merge's commits hold is vendored in its own commit's tree (cargo vendor --locked), and cargo
+# resolves --offline from those crates alone, so the merge does not depend on what the integrator
+# downloaded before. A resolution that needs a crate no copy pins is refused with the crate named
+# ("offline resolution needs <crate>, which no lock of the merge pins"), a fetch that cannot run
+# as that ("fetch failed: <crate>"), and each returns the item as a conflict; so is a lock both
+# sides moved a package of to other versions. The paths are listed one by one because a pattern
+# here may not cover a path another merge covers; --check, a leg of scripts/run-ci.sh, holds the
+# list to the tracked locks and the generated files, and .gitattributes names the same driver as
+# `wz-derived` for a session's own clone. The replay of history's lock merges, and the fetch and
+# resolution on a registry and a git remote on disk, are the driver's --selftest.
 [land.merge.derived]
 paths  = [
     "configs/zenoh-c_defconfig",

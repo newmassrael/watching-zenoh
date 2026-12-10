@@ -13,6 +13,8 @@ use core::alloc::Layout;
 use core::ops::Deref;
 use core::ptr::{self, NonNull};
 
+#[cfg(not(target_has_atomic = "ptr"))]
+use crate::atomic::TryUpdate;
 use crate::atomic::{AtomicUsize, Ordering};
 
 /// A count past which a count taken is given straight back: no program holds that many at once, so
@@ -71,7 +73,7 @@ impl Kept {
     #[inline(never)]
     pub fn retain_live(&self) -> bool {
         self.count
-            .fetch_update(Ordering::Acquire, Ordering::Relaxed, |held| match held {
+            .try_update(Ordering::Acquire, Ordering::Relaxed, |held| match held {
                 0 => None,
                 held if held > MOST_HOLDERS => Some(held),
                 held => Some(held.saturating_add(1)),

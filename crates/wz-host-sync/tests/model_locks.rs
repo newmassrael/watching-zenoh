@@ -1,0 +1,514 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! The model checker's own models of this crate's lock, condition variable, parker, clock and
+//! threads (`wz_host_sync::model`): each is run under every schedule of its threads up to the
+//! checker's bound, and a deadlock among them fails the search instead of hanging it.
+//!
+//! The faults each model looks for are written first, as models the checker must refuse: a lock
+//! its holder takes again, two locks taken in opposite orders, an increment read and written in two
+//! steps, a wake given before its waiter sleeps. Each refusal is what makes the twin that passes a
+//! finding and not a search that could not see.
+//!
+//! A build of one thread starts no thread and its lock is a flag, so it holds none of these.
+
+#![cfg(not(feature = "one-thread"))]
+
+mod models {
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+    use std::sync::Arc;
+
+    use wz_host_sync::model::{self, check};
+    use wz_host_sync::{spawn_fn, std_thread, Condvar, Mutex, Parker};
+
+    /// The checker's refusal of a lock that its holder takes again: the take sleeps on a word that only
+    /// its own release would move, and with every thread asleep the checker reports a deadlock.
+    #[test]
+    #[should_panic(expected = "deadlock")]
+    fn a_lock_its_holder_takes_again_is_a_deadlock_the_model_reports() {
+        check(|| {
+            let lock = Mutex::new(0_u32);
+            let _held = lock.lock();
+            let _again = lock.lock();
+        });
+    }
+
+    /// Two threads that take two locks in opposite orders: the schedule that switches between the
+    /// first take and the second leaves each waiting for the other's lock, which the search reaches.
+    #[test]
+    #[should_panic(expected = "deadlock")]
+    fn two_locks_taken_in_opposite_orders_deadlock_in_a_schedule_the_search_reaches() {
+        check(|| {
+            let locks = Arc::new((Mutex::new(()), Mutex::new(())));
+            let other = {
+                let locks = Arc::clone(&locks);
+                spawn_fn(move || {
+                    let _second = locks.1.lock();
+                    let _first = locks.0.lock();
+                })
+                .expect("a thread of the model")
+            };
+            {
+                let _first = locks.0.lock();
+                let _second = locks.1.lock();
+            }
+            other.join();
+        });
+    }
+
+    /// CONTROL of the one above: the same two threads taking the locks in one order end in every
+    /// schedule.
+    #[test]
+    fn two_locks_taken_in_one_order_end_in_every_schedule() {
+        check(|| {
+            let locks = Arc::new((Mutex::new(0_u32), Mutex::new(0_u32)));
+            let other = {
+                let locks = Arc::clone(&locks);
+                spawn_fn(move || {
+                    let mut first = locks.0.lock();
+                    let mut second = locks.1.lock();
+                    *first += 1;
+                    *second += 1;
+                })
+                .expect("a thread of the model")
+            };
+            {
+                let mut first = locks.0.lock();
+                let mut second = locks.1.lock();
+                *first += 1;
+                *second += 1;
+            }
+            other.join();
+            assert_eq!((*locks.0.lock(), *locks.1.lock()), (2, 2));
+        });
+    }
+
+    /// Add one to `count` in two steps, a read and a write, with a point between them where the
+    /// checker may run the other thread.
+    fn add_apart(count: &AtomicU32) {
+        let seen = count.load(Ordering::Relaxed);
+        model::switch_point();
+        count.store(seen + 1, Ordering::Relaxed);
+    }
+
+    /// Two threads that each add one in two steps with no lock: the schedule that runs the other's
+    /// read between them loses an increment, which the search reaches.
+    #[test]
+    #[should_panic(expected = "an increment was lost")]
+    fn an_increment_read_and_written_apart_is_lost_in_a_schedule_the_search_reaches() {
+        check(|| {
+            let count = Arc::new(AtomicU32::new(0));
+            let other = {
+                let count = Arc::clone(&count);
+                spawn_fn(move || add_apart(&count)).expect("a thread of the model")
+            };
+            add_apart(&count);
+            other.join();
+            assert_eq!(count.load(Ordering::Relaxed), 2, "an increment was lost");
+        });
+    }
+
+    /// CONTROL of the one above: the same two steps under the lock lose no increment in any schedule,
+    /// the point between them included.
+    #[test]
+    fn an_increment_read_and_written_under_the_lock_is_never_lost() {
+        check(|| {
+            let count = Arc::new(Mutex::new(0_u32));
+            let add = |count: &Mutex<u32>| {
+                let mut held = count.lock();
+                let seen = *held;
+                model::switch_point();
+                *held = seen + 1;
+            };
+            let other = {
+                let count = Arc::clone(&count);
+                spawn_fn(move || add(&count)).expect("a thread of the model")
+            };
+            add(&count);
+            other.join();
+            assert_eq!(*count.lock(), 2);
+        });
+    }
+
+    /// A waiter that reads its condition outside the lock and then waits once: the schedule that
+    /// sets the condition and notifies between the read and the wait leaves the waiter asleep with
+    /// nothing left to wake it, which the checker reports as a deadlock.
+    #[test]
+    #[should_panic(expected = "deadlock")]
+    fn a_wake_given_between_the_read_of_a_condition_and_the_wait_is_lost() {
+        check(|| {
+            let shared = Arc::new((Mutex::new(()), Condvar::new(), AtomicBool::new(false)));
+            let other = {
+                let shared = Arc::clone(&shared);
+                spawn_fn(move || {
+                    shared.2.store(true, Ordering::Relaxed);
+                    shared.1.notify_all();
+                })
+                .expect("a thread of the model")
+            };
+            if !shared.2.load(Ordering::Relaxed) {
+                model::switch_point();
+                let held = shared.0.lock();
+                drop(shared.1.wait(held));
+            }
+            other.join();
+        });
+    }
+
+    /// CONTROL of the one above: the condition written and read under the lock, the wait in a loop
+    /// on it, ends in every schedule.
+    #[test]
+    fn a_condition_written_and_read_under_the_lock_is_never_missed() {
+        check(|| {
+            let shared = Arc::new((Mutex::new(false), Condvar::new()));
+            let other = {
+                let shared = Arc::clone(&shared);
+                spawn_fn(move || {
+                    *shared.0.lock() = true;
+                    shared.1.notify_all();
+                })
+                .expect("a thread of the model")
+            };
+            let mut held = shared.0.lock();
+            while !*held {
+                held = shared.1.wait(held);
+            }
+            drop(held);
+            other.join();
+        });
+    }
+
+    /// A timed wait that nothing notifies ends at its deadline exactly, on the model's clock, which
+    /// moved only because every thread slept.
+    #[test]
+    fn a_timed_wait_nothing_notifies_ends_at_its_deadline_on_the_models_clock() {
+        check(|| {
+            let lock = Mutex::new(());
+            let condvar = Condvar::new();
+            let before = model::now_ns();
+            let (held, timed_out) = condvar.wait_timeout_ms(lock.lock(), 250);
+            drop(held);
+            assert!(timed_out, "nothing notified the wait");
+            assert_eq!(model::now_ns() - before, 250_000_000);
+        });
+    }
+
+    /// Two threads that sleep for different times end in the order of their deadlines in every
+    /// schedule: the clock moves only when both sleep, to the nearer deadline first.
+    /// A simulation's one thread sleeps, and the model's clock moves by exactly what it slept,
+    /// however long the host kept the test's thread; the run is the simulation's whole search.
+    #[test]
+    fn a_simulations_sleep_moves_the_models_clock_by_exactly_what_it_slept() {
+        static RAN: AtomicBool = AtomicBool::new(false);
+        model::simulate(|| {
+            let before = wz_host_sync::monotonic_ns();
+            wz_host_sync::sleep_ms(250);
+            assert_eq!(wz_host_sync::monotonic_ns() - before, 250_000_000);
+            RAN.store(true, Ordering::SeqCst);
+        });
+        assert!(
+            RAN.load(Ordering::SeqCst),
+            "the simulation ran its scenario"
+        );
+    }
+
+    /// A simulation that starts a second thread, which takes the lock its first takes, has more
+    /// schedules than its one run: the model could choose between the two at the take, and the
+    /// simulation refuses to stand for the search that would try both.
+    #[test]
+    #[should_panic(expected = "more schedules than one")]
+    fn a_simulation_whose_run_could_choose_between_threads_is_refused() {
+        model::simulate(|| {
+            let counter = Arc::new(Mutex::new(0_u32));
+            let other = {
+                let counter = Arc::clone(&counter);
+                spawn_fn(move || *counter.lock() += 1).expect("a thread of the model")
+            };
+            *counter.lock() += 1;
+            other.join();
+        });
+    }
+
+    #[test]
+    fn the_shorter_of_two_sleeps_ends_first_in_every_schedule() {
+        check(|| {
+            let order = Arc::new(Mutex::new(Vec::new()));
+            let other = {
+                let order = Arc::clone(&order);
+                spawn_fn(move || {
+                    wz_host_sync::sleep_ms(20);
+                    order.lock().push(20);
+                })
+                .expect("a thread of the model")
+            };
+            wz_host_sync::sleep_ms(10);
+            order.lock().push(10);
+            other.join();
+            assert_eq!(*order.lock(), [10, 20]);
+        });
+    }
+
+    /// A wake given to a parker before its thread parks is kept, so the park that follows returns in
+    /// every schedule, whichever comes first.
+    #[test]
+    fn a_parker_keeps_a_wake_given_before_its_park() {
+        check(|| {
+            let parker = Arc::new(Parker::new());
+            let other = {
+                let parker = Arc::clone(&parker);
+                spawn_fn(move || parker.unpark()).expect("a thread of the model")
+            };
+            parker.park();
+            other.join();
+        });
+    }
+
+    /// A thread of `std`'s started from a thread of a run is a thread of the run: its join is a
+    /// wait of the model's, so a joiner that holds the lock the started thread takes first is a
+    /// deadlock the model reports, not a join that hangs.
+    #[test]
+    #[should_panic(expected = "deadlock")]
+    fn a_std_thread_joined_while_its_joiner_holds_the_lock_it_takes_is_a_deadlock() {
+        check(|| {
+            let lock = Arc::new(Mutex::new(0_u32));
+            let held = lock.lock();
+            let taker = {
+                let lock = Arc::clone(&lock);
+                std_thread::spawn(String::from("wz-model-taker"), move || {
+                    *lock.lock() += 1;
+                })
+                .expect("a thread of the model")
+            };
+            let _ = taker.join();
+            drop(held);
+        });
+    }
+
+    /// CONTROL of the one above: the joiner lets the lock go before it joins, so the started
+    /// thread's increment is there after the join in every schedule, and the thread has the name
+    /// it was started with.
+    #[test]
+    fn a_std_thread_of_a_run_is_scheduled_and_joined_by_the_model() {
+        check(|| {
+            let lock = Arc::new(Mutex::new(0_u32));
+            let taker = {
+                let lock = Arc::clone(&lock);
+                std_thread::spawn(String::from("wz-model-taker"), move || {
+                    assert_eq!(std::thread::current().name(), Some("wz-model-taker"));
+                    *lock.lock() += 1;
+                })
+                .expect("a thread of the model")
+            };
+            *lock.lock() += 1;
+            taker.join().expect("the body did not panic");
+            assert_eq!(*lock.lock(), 2, "both increments are there after the join");
+        });
+    }
+
+    /// Outside a run a thread of `std`'s is `std`'s: a panic of its body is kept for its join.
+    #[test]
+    fn a_panic_of_a_std_threads_body_outside_a_run_is_kept_for_its_join() {
+        let thread = std_thread::spawn(String::from("wz-model-panics"), || {
+            panic!("the body's own panic");
+        })
+        .expect("a thread of the host");
+        assert!(thread.join().is_err(), "the join hands the panic back");
+    }
+
+    /// A thread that waits for another's flag by spinning, taking a lock at each turn and
+    /// spinning with the processor's hint alone: the schedule that preempts the setter before its
+    /// write and has no preemption left continues the spinner for ever, and the run fails once it
+    /// has passed the checker's bound on points, instead of hanging.
+    #[test]
+    #[should_panic(expected = "points")]
+    fn a_spin_with_the_processors_hint_alone_on_a_thread_held_back_never_ends() {
+        let search = model::Search {
+            preemptions: 1,
+            ..model::Search::default()
+        };
+        model::check_with(search, || spin_for_a_flag(core::hint::spin_loop));
+    }
+
+    /// CONTROL of the one above: the same spin through the host's seam (`spin_loop`) gives way to
+    /// the thread it waits on, so it ends in every schedule of the bound.
+    #[test]
+    fn a_spin_through_the_seam_gives_way_to_the_thread_it_waits_on() {
+        let search = model::Search {
+            preemptions: 1,
+            ..model::Search::default()
+        };
+        let runs = model::check_with(search, || spin_for_a_flag(wz_host_sync::spin_loop));
+        assert!(
+            runs > 1,
+            "the search made one run, so it chose no other schedule"
+        );
+    }
+
+    /// The same through the host's yield (`yield_now`).
+    #[test]
+    fn a_wait_that_yields_gives_way_to_the_thread_it_waits_on() {
+        let search = model::Search {
+            preemptions: 1,
+            ..model::Search::default()
+        };
+        model::check_with(search, || spin_for_a_flag(wz_host_sync::yield_now));
+    }
+
+    /// A thread that raises a flag under a lock, and the scenario's thread spinning for it, each
+    /// turn of the spin a take of the lock and `turn`.
+    fn spin_for_a_flag(turn: fn()) {
+        let shared = Arc::new((Mutex::new(()), AtomicBool::new(false)));
+        let setter = {
+            let shared = Arc::clone(&shared);
+            spawn_fn(move || {
+                let _held = shared.0.lock();
+                shared.1.store(true, Ordering::SeqCst);
+            })
+            .expect("a thread of the model")
+        };
+        while !shared.1.load(Ordering::SeqCst) {
+            drop(shared.0.lock());
+            turn();
+        }
+        setter.join();
+    }
+
+    /// Two threads that each add one in two steps with no lock, as above, and the count read.
+    fn lost_increment() {
+        let count = Arc::new(AtomicU32::new(0));
+        let other = {
+            let count = Arc::clone(&count);
+            spawn_fn(move || add_apart(&count)).expect("a thread of the model")
+        };
+        add_apart(&count);
+        other.join();
+        assert_eq!(count.load(Ordering::Relaxed), 2, "an increment was lost");
+    }
+
+    /// CONTROL of the one below: with no preemption the search runs only the schedules that switch
+    /// where a thread waits or ends, and none of them takes the two steps of one add apart.
+    #[test]
+    fn the_lost_increment_needs_a_preemption_the_search_without_one_does_not_make() {
+        let search = model::Search {
+            preemptions: 0,
+            ..model::Search::default()
+        };
+        model::check_with(search, lost_increment);
+    }
+
+    /// Runs sampled by PCT's priorities meet the lost increment the search without a preemption
+    /// misses: a change of priority between the two steps of the first add runs the other add
+    /// whole between them.
+    #[test]
+    #[should_panic(expected = "sampled run")]
+    fn sampled_runs_meet_the_lost_increment_the_search_without_a_preemption_misses() {
+        let search = model::Search {
+            preemptions: 0,
+            sampled: Some(model::Sampled {
+                seed: 0x5eed,
+                runs: 64,
+                depth: 2,
+            }),
+            ..model::Search::default()
+        };
+        model::check_with(search, lost_increment);
+    }
+
+    /// The runs a seed draws are the same each time it draws them, and are not all one schedule:
+    /// the orders in which two threads write, read at the end of every run of two searches.
+    #[test]
+    fn the_runs_a_seed_draws_are_the_same_each_time_and_differ_among_themselves() {
+        let draw = || {
+            let log = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let kept = Arc::clone(&log);
+            let search = model::Search {
+                preemptions: 0,
+                sampled: Some(model::Sampled {
+                    seed: 7,
+                    runs: 16,
+                    depth: 3,
+                }),
+                ..model::Search::default()
+            };
+            model::check_with(search, move || {
+                let order = Arc::new(Mutex::new(Vec::new()));
+                let other = {
+                    let order = Arc::clone(&order);
+                    spawn_fn(move || {
+                        for _ in 0..3 {
+                            order.lock().push(1_u8);
+                            model::switch_point();
+                        }
+                    })
+                    .expect("a thread of the model")
+                };
+                for _ in 0..3 {
+                    order.lock().push(0_u8);
+                    model::switch_point();
+                }
+                other.join();
+                let seen = order.lock().clone();
+                kept.lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(seen);
+            });
+            let drawn = log
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone();
+            drawn
+        };
+        let first = draw();
+        assert_eq!(first, draw(), "one seed drew other runs the second time");
+        let orders: std::collections::BTreeSet<&Vec<u8>> = first.iter().collect();
+        assert!(orders.len() > 1, "the sampled runs ran one schedule only");
+    }
+
+    /// A search that is not bounded makes its sampled runs alone, and they still meet the lost
+    /// increment.
+    #[test]
+    #[should_panic(expected = "sampled run")]
+    fn a_search_of_sampled_runs_alone_meets_the_lost_increment() {
+        let search = model::Search {
+            bounded: false,
+            sampled: Some(model::Sampled {
+                seed: 0x5eed,
+                runs: 64,
+                depth: 2,
+            }),
+            ..model::Search::default()
+        };
+        model::check_with(search, lost_increment);
+    }
+
+    /// CONTROL of the one above: with no bounded search and no sampled run, a search makes none
+    /// past the first, so a scenario that fails only under another schedule passes.
+    #[test]
+    fn a_search_with_no_bound_and_no_sample_makes_no_run_past_the_first() {
+        let search = model::Search {
+            bounded: false,
+            ..model::Search::default()
+        };
+        assert_eq!(model::check_with(search, lost_increment), 0);
+    }
+
+    /// A thread of a run draws the run's own randomness: the same bytes in every run, so a
+    /// schedule that branches on them is replayed as it was found.
+    #[test]
+    fn the_randomness_of_a_run_is_the_same_in_every_run() {
+        let drawn = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = drawn.clone();
+        model::check_with(model::Search::default(), move || {
+            let mut bytes = [0u8; 12];
+            assert!(wz_host_sync::random_fill(&mut bytes));
+            seen.lock().unwrap().push(bytes);
+        });
+        let drawn = drawn.lock().unwrap();
+        assert!(
+            drawn.len() >= 2,
+            "CONTROL: the search made more than one run"
+        );
+        assert!(drawn.iter().all(|bytes| *bytes == drawn[0]), "{drawn:?}");
+        assert_ne!(drawn[0], [0u8; 12], "the run's generator gave no bytes");
+    }
+}

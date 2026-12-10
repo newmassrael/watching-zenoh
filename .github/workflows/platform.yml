@@ -110,21 +110,31 @@ jobs:
     permissions:
       contents: read
       statuses: write
+    # The commit this run judges: a dispatch's sha, else the run's own. The planner is not read
+    # from it but from this workflow's own revision (the checkout below): a dispatch of an older
+    # commit would run a planner that does not know this file's call to it (lane_verdicts.py
+    # --check holds the job to this shape).
+    env:
+      WZ_JUDGED_SHA: ${{ inputs.sha || github.sha }}
     outputs:
-      # A plan step that wrote no outputs (a planner that did not start) runs every job.
+      # A plan step that wrote no outputs (a planner that did not plan) runs every job and every
+      # row of each matrix; a plan job that did not pass runs every job by each job's guard.
       jobs: ${{ steps.plan.outputs.jobs || '["capi","capi-coop","capi-examples","interop","leg","package-windows","package-windows-pinned-library","package-windows-preset","package-windows-preset-udp","package-windows-single-thread","pico-upstream-windows","pico-upstream-windows-single-thread"]' }}
       reuse: ${{ steps.plan.outputs.reuse || '[]' }}
       matrices: ${{ steps.plan.outputs.matrices || '{}' }}
     steps:
-      # The runner is this job's alone, so every pool of the tools takes each of its CPUs
-      # (WZ_JOBS, scripts/lib/jobs.py; unset, a pool starts one). macOS has no nproc.
       - name: Give the tools' pools the runner's CPUs
         shell: bash
         run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
-      - name: Checkout
+      - name: Checkout the planner, at this workflow's own revision
         uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.sha }}
+          ref: ${{ github.workflow_sha }}
+          # One commit deep, at this revision's gitlinks: cargo loads a path dependency inside a
+          # submodule, and another commit's gitlink is fetched as deep (scripts/lib/gitlinks.py).
+          submodules: true
+      - name: Fetch the commit this run judges
+        run: git cat-file -e "$WZ_JUDGED_SHA^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$WZ_JUDGED_SHA"
 
       - name: Restore the manifest of hosted passes
         uses: actions/cache/restore@v4
@@ -136,11 +146,11 @@ jobs:
 
       # One reading of this commit's lanes for every run of it (docs/design/hosted-verdict-flow.md,
       # 2.8), keyed by its tree and the reader's code with no restore prefix: a table of another
-      # tree or code is never read. On a miss the plan makes it; only main's runs keep it.
+      # tree or code is never read. On a miss the plan makes it; only main's own runs keep it.
       - name: Name the table of this commit's lanes
         id: table
         run: |
-          key="$(python3 scripts/lib/lane_verdicts.py --table-key)" || key=""
+          key="$(python3 scripts/lib/lane_verdicts.py --table-key --rev "$WZ_JUDGED_SHA")" || key=""
           echo "key=$key" >> "$GITHUB_OUTPUT"
 
       - name: Restore the table of this commit's lanes
@@ -156,38 +166,55 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           WZ_RUN_INPUTS: ${{ toJSON(inputs) }}
-        # Its exit is read, not raised: a planner that cannot start (an argument, an import, its
-        # syntax) leaves the outputs to their fallback above, and failing this job would skip every
-        # job that needs it. scripts/lib/lane_verdicts.py --check holds the call to the parser.
+        # Its exit is read, not raised: a planner that did not plan (an argument, an import, its
+        # syntax) has the outputs it may have written emptied, so the outputs above fall back to
+        # every job and every row, and keeps a plan saying so for the record of the run's unjudged
+        # jobs (lane_verdicts.py --unjudged). lane_verdicts.py --check holds the call to the
+        # parser and this fallback.
         run: |
           rc=0
           python3 scripts/lib/lane_verdicts.py --plan --workflow platform.yml --out lane-verdicts-plan \
-            --table lane-table/table.json \
+            --rev "$WZ_JUDGED_SHA" --table lane-table/table.json \
             --manifest lane-verdicts-store/manifest.json --run "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" \
             --apply --audit || rc=$?
           if [ "$rc" != 0 ]; then
             echo "::error title=lane reuse plan::the planner exited $rc before it planned: every job runs"
             echo "lane-verdicts: the planner exited $rc before it planned: every job runs" >> "$GITHUB_STEP_SUMMARY"
+            printf 'jobs=\nreuse=\nmatrices=\n' >> "$GITHUB_OUTPUT"
+            mkdir -p lane-verdicts-plan
+            jq -n --arg workflow platform.yml --arg run "$GITHUB_RUN_ID" --arg commit "$WZ_JUDGED_SHA" \
+              --arg event "$GITHUB_EVENT_NAME" --argjson inputs "${WZ_RUN_INPUTS:-null}" \
+              --arg failed "the planner exited $rc" \
+              '{schema: "wz-hosted-lane-plan-unmade/1", workflow: $workflow, run: $run, commit: $commit,
+                context: {event: $event, inputs: ($inputs // {})}, failed: $failed, jobs: null, units: []}' \
+              > lane-verdicts-plan/lane-plan.json
           fi
 
       - name: Keep the table of this commit's lanes
-        if: ${{ github.ref == 'refs/heads/main' && steps.table.outputs.key != '' && steps.table-restore.outputs.cache-hit != 'true' && hashFiles('lane-table/table.json') != '' }}
+        if: ${{ github.ref == 'refs/heads/main' && !inputs.sha && steps.table.outputs.key != '' && steps.table-restore.outputs.cache-hit != 'true' && hashFiles('lane-table/table.json') != '' }}
         uses: actions/cache/save@v4
         with:
           path: lane-table
           key: lane-table-${{ steps.table.outputs.key }}
 
       - name: Keep the plan for the record
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
           name: lane-plan
           path: lane-verdicts-plan/lane-plan.json
           retention-days: 30
 
+      # A plan not made runs every job and reuses nothing; this red is what says so. The jobs still
+      # run: each one's guard runs it when the plan job did not pass (lane_verdicts.py, JOBS_GUARD).
+      - name: Fail the job when the run was not planned
+        if: ${{ !cancelled() }}
+        run: python3 scripts/lib/lane_verdicts.py --made --plan-file lane-verdicts-plan/lane-plan.json
+
   leg:
     name: leg (${{ matrix.os }})
     needs: plan
-    if: ${{ contains(fromJSON(needs.plan.outputs.jobs), 'leg') }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'leg')) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
@@ -209,8 +236,6 @@ jobs:
       # still takes a runner for the seconds it needs to skip its steps.
       WZ_HOST_SELECTED: ${{ (inputs.host == '' || inputs.host == 'both' || inputs.host == matrix.host) && 'true' || 'false' }}
     steps:
-      # The runner is this job's alone, so every pool of the tools takes each of its CPUs
-      # (WZ_JOBS, scripts/lib/jobs.py; unset, a pool starts one). macOS has no nproc.
       - name: Give the tools' pools the runner's CPUs
         shell: bash
         run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
@@ -412,7 +437,7 @@ jobs:
   interop:
     name: interop (${{ matrix.os }})
     needs: plan
-    if: ${{ contains(fromJSON(needs.plan.outputs.jobs), 'interop') }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'interop')) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     strategy:
@@ -426,8 +451,6 @@ jobs:
     env:
       WZ_HOST_SELECTED: ${{ (inputs.host == '' || inputs.host == 'both' || inputs.host == matrix.host) && 'true' || 'false' }}
     steps:
-      # The runner is this job's alone, so every pool of the tools takes each of its CPUs
-      # (WZ_JOBS, scripts/lib/jobs.py; unset, a pool starts one). macOS has no nproc.
       - name: Give the tools' pools the runner's CPUs
         shell: bash
         run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
@@ -655,7 +678,7 @@ jobs:
   capi:
     name: C ABI (${{ matrix.os }})
     needs: plan
-    if: ${{ contains(fromJSON(needs.plan.outputs.jobs), 'capi') }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'capi')) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
@@ -669,8 +692,6 @@ jobs:
     env:
       WZ_HOST_SELECTED: ${{ (inputs.host == '' || inputs.host == 'both' || inputs.host == matrix.host) && 'true' || 'false' }}
     steps:
-      # The runner is this job's alone, so every pool of the tools takes each of its CPUs
-      # (WZ_JOBS, scripts/lib/jobs.py; unset, a pool starts one). macOS has no nproc.
       - name: Give the tools' pools the runner's CPUs
         shell: bash
         run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
@@ -1007,7 +1028,7 @@ jobs:
   capi-coop:
     name: C ABI cooperative engine (${{ matrix.os }})
     needs: plan
-    if: ${{ contains(fromJSON(needs.plan.outputs.jobs), 'capi-coop') }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'capi-coop')) }}
     runs-on: ${{ matrix.os }}
     # The sum of its steps' bounds, since each step runs after a red one before it.
     timeout-minutes: 210
@@ -1025,8 +1046,6 @@ jobs:
     env:
       WZ_HOST_SELECTED: ${{ (inputs.host == '' || inputs.host == 'both' || inputs.host == matrix.host) && 'true' || 'false' }}
     steps:
-      # The runner is this job's alone, so every pool of the tools takes each of its CPUs
-      # (WZ_JOBS, scripts/lib/jobs.py; unset, a pool starts one). macOS has no nproc.
       - name: Give the tools' pools the runner's CPUs
         shell: bash
         run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
@@ -1107,12 +1126,9 @@ jobs:
           # allocator (`wz-cdylib-runtime`: the C library's heap, or the process heap on
           # Windows), beside the report its panic handler writes. A run of no test is not a pass,
           # so the leg is judged by the tests its listing names (scripts/lib/guarded-test.sh).
-          # Its `std` build is the lock every C ABI crate holds with `std` (`std`'s where it lies in
-          # its own bytes, the in-place one on macOS), whose tests count what a first take
-          # allocates and read a panicked holder's lock as poisoned.
+          # Every build holds its locks in place, so the one build is the whole of it.
           sync=FAIL
-          (cd crates && cargo test -p wz-host-sync --lib &&
-            cargo test -p wz-host-sync --lib --features std) && sync=PASS
+          (cd crates && cargo test -p wz-host-sync --lib) && sync=PASS
           verdict "the host's locks, threads and clocks without std (wz-host-sync):" "$sync"
           [ "$sync" = PASS ] || overall=FAIL
           heap=FAIL
@@ -1125,7 +1141,7 @@ jobs:
           cat "$heap_log"
           verdict "the global allocator of the library without std (wz-cdylib-runtime):" "$heap"
           [ "$heap" = PASS ] || overall=FAIL
-          for features in os-host os-host,app-transport; do
+          for features in os-host,link-tcp os-host,link-tcp,app-transport; do
             built=FAIL
             (cd crates && cargo build -p wz-capi-pico --no-default-features --features "$features") && built=PASS
             verdict "wz-capi-pico builds with ${features}:" "$built"
@@ -1182,7 +1198,7 @@ jobs:
           verdict=FAIL
           if _runci_guarded_test "capi-coop teardown over tcp on $RUNNER_OS" \
             cargo test -p wz-capi-pico --no-default-features \
-            --features os-host,peer,multi-thread,object-pool --test it files::coop_tcp_teardown::; then
+            --features os-host,link-tcp,peer,multi-thread,object-pool --test it files::coop_tcp_teardown::; then
             verdict=PASS
           fi
           echo "capi-coop on ${RUNNER_OS}: the teardown over tcp: $verdict"
@@ -1344,7 +1360,7 @@ jobs:
   capi-examples:
     name: C ABI examples (${{ matrix.os }})
     needs: plan
-    if: ${{ contains(fromJSON(needs.plan.outputs.jobs), 'capi-examples') }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'capi-examples')) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     strategy:
@@ -1360,8 +1376,6 @@ jobs:
       WZ_PICO_ENGINE: coop
       WZ_PICO_FORM: nostd
     steps:
-      # The runner is this job's alone, so every pool of the tools takes each of its CPUs
-      # (WZ_JOBS, scripts/lib/jobs.py; unset, a pool starts one). macOS has no nproc.
       - name: Give the tools' pools the runner's CPUs
         shell: bash
         run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
@@ -1617,7 +1631,7 @@ jobs:
   # package a release ships is uploaded with its symbols (the PDB of each DLL)
   # whatever those readings say, and a size red can be read function by function from the same run.
   #
-  # Every DLL is the C library without `std` (docs/win-budget/std-heap.md, S1: `os-host` over the
+  # Every DLL is the C library without `std` (docs/size/win-budget/std-heap.md, S1: `os-host` over the
   # system's own calls), the only form it has. The rows `single` are the package a release ships
   # (owner, 2026-11-23, docs/c-abi-engine-and-memory.md E7, and the release workflow's
   # `windows-packages`, which runs the same action on the same rows): the one DLL, the examples and
@@ -1646,15 +1660,13 @@ jobs:
     needs: plan
     runs-on: windows-latest
     timeout-minutes: 120
-    if: ${{ contains(fromJSON(needs.plan.outputs.jobs), 'package-windows') && (inputs.host == '' || inputs.host == 'both' || inputs.host == 'windows') }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'package-windows')) && (inputs.host == '' || inputs.host == 'both' || inputs.host == 'windows') }}
     strategy:
       fail-fast: false
       matrix:
         arch: [x64, x86]
         form: [single, split]
     steps:
-      # The runner is this job's alone, so every pool of the tools takes each of its CPUs
-      # (WZ_JOBS, scripts/lib/jobs.py; unset, a pool starts one). macOS has no nproc.
       - name: Give the tools' pools the runner's CPUs
         shell: bash
         run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
@@ -1812,14 +1824,12 @@ jobs:
     needs: plan
     runs-on: windows-latest
     timeout-minutes: 120
-    if: ${{ contains(fromJSON(needs.plan.outputs.jobs), 'package-windows-single-thread') && (inputs.host == '' || inputs.host == 'both' || inputs.host == 'windows') }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'package-windows-single-thread')) && (inputs.host == '' || inputs.host == 'both' || inputs.host == 'windows') }}
     strategy:
       fail-fast: false
       matrix:
         arch: [x64, x86]
     steps:
-      # The runner is this job's alone, so every pool of the tools takes each of its CPUs
-      # (WZ_JOBS, scripts/lib/jobs.py; unset, a pool starts one). macOS has no nproc.
       - name: Give the tools' pools the runner's CPUs
         shell: bash
         run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
@@ -1892,10 +1902,8 @@ jobs:
     needs: plan
     runs-on: windows-latest
     timeout-minutes: 120
-    if: ${{ contains(fromJSON(needs.plan.outputs.jobs), 'package-windows-preset') && (inputs.host == '' || inputs.host == 'both' || inputs.host == 'windows') }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'package-windows-preset')) && (inputs.host == '' || inputs.host == 'both' || inputs.host == 'windows') }}
     steps:
-      # The runner is this job's alone, so every pool of the tools takes each of its CPUs
-      # (WZ_JOBS, scripts/lib/jobs.py; unset, a pool starts one). macOS has no nproc.
       - name: Give the tools' pools the runner's CPUs
         shell: bash
         run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
@@ -1940,10 +1948,8 @@ jobs:
     needs: plan
     runs-on: windows-latest
     timeout-minutes: 120
-    if: ${{ contains(fromJSON(needs.plan.outputs.jobs), 'package-windows-preset-udp') && (inputs.host == '' || inputs.host == 'both' || inputs.host == 'windows') }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'package-windows-preset-udp')) && (inputs.host == '' || inputs.host == 'both' || inputs.host == 'windows') }}
     steps:
-      # The runner is this job's alone, so every pool of the tools takes each of its CPUs
-      # (WZ_JOBS, scripts/lib/jobs.py; unset, a pool starts one). macOS has no nproc.
       - name: Give the tools' pools the runner's CPUs
         shell: bash
         run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
@@ -1995,17 +2001,15 @@ jobs:
     needs: plan
     runs-on: windows-latest
     timeout-minutes: 120
-    if: ${{ contains(fromJSON(needs.plan.outputs.jobs), 'package-windows-pinned-library') && (inputs.host == '' || inputs.host == 'both' || inputs.host == 'windows') }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'package-windows-pinned-library')) && (inputs.host == '' || inputs.host == 'both' || inputs.host == 'windows') }}
     steps:
-      # The runner is this job's alone, so every pool of the tools takes each of its CPUs
-      # (WZ_JOBS, scripts/lib/jobs.py; unset, a pool starts one). macOS has no nproc.
       - name: Give the tools' pools the runner's CPUs
         shell: bash
         run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
       # Git for Windows keeps the 260-character path limit unless told otherwise, and the SCE
       # submodule holds file names past it (docs/adr/0170-... is 214 characters), so the
       # checkout below could not write them. NTFS holds such paths; only git's setting refused.
-      # scripts/lib/windows_longpaths_gate.py holds every Windows job to this step.
+      # The workflow_preamble gate of tools/wz-verify holds every Windows job to this step.
       - name: Let git write paths longer than 260 characters
         if: runner.os == 'Windows'
         shell: bash
@@ -2074,14 +2078,12 @@ jobs:
     # (the sanitizer, the size ceiling), fails that job with this width's package made and tested,
     # and a skip here would hide these programs behind it. Where no package was uploaded the
     # download below fails.
-    if: ${{ contains(fromJSON(needs.plan.outputs.jobs), 'pico-upstream-windows') && (!cancelled() && (inputs.host == '' || inputs.host == 'both' || inputs.host == 'windows')) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'pico-upstream-windows')) && (inputs.host == '' || inputs.host == 'both' || inputs.host == 'windows') }}
     strategy:
       fail-fast: false
       matrix:
         arch: [x64, x86]
     steps:
-      # The runner is this job's alone, so every pool of the tools takes each of its CPUs
-      # (WZ_JOBS, scripts/lib/jobs.py; unset, a pool starts one). macOS has no nproc.
       - name: Give the tools' pools the runner's CPUs
         shell: bash
         run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
@@ -2131,14 +2133,12 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 150
     continue-on-error: true
-    if: ${{ contains(fromJSON(needs.plan.outputs.jobs), 'pico-upstream-windows-single-thread') && (inputs.host == '' || inputs.host == 'both' || inputs.host == 'windows') }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'pico-upstream-windows-single-thread')) && (inputs.host == '' || inputs.host == 'both' || inputs.host == 'windows') }}
     strategy:
       fail-fast: false
       matrix:
         arch: [x64, x86]
     steps:
-      # The runner is this job's alone, so every pool of the tools takes each of its CPUs
-      # (WZ_JOBS, scripts/lib/jobs.py; unset, a pool starts one). macOS has no nproc.
       - name: Give the tools' pools the runner's CPUs
         shell: bash
         run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"

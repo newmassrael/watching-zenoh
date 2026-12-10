@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
-"""R4976 (no register item) -- the row tables of the design notes and of the logic census:
+"""R<landing> (no register item) -- the row tables of the design notes and of the logic census:
 a row added now takes a name, not the next number, and a merge keeps the rows both sides added.
 
 ## The defect
@@ -656,4 +656,7 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
+    import tool_memory
+
+    tool_memory.hold(__file__)
     sys.exit(main(sys.argv[1:]))

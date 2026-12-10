@@ -69,7 +69,8 @@ pub const ARENA_BYTES: usize = core::mem::size_of::<Arena>();
 /// counted and not recorded.
 ///
 /// Every field of an empty table is zero, so a `static` of one ([`Self::new`]) is memory the
-/// image reserves and its file holds none of; a window clears the table it is lent
+/// image reserves and its file holds none of, and one laid in memory a host was handed
+/// ([`Self::empty_in`]) is written there as zeroes alone; a window clears the table it is lent
 /// ([`Self::clear`]) and writes only the bytes of the Hellos it takes.
 pub struct HelloTable {
     bytes: Arena,
@@ -112,6 +113,17 @@ impl HelloTable {
             #[cfg(feature = "ext-body-rules")]
             body_rules: false,
         }
+    }
+
+    /// A table of no Hello, as [`Self::new`] makes one, written in place at `place` with no copy
+    /// of it on any stack: what a host lays in memory it was handed for one window.
+    ///
+    /// # Safety
+    /// `place` is valid for writes of a table and aligned for one; what it held is not dropped.
+    pub unsafe fn empty_in(place: core::ptr::NonNull<Self>) {
+        // SAFETY: the caller's. Every field is an integer, an array of integers or a flag, each
+        // zero in the table `Self::new` makes, so all zero bytes are that table.
+        unsafe { place.as_ptr().write_bytes(0, 1) };
     }
 
     /// Read each Hello's chain by `chains`, and judge it by `rules`, from the next Hello staged

@@ -263,6 +263,7 @@ dependencies = [
  "critical-section",
  "wz",
  "wz-abi-stamp",
+ "wz-host-file",
  "wz-runtime-coop",
  "wz-runtime-posix",
  "wz-session-core",
@@ -564,6 +565,7 @@ dependencies = [
  "log",
  "portable-atomic",
  "sce-contract-observer",
+ "sce-forge-runtime",
  "sce-json-text",
  "sce-portable-bytes",
  "thiserror",
@@ -894,6 +896,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "wz-host-file"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "wz-session-core",
+]
+
+[[package]]
 name = "wz-host-sync"
 version = "0.1.0"
 dependencies = [
@@ -923,7 +933,7 @@ version = "0.1.0"
 dependencies = [
  "heapless",
  "lwip-sys",
- "sce-portable-bytes",
+ "sce-forge-runtime",
  "wz-runtime-core",
 ]
 
@@ -967,7 +977,7 @@ version = "0.1.0"
 dependencies = [
  "critical-section",
  "portable-atomic",
- "sce-portable-bytes",
+ "sce-forge-runtime",
  "wz-host-sync",
  "wz-runtime-core",
  "wz-session-core",

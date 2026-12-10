@@ -511,6 +511,32 @@ impl Engine {
     }
 }
 
+/// The test doors of the cooperative engine's links, in a build that carries the tokio engine
+/// beside it and so runs the tokio one: each refused by name, as no session of the tokio engine
+/// holds the set of peer keys or the settled axes they read.
+#[cfg(all(
+    feature = "internal",
+    feature = "engine-coop",
+    feature = "engine-tokio"
+))]
+impl Engine {
+    fn add_pubkey(&self, _public_key_pem: &str) -> ZResult<()> {
+        bail!(
+            "`Session::add_pubkey`: the set of peer keys is the cooperative engine's, and this \
+             build runs the tokio engine"
+        )
+    }
+
+    fn negotiated_axes(
+        &self,
+    ) -> ZResult<Vec<(ZenohId, wz_session_core::handshake_axes::NegotiatedAxes)>> {
+        bail!(
+            "`Session::negotiated_axes`: the settled axes are the cooperative engine's, and \
+             this build runs the tokio engine"
+        )
+    }
+}
+
 /// What a session is run by: the engine that holds its faces, its declarations and its clock.
 ///
 /// One engine is selected by a feature of the build (decision D5): the tokio engine, or the
@@ -822,6 +848,14 @@ impl Engine {
         if config.time_base().is_some() {
             bail!(
                 "`Config::set_time_base`: the program's time is the cooperative engine's, and \
+                 this build runs the tokio engine"
+            );
+        }
+        // Refused for the same reason: its links would announce the session's own levels.
+        #[cfg(all(feature = "internal", feature = "engine-coop"))]
+        if config.handshake_offer() != wz_session_core::handshake_axes::HandshakeOffer::new() {
+            bail!(
+                "`Config::state_handshake_offer`: the offer is the cooperative engine's, and \
                  this build runs the tokio engine"
             );
         }
@@ -2320,8 +2354,10 @@ impl Engine {
 
     /// The axes each face's handshake settled (`coop_engine::CoopSession::negotiated_axes`).
     #[cfg(feature = "internal")]
-    fn negotiated_axes(&self) -> Vec<(ZenohId, wz_session_core::handshake_axes::NegotiatedAxes)> {
-        self.coop().negotiated_axes()
+    fn negotiated_axes(
+        &self,
+    ) -> ZResult<Vec<(ZenohId, wz_session_core::handshake_axes::NegotiatedAxes)>> {
+        Ok(self.coop().negotiated_axes())
     }
 
     /// The session the engine is: the one variant a build that selects this engine alone has.
@@ -3247,7 +3283,9 @@ mod tokio_engine {
         /// A reply whose timestamp lies only as parts, its encoding on the arm its kind is.
         fn parts_reply(kind: ReplyKind) -> ReplyRef<'static> {
             ReplyRef {
-                encoding: (kind != ReplyKind::Del).then_some(TEXT_UTF8),
+                encoding: (kind != ReplyKind::Del)
+                    .then_some(TEXT_UTF8)
+                    .map(|(id, schema)| (id, schema.map(wz_session_core::byte_run::RunRef::of))),
                 timestamp: Some(TimestampParts {
                     time: 0x99,
                     zid: &[5, 6],
@@ -4386,9 +4424,11 @@ impl Session {
     /// upstream reads no `known_keys_file`. Upstream adds to that set only through its transport's
     /// test door (`AuthPubKey::add_pubkey` under its `test` feature); this is the same door, and
     /// a build without `internal` has none. An error for a session whose configuration names no
-    /// identity, which runs no public-key authentication, and for text that is no such key.
+    /// identity, which runs no public-key authentication, and for text that is no such key. The
+    /// door is the cooperative engine's: a build that carries the tokio engine beside it runs that
+    /// one, and refuses it by name.
     #[zenoh_macros::internal]
-    #[cfg(all(feature = "engine-coop", not(feature = "engine-tokio")))]
+    #[cfg(feature = "engine-coop")]
     pub fn add_pubkey(&self, public_key_pem: &str) -> ZResult<()> {
         self.0.engine.add_pubkey(public_key_pem)
     }
@@ -4399,12 +4439,13 @@ impl Session {
     /// member of a group the session joined came up by no handshake and is not listed, nor is a
     /// peer once its link is lost. What a test measures a negotiation against a foreign peer by,
     /// as upstream's tests read a transport's configuration through its manager; a build without
-    /// `internal` has no such door.
+    /// `internal` has no such door. An error in a build that carries the tokio engine beside the
+    /// cooperative one, which runs the tokio engine and settles no axes it can read.
     #[zenoh_macros::internal]
-    #[cfg(all(feature = "engine-coop", not(feature = "engine-tokio")))]
+    #[cfg(feature = "engine-coop")]
     pub fn negotiated_axes(
         &self,
-    ) -> Vec<(ZenohId, wz_session_core::handshake_axes::NegotiatedAxes)> {
+    ) -> ZResult<Vec<(ZenohId, wz_session_core::handshake_axes::NegotiatedAxes)>> {
         self.0.engine.negotiated_axes()
     }
 
@@ -6494,6 +6535,53 @@ mod tests {
         };
         assert!(
             refused.contains("a session for a driver of the program's is the cooperative engine's"),
+            "{refused}"
+        );
+    }
+
+    /// The test doors of the cooperative engine's links, in a build that carries the tokio engine
+    /// beside it and so runs the tokio one, are refused by name: a session's peer keys and settled
+    /// axes are not read, and an offer stated on the configuration refuses the open. CONTROL: the
+    /// configuration that states the empty offer opens. Turned red by a door that answers for an
+    /// engine that holds none of it, and by an open that drops a stated offer.
+    #[cfg(all(
+        feature = "internal",
+        feature = "engine-coop",
+        feature = "engine-tokio"
+    ))]
+    #[test]
+    fn the_cooperative_engines_link_doors_are_refused_by_name_on_the_tokio_engine() {
+        use wz_session_core::handshake_axes::HandshakeOffer;
+
+        let mut empty = peer("e1");
+        empty.state_handshake_offer(HandshakeOffer::new());
+        let session = open(empty)
+            .wait()
+            .expect("CONTROL: an offer that states nothing opens");
+        let Err(keys) = session.add_pubkey("not read") else {
+            panic!("the tokio engine admitted a peer key");
+        };
+        let keys = keys.to_string();
+        assert!(keys.contains("`Session::add_pubkey`"), "{keys}");
+        let Err(axes) = session.negotiated_axes() else {
+            panic!("the tokio engine listed settled axes");
+        };
+        let axes = axes.to_string();
+        assert!(axes.contains("`Session::negotiated_axes`"), "{axes}");
+        session.close().wait().expect("closes");
+
+        let mut offering = peer("e2");
+        offering.state_handshake_offer(
+            HandshakeOffer::new()
+                .with_patch(0)
+                .expect("a patch level this build implements"),
+        );
+        let refused = match open(offering).wait() {
+            Ok(_) => panic!("the tokio engine opened a session that states an offer"),
+            Err(refused) => refused.to_string(),
+        };
+        assert!(
+            refused.contains("`Config::state_handshake_offer`"),
             "{refused}"
         );
     }
@@ -10054,7 +10142,7 @@ mod tests {
                 "{} {:?} {}",
                 view.keyexpr,
                 view.kind,
-                String::from_utf8_lossy(view.payload)
+                String::from_utf8_lossy(&view.payload.as_cow())
             )
         }
 
@@ -12151,13 +12239,17 @@ mod tests {
             kind: Option<wz_session_core::link::LinkKind>,
         ) -> wz_session_core::face::LinkSnapshot {
             wz_session_core::face::LinkSnapshot {
-                src: src.to_owned(),
-                dst: dst.to_owned(),
+                src: src.try_into().expect("a locator"),
+                dst: dst.try_into().expect("a locator"),
                 kind,
-                interfaces: Some(vec!["eth0".to_owned(), "eth1".to_owned()]),
+                interfaces: wz_session_core::link::InterfaceNames::listed(
+                    wz_session_core::link::InterfaceBounds::BUILD,
+                    ["eth0", "eth1"],
+                ),
                 mtu: 1200,
                 group: None,
-                cert_common_name: Some("alice".to_owned()),
+                cert_common_name: wz_session_core::credential_identity::held_common_name("alice")
+                    .ok(),
                 priorities: None,
                 reliable: None,
                 cause: wz_session_core::link::LinkCause::UNSTATED,
@@ -12171,13 +12263,17 @@ mod tests {
         ) -> wz_session_core::face::FaceSnapshot {
             let mut zid = [0u8; 16];
             zid[..3].copy_from_slice(&[0xa1, 0xb2, 0xc3]);
+            let mut held = wz_session_core::face::FaceLinks::new();
+            for link in links {
+                assert!(held.push(link), "a test face within the build's links");
+            }
             wz_session_core::face::FaceSnapshot {
                 zid,
                 whatami,
                 is_qos,
                 is_multicast: false,
                 is_shm: false,
-                links,
+                links: held,
                 closed_whole: false,
             }
         }
@@ -12272,10 +12368,7 @@ mod tests {
                 "udp/10.0.0.2:5000",
                 Some(LinkKind::Udp),
             );
-            member.group = Some(GroupLink {
-                locator: "udp/224.0.0.224:7446".to_owned(),
-                endpoint: "udp/224.0.0.224:7446#iface=lo".to_owned(),
-            });
+            member.group = Some(GroupLink::of_endpoint("udp/224.0.0.224:7446#iface=lo"));
             member.interfaces = None;
             let mut snapshot = snapshot_face(0, false, vec![member]);
             snapshot.is_multicast = true;

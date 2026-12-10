@@ -39,12 +39,22 @@
 use std::net::Ipv4Addr;
 use std::process::{Command, Stdio};
 use std::time::Duration;
+use wz_codegen_build::{enter_network, libtest_name, NetworkRun};
 
 use wz_integration_tests::common::{
     assert_demo_binary_newer_than_sources, group_route_iface, read_captured, wait_for_substring,
-    wz_ap_demo_binary, wz_e2e_admin_probe_binary, zenoh_pico_cli_binary, ChildGuard,
+    wz_ap_demo_binary_with, wz_e2e_admin_probe_binary, zenoh_pico_cli_binary, ChildGuard,
     PortReservation,
 };
+
+/// The `wz-ap-demo` features this file's node needs, the form of its test fixture it asks for.
+const DEMO_FEATURES: &[&str] = &[
+    "router-multicast-faces",
+    "locator-iface",
+    "adminspace-router-linkstate",
+    "adminspace-read",
+    "resource-snapshot",
+];
 
 /// How long the probe's whole script may take; the probe bounds each step
 /// itself and logs it, so a timeout here is a process that never finished.
@@ -122,7 +132,15 @@ fn multicast_rows(body: &str) -> Vec<&str> {
 #[test]
 #[ignore = "binary-dep multicast e2e (wz-ap-demo --features router-multicast-faces,locator-iface,adminspace-router-linkstate + wz-e2e-admin-probe + zenoh-pico z_pub); Layer M runs via --ignored"]
 fn wz_router_lists_a_pico_multicast_member_in_its_sessions() {
-    let demo = wz_ap_demo_binary();
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(wz_router_lists_a_pico_multicast_member_in_its_sessions),
+        &[wz_codegen_build::ZENOH_PICO_FIXTURE],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
+    let demo = wz_ap_demo_binary_with(DEMO_FEATURES);
     assert_demo_binary_newer_than_sources(&demo);
     let probe = wz_e2e_admin_probe_binary();
     let z_pub = zenoh_pico_cli_binary("z_pub");

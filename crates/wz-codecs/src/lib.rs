@@ -226,6 +226,17 @@ pub mod ext_zbuf {
     ));
 }
 
+// The vectors crc32.scxml states (`<sce:test-vector>`), as SCE emits them beside the
+// codec (`xtask regen`): the Rust half of the rows Layer Bc runs against the C11 emission.
+// The module reads the codec through `super`, so it is declared beside it.
+#[cfg(all(test, feature = "alloc", feature = "codec-serial"))]
+mod crc32_test {
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../out/wz-codecs/crc32_test.rs"
+    ));
+}
+
 // R311ns — zenoh-pico SERIAL-link frame CRC32 (algorithm kind). The
 // `crc32` SCXML emits a free function (not a codec struct); the
 // `serial_envelope` codec carries its 4-byte LE result as a field.
@@ -236,17 +247,6 @@ pub mod crc32 {
         env!("CARGO_MANIFEST_DIR"),
         "/../../out/wz-codecs/crc32.rs"
     ));
-
-    // The vectors crc32.scxml states (`<sce:test-vector>`), as SCE emits them beside the
-    // codec (`xtask regen`): the Rust half of the rows Layer Bc runs against the C11 emission.
-    #[cfg(all(test, feature = "alloc"))]
-    mod document_vectors {
-        use super::*;
-        include!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../out/wz-codecs/crc32_test.rs"
-        ));
-    }
 }
 
 // R311ns — serial-link pre-COBS frame envelope (codec kind):
@@ -301,6 +301,17 @@ pub mod close {
     ));
 }
 
+// The vectors frame.scxml states (`<sce:test-vector>`), as SCE emits them beside the
+// codec (`xtask regen`): the Rust half of the rows Layer Bc runs against the C11 emission.
+// The module reads the codec through `super`, so it is declared beside it.
+#[cfg(all(test, feature = "alloc", feature = "codec-frame"))]
+mod frame_test {
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../out/wz-codecs/frame_test.rs"
+    ));
+}
+
 #[cfg(feature = "codec-frame")]
 pub mod frame {
     codec_alloc_prelude!();
@@ -308,17 +319,17 @@ pub mod frame {
         env!("CARGO_MANIFEST_DIR"),
         "/../../out/wz-codecs/frame.rs"
     ));
+}
 
-    // The vectors frame.scxml states (`<sce:test-vector>`), as SCE emits them beside the
-    // codec (`xtask regen`): the Rust half of the rows Layer Bc runs against the C11 emission.
-    #[cfg(all(test, feature = "alloc"))]
-    mod document_vectors {
-        use super::*;
-        include!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../out/wz-codecs/frame_test.rs"
-        ));
-    }
+// The vectors fragment.scxml states (`<sce:test-vector>`), as SCE emits them beside the
+// codec (`xtask regen`): the Rust half of the rows Layer Bc runs against the C11 emission.
+// The module reads the codec through `super`, so it is declared beside it.
+#[cfg(all(test, feature = "alloc", feature = "codec-fragment"))]
+mod fragment_test {
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../out/wz-codecs/fragment_test.rs"
+    ));
 }
 
 #[cfg(feature = "codec-fragment")]
@@ -328,17 +339,6 @@ pub mod fragment {
         env!("CARGO_MANIFEST_DIR"),
         "/../../out/wz-codecs/fragment.rs"
     ));
-
-    // The vectors fragment.scxml states (`<sce:test-vector>`), as SCE emits them beside the
-    // codec (`xtask regen`): the Rust half of the rows Layer Bc runs against the C11 emission.
-    #[cfg(all(test, feature = "alloc"))]
-    mod document_vectors {
-        use super::*;
-        include!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../out/wz-codecs/fragment_test.rs"
-        ));
-    }
 }
 
 #[cfg(feature = "codec-scout")]
@@ -377,23 +377,23 @@ pub mod join {
     ));
 }
 
+// The vectors locator.scxml states (`<sce:test-vector>`), as SCE emits them beside the
+// codec (`xtask regen`): the Rust half of the rows Layer Bc runs against the C11 emission.
+// The module reads the codec through `super`, so it is declared beside it.
+#[cfg(all(test, feature = "alloc"))]
+mod locator_test {
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../out/wz-codecs/locator_test.rs"
+    ));
+}
+
 pub mod locator {
     codec_alloc_prelude!();
     include!(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../out/wz-codecs/locator.rs"
     ));
-
-    // The vectors locator.scxml states (`<sce:test-vector>`), as SCE emits them beside the
-    // codec (`xtask regen`): the Rust half of the rows Layer Bc runs against the C11 emission.
-    #[cfg(all(test, feature = "alloc"))]
-    mod document_vectors {
-        use super::*;
-        include!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../out/wz-codecs/locator_test.rs"
-        ));
-    }
 
     /// The longest locator string a no-alloc wz node DECODES from a message:
     /// the `locator` capacity `deploy/codec_node.yaml` gives the `node::Node`
@@ -1743,13 +1743,11 @@ mod ext_envelope_oracle {
 #[cfg(test)]
 mod document_vector_coverage {
     use std::format;
-    use std::path::Path;
-
     #[test]
     fn every_vector_sidecar_is_compiled_and_runs_what_its_document_states() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let lib = include_str!("lib.rs");
-        let out = root.join("out/wz-codecs");
+        let out = wz_codegen_build::data_dir("out/wz-codecs");
+        let documents = wz_codegen_build::data_dir("sources/codecs");
         let mut sidecars = 0usize;
         for entry in std::fs::read_dir(&out).expect("out/wz-codecs is readable") {
             let name = entry.expect("a directory entry").file_name();
@@ -1763,9 +1761,8 @@ mod document_vector_coverage {
                 "out/wz-codecs/{name} is compiled into no module of lib.rs"
             );
             let sidecar = std::fs::read_to_string(out.join(&*name)).expect("the sidecar reads");
-            let document =
-                std::fs::read_to_string(root.join(format!("sources/codecs/{stem}.scxml")))
-                    .expect("the sidecar's document reads");
+            let document = std::fs::read_to_string(documents.join(format!("{stem}.scxml")))
+                .expect("the sidecar's document reads");
             assert_eq!(
                 sidecar.matches("#[test]").count(),
                 document.matches("<sce:test-vector").count(),

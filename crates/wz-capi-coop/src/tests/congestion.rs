@@ -652,6 +652,68 @@ fn a_faces_line_serves_its_generations_in_turn() {
     assert!(!rooms.behind(0, None), "and none is passed over there");
 }
 
+/// A send asks the lines of the faces with no read of the table of rooms where no send stands in
+/// any line, and reads the table where one does. No send waits: a send in no line is behind none
+/// and no face is waited on, with the table not read; a send waits on the first face (the
+/// CONTROL): it is behind there and on no other, the table read for each answer. Once the last
+/// send in a line leaves it, by its end, its face's going or the session's end, the answers are
+/// again behind none, and the table is not read for them. Turned red by a question that takes the
+/// table's lock where no send stands in a line, or a summary of the lines left standing past the
+/// last send's leaving.
+#[cfg(wz_behind_waiters)]
+#[test]
+fn a_send_reads_no_table_where_no_send_stands_in_a_line() {
+    let answers = Answers::default();
+    let rooms = rooms(&answers);
+    rooms.hold(0, answers.face(10, false));
+    rooms.hold(1, answers.face(20, false));
+    assert!(
+        !rooms.behind(0, None) && !rooms.behind(1, None),
+        "no send waits on either face"
+    );
+    #[cfg(any(wz_one_lock, wz_send_lock))]
+    assert!(rooms.waited().is_empty(), "and no face is waited on");
+    assert_eq!(rooms.table_reads(), 0, "the table is not read for it");
+    let waiting = rooms.waiting_on(&only(0));
+    assert!(
+        rooms.behind(0, None),
+        "CONTROL: a send waits on the first face"
+    );
+    assert!(!rooms.behind(1, None), "and on no other");
+    assert_eq!(
+        rooms.table_reads(),
+        2,
+        "CONTROL: the table is read for each"
+    );
+    drop(waiting);
+    let reads = rooms.table_reads();
+    assert!(!rooms.behind(0, None), "the send's end ends its wait");
+    let gone = rooms.waiting_on(&only(1));
+    rooms.forget(1);
+    assert!(
+        !rooms.behind(1, None),
+        "the face's going ends the wait on it"
+    );
+    let ended = rooms.waiting_on(&only(0));
+    rooms.forget_all();
+    assert!(!rooms.behind(0, None), "the session's end ends every wait");
+    #[cfg(any(wz_one_lock, wz_send_lock))]
+    assert!(rooms.waited().is_empty(), "and no face is waited on");
+    assert_eq!(
+        rooms.table_reads(),
+        reads,
+        "no answer after the last send left a line read the table"
+    );
+    drop(gone);
+    drop(ended);
+    assert!(!rooms.behind(0, None) && !rooms.behind(1, None));
+    assert_eq!(
+        rooms.table_reads(),
+        reads,
+        "nor after the waits that outlived their faces"
+    );
+}
+
 /// The lines of a session's faces end with them: a face's place let go of (its link lost, or the
 /// session closed) holds none of the counts of the sends that waited on it, a send's end counts
 /// nothing out of the line of a face that took the place since, and a send that comes after is
@@ -1654,7 +1716,7 @@ mod stalled_link {
         Nothing,
         /// A blocking publish.
         Publish,
-        /// A key expression's declaration, which the session writes by a plan.
+        /// A key expression's declaration, which the face is owed.
         Declaration,
     }
 
@@ -1675,6 +1737,8 @@ mod stalled_link {
         line_left: (LineCount, LineCount),
         /// How many times a pass of a send stood back from the face for a wait ahead of it.
         passed_over: usize,
+        /// How many key expressions the peer was declared once the link had room again.
+        declared: usize,
     }
 
     /// [`stalling`] with a blocking publish whose wait is spent dropped and the session kept, so
@@ -1801,11 +1865,395 @@ mod stalled_link {
             later_returned,
             open,
             line_left: (first, second),
+            declared: peer.seen(|seen| seen.keyexprs.len()),
             passed_over: publisher
                 .takes
                 .passed_behind
                 .load(std::sync::atomic::Ordering::SeqCst),
         }
+    }
+
+    /// Fill the link of `sender`, whose room is withheld, with blocking publishes until one waits
+    /// for room, which the link gives it for that one write: the next send finds none. CONTROL:
+    /// a blocking publish waited for room within [`FILL_AT_MOST`].
+    fn fill_until_a_send_waits(sim: &Sim, sender: &EngineHold<IpEngine>, seed: u64) {
+        let filled = Rc::new(std::cell::Cell::new(false));
+        {
+            let filled = Rc::clone(&filled);
+            sim.beside_withheld_room(move || {
+                filled.set(true);
+                super::super::sim::room_for_one_write(STAND_IN_AT);
+            });
+        }
+        for _ in 0..FILL_AT_MOST {
+            let _ = sender.publish_on_wire_all(
+                "demo/stall",
+                &WireKey::literal(),
+                b"blocking",
+                &publish(CongestionControl::Block),
+            );
+            if filled.get() {
+                break;
+            }
+        }
+        assert!(
+            filled.get(),
+            "CONTROL: a blocking publish waited for room within {FILL_AT_MOST} (seed {seed:#x})"
+        );
+    }
+
+    /// Another thread's take of a session's lock, made inside the next wait for room on its link.
+    struct TakenInTheWait {
+        /// Whether that take ended within its bound, once the wait ran it.
+        free: Rc<std::cell::Cell<Option<bool>>>,
+        /// The thread, joined once the send that waited returned.
+        taking: Rc<RefCell<Option<std::thread::JoinHandle<()>>>>,
+    }
+
+    impl TakenInTheWait {
+        /// Inside the next wait for room on the link of `sender`, another thread takes the
+        /// session's lock and lets it go at once; the wait gives room for one write once that
+        /// take ended or its five seconds did.
+        fn arm(sim: &Sim, sender: &EngineHold<IpEngine>) -> Self {
+            use std::time::{Duration, Instant};
+
+            let free = Rc::new(std::cell::Cell::new(None));
+            let taking = Rc::new(RefCell::new(None));
+            {
+                let free = Rc::clone(&free);
+                let taking = Rc::clone(&taking);
+                let sender = EngineHold::clone(sender);
+                sim.beside_withheld_room(move || {
+                    let other = EngineHold::clone(&sender);
+                    let take = std::thread::spawn(move || {
+                        let _ = other.services();
+                    });
+                    let bound = Instant::now() + Duration::from_secs(5);
+                    while !take.is_finished() && Instant::now() < bound {
+                        std::thread::yield_now();
+                    }
+                    free.set(Some(take.is_finished()));
+                    *taking.borrow_mut() = Some(take);
+                    super::super::sim::room_for_one_write(STAND_IN_AT);
+                });
+            }
+            Self { free, taking }
+        }
+
+        /// Whether the session's lock was free inside the wait, `None` where no wait ran.
+        fn joined(self) -> Option<bool> {
+            if let Some(take) = self.taking.borrow_mut().take() {
+                take.join().expect("the other thread's hold ends");
+            }
+            self.free.get()
+        }
+    }
+
+    /// Whether `sender` is still open, its link given room and the session rested where it is.
+    fn rested_with_room(sim: &Sim, sender: &EngineHold<IpEngine>) -> bool {
+        let open = !SessionDrive::is_closed(&**sender);
+        sim.give_room(STAND_IN_AT);
+        if open {
+            sim.rest(sender);
+        }
+        open
+    }
+
+    /// A session of a client that sends each message as it is made, its link to the stand-in
+    /// rested.
+    fn opened_on_a_stalling_link(sim: &Sim, zid: u8) -> EngineHold<IpEngine> {
+        let sender = sim.open_ip(CoopConfig {
+            zid: config_zid(zid),
+            tx_queue: keeping(zenohs()),
+            endpoints: vec![format!("tcp/{STAND_IN_AT}")],
+            ..sim.config()
+        });
+        sim.rest(&sender);
+        sender
+    }
+
+    /// A subscriber on `keyexpr` declared on the wire, which hears nothing the test reads.
+    fn subscribe(
+        sender: &EngineHold<IpEngine>,
+        keyexpr: &str,
+    ) -> Result<wz_capi_port::EntityRow, wz_capi_port::Refusal> {
+        sender
+            .declare_entity_on_wire(
+                keyexpr,
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::subscriber(
+                    Locality::Any,
+                    wz_capi_port::SubscriberSink::shared(
+                        |_: &wz_session_core::sink::SampleRef<'_>| {},
+                    ),
+                ),
+            )
+            .map(|declared| declared.id)
+    }
+
+    /// A blocking get whose link has no room for its request waits for that room with nothing of
+    /// the session held, as a blocking publish does (`Session::until_room`): inside the wait
+    /// another thread takes the session's lock and lets it go at once, and the room given there
+    /// for one write takes the waiting request, so the get is issued and its peer reads it once the
+    /// link has room again. CONTROL: blocking publishes filled the link's queue first. Turned red by
+    /// a get whose request waits for its link's room under the session's lock, in its own send:
+    /// the wait is spent there, the get refused with its link's expiry, and any other thread's
+    /// take of the session waits it out.
+    #[cfg(feature = "query")]
+    #[test]
+    fn a_get_waits_for_its_links_room_with_the_session_free() {
+        use super::super::get::{ask, remote_get};
+
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+            let asker = opened_on_a_stalling_link(&sim, 0xbd);
+            sim.withhold_room(STAND_IN_AT);
+            fill_until_a_send_waits(&sim, &asker, seed);
+            let taken = TakenInTheWait::arm(&sim, &asker);
+            let queries = peer.seen(|seen| seen.queries);
+            // A get that may not be dropped, as zenoh-pico's default get options make it.
+            let blocking = remote_get().with_congestion_control(CongestionControl::Block);
+            let asked = ask(&asker, "demo/stall/q", &blocking, None).0;
+            let free = taken.joined();
+            assert_eq!(
+                asked,
+                Ok(1),
+                "the get's request waits for its link's room and takes the room given in that \
+                 wait: the get is issued (seed {seed:#x})"
+            );
+            assert_eq!(
+                free,
+                Some(true),
+                "the session's lock is free while the get waits for room (seed {seed:#x})"
+            );
+            let open = rested_with_room(&sim, &asker);
+            let reached = peer.seen(|seen| seen.queries) - queries;
+            assert_eq!(
+                reached, 1,
+                "the issued get's request reaches the peer (seed {seed:#x})"
+            );
+            assert!(open, "the session is kept (seed {seed:#x})");
+        });
+    }
+
+    /// A declaration whose link has no room for it waits for none, in every form: the face is owed
+    /// it, and the peer reads it once the link has room again, written by the face's read. No wait
+    /// for room runs, so another thread armed to take the session's lock inside one never runs.
+    /// CONTROL: blocking publishes filled the link's queue first. Turned red by a declaration that
+    /// waits for its link's room under the take that made it, which holds every other take of the
+    /// session (docs/design/kept-room-and-owed-retractions.md), and by an owed declaration the
+    /// face's read never writes.
+    #[test]
+    fn a_declaration_with_no_room_is_owed_to_its_face() {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+            let sender = opened_on_a_stalling_link(&sim, 0xbe);
+            sim.withhold_room(STAND_IN_AT);
+            fill_until_a_send_waits(&sim, &sender, seed);
+            let taken = TakenInTheWait::arm(&sim, &sender);
+            let before = peer.seen(|seen| seen.subscribers.len());
+            let declared = subscribe(&sender, "demo/stall/s");
+            let free = taken.joined();
+            assert!(
+                declared.is_ok(),
+                "the subscriber is declared: {declared:?} (seed {seed:#x})"
+            );
+            assert_eq!(
+                free, None,
+                "the declaration waits for no room, its face owed it (seed {seed:#x})"
+            );
+            let open = rested_with_room(&sim, &sender);
+            assert_eq!(
+                peer.seen(|seen| seen.subscribers.len()) - before,
+                1,
+                "the declaration reaches the peer (seed {seed:#x})"
+            );
+            assert!(open, "the session is kept (seed {seed:#x})");
+        });
+    }
+
+    /// A retraction whose link has no room for it waits for none, in every form, as a declaration:
+    /// the subscriber declared while the link had room is retracted with no room, the face is owed
+    /// the retraction, and the peer reads it once the link has room again. CONTROL: the declaration
+    /// reached the peer, and blocking publishes filled the link's queue. Turned red by a retraction
+    /// that waits for its link's room under the take that made it, and by an owed retraction the
+    /// face's read never writes.
+    #[test]
+    fn a_retraction_with_no_room_is_owed_to_its_face() {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+            let sender = opened_on_a_stalling_link(&sim, 0xbf);
+            let row = subscribe(&sender, "demo/stall/r").expect("CONTROL: the subscriber");
+            sim.rest(&sender);
+            assert_eq!(
+                peer.seen(|seen| seen.subscribers.len()),
+                1,
+                "CONTROL: the declaration reached the peer (seed {seed:#x})"
+            );
+            sim.withhold_room(STAND_IN_AT);
+            fill_until_a_send_waits(&sim, &sender, seed);
+            let taken = TakenInTheWait::arm(&sim, &sender);
+            let retracted = sender.undeclare_entity(row);
+            let free = taken.joined();
+            assert_eq!(
+                retracted,
+                wz_capi_port::Retraction::Retracted,
+                "the subscriber is retracted (seed {seed:#x})"
+            );
+            assert_eq!(
+                free, None,
+                "the retraction waits for no room, its face owed it (seed {seed:#x})"
+            );
+            let open = rested_with_room(&sim, &sender);
+            assert_eq!(
+                peer.seen(|seen| seen.undeclared_subscribers.len()),
+                1,
+                "the retraction reaches the peer (seed {seed:#x})"
+            );
+            assert!(open, "the session is kept (seed {seed:#x})");
+        });
+    }
+
+    /// A declaration made while its link has no room is owed to the face, in every form, and one
+    /// retracted before the link has room is told to the peer as
+    /// neither: the face was never told it, so it is owed no retraction, and its declaration is
+    /// owed no more. CONTROL: a second declaration made with no room and kept is told once the
+    /// link has room. Turned red by a retraction owed to a face never told the declaration (the
+    /// peer is told a retraction of an id it never held), and by a declaration written after its
+    /// retraction.
+    #[test]
+    fn a_declaration_retracted_before_its_link_has_room_is_told_to_the_peer_as_neither() {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+            let sender = opened_on_a_stalling_link(&sim, 0xc1);
+            sim.withhold_room(STAND_IN_AT);
+            fill_until_a_send_waits(&sim, &sender, seed);
+            let before = peer.seen(|seen| seen.subscriber_changes.len());
+            let kept = subscribe(&sender, "demo/stall/kept");
+            let gone = subscribe(&sender, "demo/stall/gone");
+            assert!(
+                kept.is_ok() && gone.is_ok(),
+                "both subscribers are declared with no room: {kept:?} {gone:?} (seed {seed:#x})"
+            );
+            let retracted = gone.map(|row| sender.undeclare_entity(row));
+            assert_eq!(
+                retracted,
+                Ok(wz_capi_port::Retraction::Retracted),
+                "the second is retracted with no room (seed {seed:#x})"
+            );
+            let open = rested_with_room(&sim, &sender);
+            let told = peer.seen(|seen| seen.subscriber_changes[before..].to_vec());
+            assert!(
+                matches!(told.as_slice(), [(true, _)]),
+                "the peer is told the kept declaration and nothing of the retracted one: \
+                 {told:?} (seed {seed:#x})"
+            );
+            assert!(open, "the session is kept (seed {seed:#x})");
+        });
+    }
+
+    /// A told subscriber retracted and its key declared again while the link has no room are told in the order they were made: the
+    /// retraction of the old id first, then the declaration under a new id, as the face is owed
+    /// every retraction before any declaration. CONTROL: the first subscriber was told while the
+    /// link had room. Turned red by a declaration written ahead of a retraction owed before it,
+    /// and by a redeclaration that reuses the retracted id.
+    #[test]
+    fn a_retraction_and_a_redeclaration_made_with_no_room_are_told_retraction_first() {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+            let sender = opened_on_a_stalling_link(&sim, 0xc2);
+            let first = subscribe(&sender, "demo/stall/again").expect("CONTROL: the subscriber");
+            sim.rest(&sender);
+            let told = peer.seen(|seen| seen.subscriber_changes.clone());
+            assert_eq!(
+                told.len(),
+                1,
+                "CONTROL: the first subscriber was told (seed {seed:#x})"
+            );
+            let first_id = told[0].1;
+            sim.withhold_room(STAND_IN_AT);
+            fill_until_a_send_waits(&sim, &sender, seed);
+            assert_eq!(
+                sender.undeclare_entity(first),
+                wz_capi_port::Retraction::Retracted,
+                "the subscriber is retracted with no room (seed {seed:#x})"
+            );
+            let again = subscribe(&sender, "demo/stall/again");
+            assert!(
+                again.is_ok(),
+                "the key is declared again with no room: {again:?} (seed {seed:#x})"
+            );
+            let open = rested_with_room(&sim, &sender);
+            let told = peer.seen(|seen| seen.subscriber_changes[1..].to_vec());
+            assert!(
+                matches!(
+                    told.as_slice(),
+                    [(false, gone), (true, again)] if *gone == first_id && *again != first_id
+                ),
+                "the old id's retraction is told, then the new id's declaration: {told:?} \
+                 (seed {seed:#x})"
+            );
+            assert!(open, "the session is kept (seed {seed:#x})");
+        });
+    }
+
+    /// Subscribers on keys of their own, `count` of them, each told to the peer while the link has
+    /// room.
+    fn told_subscribers(
+        sim: &Sim,
+        sender: &EngineHold<IpEngine>,
+        count: usize,
+    ) -> Vec<wz_capi_port::EntityRow> {
+        let rows = (0..count)
+            .map(|n| subscribe(sender, &format!("demo/stall/told/{n:02}")).expect("CONTROL: room"))
+            .collect();
+        sim.rest(sender);
+        rows
+    }
+
+    /// Every retraction made while the link has no room is told to the peer once the link has room, in the order made, however many there are
+    /// (more than a store of sixteen would keep), and the link is kept: each retraction is read
+    /// off the told set of the row it ends, whose slot no row takes until every face told the row
+    /// is told its retraction. CONTROL: each subscriber was told while the link had room. Turned
+    /// red by an owed retraction dropped or reordered, and by a retraction past a store of their
+    /// own, which ends the link (a client's session with it).
+    #[test]
+    fn every_retraction_made_with_no_room_is_told_in_order_and_the_link_kept() {
+        const MANY: usize = 24;
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+            let sender = opened_on_a_stalling_link(&sim, 0xc4);
+            let rows = told_subscribers(&sim, &sender, MANY);
+            let ids = peer.seen(|seen| seen.subscribers.clone());
+            assert_eq!(
+                ids.len(),
+                MANY,
+                "CONTROL: each subscriber was told (seed {seed:#x})"
+            );
+            sim.withhold_room(STAND_IN_AT);
+            fill_until_a_send_waits(&sim, &sender, seed);
+            for row in rows {
+                assert_eq!(
+                    sender.undeclare_entity(row),
+                    wz_capi_port::Retraction::Retracted,
+                    "each subscriber is retracted with no room (seed {seed:#x})"
+                );
+            }
+            let open = rested_with_room(&sim, &sender);
+            assert!(open, "the session is kept (seed {seed:#x})");
+            assert_eq!(
+                peer.seen(|seen| seen.undeclared_subscribers.clone()),
+                ids,
+                "each retraction is told, in the order made (seed {seed:#x})"
+            );
+        });
     }
 
     /// A blocking publish waiting for room on a full link is not overtaken by a blocking publish
@@ -1841,30 +2289,32 @@ mod stalled_link {
     }
 
     /// A declaration made on another thread while a blocking publish waits for room on the same
-    /// face stands back as one with no room (a plan's leg steps aside and passes the face's turn
-    /// on; in the one-lock form the operation stands in the face's line before it takes the
-    /// session's lock) and does not take the waiting publish's room: once the publish
-    /// is written and the link has room again the declaration is written within its own wait, the
-    /// peer hears the publish, and the line is empty after them. CONTROL: the waiting publish is
-    /// heard with no declaration beside it. Turned red by a plan's leg, or an operation of the
-    /// one-lock form (`Session::behind_waiting_sends`), that writes over a waiting send (the
-    /// publish unheard), or a declaration and a put that wait on each other (the declaration
-    /// never returns).
+    /// face stands back and returns, and does not take the waiting publish's room: the face is
+    /// owed the declaration, whose write passes over the face as a plan's leg does (in the one-lock
+    /// form the operation stands in the face's line before it takes the session's lock), and once
+    /// the publish is written and the link has room again the face's read writes it, so the peer
+    /// hears the publish and the declaration, and the line is empty after them. CONTROL: the
+    /// waiting publish is heard with no declaration beside it. Turned red by an owed declaration
+    /// written over a waiting send (`Session::write_told`; the publish unheard), a declaration and
+    /// a put that wait on each other (the declaration never returns), or an owed declaration never
+    /// written.
     #[test]
-    fn a_plan_and_a_blocking_publish_on_one_face_both_end() {
+    fn a_declaration_and_a_blocking_publish_on_one_face_both_end() {
         each_seed(|seed| {
             let control = beside_a_later_send(seed, Later::Nothing, false, true);
             assert_eq!(
                 control.heard_first, control.made,
                 "CONTROL: the waiting publish is heard"
             );
+            assert_eq!(control.declared, 0, "CONTROL: no declaration is heard");
             let seen = beside_a_later_send(seed, Later::Declaration, false, true);
             assert!(seen.later_returned, "the declaration returned");
-            assert!(seen.passed_over >= 1, "the declaration's leg stood back");
+            assert!(seen.passed_over >= 1, "the declaration stood back");
             assert_eq!(
                 seen.heard_first, seen.made,
                 "the waiting publish's room was not taken by the declaration"
             );
+            assert_eq!(seen.declared, 1, "the owed declaration reaches the peer");
             assert!(seen.open, "the session is kept");
             assert_eq!(seen.line_left, (0, 0), "both left the face's line");
         });

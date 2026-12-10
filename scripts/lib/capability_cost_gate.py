@@ -152,8 +152,8 @@ the reference's, by its row in `deploy/pico_host_ceiling.json`:
 The cases are independent builds, and each ends in a fat LTO link that runs on one core: built one
 after another, a run granted 22 cores used 1.5 of them on average and took 985 s. So a run builds
 them side by side, as many at once as its cores and its memory allow (`build_width`): the cores
-are the count every pool of the tools takes (`scripts/lib/jobs.py`: `WZ_JOBS`, else what bx
-granted, `BX_GRANT_CORES`, else one), the memory what bx granted (`BX_GRANT_MEM_MB`), else what
+are the count every pool of the tools takes (`scripts/lib/jobs.py`: `WZ_JOBS`, else the least of
+the CPU mask and what bx granted, `BX_GRANT_CORES`), the memory what bx granted (`BX_GRANT_MEM_MB`), else what
 the kernel calls available, each build held to
 `CASE_BUILD_MB`, and each cargo given its share of the cores as `CARGO_BUILD_JOBS`. The builds
 start heaviest first by the seconds of `c1cs_case_weights.tsv`, and are graded and printed in the
@@ -202,6 +202,11 @@ Usage:
                                grade the libraries the size cases' builds left against the
                                one-body table (deploy/one_body.json): each helper's count of
                                bodies, and the figure of duplicate instantiation bytes
+    capability_cost_gate.py --symbols ID
+                               build one size case as --measure does and print the code bodies
+                               of the very library it measured, largest first, then each generic
+                               body linked more than once: two trees' listings of one case,
+                               built on one machine, diff into what moved its text
     capability_cost_gate.py --parts        the lane's parts, one a line, for the fleet's planner
     capability_cost_gate.py --selftest     grade the grader on synthetic input
 """
@@ -342,7 +347,7 @@ DISCARD_UNWIND_SCRIPT = "wz-capi-pico/link/discard-unwind-tables.ld"
 DISCARD_UNWIND_LINK = f"-Wl,-T,{DISCARD_UNWIND_SCRIPT}"
 # The library without `std` on Linux with the code a traced run of the perf matrix executed laid out
 # together ahead of the rest of its text (`crates/.cargo/capi-run-text.toml`,
-# docs/win-budget/rss.md section 5.4): where functions lie, not what they are, so a size reading
+# docs/size/win-budget/rss.md section 5.4): where functions lie, not what they are, so a size reading
 # moves by alignment alone. The order is wz's own: its zenoh-pico reference is not linked with the
 # script (`reference_build` passes on no argument it does not name).
 RUN_TEXT_CONFIG = ".cargo/capi-run-text.toml"
@@ -523,10 +528,10 @@ CONTROL_PENDING: dict[str, str] = {
 }
 # The operations a session runs with every face's send place held, each wrapped in a value of its
 # own whose one method ran it (`HeldOperation`, `UnderHeldFaces`): a copy of the wrapper for each
-# operation, which docs/c-abi-migration/peer-rows.md R6 took out of the source: an operation runs in
+# operation, which docs/size/steps/peer-rows.md R6 took out of the source: an operation runs in
 # its caller under one hold of the faces, which keeps each place in its face.
 HELD_OPERATION = r"HeldOperation|UnderHeldFaces"
-# The cooperative engine's second bodies that a step made one (docs/c-abi-migration/peer-rows.md,
+# The cooperative engine's second bodies that a step made one (docs/size/steps/peer-rows.md,
 # R2): the turn of the one face of a build that takes no other, which every face now takes through
 # the engine's one turn body, and the face table of that one face, which is now the one table with
 # its place inline. No build links either, so none can be required.
@@ -718,7 +723,7 @@ COOP_GROUP = r"wz_capi_coop::host_group::Host(Groups|GroupTransport)<"
 ACCEPT_HANDSHAKE = r"accept_cookie::encode_accept_cookie"
 # The MAC that seals that cookie (`accept-cookie`): HMAC-SHA-256 over the state the cookie carries
 # (`signing_key::compute_hmac_sha256_full`) and the SHA-256 compression under it, 13,651 bytes of
-# text on the preset's first run before SHA-256 was compiled small (docs/win-budget/rss.md section
+# text on the preset's first run before SHA-256 was compiled small (docs/size/win-budget/rss.md section
 # 5.2). Nothing else of a pico build without a TLS link hashes, so a listening build that holds each
 # accept, as zenoh-pico's peer does, links neither.
 COOKIE_MAC = r"signing_key::compute_hmac|sha2::sha256::"
@@ -1037,7 +1042,7 @@ CASES: tuple[Case, ...] = (
     # +2,828 capic-client-small, +13,988 capic-scout. Chosen: the boundaries are the structure that
     # keeps a library's code from growing with the number of places that drive it, and each case's
     # budget moves by its own change and keeps its headroom.
-    Case("pico-client","wz-capi-pico", "libwz_capi_pico.so", PICO_BASE, 2_024_404,
+    Case("pico-client","wz-capi-pico", "libwz_capi_pico.so", PICO_BASE + ",link-tcp", 2_024_404,
          # 2026-11-22 -- the step 4b carry and run 44895098050's reading:
          # 2,007,557 hosted, +9,344 on one machine.
          # 2026-11-25 -- the crate's default and the pico base name the cooperative engine (P1 of
@@ -1072,7 +1077,7 @@ CASES: tuple[Case, ...] = (
     # one machine.
     # 2026-11-23 -- one session drive, dial and open for every caller, as pico-client's note of
     # this day says: +2,364 on one machine; the budget moves by it and keeps its headroom.
-    Case("pico-client-small", "wz-capi-pico", "libwz_capi_pico.so", PICO_BASE, 1_657_964,
+    Case("pico-client-small", "wz-capi-pico", "libwz_capi_pico.so", PICO_BASE + ",link-tcp", 1_657_964,
          # 2026-11-22 -- the step 4b carry and run 44895098050's reading:
          # 1,644,062 hosted, +8,004 on one machine.
          # 2026-11-25 -- the crate's default and the pico base name the cooperative engine (P1 of
@@ -1108,7 +1113,7 @@ CASES: tuple[Case, ...] = (
     # one machine.
     # 2026-11-23 -- one session drive, dial and open for every caller, as pico-client's note of
     # this day says: +1,360 on one machine; the budget moves by it and keeps its headroom.
-    Case("pico-client-udp", "wz-capi-pico", "libwz_capi_pico.so", PICO_BASE + ",link-udp", 2_088_660,
+    Case("pico-client-udp", "wz-capi-pico", "libwz_capi_pico.so", PICO_BASE + ",link-udp,link-tcp", 2_088_660,
          # 2026-11-22 -- the step 4b carry and run 44895098050's reading:
          # 2,075,981 hosted, +7,732 on one machine.
          # 2026-11-25 -- the crate's default and the pico base name the cooperative engine (P1 of
@@ -1227,19 +1232,24 @@ CASES: tuple[Case, ...] = (
     # 2026-11-21 -- step 4b rounds 2 to 4, as pico-client's note of this day says: +15,600 on
     # one machine.
     # The single-threaded cooperative client as every pico library is built: on the host's own calls
-    # without `std` (`os-host`; docs/win-budget/std-heap.md, S1: a C library has no `std` form), the
+    # without `std` (`os-host`; docs/size/win-budget/std-heap.md, S1: a C library has no `std` form), the
     # C library's heap and `abort` in its place, and no unwinding (`capi-nostd`, whose configuration
     # drops the unwind tables). The dated notes above read the same client built with `std`, a form
     # the crate no longer has; its row went with it, and this case is the client's own ceiling row.
     # Its threading arm is stated (`single-thread`), so the host's locks are built in their form
     # of one thread, as zenoh-pico's single-threaded build has no lock.
     Case("pico-client-coop-nostd", "wz-capi-pico", "libwz_capi_pico.so",
-         "os-host,link-udp,single-thread",
+         "os-host,link-udp,link-tcp,single-thread",
          # 2026-11-28 -- set from its reading at `ce63a0f7bd` (GNU ld 2.42), 237,978 against
          # zenoh-pico's 329,664, by `budget_for`. The 1,049,200 it carried was pico-client-coop's
          # budget of 2026-11-21, taken when the case was added as a ceiling the form sat under
          # until its first reading set its own; no reading had replaced it.
-         242_800,
+         # 2026-12-10 -- its build host reading at `9026cc8cb8`, 253,891, to the hundred: the
+         # hosted run read 241,612 at `3cd93e51f1` as a build host did, so no margin. +12,279
+         # from there: a blocking chain kept per sender (b6077c078e), a request's key named and
+         # declared in one take, each link's own transmit ring, close turns drained, a walk's
+         # first unit taken ahead, the endpoints an open cannot read passed over.
+         253_900,
          forbid=(ACCEPT, RESPONDER, SCOUTING, GOSSIP, CLOCK, ADVANCED, THREADED, CONNECTIVITY,
                  MULTICAST, TOKIO_ENGINE, COOP_LISTEN, STD_RUNTIME, KECCAK, LOG_FACADE, HEAP_ABORT,
                  CONFIG_LIMITS, POOL_COUNTS, PACED_TRANSFER, REFUSAL_EXCLUDES, REASSEMBLY_ROUTER,
@@ -1261,7 +1271,7 @@ CASES: tuple[Case, ...] = (
               "`#[no_mangle]` item of a cdylib is exported. `_Unwind_Resume`, which the prebuilt "
               "crates' cleanup paths call, is defined too, local to the library and so not "
               "exported: left undefined, the C compiler's as-needed link mapped `libgcc_s` into "
-              "every program of the library for that one name (docs/win-budget/rss.md, R4). "
+              "every program of the library for that one name (docs/size/win-budget/rss.md, R4). "
               "No `critical-section` "
               "implementation: the locks are the host's own calls through `wz-host-sync`"),
     # The same client in the form the zenoh-pico preset ships once its axis of the moment names
@@ -1272,7 +1282,9 @@ CASES: tuple[Case, ...] = (
     Case("pico-client-coop-nostd-on-use", "wz-capi-pico", "libwz_capi_pico.so",
          # 2026-11-28 -- set from its reading at `33bd90da25`, 240,432, by `budget_for`: the
          # first reading's 246,600 ratcheted down by the on-use bodies taken back since.
-         "os-host,link-udp,single-thread,tables-on-use", 245_300,
+         # 2026-12-10 -- its build host reading at `9026cc8cb8`, 258,491, to the hundred, with
+         # no margin as pico-client-coop-nostd's of this day; its growth is that case's.
+         "os-host,link-udp,link-tcp,single-thread,tables-on-use", 258_500,
          forbid=(ACCEPT, RESPONDER, SCOUTING, GOSSIP, CLOCK, ADVANCED, THREADED, CONNECTIVITY,
                  MULTICAST, TOKIO_ENGINE, COOP_LISTEN, STD_RUNTIME, KECCAK, LOG_FACADE, HEAP_ABORT,
                  CONFIG_LIMITS, POOL_COUNTS, REASSEMBLY_ROUTER, *COOP_REMOVED),
@@ -1294,7 +1306,7 @@ CASES: tuple[Case, ...] = (
          # 2026-11-21 -- the fifth PoC set, as pico-client-coop's note says: +8,680 on one host.
          # 2026-11-22 -- the step 4b carry and run 44895098050's reading:
          # 1,159,413 hosted, +9,488 on one machine.
-         "os-host,link-udp,unstable-api", 1_172_500,
+         "os-host,link-udp,link-tcp,unstable-api", 1_172_500,
          forbid=(ACCEPT, RESPONDER, SCOUTING, GOSSIP, CLOCK, ADVANCED, THREADED, CONNECTIVITY,
                  MULTICAST, TOKIO_ENGINE, COOP_LISTEN,
                  *COOP_REMOVED),
@@ -1319,7 +1331,7 @@ CASES: tuple[Case, ...] = (
          # 2026-11-21 -- the fifth PoC set, as pico-client-coop's note says: +8,524 on one host.
          # 2026-11-22 -- the step 4b carry and run 44895098050's reading:
          # 1,054,174 hosted, +9,592 on one machine.
-         "os-host,link-udp,locality-options-sub", 1_067_300,
+         "os-host,link-udp,link-tcp,locality-options-sub", 1_067_300,
          forbid=(ACCEPT, RESPONDER, SCOUTING, GOSSIP, CLOCK, ADVANCED, THREADED, CONNECTIVITY,
                  MULTICAST, TOKIO_ENGINE, COOP_LISTEN,
                  *COOP_REMOVED),
@@ -1342,7 +1354,7 @@ CASES: tuple[Case, ...] = (
          # 2026-11-21 -- the fifth PoC set, as pico-client-coop's note says: +8,572 on one host.
          # 2026-11-22 -- the step 4b carry and run 44895098050's reading:
          # 1,229,265 hosted, +9,580 on one machine.
-         "os-host,link-udp,unstable-api,connectivity", 1_242_400,
+         "os-host,link-udp,link-tcp,unstable-api,connectivity", 1_242_400,
          forbid=(ACCEPT, RESPONDER, SCOUTING, GOSSIP, CLOCK, ADVANCED, THREADED, MULTICAST,
                  TOKIO_ENGINE, COOP_LISTEN,
                  *COOP_REMOVED),
@@ -1366,7 +1378,7 @@ CASES: tuple[Case, ...] = (
          # 2026-11-21 -- the fifth PoC set, as pico-client-coop's note says: +8,429 on one host.
          # 2026-11-22 -- the step 4b carry and run 44895098050's reading:
          # 1,420,192 hosted, +10,054 on one machine.
-         "os-host,link-udp,admin-space", 1_433_800,
+         "os-host,link-udp,link-tcp,admin-space", 1_433_800,
          forbid=(ACCEPT, RESPONDER, SCOUTING, GOSSIP, CLOCK, ADVANCED, THREADED, CONNECTIVITY,
                  MULTICAST, TOKIO_ENGINE, COOP_LISTEN,
                  *COOP_REMOVED),
@@ -1406,7 +1418,7 @@ CASES: tuple[Case, ...] = (
          # 2026-11-21 -- the fifth PoC set, as pico-client-coop's note says: +8,868 on one host.
          # 2026-11-22 -- the step 4b carry and run 44895098050's reading:
          # 1,373,248 hosted, +10,300 on one machine.
-         "os-host,link-udp,query,queryable", 1_387_100,
+         "os-host,link-udp,link-tcp,query,queryable", 1_387_100,
          forbid=(ACCEPT, RESPONDER, SCOUTING, GOSSIP, CLOCK, ADVANCED, THREADED, CONNECTIVITY,
                  MULTICAST, TOKIO_ENGINE, COOP_LISTEN,
                  *COOP_REMOVED),
@@ -1437,7 +1449,7 @@ CASES: tuple[Case, ...] = (
          # 2026-11-21 -- the fifth PoC set, as pico-client-coop's note says: +8,304 on one host.
          # 2026-11-22 -- the step 4b carry and run 44895098050's reading:
          # 1,389,476 hosted, +10,324 on one machine.
-         "os-host,link-udp,query,queryable,locality-options-query", 1_403_300,
+         "os-host,link-udp,link-tcp,query,queryable,locality-options-query", 1_403_300,
          forbid=(ACCEPT, RESPONDER, SCOUTING, GOSSIP, CLOCK, ADVANCED, THREADED, CONNECTIVITY,
                  MULTICAST, TOKIO_ENGINE, COOP_LISTEN,
                  *COOP_REMOVED),
@@ -1464,7 +1476,7 @@ CASES: tuple[Case, ...] = (
          # 2026-11-21 -- the fifth PoC set, as pico-client-coop's note says: +8,660 on one host.
          # 2026-11-22 -- the step 4b carry and run 44895098050's reading:
          # 1,131,749 hosted, +9,444 on one machine.
-         "os-host,link-udp,scout", 1_144_700,
+         "os-host,link-udp,link-tcp,scout", 1_144_700,
          forbid=(ACCEPT, RESPONDER, SCOUTING, GOSSIP, CLOCK, ADVANCED, THREADED, CONNECTIVITY,
                  MULTICAST, TOKIO_ENGINE, COOP_LISTEN,
                  *COOP_REMOVED),
@@ -1493,7 +1505,7 @@ CASES: tuple[Case, ...] = (
          # 2026-11-21 -- the fifth PoC set, as pico-client-coop's note says: +8,788 on one host.
          # 2026-11-22 -- the step 4b carry and run 44895098050's reading:
          # 1,195,275 hosted, +9,544 on one machine.
-         "os-host,link-udp,peer", 1_208_400,
+         "os-host,link-udp,link-tcp,peer", 1_208_400,
          # The listening role without `accept-cookie`, as the zenoh-pico preset's peer listens:
          # each accept held with an empty cookie, so no cookie codec and no MAC is linked.
          forbid=(ACCEPT, RESPONDER, SCOUTING, GOSSIP, CLOCK, ADVANCED, THREADED, CONNECTIVITY,
@@ -1573,7 +1585,7 @@ CASES: tuple[Case, ...] = (
     # one machine.
     # 2026-11-23 -- one session drive, dial and open for every caller, as pico-client's note of
     # this day says: -28,336 on one machine; the budget moves by it and keeps its headroom.
-    Case("pico-peer", "wz-capi-pico", "libwz_capi_pico.so", PICO_BASE + ",peer", 3_218_864,
+    Case("pico-peer", "wz-capi-pico", "libwz_capi_pico.so", PICO_BASE + ",link-tcp,peer", 3_218_864,
          # 2026-11-22 -- the step 4b carry and run 44895098050's reading:
          # 3,241,530 hosted, +2,124 on one machine.
          # 2026-11-25 -- the crate's default and the pico base name the cooperative engine (P1 of
@@ -1633,7 +1645,9 @@ CASES: tuple[Case, ...] = (
          require=(UDP, THREADED, CONNECTIVITY, COOP_ENGINE, COOP_SCOUT, COOP_LISTEN, CONFIG_LIMITS,
                   CONCURRENT_READS, REFUSAL_EXCLUDES, REASSEMBLY_ROUTER, POOL_COUNTS),
          profile="capi-nostd", cargo_configs=(NOSTD_CONFIG,),
-         exports=1225, features_from="host-peer-all",
+         # 1227 exports: `zext_scout_storage_size` and `zext_scout_in`, the profile's
+         # `scout-storage` (9b30ea9718, an addition), 1225 before.
+         exports=1227, features_from="host-peer-all",
          # It carries work zenoh-pico has no switch of, so it is no zenoh-pico bundle and has no
          # win target: it may not grow (owner, 2026-11-28, docs/upstream-parity.md D9 rule 10).
          ceiling_target=TARGET_RATCHET,
@@ -1873,7 +1887,11 @@ CASES: tuple[Case, ...] = (
          forbid=(PICO_ADV_ARMS, ADVANCED, ZENOH_ADV_ARMS, PERIODIC_AT_DECLARE, CONFIG_VERDICT),
          require=(ROUTER_NODE, ACCEPT, RESPONDER, SCOUTING, GOSSIP, UDP, CLOCK, MULTICAST,
                   ACCEPT_HANDSHAKE, COOKIE_MAC),
-         exports=719,
+         # 714 exports: the config surface (`wz_capi_c_config_honoured_count`,
+         # `wz_capi_c_config_honoured`, `wz_capi_c_config_disposition`) is behind the default-off
+         # `config-surface` (a break), 717 before; the layout report (`wz_capi_c_layout`,
+         # `wz_capi_c_layout_name`) behind the default-off `layout-doors` (fbd05d14a4), 719 before.
+         exports=714,
          note="zenoh-c's default build: its links and authentications, the router node, gossip, "
               "the multicast transport and timestamps, with none of wz's extensions"),
     # The control of the extensions the crate's default carried until it became zenoh-c's own: the
@@ -2022,8 +2040,12 @@ CASES: tuple[Case, ...] = (
          require=(ROUTER_NODE, ACCEPT, RESPONDER, SCOUTING, GOSSIP, UDP, CLOCK, ADVANCED,
                   MULTICAST, ACCEPT_HANDSHAKE, COOKIE_MAC, CONFIG_VERDICT, ZENOH_ADV_ARMS,
                   PERIODIC_AT_DECLARE),
-         exports=838,
-         note="838 exports with the door that answers what a config's access control decides "
+         exports=833,
+         note="833 exports with the config surface's three doors behind the default-off "
+              "`config-surface`, 836 before. "
+              "836 exports with the layout report's two doors behind the default-off "
+              "`layout-doors` (fbd05d14a4), 838 before. "
+              "838 exports with the door that answers what a config's access control decides "
               "(`wz_capi_c_config_acl_verdicts`, c87d823ca, `config-verdict` with `interceptors`), "
               "837 before. 837 with the conformance digest's door (`wz_capi_c_conformance_digest`, "
               "decision C15), 836 before. "
@@ -2125,20 +2147,29 @@ CASES: tuple[Case, ...] = (
     # move the default. Each budget is what its first reading sets (`budget_for`), read on one
     # build host on 2026-12-06: capic-client-coop 1,422,561, capic-client-small-coop 1,297,430,
     # capic-scout-coop 1,477,889, capic-peer-coop 1,646,023 and capic-default-lean-coop 5,936,993.
-    Case("capic-client-coop", "wz-capi-c", "libwz_capi_c.so", "os-host", 1_451_100,
+    # 2026-12-10 -- the client, small, scout and peer budgets are each case's build host reading
+    # at `9026cc8cb8` and 176, to the hundred: 176 the most a hosted run was read above a build
+    # host at one commit (capic-client-coop at `6f3cf01b2a`), and no margin else. Read by symbol
+    # and section from `3cd93e51f1`: +40.2K of code (the send ring and paced batch, the fragment
+    # receive in place, blocked sends by generation, stream socket and endpoint options, the
+    # link's interface list, the config doors) with +29K of unwind, relocation and constant data
+    # in proportion; +21.6K after `e714d4b6f1`, 9.6K of it the log door's std output. The config
+    # doors behind `config-surface` and the log door's output without std took 13K back.
+    # capic-default-lean-coop keeps its budget until a hosted reading sets it, its host gap unread.
+    Case("capic-client-coop", "wz-capi-c", "libwz_capi_c.so", "os-host", 1_507_400,
          forbid=(TOKIO_ENGINE, ROUTER_NODE, COOP_LISTEN, ADVANCED, CONFIG_VERDICT, *COOP_REMOVED),
          require=(COOP_ENGINE,),
          note="the client of the C ABI on the cooperative engine"),
-    Case("capic-client-small-coop", "wz-capi-c", "libwz_capi_c.so", "os-host", 1_323_400,
+    Case("capic-client-small-coop", "wz-capi-c", "libwz_capi_c.so", "os-host", 1_376_600,
          forbid=(TOKIO_ENGINE, ROUTER_NODE, COOP_LISTEN, ADVANCED, CONFIG_VERDICT, *COOP_REMOVED),
          require=(COOP_ENGINE,),
          profile="capi-small",
          note="the capic-client-small build on the cooperative engine"),
-    Case("capic-scout-coop", "wz-capi-c", "libwz_capi_c.so", "os-host,scout", 1_507_500,
+    Case("capic-scout-coop", "wz-capi-c", "libwz_capi_c.so", "os-host,scout", 1_575_500,
          forbid=(TOKIO_ENGINE, ROUTER_NODE, COOP_LISTEN, ADVANCED, *COOP_REMOVED),
          require=(COOP_ENGINE, COOP_SCOUT),
          note="the scouting client of the C ABI on the cooperative engine"),
-    Case("capic-peer-coop", "wz-capi-c", "libwz_capi_c.so", "os-host,peer", 1_679_000,
+    Case("capic-peer-coop", "wz-capi-c", "libwz_capi_c.so", "os-host,peer", 1_730_300,
          forbid=(TOKIO_ENGINE, ROUTER_NODE, ADVANCED, GOSSIP_CORE, COOP_GROUP, *COOP_REMOVED),
          require=(COOP_ENGINE, COOP_SCOUT, COOP_LISTEN, UDP),
          note="the peer of the C ABI on the cooperative engine"),
@@ -2288,7 +2319,7 @@ class StatementCase:
 
 STATEMENT_CASES: tuple[StatementCase, ...] = (
     StatementCase("statement-pico-stated", "wz-capi-pico", "libwz_capi_pico.so",
-                  "os-host,link-udp,conformance-digest",
+                  "os-host,link-udp,link-tcp,conformance-digest",
                   (("WZ_LIMIT_MAX_SUBSCRIPTIONS", "32"), ("WZ_POLICY_SN_RESOLUTION", "bits-16")),
                   profile="capi-nostd", cargo_configs=(NOSTD_CONFIG,),
                   note="the pico client on the cooperative engine (pico-client-coop-nostd's features "
@@ -3420,8 +3451,8 @@ def available_mb(meminfo: pathlib.Path = pathlib.Path("/proc/meminfo")) -> int |
 
 def granted(env: Mapping[str, str], cpus: int, available: int | None) -> tuple[int, int | None, str]:
     """The cores and the memory in MB the builds of a run share, and where each was read: the
-    cores every pool of the tools takes (`wz_jobs.read`: `WZ_JOBS`, else `BX_GRANT_CORES`, else
-    one, at most `cpus`), the memory what bx granted the run (`BX_GRANT_MEM_MB`), else
+    cores every pool of the tools takes (`wz_jobs.read`: `WZ_JOBS`, else the least of `cpus` and
+    `BX_GRANT_CORES`, at most `cpus`), the memory what bx granted the run (`BX_GRANT_MEM_MB`), else
     `available` (`available_mb`, None when unknown). A grant that is no positive whole number is
     read as none."""
     cores, cores_from = wz_jobs.read(env.get(wz_jobs.JOBS_ENV), env.get(wz_jobs.GRANT_ENV), cpus)
@@ -3511,13 +3542,13 @@ def show_held(held: tuple[tuple[str | bytes | None, str | bytes | None], ...]) -
 
 
 class Builds:
-    """The builds of a run, `width` at a time, each on a thread that waits on its cargo or CMake
-    process, read back in the order the gate grades them. Leaving it cancels the builds not yet
-    started and waits for the ones running, so a failure that ends the run waits for no build
-    queued after it."""
+    """The builds of a run on `pool` (a pool of `build_width` threads for a run, each waiting on
+    its cargo or CMake process), read back in the order the gate grades them. Leaving it cancels
+    the builds not yet started and waits for the ones running, so a failure that ends the run
+    waits for no build queued after it."""
 
-    def __init__(self, width: int) -> None:
-        self._pool = concurrent.futures.ThreadPoolExecutor(max_workers=width)
+    def __init__(self, pool: concurrent.futures.Executor | wz_jobs.SerialPool) -> None:
+        self._pool = pool
         self._runs: dict[str, concurrent.futures.Future] = {}
 
     def __enter__(self) -> Builds:
@@ -3610,7 +3641,7 @@ def cmd_check(measure_only: bool, only: list[str], shard: tuple[int, int] | None
     today = datetime.datetime.now(datetime.timezone.utc).date().isoformat()
     measured_rows: dict[str, dict] = {}
     ceilinged = 0
-    with Builds(width) as builds:
+    with Builds(concurrent.futures.ThreadPoolExecutor(max_workers=width)) as builds:
         starts: dict[str, Callable[[], SizeRun | StatementRun]] = {
             case.id: functools.partial(run_case, case, env, prefixes, limits_of[case.id], jobs)
             for case in sized}
@@ -3882,6 +3913,54 @@ def cmd_one_body(only: list[str]) -> int:
     return rc
 
 
+def symbol_lines(text: int, bodies: list[Body]) -> list[str]:
+    """What `--symbols` prints of one library: its text, each code body as its size and its
+    demangled name, largest first, then by name, and each generic body linked more than once
+    (`duplicate_rows`) as the bytes past its largest instance and its count. One line each, with
+    a word that names its kind first, so two listings diff line by line."""
+    lines = [f"text {text}"]
+    lines += [f"body {body.size} {body.name}"
+              for body in sorted(bodies, key=lambda body: (-body.size, body.name))]
+    lines += [f"dup {extra} x{count} {name}" for name, count, extra in duplicate_rows(bodies)]
+    return lines
+
+
+def cmd_symbols(case_id: str) -> int:
+    """Build the size case `case_id` as `--measure` does (`build`, under its ABI's limits) and
+    print the code bodies of the library it measured (`symbol_lines`): the one build the
+    figure is read from, so its listing holds what the figure counts and nothing of another
+    build. No reference is built and nothing is graded."""
+    case = next((case for case in CASES if case.id == case_id), None)
+    if case is None:
+        print(f"  capability-cost: no size case: {case_id}", file=sys.stderr)
+        return 2
+    try:
+        env, prefixes = build_env()
+    except ValueError as e:
+        print(f"  capability-cost: {e}", file=sys.stderr)
+        return 2
+    try:
+        limits = case_limits(case)
+        feature_list(case)
+    except wz_config.PresetError as e:
+        print(f"  capability-cost: the limits or the features of {case_id} did not resolve: {e}",
+              file=sys.stderr)
+        return 2
+    try:
+        gnu_ld_version(env)
+        strip_tool()
+    except RuntimeError as e:
+        print(f"  capability-cost: {e}", file=sys.stderr)
+        return 2
+    got = build(case, env, prefixes, limits)
+    lib = SHIPPED_TARGET / case.id / pathlib.PurePath(case.lib).name
+    listing = subprocess.run(["nm", "-S", "-C", "--defined-only", str(lib)],
+                             capture_output=True, text=True, check=True).stdout
+    for line in symbol_lines(got.text, code_bodies(listing)):
+        print(line)
+    return 0
+
+
 def cmd_selftest() -> int:
     ok = 0
     bad = 0
@@ -4020,16 +4099,16 @@ def cmd_selftest() -> int:
     expect("a file merged that cannot be read is refused by its name",
            refused_by.startswith("crates/x.toml: ") and "`build`" in refused_by)
     nostd = (CRATES / NOSTD_CONFIG).read_text(encoding="utf-8")
-    expect("the configuration without std drops the unwind tables on a POSIX host only, and aligns "
-           "no innermost loop of an x86 or x64 library",
+    expect("the configuration without std drops the unwind tables on a POSIX host only, aborts on "
+           "every target, and aligns no innermost loop of an x86 or x64 library",
            config_rustflags(nostd, "x86_64-unknown-linux-gnu", linux_gnu)
-           == ["-C", "force-unwind-tables=no", "-C", NOSTD_LOOP_ALIGNMENT]
+           == ["-C", "force-unwind-tables=no", "-C", "panic=abort", "-C", NOSTD_LOOP_ALIGNMENT]
            and config_rustflags(nostd, "aarch64-unknown-linux-gnu", linux_arm64)
-           == ["-C", "force-unwind-tables=no"]
+           == ["-C", "force-unwind-tables=no", "-C", "panic=abort"]
            and config_linker(nostd, "x86_64-unknown-linux-gnu") is None)
     expect("the configuration without std links a Windows library by the toolchain's own linker",
            all(config_rustflags(nostd, t, cfg)
-               == ["-C", "linker-flavor=lld-link", "-C", NOSTD_LOOP_ALIGNMENT]
+               == ["-C", "linker-flavor=lld-link", "-C", "panic=abort", "-C", NOSTD_LOOP_ALIGNMENT]
                and config_linker(nostd, t) == "rust-lld"
                for t, cfg in ((win, windows_msvc), ("i686-pc-windows-msvc", windows_msvc_x86))))
 
@@ -5036,27 +5115,20 @@ def cmd_selftest() -> int:
            == (22, 32768)
            and granted({"WZ_JOBS": "4", "BX_GRANT_CORES": "22"}, 64, None)[:2] == (4, None)
            and granted({"BX_GRANT_CORES": "22"}, 8, None)[:2] == (8, None)
-           and granted({}, 6, 12000)[:2] == (1, 12000)
+           and granted({}, 6, 12000)[:2] == (6, 12000)
            and granted({}, 0, None)[:2] == (1, None)
-           and granted({"BX_GRANT_CORES": "0", "BX_GRANT_MEM_MB": "4G"}, 6, 900)[:2] == (1, 900)
+           and granted({"BX_GRANT_CORES": "0", "BX_GRANT_MEM_MB": "4G"}, 6, 900)[:2] == (6, 900)
            and "WZ_JOBS" in granted({"WZ_JOBS": "4", "BX_GRANT_CORES": "2"}, 6, None)[2]
            and "BX_GRANT_CORES" in granted({"BX_GRANT_CORES": "2"}, 6, None)[2]
            and "the memory unknown" in granted({"BX_GRANT_CORES": "2"}, 6, None)[2])
-    paces = {"a": 0.05, "b": 0.0, "c": 0.02}
-
-    def paced(key: str, pace: float) -> types.SimpleNamespace:
-        time.sleep(pace)
-        return types.SimpleNamespace(held=(), key=key)
-
-    graded = []
-    for width in (1, 3):
-        with Builds(width) as builds:
-            for key, pace in paces.items():
-                builds.start(key, functools.partial(paced, key, pace))
-            graded.append([builds.result(key).key for key in sorted(paces)])
-    # Red if a build is graded by the order the builds end in, which depends on how many run at once.
-    expect("builds are read back in the order they are graded, for any number at once",
-           graded == [sorted(paces)] * 2)
+    with Builds(wz_jobs.SerialPool()) as builds:
+        for key in ("c", "a", "b"):
+            builds.start(key, functools.partial(types.SimpleNamespace, held=(), key=key))
+        graded = [builds.result(key).key for key in ("a", "b", "c")]
+    # Red if a build is graded by the order the builds end in, which a pool's width moves: here
+    # they end in the order they start, which is not the order they are graded in.
+    expect("builds are read back in the order they are graded, whatever order they end in",
+           graded == ["a", "b", "c"])
     with tempfile.TemporaryDirectory() as tmp:
         meminfo = pathlib.Path(tmp) / "meminfo"
         meminfo.write_text("MemTotal:       65536000 kB\nMemAvailable:   32768000 kB\n",
@@ -5094,6 +5166,15 @@ def cmd_selftest() -> int:
            and generic_stripped("a::b::h0123456789abcdef") == "a::b")
     expect("a generic body linked three times holds the bytes of the two past its largest",
            duplicate_rows(bodies) == [("core::ptr::drop_glue", 3, 0x30)])
+    expect("--symbols prints the text, every body largest first, then each duplicated body",
+           symbol_lines(0x100, bodies) == [
+               "text 256",
+               "body 64 <wz::lock::CoreLock<a::A>>::lock",
+               "body 48 core::ptr::drop_glue::<a::A>",
+               "body 32 core::ptr::drop_glue::<a::B>",
+               "body 16 core::ptr::drop_glue::<a::C>",
+               "dup 48 x3 core::ptr::drop_glue",
+           ])
     green = {"duplicate_instantiation_bytes": 0x30,
              "bodies": [{"helper": "<wz::lock::CoreLock>::lock", "count": 1, "why": "w"}]}
     expect("a helper in the one body its row states, at the committed figure, keeps a case green",
@@ -5150,9 +5231,9 @@ def cmd_selftest() -> int:
 
 def main(argv: list[str]) -> int:
     if len(argv) < 2 or argv[1] not in ("--check", "--measure", "--selftest", "--parts",
-                                        "--one-body") or (
+                                        "--one-body", "--symbols") or (
         argv[1] in ("--selftest", "--parts") and len(argv) != 2
-    ):
+    ) or (argv[1] == "--symbols" and len(argv) != 3):
         print(__doc__, file=sys.stderr)
         return 2
     if argv[1] == "--selftest":
@@ -5162,6 +5243,8 @@ def main(argv: list[str]) -> int:
         return 0
     if argv[1] == "--one-body":
         return cmd_one_body(argv[2:])
+    if argv[1] == "--symbols":
+        return cmd_symbols(argv[2])
     parser = argparse.ArgumentParser(prog=f"capability_cost_gate.py {argv[1]}", add_help=False)
     parser.add_argument("--shards", type=int)
     parser.add_argument("--shard", type=int)
@@ -5194,4 +5277,7 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
+    import tool_memory
+
+    tool_memory.hold(__file__)
     sys.exit(main(sys.argv))

@@ -568,7 +568,7 @@ mod shared_key_ids {
     use std::sync::Arc;
 
     use crate::tests::host_links;
-    use wz_capi_port::{SessionApi, WireKey};
+    use wz_capi_port::WireKey;
     use wz_runtime_posix::host;
     use wz_session_core::locality::Locality;
     use wz_session_core::policy::{KeyWireForm, SessionPolicy};

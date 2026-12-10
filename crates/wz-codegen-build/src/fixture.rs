@@ -54,12 +54,14 @@ fn answer(mut command: Command) -> Result<PathBuf, String> {
     }
 }
 
-/// The `ensure` command for fixture `name` of the checkout at `checkout`.
-fn ensure_command(checkout: &Path, name: &str) -> Command {
+/// The `ensure` command for fixture `name` of the checkout at `checkout`, with `vars` set for it:
+/// the form of the fixture a test asks for, read by the fixture's recipe (`WZ_FIXTURE_FEATURES`).
+fn ensure_command(checkout: &Path, name: &str, vars: &[(&str, &str)]) -> Command {
     let mut command = Command::new("python3");
     command
         .arg(checkout.join(FIXTURES_PROGRAM))
         .args(["ensure", name])
+        .envs(vars.iter().copied())
         .current_dir(checkout);
     command
 }
@@ -68,21 +70,49 @@ fn ensure_command(checkout: &Path, name: &str) -> Command {
 /// resolvers read. Returns its store entry, or why it could not be made. Asked once per process
 /// and name; a second caller waits for the first and gets its answer.
 pub fn try_ensure_fixture(name: &str) -> Result<PathBuf, String> {
+    try_ensure_fixture_with(name, &[])
+}
+
+/// [`try_ensure_fixture`] of the form `vars` names: each is set for the fixture's recipe and its
+/// locate command, so one fixture keeps a product per form (a package built with a set of
+/// features, `WZ_FIXTURE_FEATURES`). Asked once per process, name and form.
+pub fn try_ensure_fixture_with(name: &str, vars: &[(&str, &str)]) -> Result<PathBuf, String> {
     static ASKED: OnceLock<Mutex<HashMap<String, Result<PathBuf, String>>>> = OnceLock::new();
     let mut asked = ASKED
         .get_or_init(Default::default)
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
     asked
-        .entry(name.to_owned())
-        .or_insert_with(|| answer(ensure_command(&checkout_root(), name)))
+        .entry(request_key(name, vars))
+        .or_insert_with(|| answer(ensure_command(&checkout_root(), name, vars)))
         .clone()
+}
+
+/// What tells two requests apart: the name and the form, in a spelling no name or form shares.
+fn request_key(name: &str, vars: &[(&str, &str)]) -> String {
+    let mut sorted = vars.to_vec();
+    sorted.sort_unstable();
+    let mut key = name.to_owned();
+    for (var, value) in sorted {
+        key.push('\0');
+        key.push_str(var);
+        key.push('=');
+        key.push_str(value);
+    }
+    key
 }
 
 /// [`try_ensure_fixture`], and a test that cannot have its fixture fails with the reason.
 pub fn ensure_fixture(name: &str) -> PathBuf {
-    try_ensure_fixture(name).unwrap_or_else(|why| {
-        panic!("the test fixture `{name}` (scripts/lib/fixtures.toml) could not be made: {why}")
+    ensure_fixture_with(name, &[])
+}
+
+/// [`try_ensure_fixture_with`], and a test that cannot have its fixture fails with the reason.
+pub fn ensure_fixture_with(name: &str, vars: &[(&str, &str)]) -> PathBuf {
+    try_ensure_fixture_with(name, vars).unwrap_or_else(|why| {
+        panic!(
+            "the test fixture `{name}` {vars:?} (scripts/lib/fixtures.toml) could not be made: {why}"
+        )
     })
 }
 
@@ -132,7 +162,7 @@ mod tests {
 
     #[test]
     fn the_command_runs_the_fixture_program_of_the_checkout() {
-        let command = ensure_command(Path::new("/tree"), "zenoh-pico");
+        let command = ensure_command(Path::new("/tree"), "zenoh-pico", &[]);
         let args: Vec<_> = command.get_args().collect();
         assert_eq!(command.get_program(), "python3");
         assert_eq!(
@@ -144,5 +174,36 @@ mod tests {
             ]
         );
         assert_eq!(command.get_current_dir(), Some(Path::new("/tree")));
+    }
+
+    #[test]
+    fn the_command_sets_the_form_the_request_names() {
+        let command = ensure_command(
+            Path::new("/tree"),
+            "wz-ap-demo",
+            &[("WZ_FIXTURE_FEATURES", "a,b")],
+        );
+        let envs: Vec<_> = command.get_envs().collect();
+        assert_eq!(
+            envs,
+            [(
+                std::ffi::OsStr::new("WZ_FIXTURE_FEATURES"),
+                Some(std::ffi::OsStr::new("a,b"))
+            )]
+        );
+    }
+
+    #[test]
+    fn two_forms_of_one_fixture_are_two_requests_and_one_form_is_one() {
+        let a = request_key("wz-ap-demo", &[("WZ_FIXTURE_FEATURES", "a")]);
+        assert_ne!(a, request_key("wz-ap-demo", &[]));
+        assert_ne!(
+            a,
+            request_key("wz-ap-demo", &[("WZ_FIXTURE_FEATURES", "b")])
+        );
+        assert_eq!(
+            request_key("x", &[("B", "2"), ("A", "1")]),
+            request_key("x", &[("A", "1"), ("B", "2")])
+        );
     }
 }

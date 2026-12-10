@@ -23,9 +23,10 @@
 //! takes its memory is stated by each policy ([`Taken`]):
 //!
 //! - `Heap` (needs `alloc`) -- backed by `alloc::vec::Vec<T>` and
-//!   `alloc::string::String`. [`push`](crate::bounded::BoundedVec::push) never fails; the
-//!   declared capacity `N` is advisory (AP is the dynamic-opt-in side and may
-//!   exceed it).
+//!   `alloc::string::String`. [`push`](crate::bounded::BoundedVec::push) refuses only
+//!   when the heap has no room for the row, which it asks for, so a full heap is answered as
+//!   a full table is and never ends the program; the declared capacity `N` is advisory (AP is
+//!   the dynamic-opt-in side and may exceed it).
 //! - [`Static`] -- backed by `heapless::Vec<T, N>` and
 //!   `heapless::String<N>`. [`push`](crate::bounded::BoundedVec::push) returns
 //!   [`CapacityFull`] when the declared
@@ -913,7 +914,8 @@ impl<const N: usize> KeyMaker<heapless::String<N>> for InlineKeys {
     }
 }
 
-/// The growable policy: the allocator. `N` is advisory; nothing is refused.
+/// The growable policy: the allocator. `N` is advisory; a row is refused only when the heap has
+/// no room for it.
 #[cfg(feature = "alloc")]
 pub struct Heap;
 
@@ -1366,30 +1368,52 @@ impl<T> SeqBacking<T> for Vec<T> {
 }
 
 #[cfg(feature = "alloc")]
+/// The heap's sequence asks the heap for each row's room, so a heap with none refuses the row as
+/// a fixed sequence refuses one past its capacity, and the sequence is left as it was.
 impl<T> SeqGrow<T> for Vec<T> {
     fn remove(&mut self, index: usize) -> T {
         Vec::remove(self, index)
     }
+    fn make_room(&mut self) -> bool {
+        self.try_reserve(1).is_ok()
+    }
     fn push(&mut self, value: T) -> Result<(), CapacityFull<T>> {
-        Vec::push(self, value);
-        Ok(())
+        push_heap_row(self, value)
     }
     fn push_with<F: FnOnce() -> T>(&mut self, make: F) -> bool {
-        Vec::push(self, make());
-        true
+        if self.try_reserve(1).is_err() {
+            return false;
+        }
+        push_heap_row(self, make()).is_ok()
     }
     fn resize(&mut self, len: usize, fill: T) -> Result<(), CapacityFull<()>>
     where
         T: Clone,
     {
-        Vec::resize(self, len, fill);
+        if len <= self.len() {
+            self.truncate(len);
+            return Ok(());
+        }
+        // All the room first, so a refusal leaves the sequence as it was.
+        self.try_reserve(len.saturating_sub(self.len()))
+            .map_err(|_| CapacityFull(()))?;
+        while self.len() < len {
+            push_heap_row(self, fill.clone()).map_err(|_| CapacityFull(()))?;
+        }
         Ok(())
     }
     fn extend_from_slice(&mut self, src: &[T]) -> Result<(), CapacityFull<()>>
     where
         T: Copy,
     {
-        Vec::extend_from_slice(self, src);
+        self.try_reserve(src.len()).map_err(|_| CapacityFull(()))?;
+        let len = self.len();
+        // SAFETY: room for `src.len()` rows past the length was reserved above; they are copied
+        // there and the length set after them, and a `Copy` row needs no drop.
+        unsafe {
+            core::ptr::copy_nonoverlapping(src.as_ptr(), self.as_mut_ptr().add(len), src.len());
+            self.set_len(len.saturating_add(src.len()));
+        }
         Ok(())
     }
 }
@@ -1583,6 +1607,56 @@ pub fn heap_copy(s: &[u8]) -> Option<Vec<u8>> {
     let mut copy = Vec::new();
     push_heap_bytes(&mut copy, s).ok()?;
     Some(copy)
+}
+
+/// [`heap_copy`] of a text: a heap text of its own holding `s`, or `None` when the heap has no
+/// room for it.
+#[cfg(feature = "alloc")]
+pub fn heap_text_copy(s: &str) -> Option<String> {
+    let mut copy = String::new();
+    push_heap_text(&mut copy, s).ok()?;
+    Some(copy)
+}
+
+/// Append `value` to `rows` on the heap, or hand it back when the heap has no room for one more
+/// row. The room is asked with `try_reserve` and the row written into it, so the append has no
+/// path that ends the program, where `Vec::push` growing would; every heap sequence of the crate
+/// that a door grows by a row grows through this.
+#[cfg(feature = "alloc")]
+pub fn push_heap_row<T>(rows: &mut Vec<T>, value: T) -> Result<(), CapacityFull<T>> {
+    if rows.try_reserve(1).is_err() {
+        return Err(CapacityFull(value));
+    }
+    let len = rows.len();
+    let Some(cell) = rows.spare_capacity_mut().first_mut() else {
+        return Err(CapacityFull(value));
+    };
+    cell.write(value);
+    // SAFETY: the first cell past the length holds the row written just above.
+    unsafe { rows.set_len(len.saturating_add(1)) };
+    Ok(())
+}
+
+/// Place `value` at `at` in `rows` on the heap, the rows from `at` moved one down, or hand it
+/// back when the heap has no room for one more row or `at` is past the last row. A sorted heap
+/// sequence takes a row in its place through this, where `Vec::insert` would end the program on
+/// a refusal and assert the index.
+#[cfg(feature = "alloc")]
+pub fn insert_heap_row<T>(rows: &mut Vec<T>, at: usize, value: T) -> Result<(), CapacityFull<T>> {
+    let len = rows.len();
+    if at > len || rows.try_reserve(1).is_err() {
+        return Err(CapacityFull(value));
+    }
+    // SAFETY: `at <= len` and room for one more row was reserved above, so the rows from `at` are
+    // moved within the allocation to free the cell at `at`, which `value` is written into, and
+    // the length then covers the one row more.
+    unsafe {
+        let cell = rows.as_mut_ptr().add(at);
+        core::ptr::copy(cell, cell.add(1), len.wrapping_sub(at));
+        core::ptr::write(cell, value);
+        rows.set_len(len.saturating_add(1));
+    }
+    Ok(())
 }
 
 impl<const N: usize> TextBacking for heapless::String<N> {
@@ -1941,8 +2015,8 @@ impl<T, const N: usize, P: Storage> BoundedVec<T, N, P> {
         self.inner.as_first_use()
     }
 
-    /// Append `value`. On `Heap` this always returns `Ok(())`. On [`Static`]
-    /// it returns `Err(CapacityFull(value))` once `N` entries are present.
+    /// Append `value`. On `Heap` this returns `Err(CapacityFull(value))` only when the heap
+    /// has no room for the row; on [`Static`] once `N` entries are present.
     pub fn push(&mut self, value: T) -> Result<(), CapacityFull<T>>
     where
         P: SeqsGrow,
@@ -2097,8 +2171,8 @@ impl<const N: usize, P: Storage> BoundedVec<u8, N, P> {
     /// instructions a subscriber executed for a 64 KiB message, about ten per byte.
     ///
     /// All or nothing on [`Static`]: `src` is refused whole when it does not fit,
-    /// where a push loop would have staged a prefix first. `Heap` always
-    /// succeeds, `N` being advisory there.
+    /// where a push loop would have staged a prefix first. `Heap` refuses it whole
+    /// only when the heap has no room for it, `N` being advisory there.
     pub fn extend_from_slice(&mut self, src: &[u8]) -> Result<(), CapacityFull<()>>
     where
         P: SeqsGrow,
@@ -4707,6 +4781,17 @@ impl<const N: usize> BoundedString<N, Heap> {
     }
 }
 
+/// The static policy's `new` where the build's profile is the heap's, so a text named for the
+/// static policy whatever the profile (a buffer of a session's fixed storage) is made as one of the
+/// profile is.
+#[cfg(all(feature = "alloc", not(feature = "bounded-heapless")))]
+impl<const N: usize> BoundedString<N, Static> {
+    /// An empty string of the static policy: [`Self::new_static`].
+    pub const fn new() -> Self {
+        Self::new_static()
+    }
+}
+
 impl<const N: usize> BoundedString<N, Profile> {
     /// An empty string of this build's profile. `const` on both policies.
     #[cfg(all(feature = "alloc", not(feature = "bounded-heapless")))]
@@ -5132,7 +5217,7 @@ mod tests {
     #[test]
     fn string_push_within_capacity() {
         use core::fmt::Write;
-        let mut s: BoundedString<16> = BoundedString::new();
+        let mut s: BoundedString<16> = BoundedString::default();
         assert!(s.is_empty());
         assert!(s.push_str("home").is_ok());
         assert!(s.push('/').is_ok());

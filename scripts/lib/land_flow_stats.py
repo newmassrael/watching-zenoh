@@ -11,7 +11,8 @@ by these numbers before and after it, not by an estimate.
 
 ## Where the numbers come from (`flow`)
 
-The queue's log (`refs/bx-land/main/log`, read as `--log`) is a chain of commits whose
+The queue's log (`refs/bx-land/main/log` of the remote, fetched as it is read; `--log` names
+another ref or a commit) is a chain of commits whose
 subjects are `submit <id> <commit>`, `land <seq>... as <candidate>`, `return <seq> <reason>`
 and `cancel <seq> by <machine>`, and whose tree holds one TOML file per item: `[submit]` (the
 item's commit, its base, `at`), then `[land]` (the candidate pushed, the base it was put on,
@@ -77,11 +78,23 @@ integrator's), and pre-commit with HEAD moved, detached, to the commit's first p
 what is staged is the commit's change; HEAD is put back, and a branch checked out again,
 however the hook ends.
 
+## The submit side (`submit`)
+
+`scripts/land.sh` keeps one JSON line per step it runs on the machine an item is submitted from,
+in `wz-land-steps.jsonl` of the clone's common git directory (`--records` names another file):
+`run` (one call of land.sh), `head`, `step`, `secs`, `rc` and `at` (epoch seconds of the step's
+end). Per window, as `flow` cuts them (`--since`, `--until`, `--split`; a commit stands for the
+time its first landing took effect), each step's seconds are given as count, p50, p90 and max, then
+the time a run spent on this machine (every step but `wait`, `land.sh --wait`'s time on the queue)
+and the runs a step refused. A run belongs to the window its first step ended in. A line that is
+not a step of this form is counted and passed over (docs/design/land-submit-side.md, 6).
+
 Usage:
     land_flow_stats.py flow [--log REF] [--since T] [--until T] [--split T]... [--no-accounts]
     land_flow_stats.py daily [--log REF] [--main REF] [--since T] [--until T]
     land_flow_stats.py hooks --commit C [--tree DIR] [--hook pre-commit|pre-push|both]
                              [--base REF]
+    land_flow_stats.py submit [--records FILE] [--since T] [--until T] [--split T]...
     land_flow_stats.py --selftest
 Exit: 0 printed; 1 the log, a commit or a hook could not be read or run, or a hook refused;
 2 usage.
@@ -90,7 +103,6 @@ Exit: 0 printed; 1 the log, a commit or a hook could not be read or run, or a ho
 from __future__ import annotations
 
 import argparse
-import concurrent.futures
 import json
 import math
 import os
@@ -107,7 +119,12 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import jobs as wz_jobs  # noqa: E402  (the one count of every pool's workers)
 
-LOG_REF = "refs/remotes/bxland/log"
+#: The landing queue's log, read where the queue writes it: on the remote, by its own name. A local
+#: ref holds what some fetch once brought and goes stale without a word; `--log` takes a ref or a
+#: commit to read instead.
+LOG_REFS = ("refs/bx-land/main/log", "refs/heads/bx-land/main/log")
+ITEM_REFS = ("refs/bx-land/main/items/", "refs/heads/bx-land/main/items/")
+REMOTE = "origin"
 #: The rows of the units red on main (`red_lanes.py`), whose history gives the red dwell.
 RED_LANES = "deploy/red-lanes.json"
 FIVE_MINUTES = 300
@@ -122,6 +139,12 @@ ACCOUNT_IDLE = "land: derive: no derive action has work"
 ACCOUNT_DERIVED = re.compile(r"^actions: \d+ unit\(s\): .*; exit \d+; (\d+(?:\.\d+)?)s$")
 REPORT_ID = re.compile(r"^(m[0-9a-f]+):")
 PS4 = "+${EPOCHREALTIME}|${BASH_SOURCE[0]}|${LINENO}| "
+#: The file of the submit side's steps, in the clone's common git directory (`scripts/land.sh`).
+STEPS_FILE = "wz-land-steps.jsonl"
+#: The steps in the order land.sh runs them; a step of another name follows them, by name.
+STEP_ORDER = ("preflight", "descriptor", "descriptor-commit", "submit", "wait", "settle")
+#: The steps that wait on the queue and spend nothing of the machine they run on.
+QUEUE_WAITS = ("wait",)
 
 
 class ReadError(RuntimeError):
@@ -545,6 +568,33 @@ def git(root: Path, *args: str, stdin: str | None = None) -> str:
     return r.stdout
 
 
+def remote_log(root: Path, remote: str = REMOTE, items: bool = False) -> str:
+    """The commit the remote's landing queue log is at now, fetched (no ref is written: the commit
+    is read by its id). With `items`, the commits of the queue's open items too, so that what a
+    returned item carried can be read."""
+    for ref, item_prefix in zip(LOG_REFS, ITEM_REFS):
+        listed = git(root, "ls-remote", remote, ref, item_prefix + "*").split("\n")
+        rows = [ln.split("\t") for ln in listed if "\t" in ln]
+        tip = next((sha for sha, name in rows if name == ref), None)
+        if tip is None:
+            continue
+        wanted = [ref]
+        if items:
+            have = present(root, [sha for sha, name in rows if name != ref])
+            wanted += [name for sha, name in rows if name != ref and sha not in have]
+        for i in range(0, len(wanted), 200):
+            git(root, "fetch", "-q", "--no-write-fetch-head", remote, *wanted[i:i + 200])
+        if not present(root, [tip]):
+            raise ReadError(f"{remote} {ref} is at {tip[:12]}, which the fetch did not bring")
+        return tip
+    raise ReadError(f"{remote} holds no landing queue log ({' or '.join(LOG_REFS)})")
+
+
+def log_commit(root: Path, log: str | None) -> str:
+    """The log to read: the one `--log` names, else the remote's own, fetched now."""
+    return log if log else remote_log(root)
+
+
 def read_events(root: Path, ref: str) -> list[Event]:
     out = []
     for line in git(root, "log", "--reverse", "--format=%ct%x09%s", ref).split("\n"):
@@ -659,14 +709,14 @@ def read_accounts(root: Path, items: dict[int, dict], landed: list[int]) -> dict
             return None
         return r.stdout if r.returncode == 0 else None
 
-    return accounts_read(items, landed, read)
+    return accounts_read(items, landed, read, wz_jobs.thread_pool)
 
 
 def accounts_read(items: dict[int, dict], landed: list[int], read: Callable[[str], str | None],
-                  workers: int | None = None) -> dict[int, Account]:
+                  pool: wz_jobs.PoolOf) -> dict[int, Account]:
     """`read_accounts` by `read`, which gives a report's text or None where none answers: the
-    items are asked `workers` at a time (`wz_jobs.workers` unless given), which the accounts
-    read do not depend on."""
+    items are asked on `pool` (`wz_jobs.thread_pool` for a run), which the accounts read do not
+    depend on."""
     ids = integrator_ids(items)
 
     def one(seq: int) -> tuple[int, Account | None]:
@@ -679,9 +729,8 @@ def accounts_read(items: dict[int, dict], landed: list[int], read: Callable[[str
                 return seq, parse_account(text)
         return seq, None
 
-    width = wz_jobs.workers(len(landed)) if workers is None else workers
-    with concurrent.futures.ThreadPoolExecutor(max_workers=width) as pool:
-        got = dict(pool.map(one, landed))
+    with pool(len(landed)) as running:
+        got = dict(running.map(one, landed))
     return {s: a for s, a in got.items() if a is not None}
 
 
@@ -714,10 +763,11 @@ def point(root: Path, text: str, items: dict[int, dict]) -> int:
 
 
 def flow(root: Path, args) -> int:
-    events = read_events(root, args.log)
-    items = read_items(root, args.log)
+    log = log_commit(root, args.log)
+    events = read_events(root, log)
+    items = read_items(root, log)
     if not events or not items:
-        raise ReadError(f"{args.log} holds no event or no item")
+        raise ReadError(f"{args.log or log} holds no event or no item")
     committed, changes, integrator = read_commits(root, items)
     start = point(root, args.since, items) if args.since else events[0].at
     end = point(root, args.until, items) + 1 if args.until else events[-1].at + 1
@@ -727,9 +777,109 @@ def flow(root: Path, args) -> int:
     landed = sorted(s for s, i in items.items() if start <= i.get("land", {}).get("at", -1) < end)
     accounts = {} if args.no_accounts else read_accounts(root, items, landed)
     print("\n".join(render(tally(events, items, committed, integrator, changes, start, end,
-                                 cuts, accounts), args.log)))
+                                 cuts, accounts), args.log or f"{REMOTE} {LOG_REFS[0]} at {log[:12]}")))
     print(f"  accounts read for {len(accounts)} of {len(landed)} landed item(s); a landing missing "
           f"one is read from the integrator's commits (the inferred rows)")
+    return 0
+
+
+# -- the submit side ---------------------------------------------------------------------------
+
+
+def parse_steps(text: str) -> tuple[list[dict], int]:
+    """The step lines of a records file, and how many lines were not one."""
+    steps: list[dict] = []
+    bad = 0
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+        except ValueError:
+            bad += 1
+            continue
+        if (not isinstance(row, dict) or row.get("v") != 1
+                or not all(isinstance(row.get(k), str) and row.get(k) for k in ("run", "step"))
+                or not isinstance(row.get("secs"), (int, float)) or isinstance(row.get("secs"), bool)
+                or row["secs"] < 0
+                or not all(isinstance(row.get(k), int) and not isinstance(row.get(k), bool)
+                           for k in ("rc", "at"))):
+            bad += 1
+            continue
+        steps.append(row)
+    return steps, bad
+
+
+def submit_runs(steps: list[dict]) -> dict[str, dict]:
+    """Each run: `at` (its first step's end), `steps` ({step: [secs, ...]}) and `refused` (a step
+    that ended non-zero)."""
+    runs: dict[str, dict] = {}
+    for row in steps:
+        run = runs.setdefault(row["run"], {"at": row["at"], "steps": {}, "refused": False})
+        run["at"] = min(run["at"], row["at"])
+        run["steps"].setdefault(row["step"], []).append(float(row["secs"]))
+        run["refused"] = run["refused"] or row["rc"] != 0
+    return runs
+
+
+def secs_said(secs: float) -> str:
+    """A step's seconds: tenths below ten seconds, else `span`."""
+    return f"{secs:.1f}s" if secs < 10 else span(secs)
+
+
+def render_submit(runs: dict[str, dict], start: int, end: int, cuts: list[int], source: str,
+                  bad: int) -> list[str]:
+    windows: list[list[dict]] = [[] for _ in range(len(cuts) + 1)]
+    for run in runs.values():
+        if start <= run["at"] < end:
+            windows[window_of(run["at"], cuts)].append(run)
+    bounds = [start, *cuts, end]
+    names = [s for s in STEP_ORDER if any(s in r["steps"] for r in runs.values())]
+    names += sorted({s for r in runs.values() for s in r["steps"]} - set(STEP_ORDER))
+    out = [f"land submit side, read from {source}"]
+    for no, held in enumerate(windows):
+        lo = datetime.fromtimestamp(bounds[no], timezone.utc).strftime("%Y-%m-%dT%H:%MZ")
+        hi = datetime.fromtimestamp(bounds[no + 1], timezone.utc).strftime("%Y-%m-%dT%H:%MZ")
+        out.append(f"  window {no + 1}: {lo} .. {hi}: {len(held)} run(s), "
+                   f"{sum(1 for r in held if r['refused'])} refused by a step")
+        for name in names:
+            values = [s for r in held for s in r["steps"].get(name, [])]
+            out.append(f"    {name:<18} {summary(values, secs_said)}")
+        here = [sum(s for k, v in r["steps"].items() if k not in QUEUE_WAITS for s in v) for r in held]
+        out.append(f"    {'on this machine':<18} {summary(here, secs_said)}")
+    if bad:
+        out.append(f"  {bad} line(s) of the file are no step of this form and were passed over")
+    return out
+
+
+def submit(root: Path, args) -> int:
+    path = Path(args.records) if args.records else Path(
+        git(root, "rev-parse", "--path-format=absolute", "--git-common-dir").strip()) / STEPS_FILE
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise ReadError(f"{path}: cannot be read: {exc}") from exc
+    steps, bad = parse_steps(text)
+    if not steps:
+        raise ReadError(f"{path} holds no step")
+    runs = submit_runs(steps)
+    items: dict[int, dict] = {}
+
+    def at(text: str) -> int:
+        nonlocal items
+        if not re.fullmatch(r"\d{9,}", text) and not items:
+            try:
+                datetime.fromisoformat(text.replace("Z", "+00:00"))
+            except ValueError:
+                items = read_items(root, log_commit(root, None))
+        return point(root, text, items)
+
+    start = at(args.since) if args.since else min(r["at"] for r in runs.values())
+    end = at(args.until) + 1 if args.until else max(r["at"] for r in runs.values()) + 1
+    cuts = sorted(at(s) for s in args.split)
+    if any(not start < c < end for c in cuts):
+        raise ReadError("a --split falls outside --since .. --until")
+    print("\n".join(render_submit(runs, start, end, cuts, str(path), bad)))
     return 0
 
 
@@ -901,7 +1051,7 @@ def daily(root: Path, args) -> int:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import gate_ledger  # noqa: PLC0415 -- the receipt store's plan times, read only here
 
-    items = read_items(root, args.log)
+    items = read_items(root, log_commit(root, args.log))
     states, red_at = red_states(root, args.main)
     dwells, standing = red_dwells(states, red_at)
     plans = first_plans(gate_ledger.plan_times(root))
@@ -1122,11 +1272,11 @@ def selftest() -> int:
     reports = {"mb:0000000007-a7/attempt-1.log": "land: | Merge made",
                "mb:0000000007-a7/attempt-2.log": account,
                "ma:0000000008-a8/attempt-1.log": "land: | " + ACCOUNT_IDLE}
-    by_width = [accounts_read(asked, [7, 8, 9], reports.get, workers) for workers in (1, 2, 5)]
+    read_back = accounts_read(asked, [7, 8, 9], reports.get, wz_jobs.SerialPool)
     # Red if an item's account is not its last attempt's, is read from an integrator that holds
-    # none, or depends on how many items are asked at once.
-    expect("each item's last attempt is read, the same for any number of workers", by_width,
-           [{7: parse_account(account), 8: Account([], False, True)}] * 3)
+    # none, or depends on the order the items' reads end in (the serial pool runs them last first).
+    expect("each item's last attempt is read, whatever order the reads end in", read_back,
+           {7: parse_account(account), 8: Account([], False, True)})
 
     # By day: an item counts on the day it landed; a row's dwell runs from its tip to the pass that
     # removed it, a row still standing is listed and not counted; a head's first plan alone counts.
@@ -1152,6 +1302,69 @@ def selftest() -> int:
            lines[0], "2024-10-04  submit-to-land 1: 10m00s/10m00s/10m00s  red dwell 1: 1m30s/1m30s/1m30s  "
                      "plan at a new commit 1: 55s/55s/55s")
 
+    # The log is read from the remote by its own name, the item commits it names fetched with it.
+    with tempfile.TemporaryDirectory() as tmp:
+        env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t",
+                   GIT_COMMITTER_EMAIL="t@t", GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+
+        def g(repo: Path, *args: str) -> str:
+            return subprocess.run(["git", "-C", str(repo), "-c", "core.hooksPath=" + os.devnull, *args],
+                                  capture_output=True, text=True, check=True, env=env).stdout.strip()
+
+        far, near = Path(tmp) / "far", Path(tmp) / "near"
+        for repo in (far, near):
+            repo.mkdir()
+            g(repo, "init", "-q")
+        g(far, "commit", "-q", "--allow-empty", "-m", "item")
+        item = g(far, "rev-parse", "HEAD")
+        g(far, "update-ref", "refs/bx-land/main/items/aaaaaaaaaaaa", item)
+        g(far, "commit", "-q", "--allow-empty", "-m", "submit aaaaaaaaaaaa x")
+        tip = g(far, "rev-parse", "HEAD")
+        g(far, "update-ref", "refs/bx-land/main/log", tip)
+        # Red if the log is read from a local ref, or the item's commit is not fetched with it.
+        expect("the log is the remote's, fetched with its items' commits",
+               (remote_log(near, str(far), items=True), sorted(present(near, [tip, item]))),
+               (tip, sorted([tip, item])))
+        g(far, "update-ref", "-d", "refs/bx-land/main/log")
+        try:
+            remote_log(near, str(far))
+            expect("a remote with no log is an error", "read", "refused")
+        except ReadError:
+            expect("a remote with no log is an error", "refused", "refused")
+
+    # The submit side. Red when a line that is no step is read as one, when the queue's wait is
+    # counted as this machine's time, or when a run is put in the window of its last step.
+    lines = [
+        '{"v":1,"run":"r1","head":"h","step":"preflight","secs":1.5,"rc":0,"at":1000}',
+        '{"v":1,"run":"r1","head":"h","step":"descriptor","secs":40.25,"rc":0,"at":1041}',
+        '{"v":1,"run":"r1","head":"h","step":"wait","secs":300.0,"rc":0,"at":1341}',
+        '{"v":1,"run":"r2","head":"h","step":"preflight","secs":2.0,"rc":1,"at":2000}',
+        '{"v":1,"run":"r3","head":"h","step":"preflight","secs":0.5,"rc":0,"at":2999}',
+        '{"v":1,"run":"r3","head":"h","step":"cleanup","secs":0.25,"rc":0,"at":3001}',
+        "not json",
+        '{"v":2,"run":"r9","step":"preflight","secs":1,"rc":0,"at":1}',
+        '{"v":1,"run":"r9","step":"preflight","secs":-1,"rc":0,"at":1}',
+        '{"v":1,"run":"r9","step":"preflight","secs":true,"rc":0,"at":1}',
+        "",
+    ]
+    steps, bad = parse_steps("\n".join(lines))
+    expect("the step lines are read and every other line is counted", (len(steps), bad), (6, 4))
+    runs = submit_runs(steps)
+    expect("a run is dated by its first step and keeps a refusal",
+           (runs["r1"]["at"], runs["r2"]["refused"], runs["r1"]["refused"]), (1000, True, False))
+    said = render_submit(runs, 1000, 3002, [2500], "f", bad)
+    expect("each window holds the runs its first step ended in",
+           [ln for ln in said if ln.startswith("  window")],
+           ["  window 1: 1970-01-01T00:16Z .. 1970-01-01T00:41Z: 2 run(s), 1 refused by a step",
+            "  window 2: 1970-01-01T00:41Z .. 1970-01-01T00:50Z: 1 run(s), 0 refused by a step"])
+    expect("the queue's wait is not this machine's time",
+           [ln.split("machine")[1].strip() for ln in said if "on this machine" in ln],
+           ["2: 2.0s/42s/42s", "1: 0.8s/0.8s/0.8s"])
+    expect("a step of another name follows the known ones",
+           [ln.split()[0] for ln in said[2:9]],
+           ["preflight", "descriptor", "wait", "cleanup", "on", "window", "preflight"])
+    expect("the lines passed over are said", said[-1].strip().startswith("4 line(s)"), True)
+
     failed = arms.count(False)
     print(f"land-flow-stats selftest: {len(arms) - failed}/{len(arms)} arm(s) pass")
     return 1 if failed else 0
@@ -1163,13 +1376,13 @@ def main(argv: list[str]) -> int:
     p = argparse.ArgumentParser(prog="land_flow_stats.py")
     sub = p.add_subparsers(dest="mode", required=True)
     f = sub.add_parser("flow")
-    f.add_argument("--log", default=LOG_REF)
+    f.add_argument("--log", help="a ref or commit of the log; the remote's own by default")
     f.add_argument("--since")
     f.add_argument("--until")
     f.add_argument("--split", action="append", default=[])
     f.add_argument("--no-accounts", action="store_true")
     d = sub.add_parser("daily")
-    d.add_argument("--log", default=LOG_REF)
+    d.add_argument("--log", help="a ref or commit of the log; the remote's own by default")
     d.add_argument("--main", default="origin/main")
     d.add_argument("--since")
     d.add_argument("--until")
@@ -1178,11 +1391,18 @@ def main(argv: list[str]) -> int:
     h.add_argument("--tree")
     h.add_argument("--hook", choices=["pre-commit", "pre-push", "both"], default="both")
     h.add_argument("--base", default="origin/main")
+    s = sub.add_parser("submit")
+    s.add_argument("--records", help="a file of land.sh's steps; the clone's own by default")
+    s.add_argument("--since")
+    s.add_argument("--until")
+    s.add_argument("--split", action="append", default=[])
     args = p.parse_args(argv)
     try:
         root = Path(git(Path.cwd(), "rev-parse", "--show-toplevel").strip())
         if args.mode == "daily":
             return daily(root, args)
+        if args.mode == "submit":
+            return submit(root, args)
         return flow(root, args) if args.mode == "flow" else hooks(root, args)
     except ReadError as exc:
         print(f"land-flow-stats: {exc}", file=sys.stderr)
@@ -1190,4 +1410,7 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
+    import tool_memory
+
+    tool_memory.hold(__file__)
     sys.exit(main(sys.argv[1:]))

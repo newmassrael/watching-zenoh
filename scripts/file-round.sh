@@ -19,10 +19,11 @@
 # the descriptor. A candidate with no descriptor changes nothing.
 #
 # A gate written before its landing cannot know that number either, so its header cites
-# `R<landing> (<item>)` (`scripts/lib/gate_provenance_lint.py`, its last section). Once the
-# rounds are filed this writes the first of them in each such placeholder of the gate headers,
-# so the derived commit that carries the round carries its number in the gates that came with it,
-# and gate 1d of the pre-push hook, which judges that commit for main, finds none left.
+# `R<landing> (<item>)` (`scripts/lib/gate_provenance_lint.py`, its last section), and keeps it.
+# Once the rounds are filed this writes the first of them as the row of each such gate in
+# deploy/gate-landings.toml, the table only the filing writes, so the derived commit that carries
+# the round carries the round of the gates that came with it, and gate 1d of the pre-push hook,
+# which judges that commit for main, finds no placeholder without its row.
 #
 # The number is a function of the candidate's tree, which is what lets the
 # integrator run this again on a rebased candidate and get the number that is right
@@ -36,9 +37,14 @@
 #
 # Descriptors are `docs/rounds/pending/*.toml`, filed in name order, each with the
 # next number. `--check` runs everything an append would refuse (the impact ids, the
-# home-path scan, the upstream-citation gate) over the descriptor's prose, so an
-# author learns it at commit time and not from a returned queue item. With no file it
-# checks every pending descriptor, and it is a no-op when there is none.
+# home-path scan, the citation gates, the prose's shape) over the descriptor's prose,
+# files nothing, and is the whole dry run of a round. `scripts/land.sh` does not run
+# it: its judgments are of the candidate, made here once, on the integrator, when the
+# round is filed (docs/design/land-submit-side.md). An author who wants the dry run
+# before submitting runs it where bx places it
+# (`bx -- bash scripts/file-round.sh --check <descriptor>`): it needs mnemosyne-cli and
+# builds tools/wz-verify. With no file it checks every pending descriptor, and it is a
+# no-op when there is none.
 #
 # Exit codes: 0 done (or nothing pending); 1 a descriptor or the append refused;
 # 2 usage.

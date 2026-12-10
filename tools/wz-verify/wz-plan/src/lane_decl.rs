@@ -10,11 +10,27 @@ use wz_corpus::py::{self, J};
 use wz_corpus::pyre::{self, Re};
 
 pub const DECL_PATH: &str = "scripts/lib/lanes.toml";
-pub const SCHEMA: &str = "wz-lanes/4";
+/// Every schema word of the declaration, oldest first, and the keys each one added.
+const ADDED: [(&str, &[&str]); 5] = [
+    (
+        "wz-lanes/1",
+        &[
+            "id", "fn", "class", "reason", "nondet", "decl", "packages", "legs",
+        ],
+    ),
+    ("wz-lanes/2", &["tier"]),
+    ("wz-lanes/3", &["sample", "sample_reason"]),
+    ("wz-lanes/4", &["cadence"]),
+    ("wz-lanes/5", &["cadence_reason"]),
+];
+pub const SCHEMA: &str = ADDED[ADDED.len() - 1].0;
 pub const CLASSES: [&str; 3] = ["D", "E", "S"];
 pub const TIERS: [&str; 2] = ["presubmit", "postsubmit"];
-/// How often hosted CI judges a lane on main: on every push, or once a day by a scheduled run.
-pub const CADENCES: [&str; 2] = ["push", "nightly"];
+/// Which hosted run judges a lane on main: the push run, the change run asked at each commit, or
+/// the night alone.
+pub const CADENCES: [&str; 3] = ["push", "change", "nightly"];
+/// The cadences of `wz-lanes/4`, before the change runs.
+const CADENCES_4: [&str; 2] = ["push", "nightly"];
 pub const NONDET: [&str; 5] = [
     "wall-clock",
     "host-buffers",
@@ -26,20 +42,22 @@ pub const NONDET: [&str; 5] = [
 pub const DEFAULT_SAMPLE: (i64, i64) = (5, 5);
 /// The most runs one sample may ask: the stress sample of a quarantine release (RFC 0001 8.3).
 pub const MAX_SAMPLE_RUNS: i64 = 60;
-const KEYS: [&str; 12] = [
-    "id",
-    "fn",
-    "class",
-    "reason",
-    "nondet",
-    "decl",
-    "packages",
-    "legs",
-    "tier",
-    "sample",
-    "sample_reason",
-    "cadence",
-];
+
+/// `lane_decl._rules`: the keys, the cadences and whether a nightly lane must say why, of the
+/// schema word `schema`; the newest word's for a word this reader does not know.
+fn rules(schema: Option<&str>) -> (Vec<&'static str>, &'static [&'static str], bool) {
+    let at = ADDED
+        .iter()
+        .position(|(word, _)| Some(*word) == schema)
+        .unwrap_or(ADDED.len() - 1);
+    let keys = ADDED[..=at]
+        .iter()
+        .flat_map(|(_, k)| k.iter().copied())
+        .collect();
+    let newest = at == ADDED.len() - 1;
+    let cadences: &'static [&'static str] = if newest { &CADENCES } else { &CADENCES_4 };
+    (keys, cadences, newest)
+}
 
 /// One `[[lane]]` entry that reads.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -59,6 +77,8 @@ pub struct LaneDecl {
     pub sample_reason: String,
     /// "push" when the entry declares none.
     pub cadence: String,
+    /// Why no change run can judge a nightly lane; "" for any other.
+    pub cadence_reason: String,
 }
 
 /// `lane_decl.sample_rule`: the sample an S lane is judged by, what it declares or
@@ -429,9 +449,11 @@ pub fn parse(text: &str) -> (Vec<LaneDecl>, Vec<String>) {
         }
     };
     let mut findings = vec![];
-    if doc.get("schema").and_then(J::as_str) != Some(SCHEMA) {
+    let schema = doc.get("schema").and_then(J::as_str);
+    if schema != Some(SCHEMA) {
         findings.push(format!("FIELD {DECL_PATH}: schema is not {SCHEMA}"));
     }
+    let (keys, cadences, reasoned) = rules(schema);
     let raw = match doc.get("lane") {
         Some(J::List(items)) if !items.is_empty() => items.clone(),
         _ => {
@@ -451,7 +473,7 @@ pub fn parse(text: &str) -> (Vec<LaneDecl>, Vec<String>) {
         let id = get("id").and_then(J::as_str).map(str::to_string);
         let lane = id.clone().unwrap_or_else(|| format!("#{n}"));
         let mut bad = false;
-        if fields.iter().any(|(k, _)| !KEYS.contains(&k.as_str())) {
+        if fields.iter().any(|(k, _)| !keys.contains(&k.as_str())) {
             bad = true;
         }
         if !id.as_deref().is_some_and(|i| id_re.match_(i).is_some()) {
@@ -548,12 +570,26 @@ pub fn parse(text: &str) -> (Vec<LaneDecl>, Vec<String>) {
         }
         let cadence = match get("cadence") {
             None => "push".to_string(),
-            Some(J::Str(s)) if CADENCES.contains(&s.as_str()) => s.clone(),
+            Some(J::Str(s)) if cadences.contains(&s.as_str()) => s.clone(),
             Some(_) => {
                 bad = true;
                 "push".to_string()
             }
         };
+        let cadence_reason = match get("cadence_reason") {
+            None => String::new(),
+            Some(J::Str(s)) => s.clone(),
+            Some(_) => {
+                bad = true;
+                String::new()
+            }
+        };
+        if reasoned && cadence == "nightly" && py::strip(&cadence_reason).is_empty() {
+            bad = true;
+        }
+        if cadence != "nightly" && !cadence_reason.is_empty() {
+            bad = true;
+        }
         let sample_reason = match get("sample_reason") {
             None => String::new(),
             Some(J::Str(s)) => s.clone(),
@@ -611,6 +647,7 @@ pub fn parse(text: &str) -> (Vec<LaneDecl>, Vec<String>) {
             sample,
             sample_reason,
             cadence,
+            cadence_reason,
         });
     }
     (out, findings)
@@ -632,12 +669,34 @@ pub fn canonical(entry: &LaneDecl) -> J {
 }
 
 /// `lane_decl.leg_packages`: the package of every leg of a table of legs, in key order, as
-/// [`row_table::legs`] reads it; why where the text is no table of legs.
+/// [`row_table::legs`] reads it; of a shell `LEGS=( ... )` table, the table of a tree from
+/// before the row tables, in its order. Why where the text is neither, or a shell row has fewer
+/// than three fields.
 pub fn leg_packages(text: &str) -> Result<Vec<String>, String> {
-    Ok(row_table::legs(&row_table::parse(text)?)?
-        .into_iter()
-        .map(|leg| leg.package)
-        .collect())
+    static SHELL: OnceLock<Re> = OnceLock::new();
+    let shell = SHELL.get_or_init(|| Re::new(r"^LEGS=\($(.*?)^\)$", pyre::MS));
+    let Some(m) = shell.search(text) else {
+        return Ok(row_table::legs(&row_table::parse(text)?)?
+            .into_iter()
+            .map(|leg| leg.package)
+            .collect());
+    };
+    let rows = m.g(1).replace("\\\n", "");
+    let mut out = vec![];
+    for line in py::splitlines(&rows) {
+        let row = py::strip(line);
+        if !row.starts_with('"') {
+            continue;
+        }
+        let end = row.rfind('"').unwrap_or(0);
+        let inner = if end >= 1 { &row[1..end] } else { "" };
+        let fields: Vec<&str> = inner.split('|').collect();
+        if fields.len() < 3 || fields[0].is_empty() {
+            return Err(format!("a LEGS row of fewer than three fields: {row}"));
+        }
+        out.push(fields[0].to_string());
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -645,12 +704,12 @@ mod tests {
     use super::*;
 
     const GOOD: &str = concat!(
-        "schema = \"wz-lanes/4\"\n\n",
+        "schema = \"wz-lanes/5\"\n\n",
         "[[lane]]\nid = \"C1\"\nfn = \"layer_c1_x\"\nclass = \"D\"\ntier = \"presubmit\"\npackages = [\"crates:*\"]\n\n",
         "[[lane]]\nid = \"E\"\nfn = \"layer_e_y\"\nclass = \"E\"\nreason = \"zenohd of the machine\"\n",
         "decl = [\"deploy/**\"]\nlegs = \"scripts/lib/t.sh\"\n\n",
         "[[lane]]\nid = \"M\"\nfn = \"layer_m_z\"\nclass = \"S\"\ntier = \"postsubmit\"\nreason = \"multicast\"\nnondet = [\"interfaces\"]\n",
-        "sample = { runs = 5, passes = 5 }\ncadence = \"nightly\"\n",
+        "sample = { runs = 5, passes = 5 }\ncadence = \"nightly\"\ncadence_reason = \"one run is 5 h (run 1)\"\n",
     );
 
     fn ids(text: &str) -> Vec<String> {
@@ -701,7 +760,22 @@ mod tests {
                 "FIELD",
             ),
             (GOOD.replace("id = \"E\"", "id = \"C1\""), "DUPLICATE"),
-            (GOOD.replace("\"wz-lanes/4\"", "\"wz-lanes/3\""), "FIELD"),
+            (GOOD.replace("\"wz-lanes/5\"", "\"wz-lanes/4\""), "FIELD"),
+            (
+                GOOD.replace("cadence_reason = \"one run is 5 h (run 1)\"\n", ""),
+                "FIELD",
+            ),
+            (
+                GOOD.replace("cadence = \"nightly\"", "cadence = \"change\""),
+                "FIELD",
+            ),
+            (
+                GOOD.replace(
+                    "cadence_reason = \"one run is 5 h (run 1)\"",
+                    "cadence_reason = 5",
+                ),
+                "FIELD",
+            ),
             (
                 GOOD.replace("cadence = \"nightly\"", "cadence = \"weekly\""),
                 "FIELD",
@@ -783,17 +857,22 @@ mod tests {
         let mut daily = entries[2].clone();
         daily.cadence = "push".to_string();
         assert_eq!(canonical(&entries[2]), canonical(&daily));
-        // Red if a nightly lane that gates a landing is refused: the fleet judges it at the
-        // landing whatever the hosted cadence, and a push holds only six runners.
+        // Red if a lane that gates a landing is refused the change runs: the fleet judges it at
+        // the landing whatever the hosted cadence.
         let (gating, found) = parse(&GOOD.replace(
             "tier = \"presubmit\"",
-            "tier = \"presubmit\"\ncadence = \"nightly\"",
+            "tier = \"presubmit\"\ncadence = \"change\"",
         ));
         assert!(found.is_empty(), "{found:?}");
         assert_eq!(
             (gating[0].tier.as_str(), gating[0].cadence.as_str()),
-            ("presubmit", "nightly")
+            ("presubmit", "change")
         );
+        // Red if a nightly lane's reason is dropped, or put in the key.
+        assert!(entries[2].cadence_reason.starts_with("one run is"));
+        let mut unexplained = entries[2].clone();
+        unexplained.cadence_reason = String::new();
+        assert_eq!(canonical(&entries[2]), canonical(&unexplained));
         assert_eq!(
             ids(&GOOD.replace("class = \"D\"", "class = \"X\"")),
             vec!["E", "M"]
@@ -803,6 +882,74 @@ mod tests {
         assert_eq!(leg_packages(legs).unwrap(), vec!["wz-a", "wz-b"]);
         assert!(leg_packages("# h\n\n\"wz-a:*:0\" = \"wz-a|hook\"\n").is_err());
         assert!(leg_packages("no table\n").is_err());
+    }
+
+    /// A tree keeps the declaration it was written in; each entry is read by the rules of the
+    /// schema word the file states. Red if an older word is read by the newest rules, which
+    /// leave out every nightly lane of a wz-lanes/4 tree for want of a reason.
+    #[test]
+    fn lane_decl_reads_an_older_word_by_its_own_rules() {
+        let old4 = GOOD
+            .replace("\"wz-lanes/5\"", "\"wz-lanes/4\"")
+            .replace("cadence_reason = \"one run is 5 h (run 1)\"\n", "");
+        let (past, found) = parse(&old4);
+        assert_eq!(
+            found,
+            vec!["FIELD scripts/lib/lanes.toml: schema is not wz-lanes/5"]
+        );
+        assert_eq!(ids(&old4), vec!["C1", "E", "M"]);
+        assert_eq!(past[2].cadence, "nightly");
+        let (entries, _) = parse(GOOD);
+        let keys = |e: &[LaneDecl]| e.iter().map(canonical).collect::<Vec<_>>();
+        assert_eq!(keys(&past), keys(&entries));
+        for broken in [
+            old4.replace("cadence = \"nightly\"", "cadence = \"change\""),
+            old4.replace(
+                "cadence = \"nightly\"",
+                "cadence = \"nightly\"\ncadence_reason = \"r\"",
+            ),
+            old4.replace("\"wz-lanes/4\"", "\"wz-lanes/3\""),
+            old4.replace("\"wz-lanes/4\"", "\"wz-lanes/2\"")
+                .replace("cadence = \"nightly\"\n", ""),
+            old4.replace("\"wz-lanes/4\"", "\"wz-lanes/1\"")
+                .replace("cadence = \"nightly\"\n", "")
+                .replace("sample = { runs = 5, passes = 5 }\n", ""),
+        ] {
+            let (got, found) = parse(&broken);
+            assert!(!got.iter().any(|e| e.id == "M"), "{broken}");
+            assert!(
+                found.contains(&"FIELD scripts/lib/lanes.toml: lane M".to_string()),
+                "{found:?}"
+            );
+        }
+        let first = concat!(
+            "schema = \"wz-lanes/1\"\n\n[[lane]]\nid = \"C1\"\nfn = \"layer_c1_x\"\nclass = \"D\"\npackages = [\"crates:*\"]\n\n",
+            "[[lane]]\nid = \"M\"\nfn = \"layer_m_z\"\nclass = \"S\"\nreason = \"multicast\"\nnondet = [\"interfaces\"]\n",
+        );
+        let (got, found) = parse(first);
+        let read: Vec<(&str, &str, &str)> = got
+            .iter()
+            .map(|e| (e.id.as_str(), e.tier.as_str(), e.cadence.as_str()))
+            .collect();
+        assert_eq!(read, vec![("C1", "", "push"), ("M", "", "push")]);
+        assert_eq!(found.len(), 1);
+        // A word this reader does not know is read by the newest rules, and refused.
+        let (got, found) = parse(&GOOD.replace("\"wz-lanes/5\"", "\"wz-lanes/9\""));
+        assert_eq!(got.len(), 3);
+        assert_eq!(
+            found,
+            vec!["FIELD scripts/lib/lanes.toml: schema is not wz-lanes/5"]
+        );
+    }
+
+    /// The legs a tree from before the row tables names are a shell `LEGS=( ... )` table. Red
+    /// if that table is no longer read, which leaves its lane without its legs' packages.
+    #[test]
+    fn lane_decl_reads_a_shell_legs_table() {
+        let shell = "x\nLEGS=(\n    # a comment\n    \"wz-a|hook|f1,\\\n        f2|filt\"\n    \"wz-b|lane||\"\n)\n";
+        assert_eq!(leg_packages(shell).unwrap(), vec!["wz-a", "wz-b"]);
+        assert!(leg_packages("LEGS=(\n    \"wz-a|hook\"\n)\n").is_err());
+        assert!(leg_packages("LEGS=(\n    \"\n)\n").is_err());
     }
 
     #[test]

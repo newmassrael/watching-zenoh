@@ -99,8 +99,10 @@ import pathlib
 import re
 import subprocess
 import sys
+import tempfile
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import inventory_kinds  # noqa: E402
 import rust_comments  # noqa: E402  -- after the path insert that finds it
 
 _CFG_START = re.compile(r"#\[cfg(?:_attr)?\(")
@@ -360,6 +362,45 @@ def _scan_lines(lines):
     return owned
 
 
+def _cargo_packages(manifest_dir="crates"):
+    """`cargo metadata --no-deps`'s packages, the one read of the manifests here."""
+    out = subprocess.run(
+        ["cargo", "metadata", "--no-deps", "--format-version", "1"],
+        cwd=manifest_dir,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    return json.loads(out)["packages"]
+
+
+#: The tracked store whose inventory names the catalog. Read as a file, so every
+#: caller can hand the catalog in wherever it runs, with no `mnemosyne-cli`.
+STORE = "docs/.atomic/workspace.atomic.json"
+
+
+def catalog(store=STORE):
+    """The catalog's atoms: the inventory entries `inventory_kinds.is_atom` names.
+
+    Every live question of this module takes it (`dep_ownership`, `graph`), and
+    there is no form without it: asked with none, every package's own feature is a
+    puller, so a consumer crate's knob over an atom's crate (`wz-tls-rustls`'s
+    `channel` over `wz-runtime-coop`) takes the crate from its atom. A store that
+    names no atom is refused, never read as a catalog nothing pulls against.
+    """
+    try:
+        with open(store, encoding="utf-8") as fh:
+            entries = json.load(fh).get("inventory_entries")
+    except (OSError, ValueError) as exc:
+        raise RuntimeError("the catalog store %s could not be read (%s)" % (store, exc))
+    if not isinstance(entries, dict):
+        raise RuntimeError("%s holds no `inventory_entries` mapping" % store)
+    atoms = {eid for eid in entries if inventory_kinds.is_atom(eid)}
+    if not atoms:
+        raise RuntimeError("%s names no atom, so there is no catalog to ask with" % store)
+    return atoms
+
+
 def _dep_forwards(manifest_dir="crates"):
     """(feature -> {dep name}, dep name -> crate dir). Cargo's OWN parse.
 
@@ -376,17 +417,10 @@ def _dep_forwards(manifest_dir="crates"):
     dependency -- which also settles `[target.'cfg(..)'.dependencies]`, where
     the MCU crates live, without this module knowing that table exists.
     """
-    out = subprocess.run(
-        ["cargo", "metadata", "--no-deps", "--format-version", "1"],
-        cwd=manifest_dir,
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout
     root = os.path.abspath(os.path.join(manifest_dir, os.pardir))
     pulls = {}
     paths = {}
-    for pkg in json.loads(out)["packages"]:
+    for pkg in _cargo_packages(manifest_dir):
         for dep in pkg.get("dependencies") or []:
             if not dep.get("path"):
                 continue
@@ -622,23 +656,22 @@ def _crate_public_symbols(crate_dir):
     return syms
 
 
-def _exclusive_crates(pulls, paths, atoms=None):
+def _exclusive_crates(pulls, paths, atoms):
     """feature -> {crate dir}: the in-tree crates NO other feature also pulls.
 
     The seam `dep_ownership()` and the self-check share, so the guard drives the
     same selection the tree walk does. Pure: all inputs are handed in.
 
-    `atoms` is the set of catalog atoms, and when it is handed in only an ATOM
-    counts as a puller. The exclusivity this function enforces is between atoms:
-    one test of a crate two atoms pull would prove both. A cargo feature that is
-    not an atom (the engine choice of a consumer crate, an inner half of an atom)
-    is not a claim on the crate's code, only a way to get at it, and counting it
-    took `wz-runtime-tokio` from the `runtime-tokio` atom the day a second crate
-    forwarded to it, with no second atom involved. `None` keeps every feature a
-    puller, which is what the fixtures that carry no catalog want.
+    `atoms` is the set of catalog atoms, and only an ATOM counts as a puller. The
+    exclusivity this function enforces is between atoms: one test of a crate two
+    atoms pull would prove both. A cargo feature that is not an atom (the engine
+    choice of a consumer crate, an inner half of an atom) is not a claim on the
+    crate's code, only a way to get at it, and counting it took
+    `wz-runtime-tokio` from the `runtime-tokio` atom the day a second crate
+    forwarded to it, with no second atom involved. A fixture that means every
+    feature to be an atom hands in its own feature names.
     """
-    if atoms is not None:
-        pulls = {feat: deps for feat, deps in pulls.items() if feat in atoms}
+    pulls = {feat: deps for feat, deps in pulls.items() if feat in atoms}
     pullers = {}
     for feat, deps in pulls.items():
         for dep in deps:
@@ -651,7 +684,7 @@ def _exclusive_crates(pulls, paths, atoms=None):
     return out
 
 
-def dep_ownership(atoms=None):
+def dep_ownership(atoms):
     """atom -> {symbol}: the API of the in-tree crates ONLY this feature pulls in.
 
     ARM 3 (R2365) — the blind spot ARM 1 was built with. ARM 1 asks which
@@ -689,7 +722,7 @@ def dep_ownership(atoms=None):
     That is the derivation working -- it is what "derived, nothing authored"
     costs, and the alternative is a pinned list that rots silently.
 
-    A puller is an ATOM when the caller hands the catalog in (`atoms`): a
+    A puller is an ATOM of the catalog the caller hands in (`atoms`): a
     consumer crate's own feature that forwards to the crate (`wz-zenoh`'s
     `engine-tokio` over `wz-runtime-tokio`) shares no atom's proof with
     another atom, so it does not end the owner's claim. Measured: that one
@@ -718,7 +751,7 @@ def cfg_ownership():
     return owned
 
 
-def ownership(atoms=None):
+def ownership(atoms):
     """atom -> {symbol}: ARM 1 and ARM 3 together. Derived."""
     owned = cfg_ownership()
     for f, syms in dep_ownership(atoms).items():
@@ -921,13 +954,13 @@ def _reached(owned, regions):
     return hit
 
 
-def graph(atoms=None):
+def graph(atoms):
     """atom -> (owned_symbols, symbols_a_test_names). Derived, nothing authored."""
     credited, _dep_features = graph_with_arms(atoms)
     return {a: (owned, reached) for a, (owned, reached, _arm) in credited.items()}
 
 
-def graph_with_arms(atoms=None):
+def graph_with_arms(atoms):
     """(atom -> (owned, reached, arm), the features ARM 3 owns anything for).
 
     `arm` is `credit_arm`'s. The second value is ARM 3's population: empty, the
@@ -1157,7 +1190,7 @@ def _selftest():
         "wz-runtime-tokio": "crates/wz-runtime-tokio",
         "wz-runtime-core": "crates/wz-runtime-core",
     }
-    _excl = _exclusive_crates(_pulls, _paths)
+    _excl = _exclusive_crates(_pulls, _paths, set(_pulls))
     eq("ARM3: a feature owns the in-tree crate only IT pulls",
        _excl.get("feat-coop"), {"crates/wz-runtime-coop"})
     # ⛔ THE CONTROL THAT MAKES THE ARM SAFE. A crate two features both pull is
@@ -1190,11 +1223,12 @@ def _selftest():
     eq("ARM3 consumer: a feature that is no atom does not end the owner's claim",
        _exclusive_crates(_consumer, _paths, _catalog).get("feat-tokio"),
        {"crates/wz-runtime-tokio"})
-    # The twins. Without the catalog every feature is a puller, as before; and two
-    # ATOMS pulling one crate still leave it to neither, which is the whole point
-    # of the exclusivity.
-    eq("ARM3 consumer twin: with no catalog the consumer feature still shares the crate",
-       "crates/wz-runtime-tokio" in _exclusive_crates(_consumer, _paths).get("feat-tokio", set()),
+    # The twins. A catalog that names the consumer feature makes it a puller; and
+    # two ATOMS pulling one crate still leave it to neither, which is the whole
+    # point of the exclusivity.
+    eq("ARM3 consumer twin: a catalog naming the consumer feature shares the crate",
+       "crates/wz-runtime-tokio" in _exclusive_crates(
+           _consumer, _paths, set(_consumer)).get("feat-tokio", set()),
        False)
     eq("ARM3 consumer twin: two atoms pulling one crate leave it to neither",
        sorted(c for dirs in _exclusive_crates(
@@ -1216,6 +1250,7 @@ def _selftest():
     _split_excl = _exclusive_crates(
         _attribute_pulls(_split),
         {**_paths, "wz-link": "crates/wz-link"},
+        set(_split),
     )
     eq("ARM3 split: the outer feature that still names the crate owns it",
        _split_excl.get("feat-coop"), {"crates/wz-runtime-coop"})
@@ -1225,9 +1260,25 @@ def _selftest():
               and "crates/wz-runtime-coop" in _split_excl[f]), [])
     eq("ARM3 split: a crate another feature also pulls stays shared",
        sorted(c for dirs in _split_excl.values() for c in dirs if c.endswith("wz-runtime-core")), [])
+    # The catalog: the atoms of the store, and a store that names none refused.
+    with tempfile.TemporaryDirectory() as _tmp:
+        _store = os.path.join(_tmp, "store.json")
+        with open(_store, "w", encoding="utf-8") as fh:
+            json.dump({"inventory_entries": {"atom-a": {}, "preset-b": {}, "debt-c": {}}}, fh)
+        eq("catalog: the atoms, without the presets and the debt items",
+           catalog(_store), {"atom-a"})
+        with open(_store, "w", encoding="utf-8") as fh:
+            json.dump({"inventory_entries": {"preset-b": {}, "debt-c": {}}}, fh)
+        try:
+            catalog(_store)
+            _refused = False
+        except RuntimeError:
+            _refused = True
+        eq("catalog: a store that names no atom is refused", _refused, True)
     # ARM 3, the TWIN that must not regress: the live tree really does credit
     # the atom this arm was built for, and by a symbol its own lane names.
-    if "CoopLocalSet" not in dep_ownership().get("runtime-coop", set()):
+    _live = dep_ownership(catalog())
+    if "CoopLocalSet" not in _live.get("runtime-coop", set()):
         bad.append("ARM3 twin: the live tree stopped crediting runtime-coop with "
                    "its own crate's API")
 
@@ -1318,6 +1369,9 @@ def _selftest():
 
 
 if __name__ == "__main__":
+    import tool_memory
+
+    tool_memory.hold(__file__)
     import sys as _sys
 
     if "--selftest" in _sys.argv:

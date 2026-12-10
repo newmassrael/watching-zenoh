@@ -727,11 +727,10 @@ fn both_surfaces(include: &Path, libdir: &Path) -> (BTreeSet<String>, BTreeSet<S
 /// not whether wz answers the same way, and it is a ratchet rather than a zero.
 /// The behavioural half is the dropin fixture and the pure-function oracle.
 ///
-/// NO cross-impl proof annotation: reading a foreign library's symbol table is not driving
-/// it, and A4 additionally forbids a claim in a file whose foreign artifacts its
-/// classifier cannot see. The sibling `pico_abi_symbol_census.rs` does claim
-/// one, and the difference is A4's own — it registers
-/// `zenoh_pico_shared_library` as a foreign root and has no zenoh-c equivalent.
+/// The claim is `partial` for the reason the sibling `pico_abi_symbol_census.rs` states
+/// for its own: the reference library's symbol table bounds the surface, and says
+/// nothing of how wz answers.
+// wz-proves: api-compat-c wz->zenoh-c partial
 #[test]
 #[ignore = "reads the installed zenoh-c oracle; run by run-ci Layer C1cc"]
 fn the_wz_capi_c_drop_in_surface_gap_does_not_grow() {
@@ -810,6 +809,7 @@ fn the_wz_capi_c_drop_in_surface_gap_does_not_grow() {
 /// a legitimate non-zero remainder (features wz has not built), while this one
 /// does not — every entry is a mistake by construction, so there is nothing to
 /// carry.
+// wz-proves: api-compat-c wz->zenoh-c partial
 #[test]
 #[ignore = "reads the installed zenoh-c oracle; run by run-ci Layer C1cc"]
 fn wz_exports_nothing_the_reference_does_not() {
@@ -840,6 +840,7 @@ fn wz_exports_nothing_the_reference_does_not() {
 ///
 /// It witnesses no atom of its own: it is the gate above's positive control, and
 /// crediting it separately would count one claim twice.
+// wz-proves: none -- the positive control of the census above, which carries its claim
 #[test]
 #[ignore = "reads the installed zenoh-c oracle; run by run-ci Layer C1cc"]
 fn the_census_reads_both_libraries_rather_than_nothing() {

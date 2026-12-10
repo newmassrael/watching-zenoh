@@ -51,7 +51,26 @@ fn main() {
     if std::env::var(QUIC_DATAGRAM).is_ok_and(|named| named == "1") {
         println!("cargo:rustc-cfg=wz_core_quic_datagram");
     }
+    // Whether the build is one of a sanitizer (`-Zsanitizer=`, the lanes of `scripts/verify.sh`),
+    // whose runtime stands its own allocator in front of the C library's and starts before
+    // `main`, from the loader: an executable that stands its own `malloc` there
+    // (`tests/client_put_heap.rs`) is entered by the loader while the sanitizer starts, before
+    // the shadow memory its instrumented code reads is mapped, and has no allocator of the C
+    // library to count afterwards.
+    println!("cargo:rustc-check-cfg=cfg(wz_sanitized)");
+    if sanitized() {
+        println!("cargo:rustc-cfg=wz_sanitized");
+    }
     refuse_discarded_unwind_tables_with_std();
+}
+
+/// Whether the flags this crate is compiled with name a sanitizer, as one token
+/// (`-Zsanitizer=address`) or as the value after `-Z`.
+fn sanitized() -> bool {
+    std::env::var("CARGO_ENCODED_RUSTFLAGS")
+        .unwrap_or_default()
+        .split('\x1f')
+        .any(|flag| flag.trim_start_matches("-Z").starts_with("sanitizer="))
 }
 
 /// The linker script that discards the unwind tables (`link/discard-unwind-tables.ld`, given by

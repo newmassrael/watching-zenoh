@@ -379,7 +379,7 @@ impl ReplyMarshal {
                     // The reply's attachment rides its sample: it is carried on
                     // the Put reply's inner body, and dropping it here would
                     // make a foreign queryable's metadata invisible.
-                    .with_attachment(reply.attachment.map(<[u8]>::to_vec))
+                    .with_attachment(reply.attachment.map(|attachment| attachment.to_vec()))
                     // R311y557 — a reply's sample carries its timestamp too,
                     // read through the same `z_sample_timestamp` accessor.
                     .with_timestamp(reply.timestamp.map(|stamp| {
@@ -421,19 +421,20 @@ impl ReplyMarshal {
         );
     }
 
-    /// An INDEPENDENT copy, for a reply CHANNEL to escape the callback with.
-    fn deep_copy(&self) -> Self {
-        Self {
+    /// An INDEPENDENT copy, for a reply CHANNEL to escape the callback with, or `None` when
+    /// the heap has no room for it ([`SampleMarshal::deep_copy`]).
+    fn deep_copy(&self) -> Option<Self> {
+        Some(Self {
             me: 0,
             is_ok: self.is_ok,
-            sample: self.sample.deep_copy(),
-            err_payload: BytesState::of(self.err_payload.payload.clone()),
+            sample: self.sample.deep_copy()?,
+            err_payload: BytesState::of(self.err_payload.payload.kept()?),
             err_encoding: self.err_encoding.deep_copy(),
             loaned_err_payload: z_loaned_bytes_t::null_value(),
             loaned_err_encoding: crate::abi::z_loaned_encoding_t::null_value(),
             #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
             replier: self.replier,
-        }
+        })
     }
 }
 
@@ -444,7 +445,7 @@ impl ReplyMarshal {
 /// [`EncodingHint`]. One conversion, used by both the Put and the Err arm, so the
 /// two cannot decode the same wire pair differently.
 fn encoding_hint_from_wire(
-    wire: Option<(u32, Option<&[u8]>)>,
+    wire: Option<(u32, Option<wz_session_core::byte_run::RunRef<'_>>)>,
 ) -> Option<wz_session_core::sample::EncodingHint> {
     let (id, schema) = wire?;
     Some(wz_session_core::encoding_hint::hint_from_schema_bytes(
@@ -452,7 +453,7 @@ fn encoding_hint_from_wire(
         // cannot have come off the wire, and saturating keeps this total rather
         // than adding a panic path inside a dispatch.
         u16::try_from(id).unwrap_or(wz_codecs::encoding_ids::ENCODING_ID_UNKNOWN),
-        schema.unwrap_or(&[]),
+        &schema.map(|schema| schema.as_cow()).unwrap_or_default(),
     ))
 }
 
@@ -482,7 +483,10 @@ pub(crate) unsafe fn escape_reply(src: *const z_loaned_reply_t) -> Handle {
     let Some(marshal) = (unsafe { reply_marshal(src) }) else {
         return std::ptr::null_mut();
     };
-    let mut boxed = Box::new(marshal.deep_copy());
+    let Some(copy) = marshal.deep_copy() else {
+        return std::ptr::null_mut();
+    };
+    let mut boxed = Box::new(copy);
     boxed.bind();
     Box::into_raw(boxed) as Handle
 }
@@ -744,7 +748,11 @@ pub unsafe extern "C" fn z_reply_err_clone(
         let Some(m) = (unsafe { reply_err_marshal(this_) }) else {
             return;
         };
-        let mut boxed = Box::new(m.deep_copy());
+        // A heap with no room for the copy leaves the gravestone.
+        let Some(copy) = m.deep_copy() else {
+            return;
+        };
+        let mut boxed = Box::new(copy);
         boxed.bind();
         // SAFETY: `dst` is writable per the caller's contract.
         unsafe {
@@ -1962,7 +1970,7 @@ mod tests {
             let mut marshal = ReplyMarshal::new(&routed.record());
             marshal.bind();
             assert_eq!(replier_answer(&marshal), (true, zid, 7), "{kind:?}");
-            let mut kept = marshal.deep_copy();
+            let mut kept = marshal.deep_copy().expect("room for the copy");
             drop(marshal);
             kept.bind();
             assert_eq!(replier_answer(&kept), (true, zid, 7), "a kept {kind:?}");
@@ -1987,7 +1995,8 @@ mod tests {
         encoding: Option<(u32, Option<&'static [u8]>)>,
     ) -> ReplyRef<'static> {
         ReplyRef {
-            encoding,
+            encoding: encoding
+                .map(|(id, schema)| (id, schema.map(wz_session_core::byte_run::RunRef::of))),
             timestamp: Some(wz_session_core::reply_stage::TimestampParts {
                 time: 0x99,
                 zid: &[0x05, 0x06],

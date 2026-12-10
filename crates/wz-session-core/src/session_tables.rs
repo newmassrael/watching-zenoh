@@ -101,6 +101,7 @@ use crate::slot_map::{
 };
 use crate::wire_id::{EntityId, ExprId, InterestId, RequestId, SNAPSHOT_INTERESTS};
 use crate::wire_key::MappedId;
+use told::{Quota, ToldTable};
 
 /// The markers that keep one table's handles from being taken by another.
 pub mod kind {
@@ -511,6 +512,9 @@ pub trait RowCallbacks {
     type FilterPresence: Presence;
     /// Whether the tables keep pending gets at all.
     type GetPresence: Presence;
+    /// What the tables keep of each face's peer's view of the declarations, and the retractions
+    /// owed ([`told::ToldState`]): of no bytes ([`told::Untold`]) where no writer reads it.
+    type Told<K>: told::ToldState<K>;
     /// The column of a pending get's row naming the faces its legs are owed a Final by
     /// ([`crate::get_legs::OwedLegs`], a bit for each place of the engine's face table): of no
     /// word for tables that hold no get's legs.
@@ -1899,6 +1903,48 @@ impl FilterOwner {
     }
 }
 
+impl Quota {
+    /// The bound an entity of `kind`, a history cache's queryable with `cache`, counts under.
+    fn of_entity(kind: ListenerKind, cache: bool) -> Self {
+        match kind {
+            ListenerKind::Samples => Self::Subscribers,
+            ListenerKind::Tokens => Self::LivelinessSubscribers,
+            ListenerKind::Token => Self::Tokens,
+            ListenerKind::Queries if cache => Self::HistoryQueryables,
+            ListenerKind::Queries => Self::Queryables,
+            ListenerKind::Matching => Self::MatchingListeners,
+            #[cfg(feature = "declaration-aggregation")]
+            ListenerKind::Aggregate => Self::Aggregates,
+        }
+    }
+
+    /// The bound a write filter of `plane` declared for `owner` counts under, as
+    /// [`FilterOwner::bound_with`] and the plane's kind hold its filters together.
+    fn of_filter(plane: Plane, owner: FilterOwner) -> Self {
+        match (owner, plane) {
+            (FilterOwner::Entity, Plane::Subscribers) => Self::Publishers,
+            (FilterOwner::Entity, Plane::Queryables { .. }) => Self::Queriers,
+            #[cfg(feature = "key-matching-listener")]
+            (FilterOwner::KeyListener { .. }, _) => Self::KeyListeners,
+            #[cfg(feature = "declaration-aggregation")]
+            (FilterOwner::Aggregate, _) => Self::AggregateFilters,
+        }
+    }
+}
+
+/// Whether a row finds room under a bound of `bound` rows, `held` of them standing and `kept`
+/// slots kept past rows that went until their retractions are told: refused as waiting on those
+/// retractions where the standing rows alone leave room, as full where they do not.
+fn quota_room(held: usize, kept: usize, bound: usize) -> Result<(), RegisterError> {
+    if held.saturating_add(kept) < bound {
+        Ok(())
+    } else if held < bound {
+        Err(RegisterError::RetractionsOwed)
+    } else {
+        Err(RegisterError::TableFull)
+    }
+}
+
 /// What numbers a write filter on the wire, as its admission takes an id for it or none.
 #[derive(Clone, Copy)]
 enum FilterNumber<'a> {
@@ -2272,7 +2318,7 @@ impl<Cb: RowCallback> RowCallback for MatchingRow<Cb> {
 }
 
 /// A get the session waits on: the key its replies must intersect, how they are consolidated
-/// over every leg, how many legs still owe their Final, when it ends unanswered, and whether it
+/// over every leg, which faces still owe their Final, when it ends unanswered, and whether it
 /// ended. The request id its legs carry is its handle's ([`request_of`]), so the row keeps none.
 #[derive(Debug)]
 pub struct PendingGetRow<Key, Cb, L> {
@@ -2281,9 +2327,8 @@ pub struct PendingGetRow<Key, Cb, L> {
     /// One mode for the get, whatever leg a reply comes by, as zenoh keeps the reception mode in
     /// the query's state.
     mode: crate::query_mode::ConsolidationMode,
-    /// The legs that owe a Final, a group's member each, and the asker's own while it issues them.
-    legs: u16,
-    /// The faces those legs are owed by.
+    /// The faces whose legs owe it a Final, a group's by the count of its members: what the get
+    /// waits on, the last Final of it ending the get answered.
     owed: L,
     /// `u64::MAX` for a get that waits with no deadline.
     deadline: u64,
@@ -2316,6 +2361,14 @@ pub enum GetEnd {
     Answered,
     /// Its deadline passed first: its callback is owed a timeout after what it held.
     TimedOut,
+}
+
+/// Which gets a walk of the table reads ([`SessionTables::next_get`]), `R` the gets' callback.
+pub enum GetPick<'p, R> {
+    /// The gets their answer or their deadline ended, still to be handed out and retired.
+    Ended,
+    /// Every get, standing or ended, whose callback the test names: one asker's, or every one.
+    Of(&'p dyn Fn(&R) -> bool),
 }
 
 impl GetEnd {
@@ -2385,11 +2438,6 @@ impl<Key: KeyBacking, Cb, L: crate::get_legs::LegColumn> PendingGetRow<Key, Cb, 
     /// How its replies are consolidated.
     pub fn mode(&self) -> crate::query_mode::ConsolidationMode {
         self.mode
-    }
-
-    /// How many legs still owe their Final.
-    pub fn legs(&self) -> u16 {
-        self.legs
     }
 
     /// The faces its legs are owed a Final by.
@@ -3349,6 +3397,68 @@ pub struct ListenerAsk<C> {
     callback: C,
 }
 
+impl<C> ListenerAsk<C> {
+    /// The entity's kind.
+    pub const fn kind(&self) -> ListenerKind {
+        self.facts.kind
+    }
+
+    /// The origins a subscriber hears or a queryable answers; any for a token and a liveliness
+    /// subscriber.
+    pub const fn origin(&self) -> Locality {
+        self.facts.origin
+    }
+
+    /// Whether a queryable answers for the whole of its key.
+    pub const fn complete(&self) -> bool {
+        self.facts.complete
+    }
+
+    /// Whether a liveliness subscriber asks for the tokens alive, or a queryable answers for a
+    /// history cache.
+    pub const fn history(&self) -> bool {
+        self.facts.history
+    }
+
+    /// The callback the ask was made with.
+    pub const fn callback(&self) -> &C {
+        &self.callback
+    }
+
+    /// The callback the ask was made with, to change in place, its kind and facts as they are.
+    pub fn callback_mut(&mut self) -> &mut C {
+        &mut self.callback
+    }
+
+    /// The callback the ask was made with, its facts let go of.
+    pub fn into_callback(self) -> C {
+        self.callback
+    }
+
+    /// The ask, told to no peer where it is a subscriber's: one an aggregate includes, whose
+    /// aggregate's row is told for it (`EntityAsk::Aggregate`). Its row hears by its own key as
+    /// any subscriber's does. An ask of another kind is handed back as it was.
+    #[cfg(feature = "declaration-aggregation")]
+    pub fn untold(mut self) -> Self {
+        if self.facts.kind == ListenerKind::Samples {
+            self.facts.untold = true;
+        }
+        self
+    }
+
+    /// The ask with `with` beside its callback, the facts as they were: what the maker of the row's
+    /// callback is handed with it where the tables write the row
+    /// ([`SessionTables::declare_listener_on`]), and what a refusal hands back with it, so a value
+    /// the row is made of is carried as one with the callback and never made into a row of its own.
+    pub fn carrying<W>(self, with: W) -> ListenerAsk<(W, C)> {
+        let Self { facts, callback } = self;
+        ListenerAsk {
+            facts,
+            callback: (with, callback),
+        }
+    }
+}
+
 // The row's facts and its callback are made here, once, as the row keeps them: the declaration
 // then moves one value of every kind, where an ask per kind was taken apart and made again.
 impl<S, L, T, Q> ListenerAsk<EntityCallback<S, L, T, Q>> {
@@ -3402,39 +3512,12 @@ impl<S, L, T, Q> ListenerAsk<EntityCallback<S, L, T, Q>> {
         }
     }
 
-    /// The entity's kind.
-    pub const fn kind(&self) -> ListenerKind {
-        self.facts.kind
-    }
-
-    /// The origins a subscriber hears or a queryable answers; any for a token and a liveliness
-    /// subscriber.
-    pub const fn origin(&self) -> Locality {
-        self.facts.origin
-    }
-
-    /// Whether a queryable answers for the whole of its key.
-    pub const fn complete(&self) -> bool {
-        self.facts.complete
-    }
-
-    /// Whether a liveliness subscriber asks for the tokens alive, or a queryable answers for a
-    /// history cache.
-    pub const fn history(&self) -> bool {
-        self.facts.history
-    }
-
     /// The ask of a queryable, marked a history cache's; an ask of another kind as it was.
     pub fn history_cache(mut self) -> Self {
         if self.facts.kind == ListenerKind::Queries {
             self.facts.history = true;
         }
         self
-    }
-
-    /// The callback the ask was made with, its facts let go of.
-    pub fn into_callback(self) -> EntityCallback<S, L, T, Q> {
-        self.callback
     }
 
     /// The ask with its callback made into another by its kind's maker, handed `with`, the facts
@@ -3454,17 +3537,6 @@ impl<S, L, T, Q> ListenerAsk<EntityCallback<S, L, T, Q>> {
             Ok(callback) => Ok(ListenerAsk { facts, callback }),
             Err((with, callback)) => Err((with, Self { facts, callback })),
         }
-    }
-
-    /// The ask, told to no peer where it is a subscriber's: one an aggregate includes, whose
-    /// aggregate's row is told for it (`EntityAsk::Aggregate`). Its row hears by its own key as
-    /// any subscriber's does. An ask of another kind is handed back as it was.
-    #[cfg(feature = "declaration-aggregation")]
-    pub fn untold(mut self) -> Self {
-        if self.facts.kind == ListenerKind::Samples {
-            self.facts.untold = true;
-        }
-        self
     }
 }
 
@@ -3595,11 +3667,30 @@ pub struct Unwatched<R> {
     pub held: Option<KeyexprHandle>,
 }
 
+/// One change of a standing get's debt, its column, at the place of a face of the engine's face
+/// table (`SessionTables::settle_leg`): every transition of a get's legs is one of these.
+#[derive(Clone, Copy, Debug)]
+pub enum LegSettle<'m> {
+    /// A leg asked of the face at `at`, owing what `leg` says; ends nothing.
+    Owe {
+        at: usize,
+        leg: crate::get_legs::LegOwes,
+    },
+    /// The leg of the face at `at` went out to nobody and is taken back whole; ends nothing.
+    Unsent { at: usize },
+    /// A Final came from the face at `at`, from `member` of a group where the engine names one.
+    Final { at: usize, member: Option<&'m [u8]> },
+    /// The face at `at` lost its link: what it owed is taken, standing or ended.
+    Lost { at: usize },
+    /// The hold that asked or took back the get's legs is done with them: its end is read.
+    Whole,
+}
+
 /// What ending one leg of a get left of it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LegEnded {
-    /// Other legs still owe their Final: how many.
-    Owed(u16),
+    /// Other legs still owe their Final.
+    Owed,
     /// That was the last leg: the get ended answered ([`GetEnd::Answered`]).
     Over,
 }
@@ -3687,8 +3778,6 @@ pub struct PendingGetAsk<'k> {
     pub accept: crate::reply_acceptance::ReplyAcceptance<'k>,
     /// How its replies are consolidated over every leg.
     pub mode: crate::query_mode::ConsolidationMode,
-    /// The legs that each owe it a Final.
-    pub legs: u16,
     /// When it ends unanswered, `u64::MAX` for never.
     pub deadline: u64,
     /// How its caller is told of that end.
@@ -3706,6 +3795,9 @@ pub struct GetBegun {
 
 /// The session's one table set. See the module.
 pub struct SessionTables<F: RowCallbacks, P: Storage = Profile> {
+    /// What each face's peer was told of the declarations, and the retractions owed
+    /// ([`told::ToldState`]): first, so its debts' keys go before the key arena does.
+    told: F::Told<P::Key>,
     keys: P::Keys,
     /// The entity ids handed out.
     next_entity: EntityIds,
@@ -3750,8 +3842,8 @@ pub struct SessionTables<F: RowCallbacks, P: Storage = Profile> {
     get_bounds: GetBounds,
     /// At or before the earliest deadline of a standing get, past by one so that zero is none and
     /// the tables' zero bytes hold no deadline: lowered as gets begin, left where it is as they stop
-    /// standing, and worked out again by the walk that finds it passed with no get expired
-    /// ([`Self::next_expired_get`]), so a driver's wait reads it with no walk
+    /// standing, and worked out again by the walk that times out the gets past it
+    /// ([`Self::time_out_gets`]), so a driver's wait reads it with no walk
     /// ([`Self::next_get_deadline`]).
     get_due: u64,
     /// How many gets their answer or their deadline ended and that are not retired yet: what a
@@ -3933,6 +4025,8 @@ pub type HeldKeyexprs = (Option<KeyexprHandle>, Option<KeyexprHandle>);
 /// reads a place ([`ReplayRank`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct KeyexprGone {
+    /// The row it held, which is gone: what the faces it was told to are read by.
+    pub handle: KeyexprHandle,
     /// The id its retraction names.
     pub id: ExprId,
     /// The links it was told to.
@@ -3964,6 +4058,7 @@ fn release_keyexpr<P: Storage>(
         return None;
     }
     let gone = KeyexprGone {
+        handle,
         id: row.id(),
         links: row.links(),
         rank,
@@ -4075,32 +4170,57 @@ fn undeclare_slot<P: Storage>(
     })
 }
 
+/// What the tables do once a listener's row went, read off the row before it is retired
+/// ([`SessionTables::undeclare_listener`]).
+struct ListenerGoing<Row> {
+    /// The write filter a matching listener is counted on.
+    filter: Option<WriteFilterHandle>,
+    /// The table its retraction is told as.
+    table: DeclaredTable,
+    /// The bound its kept slot counts under.
+    quota: Quota,
+    /// The row, where a reader apart from the tables was told it, and is told it again should
+    /// the row stand.
+    told: Option<core::ptr::NonNull<Row>>,
+}
+
+/// What [`undeclare_retracted`] hands back of a live row: what its caller read off the row, and
+/// the answer, `None` where the row stands.
+type UndeclaredRead<X, U, Key> = (X, Option<RetractedUndeclared<U, Key>>);
+
 /// Remove the entity `handle` names from `table`, and its holds of the declarations it names
 /// ([`undeclare_slot`]), with what its retraction names read off the row ([`Retracting`]). The
 /// row's key goes to the retraction: moved out of a row that leaves its slot now, held once more
 /// for one a call of which runs, which keeps its key in its slot until that call ends. What the
 /// caller drops is made by `into` as the answer is written, so the answer is built once, where its
-/// caller holds it, and not made again for each kind's caller.
-fn undeclare_retracted<'a, K: 'a, R, P, U>(
+/// caller holds it, and not made again for each kind's caller. What the caller reads off the row
+/// before it is retired, `before` reads in the same look, handed back with the answer whether
+/// or not the row went: `None` alone for no live row.
+fn undeclare_retracted<'a, K: 'a, R, P, U, X>(
     mut table: SlotsMut<'a, K, R>,
     keyexprs: KeyexprsMut<'_, P>,
     handle: Handle<K>,
     rules: KeyexprRules,
+    before: impl FnOnce(&R) -> X,
     into: impl FnOnce(R::Callback) -> Option<U>,
-) -> Option<RetractedUndeclared<U, P::Key>>
+) -> Option<UndeclaredRead<X, U, P::Key>>
 where
     R: RetractedEntity<Key = P::Key>,
     P: Storage,
 {
-    let read = read_row::<P, _>(keyexprs.read(), table.get(handle)?);
-    let gone = undeclare_slot::<P>(
+    let row = table.get(handle)?;
+    let going = before(row);
+    let read = read_row::<P, _>(keyexprs.read(), row);
+    let Some(gone) = undeclare_slot::<P>(
         table.raw(),
         keyexprs,
         handle.erase(),
         read.idle,
         read.holds,
         rules,
-    )?;
+    ) else {
+        return Some((going, None));
+    };
     let row = gone.freed.and_then(|place| {
         // SAFETY: the place of the row whose slot was just freed, which no take reached since;
         // the row is taken out once, leaving the `None` a free slot's row holds.
@@ -4114,14 +4234,17 @@ where
         names: read.names,
         key,
     });
-    Some(Undeclared {
-        id: read.id,
-        links: read.links,
-        taken: taken.and_then(into),
-        keyexpr: gone.keyexpr,
-        named: gone.named,
-        retraction,
-    })
+    Some((
+        going,
+        Some(Undeclared {
+            id: read.id,
+            links: read.links,
+            taken: taken.and_then(into),
+            keyexpr: gone.keyexpr,
+            named: gone.named,
+            retraction,
+        }),
+    ))
 }
 
 /// `key` as the wire carries it, by the declarations of `keyexprs` ([`SessionTables::wire_of`]).
@@ -4213,14 +4336,14 @@ impl<'a, P: Storage> Declaring<'a, P> {
         text: &str,
         form: KeyForm,
     ) -> Result<EntityPlace<'a, K, R, P>, RegisterError> {
-        self.admit_if(true, table, lend, text, form)
+        self.admit_if(Ok(()), table, lend, text, form)
     }
 
     /// [`Self::admit`] into a table that holds rows of several kinds, where the entity's kind has
-    /// room under its own bound only when `room`.
+    /// room under its own bound only when `room` says so, refused otherwise as `room` says.
     fn admit_if<K, R, const N: usize>(
         self,
-        room: bool,
+        room: Result<(), RegisterError>,
         table: &'a mut SlotMap<K, R, N, P>,
         lend: SlotsLend<R, N, P>,
         text: &str,
@@ -4231,14 +4354,11 @@ impl<'a, P: Storage> Declaring<'a, P> {
             keyexprs,
             next_entity,
         } = self;
-        let admitted = admit_key::<P>(
-            keys,
-            keyexprs,
-            next_entity.as_deref(),
-            room && !table.is_full(),
-            text,
-            form,
-        )?;
+        room?;
+        if table.is_full() {
+            return Err(RegisterError::TableFull);
+        }
+        let admitted = admit_key::<P>(keys, keyexprs, next_entity.as_deref(), text, form)?;
         // A table that has no slot after all (a growable one that could not grow) refuses as a
         // full one; the key is let go of here, and nothing was held or numbered.
         let vacant = table.vacant_in(lend).ok_or(RegisterError::TableFull)?;
@@ -4287,13 +4407,9 @@ fn admit_key<'a, P: Storage>(
     keys: &P::Keys,
     keyexprs: KeyexprsRef<'a, P>,
     next_entity: Option<&EntityIds>,
-    room: bool,
     text: &str,
     form: KeyForm,
 ) -> Result<KeyAdmitted<'a, P::Key>, RegisterError> {
-    if !room {
-        return Err(RegisterError::TableFull);
-    }
     let found = |handle: KeyexprHandle, row: &'a KeyexprRow<P::Key, P::KeyLen>| FoundDeclaration {
         handle,
         count: row.head.count(),
@@ -4581,8 +4697,18 @@ impl<F: RowCallbacks, P: Storage> SubscriberPlace<'_, F, P> {
         self,
         callback: SubscriberCallback<F>,
     ) -> Result<DeclaredEntity, Refused<SubscriberCallback<F>>> {
+        self.put_made(callback, |callback| callback)
+    }
+
+    /// [`Self::put_entity`] of the callback `make` makes of `carried`, made only once the row is
+    /// numbered, for the row's one write; refused, `carried` is handed back as it was.
+    fn put_made<X>(
+        self,
+        carried: X,
+        make: impl FnOnce(X) -> SubscriberCallback<F>,
+    ) -> Result<DeclaredEntity, Refused<X>> {
         let table = DeclaredTable::of_listener(self.facts.kind);
-        let declared = self.put_listener(callback, |callback| callback)?;
+        let declared = self.put_listener(carried, make)?;
         Ok(DeclaredEntity {
             row: DeclaredRow {
                 table,
@@ -4613,6 +4739,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// subscribers' receive match cache `memo`.
     fn of(keys: P::Keys, memo: MatchMemo<P>) -> Self {
         Self {
+            told: Default::default(),
             keys,
             next_entity: EntityIds::default(),
             next_expr: 1,
@@ -4777,39 +4904,62 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         }
     }
 
+    /// Whether a row of `kind`, a history cache's queryable with `cache`, finds room in the one
+    /// table of entities: under its kind's own bound ([`Self::subscriber_kind_room`]), then
+    /// under the table's rows ([`Self::table_room`]).
+    fn entity_room(&self, kind: ListenerKind, cache: bool) -> Result<(), RegisterError> {
+        self.subscriber_kind_room(kind, cache)?;
+        self.table_room(ToldTable::Entities, self.subscribers.is_full())
+    }
+
     /// Whether a row of `kind` is under its own bound in the one table of entities: the rows of
-    /// its kind it holds are fewer than the bound the session's open gave. Tables that keep no row
-    /// of a kind besides the subscribers' hold subscribers alone, under the table's own rows.
-    fn subscriber_kind_has_room(&self, kind: ListenerKind, cache: bool) -> bool {
+    /// its kind it holds, with the slots kept past those of its kind that went until their
+    /// retractions are told, are fewer than the bound the session's open gave. Tables that keep no
+    /// row of a kind besides the subscribers' hold subscribers alone, under the table's own rows.
+    fn subscriber_kind_room(&self, kind: ListenerKind, cache: bool) -> Result<(), RegisterError> {
         if !Self::keeps(kind) {
-            return false;
+            return Err(RegisterError::TableFull);
         }
         if !Self::OTHER_ROWS {
-            return true;
+            return Ok(());
         }
         let bound = self.subscriber_bounds.of_kind(kind);
         if kind == ListenerKind::Queries {
-            return self.queryables_have_room(bound, cache);
+            return self.queryables_room(bound, cache);
         }
         let held = self
             .entity_rows()
             .filter(|(_, row)| row.callback.kind() == kind)
             .count();
-        held < bound
+        let kept = self.kept_under(ToldTable::Entities, Quota::of_entity(kind, cache));
+        quota_room(held, kept, bound)
     }
 
     /// Whether a queryable, a history cache's with `cache`, has a row: a cache's takes one of the
     /// share of rows kept for caches while one is free there; past it, and for an application's,
     /// the queryables of the common rows, `MAX_QUERYABLES` (`bound`), are an application's and
     /// every cache's past the share. The rows the open kept for caches are never an application's,
-    /// so a lowered share leaves those it no longer covers idle rather than lend them to it.
-    fn queryables_have_room(&self, bound: usize, cache: bool) -> bool {
+    /// so a lowered share leaves those it no longer covers idle rather than lend them to it. A
+    /// queryable's slot kept until its retraction is told counts as the queryable did.
+    fn queryables_room(&self, bound: usize, cache: bool) -> Result<(), RegisterError> {
         let (_, share) = self.subscriber_bounds.history();
         let (caches, applications) = self.queryables_held();
-        if cache && caches < share {
-            return true;
+        let room = |caches: usize, applications: usize| {
+            (cache && caches < share)
+                || applications.saturating_add(caches.saturating_sub(share)) < bound
+        };
+        let kept_caches = self.kept_under(ToldTable::Entities, Quota::HistoryQueryables);
+        let kept_applications = self.kept_under(ToldTable::Entities, Quota::Queryables);
+        if room(
+            caches.saturating_add(kept_caches),
+            applications.saturating_add(kept_applications),
+        ) {
+            Ok(())
+        } else if room(caches, applications) {
+            Err(RegisterError::RetractionsOwed)
+        } else {
+            Err(RegisterError::TableFull)
         }
-        applications.saturating_add(caches.saturating_sub(share)) < bound
     }
 
     /// The queryables the one table of entities holds: the history caches', and the
@@ -4867,33 +5017,63 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         handle: SubscriberHandle,
         into: impl FnOnce(SubscriberCallback<F>) -> Option<U>,
     ) -> Option<RetractedUndeclared<U, P::Key>> {
-        // A listener is counted on its filter's row, read before it goes.
-        let filter = self
-            .subscriber(handle)
-            .and_then(listener_of::<F, P>)
-            .map(|listener| listener.filter);
-        // A reader apart from the tables reads a subscriber's row until it is told the row goes, so
-        // it is told before the row is retired or leaves its slot.
-        let withdrawn = <F::Published<Subscriber<F, P>> as RowsPublished<_>>::TOLD
-            && self.sample_row(handle).is_some();
-        if withdrawn {
-            self.published.withdrawn(handle.place());
-        }
         // The answer is handed back as it was made, so it is built once, in the caller's place.
         let rules = self.keyexpr_rules;
-        let (entities, keyexprs) = self.entities_and_keyexprs();
-        let undeclared = undeclare_retracted::<_, _, P, _>(entities, keyexprs, handle, rules, into);
-        if undeclared.is_some() {
-            self.subscriber_epoch = self.subscriber_epoch.wrapping_add(1);
-            self.declared_epoch = self.declared_epoch.wrapping_add(1);
-            if let Some(row) = filter.and_then(|filter| self.kept_write_filter_mut(filter)) {
-                row.listeners = row.listeners.saturating_sub(1);
-            }
-        } else if withdrawn {
-            // Refused, the row stands: it is told again, so no reader misses it.
-            if let Some(row) = self.sample_row(handle).map(core::ptr::NonNull::from) {
+        let (entities, keyexprs) = (self.subscribers_lend(), self.keyexprs_lend());
+        let published = &mut self.published;
+        // What the tables do once the row went is read off the row in the one look the
+        // undeclaration takes of it, before it is retired: a read of its own would find the row's
+        // slot again.
+        let (going, undeclared) = undeclare_retracted::<_, _, P, _, _>(
+            self.subscribers.lend(entities),
+            self.keyexprs.lend(keyexprs),
+            handle,
+            rules,
+            |row| {
+                let kind = row.callback.kind();
+                // A reader apart from the tables reads a subscriber's row until it is told the
+                // row goes, so it is told before the row is retired or leaves its slot.
+                let told = (<F::Published<Subscriber<F, P>> as RowsPublished<_>>::TOLD
+                    && row.callback.samples().is_some())
+                .then(|| core::ptr::NonNull::from(row));
+                if told.is_some() {
+                    published.withdrawn(handle.place());
+                }
+                ListenerGoing {
+                    filter: listener_of::<F, P>(row).map(|listener| listener.filter),
+                    table: DeclaredTable::of_listener(kind),
+                    quota: Quota::of_entity(kind, row.history),
+                    told,
+                }
+            },
+            into,
+        )?;
+        let Some(gone) = &undeclared else {
+            // Refused, the row stands where it was read: it is told again, so no reader misses
+            // it.
+            if let Some(row) = going.told {
                 self.published.written(handle.place(), row);
             }
+            return None;
+        };
+        // The entity's retraction is owed before those of the declarations its key was named by,
+        // which its going let go of.
+        let row = DeclaredRow {
+            table: going.table,
+            row: handle.to_bits(),
+        };
+        self.owe_retraction(row, gone.id, going.quota);
+        for keyexpr in [&gone.keyexpr, &gone.named].into_iter().flatten() {
+            self.owe_keyexpr_retraction(keyexpr);
+        }
+        self.subscriber_epoch = self.subscriber_epoch.wrapping_add(1);
+        self.declared_epoch = self.declared_epoch.wrapping_add(1);
+        // A listener is counted on its filter's row.
+        if let Some(row) = going
+            .filter
+            .and_then(|filter| self.kept_write_filter_mut(filter))
+        {
+            row.listeners = row.listeners.saturating_sub(1);
         }
         undeclared
     }
@@ -5009,9 +5189,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             Some((_, _, Err(RowHoldRefused::Full))) => return Err(RegisterError::TableFull),
             Some((_, _, Err(RowHoldRefused::Released))) | None => {}
         }
-        if self.keyexprs.is_full() {
-            return Err(RegisterError::TableFull);
-        }
+        self.table_room(ToldTable::Keyexprs, self.keyexprs.is_full())?;
         // A key longer than its row can state is refused as one longer than a row keeps.
         let key_len =
             <P::KeyLen as KeyLength>::of(key.len()).ok_or(RegisterError::KeyexprTooLong)?;
@@ -5047,9 +5225,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             retire_at_close: false,
             ..self.keyexpr_rules
         };
-        release_keyexpr::<P>(self.keyexprs_mut(), handle, rules)
-            .filter(|gone| gone.told)
-            .map(|gone| gone.id)
+        let gone = release_keyexpr::<P>(self.keyexprs_mut(), handle, rules)?;
+        self.owe_keyexpr_retraction(&gone);
+        gone.told.then_some(gone.id)
     }
 
     /// Let go of one hold of the declaration `handle` names, as its holder does: what its
@@ -5058,7 +5236,19 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// nothing is answered.
     pub fn let_go_of_keyexpr(&mut self, handle: KeyexprHandle) -> Option<KeyexprGone> {
         let rules = self.keyexpr_rules;
-        release_keyexpr::<P>(self.keyexprs_mut(), handle, rules)
+        let gone = release_keyexpr::<P>(self.keyexprs_mut(), handle, rules)?;
+        self.owe_keyexpr_retraction(&gone);
+        Some(gone)
+    }
+
+    /// The key expression declaration `gone` went: its retraction is owed to the faces it was
+    /// told to ([`Self::owe_retraction`]).
+    fn owe_keyexpr_retraction(&mut self, gone: &KeyexprGone) {
+        self.owe_retraction(
+            DeclaredRow::of(gone.handle),
+            EntityId::from(gone.id),
+            Quota::Table,
+        );
     }
 
     /// State what the session's policies say of its declarations' life on the wire
@@ -5110,12 +5300,14 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let entry = keyexprs.into_entry(handle)?;
         let row = entry.get()?;
         let gone = KeyexprGone {
+            handle,
             id: row.id(),
             links: row.links(),
             rank,
             told: true,
         };
         let _ = entry.discard();
+        self.owe_keyexpr_retraction(&gone);
         Some(gone)
     }
 
@@ -5149,6 +5341,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         // gives its own back to the table, which finds the row gone.
         row.head.count().retract(handle);
         let _ = entry.discard();
+        if let Some(id) = id {
+            self.owe_retraction(DeclaredRow::of(handle), EntityId::from(id), Quota::Table);
+        }
         id
     }
 
@@ -5368,7 +5563,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         form: KeyForm,
         facts: RowFacts,
     ) -> Result<SubscriberPlace<'_, F, P>, RegisterError> {
-        let room = self.subscriber_kind_has_room(facts.kind, facts.history);
+        let room = self.entity_room(facts.kind, facts.history);
         let (keyexprs, entities) = (self.keyexprs_lend(), self.subscribers_lend());
         let place = Declaring {
             keys: &self.keys,
@@ -5482,6 +5677,29 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 .put_entity(callback)
                 .map_err(|refused| refused.taking(TakenRow::of_listener)),
             Err(why) => Err(Refused::new(why, TakenRow::of_listener(callback))),
+        }
+    }
+
+    /// [`Self::declare_entity_on`] of an entity whose row's callback `make` makes of what `ask`
+    /// holds, once the row is admitted and numbered, in the one write of the row: a callback that
+    /// is a large value of its engine's is never carried through the declaration, and a refusal
+    /// hands back the ask whole, as it was handed, nothing made, so a caller keeps what it lets go
+    /// of after a refusal as the one value it asked with.
+    pub fn declare_listener_on<C>(
+        &mut self,
+        key: &str,
+        form: KeyForm,
+        ask: ListenerAsk<C>,
+        make: impl FnOnce(C) -> SubscriberCallback<F>,
+        links: RowLinks,
+    ) -> Result<DeclaredEntity, Refused<ListenerAsk<C>>> {
+        let ListenerAsk { facts, callback } = ask;
+        let asked = |callback| ListenerAsk { facts, callback };
+        match self.admit_listener(key, form, RowFacts { links, ..facts }) {
+            Ok(place) => place
+                .put_made(callback, make)
+                .map_err(|refused| refused.taking(asked)),
+            Err(why) => Err(Refused::new(why, asked(callback))),
         }
     }
 
@@ -5843,9 +6061,10 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     }
 
     /// Whether a write filter of `plane` declared for `owner` finds room under its own bound in
-    /// the table they all share: the filters of its owner it holds are fewer than the bound. An
-    /// entity's are counted by their plane's kind, a key listener's all together.
-    fn plane_has_room(&self, plane: Plane, owner: FilterOwner) -> bool {
+    /// the table they all share: the filters of its owner it holds, with the slots kept past those
+    /// that went until their Interests' ends are told, are fewer than the bound. An entity's are
+    /// counted by their plane's kind, a key listener's all together.
+    fn plane_room(&self, plane: Plane, owner: FilterOwner) -> Result<(), RegisterError> {
         let kind = plane.interest_kind();
         let held = self
             .kept_write_filter_rows()
@@ -5854,7 +6073,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     && (owner != FilterOwner::Entity || row.plane.interest_kind() == kind)
             })
             .count();
-        held < self.plane_bounds.of_filter(plane, owner)
+        let kept = self.kept_under(ToldTable::Filters, Quota::of_filter(plane, owner));
+        quota_room(held, kept, self.plane_bounds.of_filter(plane, owner))
     }
 
     /// Declare the write filter of a publisher or a querier on `key`, holding an Interest named as
@@ -5967,10 +6187,11 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let _ = count_peers;
         // Tables that keep no write filter have no room for one, nor has an owner at its own
         // bound, whatever room the table they share has left.
-        match self.write_filters_table() {
-            Some(table) if !table.is_full() && self.plane_has_room(plane, owner) => {}
-            _ => return Err(RegisterError::TableFull),
-        }
+        let Some(full) = self.write_filters_table().map(|table| table.is_full()) else {
+            return Err(RegisterError::TableFull);
+        };
+        self.plane_room(plane, owner)?;
+        self.table_room(ToldTable::Filters, full)?;
         // A filter that asks nothing spends an id all the same unless it is quiet, and its row
         // keeps it.
         let spends = !matches!(number, FilterNumber::Quiet);
@@ -6074,17 +6295,21 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// dropped where it lies, and the row's hold of the declaration its key is named by handed to
     /// the caller ([`FilterUnwatched::held`]).
     fn discard_write_filter(&mut self, handle: WriteFilterHandle) -> Option<FilterUnwatched> {
-        let (interest_final, spent, own) = {
+        let (interest_final, spent, own, quota) = {
             let row = self.kept_write_filter(handle)?;
             let interest_final = match row.named {
                 FilterName::Asks(held) => Some(held.id),
                 FilterName::Spent(_) | FilterName::Quiet => None,
             };
-            (interest_final, row.named.spent(), row.own)
+            let quota = Quota::of_filter(row.plane, row.owner);
+            (interest_final, row.named.spent(), row.own, quota)
         };
         // Its key is the arena's and its drop no program's, so it goes where it lies, with no copy
         // of the row moved out to be dropped by the caller under the same lock.
         self.kept_write_filters_mut()?.discard(handle)?;
+        if let Some(interest) = interest_final {
+            self.owe_retraction(DeclaredRow::of(handle), interest, quota);
+        }
         self.declared_epoch = self.declared_epoch.wrapping_add(1);
         Some(FilterUnwatched {
             interest_final,
@@ -6201,10 +6426,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         peers: bool,
         callback: F::Matching,
     ) -> Result<Watching<kind::MatchingListener>, Refused<F::Matching>> {
-        if !self.subscriber_kind_has_room(ListenerKind::Matching, false)
-            || self.subscribers.is_full()
-        {
-            return Err(Refused::new(RegisterError::TableFull, callback));
+        if let Err(why) = self.entity_room(ListenerKind::Matching, false) {
+            return Err(Refused::new(why, callback));
         }
         let filter = match self.declare_filter(
             plane,
@@ -6566,11 +6789,10 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     }
 
     /// Begin the get `ask` names, holding `callback`: of its `kind`, its replies passing its
-    /// `accept`, consolidated by its `mode` over every leg, owed a Final by each of its `legs`,
-    /// ending unanswered at its `deadline`, which its caller is told of as its `told` says: its
-    /// row and the request id every leg's query carries. A caller that issues the legs one at a
-    /// time begins it with one, its own, which it ends once it has issued them
-    /// ([`Self::add_legs`]).
+    /// `accept`, consolidated by its `mode` over every leg, ending unanswered at its `deadline`,
+    /// which its caller is told of as its `told` says: its row and the request id every leg's
+    /// query carries. It owes nothing yet: its caller owes each leg it asks ([`Self::owe_leg`])
+    /// and reads the get's end once it has asked them ([`Self::settle_get`]).
     ///
     /// Refused in the order the other declarations are, so a refused get keeps no row and no
     /// key: table room for its kind ([`Self::has_room_for_get`]), then the gate's
@@ -6585,7 +6807,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             kind,
             accept,
             mode,
-            legs,
             deadline,
             told,
         } = ask;
@@ -6613,7 +6834,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let (handle, _) = vacant.insert(PendingGetRow {
             gate,
             mode,
-            legs,
             owed: Default::default(),
             deadline,
             end: GetEnd::Standing,
@@ -6650,24 +6870,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let handle = get_of_request(request)?;
         let row = self.kept_pending_get(handle)?;
         Some((handle, row))
-    }
-
-    /// `legs` more legs of the standing get `handle` names, each owing its Final: whether the get
-    /// stands and they were counted. An ended or retired get takes none, and a get counts at most
-    /// `u16::MAX` at once. None more is the look a caller makes before it hands one of the get's
-    /// legs the count it holds itself: one body for both, at one look at the row.
-    pub fn add_legs(&mut self, handle: PendingGetHandle, legs: u16) -> bool {
-        let Some(row) = self.kept_pending_get_mut(handle) else {
-            return false;
-        };
-        if row.end != GetEnd::Standing {
-            return false;
-        }
-        let Some(legs) = row.legs.checked_add(legs) else {
-            return false;
-        };
-        row.legs = legs;
-        true
     }
 
     #[cfg(feature = "storage-profile")]
@@ -6794,19 +6996,29 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             .release_over(at.as_ptr().cast_const())
     }
 
-    /// The next get at or after `cursor` still in the table, standing or ended, whose callback
-    /// `picks` names: what a caller that ends every get of one asker (a cancellation) or of the
-    /// session (its close) retires. A walk from cursor `0` to `None` finds each such get once,
-    /// and a get retired on the way is not found again.
-    pub fn next_get_of(
+    /// The next get at or after `cursor` that `pick` names, and how it stands: what a walk that
+    /// ends gets reads, one get at a time, letting go of the session between two. A walk from
+    /// cursor `0` to `None` finds each such get once, and a get retired on the way is not found
+    /// again. A walk of the ended gets reads no row while none is owed ([`Self::owes_ended_get`]).
+    // Out of line: the hand-out of the ended gets, a cancellation of an asker's gets and the close
+    // walk the table by this one body.
+    #[inline(never)]
+    pub fn next_get(
         &self,
         cursor: &mut usize,
-        picks: impl Fn(&F::Reply) -> bool,
-    ) -> Option<PendingGetHandle> {
+        pick: GetPick<'_, F::Reply>,
+    ) -> Option<(PendingGetHandle, GetEnd)> {
+        if matches!(pick, GetPick::Ended) && !self.owes_ended_get() {
+            return None;
+        }
         loop {
             let (handle, row) = self.next_kept_pending_get(cursor)?;
-            if picks(&row.callback) {
-                return Some(handle);
+            let picked = match pick {
+                GetPick::Ended => row.end != GetEnd::Standing,
+                GetPick::Of(picks) => picks(&row.callback),
+            };
+            if picked {
+                return Some((handle, row.end));
             }
         }
     }
@@ -6825,7 +7037,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         mark: impl Fn(&F::Reply),
     ) -> Option<(PendingGetHandle, Removal<PendingGet<F, P>>)> {
         loop {
-            let handle = self.next_get_of(cursor, &picks)?;
+            let (handle, _) = self.next_get(cursor, GetPick::Of(&picks))?;
             if let Some(removal) = self.cancel_get(handle, &mark) {
                 return Some((handle, removal));
             }
@@ -6887,79 +7099,80 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         removed
     }
 
-    /// One leg of the standing get `handle` names has its Final, or will have none (its face is
-    /// gone): what is left of the get. The last leg ends it answered; an ended get has no leg.
-    pub fn end_leg(&mut self, handle: PendingGetHandle) -> Option<LegEnded> {
-        self.end_legs(handle, 1)
-    }
-
-    /// [`Self::end_leg`] of `legs` legs at once: a group's members' Finals that its loss ends.
-    // Out of line: each end of a get's leg, by its answer, its timeout, its face or its group's
-    // loss, inlined it.
+    /// The one write of a standing get's debt, its column (`crate::get_legs::LegColumn`): `settle`
+    /// says which change, and what is left of the get comes back. `None` where the change changed
+    /// nothing: a handle that names no live get, a get that no longer stands (a loss alone takes
+    /// its bit all the same), a leg not owed or owed already, a stray Final. A leg owed or taken
+    /// back reads no end ([`LegEnded::Owed`]): the hold that asked or took back its legs reads it
+    /// once ([`LegSettle::Whole`]), so no leg taken back while others are still to be asked ends
+    /// the get, as zenoh-pico counts a query's Finals before it sends it
+    /// (`vendor/zenoh-pico/src/net/primitives.c` @ `pq->_remaining_finals = (uint32_t)remaining_finals;`).
+    /// A Final, a loss and the hold's read end the get answered once its column owes nothing.
+    // Out of line: every change of a get's legs, by its issue, a Final, a face's loss or a hold's
+    // read, looks its row up here once.
     #[inline(never)]
-    fn end_legs(&mut self, handle: PendingGetHandle, legs: u16) -> Option<LegEnded> {
+    pub fn settle_leg(
+        &mut self,
+        handle: PendingGetHandle,
+        settle: LegSettle<'_>,
+    ) -> Option<LegEnded> {
+        use crate::get_legs::LegColumn;
         let row = self.kept_pending_get_mut(handle)?;
-        if row.end != GetEnd::Standing {
+        let stands = row.end == GetEnd::Standing;
+        let reads_end = match settle {
+            // A loss takes the face's bit whatever the get's end, so the face that takes the place
+            // next is owed nothing of it.
+            LegSettle::Lost { at } => row.owed.take(at) > 0 && stands,
+            _ if !stands => false,
+            LegSettle::Owe { at, leg } => {
+                row.owed.owe(at, leg)?;
+                return Some(LegEnded::Owed);
+            }
+            LegSettle::Unsent { at } => {
+                return (row.owed.take(at) > 0).then_some(LegEnded::Owed);
+            }
+            LegSettle::Final { at, member } => row.answered_by(member) && row.owed.answer(at),
+            LegSettle::Whole => true,
+        };
+        if !reads_end {
             return None;
         }
-        row.legs = row.legs.saturating_sub(legs);
-        if row.legs > 0 {
-            return Some(LegEnded::Owed(row.legs));
+        if !row.owed.is_empty() {
+            return Some(LegEnded::Owed);
         }
         row.end = GetEnd::Answered;
         self.ended_gets = self.ended_gets.saturating_add(1);
         Some(LegEnded::Over)
     }
 
+    /// What is left of the standing get `handle` names once a change of its legs is whole (its legs
+    /// asked or taken back by a hold of its issue): [`Self::settle_leg`]'s [`LegSettle::Whole`].
+    pub fn settle_get(&mut self, handle: PendingGetHandle) -> Option<LegEnded> {
+        self.settle_leg(handle, LegSettle::Whole)
+    }
+
     /// A leg of the standing get `handle` names is asked of the face at place `at` of the
-    /// engine's face table, owing what `leg` says: its bit set in the get's row and its Finals
-    /// counted, less the asker's own leg where `takes_asker` (the get's last leg takes the
-    /// asker's count, so the asker ends nothing once it is held). Whether it was held: an ended or
-    /// retired get, a face asked already, a place past the row's column, or a count past
-    /// `u16::MAX` holds none and changes nothing.
+    /// engine's face table, owing what `leg` says: its bit set in the get's row, a group's with
+    /// its members' count. Whether it was held: an ended or retired get, a face asked already, a
+    /// place past the row's column or a group past its count of groups holds none and changes
+    /// nothing. [`Self::settle_leg`]'s [`LegSettle::Owe`].
     pub fn owe_leg(
         &mut self,
         handle: PendingGetHandle,
         at: usize,
         leg: crate::get_legs::LegOwes,
-        takes_asker: bool,
     ) -> bool {
-        use crate::get_legs::LegColumn;
-        let Some(row) = self.kept_pending_get_mut(handle) else {
-            return false;
-        };
-        if row.end != GetEnd::Standing {
-            return false;
-        }
-        let mut owed = row.owed;
-        let Some(finals) = owed.owe(at, leg) else {
-            return false;
-        };
-        let Some(legs) = row
-            .legs
-            .checked_add(finals.saturating_sub(u16::from(takes_asker)))
-        else {
-            return false;
-        };
-        row.legs = legs;
-        row.owed = owed;
-        true
+        self.settle_leg(handle, LegSettle::Owe { at, leg })
+            .is_some()
     }
 
     /// The leg [`Self::owe_leg`] held on the face at place `at` for the get `handle` names
-    /// went out to nobody: what it owed is taken back, which may end the get answered, as a leg
-    /// whose Final came would. What is left of the get, `None` for one that no longer stands or
-    /// holds no leg on that face.
-    pub fn unsent_leg(&mut self, handle: PendingGetHandle, at: usize) -> Option<LegEnded> {
-        use crate::get_legs::LegColumn;
-        let row = self.kept_pending_get_mut(handle)?;
-        if row.end != GetEnd::Standing {
-            return None;
-        }
-        match row.owed.take(at) {
-            0 => None,
-            owed => self.end_legs(handle, owed),
-        }
+    /// went out to nobody: what it owed is taken back, a group's whole count, and nothing is ended
+    /// here: the hold that took it back reads the get's end once ([`Self::settle_get`]). Whether
+    /// a leg was taken: none of a get that no longer stands or holds no leg on that face.
+    /// [`Self::settle_leg`]'s [`LegSettle::Unsent`].
+    pub fn unsent_leg(&mut self, handle: PendingGetHandle, at: usize) -> bool {
+        self.settle_leg(handle, LegSettle::Unsent { at }).is_some()
     }
 
     /// Take, for the get `handle` names, only the replies and the Final of the node `node`, by
@@ -6982,13 +7195,14 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// when that face owes it one ([`crate::get_legs::LegColumn::answer`]), a group's member taking
     /// one from its group's count. What is left of the get, `None` for a stray Final: of a face the
     /// get was not asked of, or that owes it nothing more, or of a get no longer standing.
+    /// [`Self::settle_leg`]'s [`LegSettle::Final`].
     pub fn answer_leg(&mut self, handle: PendingGetHandle, at: usize) -> Option<LegEnded> {
-        self.answer_leg_of(handle, at, None)
+        self.settle_leg(handle, LegSettle::Final { at, member: None })
     }
 
     /// [`Self::answer_leg`] of a Final that came from `member`, the member of the group that sent
-    /// it, as `Self::admit_reply_from` reads a reply's: a get narrowed to one node ends its leg on that member's Final alone, and a Final
-    /// of another member is stray.
+    /// it, as `Self::admit_reply_from` reads a reply's: a get narrowed to one node ends its leg on
+    /// that member's Final alone, and a Final of another member is stray.
     #[cfg(feature = "addressed-gets")]
     pub fn answer_leg_from(
         &mut self,
@@ -6996,37 +7210,17 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         at: usize,
         member: Option<&[u8]>,
     ) -> Option<LegEnded> {
-        self.answer_leg_of(handle, at, member)
-    }
-
-    fn answer_leg_of(
-        &mut self,
-        handle: PendingGetHandle,
-        at: usize,
-        member: Option<&[u8]>,
-    ) -> Option<LegEnded> {
-        use crate::get_legs::LegColumn;
-        let row = self.kept_pending_get_mut(handle)?;
-        if row.end != GetEnd::Standing || !row.answered_by(member) || !row.owed.answer(at) {
-            return None;
-        }
-        self.end_legs(handle, 1)
+        self.settle_leg(handle, LegSettle::Final { at, member })
     }
 
     /// The face at place `at` lost its link and sends no Final now: each standing get it owes
     /// ends what it owed ([`crate::get_legs::LegColumn::take`]: a link's one leg, a group's own
-    /// count), the last ending a get answered, and no get keeps its bit, standing or ended.
+    /// count), the last ending a get answered, and no get keeps its bit, standing or ended
+    /// ([`LegSettle::Lost`]).
     pub fn lose_face_legs(&mut self, at: usize) {
-        use crate::get_legs::LegColumn;
         let mut cursor = 0;
         while let Some((handle, _)) = self.next_kept_pending_get(&mut cursor) {
-            let Some(row) = self.kept_pending_get_mut(handle) else {
-                continue;
-            };
-            let owed = row.owed.take(at);
-            if owed > 0 && row.end == GetEnd::Standing {
-                let _ = self.end_legs(handle, owed);
-            }
+            let _ = self.settle_leg(handle, LegSettle::Lost { at });
         }
     }
 
@@ -7108,21 +7302,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     }
 
     /// Whether a get ended by its answer or its deadline is still to be handed out and retired:
-    /// what a delivery reads before it walks the gets for it ([`Self::next_ended_get`]).
+    /// what a delivery reads before it walks the gets for it ([`GetPick::Ended`]).
     pub fn owes_ended_get(&self) -> bool {
         self.ended_gets != 0
-    }
-
-    /// The next get at or after `cursor` that ended, and how: what the caller hands out (what it
-    /// held, then its timeout) before it retires it. A walk from cursor `0` to `None` finds every
-    /// such get, each once.
-    pub fn next_ended_get(&self, cursor: &mut usize) -> Option<(PendingGetHandle, GetEnd)> {
-        loop {
-            let (handle, row) = self.next_kept_pending_get(cursor)?;
-            if row.end != GetEnd::Standing {
-                return Some((handle, row.end));
-            }
-        }
     }
 
     #[cfg(feature = "storage-profile")]
@@ -7151,28 +7333,32 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         self.held.refused()
     }
 
-    /// The next standing get at or after `cursor` whose deadline is at or before `now`. The walk's
-    /// miss, past the last row, settles the gets' due time (`Self::settle_get_due`), so a walk
-    /// from cursor `0` to `None` leaves it the next standing get's.
-    pub fn next_expired_get(&mut self, now: u64, cursor: &mut usize) -> Option<PendingGetHandle> {
-        loop {
-            let next = self
-                .next_kept_pending_get(cursor)
-                .map(|(handle, row)| (handle, row.end == GetEnd::Standing && row.deadline <= now));
-            match next {
-                Some((handle, true)) => return Some(handle),
-                Some(_) => {}
-                None => {
-                    self.settle_get_due(now);
-                    return None;
-                }
+    /// Time out every standing get whose deadline is at or before `now`, whatever its legs still
+    /// owe ([`Self::time_out_get`]), and settle the gets' due time on the earliest deadline of a
+    /// get that still stands, in one walk of the table. No walk while the due time is ahead of
+    /// `now`: no get is due then, and as a lower bound the due time is still a true one.
+    pub fn time_out_gets(&mut self, now: u64) {
+        if !self.next_get_deadline().is_some_and(|due| due <= now) {
+            return;
+        }
+        self.get_due = 0;
+        let mut cursor = 0;
+        while let Some((handle, row)) = self.next_kept_pending_get(&mut cursor) {
+            if row.end != GetEnd::Standing {
+                continue;
+            }
+            let deadline = row.deadline;
+            if deadline <= now {
+                self.time_out_get(handle);
+            } else {
+                self.lower_get_due(deadline);
             }
         }
     }
 
     /// At or before the nearest deadline of a standing get: what a driver's wait is cut short to.
     /// Read with no walk of the gets. A get that stopped standing leaves it where it was, so it may
-    /// name a deadline no get has now; the wake it makes walks the gets ([`Self::next_expired_get`])
+    /// name a deadline no get has now; the wake it makes walks the gets ([`Self::time_out_gets`])
     /// and finds the next one.
     pub fn next_get_deadline(&self) -> Option<u64> {
         self.get_due.checked_sub(1)
@@ -7184,24 +7370,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let due = deadline.wrapping_add(1);
         if due != 0 && (self.get_due == 0 || due < self.get_due) {
             self.get_due = due;
-        }
-    }
-
-    /// The gets' due time has passed by `now` with none of them expired: it named a get that
-    /// stopped standing since, so it is worked out again from the standing ones. Nothing while it
-    /// is still ahead, as a lower bound it is then still a true one.
-    fn settle_get_due(&mut self, now: u64) {
-        if !self.next_get_deadline().is_some_and(|due| due <= now) {
-            return;
-        }
-        self.get_due = 0;
-        let earliest = self
-            .kept_pending_get_rows()
-            .filter(|(_, row)| row.end == GetEnd::Standing)
-            .map(|(_, row)| row.deadline)
-            .min();
-        if let Some(earliest) = earliest {
-            self.lower_get_due(earliest);
         }
     }
 
@@ -7325,6 +7493,15 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             calls,
             <SubscriberCallback<F> as RowCallback>::begin,
         )
+    }
+
+    /// Whether a sample of the session's own on `key` reaches some subscriber of these tables, by
+    /// the rule a pin of its fan walks them by ([`PinnedFanOut::local`], [`Self::pin_subscribers`]),
+    /// read without pinning a row: what a put asks of its own subscribers before its first leg,
+    /// when the legs to its peers and the one to the session's own subscribers share what it sends.
+    pub fn own_sample_reaches_any(&self, key: &str) -> bool {
+        let fan = PinnedFanOut::local(key);
+        !fan.reaches_none && self.entity_rows().any(|(_, row)| fan_reaches(&fan, row))
     }
 
     /// Whether `reach` may reach a row at all: a peer's message is put to the key gate once, at
@@ -7482,16 +7659,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     fn keyexprs_mut(&mut self) -> KeyexprsMut<'_, P> {
         let lend = self.keyexprs_lend();
         self.keyexprs.lend(lend)
-    }
-
-    /// The one table of entities and the key expression declarations, both to change: what an
-    /// undeclaration takes its row out of and lets go of its key's holds in.
-    fn entities_and_keyexprs(&mut self) -> (SubscribersMut<'_, F, P>, KeyexprsMut<'_, P>) {
-        let (entities, keyexprs) = (self.subscribers_lend(), self.keyexprs_lend());
-        (
-            self.subscribers.lend(entities),
-            self.keyexprs.lend(keyexprs),
-        )
     }
 
     /// The subscribers.
@@ -7724,6 +7891,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
 
     /// Every pending get, in the table's order, each step one call: none where the tables keep
     /// no pending get.
+    #[cfg(feature = "liveliness-get")]
     fn kept_pending_get_rows(
         &self,
     ) -> impl Iterator<Item = (PendingGetHandle, &PendingGet<F, P>)> + '_ {
@@ -7771,6 +7939,8 @@ impl<F: RowCallbacks, P: Storage> Default for SessionTables<F, P> {
 // them: the set drops them, where they lie, as it goes.
 impl<F: RowCallbacks, P: Storage> Drop for SessionTables<F, P> {
     fn drop(&mut self) {
+        // The debts' keys go first, while the key arena they were taken from stands.
+        self.end_debts();
         if !P::ROWS_LENT_BY_SET {
             return;
         }
@@ -8950,6 +9120,8 @@ impl<F: RowCallbacks, P: Storage> crate::declare::liveliness_subscriber::LocalLi
         }
     }
 }
+
+pub mod told;
 
 #[cfg(test)]
 pub(crate) mod tests;

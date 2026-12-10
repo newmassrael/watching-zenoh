@@ -6,8 +6,10 @@
 //! to the other end's in the call that sends them, as a program with a stack of its own runs its
 //! links. No socket is opened.
 //!
-//! One session listens on [`Streams::LOCATOR`] and every other dials it; a dial is accepted at
-//! once, the listener told of the stream in the dialler's open. The bytes a send carries are the
+//! A session listens on a locator of the streams ([`Streams::LOCATOR`], or one [`Streams::at`]
+//! names) and others dial it; a dial is accepted at once, the listener told of the stream in the
+//! dialler's open, and a dial of a locator no session listens on is refused, as a host refuses a
+//! connection to a port nobody listens on. The bytes a send carries are the
 //! other end's to read at its next step, so nothing moves but in the world's turns. The library is
 //! never called with the table's lock held, since a call may call the program back.
 #![allow(dead_code)]
@@ -24,7 +26,12 @@ use wz_capi_pico::app_transport::{
     ZEXT_LINK_WOULD_BLOCK,
 };
 use wz_capi_pico::result::ZEXT_ERR_LINK_FULL;
-use wz_capi_pico::{z_config_loan_mut, z_owned_config_t, Z_OK};
+use wz_capi_pico::{
+    z_config_loan_mut, z_owned_config_t, zp_config_insert, Z_CONFIG_CONNECT_KEY,
+    Z_CONFIG_LISTEN_KEY, Z_OK,
+};
+
+use crate::world::{Node, World};
 
 /// One end of a stream: the transport it is a link of, by its index, and the link.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,12 +44,14 @@ struct End {
 struct Carried {
     /// The program's own reference to each transport, by index, at a place of its own.
     owned: Vec<usize>,
-    /// The listening session's listener, once it listens.
-    listener: Option<End>,
+    /// Each listener, by the locator it listens on.
+    listeners: Vec<(CString, End)>,
     /// The two ends of each stream.
     streams: Vec<[End; 2]>,
     /// Streams accepted, which names each one's remote end.
     accepted: u8,
+    /// The transports [`Streams::cut`] cut off, whose dials no listener takes.
+    cut_off: Vec<usize>,
 }
 
 impl Carried {
@@ -74,6 +83,11 @@ struct Side {
 impl Streams {
     /// The locator the listening session listens on and every other session dials: synthetic.
     pub(crate) const LOCATOR: &'static CStr = c"tcp/192.0.2.1:7447";
+
+    /// A locator of the streams at `port`, for a world whose sessions listen on more than one.
+    pub(crate) fn at(port: u16) -> CString {
+        CString::new(format!("tcp/192.0.2.1:{port}")).expect("a locator")
+    }
 
     pub(crate) fn new() -> Arc<Self> {
         Arc::new(Self {
@@ -120,6 +134,75 @@ impl Streams {
         }
     }
 
+    /// Open a session of `world` from `config` that listens on [`Self::LOCATOR`] over these
+    /// streams: the end every other session of the world dials.
+    ///
+    /// # Safety
+    /// `config` is an owned config, which the open consumes.
+    pub(crate) unsafe fn open_listening(
+        self: &Arc<Self>,
+        world: &World,
+        config: &mut z_owned_config_t,
+    ) -> Node {
+        // SAFETY: as the caller promises.
+        unsafe { self.open_on(world, config, Z_CONFIG_LISTEN_KEY) }.expect("the listener opens")
+    }
+
+    /// Open a session of `world` from `config` that dials [`Self::LOCATOR`] over these
+    /// streams. The listener takes the dial in the call, so the open needs no listener to come up
+    /// first and is never retried.
+    ///
+    /// # Safety
+    /// `config` is an owned config, which the open consumes.
+    pub(crate) unsafe fn open_dialling(
+        self: &Arc<Self>,
+        world: &World,
+        config: &mut z_owned_config_t,
+    ) -> Node {
+        // SAFETY: as the caller promises.
+        unsafe { self.open_on(world, config, Z_CONFIG_CONNECT_KEY) }.expect("the dialler opens")
+    }
+
+    /// Open a session of `world` from `config` with [`Self::LOCATOR`] under `key`, carried
+    /// by a transport of these streams.
+    ///
+    /// # Safety
+    /// `config` is an owned config, which the open consumes.
+    unsafe fn open_on(
+        self: &Arc<Self>,
+        world: &World,
+        config: &mut z_owned_config_t,
+        key: u8,
+    ) -> Result<Node, wz_capi_pico::ZResult> {
+        // SAFETY: as the caller promises.
+        unsafe { self.open_with(world, config, &[(key, Self::LOCATOR)]) }
+    }
+
+    /// Open a session of `world` from `config` with each locator under its key
+    /// (`Z_CONFIG_LISTEN_KEY` or `Z_CONFIG_CONNECT_KEY`), carried by a transport of these
+    /// streams: what `z_open` answered when it refused.
+    ///
+    /// # Safety
+    /// `config` is an owned config, which the open consumes.
+    pub(crate) unsafe fn open_with(
+        self: &Arc<Self>,
+        world: &World,
+        config: &mut z_owned_config_t,
+        endpoints: &[(u8, &CStr)],
+    ) -> Result<Node, wz_capi_pico::ZResult> {
+        // SAFETY: as the caller promises; each locator is a C string of the caller's.
+        unsafe {
+            for (key, locator) in endpoints {
+                assert_eq!(
+                    zp_config_insert(z_config_loan_mut(config), *key, locator.as_ptr()),
+                    Z_OK
+                );
+            }
+            self.carry(config);
+            world.open(config)
+        }
+    }
+
     /// The loan of transport `index`.
     fn loan(&self, index: usize) -> *const zext_loaned_transport_t {
         let owned = self.carried().owned[index] as *const zext_owned_transport_t;
@@ -127,11 +210,18 @@ impl Streams {
         unsafe { zext_transport_loan(owned) }
     }
 
-    /// The listener takes a stream for `dial`, which is up at once.
-    fn dial(&self, dial: End) -> zext_link_result_t {
+    /// The listener on `locator` takes a stream for `dial`, which is up at once.
+    fn dial(&self, dial: End, locator: &CStr) -> zext_link_result_t {
         let (listener, accepted) = {
             let mut carried = self.carried();
-            let Some(listener) = carried.listener else {
+            if carried.cut_off.contains(&dial.transport) {
+                return ZEXT_LINK_CLOSED;
+            }
+            let Some(listener) = carried
+                .listeners
+                .iter()
+                .find_map(|(at, end)| (at.as_c_str() == locator).then_some(*end))
+            else {
                 return ZEXT_LINK_CLOSED;
             };
             carried.accepted += 1;
@@ -189,9 +279,7 @@ impl Streams {
     fn close_end(&self, end: End) {
         let peer = {
             let mut carried = self.carried();
-            if carried.listener == Some(end) {
-                carried.listener = None;
-            }
+            carried.listeners.retain(|(_, listener)| *listener != end);
             let peer = carried.peer_of(end);
             carried.streams.retain(|stream| !stream.contains(&end));
             peer
@@ -200,6 +288,27 @@ impl Streams {
             // SAFETY: a loan of a transport of the streams; a link it no longer holds is refused.
             let _ = unsafe {
                 zext_transport_event(self.loan(peer.transport), peer.link, ZEXT_LINK_EVENT_CLOSED)
+            };
+        }
+    }
+
+    /// Every stream ends at once, nothing said on any, both ends told; and each dialling end is cut
+    /// off for good, its dials taken by no listener: a pulled cable, as a relay that shuts both its
+    /// sockets and accepts no more. A session that dials later, on a transport of its own, is
+    /// taken as before.
+    pub(crate) fn cut(&self) {
+        let streams = {
+            let mut carried = self.carried();
+            let streams = core::mem::take(&mut carried.streams);
+            for [dial, _] in &streams {
+                carried.cut_off.push(dial.transport);
+            }
+            streams
+        };
+        for end in streams.iter().flatten() {
+            // SAFETY: a loan of a transport of the streams; a link it no longer holds is refused.
+            let _ = unsafe {
+                zext_transport_event(self.loan(end.transport), end.link, ZEXT_LINK_EVENT_CLOSED)
             };
         }
     }
@@ -263,15 +372,22 @@ unsafe extern "C" fn opened(
         return ZEXT_LINK_CLOSED;
     };
     // SAFETY: a C string valid for the call.
-    if unsafe { CStr::from_ptr(locator) } != Streams::LOCATOR {
-        return ZEXT_LINK_CLOSED;
-    }
+    let locator = unsafe { CStr::from_ptr(locator) };
     match kind {
         ZEXT_LINK_STREAM_LISTEN => {
-            streams.carried().listener = Some(end);
+            let mut carried = streams.carried();
+            if carried
+                .listeners
+                .iter()
+                .any(|(at, _)| at.as_c_str() == locator)
+            {
+                // The locator is another session's: a second bind of a port is refused.
+                return ZEXT_LINK_CLOSED;
+            }
+            carried.listeners.push((locator.to_owned(), end));
             ZEXT_LINK_OK
         }
-        ZEXT_LINK_STREAM_DIAL => streams.dial(end),
+        ZEXT_LINK_STREAM_DIAL => streams.dial(end, locator),
         _ => ZEXT_LINK_CLOSED,
     }
 }

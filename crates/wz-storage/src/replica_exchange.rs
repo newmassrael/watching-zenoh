@@ -13,7 +13,7 @@
 //! each host's, so a host's driver is the timer, the declaration and the query of its session
 //! around these.
 //!
-//! The alignment pull is a pass ([`AlignmentPass`]): it hands its host one query at a time and
+//! The alignment pull is a pass (`AlignmentPass`): it hands its host one query at a time and
 //! takes the replies back, so a host that waits on a task and one that waits on a thread drive
 //! the same request tree.
 
@@ -54,7 +54,7 @@ pub fn digest_keyexpr(config: &ReplicationConfig, local_zid: &[u8]) -> String {
 ///
 /// The zid must be hex, which is all [`zid_to_zenoh_hex`] writes: a peer that put a wildcard there
 /// (`@-digest/a$*/<fp>`) would otherwise have this replica's targeted pull, and its diff, fan out
-/// to every replica the wildcard meets ([`aligner_keyexpr_for_hex`]).
+/// to every replica the wildcard meets (`aligner_keyexpr_for_hex`).
 pub fn digest_keyexpr_zid_hex(keyexpr: &str) -> Option<&str> {
     let (zid_hex, fp) = keyexpr.strip_prefix("@-digest/")?.split_once('/')?;
     if fp.is_empty()

@@ -44,7 +44,7 @@ use std::sync::OnceLock;
 
 use wz_integration_tests::bounded::BoundedOutput as _;
 use wz_integration_tests::common::{
-    project_root, wz_capi_c_capabilities_on, wz_capi_c_cdylib, wz_capi_c_default_cdylib,
+    wz_capi_c_capabilities_on, wz_capi_c_cdylib, wz_capi_c_default_cdylib,
 };
 
 /// A capability of the zenoh-c ABI that has doors, and the functions the
@@ -138,6 +138,14 @@ const CAPABILITIES: &[Capability] = &[
     Capability {
         name: "config-drive",
         doors: &["wz_capi_c_config_drive"],
+    },
+    Capability {
+        name: "config-surface",
+        doors: &[
+            "wz_capi_c_config_disposition",
+            "wz_capi_c_config_honoured",
+            "wz_capi_c_config_honoured_count",
+        ],
     },
     Capability {
         name: "config-verdict",
@@ -329,15 +337,12 @@ const CAPABILITIES: &[Capability] = &[
     },
 ];
 
-/// The `wz_capi_c_*` doors no capability of the table carries: every build of
-/// the tokio engine exports them, and the first three every build.
+/// The `wz_capi_c_*` doors no capability of the table carries: every build
+/// exports them.
 const DOORS_OF_NO_CAPABILITY: &[&str] = &[
     "wz_capi_c_abi_version",
     "wz_capi_c_conformance_digest",
     "wz_capi_c_session_max_message_bytes",
-    "wz_capi_c_config_disposition",
-    "wz_capi_c_config_honoured",
-    "wz_capi_c_config_honoured_count",
 ];
 
 /// The prefix of the library's wz-own doors.
@@ -501,7 +506,7 @@ fn rust_files(dir: &Path, into: &mut Vec<std::path::PathBuf>) {
 /// function that is not at the top of its file is refused: what encloses it
 /// could put it under a feature this does not read.
 fn exported_functions() -> BTreeMap<String, BTreeSet<String>> {
-    let src = project_root().join("crates/wz-capi-c/src");
+    let src = wz_codegen_build::data_dir("crates/wz-capi-c/src");
     let lib = std::fs::read_to_string(src.join("lib.rs")).expect("read lib.rs");
     let lib_lines: Vec<&str> = lib.lines().collect();
     let mut modules: BTreeMap<&str, Vec<String>> = BTreeMap::new();
@@ -572,7 +577,7 @@ fn exported_functions() -> BTreeMap<String, BTreeSet<String>> {
 /// pending records of its family add, which the landing numbers into it
 /// (`scripts/lib/abi_register.py`, the catalog of its check 4).
 fn registered_doors() -> BTreeSet<String> {
-    let path = project_root().join("docs/abi/capi-c/register.toml");
+    let path = wz_codegen_build::data("docs/abi/capi-c/register.toml");
     let text =
         std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
     let mut doors: BTreeSet<String> = text
@@ -593,9 +598,10 @@ fn registered_doors() -> BTreeSet<String> {
 
 /// The doors the pending records of the family add (`docs/abi/pending`): each
 /// entry of a record's `adds` list that names a door, in a record of
-/// `family = "capi-c"`. A tree with no pending record adds none.
+/// `family = "capi-c"`. A tree with no pending record adds none and holds no
+/// `pending` directory, so the declaration names the register's root.
 fn pending_additions() -> BTreeSet<String> {
-    let dir = project_root().join("docs/abi/pending");
+    let dir = wz_codegen_build::data_dir("docs/abi").join("pending");
     let Ok(records) = std::fs::read_dir(&dir) else {
         return BTreeSet::new();
     };
@@ -847,6 +853,12 @@ fn a_wz_capi_c_library_without_clock_source_exports_none_of_its_doors() {
 #[ignore = "reads wz's default-form libwz_capi_c.so; run by run-ci Layer C1cc"]
 fn a_wz_capi_c_library_without_config_drive_exports_none_of_its_doors() {
     the_default_library_exports_none_of("config-drive");
+}
+
+#[test]
+#[ignore = "reads wz's default-form libwz_capi_c.so; run by run-ci Layer C1cc"]
+fn a_wz_capi_c_library_without_config_surface_exports_none_of_its_doors() {
+    the_default_library_exports_none_of("config-surface");
 }
 
 #[test]

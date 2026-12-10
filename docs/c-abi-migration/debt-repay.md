@@ -314,7 +314,7 @@ Per commit, each a single command from the workspace root:
 
 - D1's `LentDeclaration::TokenReply` meets the group-link-writer lane's variant of the same name
   (link and group form) at the merge, which takes that lane's form; nothing here builds on D1's.
-- `docs/win-budget/codec-scale.md` records the step that introduced `local_token::token_reply_len`;
+- `docs/size/win-budget/codec-scale.md` records the step that introduced `local_token::token_reply_len`;
   D1 removed it. That record is the codec-scale lane's and is left as written.
 - Arm 22 stays `--lib`: its `--all-targets` form is sites 6 and 8, and an arm is added after
   the command it runs has been seen green.

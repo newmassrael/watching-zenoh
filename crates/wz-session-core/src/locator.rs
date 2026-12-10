@@ -89,7 +89,6 @@
 
 use alloc::boxed::Box;
 use alloc::string::{String, ToString};
-use alloc::vec::Vec;
 use core::net::SocketAddr;
 use core::str::FromStr;
 
@@ -1279,24 +1278,27 @@ impl QuicStreams {
     /// (`io/zenoh-link-commons/src/quic/unicast.rs` @
     /// `fn compute_alpn_protocols(ms_conf: &MultiStreamConfig, mr_conf: &MixedRelConfig) -> Vec<Vec<u8>> {`).
     /// Never empty: each of the nine settings leaves at least one protocol.
-    pub fn offer(self) -> Vec<QuicAlpn> {
-        use QuicStreamChoice::{Auto, Disabled, Enabled};
-        let (ms, mr) = (self.multistream, self.mixed_rel);
-        let mut offer = Vec::new();
-        if ms != Disabled && mr != Disabled {
-            offer.push(QuicAlpn::MultiStreamMixedRel);
-        }
-        if matches!(ms, Enabled | Auto) && mr != Enabled {
-            offer.push(QuicAlpn::MultiStream);
-        }
-        if ms != Enabled && matches!(mr, Enabled | Auto) {
-            offer.push(QuicAlpn::MixedRel);
-        }
-        if ms != Enabled && mr != Enabled {
-            offer.push(QuicAlpn::SingleStream);
-            offer.push(QuicAlpn::Legacy);
+    pub fn offer(self) -> QuicOffer {
+        let mut offer = QuicOffer::new();
+        for protocol in QuicAlpn::ALL {
+            if self.offers(protocol) {
+                // Each protocol at most once, and the list holds every one.
+                let _ = offer.push(protocol);
+            }
         }
         offer
+    }
+
+    /// Whether these settings offer `protocol`: upstream's rule for it.
+    fn offers(self, protocol: QuicAlpn) -> bool {
+        use QuicStreamChoice::{Auto, Disabled, Enabled};
+        let (ms, mr) = (self.multistream, self.mixed_rel);
+        match protocol {
+            QuicAlpn::MultiStreamMixedRel => ms != Disabled && mr != Disabled,
+            QuicAlpn::MultiStream => matches!(ms, Enabled | Auto) && mr != Enabled,
+            QuicAlpn::MixedRel => ms != Enabled && matches!(mr, Enabled | Auto),
+            QuicAlpn::SingleStream | QuicAlpn::Legacy => ms != Enabled && mr != Enabled,
+        }
     }
 }
 
@@ -1340,10 +1342,14 @@ impl QuicCarriage {
     /// legacy protocol alone for datagrams, as upstream's link of datagrams offers it
     /// (`io/zenoh-link-commons/src/quic/unicast.rs` @
     /// `client_crypto.client_config.alpn_protocols = vec![PROTOCOL_LEGACY.into()];`).
-    pub fn offer(self) -> Vec<QuicAlpn> {
+    pub fn offer(self) -> QuicOffer {
         match self {
             QuicCarriage::Streams(streams) => streams.offer(),
-            QuicCarriage::Datagrams => alloc::vec![QuicAlpn::Legacy],
+            QuicCarriage::Datagrams => {
+                let mut offer = QuicOffer::new();
+                let _ = offer.push(QuicAlpn::Legacy);
+                offer
+            }
         }
     }
 
@@ -1366,6 +1372,10 @@ impl From<QuicStreams> for QuicCarriage {
         QuicCarriage::Streams(streams)
     }
 }
+
+/// The protocols a QUIC link offers by ALPN, in order of preference: each protocol at most
+/// once, so a list of every one holds any offer without growing.
+pub type QuicOffer = heapless::Vec<QuicAlpn, { QuicAlpn::ALL.len() }>;
 
 /// The application protocols a streamed QUIC link negotiates by ALPN
 /// (`io/zenoh-link-commons/src/quic/utils.rs` @ `pub const PROTOCOL_LEGACY: &[u8] = b"hq-29";`
@@ -2036,6 +2046,28 @@ pub enum AnyLocatorError {
     /// The vsock leaf ([`parse_vsock_locator`]) rejected a `vsock/...`
     /// string (R311xj).
     Vsock(VsockLocatorError),
+    /// The locator, before its `#` config, is longer than a link's snapshot
+    /// holds (`caps::MAX_LOCATOR_LEN`): a program that states one raises
+    /// `CONFIG_WZ_LIMIT_MAX_LOCATOR_LEN`, and one a peer advertises is not
+    /// dialled. Upstream holds a locator on the heap and has no such bound.
+    TooLong {
+        /// The bytes of the locator before its `#` config.
+        len: usize,
+    },
+}
+
+impl core::fmt::Display for AnyLocatorError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::TooLong { len } => write!(
+                f,
+                "a locator of {len} bytes is longer than MAX_LOCATOR_LEN ({}): raise the build's \
+                 MAX_LOCATOR_LEN limit",
+                crate::caps::MAX_LOCATOR_LEN
+            ),
+            other => write!(f, "{other:?}"),
+        }
+    }
 }
 
 /// Parse any zenoh locator string into an [`AnyLocator`], dispatching on
@@ -2051,6 +2083,12 @@ pub enum AnyLocatorError {
 /// turns a discovered / configured locator into a dialable endpoint,
 /// regardless of transport.
 pub fn parse_any_locator(locator: &str) -> Result<AnyLocator, AnyLocatorError> {
+    // A link's snapshot holds its locator in place, so one it could not hold is refused here,
+    // where every configured or discovered locator is read, and no link is made of it.
+    let len = locator.split_once('#').map_or(locator, |(at, _)| at).len();
+    if len > crate::caps::MAX_LOCATOR_LEN {
+        return Err(AnyLocatorError::TooLong { len });
+    }
     if matches!(locator.split_once('/'), Some(("serial", _))) {
         return parse_serial_locator(locator)
             .map(AnyLocator::Serial)
@@ -2176,6 +2214,7 @@ fn classify_named_ip(locator: &str) -> Option<(Proto, String, u16, &str, &str)> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::vec::Vec;
 
     /// R311y474 — the serial RENDERER and PARSER must be exact inverses, for BOTH
     /// address forms of the grammar. This is the pin that keeps the two adjacent
@@ -2875,6 +2914,48 @@ mod tests {
                 ),
                 "{s} should be BadAddress, not Named"
             );
+        }
+    }
+
+    /// A locator longer than `MAX_LOCATOR_LEN` before its `#` config is refused
+    /// whatever its family, and the refusal names the limit to raise; one of
+    /// that length parses, and a config past it does not count (CONTROL).
+    /// Turned red by a bound read one byte off, a config counted, or a
+    /// refusal that does not name the limit.
+    #[test]
+    fn parse_any_refuses_a_locator_past_max_locator_len() {
+        let bound = crate::caps::MAX_LOCATOR_LEN;
+        let path = |len: usize| {
+            let mut text = String::from("unixsock-stream//");
+            while text.len() < len {
+                text.push('p');
+            }
+            text
+        };
+        assert!(
+            parse_any_locator(&path(bound)).is_ok(),
+            "CONTROL: at the bound"
+        );
+        let config = alloc::format!("{}#{}", path(bound), "c=".repeat(bound));
+        assert!(
+            parse_any_locator(&config).is_ok(),
+            "CONTROL: the config is not counted"
+        );
+        let mut host = String::from("tcp/");
+        while host.len() < bound - ":7447".len() + 1 {
+            host.push('h');
+        }
+        host.push_str(":7447");
+        for past in [path(bound + 1), host] {
+            let refused = parse_any_locator(&past);
+            assert_eq!(refused, Err(AnyLocatorError::TooLong { len: bound + 1 }));
+            let text = refused.err().map(|e| e.to_string()).unwrap_or_default();
+            assert!(
+                text.ends_with("raise the build's MAX_LOCATOR_LEN limit"),
+                "{text}"
+            );
+            // A refusal is text of the shipped library, which names no name of the core.
+            assert!(!text.contains("WZ"), "{text}");
         }
     }
 

@@ -66,6 +66,7 @@ use alloc::sync::Arc;
 use wz_capi_port::{QblId, QueryRow};
 use wz_host_sync::{Mutex, MutexGuard};
 use wz_session_core::face::FaceLinkRow;
+use wz_session_core::json::escape_pieces;
 use wz_session_core::keyexpr_match::keyexpr_intersects_text;
 use wz_session_core::link::LinkKind;
 use wz_session_core::locator_grammar::{split_byte, split_once_byte};
@@ -396,6 +397,8 @@ trait FaceRows {
 struct EngineRows<'a>(&'a crate::session::Engine);
 
 impl FaceRows for EngineRows<'_> {
+    // Out of line: the answer's walk and its documents read each face through this one body.
+    #[inline(never)]
     fn row_at(&self, at: usize) -> Option<FaceLinkRow> {
         wz_capi_port::SessionApi::face_link_at(self.0, at).map(|(row, _)| row)
     }
@@ -454,7 +457,7 @@ const KEY_BYTES: usize = "@/".len() + 32 + "/pico/session/transports/0/peers/".l
 /// Write every `(key, document)` pico answers a query on `query` with, in pico's order, into
 /// `out` as records: the key, a zero byte, the document and a zero byte. Neither holds a zero byte
 /// of its own (a key is the zid's digits and fixed text, a document escapes every control byte,
-/// [`push_json_str`]), so the records read back by splitting at them ([`send_records`]). Only a
+/// [`escape_pieces`]), so the records read back by splitting at them ([`send_records`]). Only a
 /// key the query reaches has its document written, so a narrow query pays for the documents it
 /// asked for and no others.
 fn write_replies(out: &mut dyn PieceOut, identity: &Identity, faces: &dyn FaceRows, query: &str) {
@@ -470,47 +473,24 @@ fn write_replies(out: &mut dyn PieceOut, identity: &Identity, faces: &dyn FaceRo
     let transport = identity.link.as_ref().filter(|_| peers_written);
 
     let mut key = FixedText::<KEY_BYTES>::new();
-    let mut each = |tail: &str, written: bool, document: &dyn Fn(&mut dyn PieceOut)| {
+    let mut each = |tail: &str, written: bool, depth: Depth| {
         if !written {
             return;
         }
         key.clear();
         base(&mut key, tail);
         if let Some(key) = reached(&key, query) {
-            record(out, key, document);
+            record(out, key, &|out: &mut dyn PieceOut| {
+                tree_doc(out, depth, identity, transport, faces)
+            });
         }
     };
-    let root = |out: &mut dyn PieceOut| {
-        if let Some(link) = transport {
-            put(out, "{\"session\":");
-            session_doc(out, identity, link, faces);
-            put(out, "}");
-        }
-    };
-    let session = |out: &mut dyn PieceOut| {
-        if let Some(link) = transport {
-            session_doc(out, identity, link, faces);
-        }
-    };
-    let transports = |out: &mut dyn PieceOut| {
-        if let Some(link) = transport {
-            put(out, "[");
-            transport_doc(out, link, faces);
-            put(out, "]");
-        }
-    };
-    let transport_zero = |out: &mut dyn PieceOut| {
-        if let Some(link) = transport {
-            transport_doc(out, link, faces);
-        }
-    };
-    let peer_list = |out: &mut dyn PieceOut| peers_doc(out, faces);
     let with_transport = transport.is_some();
-    each("", with_transport, &root);
-    each("/session", with_transport, &session);
-    each("/session/transports", with_transport, &transports);
-    each("/session/transports/0", with_transport, &transport_zero);
-    each("/session/transports/0/peers", peers_written, &peer_list);
+    each("", with_transport, Depth::Root);
+    each("/session", with_transport, Depth::Session);
+    each("/session/transports", with_transport, Depth::Transports);
+    each("/session/transports/0", with_transport, Depth::Transport);
+    each("/session/transports/0/peers", peers_written, Depth::Peers);
     for peer in peers(faces) {
         let Some(role) = peer.role() else {
             continue;
@@ -543,34 +523,72 @@ fn record(out: &mut dyn PieceOut, key: &str, document: &dyn Fn(&mut dyn PieceOut
 
 /// Write `piece` into `out`. A sink that refuses it counts it ([`SliceText`],
 /// [`FixedText`]), and the text is then refused whole, so there is nothing to do here.
+// Out of line: every piece of every document is written through this one call, and the sink's
+// write in line at each piece is the same code again.
+#[inline(never)]
 fn put(out: &mut dyn PieceOut, piece: &str) {
     out.put(piece);
 }
 
-/// `{"zid":..,"whatami":..,"transports":[TRANSPORT]}`.
-fn session_doc(
-    out: &mut dyn PieceOut,
-    identity: &Identity,
-    link: &TransportLink,
-    faces: &dyn FaceRows,
-) {
-    put(out, "{\"zid\":");
-    push_json_str(out, &identity.zid);
-    put(out, ",\"whatami\":");
-    push_json_str(out, identity.mode.to_str());
-    put(out, ",\"transports\":[");
-    transport_doc(out, link, faces);
-    put(out, "]}");
+/// Where in the tree of documents one starts: each depth's document holds the next one's whole,
+/// so every document is the same text cut at its depth.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Depth {
+    /// `{"session":SESSION}`.
+    Root,
+    /// `{"zid":..,"whatami":..,"transports":TRANSPORTS}`.
+    Session,
+    /// `[TRANSPORT]`: the C surface establishes unicast transports only, so one.
+    Transports,
+    /// `{"type":"unicast","link":LINK,"peers":PEERS}`.
+    Transport,
+    /// `[PEER, ...]`.
+    Peers,
 }
 
-/// `{"type":"unicast","link":LINK,"peers":[PEER, ...]}`: the C surface
-/// establishes unicast transports only.
-fn transport_doc(out: &mut dyn PieceOut, link: &TransportLink, faces: &dyn FaceRows) {
-    put(out, "{\"type\":\"unicast\",\"link\":");
-    link_doc(out, link);
-    put(out, ",\"peers\":");
+/// The document at `depth` ([`Depth`]), written by one body for every depth: the openings of
+/// the depths above the peers down to `depth`, the peers, then the same depths' closings. A
+/// document above the peers holds the transport, which is written only with `link`.
+fn tree_doc(
+    out: &mut dyn PieceOut,
+    depth: Depth,
+    identity: &Identity,
+    link: Option<&TransportLink>,
+    faces: &dyn FaceRows,
+) {
+    if depth == Depth::Root {
+        put(out, "{\"session\":");
+    }
+    if depth <= Depth::Session {
+        put(out, "{\"zid\":");
+        escape_pieces(&identity.zid, out);
+        put(out, ",\"whatami\":");
+        escape_pieces(identity.mode.to_str(), out);
+        put(out, ",\"transports\":");
+    }
+    if depth <= Depth::Transports {
+        put(out, "[");
+    }
+    if depth <= Depth::Transport {
+        put(out, "{\"type\":\"unicast\",\"link\":");
+        if let Some(link) = link {
+            link_doc(out, link);
+        }
+        put(out, ",\"peers\":");
+    }
     peers_doc(out, faces);
-    put(out, "}");
+    if depth <= Depth::Transport {
+        put(out, "}");
+    }
+    if depth <= Depth::Transports {
+        put(out, "]");
+    }
+    if depth <= Depth::Session {
+        put(out, "}");
+    }
+    if depth == Depth::Root {
+        put(out, "}");
+    }
 }
 
 /// pico's link document (`_ze_admin_space_encode_link`), with the flow and
@@ -578,14 +596,14 @@ fn transport_doc(out: &mut dyn PieceOut, link: &TransportLink, faces: &dyn FaceR
 fn link_doc(out: &mut dyn PieceOut, link: &TransportLink) {
     let (_, is_streamed, is_reliable) = pico_link_properties(link_kind(&link.protocol), 0);
     put(out, "{\"type\":");
-    push_json_str(out, &link.protocol);
+    escape_pieces(&link.protocol, out);
     put(
         out,
         ",\"endpoint\":{\"locator\":{\"metadata\":{},\"protocol\":",
     );
-    push_json_str(out, &link.protocol);
+    escape_pieces(&link.protocol, out);
     put(out, ",\"address\":");
-    push_json_str(out, &link.address);
+    escape_pieces(&link.address, out);
     put(
         out,
         "},\"config\":{}},\"capabilities\":{\"transport\":\"unicast\",\"flow\":",
@@ -641,9 +659,9 @@ fn peers_doc(out: &mut dyn PieceOut, faces: &dyn FaceRows) {
 /// `{"zid":..,"whatami":..}`.
 fn peer_doc(out: &mut dyn PieceOut, zid: &[u8; 16], role: WhatAmI) {
     put(out, "{\"zid\":");
-    push_json_str(out, zid_text(zid).as_str());
+    escape_pieces(zid_text(zid).as_str(), out);
     put(out, ",\"whatami\":");
-    push_json_str(out, role.to_str());
+    escape_pieces(role.to_str(), out);
     put(out, "}");
 }
 
@@ -676,45 +694,6 @@ fn queryable_key(zid: &str) -> String {
 /// A zid as `z_id_to_string` spells it, kept for the life of an admin space.
 fn zid_string(zid: &[u8; 16]) -> String {
     zid_text(zid).as_str().to_owned()
-}
-
-/// `value` as a JSON string, escaped exactly as pico's encoder escapes: the two
-/// mandatory escapes, the five short forms, `\u00xx` for any other control
-/// byte, and everything else verbatim.
-fn push_json_str(out: &mut dyn PieceOut, value: &str) {
-    put(out, "\"");
-    // The bytes between two escapes are written as one piece.
-    let mut plain = 0;
-    // Every byte escaped is ASCII, and in UTF-8 an ASCII byte is a whole character and never a
-    // part of another, so the bytes are read with no character decoded.
-    for (at, &byte) in value.as_bytes().iter().enumerate() {
-        let mut code = [b'\\', b'u', b'0', b'0', 0, 0];
-        let escape = match byte {
-            b'"' => "\\\"",
-            b'\\' => "\\\\",
-            b'\x08' => "\\b",
-            b'\x0c' => "\\f",
-            b'\n' => "\\n",
-            b'\r' => "\\r",
-            b'\t' => "\\t",
-            byte if byte < 0x20 => {
-                const DIGITS: &[u8; 16] = b"0123456789abcdef";
-                // A control byte is below 0x20, so each nibble names one of the digits.
-                code[4] = DIGITS.get(usize::from(byte >> 4)).copied().unwrap_or(b'0');
-                code[5] = DIGITS.get(usize::from(byte & 0xf)).copied().unwrap_or(b'0');
-                core::str::from_utf8(&code).unwrap_or_default()
-            }
-            _ => continue,
-        };
-        // Each bound is a character's start or the end, so `get` never refuses here; an index
-        // would link the panic of a cut inside a character, whose message `core::fmt` writes.
-        put(out, value.get(plain..at).unwrap_or_default());
-        put(out, escape);
-        // The escaped byte is one of `value`'s, so the sum is at most its length.
-        plain = at.saturating_add(1);
-    }
-    put(out, value.get(plain..).unwrap_or_default());
-    put(out, "\"");
 }
 
 #[cfg(test)]
@@ -769,7 +748,7 @@ mod tests {
             is_qos: false,
             is_multicast: false,
             is_shm: false,
-            links: Vec::new(),
+            links: wz_session_core::face::FaceLinks::new(),
             closed_whole: false,
         })
     }
@@ -798,6 +777,33 @@ mod tests {
             keys(&got),
             expected.iter().map(String::as_str).collect::<Vec<_>>()
         );
+    }
+
+    /// Each document of the tree is the one below it whole, in pico's punctuation: the root is
+    /// the session, the session the transports, the transports the transport and the transport the
+    /// peers, each wrapped as pico's encoder writes it. Turned red by a depth of `tree_doc` that
+    /// opens or closes another depth's text than its own.
+    #[test]
+    fn each_document_holds_the_one_below_it_whole() {
+        let faces = [face(0x0a, 2), face(0x0b, 1)];
+        let got = replies(
+            &identity(Some("tcp/127.0.0.1:7447")),
+            &faces,
+            &format!("@/{ZID}/pico/**"),
+        );
+        let doc = |at: usize| got[at].1.as_str();
+        assert_eq!(doc(0), format!("{{\"session\":{}}}", doc(1)));
+        assert_eq!(
+            doc(1),
+            format!(
+                "{{\"zid\":\"{ZID}\",\"whatami\":\"peer\",\"transports\":{}}}",
+                doc(2)
+            )
+        );
+        assert_eq!(doc(2), format!("[{}]", doc(3)));
+        assert!(doc(3).starts_with("{\"type\":\"unicast\",\"link\":{\"type\":\"tcp\""));
+        assert!(doc(3).ends_with(&format!(",\"peers\":{}}}", doc(4))));
+        assert_eq!(doc(4), format!("[{},{}]", doc(5), doc(6)));
     }
 
     #[test]
@@ -973,7 +979,7 @@ mod tests {
     #[test]
     fn strings_are_escaped_as_picos_encoder_escapes() {
         let mut out = String::new();
-        push_json_str(&mut out, "a\"b\\c\u{08}\u{0c}\n\r\t\u{01}\u{1f}\u{7f}é");
+        escape_pieces("a\"b\\c\u{08}\u{0c}\n\r\t\u{01}\u{1f}\u{7f}é", &mut out);
         assert_eq!(out, "\"a\\\"b\\\\c\\b\\f\\n\\r\\t\\u0001\\u001f\u{7f}é\"");
     }
 
@@ -1081,16 +1087,6 @@ mod tests {
              \"capabilities\":{\"transport\":\"unicast\",\"flow\":\"datagram\",\"is_reliable\":false}},\
              \"peers\":[{\"zid\":\"00000000000000000000000000000001\",\"whatami\":\"peer\"}]}"
         );
-    }
-
-    /// The text between two escapes is written whole when a character of more than one byte
-    /// stands beside an escape, at the start, in the middle and at the end. Turned red by a cut of
-    /// that text that drops it or keeps a byte of the escaped character.
-    #[test]
-    fn an_escape_beside_a_wide_character_keeps_both_whole() {
-        let mut out = String::new();
-        push_json_str(&mut out, "\u{e9}\"\u{fc}\n\u{20ac}");
-        assert_eq!(out, "\"\u{e9}\\\"\u{fc}\\n\u{20ac}\"");
     }
 
     #[test]

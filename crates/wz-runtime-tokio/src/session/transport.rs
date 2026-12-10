@@ -569,6 +569,14 @@ pub struct MulticastPayload {
         feature = "codec-response-final"
     ))]
     pub(crate) declare_form: wz_session_core::policy::DeclareQosExt,
+    /// The key the group's session names on an Err, its policy's `reply-err-key`: what the reply
+    /// route's sink is made with beside `declare_form`.
+    #[cfg(all(
+        feature = "query-queryable",
+        feature = "codec-push",
+        feature = "codec-response-final"
+    ))]
+    pub(crate) reply_err_key: wz_session_core::policy::ReplyErrKey,
     /// The link the group runs over, as the §5.16 interceptors see it: set ONCE by
     /// [`Session::set_group_link_subject`](super::Session::set_group_link_subject) when the host
     /// has the group's link, shared with the ingress gate the dispatcher holds. Unset reads as
@@ -675,6 +683,7 @@ impl<R: SessionRuntime, T: TimeSource> TransportState<R, T> for Multicast {
         wz_session_core::multicast_reply_sink::MulticastReplySink::new(
             backing,
             payload.declare_form,
+            payload.reply_err_key,
         )
     }
 

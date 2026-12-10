@@ -12,8 +12,9 @@ table through the same host.
 Status, 2026-12-02: every configuration here was run with TLC 1.7.4 and answered as
 `models.json` declares. The model found four defects of the table, each fixed on 2026-12-01; the
 configuration that takes the fix out is the record of each (below). The inductive invariant
-`IndInv` of `AppTransport.tla` (with every part in), with `RefInv`, is checked by Apalache
-0.63.0 for base, step and implies at three sizes ("Apalache without the judge" below). The
+`IndInv` of `AppTransport.tla` (with every part in), with `RefInv` and every count bounded
+(`IndInvBounded`), is checked by Apalache for base, step and implies at four sizes, through the
+manifest ("Apalache, by the judge" below). The
 modules of `proof/` prove with TLAPS, for every set of links, listeners, accepted links and
 writers and every bound, that `IndInv` holds initially, that every step keeps it and that it
 implies the six safety invariants (`Spec => []IndInv`), and that the protocol refines the promise
@@ -37,7 +38,8 @@ TLC checks the same refinement at the holding sizes.
 | `AppTransportEndCause.cfg`, `AppTransportEndCause_datagram.cfg`, `AppTransportEndCause_coop.cfg`, `AppTransportEndCause_accept.cfg` | Hold: the bounds of `AppTransport.cfg`, `AppTransport_datagram.cfg`, `AppTransport_coop.cfg` and `AppTransport_accept.cfg`; every invariant of the table and of the cause, `DecidedOnce`, and `Refines`. |
 | `AppTransportEndCause_without_end_by_event.cfg` | Fails: each reach picks its own cause (`EndToldAsDecided`). |
 | `proof/` | The TLAPS proofs, one module per action for each step so that each is checked by a run of its own ("TLAPS" below). `AppTransportProofBase.tla`: what they assume (`Assumptions`, every part in). `AppTransportProofStep<Action>.tla`: the action keeps `IndInv`, split into the 37 typing conjuncts, the 12 global and the 43 per-link conjuncts; the three writer actions carry lemmas on how a ticket's change moves `OnLink`, `SendHeld`, `ProgramBusy` and `Busy`. `AppTransportProof.tla`: `InitIndInv`, `StepIndInv` from the actions' theorems, `IndInvSafe`, `SpecIndInv`. `AppTransportRefStep<Action>.tla`: the action keeps `RefInv`, and is a step of the promise or leaves the mapped state as it was. `AppTransportRefinement.tla`: `InitRefInv`, `StepRefInv`, `InitRef`, `StepRef`, `Refinement` (`Spec => S!Spec`) and `SpecRefines`. |
-| `apalache/AppTransportInductive.tla` | For manual runs outside the judge: the constants of three sizes (`ConstInit`, one stream link; `ConstInitWide`, a stream and a datagram link; `ConstInitAccept`, a listener and a link accepted on it), `TypeOK` with every count bounded (`IndInvA`, and `IndInvRA` with `RefInv`), and `Safety`, the six invariants `IndInv` implies. |
+| `AppTransport_inductive.cfg`, `AppTransport_inductive_wide.cfg`, `AppTransport_inductive_accept.cfg`, `AppTransport_inductive_coop.cfg` | Not TLC runs: the four sizes at which Apalache checks `IndInvBounded` inductive, the bounds of `AppTransport.cfg`; a stream and a datagram link at those bounds; a listener and a link accepted on it; the cooperative engine's remainder. Strings where the TLC runs have model values, since the judge gives Apalache a configuration that gives `AcceptedOn` by a definition only beside values a module can name. |
+| `AppTransport_inductive_without_*.cfg` | One part taken out each, at the constants of the TLC run of that part: the step of `IndInvBounded` fails. |
 | `models.json` | The manifest (`"v": 1`). |
 
 ## Each part has a configuration that fails without it
@@ -74,7 +76,7 @@ run shows one of them fail has a run of its own over the causes
 SCE's judge refuses a check no run shows can fail. Where no part of the protocol is what keeps a
 check, its run puts a mutant in place of one step (the "Mutants" of `AppTransport.tla` and
 `AppTransportEndCause.tla`, TLC's `<-` in the configuration), declared `against` it; the modules
-of `proof/` and `apalache/` read none of them.
+of `proof/` and the inductive runs read none of them.
 
 | Check | Run | What it puts in place | Promise |
 |---|---|---|---|
@@ -151,41 +153,83 @@ sent or handed in before the link is up (`L15`), and the close and the drained t
 holds or has called each have one place at a time (`L18` to `L34`), and a link accepted and
 not yet taken holds nothing of the session's on a listener the session holds (`L37` to `L39`).
 
-### Apalache without the judge
+### Apalache, by the judge
 
-```sh
-APALACHE=~/.local/apalache/0.63.0/bin/apalache-mc
-S=$(mktemp -d)
-cp docs/formal/app-transport/*.tla docs/formal/app-transport/apalache/*.tla "$S"/
-cd "$S"
-for size in ConstInit ConstInitWide ConstInitAccept; do
-  "$APALACHE" check --cinit=$size --init=Init --inv=IndInvRA --length=0 AppTransportInductive.tla
-  "$APALACHE" check --cinit=$size --init=IndInvRA --inv=IndInvRA --length=1 AppTransportInductive.tla
-  "$APALACHE" check --cinit=$size --init=IndInvA --inv=Safety --length=0 AppTransportInductive.tla
-done
-```
+`models.json` declares `IndInvBounded` an inductive invariant of `AppTransport` (`inductive`, SCE
+ADR 0115 D3): `IndInv` and `RefInv` with `TypeOKBounded` in place of `TypeOK`, which says `Nat`
+where the solver needs a finite set. At the constants of each `AppTransport_inductive*.cfg` the
+judge has Apalache check that `Init` implies it (base), that a step of `Next` from every state
+that satisfies it keeps it (step), and that it implies the eight safety invariants the holding runs
+check (implies): for every length of execution at those constants, not only the states TLC
+reaches. Layer FM runs them with the rest of the manifest; `sce-codegen formal models --manifest
+docs/formal/app-transport/models.json --only AppTransport` runs this module's alone.
 
-Each must end `EXITCODE: OK` (status 0; 12 is a violation). All nine did on 2026-12-02.
+Each part whose TLC run finds a safety invariant violated (`SeeWritables`, `ResumeAtOffset`,
+`OneCallPerLink`, `RefuseTakesNothing`, `FreeWhenNoCallOut`, `OneLender`, `KeepLentRow`) has a
+run that takes it out and whose step must fail: no clause of `IndInvBounded` reads a part, `Init`
+satisfies it, and TLC reaches a state that violates an invariant it implies, so some step from a
+state that satisfies it leaves it. The parts whose runs find only `Refines` or a progress property
+violated have no such run; that failure is TLC's to show.
+
+Run by hand before the judge ran them, base, step and implies held at the first three sizes on
+2026-12-02 (Apalache 0.63.0, nine runs).
 
 ### TLAPS
 
 ```sh
 cd docs/formal/app-transport/proof
 ls *.tla | grep -v Base | sed 's/\.tla$//' |
-  xargs -P 6 -I{} sh -c 'tlapm -I .. --method smt --stretch 5 --threads 5 {}.tla > {}.log 2>&1; tail -1 {}.log'
+  xargs -P 2 -I{} sh -c 'tlapm -I .. --method smt --threads 4 {}.tla > {}.log 2>&1; tail -1 {}.log'
 ```
 
 Every module must end `[INFO]: All N obligations proved.`: the 25 step modules of `IndInv` and
-`AppTransportProof.tla`, and the 25 step modules of the refinement and `AppTransportRefinement.tla`, in about a quarter of an hour on 32 cores without the `.tlacache`
-of an earlier run. A module that extends another uses that module's theorems without checking them
+`AppTransportProof.tla`, and the 25 step modules of the refinement and `AppTransportRefinement.tla`.
+A module that extends another uses that module's theorems without checking them
 again, so each module is checked by its own run; one file of every step would spend most of an
-hour in tlapm's single-threaded preprocessing before it proved anything. The proofs assume the
+hour in tlapm's single-threaded preprocessing before it proved anything. Six runs at once beside
+other work once ran a 32 GB machine out of memory, so the runs in parallel are few. The proofs assume the
 constants' types and that every part is in (`Assumptions`), as the holding configurations do; a
 configuration that takes a part out is not covered by them, and is what the TLC runs above show
 failing.
 
+**The budget is z3's count of steps, not a clock.** Each module says `USE SMTT("r10")` after its
+`EXTENDS`: each SMT obligation of the module runs with z3's resource limit at 10 x 3,000,000 =
+30,000,000 (`rlimit`, the count z3 reports as `rlimit-count`) and with no wall-clock timeout. An
+obligation then proves or fails the same on a loaded machine as on an idle one, and `--stretch`
+changes nothing. A `USE` is not carried through `EXTENDS`, so every module states its own. With the
+budget goes a rule: no obligation needs more than 3,000,000, a tenth of the budget, so that a
+change of z3 or of the order of the hypotheses has room before it fails. A cell that needs more
+is narrowed, not given a larger budget: it cites only the definitions it reads (the action, the
+conjunct, the parts of `TypeOK` and of the invariant its step uses), and a cell that still needs
+more is split into `<3>`/`<4>` steps, the action's frame first and then each case. Counting an
+obligation, with a solver that logs what z3 reports:
+
+```sh
+cat > z3st <<'EOF'
+#!/bin/sh
+out=$("$(tlapm --where)/../backends/bin/z3" -smt2 -v:0 AUTO_CONFIG=false smt.MBQI=true -st "$1")
+echo "$(printf '%s\n' "$out" | grep -o 'rlimit-count *[0-9]*' | grep -o '[0-9]*$') $1" >> z3st.log
+printf '%s\n' "$out" | head -1
+EOF
+chmod +x z3st
+tlapm -I .. --nofp --debug tempfiles --method smt --solver "$PWD/z3st \"\$file\"" M.tla
+sort -n z3st.log | tail -3                # the largest three
+grep -m1 'Generated from' <file>.smt      # names its step: "line N" of M.tla
+```
+
+Measured 2026-12-10, one run at a time: the 52 modules prove 14,883 obligations, and the largest
+needs 2,980,098 (`AppTransportProofStepCoopSendAnswered.tla`); before the cells were narrowed,
+`G5'` of `BeginSend` needed 27,816,998 and `R5'` of the refinement's `Connected` ran out of the
+budget.
+
 The tlapm used is built from source (tlapm 1.6.0-pre at 8759f9cb): its release binary needs a
 newer glibc than this machine's.
+
+No gate runs these proofs yet. SCE's judge of theorems (`sce-codegen formal theorems`, SCE ADR
+0179) proves only the skeleton it prints from a `theorems` entry of the manifest, one cell per
+named part of the invariant, and judges no module written by hand; the per-link parts, the typing
+cells and the deterministic budget these modules use have no form in it yet, which
+`docs/sce-proposals/formal-theorems-parts-over-a-set-and-a-budget.md` asks SCE for.
 
 ## The refinement
 
@@ -241,6 +285,66 @@ link's remainder, a writer is lent its front run (`Lend`, from `s`, the remainde
 (`CoopBeginSend`), the table hears the answer (`CoopSendAnswered`), and the run comes back by what
 the program took (`GiveBack`). `OnLink` names a send out to the program or back from it; `Lends`
 also names a lent run and one heard and not yet given back (`G9` to `G12`, `L40` to `L43`).
+
+## Moving the proofs onto the judge's declared theorems
+
+A design note, 2026-12-10: whether the modules of `proof/` can become a `theorems` entry of SCE's
+formal judge (SCE ADR 0179: the judge generates one module per action from a declared invariant,
+assumptions and lemmas, runs tlapm on each, refuses an `OMITTED` or an `AXIOM`, and records the
+count of obligations proved), read against the SCE revision wz pins (`vendor/sce`,
+`sce-build/src/formal/theorems.rs`, `tlaps_skeleton.rs`, `tlaps.rs`). Not built.
+
+**What maps as it is.** `Assumptions` of `AppTransportProofBase.tla` is the one assumptions
+module (`assumptions`, its fact `Assumptions`), and no module holds an `AXIOM` or an `OMITTED`.
+`Next` is a disjunction of named actions with their parameter sets (`actions`), the
+mapping `StOf` / `CallOf` is the chain of `IF` the skeleton's printer wants, `UNCHANGED` is a flat
+tuple, and the module per action, its `THEOREM Step<A> == ASSUME Inv, NEW .., A(..) PROVE Inv'` and
+the top module's case split of `Next` are the skeleton's own shape (ADR 0179 was measured on these
+modules).
+
+**What the skeleton cannot say yet.** Each needs a form of the skeleton or a lemma module, and is
+what moving would ask of SCE or of us:
+
+1. *Parts below the top.* `IndInv == TypeOK /\ IndRest`, and `IndRest` is `G1 .. G12` and one part
+   `\A l \in Links : LinkInv(l)` of forty-three. The skeleton proves `TypeOK'` as one cell and each
+   declared part as one cell with one `BY`: here that is one obligation for the thirty-seven typing
+   conjuncts and one for all forty-three per-link conjuncts, the shape that did not finish. The
+   proofs need the type invariant's parts (`TV1 .. TV37`) and a part quantified over a set
+   (`\A l \in Links : Lk(l)`, its cell opened by `NEW j \in Links`) as forms of the entry, or the
+   invariant restated as fifty-five flat parts and `TypeOK` as thirty-seven (the same predicate;
+   TLC and Apalache read `IndInv`).
+2. *The facts of an action.* Each step module first derives what the action does to the tickets
+   (`<1>p` .. `<1>uc` of `AppTransportProofStepBeginSend.tla`: the new ticket, how `OnLink`,
+   `SendHeld`, `ProgramBusy` and `Busy` move), with a `PICK` of the action's choice. A cell's hint
+   is a list of facts and definitions, so these become lemmas of a lemma module, stated without the
+   `PICK` (`tk'[w].n` for `n`), e.g. `LEMMA BeginSendTickets == ASSUME IndInv, NEW w \in Writers,
+   NEW l \in Links, BeginSend(w, l) PROVE \A v \in Writers : tk'[v] = ..`, cited by the cells.
+3. *A cell with a case split.* A cell whose proof is `<3>`/`<4>` steps (`L13'` of
+   `SendAnswered`, `L22'` of `Release`) is one lemma each, the cell's hint naming it; the skeleton
+   prints no sub-steps.
+4. *The refinement.* ADR 0179 proves the refinement with the theorem's own invariant; here the
+   step simulation assumes `IndInv /\ RefInv`, so `R1 .. R6` become parts of the invariant (one
+   `theorems` entry, `IndInv` and `RefInv` together) or a second entry whose invariant is both.
+   Each action's step of the promise (the table "The refinement") is a case split by the action's
+   branches, which is again a lemma per action named by `hints.refinement.actions`.
+5. *The budget.* The runner calls tlapm with its defaults (`--toolbox 0 0 --nofp --threads n`),
+   that is a five-second wall-clock timeout per obligation, and reads a `timeout` as failed: the
+   verdict would depend on the machine's load, as ours did. The skeleton's printer should write the
+   budget as these modules do, `USE SMTT("rN")` in each module it prints with `N` from the entry,
+   so the verdict is deterministic and the budget is in the discharge key with the text; until it
+   does, the lemma modules of the person carry it for their own cells only.
+6. *The models' own `ASSUME`.* `AppTransport.tla` (line 113) and `AppTransportService.tla` (line
+   76) each state the constants' types in an `ASSUME`, which TLC checks. The judge refuses an
+   `ASSUME` outside the assumptions module (ADR 0179 D4, `formal/proof-unsound`), so they are named
+   as the theorem's assumptions too, or moved into one module both models extend.
+
+**The order, if it is taken.** (a) Ask SCE for 1 and 5 (the forms of the entry and the printed
+budget; 2, 3, 4 and 6 need nothing of SCE); (b) write the lemma modules of 2 and 3 beside `proof/` and keep
+the hand-written modules proving until the generated skeleton proves the same theorems; (c) the
+`theorems` entry in `models.json` with its recorded count, `IndInv` first and the refinement
+second, and `proof/`'s step modules removed in the same change. What it buys: the fifty step
+modules become generated, cannot drift from `Next`, and a cell's default proof cites only
+`DEF A, Ci, TypeOK`, the minimal context these modules now write by hand where it mattered.
 
 ## Not modelled yet
 

@@ -21,7 +21,8 @@ use windows_sys::Win32::System::SystemInformation::{
 };
 use windows_sys::Win32::System::Threading::{
     CreateThread, GetCurrentProcess, GetCurrentThreadId, GetProcessAffinityMask, Sleep,
-    WaitForSingleObject, WaitOnAddress, WakeByAddressAll, WakeByAddressSingle, INFINITE,
+    SwitchToThread, WaitForSingleObject, WaitOnAddress, WakeByAddressAll, WakeByAddressSingle,
+    INFINITE,
 };
 
 /// Sleep while `word` reads `expected`, until a wake on it or, with a deadline, until the
@@ -218,10 +219,26 @@ pub(crate) fn sleep_ms(ms: u64) {
     }
 }
 
+/// `SwitchToThread`: another thread ready on the processor runs first, where there is one.
+pub(crate) fn yield_now() {
+    // SAFETY: any thread; the answer (whether another ran) is not needed.
+    let _ = unsafe { SwitchToThread() };
+}
+
 /// `Sleep` counts whole milliseconds; a part of one is rounded up, so the sleep is at least what
 /// was asked.
 pub(crate) fn sleep_us(us: u64) {
     sleep_ms(us.div_ceil(1_000));
+}
+
+/// Fill `buf` from the process's random number generator, `ProcessPrng`
+/// (`bcryptprimitives.dll`), which `BCryptGenRandom` and `RtlGenRandom` draw from themselves:
+/// whether it did. Documented to fill always; a refusal is still a fill that did not happen.
+pub(crate) fn random_fill(buf: &mut [u8]) -> bool {
+    // SAFETY: `buf` is live and writable for the length passed, which is its own.
+    unsafe {
+        windows_sys::Win32::Security::Cryptography::ProcessPrng(buf.as_mut_ptr(), buf.len()) != 0
+    }
 }
 
 /// `bytes` bytes reserved and committed in one call, which the system hands zero and makes

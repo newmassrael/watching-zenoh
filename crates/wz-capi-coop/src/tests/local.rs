@@ -1624,3 +1624,61 @@ fn a_buffer_put_to_the_sessions_own_subscriber_is_handed_as_the_buffer() {
         "CONTROL: the bytes put as bytes are kept as a copy"
     );
 }
+
+/// A buffer its owner gave up, put to the session's own subscriber, is that subscriber's one
+/// holder while it is called, as upstream hands the last of its own subscribers the put's own
+/// payload (`zenoh/src/api/session.rs` @ `if let Some((cb, key_expr)) = last {`); the CONTROL is
+/// a buffer its owner still holds, which is not. Turned red by a leg to the session's own
+/// subscribers called while the put still holds its handle of the buffer.
+#[cfg(feature = "transport-shm")]
+#[test]
+fn a_buffer_given_up_is_its_own_subscribers_one_holder() {
+    use wz_shm_host::shm_buffer::IssuedBuffer;
+
+    let router = Router::start(CatchAll::Held);
+    let engine = open_delivering(&router);
+    let alone: Arc<Mutex<Vec<bool>>> = Arc::default();
+    let into = alone.clone();
+    engine
+        .declare_entity_on_wire(
+            "demo/shm/**",
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::subscriber(
+                Locality::SessionLocal,
+                SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                    let unique = sample
+                        .payload_shared
+                        .and_then(|bytes| bytes.shm_chunk().map(|view| view.is_unique()))
+                        .unwrap_or(false);
+                    into.lock().unwrap().push(unique);
+                }),
+            ),
+        )
+        .expect("a session with ids left declares");
+    let buffer = || {
+        let mut issued = IssuedBuffer::alloc(3).expect("the host gives a buffer");
+        issued.write(b"own");
+        Arc::new(issued)
+    };
+    let own = PublishOptions::put().with_locality(Locality::SessionLocal);
+
+    engine
+        .publish_shm_on_wire_all(
+            "demo/shm/a",
+            &WireKey::literal(),
+            IssuedBuffer::into_send_handle(buffer()),
+            &own,
+        )
+        .expect("the publish is accepted");
+    let kept = buffer();
+    engine
+        .publish_shm_on_wire_all("demo/shm/a", &WireKey::literal(), kept.send_handle(), &own)
+        .expect("the publish is accepted");
+    assert_eq!(
+        *alone.lock().unwrap(),
+        [true, false],
+        "the one holder of a buffer given up; CONTROL: not of one its owner holds"
+    );
+    drop(kept);
+}

@@ -32,9 +32,11 @@ use crate::Dissection;
 
 /// The directory of the validation corpus `frozen` registered.
 fn corpus_dir(frozen: &Freeze) -> std::path::PathBuf {
-    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .join(frozen.corpus)
+    // Each corpus is named by a literal, which is what declares the read.
+    match frozen.corpus {
+        "captures/validation" => wz_codegen_build::data_dir("captures/validation"),
+        other => panic!("the corpus {other} a freeze registers is read undeclared: give it an arm"),
+    }
 }
 
 /// What the report needs of one flow.

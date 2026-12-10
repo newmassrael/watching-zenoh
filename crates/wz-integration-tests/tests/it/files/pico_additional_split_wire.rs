@@ -33,9 +33,7 @@ use std::process::Command;
 
 use wz_capture::Dissection;
 use wz_integration_tests::bounded::{BoundedOutput as _, BoundedStatus as _};
-use wz_integration_tests::common::{
-    artifact, baked_library_dir, project_root, read_captured, PortReservation,
-};
+use wz_integration_tests::common::{artifact, baked_library_dir, read_captured, PortReservation};
 use wz_integration_tests::wire_tap::{synthesise_pcap, tap_relay, Side};
 use wz_session_core::inbound::InboundFrame;
 use wz_session_core::passive::{Carried, Direction, PassiveFrame};
@@ -72,7 +70,7 @@ fn forms() -> PathBuf {
 /// order from `libdir`, whose directory is baked into the program so it runs with them whatever
 /// its environment names.
 fn compile(forms: &Path, libdir: &Path, libs: &[&str], out_dir: &Path, form: &str) -> PathBuf {
-    let src = project_root().join("crates/wz-capi-pico/tests/c/additional_split_scenario.c");
+    let src = wz_codegen_build::data("crates/wz-capi-pico/tests/c/additional_split_scenario.c");
     let exe = out_dir.join(format!("additional_split_scenario_{form}"));
     let cc = std::env::var("CC").unwrap_or_else(|_| "cc".to_string());
     let mut cmd = Command::new(&cc);

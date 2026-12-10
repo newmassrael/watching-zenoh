@@ -419,10 +419,12 @@ fn at_least_a_second(rate: f64) -> f64 {
 
 /// The shard of each configuration, given the crate of each in the workspace's fixed order.
 ///
-/// A crate's configurations go to one shard together, or, for a crate heavier than a shard's
-/// share, to a few shards in contiguous runs; the pieces are dealt heaviest first to the least
-/// loaded shard, ties by crate name and then by shard number. A crate with no rate weighs the
-/// median rate, and no crate weighs under a second per configuration.
+/// The crates are laid end to end, heaviest first (ties by name), each its configurations in
+/// their order, and the line is cut into `shards` equal lengths: a configuration goes to the
+/// shard its middle falls in. A crate's configurations stay together but where a cut falls
+/// through them, and no shard carries more than its share and one configuration. A crate with no
+/// rate weighs the median rate, and no crate weighs under a second per configuration. The
+/// arithmetic is in whole milliseconds, as the script's is.
 pub fn deal<S: AsRef<str>>(
     crates: &[S],
     shards: i64,
@@ -431,6 +433,8 @@ pub fn deal<S: AsRef<str>>(
     if shards < 1 {
         return Err("a deal needs at least one shard".to_string());
     }
+    let shards =
+        u128::try_from(shards).map_err(|_| "a deal needs at least one shard".to_string())?;
     let mut known: Vec<f64> = rates.values().copied().collect();
     known.sort_by(f64::total_cmp);
     let median = known.get(known.len() / 2).copied().unwrap_or(1.0);
@@ -442,54 +446,30 @@ pub fn deal<S: AsRef<str>>(
             None => members.push((krate, vec![index])),
         }
     }
-    let rate: Vec<f64> = members
+    // `int(rate * 1000 + 0.5)`: a positive float truncated is its floor.
+    let rate: Vec<u128> = members
         .iter()
-        .map(|(krate, _)| at_least_a_second(rates.get(*krate).copied().unwrap_or(median)))
+        .map(|(krate, _)| {
+            let seconds = at_least_a_second(rates.get(*krate).copied().unwrap_or(median));
+            (seconds * 1000.0 + 0.5) as u128
+        })
         .collect();
-    let whole = members
-        .iter()
-        .zip(&rate)
-        .fold(0.0, |sum, ((_, indices), rate)| {
-            sum + indices.len() as f64 * rate
-        });
-    let share = if whole != 0.0 {
-        whole / shards as f64
-    } else {
-        1.0
-    };
-    // `int()` of a float truncates toward zero.
-    let per_mille = |value: f64| (value * 1000.0) as i128;
-    let mut pieces: Vec<(f64, &str, usize, Vec<usize>)> = Vec::new();
-    for ((krate, indices), rate) in members.iter().zip(&rate) {
-        let len = indices.len();
-        let weight = len as f64 * rate;
-        let over = per_mille(share).max(1);
-        let ceiling = -((-per_mille(weight)).div_euclid(over));
-        let cut = ceiling.min(len as i128).min(i128::from(shards)).max(1) as usize;
-        for part in 0..cut {
-            let run = indices[part * len / cut..(part + 1) * len / cut].to_vec();
-            pieces.push((run.len() as f64 * rate, krate, part, run));
-        }
-    }
-    pieces.sort_by(|a, b| {
-        (-a.0)
-            .partial_cmp(&-b.0)
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then_with(|| a.1.cmp(b.1))
-            .then(a.2.cmp(&b.2))
+    let weight = |at: usize| members[at].1.len() as u128 * rate[at];
+    let whole: u128 = (0..members.len()).map(weight).sum();
+    let mut order: Vec<usize> = (0..members.len()).collect();
+    order.sort_by(|a, b| {
+        weight(*b)
+            .cmp(&weight(*a))
+            .then_with(|| members[*a].0.cmp(members[*b].0))
     });
-    let mut loads = vec![0.0f64; usize::try_from(shards).unwrap_or(usize::MAX)];
     let mut owner = vec![0usize; crates.len()];
-    for (weight, _, _, run) in &pieces {
-        let mut target = 0;
-        for (shard, load) in loads.iter().enumerate().skip(1) {
-            if *load < loads[target] {
-                target = shard;
-            }
-        }
-        loads[target] += weight;
-        for index in run {
-            owner[*index] = target;
+    let mut laid: u128 = 0;
+    for at in order {
+        for index in &members[at].1 {
+            // The middle `laid + rate / 2` over the share `whole / shards`, kept whole by doubling.
+            let shard = ((2 * laid + rate[at]) * shards / (2 * whole)).min(shards - 1);
+            owner[*index] = usize::try_from(shard).unwrap_or(usize::MAX);
+            laid += rate[at];
         }
     }
     Ok(owner)
@@ -773,19 +753,35 @@ fn not_ported(what: &str) -> Report {
     report
 }
 
-const COMMANDS: [&str; 4] = ["measure", "settle", "weights", "ledger"];
+/// The script's subcommands, in the order its parser adds them; a test holds them to the script.
+const COMMANDS: [&str; 5] = ["measure", "parts", "settle", "weights", "ledger"];
 
-const TOP_USAGE: &str = "usage: reduced_docs_gate.py [-h] {measure,settle,weights,ledger} ...\n";
+/// The subcommands as argparse lists them in a usage line, `{a,b}`.
+fn braced_commands() -> String {
+    format!("{{{}}}", COMMANDS.join(","))
+}
 
-const TOP_HELP: &str = "\npositional arguments:\n  {measure,settle,weights,ledger}\n\noptions:\n  \
-     -h, --help            show this help message and exit\n";
+/// The top parser's usage line.
+fn top_usage() -> String {
+    format!("usage: {PROG} [-h] {} ...\n", braced_commands())
+}
+
+/// The top parser's help after its usage line.
+fn top_help() -> String {
+    format!(
+        "\npositional arguments:\n  {}\n\noptions:\n  -h, --help            show this help message and exit\n",
+        braced_commands()
+    )
+}
 
 static MEASURE: Cli = Cli::new(&[
     Arg::value(&["--out"], "out").required(),
     Arg::value(&["--shard"], "shard").int().default("0"),
     Arg::value(&["--shards"], "shards").int().default("1"),
     Arg::value(&["--only"], "only"),
+    Arg::value(&["--without"], "without"),
 ]);
+static PARTS: Cli = Cli::new(&[Arg::flag(&["--members"], "members")]);
 static SETTLE: Cli = Cli::new(&[Arg::many(&[], "files")]);
 static WEIGHTS_CLI: Cli = Cli::new(&[Arg::many(&[], "logs")]);
 static LEDGER_CLI: Cli = Cli::new(&[Arg::flag(&["--write"], "write"), Arg::many(&[], "files")]);
@@ -793,7 +789,7 @@ static LEDGER_CLI: Cli = Cli::new(&[Arg::flag(&["--write"], "write"), Arg::many(
 /// The top parser's `error`.
 fn top_error(message: &str) -> Report {
     Report {
-        stderr: format!("{TOP_USAGE}{PROG}: error: {message}\n"),
+        stderr: format!("{}{PROG}: error: {message}\n", top_usage()),
         code: 2,
         ..Report::default()
     }
@@ -836,7 +832,7 @@ fn run(cx: &Context, argv: &[String]) -> Report {
         if let Some(explicit) = help_option(arg) {
             return match explicit {
                 None => Report {
-                    stdout: format!("{TOP_USAGE}{TOP_HELP}"),
+                    stdout: format!("{}{}", top_usage(), top_help()),
                     ..Report::default()
                 },
                 Some(explicit) => top_error(&format!(
@@ -853,6 +849,7 @@ fn run(cx: &Context, argv: &[String]) -> Report {
     };
     let cli = match command.as_str() {
         "measure" => &MEASURE,
+        "parts" => &PARTS,
         "settle" => &SETTLE,
         "weights" => &WEIGHTS_CLI,
         "ledger" => &LEDGER_CLI,
@@ -876,6 +873,7 @@ fn run(cx: &Context, argv: &[String]) -> Report {
     let files = || args.values("files").unwrap_or_default();
     match command.as_str() {
         "measure" => not_ported("`measure` runs `cargo doc` over every reduced configuration"),
+        "parts" => not_ported("`parts` lists the lane's parts for the planner"),
         "weights" => not_ported(&format!("`weights` rewrites {WEIGHTS}")),
         "ledger" if args.flag("write") => {
             not_ported(&format!("`ledger --write` rewrites {LEDGER}"))
@@ -1036,13 +1034,13 @@ fn case_deal() -> Result<(), String> {
         |crates: &[String], shards: i64, rates: &BTreeMap<String, f64>| deal(crates, shards, rates);
     let one = rates(&[("a", 1.0), ("b", 1.0), ("c", 1.0)]);
     let got = dealt(&repeat(&[("a", 4), ("b", 4), ("c", 2)]), 2, &one)?;
-    ensure(got == [0, 0, 0, 0, 1, 1, 1, 1, 0, 0], || format!("{got:?}"))?;
+    ensure(got == [0, 0, 0, 0, 0, 1, 1, 1, 1, 1], || format!("{got:?}"))?;
     let got = dealt(
         &repeat(&[("h", 6), ("l", 2)]),
         2,
         &rates(&[("h", 1.0), ("l", 1.0)]),
     )?;
-    ensure(got == [0, 0, 0, 1, 1, 1, 0, 0], || format!("{got:?}"))?;
+    ensure(got == [0, 0, 0, 0, 1, 1, 1, 1], || format!("{got:?}"))?;
     let got = dealt(&repeat(&[("x", 1), ("y", 1)]), 2, &BTreeMap::new())?;
     ensure(got == [0, 1], || format!("{got:?}"))?;
     let got = dealt(
@@ -1051,8 +1049,9 @@ fn case_deal() -> Result<(), String> {
         &rates(&[("z", 0.0), ("w", 0.0)]),
     )?;
     ensure(got == [1, 1, 1, 1, 0, 0, 0, 0], || format!("{got:?}"))?;
+    // One configuration's middle is the middle of the line.
     let got = dealt(&repeat(&[("a", 1)]), 3, &rates(&[("a", 5.0)]))?;
-    ensure(got == [0], || format!("{got:?}"))?;
+    ensure(got == [1], || format!("{got:?}"))?;
     let mixed = repeat(&[("p", 30), ("q", 7), ("r", 2), ("s", 11)]);
     let weights = rates(&[("p", 9.0), ("q", 2.0), ("r", 40.0), ("s", 3.0)]);
     let owner = dealt(&mixed, 4, &weights)?;
@@ -1060,6 +1059,27 @@ fn case_deal() -> Result<(), String> {
         owner == dealt(&mixed, 4, &weights)? && owner.iter().all(|shard| *shard < 4),
         || format!("{owner:?}"),
     )?;
+    // `p` heaviest, cut twice; `r` across the last cut; `s` and `q` whole on the last shard.
+    let expected: Vec<usize> = repeat(&[
+        ("0", 11),
+        ("1", 11),
+        ("2", 8),
+        ("3", 7),
+        ("2", 1),
+        ("3", 12),
+    ])
+    .iter()
+    .map(|shard| shard.parse().unwrap_or(usize::MAX))
+    .collect();
+    ensure(owner == expected, || format!("{owner:?}"))?;
+    let mut loads = [0.0f64; 4];
+    for (krate, shard) in mixed.iter().zip(&owner) {
+        loads[*shard] += weights[krate];
+    }
+    let share = mixed.iter().map(|krate| weights[krate]).sum::<f64>() / 4.0;
+    ensure(loads.iter().all(|load| *load <= share + 40.0), || {
+        format!("{loads:?}")
+    })?;
     for krate in ["p", "q", "r", "s"] {
         let runs: Vec<usize> = mixed
             .iter()
@@ -1281,7 +1301,7 @@ mod tests {
     }
 
     #[test]
-    fn reduced_docs_gate_deals_whole_crates() {
+    fn reduced_docs_gate_deals_by_cutting_the_laid_line() {
         assert_eq!(case_deal(), Ok(()));
     }
 
@@ -1408,23 +1428,47 @@ mod tests {
         );
     }
 
+    /// Red if a subcommand of the script is not one of the port's, or the order differs (argparse
+    /// lists them in the order the parser adds them).
+    #[test]
+    fn reduced_docs_gate_commands_are_the_scripts_subcommands() {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the test reads the script this repository keeps, in no run of a gate"
+        )]
+        let source = std::fs::read_to_string(
+            crate::gate::this_repository().join("scripts/lib/reduced_docs_gate.py"),
+        )
+        .expect("the script");
+        let added = regex::Regex::new(r#"commands\.add_parser\("([a-z-]+)"\)"#).expect("a pattern");
+        let scripts: Vec<&str> = added
+            .captures_iter(&source)
+            .map(|m| m.get(1).expect("a name").as_str())
+            .collect();
+        assert_eq!(scripts, COMMANDS);
+    }
+
     #[test]
     fn reduced_docs_gate_reads_the_top_level_as_argparse() {
         let cx = nowhere();
         let none = ReducedDocs.main(&cx, &[]);
         assert_eq!(
-            (none.code, none.stderr.as_str()),
+            (none.code, none.stderr),
             (
                 2,
-                "usage: reduced_docs_gate.py [-h] {measure,settle,weights,ledger} ...\n\
-                 reduced_docs_gate.py: error: the following arguments are required: command\n"
+                format!(
+                    "usage: reduced_docs_gate.py [-h] {} ...\n\
+                     reduced_docs_gate.py: error: the following arguments are required: command\n",
+                    braced_commands()
+                )
             )
         );
         let unknown = ReducedDocs.main(&cx, &argv(&["check"]));
-        assert!(unknown.stderr.ends_with(
-            "error: argument command: invalid choice: 'check' (choose from 'measure', \
-             'settle', 'weights', 'ledger')\n"
-        ));
+        let choices: Vec<String> = COMMANDS.iter().map(|c| format!("'{c}'")).collect();
+        assert!(unknown.stderr.ends_with(&format!(
+            "error: argument command: invalid choice: 'check' (choose from {})\n",
+            choices.join(", ")
+        )));
         let help = ReducedDocs.main(&cx, &argv(&["--he"]));
         assert_eq!(help.code, 0);
         assert!(help
@@ -1454,6 +1498,11 @@ mod tests {
         let cx = nowhere();
         for (args, what) in [
             (&["measure", "--out", "x"][..], "`measure` runs `cargo doc`"),
+            (&["parts"][..], "`parts` lists the lane's parts"),
+            (
+                &["parts", "--members"][..],
+                "`parts` lists the lane's parts",
+            ),
             (&["weights", "log"][..], "`weights` rewrites"),
             (&["ledger", "--write", "f"][..], "`ledger --write` rewrites"),
         ] {

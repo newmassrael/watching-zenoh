@@ -907,7 +907,7 @@ impl wz_runtime_coop::session_drive::LinkWaits for WindowsWaits {
     }
 
     // A port of its own for each owner of the process's pool, where the system moves a socket
-    // between ports (docs/win-budget/win-io-structure.md section 4.5). A session with no port of
+    // between ports (docs/size/win-budget/win-io-structure.md section 4.5). A session with no port of
     // its own associates no socket, so none of its links could be moved to one.
     #[cfg(feature = "owner-ports")]
     fn ready_set(

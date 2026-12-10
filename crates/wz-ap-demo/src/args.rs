@@ -510,6 +510,64 @@ pub(crate) fn parse_gateway_south(
     }
 }
 
+/// `--max-links <N>`, the links to one peer the node aggregates (`transport/unicast/max_links`,
+/// which a document's key expands to). A malformed or zero value warns and falls back to one link,
+/// as it always has; a count past the links a face of this build holds is refused, as an open of a
+/// document is refused for it, since a face's snapshot would leave out links the node holds.
+#[cfg(feature = "transport-multilink")]
+pub(crate) fn parse_max_links(
+    args: &[String],
+) -> Result<usize, wz::runtime_tokio::face_links::LinksPastFace> {
+    let max_links = parse_pair(args, "--max-links")
+        .map(|s| match s.trim().parse::<usize>() {
+            Ok(n) if n >= 1 => n,
+            Ok(_) => {
+                eprintln!("wz-ap-demo: --max-links must be >= 1; using 1 (single-link)");
+                1
+            }
+            Err(_) => {
+                eprintln!("wz-ap-demo: --max-links '{s}' is not a number; using 1 (single-link)");
+                1
+            }
+        })
+        .unwrap_or(1);
+    wz::runtime_tokio::face_links::admit_max_links(max_links)
+}
+
+#[cfg(all(test, feature = "transport-multilink"))]
+mod max_links_tests {
+    use super::parse_max_links;
+    use wz::runtime_tokio::face_links::{admit_max_links, LinksPastFace};
+
+    fn argv(words: &[&str]) -> Vec<String> {
+        words.iter().map(|w| (*w).to_owned()).collect()
+    }
+
+    /// One link with no flag or a malformed one, the stated count within the face, and a count
+    /// one past the links a face of the build holds refused with the open plan's judgement. Red
+    /// when the flag is read past the face, or a malformed value stops falling back to one.
+    #[test]
+    fn max_links_past_the_links_a_face_holds_is_refused() {
+        assert_eq!(parse_max_links(&argv(&[])), Ok(1));
+        assert_eq!(parse_max_links(&argv(&["--max-links", "x"])), Ok(1));
+        assert_eq!(parse_max_links(&argv(&["--max-links", "0"])), Ok(1));
+        let held = match admit_max_links(usize::MAX) {
+            Err(LinksPastFace { held, .. }) => held,
+            Ok(_) => unreachable!("no face holds usize::MAX links"),
+        };
+        let at = held.to_string();
+        assert_eq!(parse_max_links(&argv(&["--max-links", &at])), Ok(held));
+        let past = (held + 1).to_string();
+        assert_eq!(
+            parse_max_links(&argv(&["--max-links", &past])),
+            Err(LinksPastFace {
+                stated: held + 1,
+                held
+            })
+        );
+    }
+}
+
 /// R2758 — `--max-sessions <N>`, read the same way by every run-mode.
 ///
 /// A FREE FUNCTION rather than a local in one branch, because two run-modes

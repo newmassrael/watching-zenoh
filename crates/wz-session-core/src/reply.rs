@@ -427,8 +427,9 @@ impl InboundReply {
                 ),
             };
         ReplyRef {
-            encoding: encoding.map(|(id, schema)| (*id, schema.as_deref())),
-            attachment: attachment.map(crate::link::RxBytes::as_slice),
+            encoding: encoding
+                .map(|(id, schema)| (*id, schema.as_deref().map(crate::byte_run::RunRef::of))),
+            attachment: attachment.map(|bytes| crate::byte_run::RunRef::of(bytes.as_slice())),
             source_info,
             timestamp: timestamp.map(crate::reply_stage::TimestampParts::of),
             qos: self.qos,
@@ -463,7 +464,7 @@ impl InboundReply {
         let timestamp = record.timestamp_hint();
         let encoding = record
             .encoding
-            .map(|(id, schema)| (id, schema.map(<[u8]>::to_vec)));
+            .map(|(id, schema)| (id, schema.map(|schema| schema.to_vec())));
         let body = match record.kind {
             ReplyKind::Put => InboundReplyBody::Put {
                 payload: record
@@ -995,31 +996,37 @@ impl<'a> LocalReplyView<'a> {
 impl LocalReplyView<'_> {
     /// The reply as the record a get's sink is handed, every field borrowed from the parts.
     pub fn record(&self) -> ReplyRef<'_> {
+        use crate::byte_run::RunRef;
         use crate::reply_stage::{PartsBody, PartsKind};
-        let (kind, payload): (ReplyKind, &[u8]) = match &self.parts.kind {
+        let (kind, payload): (ReplyKind, RunRef<'_>) = match &self.parts.kind {
             PartsKind::Reply { body, .. } => match body {
-                PartsBody::Put(payload) => (ReplyKind::Put, payload),
-                PartsBody::Del => (ReplyKind::Del, &[]),
+                // A payload its responder walks is handed on as walked: a get of this session
+                // reads a cached sample out of the cache's chunks, as a peer is sent it.
+                PartsBody::Put(payload) => (ReplyKind::Put, *payload),
+                PartsBody::Del => (ReplyKind::Del, RunRef::EMPTY),
                 #[cfg(feature = "transport-shm")]
                 PartsBody::Shared(handle) => (
                     ReplyKind::Put,
-                    match &self.shared {
+                    RunRef::of(match &self.shared {
                         Some(page) => page.as_slice(),
                         None => handle.bytes(),
-                    },
+                    }),
                 ),
             },
             #[cfg(feature = "query-reply-err")]
-            PartsKind::Err { payload, .. } => (ReplyKind::Err, payload),
+            PartsKind::Err { payload, .. } => (ReplyKind::Err, RunRef::of(payload)),
         };
         let encoding = match &self.parts.kind {
             // The responder names the id and the schema apart; a reply read off the wire says
             // them as the codec does, the id shifted over the bit that tells whether a schema
             // follows.
             #[cfg(feature = "query-reply-err")]
-            PartsKind::Err { encoding, .. } => {
-                encoding.map(|(id, schema)| ((id << 1) | u32::from(schema.is_some()), schema))
-            }
+            PartsKind::Err { encoding, .. } => encoding.map(|(id, schema)| {
+                (
+                    (id << 1) | u32::from(schema.is_some()),
+                    schema.map(RunRef::of),
+                )
+            }),
             #[cfg(feature = "pubsub-encoding")]
             PartsKind::Reply { encoding, .. } if kind == ReplyKind::Put => {
                 encoding.map(|encoding| (encoding.packed_id, encoding.schema))
@@ -1050,6 +1057,7 @@ impl LocalReplyView<'_> {
         #[cfg(not(feature = "pubsub-timestamp"))]
         let timestamp = None;
         ReplyRef {
+            payload,
             encoding,
             attachment,
             source_info,
@@ -1060,7 +1068,7 @@ impl LocalReplyView<'_> {
             payload_shared: self.shared.as_ref(),
             #[cfg(feature = "pubsub-ts-stack")]
             ts_stack: self.parts.ts_stack,
-            ..ReplyRef::new(self.parts.rid, self.parts.keyexpr, kind, payload)
+            ..ReplyRef::new(self.parts.rid, self.parts.keyexpr, kind, &[])
         }
     }
 }
@@ -1272,6 +1280,13 @@ impl ReplyReceive {
         handoff: Option<alloc::sync::Arc<dyn crate::extshm::ShmHandoff>>,
     ) {
         self.shm.set_handoff(handoff);
+    }
+
+    /// transport-shm -- let go of the resolver and the handoff the session installed, with the
+    /// face whose tables are released where they lie (`ShmReceiveState::let_go`).
+    #[cfg(feature = "transport-shm")]
+    pub fn let_go_shm(&mut self) {
+        self.shm.let_go();
     }
 
     /// transport-shm -- replies dropped because a slice did not resolve.
@@ -3445,7 +3460,10 @@ mod tests {
             other => panic!("expected Put, got {other:?}"),
         }
         // The same metadata in the reply's record (A8b contract).
-        assert_eq!(reply.record().attachment, Some(&b"align-reply"[..]));
+        assert_eq!(
+            reply.record().attachment,
+            Some(crate::byte_run::RunRef::from(b"align-reply"))
+        );
         assert_eq!(reply.record().encoding, Some((13, None)));
     }
 
@@ -3516,7 +3534,7 @@ mod tests {
         }
         assert_eq!(
             reply.record().attachment,
-            Some(&b"tombstone-meta"[..]),
+            Some(crate::byte_run::RunRef::from(b"tombstone-meta")),
             "and it is reachable through the reply record, not only the enum",
         );
     }
@@ -3795,7 +3813,10 @@ mod tests {
             }
             other => panic!("expected Put, got {other:?}"),
         }
-        assert_eq!(reply.record().attachment, Some(big.as_slice()));
+        assert_eq!(
+            reply.record().attachment,
+            Some(crate::byte_run::RunRef::from(big.as_slice()))
+        );
     }
 
     /// A8c session-review — `InboundReply::from_record` is lossless for a
@@ -3808,13 +3829,19 @@ mod tests {
     fn from_record_is_lossless_for_a_built_reply_attachment() {
         use crate::reply_sink::ReplyRef;
         let view = ReplyRef {
-            encoding: Some((9, Some(&b"text/plain"[..]))),
-            attachment: Some(b"align"),
+            encoding: Some((9, Some(crate::byte_run::RunRef::from(b"text/plain")))),
+            attachment: Some(crate::byte_run::RunRef::from(b"align")),
             ..ReplyRef::new(5, "a/b", ReplyKind::Put, b"v")
         };
         let owned = InboundReply::from_record(&view);
-        assert_eq!(owned.record().attachment, Some(&b"align"[..]));
-        assert_eq!(owned.record().encoding, Some((9, Some(&b"text/plain"[..]))));
+        assert_eq!(
+            owned.record().attachment,
+            Some(crate::byte_run::RunRef::from(b"align"))
+        );
+        assert_eq!(
+            owned.record().encoding,
+            Some((9, Some(crate::byte_run::RunRef::from(b"text/plain"))))
+        );
         match owned.body {
             InboundReplyBody::Put {
                 attachment,
@@ -4947,15 +4974,15 @@ mod tests {
     ) -> crate::reply_stage::PartsKind<'a> {
         crate::reply_stage::PartsKind::Reply {
             body,
-            encoding: Some(crate::reply_stage::EncodingParts {
+            encoding: Some(crate::reply_stage::ReplyEncoding {
                 packed_id: 7,
-                schema: Some(&b"schema"[..]),
+                schema: Some(crate::byte_run::RunRef::from(b"schema")),
             }),
             timestamp: Some(crate::reply_stage::TimestampParts {
                 time: 42,
                 zid: stamp,
             }),
-            attachment: Some(&b"align"[..]),
+            attachment: Some(crate::byte_run::RunRef::from(b"align")),
             source_info: Some(source),
         }
     }
@@ -4980,11 +5007,19 @@ mod tests {
             false,
         );
         let kinds = [
-            local_data(PartsBody::Put(b"value"), &clock, &source),
+            local_data(
+                PartsBody::Put(crate::byte_run::RunRef::of(b"value")),
+                &clock,
+                &source,
+            ),
             local_data(PartsBody::Del, &clock, &source),
-            local_data(PartsBody::Put(b"value"), &unstampable, &source),
+            local_data(
+                PartsBody::Put(crate::byte_run::RunRef::of(b"value")),
+                &unstampable,
+                &source,
+            ),
             PartsKind::Reply {
-                body: PartsBody::Put(b"bare"),
+                body: PartsBody::Put(crate::byte_run::RunRef::of(b"bare")),
                 encoding: None,
                 timestamp: None,
                 attachment: None,
@@ -5075,7 +5110,9 @@ mod tests {
     #[test]
     fn a_local_reply_is_kept_as_a_copy_of_a_plain_payload() {
         let responders = b"value".to_vec();
-        let kept = kept_local(&local_put(crate::reply_stage::PartsBody::Put(&responders)));
+        let kept = kept_local(&local_put(crate::reply_stage::PartsBody::Put(
+            crate::byte_run::RunRef::of(&responders),
+        )));
         assert_ne!(kept_payload_address(&kept), responders.as_ptr() as usize);
         drop(responders);
         assert_eq!(kept.rid, 11);
@@ -5106,7 +5143,7 @@ mod tests {
         let kept = kept_local(&local_put(crate::reply_stage::PartsBody::Shared(&handle)));
         assert_eq!(kept_payload_address(&kept), storage_address);
         let plain = kept_local(&local_put(crate::reply_stage::PartsBody::Put(
-            b"hello shm!!",
+            crate::byte_run::RunRef::of(b"hello shm!!"),
         )));
         assert_ne!(
             kept_payload_address(&plain),

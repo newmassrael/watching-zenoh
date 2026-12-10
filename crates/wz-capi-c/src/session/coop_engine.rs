@@ -210,6 +210,7 @@ const CARRIED_SECURE: &[wz_capi_coop::secure_material::Secure] =
 /// (`crate::shm::Promotion`), so that the list of messages a copy is made for is acted on whole
 /// there. The doors that copy are the ones the tokio engine's session copies through, so the two
 /// engines reach the same keys. It hosts no plugin.
+#[cfg(feature = "config-surface")]
 pub(crate) const SESSION_REACH: wz_open_plan::open_plan::SessionReach =
     wz_open_plan::open_plan::SessionReach {
         publication_qos: true,
@@ -232,8 +233,11 @@ pub(crate) const SESSION_REACH: wz_open_plan::open_plan::SessionReach =
 #[cfg(feature = "config-verdict")]
 pub(crate) fn link_schemes() -> &'static [&'static str] {
     use wz_capi_coop::LinkProto;
-    static SCHEMES: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
-    SCHEMES.get_or_init(|| {
+    use wz_open_plan::zenoh_config::ZENOH_LINK_PROTOCOLS;
+    // Stock zenoh's schemes hold every one a build carries, so their count is the list's room.
+    type Schemes = ([&'static str; ZENOH_LINK_PROTOCOLS.len()], usize);
+    static SCHEMES: wz_host_sync::OnceLock<Schemes> = wz_host_sync::OnceLock::new();
+    let (schemes, carried) = SCHEMES.get_or_init(|| {
         let carried = [LinkProto::Tcp, LinkProto::Udp, LinkProto::Tls]
             .into_iter()
             .filter(|proto| SecuredLinks::carries(*proto))
@@ -253,8 +257,15 @@ pub(crate) fn link_schemes() -> &'static [&'static str] {
         // So do the vsock links, on Linux, where the host has the family.
         #[cfg(all(feature = "transport_vsock", target_os = "linux"))]
         let carried = carried.chain([wz_session_core::endpoint::Scheme::Vsock.as_str()]);
-        carried.collect()
-    })
+        let mut schemes = [""; ZENOH_LINK_PROTOCOLS.len()];
+        let mut held = 0;
+        for (slot, scheme) in schemes.iter_mut().zip(carried) {
+            *slot = scheme;
+            held += 1;
+        }
+        (schemes, held)
+    });
+    schemes.get(..*carried).unwrap_or_default()
 }
 
 /// The host's links, whose `tls/` links run over a secure channel on the host's streams where the
@@ -868,6 +879,16 @@ impl NotOpened {
                 not(feature = "zenoh-c-no-unstable-api")
             ))]
             Self::ShmClients => Z_ENETWORK,
+            // What the host refused the session to run on, which zenoh's open fails on and
+            // zenoh-c answers `Z_ENETWORK` for, as it answers every open that failed
+            // (`src/session.rs` @ `result::Z_ENETWORK`): the socket of its scouting group (upstream's
+            // multicast bind), the entropy of its multilink key, its auth segment.
+            #[cfg(feature = "peer")]
+            Self::Engine(OpenError::ScoutAnswer) => Z_ENETWORK,
+            #[cfg(feature = "transport_multilink")]
+            Self::Engine(OpenError::MultiLinkKey) => Z_ENETWORK,
+            #[cfg(feature = "zenoh-c-shared-memory")]
+            Self::Engine(OpenError::ShmSegment) => Z_ENETWORK,
             Self::Engine(OpenError::Arena(ArenaRefused::Limit { .. })) => Z_EINVAL,
             Self::Engine(OpenError::Arena(_)) => Z_ENETWORK,
             Self::Engine(_) => Z_EINVAL,
@@ -889,12 +910,13 @@ fn declare_admin_space(
     whatami: wz_session_core::WhatAmI,
     statement: wz_open_plan::open_plan::AdminSpaceStatement,
 ) -> Result<(), NotOpened> {
-    use std::sync::{Arc, Mutex, PoisonError};
+    use std::sync::Arc;
     use wz_capi_coop::admin_space::config::AdminConfig;
     use wz_capi_coop::admin_space::{AdminSpace, AdminStated};
     use wz_capi_port::{
         EngineHolder, EntityOrder, QueryRow, QueryableSink, SubscriberSink, WireKey,
     };
+    use wz_host_sync::Mutex;
     use wz_session_core::locality::Locality;
     use wz_session_core::query_sink::QueryRef;
     use wz_session_core::sink::SampleRef;
@@ -909,11 +931,7 @@ fn declare_admin_space(
     );
     let config = Arc::new(Mutex::new(AdminConfig::new(&space, statement)));
     let key = space.queryable_key();
-    let writes_key = config
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .subscription_key()
-        .to_owned();
+    let writes_key = config.lock().subscription_key().to_owned();
     let session = <EngineHold as EngineHolder>::downgrade(engine);
     let answered = Arc::clone(&config);
     let sink = QueryableSink::shared(
@@ -922,10 +940,7 @@ fn declare_admin_space(
             if let Some(engine) = <EngineHold as EngineHolder>::upgrade(&session) {
                 // Taken apart from the configuration, so a write that arrives while the answer is
                 // sent waits for no reply.
-                let stated = answered
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .statement();
+                let stated = answered.lock().statement();
                 let _ = space.answer_stated(&*engine, query, row, AdminStated::of(&stated));
             }
         },
@@ -944,10 +959,7 @@ fn declare_admin_space(
         )
         .map_err(|_| NotOpened::AdminSpace)?;
     let sink = SubscriberSink::shared(move |sample: &SampleRef<'_>| {
-        let _ = config
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .write_sample(sample);
+        let _ = config.lock().write_sample(sample);
     });
     engine
         .declare_entity_on_wire(
@@ -1920,6 +1932,61 @@ mod tests {
         );
     }
 
+    /// A session whose document asks for the lean transport (`transport/unicast/lowlatency`, QoS
+    /// off) opens, as zenoh-c's does, since upstream builds that transport into every library;
+    /// the CONTROL is the same document asking for QoS beside it, which zenoh refuses at the open.
+    /// Turned red by an engine built without the lean transport, which refuses the first open by
+    /// its mode.
+    #[cfg(feature = "peer")]
+    #[test]
+    fn a_session_that_asks_for_the_lean_transport_opens() {
+        let asking = |qos: &str| {
+            open_config(
+                stating(&[
+                    ("mode", "\"peer\""),
+                    ("listen/endpoints", "[\"tcp/127.0.0.1:0\"]"),
+                    ("scouting/multicast/enabled", "false"),
+                    ("transport/unicast/qos/enabled", qos),
+                    ("transport/unicast/lowlatency", "true"),
+                ]),
+                NO_SHM_CLIENTS,
+            )
+        };
+        let lean = asking("false");
+        assert!(lean.is_ok(), "{:?}", lean.err());
+        let both = asking("true").err();
+        assert_eq!(
+            both.map(|refused| refused.code()),
+            Some(Z_ENETWORK),
+            "CONTROL"
+        );
+    }
+
+    /// A peer whose scouting group the host will not bind is a session that could not be
+    /// established, as zenoh's open fails on its multicast bind: Linux binds no link-local IPv6
+    /// group that names no interface. Turned red by a refusal read as a setting the open cannot
+    /// honour (`Z_EINVAL`), which zenoh-c never answers for an open that failed.
+    #[cfg(all(feature = "peer", target_os = "linux"))]
+    #[test]
+    fn a_peer_whose_scouting_group_the_host_refuses_could_not_be_established() {
+        let address = format!("\"[ff02::231]:{}\"", wz_host_test_support::free_port());
+        let refused = open_config(
+            stating(&[
+                ("mode", "\"peer\""),
+                ("listen/endpoints", "[\"tcp/127.0.0.1:0\"]"),
+                ("scouting/multicast/enabled", "true"),
+                ("scouting/multicast/address", address.as_str()),
+            ]),
+            NO_SHM_CLIENTS,
+        )
+        .err();
+        assert!(
+            matches!(refused, Some(NotOpened::Engine(OpenError::ScoutAnswer))),
+            "{refused:?}"
+        );
+        assert_eq!(refused.map(|refused| refused.code()), Some(Z_ENETWORK));
+    }
+
     /// A peer that scouts finds the peer that answers its Scout and connects to it at the port it
     /// listens on, as zenoh's peer autoconnects, and its open, which states nothing to dial,
     /// returns once that node is reached, well within `scouting/delay`: the found peer answers
@@ -2251,6 +2318,15 @@ mod tests {
         );
         assert_eq!(NotOpened::Engine(OpenError::HeapRefused).code(), Z_ENETWORK);
         assert_eq!(NotOpened::ReadTask.code(), Z_ENETWORK);
+        #[cfg(feature = "peer")]
+        assert_eq!(NotOpened::Engine(OpenError::ScoutAnswer).code(), Z_ENETWORK);
+        #[cfg(feature = "transport_multilink")]
+        assert_eq!(
+            NotOpened::Engine(OpenError::MultiLinkKey).code(),
+            Z_ENETWORK
+        );
+        #[cfg(feature = "zenoh-c-shared-memory")]
+        assert_eq!(NotOpened::Engine(OpenError::ShmSegment).code(), Z_ENETWORK);
         assert_eq!(
             NotOpened::Engine(OpenError::KeyIdsOverLimit {
                 stated: 2,

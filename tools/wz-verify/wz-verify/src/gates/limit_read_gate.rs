@@ -120,6 +120,36 @@ pub const ALLOWED: &[Site] = &[
         "instances_per_message",
         "the limit of a build without the capability that reads it (`instance-key`): no runtime row exists then, so the build's INSTANCES_PER_MESSAGE is the bound every reader of the row takes",
     ),
+    Site::new(
+        "crates/wz-capi-pico/src/scout.rs",
+        "MOST",
+        "a constant that sizes the frame z_scout lays a scout's window in: the window's table of Hellos and the build's whole multicast batch; a scout through zext_scout_in is lent storage sized by its own limits",
+    ),
+    Site::new(
+        "crates/wz-capi-pico/src/scout.rs",
+        "buffer_bytes",
+        "the buffer a scout's window reads each datagram into: z_scout's frame is sized for the build's PICO_MULTICAST_BATCH_BYTES (MOST), so it keeps the build's value beside the stated one where the profile grows and a statement could raise the batch past the frame",
+    ),
+    Site::new(
+        "crates/wz-ext-pubsub/src/advanced_subscriber/host.rs",
+        "KEPT_VIEW_BYTES",
+        "a constant that sizes the stack buffer a kept key or side sample held in several chunks is read into in one slice: the build's longest key and a heartbeat's number past it",
+    ),
+    Site::new(
+        "crates/wz-capi-coop/src/engine/parked.rs",
+        "BATCH",
+        "a constant that sizes the store the session's reader keeps the Requests of a link that owes answers in (KEPT_BYTES), and the share of it past which a read stops: one batch of the build's PICO_UNICAST_BATCH_BYTES, which a frame of Requests read from one link never passes; the store is one for the session, apart from any link's limits",
+    ),
+    Site::new(
+        "crates/wz-capi-coop/src/engine/parked.rs",
+        "REQUEST_MOST",
+        "a constant that sizes the room the store of kept Requests keeps past its batch (KEPT_BYTES) for the one Request a read hands before it is asked again: its head, the build's longest key (MAX_KEYEXPR_BYTES) and its longest message, a batch or one rejoined from the build's PICO_FRAG_MAX_BYTES",
+    ),
+    Site::new(
+        "crates/wz-session-core/src/cache_chunk.rs",
+        "SESSION_TABLE_BYTES",
+        "a constant that bounds the bytes a session's cache table takes where tables take their memory on use: the build's caches and a hold-back share for each advanced subscriber the build lets a session hold, which keeps the table's layout below isize::MAX; a session's limits size its span within it",
+    ),
 ];
 
 /// A site that reads a snapshot it built itself from another statement than its creator's, so

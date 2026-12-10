@@ -52,7 +52,7 @@ plan) is static, run on every open.
 The on-use form (`tables-on-use`, the zenoh-pico preset since `786649378e`) does the same walk
 through constructors that count rows (`PlacedTables::counted`, `RoomPlaces::counted`,
 `EntityPlaces::counted`, `Sets::counted`, `FaceTable::made_by(Allocated::counted(..))`,
-`CacheRing::counted`). Each writes a count the build already knows into a header.
+`SessionCacheTable::counted`). Each writes a count the build already knows into a header.
 
 ### 1.3 Why: memory owned in many places
 
@@ -233,7 +233,7 @@ not kept at a smaller gain.
 | step | change | deletes | waits on | floor (api / client, at-open; on-use cells in 6) |
 |---|---|---|---|---|
 | **D5.0** | measurement only: a case `pico-api-coop-nostd-on-use` (the api twin's features on the zenoh-pico preset's form, 12-02 ruling 5); the on-use rows' body (`on_use::take_column`) forbidden in the at-open cells, each the live control of its on-use twin (2.6's other patterns enter with the step that makes each cut, C9); the allocator call-site census in the size ledger's explain (calls of the global allocator's methods by owning module and method); every cell of section 6 read at the base | nothing | nothing: its readings are on main's ruler (section 6, Rulers) | 0 |
-| **D5.1** | zero is the build's bound: every count a table or the open stores becomes the difference from its `caps` bound; the on-use `counted` constructors take nothing and write nothing | `PlacedTables::counted`, `RoomPlaces::counted`, `EntityPlaces::counted`, `Sets::counted`, `Allocated::counted`, `CacheRing::counted` as writes | D5.0 | -500 / -300 |
+| **D5.1** | zero is the build's bound: every count a table or the open stores becomes the difference from its `caps` bound; the on-use `counted` constructors take nothing and write nothing | `PlacedTables::counted`, `RoomPlaces::counted`, `EntityPlaces::counted`, `Sets::counted`, `Allocated::counted`, `SessionCacheTable::counted` as writes | D5.0 | -500 / -300 |
 | **D5.2** | rows inline in the region form: `Region`'s rows a field beside the table's head; `StateRegion` is the tables with their rows | `place_region`, `place_seqs`, `RegionLines` descriptions (`StateRegion::DESCRIPTION`, `REGISTRY_REGION_LINES`), `RegistryRegion::bind` | D5.1 | -2,000 / -1,200 |
 | **D5.3** | the image: `Core`, the transport's and the engine's values and the face rows fields of one `#[repr(C)]` type, taken zeroed by `image::take`; the open writes the zid, the texts, the lowered counts and the dial face's life where they lie | `lend_session`, `SessionLent`, `LentHold`, `engine_of`'s second write, `assemble`'s moves, `lend_peer_pools`, `Sets::reserved`, `Departed::lent` at the open; `ArenaPlan` in a build without `runtime-plan` | D5.2; lane U1's S1 (the pump) is read first so the face rows' read half is not laid out twice | -4,000 / -2,500 |
 | **D5.4** | `RegionPlan::of`: the image's tail offsets from one `const fn` of the limits; with `runtime-plan` the same function at the open, its result the head's one plan value, read by the accessors (folded to constants elsewhere) | `lay_out_open`, `OpenPlan`'s run-time walk, `region_plan`/`lay_region_plan` | D5.3 | -1,000 / 0 |
@@ -389,7 +389,7 @@ change a site's size (2.4).
 | `docs/c-abi-architecture.md` | P3 | the region is "laid out by the build as a value of one type, zero its empty state; the open takes it zeroed and writes what differs" (at-open), or takes each table at its first row (on-use), and is "reserved at open" no longer as a walk | D5.3 |
 | `docs/c-abi-architecture.md` | 5 (Migration), 9.1 | the open's cell and its owner | D5.3 |
 | `docs/design/u1-one-session-core.md` | 3.6 | `RegionPlan::of` as the image's tail; the image replaces "place the region by the same walk" | D5.4 |
-| `docs/c-abi-migration/heap-native.md` | 2.1, 9.1 | the two forms of 2.5 over one image | D5.3 |
+| `docs/size/steps/heap-native.md` | 2.1, 9.1 | the two forms of 2.5 over one image | D5.3 |
 | `docs/c-abi-migration/sz-open.md` | 4 | O2, O3, O4 and O9 closed by D5.3 (the open no longer lends or moves its tables) | D5.3 |
 | `docs/c-abi-migration/contract-switches.md` | C28 | the at-open form's open as the image | D5.3 |
 

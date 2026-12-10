@@ -52,24 +52,37 @@
 //! session and a broken harness alike. The SAME queryable then answers a real
 //! peer's get in the same test. Split across two tests, the negative could pass
 //! for a reason the positive would have caught, and nothing would relate them.
+//!
+//! The sessions are sessions of the simulated world (`crate::world`) over streams of the
+//! program's transport (`crate::streams`): every wait is a count of turns, so the outcome is the
+//! same on every host.
 
-#![cfg(all(feature = "peer", feature = "query", feature = "queryable"))]
+// The sessions are driven by the program on its own time over the program's transport.
+#![cfg(all(
+    feature = "peer",
+    feature = "query",
+    feature = "queryable",
+    feature = "app-transport",
+    feature = "time-base",
+    feature = "session-step",
+    feature = "config-drive"
+))]
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
 
 use wz_capi_pico::{
-    z_bytes_copy_from_str, z_bytes_move, z_close, z_closure_query, z_closure_query_move,
-    z_closure_reply, z_closure_reply_move, z_config_default, z_config_loan_mut, z_config_move,
-    z_declare_queryable, z_get, z_get_options_default, z_get_options_t, z_loaned_query_t,
-    z_loaned_reply_t, z_open, z_owned_config_t, z_owned_queryable_t, z_owned_session_t,
-    z_query_keyexpr, z_query_reply, z_queryable_move, z_session_drop, z_session_loan,
-    z_session_loan_mut, z_session_move, z_undeclare_queryable, z_view_keyexpr_from_str,
-    z_view_keyexpr_loan, z_view_keyexpr_t, zp_config_insert, Z_CONFIG_CONNECT_KEY,
-    Z_CONFIG_LISTEN_KEY, Z_OK,
+    z_bytes_copy_from_str, z_bytes_move, z_closure_query, z_closure_query_move, z_closure_reply,
+    z_closure_reply_move, z_config_default, z_declare_queryable, z_get, z_get_options_default,
+    z_get_options_t, z_loaned_query_t, z_loaned_reply_t, z_owned_config_t, z_owned_queryable_t,
+    z_owned_session_t, z_query_keyexpr, z_query_reply, z_queryable_move, z_session_loan,
+    z_undeclare_queryable, z_view_keyexpr_from_str, z_view_keyexpr_loan, z_view_keyexpr_t, ZResult,
+    Z_OK,
 };
+
+use crate::streams::Streams;
+use crate::world::World;
 
 /// Counts, not flags, on BOTH sides: an over-delivery is visible rather than
 /// collapsed into "received", and a queryable that fired without replying is
@@ -94,25 +107,20 @@ unsafe extern "C" fn on_reply(_reply: *mut z_loaned_reply_t, ctx: *mut c_void) {
     ctx.replies.fetch_add(1, Ordering::SeqCst);
 }
 
-use wz_host_test_support::free_port;
-
-unsafe fn open_with(key: u8, endpoint: &std::ffi::CStr) -> Option<z_owned_session_t> {
+/// A config at its defaults.
+unsafe fn config() -> z_owned_config_t {
     let mut cfg: z_owned_config_t = std::mem::zeroed();
     assert_eq!(z_config_default(&mut cfg), Z_OK);
-    assert_eq!(
-        zp_config_insert(z_config_loan_mut(&mut cfg), key, endpoint.as_ptr()),
-        Z_OK
-    );
-    let mut session: z_owned_session_t = std::mem::zeroed();
-    if z_open(&mut session, z_config_move(&mut cfg), std::ptr::null()) == Z_OK {
-        Some(session)
-    } else {
-        None
-    }
+    cfg
 }
 
-/// Issue one `z_get` on `keyexpr` from `session`, counting replies into `ctx`.
-unsafe fn get_once(session: &z_owned_session_t, keyexpr: &std::ffi::CStr, ctx: *mut c_void) {
+/// Issue one `z_get` on `keyexpr` from `session`, counting replies into `ctx`: what the get
+/// answered.
+unsafe fn get_once(
+    session: &z_owned_session_t,
+    keyexpr: &std::ffi::CStr,
+    ctx: *mut c_void,
+) -> ZResult {
     let mut ke: z_view_keyexpr_t = std::mem::zeroed();
     assert_eq!(z_view_keyexpr_from_str(&mut ke, keyexpr.as_ptr()), Z_OK);
     let mut closure = std::mem::zeroed();
@@ -122,16 +130,13 @@ unsafe fn get_once(session: &z_owned_session_t, keyexpr: &std::ffi::CStr, ctx: *
     );
     let mut options: z_get_options_t = std::mem::zeroed();
     z_get_options_default(&mut options);
-    assert_eq!(
-        z_get(
-            z_session_loan(session),
-            z_view_keyexpr_loan(&ke),
-            std::ptr::null(),
-            z_closure_reply_move(&mut closure),
-            &mut options,
-        ),
-        Z_OK
-    );
+    z_get(
+        z_session_loan(session),
+        z_view_keyexpr_loan(&ke),
+        std::ptr::null(),
+        z_closure_reply_move(&mut closure),
+        &mut options,
+    )
 }
 
 /// A pico session's own `z_get` does not reach its own queryable, and the same
@@ -139,12 +144,11 @@ unsafe fn get_once(session: &z_owned_session_t, keyexpr: &std::ffi::CStr, ctx: *
 #[test]
 fn a_pico_sessions_own_get_does_not_reach_its_own_queryable() {
     let _program = crate::programs::admit();
-    let port = free_port();
-    let listen = std::ffi::CString::new(format!("tcp/127.0.0.1:{port}")).unwrap();
-    let connect = std::ffi::CString::new(format!("tcp/127.0.0.1:{port}")).unwrap();
+    let world = World::new();
+    let streams = Streams::new();
 
     unsafe {
-        let mut listener = open_with(Z_CONFIG_LISTEN_KEY, &listen).expect("listener z_open failed");
+        let listener = streams.open_listening(&world, &mut config());
 
         let queries = Arc::new(AtomicUsize::new(0));
         let replies = Arc::new(AtomicUsize::new(0));
@@ -163,7 +167,7 @@ fn a_pico_sessions_own_get_does_not_reach_its_own_queryable() {
         assert_eq!(z_view_keyexpr_from_str(&mut ke, c"demo/qbl".as_ptr()), Z_OK);
         assert_eq!(
             z_declare_queryable(
-                z_session_loan(&listener),
+                z_session_loan(&*listener),
                 &mut queryable,
                 z_view_keyexpr_loan(&ke),
                 z_closure_query_move(&mut qclosure),
@@ -173,8 +177,8 @@ fn a_pico_sessions_own_get_does_not_reach_its_own_queryable() {
         );
 
         // ARM 1 — the session queries ITSELF, with no peer connected at all.
-        get_once(&listener, c"demo/qbl", ctx);
-        std::thread::sleep(Duration::from_millis(600));
+        assert_eq!(get_once(&listener, c"demo/qbl", ctx), Z_OK);
+        world.for_ms(600);
         assert_eq!(
             queries.load(Ordering::SeqCst),
             0,
@@ -193,32 +197,19 @@ fn a_pico_sessions_own_get_does_not_reach_its_own_queryable() {
         // ARM 2 — the CALIBRATION. The very same queryable, asked by a real
         // peer over the wire. Without this the two zeros above are satisfied by
         // any broken queryable, get, session or harness.
-        let mut dialer = None;
-        for _ in 0..250 {
-            if let Some(session) = open_with(Z_CONFIG_CONNECT_KEY, &connect) {
-                dialer = Some(session);
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        let mut dialer = dialer.expect("dialer z_open never succeeded");
+        let dialer = streams.open_dialling(&world, &mut config());
+        world.until("the dialer's link to come up", || {
+            world.faces_up(&dialer) > 0
+        });
 
-        // Re-ask until the declaration has propagated, bounded so a genuine
-        // failure fails fast.
-        let mut answered = 0usize;
-        for _ in 0..250 {
-            answered = replies.load(Ordering::SeqCst);
-            if answered > 0 {
-                break;
-            }
-            get_once(&dialer, c"demo/qbl", ctx);
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        assert!(
-            answered > 0,
-            "CALIBRATION FAILED: the queryable answered nothing to a real peer \
-             either, so the zeros above measured a broken fixture rather than \
-             the Remote-only pins"
+        // Re-ask every 20 ms of the program's time until the declaration has propagated; a
+        // queryable that never answers the peer stalls the wait.
+        world.every_until(
+            "CALIBRATION: the queryable answers a peer, or the zeros above measured a broken \
+             fixture rather than the Remote-only pins",
+            20,
+            || assert_eq!(get_once(&dialer, c"demo/qbl", ctx), Z_OK),
+            || replies.load(Ordering::SeqCst) > 0,
         );
         assert!(
             queries.load(Ordering::SeqCst) > 0,
@@ -237,8 +228,8 @@ fn a_pico_sessions_own_get_does_not_reach_its_own_queryable() {
         // locality decision is live. The dialer declares no queryable, so any
         // firing counted below can only be the listener answering ITSELF.
         let before = queries.load(Ordering::SeqCst);
-        get_once(&listener, c"demo/qbl", ctx);
-        std::thread::sleep(Duration::from_millis(600));
+        assert_eq!(get_once(&listener, c"demo/qbl", ctx), Z_OK);
+        world.for_ms(600);
         assert_eq!(
             queries.load(Ordering::SeqCst),
             before,
@@ -248,10 +239,8 @@ fn a_pico_sessions_own_get_does_not_reach_its_own_queryable() {
         );
 
         z_undeclare_queryable(z_queryable_move(&mut queryable));
-        z_close(z_session_loan_mut(&mut dialer), std::ptr::null());
-        z_session_drop(z_session_move(&mut dialer));
-        z_close(z_session_loan_mut(&mut listener), std::ptr::null());
-        z_session_drop(z_session_move(&mut listener));
+        world.close(dialer);
+        world.close(listener);
         drop(Box::from_raw(ctx as *mut Counters));
     }
 }

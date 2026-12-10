@@ -1474,14 +1474,12 @@ fn fingerprint(seg: &Segment<'_>) -> u64 {
         | u64::from(seg.tcp.ack.is_some()) << 3;
     let header = flags | u64::from(seg.tcp.window) << 8 | u64::from(seg.tcp.ack.unwrap_or(0)) << 32;
     let mut h = mix(K, header);
-    let mut words = seg.payload.chunks_exact(8);
-    for word in &mut words {
-        let mut w = [0u8; 8];
-        w.copy_from_slice(word);
-        h = mix(h, u64::from_le_bytes(w));
+    let (words, rest) = seg.payload.as_chunks::<8>();
+    for word in words {
+        h = mix(h, u64::from_le_bytes(*word));
     }
     let mut tail = [0u8; 8];
-    tail[..words.remainder().len()].copy_from_slice(words.remainder());
+    tail[..rest.len()].copy_from_slice(rest);
     mix(h, u64::from_le_bytes(tail))
 }
 
@@ -1525,7 +1523,7 @@ impl SegmentCopies {
         let d = usize::from(!seg.from_low);
         let len = u32::try_from(seg.payload.len()).unwrap_or(u32::MAX);
         let fingerprint = fingerprint(seg);
-        let interface = seg.ip.interface.unwrap_or(NO_INTERFACE);
+        let interface = seg.ip.interface.map_or(NO_INTERFACE, |i| i.id);
         if self.read_off[d].note(interface) {
             self.dropped[d] += core::mem::take(&mut self.unowed[d]);
         }
@@ -2166,7 +2164,11 @@ mod tests {
 
     /// `seg` as read off capture interface `interface`.
     fn on(interface: u32, mut s: Segment<'static>) -> Segment<'static> {
-        s.ip.interface = Some(interface);
+        s.ip.interface = Some(crate::ip_facts::PacketInterface {
+            section: 0,
+            id: interface,
+            resolution: crate::capture_time::TsResolution::MICROS,
+        });
         s
     }
 

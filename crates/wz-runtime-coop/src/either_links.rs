@@ -726,6 +726,9 @@ where
     // stack may open to an IPv6 end, and the chosen stack refuses a family it does not carry.
     const IPV6: bool = A::IPV6 || B::IPV6;
 
+    // A plan is laid out before a stack is chosen, so either stack that opens a stream does.
+    const STREAMS: bool = A::STREAMS || B::STREAMS;
+
     // A name is resolved by the chosen stack, so either may answer it; the chosen one that has no
     // resolver answers none. A dial's plan reads the chosen stack's answer (`resolves`).
     const RESOLVES: bool = A::RESOLVES || B::RESOLVES;
@@ -1609,6 +1612,45 @@ mod tests {
                 })
             ),
             "the address is dialled on the chosen stack"
+        );
+    }
+
+    /// A plan laid out before a stack is chosen holds streams where either stack opens one, and
+    /// datagram links alone where neither does. Turned red by `STREAMS` read off one side.
+    #[test]
+    fn streams_are_opened_when_either_stack_opens_one() {
+        struct Datagrams;
+        impl SessionLinks for Datagrams {
+            type Pump = OwnedHeapLink;
+            type Dial = Dialled<OwnedHeapLink>;
+            type Group = crate::group_transport::NoGroup;
+            type Listener = crate::session_drive::NoListener<OwnedHeapLink>;
+            const STREAMS: bool = false;
+            type Waits = Room<true>;
+            fn waits(&self) -> Room<true> {
+                Room
+            }
+            fn open_acceptor(
+                &self,
+                _port: u16,
+            ) -> Result<OpenedLink<OwnedHeapLink>, LinkOpenError> {
+                Err(LinkOpenError::Unsupported)
+            }
+            fn open_initiator(
+                &self,
+                _to: Locator,
+            ) -> Result<OpenedLink<OwnedHeapLink>, LinkOpenError> {
+                Err(LinkOpenError::Unsupported)
+            }
+            const LINK_CELL_BYTES: usize = 64;
+        }
+        assert_eq!(
+            [
+                <EitherLinks<Datagrams, Datagrams> as SessionLinks>::STREAMS,
+                <EitherLinks<Datagrams, First> as SessionLinks>::STREAMS,
+                <EitherLinks<First, Datagrams> as SessionLinks>::STREAMS,
+            ],
+            [false, true, true]
         );
     }
 

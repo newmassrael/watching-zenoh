@@ -38,9 +38,12 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 use wz_integration_tests::common::{
-    assert_demo_binary_newer_than_sources, graceful_terminate, read_captured, wz_ap_demo_binary,
-    ChildGuard, NetnsPair,
+    assert_demo_binary_newer_than_sources, graceful_terminate, read_captured,
+    wz_ap_demo_binary_with, ChildGuard, NetnsPair,
 };
+
+/// The `wz-ap-demo` features this file's node needs, the form of its test fixture it asks for.
+const DEMO_FEATURES: &[&str] = &["router-multicast-faces", "locator-iface"];
 
 /// An organization-local group no other lane, test or zenoh default binds.
 const GROUP: Ipv4Addr = Ipv4Addr::new(239, 255, 73, 61);
@@ -142,9 +145,19 @@ impl Witness {
 // session over a real device, which no foreign program can be asked to perform, so it carries
 // no cross-implementation marker (a wz-only file may not claim one, Layer A4-3).
 #[test]
-#[ignore = "needs a network namespace and wz-ap-demo with transport-multicast + locator-iface; Layer M runs via --ignored after probing for one"]
+#[ignore = "builds a network namespace in a stack of its own, and wz-ap-demo with transport-multicast + locator-iface; Layer M runs via --ignored"]
 fn in_a_netns_a_group_session_rejoins_a_reattached_interface_and_admits_a_new_member() {
-    let demo = wz_ap_demo_binary();
+    if wz_codegen_build::enter_network(
+        "multicast-loopback",
+        &wz_codegen_build::libtest_name!(
+            in_a_netns_a_group_session_rejoins_a_reattached_interface_and_admits_a_new_member
+        ),
+        &[],
+    ) == wz_codegen_build::NetworkRun::RanInChild
+    {
+        return;
+    }
+    let demo = wz_ap_demo_binary_with(DEMO_FEATURES);
     assert_demo_binary_newer_than_sources(&demo);
     let ns = NetnsPair::up("grprejoin", HOST_CIDR, PEER_CIDR);
     let dir = tempfile::tempdir().expect("a directory for the documents");
@@ -226,9 +239,19 @@ fn in_a_netns_a_group_session_rejoins_a_reattached_interface_and_admits_a_new_me
 /// above met it only when the member started after the re-join was the later of the two.
 // The subject and both members are wz, as in the leg above.
 #[test]
-#[ignore = "needs a network namespace and wz-ap-demo with transport-multicast + locator-iface; Layer M runs via --ignored after probing for one"]
+#[ignore = "builds a network namespace in a stack of its own, and wz-ap-demo with transport-multicast + locator-iface; Layer M runs via --ignored"]
 fn in_a_netns_two_group_members_on_one_address_are_both_admitted() {
-    let demo = wz_ap_demo_binary();
+    if wz_codegen_build::enter_network(
+        "multicast-loopback",
+        &wz_codegen_build::libtest_name!(
+            in_a_netns_two_group_members_on_one_address_are_both_admitted
+        ),
+        &[],
+    ) == wz_codegen_build::NetworkRun::RanInChild
+    {
+        return;
+    }
+    let demo = wz_ap_demo_binary_with(DEMO_FEATURES);
     assert_demo_binary_newer_than_sources(&demo);
     let ns = NetnsPair::up("grptwo", HOST_CIDR, PEER_CIDR);
     let dir = tempfile::tempdir().expect("a directory for the documents");

@@ -56,7 +56,9 @@ fn reconnect_replay_re_decorates_the_cached_declare() {
     // emit (`session/mod.rs` `declare_subscriber_recorded`). The emit is a no-op here: the test
     // wants the entry in the cache and no frame on the wire before the replay.
     actions
-        .declare_subscriber_recorded(10, 0, Some("zenoh/sub"), || Ok::<(), ()>(()))
+        .declare_subscriber_recorded(10, 0, Some("zenoh/sub"), || {
+            Ok::<(), wz_session_core::send_wire_error::SendWireError>(())
+        })
         .expect("recording the declaration succeeds");
 
     // Replay the cache as the reconnect supervisor does after a re-handshake.

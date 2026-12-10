@@ -3,8 +3,8 @@
 
 //! zenoh-ext's group membership (atom 5.25) as its hosts share it: the priority and locality a
 //! group's events are published with (`group-events`), and, with `group-membership`, the union a
-//! C session reads one group as ([`GroupAggregate`]) and the group a host joins over the engine's
-//! port ([`HostedGroup`]). The keys, the ids, the table of leases and what an event does to it are
+//! C session reads one group as (`GroupAggregate`) and the group a host joins over the engine's
+//! port (`HostedGroup`). The keys, the ids, the table of leases and what an event does to it are
 //! the session core's (`wz_session_core::group_view`), and the wire is its `group_membership`.
 
 use wz_session_core::locality::Locality;

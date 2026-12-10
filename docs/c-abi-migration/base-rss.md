@@ -3,7 +3,7 @@
 Status: design of the RSS lane (branch `base-rss`). Nothing here was built, run or measured by this
 lane: every figure is read from the document it cites or derived from those readings, and says so.
 A cell with no reading says **measure** and section 7 names the command that fills it. The earlier
-design of this area is `docs/win-budget/rss.md` (cells R0 to R5, levers A1 to A3, rows R1 to R8);
+design of this area is `docs/size/win-budget/rss.md` (cells R0 to R5, levers A1 to A3, rows R1 to R8);
 this note pairs its readings with zenoh-pico's part by part, judges each difference as form or work
 under the owner's ruling of 2026-11-27, and orders what is left by bytes.
 
@@ -131,7 +131,7 @@ ledger's `--explain` of `pico-client-coop-nostd`; the capability cost gate's `pi
 |---|---|---|---:|---|---|
 | L1 the run's code in one place | text | form | from 1,528 to at most 2 x (ceil(E / 64 KiB) + 1) x 64 KiB, E the bytes a run executes | size: the same bytes, moved by alignment alone; receive: the same instructions; RSS: R0's library part and R3's present pages, none past the run's section | landed: the tools, their two checks of a stale list and the list made from a traced run (section 8) |
 | L2 executed text cut | text | work and form | 4 KiB in each of the two processes for each page of executed code taken out; before L1, for each page of any code | the size lane's (`size.md`) | the size lane |
-| L3 rows written when first taken | anonymous | form | the rest of +160 after A1's about -40, row by row | text of the first-use writes; no test per message on the receive | carried by the preset's `on-use` storage (`heap-native.md` N5; section 8) |
+| L3 rows written when first taken | anonymous | form | the rest of +160 after A1's about -40, row by row | text of the first-use writes; no test per message on the receive | carried by the preset's `on-use` storage (`docs/size/steps/heap-native.md` N5; section 8) |
 | L4 the open's frames | main stack | form | up to -28 | text per frame, A2's rule (`rss.md` 5.1) | carried by `sz-open.md` O3 and the on-use open (section 8) |
 | L5 `rss.md` R2 and R3 | `.rodata`, RELRO | form | up to -16 | `rss.md` 5.3.2's rule: no row that grows the size ledger's text | designed there |
 | L6 zenoh-pico's cookie in its preset | text | work | less than one page of the library's text in each process (both map it), up to -8: `compute_hmac_sha256_full` 1,108 B, the rolled compression (about 0.5 to 1 KB) and its 256 B of round constants out, the held state's code in | `pico-peer-coop` and `pico-peer` read the net; `pico-client-coop-nostd` has no acceptor; the receive is untouched | landed as the capability `accept-cookie`; its facts pinned (section 8) |
@@ -282,16 +282,16 @@ reading its own rule names.
 - **L2** stays the size lane's (`size.md`). After L1 its resident gain is the executed code it takes:
   4 KiB a process for each page of the laid-out run it removes.
 - **L3** is carried, for the zenoh-pico preset, by the heap lanes' tables taken on use: the owner's
-  ruling of 2026-11-27 gives that preset the `on-use` storage, which `heap-native.md` N5 writes into
+  ruling of 2026-11-27 gives that preset the `on-use` storage, which `docs/size/steps/heap-native.md` N5 writes into
   its defconfig after R2 to R4. Its section 5 estimates, a pubsub pair: the session arena 160 to 0,
   the brk heap +12 to +24 (the state, the rows used, two batch buffers a link, the keys), and the read
   thread's own malloc arena +8 to +16 where it allocates (a peer's key, a first fragment's buffer).
   The last undoes section 3's `-12` (W allocated nothing after the open, so glibc gave its read thread
   no arena) and is what M1 reads first on the on-use run; the net is about -120 to -140 a cell. Inside
   D12 (the release profiles' `at-open`), L3 is the heap lanes' own (`heap.md` H1 to H7, to about
-  17 KiB of arena) and `heap-native.md` 6.2 weighed a table allocated at the open as no lever.
+  17 KiB of arena) and `docs/size/steps/heap-native.md` 6.2 weighed a table allocated at the open as no lever.
 - **L4** is carried by the open's own lanes: `sz-open.md` O3 (`Core` built where the engine lies,
-  each lent group written there once, held until the case reads it) and, on use, `heap-native.md` 3.1
+  each lent group written there once, held until the case reads it) and, on use, `docs/size/steps/heap-native.md` 3.1
   (`lend_session`'s frame and part of `assemble`'s gone): about 56 to 64 KiB of main stack a pair
   against R0's 76, -12 to -20.
 - **L5** keeps `rss.md` 5.3.2's rule: R2.2, R2.3 and the scout table landed; R2.1, R3.2, R3.3 and the

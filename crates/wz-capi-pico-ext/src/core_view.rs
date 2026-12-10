@@ -610,6 +610,8 @@ pub mod get_end {
         pub destination: *const super::zid::z_id_t,
         pub fallback: u8,
         pub reserved: [u8; 7],
+        pub report: *mut core::ffi::c_void,
+        pub reserved_report: [u8; 8 - core::mem::size_of::<usize>()],
     }
 
     core_imports! {

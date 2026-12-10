@@ -150,11 +150,9 @@ struct Row<K, V> {
     met: u64,
 }
 
-/// A row [`Sources::entry_met`] answers: its slot, its tag, whether it was made for the call, and
-/// its state.
+/// A row [`Sources::entry_met`] answers: its tag, whether it was made for the call, and its state.
 #[cfg(feature = "advanced-recovery")]
 pub(super) struct Met<'a, V> {
-    pub(super) slot: usize,
     pub(super) tag: SourceTag,
     pub(super) made: bool,
     pub(super) value: &'a mut V,
@@ -197,9 +195,9 @@ impl<K: PartialEq + Clone, V> Sources<K, V> {
             .position(|row| row.as_ref().is_some_and(|row| row.key == *key))
     }
 
-    /// The slot of `key`'s row, out of line: the callers off a sample's path (a heartbeat, a late
-    /// publisher, a token's word, a get's end) share this one body of the lookup, which a sample's
-    /// own path ([`Self::entry`]) keeps in line.
+    /// The slot of `key`'s row, out of line: the callers that only look (a heartbeat, a late
+    /// publisher, a token's word, a get's end) share this one body of the lookup, as every meeting
+    /// of a source shares [`Self::meet`].
     #[cfg(feature = "advanced-recovery")]
     #[inline(never)]
     fn find(&self, key: &K) -> Option<usize> {
@@ -233,24 +231,48 @@ impl<K: PartialEq + Clone, V> Sources<K, V> {
         make: impl FnOnce() -> V,
         mut may_go: impl FnMut(usize, &V) -> bool,
     ) -> Option<(usize, &mut V)> {
-        self.met = self.met.wrapping_add(1);
-        let met = self.met;
-        let slot = match self.slot_of(key) {
-            Some(slot) => slot,
-            None => {
-                let slot = self.vacant_slot(&mut may_go)?;
-                *self.rows.get_mut(slot)? = Some(Row {
-                    key: key.clone(),
-                    value: make(),
-                    met,
-                });
-                self.used = self.used.max(slot + 1);
-                slot
-            }
-        };
+        let (slot, fresh) = self.meet(key, &mut may_go)?;
+        if fresh {
+            self.put(slot, key, make());
+        }
         let row = self.rows.get_mut(slot)?.as_mut()?;
-        row.met = met;
         Some((slot, &mut row.value))
+    }
+
+    /// The slot of `key`'s row, met now, and whether its row is yet to be made: for a key of none,
+    /// a free row or else the one met longest ago of those `may_go(slot, state)` lets go. `None`
+    /// when every row is taken and none may go.
+    // Out of line: a sample's, a beacon's and a token's meeting of their source find its row
+    // through this one body; only the value a new source's row holds is made by the caller.
+    #[inline(never)]
+    fn meet(
+        &mut self,
+        key: &K,
+        may_go: &mut dyn FnMut(usize, &V) -> bool,
+    ) -> Option<(usize, bool)> {
+        self.met = self.met.wrapping_add(1);
+        if let Some(slot) = self.slot_of(key) {
+            self.rows.get_mut(slot)?.as_mut()?.met = self.met;
+            return Some((slot, false));
+        }
+        let slot = self.vacant_slot(may_go)?;
+        self.used = self.used.max(slot.saturating_add(1));
+        Some((slot, true))
+    }
+
+    /// Make the row of `key` in `slot` of `value`, met now: the row let go there, if any, goes.
+    // Out of line: every new source's row is written, and the one it takes over dropped, through
+    // this one body.
+    #[inline(never)]
+    fn put(&mut self, slot: usize, key: &K, value: V) {
+        let met = self.met;
+        if let Some(row) = self.rows.get_mut(slot) {
+            *row = Some(Row {
+                key: key.clone(),
+                value,
+                met,
+            });
+        }
     }
 
     /// The slot a source met for the first time takes: a row let go, a row never held, or else the
@@ -285,12 +307,7 @@ impl<K: PartialEq + Clone, V> Sources<K, V> {
         )?;
         let tag = SourceTag::at(&self.generations, slot);
         let value = &mut self.rows.get_mut(slot)?.as_mut()?.value;
-        Some(Met {
-            slot,
-            tag,
-            made,
-            value,
-        })
+        Some(Met { tag, made, value })
     }
 
     /// The tag of the row in `slot`, which a get asked for the source it holds carries.

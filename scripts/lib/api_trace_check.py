@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
-"""R4980 (no register item) -- a run of wz's C library read against the promise of its API:
+"""R<landing> (no register item) -- a run of wz's C library read against the promise of its API:
 trace validation of an api-trace run against docs/formal/WzApi.tla (Cirstea, Kuppe, Loillier and
 Merz, SEFM 2024).
 
@@ -733,4 +733,7 @@ def main():
 
 
 if __name__ == "__main__":
+    import tool_memory
+
+    tool_memory.hold(__file__)
     sys.exit(main())

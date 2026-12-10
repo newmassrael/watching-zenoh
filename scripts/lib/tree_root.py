@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
-"""R5004 (no register item) -- a build root outside the checkout is named by the tree it builds.
+"""R<landing> (no register item) -- a build root outside the checkout is named by the tree it builds.
 
 A lane that builds the checkout into a directory outside it (a root in the machine's cache) names
 that directory by the identity of the tree it builds, never by the checkout's path. One path holds
@@ -440,4 +440,7 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    import tool_memory
+
+    tool_memory.hold(__file__)
     sys.exit(main())

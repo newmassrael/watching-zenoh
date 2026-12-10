@@ -12,10 +12,28 @@
 //! The counts state every entity, so the arms hold in a build whose limits bound none of them.
 //! The configs state the held values through the limits key, so the file needs `config-limits`;
 //! `object_pool_unread_limits` holds the open of a build without it.
+//!
+//! The sessions are of a simulated world (`world`) over streams of the program's transport
+//! (`streams`), made for the arms that open one and let go of before the pools are given up: the
+//! pools are the subject, and no socket of the host is opened.
 
-#![cfg(all(feature = "object-pool", feature = "peer", feature = "config-limits"))]
+#![cfg(all(
+    feature = "object-pool",
+    feature = "peer",
+    feature = "config-limits",
+    feature = "app-transport",
+    feature = "time-base",
+    feature = "session-step",
+    feature = "config-drive"
+))]
+
+#[path = "support/program_streams.rs"]
+mod streams;
+#[path = "support/program_world.rs"]
+mod world;
 
 use std::ffi::{CStr, CString};
+use std::sync::Arc;
 
 use wz_capi_pico::config_limits::ZEXT_CONFIG_LIMITS_KEY;
 use wz_capi_pico::object_pool::{
@@ -32,14 +50,15 @@ use wz_capi_pico::result::{
 };
 use wz_capi_pico::{
     z_bytes_copy_from_buf, z_bytes_copy_from_str, z_bytes_drop, z_bytes_move, z_config_default,
-    z_config_loan_mut, z_config_move, z_declare_publisher, z_internal_bytes_check,
-    z_internal_publisher_check, z_internal_session_check, z_open, z_owned_bytes_t,
-    z_owned_config_t, z_owned_publisher_t, z_owned_session_t, z_publisher_drop, z_publisher_move,
-    z_session_drop, z_session_loan, z_session_move, z_view_keyexpr_from_str, z_view_keyexpr_loan,
+    z_config_loan_mut, z_declare_publisher, z_internal_bytes_check, z_internal_publisher_check,
+    z_owned_bytes_t, z_owned_config_t, z_owned_publisher_t, z_owned_session_t, z_publisher_drop,
+    z_publisher_move, z_session_loan, z_view_keyexpr_from_str, z_view_keyexpr_loan,
     z_view_keyexpr_t, zp_config_insert, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_ERR_NULL,
     Z_OK,
 };
-use wz_host_test_support::free_port;
+
+use streams::Streams;
+use world::World;
 
 /// Every pool as `zext_object_pool_get_class` reports it.
 fn classes() -> Vec<zext_object_pool_class_t> {
@@ -65,6 +84,23 @@ fn refused() -> usize {
     classes().iter().map(|class| class.refused).sum()
 }
 
+/// The bytes a region holds after `pools` bytes of pools: the block of the process's instruments
+/// (`event-ring`, `clock-source`), as many slots as the process's runtime limits lend them, placed
+/// at the next multiple of its alignment; none in a build that has neither.
+fn instruments_after(pools: usize) -> usize {
+    #[cfg(any(feature = "event-ring", feature = "clock-source"))]
+    {
+        use wz_node_time::instruments::{block_layout, slots_held};
+        let block = block_layout(slots_held()).expect("a block an address space holds");
+        pools.next_multiple_of(block.align()) + block.size() - pools
+    }
+    #[cfg(not(any(feature = "event-ring", feature = "clock-source")))]
+    {
+        let _ = pools;
+        0
+    }
+}
+
 /// The pool of one kind as `zext_object_pool_get_kind` reports it.
 fn kind(number: usize) -> zext_object_pool_kind_t {
     let mut out = zext_object_pool_kind_t::default();
@@ -80,14 +116,20 @@ unsafe fn payload(text: &CStr) -> (z_owned_bytes_t, i8) {
     (bytes, code)
 }
 
-/// A config that listens on a port of the loopback, or dials one, as `key` says, stating the
-/// values the program holds apart from any session as `held` reserved them.
-unsafe fn config(key: u8, held: &zext_object_pool_counts_t) -> z_owned_config_t {
-    let endpoint = CString::new(format!("tcp/127.0.0.1:{}", free_port())).expect("a locator");
+/// A config that listens on `locator`, or dials it, as `key` says, over a transport of
+/// `streams`, stating the values the program holds apart from any session as `held` reserved
+/// them.
+unsafe fn config(
+    streams: &Arc<Streams>,
+    key: u8,
+    locator: &CStr,
+    held: &zext_object_pool_counts_t,
+) -> z_owned_config_t {
     let mut cfg: z_owned_config_t = std::mem::zeroed();
     assert_eq!(z_config_default(&mut cfg), Z_OK);
+    streams.carry(&mut cfg);
     assert_eq!(
-        zp_config_insert(z_config_loan_mut(&mut cfg), key, endpoint.as_ptr()),
+        zp_config_insert(z_config_loan_mut(&mut cfg), key, locator.as_ptr()),
         Z_OK
     );
     let stated = CString::new(format!(
@@ -290,8 +332,9 @@ fn reserved_pools_give_each_object_a_slot_refuse_the_one_more_and_are_given_up_w
         let reported = configs_reported + 4;
         assert_eq!(slots(), reported);
         let laid: usize = classes().iter().map(|class| class.bytes).sum();
+        let pools = laid + (1 - configs_reported) * config_slot;
         assert_eq!(
-            laid + (1 - configs_reported) * config_slot,
+            pools + instruments_after(pools),
             bytes,
             "the reservation is the bytes the door answered"
         );
@@ -351,23 +394,21 @@ fn reserved_pools_give_each_object_a_slot_refuse_the_one_more_and_are_given_up_w
 
         // ARM 6b: an open whose config states one more small payload block than the program's
         // pools hold is refused before it dials, as out of memory, and the refusal is counted in
-        // the class of that pool; it consumes its config and takes nothing.
+        // the class of that pool; it consumes its config and takes nothing. The world and its
+        // streams take no place of the pools.
+        let world = World::new();
+        let streams = Streams::new();
+        assert_eq!(in_use(), 4, "CONTROL: the world takes no place");
         if wz_session_core::caps::HELD_SMALL_PAYLOAD_BLOCKS > counts.small_payload_blocks {
             let past = zext_object_pool_counts_t {
                 small_payload_blocks: counts.small_payload_blocks + 1,
                 ..counts
             };
-            let mut past_cfg = config(Z_CONFIG_LISTEN_KEY, &past);
-            let mut past_session: z_owned_session_t = std::mem::zeroed();
+            let mut past_cfg = config(&streams, Z_CONFIG_LISTEN_KEY, Streams::LOCATOR, &past);
             assert_eq!(
-                z_open(
-                    &mut past_session,
-                    z_config_move(&mut past_cfg),
-                    std::ptr::null()
-                ),
-                Z_ERR_SYSTEM_OUT_OF_MEMORY
+                world.open(&mut past_cfg).err(),
+                Some(Z_ERR_SYSTEM_OUT_OF_MEMORY)
             );
-            assert!(!z_internal_session_check(&past_session));
             assert_eq!((in_use(), refused()), (4, 3), "counted, and nothing taken");
         }
 
@@ -377,24 +418,16 @@ fn reserved_pools_give_each_object_a_slot_refuse_the_one_more_and_are_given_up_w
         // second is refused for the session and not for a held value. Open, the pools hold the four
         // payloads' blocks: the config's slot went back as the open read it.
         let open_in_use = 4;
-        let mut cfg = config(Z_CONFIG_LISTEN_KEY, &counts);
-        let mut session: z_owned_session_t = std::mem::zeroed();
-        assert_eq!(
-            z_open(&mut session, z_config_move(&mut cfg), std::ptr::null()),
-            Z_OK
-        );
+        let mut cfg = config(&streams, Z_CONFIG_LISTEN_KEY, Streams::LOCATOR, &counts);
+        let session = world
+            .open(&mut cfg)
+            .expect("the one session the counts state");
         assert_eq!(in_use(), open_in_use);
-        let mut refused_cfg = config(Z_CONFIG_CONNECT_KEY, &counts);
-        let mut second_session: z_owned_session_t = std::mem::zeroed();
+        let mut refused_cfg = config(&streams, Z_CONFIG_CONNECT_KEY, Streams::LOCATOR, &counts);
         assert_eq!(
-            z_open(
-                &mut second_session,
-                z_config_move(&mut refused_cfg),
-                std::ptr::null()
-            ),
-            Z_ERR_SYSTEM_OUT_OF_MEMORY
+            world.open(&mut refused_cfg).err(),
+            Some(Z_ERR_SYSTEM_OUT_OF_MEMORY)
         );
-        assert!(!z_internal_session_check(&second_session));
         assert_eq!(in_use(), open_in_use);
 
         // ARM 8: a publisher takes no place of the pools in either engine: its handle is its
@@ -422,7 +455,7 @@ fn reserved_pools_give_each_object_a_slot_refuse_the_one_more_and_are_given_up_w
         for key in [&mut key, &mut second_key] {
             assert_eq!(
                 wz_capi_pico::z_undeclare_keyexpr(
-                    z_session_loan(&session),
+                    z_session_loan(&*session),
                     wz_capi_pico::z_keyexpr_move(key)
                 ),
                 Z_OK
@@ -448,7 +481,9 @@ fn reserved_pools_give_each_object_a_slot_refuse_the_one_more_and_are_given_up_w
             "kept while a session is open"
         );
         assert_eq!(slots(), reported);
-        z_session_drop(z_session_move(&mut session));
+        world.close(session);
+        drop(streams);
+        drop(world);
         assert_eq!(in_use(), 0);
         assert_eq!(zext_object_pool_release(), Z_OK);
         assert_eq!(slots(), 0);
@@ -473,22 +508,23 @@ fn reserved_pools_give_each_object_a_slot_refuse_the_one_more_and_are_given_up_w
         assert_eq!(slots(), 0);
 
         // ARM 10: given up, the pools let go of the one session they were reserved for: two
-        // sessions open at once over the build's pools, each listening on a port of its own.
-        let mut open: Vec<z_owned_session_t> = (0..2)
-            .map(|_| {
-                let mut cfg = config(Z_CONFIG_LISTEN_KEY, &counts);
-                let mut session: z_owned_session_t = std::mem::zeroed();
-                assert_eq!(
-                    z_open(&mut session, z_config_move(&mut cfg), std::ptr::null()),
-                    Z_OK,
-                    "the count of sessions went with the pools"
-                );
-                session
+        // sessions open at once over the build's pools, each listening on a locator of its own.
+        let world = World::new();
+        let streams = Streams::new();
+        let open: Vec<_> = [7447, 7448]
+            .map(|port| {
+                let mut cfg = config(&streams, Z_CONFIG_LISTEN_KEY, &Streams::at(port), &counts);
+                world
+                    .open(&mut cfg)
+                    .expect("the count of sessions went with the pools")
             })
+            .into_iter()
             .collect();
-        for session in &mut open {
-            z_session_drop(z_session_move(session));
+        for session in open {
+            world.close(session);
         }
+        drop(streams);
+        drop(world);
         assert_eq!(in_use(), 0);
         assert_eq!(zext_object_pool_release(), Z_OK);
         assert_eq!(slots(), 0);

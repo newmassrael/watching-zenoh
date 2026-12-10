@@ -21,6 +21,7 @@ pub const PLATFORM_FEATURES: &[(&str, &str)] = &[("os-zephyr", "zephyr")];
 /// Each capability and the ABIs that export it: its cargo feature in those crates has its id.
 pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("link-udp", &["core", "pico", "c"]),
+    ("link-tcp", &["core", "pico"]),
     ("timestamping", &["core", "c"]),
     ("scout", &["core", "pico", "c"]),
     ("peer", &["core", "pico", "c"]),
@@ -74,6 +75,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("link-peer", &["core", "pico"]),
     ("get-to-peer", &["core", "pico"]),
     ("get-options", &["core", "pico"]),
+    ("link-report", &["core", "pico"]),
     ("callbacks-refused", &["core", "pico"]),
     ("locality-check", &["core", "pico"]),
     ("encoding-parts", &["core", "pico"]),
@@ -99,6 +101,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("identity-make", &["core", "c"]),
     ("lifecycle-doors", &["core", "c"]),
     ("layout-doors", &["core", "c"]),
+    ("config-surface", &["core", "c"]),
     ("segment-sender", &["core", "pico", "c"]),
     ("transfer-receiver", &["core", "pico"]),
     ("transfer-sender", &["core", "pico"]),
@@ -112,6 +115,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("object-pool", &["core", "pico"]),
     ("object-pool-region", &["core", "pico"]),
     ("placed-channels", &["core", "pico"]),
+    ("scout-storage", &["core", "pico"]),
     ("shared-key-ids", &["core", "pico", "c"]),
     ("link-settings", &["core", "pico"]),
     ("rx-callback-offload", &["core", "c"]),
@@ -346,7 +350,7 @@ pub const LIMITS: &[(&str, &str, u64)] = &[
         "WZ_LIMIT_ADVANCED_SUBSCRIBER_PENDING_BYTES",
         1712,
     ),
-    ("MAX_LOCATOR_LEN", "WZ_LIMIT_MAX_LOCATOR_LEN", 64),
+    ("MAX_LOCATOR_LEN", "WZ_LIMIT_MAX_LOCATOR_LEN", 270),
     (
         "MAX_GROUP_ENDPOINT_LEN",
         "WZ_LIMIT_MAX_GROUP_ENDPOINT_LEN",
@@ -370,6 +374,12 @@ pub const LIMITS: &[(&str, &str, u64)] = &[
         "WZ_LIMIT_LINK_INTERFACE_NAME_BYTES",
         40,
     ),
+    (
+        "LINK_COMMON_NAME_BYTES",
+        "WZ_LIMIT_LINK_COMMON_NAME_BYTES",
+        256,
+    ),
+    ("MAX_FACE_LINKS", "WZ_LIMIT_MAX_FACE_LINKS", 8),
     ("MAX_PEER_NODES", "WZ_LIMIT_MAX_PEER_NODES", 0),
     ("MAX_FACES", "WZ_LIMIT_MAX_FACES", 1000),
     ("MAX_ACCEPT_PENDING", "WZ_LIMIT_MAX_ACCEPT_PENDING", 100),
@@ -576,6 +586,10 @@ pub const ZENOH_LIMITS: &[(&str, u64)] = &[
     ("WZ_LIMIT_HOST_THREADS", 1024),
     ("WZ_LIMIT_PICO_UNICAST_BATCH_BYTES", 65535),
 ];
+
+/// Each limit whose default is its own in a build for a platform with no operating system,
+/// as the session core compiles it on such a target: its environment name and that value.
+pub const NO_OS_LIMITS: &[(&str, u64)] = &[("WZ_LIMIT_MAX_LOCATOR_LEN", 64)];
 
 /// Each policy, the environment name a build states it by, the values it may take (`off`
 /// and `on` for a bool), and upstream's value, which a build that states none runs.

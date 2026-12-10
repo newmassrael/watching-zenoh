@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
-"""R4978 (no register item) -- a commit that removes a python module leaves no caller of it.
+"""R<landing> (no register item) -- a commit that removes a python module leaves no caller of it.
 
 The citation is `no register item`: the owner asked for this check directly (2026-12-08), and no
 item of the register names it.
@@ -511,4 +511,8 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import tool_memory
+
+    tool_memory.hold(__file__)
     sys.exit(main(sys.argv[1:]))

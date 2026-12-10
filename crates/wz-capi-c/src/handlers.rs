@@ -35,7 +35,9 @@
 
 use std::collections::VecDeque;
 use std::ffi::c_void;
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::Arc;
+
+use wz_host_sync::{Condvar, Mutex};
 
 #[cfg(feature = "queryable")]
 use crate::abi::{
@@ -114,7 +116,7 @@ impl Channel {
     /// their keepalives — a session-wide failure caused by one slow consumer.
     /// Growing costs memory in exactly that case and nothing otherwise.
     fn push(&self, value: Handle, free: unsafe fn(Handle)) {
-        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut inner = self.inner.lock();
         if inner.disconnected {
             // Nobody will ever read it; free it here rather than leak.
             // SAFETY: `value` is a live handle this crate just escaped.
@@ -136,7 +138,7 @@ impl Channel {
     /// Take the next value, blocking until one arrives or the channel
     /// disconnects.
     fn recv(&self) -> Option<Handle> {
-        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut inner = self.inner.lock();
         loop {
             if let Some(value) = inner.queue.pop_front() {
                 return Some(value.0);
@@ -144,14 +146,14 @@ impl Channel {
             if inner.disconnected {
                 return None;
             }
-            inner = self.arrived.wait(inner).unwrap_or_else(|e| e.into_inner());
+            inner = self.arrived.wait(inner);
         }
     }
 
     /// Take the next value without blocking. `Err(true)` means disconnected,
     /// `Err(false)` means empty-but-alive — upstream's two distinct statuses.
     fn try_recv(&self) -> Result<Handle, bool> {
-        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut inner = self.inner.lock();
         match inner.queue.pop_front() {
             Some(value) => Ok(value.0),
             None => Err(inner.disconnected),
@@ -160,14 +162,14 @@ impl Channel {
 
     /// Mark the producer gone and wake every blocked reader.
     fn disconnect(&self) {
-        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut inner = self.inner.lock();
         inner.disconnected = true;
         self.arrived.notify_all();
     }
 
     /// Free everything still queued — the handler's drop.
     fn drain(&self, free: unsafe fn(Handle)) {
-        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut inner = self.inner.lock();
         while let Some(value) = inner.queue.pop_front() {
             // SAFETY: a live handle this channel owns.
             unsafe { free(value.0) };

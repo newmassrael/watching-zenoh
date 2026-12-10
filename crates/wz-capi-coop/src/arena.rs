@@ -59,11 +59,11 @@
 //!   binds no port and holds none. Where the tables take their memory on use none of them is laid
 //!   out: the ports take rows and buffers of the heap counted to the same (`HeapPorts`);
 //! - the buffers the links of the session stage the chains of their fragmented messages in, one
-//!   pool for the session of its `REASSEMBLY_CHAINS` (under the build's), whatever its faces:
-//!   chains are as many as the messages rejoined at once, which the face bound does not set. By
-//!   default one for each reliability a peer has a chain open in and one for the rejoined
-//!   message the read hands out where its chain lay (`SESSION_CHAIN_BUFFERS` of
-//!   `wz_runtime_coop::reassembly_rx`). Each face's Router claims from the pool and holds at most
+//!   pool for the session of its `REASSEMBLY_CHAINS` (under the build's), and no more than its
+//!   links and groups claim at once, as each claimant declares (`chains_claimed`): a link's own
+//!   buffers one for each reliability, a Router its slots and the rejoined message the read hands
+//!   out where its chain lay (`SESSION_CHAIN_BUFFERS` of `wz_runtime_coop::reassembly_rx`, the
+//!   default). Each face's Router claims from the pool and holds at most
 //!   `face_chains` open at once, so one face never takes the whole of it. A reliable first
 //!   fragment that finds none free is left unread where its link keeps it until a buffer is
 //!   given back (`wz_session_core::drive`, `DatagramPath::FragmentHeld`); a best-effort one is
@@ -174,6 +174,7 @@ use wz_session_core::caps;
 use wz_session_core::handshake_bound::HANDSHAKE_MESSAGE_MAX_BYTES;
 use wz_session_core::limit_binding::{Quota, UnlentRows};
 use wz_session_core::limits::SessionLimits;
+use wz_session_core::link::UDP_LINK_MTU;
 #[cfg(not(wz_on_use))]
 use wz_session_core::locator_directory::LocatorText;
 use wz_session_core::peer_tables::{PeerPoolRows, PeerRows, KEEPS_INTEREST_ROWS, SHARES_ROWS};
@@ -292,8 +293,8 @@ pub enum ArenaPart {
     PeerDeclarationPools,
     PeerInterestPool,
     PeerRowDirectory,
-    CacheRingRecord,
-    CacheRing,
+    CacheTableRecord,
+    CacheChunks,
     GossipNodes,
     GossipFaces,
     GossipOwed,
@@ -359,8 +360,14 @@ impl ArenaPart {
             Self::PeerDeclarationPools => ("peer declaration pools", DECL_LIMITS.session.name()),
             Self::PeerInterestPool => ("peer interest pool", INTEREST_LIMITS.session.name()),
             Self::PeerRowDirectory => ("peer row directory", ""),
-            Self::CacheRingRecord => ("cache ring record", "ADVANCED_CACHE_BYTES"),
-            Self::CacheRing => ("cache ring", "ADVANCED_CACHE_BYTES"),
+            Self::CacheTableRecord => (
+                "cache table record",
+                "ADVANCED_CACHE_BYTES, MAX_ADVANCED_SUBSCRIBERS",
+            ),
+            Self::CacheChunks => (
+                "cache chunks",
+                "ADVANCED_CACHE_BYTES, MAX_ADVANCED_SUBSCRIBERS",
+            ),
             Self::GossipNodes => ("gossip nodes", "MAX_GOSSIP_NODES + 1"),
             Self::GossipFaces => ("gossip faces", "MAX_FACES + 1"),
             Self::GossipOwed => ("gossip owed", "MAX_GOSSIP_NODES + 1, MAX_GOSSIP_LOCATORS"),
@@ -549,7 +556,7 @@ pub const ARENA_ROWS: usize = ENDPOINT_ROWS
     + ENTITY_PLACE_ROWS
     + ABI_VALUE_ROWS
     + LOOKUP_ROWS
-    + CACHE_RING_ROWS
+    + CACHE_TABLE_ROWS
     + GOSSIP_ROWS
     + RUNTIME_ROWS
     + ADMISSION_ROWS;
@@ -562,10 +569,10 @@ const ABI_VALUE_ROWS: usize = 2 * !cfg!(wz_on_use) as usize;
 /// ([`HeldPlaces::with_lookup`]): none where the tables take their memory on use, whose sockets
 /// take a place of their own at the open.
 const LOOKUP_ROWS: usize = 2 * cfg!(all(feature = "lookup-walk", not(wz_on_use))) as usize;
-/// The record and the span of the ring the advanced publishers' caches keep their samples in
-/// (`advanced-cache`): none where the tables take their memory on use, whose ring takes its own
-/// bytes at the caches' first use.
-const CACHE_RING_ROWS: usize = 2 * cfg!(all(feature = "advanced-cache", not(wz_on_use))) as usize;
+/// The record and the span of the chunks the advanced publishers' caches keep their samples in
+/// (`advanced-cache`): none where the tables take their memory on use, whose table takes its own
+/// chunks at the caches' first use.
+const CACHE_TABLE_ROWS: usize = 2 * cfg!(all(feature = "advanced-cache", not(wz_on_use))) as usize;
 /// The rows of a session's gossip where it is held in rows (`wz_gossip_rows`): its nodes, its
 /// faces and the span it owes in. None where the tables take their memory on use, whose gossip
 /// takes its rows of the allocator at the open.
@@ -759,6 +766,24 @@ fn admit_shape(laid: &PlanShape, shape: PlanShape) -> Result<(), ArenaRefused> {
             why: UnlentRows::NoCeiling,
         });
     }
+    // A region laid out for a session that looks its node up holds the place of the lookup's
+    // sockets, which one that dials the endpoints its config lists leaves unused.
+    #[cfg(feature = "lookup-walk")]
+    if shape.looks_up && !laid.looks_up {
+        return Err(ArenaRefused::Limit {
+            limit: ArenaLimit::ShapeDiffersFromBuild,
+            why: UnlentRows::NoCeiling,
+        });
+    }
+    // A region laid out for a session that may open a stream holds slots of the whole batch,
+    // which one of datagrams alone fills to UDP's link MTU; the other way, a stream would frame
+    // less than its batch in each.
+    if shape.streams && !laid.streams {
+        return Err(ArenaRefused::Limit {
+            limit: ArenaLimit::ShapeDiffersFromBuild,
+            why: UnlentRows::NoCeiling,
+        });
+    }
     // A region whose links' buffers hold the config's handshake, its credentials' extension
     // with it, holds them for a config whose handshake is shorter; the batch is compared below.
     #[cfg(any(feature = "auth-usrpwd", feature = "auth-pubkey"))]
@@ -773,6 +798,9 @@ fn admit_shape(laid: &PlanShape, shape: PlanShape) -> Result<(), ArenaRefused> {
         accept_pending,
         #[cfg(wz_gossip_rows)]
         gossips: laid.gossips,
+        #[cfg(feature = "lookup-walk")]
+        looks_up: laid.looks_up,
+        streams: laid.streams,
         #[cfg(any(feature = "auth-usrpwd", feature = "auth-pubkey"))]
         handshake: laid.handshake,
         ..shape
@@ -1158,14 +1186,26 @@ impl HeldPlaces {
         self
     }
 
-    /// These places, with a place of `layout` for the sockets the dial walk of a session that
-    /// looks its node up asks by ([`crate::look_up::LookupPort::layout`]), opened in it as each
-    /// look begins and let go of as it ends, so a look takes no memory after the open. A `const
-    /// fn`, as [`Self::with_entity`].
+    /// These places, with a place of `layout` for what the dial walk of a session that looks its
+    /// node up holds ([`crate::look_up::LookupPort::layout`]): the sockets it asks by, opened in it
+    /// as each look begins and let go of as it ends, and the bytes each look reads into, so a look
+    /// takes no memory after the open. A `const fn`, as [`Self::with_entity`].
     #[cfg(feature = "lookup-walk")]
     pub const fn with_lookup(mut self, layout: Layout) -> Self {
         self.lookup = Some(layout);
         self
+    }
+
+    /// The place of the lookup's sockets a session of `shape` holds of these: the one
+    /// [`Self::with_lookup`] names where its dial role's walk looks its node up, and none where it
+    /// dials the endpoints its config lists, whose walk never opens those sockets.
+    #[cfg(feature = "lookup-walk")]
+    pub(crate) const fn lookup_of(&self, shape: &PlanShape) -> Option<Layout> {
+        if shape.looks_up {
+            self.lookup
+        } else {
+            None
+        }
     }
 
     /// These places, with a place of `layout` for each row the session keeps of `kind`; the same
@@ -1486,9 +1526,12 @@ pub struct TransportRows {
     /// link). None where the tables take their memory on use, whose links hold their own.
     #[cfg(not(wz_on_use))]
     rx_buffers: usize,
-    /// The length of a link's receive buffer and of each of its slots: the batch the session
-    /// advertises, or the handshake's room where that is wider ([`link_capacity`]).
+    /// The length of a link's receive buffer: the batch the session advertises, or the
+    /// handshake's room where that is wider ([`link_capacity`]).
     link_bytes: usize,
+    /// The length of each of a link's transmit slots: `link_bytes` where a link may be a stream,
+    /// within UDP's link MTU where all are datagrams ([`slot_capacity`]).
+    slot_bytes: usize,
     /// The length of each buffer a link stages a fragmented message's chain in.
     reassembly_bytes: usize,
     /// How many such buffers, in the one pool the session's faces share (`REASSEMBLY_CHAINS`).
@@ -1572,6 +1615,7 @@ impl TransportRows {
         #[cfg(not(wz_on_use))]
         rx_buffers: 0,
         link_bytes: 0,
+        slot_bytes: 0,
         reassembly_bytes: 0,
         reassembly_chains: 0,
         face_chains: 0,
@@ -1648,7 +1692,7 @@ impl TransportRows {
         #[cfg(feature = "grow-with-peers")]
         let reassembly = self.growing_chains()?;
         Ok(TransportTables {
-            links: HeapBuffers::sized(self.link_bytes, LINK_TX_SLOTS),
+            links: HeapBuffers::slotted(self.link_bytes, LINK_TX_SLOTS, self.slot_bytes),
             #[cfg(feature = "group")]
             groups: self.groups_sized(),
             reassembly,
@@ -1696,13 +1740,13 @@ impl TransportRows {
 
     /// The tables of the links' buffers, lent by `lend`: the pool of receive buffers the links
     /// share, each held by a link only while it holds something of its own in it, and a transmit
-    /// ring for each link the session may hold ([`LINK_TX_SLOTS`] buffers of the batch), which
+    /// ring for each link the session may hold ([`LINK_TX_SLOTS`] slots of `slot_bytes`), which
     /// the session's links claim as they open and give back as they go.
     #[cfg(not(wz_on_use))]
     pub(crate) fn links_from(&self, lend: &mut TableLender<'_>) -> LinkTables<LinkCellFlag> {
         let rx = lend.counted_cells_of::<LinkCellFlag>(self.link_bytes, self.rx_buffers);
-        let tx = lend.byte_cells_of::<LinkCellFlag>(self.link_bytes, self.links);
-        LinkTables::new(rx, tx, self.link_bytes)
+        let tx = lend.byte_cells_of::<LinkCellFlag>(self.slot_bytes, self.links);
+        LinkTables::new(rx, tx, self.slot_bytes)
     }
 
     /// The receive buffers of the groups the session may join, lent by `lend` after the links'
@@ -1772,8 +1816,9 @@ pub struct SessionRows {
     held_queries: usize,
     /// The bytes of blocks of the key arena (`KEY_ARENA_BYTES`).
     key_bytes: usize,
-    /// The bytes of the ring the session's advanced publishers' caches keep their samples in
-    /// (`ADVANCED_CACHE_BYTES`), none for no ring.
+    /// The bytes of the chunks the session's advanced publishers' caches keep their samples in
+    /// (`ADVANCED_CACHE_BYTES` held to whole chunks) and its advanced subscribers hold samples
+    /// back in, a share for each, none for no table.
     #[cfg(feature = "advanced-cache")]
     cache_bytes: usize,
     /// The rows of the session's gossip (`wz_gossip_rows`), none for a session that does not
@@ -1835,17 +1880,19 @@ impl SessionRows {
         self.held_queries
     }
 
-    /// The bytes of the ring the session's advanced publishers' caches keep their samples in
-    /// (`ADVANCED_CACHE_BYTES`): one table of one buffer, claimed for the session's life
-    /// (`CacheSpan::claimed`), or, where the tables take their memory on use, the bytes the ring
-    /// takes at the caches' first use.
+    /// The bytes of the chunks the session's advanced publishers' caches keep their samples in
+    /// (`ADVANCED_CACHE_BYTES` held to whole chunks), and a share for each advanced subscriber it
+    /// holds at once (`HOLD_BACK_BYTES`), each reserved whole at its declaration so no cache and no
+    /// other subscriber takes it: one table of one buffer, claimed for the
+    /// session's life (`CacheChunkSpan::claimed`), or, where the tables take their memory on use,
+    /// the bytes the caches' table takes at their first use.
     #[cfg(feature = "advanced-cache")]
     pub fn cache_bytes(&self) -> usize {
         self.cache_bytes
     }
 
     /// The rows of the session's gossip, lent in the order the plan lays them out after the
-    /// ring of the caches, or, where the tables take their memory on use, taken of the allocator
+    /// caches' chunks, or, where the tables take their memory on use, taken of the allocator
     /// at the open: none for a session that does not gossip.
     #[cfg(wz_gossip_rows)]
     pub fn gossip(&self) -> GossipRowCounts {
@@ -2182,15 +2229,16 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         let Some(links) = shape.links() else {
             return Err(ArenaRefused::TooLarge);
         };
-        // A buffer and a slot hold a whole batch of either link, a stream link's length counted
-        // inside the batch it negotiates (`STREAM_BATCH_LENGTH_BYTES`), and the handshake that
-        // comes before any batch is negotiated.
+        // A buffer holds a whole batch of either link, a stream link's length counted inside the
+        // batch it negotiates (`STREAM_BATCH_LENGTH_BYTES`), and the handshake that comes before
+        // any batch is negotiated; a slot holds what the session's links frame.
         let link_bytes = tried!(link_capacity(shape.batch, shape.handshake_bytes(), limits));
         self.transport = TransportRows {
             links,
             #[cfg(not(wz_on_use))]
             rx_buffers: links,
             link_bytes,
+            slot_bytes: slot_capacity(link_bytes, &shape),
             reassembly_bytes: 0,
             reassembly_chains: 0,
             face_chains: 0,
@@ -2215,9 +2263,10 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             ArenaLimit::PicoFragMaxBytes,
             limits.pico_frag_max_bytes(),
         );
-        // The session's one pool of chains, which every face's Router claims from and which bounds
-        // the chains a Router holds open; laid out once, whatever the faces.
-        let pool = match reassembly_pool(limits) {
+        // The session's one pool of chains, which every link's stage and every group's member rows
+        // claim from and which bounds the chains a Router holds open: what they claim at once, up
+        // to what the session states.
+        let pool = match reassembly_pool(chains_claimed(links, shape.groups), limits) {
             Ok(pool) => pool,
             Err(refused) => {
                 self.refuse(refused);
@@ -2284,7 +2333,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             self.put_table(
                 [ArenaPart::LinkTransmitRecord, ArenaPart::LinkTransmitSlots],
                 links,
-                link_bytes,
+                self.transport.slot_bytes,
             );
         }
         // A receive buffer for each group the session may join, lent after the links' tables
@@ -2514,17 +2563,27 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         };
         #[cfg(feature = "advanced-cache")]
         {
-            self.session.cache_bytes = self.lent(
+            // The caches' table is as many chunks as the limit's bytes hold, and nothing beside
+            // them: the class is derived here, in the one place the session's memory is planned.
+            let caches = wz_session_core::cache_chunk::table_bytes(self.lent(
                 ArenaLimit::AdvancedCacheBytes,
                 Quota::at_most(caps::ADVANCED_CACHE_BYTES),
                 caps::ADVANCED_CACHE_BYTES,
-            );
-            // Where the tables take their memory on use the ring takes its own bytes at the caches'
-            // first use, and none is laid out.
+            ));
+            // Each advanced subscriber the session holds at once reserves its share of the same
+            // table at its declaration, whole chunks of the same class.
+            let hold_backs = self
+                .session
+                .entities
+                .of_kind(EntityKind::AdvancedSubscriber)
+                .saturating_mul(wz_session_core::cache_chunk::HOLD_BACK_BYTES);
+            self.session.cache_bytes = caches.saturating_add(hold_backs);
+            // Where the tables take their memory on use the table takes its own chunks at the
+            // caches' first use, and none is laid out.
             #[cfg(not(wz_on_use))]
             if self.session.cache_bytes != 0 {
                 self.put_table(
-                    [ArenaPart::CacheRingRecord, ArenaPart::CacheRing],
+                    [ArenaPart::CacheTableRecord, ArenaPart::CacheChunks],
                     1,
                     self.session.cache_bytes,
                 );
@@ -2611,6 +2670,11 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     /// the arena lends the links their buffers or each link takes its own of the heap as it opens.
     pub const fn link_bytes(&self) -> usize {
         self.transport.link_bytes
+    }
+
+    /// The bytes of each of a link's transmit slots ([`slot_capacity`]).
+    pub const fn slot_bytes(&self) -> usize {
+        self.transport.slot_bytes
     }
 
     /// How many rows each table of the engine's record of the session's declarations is lent.
@@ -2867,19 +2931,14 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
                 );
             }
         }
-        #[cfg(feature = "lookup-walk")]
-        if let Some(sockets) = held.lookup {
-            if let Err(refused) = self.lay_lookup(sockets) {
-                return Err(refused);
-            }
-        }
         Ok(())
     }
 
     /// Lay out the place of the sockets of a dial walk that looks its node up, of `sockets`
-    /// ([`HeldPlaces::with_lookup`], or the config's own where the open lays its plan out from it):
-    /// after the ABI's value, and not again where the plan holds one already. Refused as
-    /// [`Self::lay_held`]'s places are.
+    /// (the place [`HeldPlaces::with_lookup`] names for a region whose shape looks up, or the
+    /// config's own where the open lays its plan out from it): after the ABI's value, and not again
+    /// where the plan holds one already. A session that dials the endpoints its config lists lays
+    /// none out. Refused as [`Self::lay_held`]'s places are.
     #[cfg(feature = "lookup-walk")]
     pub(crate) const fn lay_lookup(&mut self, sockets: Layout) -> Result<(), ArenaRefused> {
         if sockets.align() > ARENA_ALIGN {
@@ -3084,16 +3143,21 @@ pub struct LinkBuffers {
     pub receive: usize,
     /// The transmit rings the plan lends the links: one for each link, a buffer of the batch.
     pub transmit: usize,
-    /// The bytes of each receive buffer and of each slot: the batch the session advertises, or the
-    /// handshake's room where that is wider ([`LINK_HANDSHAKE_BYTES`]).
+    /// The bytes of each receive buffer: the batch the session advertises, or the handshake's
+    /// room where that is wider ([`LINK_HANDSHAKE_BYTES`]).
     pub bytes: usize,
+    /// The bytes of each transmit slot: `bytes` where the links may open a stream, whose frames
+    /// are the whole batch, and within UDP's link MTU where they are datagrams alone
+    /// ([`PlanShape::streams`]).
+    pub slot: usize,
     /// The reassembly buffers of the session's one pool, which its faces share: its stated
-    /// `REASSEMBLY_CHAINS`, whatever the faces.
+    /// `REASSEMBLY_CHAINS`, up to what its links claim at once.
     pub chains: usize,
 }
 
-/// The buffers of the links of a session that holds `links` links at most, advertises `batch` and
-/// authenticates nothing, under `limits`: what its plan lays out for them, from the same reckoning
+/// The buffers of the links of a session that holds `links` links at most, joins no group,
+/// advertises `batch`, opens a stream where `streams` ([`links_open_streams`] of the links it
+/// opens over) and authenticates nothing, under `limits`: what its plan lays out for them, from the same reckoning
 /// ([`ArenaPlan::lay_out`]), so a report of the session's memory reads what its open reserves. A
 /// session whose links authenticate holds buffers as long as its handshake with the credentials
 /// where that is wider, which its open counts from them ([`PlanShape::of`]). Refused as the plan
@@ -3101,26 +3165,62 @@ pub struct LinkBuffers {
 pub const fn link_buffers(
     links: usize,
     batch: u16,
+    streams: bool,
     limits: &SessionLimits,
 ) -> Result<LinkBuffers, ArenaRefused> {
     let bytes = tried!(link_capacity(batch, HANDSHAKE_MESSAGE_MAX_BYTES, limits));
     let receive = tried!(receive_buffers(links, limits));
-    let chains = tried!(reassembly_pool(limits));
+    let chains = tried!(reassembly_pool(chains_claimed(links, 0), limits));
     Ok(LinkBuffers {
         receive,
         transmit: links,
         bytes,
+        slot: slot_bytes(bytes, streams, batch, HANDSHAKE_MESSAGE_MAX_BYTES),
         chains,
     })
 }
 
 /// The buffers of the session's one pool of chains under `limits`: its `REASSEMBLY_CHAINS`, held
 /// under the build's value, which a session lowers and never raises, so a value over it is refused
-/// under its own name. However many faces and links the session holds: a chain is claimed from the
-/// pool for as long as its message is being rejoined, so the pool bounds the messages rejoined at
-/// once, which grow with the traffic and not with the face bound.
-const fn reassembly_pool(limits: &SessionLimits) -> Result<usize, ArenaRefused> {
-    lent::<{ caps::REASSEMBLY_CHAINS }>(ArenaLimit::ReassemblyChains, limits.reassembly_chains())
+/// under its own name, and no more than its claimants hold at once (`claimed`, [`chains_claimed`]),
+/// as a buffer no claimant can take is memory nothing uses. A chain is claimed from the pool for as
+/// long as its message is being rejoined, so the pool bounds the messages rejoined at once.
+const fn reassembly_pool(
+    claimed: Option<usize>,
+    limits: &SessionLimits,
+) -> Result<usize, ArenaRefused> {
+    let stated = tried!(lent::<{ caps::REASSEMBLY_CHAINS }>(
+        ArenaLimit::ReassemblyChains,
+        limits.reassembly_chains()
+    ));
+    Ok(match claimed {
+        Some(claimed) => least(stated, claimed),
+        None => stated,
+    })
+}
+
+/// The most chain buffers `links` links and a config's `groups` groups claim of the session's pool
+/// at once: each link's stage's (`engine::LINK_CHAINS`) and each group's the plan makes a place
+/// for (`engine::GROUP_CHAINS`, [`group_rows`]), as each claimant declares it
+/// (`wz_session_core::chain_staging::ChainClaims`). `None` where a claimant's grows, or past the
+/// address space: the pool is then the one the session states.
+pub(crate) const fn chains_claimed(links: usize, groups: usize) -> Option<usize> {
+    let by_links = match crate::engine::LINK_CHAINS {
+        Some(each) => links.checked_mul(each),
+        None => None,
+    };
+    #[cfg(feature = "group")]
+    let by_groups = match crate::engine::GROUP_CHAINS {
+        Some(each) => group_rows(groups).checked_mul(each),
+        None => None,
+    };
+    // A build without groups refuses a config that joins one.
+    #[cfg(not(feature = "group"))]
+    let by_groups = if groups == 0 { Some(0) } else { None };
+    match (by_links, by_groups) {
+        (Some(links), Some(groups)) => links.checked_add(groups),
+        _ => None,
+    }
 }
 
 /// The receive buffers of `links` links under `limits`. A build that listens lends a pool the
@@ -3190,6 +3290,58 @@ const fn capacity(batch: u16, handshake: usize) -> usize {
         batch as usize,
         wz_runtime_coop::link_storage::room_for_message(handshake),
     )
+}
+
+/// The length of each transmit slot of a link of a session of `shape` whose receive buffers are
+/// `link_bytes` long. A slot holds what its link frames: a stream frames the whole batch, so a
+/// session that may open one keeps slots of the buffers' length; a datagram frames no batch past
+/// UDP's link MTU (`wz_runtime_coop::udp_link`'s `link_mtu`), as zenoh-pico's write buffer is
+/// the smaller of the link's MTU and the batch, so a session of datagrams alone holds slots of that,
+/// and never less than its handshake's room. A link never frames past its slot, so a slot shorter
+/// than the batch bounds only what one batch of this side carries.
+const fn slot_capacity(link_bytes: usize, shape: &PlanShape) -> usize {
+    slot_bytes(
+        link_bytes,
+        shape.streams,
+        shape.batch,
+        shape.handshake_bytes(),
+    )
+}
+
+/// [`slot_capacity`] of a session that advertises `batch`, whose handshake messages take
+/// `handshake` bytes, and whose links may be streams where `streams`.
+const fn slot_bytes(link_bytes: usize, streams: bool, batch: u16, handshake: usize) -> usize {
+    if streams {
+        return link_bytes;
+    }
+    least(
+        link_bytes,
+        most(
+            least(batch as usize, UDP_LINK_MTU),
+            wz_runtime_coop::link_storage::room_for_message(handshake),
+        ),
+    )
+}
+
+/// Whether the links `L` open a stream (`SessionLinks::STREAMS`): `false` for a stack of
+/// datagram sockets alone, whose sessions hold their links' transmit slots within UDP's link MTU
+/// whatever their config names ([`PlanShape::over`]). What a build's regions and the report of
+/// a session's memory ([`link_buffers`]) read, from the type the engine opens its links over.
+pub const fn links_open_streams<L: crate::CoopLinks + ?Sized>() -> bool {
+    <L as wz_runtime_coop::session_drive::SessionLinks<crate::LinkCount>>::STREAMS
+}
+
+/// Whether a session of `config` may open a stream link ([`PlanShape::streams`]): it dials or
+/// listens on an endpoint that is not `udp/`, or learns its locators as it runs, by a lookup of
+/// its node or by gossip, which may name any scheme.
+fn opens_streams<E: EndpointList>(config: &CoopConfig<E>) -> bool {
+    let listed = config.endpoints.udp() < config.endpoints.count()
+        || config.listen.udp() < config.listen.count();
+    #[cfg(feature = "lookup-walk")]
+    let listed = listed || config.looks_up();
+    #[cfg(wz_gossip_rows)]
+    let listed = listed || config.gossips();
+    listed
 }
 
 /// The most bytes one handshake message of a session of `config` takes: the build's own with the
@@ -3611,11 +3763,15 @@ pub(crate) const fn dials_of(endpoints: usize, listens: usize, groups: usize) ->
 }
 
 /// The most faces a session's plan counts ([`PlanShape::faces`]), and so the most sets of face tables
-/// its arena lends: the dial role's, each face the build admits besides it (`MAX_FACES`), and in
-/// a build that joins groups one for each group it counts (`GROUP_FACES`). A
-/// session that dials nothing counts no dial face but is lent a set of no rows for it
-/// ([`FacePeers::sets`]), so the bound is the same.
-pub(crate) const MAX_FACE_SETS: usize = 1 + caps::MAX_FACES + GROUP_FACES;
+/// its arena lends: the dial role's, each face the build admits besides it (`MAX_FACES`, none in a
+/// build that takes no face beside its dial role's, [`TAKES_FACES`], as [`admitted_faces`]
+/// admits none there), and in a build that joins groups one for each group it counts
+/// (`GROUP_FACES`). A session that dials nothing counts no dial face but is lent a set of no rows
+/// for it ([`FacePeers::sets`]), so the bound is the same. Every set of faces a session keeps is
+/// as wide as this bound ([`FACE_SLOT_WORDS`]), so a build that holds its dial role's face alone
+/// keeps one word a set whatever its `MAX_FACES`.
+pub(crate) const MAX_FACE_SETS: usize =
+    1 + if TAKES_FACES { caps::MAX_FACES } else { 0 } + GROUP_FACES;
 
 /// The words of a set of the places of a session's rooms, a bit for each face a session holds at
 /// most ([`MAX_FACE_SETS`]).
@@ -3779,6 +3935,18 @@ pub struct PlanShape {
     /// that may admits one that does not ([`Self::gossiping`]).
     #[cfg(wz_gossip_rows)]
     pub gossips: bool,
+    /// Whether the dial role's walk looks its node up (`DialFrom::LookedUp`), whose sockets then
+    /// take a place of the arena ([`HeldPlaces::with_lookup`]); one that dials the endpoints its
+    /// config lists takes none. A region laid out for a session that looks up admits one that does
+    /// not ([`Self::looking_up`]).
+    #[cfg(feature = "lookup-walk")]
+    pub looks_up: bool,
+    /// Whether a link it may open is a stream, whose frames are the whole batch: one that dials or
+    /// listens on a scheme other than `udp/`, or whose locators are learnt as it runs (it looks
+    /// its node up or gossips). A session of datagrams alone holds its links' transmit slots
+    /// within UDP's link MTU ([`slot_capacity`]). A region laid out for a session that may
+    /// admits one that does not ([`Self::datagrams_only`]).
+    pub streams: bool,
     /// The most bytes one handshake message of its links takes: the build's own
     /// ([`HANDSHAKE_MESSAGE_MAX_BYTES`]) with the authentication extension its credentials make
     /// (`AuthChains::widest_message`), which its links' buffers hold before any batch is
@@ -3810,6 +3978,9 @@ impl PlanShape {
             keeps_handed: keeps_handed(crate::engine::resolve_policy(config).held_publish_drop()),
             #[cfg(wz_gossip_rows)]
             gossips: config.gossips(),
+            #[cfg(feature = "lookup-walk")]
+            looks_up: config.looks_up(),
+            streams: opens_streams(config),
             #[cfg(any(feature = "auth-usrpwd", feature = "auth-pubkey"))]
             handshake: handshake_of(config),
         }
@@ -3850,8 +4021,34 @@ impl PlanShape {
             keeps_handed: keeps_handed(policy.held_publish_drop()),
             #[cfg(wz_gossip_rows)]
             gossips: false,
+            #[cfg(feature = "lookup-walk")]
+            looks_up: false,
+            streams: true,
             #[cfg(any(feature = "auth-usrpwd", feature = "auth-pubkey"))]
             handshake: HANDSHAKE_MESSAGE_MAX_BYTES,
+        }
+    }
+
+    /// This session, one whose links are datagrams alone: what a build that carries no stream
+    /// link lays a region out by, whose links' transmit slots are within UDP's link MTU
+    /// ([`slot_capacity`]). The constructors of a build's shapes name a session that may open a
+    /// stream.
+    pub const fn datagrams_only(self) -> Self {
+        Self {
+            streams: false,
+            ..self
+        }
+    }
+
+    /// This session over the links `L`: [`Self::datagrams_only`] where they open no stream
+    /// ([`links_open_streams`]), whatever its config names, since a stream it names or learns is
+    /// refused by those links before any buffer is claimed; otherwise this one. What an open reads
+    /// its config's shape by, and a build lays its regions out by, so the two agree.
+    pub const fn over<L: crate::CoopLinks + ?Sized>(self) -> Self {
+        if links_open_streams::<L>() {
+            self
+        } else {
+            self.datagrams_only()
         }
     }
 
@@ -3867,6 +4064,18 @@ impl PlanShape {
         };
         #[cfg(not(wz_gossip_rows))]
         self
+    }
+
+    /// This session, one whose dial role's walk looks its node up: what a build lays out a region
+    /// by for a session whose config names no link, which holds the place of the lookup's sockets
+    /// (`HeldPlaces::lookup_of`) that the region of one dialling the endpoints its config lists
+    /// does not.
+    #[cfg(feature = "lookup-walk")]
+    pub const fn looking_up(self) -> Self {
+        Self {
+            looks_up: true,
+            ..self
+        }
     }
 
     /// This shape under a policy whose `held-publish-drop` is `value`, the one policy a session's
@@ -4128,6 +4337,151 @@ impl ArenaMemory for HostPages {
         // SAFETY: the caller's contract: `reserve` mapped `base` for `layout.size()` bytes, and
         // it is given back once.
         unsafe { wz_host_sync::pages::release(base, layout.size()) }
+    }
+}
+
+/// The alignment every block of a [`StaticBlocks`] lies on, and the most a reservation of one may
+/// ask: an image's head and a process's pools ask no more.
+pub const STATIC_BLOCK_ALIGN: usize = 16;
+
+/// One block of a [`StaticBlocks`], on [`STATIC_BLOCK_ALIGN`].
+#[repr(C, align(16))]
+struct StaticBlock<const BYTES: usize>([u8; BYTES]);
+
+const _: () = assert!(core::mem::align_of::<StaticBlock<1>>() == STATIC_BLOCK_ALIGN);
+
+/// `N` blocks of `BYTES` bytes in the library's static storage, laid out when the build is
+/// compiled: the memory of a build that reserves nothing at run time, each block's size derived
+/// from the build's limits by its owner (a session's image, a process's pools), so what such a
+/// build holds is in its image's own RAM and never on a heap. Zero in every byte as given
+/// ([`ArenaMemory::reserves_zeroed`]): a block lies in `.bss`, zero before its first use, and is
+/// zeroed where it was used when it is given back. A reservation larger than a block, aligned past
+/// [`STATIC_BLOCK_ALIGN`], or made while every block is held is refused, as a heap with no room is.
+pub struct StaticBlocks<const N: usize, const BYTES: usize> {
+    held: [portable_atomic::AtomicBool; N],
+    blocks: core::cell::UnsafeCell<[StaticBlock<BYTES>; N]>,
+}
+
+// SAFETY: a block is reached only by the one reservation that claimed its flag, until it is
+// given back and its flag cleared.
+unsafe impl<const N: usize, const BYTES: usize> Sync for StaticBlocks<N, BYTES> {}
+
+impl<const N: usize, const BYTES: usize> StaticBlocks<N, BYTES> {
+    /// Every block free and zero.
+    #[allow(clippy::new_without_default)]
+    pub const fn new() -> Self {
+        Self {
+            held: [const { portable_atomic::AtomicBool::new(false) }; N],
+            blocks: core::cell::UnsafeCell::new([const { StaticBlock([0; BYTES]) }; N]),
+        }
+    }
+
+    /// The first block's address.
+    fn first(&self) -> *mut StaticBlock<BYTES> {
+        self.blocks.get().cast::<StaticBlock<BYTES>>()
+    }
+}
+
+impl<const N: usize, const BYTES: usize> ArenaMemory for StaticBlocks<N, BYTES> {
+    fn reserve(&self, layout: Layout) -> Option<NonNull<u8>> {
+        if layout.size() > BYTES || layout.align() > STATIC_BLOCK_ALIGN {
+            return None;
+        }
+        let index = self.held.iter().position(|held| {
+            held.compare_exchange(
+                false,
+                true,
+                core::sync::atomic::Ordering::Acquire,
+                core::sync::atomic::Ordering::Relaxed,
+            )
+            .is_ok()
+        })?;
+        // SAFETY: `index` is below `N`, so the block lies inside the array.
+        NonNull::new(unsafe { self.first().add(index) }.cast::<u8>())
+    }
+
+    fn reserves_zeroed(&self) -> bool {
+        true
+    }
+
+    unsafe fn release(&self, base: NonNull<u8>, layout: Layout) {
+        // A block of no bytes is given for no reservation, so its index is never asked.
+        let index = (base.as_ptr() as usize)
+            .saturating_sub(self.first() as usize)
+            .checked_div(core::mem::size_of::<StaticBlock<BYTES>>())
+            .unwrap_or(N);
+        // SAFETY: the caller's: `base` is the block `reserve` gave for `layout`, which nothing
+        // uses after, so its used bytes are written back to zero before another takes it.
+        unsafe { base.as_ptr().write_bytes(0, layout.size()) };
+        if let Some(held) = self.held.get(index) {
+            held.store(false, core::sync::atomic::Ordering::Release);
+        }
+    }
+}
+
+#[cfg(test)]
+mod static_blocks_tests {
+    use super::{ArenaMemory, StaticBlocks, STATIC_BLOCK_ALIGN};
+    use core::alloc::Layout;
+
+    fn layout(size: usize, align: usize) -> Layout {
+        Layout::from_size_align(size, align).expect("a layout")
+    }
+
+    /// Each block is its own, on the static alignment, zero as given, and one more than the
+    /// blocks is refused until one goes back. Turned red by two reservations given one block, a
+    /// block off its alignment, or a reservation past the last block answered.
+    #[test]
+    fn static_blocks_give_each_block_once_and_refuse_past_the_last() {
+        static BLOCKS: StaticBlocks<2, 100> = StaticBlocks::new();
+        let first = BLOCKS.reserve(layout(100, 16)).expect("the first block");
+        let second = BLOCKS.reserve(layout(8, 8)).expect("the second block");
+        assert_ne!(first, second);
+        assert_eq!(first.as_ptr() as usize % STATIC_BLOCK_ALIGN, 0);
+        assert_eq!(second.as_ptr() as usize % STATIC_BLOCK_ALIGN, 0);
+        assert!(BLOCKS.reserves_zeroed());
+        // SAFETY: the block is the first reservation's, read while it is held.
+        assert!(unsafe { core::slice::from_raw_parts(first.as_ptr(), 100) }
+            .iter()
+            .all(|byte| *byte == 0));
+        assert_eq!(BLOCKS.reserve(layout(1, 1)), None, "every block is held");
+        // SAFETY: `second` is the block given for that layout, given back once.
+        unsafe { BLOCKS.release(second, layout(8, 8)) };
+        assert_eq!(
+            BLOCKS.reserve(layout(1, 1)),
+            Some(second),
+            "the block given back"
+        );
+    }
+
+    /// A block given back is zero where it was used, so the next reservation of it is as said.
+    /// Turned red by a release that leaves the bytes it was given back with.
+    #[test]
+    fn a_static_block_given_back_is_zero_again() {
+        static BLOCKS: StaticBlocks<1, 64> = StaticBlocks::new();
+        let block = BLOCKS.reserve(layout(64, 16)).expect("the block");
+        // SAFETY: the block is this reservation's, 64 bytes.
+        unsafe { block.as_ptr().write_bytes(0xA5, 64) };
+        // SAFETY: `block` is the block given for that layout, given back once.
+        unsafe { BLOCKS.release(block, layout(64, 16)) };
+        let again = BLOCKS.reserve(layout(64, 16)).expect("the block again");
+        // SAFETY: as above.
+        assert!(unsafe { core::slice::from_raw_parts(again.as_ptr(), 64) }
+            .iter()
+            .all(|byte| *byte == 0));
+    }
+
+    /// A reservation larger than a block or aligned past the blocks is refused, taking none.
+    /// Turned red by a block handed out for bytes it does not hold or an alignment it is not on.
+    #[test]
+    fn a_static_block_refuses_what_it_cannot_hold() {
+        static BLOCKS: StaticBlocks<1, 64> = StaticBlocks::new();
+        assert_eq!(BLOCKS.reserve(layout(65, 1)), None, "past a block");
+        assert_eq!(BLOCKS.reserve(layout(16, 32)), None, "past the alignment");
+        assert!(
+            BLOCKS.reserve(layout(64, 16)).is_some(),
+            "the refusals took none"
+        );
     }
 }
 
@@ -4457,28 +4811,23 @@ fn claimed(cells: LentByteCells) -> Option<(NonNull<u8>, usize)> {
     Some((NonNull::new(base)?, len))
 }
 
-/// The span of a session's arena its advanced publishers' caches keep their ring in
+/// The span of a session's arena its advanced publishers' caches keep their chunks in
 /// ([`SessionRows::cache_bytes`]): claimed at the open for the session's life, zero as its table
-/// was lent, so it holds an empty ring, and lent under the engine's lock of its own
-/// (`wz_capi_port::CacheBytes`).
+/// was lent, so the open lays the caches' table over it with every chunk free, and lent under the
+/// engine's lock of its own (`wz_capi_port::CacheChunks`).
 #[cfg(all(feature = "advanced-cache", not(wz_on_use)))]
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct CacheSpan {
+pub(crate) struct CacheChunkSpan {
     base: NonNull<u8>,
     len: usize,
 }
 
-// SAFETY: a span is an address in a session's arena and its length; its bytes are reached only
-// through the engine's lock of the span, so handing the span to another thread shares nothing.
 #[cfg(all(feature = "advanced-cache", not(wz_on_use)))]
-unsafe impl Send for CacheSpan {}
-
-#[cfg(all(feature = "advanced-cache", not(wz_on_use)))]
-impl CacheSpan {
+impl CacheChunkSpan {
     /// The one buffer of `cells`, a table of one buffer of `bytes`, claimed and never given back.
     /// Its bytes are as the table was lent them, zero (`Arena::lend_byte_cells`), and the open
-    /// claims it before anything writes it, so the claim writes none of them and a ring the caches
-    /// never fill is never written. Refused as an arena with no room for a table lent no buffer.
+    /// claims it before anything writes it, so the claim writes none of them and chunks the caches
+    /// never take are never written. Refused as an arena with no room for a table lent no buffer.
     pub(crate) fn claimed(cells: LentByteCells, bytes: usize) -> Result<Self, ArenaRefused> {
         let (base, len) = claimed(cells).ok_or(ArenaRefused::Lend(LendRefused::Exhausted {
             asked: Some(bytes),
@@ -4487,11 +4836,24 @@ impl CacheSpan {
         Ok(Self { base, len })
     }
 
+    /// The caches' table laid over the span, as many chunks as it holds, every one free; `None`
+    /// for a span short of a chunk.
+    ///
+    /// # Safety
+    /// The span is zero, as its claim left it, and the table's alone, with the chains it hands out,
+    /// while the arena it lies in stands.
+    pub(crate) unsafe fn table(self) -> Option<wz_session_core::cache_chunk::CacheTable> {
+        let plan = wz_session_core::cache_chunk::plan_of(self.len)?;
+        // SAFETY: the caller's; the plan's chunks lie in the span, which holds them whole.
+        unsafe { wz_session_core::cache_chunk::CacheTable::over(self.base, &plan) }
+    }
+
     /// The span's bytes.
     ///
     /// # Safety
     /// The caller holds the span alone for as long as the bytes are borrowed, and the arena the
     /// span lies in stands that long.
+    #[cfg(test)]
     pub(crate) unsafe fn bytes<'a>(self) -> &'a mut [u8] {
         // SAFETY: the caller's; the span is `len` bytes of the arena.
         unsafe { core::slice::from_raw_parts_mut(self.base.as_ptr(), self.len) }
@@ -4775,7 +5137,7 @@ mod tests {
             assert!(buffer.as_mut_slice().iter().all(|b| *b == 0), "lent zero");
             buffer.as_mut_slice().fill(MARK);
         }
-        let span = CacheSpan::claimed(cells, 64).expect("the buffer is free again");
+        let span = CacheChunkSpan::claimed(cells, 64).expect("the buffer is free again");
         // SAFETY: the span is this test's alone, and the arena it lies in stands past its use.
         let bytes = unsafe { span.bytes() };
         assert_eq!(bytes.len(), 64, "the table's one buffer");
@@ -4791,7 +5153,7 @@ mod tests {
             plan.put(ArenaPart::EndpointTexts, 1, 8);
         }
         assert_eq!(plan.refused, None);
-        plan.put(ArenaPart::CacheRing, 1, 8);
+        plan.put(ArenaPart::CacheChunks, 1, 8);
         assert_eq!(plan.rows().count(), ARENA_ROWS);
         assert_eq!(plan.settled(), Err(ArenaRefused::TooLarge));
     }
@@ -4809,7 +5171,7 @@ mod tests {
         let mut plan = empty_plan();
         assert_eq!(plan.reserved_bytes(), Some(0));
         plan.put(ArenaPart::EndpointTexts, 3, 8);
-        plan.put(ArenaPart::CacheRing, 1, 1);
+        plan.put(ArenaPart::CacheChunks, 1, 1);
         assert_eq!(plan.reserved_bytes(), summed(&plan));
         assert!(plan.reserved_bytes() > Some(24), "both rows are counted");
         for _ in 2..ARENA_ROWS {
@@ -4817,10 +5179,10 @@ mod tests {
         }
         let full = plan.reserved_bytes();
         assert_eq!(full, summed(&plan));
-        plan.put(ArenaPart::CacheRing, 1, 4096);
+        plan.put(ArenaPart::CacheChunks, 1, 4096);
         assert_eq!(plan.reserved_bytes(), full, "a refused row adds nothing");
         let mut past = empty_plan();
-        past.put(ArenaPart::CacheRing, 2, usize::MAX);
+        past.put(ArenaPart::CacheChunks, 2, usize::MAX);
         assert_eq!(past.reserved_bytes(), None);
         past.put(ArenaPart::EndpointTexts, 1, 8);
         assert_eq!(

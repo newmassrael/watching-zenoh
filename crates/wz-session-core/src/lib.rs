@@ -282,9 +282,23 @@ pub mod byte_cells;
 // session's arena, bytes a program lent. Unconditional, as `byte_cells` is: it allocates nothing.
 pub mod chunks;
 
+// `try_update` on portable-atomic's words, for the modules that take one where the core has none
+// (`counter` on a core without compare-and-swap) or where the `no_std` profile chooses it
+// (`interval_meter`, `session_actions`). Documented in its own `//!`.
+#[cfg(any(feature = "no_std", not(target_has_atomic = "ptr")))]
+mod atomic_update;
+
 // Witnesses: counts that rise and are read from any thread, each an atomic with `Relaxed` ordering.
 // The router's and the serialization codec's. Unconditional: it allocates nothing.
 pub mod counter;
+
+// A byte string in one slice or in several its holder walks: what a reply's payload, attachment
+// and schema are on their way out. Unconditional, as `chunks` is: it allocates nothing.
+pub mod byte_run;
+
+// The chunk an advanced publisher's cache keeps a sample in: what the session's plan sizes the
+// caches' table by and what a cache writes, one layout for both. Unconditional, as `chunks` is.
+pub mod cache_chunk;
 
 // R311gb (Track 2 no-alloc gating) — deploy-declared capacity
 // constants: the SSOT for the bounded backing sizes (`N`) the
@@ -598,6 +612,11 @@ pub mod link_restriction;
 // Addressing a query to one node by its identity (policy `targeted-query`): the value's rules
 // and the refusal a build without the policy gives. no_std + no_alloc clean; unconditional.
 pub mod peer_target;
+
+// The caller's report of what became of each send of one get, link by link. no_std + no_alloc
+// clean; under `link-report`, which upstream has no counterpart of.
+#[cfg(feature = "link-report")]
+pub mod link_report;
 
 // Offering a publish again when no link had room (policy `publisher-admission-retry`): the
 // value a publish states and the refusal a build without the policy gives. no_std + no_alloc
@@ -1269,9 +1288,8 @@ pub mod encoding;
 pub mod zid_hex;
 
 // R311y50 — the SSOT JSON string-literal escaper shared by the hand-rolled
-// (no `serde_json`) admin / config JSON emitters (`adminspace`, `config`).
-// `alloc`-only; ungated by any admin/routing cfg so every emitter reaches it.
-#[cfg(feature = "storage-profile")]
+// (no `serde_json`) admin / config JSON emitters (`adminspace`, `config`, the C
+// library's admin space). It needs no allocator, so no cfg gates it: every emitter reaches it.
 pub mod json;
 
 // One document, two encodings: the structured writer (`doc_out::DocOut`) a

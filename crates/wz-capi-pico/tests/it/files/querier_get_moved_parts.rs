@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 //
-//! What a get through a querier moves in, measured over TCP between two sessions: the payload,
-//! the attachment and an encoding with a schema reach the peer's queryable as the program wrote
-//! them, the program's slots are left empty, and the reply closure's context is the program's
-//! alone: handed back to its drop once, and never let go by the library.
+//! What a get through a querier moves in, measured between two sessions of the simulated world
+//! (`crate::world`) over streams of the program's transport (`crate::streams`): the payload, the
+//! attachment and an encoding with a schema reach the peer's queryable as the program wrote them,
+//! the program's slots are left empty, and the reply closure's context is the program's alone:
+//! handed back to its drop once, and never let go by the library. Every wait is a count of turns.
 //!
 //! zenoh-pico steals the moved encoding and drops the moved bytes at every exit
 //! (`vendor/zenoh-pico/src/api/api.c` @ `encoding = _z_encoding_steal(&opt.encoding->_this._val);`),
@@ -12,30 +13,38 @@
 //! `static`, so a library that let it go as if it were its own aborts the process, and one that
 //! wrote over it hands the drop another pointer.
 
-// These ask with a querier and answer with a queryable, so they need both ends.
-#![cfg(all(feature = "peer", feature = "query", feature = "queryable"))]
+// These ask with a querier and answer with a queryable, so they need both ends, the two sessions
+// driven by the program on its own time over the program's transport.
+#![cfg(all(
+    feature = "peer",
+    feature = "query",
+    feature = "queryable",
+    feature = "app-transport",
+    feature = "time-base",
+    feature = "session-step",
+    feature = "config-drive"
+))]
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicPtr, AtomicU32, Ordering};
-use std::sync::Mutex;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
 
 use wz_capi_pico::matching::z_matching_status_t;
 use wz_capi_pico::{
-    z_bytes_copy_from_buf, z_bytes_copy_from_str, z_bytes_move, z_bytes_to_slice, z_close,
-    z_closure_query, z_closure_reply, z_config_default, z_config_loan_mut, z_config_move,
-    z_declare_querier, z_declare_queryable, z_encoding_from_str, z_encoding_move,
-    z_encoding_to_string, z_internal_bytes_check, z_internal_encoding_check, z_loaned_bytes_t,
-    z_loaned_query_t, z_loaned_reply_t, z_open, z_owned_bytes_t, z_owned_config_t,
-    z_owned_encoding_t, z_owned_querier_t, z_owned_queryable_t, z_owned_session_t, z_owned_slice_t,
-    z_querier_get, z_querier_get_matching_status, z_querier_get_options_default,
+    z_bytes_copy_from_buf, z_bytes_copy_from_str, z_bytes_move, z_bytes_to_slice, z_closure_query,
+    z_closure_reply, z_config_default, z_config_loan_mut, z_declare_querier, z_declare_queryable,
+    z_encoding_from_str, z_encoding_move, z_encoding_to_string, z_internal_bytes_check,
+    z_internal_encoding_check, z_loaned_bytes_t, z_loaned_query_t, z_loaned_reply_t,
+    z_owned_bytes_t, z_owned_config_t, z_owned_encoding_t, z_owned_querier_t, z_owned_queryable_t,
+    z_owned_slice_t, z_querier_get, z_querier_get_matching_status, z_querier_get_options_default,
     z_querier_get_options_t, z_querier_loan, z_querier_move, z_query_attachment, z_query_encoding,
-    z_query_payload, z_query_reply, z_session_drop, z_session_loan, z_session_loan_mut,
-    z_session_move, z_slice_data, z_slice_drop, z_slice_len, z_slice_loan, z_slice_move,
-    z_undeclare_querier, z_view_keyexpr_from_str, z_view_keyexpr_loan, z_view_keyexpr_t,
-    zp_config_insert, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_OK,
+    z_query_payload, z_query_reply, z_session_loan, z_slice_data, z_slice_drop, z_slice_len,
+    z_slice_loan, z_slice_move, z_undeclare_querier, z_view_keyexpr_from_str, z_view_keyexpr_loan,
+    z_view_keyexpr_t, zp_config_insert, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_OK,
 };
-use wz_host_test_support::free_port;
+
+use crate::streams::Streams;
+use crate::world::{Node, World};
 
 const KEY: &std::ffi::CStr = c"demo/moved/parts";
 const BODY: &[u8] = b"query\0body";
@@ -135,20 +144,21 @@ unsafe extern "C" fn on_reply_drop(ctx: *mut c_void) {
     }
 }
 
-unsafe fn open_with(key: u8, endpoint: &std::ffi::CStr) -> Option<z_owned_session_t> {
+/// A session of `world` over `streams` whose `key` names the streams' locator.
+unsafe fn open(world: &World, streams: &Arc<Streams>, key: u8) -> Node {
     let mut cfg: z_owned_config_t = std::mem::zeroed();
     assert_eq!(z_config_default(&mut cfg), Z_OK);
     assert_eq!(
-        zp_config_insert(z_config_loan_mut(&mut cfg), key, endpoint.as_ptr()),
+        zp_config_insert(z_config_loan_mut(&mut cfg), key, Streams::LOCATOR.as_ptr()),
         Z_OK
     );
-    let mut session: z_owned_session_t = std::mem::zeroed();
-    (z_open(&mut session, z_config_move(&mut cfg), std::ptr::null()) == Z_OK).then_some(session)
+    streams.carry(&mut cfg);
+    world.open(&mut cfg).expect("a session of the world opens")
 }
 
 /// One get through `querier` with `options`, its closure's context the `static` state; returns
-/// once the drop has run, or panics past the get's own timeout.
-unsafe fn get(querier: &z_owned_querier_t, options: &mut z_querier_get_options_t) {
+/// once the drop has run, or stalls past the world's turns.
+unsafe fn get(world: &World, querier: &z_owned_querier_t, options: &mut z_querier_get_options_t) {
     let before = GET_STATE.drops.load(Ordering::SeqCst);
     let mut closure = std::mem::zeroed();
     assert_eq!(
@@ -169,13 +179,9 @@ unsafe fn get(querier: &z_owned_querier_t, options: &mut z_querier_get_options_t
         ),
         Z_OK
     );
-    for _ in 0..1500 {
-        if GET_STATE.drops.load(Ordering::SeqCst) > before {
-            return;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    panic!("a get did not end within 15 s, past its own timeout");
+    world.until("the get's drop", || {
+        GET_STATE.drops.load(Ordering::SeqCst) > before
+    });
 }
 
 /// A get whose options move a payload, an attachment and an encoding with a schema sends the three
@@ -186,11 +192,13 @@ unsafe fn get(querier: &z_owned_querier_t, options: &mut z_querier_get_options_t
 #[test]
 fn a_querier_get_sends_what_its_options_move_and_leaves_the_context_to_the_program() {
     let _program = crate::programs::admit();
-    let port = free_port();
-    let endpoint = std::ffi::CString::new(format!("tcp/127.0.0.1:{port}")).unwrap();
+    let world = World::new();
+    let streams = Streams::new();
 
+    // SAFETY: fresh configs, sessions, a queryable and a querier of this frame, all released
+    // before it returns; each call is handed what the C API asks of it, as a C program hands it.
     unsafe {
-        let mut responder = open_with(Z_CONFIG_LISTEN_KEY, &endpoint).expect("listener z_open");
+        let responder = open(&world, &streams, Z_CONFIG_LISTEN_KEY);
         let mut queryable: z_owned_queryable_t = std::mem::zeroed();
         let mut qclosure = std::mem::zeroed();
         assert_eq!(
@@ -201,7 +209,7 @@ fn a_querier_get_sends_what_its_options_move_and_leaves_the_context_to_the_progr
         assert_eq!(z_view_keyexpr_from_str(&mut qke, KEY.as_ptr()), Z_OK);
         assert_eq!(
             z_declare_queryable(
-                z_session_loan(&responder),
+                z_session_loan(&*responder),
                 &mut queryable,
                 z_view_keyexpr_loan(&qke),
                 wz_capi_pico::z_closure_query_move(&mut qclosure),
@@ -210,21 +218,13 @@ fn a_querier_get_sends_what_its_options_move_and_leaves_the_context_to_the_progr
             Z_OK
         );
 
-        let mut getter = None;
-        for _ in 0..250 {
-            if let Some(session) = open_with(Z_CONFIG_CONNECT_KEY, &endpoint) {
-                getter = Some(session);
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        let mut getter = getter.expect("getter z_open never succeeded");
+        let getter = open(&world, &streams, Z_CONFIG_CONNECT_KEY);
         let mut ke: z_view_keyexpr_t = std::mem::zeroed();
         assert_eq!(z_view_keyexpr_from_str(&mut ke, KEY.as_ptr()), Z_OK);
         let mut querier: z_owned_querier_t = std::mem::zeroed();
         assert_eq!(
             z_declare_querier(
-                z_session_loan(&getter),
+                z_session_loan(&*getter),
                 &mut querier,
                 z_view_keyexpr_loan(&ke),
                 std::ptr::null_mut(),
@@ -232,18 +232,14 @@ fn a_querier_get_sends_what_its_options_move_and_leaves_the_context_to_the_progr
             Z_OK
         );
         // The queryable's declaration has reached the querier once its write filter matches.
-        let mut status = z_matching_status_t { matching: false };
-        for _ in 0..500 {
+        world.until("the queryable to match the querier", || {
+            let mut status = z_matching_status_t { matching: false };
             assert_eq!(
                 z_querier_get_matching_status(z_querier_loan(&querier), &mut status),
                 Z_OK
             );
-            if status.matching {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        assert!(status.matching, "the queryable never matched the querier");
+            status.matching
+        });
 
         // The get with every part moved in.
         let mut payload: z_owned_bytes_t = std::mem::zeroed();
@@ -263,7 +259,7 @@ fn a_querier_get_sends_what_its_options_move_and_leaves_the_context_to_the_progr
         options.payload = z_bytes_move(&mut payload);
         options.attachment = z_bytes_move(&mut attachment);
         options.encoding = z_encoding_move(&mut encoding).cast();
-        get(&querier, &mut options);
+        get(&world, &querier, &mut options);
         assert!(!z_internal_bytes_check(&payload), "the payload is moved in");
         assert!(
             !z_internal_bytes_check(&attachment),
@@ -277,7 +273,7 @@ fn a_querier_get_sends_what_its_options_move_and_leaves_the_context_to_the_progr
         // The plain get: nothing moved.
         let mut plain: z_querier_get_options_t = std::mem::zeroed();
         z_querier_get_options_default(&mut plain);
-        get(&querier, &mut plain);
+        get(&world, &querier, &mut plain);
 
         assert_eq!(
             GET_STATE.drops.load(Ordering::SeqCst),
@@ -309,9 +305,7 @@ fn a_querier_get_sends_what_its_options_move_and_leaves_the_context_to_the_progr
 
         z_undeclare_querier(z_querier_move(&mut querier));
         wz_capi_pico::z_undeclare_queryable(wz_capi_pico::z_queryable_move(&mut queryable));
-        z_close(z_session_loan_mut(&mut getter), std::ptr::null());
-        z_close(z_session_loan_mut(&mut responder), std::ptr::null());
-        z_session_drop(z_session_move(&mut getter));
-        z_session_drop(z_session_move(&mut responder));
+        world.close(getter);
+        world.close(responder);
     }
 }

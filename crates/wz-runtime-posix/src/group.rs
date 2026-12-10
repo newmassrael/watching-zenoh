@@ -519,6 +519,7 @@ mod tests {
     use super::*;
     use core::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
+    use wz_codegen_build::{enter_network, libtest_name, NetworkRun};
     const GROUP: [u8; 4] = [239, 255, 77, 3];
 
     /// An IPv6 group of site-local scope, unassigned: one no test host uses for anything else.
@@ -870,6 +871,14 @@ mod tests {
     #[test]
     #[ignore = "environment-dependent: needs a multicast route on this host (Layer M runs it)"]
     fn a_datagram_one_member_sends_reaches_another_with_the_senders_own_port() {
+        if enter_network(
+            "multicast-loopback",
+            &libtest_name!(a_datagram_one_member_sends_reaches_another_with_the_senders_own_port),
+            &[],
+        ) == NetworkRun::RanInChild
+        {
+            return;
+        }
         // Both members bind the same port (the second only because both are shared) and the group
         // has a loopback: a member hears its own and every other's.
         let probe = PosixUdpSocket::bind_shared(any_v4(0)).expect("a port");

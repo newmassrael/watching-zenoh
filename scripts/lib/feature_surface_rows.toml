@@ -60,7 +60,8 @@
 # probes, so the row is excused only while the axis could take it for free.
 "axis_reachable wz-app-schema proto-text" = ""
 "axis_reachable wz-host-sync" = ""
-"axis_reachable wz-host-sync std" = ""
+"axis_reachable wz-host-sync model" = ""
+"axis_reachable wz-host-sync std-thread" = ""
 "axis_reachable wz-link-cause" = ""
 
 # `std` gates one site, `LinkCause::of_io_error`, a method inside `impl LinkCause`: nested,
@@ -379,6 +380,7 @@
 # `wz_capi_c_config_drive` and the drive constants, declared in `wz_capi_c.h`; off by default, as
 # upstream's runtime drives every session.
 "off_axis wz-capi-c config-drive" = ""
+"off_axis wz-capi-c config-surface" = ""
 "off_axis wz-capi-c config-verdict" = ""
 
 # `e2e-sender` gates `pub mod e2e_sender`, wz's own `wz_capi_c_e2e_sender_*` doors declared in
@@ -729,6 +731,11 @@
 # the doors ask through (one datagram socket of the engine's stack, for an image).
 "off_axis wz-capi-pico scout-mcu" = ""
 
+# `scout-storage` gates, inside `pub mod scout`, wz's own doors `zext_scout_storage_size` and
+# `zext_scout_in`, each `#[no_mangle] extern "C"` and declared in `zext.h`, which take the
+# types of pico's scout doors beside them; off by default, as upstream has no such doors.
+"off_axis wz-capi-pico scout-storage" = ""
+
 # `segment-sender` gates `pub mod segment_sender`, whose public items are wz's own doors
 # `zext_segment_sender_new`, `_put`, `_split`, `_next`, `_set`, `_loan`, `_move`,
 # `_drop`, `zext_segment_put_options_default` and the two `zext_internal_*` doors,
@@ -871,8 +878,9 @@
 "off_axis wz-ext-pubsub transport-shm" = ""
 "off_axis wz-host-net" = "the host's network facts and the multicast sockets built from them, reached through the tokio runtime's `link-interfaces` and `locator-iface` (which forward here) and by the cooperative host; it is not a surface the analyzer's diagnostic axis probes, and its one feature, `locator-iface`, is run by this crate's own tests on the host's interface table"
 "off_axis wz-host-net locator-iface" = ""
-"off_axis wz-host-sync" = "the host's locks, condition variables and threads every engine and C ABI of this workspace takes, a workspace-internal rlib: `std` swaps the typed forms (`Mutex`, `Condvar`, `RwLock`, re-exported at the crate root either way) for `std`'s where those lie in their own bytes, their methods inside `std_lock`, behind a compound of `std` and those hosts. Held to `AXIS_REACHABLE` below rather than to this sentence"
-"off_axis wz-host-sync std" = ""
+"off_axis wz-host-sync" = "the host's locks, condition variables and threads every engine and C ABI of this workspace takes, a workspace-internal rlib: the typed forms (`Mutex`, `Condvar`, `RwLock`) are the in-place ones in every build, so no feature swaps them. Held to `AXIS_REACHABLE` below rather than to this sentence"
+"off_axis wz-host-sync model" = "`model` adds the model checker the tests of this crate and of the crates over it run threads under (`model`: `check`, `check_with`, `Search`, `switch_point`, `now_ns`), which a test build turns on and no library a program links carries"
+"off_axis wz-host-sync std-thread" = "`std-thread` adds a thread of `std`'s (`std_thread`: `spawn`, `StdThread`), named and as many as the host gives, which an engine with `std` starts beside the pool's and a model checker's run schedules as its own"
 "off_axis wz-host-test-support" = "a test-support crate: `publish = false`, and the libraries consuming it outside a `dev-dependency` are `wz-runtime-tokio-test-support`, which re-exports it, and that crate's own library consumers, each consumed only by packages with no library target, so no library a Rust consumer could name reaches its gated paths. Held to `TEST_ONLY_REACH` below"
 "off_axis wz-host-test-support tls-fixtures" = ""
 "off_axis wz-keyexpr-match" = "`publish = false`, and the only workspace edge that turns `walk-count` on is a `dev-dependency` (`wz-session-core`'s, whose registry tests read how many times the matcher walked two keys); no feature definition anywhere in this workspace enables it either, so the only sites that can name `intersect_walks` are test targets. The CRATE is not test-only -- the session core and `zenoh-keyexpr` take it as a normal dependency -- which is why this is held to `TEST_ONLY_FEATURE` and not to `TEST_ONLY_REACH`"

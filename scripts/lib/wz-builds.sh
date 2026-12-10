@@ -11,11 +11,14 @@
 # The caller has run wz_artifact_root_init (scripts/lib/artifact-root.sh), so WZ_ARTIFACTS names
 # the artifact root, and runs from the checkout's root.
 
-# wz_build_package <package> <target dir>: a binary package of the workspace with its default
-# features, into a target directory of its own, so no lane's build of the same package at another
-# feature set is replaced by it.
-wz_build_package() {
-    (cd crates && cargo build -p "$1" --target-dir "$2" --quiet)
+# wz_build_declared_node <node> <dir>: the node `<node>` declares, packaged for this host by
+# `wz_package.py` as a deployer receives it, into `<dir>` (its executable at `<dir>/bin/declared-node`).
+# The packager refuses a directory that holds anything, so the last package is removed first; cargo's
+# fingerprint keeps the build itself from running again.
+wz_build_declared_node() {
+    rm -rf "$2"
+    python3 scripts/lib/wz_package.py --platform linux-x86_64-glibc --artifact declared-node \
+        --node "$1" --out "$2"
 }
 
 # wz_build_hold_a_listener <target dir>: the `hold_a_listener` example of a pico build that listens
@@ -29,7 +32,7 @@ wz_build_package() {
 # it on (`WZ_POLICY_INTEREST_ANSWER`) with the `interest-answer` feature that carries it.
 wz_build_hold_a_listener() {
     (cd crates && WZ_POLICY_INTEREST_ANSWER=on cargo build -p wz-capi-pico --no-default-features \
-        --features os-host,peer,multi-thread,link-udp,query,queryable,liveliness,interest-answer \
+        --features os-host,peer,multi-thread,link-udp,link-tcp,query,queryable,liveliness,interest-answer \
         --example hold_a_listener --target-dir "$1" --quiet)
 }
 
@@ -39,7 +42,7 @@ wz_build_hold_a_listener() {
 # multi-threaded arm so its read task advances the session.
 wz_build_dial_a_listener() {
     (cd crates && cargo build -p wz-capi-pico --no-default-features \
-        --features os-host,multi-thread,link-udp,query \
+        --features os-host,multi-thread,link-udp,link-tcp,query \
         --example dial_a_listener --target-dir "$1" --quiet)
 }
 
@@ -109,7 +112,16 @@ pico_build_coop_reference() {
     read -ra coop_lib_args <<< "$(pico_lib_args "$coop_features")"
     # shellcheck disable=SC2086 # the cargo arguments, policies and limits are words on purpose
     (cd crates && env $reference_env cargo build -p wz-capi-pico-lib "${coop_lib_args[@]}" \
-        $nostd_args --target-dir "$(pico_library_dir reference)" --quiet)
+        $nostd_args --target-dir "$(pico_library_dir reference)" --quiet) || return 1
+    wz_library_leaves_nothing "$(pico_library_dir reference)/$(rust_host_triple)/capi-nostd/libwz_capi_pico.so"
+}
+
+# wz_library_leaves_nothing <library>: a C library a program links leaves it no symbol to define
+# (`shipped_names.py --imports`): every strong symbol it leaves undefined is one a library it needs
+# defines. A link-time hook of a crate of its graph that no crate implements (`critical-section`'s)
+# would refuse every program that links it, so a build that leaves one is refused where it is made.
+wz_library_leaves_nothing() {
+    python3 scripts/lib/shipped_names.py --imports "$1"
 }
 
 # The directory under the artifact root a form of the pico C library is built into, by the word a
@@ -136,7 +148,46 @@ pico_build_default() {
     nostd_args="$(pico_nostd_args)" || return 1
     target="$(pico_library_dir default)" || return 1
     # shellcheck disable=SC2086 # the cargo arguments are words on purpose
-    (cd crates && cargo build -p wz-capi-pico-lib $nostd_args --target-dir "$target" --quiet)
+    (cd crates && cargo build -p wz-capi-pico-lib $nostd_args --target-dir "$target" --quiet) || return 1
+    wz_library_leaves_nothing "$target/$(rust_host_triple)/capi-nostd/libwz_capi_pico.so"
+}
+
+# The directory under the artifact root wz's pico C library of one of zenoh-pico's header arms is
+# built into (`pico_build_arm`), by the suffix build-zenoh-pico-cli.sh gives that arm's CMake
+# directory: `st`, `default`, `local`, `mcdecl`, `reth`, `integration`. Each its own, because
+# each build is `libwz_capi_pico.so` (`PicoHeaderArm` in wz-integration-tests reads the same).
+pico_arm_dir() {
+    case "$1" in
+        st | default | local | mcdecl | reth | integration)
+            echo "$WZ_ARTIFACTS/crates/target/wz-capi-pico-$1-coop"
+            ;;
+        *)
+            echo "pico_arm_dir: '$1' names no header arm of zenoh-pico" >&2
+            return 1
+            ;;
+    esac
+}
+
+# wz's pico C library of one header arm (`pico_arm_dir`), the build a program compiled against
+# that arm's headers links: pico's arms differ in the size of structs a C program allocates, so a
+# program links the build of its own arm. The features are the ones the arm's config.h states
+# (`wz_config.py --features pico`, on the cooperative engine), the environment the policies and
+# limits zenoh-pico built from that header runs (`--env pico`), and the C library's crate without
+# `std` (`pico_nostd_args`), the one form the library has. The header is the zenoh-pico
+# fixture's. Run from the checkout's root.
+pico_build_arm() {
+    local target header features arm_env nostd_args
+    local -a lib_args
+    target="$(pico_arm_dir "$1")" || return 1
+    nostd_args="$(pico_nostd_args)" || return 1
+    header="$WZ_ARTIFACTS/target/zenoh-pico-build-$1/zenohpico/include/zenoh-pico/config.h"
+    features="$(python3 scripts/lib/wz_config.py --features pico --engine coop "$header")" || return 1
+    arm_env="$(python3 scripts/lib/wz_config.py --env pico "$header")" || return 1
+    read -ra lib_args <<<"$(pico_lib_args "$features")"
+    # shellcheck disable=SC2086 # the cargo arguments, policies and limits are words on purpose
+    (cd crates && env $arm_env cargo build -p wz-capi-pico-lib "${lib_args[@]}" $nostd_args \
+        --target-dir "$target" --quiet) || return 1
+    wz_library_leaves_nothing "$target/$(rust_host_triple)/capi-nostd/libwz_capi_pico.so"
 }
 
 # The cargo words that build the pico C library (`wz-capi-pico-lib`) from the words of a build of
@@ -158,7 +209,7 @@ pico_lib_args() {
 }
 
 # The cargo words that build the cooperative engine's pico C library, which has no `std` form
-# (docs/win-budget/std-heap.md, S1): the `capi-nostd` profile and its configuration, for the
+# (docs/size/win-budget/std-heap.md, S1): the `capi-nostd` profile and its configuration, for the
 # host's own target, so it lands in `<target dir>/<host>/capi-nostd/`, where
 # wz-integration-tests looks for it (`pico_cdylib_candidates`).
 # A profile that unwinds cannot build it. Run from `crates/`.
@@ -189,8 +240,8 @@ rust_host_triple() {
 # form, ride on every oracle form. They add doors under wz's own `wz_capi_c_` prefix and no type,
 # so no arm's layout moves, and the symbol census, which counts only upstream's four prefixes,
 # does not see them. `layout-doors` is the report the footprint legs read the library's types
-# through.
-WZ_CAPI_C_PLANE="clock-source,event-ring,supervision,resource-snapshot,identity-make,lifecycle-doors,switch-doors,segment-sender,rx-callback-offload,time-base,e2e-sender,config-verdict,group,layout-doors"
+# through, and `config-surface` puts the config doors in the library the doors' on form reads.
+WZ_CAPI_C_PLANE="clock-source,event-ring,supervision,resource-snapshot,identity-make,lifecycle-doors,switch-doors,segment-sender,rx-callback-offload,time-base,e2e-sender,config-verdict,group,layout-doors,config-surface"
 
 # wz_capi_c_engine: the engine of the oracle form. The caller names it in `WZ_CAPI_C_ENGINE`
 # (tokio or coop); unnamed, it is the cooperative engine, the one Layer C1cc compares the drop-in
@@ -268,18 +319,21 @@ wz_build_capi_c_oracle() {
     echo "  wz-capi-c oracle form: $words"
     # shellcheck disable=SC2086 # the cargo words are words on purpose
     (cd crates && cargo build -p wz-capi-c $words --target-dir "$dir" --quiet) || return 1
+    wz_library_leaves_nothing "$dir/debug/libwz_capi_c.so" || return 1
     wz_capi_c_over_default >"$dir/capabilities-on"
 }
 
 # wz_build_capi_c_default <target dir>: the crate's default features and no other, zenoh-c's own
 # default build, the form a claim about a capability left off is read from.
 wz_build_capi_c_default() {
-    (cd crates && cargo build -p wz-capi-c --target-dir "$1" --quiet)
+    (cd crates && cargo build -p wz-capi-c --target-dir "$1" --quiet) || return 1
+    wz_library_leaves_nothing "$1/debug/libwz_capi_c.so"
 }
 
 # wz_build_capi_c_lifecycle <target dir>: the default with the two doors a lifecycle client calls,
 # both off by default.
 wz_build_capi_c_lifecycle() {
     (cd crates && cargo build -p wz-capi-c --features lifecycle-doors,identity-make \
-        --target-dir "$1" --quiet)
+        --target-dir "$1" --quiet) || return 1
+    wz_library_leaves_nothing "$1/debug/libwz_capi_c.so"
 }

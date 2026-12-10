@@ -62,7 +62,8 @@ extern "C" {
  * program allocates makes the library one arm of the header among several,
  * and a program runs only on a library of the arm it was compiled against.
  * zext_version_info_t's layout holds one bit per such switch the library was
- * built with, and one for a 64-bit pointer. Since revision 11. */
+ * built with, and one for a 64-bit pointer. Since revision
+ * @abi-revision(zext-final-form). */
 typedef uint32_t zext_layout_t;
 #define ZEXT_LAYOUT_MULTI_THREAD ((zext_layout_t)1u << 0)
 #define ZEXT_LAYOUT_UNSTABLE_API ((zext_layout_t)1u << 1)
@@ -74,7 +75,8 @@ typedef uint32_t zext_layout_t;
 /* The layout of the header this program is compiled against: the bits
  * above, read from the zenoh-pico config.h it includes and from the width of
  * its pointers. ZEXT_LAYOUT is what a library of the same arm answers. The
- * ZEXT_LAYOUT_HEADER_* parts exist only to build it. Since revision 11. */
+ * ZEXT_LAYOUT_HEADER_* parts exist only to build it. Since revision
+ * @abi-revision(zext-final-form). */
 #if defined(Z_FEATURE_MULTI_THREAD) && Z_FEATURE_MULTI_THREAD == 1
 #define ZEXT_LAYOUT_HEADER_MULTI_THREAD ZEXT_LAYOUT_MULTI_THREAD
 #else
@@ -114,7 +116,8 @@ typedef uint32_t zext_layout_t;
                      ZEXT_LAYOUT_HEADER_POINTER_64))
 
 /* THE ENGINE the library runs its sessions on: the cooperative engine, which
- * every C ABI preset builds, or the tokio engine. Since revision 11. */
+ * every C ABI preset builds, or the tokio engine. Since revision
+ * @abi-revision(zext-final-form). */
 typedef uint32_t zext_engine_t;
 #define ZEXT_ENGINE_COOPERATIVE ((zext_engine_t)1)
 #define ZEXT_ENGINE_TOKIO ((zext_engine_t)2)
@@ -124,7 +127,7 @@ typedef uint32_t zext_engine_t;
  * constant and costs nothing in the library. An id is never reused and never
  * renumbered; a new capability takes the next number. 0 is no capability.
  * zext_capability_present answers whether the library a program runs on was
- * built with one. Since revision 11.
+ * built with one. Since revision @abi-revision(zext-final-form).
  *
  * A capability whose behaviour every build came to have is retired: its
  * constant is gone, its id is never given again, and zext_capability_present
@@ -136,7 +139,8 @@ typedef uint32_t zext_capability_t;
 /* ================================================ types */
 
 /* Which library this is, as zext_version_info writes it. 24 bytes on a
- * 64-bit target, 20 on a 32-bit one. Since revision 11.
+ * 64-bit target, 20 on a 32-bit one. Since revision
+ * @abi-revision(zext-final-form).
  *
  *   abi_major  the library's ABI major (ZEXT_ABI_MAJOR of its header)
  *   revision   the library's revision (ZEXT_ABI_REVISION of its header)
@@ -155,7 +159,7 @@ typedef struct zext_version_info_t {
 /* Which library the program runs on, written into out, whose struct_size the
  * program has set (zext.h, SIZED STRUCTS). Exported by every build of the
  * library, whatever its capabilities, so a program can always ask. Since
- * revision 11.
+ * revision @abi-revision(zext-final-form).
  *
  * The check a program makes at start-up, before any other call of this
  * library:
@@ -186,7 +190,8 @@ ZEXT_API z_result_t ZEXT_CALL zext_version_info(zext_version_info_t *out);
  * a capability, where a program that links one known build names the
  * capability's ZEXT_FEATURE_* macro at compile time instead. In a build with
  * the capability-query capability (off in the MCU presets, on in the host
- * profiles that carry the extension functions). Since revision 11. */
+ * profiles that carry the extension functions). Since revision
+ * @abi-revision(zext-final-form). */
 #if defined(ZEXT_FEATURE_CAPABILITY_QUERY) && ZEXT_FEATURE_CAPABILITY_QUERY == 1
 ZEXT_API bool ZEXT_CALL zext_capability_present(zext_capability_t cap);
 #endif
@@ -206,7 +211,7 @@ ZEXT_API const char *ZEXT_CALL zext_conformance_digest(void);
 
 /* The type of each function above, for a program that looks the function up in
  * a library it loads itself (GetProcAddress, dlsym): declared in every build,
- * as a type is. Since revision 11. */
+ * as a type is. Since revision @abi-revision(zext-final-form). */
 typedef z_result_t (ZEXT_CALL *zext_pfn_version_info_t)(zext_version_info_t *out);
 typedef bool (ZEXT_CALL *zext_pfn_capability_present_t)(zext_capability_t cap);
 typedef const char *(ZEXT_CALL *zext_pfn_conformance_digest_t)(void);

@@ -20,7 +20,7 @@
 name = "wz-zephyr-capi-pico"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.85"
+rust-version = "1.95"
 license = "LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial"
 authors = ["newmassrael"]
 publish = false
@@ -47,6 +47,9 @@ wz-capi-pico = { path = "../../../crates/wz-capi-pico", default-features = false
     # zenoh-pico's unicast UDP link (`Z_FEATURE_LINK_UDP_UNICAST`): the image dials a `udp/`
     # endpoint (its Kconfig's default), and a build without the link refuses that scheme.
     "link-udp",
+    # No `link-tcp` (`Z_FEATURE_LINK_TCP`): both images are built with `CONFIG_NET_TCP=n`, so
+    # the library names no stream dial, refuses a `tcp/` endpoint, and holds each link's
+    # transmit slots within UDP's link MTU.
     "queryable",
     "liveliness",
     # zenoh-pico's scouting (`Z_FEATURE_SCOUTING`, on in its default build and in both images) over

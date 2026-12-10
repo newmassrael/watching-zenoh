@@ -46,7 +46,7 @@ committed rows.
         the code of LIBRARY (the run's lib-W or lib-P copy) each role of arm ARM (W by default) held
         resident in the run whose perf.json is RESULT, made with PERF_SMAPS=1: the present pages of its
         executable mapping, named by the crate of each text symbol on them and by the planes a perf run
-        never calls (docs/win-budget/rss.md, R3); for a library a run-text list laid out (its .text.run), the
+        never calls (docs/size/win-budget/rss.md, R3); for a library a run-text list laid out (its .text.run), the
         pages each role held outside the fault-around windows of that code, named by crate (section 5.4); exit 1
         when a role held any (a function the list does not place ran: the list is stale), 3 when the run printed
         no page map of it
@@ -56,7 +56,7 @@ committed rows.
         out together, and for SCRIPT (crates/wz-capi-pico/link/run-text.ld; `-` writes nothing) the linker
         script's statement that lays them out together ahead of the rest of the text, what every transport and
         role ran first and then each transport and role's own code, the fewest bytes first, its head kept
-        (docs/win-budget/rss.md, section 5.4); exit 2 when an input was refused, 3 when no profile names a
+        (docs/size/win-budget/rss.md, section 5.4); exit 2 when an input was refused, 3 when no profile names a
         text symbol of LIBRARY. `scripts/pico-compare.sh run-text` runs the traced run and this for both arms
     perf_matrix.py run-text-check LIBRARY [SCRIPT]
         whether the run-text list SCRIPT (by default crates/wz-capi-pico/link/run-text.ld) still lays out the
@@ -67,14 +67,14 @@ committed rows.
         lld-link's order file (`/ORDER:@OUT`) of the functions the run-text list SCRIPT places, made of the
         names a listing of a Windows link holds (LISTING: the last word of each line, as a list of names, `nm`
         and lld-link's `/lldmap` with `/demangle:no` write one), a name placed when its patterns are a line of
-        the list whatever its hash (docs/win-budget/rss.md, section 5.4); exit 2 when an input was refused, 3
+        the list whatever its hash (docs/size/win-budget/rss.md, section 5.4); exit 2 when an input was refused, 3
         when no name of LISTING is one the list places
     perf_matrix.py external-record OUT [WHY]
         the record of arm X written to OUT: with WHY, not measured for that reason; without, built from
         the library and the headers WZ_PERF_EXTERNAL_LIB and WZ_PERF_EXTERNAL_INCLUDE name (its label,
         WZ_PERF_EXTERNAL_NAME, and the digests of both, kept in the run's local result file only)
     perf_matrix.py run --bin-dir DIR --run DIR [--reps 3] [--sizes 8,64,1024] [--transports ...]
-                       [--batching off,on] [--workloads rtt,thr] [--client-cpus 4-7] [--server-cpus 8-11]
+                       [--batching off,on] [--workloads rtt,thr] [--client-cpus CPUS] [--server-cpus CPUS]
                        [--pings 20000] [--warmup-ms 3000] [--window-s 5] [--timeout-ms 100]
                        [--reference-record FILE] [--external-record FILE] [--trace-text DIR]
                        [--cells CELL,... | --only-debts RESULT]
@@ -106,6 +106,14 @@ committed rows.
         measured; a run that does not hold is refused
     perf_matrix.py --check-table TABLE
         the committed table's shape, and that its rows are the population of the default matrix
+    perf_matrix.py record LOG [--table TABLE]
+        write into TABLE (by default the committed table of the reading's platform, PLATFORMS) the rows set by
+        the one reading line the gate printed in LOG, the log of a run of `scripts/pico-compare.sh perf`
+        wherever it was made: a row not filled filled, a WIN locked, a ratchet read under tightened, and no
+        row loosened; the table names the run that wrote it (`filled`). A reading of another platform,
+        engine, standard library or build than the table's, of a tree with changes, or a log of no reading
+        line or of two, is refused. Exit 0 every row held or written, 1 the run failed a row, which is left
+        as it was, 2 refused
     perf_matrix.py windows-plan PACKAGE UDP_PACKAGE OUT [BASE BASE_UDP]
         the plan of a run on Windows (scripts/host-bench/windows/perf_matrix.ps1), written to OUT: arm W is
         the library of the Windows package PACKAGE (the zip pico_windows_package.py builds, without `std`
@@ -130,7 +138,7 @@ committed rows.
         `perf_matrix.ps1 -Mode count` writes: one cell an arm traced with the kernel's system-call events and
         the Winsock AFD provider): each process's system calls, its services and its AFD operations divided by
         the messages of its own side (COUNT_DIVISORS), printed a process a line
-        (docs/win-budget/win-io-structure.md, W0a); exit 2 when a line is refused
+        (docs/size/win-budget/win-io-structure.md, W0a); exit 2 when a line is refused
     perf_matrix.py phases RESULT
         where the wall-clock time of the run RESULT (a perf.json) went: each cell's seconds by phase (PHASE_COLUMNS:
         the server side's start, the client side's open and close, the warm-up, the measured part, a publisher's
@@ -140,23 +148,14 @@ committed rows.
         two runs of the same cells (perf.json) at two lengths, SHORT the shorter in --warmup-ms, --window-s or
         --pings and alike in all else (LENGTH_HELD): each row of W over P with its verdict and interval at both,
         and the rows the shorter length moved; exit 0 none moved, 1 one did, 2 an input refused
-    perf_matrix.py idle-cpus [SECONDS] [PER_SIDE]
-        each CPU's busy share over SECONDS (default 5) and its physical core, and a pinning of two sides of
-        at least PER_SIDE (default 4) CPUs of whole cores, the least busy first, printed as the words
-        `pico-compare.sh perf` reads; on a shared host a moment's idle CPUs are a guess the run's own
-        validity check then grades
-    perf_matrix.py pin-sides CLIENT_VAR=[CPUS] SERVER_VAR=[CPUS]
-        the CPUs of the two sides of a pair, printed as `<client> <server> <how>` on one line: a side whose
-        CPUS are given is used as given, a side whose CPUS are empty is chosen from this host's topology
-        (topology_pinning: two whole physical cores a side, one when the host has too few, the core of CPU 0
-        left to the system); exit 2 with the reason when a given CPU cannot be run on or the host has too few
-        cores. `pico-compare.sh` calls it before a mode that pins builds or runs anything
     perf_matrix.py --selftest
-        the readers, the figures and the pinning on synthetic input
+        the readers and the figures on synthetic input
 
 A CELL is one arm, transport, batching, workload and payload size in one repetition. Its two programs are
-started afresh, the server side (pong, sub) pinned to --server-cpus and the client side (ping, pub) to
---client-cpus, in peer mode:
+started afresh, the server side (pong, sub) pinned to the server role and the client side (ping, pub) to the
+client role of the one rule of the CPUs a measurement runs on (scripts/host-bench/cpu_layout.py, plan pair: a
+side whose flag names CPUs is held to them once checked, a side whose flag is unset is derived from the host's
+topology; `cpu_layout.py idle` reads which CPUs are busy), in peer mode:
 
   * tcp        the server listens on tcp/127.0.0.1:<port>, the client connects;
   * udp        the same over udp/127.0.0.1:<port>; arms W and X, since a zenoh-pico peer accepts streams
@@ -207,6 +206,11 @@ the arm, and running it again would only say so again. A throughput cell that de
 side stopped (`stall_note`: the publisher's lost match and peers, the subscriber's last growth). The order of the arms alternates by repetition (P W, W P, ...) so a drift of the host over
 the run falls on both alike.
 
+The runner pins itself to the harness's core before the first cell, and the record carries the layout
+(`layout`, cpu_layout.py's record) beside the flags' CPU lists. `lengths` refuses two runs whose layouts do
+not compare (`cpu_layout.comparable`); a run made before the record is read as its recorded flags, marked
+LEGACY.
+
 The run directory holds `cells.jsonl` (one line per cell, written as it ends), `perf.json` (the record,
 the metrics and which way each is better, every cell, and the summary: per transport, batching, workload
 and size, the median of each figure over the measured repetitions of each arm and W over P), `report.txt`
@@ -226,7 +230,7 @@ below 1 is wz ahead in every row. The ratio of the medians of the measured repet
 WIN when the whole interval is below 1, LOSS when above, TIE otherwise. A row of the pair's table is
 `{"locked": true}` (WIN only), `{"ratio_at_most": R}` (the upper end of the interval at most R, times
 one plus the table's tolerance), `{"reference_lost": WHY}` (the reference lost every repetition, so the
-cell has no ratio), or null (not filled: a failure that prints the row to paste). A cell with no row
+cell has no ratio), or null (not filled: a failure that prints the row the run sets). A cell with no row
 fails: the population cannot grow without one. A WIN on a ratcheted row prints the edit that locks it, a
 reading under the ratchet the tighter value, and the cells that are not WIN print as the debts, largest
 ratio first (decision D10).
@@ -263,6 +267,7 @@ ROOT = HERE.parents[1]
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(ROOT / "scripts" / "lib"))
 
+import cpu_layout  # noqa: E402
 from nodrop import FOREIGN_LIMIT, MAX_RUNS, RESOLUTION, busy_seconds, cpu_list  # noqa: E402
 from parity import BALLAST_MIB, CHILD_MIB, Lost, Process  # noqa: E402
 from readiness import await_listed  # noqa: E402
@@ -345,7 +350,7 @@ METRICS = {
 }
 
 #: What a mapping of a probe's resident set is counted as (`smaps_class`), when the run asks with PERF_SMAPS=1
-#: (perf_probe.c; docs/win-budget/rss.md, cell R0): the library of the arm, the C library, the loader, the
+#: (perf_probe.c; docs/size/win-budget/rss.md, cell R0): the library of the arm, the C library, the loader, the
 #: compiler's runtime, any other library, the program itself, the brk heap, the main thread's stack, every
 #: anonymous mapping (the session's arena, the pools' pages, the other threads' stacks, a malloc arena), the
 #: kernel's pages and the rest.
@@ -571,7 +576,7 @@ def smaps_figures(client: dict | None, server: dict | None) -> dict:
     return figures
 
 
-# -- which code of a library a run holds resident (docs/win-budget/rss.md, R3) ------------------------------
+# -- which code of a library a run holds resident (docs/size/win-budget/rss.md, R3) ------------------------------
 
 #: A demangled name with no path is one of the pico ABI's C doors when it carries a door's prefix.
 C_DOOR_PREFIXES = ("z_", "ze_", "zp_", "wz_", "_z_")
@@ -785,7 +790,7 @@ def cmd_resident_text(result: pathlib.Path, library: pathlib.Path, arm: str) -> 
     return 0
 
 
-# -- the code a run executes, laid out in one place (docs/win-budget/rss.md, section 5.4) ----------------------
+# -- the code a run executes, laid out in one place (docs/size/win-budget/rss.md, section 5.4) ----------------------
 
 #: What a run with --trace-text starts each probe under: callgrind counts every function a process executes, a
 #: path run once (the open, the handshake) as surely as the loop, where a sampling profile misses what runs
@@ -1602,155 +1607,6 @@ def pico_sys_include(lines: list[str]) -> str:
     return found.pop()
 
 
-def suggest_pinning(busy: dict[int, float], core_of: dict[int, tuple[int, int]],
-                    per_side: int) -> tuple[list[int], list[int]] | None:
-    """The client side's CPUs and the server side's, each at least `per_side` CPUs made of whole physical
-    cores (every CPU of a core on one side, so the two sides share no core), the least busy cores first:
-    a core is as busy as its busiest CPU. None when the host has too few cores for both."""
-    cores: dict[tuple[int, int], list[int]] = {}
-    for cpu, core in core_of.items():
-        cores.setdefault(core, []).append(cpu)
-    ranked = sorted(cores.values(), key=lambda cpus: (max(busy.get(c, 1.0) for c in cpus), min(cpus)))
-    sides = []
-    for _ in range(2):
-        side: list[int] = []
-        while ranked and len(side) < per_side:
-            side.extend(ranked.pop(0))
-        if len(side) < per_side:
-            return None
-        sides.append(sorted(side))
-    return sides[0], sides[1]
-
-
-def cpu_busy_shares(seconds: float) -> dict[int, float]:
-    """Each CPU's busy share over `seconds` (/proc/stat: user, nice, system and steal over every column)."""
-
-    def sample() -> dict[int, tuple[int, int]]:
-        out = {}
-        with open("/proc/stat", encoding="ascii") as stat:
-            for line in stat:
-                words = line.split()
-                if words and words[0].startswith("cpu") and words[0] != "cpu":
-                    ticks = [int(x) for x in words[1:9]]
-                    out[int(words[0][3:])] = (ticks[0] + ticks[1] + ticks[2] + ticks[7], sum(ticks))
-        return out
-
-    first = sample()
-    time.sleep(seconds)
-    second = sample()
-    return {cpu: (second[cpu][0] - first[cpu][0]) / max(1, second[cpu][1] - first[cpu][1])
-            for cpu in second if cpu in first}
-
-
-def cpu_cores() -> dict[int, tuple[int, int]]:
-    """Each online CPU's physical core, as (package, core id) from sysfs."""
-    out = {}
-    for topology in sorted(pathlib.Path("/sys/devices/system/cpu").glob("cpu[0-9]*/topology")):
-        cpu = int(topology.parent.name[3:])
-        try:
-            out[cpu] = (int((topology / "physical_package_id").read_text()),
-                        int((topology / "core_id").read_text()))
-        except (OSError, ValueError):
-            continue
-    return out
-
-
-def cmd_idle_cpus(seconds: float, per_side: int) -> int:
-    busy = cpu_busy_shares(seconds)
-    core_of = {cpu: core for cpu, core in cpu_cores().items() if cpu in busy}
-    for cpu in sorted(busy):
-        print(f"  cpu{cpu:<3} core {core_of.get(cpu, ('?', '?'))}  busy {busy[cpu] * 100:5.1f}%")
-    pinning = suggest_pinning(busy, core_of, per_side)
-    if pinning is None:
-        print(f"perf-matrix: this host has too few cores for two sides of {per_side} CPUs", flush=True)
-        return 1
-    client, server = pinning
-    print(f"PICO_CMP_CLIENT_CPUS={','.join(map(str, client))} PICO_CMP_SERVER_CPUS={','.join(map(str, server))}",
-          flush=True)
-    return 0
-
-
-#: The CPU whose physical core a pinning from the topology leaves to the system: interrupts, timers and the
-#: kernel's housekeeping threads land there, and a side pinned beside them would measure them.
-SYSTEM_CPU = 0
-#: Whole physical cores a side is given from the topology, then what it falls back to on a host with too few:
-#: one core is still a pair of threads on an SMT host, and a process held to a single thread measured a 2 ms
-#: scheduler tick in both libraries.
-SIDE_CORES = (2, 1)
-
-
-def topology_pinning(core_of: dict[int, tuple[int, int]], allowed: set[int],
-                     given: list[tuple[str, str]]) -> tuple[list[list[int]], str]:
-    """The CPUs of each side of a pair (client, then server), in the order of `given`: a (variable, CPU list)
-    per side, the list empty for a side the host's topology chooses.
-
-    A given side is used as it is, once each of its CPUs is one this process may run on. A side not given is
-    SIDE_CORES[0] whole physical cores, or SIDE_CORES[1] a side when too few are left: every CPU of a core on
-    one side, so the sides share no core, cores of more threads first (a hybrid CPU's performance cores),
-    then the lowest CPU. Left out: the core of SYSTEM_CPU, every core a given side touches, and a core one of
-    whose CPUs this process may not run on. Returns the sides and how they were chosen; Refused with the
-    sentence that says why when a given CPU cannot be run on or the host has too few cores."""
-    sides: list[list[int] | None] = []
-    for name, spec in given:
-        if not spec:
-            sides.append(None)
-            continue
-        try:
-            cpus = sorted(set(cpu_list(spec)))
-        except ValueError:
-            cpus = []
-        if not cpus:
-            raise Refused(f"{name}={spec} is not a CPU list (6,7 or 4-7)")
-        outside = [cpu for cpu in cpus if cpu not in allowed]
-        if outside:
-            raise Refused(f"{name}={spec} names CPU {','.join(map(str, outside))}, which this process "
-                          f"may not run on (it may run on {','.join(map(str, sorted(allowed)))})")
-        sides.append(cpus)
-    missing = [name for (name, _), side in zip(given, sides) if side is None]
-    if not missing:
-        return [side for side in sides if side is not None], "given"
-    taken = {cpu for side in sides if side is not None for cpu in side}
-    cores: dict[tuple[int, int], list[int]] = {}
-    for cpu, core in core_of.items():
-        cores.setdefault(core, []).append(cpu)
-    reserved = core_of.get(SYSTEM_CPU)
-    free = sorted((sorted(cpus) for core, cpus in cores.items()
-                   if core != reserved and all(c in allowed and c not in taken for c in cpus)),
-                  key=lambda cpus: (-len(cpus), cpus[0]))
-    for per_side in SIDE_CORES:
-        if len(free) < per_side * len(missing):
-            continue
-        for i, side in enumerate(sides):
-            if side is None:
-                chosen = free[:per_side]
-                del free[:per_side]
-                sides[i] = sorted(cpu for cpus in chosen for cpu in cpus)
-        how = (f"{' and '.join(missing)} from the topology, {per_side} whole core{'s' if per_side > 1 else ''} "
-               f"a side, the core of CPU {SYSTEM_CPU} left to the system")
-        return [side for side in sides if side is not None], how
-    beside = " or a given side" if taken else ""
-    raise Refused(f"this host has {len(free)} whole core{'' if len(free) == 1 else 's'} this process may run on "
-                  f"outside the core of CPU {SYSTEM_CPU}{beside}, and {' and '.join(missing)} need one core "
-                  f"a side at least; name the CPUs of each side to run here")
-
-
-def cmd_pin_sides(words: list[str]) -> int:
-    given = []
-    for word in words:
-        name, eq, spec = word.partition("=")
-        if not eq or not name:
-            print(__doc__, file=sys.stderr)
-            return 64
-        given.append((name, spec))
-    try:
-        sides, how = topology_pinning(cpu_cores(), set(os.sched_getaffinity(0)), given)
-    except Refused as why:
-        print(f"perf-matrix: {why}", file=sys.stderr)
-        return 2
-    print(" ".join(",".join(map(str, side)) for side in sides), how, flush=True)
-    return 0
-
-
 def second_pass(cells: list[dict]) -> list[int]:
     """The cells to run once more at the end: those lost because the host was busy, and no other (a cell
     that failed on its own would fail the same way again)."""
@@ -2338,7 +2194,15 @@ def cmd_run(args: argparse.Namespace) -> int:
         print(f"perf-matrix: every debt of {args.only_debts} lies outside the axes; nothing to measure", flush=True)
         return 0
     transports = [t for t in transports if any(cell[0] == t for cell in chosen)]
+    try:
+        layout = cpu_layout.resolve("pair", {"client": args.client_cpus, "server": args.server_cpus},
+                                    {"client": "--client-cpus", "server": "--server-cpus"})
+    except cpu_layout.Refused as why:
+        print(f"perf-matrix: NOT-MEASURED, no layout on this host: {why}", flush=True)
+        return 2
+    args.client_cpus, args.server_cpus = layout.spec("client"), layout.spec("server")
     record = host_record(args)
+    record["layout"] = layout.record()
     if record["engine"] is None or record["stdlib"] is None:
         print("perf-matrix: NOT-MEASURED, the run names no record of the build it measures that states its "
               "engine and its standard library (--reference-record, written by `reference --engine --stdlib`)",
@@ -2374,6 +2238,8 @@ def cmd_run(args: argparse.Namespace) -> int:
         record["selection"] = {"by": by, "cells": [cell_key(cell) for cell in chosen]}
         if by == "only-debts":
             record["selection"]["debts_of"] = str(args.only_debts)
+    print(f"perf-matrix: layout {layout.said()}", flush=True)
+    layout.pin_harness()
     matrix = Matrix(args, run, absent)
     plan = [(rep, transport, batching, size, workload, arm)
             for rep in range(1, args.reps + 1)
@@ -2874,7 +2740,7 @@ def judge(found: dict[str, Reading], rows: dict, tolerance: float) -> list[Judge
             continue
         row = rows[key]
         if row is None:
-            how = ("paste the row below" if fill is not None
+            how = ("`perf_matrix.py record` writes it from this run's log" if fill is not None
                    else f"this run cannot fill it ({reading.why})")
             out.append(Judged(key, "FAIL", f"the row is not filled; {how}", fill, reading))
             continue
@@ -3160,7 +3026,7 @@ def resolution_said(record: object, cells: object, platform: str, what: str) -> 
     (`timer_resolution_us`, `power_plan`, read by the runner as the run starts), or in which the cells of one row
     read more than one resolution (each cell's `timer_resolution_us`, read while its two programs ran): a wait a
     timeout ends lasts to a tick of the host's timer, so a row whose arms ran at two resolutions compares two
-    hosts (docs/win-budget/win-io-structure.md section 6.1). A run on Linux states neither."""
+    hosts (docs/size/win-budget/win-io-structure.md section 6.1). A run on Linux states neither."""
     if platform == DEFAULT_PLATFORM:
         return
     said = record.get("timer_resolution_us") if isinstance(record, dict) else None
@@ -3251,7 +3117,7 @@ def print_pair(pair: str, table: str, tolerance: float | None, judged: list[Judg
         print(f"  NOT-MEASURED {len(left)} row(s) of {len(cells)} cell(s) outside the run's selection", flush=True)
     edits = {j.key: j.edit for j in judged if j.edit is not None}
     if edits:
-        print(f"perf-gate {pair}: rows to write into the table's `rows` (each replaces the row of its key):",
+        print(f"perf-gate {pair}: rows this run sets (`perf_matrix.py record` writes them from its log):",
               flush=True)
         for key, value in edits.items():
             print(f"  {json.dumps(key)}: {json.dumps(value)},", flush=True)
@@ -3264,8 +3130,151 @@ def print_pair(pair: str, table: str, tolerance: float | None, judged: list[Judg
     return outcome
 
 
+#: The schema of the line a gate prints of its run's readings of W over P (`reading_document`), which `record`
+#: writes into the table the run was judged against.
+READING_SCHEMA = "wz-pico-perf-reading/1"
+#: What starts that line in a gate's output, and so in the log of the run that printed it.
+READING_PREFIX = "perf-gate reading: "
+#: The states a reading of a row is in (`Reading.state`).
+READING_STATES = ("ratio", "wz-lost", "reference-lost", "too-few")
+
+
+def reading_document(found: dict[str, Reading], platform: str, engine: str, stdlib: str, preset: str | None,
+                     record: object) -> dict:
+    """What a run read of W over P, as `record` writes it into a table: each row's reading, what arm W was built
+    on, with and as, the platform, and the commit, host and start of the run (`host_record`)."""
+    said = record if isinstance(record, dict) else {}
+    return {"schema": READING_SCHEMA, "pair": PAIR_NAMES["P"], "platform": platform, "engine": engine,
+            "stdlib": stdlib, "preset": preset,
+            "run": {name: said.get(name) for name in ("tree", "tree_dirty", "host", "started")},
+            "readings": {key: {"state": r.state, "why": r.why, "point": r.point, "lo": r.lo, "hi": r.hi,
+                               "verdict": r.verdict}
+                         for key, r in sorted(found.items(), key=lambda item: key_order(item[0]))}}
+
+
+def reading_line(doc: dict) -> str:
+    """`doc` as the one line of a gate's output `record` reads back (`reading_of_log`)."""
+    return READING_PREFIX + json.dumps(doc, sort_keys=True, separators=(",", ":"))
+
+
+def reading_of_log(lines: list[str]) -> dict:
+    """The reading a gate printed in `lines` (a run's log): exactly one line of it, or the log is refused."""
+    said = [line[len(READING_PREFIX):] for line in lines if line.startswith(READING_PREFIX)]
+    if len(said) != 1:
+        raise Refused(f"the log holds {len(said)} reading line(s) of a gate, and a table is written from one run's")
+    try:
+        doc = json.loads(said[0])
+    except ValueError as error:
+        raise Refused(f"the reading line is not JSON: {error}") from None
+    if not isinstance(doc, dict) or doc.get("schema") != READING_SCHEMA or doc.get("pair") != PAIR_NAMES["P"]:
+        raise Refused(f"the reading line is not a reading of {PAIR_NAMES['P']} of schema {READING_SCHEMA}")
+    return doc
+
+
+def readings_of(doc: dict) -> dict[str, Reading]:
+    """The readings of a reading document, each held to what the gate writes: a known state, finite numbers, and
+    for a ratio the verdict its interval gives, so no reading claims a WIN its interval does not hold."""
+    said = doc.get("readings")
+    if not isinstance(said, dict):
+        raise Refused("the reading names no readings")
+    out: dict[str, Reading] = {}
+    for key, value in said.items():
+        if not isinstance(value, dict) or value.get("state") not in READING_STATES:
+            raise Refused(f"{key}: a reading is in one of the states {', '.join(READING_STATES)}")
+        numbers_said = [value.get(name) for name in ("point", "lo", "hi")]
+        if not all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+                   for v in numbers_said) or not isinstance(value.get("why"), str) \
+                or not isinstance(value.get("verdict"), str):
+            raise Refused(f"{key}: a reading has a reason, a verdict and three finite numbers")
+        point, lo, hi = (float(v) for v in numbers_said)
+        reading = Reading(value["state"], value["why"], point, lo, hi, value["verdict"])
+        if reading.state == "ratio" and (lo > hi or reading.verdict != verdict_of(lo, hi)):
+            raise Refused(f"{key}: the reading says {reading.verdict} of the interval [{lo}, {hi}], which reads "
+                          f"{verdict_of(lo, hi)}")
+        out[key] = reading
+    return out
+
+
+def tightens(old: dict | None, new: dict) -> bool:
+    """Whether writing row `new` over `old` holds the cell at least as tight: a row not filled takes any, a lock
+    is replaced by nothing, a ratchet by a lock or a lower ratchet, and a cell the reference lost by the ratio a
+    run of it reads now (D10 rules 2 to 4)."""
+    if old is None:
+        return True
+    if "locked" in old:
+        return False
+    if "locked" in new:
+        return True
+    if "ratio_at_most" in new:
+        return "reference_lost" in old or new["ratio_at_most"] < old["ratio_at_most"]
+    return False
+
+
+def recorded_table(text: str, doc: dict) -> tuple[str, list[str], int]:
+    """The table `text` with the rows the reading `doc` sets written (`judge`'s edits: a row not filled filled,
+    a WIN locked, a ratchet read under tightened, a cell the reference lost and now measures given its ratio),
+    the keys written, and how many of the table's rows the run failed, which are left as they were. A reading of
+    another platform, engine, standard library or build than the table's, of a tree with changes or one that names
+    no commit, or one that would loosen a row, is refused; a cell the table has no row for is not written, since
+    the rows are the default matrix's. The table says which run wrote how many rows (`filled`)."""
+    rows, tolerance = parse_table(text, PAIR_NAMES["P"])
+    held = {"platform": table_platform(text), "engine": table_engine(text), "stdlib": table_stdlib(text),
+            "preset": table_preset(text)}
+    for what, value in held.items():
+        if doc.get(what) != value:
+            raise Refused(f"the reading is of the {what} {doc.get(what)}, and the table's rows are of {value}")
+    run = doc.get("run") if isinstance(doc.get("run"), dict) else {}
+    if run.get("tree_dirty") is not False:
+        raise Refused("the reading is of a tree with changes, or of one that did not say: a row is written from the "
+                      "reading of a commit")
+    tree = run.get("tree")
+    if not isinstance(tree, str) or not re.fullmatch(r"[0-9a-f]{40}", tree):
+        raise Refused(f"the reading names no commit (tree {tree!r})")
+    judged = judge(readings_of(doc), rows, tolerance)
+    edits = {j.key: j.edit for j in judged if j.edit is not None and j.key in rows}
+    for key, row in edits.items():
+        if not tightens(rows[key], row):
+            raise Refused(f"{key}: writing {json.dumps(row)} over {json.dumps(rows[key])} loosens the row")
+    failed = sum(j.outcome == "FAIL" and j.key in rows and j.key not in edits for j in judged)
+    if not edits:
+        return text, [], failed
+    table = json.loads(text)
+    table["rows"].update(edits)
+    table.setdefault("filled", []).append({"tree": tree, "started": run.get("started"), "host": run.get("host"),
+                                           "rows": len(edits)})
+    return json.dumps(table, indent=2, ensure_ascii=False) + "\n", sorted(edits, key=key_order), failed
+
+
+def cmd_record(log: pathlib.Path, table: pathlib.Path | None) -> int:
+    """Write into `table` (by default the committed table of the reading's platform) the rows the reading line of
+    the run whose gate's output `log` holds sets (`recorded_table`). Exit 0 when every row of the table the run
+    read was held or written, 1 when the run failed a row, which is left as it was, 2 when the log or the table was
+    refused."""
+    try:
+        doc = reading_of_log(log.read_text(encoding="utf-8", errors="replace").splitlines())
+        platform = doc.get("platform")
+        if table is None and platform not in PLATFORMS:
+            raise Refused(f"the reading is of the platform {platform}, which has no table")
+        path = table if table is not None else PLATFORMS[platform]
+        text, written, failed = recorded_table(path.read_text(encoding="utf-8"), doc)
+        if written:
+            path.write_text(text, encoding="utf-8")
+    except (OSError, ValueError, Refused) as why:
+        print(f"perf-record: refused: {why}", file=sys.stderr, flush=True)
+        return 2
+    rows = json.loads(text)["rows"]
+    print(f"perf-record: {len(written)} row(s) written into {path} from the run of {doc['run'].get('tree')} "
+          f"started {doc['run'].get('started')}", flush=True)
+    for key in written:
+        print(f"  {key}: {json.dumps(rows[key])}", flush=True)
+    if failed:
+        print(f"perf-record: the run failed {failed} row(s), left as they were; its gate's lines say why", flush=True)
+    return 1 if failed else 0
+
+
 def gate_pair(ref: str, cells: list[dict], table: pathlib.Path | None, roots: list[pathlib.Path],
-              engine: str, platform: str, stdlib: str, preset: str | None, selected: set[str] | None = None) -> str:
+              engine: str, platform: str, stdlib: str, preset: str | None, selected: set[str] | None = None,
+              record: object = None) -> str:
     """Judge the pair of W and `ref`, arm W measured on `engine` with `stdlib` and built as `preset` in a run on
     `platform`. A table of W over X inside the repository is refused; one that is not named, or does not exist
     yet, fails with the whole table to write printed. A table whose rows were filled from another engine, another
@@ -3312,6 +3321,10 @@ def gate_pair(ref: str, cells: list[dict], table: pathlib.Path | None, roots: li
                       f"measured it built as {build_said(preset)}: judge it against a table of its own build, or "
                       f"build arm W as the table's (perf_matrix.py wz-arm)")
     print(f"perf-gate {pair}: arm W on the {engine} engine, {stdlib}, {build_said(preset)}", flush=True)
+    # The rows of the table are written from this line alone (`record`), which the run's log keeps wherever the
+    # run was made.
+    if ref == "P":
+        print(reading_line(reading_document(found, platform, engine, stdlib, preset, record)), flush=True)
     return print_pair(pair, str(table), tolerance, judge(found, rows, tolerance), selected)
 
 
@@ -3320,7 +3333,7 @@ def base_report(cells: list[dict], record: object) -> list[str]:
     have, read by the rule a judged pair is read by (`readings`: W's cost over B's, its bootstrap interval, and
     WIN, TIE or LOSS), a line a row under a line that counts them. It is a report: no table holds a row of it and
     the gate's outcome is the judged pairs' alone, since what a step may cost is the step's to say
-    (docs/win-budget/win-io-structure.md section 6.3). A run without arm B says nothing."""
+    (docs/size/win-budget/win-io-structure.md section 6.3). A run without arm B says nothing."""
     if not any(cell.get("arm") == BASE_ARM for cell in cells):
         return []
     found = readings(cells, BASE_ARM, "the package before")
@@ -3391,8 +3404,10 @@ def cmd_gate(args: argparse.Namespace) -> int:
             print(f"perf-gate: the run measured {len(selected)} cell(s) it was asked for "
                   f"({doc['record']['selection'].get('by', 'unsaid')}); the rows of the others are not measured",
                   flush=True)
+        print(f"perf-gate: the run's layout: {cpu_layout.describe(run_layout(doc.get('record')))}", flush=True)
         table = pathlib.Path(args.table) if args.table else PLATFORMS[platform]
-        outcomes = [gate_pair("P", cells, table, [], engine, platform, stdlib, preset, selected)]
+        outcomes = [gate_pair("P", cells, table, [], engine, platform, stdlib, preset, selected,
+                              doc.get("record"))]
         if external.get("status") == "built":
             named = args.external_table or os.environ.get(EXTERNAL_TABLE, "")
             outcomes.append(gate_pair("X", cells, pathlib.Path(named) if named else None, repository_roots(),
@@ -3779,7 +3794,7 @@ def count_number(line: dict, key: str, what: str) -> int:
 
 
 def count_rows(lines: list) -> list[dict]:
-    """Each process of a counted run (`perf_matrix.ps1 -Mode count`, docs/win-budget/win-io-structure.md W0a): its
+    """Each process of a counted run (`perf_matrix.ps1 -Mode count`, docs/size/win-budget/win-io-structure.md W0a): its
     kernel entries (the trace's system calls), its AFD operations and each service it entered, divided by the
     messages of its own side (COUNT_DIVISORS); a cell the runner lost is kept with why. A line of another schema, a
     role no divisor names, a figure that is no count, and a side that handled no message are refused."""
@@ -3931,10 +3946,22 @@ def cmd_phases(path: pathlib.Path) -> int:
 
 
 #: What two runs read against each other by `lengths` may differ in: a cell's length alone. Everything else a
-#: verdict could move with is held equal: the tree, the host and its pinning, the cells and the repetitions.
+#: verdict could move with is held equal: the tree, the host, the cells and the repetitions, and the CPU layout,
+#: which must compare (cpu_layout.comparable).
 LENGTH_KEYS = ("warmup_ms", "window_s", "pings")
-LENGTH_HELD = ("tree", "tree_dirty", "host", "client_cpus", "server_cpus", "sizes", "reps", "timeout_ms", "engine",
-               "stdlib", "preset", "platform")
+LENGTH_HELD = ("tree", "tree_dirty", "host", "sizes", "reps", "timeout_ms", "engine", "stdlib", "preset", "platform")
+#: The roles of a run's layout and the keys its record states their CPU lists under; and the CPUs a run made before
+#: the layout record ran on when it records none: the flags' old fixed defaults.
+LAYOUT_FLAGS = {"client": "client_cpus", "server": "server_cpus"}
+LEGACY_LAYOUT = {"client": "4-7", "server": "8-11"}
+
+
+def run_layout(record: object) -> dict:
+    """The CPU layout a run's record states (cpu_layout.recorded), Refused when it is of another shape."""
+    try:
+        return cpu_layout.recorded(record, LAYOUT_FLAGS, LEGACY_LAYOUT)
+    except (cpu_layout.Refused, ValueError) as why:
+        raise Refused(f"the run's layout: {why}") from None
 
 
 def length_rows(long_doc: dict, short_doc: dict) -> list[dict]:
@@ -3949,6 +3976,9 @@ def length_rows(long_doc: dict, short_doc: dict) -> list[dict]:
     differ = [key for key in LENGTH_HELD if long_record.get(key) != short_record.get(key)]
     if differ:
         raise Refused(f"the two runs differ in {', '.join(differ)}, not in a cell's length alone")
+    placed = cpu_layout.comparable(run_layout(long_record), run_layout(short_record))
+    if placed is not None:
+        raise Refused(f"the two runs ran on CPU layouts that do not compare: {placed}")
     lengths = [(long_record.get(key), short_record.get(key)) for key in LENGTH_KEYS]
     if not all(isinstance(a, int) and isinstance(b, int) for a, b in lengths) \
             or any(b > a for a, b in lengths) or all(a == b for a, b in lengths):
@@ -4620,48 +4650,6 @@ def cmd_selftest() -> int:
            and any(r["arms"].get("P", {}).get("not_applicable") for r in only_w))
     expect("the report names every figure of a row", any("msgs_per_s" in line for line in report_lines(rows)))
 
-    # Four cores of two threads (core i holds CPUs i and i + 4); core 2 idle, core 1 nearly, core 3
-    # half busy on one thread, core 0 busy.
-    core_of = {cpu: (0, cpu % 4) for cpu in range(8)}
-    busy = {0: 0.9, 4: 0.8, 1: 0.1, 5: 0.0, 2: 0.0, 6: 0.0, 3: 0.0, 7: 0.5}
-    expect("the least busy whole cores go to the client side first, then the server side",
-           suggest_pinning(busy, core_of, 2) == ([2, 6], [1, 5]))
-    expect("a side is filled with whole cores until it has enough CPUs, and the sides share no core",
-           suggest_pinning(busy, core_of, 3) == ([1, 2, 5, 6], [0, 3, 4, 7]))
-    expect("a host with too few cores for both sides is refused", suggest_pinning(busy, core_of, 5) is None)
-
-    def pinned(topology: dict[int, tuple[int, int]], allowed: set[int], client: str = "", server: str = ""):
-        try:
-            return topology_pinning(topology, allowed, [("C", client), ("S", server)])
-        except Refused as why:
-            return str(why)
-
-    # A hybrid host: six cores of two threads (core i holds CPUs 2i and 2i + 1), then ten of one thread.
-    hybrid = {cpu: (0, cpu // 2) for cpu in range(12)}
-    hybrid.update({cpu: (0, cpu - 6) for cpu in range(12, 22)})
-    sides, how = pinned(hybrid, set(hybrid))
-    expect("on a hybrid host each side is two two-thread cores, past the core of CPU 0",
-           sides == [[2, 3, 4, 5], [6, 7, 8, 9]] and "2 whole cores a side" in how)
-    # Four cores of two threads, core i holding CPUs i and i + 4: three are left past the core of CPU 0.
-    eight = {cpu: (0, cpu % 4) for cpu in range(8)}
-    sides, how = pinned(eight, set(eight))
-    expect("an eight-thread host falls back to one whole core a side",
-           sides == [[1, 5], [2, 6]] and "1 whole core a side" in how)
-    two = {0: (0, 0), 1: (0, 1), 2: (0, 0), 3: (0, 1)}
-    expect("a host with one core past the core of CPU 0 is refused, and says so",
-           pinned(two, set(two)).startswith("this host has 1 whole core"))
-    expect("a core one of whose CPUs this process may not run on is not a candidate",
-           pinned(eight, {0, 1, 2, 3, 4, 5, 6})[0] == [[1, 5], [2, 6]]
-           and pinned(eight, {0, 1, 2, 3, 4, 5}).startswith("this host has 1 whole core"))
-    sides, how = pinned(eight, set(eight), client="3,7")
-    expect("a given side is kept and the other side avoids its core",
-           sides == [[3, 7], [1, 2, 5, 6]] and how.startswith("S from the topology, 2 whole cores"))
-    expect("two given sides are used as given", pinned(eight, set(eight), "1", "2") == ([[1], [2]], "given"))
-    expect("a given CPU this process may not run on is refused by its variable",
-           pinned(eight, set(eight), client="6,7,8").startswith("C=6,7,8 names CPU 8"))
-    expect("a given side that is not a CPU list is refused",
-           pinned(eight, set(eight), server="x").startswith("S=x is not"))
-
     stalled_pub = {"sent": "9", "failed": "0", "start_ns": "1000000000", "batch_cycles": "5",
                    "lost_match_ns": "3500000000", "matched_at_end": "0", "peers_at_end": "0"}
     sub_end = {"total": "40", "last_growth_ns": "3400000000", "peers": "0"}
@@ -4929,7 +4917,7 @@ def cmd_selftest() -> int:
 
     def gate(cells, record, table_rows, external_table="", without=False, x_rows=None, schema=SCHEMA,
              table_engine_="coop", table_platform_=None, table_stdlib_="std", x_stdlib="std",
-             table_preset_=PRESETS[0], x_preset=PRESETS[0], lane=False):
+             table_preset_=PRESETS[0], x_preset=PRESETS[0], lane=False, out=None):
         with tempfile.TemporaryDirectory() as scratch:
             base = pathlib.Path(scratch)
             (base / "perf.json").write_text(json.dumps({"schema": schema, "record": record, "cells": cells}),
@@ -4945,8 +4933,12 @@ def cmd_selftest() -> int:
             args = argparse.Namespace(result=str(base / "perf.json"), table=str(base / "table.json"),
                                       external_table=external_table, without_external=without,
                                       measured_lane=lane)
-            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-                return cmd_gate(args)
+            printed = io.StringIO()
+            with contextlib.redirect_stdout(printed), contextlib.redirect_stderr(io.StringIO()):
+                status = cmd_gate(args)
+            if out is not None:
+                out.append(printed.getvalue())
+            return status
 
     no_x = {"engine": "coop", "preset": PRESETS[0], "external": {"status": "not-measured", "why": "unset"}}
     expect("a run without arm X is NOT-MEASURED for W/X even when W/P holds",
@@ -5511,6 +5503,82 @@ def cmd_selftest() -> int:
                                                 {"record": long_record, "cells": won}))
            and refused_call(lambda: length_rows({"record": long_record, "cells": won},
                                                 {"record": dict(short_record, pings=40000), "cells": won})))
+    placed = {"schema": cpu_layout.SCHEMA, "roles": {"client": [4, 5, 6, 7], "server": [8, 9, 10, 11]},
+              "cores": {"client": [[4, 5], [6, 7]], "server": [[8, 9], [10, 11]]}, "how": "derived"}
+    expect("two runs on one layout are read, a run made before the record against its recorded flags",
+           bool(length_rows({"record": dict(long_record, layout=placed), "cells": won},
+                            {"record": dict(short_record, layout=placed), "cells": won}))
+           and bool(length_rows({"record": long_record, "cells": won},
+                                {"record": dict(short_record, layout=placed), "cells": won})))
+    regrouped = dict(placed, cores={"client": [[4, 6], [5, 7]], "server": [[8, 9], [10, 11]]})
+    expect("two runs whose layouts do not compare are refused, though their flags agree",
+           refused_call(lambda: length_rows({"record": dict(long_record, layout=placed), "cells": won},
+                                            {"record": dict(short_record, layout=regrouped), "cells": won}))
+           and refused_call(lambda: length_rows(
+               {"record": dict(long_record, layout=placed), "cells": won},
+               {"record": dict(short_record, layout=dict(placed, roles={"client": [1, 5], "server": [2, 6]})),
+                "cells": won})))
+    # The table's writer: a run's reading, as its gate printed it, written into the table it was judged against,
+    # each row only filled, locked or tightened.
+    printed: list[str] = []
+    gate(run_cells, dict(no_x, tree="t" * 40, tree_dirty=False, host="h", started="s"), locked, without=True,
+         out=printed)
+    said = [line for line in "".join(printed).splitlines() if line.startswith(READING_PREFIX)]
+    expect("a gate prints its run's readings of W over P as one line, which reads back as them",
+           len(said) == 1 and reading_of_log(said)["readings"].keys() == set(keys)
+           and readings_of(reading_of_log(said)) == readings(run_cells, "P")
+           and reading_of_log(said)["run"]["tree"] == "t" * 40)
+    expect("a log with no reading line, or two, is refused",
+           refused_call(lambda: reading_of_log(["perf-gate W/P: PASS"]))
+           and refused_call(lambda: reading_of_log(said + said)))
+    wk = [row_key("tcp", b, "thr", 64, m) for b in (False, True) for m in GATED["thr"]]
+    win_read = Reading("ratio", point=0.8, lo=0.7, hi=0.9, verdict="WIN")
+    loss_read = Reading("ratio", point=1.3, lo=1.2, hi=1.4, verdict="LOSS")
+    before = {wk[0]: None, wk[1]: None, wk[2]: {"ratio_at_most": 1.6}, wk[3]: {"ratio_at_most": 1.2},
+              wk[4]: {"locked": True}, wk[5]: {"ratio_at_most": 1.5}}
+    found_rows = {wk[0]: win_read, wk[1]: loss_read, wk[2]: loss_read, wk[3]: loss_read, wk[4]: win_read,
+                  wk[5]: Reading("too-few", "2 repetition(s)"),
+                  row_key("tcp", False, "thr", 2048, "rss_kib"): loss_read}
+    run_said = {"tree": "a" * 40, "tree_dirty": False, "host": "h", "started": "2026-12-09T00:00:00Z"}
+
+    def reading_doc(found=found_rows, run=run_said, **said):
+        facts = dict({"platform": "linux", "engine": "coop", "stdlib": "nostd", "preset": PRESETS[0]}, **said)
+        return reading_document(found, facts["platform"], facts["engine"], facts["stdlib"], facts["preset"], run)
+
+    table_text = table(before, stdlib="nostd")
+    written_text, written, failed = recorded_table(table_text, reading_doc())
+    after = json.loads(written_text)
+    expect("a reading fills a null row, locks a WIN, tightens a ratchet it reads under, and leaves a row it failed, a "
+           "lock and a row it could not read as they were",
+           after["rows"] == {wk[0]: {"locked": True}, wk[1]: {"ratio_at_most": 1.4}, wk[2]: {"ratio_at_most": 1.4},
+                             wk[3]: {"ratio_at_most": 1.2}, wk[4]: {"locked": True}, wk[5]: {"ratio_at_most": 1.5}}
+           and written == [wk[0], wk[1], wk[2]] and failed == 1, (after["rows"], written, failed))
+    expect("a written table says which run wrote how many rows, and keeps the rest of the table",
+           after.get("filled") == [{"tree": "a" * 40, "started": "2026-12-09T00:00:00Z", "host": "h", "rows": 3}]
+           and {k: v for k, v in after.items() if k not in ("rows", "filled")}
+           == {k: v for k, v in json.loads(table_text).items() if k != "rows"})
+    expect("a cell the table has no row for is not written: the population is the default matrix's",
+           row_key("tcp", False, "thr", 2048, "rss_kib") not in after["rows"])
+    again_text, again, _ = recorded_table(written_text, reading_doc())
+    expect("the same reading written again writes nothing", again_text == written_text and again == [])
+    expect("a row is only filled, locked or tightened",
+           tightens(None, {"ratio_at_most": 2.0}) and tightens({"ratio_at_most": 1.2}, {"locked": True})
+           and tightens({"ratio_at_most": 1.2}, {"ratio_at_most": 1.1})
+           and tightens({"reference_lost": "why"}, {"ratio_at_most": 1.3})
+           and not tightens({"ratio_at_most": 1.2}, {"ratio_at_most": 1.3})
+           and not tightens({"ratio_at_most": 1.2}, {"ratio_at_most": 1.2})
+           and not tightens({"locked": True}, {"ratio_at_most": 1.0})
+           and not tightens({"ratio_at_most": 1.2}, {"reference_lost": "why"}))
+    forged = dict(found_rows, **{wk[3]: Reading("ratio", point=1.3, lo=1.2, hi=1.4, verdict="WIN")})
+    expect("a reading whose verdict its interval does not give is refused, so no row is loosened by a forged WIN",
+           refused_call(lambda: recorded_table(table_text, reading_doc(found=forged))))
+    expect("a reading of another engine, standard library, build or platform than the table's is refused",
+           all(refused_call(lambda said=said: recorded_table(table_text, reading_doc(**said)))
+               for said in ({"engine": "tokio"}, {"stdlib": "std"}, {"preset": None}, {"platform": "windows-x64"})))
+    expect("a reading of a tree with changes, or one that does not say, is refused",
+           refused_call(lambda: recorded_table(table_text, reading_doc(run=dict(run_said, tree_dirty=True))))
+           and refused_call(lambda: recorded_table(table_text, reading_doc(run=dict(run_said, tree_dirty=None))))
+           and refused_call(lambda: recorded_table(table_text, reading_doc(run=dict(run_said, tree="unknown")))))
     print(f"  perf-matrix selftest: {ok}/{ok + bad} arm(s) pass")
     return 0 if bad == 0 else 1
 
@@ -5529,6 +5597,12 @@ def main(argv: list[str]) -> int:
         return cmd_selftest()
     if len(argv) == 3 and argv[1] == "--check-table":
         return check_table(pathlib.Path(argv[2]))
+    if len(argv) >= 2 and argv[1] == "record":
+        record = argparse.ArgumentParser(prog="perf_matrix.py record")
+        record.add_argument("log")
+        record.add_argument("--table", default="")
+        asked = record.parse_args(argv[2:])
+        return cmd_record(pathlib.Path(asked.log), pathlib.Path(asked.table) if asked.table else None)
     if len(argv) >= 2 and argv[1] == "--gate":
         gate = argparse.ArgumentParser(prog="perf_matrix.py --gate")
         gate.add_argument("result")
@@ -5590,16 +5664,6 @@ def main(argv: list[str]) -> int:
         return cmd_run_text_order(pathlib.Path(argv[2]), pathlib.Path(argv[3]), pathlib.Path(argv[4]))
     if len(argv) >= 5 and argv[1] == "run-text":
         return cmd_run_text(pathlib.Path(argv[2]), pathlib.Path(argv[3]), [pathlib.Path(a) for a in argv[4:]])
-    if len(argv) == 4 and argv[1] == "pin-sides":
-        return cmd_pin_sides(argv[2:])
-    if 2 <= len(argv) <= 4 and argv[1] == "idle-cpus":
-        try:
-            seconds = float(argv[2]) if len(argv) > 2 else 5.0
-            per_side = int(argv[3]) if len(argv) > 3 else 4
-        except ValueError:
-            print(__doc__, file=sys.stderr)
-            return 64
-        return cmd_idle_cpus(seconds, per_side)
     if len(argv) < 2 or argv[1] != "run":
         print(__doc__, file=sys.stderr)
         return 64
@@ -5611,8 +5675,8 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--transports", default=",".join(TRANSPORTS))
     parser.add_argument("--batching", default="off,on")
     parser.add_argument("--workloads", default=",".join(WORKLOADS))
-    parser.add_argument("--client-cpus", default="4-7")
-    parser.add_argument("--server-cpus", default="8-11")
+    parser.add_argument("--client-cpus", default="", help="the client side's CPUs; unset, derived (cpu_layout.py)")
+    parser.add_argument("--server-cpus", default="", help="the server side's CPUs; unset, derived (cpu_layout.py)")
     parser.add_argument("--pings", type=int, default=20000)
     parser.add_argument("--warmup-ms", type=int, default=3000)
     parser.add_argument("--window-s", type=int, default=5)

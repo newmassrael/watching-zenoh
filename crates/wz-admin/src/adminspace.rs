@@ -3691,8 +3691,8 @@ impl AdminReading {
                 .links
                 .iter()
                 .map(|link| AdminLink {
-                    src: link.src.clone(),
-                    dst: link.dst.clone(),
+                    src: String::from(link.src.as_str()),
+                    dst: String::from(link.dst.as_str()),
                 })
                 .collect();
             if face.is_multicast {
@@ -3706,7 +3706,7 @@ impl AdminReading {
                         .links
                         .first()
                         .and_then(|link| link.group.as_ref())
-                        .map(|group| group.locator.clone()),
+                        .map(|group| String::from(group.locator.as_str())),
                     links,
                 });
             } else {
@@ -3759,7 +3759,7 @@ mod reading_tests {
             is_qos: true,
             is_multicast: false,
             is_shm: false,
-            links: alloc::vec![link.clone()],
+            links: wz_session_core::face::FaceLinks::one(link.clone()),
             closed_whole: false,
         };
         let member = FaceSnapshot {
@@ -8355,11 +8355,12 @@ mod tests {
             };
             self.replies
                 .push((parts.key.unwrap_or_default().to_string(), payload.to_vec()));
-            self.encodings.push(
-                parts
-                    .encoding
-                    .map(wz_session_core::sample::EncodingRef::to_hint),
-            );
+            self.encodings.push(parts.encoding.map(|encoding| {
+                wz_session_core::sample::EncodingHint {
+                    packed_id: encoding.packed_id,
+                    schema: encoding.schema.map(|schema| schema.to_vec()),
+                }
+            }));
             Ok(())
         }
         fn send_err(

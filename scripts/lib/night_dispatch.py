@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
-"""R4982 (no register item) -- the nights of `main` are started when `main` has moved, not
+"""R<landing> (no register item) -- the nights of `main` are started when `main` has moved, not
 when a schedule fires.
 
 ## The defect
@@ -57,6 +57,21 @@ verdict (`fold`): red when any run ended other than in success, naming its jobs;
 yet while one is missing or in flight; otherwise green. The branch's nights are named without a
 commit, so no reader of them takes a candidate's run for one, and the dispatcher's rule above
 never sees one.
+
+## Change runs
+
+A change run is the night of a workflow at one commit of the branch, less the jobs of a lane whose
+cadence is nightly (scripts/lib/lanes.toml; their `if` holds `!inputs.change`): the `change` list
+of the table, each entry its night's inputs and `change`, named `<title> @ <sha>`. Its plan
+reuses every unit whose key holds a pass, so it runs what the commit moved, and every commit it
+reaches carries a verdict of every lane but the nightly ones (docs/design/commit-verdicts.md).
+One is owed (`change_owed`) for each entry while no run of its workflow judged the commit the
+branch is at as it would: its own run there, a candidate's night there, or the branch's night at
+that head. The dispatcher serves them after the asks and before the nights, at the head: when
+landings come faster than the runs, the commits between are not run, and a unit there is judged
+by the key it shares with a commit that was (`commit_verdict.py`), or asked for by the culprit
+search of a red (`hosted_ranges.py`). A night that has been due `AGING_H` hours goes before them,
+so a day of landings cannot keep the nightly lanes from being judged.
 
 ## Asked runs go first
 
@@ -141,15 +156,29 @@ def _entries(doc: dict, key: str) -> tuple[Night, ...]:
     return tuple(out)
 
 
-def load(text: str) -> tuple[tuple[Night, ...], tuple[Night, ...]]:
-    """The nights of the table's text and the runs a candidate owes besides them; ValueError
-    when an entry lacks a field, a workflow has two nights, or two runs share a name."""
+#: The input that makes a night a change run (lane_verdicts.SELECTING, lanes_gate.CHANGE_INPUT).
+CHANGE_INPUT = ("change", "true")
+
+
+def load(text: str) -> tuple[tuple[Night, ...], tuple[Night, ...], tuple[Night, ...]]:
+    """The nights of the table's text, the runs a candidate owes besides them, and the change
+    runs; ValueError when an entry lacks a field, a workflow has two nights or two change runs, a
+    change run is not its workflow's night with `CHANGE_INPUT`, or two runs share a name."""
     doc = json.loads(text)
-    nights, others = _entries(doc, "nights"), _entries(doc, "candidate")
+    nights, others, changes = _entries(doc, "nights"), _entries(doc, "candidate"), _entries(doc, "change")
     names = [night.workflow for night in nights]
     if len(set(names)) != len(names):
         raise ValueError(f"{TABLE.name}: a workflow is named twice: {names}")
-    titles = [(run.workflow, run.title) for run in nights + others]
+    changed = [change.workflow for change in changes]
+    if len(set(changed)) != len(changed):
+        raise ValueError(f"{TABLE.name}: a workflow has two change runs: {changed}")
+    by_workflow = {night.workflow: night for night in nights}
+    for change in changes:
+        night = by_workflow.get(change.workflow)
+        if night is None or sorted(change.inputs) != sorted(night.inputs + (CHANGE_INPUT,)):
+            raise ValueError(f"{TABLE.name}: the change run {change.title!r} is not the night of {change.workflow} "
+                             f"with {CHANGE_INPUT[0]}={CHANGE_INPUT[1]}, so its pass would not be the night's")
+    titles = [(run.workflow, run.title) for run in nights + others + changes]
     if len(set(titles)) != len(titles):
         raise ValueError(f"{TABLE.name}: two runs of a workflow share a name: {titles}")
     bare = [title for _, title in titles]
@@ -158,12 +187,14 @@ def load(text: str) -> tuple[tuple[Night, ...], tuple[Night, ...]]:
     for title in bare:
         if ASK_SEP.strip() in title or " @ " in title:
             raise ValueError(f"{TABLE.name}: the name {title!r} holds a separator of an ask's name")
-    return nights, others
+    return nights, others, changes
 
 
-NIGHTS, OTHERS = load(TABLE.read_text(encoding="utf-8"))
+NIGHTS, OTHERS, CHANGES = load(TABLE.read_text(encoding="utf-8"))
 #: Every run a candidate owes.
 CANDIDATE = NIGHTS + OTHERS
+#: Every run a commit can be asked for: a candidate's, and a change run (the culprit search's).
+ASKABLE = CANDIDATE + CHANGES
 #: A candidate is a whole commit id: a dispatch checks it out as given, and a run is found by it.
 SHA = re.compile(r"^[0-9a-f]{40}$")
 #: The branch the nights judge.
@@ -291,7 +322,7 @@ def asks_of(runs: list[dict]) -> list[Ask]:
 
 
 def owed(asks: list[Ask], dispatched: dict[str, list[dict]],
-         table: tuple[Night, ...] = CANDIDATE) -> tuple[list[tuple[Ask, Night]], list[str]]:
+         table: tuple[Night, ...] = ASKABLE) -> tuple[list[tuple[Ask, Night]], list[str]]:
     """The asked runs no run answers yet, oldest ask first and each ask's runs in the order it names
     them, and a line for each name no run of the table carries. A run answers an ask when it carries
     the asked name with the ask's commit and was made at or after the ask, so an ask of a commit that
@@ -311,7 +342,7 @@ def owed(asks: list[Ask], dispatched: dict[str, list[dict]],
     return out, lines
 
 
-def busy(dispatched: dict[str, list[dict]], table: tuple[Night, ...] = CANDIDATE) -> dict | None:
+def busy(dispatched: dict[str, list[dict]], table: tuple[Night, ...] = ASKABLE) -> dict | None:
     """A night or an asked run of any workflow that has not ended: one runs at a time. A run of a
     workflow under another name (a dispatch of `platform.yml` narrowed to one target) is neither."""
     titles = {night.title for night in table}
@@ -322,6 +353,26 @@ def busy(dispatched: dict[str, list[dict]], table: tuple[Night, ...] = CANDIDATE
             if run.get("status") in IN_FLIGHT and (title in titles or (asked and asked.group(1) in titles)):
                 return run
     return None
+
+
+def change_owed(changes: tuple[Night, ...], nights: tuple[Night, ...], dispatched: dict[str, list[dict]],
+                head: str) -> list[Night]:
+    """The change runs owed at `head`: each of `changes` whose workflow has no dispatched run that
+    judged `head` as it would (its run named for `head`, a candidate's night of `head`, or the
+    branch's night run at `head`), the one whose newest change run is oldest first."""
+    night_of = {night.workflow: night for night in nights}
+    out: list[tuple[str, Night]] = []
+    for change in changes:
+        runs = dispatched.get(change.workflow, [])
+        night = night_of.get(change.workflow)
+        judged = {candidate_title(change, head)} | ({candidate_title(night, head)} if night else set())
+        if any(str(r.get("display_title", "")) in judged
+               or (night is not None and is_night(r, night) and r.get("head_sha") == head) for r in runs):
+            continue
+        newest = max((str(r.get("created_at", "")) for r in runs
+                      if str(r.get("display_title", "")).startswith(f"{change.title} @ ")), default="")
+        out.append((newest, change))
+    return [change for _, change in sorted(out, key=lambda pair: pair[0])]
 
 
 def push_in_flight(runs: list[dict]) -> dict | None:
@@ -362,26 +413,41 @@ def yields(push: dict | None, since: dt.datetime | None, now: dt.datetime,
 
 
 def next_run(flying: dict | None, owed_runs: list[tuple[Ask, Night]], states: list[tuple[Night, Runs]],
-             head: str, now: dt.datetime, push: dict | None = None) -> tuple[Night | None, str, list[str]]:
+             head: str, now: dt.datetime, push: dict | None = None, changes: list[Night] | None = None,
+             head_at: dt.datetime | None = None) -> tuple[Night | None, str, list[str]]:
     """What to dispatch now: nothing while a run is in flight; else the oldest asked run owed, at its
     commit, before any night (a release's verdict, or a culprit search's step, waits on it); else the
-    night `choose` names, at the branch's head (""). Either yields to a push run of `main` in flight
-    (`push`) until it has waited `AGING_H` (`yields`). With a line for each reason."""
+    first change run owed at the head (`changes`, `change_owed`), unless the night `choose` names
+    has been due `AGING_H` hours; else that night, at the branch's head (""). Each yields to a push
+    run of `main` in flight (`push`) until it has waited `AGING_H` (`yields`), a change run since
+    the head landed (`head_at`). With a line for each reason."""
     if flying is not None:
         return None, "", [f"run {flying['id']} ('{flying.get('display_title')}') is {flying['status']}: "
                           "one night or asked run at a time"]
+    since: dt.datetime | None
     if owed_runs:
         first, night = owed_runs[0]
-        sha, runs = first.sha, []
+        sha = first.sha
+        since = _when(first.created_at)
         lines = [f"ask {first.id} goes before the nights: '{candidate_title(night, first.sha)}'"
                  f" ({len(owed_runs)} asked run(s) owed)"]
     else:
         chosen, lines = choose(states, head, now)
-        if chosen is None:
+        runs = next((r for n, r in states if n == chosen), [])
+        night_since = waited_since(chosen, runs, "", []) if chosen is not None else None
+        aged = chosen is not None and (night_since is None or (now - night_since).total_seconds() / 3600 >= AGING_H)
+        if changes and not aged:
+            night, sha, since = changes[0], head, head_at
+            lines = lines + [f"the change run '{candidate_title(night, head)}' goes before the nights"
+                             f" ({len(changes)} change run(s) owed at {head[:12]})"]
+        elif chosen is None:
             return None, "", lines
-        night, sha = chosen, ""
-        runs = next(r for n, r in states if n == night)
-    wait, why = yields(push, waited_since(night, runs, sha, owed_runs), now)
+        else:
+            night, sha, since = chosen, "", night_since
+            if changes:
+                lines = lines + [f"{chosen.workflow}'s night has been due {AGING_H} h or more: it goes before "
+                                 f"the {len(changes)} change run(s) owed"]
+    wait, why = yields(push, since, now)
     if push is not None:
         lines = lines + [why]
     return (None, "", lines) if wait else (night, sha, lines)
@@ -413,18 +479,23 @@ def fold(verdicts: list[str]) -> str:
 
 #: A checkout of this repository in a workflow of a candidate: the commit the dispatch names.
 CHECKOUT_REF = "${{ inputs.sha }}"
+#: The one job whose checkout is the workflow's own revision: the plan's, which holds the planner
+#: and judges the candidate's commit by name (scripts/lib/lane_verdicts.py, `check_plan_job`), so
+#: a candidate older than the workflow never runs a planner that does not know its call.
+PLANNER_JOB, PLANNER_REF = "plan", "${{ github.workflow_sha }}"
 
 
 def unpinned_checkouts(doc: dict) -> list[str]:
     """The jobs of a workflow with a checkout of this repository that does not check out the
-    candidate's commit."""
+    candidate's commit, but the plan's checkout of its planner."""
     out = []
     for name, job in (doc.get("jobs") or {}).items():
         for step in (job or {}).get("steps") or []:
             uses = str((step or {}).get("uses", ""))
             given = (step or {}).get("with") or {}
-            if uses.startswith("actions/checkout@") and "repository" not in given \
-                    and given.get("ref") != CHECKOUT_REF:
+            ref = given.get("ref")
+            if uses.startswith("actions/checkout@") and "repository" not in given and ref != CHECKOUT_REF \
+                    and not (str(name) == PLANNER_JOB and ref == PLANNER_REF):
                 out.append(str(name))
     return out
 
@@ -586,14 +657,15 @@ def check(root: Path) -> int:
                 return yaml.safe_load(path.read_text(encoding="utf-8")) or {}
         return None
 
-    docs: dict[str, dict | None] = {night.workflow: read(night.workflow) for night in CANDIDATE}
+    docs: dict[str, dict | None] = {night.workflow: read(night.workflow) for night in ASKABLE}
     names = sorted({str(doc.get("name")) for doc in docs.values() if doc and doc.get("name")})
-    found = findings(CANDIDATE, docs, action) + dispatcher_findings(read(DISPATCHER), names)
+    found = findings(ASKABLE, docs, action) + dispatcher_findings(read(DISPATCHER), names)
     for line in found:
         print(f"night-dispatch: FAIL -- {line}")
     if found:
         return 1
-    print(f"night-dispatch: ok -- {len(NIGHTS)} night(s) and {len(CANDIDATE)} run(s) of a candidate, each "
+    print(f"night-dispatch: ok -- {len(NIGHTS)} night(s), {len(CANDIDATE)} run(s) of a candidate and "
+          f"{len(CHANGES)} change run(s), each "
           "dispatched as its workflow takes it, named as it is read, checking the candidate out and "
           f"saving no cache from it; {DISPATCHER} takes an ask and runs when any of them ends")
     return 0
@@ -655,9 +727,10 @@ def read_dispatched(repo: str, workflow: str, count: int = 30) -> list[dict]:
 
 def dispatch(repo: str, apply: bool) -> int:
     try:
-        head = json.loads(gh("api", f"repos/{repo}/commits/{BRANCH}"))["sha"]
+        commit = json.loads(gh("api", f"repos/{repo}/commits/{BRANCH}"))
+        head, head_at = commit["sha"], _when(commit["commit"]["committer"]["date"])
         states = [(night, with_jobs(repo, read_runs(repo, night))) for night in NIGHTS]
-        dispatched = {w: read_dispatched(repo, w) for w in dict.fromkeys(night.workflow for night in CANDIDATE)}
+        dispatched = {w: read_dispatched(repo, w) for w in dict.fromkeys(night.workflow for night in ASKABLE)}
         asks = asks_of(read_dispatched(repo, DISPATCHER, ASKS_READ))
         push = push_in_flight(json.loads(gh(
             "api", f"repos/{repo}/actions/workflows/{PUSH_WORKFLOW}/runs?branch={BRANCH}&event=push"
@@ -667,7 +740,8 @@ def dispatch(repo: str, apply: bool) -> int:
         return 1
     now = dt.datetime.now(dt.timezone.utc)
     owed_runs, notes = owed(asks, dispatched)
-    night, sha, lines = next_run(busy(dispatched), owed_runs, states, head, now, push)
+    changes = change_owed(CHANGES, NIGHTS, dispatched, head)
+    night, sha, lines = next_run(busy(dispatched), owed_runs, states, head, now, push, changes, head_at)
     for line in notes + lines:
         print(f"night-dispatch: {line}")
     if night is None:
@@ -694,7 +768,7 @@ def ask(repo: str, sha: str, titles: list[str], apply: bool) -> int:
     """Ask the dispatcher for the runs `titles` of the commit `sha`: a run of it named for them
     (`ask_title`), which it and every later dispatcher read and serve before the nights, one at a
     time. The run is the record of the ask; nothing else holds it."""
-    known = [night.title for night in CANDIDATE]
+    known = [night.title for night in ASKABLE]
     unknown = [title for title in titles if title not in known]
     if unknown or not titles:
         print(f"night-dispatch: {unknown or 'no run'} is none of the runs a commit can be asked for: {known}",
@@ -886,7 +960,8 @@ def selftest() -> int:
                                                                                  **sha_in}}},
                            "run-name": "${{ inputs.sha && format('{0} @ {1}', inputs.night && 'CI night' || 'CI', "
                                        "inputs.sha) || (inputs.night && 'CI night' || ' ') }}",
-                           "jobs": {"j": pinned}}}
+                           "jobs": {"j": pinned, PLANNER_JOB: {"steps": [
+                                    {"uses": "actions/checkout@v4", "with": {"ref": PLANNER_REF}}]}}}}
     pair = (nightly, ci)
     check("workflows that take their runs as the table says pass", findings(pair, agreeing) == [],
           findings(pair, agreeing))
@@ -914,6 +989,10 @@ def selftest() -> int:
                                                                                   "|| ' ' }}"}),
          "does not name a candidate's run"),
         ("a checkout of the branch's head", with_ci({"jobs": {"k": {"steps": [{"uses": "actions/checkout@v4"}]}}}),
+         "job(s) k check out"),
+        # Red if the planner's revision is taken by a job that judges what it checks out.
+        ("a checkout of the workflow's revision outside the plan",
+         with_ci({"jobs": {"k": {"steps": [{"uses": "actions/checkout@v4", "with": {"ref": PLANNER_REF}}]}}}),
          "job(s) k check out"),
         ("a rust-cache a candidate's run would save",
          with_ci({"jobs": {"k": {"steps": [{"uses": "Swatinem/rust-cache@v2",
@@ -973,10 +1052,37 @@ def selftest() -> int:
             check(f"refused: {name}", False)
         except ValueError as err:
             check(f"refused: {name}", want in str(err), err)
-    nights, others = load('{"nights": [{"workflow": "a.yml", "inputs": {}, "title": "A", "event": null}],'
-                          ' "candidate": [{"workflow": "a.yml", "inputs": {"x": "1"}, "title": "A2", "event": null}]}')
+    nights, others, _ = load('{"nights": [{"workflow": "a.yml", "inputs": {}, "title": "A", "event": null}],'
+                             ' "candidate": [{"workflow": "a.yml", "inputs": {"x": "1"}, "title": "A2", "event": null}]}')
     check("a candidate owes the nights and the table's other runs", len(nights) == 1 and len(others) == 1
           and others[0].inputs == (("x", "1"),))
+    a_night = '{"nights": [{"workflow": "a.yml", "inputs": {"n": "1"}, "title": "A", "event": null}], "change": ['
+    _, _, read_changes = load(a_night + '{"workflow": "a.yml", "inputs": {"change": "true", "n": "1"}, '
+                              '"title": "A change", "event": null}]}')
+    check("a change run is read with its night's inputs and the change input",
+          [c.title for c in read_changes] == ["A change"], read_changes)
+    # Red if a change run that is not its night with the change input is read: its pass would be
+    # keyed as the night's and judge other jobs.
+    for name, text, want in [
+        ("a change run of a workflow with no night",
+         a_night + '{"workflow": "b.yml", "inputs": {"change": "true"}, "title": "B change", "event": null}]}',
+         "is not the night of b.yml"),
+        ("a change run missing its night's inputs",
+         a_night + '{"workflow": "a.yml", "inputs": {"change": "true"}, "title": "A change", "event": null}]}',
+         "is not the night of a.yml"),
+        ("a change run with no change input",
+         a_night + '{"workflow": "a.yml", "inputs": {"n": "1"}, "title": "A change", "event": null}]}',
+         "is not the night of a.yml"),
+        ("two change runs of a workflow",
+         a_night + '{"workflow": "a.yml", "inputs": {"change": "true", "n": "1"}, "title": "A1", "event": null},'
+         ' {"workflow": "a.yml", "inputs": {"change": "true", "n": "1"}, "title": "A2", "event": null}]}',
+         "two change runs"),
+    ]:
+        try:
+            load(text)
+            check(f"refused: {name}", False)
+        except ValueError as err:
+            check(f"refused: {name}", want in str(err), err)
     # Red if an asked run waits behind a night, two runs go at once, an answered ask is asked
     # again, or an ask is read from a run that is not one.
     sha2 = "c" * 40
@@ -1077,8 +1183,62 @@ def selftest() -> int:
             check(f"refused: {name}", False)
         except ValueError as err:
             check(f"refused: {name}", want in str(err), err)
+    _selftest_changes(check, run, now, head, old)
     print(f"night-dispatch selftest: {total - failed}/{total} arm(s) pass")
     return 1 if failed else 0
+
+
+def _selftest_changes(check: Callable[..., None], run: Callable[..., dict], now: dt.datetime, head: str,
+                      old: str) -> None:
+    """The change runs: which are owed at the head, and where they go in the queue; `check` counts
+    the arms."""
+    by_title = {c.title: c for c in CHANGES}
+    ci_change, nightly_change = by_title["CI change"], by_title["Nightly change"]
+    nights = {n.workflow: n for n in NIGHTS}
+
+    def made(run_id: int, created: str, title: str, sha: str = old, status: str = "completed") -> dict:
+        return run(run_id, created, sha=sha, status=status, event="workflow_dispatch", title=title)
+
+    pair = (ci_change, nightly_change)
+    # Red if a change run is owed at a head some run already judged as it would, or not owed at one
+    # no run judged.
+    check("a change run is owed at a head no run judged",
+          change_owed(pair, NIGHTS, {}, head) == [ci_change, nightly_change])
+    for name, runs in [
+        ("its own run there", [made(1, "2026-12-08T08:00:00Z", candidate_title(ci_change, head))]),
+        ("a candidate's night there", [made(1, "2026-12-08T08:00:00Z", candidate_title(nights["ci.yml"], head))]),
+        ("the branch's night at that head", [made(1, "2026-12-08T08:00:00Z", "CI night", sha=head)]),
+    ]:
+        check(f"no change run is owed at a head judged by {name}",
+              change_owed(pair, NIGHTS, {"ci.yml": runs}, head) == [nightly_change])
+    check("a change run of an older commit does not answer the head",
+          change_owed(pair, NIGHTS, {"ci.yml": [made(1, "2026-12-08T08:00:00Z", candidate_title(ci_change, old))]},
+                      head) == [nightly_change, ci_change])
+    check("a candidate's push-jobs run there is not the change run",
+          ci_change in change_owed(pair, NIGHTS, {"ci.yml": [made(1, "2026-12-08T08:00:00Z", f"CI @ {head}")]}, head))
+    # Red if a change run waits behind a night under AGING_H, goes before an ask or before a night
+    # past AGING_H, or goes while a run is in flight.
+    day_due = [(nights["nightly.yml"], [(run(1, "2026-12-07T07:00:00Z"), None)])]
+    aged = [(nights["nightly.yml"], [(run(1, "2026-12-06T07:00:00Z"), None)])]
+    landed = now - dt.timedelta(minutes=10)
+    got, sha, lines = next_run(None, [], day_due, head, now, None, [ci_change], landed)
+    check("a change run goes at the head before a night due under AGING_H", got is ci_change and sha == head, lines)
+    got, sha, lines = next_run(None, [], aged, head, now, None, [ci_change], landed)
+    check("a night due past AGING_H goes before the change runs", got is nights["nightly.yml"] and sha == "", lines)
+    got, sha, lines = next_run(None, [], [], head, now, None, [ci_change], landed)
+    check("a change run goes when no night is due", got is ci_change and sha == head, lines)
+    ask = Ask(7, "2026-12-08T08:00:00Z", ("CI",), old)
+    ci_push = {n.title: n for n in CANDIDATE}["CI"]
+    got, sha, _ = next_run(None, [(ask, ci_push)], day_due, head, now, None, [ci_change], landed)
+    check("an asked run goes before a change run", got is ci_push and sha == old, (got, sha))
+    push = {"id": 90, "event": "push", "status": "in_progress"}
+    got, _, lines = next_run(None, [], [], head, now, push, [ci_change], landed)
+    check("a change run of a head that landed 10 min ago yields to a push run", got is None, lines)
+    flying = busy({"ci.yml": [made(2, "2026-12-08T08:30:00Z", candidate_title(ci_change, old), status="in_progress")]})
+    check("a change run in flight holds the queue", flying is not None)
+    got, _, _ = next_run(flying, [], [], head, now, None, [nightly_change], landed)
+    check("nothing goes while a change run is in flight", got is None)
+    check("a change run can be asked for (the culprit search's)", "CI change" in [n.title for n in ASKABLE])
 
 
 def main(argv: list[str]) -> int:
@@ -1120,4 +1280,8 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import tool_memory
+
+    tool_memory.hold(__file__)
     sys.exit(main(sys.argv[1:]))

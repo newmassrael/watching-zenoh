@@ -22,7 +22,7 @@
 name = "host-slot-node"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.83"
+rust-version = "1.95"
 license = "LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial"
 authors = ["newmassrael"]
 description = "The fixed-memory client node run as a Linux process: shared MCU session code over the host's sockets, no allocator."
@@ -76,7 +76,7 @@ get = ["wz-session-mcu/query-get"]
 # its memory one static arena. The node generates its identity at start, prints its certificate
 # (PEM) for the router's operator to pin, and takes the zid its key names. Off, the stack refuses
 # `tls/` as unsupported.
-tls = ["dep:wz-tls-mbedtls"]
+tls = ["dep:wz-tls-mbedtls", "dep:wz-host-file"]
 # The node listens on `tls/`: the secure channel's server side, the same mutual authentication a
 # dial has, so a node that opens a session to this one is known by the zid its key names. Built
 # exactly when a node declaration's `listen` endpoint is `tls/` (`scripts/lib/wz_node.py` names
@@ -139,6 +139,8 @@ wz-runtime-coop = { path = "../../crates/wz-runtime-coop", default-features = fa
 # The host's seams: clock, entropy, date, UDP socket, image glue. Defaults off, so no heap form of
 # the cooperative runtime is named.
 wz-runtime-posix = { path = "../../crates/wz-runtime-posix", default-features = false, features = ["session-slot"] }
+# The identity's files, read and made by the host's own calls (`tls`).
+wz-host-file = { path = "../../crates/wz-host-file", optional = true }
 # The secure channel, on the slot profile, built from the pinned source (`tls`).
 wz-tls-mbedtls = { path = "../../crates/wz-tls-mbedtls", default-features = false, features = [
     "session-slot",

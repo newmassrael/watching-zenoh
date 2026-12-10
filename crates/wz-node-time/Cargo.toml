@@ -31,17 +31,16 @@ path = "src/lib.rs"
 crate-type = ["rlib"]
 
 [features]
-# `std`: the wall clock is `std`'s `SystemTime` and the clock's bound reads the environment
-# (`UHLC_MAX_DELTA_MS`). On by default, which every host build has had. The locks (the standing,
-# the event log, the clock registry, the time base) are `wz-host-sync`'s in its `std` build, which
-# take no memory when first taken on any host.
+# `std`: the clock's bound reads the environment (`UHLC_MAX_DELTA_MS`). On by default, which every
+# host build has had. The wall clock and the locks (the standing, the event log, the clock
+# registry, the time base) are `wz-host-sync`'s, which take no memory when first taken on any host.
 # Without it the crate is `no_std` with `alloc`, for the pico C ABI's host library without `std`:
 # the wall clock, the lock and the environment the bound is read from are the host's own
 # (`host-sync`).
 # With neither the crate has no clock: the per-role switch and a node that holds none, and
 # `time-hlc` asks for one of the two.
 default = ["std"]
-std = ["dep:wz-host-sync", "wz-host-sync/std"]
+std = ["dep:wz-host-sync"]
 # The host's wall clock, lock and environment over its own calls (`wz-host-sync`), for a build
 # without `std`.
 host-sync = ["dep:wz-host-sync"]

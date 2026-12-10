@@ -60,17 +60,15 @@ use std::path::PathBuf;
 use wz_integration_tests::bounded::BoundedOutput as _;
 
 fn sce_workspace() -> PathBuf {
-    let manifest = std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR");
-    PathBuf::from(manifest).join("../../vendor/sce")
+    wz_codegen_build::data_dir("vendor/sce")
 }
 
 fn link_scxml(name: &str) -> PathBuf {
-    let manifest = std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR");
-    PathBuf::from(manifest).join(format!("../../sources/links/{name}.scxml"))
+    wz_codegen_build::data_dir("sources/links").join(format!("{name}.scxml"))
 }
 
 fn emit_link_c11(scxml_name: &str) -> String {
-    wz_codegen_build::ensure_fixture("sce-codegen");
+    wz_codegen_build::ensure_fixture(wz_codegen_build::SCE_CODEGEN_FIXTURE);
     let codegen = wz_codegen_build::SceCodegen::find(&sce_workspace()).unwrap_or_else(|bin| {
         panic!(
             "sce-codegen is absent at {} although the sce-codegen fixture \

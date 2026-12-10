@@ -269,6 +269,7 @@
         "wz-capi-coop::engine::direct::Claims",
         "wz-capi-coop::engine::direct::Returning",
         "wz-capi-coop::engine::direct::KeptWaits",
+        "wz-capi-coop::engine::direct::RefusedFinals",
         "wz-capi-coop::engine::EngineParts.taken"
       ],
       "basis": {
@@ -506,7 +507,9 @@
         "wz-capi-c::string_array",
         "wz-capi-c::shm",
         "wz-capi-c::handlers",
-        "wz-capi-c::sync"
+        "wz-capi-c::sync",
+        "wz-capi-c::layout",
+        "wz-capi-c::log"
       ],
       "basis": {
         "at": "docs/c-abi-architecture.md:237",

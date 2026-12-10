@@ -7,8 +7,8 @@ files, for the closure RFC 0001 keys a lane by.
 RFC 0001 (`docs/rfc/0001-a-lane-lands-alone-and-a-verdict-is-keyed-by-what-it-read.md`,
 sections 4.3 and 5.3) puts into a lane's key the files of every package its cargo calls build:
 the package, everything reachable from it by normal and build edges, and its own dev-dependencies
-with their closure, but not a dependency's dev-dependencies (cargo does not build those for a
-dependent). This module computes that set for a commit's tree without a checkout, a network or a
+with their closure when the call compiles a target that links them (a test, example or bench, or a
+test build), but not a dependency's dev-dependencies (cargo does not build those for a dependent). This module computes that set for a commit's tree without a checkout, a network or a
 build.
 
 ## Why the lock file and not `cargo metadata`
@@ -58,12 +58,22 @@ directory is the tracked manifest of that name the workspace's members, its path
     graph_file(path) -> bool                       whether cargo reads what that path holds when
                                                    it reads the graph, and not only that it is there
     resolve(spaces, spec) -> [(ws_root, key)]      a `lanes.toml` package spec or a cargo `-p`
-    test_free(tree, spaces, builds, paths) -> (left_out, {path: listed_as})
+    named_reach(tree, spaces, paths, views) -> (paths, gitlinks)
+                                                   what a build's inputs name outside themselves:
+                                                   the files below a place a source's string
+                                                   literal or a manifest's string names (an
+                                                   `include!` of generated code, a build script
+                                                   elsewhere), followed until nothing new is
+                                                   named; a package directory a manifest names is
+                                                   an edge, not a read
+    test_free(tree, spaces, builds, paths, asks) -> (left_out, {path: listed_as})
                                                    of a closure's inputs, what a package built
                                                    only as a dependency does not compile: its
                                                    tests, benches, examples and test-only modules
                                                    left out, its other sources listed without
-                                                   their test-only items (`rust_scan`)
+                                                   their test-only items (`rust_scan`); and of a
+                                                   package built itself, the tests, benches and
+                                                   examples no build of it names (`untargeted`)
     rust_scan(text) -> RustScan                    a Rust source's test-only items, `mod`
                                                    declarations and string literals
     scan_of(tree, path) -> RustScan                `rust_scan` of a commit's blob, made once and
@@ -94,7 +104,8 @@ from typing import NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import plan_store  # noqa: E402
-from git_tree import Fixture, GitTree, glob_regex  # noqa: E402
+import git_tree  # noqa: E402
+from git_tree import GitTree, MemoryTree, glob_regex  # noqa: E402
 
 
 class GraphError(ValueError):
@@ -332,7 +343,17 @@ def broken(tree) -> dict[str, str]:
     return _read(tree)[1]
 
 
+#: What a reading of the workspaces asks of a tree's paths: its manifests, locks and gitlinks.
+_GRAPH_TABLE = ("match", r"(?:.*/)?Cargo\.(?:toml|lock)")
+
+
 def _read(tree) -> tuple[dict[str, Workspace], dict[str, str]]:
+    git_tree.probe(_GRAPH_TABLE, git_tree.LINKS)
+    with git_tree.unrecorded():
+        return _read_graph(tree)
+
+
+def _read_graph(tree) -> tuple[dict[str, Workspace], dict[str, str]]:
     cache_key = getattr(tree, "commit", None)
     if cache_key is not None and cache_key in _SPACES:
         return _SPACES[cache_key]
@@ -817,10 +838,15 @@ def feature_model(text: str, workspace_text: str) -> FeatureModel | None:
 
 
 class Ask(NamedTuple):
-    """What a build asks of a package it names: its features (None for every one) and whether
-    with the default set."""
+    """What a build asks of a package it names: its features (None for every one), whether with
+    the default set, the targets of the package it compiles (`TARGET_KINDS` and
+    `<kind>:<name>`; None for every one), and whether it compiles one that links the package's
+    dev-dependencies (a test or bench build of any target, a test, example or bench target): a
+    build that does not compiles neither those dependencies nor the package's test-only code."""
     features: frozenset[str] | None
     default: bool
+    targets: frozenset[str] | None = None
+    dev: bool = True
 
 
 #: A package built with every feature: what a call this reader does not read the features of asks.
@@ -830,7 +856,8 @@ EVERY_FEATURE = Ask(None, True)
 def merge_asks(a: Ask, b: Ask) -> Ask:
     """One ask for a package two builds name: their union, which builds no less than either."""
     feats = None if a.features is None or b.features is None else a.features | b.features
-    return Ask(feats, a.default or b.default)
+    targets = None if a.targets is None or b.targets is None else a.targets | b.targets
+    return Ask(feats, a.default or b.default, targets, a.dev or b.dev)
 
 
 def _enabled(m: FeatureModel, asked: set[str], default: bool, every: bool) -> dict[str, set[str]] | None:
@@ -882,7 +909,8 @@ def _enabled(m: FeatureModel, asked: set[str], default: bool, every: bool) -> di
 
 def feature_closure(tree, ws: Workspace, asks: dict[str, Ask]) -> set[str]:
     """The packages a build of `asks` (key -> what is asked of it) compiles (see the section above),
-    never more than `closure` of its keys."""
+    never more than `closure` of its keys. A key's dev-dependencies are built only when its ask
+    compiles a target that links them (`Ask.dev`)."""
     root_manifest = f"{ws.root}/Cargo.toml" if ws.root else "Cargo.toml"
     workspace_text = tree.text(root_manifest) or ""
     models: dict[str, FeatureModel | None] = {}
@@ -895,7 +923,7 @@ def feature_closure(tree, ws: Workspace, asks: dict[str, Ask]) -> set[str]:
             models[key] = feature_model(text, workspace_text) if text is not None else None
         return models[key]
 
-    roots = set(asks)
+    roots = {k for k, a in asks.items() if a.dev}
     feats: dict[str, set[str]] = {}
     default: dict[str, bool] = {}
     every: set[str] = set()
@@ -972,6 +1000,10 @@ def workspace_files(tree, ws: Workspace) -> list[str]:
 _DISCOVERED = ("build.rs", "src/lib.rs", "src/main.rs", "src/bin", "examples", "tests", "benches")
 
 
+#: The paths `graph_file` holds, as a probe of a tree's paths (`git_tree.probe`).
+_GRAPH_FILES = ("match", r"(?:.*/)?(?:Cargo\.toml|Cargo\.lock|rust-toolchain|rust-toolchain\.toml)|(?:.*/)?\.cargo/.*")
+
+
 def graph_file(path: str) -> bool:
     """Whether cargo reads what `path` holds when it reads the package graph: a manifest, a lock,
     a toolchain pin or a cargo configuration. Of the other paths `manifest_inputs` gives it reads
@@ -989,21 +1021,51 @@ def manifest_inputs(tree) -> tuple[set[str], dict[str, str]]:
     links = tree.gitlinks()
     paths: set[str] = set()
     discovered: set[str] = set()
-    for p in tree.entries:
-        if p in links:
-            continue
-        if graph_file(p):
-            paths.add(p)
-        if posixpath.basename(p) == "Cargo.toml":
-            d = _dir_of(p)
-            discovered.update(f"{d}/{rel}" if d else rel for rel in _DISCOVERED)
-    for p in tree.entries:
-        if p in links:
-            continue
-        parts = p.split("/")
-        if any("/".join(parts[:i]) in discovered for i in range(1, len(parts) + 1)):
-            paths.add(p)
+    with git_tree.unrecorded():
+        for p in tree.entries:
+            if p in links:
+                continue
+            if graph_file(p):
+                paths.add(p)
+            if posixpath.basename(p) == "Cargo.toml":
+                d = _dir_of(p)
+                discovered.update(f"{d}/{rel}" if d else rel for rel in _DISCOVERED)
+        for p in tree.entries:
+            if p in links:
+                continue
+            parts = p.split("/")
+            if any("/".join(parts[:i]) in discovered for i in range(1, len(parts) + 1)):
+                paths.add(p)
+    # What it asked: the graph's files, and each discovered place and what is below it.
+    git_tree.probe(_GRAPH_FILES, *(("at", d) for d in discovered), *(("under", d) for d in discovered))
     return paths, dict(links)
+
+
+#: The files rustfmt reads beside the sources it formats: its configuration, looked for in each
+#: source's directories, and the toolchain pin that chooses which rustfmt formats.
+FORMAT_CONFIGS = frozenset({"rustfmt.toml", ".rustfmt.toml", "rust-toolchain", "rust-toolchain.toml"})
+
+
+#: The paths `format_file` holds, as a probe of a tree's paths (`git_tree.probe`).
+_FORMAT_FILES = ("match", r".*\.rs|(?:.*/)?(?:Cargo\.toml|rustfmt\.toml|\.rustfmt\.toml|rust-toolchain|rust-toolchain\.toml)")
+
+
+def format_file(path: str) -> bool:
+    """Whether `path` is a file `cargo fmt` reads: a Rust source, a manifest (the targets it
+    follows `mod` items from, and each source's edition) or a file of `FORMAT_CONFIGS`."""
+    name = posixpath.basename(path)
+    return path.endswith(".rs") or name == "Cargo.toml" or name in FORMAT_CONFIGS
+
+
+def format_inputs(tree) -> tuple[set[str], dict[str, str]]:
+    """What `cargo fmt` reads when the caller cannot tell which workspace it formats: every
+    tracked file `format_file` holds, and every submodule gitlink (a workspace's members can be
+    inside one). A document, a script or a data file formats nothing, so none moves it.
+    (tracked paths, {gitlink: commit})."""
+    links = tree.gitlinks()
+    git_tree.probe(_FORMAT_FILES)
+    with git_tree.unrecorded():
+        return {p for p in tree.entries if p not in links and format_file(p)}, dict(links)
 
 
 def inputs(tree, ws: Workspace, keys, asks: dict[str, Ask] | None = None
@@ -1059,6 +1121,16 @@ class RustScan(NamedTuple):
     kept_strings: tuple[str, ...]
     #: every string literal
     strings: tuple[str, ...]
+    #: the tree path of each `data("..")` and `data_dir("..")` call, which names a file the test
+    #: reads at run time from the tree's root (`wz_codegen_build::data`)
+    data: tuple[str, ...] = ()
+    #: those outside the test-only items
+    kept_data: tuple[str, ...] = ()
+    #: whether nothing the text declares reaches past its module and its descendants
+    #: (`_private_module`): a change of it moves only what that module's tests compile
+    private: bool = False
+    #: whether every module the text loads is found where its name says (`_plain_mods`)
+    plain_mods: bool = False
 
 
 #: The tokens `rust_scan` reads: punctuation, string literals (plain, prefixed and raw), the
@@ -1068,7 +1140,7 @@ class RustScan(NamedTuple):
 _RUST_MARK = re.compile(
     r"//|/\*|\"|'"
     r"|(?<![A-Za-z0-9_])(?:[bc]\"|(?:r|br|cr)#*\"|b')"
-    r"|(?<![A-Za-z0-9_])(?:cfg|test|all|pub|path|macro_rules|mod)(?![A-Za-z0-9_])"
+    r"|(?<![A-Za-z0-9_])(?:cfg|test|all|pub|path|macro_rules|mod|data|data_dir)(?![A-Za-z0-9_])"
     r"|(?<![A-Za-z0-9_])[A-Za-z_][A-Za-z0-9_]*(?=[ \t\r\n]*!)"
     r"|[{}()\[\];,#!]")
 _BLOCK_MARK = re.compile(r"/\*|\*/")
@@ -1090,14 +1162,22 @@ def _push_string(text: str, out: list[Token], start: int, body: int) -> int:
     return end
 
 
-def _rust_tokens(text: str) -> list[Token]:
-    """(kind, value, start, end) of each token `_RUST_MARK` names: "p" punctuation, "i" an
+#: `_RUST_MARK` with every identifier read: what `_private_module` reads.
+_RUST_ALL_MARK = re.compile(
+    r"//|/\*|\"|'"
+    r"|(?<![A-Za-z0-9_])(?:[bc]\"|(?:r|br|cr)#*\"|b')"
+    r"|(?<![A-Za-z0-9_])[A-Za-z_][A-Za-z0-9_]*"
+    r"|[{}()\[\];,#!]")
+
+
+def _rust_tokens(text: str, marks: re.Pattern[str] = _RUST_MARK) -> list[Token]:
+    """(kind, value, start, end) of each token `marks` names: "p" punctuation, "i" an
     identifier, "s" a string literal's body as written."""
     out: list[Token] = []
     n = len(text)
     pos = 0
     while True:
-        m = _RUST_MARK.search(text, pos)
+        m = marks.search(text, pos)
         if m is None:
             break
         word, start, pos = m.group(0), m.start(), m.end()
@@ -1283,6 +1363,8 @@ def _rust_parts(text: str) -> tuple[str | None, RustScan]:
     strings: list[str] = []
     kept_strings: list[str] = []
     mods: list[str] = []
+    data: list[str] = []
+    kept_data: list[str] = []
     for k, (kind, value, _s, _e) in enumerate(toks):
         if kind == "s":
             strings.append(value)
@@ -1291,6 +1373,12 @@ def _rust_parts(text: str) -> tuple[str | None, RustScan]:
         if (not gone[k] and kind == "i" and value == "mod" and k + 2 < len(toks) and toks[k + 1][0] == "i"
                 and _is(toks[k + 2], "p", ";")):
             mods.append(toks[k + 1][1])
+        if (kind == "i" and value in ("data", "data_dir") and k + 3 < len(toks) and _is(toks[k + 1], "p", "(")
+                and toks[k + 2][0] == "s" and _is(toks[k + 3], "p", ")")
+                and not text[:toks[k][2]].rstrip().endswith(".")):
+            data.append(toks[k + 2][1])
+            if not gone[k]:
+                kept_data.append(toks[k + 2][1])
     kept: str | None = None
     if spans:
         parts: list[str] = []
@@ -1300,7 +1388,86 @@ def _rust_parts(text: str) -> tuple[str | None, RustScan]:
             at = e
         parts.append(text[at:])
         kept = "".join(parts)
-    return kept, RustScan(None, tuple(test_mods), tuple(mods), tuple(kept_strings), tuple(strings))
+    return kept, RustScan(None, tuple(test_mods), tuple(mods), tuple(kept_strings), tuple(strings),
+                          tuple(data), tuple(kept_data))
+
+
+#: Words whose item reaches past its module whatever its place: a visible item, an implementation
+#: (method resolution and trait coherence read every one of the crate), an exported macro or one
+#: a `mod` carries out of its module, an external crate or block, an assembly item.
+_REACHING_WORDS = frozenset({"pub", "impl", "macro_export", "macro_use", "extern", "global_asm"})
+#: The attributes whose item stays in its module: a test's, a lint's, a `cfg`, documentation, an
+#: inline or call-site hint, a `#[path]`. Any other (a proc-macro attribute, `no_mangle`,
+#: `export_name`, `used`, `cfg_attr`, which may carry any) may reach past it.
+_LOCAL_ATTRIBUTES = frozenset({"test", "ignore", "should_panic", "cfg", "allow", "warn", "deny", "forbid",
+                               "expect", "doc", "inline", "cold", "track_caller", "must_use", "path",
+                               "derive"})
+#: The derives of the standard library: each implements its trait for the type it marks alone.
+_STD_DERIVES = frozenset({"Debug", "Clone", "Copy", "PartialEq", "Eq", "PartialOrd", "Ord", "Hash", "Default"})
+
+
+def _private_module(text: str) -> bool:
+    """Whether nothing a Rust module's text declares reaches past the module and its
+    descendants, by Rust's privacy rule: no word of `_REACHING_WORDS`, every attribute one of
+    `_LOCAL_ATTRIBUTES` (a `derive` of `_STD_DERIVES` only), and no macro invoked where an item
+    stands (at the top of the text or of an inline `mod`), whose expansion may declare anything; a
+    `macro_rules!` definition reaches only the text after it and the module's children."""
+    toks = _rust_tokens(text, _RUST_ALL_MARK)
+    stack: list[bool] = []  # per open bracket: whether it is an inline module's body
+    for i, (kind, value, _s, _e) in enumerate(toks):
+        if kind == "i" and value in _REACHING_WORDS:
+            return False
+        if kind == "p" and value in _OPENS:
+            stack.append(value == "{" and i >= 2 and toks[i - 1][0] == "i" and _is(toks[i - 2], "i", "mod"))
+        elif kind == "p" and value in _CLOSES:
+            if stack:
+                stack.pop()
+        elif kind == "p" and value == "#":
+            at = i + 2 if i + 1 < len(toks) and _is(toks[i + 1], "p", "!") else i + 1
+            if at < len(toks) and _is(toks[at], "p", "["):
+                close = _closing(toks, at)
+                inner = toks[at + 1:close] if close is not None else toks[at + 1:]
+                path = []
+                for tok in inner:
+                    if tok[0] != "i":
+                        break
+                    path.append(tok[1])
+                name = "::".join(path)
+                if name not in _LOCAL_ATTRIBUTES:
+                    return False
+                if name == "derive" and not all(t[1] in _STD_DERIVES for t in inner[1:] if t[0] == "i"):
+                    return False
+        elif kind == "p" and value == "!" and i >= 1 and toks[i - 1][0] == "i" and all(stack):
+            if toks[i - 1][1] != "macro_rules":
+                return False
+    return True
+
+
+def _plain_mods(text: str) -> bool:
+    """Whether the modules a Rust text loads are its `mod name;` items at its top, each found
+    where its name says: no `mod name;` inside a bracket (an inline module's is found under that
+    module's name), no `#[path]` or `#[macro_use]`, and no macro invoked where an item stands,
+    whose expansion may declare a module."""
+    toks = _rust_tokens(text, _RUST_ALL_MARK)
+    stack: list[bool] = []  # per open bracket: whether it is an inline module's body
+    for i, (kind, value, _s, _e) in enumerate(toks):
+        if kind == "p" and value in _OPENS:
+            stack.append(value == "{" and i >= 2 and toks[i - 1][0] == "i" and _is(toks[i - 2], "i", "mod"))
+        elif kind == "p" and value in _CLOSES:
+            if stack:
+                stack.pop()
+        elif (kind == "i" and value == "mod" and stack and i + 2 < len(toks) and toks[i + 1][0] == "i"
+              and _is(toks[i + 2], "p", ";")):
+            return False
+        elif kind == "p" and value == "#":
+            at = i + 2 if i + 1 < len(toks) and _is(toks[i + 1], "p", "!") else i + 1
+            if (at + 1 < len(toks) and _is(toks[at], "p", "[") and toks[at + 1][0] == "i"
+                    and toks[at + 1][1] in ("path", "macro_use")):
+                return False
+        elif kind == "p" and value == "!" and i >= 1 and toks[i - 1][0] == "i" and all(stack):
+            if toks[i - 1][1] != "macro_rules":
+                return False
+    return True
 
 
 def without_test_items(text: str) -> str | None:
@@ -1311,7 +1478,8 @@ def without_test_items(text: str) -> str | None:
 def rust_scan(text: str) -> RustScan:
     """What a Rust text holds for a build that is not its package's test build."""
     kept, scan = _rust_parts(text)
-    return scan._replace(free=None if kept is None else hashlib.sha256(kept.encode("utf-8")).hexdigest())
+    return scan._replace(free=None if kept is None else hashlib.sha256(kept.encode("utf-8")).hexdigest(),
+                         private=_private_module(text), plain_mods=_plain_mods(text))
 
 
 def _join(base: str, rel: str) -> str:
@@ -1419,9 +1587,10 @@ def _manifest_strings(text: str) -> list[str]:
 #: Scans by blob, of trees that are commits (a checkout's file is not its index blob).
 _SCANS: dict[str, RustScan] = {}
 #: The places of a kept file (`_places`) by its blob and how it is read, before the tree's paths
-#: filter them, and after, by the tree's paths too (`shape`).
-_RAW_PLACES: dict[tuple[str, str, str | None, bool], frozenset[str]] = {}
-_PLACES: dict[tuple[str, str, str, str | None, bool], frozenset[str]] = {}
+#: filter them, and after, by the tree's paths too (`shape`), each with what making it asked of
+#: the tree's paths (`git_tree.kept`).
+_RAW_PLACES: dict[tuple[str, str, str | None, bool], tuple[frozenset[str], frozenset[tuple]]] = {}
+_PLACES: dict[tuple[str, str, str, str | None, bool], tuple[frozenset[str], frozenset[tuple]]] = {}
 _DIRS: dict[str, frozenset[str]] = {}
 _SHAPES: dict[str, str] = {}
 
@@ -1442,7 +1611,8 @@ def _stored_scan(oid: str) -> RustScan | None:
     try:
         doc = json.loads(plan_store.read_text(SCAN_STORE / _scanner_version() / oid[:2] / f"{oid}.json"))
         return RustScan(doc["free"], tuple((n, p) for n, p in doc["test_mods"]), tuple(doc["mods"]),
-                        tuple(doc["kept_strings"]), tuple(doc["strings"]))
+                        tuple(doc["kept_strings"]), tuple(doc["strings"]), tuple(doc["data"]),
+                        tuple(doc["kept_data"]), bool(doc["private"]), bool(doc["plain_mods"]))
     except (OSError, ValueError, KeyError, TypeError):
         return None
 
@@ -1504,7 +1674,9 @@ def shape(tree) -> str:
     """A name for the paths of a tree that is a commit: two trees with the same paths share it."""
     commit = tree.commit
     if commit not in _SHAPES:
-        _SHAPES[commit] = hashlib.sha256("\0".join(sorted(tree.entries)).encode("utf-8", "surrogateescape")).hexdigest()
+        # A name for a cache, no answer a reading takes: no probe.
+        with git_tree.unrecorded():
+            _SHAPES[commit] = hashlib.sha256("\0".join(sorted(tree.entries)).encode("utf-8", "surrogateescape")).hexdigest()
     return _SHAPES[commit]
 
 
@@ -1513,11 +1685,13 @@ def tree_dirs(tree) -> frozenset[str]:
     name = shape(tree)
     if name not in _DIRS:
         dirs: set[str] = set()
-        for p in tree.entries:
-            parts = p.split("/")[:-1]
-            for i in range(1, len(parts) + 1):
-                dirs.add("/".join(parts[:i]))
-        _DIRS[name] = frozenset(dirs)
+        # Made from every path; what a reading asks of it is each membership (`git_tree.Dirs`).
+        with git_tree.unrecorded():
+            for p in tree.entries:
+                parts = p.split("/")[:-1]
+                for i in range(1, len(parts) + 1):
+                    dirs.add("/".join(parts[:i]))
+        _DIRS[name] = git_tree.Dirs(dirs)
     return _DIRS[name]
 
 
@@ -1540,13 +1714,21 @@ def _places(tree, path: str, owner: str | None, narrowed: bool) -> frozenset[str
     if commit is None or entry is None:
         return frozenset(_raw_places(tree, path, owner, narrowed))
     key = (shape(tree), entry.oid, path, owner, narrowed)
-    if key not in _PLACES:
-        raw_key = (entry.oid, path, owner, narrowed)
-        if raw_key not in _RAW_PLACES:
-            _RAW_PLACES[raw_key] = frozenset(_raw_places(tree, path, owner, narrowed))
+
+    def make() -> frozenset[str]:
         dirs = tree_dirs(tree)
-        _PLACES[key] = frozenset(p for p in _RAW_PLACES[raw_key] if p in tree.entries or p in dirs)
-    return _PLACES[key]
+        return frozenset(p for p in _named_places(tree, path, owner, narrowed) if p in tree.entries or p in dirs)
+
+    return git_tree.kept(_PLACES, key, make)
+
+
+def _named_places(tree, path: str, owner: str | None, narrowed: bool) -> frozenset[str]:
+    """`_raw_places` of a file, made once a blob; a place the tree does not hold is kept."""
+    entry = tree.entries.get(path)
+    if entry is None:
+        return frozenset(_raw_places(tree, path, owner, narrowed))
+    raw_key = (entry.oid, path, owner, narrowed)
+    return git_tree.kept(_RAW_PLACES, raw_key, lambda: frozenset(_raw_places(tree, path, owner, narrowed)))
 
 
 def _raw_places(tree, path: str, owner: str | None, narrowed: bool) -> set[str]:
@@ -1556,6 +1738,11 @@ def _raw_places(tree, path: str, owner: str | None, narrowed: bool) -> set[str]:
         scan = _scan_of(tree, path)
         for s in scan.kept_strings if narrowed else scan.strings:
             _string_places(path, base, s, out)
+        # A declared run-time read is written from the tree's root, not from the source.
+        for s in scan.kept_data if narrowed else scan.data:
+            c = _norm(s)
+            if c is not None:
+                out.add(c)
         if narrowed:
             for name in scan.mods:
                 out.update(_mod_places(path, name, None))
@@ -1565,12 +1752,192 @@ def _raw_places(tree, path: str, owner: str | None, narrowed: bool) -> set[str]:
     return out
 
 
+# -- what a build compiles of a package it names -------------------------------------------------
+#
+# A call that names targets (`--lib`, `--test it`, `--bins`) compiles no other target of the
+# package it names, and one that names none compiles its subcommand's own set: `cargo test` the
+# library, binaries, tests and examples, `cargo build`, `check`, `clippy` and `doc` the
+# library and binaries (`Ask.targets`). Of such a package, `test_free` leaves out the files
+# below `tests`, `examples` and `benches` that belong to a target no build of it compiles. A
+# file a kept file names (a `mod`, a `#[path]`, a string, a declared run-time read) is kept, so
+# a test module two targets share stays with the one compiled. Sources outside those directories
+# are kept whole: the library and the binaries share them.
+
+#: Each kind of target a package keeps in a directory of that name: the manifest's table of one
+#: target of the kind, and the `[package]` key that turns finding them off.
+TARGET_TABLES: dict[str, tuple[str, str]] = {
+    "tests": ("test", "autotests"),
+    "examples": ("example", "autoexamples"),
+    "benches": ("bench", "autobenches"),
+}
+#: Every kind a call may name: the library and the binaries besides those of `TARGET_TABLES`; one
+#: target is `<table>:<name>` (`test:it`, `bin:demo`).
+TARGET_KINDS = ("lib", "bins", *TARGET_TABLES)
+
+
+def package_targets(text: str) -> tuple[dict[str, tuple[bool, dict[str, str | None]]], list[str]]:
+    """Of a manifest: for each kind of `TARGET_TABLES`, whether cargo finds targets of the kind
+    itself and {name: the `path` given, or None} of each target of the kind it declares; and the
+    `path` of its `[lib]` and of each `[[bin]]` that gives one."""
+    kinds: dict[str, tuple[bool, dict[str, str | None]]] = {k: (True, {}) for k in TARGET_TABLES}
+    tables = {f"[{one}]": kind for kind, (one, _) in TARGET_TABLES.items()}
+    shared: list[str] = []
+    for header, body in _sections(text):
+        path = re.search(r'(?m)^\s*path\s*=\s*"([^"]+)"', body)
+        if header == "package":
+            for kind, (_, flag) in TARGET_TABLES.items():
+                m = re.search(rf"(?m)^\s*{flag}\s*=\s*(true|false)\b", body)
+                if m:
+                    kinds[kind] = (m.group(1) == "true", kinds[kind][1])
+        elif header in tables:
+            name = re.search(r'(?m)^\s*name\s*=\s*"([^"]+)"', body)
+            if name:
+                kinds[tables[header]][1][name.group(1)] = path.group(1) if path else None
+        elif header in ("lib", "[bin]") and path:
+            shared.append(path.group(1))
+    return kinds, shared
+
+
+def _root_places(d: str, path: str) -> tuple[str, ...]:
+    """The places a target whose root is `path` (from its package directory `d`) is made of: the
+    root, and the directory of a root named `main.rs`; none for a path that leaves the tree."""
+    root = _norm(_join(d, path))
+    if root is None:
+        return ()
+    return (root, posixpath.dirname(root)) if posixpath.basename(root) == "main.rs" else (root,)
+
+
+def _kind_targets(files: list[str], d: str, kind: str, auto: bool,
+                  declared: dict[str, str | None]) -> dict[str, tuple[str, ...]]:
+    """{name: its places} of each target of `kind` of the package in `d`, whose files are
+    `files`: those cargo finds (`<kind>/<name>.rs`, `<kind>/<name>/main.rs`) unless it is told
+    not to, and those the manifest declares, at the path it gives or where cargo looks."""
+    base = _join(d, kind) + "/"
+    found: dict[str, tuple[str, ...]] = {}
+    for p in files:
+        if not p.startswith(base):
+            continue
+        rest = p[len(base):].split("/")
+        if len(rest) == 1 and rest[0].endswith(".rs"):
+            found.setdefault(rest[0][:-3], (p,))
+        elif len(rest) == 2 and rest[1] == "main.rs":
+            found[rest[0]] = (p, base + rest[0])
+    out = dict(found) if auto else {}
+    for name, path in declared.items():
+        if path is None:
+            out[name] = found.get(name, (base + name + ".rs", base + name))
+        else:
+            out[name] = _root_places(d, path)
+    return out
+
+
+def _test_file_target(files: list[str], d: str, tests: dict[str, tuple[str, ...]], name: str) -> str | None:
+    """The test target `wz_test_args <crate> <name>` (scripts/lib/test_target.sh) names of the
+    package in `d`, whose files are `files` and whose test targets are `tests`: the target of the
+    file `tests/<name>.rs`, else the first, by name, of the directory targets that hold
+    `tests/<target>/files/<name>.rs`; None when that is no target of the package."""
+    base = _join(d, "tests") + "/"
+    if base + name + ".rs" in files:
+        return name if name in tests else None
+    for target in sorted(tests):
+        if f"{base}{target}/files/{name}.rs" in files:
+            return target
+    return None
+
+
+def untargeted(tree, d: str, files: list[str], targets: frozenset[str]) -> set[str]:
+    """Of `files`, the files of the package in `d`, those below `tests`, `examples` and
+    `benches` that belong to no target of `targets` (`Ask.targets`): a whole directory whose kind
+    has no target named, else the places of each target of the kind not named. A place that holds
+    a target named, or the library's or a binary's declared root, is never left out. A
+    `testfile:<name>` is the test target `_test_file_target` finds, or every test when it finds
+    none."""
+    kinds, shared = package_targets(tree.text(_join(d, "Cargo.toml")) or "")
+    found = {kind: _kind_targets(files, d, kind, auto, declared) for kind, (auto, declared) in kinds.items()}
+    resolved: set[str] = set()
+    for t in targets:
+        if t.startswith("testfile:"):
+            target = _test_file_target(files, d, found["tests"], t.split(":", 1)[1])
+            resolved.add("tests" if target is None else f"{TARGET_TABLES['tests'][0]}:{target}")
+        else:
+            resolved.add(t)
+    targets = frozenset(resolved)
+    keep: set[str] = {p for path in shared for p in _root_places(d, path)}
+    for kind, (one, _) in TARGET_TABLES.items():
+        for name, places in found[kind].items():
+            if kind in targets or f"{one}:{name}" in targets:
+                keep.update(places)
+    out: set[str] = set()
+    for kind, (one, _) in TARGET_TABLES.items():
+        if kind in targets:
+            continue
+        base = _join(d, kind) + "/"
+        named = {t.split(":", 1)[1] for t in targets if t.startswith(one + ":")}
+        if named:
+            drop = {pl for name, places in found[kind].items() if name not in named for pl in places}
+            out.update(p for p in files if p.startswith(base) and _held(p, drop))
+        else:
+            out.update(p for p in files if p.startswith(base))
+    return {p for p in out if not _held(p, keep)}
+
+
+def package_targets_of(tree, d: str) -> tuple[dict[str, dict[str, tuple[str, ...]]], set[str]]:
+    """Of the package in `d`: {kind: {name: its places}} of each target kind of `TARGET_TABLES`
+    (`_kind_targets`), and the root of every target, those of the library and the binaries a
+    manifest gives a `path` too."""
+    files = tree.under(d)
+    kinds, shared = package_targets(tree.text(_join(d, "Cargo.toml")) or "")
+    found = {kind: _kind_targets(files, d, kind, auto, declared) for kind, (auto, declared) in kinds.items()}
+    roots = {places[0] for targets in found.values() for places in targets.values() if places}
+    roots.update(p for path in shared for p in _root_places(d, path)[:1])
+    return found, roots
+
+
+_MOD_SEGMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def module_of(tree, root: str, path: str) -> tuple[str, ...] | str | None:
+    """The module names, from the crate root `root` (whose children are beside it) to the Rust
+    source `path`, under which the crate loads it; None when it does not load it, and a reason
+    when this reader cannot tell where it does: a source on the way whose modules are not
+    `plain_mods`, or a module declared and found in two places or none. Each source on the way
+    is plain, so a module it does not declare is one it does not load."""
+    if path == root:
+        return "it is the crate's root"
+    base = posixpath.dirname(root)
+    prefix = base + "/" if base else ""
+    if not path.startswith(prefix) or not path.endswith(".rs"):
+        return None
+    names = path[len(prefix):-3].split("/")
+    if names[-1] == "mod":
+        names.pop()
+    if not names or not all(_MOD_SEGMENT.fullmatch(n) for n in names):
+        return None
+    at = root
+    for k, name in enumerate(names):
+        scan = _scan_of(tree, at)
+        if not scan.plain_mods:
+            return f"{at} may load a module elsewhere than its name says"
+        if name not in scan.mods and (name, None) not in scan.test_mods:
+            return None
+        stem = prefix + "/".join(names[:k + 1])
+        found = [p for p in (stem + ".rs", stem + "/mod.rs") if p in tree.entries]
+        if len(found) != 1:
+            return f"{at} declares module {name}, found in {len(found)} places"
+        at = found[0]
+    return tuple(names) if at == path else None
+
+
 def test_free(tree, spaces: dict[str, Workspace], builds: dict[str, set[str]],
-              paths: set[str]) -> tuple[set[str], dict[str, str]]:
+              paths: set[str], asks: dict[str, dict[str, Ask]] | None = None) -> tuple[set[str], dict[str, str]]:
     """Of `paths`, the inputs of the closure of `builds` ({workspace root: root keys}), what a
     lane reads of a package it builds only as a dependency (see the section above): (the paths
     left out, {path: what it is listed with in place of its blob}). A package that is a root in
-    any workspace is read whole, and so is a file whose deepest package is outside the closure."""
+    any workspace is read whole but for the targets no build of it compiles (`asks`, each root
+    key's `Ask`; a key without one compiles every target), and one whose every build compiles no
+    target that links its dev-dependencies (`Ask.dev`) is read as a dependency is, since none
+    compiles its test-only code; a file whose deepest package is outside the closure is read
+    whole."""
     level: dict[str, int] = {}
     for ws in spaces.values():
         for p in ws.packages.values():
@@ -1578,9 +1945,11 @@ def test_free(tree, spaces: dict[str, Workspace], builds: dict[str, set[str]],
                 level.setdefault(d, 0)
     for root, keys in builds.items():
         ws = spaces[root]
+        held = (asks or {}).get(root, {})
         for k in closure(ws, keys):
+            tested = k in keys and (k not in held or held[k].dev)
             for d in ws.packages[k].dirs:
-                level[d] = max(level.get(d, 0), 2 if k in keys else 1)
+                level[d] = max(level.get(d, 0), 2 if tested else 1)
     owners = {p: _owner(p, level) for p in paths}
     deps: dict[str, list[str]] = {}
     for p in sorted(paths):
@@ -1598,12 +1967,37 @@ def test_free(tree, spaces: dict[str, Workspace], builds: dict[str, set[str]],
                 for name, lit in _scan_of(tree, p).test_mods:
                     targets.update(_mod_places(p, name, lit))
         dropped.update(p for p in files if _held(p, targets))
+    # A package the lane builds itself compiles the targets its builds name (the section above);
+    # one any build names with no target listed compiles every one.
+    chosen: dict[str, frozenset[str] | None] = {}
+    for root, keys in builds.items():
+        held = (asks or {}).get(root, {})
+        for k in keys:
+            got = held[k].targets if k in held else None
+            for d in spaces[root].packages[k].dirs:
+                was = chosen.get(d, got)
+                chosen[d] = None if was is None or got is None else was | got
+    narrowed: dict[str, list[str]] = {}
+    for p in sorted(paths):
+        o = owners[p]
+        if o is not None and level[o] == 2 and chosen.get(o) is not None:
+            narrowed.setdefault(o, []).append(p)
+    for d, files in narrowed.items():
+        dropped |= untargeted(tree, d, files, chosen[d])
     kept = sorted(p for p in paths if p not in dropped)
     while kept and dropped:
         found: set[str] = set()
         for p in kept:
             o = owners[p]
             found |= _places(tree, p, o, o is not None and level[o] == 1)
+            # A kept source of a narrowed package loads every module it declares, its tests'
+            # included: the build compiles that source's tests.
+            if o in narrowed and p.endswith(".rs"):
+                scan = _scan_of(tree, p)
+                for name in scan.mods:
+                    found.update(_mod_places(p, name, None))
+                for name, lit in scan.test_mods:
+                    found.update(_mod_places(p, name, lit))
         back = {q for q in dropped if _held(q, found)}
         dropped -= back
         kept = sorted(back)
@@ -1615,6 +2009,50 @@ def test_free(tree, spaces: dict[str, Workspace], builds: dict[str, set[str]],
                 if free is not None:
                     views[p] = TEST_FREE + free
     return dropped, views
+
+def named_reach(tree, spaces: dict[str, Workspace], paths: set[str], views: dict[str, str]
+                ) -> tuple[set[str], dict[str, str]]:
+    """What the inputs `paths` of a build name outside themselves: every tracked file below a
+    place a Rust source's string literal or a manifest's string may name (`_raw_places`), and
+    what those files name in turn, until nothing new is named. A source `views` lists without its
+    test-only items is a dependency's, read for its kept literals and `mod`s; any other source is
+    read for every literal, as a build of its tests compiles them. This is how
+    `include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../x/", ..))`, an `include_str!` and a
+    manifest's `build = ".."` reach a file no package holds. A manifest's string that names a
+    package directory is an edge of the graph, not a read. A place inside a submodule is its
+    gitlink. (the tracked paths not in `paths`, {gitlink: commit})."""
+    level = {d: 0 for ws in spaces.values() for p in ws.packages.values() for d in p.dirs}
+    # A manifest's string that names a package's directory, or one holding packages, is a member or
+    # a path dependency: an edge of the graph the lock holds, not a file the build reads.
+    graph_dirs = {"/".join(d.split("/")[:i]) for d in level for i in range(1, d.count("/") + 2)}
+    gitlinks = tree.gitlinks()
+    held = set(paths)
+    found: set[str] = set()
+    links: dict[str, str] = {}
+    followed: set[str] = set()
+    queue = sorted(paths, reverse=True)
+    while queue:
+        path = queue.pop()
+        manifest = posixpath.basename(path) == "Cargo.toml"
+        if not (manifest or path.endswith(".rs")):
+            continue
+        for place in sorted(_named_places(tree, path, _owner(path, level), manifest or path in views)):
+            if place in followed or (manifest and place in graph_dirs):
+                continue
+            followed.add(place)
+            link = next((g for g in gitlinks if place == g or place.startswith(g + "/")), None)
+            if link is not None:
+                links[link] = gitlinks[link]
+                continue
+            for named in [place] if place in tree.entries else tree.under(place):
+                if named in gitlinks:
+                    links[named] = gitlinks[named]
+                elif named not in held:
+                    held.add(named)
+                    found.add(named)
+                    queue.append(named)
+    return found, links
+
 
 def reads_alike(old, new, path: str, viewed: bool) -> bool:
     """Whether `test_free` reads the Rust source `path` of two trees that are commits, with the
@@ -1758,117 +2196,123 @@ def selftest() -> int:
            [graph_file(p) for p in held] == [True, True, True, True, False, False, False],
            [graph_file(p) for p in held])
 
-    with Fixture() as fx:
-        rev = fx.commit(FIXTURE, FIXTURE_LINKS)
-        tree = GitTree(fx.root, rev)
-        spaces = workspaces(tree)
-        expect("every lock beside a manifest is a workspace", sorted(spaces) == ["crates", "tool"], sorted(spaces))
-        with tempfile.TemporaryDirectory(prefix="wz-lane-graph-spaces-") as kept:
-            SPACES_STORE = Path(kept)
-            _SPACES.clear()
-            _SPACES_BY_CONTENT.clear()
-            made = _read(tree)
-            _SPACES.clear()
-            _SPACES_BY_CONTENT.clear()
-            back = _read(tree)
-            # Red if the store loses a field of a workspace, or a reading is not read back from it.
-            expect("a reading of the graph is stored and read back as made",
-                   back == made and back is not made and back[0] == spaces, (back, made))
-            SPACES_STORE = None
-        ws = spaces["crates"]
-        names = lambda keys: sorted(ws.packages[k].name for k in keys)  # noqa: E731
-        app = ws.find("app")
-        # Red if the root's dev edge is dropped (`closure` stops adding the roots' edges whole).
-        expect("a root's dev dependency is in its closure", "support" in names(closure(ws, app)), names(closure(ws, app)))
-        # Red if `closure` follows a reached package's dev-only edges (`- ws.dev_only[k]`).
-        expect("a dependency's dev dependency is not", "leaf" not in names(closure(ws, app)) and "other" not in names(closure(ws, app)), names(closure(ws, app)))
-        expect("normal edges are transitive into the registry and a submodule",
-               {"core", "regdep", "subcrate"} <= set(names(closure(ws, app))), names(closure(ws, app)))
-        # Red if a target-specific dev table is read as normal (`_dep_kind`'s target prefix).
-        expect("a target's dev table is dev", ws.dev_only[ws.find("core")[0]] == frozenset(ws.find("leaf")), ws.dev_only)
-        expect("a registry package is no member", not ws.packages[ws.find("regdep")[0]].member)
-        sub = ws.packages[ws.find("subcrate")[0]]
-        expect("a package in a submodule is its gitlink", sub.gitlinks == ("vendor/sub",) and sub.dirs == (), sub)
-        rev_core = names(reverse_closure(ws, ws.find("core")))
-        expect("a change to core reaches app", rev_core == ["app", "core"], rev_core)
-        # Red if dev dependents are followed transitively in `reverse_closure`.
-        rev_support = names(reverse_closure(ws, ws.find("support")))
-        expect("a dev dependent is reached one step", rev_support == ["app", "support"], rev_support)
-        rev_leaf = names(reverse_closure(ws, ws.find("leaf")))
-        expect("a dev edge does not carry a change past its dependent", rev_leaf == ["core", "leaf"], rev_leaf)
-        expect("a leaf no one depends on stays alone", names(reverse_closure(ws, app)) == ["app"])
-        paths, links, lock = inputs(tree, ws, app)
-        expect("the closure's files are inputs", "crates/core/src/lib.rs" in paths and "crates/support/src/lib.rs" in paths, sorted(paths))
-        expect("a file outside the closure is not", "crates/leaf/src/lib.rs" not in paths and "README.md" not in paths)
-        expect("the workspace's own files are inputs", {"crates/Cargo.toml", "rust-toolchain.toml", ".cargo/config.toml"} <= paths)
-        # Red if a member's manifest outside the closure is read again (`workspace_files` holding
-        # every member's): its edit would move every lane of the workspace.
-        expect("a member's manifest outside the closure is not", "crates/leaf/Cargo.toml" not in paths, sorted(paths))
-        expect("the submodule pin is an input", links == {"vendor/sub": "1" * 40}, links)
-        # Red if the lock is hashed whole instead of projected onto the closure.
-        expect("the lock is projected onto the closure", any(e.startswith("regdep 1.0.0") for e in lock) and not any(e.startswith("other ") for e in lock), lock)
-        expect("a path belongs to its package in each workspace", owners(spaces, "crates/core/src/lib.rs") == [("crates", ws.find("core")[0]), ("tool", spaces["tool"].find("core")[0])], owners(spaces, "crates/core/src/lib.rs"))
-        expect("a package spec resolves where it is a member", resolve(spaces, "core") == [("crates", ws.find("core")[0])], resolve(spaces, "core"))
-        expect("<ws>:* is every member", sorted(ws.packages[k].name for _, k in resolve(spaces, "crates:*")) == ["app", "core", "leaf", "support"])
-        expect("no fixture workspace is broken", broken(tree) == {}, broken(tree))
-        graph_paths, graph_links = manifest_inputs(tree)
-        # Red if `manifest_inputs` drops a workspace's manifest or lock, the pins, or the files
-        # that decide a target.
-        expect("a graph read reads every manifest, lock, pin and config, and what decides a target",
-               {"crates/Cargo.toml", "crates/Cargo.lock", "crates/core/Cargo.toml", "tool/Cargo.toml",
-                "tool/Cargo.lock", "rust-toolchain.toml", ".cargo/config.toml", "crates/app/src/main.rs",
-                "crates/core/src/lib.rs", "tool/src/main.rs"} <= graph_paths
-               and graph_links == {"vendor/sub": "1" * 40}, sorted(graph_paths))
-        expect("and no other file", "README.md" not in graph_paths, sorted(graph_paths))
-        bad_rev = fx.commit({"tool/Cargo.lock": FIXTURE["tool/Cargo.lock"] + '\n[[package]]\nname = "ghost"\nversion = "0.1.0"\ndependencies = [\n "nowhere",\n]\n'})
-        bad_tree = GitTree(fx.root, bad_rev)
-        # Red if a workspace that does not read is dropped silently or fails the others.
-        expect("a lock whose dependency names no package of it breaks its own workspace only",
-               sorted(workspaces(bad_tree)) == ["crates"] and "tool" in broken(bad_tree), broken(bad_tree))
-        expect("an unknown package resolves to nothing", resolve(spaces, "nope") == [] and resolve(spaces, "nows:app") == [])
+    tree = MemoryTree(FIXTURE, FIXTURE_LINKS)
+    spaces = workspaces(tree)
+    expect("every lock beside a manifest is a workspace", sorted(spaces) == ["crates", "tool"], sorted(spaces))
+    with tempfile.TemporaryDirectory(prefix="wz-lane-graph-spaces-") as kept:
+        SPACES_STORE = Path(kept)
+        _SPACES.clear()
+        _SPACES_BY_CONTENT.clear()
+        made = _read(tree)
+        _SPACES.clear()
+        _SPACES_BY_CONTENT.clear()
+        back = _read(tree)
+        # Red if the store loses a field of a workspace, or a reading is not read back from it.
+        expect("a reading of the graph is stored and read back as made",
+               back == made and back is not made and back[0] == spaces, (back, made))
+        SPACES_STORE = None
+    ws = spaces["crates"]
+    names = lambda keys: sorted(ws.packages[k].name for k in keys)  # noqa: E731
+    app = ws.find("app")
+    # Red if the root's dev edge is dropped (`closure` stops adding the roots' edges whole).
+    expect("a root's dev dependency is in its closure", "support" in names(closure(ws, app)), names(closure(ws, app)))
+    # Red if `closure` follows a reached package's dev-only edges (`- ws.dev_only[k]`).
+    expect("a dependency's dev dependency is not", "leaf" not in names(closure(ws, app)) and "other" not in names(closure(ws, app)), names(closure(ws, app)))
+    expect("normal edges are transitive into the registry and a submodule",
+           {"core", "regdep", "subcrate"} <= set(names(closure(ws, app))), names(closure(ws, app)))
+    # Red if a target-specific dev table is read as normal (`_dep_kind`'s target prefix).
+    expect("a target's dev table is dev", ws.dev_only[ws.find("core")[0]] == frozenset(ws.find("leaf")), ws.dev_only)
+    expect("a registry package is no member", not ws.packages[ws.find("regdep")[0]].member)
+    sub = ws.packages[ws.find("subcrate")[0]]
+    expect("a package in a submodule is its gitlink", sub.gitlinks == ("vendor/sub",) and sub.dirs == (), sub)
+    rev_core = names(reverse_closure(ws, ws.find("core")))
+    expect("a change to core reaches app", rev_core == ["app", "core"], rev_core)
+    # Red if dev dependents are followed transitively in `reverse_closure`.
+    rev_support = names(reverse_closure(ws, ws.find("support")))
+    expect("a dev dependent is reached one step", rev_support == ["app", "support"], rev_support)
+    rev_leaf = names(reverse_closure(ws, ws.find("leaf")))
+    expect("a dev edge does not carry a change past its dependent", rev_leaf == ["core", "leaf"], rev_leaf)
+    expect("a leaf no one depends on stays alone", names(reverse_closure(ws, app)) == ["app"])
+    paths, links, lock = inputs(tree, ws, app)
+    # Red if a build that compiles no target linking dev-dependencies still builds them, or a test
+    # build stops (`Ask.dev` in `feature_closure`, `merge_asks`).
+    plain_ask = Ask(frozenset(), True, frozenset({"lib", "bins"}), False)
+    tested_ask = Ask(frozenset(), True, frozenset({"lib"}), True)
+    plain = names(feature_closure(tree, ws, {app[0]: plain_ask}))
+    tested = names(feature_closure(tree, ws, {app[0]: tested_ask}))
+    expect("a build that links no dev-dependency builds none", "support" not in plain and "core" in plain, plain)
+    expect("a test build builds its dev-dependencies", "support" in tested, tested)
+    expect("two builds of which one links them link them", merge_asks(plain_ask, tested_ask).dev
+           and not merge_asks(plain_ask, plain_ask).dev)
+    expect("the closure's files are inputs", "crates/core/src/lib.rs" in paths and "crates/support/src/lib.rs" in paths, sorted(paths))
+    expect("a file outside the closure is not", "crates/leaf/src/lib.rs" not in paths and "README.md" not in paths)
+    expect("the workspace's own files are inputs", {"crates/Cargo.toml", "rust-toolchain.toml", ".cargo/config.toml"} <= paths)
+    # Red if a member's manifest outside the closure is read again (`workspace_files` holding
+    # every member's): its edit would move every lane of the workspace.
+    expect("a member's manifest outside the closure is not", "crates/leaf/Cargo.toml" not in paths, sorted(paths))
+    expect("the submodule pin is an input", links == {"vendor/sub": "1" * 40}, links)
+    # Red if the lock is hashed whole instead of projected onto the closure.
+    expect("the lock is projected onto the closure", any(e.startswith("regdep 1.0.0") for e in lock) and not any(e.startswith("other ") for e in lock), lock)
+    expect("a path belongs to its package in each workspace", owners(spaces, "crates/core/src/lib.rs") == [("crates", ws.find("core")[0]), ("tool", spaces["tool"].find("core")[0])], owners(spaces, "crates/core/src/lib.rs"))
+    expect("a package spec resolves where it is a member", resolve(spaces, "core") == [("crates", ws.find("core")[0])], resolve(spaces, "core"))
+    expect("<ws>:* is every member", sorted(ws.packages[k].name for _, k in resolve(spaces, "crates:*")) == ["app", "core", "leaf", "support"])
+    expect("no fixture workspace is broken", broken(tree) == {}, broken(tree))
+    graph_paths, graph_links = manifest_inputs(tree)
+    # Red if `manifest_inputs` drops a workspace's manifest or lock, the pins, or the files
+    # that decide a target.
+    expect("a graph read reads every manifest, lock, pin and config, and what decides a target",
+           {"crates/Cargo.toml", "crates/Cargo.lock", "crates/core/Cargo.toml", "tool/Cargo.toml",
+            "tool/Cargo.lock", "rust-toolchain.toml", ".cargo/config.toml", "crates/app/src/main.rs",
+            "crates/core/src/lib.rs", "tool/src/main.rs"} <= graph_paths
+           and graph_links == {"vendor/sub": "1" * 40}, sorted(graph_paths))
+    expect("and no other file", "README.md" not in graph_paths, sorted(graph_paths))
+    bad_tree = MemoryTree({**FIXTURE, "tool/Cargo.lock": FIXTURE["tool/Cargo.lock"] + '\n[[package]]\nname = "ghost"\nversion = "0.1.0"\ndependencies = [\n "nowhere",\n]\n'}, FIXTURE_LINKS)
+    # Red if a workspace that does not read is dropped silently or fails the others.
+    expect("a lock whose dependency names no package of it breaks its own workspace only",
+           sorted(workspaces(bad_tree)) == ["crates"] and "tool" in broken(bad_tree), broken(bad_tree))
+    expect("an unknown package resolves to nothing", resolve(spaces, "nope") == [] and resolve(spaces, "nows:app") == [])
 
-    with Fixture() as fx:
-        ftree = GitTree(fx.root, fx.commit(FEATURE_FIXTURE))
-        fws = workspaces(ftree)["feat"]
-        top = fws.find("top")[0]
+    ftree = MemoryTree(FEATURE_FIXTURE)
+    fws = workspaces(ftree)["feat"]
+    top = fws.find("top")[0]
 
-        def built(features, default=True) -> list[str]:
-            return sorted(fws.packages[k].name for k in feature_closure(ftree, fws, {top: Ask(features, default)}))
-        # Red if an optional dependency no feature turns on is built (the lock's closure), or one a
-        # dependency's own features turn on is not.
-        expect("the default set builds what a dependency's features turn on and no other optional one",
-               built(frozenset()) == ["deep", "mid", "top"], built(frozenset()))
-        expect("a feature that turns on a renamed optional dependency builds it",
-               built(frozenset({"extra"})) == ["deep", "mid", "never", "top"], built(frozenset({"extra"})))
-        expect("every feature builds every optional dependency of the package asked",
-               built(None) == ["deep", "mid", "never", "top"], built(None))
-        # Red if `x?/f` turns on x.
-        expect("a weak feature of a dependency no one turns on builds nothing",
-               built(frozenset({"mid/v"})) == ["deep", "mid", "top"], built(frozenset({"mid/v"})))
-        expect("an optional dependency's implicit feature builds it",
-               built(frozenset({"mid/imp"})) == ["deep", "imp", "mid", "top"], built(frozenset({"mid/imp"})))
-        # Red if a feature this reader does not find narrows anything: `w` names a dependency
-        # mid does not have, so mid is built whole.
-        expect("a feature that names no dependency builds the package with everything but its dev edges",
-               built(frozenset({"mid/w"})) == ["deep", "imp", "mid", "top", "weak"], built(frozenset({"mid/w"})))
-        expect("a feature the package does not have builds it with everything",
-               "never" in built(frozenset({"nope"})), built(frozenset({"nope"})))
-        model = feature_model(FEATURE_FIXTURE["feat/mid/Cargo.toml"], FEATURE_FIXTURE["feat/Cargo.toml"])
-        deep_dep = next(d for d in model.deps if d.name == "deep")
-        expect("a dependency the workspace declares takes its default-features from there",
-               deep_dep.optional and not deep_dep.default, deep_dep)
-        expect("a dependency table of its own is read", any(d.name == "never" and d.kind == "dev" for d in model.deps),
-               model.deps)
-        paths, _, lock = inputs(ftree, fws, [top], {top: Ask(frozenset(), True)})
-        expect("a build's inputs leave out the optional dependency it does not turn on",
-               "feat/never/Cargo.toml" not in paths and "feat/deep/Cargo.toml" in paths
-               and not any(e.startswith("never ") for e in lock), (sorted(paths), lock))
-        broken_top = FEATURE_FIXTURE["feat/top/Cargo.toml"] + "bad = { path = \n"
-        btree = GitTree(fx.root, fx.commit({"feat/top/Cargo.toml": broken_top}))
-        bws = workspaces(btree)["feat"]
-        got = sorted(bws.packages[k].name for k in feature_closure(btree, bws, {top: Ask(frozenset(), True)}))
-        expect("a manifest this reader cannot read builds its package with everything",
-               got == sorted(bws.packages[k].name for k in closure(bws, [top])), got)
+    def built(features, default=True) -> list[str]:
+        return sorted(fws.packages[k].name for k in feature_closure(ftree, fws, {top: Ask(features, default)}))
+    # Red if an optional dependency no feature turns on is built (the lock's closure), or one a
+    # dependency's own features turn on is not.
+    expect("the default set builds what a dependency's features turn on and no other optional one",
+           built(frozenset()) == ["deep", "mid", "top"], built(frozenset()))
+    expect("a feature that turns on a renamed optional dependency builds it",
+           built(frozenset({"extra"})) == ["deep", "mid", "never", "top"], built(frozenset({"extra"})))
+    expect("every feature builds every optional dependency of the package asked",
+           built(None) == ["deep", "mid", "never", "top"], built(None))
+    # Red if `x?/f` turns on x.
+    expect("a weak feature of a dependency no one turns on builds nothing",
+           built(frozenset({"mid/v"})) == ["deep", "mid", "top"], built(frozenset({"mid/v"})))
+    expect("an optional dependency's implicit feature builds it",
+           built(frozenset({"mid/imp"})) == ["deep", "imp", "mid", "top"], built(frozenset({"mid/imp"})))
+    # Red if a feature this reader does not find narrows anything: `w` names a dependency
+    # mid does not have, so mid is built whole.
+    expect("a feature that names no dependency builds the package with everything but its dev edges",
+           built(frozenset({"mid/w"})) == ["deep", "imp", "mid", "top", "weak"], built(frozenset({"mid/w"})))
+    expect("a feature the package does not have builds it with everything",
+           "never" in built(frozenset({"nope"})), built(frozenset({"nope"})))
+    model = feature_model(FEATURE_FIXTURE["feat/mid/Cargo.toml"], FEATURE_FIXTURE["feat/Cargo.toml"])
+    deep_dep = next(d for d in model.deps if d.name == "deep")
+    expect("a dependency the workspace declares takes its default-features from there",
+           deep_dep.optional and not deep_dep.default, deep_dep)
+    expect("a dependency table of its own is read", any(d.name == "never" and d.kind == "dev" for d in model.deps),
+           model.deps)
+    paths, _, lock = inputs(ftree, fws, [top], {top: Ask(frozenset(), True)})
+    expect("a build's inputs leave out the optional dependency it does not turn on",
+           "feat/never/Cargo.toml" not in paths and "feat/deep/Cargo.toml" in paths
+           and not any(e.startswith("never ") for e in lock), (sorted(paths), lock))
+    broken_top = FEATURE_FIXTURE["feat/top/Cargo.toml"] + "bad = { path = \n"
+    btree = MemoryTree({**FEATURE_FIXTURE, "feat/top/Cargo.toml": broken_top})
+    bws = workspaces(btree)["feat"]
+    got = sorted(bws.packages[k].name for k in feature_closure(btree, bws, {top: Ask(frozenset(), True)}))
+    expect("a manifest this reader cannot read builds its package with everything",
+           got == sorted(bws.packages[k].name for k in closure(bws, [top])), got)
     for text, want in (('a = "x"\nb.c = [\n  "1", # c\n  "2",\n]\n[t]\nd = { e = true, f = [\'g\'] }\n',
                         {"a": "x", "b": {"c": ["1", "2"]}, "t": {"d": {"e": True, "f": ["g"]}}}),
                        ("[[bin]]\nname = 'a'\n[[bin]]\nname = 'b'\n", {"bin": [{"name": "a"}, {"name": "b"}]}),
@@ -1954,6 +2398,13 @@ def selftest() -> int:
            scan.test_mods == (("t", "t.rs"), ("unit", None)) and scan.mods == ("k",), scan)
     expect("the strings outside the test-only items are the kept ones",
            scan.kept_strings == ("CARGO_MANIFEST_DIR", "/tests/b") and len(scan.strings) == 4, scan)
+    declared = rust_scan('fn f(s: S) { data("docs/a.md"); s.data("no"); data(x); wz_codegen_build::data_dir("d"); }\n'
+                         '#[cfg(test)]\nmod t { fn g() { data("docs/t.md"); } }\n')
+    # Red if a declaration is missed, a method's literal or a value is read as one, or a test-only
+    # declaration counts as kept.
+    expect("a declaration of a run-time read is listed, a test-only one apart",
+           declared.data == ("docs/a.md", "d", "docs/t.md") and declared.kept_data == ("docs/a.md", "d"),
+           declared)
     expect("a stripped text is hashed, an untouched one is not",
            scan.free == hashlib.sha256((without_test_items(listed) or "").encode()).hexdigest()
            and rust_scan("fn a() {}\n").free is None, scan.free)
@@ -1961,10 +2412,73 @@ def selftest() -> int:
                          "const D: char = '\\u{1F600}';\nfn e<'a>() -> &'a str { \"q\\\"r\" }\n")
     # Red if a character literal, a byte literal or a raw string's quote is read as a string's.
     expect("literals are read as rustc reads them", literals.strings == ("x\"#y", "q\\\"r"), literals.strings)
-    with tempfile.TemporaryDirectory(prefix="wz-lane-graph-scans-") as store, Fixture() as fx:
+    # Red if a module whose items may reach past it is read as private (a change of it would move
+    # only its own tests), or one whose items cannot is not.
+    for text, want in [
+        ('#[test]\nfn t() { assert_eq!(f(), vec![1]); }\nfn f() -> Vec<u8> { vec![1] }\n', True),
+        ('#![allow(dead_code)]\nuse super::*;\nmod inner { #[test]\n#[should_panic(expected = "x")]\nfn t() {} }\n', True),
+        ('macro_rules! m { () => {} }\n#[derive(Debug, Clone)]\nstruct S;\nconst P: &str = "pub impl";\n', True),
+        ('// pub fn hidden() {}\n#[cfg(test)]\n#[path = "x.rs"]\nmod x;\n', True),
+        ("pub fn helper() {}\n", False),
+        ("pub(crate) fn helper() {}\n", False),
+        ("struct S;\nimpl S { fn f(&self) {} }\n", False),
+        ("struct S;\nimpl Clone for S { fn clone(&self) -> S { S } }\n", False),
+        ("#[macro_export]\nmacro_rules! m { () => {} }\n", False),
+        ("#[macro_use]\nmod m;\n", False),
+        ("define_items!{ a }\nfn f() {}\n", False),
+        ("mod inner { define_items!{ a } }\n", False),
+        ("#[tokio::test]\nasync fn t() {}\n", False),
+        ("#[no_mangle]\nfn f() {}\n", False),
+        ("#[cfg_attr(test, derive(Debug))]\nstruct S;\n", False),
+        ('#[derive(serde::Serialize)]\nstruct S;\n', False),
+        ("extern crate alloc;\n", False),
+    ]:
+        got_private = rust_scan(text).private
+        expect(f"{text!r} is private: {want}", got_private == want, got_private)
+    # Red if a text that may load a module elsewhere than its name says is read as plain (the
+    # module path of a file under it would be read from a place it does not load), or one that
+    # cannot is not.
+    for text, want in [
+        ("mod a;\npub mod b;\n#[cfg(test)]\nmod c;\nmod d { fn f() {} }\nfn g() { m!(); }\n", True),
+        ("macro_rules! m { () => {} }\nmod a;\n", True),
+        ("mod d { mod a; }\n", False),
+        ('#[path = "x.rs"]\nmod a;\n', False),
+        ("#[macro_use]\nmod a;\n", False),
+        ("mods!{ a }\n", False),
+        ('include!("more.rs");\n', False),
+    ]:
+        got_plain = rust_scan(text).plain_mods
+        expect(f"{text!r} loads its modules where their names say: {want}", got_plain == want, got_plain)
+    modules = MemoryTree({
+        "t/it/main.rs": "mod files;\nmod gone;\n",
+        "t/it/files.rs": "mod t;\nmod both;\nmod none;\n",
+        "t/it/files/t.rs": "#[test]\nfn a() {}\n",
+        "t/it/files/u.rs": "#[test]\nfn b() {}\n",
+        "t/it/files/both.rs": "", "t/it/files/both/mod.rs": "",
+        "t/it/other/x.rs": "",
+        "t/one.rs": "mod common;\n", "t/common/mod.rs": "fn c() {}\n",
+        "t/wild.rs": "items!{}\nmod common;\n",
+    })
+    # Red if a module path is read from a file no `mod` on the way loads, or a module found in two
+    # places, or below a text that may load it elsewhere, is read as one place.
+    for root, path, want in [
+        ("t/it/main.rs", "t/it/files/t.rs", ("files", "t")),
+        ("t/it/main.rs", "t/it/files.rs", ("files",)),
+        ("t/it/main.rs", "t/it/files/u.rs", None),
+        ("t/it/main.rs", "t/it/other/x.rs", None),
+        ("t/it/main.rs", "t/it/files/both.rs", "t/it/files.rs declares module both, found in 2 places"),
+        ("t/it/main.rs", "t/it/main.rs", "it is the crate's root"),
+        ("t/one.rs", "t/common/mod.rs", ("common",)),
+        ("t/one.rs", "t/it/files/t.rs", None),
+        ("t/wild.rs", "t/common/mod.rs", "t/wild.rs may load a module elsewhere than its name says"),
+    ]:
+        got_module = module_of(modules, root, path)
+        expect(f"{path} under {root} is module {want}", got_module == want, got_module)
+    with tempfile.TemporaryDirectory(prefix="wz-lane-graph-scans-") as store:
         SCAN_STORE = Path(store)
         source = "#[cfg(test)]\nmod unit;\nmod kept;\nconst P: &str = \"data/x.bin\";\n"
-        tree = GitTree(fx.root, fx.commit({"src/lib.rs": source}))
+        files = {"src/lib.rs": source}
+        tree = MemoryTree(files)
         made = _scan_of(tree, "src/lib.rs")
         _SCANS.clear()
         # Red if the store writes no scan of the blob, or reads one back without a field of it.
@@ -1975,15 +2489,19 @@ def selftest() -> int:
         expect("a scan in the store is known; one nowhere is not",
                scan_known(tree, "src/lib.rs") and not scan_known(tree, "src/none.rs"))
         body = "mod kept;\n#[cfg(test)]\nmod t {\n    fn t() {}\n}\n"
-        alike = fx.commit({"src/a.rs": body, "src/b.rs": "fn f() {}\n"})
-        commits = {name: GitTree(fx.root, fx.commit(change, None)) for name, change in (
+        files = {**files, "src/a.rs": body, "src/b.rs": "fn f() {}\n"}
+        first = MemoryTree(files)
+        commits: dict[str, MemoryTree] = {}
+        # Each change is the next commit of the one before, as a repository's would be.
+        for name, change in (
             ("body", {"src/a.rs": body.replace("fn t() {}", "fn t() { f(); }")}),
             ("kept line", {"src/a.rs": "fn g() {}\n" + body}),
             ("mod", {"src/a.rs": "mod other;\n" + body}),
             ("string", {"src/b.rs": 'fn f() { g("x"); }\n'}),
             ("plain", {"src/b.rs": "fn f() { g(); }\n"}),
-            ("test item", {"src/b.rs": "fn f() {}\n#[cfg(test)]\nmod t {}\n"}))}
-        first = GitTree(fx.root, alike)
+            ("test item", {"src/b.rs": "fn f() {}\n#[cfg(test)]\nmod t {}\n"})):
+            files = {**files, **change}
+            commits[name] = MemoryTree(files)
         # Red if a test body or a kept line reads apart where no view lists the source, a kept line
         # reads alike where a view does, or a new module, string or test item reads alike.
         alikes = [reads_alike(first, commits[name], path, viewed) for name, path, viewed in (
@@ -2000,6 +2518,164 @@ def selftest() -> int:
         expect("a scan another process made is held", scan_known(tree, "src/lib.rs")
                and scan_of(tree, "src/lib.rs") is other, scan_of(tree, "src/lib.rs"))
         _SCANS.clear()
+    reach_files = {
+        "w/Cargo.toml": '[workspace]\nmembers = ["gen", "dep", "lone"]\n',
+        "w/lone/Cargo.toml": '[package]\nname = "lone"\nversion = "0.1.0"\n',
+        "w/lone/src/lib.rs": "pub fn l() {}\n",
+        "w/gen/Cargo.toml": '[package]\nname = "gen"\nversion = "0.1.0"\n\n[dependencies]\ndep = { path = "../dep" }\n',
+        "w/gen/src/lib.rs": ('include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../out/gen/", "table.rs"));\n'
+                             'const S: &str = include_str!("../../../share/data.txt");\n'
+                             'fn d(x: X) { wz_codegen_build::data("share/declared.txt"); x.data("share/method.txt"); }\n'),
+        "w/dep/Cargo.toml": '[package]\nname = "dep"\nversion = "0.1.0"\nbuild = "../../build/dep.rs"\n',
+        "w/dep/src/lib.rs": ('pub fn f() {}\nconst V: &str = include_str!("../../../vendor/sub/v.txt");\n'
+                             '#[cfg(test)]\nmod t {\n    const T: &str = include_str!("../../../share/test-only.txt");\n'
+                             '    fn d() { data_dir("share/dep-tests"); }\n}\n'),
+        "w/Cargo.lock": ('version = 3\n\n[[package]]\nname = "dep"\nversion = "0.1.0"\n\n'
+                         '[[package]]\nname = "lone"\nversion = "0.1.0"\n\n'
+                         '[[package]]\nname = "gen"\nversion = "0.1.0"\ndependencies = [\n "dep",\n]\n'),
+        "out/gen/table.rs": 'include!("more.rs");\n',
+        "out/gen/more.rs": "pub const M: u8 = 1;\n",
+        "out/other/x.rs": "pub const X: u8 = 2;\n",
+        "build/dep.rs": "fn main() {}\n",
+        "share/data.txt": "d\n",
+        "share/test-only.txt": "t\n",
+        "share/declared.txt": "r\n",
+        "share/method.txt": "m\n",
+        "share/dep-tests/one.txt": "1\n",
+    }
+    tree = MemoryTree(reach_files, {"vendor/sub": "2" * 40})
+    spaces = workspaces(tree)
+    ws = spaces["w"]
+    gen, dep = ws.find("gen"), ws.find("dep")
+    paths, _links, _lock = inputs(tree, ws, gen, {gen[0]: Ask(frozenset(), True)})
+    dropped, views = test_free(tree, spaces, {"w": set(gen)}, paths)
+    files, links = named_reach(tree, spaces, paths - dropped, views)
+    # Red if a closure's string literals are not followed out of its packages (the generated
+    # sources an `include!` names), or a file such a file names is not followed in turn.
+    expect("what a closure names outside itself is reached, transitively",
+           {"out/gen/table.rs", "out/gen/more.rs", "share/data.txt"} <= files, sorted(files))
+    # Red if a dependency's manifest strings are not read: its build script lies outside it.
+    expect("a dependency's manifest names its build script outside the package",
+           "build/dep.rs" in files, sorted(files))
+    # Red if a dependency's test-only literal is followed, or a file nothing names is reached.
+    expect("a dependency's test-only literal and an unnamed file are not reached",
+           "share/test-only.txt" not in files and "out/other/x.rs" not in files, sorted(files))
+    # Red if a declared run-time read is resolved from the source and not the tree's root, or a
+    # method of the same name is read as a declaration.
+    expect("a declared run-time read is reached from the tree's root, a method's literal is not",
+           "share/declared.txt" in files and "share/method.txt" not in files, sorted(files))
+    # Red if a dependency's test-only declaration is followed when its tests are not built.
+    expect("a dependency's test-only declaration is not reached",
+           "share/dep-tests/one.txt" not in files, sorted(files))
+    # Red if a manifest's member or path dependency is read as a file the build reads: the
+    # workspace manifest names every member, and none of them is in this build.
+    expect("a member a manifest names is no read", not any(p.startswith("w/lone/") for p in files),
+           sorted(files))
+    # Red if a place inside a submodule is dropped for not being in the tree's table.
+    expect("a place inside a submodule is its gitlink", links == {"vendor/sub": "2" * 40}, links)
+    # Red if what the closure holds itself is reported again.
+    expect("the closure's own files are not reported", not (files & paths), sorted(files & paths))
+    dep_paths, _l, _k = inputs(tree, ws, dep, {dep[0]: Ask(frozenset(), True)})
+    dep_files, _dl = named_reach(tree, spaces, dep_paths, {})
+    # Red if a package whose own tests are built is read narrowed: its test-only literal counts.
+    expect("a package built with its tests reaches what its tests name",
+           "share/test-only.txt" in dep_files and "share/dep-tests/one.txt" in dep_files, sorted(dep_files))
+    # A package a lane builds itself is read for the targets its builds compile (`untargeted`).
+    target_files = {
+        "t/Cargo.toml": '[workspace]\nmembers = ["tgt"]\n',
+        "t/Cargo.lock": 'version = 3\n\n[[package]]\nname = "tgt"\nversion = "0.1.0"\n',
+        "t/tgt/Cargo.toml": ('[package]\nname = "tgt"\nversion = "0.1.0"\n\n'
+                             '[[test]]\nname = "it"\npath = "tests/it/main.rs"\n'),
+        "t/tgt/src/lib.rs": "pub fn f() {}\n",
+        "t/tgt/tests/a.rs": "mod common;\n#[test]\nfn a() {}\n",
+        "t/tgt/tests/common.rs": "pub fn c() {}\n",
+        "t/tgt/tests/b.rs": '#[test]\nfn b() { wz_codegen_build::data("t/tgt/tests/it/files/fixture.txt"); }\n',
+        "t/tgt/tests/helper/mod.rs": "pub fn h() {}\n",
+        "t/tgt/tests/it/main.rs": "mod files;\n",
+        "t/tgt/tests/it/files/mod.rs": "#[test]\nfn i() {}\n",
+        "t/tgt/tests/it/files/merged.rs": "#[test]\nfn m() {}\n",
+        "t/tgt/tests/it/files/fixture.txt": "f\n",
+        "t/tgt/examples/ex.rs": "fn main() {}\n",
+        "t/tgt/benches/bn.rs": "fn main() {}\n",
+    }
+    ttree = MemoryTree(target_files, {})
+    tspaces = workspaces(ttree)
+    tkey = tspaces["t"].find("tgt")[0]
+    tpaths, _tl, _tk = inputs(ttree, tspaces["t"], [tkey], {tkey: Ask(frozenset(), True)})
+    own = {p for p in tpaths if p.startswith("t/tgt/") and p.split("/")[2] in TARGET_TABLES}
+
+    def left_out(*asked: frozenset[str] | None) -> set[str]:
+        merged = None
+        for t in asked:
+            a = Ask(frozenset(), True, t)
+            merged = a if merged is None else merge_asks(merged, a)
+        held = {} if merged is None else {"t": {tkey: merged}}
+        return test_free(ttree, tspaces, {"t": {tkey}}, tpaths, held)[0]
+
+    # Red if a root whose every build links no dev-dependency is read with its test-only code, or
+    # one a test build names is read without it (`Ask.dev` in `test_free`).
+    unit_files = {
+        "u/Cargo.toml": '[workspace]\nmembers = ["uu"]\n',
+        "u/Cargo.lock": 'version = 3\n\n[[package]]\nname = "uu"\nversion = "0.1.0"\n',
+        "u/uu/Cargo.toml": '[package]\nname = "uu"\nversion = "0.1.0"\n',
+        "u/uu/src/lib.rs": "pub fn f() {}\n#[cfg(test)]\nmod tests;\n",
+        "u/uu/src/tests.rs": "#[test]\nfn t() {}\n",
+        "u/uu/tests/a.rs": "#[test]\nfn a() {}\n",
+    }
+    utree = MemoryTree(unit_files, {})
+    uspaces = workspaces(utree)
+    ukey = uspaces["u"].find("uu")[0]
+    upaths, _ul, _uk = inputs(utree, uspaces["u"], [ukey], {ukey: Ask(frozenset(), True)})
+
+    def unit_read(*dev: bool) -> tuple[set[str], dict[str, str]]:
+        held = {"u": {ukey: Ask(frozenset(), True, frozenset({"lib", "bins"}), dev[0])}}
+        for d in dev[1:]:
+            held["u"][ukey] = merge_asks(held["u"][ukey], Ask(frozenset(), True, frozenset({"lib"}), d))
+        return test_free(utree, uspaces, {"u": {ukey}}, upaths, held)
+
+    plain_out, plain_views = unit_read(False)
+    expect("a build that links no dev-dependency reads none of its package's test code",
+           {"u/uu/src/tests.rs", "u/uu/tests/a.rs"} <= plain_out
+           and plain_views.get("u/uu/src/lib.rs", "").startswith(TEST_FREE), (sorted(plain_out), plain_views))
+    test_out, test_views = unit_read(False, True)
+    expect("a test build of the same package reads its unit tests",
+           "u/uu/src/tests.rs" not in test_out and "u/uu/src/lib.rs" not in test_views, (sorted(test_out), test_views))
+    # Red if a build that names its library alone keeps a test, an example or a bench.
+    expect("a build of the library alone reads none of its tests, examples or benches",
+           left_out(frozenset({"lib"})) == own, sorted(left_out(frozenset({"lib"}))))
+    # Red if a test target loses a module another target is the root of (`mod common;`), or a
+    # shared module directory, or keeps another target.
+    one = left_out(frozenset({"lib", "test:a"}))
+    expect("a build of one test keeps its modules and drops the other targets",
+           one == own - {"t/tgt/tests/a.rs", "t/tgt/tests/common.rs", "t/tgt/tests/helper/mod.rs"}, sorted(one))
+    # Red if a declared target's directory is not its own, or a file another target's directory
+    # holds is dropped though the target compiled declares it.
+    it = left_out(frozenset({"test:it"}))
+    expect("a declared target keeps its directory, and no other target",
+           "t/tgt/tests/it/files/mod.rs" not in it and "t/tgt/tests/a.rs" in it, sorted(it))
+    b = left_out(frozenset({"test:b"}))
+    expect("a file a compiled target declares is kept below another target",
+           "t/tgt/tests/it/files/fixture.txt" not in b and "t/tgt/tests/it/main.rs" in b, sorted(b))
+    # Red if a subcommand's own set is not what is kept, or a build that names no target, or two
+    # builds of which one names none, read less than the whole package.
+    # Red if the file `wz_test_args` names is not read as the target that compiles it: its own
+    # target, the merged target whose `files` hold it, or, when no target holds it, every test.
+    expect("a test file of its own is its target",
+           left_out(frozenset({"lib", "testfile:a"})) == one, sorted(left_out(frozenset({"lib", "testfile:a"}))))
+    expect("a file of a merged target is that target", left_out(frozenset({"testfile:merged"})) == it)
+    expect("a test file no target holds keeps every test",
+           left_out(frozenset({"testfile:nope"})) == left_out(frozenset({"tests"})))
+    expect("cargo test's own set drops the benches alone",
+           left_out(frozenset({"lib", "bins", "tests", "examples"})) == {"t/tgt/benches/bn.rs"})
+    expect("a build with every target, or merged with one, reads the whole package",
+           left_out() == set() and left_out(frozenset({"lib"}), None) == set())
+    expect("two builds read the targets of both",
+           left_out(frozenset({"test:a"}), frozenset({"examples"})) == own - {
+               "t/tgt/tests/a.rs", "t/tgt/tests/common.rs", "t/tgt/tests/helper/mod.rs", "t/tgt/examples/ex.rs"})
+    kinds, shared = package_targets('[package]\nname = "x"\nautotests = false\n\n[lib]\npath = "lib.rs"\n\n'
+                                    '[[bench]]\nname = "speed"\npath = "perf/speed.rs"\n')
+    expect("a manifest's target tables are read", kinds["tests"] == (False, {}) and
+           kinds["benches"] == (True, {"speed": "perf/speed.rs"}) and shared == ["lib.rs"], (kinds, shared))
     print(f"lane_graph selftest: {cases} cases pass")
     return 0
 
@@ -2051,4 +2727,7 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
+    import tool_memory
+
+    tool_memory.hold(__file__)
     sys.exit(main(sys.argv[1:]))

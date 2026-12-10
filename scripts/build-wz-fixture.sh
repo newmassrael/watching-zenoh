@@ -5,16 +5,22 @@
 # build-wz-fixture.sh -- the recipe of the test fixtures that are builds of this tree's own
 # programs (scripts/lib/fixtures.toml, store "cargo"):
 #
-#   bash scripts/build-wz-fixture.sh package <package>     a workspace binary, default features
+#   bash scripts/build-wz-fixture.sh package <package>     a workspace binary, its default features
+#                                                          and WZ_FIXTURE_FEATURES (a comma list)
+#   bash scripts/build-wz-fixture.sh package <package> --where   where that form is
 #   bash scripts/build-wz-fixture.sh hold-a-listener       the listening pico node (Layer C1co)
 #   bash scripts/build-wz-fixture.sh dial-a-listener       the dialing pico session (Layer C1co)
 #   bash scripts/build-wz-fixture.sh pico-library <form>   the pico C library, reference|default
+#   bash scripts/build-wz-fixture.sh pico-arm <arm>        the pico C library of a header arm,
+#                                                          st|default|local|mcdecl|reth|integration
 #   bash scripts/build-wz-fixture.sh capi-c <form>         the zenoh-c ABI's library,
 #                                                          default|lifecycle|oracle
 #   bash scripts/build-wz-fixture.sh capi-c oracle --where where the oracle form is
+#   bash scripts/build-wz-fixture.sh declared-node <node>  the packaged node a declaration names
 #
-# Each runs the build scripts/lib/wz-builds.sh states, the one the lanes of scripts/run-ci.sh run,
-# into the target directory those lanes read. Cargo's fingerprint is the key: a build whose inputs
+# Each but `package` runs the build scripts/lib/wz-builds.sh states, the one the lanes of
+# scripts/run-ci.sh run, into the target directory those lanes read; `package` is a test's alone,
+# so its build is stated here. Cargo's fingerprint is the key: a build whose inputs
 # have not moved builds nothing, and cargo's lock of the target directory keeps two from building
 # it at once. Run through `python3 scripts/lib/fixtures.py ensure <name>`, which holds the tree to
 # the products the declaration names.
@@ -29,17 +35,60 @@ wz_artifact_root_init "$ROOT" || exit 2
 # shellcheck source=scripts/lib/wz-builds.sh
 source scripts/lib/wz-builds.sh
 
+# wz_build_package <package> <target dir> [<features>]: a binary package of the workspace with its
+# default features and `<features>` (a comma list), into a target directory of its own, so no build
+# of the same package at another feature set is replaced by it.
+wz_build_package() {
+    local -a features=()
+    [[ -n "${3:-}" ]] && features=(--features "$3")
+    (cd crates && cargo build -p "$1" "${features[@]}" --target-dir "$2" --quiet)
+}
+
+# wz_fixture_features: the features a test asks a package fixture for (`WZ_FIXTURE_FEATURES`, a
+# comma list), each once and sorted, so one set has one spelling and one directory.
+wz_fixture_features() {
+    local -a words=()
+    IFS=',' read -r -a words <<<"${WZ_FIXTURE_FEATURES// /}"
+    [[ ${#words[@]} -gt 0 ]] || return 0
+    printf '%s\n' "${words[@]}" | sed '/^$/d' | LC_ALL=C sort -u | paste -sd, -
+}
+
+# wz_package_fixture_dir <package>: the target directory of the form of a package fixture asked for:
+# crates/target/fixtures/<package> for its default features, and for a set of features the same
+# name with the first 12 hex digits of the set's SHA-256 after a `+`.
+wz_package_fixture_dir() {
+    local features digest
+    features="$(wz_fixture_features)"
+    if [[ -z "$features" ]]; then
+        echo "$WZ_ARTIFACTS/crates/target/fixtures/$1"
+        return 0
+    fi
+    digest="$(printf '%s' "$features" | sha256sum)"
+    echo "$WZ_ARTIFACTS/crates/target/fixtures/$1+${digest:0:12}"
+}
+
 refuse() {
     echo "build-wz-fixture: $*" >&2
-    echo "  usage: build-wz-fixture.sh package <package> | hold-a-listener | dial-a-listener |" >&2
-    echo "         pico-library reference|default | capi-c default|lifecycle|oracle [--where]" >&2
+    echo "  usage: build-wz-fixture.sh package <package> [--where] | hold-a-listener | dial-a-listener |" >&2
+    echo "         pico-library reference|default | pico-arm <arm> |" >&2
+    echo "         capi-c default|lifecycle|oracle [--where] |" >&2
+    echo "         declared-node <node>" >&2
     exit 2
 }
 
 case "${1:-}" in
     package)
         [[ -n "${2:-}" ]] || refuse "package names no package"
-        wz_build_package "$2" "$WZ_ARTIFACTS/crates/target/fixtures/$2"
+        # The form is the caller's (`WZ_FIXTURE_FEATURES`), so where it is depends on it.
+        dir="$(wz_package_fixture_dir "$2")"
+        if [[ "${3:-}" == --where ]]; then
+            echo "$dir/debug/$2"
+            exit 0
+        fi
+        [[ -z "${3:-}" ]] || refuse "package takes --where or nothing after its name, not '$3'"
+        features="$(wz_fixture_features)"
+        wz_build_package "$2" "$dir" "$features"
+        printf '%s\n' "$features" >"$dir/features"
         ;;
     hold-a-listener)
         wz_build_hold_a_listener "$WZ_ARTIFACTS/crates/target/fixtures/hold-a-listener"
@@ -53,6 +102,10 @@ case "${1:-}" in
             default) pico_build_default ;;
             *) refuse "pico-library names no form: '${2:-}'" ;;
         esac
+        ;;
+    pico-arm)
+        # The arm is refused by pico_arm_dir when it names none.
+        pico_build_arm "${2:-}"
         ;;
     capi-c)
         case "${2:-}" in
@@ -76,6 +129,10 @@ case "${1:-}" in
                 ;;
             *) refuse "capi-c names no form: '${2:-}'" ;;
         esac
+        ;;
+    declared-node)
+        [[ -n "${2:-}" ]] || refuse "declared-node names no node"
+        wz_build_declared_node "$2" "$WZ_ARTIFACTS/crates/target/fixtures/declared-node/$2"
         ;;
     *)
         refuse "'${1:-}' is no fixture this recipe builds"

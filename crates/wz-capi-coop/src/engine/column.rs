@@ -2,10 +2,10 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 //! The subscribers whose callbacks share one machine, held as a column of the subscriber's row
 //! (`wz_capi_port::SessionApi::attach_column`): an advanced subscriber's ordering of its sources. Every entry
-//! of the machine is walked under the session's lock: a sample of the row where the dispatch
-//! reaches it, every other entry where it is handed to the subscriber (`wz_capi_port::SessionApi::walk_column`).
-//! What the machine keeps of a walk is handed on by the walk's caller as it lets go of the lock,
-//! one thread at a time where calls run on several, so it keeps the order of the walks.
+//! of the machine is walked in the column's turn, with no lock of the session held: a sample of the
+//! row where the dispatch reaches it, every other entry where it is handed to the subscriber
+//! (`wz_capi_port::SessionApi::walk_column`). One thread at a time takes the turn where calls run
+//! on several, so each walk hands on what it lets go before the next begins.
 
 use core::cell::UnsafeCell;
 use core::ptr::NonNull;
@@ -40,16 +40,15 @@ pub(crate) struct SubscriberShown {
     column: UnsafeCell<Option<Column>>,
     /// Written once, under the session's lock, as the column is attached.
     hold: UnsafeCell<Option<ColumnHold>>,
-    /// The word of the thread that hands on what the column's walks kept, or 0: where calls run
-    /// on several threads, the column's outs are handed by one thread at a time, each walk's in
-    /// its turn.
+    /// The word of the thread whose turn it is to walk the column, or 0: where calls run on
+    /// several threads, one thread at a time walks it.
     #[cfg(feature = "threads")]
-    handing: AtomicUsize,
+    turn: AtomicUsize,
 }
 
 // SAFETY: the column and the hold are written once, under the session's lock, before the column is
-// walked (`SubscriberRow::attach`); they are read under that lock, or by a hand-out that follows a
-// walk made under it after the write; the hold is let go of by the row's drop alone.
+// walked (`SubscriberRow::attach`); they are read under that lock, or by a walk that found the row
+// under it after the write; the hold is let go of by the row's drop alone.
 unsafe impl Sync for SubscriberShown {}
 
 impl super::RowShown for SubscriberShown {}
@@ -76,27 +75,27 @@ impl SubscriberShown {
             column: UnsafeCell::new(None),
             hold: UnsafeCell::new(None),
             #[cfg(feature = "threads")]
-            handing: AtomicUsize::new(0),
+            turn: AtomicUsize::new(0),
         }
     }
 
-    /// Hand on the column's outs alone: wait while another thread hands them, and take nothing
-    /// where this thread hands them already, its walk made from inside one of its own hand-outs,
-    /// whose outs then follow in the order they were kept.
+    /// Take the column's turn to walk it: wait while another thread holds it, and take nothing
+    /// where this thread holds it already, its walk made from inside one of its own, which the
+    /// machine takes up once the walk around it lets go of its state.
     #[cfg(feature = "threads")]
-    pub(crate) fn handing(&self) -> Option<Handing<'_>> {
+    pub(crate) fn turn(&self) -> Option<Turn<'_>> {
         let me = os::current_word();
-        if self.handing.load(Ordering::Acquire) == me {
+        if self.turn.load(Ordering::Acquire) == me {
             return None;
         }
         while self
-            .handing
+            .turn
             .compare_exchange(0, me, Ordering::AcqRel, Ordering::Acquire)
             .is_err()
         {
             os::sleep_ms(1);
         }
-        Some(Handing(&self.handing))
+        Some(Turn(&self.turn))
     }
 
     /// Whether the callback sees each sample's timestamp.
@@ -144,12 +143,12 @@ impl<S> LatchedRow<S, SubscriberShown> {
     }
 }
 
-/// A thread's turn at handing on a column's outs ([`SubscriberShown::handing`]), ended as it drops.
+/// A thread's turn at walking a column ([`SubscriberShown::turn`]), ended as it drops.
 #[cfg(feature = "threads")]
-pub(crate) struct Handing<'a>(&'a AtomicUsize);
+pub(crate) struct Turn<'a>(&'a AtomicUsize);
 
 #[cfg(feature = "threads")]
-impl Drop for Handing<'_> {
+impl Drop for Turn<'_> {
     fn drop(&mut self) {
         self.0.store(0, Ordering::Release);
     }

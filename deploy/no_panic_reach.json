@@ -1,18 +1,18 @@
 {
- "about": "The doors of each shipped C library that reach a panic or an end (decision Q5 of docs/c-abi-engine-and-memory.md; the gate is scripts/lib/no_panic_gate.py, Layer C1cs). Each row is a ratchet of the case's reading: the doors with a path to a panic entry, the doors that reach one only through the candidates of an indirect call, the sites where wz code hands control to something that can panic, and the same doors and sites for the end entries, the allocation-failure handlers and abort, which end the process whatever the profile. A row only goes down; the panic counts at zero are the condition for the shipped profile to abort. A null row or count is unfilled: the gate fails with the row its run reads, which is committed.",
- "schema": 2,
+ "about": "The doors of each shipped C library that reach a panic or an end (decision Q5 of docs/c-abi-engine-and-memory.md; the gate is scripts/lib/no_panic_gate.py, Layer C1cs). Each row is a ratchet of the case's reading: the doors with a path to a panic entry, the doors with one either way (directly or through the candidates of an indirect call, each counted once), the sites where wz code hands control to something that can panic, and the same doors and sites for the end entries, the allocation-failure handlers and abort, which end the process whatever the profile. A row only goes down; the panic counts at zero are the condition for the shipped profile to abort. A null row or count is unfilled: the gate fails with the row its run reads, which is committed. The panics z_open reaches through its TLS (rustls) and tokio configuration path are not repaid here: that path leaves with the tokio engine (docs/design/tokio-engine-exit.md), and its rows fall when it does.",
+ "schema": 3,
  "cases": {
   "capic-default": {
-   "reaching": 222,
-   "indirect_only": 90,
-   "sites": 9212,
-   "ending": 208,
-   "end_sites": 6745
+   "reaching": 178,
+   "reaching_or_indirect": 271,
+   "sites": 8936,
+   "ending": 182,
+   "end_sites": 6643
   },
   "pico-client": {
    "reaching": 52,
-   "indirect_only": 82,
-   "sites": 16,
+   "reaching_or_indirect": 134,
+   "sites": 12,
    "ending": 0,
    "end_sites": 0
   }

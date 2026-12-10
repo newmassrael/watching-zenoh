@@ -59,6 +59,10 @@ pub const HOST_NAME_MAX: usize = 253;
 
 /// What a dial's endpoint text reaches ([`read_dial_target`]): the locator of an address, or a
 /// host name the network resolves as the dial begins.
+// A path's text is held in place up to MAX_LOCATOR_LEN, with a heap or without one, so the
+// variants that name a path are as large as the bound; a value of this type is a step's, on the
+// stack, never a table's row, and boxing the large ones would take the heap a fixed build has not.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DialTarget<'a> {
     /// The address the text names.
@@ -367,6 +371,10 @@ fn parse_endpoint<const IPV6: bool>(
 /// What an endpoint's text names to this runtime: a link reached at a socket address and the view
 /// of the text ([`Reading::Ip`]), or the reading of a link of another kind, or the refusal of a
 /// scheme no link here carries ([`Reading::Read`]).
+// A path's text is held in place up to MAX_LOCATOR_LEN, with a heap or without one, so the
+// variants that name a path are as large as the bound; a value of this type is a step's, on the
+// stack, never a table's row, and boxing the large ones would take the heap a fixed build has not.
+#[allow(clippy::large_enum_variant)]
 enum Reading<'a> {
     Ip(NamedLink, EndpointView<'a>),
     Read(Result<Locator, DialRefused>),
@@ -506,7 +514,7 @@ impl MetadataReader {
 /// [`DialRefused::Unsupported`]: its link would offer another band or class than the one the text
 /// asked for.
 fn metadata_part(metadata: &str, reader: MetadataReader) -> Result<(), DialRefused> {
-    use wz_session_core::locator::config_span_keys;
+    use wz_session_core::locator_grammar::config_keys;
     if !pairs_well_formed(metadata) {
         return Err(DialRefused::BadAddress);
     }
@@ -527,13 +535,11 @@ fn metadata_part(metadata: &str, reader: MetadataReader) -> Result<(), DialRefus
         let link_reads_class = reader == MetadataReader::Quic;
         #[cfg(not(feature = "quic"))]
         let link_reads_class = false;
-        if config_span_keys(metadata)
-            .any(|key| key == "prio" || (key == "rel" && !link_reads_class))
-        {
+        if config_keys(metadata).any(|key| key == "prio" || (key == "rel" && !link_reads_class)) {
             return Err(DialRefused::Unsupported);
         }
     }
-    if let Some(key) = config_span_keys(metadata).find(|key| !reader.knows(key)) {
+    if let Some(key) = config_keys(metadata).find(|key| !reader.knows(key)) {
         tell_passed_over(key);
     }
     Ok(())
@@ -711,9 +717,9 @@ fn serial_endpoint(endpoint: &str) -> Result<Locator, DialRefused> {
     }
     let line = match read.address {
         SerialAddress::Device(path) => {
-            SerialLine::Device(SerialPath::new(path).ok_or(DialRefused::BadAddress)?)
+            SerialLine::device(SerialPath::new(path).ok_or(DialRefused::BadAddress)?)
         }
-        SerialAddress::Pins { tx, rx } => SerialLine::Pins { tx, rx },
+        SerialAddress::Pins { tx, rx } => SerialLine::pins(tx, rx),
     };
     Ok(Locator::Serial(SerialLocator {
         line,
@@ -1835,7 +1841,7 @@ mod tests {
         let serial = read.as_serial().expect("a serial locator");
         std::assert_eq!(
             serial.line,
-            SerialLine::Device(SerialPath::new("/dev/ttyACM0").expect("short"))
+            SerialLine::device(SerialPath::new("/dev/ttyACM0").expect("short"))
         );
         std::assert_eq!(serial.baudrate, 9600);
         std::assert_eq!(serial.options, SerialOptions::UPSTREAM);
@@ -1848,7 +1854,7 @@ mod tests {
             .and_then(Locator::as_serial);
         std::assert_eq!(
             pins.map(|serial| (serial.line, serial.baudrate, serial.options.timeout_us)),
-            Some((SerialLine::Pins { tx: 3, rx: 4 }, 57600, 10))
+            Some((SerialLine::pins(3, 4), 57600, 10))
         );
     }
 

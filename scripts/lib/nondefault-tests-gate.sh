@@ -257,6 +257,99 @@ a memory leg of Layer S, run by it with --ignored on each engine (10 passed guar
 a memory leg of Layer S, run by it with --ignored on each engine (10 passed guarded); this table never passes --ignored"
     "wz-capi-pico|a_declaration_that_meets_a_failed_allocation_leaves_none_of_its_blocks|\
 a memory leg of Layer S, run by it with --ignored on each engine (10 passed guarded); this table never passes --ignored"
+    # The pico C ABI's sessions under the model checker (`tests/model_sessions.rs`, behind `model`),
+    # the reply channel's waits and the session's time under it, the instruments of the observation
+    # plane on its clock, the stream supervisor's task and the doors of the program's transport
+    # under it: Layer C1mc runs them, each search a part of its own, and a leg here would run them
+    # again.
+    "wz-capi-pico|placed_channel::tests::replies::a_receive_waits_until_its_deadline|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|placed_channel::tests::replies::a_waiting_receive_takes_what_another_thread_puts|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|placed_channel::tests::replies::a_receive_with_no_deadline_wakes_at_the_close|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|last_timestamp::tests::threads_reading_one_instant_together_are_given_distinct_increasing_times|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|pubsub::one_session_time_tests::programs_and_publishers_on_threads_are_given_distinct_increasing_times|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|a_checkpoint_fed_in_time_stays_healthy_and_one_that_is_not_runs_the_hook_once|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|a_snapshot_is_taken_on_its_period_and_read_as_bytes|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|the_instruments_are_linked_through_the_doors|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|files::stream_supervision_doors::a_task_of_the_library_polls_until_it_is_stopped|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|files::app_transport_doors::two_sessions_joined_by_the_programs_transport_carry_a_put_a_sequence_and_a_query|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|files::app_transport_doors::an_open_over_the_transport_refuses_what_it_does_not_carry_by_name|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|files::app_transport_doors::a_dial_the_program_refuses_fails_the_open_and_leaves_no_link|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|files::app_transport_doors::a_transport_the_program_drops_waits_for_the_events_its_threads_still_tell|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|files::app_transport_doors::a_transport_drop_waits_for_the_call_still_inside_it|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|files::app_transport_doors::the_programs_calls_are_refused_by_name|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|files::app_transport_doors::a_client_session_opens_over_the_programs_transport_on_the_builds_engine|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|files::app_transport_doors::a_get_between_two_open_sessions_over_the_programs_transport_ends_at_once|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|files::app_transport_doors::a_datagram_pair_carries_a_put_and_a_get|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|files::app_transport_doors::a_two_member_group_carries_a_put_and_a_get|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|files::app_transport_doors::a_group_member_admits_a_pico_join_of_its_batch_and_refuses_one_of_another|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|files::app_transport_doors::a_session_stated_at_the_groups_batch_up_to_the_capacity_joins_that_group|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|files::app_transport_doors::living::a_peers_liveliness_interest_is_answered_with_the_listeners_token|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|files::app_transport_doors::link_cause::each_end_of_a_failed_stream_is_told_why_it_went|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|files::app_transport_doors::link_cause::each_end_of_a_failed_datagram_link_is_told_why_it_went|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|files::app_transport_doors::time_base::a_dial_the_program_reports_up_later_opens_while_its_time_stands_still|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|models::a_subscriber_callback_that_undeclares_its_own_subscriber_returns_in_every_schedule|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|models::the_subscriber_probes_window_carries_what_a_live_subscriber_receives|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|models::a_queryable_callback_that_undeclares_its_own_queryable_returns_in_every_schedule|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|models::the_queryable_probes_window_carries_what_a_live_queryable_receives|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|models::a_liveliness_callback_that_undeclares_its_own_subscriber_returns_in_every_schedule|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|models::the_liveliness_probes_window_carries_what_a_live_subscriber_receives|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|models::an_advanced_callback_that_undeclares_its_own_subscriber_returns_in_every_schedule|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|models::the_advanced_probes_window_carries_what_a_live_subscriber_receives|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|models::a_matching_callback_that_reenters_its_session_returns_in_every_schedule|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|models::undeclaring_a_matching_listener_waits_for_its_running_callback_and_its_drop|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|models::dropping_a_publisher_waits_for_its_background_listeners_callback_and_its_drop|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|models::a_burst_of_small_puts_before_a_close_is_not_left_in_the_open_frame|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|models::an_idle_close_returns_without_waiting_on_the_clock|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|models::a_listening_sessions_get_ends_at_its_timeout_when_its_peer_never_answers|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|models::a_dialling_sessions_get_ends_at_its_timeout_when_its_peer_never_answers|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|models::a_get_on_a_time_base_ends_only_when_the_programs_time_passes_its_timeout|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|models::a_callback_that_blocks_briefly_keeps_the_session_and_its_delivery|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|models::a_callback_that_blocks_past_the_lease_stops_the_keep_alives_with_the_read|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|models::a_session_opened_without_its_read_task_is_stepped_by_the_program|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
     # The allocations after open counted per operation family (`tests/no_heap_after_open.rs`):
     # `#[ignore]` because it counts the process's allocations, which Layer C1nh reads with
     # --ignored; the leg of the target runs the test beside it.
@@ -1171,6 +1264,18 @@ emit_leg_records "$records" "$want_all" || rc=1
 legs_plan=(--records "$records" --shards "$legs_shards" --shard "$legs_shard"
     --weights "$here/c1bnl_leg_weights.tsv" --build-weights "$here/c1bnl_build_weights.tsv"
     --resolved "$resolved")
+# ONE LEG (a part of Layer C1bnl, `WZ_LEGS_PART`, which run-ci.sh sets from the part key
+# `runci_plan.py` gives a unit of the lane, `WZ_C1BNL_PART`): the leg whose part `row_table.leg_part` names, run alone because the change moved that
+# leg's inputs (`lane_digest.py` keys the part by its rows and its package's closure).
+if [[ $want_all -eq 1 && -n "${WZ_LEGS_PART:-}" ]]; then
+    if (( legs_shards != 1 )); then
+        echo "nondefault-tests: FAIL -- WZ_LEGS_PART=$WZ_LEGS_PART is one leg and comes with" \
+             "WZ_LEGS_SHARDS=$legs_shards; a part is never sharded" >&2
+        exit 1
+    fi
+    legs_plan+=(--only-part "$WZ_LEGS_PART")
+    echo "  legs: the part $WZ_LEGS_PART alone"
+fi
 shard_list="$(python3 "$here/nondefault_legs.py" shard "${legs_plan[@]}")" || {
     echo "nondefault-tests: FAIL -- nondefault_legs.py could not plan legs shard" \
          "$legs_shard of $legs_shards" >&2

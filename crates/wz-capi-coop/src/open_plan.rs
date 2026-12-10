@@ -298,6 +298,11 @@ impl PlannedOpen {
                 feature: "transport-multilink",
             }));
         }
+        // A face's snapshot holds its links in place, as many as the build's bound: a count past
+        // it would have the session hold links no snapshot of the face shows.
+        #[cfg(feature = "transport-multilink")]
+        wz_open_plan::face_links::admit_max_links(plan.max_links)
+            .map_err(|past| PlanNotOpened::Refused(OpenRefusal::from(past)))?;
         #[cfg(feature = "transport-stats")]
         let stats = stats_of(&plan)?;
         // A session asked for an admin space it cannot answer would open without one, and the
@@ -779,14 +784,16 @@ mod tests {
     }
 
     /// Every key this engine acts on (`key_state` of what `CoopBuild` carries), driven alone
-    /// off its default, moves the plan of its open: none is read and then left undone. Turned red by
-    /// a capability stated carried whose key the plan does not hold.
+    /// off its default, moves the plan of its open: none is read and then left undone. Each
+    /// document is opened dialling [`ROUTER`] where it states no endpoint, as the ABI's store
+    /// states one beside it, so a build without the peer role, a client, has something to dial.
+    /// Turned red by a capability stated carried whose key the plan does not hold.
     #[test]
     fn every_key_this_engine_acts_on_reaches_its_plan() {
         use wz_open_plan::open_plan::{mapped_keys_the_plan_does_not_read, SessionReach};
 
         assert_eq!(
-            mapped_keys_the_plan_does_not_read::<CoopBuild>(SessionReach::default()),
+            mapped_keys_the_plan_does_not_read::<CoopBuild>(SessionReach::default(), ROUTER),
             Vec::<&str>::new()
         );
     }
@@ -1621,6 +1628,35 @@ mod tests {
         assert_eq!(
             max_links(r#"{ mode: "client", transport: { unicast: { max_links: 4 } } }"#),
             Some(4)
+        );
+    }
+
+    /// A document that states more links to one peer than a face of the build holds is refused by
+    /// the key, and one that states the bound opens with it (CONTROL). Turned red by a factory that
+    /// holds a count past `FACE_LINKS`, which a face's snapshot would then leave links out of.
+    #[cfg(feature = "transport-multilink")]
+    #[test]
+    fn a_document_past_the_links_a_face_holds_is_refused() {
+        let bound = wz_session_core::face::FACE_LINKS;
+        let made = |count: usize| {
+            PlannedOpen::of(
+                plan(
+                    &format!(r#"{{ mode: "client", transport: {{ unicast: {{ max_links: {count} }} }} }}"#),
+                    Some("client"),
+                    ROUTER,
+                )
+                .expect("a document the reader reads"),
+                choices(),
+            )
+            .map(|open| open.config.max_links.map(crate::SessionMaxLinks::get))
+        };
+        assert_eq!(
+            made(bound),
+            Ok(crate::SessionMaxLinks::new(bound).map(crate::SessionMaxLinks::get))
+        );
+        assert_eq!(
+            made(bound + 1),
+            Err(PlanNotOpened::Refused(OpenRefusal::LinksPastBuild))
         );
     }
 

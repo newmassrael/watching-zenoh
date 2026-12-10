@@ -23,6 +23,7 @@
 //!   for it would spend the application's work on an answer nobody can be told is complete.
 
 use crate::bounded::Storage;
+use crate::byte_run::RunRef;
 use crate::caps;
 use crate::limit_binding::Quota;
 use crate::query_sink::ReplyError;
@@ -34,6 +35,43 @@ use crate::sample::{QosLevel, SourceInfo};
 /// where their holder keeps them. The one borrowed encoding of the crate, so a reply's encoding
 /// and a publication's are the same value.
 pub type EncodingParts<'a> = crate::sample::EncodingRef<'a>;
+
+/// A reply's encoding as it goes out: the wire `packed_id` and the schema, read where the
+/// responder keeps it, in one slice or in several it walks ([`RunRef`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReplyEncoding<'a> {
+    /// The packed wire word.
+    pub packed_id: u32,
+    /// The schema's bytes.
+    pub schema: Option<RunRef<'a>>,
+}
+
+impl<'a> ReplyEncoding<'a> {
+    /// The encoding `encoding` names, its schema in one slice.
+    pub const fn of(encoding: EncodingParts<'a>) -> Self {
+        Self {
+            packed_id: encoding.packed_id,
+            schema: match encoding.schema {
+                Some(schema) => Some(RunRef::of(schema)),
+                None => None,
+            },
+        }
+    }
+
+    /// [`Self::of`] of an encoding that may be absent.
+    pub const fn of_some(encoding: Option<EncodingParts<'a>>) -> Option<Self> {
+        match encoding {
+            Some(encoding) => Some(Self::of(encoding)),
+            None => None,
+        }
+    }
+}
+
+impl<'a> From<EncodingParts<'a>> for ReplyEncoding<'a> {
+    fn from(encoding: EncodingParts<'a>) -> Self {
+        Self::of(encoding)
+    }
+}
 
 /// A reply's value timestamp as borrowed parts: the time and the identity bytes
 /// of the clock that stamped it, a slice of the caller's own buffer.
@@ -116,11 +154,11 @@ pub enum PartsKind<'a> {
         /// The Put payload or the Del.
         body: PartsBody<'a>,
         /// The value's encoding (the inner body's E-flag), if any.
-        encoding: Option<EncodingParts<'a>>,
+        encoding: Option<ReplyEncoding<'a>>,
         /// The value's timestamp, if any.
         timestamp: Option<TimestampParts<'a>>,
         /// The opaque attachment, if any.
-        attachment: Option<&'a [u8]>,
+        attachment: Option<RunRef<'a>>,
         /// The sample's source info, if any.
         source_info: Option<&'a SourceInfo>,
     },
@@ -183,17 +221,43 @@ impl<'a> ReplyParts<'a> {
     /// The parts as the wire carries them under `reply-err-key` = `key`: an Err names no key under
     /// `empty` (an empty `keyexpr`, which every writer of a reply writes as id 0 and no text), and
     /// every other reply, and every reply under `query-key`, is as it is.
+    // The key is cleared where the parts lie, so the parts are moved once, not once for each arm.
     pub fn with_err_key(self, key: crate::policy::ReplyErrKey) -> Self {
         #[cfg(feature = "query-reply-err")]
-        if key == crate::policy::ReplyErrKey::Empty && matches!(self.kind, PartsKind::Err { .. }) {
-            return Self {
-                keyexpr: "",
-                ..self
-            };
+        let mut parts = self;
+        #[cfg(feature = "query-reply-err")]
+        if key == crate::policy::ReplyErrKey::Empty && matches!(parts.kind, PartsKind::Err { .. }) {
+            parts.keyexpr = "";
         }
         #[cfg(not(feature = "query-reply-err"))]
-        let _ = key;
-        self
+        let (parts, _) = (self, key);
+        parts
+    }
+
+    /// The payload of the Err a session sends in the place of a reply whose own bytes it could not
+    /// write ([`Self::err_in_place`]).
+    #[cfg(feature = "query-reply-err")]
+    pub const UNWRITABLE_PAYLOAD: &'static [u8] = b"the reply could not be written";
+
+    /// The Err that stands in the place of this reply where its own bytes cannot be written: of
+    /// the same envelope (request, key, responder, QoS), its payload
+    /// [`Self::UNWRITABLE_PAYLOAD`], so the query's requester reads a failure rather than a reply
+    /// that never comes. `None` for an Err,
+    /// in whose place nothing stands, and in a build that writes no Err (`query-reply-err`).
+    pub fn err_in_place(self) -> Option<Self> {
+        #[cfg(feature = "query-reply-err")]
+        if matches!(self.kind, PartsKind::Reply { .. }) {
+            return Some(Self {
+                kind: PartsKind::Err {
+                    encoding: None,
+                    payload: Self::UNWRITABLE_PAYLOAD,
+                },
+                ..self
+            });
+        }
+        #[cfg(not(feature = "query-reply-err"))]
+        let _ = self;
+        None
     }
 
     /// Whether the parts are an Err that names no key ([`Self::with_err_key`]): the one reply a
@@ -220,7 +284,7 @@ impl<'a> ReplyParts<'a> {
                     #[cfg(feature = "transport-shm")]
                     PartsBody::Shared(_) => 0,
                 },
-                attachment.map_or(0, <[u8]>::len),
+                attachment.map_or(0, |attachment| attachment.len()),
             ),
             #[cfg(feature = "query-reply-err")]
             PartsKind::Err { payload, .. } => (payload.len(), 0),
@@ -461,7 +525,7 @@ mod tests {
             responder,
             QosLevel::DEFAULT,
             PartsKind::Reply {
-                body: PartsBody::Put(payload),
+                body: PartsBody::Put(crate::byte_run::RunRef::of(payload)),
                 encoding: None,
                 timestamp: None,
                 attachment: None,
