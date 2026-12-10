@@ -1566,6 +1566,10 @@ path = "docs/size/steps/codec-parity.md"
 about = "Codec parity: the codec job at zenoh-pico's bytes"
 
 [[document]]
+path = "docs/size/steps/one-session-config.md"
+about = "cfg-L1: one session config the runtime holds, each link borrowing it"
+
+[[document]]
 path = "docs/size/steps/face-site-lends.md"
 about = "the key's naming and the site's lends read by line, and the waker's take in one body"
 
