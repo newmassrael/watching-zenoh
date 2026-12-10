@@ -132,11 +132,6 @@ const DECLARED: &[(&str, &str, &str)] = &[
         "run through bx with the kit-size-delta label when a kit image's size is attributed",
     ),
     (
-        "scripts/land.sh",
-        "submits a session's commits to the landing queue, which pushes; no lane may",
-        "run by hand by every session that lands on main",
-    ),
-    (
         "scripts/lib/artifact-root-bin/cargo",
         "the cargo that artifact-root.sh puts first on PATH when WZ_ARTIFACT_ROOT is set; a program reached through PATH is not read here",
         "runs on every cargo call of a lane or tool started with WZ_ARTIFACT_ROOT set",
