@@ -825,6 +825,10 @@ impl<'a> RowFacts<'a> {
     }
 }
 
+/// An interface as a packet names it: its pcapng section and its id within
+/// that section.
+type InterfaceAt = (u32, u32);
+
 /// THE NAMES ONE CAPTURE GIVES ITS INTERFACES, as an `iface` term is read
 /// against them ([`Filter::interfaces_named_by`]).
 ///
@@ -836,7 +840,7 @@ impl<'a> RowFacts<'a> {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct InterfaceNames {
     /// `((section, id), name)` for each interface the capture names, sorted.
-    named: Vec<((u32, u32), String)>,
+    named: Vec<(InterfaceAt, String)>,
 }
 
 impl InterfaceNames {
@@ -845,7 +849,7 @@ impl InterfaceNames {
     pub fn of(described: &[crate::pcapng::InterfaceName]) -> Self {
         let key =
             |i: &crate::pcapng::InterfaceName| (u32::try_from(i.section).unwrap_or(u32::MAX), i.id);
-        let mut keys: Vec<(u32, u32)> = described.iter().map(key).collect();
+        let mut keys: Vec<InterfaceAt> = described.iter().map(key).collect();
         keys.sort_unstable();
         keys.dedup();
         let named = keys
@@ -875,7 +879,7 @@ impl InterfaceNames {
 
     /// The interfaces named `name`, and the interfaces named anything else,
     /// each sorted.
-    fn split(&self, name: &str) -> (Vec<(u32, u32)>, Vec<(u32, u32)>) {
+    fn split(&self, name: &str) -> (Vec<InterfaceAt>, Vec<InterfaceAt>) {
         let mut matching = Vec::new();
         let mut other = Vec::new();
         for (at, named) in &self.named {
@@ -1532,8 +1536,8 @@ enum Term {
     /// the capture cannot name.
     IfaceIn {
         name: String,
-        matching: Vec<(u32, u32)>,
-        other: Vec<(u32, u32)>,
+        matching: Vec<InterfaceAt>,
+        other: Vec<InterfaceAt>,
     },
 }
 
@@ -6214,7 +6218,7 @@ mod tests {
     fn a_time_that_is_no_date_and_no_clock_time_is_refused() {
         for value in [
             "25:00",
-            "12:04:00.2500",
+            "12:04:00.0000000001",
             "2023-02-29",
             "1969-12-31",
             "12:04+24:00",

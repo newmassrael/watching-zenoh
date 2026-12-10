@@ -155,7 +155,7 @@ fn a_coarse_clock_is_undecided_where_its_tick_straddles_the_bound() {
             ("time == 2026-11-23T03:04:00.500Z", Truth::Unknown),
             ("time < 2026-11-23T03:04:01Z", Truth::Yes),
             ("time >= 2026-11-23T03:04:00Z", Truth::Yes),
-            ("time > 2026-11-23T03:04:00.999Z", Truth::Unknown),
+            ("time > 2026-11-23T03:04:00.998Z", Truth::Unknown),
         ],
     );
 }

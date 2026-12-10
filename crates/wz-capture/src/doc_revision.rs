@@ -67819,7 +67819,9 @@ mod tests {
             // `head_unchanged`.
             // To 98 when a TCP retransmission gained the kind `probe`, the
             // time from its data's first transmission and the D-SACK's mark.
-            (FIELDS, 98),
+            // To 99 when a row's `first_byte` named the interface its packet
+            // was read off.
+            (FIELDS, 99),
             // R2121 (open-debt item 460) — the summary moved to 2 when it
             // gained `inert_counters`; R2122 (item 238) to 3 when its
             // `framing` group stopped disagreeing with the capture report's.
@@ -67874,7 +67876,9 @@ mod tests {
             // To 13 when `time` began to read a zone rule after a time.
             // To 14 when `iface` and `iface.all`, the capture interfaces,
             // joined.
-            (SELECTOR_DIAGNOSE, 14),
+            // To 15 when `time` read to the nanosecond at the packet's clock
+            // and `iface` the interface of the row's packet.
+            (SELECTOR_DIAGNOSE, 15),
             // The node names of a selector resolved to the zids a caller's
             // table gives them.
             // To 2 when the rule binder's three refusals joined.
@@ -67892,7 +67896,8 @@ mod tests {
             // default, with `from_default`.
             // To 10 when `iface` and `iface.all`, the capture interfaces,
             // joined.
-            (SELECTOR_FIELDS, 10),
+            // To 11 with the selector verdict's 15.
+            (SELECTOR_FIELDS, 11),
             // To 2 when the success branch named the kind each line was read
             // as and a refused key named its chunk, byte and reason.
             // To 3 when a line could be a `.proto` file, `schema_file`.
@@ -68066,7 +68071,8 @@ mod tests {
             // To 37 with its 97.
             // To 38 with its own `keys`, the field document not moving.
             // To 39 with its 98.
-            (ROW_FACTS, 39),
+            // To 40 with its 99.
+            (ROW_FACTS, 40),
         ] {
             named.push(name);
             assert_eq!(revision(name), Some(expected), "{name}");
