@@ -54,3 +54,7 @@ Acceptance:
 wz writes the chained cache's queue, admission, keep, eviction and withdrawal now. The switch of
 the cache to chunks lands as one item after this request lands and the pin moves: no intermediate
 landing regresses a reply or grows a release library.
+
+The order was not kept: the switch reached main first, in the merge 017e13c6a2 of 2026-12-10, while
+the pin still lacked this request, so a reply of a sample across chunks is refused by its writer
+(`lent_response.rs` @ `fn lent_run`) until the pin carries SR18.
