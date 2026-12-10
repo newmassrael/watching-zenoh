@@ -799,3 +799,12 @@ against the tip before it, and reverted where neither falls.
 
 Steps 21 and 24 are designed from the `per-op.tsv` of the first measured step; 23 and 24 meet
 the declaration path the sessions lane holds and wait for its word.
+
+Step 23 is taken at the grain of the one count: a peer's declaration or undeclaration of a
+subscriber or a queryable moves the faces' count of writes (`MatchingRead::written`) only where
+its key intersects the key of a write filter of the same plane (`SessionTables::write_filters_meet`,
+`Told::moves`), every relation a filter counts the peers by implying intersection. A record no
+plane takes as its kind's (a token, a key's declaration, a Final) and the first that tells the peer
+answers Interests (`KeyRule::for_peer` changes for all its rows) still move it. Where it moves,
+the let-go re-derives every row as before; marking the met rows alone is left until a measured
+case holds many filters.
