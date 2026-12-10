@@ -4178,7 +4178,7 @@ pub(crate) unsafe fn source_info_hint_of(
     ))
 }
 
-/// What a write door hands its family's body ([`session_write`], [`publisher_write`]): the kind
+/// What a write door hands its family's body ([`write_family`]): the kind
 /// of sample it writes, its options as they came, and the row of [`SendFacts`] they are read by.
 #[derive(Clone, Copy)]
 struct WriteOf {
@@ -4225,28 +4225,51 @@ impl WriteOf {
     }
 }
 
-/// Publish on a session's key: the body `z_put` and `z_delete` share, out of line so that each
-/// export is its arguments and a jump. The options' moved values are spent first, then a put's
-/// payload, so every refusal after them has spent all three, as pico's `z_put` drops them
-/// whatever `_z_write` answered. A key not in canon form, which only an unchecked view can hold,
-/// is refused as every door refuses it ([`written_key`](crate::keyexpr::written_key)) and nothing
-/// is sent, where the build has the outbound key gate; zenoh-pico sends whatever text the key
-/// holds, as a build without the gate does. The key is read where it lies and named as
-/// its declaration names it on this session ([`wire_key_of`]), which is the reason
-/// `z_declare_keyexpr` exists: pico's `_z_write` reads the same discriminant off its
-/// `_z_declared_keyexpr_t`. Each face resolves the literal from its own outbound mapping table,
-/// so this is right for a face that joined after the declaration and got it by replay.
+/// Where a write is made ([`write_family`]): on a session's key, on the set of links its door
+/// admitted, or through a declared publisher, which writes on its own key with the QoS it was
+/// declared with.
+#[derive(Clone, Copy)]
+enum WriteSource {
+    /// A session and the key it writes on.
+    Session {
+        zs: *const z_loaned_session_t,
+        keyexpr: *const z_loaned_keyexpr_t,
+        links: DoorLinks,
+    },
+    /// A declared publisher.
+    Publisher(*const z_loaned_publisher_t),
+}
+
+impl WriteSource {
+    /// A session's write on `keyexpr`, on every link.
+    const fn session(zs: *const z_loaned_session_t, keyexpr: *const z_loaned_keyexpr_t) -> Self {
+        Self::Session {
+            zs,
+            keyexpr,
+            links: DoorLinks::NONE,
+        }
+    }
+}
+
+/// Write a put or a delete: the one body of the write doors (`z_put`, `z_delete`,
+/// `z_publisher_put`, `z_publisher_delete` and their zext forms), out of line so that each
+/// export is its arguments and a jump. What the call moved in is spent first, whatever the source:
+/// the options' moved values, then a put's payload, so every refusal after them has spent all
+/// three, as pico's doors drop them whatever `_z_write` answered. A set of links or a retry the
+/// door's admission refused is answered next, before the source is read, and nothing is sent; then
+/// the write is sent from its source ([`send_on_session`], [`send_on_publisher`]).
+///
+/// `retry` is what a zext door stated (`DoorRetry::NONE` for none) and `stated` what a door of
+/// `crate::publication` states beside the options (`WriteStatements::none()` for none).
 ///
 /// # Safety
-/// `zs` and `keyexpr` must be null or live loans; `payload` and the options as their door
+/// The source's pointers must be null or live loans; `payload` and the options as their door
 /// requires them, `payload` read only for a put.
 #[inline(never)]
-unsafe fn session_write(
-    zs: *const z_loaned_session_t,
-    keyexpr: *const z_loaned_keyexpr_t,
+unsafe fn write_family(
+    source: WriteSource,
     payload: *mut z_moved_bytes_t,
     write: WriteOf,
-    links: DoorLinks,
     retry: DoorRetry,
     stated: &WriteStatements,
 ) -> ZResult {
@@ -4254,7 +4277,7 @@ unsafe fn session_write(
         let parts = SendParts::of(write.options, write.facts);
         let mut opts = put_options();
         opts.kind = write.kind;
-        parts.fold(&mut opts);
+        let carried = parts.fold(&mut opts);
         let buf = if write.kind == SampleKind::Put {
             let Some(buf) = read_moved_bytes(payload) else {
                 return Z_ERR_NULL;
@@ -4263,8 +4286,11 @@ unsafe fn session_write(
         } else {
             None
         };
-        // A set of links the door's admission refused is answered once what the call moved in is
-        // spent, and nothing is sent.
+        let payload = buf.as_deref().map_or(&[][..], ByteBuf::as_slice);
+        let links = match source {
+            WriteSource::Session { links, .. } => links,
+            WriteSource::Publisher(_) => DoorLinks::NONE,
+        };
         let links = match links.admitted() {
             Ok(links) => links,
             Err(code) => return code,
@@ -4275,79 +4301,167 @@ unsafe fn session_write(
         }
         #[cfg(not(feature = "switch-doors"))]
         let _ = links;
-        // So is a retry the door's admission refused.
         let retry = match retry.admitted() {
             Ok(retry) => retry,
             Err(code) => return code,
         };
-        #[cfg(feature = "publish-retry")]
-        {
-            opts.admission_retry = retry;
-        }
-        #[cfg(not(feature = "publish-retry"))]
-        let _ = retry;
-        let Some(state) = session_handle(zs) else {
-            return Z_ERR_NULL;
-        };
-        // What the write states beside its options (`crate::publication`), admitted by the
-        // session it is made on and laid over what the options folded.
-        // The session's policy is read only where a write can state a destination.
-        #[cfg(feature = "publication-options")]
-        let policy = Some(&state.ext.policy);
-        #[cfg(not(feature = "publication-options"))]
-        let policy = None;
-        if let Err(code) = stated.admitted(Some(&opts), policy) {
-            return code;
-        }
-        stated.apply(&mut opts);
-        let Some(ke) = keyexpr_str(keyexpr) else {
-            return Z_EINVAL;
-        };
-        if let Err(code) = crate::keyexpr::written_key(ke, state.ext.key_gate()) {
-            return code;
-        }
-        let engine = engine_ref(state);
-        // A session closed by `z_close`, or a client's by the loss of its link, sends nothing and
-        // hands its own subscribers nothing: zenoh-pico's `_z_write` finds the transport cleared
-        // and answers `_Z_ERR_TRANSPORT_NOT_AVAILABLE` (`vendor/zenoh-pico/src/transport/common/tx.c`
-        // @ `ret = _Z_ERR_TRANSPORT_NOT_AVAILABLE;`), and delivers locally only after a send that
-        // succeeded. A peer's session outlives the peers it loses, and a put with none is sent. A write meant for this session's subscribers alone sends nothing there either.
-        if opts.allowed_destination.allows_remote() && engine.is_closed() {
-            return Z_ERR_TRANSPORT_NOT_AVAILABLE;
-        }
-        // A session the application drives refuses, and counts, a write made while no link of it
-        // is up, as zenoh-pico answers a write with no transport: nothing is held to send later.
-        if opts.allowed_destination.allows_remote() && engine.write_unlinked() {
-            return Z_ERR_TRANSPORT_NOT_AVAILABLE;
-        }
-        // A write addressed to a node no established link reaches is sent nothing, and is not
-        // widened to the others.
-        #[cfg(feature = "publication-options")]
-        if let Some(node) = stated.destination() {
-            if !opts.allowed_destination.allows_remote()
-                || !crate::publication::reaches(engine, node)
-            {
-                stated.no_route();
-                return Z_OK;
+        match source {
+            WriteSource::Session { zs, keyexpr, .. } => {
+                send_on_session(zs, keyexpr, write.kind, payload, &mut opts, retry, stated)
+            }
+            WriteSource::Publisher(publisher) => {
+                // A delete always sends its options, which name its kind; a put sends them when
+                // they carry something, or when the door states something beside them.
+                let carried = carried || write.kind == SampleKind::Del || stated.states_anything();
+                send_on_publisher(
+                    publisher, write.kind, payload, &mut opts, carried, retry, stated,
+                )
             }
         }
-        let wire = wire_key_of(keyexpr, engine);
-        let payload = buf.as_deref().map_or(&[][..], ByteBuf::as_slice);
-        // A put on a message the session protects puts the frame that protects it.
-        #[cfg(feature = "config-e2e")]
-        if write.kind == SampleKind::Put {
-            if let Some(judge) = engine.sample_judge() {
-                return crate::config_e2e::put_protected(judge, ke, payload, |frame| {
-                    let sent = engine.publish_on_wire_all(ke, &wire, frame, &opts);
-                    stated.sent(&sent);
-                    publish_code(sent)
-                });
-            }
-        }
-        let sent = engine.publish_on_wire_all(ke, &wire, payload, &opts);
-        stated.sent(&sent);
-        publish_code(sent)
     })
+}
+
+/// Send a write on a session's key, [`write_family`]'s for a session. A key not in canon form,
+/// which only an unchecked view can hold, is refused as every door refuses it
+/// ([`written_key`](crate::keyexpr::written_key)) and nothing is sent, where the build has the
+/// outbound key gate; zenoh-pico sends whatever text the key holds, as a build without the gate
+/// does. The key is read where it lies and named as its declaration names it on this session
+/// ([`wire_key_of`]), which is the reason `z_declare_keyexpr` exists: pico's `_z_write` reads
+/// the same discriminant off its `_z_declared_keyexpr_t`. Each face resolves the literal from its
+/// own outbound mapping table, so this is right for a face that joined after the declaration and
+/// got it by replay.
+///
+/// # Safety
+/// `zs` and `keyexpr` must be null or live loans.
+#[inline(always)]
+unsafe fn send_on_session<'a>(
+    zs: *const z_loaned_session_t,
+    keyexpr: *const z_loaned_keyexpr_t,
+    kind: SampleKind,
+    payload: &[u8],
+    opts: &mut PublishOptions<'a>,
+    retry: Option<wz_session_core::admission_retry::AdmissionRetry>,
+    stated: &'a WriteStatements,
+) -> ZResult {
+    #[cfg(feature = "publish-retry")]
+    {
+        opts.admission_retry = retry;
+    }
+    #[cfg(not(feature = "publish-retry"))]
+    let _ = retry;
+    let Some(state) = session_handle(zs) else {
+        return Z_ERR_NULL;
+    };
+    // What the write states beside its options (`crate::publication`), admitted by the session it
+    // is made on and laid over what the options folded. The session's policy is read only where a
+    // write can state a destination.
+    #[cfg(feature = "publication-options")]
+    let policy = Some(&state.ext.policy);
+    #[cfg(not(feature = "publication-options"))]
+    let policy = None;
+    if let Err(code) = stated.admitted(Some(&*opts), policy) {
+        return code;
+    }
+    stated.apply(opts);
+    let Some(ke) = keyexpr_str(keyexpr) else {
+        return Z_EINVAL;
+    };
+    if let Err(code) = crate::keyexpr::written_key(ke, state.ext.key_gate()) {
+        return code;
+    }
+    let engine = engine_ref(state);
+    // A session closed by `z_close`, or a client's by the loss of its link, sends nothing and
+    // hands its own subscribers nothing: zenoh-pico's `_z_write` finds the transport cleared and
+    // answers `_Z_ERR_TRANSPORT_NOT_AVAILABLE` (`vendor/zenoh-pico/src/transport/common/tx.c`
+    // @ `ret = _Z_ERR_TRANSPORT_NOT_AVAILABLE;`), and delivers locally only after a send that
+    // succeeded. A peer's session outlives the peers it loses, and a put with none is sent. A
+    // write meant for this session's subscribers alone sends nothing there either.
+    if opts.allowed_destination.allows_remote() && engine.is_closed() {
+        return Z_ERR_TRANSPORT_NOT_AVAILABLE;
+    }
+    // A session the application drives refuses, and counts, a write made while no link of it is
+    // up, as zenoh-pico answers a write with no transport: nothing is held to send later.
+    if opts.allowed_destination.allows_remote() && engine.write_unlinked() {
+        return Z_ERR_TRANSPORT_NOT_AVAILABLE;
+    }
+    // A write addressed to a node no established link reaches is sent nothing, and is not widened
+    // to the others.
+    #[cfg(feature = "publication-options")]
+    if let Some(node) = stated.destination() {
+        if !opts.allowed_destination.allows_remote() || !crate::publication::reaches(engine, node) {
+            stated.no_route();
+            return Z_OK;
+        }
+    }
+    let wire = wire_key_of(keyexpr, engine);
+    // A put on a message the session protects puts the frame that protects it.
+    #[cfg(feature = "config-e2e")]
+    if kind == SampleKind::Put {
+        if let Some(judge) = engine.sample_judge() {
+            return crate::config_e2e::put_protected(judge, ke, payload, |frame| {
+                let sent = engine.publish_on_wire_all(ke, &wire, frame, opts);
+                stated.sent(&sent);
+                publish_code(sent)
+            });
+        }
+    }
+    #[cfg(not(feature = "config-e2e"))]
+    let _ = kind;
+    let sent = engine.publish_on_wire_all(ke, &wire, payload, opts);
+    stated.sent(&sent);
+    publish_code(sent)
+}
+
+/// Send a write through a declared publisher, [`write_family`]'s for a publisher. Options that
+/// carry nothing (`carried` false) are not sent: the put goes the plain way the publisher's filter
+/// keeps ([`PlainPublisher::publish_stated`]). A retry the publisher's session does not let a
+/// publish state is `ZEXT_ERR_POLICY_OFF`; a retry admitted rides on the options, which a put
+/// then sends even where they carry nothing else.
+///
+/// # Safety
+/// `publisher` must be null or a live loaned publisher.
+#[inline(always)]
+unsafe fn send_on_publisher<'a>(
+    publisher: *const z_loaned_publisher_t,
+    kind: SampleKind,
+    payload: &[u8],
+    opts: &mut PublishOptions<'a>,
+    carried: bool,
+    retry: Option<wz_session_core::admission_retry::AdmissionRetry>,
+    stated: &'a WriteStatements,
+) -> ZResult {
+    let Some(handle) = publisher_at::<'a>(publisher.cast()) else {
+        return Z_ERR_NULL;
+    };
+    #[cfg(feature = "publish-retry")]
+    if let Some(retry) = retry {
+        if !handle.publisher.admits_retry() {
+            return crate::result::ZEXT_ERR_POLICY_OFF;
+        }
+        opts.admission_retry = Some(retry);
+    }
+    let opts = (carried || retry.is_some()).then_some(opts);
+    // A publisher's write is admitted by no session's policy (`crate::publication`).
+    if let Err(code) = stated.admitted(opts.as_deref(), None) {
+        return code;
+    }
+    // As a session's put, on the key the publisher was declared on.
+    #[cfg(feature = "config-e2e")]
+    if kind == SampleKind::Put {
+        if let Some(judge) = handle.engine.sample_judge() {
+            let key = handle.publisher.keyexpr(&handle.engine);
+            return crate::config_e2e::put_protected(judge, key, payload, |frame| {
+                handle
+                    .publisher
+                    .publish_stated(&handle.engine, frame, opts, Some(stated))
+            });
+        }
+    }
+    #[cfg(not(feature = "config-e2e"))]
+    let _ = kind;
+    handle
+        .publisher
+        .publish_stated(&handle.engine, payload, opts, Some(stated))
 }
 
 /// Publish a payload on a session (pico `z_put`). Consumes the moved payload, and the options'
@@ -4360,12 +4474,10 @@ pub unsafe extern "C" fn z_put(
     payload: *mut z_moved_bytes_t,
     options: *const z_put_options_t,
 ) -> ZResult {
-    session_write(
-        zs,
-        keyexpr,
+    write_family(
+        WriteSource::session(zs, keyexpr),
         payload,
         WriteOf::put(options),
-        DoorLinks::NONE,
         DoorRetry::NONE,
         &WriteStatements::none(),
     )
@@ -4392,12 +4504,10 @@ pub(crate) unsafe fn put_ext(
     retry: DoorRetry,
     stated: &WriteStatements,
 ) -> ZResult {
-    session_write(
-        zs,
-        keyexpr,
+    write_family(
+        WriteSource::Session { zs, keyexpr, links },
         payload,
         WriteOf::put(options),
-        links,
         retry,
         stated,
     )
@@ -4417,12 +4527,10 @@ pub(crate) unsafe fn delete_ext(
     retry: DoorRetry,
     stated: &WriteStatements,
 ) -> ZResult {
-    session_write(
-        zs,
-        keyexpr,
+    write_family(
+        WriteSource::session(zs, keyexpr),
         core::ptr::null_mut(),
         WriteOf::delete(options),
-        DoorLinks::NONE,
         retry,
         stated,
     )
@@ -4444,107 +4552,13 @@ pub unsafe extern "C" fn z_delete(
     keyexpr: *const z_loaned_keyexpr_t,
     options: *const z_delete_options_t,
 ) -> ZResult {
-    session_write(
-        zs,
-        keyexpr,
+    write_family(
+        WriteSource::session(zs, keyexpr),
         core::ptr::null_mut(),
         WriteOf::delete(options),
-        DoorLinks::NONE,
         DoorRetry::NONE,
         &WriteStatements::none(),
     )
-}
-
-/// Publish through a declared publisher: the body `z_publisher_put` and `z_publisher_delete`
-/// share, out of line so that each export is its arguments and a jump. A put's payload is spent
-/// first, even for a handle that names no publisher (pico's consume-on-all-paths contract). A
-/// delete always sends its own options, which name its kind; a put whose options carry nothing
-/// sends none, and goes the plain way the publisher's filter keeps ([`PlainPublisher::publish`]).
-///
-/// `retry` is what a `zext_publisher_put` or `zext_publisher_delete` door stated (`DoorRetry::NONE`
-/// for none): a
-/// value the door refused is answered before the publisher is looked at, as a session's door
-/// answers it before its session; a retry the publisher's session does not let a publish state is
-/// `ZEXT_ERR_POLICY_OFF`, once the options' moved values are spent; a retry admitted rides on the
-/// options, which a put then sends even where they carry nothing else. `stated` is what a door of
-/// `crate::publication` states beside the options (`WriteStatements::none()` for none).
-///
-/// # Safety
-/// `publisher` must be null or a live loaned publisher; `payload` and the options as their door
-/// requires them, `payload` read only for a put.
-#[inline(never)]
-unsafe fn publisher_write(
-    publisher: *const z_loaned_publisher_t,
-    payload: *mut z_moved_bytes_t,
-    write: WriteOf,
-    retry: DoorRetry,
-    stated: &WriteStatements,
-) -> ZResult {
-    guarded(|| {
-        let buf = if write.kind == SampleKind::Put {
-            match read_moved_bytes(payload) {
-                Some(buf) => Some(buf),
-                None => return Z_ERR_NULL,
-            }
-        } else {
-            None
-        };
-        let admitted = retry.admitted();
-        let Some(handle) = publisher_at(publisher.cast()) else {
-            return admitted.err().unwrap_or(Z_ERR_NULL);
-        };
-        let parts = SendParts::of(write.options, write.facts);
-        let mut room = None;
-        // A delete always sends its options, which name its kind; a put sends them when they carry
-        // something, or when the door states something beside them.
-        let carried = {
-            let opts = room.insert(put_options());
-            opts.kind = write.kind;
-            parts.fold(opts) || write.kind == SampleKind::Del || stated.states_anything()
-        };
-        let retry = match admitted {
-            Ok(retry) => retry,
-            Err(code) => return code,
-        };
-        // A retry rides on the options, which a put whose own carry nothing is given for it.
-        #[cfg(feature = "publish-retry")]
-        if let Some(retry) = retry {
-            if !handle.publisher.admits_retry() {
-                return crate::result::ZEXT_ERR_POLICY_OFF;
-            }
-            if room.is_none() {
-                room = Some(put_options());
-            }
-            if let Some(opts) = room.as_mut() {
-                opts.admission_retry = Some(retry);
-            }
-        }
-        let opts = if carried || retry.is_some() {
-            room.as_mut()
-        } else {
-            None
-        };
-        // A publisher's write is admitted by no session's policy (`crate::publication`).
-        if let Err(code) = stated.admitted(opts.as_deref(), None) {
-            return code;
-        }
-        let payload = buf.as_deref().map_or(&[][..], ByteBuf::as_slice);
-        // As a session's put (`session_write`), on the key the publisher was declared on.
-        #[cfg(feature = "config-e2e")]
-        if write.kind == SampleKind::Put {
-            if let Some(judge) = handle.engine.sample_judge() {
-                let key = handle.publisher.keyexpr(&handle.engine);
-                return crate::config_e2e::put_protected(judge, key, payload, |frame| {
-                    handle
-                        .publisher
-                        .publish_stated(&handle.engine, frame, opts, Some(stated))
-                });
-            }
-        }
-        handle
-            .publisher
-            .publish_stated(&handle.engine, payload, opts, Some(stated))
-    })
 }
 
 /// Publish a DELETE through a declared publisher (pico `z_publisher_delete`).
@@ -4559,8 +4573,8 @@ pub unsafe extern "C" fn z_publisher_delete(
     publisher: *const z_loaned_publisher_t,
     options: *const z_publisher_delete_options_t,
 ) -> ZResult {
-    publisher_write(
-        publisher,
+    write_family(
+        WriteSource::Publisher(publisher),
         core::ptr::null_mut(),
         WriteOf::publisher_delete(options),
         DoorRetry::NONE,
@@ -4569,7 +4583,7 @@ pub unsafe extern "C" fn z_publisher_delete(
 }
 
 /// [`z_publisher_put`] with what `zext_publisher_put` states beside its options: the retry
-/// `retry` its door shaped, admitted by the publisher's session as [`publisher_write`] says, and
+/// `retry` its door shaped, admitted by the publisher's session as [`send_on_publisher`] says, and
 /// the statements `stated` (`crate::publication`).
 ///
 /// # Safety
@@ -4582,8 +4596,8 @@ pub(crate) unsafe fn publisher_put_ext(
     retry: DoorRetry,
     stated: &WriteStatements,
 ) -> ZResult {
-    publisher_write(
-        publisher,
+    write_family(
+        WriteSource::Publisher(publisher),
         payload,
         WriteOf::publisher_put(options),
         retry,
@@ -4603,8 +4617,8 @@ pub(crate) unsafe fn publisher_delete_ext(
     retry: DoorRetry,
     stated: &WriteStatements,
 ) -> ZResult {
-    publisher_write(
-        publisher,
+    write_family(
+        WriteSource::Publisher(publisher),
         core::ptr::null_mut(),
         WriteOf::publisher_delete(options),
         retry,
@@ -4770,8 +4784,8 @@ pub unsafe extern "C" fn z_publisher_put(
     payload: *mut z_moved_bytes_t,
     options: *const z_publisher_put_options_t,
 ) -> ZResult {
-    publisher_write(
-        publisher,
+    write_family(
+        WriteSource::Publisher(publisher),
         payload,
         WriteOf::publisher_put(options),
         DoorRetry::NONE,
