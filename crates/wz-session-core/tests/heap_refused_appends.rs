@@ -17,6 +17,7 @@ use wz_session_core::bounded::{
 use wz_session_core::encoding_hint::try_parts_to_bytes;
 use wz_session_core::json5::{parse, Json5Value};
 use wz_session_core::keyexpr_canon::{check_outbound_keyexpr_pico_safe, OutboundKeyexprError};
+use wz_session_core::table_growth::GrownRows;
 use wz_session_core::text_out::{HeapText, TextOut};
 
 thread_local! {
@@ -243,4 +244,43 @@ fn a_row_is_placed_at_its_index_or_handed_back() {
     let mut texts = vec![String::from("b")];
     assert!(insert_heap_row(&mut texts, 0, String::from("a")).is_ok());
     assert_eq!(texts, ["a", "b"]);
+}
+
+/// A table's grown rows add no row on a heap with no room for one, and `init` is not called;
+/// with room the row is added past the last and its index answered. Turned red by `grow_with`
+/// growing with `reserve`, which ends the process on the refusal.
+#[test]
+fn a_grown_row_the_heap_has_no_room_for_is_not_added() {
+    let mut rows: Vec<u32> = GrownRows::empty();
+    // SAFETY: each `init` writes a whole row.
+    assert_eq!(
+        unsafe {
+            rows.grow_with(|cell| {
+                cell.write(7);
+            })
+        },
+        Some(0)
+    );
+    rows.shrink_to_fit();
+    let mut called = false;
+    // SAFETY: as above.
+    let refused_row = refused(|| unsafe {
+        rows.grow_with(|cell| {
+            called = true;
+            cell.write(8);
+        })
+    });
+    assert_eq!(refused_row, None);
+    assert!(!called, "a row that cannot be added is not written");
+    assert_eq!(GrownRows::rows(&rows), &[7]);
+    // SAFETY: as above.
+    assert_eq!(
+        unsafe {
+            rows.grow_with(|cell| {
+                cell.write(9);
+            })
+        },
+        Some(1)
+    );
+    assert_eq!(GrownRows::rows(&rows), &[7, 9]);
 }
