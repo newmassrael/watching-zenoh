@@ -233,6 +233,96 @@ impl<S: OamStorage> Default for OamVariantIn<S> {
     }
 }
 
+#[allow(dead_code)]
+impl<S: OamStated> OamIn<S> {
+    /// The body of the arm of the tag 0x0.
+    const LAYOUT_ARM_0: ::sce_forge_runtime::table::ArmBody = ::sce_forge_runtime::table::ArmBody::Built(::sce_forge_runtime::table::BuiltArm { discriminant: 0, at: ::core::mem::align_of::<OamVariantIn<S>>(), table: <super::ext_unit::ExtUnit as ::sce_forge_runtime::table::TableType>::TABLE, inputs: &[] });
+
+    /// The body of the arm of the tag 0x1.
+    const LAYOUT_ARM_1: ::sce_forge_runtime::table::ArmBody = ::sce_forge_runtime::table::ArmBody::Built(::sce_forge_runtime::table::BuiltArm { discriminant: 1, at: ::core::mem::align_of::<OamVariantIn<S>>(), table: <super::ext_zint::ExtZint as ::sce_forge_runtime::table::TableType>::TABLE, inputs: &[] });
+
+    /// The body of the arm of the tag 0x2.
+    const LAYOUT_ARM_2: ::sce_forge_runtime::table::ArmBody = ::sce_forge_runtime::table::ArmBody::Built(::sce_forge_runtime::table::BuiltArm { discriminant: 2, at: ::core::mem::align_of::<OamVariantIn<S>>(), table: <super::ext_zbuf::ExtZbufOwned<S> as ::sce_forge_runtime::table::TableType>::TABLE, inputs: &[] });
+
+    /// The body of the default arm.
+    const LAYOUT_ARM_DEFAULT: ::sce_forge_runtime::table::ArmBody = ::sce_forge_runtime::table::ArmBody::Built(::sce_forge_runtime::table::BuiltArm { discriminant: 3, at: ::core::mem::align_of::<OamVariantIn<S>>() + ::core::mem::size_of::<OamUnknownTag>().next_multiple_of(::core::mem::align_of::<super::ext_unit::ExtUnit>()), table: <super::ext_unit::ExtUnit as ::sce_forge_runtime::table::TableType>::TABLE, inputs: &[] });
+
+    /// The known arms of the variant, by ascending tag.
+    const LAYOUT_ARM_ROWS: &'static [::sce_forge_runtime::table::ArmRow] = &[::sce_forge_runtime::table::ArmRow { tag: 0, body: Self::LAYOUT_ARM_0 }, ::sce_forge_runtime::table::ArmRow { tag: 1, body: Self::LAYOUT_ARM_1 }, ::sce_forge_runtime::table::ArmRow { tag: 2, body: Self::LAYOUT_ARM_2 }];
+
+    /// The arms of the variant as rows (docs/adr/0180, D4): the enum's
+    /// layout, its known arms, what a tag none of them names is read as and
+    /// the arm a value made by default holds.
+    const LAYOUT_ARMS: &'static ::sce_forge_runtime::table::VariantRows = &::sce_forge_runtime::table::VariantRows::new(
+        ::core::mem::size_of::<OamVariantIn<S>>(),
+        ::core::mem::align_of::<OamVariantIn<S>>(),
+        Self::LAYOUT_ARM_ROWS,
+        ::sce_forge_runtime::table::Otherwise::Kept { tag_at: ::core::mem::align_of::<OamVariantIn<S>>(), tag_bytes: ::core::mem::size_of::<OamUnknownTag>() as u8, body: Self::LAYOUT_ARM_DEFAULT },
+        Some(0),
+    );
+
+    /// How the table scans the chain `extensions` (docs/adr/0180, D4):
+    /// where it ends, its depth, the bits of its entry's carrier that end it and
+    /// the site its entries are shown to a hook at.
+    const LAYOUT_EXTENSIONS_SCAN: &'static ::sce_forge_runtime::codec::ChainScanTable = &::sce_forge_runtime::codec::ChainScanTable::new(
+        OAM_EXTENSIONS_SITE,
+        ::sce_forge_runtime::codec::ChainTable::new(
+            ::sce_forge_runtime::codec::ChainEnd::Flag,
+            None,
+            ::sce_forge_runtime::codec::Span::range(7, 1),
+            &[],
+            0,
+        ),
+        0,
+    );
+
+    /// The rows of the value's table, one per field in wire order
+    /// (docs/adr/0180, D3).
+    const LAYOUT_ROWS: &'static [::sce_forge_runtime::table::CodecRow] = &[
+        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, header), ::sce_forge_runtime::table::Form::Fixed { bytes: 1, order: ::sce_forge_runtime::table::Order::Big, signed: false, into: Some(<u8 as ::sce_forge_runtime::table::StatedScalar>::SCALAR) }).keeping(0).deriving(&[::sce_forge_runtime::table::Derivation { shift: 7, width: 1, from: ::sce_forge_runtime::table::DerivedFrom::Present(2) }, ::sce_forge_runtime::table::Derivation { shift: 5, width: 2, from: ::sce_forge_runtime::table::DerivedFrom::Tag(3) }]),
+        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, id), ::sce_forge_runtime::table::Form::ZInt { bits: 64, into: Some(<u64 as ::sce_forge_runtime::table::StatedScalar>::SCALAR) }),
+        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, extensions), ::sce_forge_runtime::table::Form::Chain { scan: Self::LAYOUT_EXTENSIONS_SCAN, admit: None, entry: <super::ext_entry::ExtEntryOwned<S> as ::sce_forge_runtime::table::TableType>::TABLE, held: <S as ::sce_forge_runtime::table::StatesList<OamExtensionsField>>::LIST }).gated(::sce_forge_runtime::table::Gate::Set(::sce_forge_runtime::table::Bits { from: ::sce_forge_runtime::table::Source::Row(0), shift: 7, mask: 0x1 }), ::sce_forge_runtime::codec::Maybe::<::sce_forge_runtime::codec::Bounded<<S as ::sce_forge_runtime::codec::HoldsList<OamExtensionsField>>::List<ExtEntryOwned<S>>, { usize::MAX }, 1>>::VALUE_OFFSET),
+        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, body), ::sce_forge_runtime::table::Form::Variant { tag: ::sce_forge_runtime::table::Bits { from: ::sce_forge_runtime::table::Source::Row(0), shift: 5, mask: 0x3 }, arms: Self::LAYOUT_ARMS }),
+    ];
+}
+
+impl<S: OamStated> ::sce_forge_runtime::__private::Sealed for OamIn<S> {}
+
+// SAFETY: each row's offset is its field's own (`offset_of!`), the place of
+// each field has the type its row's form writes, which the calls below name,
+// and every field is a row, which the destructure below names; the size and
+// the alignment are the type's own, which `CodecTable::new` and `LAID_OUT`
+// hold the table to.
+unsafe impl<S: OamStated> ::sce_forge_runtime::table::TableType for OamIn<S> {
+    const TABLE: &'static ::sce_forge_runtime::table::CodecTable = {
+        ::sce_forge_runtime::table::place_is::<Self, u8>(|v| &v.header);
+        ::sce_forge_runtime::table::place_is::<Self, u64>(|v| &v.id);
+        ::sce_forge_runtime::table::place_is::<Self, ::sce_forge_runtime::codec::Maybe<::sce_forge_runtime::codec::Bounded<<S as ::sce_forge_runtime::codec::HoldsList<OamExtensionsField>>::List<ExtEntryOwned<S>>, { usize::MAX }, 1>>>(|v| &v.extensions);
+        ::sce_forge_runtime::table::place_is::<Self, OamVariantIn<S>>(|v| &v.body);
+        let _: fn(&Self) = |v| {
+            let Self { header: _, id: _, extensions: _, body: _ } = v;
+        };
+        &::sce_forge_runtime::table::CodecTable::new(
+            ::sce_forge_runtime::table::TableKey {
+                document: 0,
+                codec: "oam",
+                form: ::sce_forge_runtime::table::TableForm::Owned { profile: <S as ::sce_forge_runtime::table::StatedProfile>::NAME },
+            },
+            ::core::mem::size_of::<Self>(),
+            ::core::mem::align_of::<Self>(),
+            Self::LAYOUT_ROWS,
+        )
+    };
+}
+
+// SAFETY: every place the table writes as lent is a byte string or a text of
+// the profile `S`, here and in each codec the value holds, and `S` takes a
+// frame of `'f` (`LendsFor<'f>`).
+unsafe impl<'f, S: OamStated + ::sce_forge_runtime::table::LendsFor<'f>> ::sce_forge_runtime::table::TableLayout<'f> for OamIn<S> {}
+
+
+// `Oam` by the size model (docs/adr/0203): printed: owned 1836 B as a table, 300 B printed; view 1824 B as a table, 300 B printed; parts 1812 B as a table, 156 B printed; its owned table is no smaller than its printed body.
+
 /// How the chain `extensions` is read (docs/adr/0136): where it ends, and
 /// how each entry is read, what it carries to the next and the kinds the
 /// gates ask of it, each a part of this type, so the runtime's read of the
@@ -1055,6 +1145,90 @@ impl OamWire {
 }
 
 
+#[allow(dead_code)]
+impl<'a> OamParts<'a> {
+    /// The body of the arm of the tag 0x0.
+    const LAYOUT_ARM_0: ::sce_forge_runtime::table::ArmBody = ::sce_forge_runtime::table::ArmBody::Built(::sce_forge_runtime::table::BuiltArm { discriminant: 0, at: ::core::mem::align_of::<OamPartsBody<'a>>(), table: <super::ext_unit::ExtUnitParts as ::sce_forge_runtime::table::TableType>::TABLE, inputs: &[] });
+
+    /// The body of the arm of the tag 0x1.
+    const LAYOUT_ARM_1: ::sce_forge_runtime::table::ArmBody = ::sce_forge_runtime::table::ArmBody::Built(::sce_forge_runtime::table::BuiltArm { discriminant: 1, at: ::core::mem::align_of::<OamPartsBody<'a>>(), table: <super::ext_zint::ExtZintParts as ::sce_forge_runtime::table::TableType>::TABLE, inputs: &[] });
+
+    /// The body of the arm of the tag 0x2.
+    const LAYOUT_ARM_2: ::sce_forge_runtime::table::ArmBody = ::sce_forge_runtime::table::ArmBody::Built(::sce_forge_runtime::table::BuiltArm { discriminant: 2, at: ::core::mem::align_of::<OamPartsBody<'a>>(), table: <super::ext_zbuf::ExtZbufParts<'a> as ::sce_forge_runtime::table::TableType>::TABLE, inputs: &[] });
+
+    /// The body of the default arm.
+    const LAYOUT_ARM_DEFAULT: ::sce_forge_runtime::table::ArmBody = ::sce_forge_runtime::table::ArmBody::Built(::sce_forge_runtime::table::BuiltArm { discriminant: 3, at: ::core::mem::align_of::<OamPartsBody<'a>>() + ::core::mem::size_of::<OamUnknownTag>().next_multiple_of(::core::mem::align_of::<super::ext_unit::ExtUnitParts>()), table: <super::ext_unit::ExtUnitParts as ::sce_forge_runtime::table::TableType>::TABLE, inputs: &[] });
+
+    /// The known arms of the variant, by ascending tag.
+    const LAYOUT_ARM_ROWS: &'static [::sce_forge_runtime::table::ArmRow] = &[::sce_forge_runtime::table::ArmRow { tag: 0, body: Self::LAYOUT_ARM_0 }, ::sce_forge_runtime::table::ArmRow { tag: 1, body: Self::LAYOUT_ARM_1 }, ::sce_forge_runtime::table::ArmRow { tag: 2, body: Self::LAYOUT_ARM_2 }];
+
+    /// The arms of the variant as rows (docs/adr/0180, D4): the enum's
+    /// layout, its known arms, what a tag none of them names is read as and
+    /// the arm a value made by default holds.
+    const LAYOUT_ARMS: &'static ::sce_forge_runtime::table::VariantRows = &::sce_forge_runtime::table::VariantRows::new(
+        ::core::mem::size_of::<OamPartsBody<'a>>(),
+        ::core::mem::align_of::<OamPartsBody<'a>>(),
+        Self::LAYOUT_ARM_ROWS,
+        ::sce_forge_runtime::table::Otherwise::Kept { tag_at: ::core::mem::align_of::<OamPartsBody<'a>>(), tag_bytes: ::core::mem::size_of::<OamUnknownTag>() as u8, body: Self::LAYOUT_ARM_DEFAULT },
+        Some(0),
+    );
+
+    /// How the table scans the chain `extensions` (docs/adr/0180, D4):
+    /// where it ends, its depth, the bits of its entry's carrier that end it and
+    /// the site its entries are shown to a hook at.
+    const LAYOUT_EXTENSIONS_SCAN: &'static ::sce_forge_runtime::codec::ChainScanTable = &::sce_forge_runtime::codec::ChainScanTable::new(
+        OAM_EXTENSIONS_SITE,
+        ::sce_forge_runtime::codec::ChainTable::new(
+            ::sce_forge_runtime::codec::ChainEnd::Flag,
+            None,
+            ::sce_forge_runtime::codec::Span::range(7, 1),
+            &[],
+            0,
+        ),
+        0,
+    );
+
+    /// The rows of the value's table, one per field in wire order
+    /// (docs/adr/0180, D3).
+    const LAYOUT_ROWS: &'static [::sce_forge_runtime::table::CodecRow] = &[
+        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, header), ::sce_forge_runtime::table::Form::Fixed { bytes: 1, order: ::sce_forge_runtime::table::Order::Big, signed: false, into: Some(<u8 as ::sce_forge_runtime::table::StatedScalar>::SCALAR) }).keeping(0).deriving(&[::sce_forge_runtime::table::Derivation { shift: 7, width: 1, from: ::sce_forge_runtime::table::DerivedFrom::Present(2) }, ::sce_forge_runtime::table::Derivation { shift: 5, width: 2, from: ::sce_forge_runtime::table::DerivedFrom::Tag(3) }]),
+        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, id), ::sce_forge_runtime::table::Form::ZInt { bits: 64, into: Some(<u64 as ::sce_forge_runtime::table::StatedScalar>::SCALAR) }),
+        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, extensions), ::sce_forge_runtime::table::Form::Chain { scan: Self::LAYOUT_EXTENSIONS_SCAN, admit: None, entry: <super::ext_entry::ExtEntryParts<'a> as ::sce_forge_runtime::table::TableType>::TABLE, held: <::sce_forge_runtime::codec::Bounded<::sce_forge_runtime::codec::FrameSlice<'a, super::ext_entry::ExtEntryParts<'a>>, { usize::MAX }, 1> as ::sce_forge_runtime::table::StatedContainer>::HELD }).gated(::sce_forge_runtime::table::Gate::Set(::sce_forge_runtime::table::Bits { from: ::sce_forge_runtime::table::Source::Row(0), shift: 7, mask: 0x1 }), ::sce_forge_runtime::codec::Maybe::<::sce_forge_runtime::codec::Bounded<::sce_forge_runtime::codec::FrameSlice<'a, super::ext_entry::ExtEntryParts<'a>>, { usize::MAX }, 1>>::VALUE_OFFSET),
+        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, body), ::sce_forge_runtime::table::Form::Variant { tag: ::sce_forge_runtime::table::Bits { from: ::sce_forge_runtime::table::Source::Row(0), shift: 5, mask: 0x3 }, arms: Self::LAYOUT_ARMS }),
+    ];
+}
+
+impl<'a> ::sce_forge_runtime::__private::Sealed for OamParts<'a> {}
+
+// SAFETY: each row's offset is its field's own (`offset_of!`), the place of
+// each field has the type its row's form writes, which the calls below name,
+// and every field is a row, which the destructure below names; the size and
+// the alignment are the type's own, which `CodecTable::new` and `LAID_OUT`
+// hold the table to.
+unsafe impl<'a> ::sce_forge_runtime::table::TableType for OamParts<'a> {
+    const TABLE: &'static ::sce_forge_runtime::table::CodecTable = {
+        ::sce_forge_runtime::table::place_is::<Self, u8>(|v| &v.header);
+        ::sce_forge_runtime::table::place_is::<Self, u64>(|v| &v.id);
+        ::sce_forge_runtime::table::place_is::<Self, ::sce_forge_runtime::codec::Maybe<::sce_forge_runtime::codec::Bounded<::sce_forge_runtime::codec::FrameSlice<'a, super::ext_entry::ExtEntryParts<'a>>, { usize::MAX }, 1>>>(|v| &v.extensions);
+        ::sce_forge_runtime::table::place_is::<Self, OamPartsBody<'a>>(|v| &v.body);
+        let _: fn(&Self) = |v| {
+            let Self { header: _, id: _, extensions: _, body: _ } = v;
+        };
+        &::sce_forge_runtime::table::CodecTable::new(
+            ::sce_forge_runtime::table::TableKey {
+                document: 0,
+                codec: "oam",
+                form: ::sce_forge_runtime::table::TableForm::Parts,
+            },
+            ::core::mem::size_of::<Self>(),
+            ::core::mem::align_of::<Self>(),
+            Self::LAYOUT_ROWS,
+        )
+    };
+}
+
+
+
 // ── View (ADR 0049) ──────────────────────────────────────────────────
 /// What a read of `OamView` asks of the hook it shows each chain entry to
 /// (docs/adr/0171): a `ChainHook` of the entry of every chain the read reaches, this
@@ -1068,6 +1242,9 @@ pub trait OamHook<'f>: ::sce_forge_runtime::codec::ChainHook<'f, super::ext_entr
     /// of a type no chain the read reaches holds.
     #[doc(hidden)]
     fn table_admits(&self, entry: &'static ::sce_forge_runtime::table::TableKey) -> Option<bool> {
+        if entry == <super::ext_entry::ExtEntryView<'f> as ::sce_forge_runtime::table::TableType>::TABLE.key() {
+            return Some(<Self as ::sce_forge_runtime::codec::ChainHook<'f, super::ext_entry::ExtEntryView<'f>>>::ADMITS);
+        }
         if let Some(admits) = <Self as super::ext_entry::ExtEntryHook<'f>>::table_admits(self, entry) {
             return Some(admits);
         }
@@ -1093,6 +1270,11 @@ pub trait OamHook<'f>: ::sce_forge_runtime::codec::ChainHook<'f, super::ext_entr
         bytes: &'f [u8],
         entry: ::sce_forge_runtime::table::ShownEntry<'_, 'f>,
     ) -> Option<Result<(), ::sce_forge_runtime::codec::EntryRefused>> {
+        if let Some(shown) = entry.as_view::<super::ext_entry::ExtEntryView<'f>>() {
+            return Some(<Self as ::sce_forge_runtime::codec::ChainHook<'f, super::ext_entry::ExtEntryView<'f>>>::entry(
+                self, site, shown, bytes,
+            ));
+        }
         if let Some(shown) = <Self as super::ext_entry::ExtEntryHook<'f>>::show_table_entry(self, site, bytes, entry) {
             return Some(shown);
         }
@@ -1117,6 +1299,9 @@ pub trait OamHook<'f>: ::sce_forge_runtime::codec::ChainHook<'f, super::ext_entr
         entry: &'static ::sce_forge_runtime::table::TableKey,
         site: ::sce_forge_runtime::codec::ChainSite,
     ) -> Option<&'static ::sce_forge_runtime::codec::AdmissionSet> {
+        if entry == <super::ext_entry::ExtEntryView<'f> as ::sce_forge_runtime::table::TableType>::TABLE.key() {
+            return Some(<Self as ::sce_forge_runtime::codec::ChainHook<'f, super::ext_entry::ExtEntryView<'f>>>::admission(self, site));
+        }
         if let Some(set) = <Self as super::ext_entry::ExtEntryHook<'f>>::table_admission(self, entry, site) {
             return Some(set);
         }
@@ -1142,6 +1327,10 @@ pub trait OamHook<'f>: ::sce_forge_runtime::codec::ChainHook<'f, super::ext_entr
         site: ::sce_forge_runtime::codec::ChainSite,
         refused: ::sce_forge_runtime::codec::RefusedEntry,
     ) -> bool {
+        if entry == <super::ext_entry::ExtEntryView<'f> as ::sce_forge_runtime::table::TableType>::TABLE.key() {
+            <Self as ::sce_forge_runtime::codec::ChainHook<'f, super::ext_entry::ExtEntryView<'f>>>::refused(self, site, refused);
+            return true;
+        }
         <Self as super::ext_entry::ExtEntryHook<'f>>::table_refused(self, entry, site, refused)
             || <Self as super::ext_unit::ExtUnitHook<'f>>::table_refused(self, entry, site, refused)
             || <Self as super::ext_zint::ExtZintHook<'f>>::table_refused(self, entry, site, refused)
@@ -1487,6 +1676,94 @@ impl<'a> OamView<'a> {
     }
 
 }
+
+#[allow(dead_code)]
+impl<'a> OamView<'a> {
+    /// The body of the arm of the tag 0x0.
+    const LAYOUT_ARM_0: ::sce_forge_runtime::table::ArmBody = ::sce_forge_runtime::table::ArmBody::Built(::sce_forge_runtime::table::BuiltArm { discriminant: 0, at: ::core::mem::align_of::<OamViewVariant<'a>>(), table: <super::ext_unit::ExtUnitView as ::sce_forge_runtime::table::TableType>::TABLE, inputs: &[] });
+
+    /// The body of the arm of the tag 0x1.
+    const LAYOUT_ARM_1: ::sce_forge_runtime::table::ArmBody = ::sce_forge_runtime::table::ArmBody::Built(::sce_forge_runtime::table::BuiltArm { discriminant: 1, at: ::core::mem::align_of::<OamViewVariant<'a>>(), table: <super::ext_zint::ExtZintView as ::sce_forge_runtime::table::TableType>::TABLE, inputs: &[] });
+
+    /// The body of the arm of the tag 0x2.
+    const LAYOUT_ARM_2: ::sce_forge_runtime::table::ArmBody = ::sce_forge_runtime::table::ArmBody::Built(::sce_forge_runtime::table::BuiltArm { discriminant: 2, at: ::core::mem::align_of::<OamViewVariant<'a>>(), table: <super::ext_zbuf::ExtZbufView<'a> as ::sce_forge_runtime::table::TableType>::TABLE, inputs: &[] });
+
+    /// The body of the default arm.
+    const LAYOUT_ARM_DEFAULT: ::sce_forge_runtime::table::ArmBody = ::sce_forge_runtime::table::ArmBody::Built(::sce_forge_runtime::table::BuiltArm { discriminant: 3, at: ::core::mem::align_of::<OamViewVariant<'a>>() + ::core::mem::size_of::<OamUnknownTag>().next_multiple_of(::core::mem::align_of::<super::ext_unit::ExtUnitView>()), table: <super::ext_unit::ExtUnitView as ::sce_forge_runtime::table::TableType>::TABLE, inputs: &[] });
+
+    /// The known arms of the variant, by ascending tag.
+    const LAYOUT_ARM_ROWS: &'static [::sce_forge_runtime::table::ArmRow] = &[::sce_forge_runtime::table::ArmRow { tag: 0, body: Self::LAYOUT_ARM_0 }, ::sce_forge_runtime::table::ArmRow { tag: 1, body: Self::LAYOUT_ARM_1 }, ::sce_forge_runtime::table::ArmRow { tag: 2, body: Self::LAYOUT_ARM_2 }];
+
+    /// The arms of the variant as rows (docs/adr/0180, D4): the enum's
+    /// layout, its known arms, what a tag none of them names is read as and
+    /// the arm a value made by default holds.
+    const LAYOUT_ARMS: &'static ::sce_forge_runtime::table::VariantRows = &::sce_forge_runtime::table::VariantRows::new(
+        ::core::mem::size_of::<OamViewVariant<'a>>(),
+        ::core::mem::align_of::<OamViewVariant<'a>>(),
+        Self::LAYOUT_ARM_ROWS,
+        ::sce_forge_runtime::table::Otherwise::Kept { tag_at: ::core::mem::align_of::<OamViewVariant<'a>>(), tag_bytes: ::core::mem::size_of::<OamUnknownTag>() as u8, body: Self::LAYOUT_ARM_DEFAULT },
+        Some(0),
+    );
+
+    /// How the table scans the chain `extensions` (docs/adr/0180, D4):
+    /// where it ends, its depth, the bits of its entry's carrier that end it and
+    /// the site its entries are shown to a hook at.
+    const LAYOUT_EXTENSIONS_SCAN: &'static ::sce_forge_runtime::codec::ChainScanTable = &::sce_forge_runtime::codec::ChainScanTable::new(
+        OAM_EXTENSIONS_SITE,
+        ::sce_forge_runtime::codec::ChainTable::new(
+            ::sce_forge_runtime::codec::ChainEnd::Flag,
+            None,
+            ::sce_forge_runtime::codec::Span::range(7, 1),
+            &[],
+            0,
+        ),
+        0,
+    );
+
+    /// The rows of the value's table, one per field in wire order
+    /// (docs/adr/0180, D3).
+    const LAYOUT_ROWS: &'static [::sce_forge_runtime::table::CodecRow] = &[
+        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, header), ::sce_forge_runtime::table::Form::Fixed { bytes: 1, order: ::sce_forge_runtime::table::Order::Big, signed: false, into: Some(<u8 as ::sce_forge_runtime::table::StatedScalar>::SCALAR) }).keeping(0).deriving(&[::sce_forge_runtime::table::Derivation { shift: 7, width: 1, from: ::sce_forge_runtime::table::DerivedFrom::Present(2) }, ::sce_forge_runtime::table::Derivation { shift: 5, width: 2, from: ::sce_forge_runtime::table::DerivedFrom::Tag(3) }]),
+        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, id), ::sce_forge_runtime::table::Form::ZInt { bits: 64, into: Some(<u64 as ::sce_forge_runtime::table::StatedScalar>::SCALAR) }),
+        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, extensions), ::sce_forge_runtime::table::Form::Chain { scan: Self::LAYOUT_EXTENSIONS_SCAN, admit: None, entry: <super::ext_entry::ExtEntryView<'a> as ::sce_forge_runtime::table::TableType>::TABLE, held: <Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1> as ::sce_forge_runtime::table::StatedContainer>::HELD }).gated(::sce_forge_runtime::table::Gate::Set(::sce_forge_runtime::table::Bits { from: ::sce_forge_runtime::table::Source::Row(0), shift: 7, mask: 0x1 }), ::sce_forge_runtime::codec::Maybe::<Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1>>::VALUE_OFFSET),
+        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, body), ::sce_forge_runtime::table::Form::Variant { tag: ::sce_forge_runtime::table::Bits { from: ::sce_forge_runtime::table::Source::Row(0), shift: 5, mask: 0x3 }, arms: Self::LAYOUT_ARMS }),
+    ];
+}
+
+impl<'a> ::sce_forge_runtime::__private::Sealed for OamView<'a> {}
+
+// SAFETY: each row's offset is its field's own (`offset_of!`), the place of
+// each field has the type its row's form writes, which the calls below name,
+// and every field is a row, which the destructure below names; the size and
+// the alignment are the type's own, which `CodecTable::new` and `LAID_OUT`
+// hold the table to.
+unsafe impl<'a> ::sce_forge_runtime::table::TableType for OamView<'a> {
+    const TABLE: &'static ::sce_forge_runtime::table::CodecTable = {
+        ::sce_forge_runtime::table::place_is::<Self, u8>(|v| &v.header);
+        ::sce_forge_runtime::table::place_is::<Self, u64>(|v| &v.id);
+        ::sce_forge_runtime::table::place_is::<Self, ::sce_forge_runtime::codec::Maybe<Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1>>>(|v| &v.extensions);
+        ::sce_forge_runtime::table::place_is::<Self, OamViewVariant<'a>>(|v| &v.body);
+        let _: fn(&Self) = |v| {
+            let Self { header: _, id: _, extensions: _, body: _ } = v;
+        };
+        &::sce_forge_runtime::table::CodecTable::new(
+            ::sce_forge_runtime::table::TableKey {
+                document: 0,
+                codec: "oam",
+                form: ::sce_forge_runtime::table::TableForm::View,
+            },
+            ::core::mem::size_of::<Self>(),
+            ::core::mem::align_of::<Self>(),
+            Self::LAYOUT_ROWS,
+        )
+    };
+}
+
+// SAFETY: every place the table writes as lent is a byte string, a text or a
+// list of the view, here and in each view it holds, which borrows the frame of
+// `'a`, the view's own lifetime.
+unsafe impl<'a> ::sce_forge_runtime::table::TableLayout<'a> for OamView<'a> {}
+
 
 // ── Owned projection (storage-parameterised native form) ─────────────
 // `Oam<'a>` above is a zero-copy view borrowing the decode

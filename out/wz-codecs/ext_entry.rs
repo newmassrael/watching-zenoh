@@ -218,6 +218,75 @@ impl<S: ExtEntryStorage> Default for ExtEntryVariantIn<S> {
 }
 
 #[allow(dead_code)]
+impl<S: ExtEntryStated> ExtEntryIn<S> {
+    /// The body of the arm of the tag 0x0.
+    const LAYOUT_ARM_0: ::sce_forge_runtime::table::ArmBody = ::sce_forge_runtime::table::ArmBody::Built(::sce_forge_runtime::table::BuiltArm { discriminant: 0, at: ::core::mem::align_of::<ExtEntryVariantIn<S>>(), table: <super::ext_unit::ExtUnit as ::sce_forge_runtime::table::TableType>::TABLE, inputs: &[] });
+
+    /// The body of the arm of the tag 0x1.
+    const LAYOUT_ARM_1: ::sce_forge_runtime::table::ArmBody = ::sce_forge_runtime::table::ArmBody::Built(::sce_forge_runtime::table::BuiltArm { discriminant: 1, at: ::core::mem::align_of::<ExtEntryVariantIn<S>>(), table: <super::ext_zint::ExtZint as ::sce_forge_runtime::table::TableType>::TABLE, inputs: &[] });
+
+    /// The body of the arm of the tag 0x2.
+    const LAYOUT_ARM_2: ::sce_forge_runtime::table::ArmBody = ::sce_forge_runtime::table::ArmBody::Built(::sce_forge_runtime::table::BuiltArm { discriminant: 2, at: ::core::mem::align_of::<ExtEntryVariantIn<S>>(), table: <super::ext_zbuf::ExtZbufOwned<S> as ::sce_forge_runtime::table::TableType>::TABLE, inputs: &[] });
+
+    /// The body of the default arm.
+    const LAYOUT_ARM_DEFAULT: ::sce_forge_runtime::table::ArmBody = ::sce_forge_runtime::table::ArmBody::Built(::sce_forge_runtime::table::BuiltArm { discriminant: 3, at: ::core::mem::align_of::<ExtEntryVariantIn<S>>() + ::core::mem::size_of::<ExtEntryUnknownTag>().next_multiple_of(::core::mem::align_of::<super::ext_unit::ExtUnit>()), table: <super::ext_unit::ExtUnit as ::sce_forge_runtime::table::TableType>::TABLE, inputs: &[] });
+
+    /// The known arms of the variant, by ascending tag.
+    const LAYOUT_ARM_ROWS: &'static [::sce_forge_runtime::table::ArmRow] = &[::sce_forge_runtime::table::ArmRow { tag: 0, body: Self::LAYOUT_ARM_0 }, ::sce_forge_runtime::table::ArmRow { tag: 1, body: Self::LAYOUT_ARM_1 }, ::sce_forge_runtime::table::ArmRow { tag: 2, body: Self::LAYOUT_ARM_2 }];
+
+    /// The arms of the variant as rows (docs/adr/0180, D4): the enum's
+    /// layout, its known arms, what a tag none of them names is read as and
+    /// the arm a value made by default holds.
+    const LAYOUT_ARMS: &'static ::sce_forge_runtime::table::VariantRows = &::sce_forge_runtime::table::VariantRows::new(
+        ::core::mem::size_of::<ExtEntryVariantIn<S>>(),
+        ::core::mem::align_of::<ExtEntryVariantIn<S>>(),
+        Self::LAYOUT_ARM_ROWS,
+        ::sce_forge_runtime::table::Otherwise::Kept { tag_at: ::core::mem::align_of::<ExtEntryVariantIn<S>>(), tag_bytes: ::core::mem::size_of::<ExtEntryUnknownTag>() as u8, body: Self::LAYOUT_ARM_DEFAULT },
+        Some(0),
+    );
+
+    /// The rows of the value's table, one per field in wire order
+    /// (docs/adr/0180, D3).
+    const LAYOUT_ROWS: &'static [::sce_forge_runtime::table::CodecRow] = &[
+        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, header), ::sce_forge_runtime::table::Form::Fixed { bytes: 1, order: ::sce_forge_runtime::table::Order::Big, signed: false, into: Some(<u8 as ::sce_forge_runtime::table::StatedScalar>::SCALAR) }).keeping(0).deriving(&[::sce_forge_runtime::table::Derivation { shift: 5, width: 2, from: ::sce_forge_runtime::table::DerivedFrom::Tag(1) }]),
+        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, body), ::sce_forge_runtime::table::Form::Variant { tag: ::sce_forge_runtime::table::Bits { from: ::sce_forge_runtime::table::Source::Row(0), shift: 5, mask: 0x3 }, arms: Self::LAYOUT_ARMS }),
+    ];
+}
+
+impl<S: ExtEntryStated> ::sce_forge_runtime::__private::Sealed for ExtEntryIn<S> {}
+
+// SAFETY: each row's offset is its field's own (`offset_of!`), the place of
+// each field has the type its row's form writes, which the calls below name,
+// and every field is a row, which the destructure below names; the size and
+// the alignment are the type's own, which `CodecTable::new` and `LAID_OUT`
+// hold the table to.
+unsafe impl<S: ExtEntryStated> ::sce_forge_runtime::table::TableType for ExtEntryIn<S> {
+    const TABLE: &'static ::sce_forge_runtime::table::CodecTable = {
+        ::sce_forge_runtime::table::place_is::<Self, u8>(|v| &v.header);
+        ::sce_forge_runtime::table::place_is::<Self, ExtEntryVariantIn<S>>(|v| &v.body);
+        let _: fn(&Self) = |v| {
+            let Self { header: _, body: _ } = v;
+        };
+        &::sce_forge_runtime::table::CodecTable::new(
+            ::sce_forge_runtime::table::TableKey {
+                document: 0,
+                codec: "ext_entry",
+                form: ::sce_forge_runtime::table::TableForm::Owned { profile: <S as ::sce_forge_runtime::table::StatedProfile>::NAME },
+            },
+            ::core::mem::size_of::<Self>(),
+            ::core::mem::align_of::<Self>(),
+            Self::LAYOUT_ROWS,
+        )
+    };
+}
+
+// SAFETY: every place the table writes as lent is a byte string or a text of
+// the profile `S`, here and in each codec the value holds, and `S` takes a
+// frame of `'f` (`LendsFor<'f>`).
+unsafe impl<'f, S: ExtEntryStated + ::sce_forge_runtime::table::LendsFor<'f>> ::sce_forge_runtime::table::TableLayout<'f> for ExtEntryIn<S> {}
+
+
+#[allow(dead_code)]
 impl<S: ExtEntryStorage> ExtEntryIn<S> {
     /// Construct an instance with every field at its own type's
     /// [`Default`]. Generated procedure_l2 code stores codec instances
@@ -576,11 +645,6 @@ pub trait ExtEntryForm: ExtEntryEnvelopeForm {
     fn write_form<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error> {
         self.write_form_in(w, &ExtEntryOverrides::default())
     }
-
-    /// The value read into the parts ([`ExtEntryParts`]), handed to `then`: the
-    /// one form the printed body of a codec that lowers its values writes
-    /// (docs/adr/0058).
-    fn lowered<R>(&self, then: impl FnOnce(&ExtEntryParts<'_>) -> R) -> R;
 }
 
 impl<T: ExtEntryEnvelopeForm + ?Sized> ExtEntryEnvelopeForm for &T {
@@ -596,9 +660,6 @@ impl<T: ExtEntryForm + ?Sized> ExtEntryForm for &T {
     #[inline]
     fn write_form_in<K: SceSink>(&self, w: &mut K, over: &ExtEntryOverrides) -> Result<(), K::Error> {
         (**self).write_form_in(w, over)
-    }
-    fn lowered<R>(&self, then: impl FnOnce(&ExtEntryParts<'_>) -> R) -> R {
-        (**self).lowered(then)
     }
 }
 
@@ -684,9 +745,6 @@ impl<'a> ExtEntryForm for ExtEntryParts<'a> {
     fn write_form_in<K: SceSink>(&self, w: &mut K, over: &ExtEntryOverrides) -> Result<(), K::Error> {
         ExtEntryWire::write_printed_in(self, w, over)
     }
-    fn lowered<R>(&self, then: impl FnOnce(&ExtEntryParts<'_>) -> R) -> R {
-        then(self)
-    }
 }
 
 impl ExtEntryEnvelopeForm for ExtEntryEnvelopeParts {
@@ -748,14 +806,6 @@ impl<S: ExtEntryWrite> ExtEntryForm for ExtEntryOwned<S> {
     fn write_form_in<K: SceSink>(&self, w: &mut K, over: &ExtEntryOverrides) -> Result<(), K::Error> {
         ExtEntryWire::write_printed_in(self, w, over)
     }
-    fn lowered<R>(&self, then: impl FnOnce(&ExtEntryParts<'_>) -> R) -> R {
-        match &self.body {
-            ExtEntryOwnedVariant::CodecZenohExtUnit(_b) => super::ext_unit::ExtUnitForm::lowered(_b, |_p| then(&ExtEntryParts { header: self.header, body: ExtEntryPartsBody::CodecZenohExtUnit(_p.clone()) })),
-            ExtEntryOwnedVariant::CodecZenohExtZint(_b) => super::ext_zint::ExtZintForm::lowered(_b, |_p| then(&ExtEntryParts { header: self.header, body: ExtEntryPartsBody::CodecZenohExtZint(_p.clone()) })),
-            ExtEntryOwnedVariant::CodecZenohExtZbuf(_b) => super::ext_zbuf::ExtZbufForm::lowered(_b, |_p| then(&ExtEntryParts { header: self.header, body: ExtEntryPartsBody::CodecZenohExtZbuf(_p.clone()) })),
-            ExtEntryOwnedVariant::Default { tag, body: _b } => super::ext_unit::ExtUnitForm::lowered(_b, |_p| then(&ExtEntryParts { header: self.header, body: ExtEntryPartsBody::Default { tag: *tag, body: _p.clone() } })),
-        }
-    }
 }
 
 impl<'a> ::sce_forge_runtime::__private::Form for ExtEntryView<'a> {}
@@ -778,14 +828,6 @@ impl<'a> ExtEntryForm for ExtEntryView<'a> {
     #[inline]
     fn write_form_in<K: SceSink>(&self, w: &mut K, over: &ExtEntryOverrides) -> Result<(), K::Error> {
         ExtEntryWire::write_printed_in(self, w, over)
-    }
-    fn lowered<R>(&self, then: impl FnOnce(&ExtEntryParts<'_>) -> R) -> R {
-        match &self.body {
-            ExtEntryViewVariant::CodecZenohExtUnit(_b) => super::ext_unit::ExtUnitForm::lowered(_b, |_p| then(&ExtEntryParts { header: self.header, body: ExtEntryPartsBody::CodecZenohExtUnit(_p.clone()) })),
-            ExtEntryViewVariant::CodecZenohExtZint(_b) => super::ext_zint::ExtZintForm::lowered(_b, |_p| then(&ExtEntryParts { header: self.header, body: ExtEntryPartsBody::CodecZenohExtZint(_p.clone()) })),
-            ExtEntryViewVariant::CodecZenohExtZbuf(_b) => super::ext_zbuf::ExtZbufForm::lowered(_b, |_p| then(&ExtEntryParts { header: self.header, body: ExtEntryPartsBody::CodecZenohExtZbuf(_p.clone()) })),
-            ExtEntryViewVariant::Default { tag, body: _b } => super::ext_unit::ExtUnitForm::lowered(_b, |_p| then(&ExtEntryParts { header: self.header, body: ExtEntryPartsBody::Default { tag: *tag, body: _p.clone() } })),
-        }
     }
 }
 
@@ -820,20 +862,9 @@ impl ExtEntryWire {
     }
 
     /// [`Self::write_printed`] with the flags a parent sets in place of the
-    /// ones `src` holds. `src` is read once into its parts, whatever form
-    /// it is in, and the wire is written from that one form
-    /// (`write_parts_in`).
+    /// ones `src` holds.
     #[doc(hidden)]
     pub fn write_printed_in<S: ExtEntryForm + ?Sized, K: SceSink>(src: &S, w: &mut K, over: &ExtEntryOverrides) -> Result<(), K::Error> {
-        src.lowered(|_p| Self::write_parts_in(_p, w, over))
-    }
-
-    /// The wire of `src`, the one form every form of this codec is read
-    /// into: one writer for each sink, however many forms are written. It is
-    /// out of line unless every write is asked inlined (`--inline-encode`):
-    /// inlined into `write_printed_in`, it is copied into each form.
-    #[inline(never)]
-    fn write_parts_in<K: SceSink>(src: &ExtEntryParts<'_>, w: &mut K, over: &ExtEntryOverrides) -> Result<(), K::Error> {
         let _d_header_enc: u8 = src.body().tag();
         let mut _c_header: u8 = (src.header() & !0x60) | (_d_header_enc << 5);
         if let Some(_o) = over.header_m {
@@ -862,13 +893,8 @@ impl ExtEntryWire {
 
     /// [`Self::size_of`] with the flags a parent sets in place of the
     /// ones `src` holds, the size of `write_printed_in`.
-    pub fn size_of_in<S: ExtEntryForm + ?Sized>(src: &S, over: &ExtEntryOverrides) -> usize {
-        src.lowered(|_p| Self::size_parts(_p, over))
-    }
-
-    /// The bytes the parts writer writes for the parts `src`.
     #[allow(unused_variables, unused_assignments)]
-    fn size_parts(src: &ExtEntryParts<'_>, over: &ExtEntryOverrides) -> usize {
+    pub fn size_of_in<S: ExtEntryForm + ?Sized>(src: &S, over: &ExtEntryOverrides) -> usize {
         let mut _n: usize = 0;
         let _d_header_enc: u8 = src.body().tag();
         let mut _c_header: u8 = (src.header() & !0x60) | (_d_header_enc << 5);
@@ -907,7 +933,17 @@ impl ExtEntryWire {
     /// ones `src` holds.
     #[doc(hidden)]
     pub fn write_codec_zenoh_ext_unit_in<K: SceSink>(src: &ExtEntryEnvelopeParts, body: &super::ext_unit::ExtUnitParts, w: &mut K, over: &ExtEntryOverrides) -> Result<(), K::Error> {
-        Self::write_parts_in(&ExtEntryParts { header: src.header, body: ExtEntryPartsBody::CodecZenohExtUnit(body.clone()) }, w, over)
+        let _d_header_enc: u8 = 0;
+        let mut _c_header: u8 = (src.header() & !0x60) | (_d_header_enc << 5);
+        if let Some(_o) = over.header_m {
+            _c_header = (_c_header & !0x10) | (u8::from(_o) << 4);
+        }
+        if let Some(_o) = over.header_z {
+            _c_header = (_c_header & !0x80) | (u8::from(_o) << 7);
+        }
+        w.write_u8(_c_header)?;
+        super::ext_unit::ExtUnitForm::write_form(body, w)?;
+        Ok(())
     }
 
     /// The bytes [`Self::write_codec_zenoh_ext_unit`] writes for `src` and `body`,
@@ -916,7 +952,19 @@ impl ExtEntryWire {
     #[allow(unused_variables, unused_assignments)]
     #[doc(hidden)]
     pub fn count_codec_zenoh_ext_unit(src: &ExtEntryEnvelopeParts, body: &super::ext_unit::ExtUnitParts) -> usize {
-        Self::size_parts(&ExtEntryParts { header: src.header, body: ExtEntryPartsBody::CodecZenohExtUnit(body.clone()) }, &ExtEntryOverrides::default())
+        let over = &ExtEntryOverrides::default();
+        let mut _n: usize = 0;
+        let _d_header_enc: u8 = 0;
+        let mut _c_header: u8 = (src.header() & !0x60) | (_d_header_enc << 5);
+        if let Some(_o) = over.header_m {
+            _c_header = (_c_header & !0x10) | (u8::from(_o) << 4);
+        }
+        if let Some(_o) = over.header_z {
+            _c_header = (_c_header & !0x80) | (u8::from(_o) << 7);
+        }
+        _n += 1;
+        _n += super::ext_unit::ExtUnitWire::size_of(body);
+        _n
     }
 
     /// Encode the fields `src` holds beside the arm and `body`, the body of
@@ -938,7 +986,17 @@ impl ExtEntryWire {
     /// ones `src` holds.
     #[doc(hidden)]
     pub fn write_codec_zenoh_ext_zint_in<K: SceSink>(src: &ExtEntryEnvelopeParts, body: &super::ext_zint::ExtZintParts, w: &mut K, over: &ExtEntryOverrides) -> Result<(), K::Error> {
-        Self::write_parts_in(&ExtEntryParts { header: src.header, body: ExtEntryPartsBody::CodecZenohExtZint(body.clone()) }, w, over)
+        let _d_header_enc: u8 = 1;
+        let mut _c_header: u8 = (src.header() & !0x60) | (_d_header_enc << 5);
+        if let Some(_o) = over.header_m {
+            _c_header = (_c_header & !0x10) | (u8::from(_o) << 4);
+        }
+        if let Some(_o) = over.header_z {
+            _c_header = (_c_header & !0x80) | (u8::from(_o) << 7);
+        }
+        w.write_u8(_c_header)?;
+        super::ext_zint::ExtZintForm::write_form(body, w)?;
+        Ok(())
     }
 
     /// The bytes [`Self::write_codec_zenoh_ext_zint`] writes for `src` and `body`,
@@ -947,7 +1005,19 @@ impl ExtEntryWire {
     #[allow(unused_variables, unused_assignments)]
     #[doc(hidden)]
     pub fn count_codec_zenoh_ext_zint(src: &ExtEntryEnvelopeParts, body: &super::ext_zint::ExtZintParts) -> usize {
-        Self::size_parts(&ExtEntryParts { header: src.header, body: ExtEntryPartsBody::CodecZenohExtZint(body.clone()) }, &ExtEntryOverrides::default())
+        let over = &ExtEntryOverrides::default();
+        let mut _n: usize = 0;
+        let _d_header_enc: u8 = 1;
+        let mut _c_header: u8 = (src.header() & !0x60) | (_d_header_enc << 5);
+        if let Some(_o) = over.header_m {
+            _c_header = (_c_header & !0x10) | (u8::from(_o) << 4);
+        }
+        if let Some(_o) = over.header_z {
+            _c_header = (_c_header & !0x80) | (u8::from(_o) << 7);
+        }
+        _n += 1;
+        _n += super::ext_zint::ExtZintWire::size_of(body);
+        _n
     }
 
     /// Encode the fields `src` holds beside the arm and `body`, the body of
@@ -969,7 +1039,17 @@ impl ExtEntryWire {
     /// ones `src` holds.
     #[doc(hidden)]
     pub fn write_codec_zenoh_ext_zbuf_in<K: SceSink>(src: &ExtEntryEnvelopeParts, body: &super::ext_zbuf::ExtZbufParts<'_>, w: &mut K, over: &ExtEntryOverrides) -> Result<(), K::Error> {
-        Self::write_parts_in(&ExtEntryParts { header: src.header, body: ExtEntryPartsBody::CodecZenohExtZbuf(body.clone()) }, w, over)
+        let _d_header_enc: u8 = 2;
+        let mut _c_header: u8 = (src.header() & !0x60) | (_d_header_enc << 5);
+        if let Some(_o) = over.header_m {
+            _c_header = (_c_header & !0x10) | (u8::from(_o) << 4);
+        }
+        if let Some(_o) = over.header_z {
+            _c_header = (_c_header & !0x80) | (u8::from(_o) << 7);
+        }
+        w.write_u8(_c_header)?;
+        super::ext_zbuf::ExtZbufForm::write_form(body, w)?;
+        Ok(())
     }
 
     /// The bytes [`Self::write_codec_zenoh_ext_zbuf`] writes for `src` and `body`,
@@ -978,7 +1058,19 @@ impl ExtEntryWire {
     #[allow(unused_variables, unused_assignments)]
     #[doc(hidden)]
     pub fn count_codec_zenoh_ext_zbuf(src: &ExtEntryEnvelopeParts, body: &super::ext_zbuf::ExtZbufParts<'_>) -> usize {
-        Self::size_parts(&ExtEntryParts { header: src.header, body: ExtEntryPartsBody::CodecZenohExtZbuf(body.clone()) }, &ExtEntryOverrides::default())
+        let over = &ExtEntryOverrides::default();
+        let mut _n: usize = 0;
+        let _d_header_enc: u8 = 2;
+        let mut _c_header: u8 = (src.header() & !0x60) | (_d_header_enc << 5);
+        if let Some(_o) = over.header_m {
+            _c_header = (_c_header & !0x10) | (u8::from(_o) << 4);
+        }
+        if let Some(_o) = over.header_z {
+            _c_header = (_c_header & !0x80) | (u8::from(_o) << 7);
+        }
+        _n += 1;
+        _n += super::ext_zbuf::ExtZbufWire::size_of(body);
+        _n
     }
 
     /// Encode the fields `src` holds beside the arm and `body`, the body of
@@ -1000,7 +1092,17 @@ impl ExtEntryWire {
     /// ones `src` holds.
     #[doc(hidden)]
     pub fn write_default_in<K: SceSink>(src: &ExtEntryEnvelopeParts, tag: ExtEntryUnknownTag, body: &super::ext_unit::ExtUnitParts, w: &mut K, over: &ExtEntryOverrides) -> Result<(), K::Error> {
-        Self::write_parts_in(&ExtEntryParts { header: src.header, body: ExtEntryPartsBody::Default { tag, body: body.clone() } }, w, over)
+        let _d_header_enc: u8 = tag.get();
+        let mut _c_header: u8 = (src.header() & !0x60) | (_d_header_enc << 5);
+        if let Some(_o) = over.header_m {
+            _c_header = (_c_header & !0x10) | (u8::from(_o) << 4);
+        }
+        if let Some(_o) = over.header_z {
+            _c_header = (_c_header & !0x80) | (u8::from(_o) << 7);
+        }
+        w.write_u8(_c_header)?;
+        super::ext_unit::ExtUnitForm::write_form(body, w)?;
+        Ok(())
     }
 
     /// The bytes [`Self::write_default`] writes for `src` and `body`,
@@ -1009,7 +1111,19 @@ impl ExtEntryWire {
     #[allow(unused_variables, unused_assignments)]
     #[doc(hidden)]
     pub fn count_default(src: &ExtEntryEnvelopeParts, tag: ExtEntryUnknownTag, body: &super::ext_unit::ExtUnitParts) -> usize {
-        Self::size_parts(&ExtEntryParts { header: src.header, body: ExtEntryPartsBody::Default { tag, body: body.clone() } }, &ExtEntryOverrides::default())
+        let over = &ExtEntryOverrides::default();
+        let mut _n: usize = 0;
+        let _d_header_enc: u8 = tag.get();
+        let mut _c_header: u8 = (src.header() & !0x60) | (_d_header_enc << 5);
+        if let Some(_o) = over.header_m {
+            _c_header = (_c_header & !0x10) | (u8::from(_o) << 4);
+        }
+        if let Some(_o) = over.header_z {
+            _c_header = (_c_header & !0x80) | (u8::from(_o) << 7);
+        }
+        _n += 1;
+        _n += super::ext_unit::ExtUnitWire::size_of(body);
+        _n
     }
 }
 
@@ -1046,6 +1160,71 @@ impl ExtEntryWire {
         Ok(sink.position())
     }
 }
+
+
+#[allow(dead_code)]
+impl<'a> ExtEntryParts<'a> {
+    /// The body of the arm of the tag 0x0.
+    const LAYOUT_ARM_0: ::sce_forge_runtime::table::ArmBody = ::sce_forge_runtime::table::ArmBody::Built(::sce_forge_runtime::table::BuiltArm { discriminant: 0, at: ::core::mem::align_of::<ExtEntryPartsBody<'a>>(), table: <super::ext_unit::ExtUnitParts as ::sce_forge_runtime::table::TableType>::TABLE, inputs: &[] });
+
+    /// The body of the arm of the tag 0x1.
+    const LAYOUT_ARM_1: ::sce_forge_runtime::table::ArmBody = ::sce_forge_runtime::table::ArmBody::Built(::sce_forge_runtime::table::BuiltArm { discriminant: 1, at: ::core::mem::align_of::<ExtEntryPartsBody<'a>>(), table: <super::ext_zint::ExtZintParts as ::sce_forge_runtime::table::TableType>::TABLE, inputs: &[] });
+
+    /// The body of the arm of the tag 0x2.
+    const LAYOUT_ARM_2: ::sce_forge_runtime::table::ArmBody = ::sce_forge_runtime::table::ArmBody::Built(::sce_forge_runtime::table::BuiltArm { discriminant: 2, at: ::core::mem::align_of::<ExtEntryPartsBody<'a>>(), table: <super::ext_zbuf::ExtZbufParts<'a> as ::sce_forge_runtime::table::TableType>::TABLE, inputs: &[] });
+
+    /// The body of the default arm.
+    const LAYOUT_ARM_DEFAULT: ::sce_forge_runtime::table::ArmBody = ::sce_forge_runtime::table::ArmBody::Built(::sce_forge_runtime::table::BuiltArm { discriminant: 3, at: ::core::mem::align_of::<ExtEntryPartsBody<'a>>() + ::core::mem::size_of::<ExtEntryUnknownTag>().next_multiple_of(::core::mem::align_of::<super::ext_unit::ExtUnitParts>()), table: <super::ext_unit::ExtUnitParts as ::sce_forge_runtime::table::TableType>::TABLE, inputs: &[] });
+
+    /// The known arms of the variant, by ascending tag.
+    const LAYOUT_ARM_ROWS: &'static [::sce_forge_runtime::table::ArmRow] = &[::sce_forge_runtime::table::ArmRow { tag: 0, body: Self::LAYOUT_ARM_0 }, ::sce_forge_runtime::table::ArmRow { tag: 1, body: Self::LAYOUT_ARM_1 }, ::sce_forge_runtime::table::ArmRow { tag: 2, body: Self::LAYOUT_ARM_2 }];
+
+    /// The arms of the variant as rows (docs/adr/0180, D4): the enum's
+    /// layout, its known arms, what a tag none of them names is read as and
+    /// the arm a value made by default holds.
+    const LAYOUT_ARMS: &'static ::sce_forge_runtime::table::VariantRows = &::sce_forge_runtime::table::VariantRows::new(
+        ::core::mem::size_of::<ExtEntryPartsBody<'a>>(),
+        ::core::mem::align_of::<ExtEntryPartsBody<'a>>(),
+        Self::LAYOUT_ARM_ROWS,
+        ::sce_forge_runtime::table::Otherwise::Kept { tag_at: ::core::mem::align_of::<ExtEntryPartsBody<'a>>(), tag_bytes: ::core::mem::size_of::<ExtEntryUnknownTag>() as u8, body: Self::LAYOUT_ARM_DEFAULT },
+        Some(0),
+    );
+
+    /// The rows of the value's table, one per field in wire order
+    /// (docs/adr/0180, D3).
+    const LAYOUT_ROWS: &'static [::sce_forge_runtime::table::CodecRow] = &[
+        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, header), ::sce_forge_runtime::table::Form::Fixed { bytes: 1, order: ::sce_forge_runtime::table::Order::Big, signed: false, into: Some(<u8 as ::sce_forge_runtime::table::StatedScalar>::SCALAR) }).keeping(0).deriving(&[::sce_forge_runtime::table::Derivation { shift: 5, width: 2, from: ::sce_forge_runtime::table::DerivedFrom::Tag(1) }]),
+        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, body), ::sce_forge_runtime::table::Form::Variant { tag: ::sce_forge_runtime::table::Bits { from: ::sce_forge_runtime::table::Source::Row(0), shift: 5, mask: 0x3 }, arms: Self::LAYOUT_ARMS }),
+    ];
+}
+
+impl<'a> ::sce_forge_runtime::__private::Sealed for ExtEntryParts<'a> {}
+
+// SAFETY: each row's offset is its field's own (`offset_of!`), the place of
+// each field has the type its row's form writes, which the calls below name,
+// and every field is a row, which the destructure below names; the size and
+// the alignment are the type's own, which `CodecTable::new` and `LAID_OUT`
+// hold the table to.
+unsafe impl<'a> ::sce_forge_runtime::table::TableType for ExtEntryParts<'a> {
+    const TABLE: &'static ::sce_forge_runtime::table::CodecTable = {
+        ::sce_forge_runtime::table::place_is::<Self, u8>(|v| &v.header);
+        ::sce_forge_runtime::table::place_is::<Self, ExtEntryPartsBody<'a>>(|v| &v.body);
+        let _: fn(&Self) = |v| {
+            let Self { header: _, body: _ } = v;
+        };
+        &::sce_forge_runtime::table::CodecTable::new(
+            ::sce_forge_runtime::table::TableKey {
+                document: 0,
+                codec: "ext_entry",
+                form: ::sce_forge_runtime::table::TableForm::Parts,
+            },
+            ::core::mem::size_of::<Self>(),
+            ::core::mem::align_of::<Self>(),
+            Self::LAYOUT_ROWS,
+        )
+    };
+}
+
 
 
 // ── View (ADR 0049) ──────────────────────────────────────────────────
@@ -1471,6 +1650,75 @@ impl<'a> ExtEntryView<'a> {
     }
 
 }
+
+#[allow(dead_code)]
+impl<'a> ExtEntryView<'a> {
+    /// The body of the arm of the tag 0x0.
+    const LAYOUT_ARM_0: ::sce_forge_runtime::table::ArmBody = ::sce_forge_runtime::table::ArmBody::Built(::sce_forge_runtime::table::BuiltArm { discriminant: 0, at: ::core::mem::align_of::<ExtEntryViewVariant<'a>>(), table: <super::ext_unit::ExtUnitView as ::sce_forge_runtime::table::TableType>::TABLE, inputs: &[] });
+
+    /// The body of the arm of the tag 0x1.
+    const LAYOUT_ARM_1: ::sce_forge_runtime::table::ArmBody = ::sce_forge_runtime::table::ArmBody::Built(::sce_forge_runtime::table::BuiltArm { discriminant: 1, at: ::core::mem::align_of::<ExtEntryViewVariant<'a>>(), table: <super::ext_zint::ExtZintView as ::sce_forge_runtime::table::TableType>::TABLE, inputs: &[] });
+
+    /// The body of the arm of the tag 0x2.
+    const LAYOUT_ARM_2: ::sce_forge_runtime::table::ArmBody = ::sce_forge_runtime::table::ArmBody::Built(::sce_forge_runtime::table::BuiltArm { discriminant: 2, at: ::core::mem::align_of::<ExtEntryViewVariant<'a>>(), table: <super::ext_zbuf::ExtZbufView<'a> as ::sce_forge_runtime::table::TableType>::TABLE, inputs: &[] });
+
+    /// The body of the default arm.
+    const LAYOUT_ARM_DEFAULT: ::sce_forge_runtime::table::ArmBody = ::sce_forge_runtime::table::ArmBody::Built(::sce_forge_runtime::table::BuiltArm { discriminant: 3, at: ::core::mem::align_of::<ExtEntryViewVariant<'a>>() + ::core::mem::size_of::<ExtEntryUnknownTag>().next_multiple_of(::core::mem::align_of::<super::ext_unit::ExtUnitView>()), table: <super::ext_unit::ExtUnitView as ::sce_forge_runtime::table::TableType>::TABLE, inputs: &[] });
+
+    /// The known arms of the variant, by ascending tag.
+    const LAYOUT_ARM_ROWS: &'static [::sce_forge_runtime::table::ArmRow] = &[::sce_forge_runtime::table::ArmRow { tag: 0, body: Self::LAYOUT_ARM_0 }, ::sce_forge_runtime::table::ArmRow { tag: 1, body: Self::LAYOUT_ARM_1 }, ::sce_forge_runtime::table::ArmRow { tag: 2, body: Self::LAYOUT_ARM_2 }];
+
+    /// The arms of the variant as rows (docs/adr/0180, D4): the enum's
+    /// layout, its known arms, what a tag none of them names is read as and
+    /// the arm a value made by default holds.
+    const LAYOUT_ARMS: &'static ::sce_forge_runtime::table::VariantRows = &::sce_forge_runtime::table::VariantRows::new(
+        ::core::mem::size_of::<ExtEntryViewVariant<'a>>(),
+        ::core::mem::align_of::<ExtEntryViewVariant<'a>>(),
+        Self::LAYOUT_ARM_ROWS,
+        ::sce_forge_runtime::table::Otherwise::Kept { tag_at: ::core::mem::align_of::<ExtEntryViewVariant<'a>>(), tag_bytes: ::core::mem::size_of::<ExtEntryUnknownTag>() as u8, body: Self::LAYOUT_ARM_DEFAULT },
+        Some(0),
+    );
+
+    /// The rows of the value's table, one per field in wire order
+    /// (docs/adr/0180, D3).
+    const LAYOUT_ROWS: &'static [::sce_forge_runtime::table::CodecRow] = &[
+        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, header), ::sce_forge_runtime::table::Form::Fixed { bytes: 1, order: ::sce_forge_runtime::table::Order::Big, signed: false, into: Some(<u8 as ::sce_forge_runtime::table::StatedScalar>::SCALAR) }).keeping(0).deriving(&[::sce_forge_runtime::table::Derivation { shift: 5, width: 2, from: ::sce_forge_runtime::table::DerivedFrom::Tag(1) }]),
+        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, body), ::sce_forge_runtime::table::Form::Variant { tag: ::sce_forge_runtime::table::Bits { from: ::sce_forge_runtime::table::Source::Row(0), shift: 5, mask: 0x3 }, arms: Self::LAYOUT_ARMS }),
+    ];
+}
+
+impl<'a> ::sce_forge_runtime::__private::Sealed for ExtEntryView<'a> {}
+
+// SAFETY: each row's offset is its field's own (`offset_of!`), the place of
+// each field has the type its row's form writes, which the calls below name,
+// and every field is a row, which the destructure below names; the size and
+// the alignment are the type's own, which `CodecTable::new` and `LAID_OUT`
+// hold the table to.
+unsafe impl<'a> ::sce_forge_runtime::table::TableType for ExtEntryView<'a> {
+    const TABLE: &'static ::sce_forge_runtime::table::CodecTable = {
+        ::sce_forge_runtime::table::place_is::<Self, u8>(|v| &v.header);
+        ::sce_forge_runtime::table::place_is::<Self, ExtEntryViewVariant<'a>>(|v| &v.body);
+        let _: fn(&Self) = |v| {
+            let Self { header: _, body: _ } = v;
+        };
+        &::sce_forge_runtime::table::CodecTable::new(
+            ::sce_forge_runtime::table::TableKey {
+                document: 0,
+                codec: "ext_entry",
+                form: ::sce_forge_runtime::table::TableForm::View,
+            },
+            ::core::mem::size_of::<Self>(),
+            ::core::mem::align_of::<Self>(),
+            Self::LAYOUT_ROWS,
+        )
+    };
+}
+
+// SAFETY: every place the table writes as lent is a byte string, a text or a
+// list of the view, here and in each view it holds, which borrows the frame of
+// `'a`, the view's own lifetime.
+unsafe impl<'a> ::sce_forge_runtime::table::TableLayout<'a> for ExtEntryView<'a> {}
+
 
 // ── Owned projection (storage-parameterised native form) ─────────────
 // `ExtEntry<'a>` above is a zero-copy view borrowing the decode
