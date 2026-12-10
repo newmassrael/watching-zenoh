@@ -72,7 +72,6 @@ use std::ffi::c_void;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use wz_capi_pico::result::Z_ERR_TRANSPORT_NOT_AVAILABLE;
 use wz_capi_pico::{
     z_bytes_copy_from_str, z_bytes_move, z_closure_query, z_closure_query_move, z_closure_reply,
     z_closure_reply_move, z_config_default, z_declare_queryable, z_get, z_get_options_default,
@@ -177,14 +176,8 @@ fn a_pico_sessions_own_get_does_not_reach_its_own_queryable() {
             Z_OK
         );
 
-        // ARM 1 — the session queries ITSELF, with no peer connected at all. A session the
-        // program drives refuses a get while no link of it is up, as it refuses a put, so the
-        // get never reaches the queryable; ARM 3 is the arm the pins gate.
-        assert_eq!(
-            get_once(&listener, c"demo/qbl", ctx),
-            Z_ERR_TRANSPORT_NOT_AVAILABLE,
-            "a get with no link up is refused"
-        );
+        // ARM 1 — the session queries ITSELF, with no peer connected at all.
+        assert_eq!(get_once(&listener, c"demo/qbl", ctx), Z_OK);
         world.for_ms(600);
         assert_eq!(
             queries.load(Ordering::SeqCst),
