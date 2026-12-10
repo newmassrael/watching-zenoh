@@ -427,6 +427,15 @@ where = "local"
 mem_mb = 128
 where = "local"
 
+# Not in the census of 2026-12-10, so at the floor until a census measures them.
+[tool."derive_inputs.py"]
+mem_mb = 512
+where = "local"
+
+[tool."derive_inputs.py --selftest"]
+mem_mb = 128
+where = "local"
+
 [tool."derive_outputs_gate.py"]
 mem_mb = 512
 where = "local"
@@ -562,6 +571,15 @@ mem_mb = 512
 where = "local"
 
 [tool."feature_public_surface_census.py --selftest"]
+mem_mb = 128
+where = "local"
+
+# Not in the census of 2026-12-10, so at the floor until a census measures them.
+[tool."fetch_ref_gate.py"]
+mem_mb = 512
+where = "local"
+
+[tool."fetch_ref_gate.py --selftest"]
 mem_mb = 128
 where = "local"
 

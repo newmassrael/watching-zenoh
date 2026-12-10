@@ -486,7 +486,8 @@ class _Tree:
         guard = _GUARDS.get(self.tree) if self.tree is not None and _GUARDS else None
         if guard is None:
             return
-        entry = self.entries.get(what) if kind == "read" else None
+        # A guard's own lookup is no question of the reading's (`probe`).
+        entry = dict.get(self._entries, what) if kind == "read" else None
         # A gitlink holds no blob, and a symbolic link's target is kept by every projection.
         if entry is not None and entry.mode in ("160000", "120000"):
             return
@@ -914,9 +915,9 @@ def selftest() -> int:
            ok == ("x\n", b"[workspace]\n", ["crates/a/x.rs"], ["crates/a/x.rs"]) and refused == [True] * 4,
            (ok, refused))
     with guarded(held.tree, Declaration(()), record=True) as guard:
-        kept = (held.text("docs/a.md"), held.glob("crates/*"), held.under("docs"))
+        answers = (held.text("docs/a.md"), held.glob("crates/*"), held.under("docs"))
     expect("a recording guard keeps what was asked outside the declaration and refuses nothing",
-           kept[0] == "a\n" and guard.asked == {"read": {"docs/a.md"}, "glob": {"crates/*"}, "under": {"docs"}},
+           answers[0] == "a\n" and guard.asked == {"read": {"docs/a.md"}, "glob": {"crates/*"}, "under": {"docs"}},
            guard.asked)
     expect("a tree is unguarded after its scope", held.read("docs/a.md") == b"a\n" and not _GUARDS)
 
