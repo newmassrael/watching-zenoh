@@ -110,3 +110,24 @@ S3-1a and S3-1b start once hostcpu, opcost, redc1cc and nr-tests have landed. Be
 line of code: the peer image's `--lines` read again on the main they landed on, and the copies of
 section 1 found again in it (a lane that changed `put_leg` may have moved them); the estimates are
 written again from that reading if they moved.
+
+## 6. S3-1d: a prepared put's passes after its first are the put's own
+
+A bare put whose plan stands is sent under the send lock alone (`Session::send_prepared`), and where a face
+had no room for it the put goes on by the take's passes. The builds that share one send lock (`wz_send_lock`,
+the api twin's) weigh that function at 2,701 B (the size-verdict difference of 2a232b66c6 to 5dd31e1361), because
+it made those passes itself: `put_leg`, inlined whole where it is called, was called there a second time, beside
+the one call every other put makes (`put_legs`). Two copies of the decision, the naming, the plan, the preparing of
+the next put and the send, of which the second runs only for a put that found a face full.
+
+zenoh-pico has one body for both: a put that finds its socket full waits in the write it already made
+(`_z_transport_tx_send_n_msg`), and no second put path exists.
+
+So the prepared put hands back what its first pass came to (`PreparedSend::GoesOn`, a `Passes` that owns its
+wait), and `put_on_links` makes the passes after it by the same `put_legs` it calls for a put that was not
+prepared. `Passes` borrows nothing, so it can cross that return. A put sent whole on its first pass, the one a
+message takes each time, does what it did. Not measured yet; the estimate of the register is the copy's lines, read
+off `put_leg`'s 1,577 B of section 1.
+
+The test is `tests::send_lock`'s `chains_cut_on_a_full_link_go_on_under_their_name`, which puts on a full link
+from two threads: red where the passes after a prepared first are made under a name of their own, or not made.
