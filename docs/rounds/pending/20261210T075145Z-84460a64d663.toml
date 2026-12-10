@@ -1,0 +1,19 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+- The no-panic ratchet holds each door that reaches a panic either way, once; the C ABI name doors answer from tables held in place; C tasks run on host threads.
+'''
+changes = '''
+- 94bfea9e2e fix(no-panic): Hold the doors that reach a panic either way
+- d1d66b4df9, afa6cd4726, 8fcb4ed12c, b6d6c3d977, c1235730e3, 84c7a80318: capi-c doors without a panic
+- a223aebc67, f00f1fd6c8 merges of origin/main, conflicts only; 3a3deb3be4 honoured keys from the table in place; b548d9fb45 wz-fuzz lock
+- da18666b79, c868a4cffc, 81a1d0f248: lower the default library's row; 1813b49d99 census
+- 629bf1547d merge of origin/main, conflicts none
+- 84460a64d6 build(ci): test wz-host-sync without the std feature it no longer has
+'''
+verification = '''
+- no_panic_gate --selftest and --check rc 0; --measure capic-default by bx: reaching 184 (was 191), reaching_or_indirect 304; tests: names 13, config and log 29, task 4, log 3, config_surface 10; clippy wz-capi-c rc 0 in default and config-surface forms; check at the tip rc 0; 14 static gates rc 0.
+- At 84460a64d6: merge_keeps_parents rc 0, cargo check -p wz-capi-c rc 0 by bx, prose_feature and facade_forward rc 0, 15 static gates and no_panic_gate --selftest rc 0.
+'''
+carry = '''
+- 184 doors still reach a panic: bounded containers next (lane nopanic).
+'''
