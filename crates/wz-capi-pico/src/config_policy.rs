@@ -2095,7 +2095,6 @@ mod tests {
     /// `fixed-keys` profile asks for such a zid. A listener, a document's own address and a random
     /// zid each pass that step. Turned red by a reading that leaves the case to the engine.
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn a_derived_zid_with_no_own_address_is_refused_by_name() {
         use crate::config::{Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY};
         use crate::result::ZEXT_ERR_NO_OWNED_ADDRESS;
@@ -2159,7 +2158,6 @@ mod tests {
     /// profile value the door does not reach, or by an open that takes the profile with no
     /// dictionary.
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn the_fixed_keys_profile_door_resolves_it_and_asks_for_the_key_ids() {
         use crate::config::Z_CONFIG_LISTEN_KEY;
         use crate::session::OpenRefused;
@@ -2201,7 +2199,6 @@ mod tests {
     /// red by a document door that does not reach the profile, or by an open that asks for more.
     #[cfg(all(feature = "config-document", feature = "shared-key-ids"))]
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn a_document_naming_fixed_keys_with_its_inputs_opens_a_dialling_session() {
         use crate::config::Z_CONFIG_CONNECT_KEY;
         const DOCUMENT: &str = r#"{ zext: { profile: "fixed-keys", "owned-address": "192.0.2.7",
@@ -2690,7 +2687,6 @@ mod tests {
     /// entry, or keeps what a refused document stated.
     #[cfg(all(feature = "config-document", feature = "shared-key-ids"))]
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn the_document_door_reads_key_ids_as_the_tree_reader_does() {
         let text = r#"{ mode: "peer", zext: { "key-ids": {
             dictionary: [ { id: 40, key: "lab/rig" }, { key: 'lab/rig/alpha', id: 0x29 } ],
@@ -2979,7 +2975,6 @@ mod tests {
     /// document stated.
     #[cfg(all(feature = "config-document", feature = "session-groups"))]
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn the_document_door_reads_group_rows_and_the_groups_of_the_listen_list() {
         use crate::session_groups::{GroupOptions, GroupRow};
         use wz_session_core::policy::MulticastLoopback;
@@ -3195,7 +3190,6 @@ mod tests {
     /// document, or copies its text.
     #[cfg(feature = "config-document")]
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn the_document_is_kept_as_the_builds_own_ids() {
         let (entry, value) = one_allowed();
         let mut config = Config::new();
@@ -4129,7 +4123,6 @@ mod tests {
     /// over (with names below them the reader does not walk), and the two members taken only as
     /// `null`.
     #[cfg(feature = "config-document")]
-    #[cfg(feature = "link-tcp")]
     const EVERY_MEMBER: &str = r#"{
         mode: "peer",
         connect: { endpoints: ["tcp/192.0.2.1:7447"], timeout_ms: -1, exit_on_failure: false,
@@ -4146,7 +4139,6 @@ mod tests {
 
     /// What [`EVERY_MEMBER`] writes, key by key.
     #[cfg(feature = "config-document")]
-    #[cfg(feature = "link-tcp")]
     fn every_member_written() -> Vec<(u8, Option<String>)> {
         [
             (0x40, "peer"),
@@ -4171,7 +4163,6 @@ mod tests {
     /// a row of the table that names another key or writes another form.
     #[cfg(feature = "config-document")]
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn the_document_writes_each_member_it_maps_to_its_key() {
         let mut config = Config::new();
         assert_eq!(config.document(EVERY_MEMBER), Z_OK);
@@ -4189,7 +4180,6 @@ mod tests {
     /// nothing. Turned red by a resolution that reads another mode first.
     #[cfg(feature = "config-document")]
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn a_mode_dependent_value_is_read_for_the_sessions_mode() {
         let per_mode = r#"{ listen: { endpoints: { router: ["tcp/192.0.2.1:1", "tcp/192.0.2.2:2"],
             peer: ["tcp/127.0.0.1:1"], client: ["tcp/127.0.0.1:2"] } } }"#;
@@ -4237,7 +4227,6 @@ mod tests {
     /// whole document, or steps over a name it does not know.
     #[cfg(feature = "config-document")]
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn a_refused_document_leaves_the_keys_and_the_layer_as_they_were() {
         let (entry, value) = one_allowed();
         let mut config = Config::new();
@@ -4294,7 +4283,6 @@ mod tests {
     /// a door that keeps the statements before the keys are written.
     #[cfg(feature = "config-document")]
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn a_document_whose_values_find_no_room_keeps_nothing() {
         let (entry, value) = one_allowed();
         let mut config = Config::new();
@@ -4325,7 +4313,6 @@ mod tests {
     /// places than the config's rows, or that writes part of a list past them.
     #[cfg(feature = "config-document")]
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn a_connect_list_is_taken_up_to_the_configs_rows() {
         let locators = |count: usize| -> Vec<String> {
             (1..=count)
@@ -4357,7 +4344,6 @@ mod tests {
     /// config holds none, or clears the keys a document does not state.
     #[cfg(feature = "config-document")]
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn the_keys_hold_the_last_value_either_door_wrote() {
         let mut config = Config::new();
         assert_eq!(config.insert(0x41, "tcp/192.0.2.9:9"), Z_OK);
@@ -4381,8 +4367,6 @@ mod tests {
     /// before, or holds the list so its last locator is read first.
     #[cfg(feature = "config-document")]
     #[test]
-    #[cfg(feature = "link-tcp")]
-    #[cfg(feature = "link-udp")]
     fn every_connect_locator_is_written_in_the_order_named() {
         let mut config = Config::new();
         assert_eq!(config.insert(0x41, "tcp/192.0.2.9:9"), Z_OK);
@@ -4406,7 +4390,6 @@ mod tests {
     /// stays, and the second call takes no text. Turned red by a door that writes every key again.
     #[cfg(feature = "config-document")]
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn a_document_handed_twice_writes_its_keys_once() {
         let mut config = Config::new();
         assert_eq!(config.document(EVERY_MEMBER), Z_OK);
@@ -4429,7 +4412,6 @@ mod tests {
     /// and the values of a peer written. Turned red by a name of zenoh's the table lacks.
     #[cfg(feature = "config-document")]
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn zenohs_reference_document_is_read() {
         let mut config = Config::new();
         assert_eq!(
@@ -4460,7 +4442,6 @@ mod tests {
     /// transport only in a build that carries one.
     #[cfg(feature = "config-document")]
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn the_sample_documents_are_taken() {
         let mut config = Config::new();
         let standard = config.document(include_str!("../examples/c/config_file.json5"));
@@ -4519,7 +4500,6 @@ mod tests {
     /// it and a name outside ASCII included. Turned red by a file door with a reader of its own.
     #[cfg(all(feature = "config-document", feature = "os-host", any(unix, windows)))]
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn a_file_is_read_as_its_text_is() {
         let file = TestFile::new("every.json5", EVERY_MEMBER.as_bytes());
         let mut config = Config::new();

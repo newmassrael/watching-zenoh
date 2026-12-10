@@ -228,7 +228,6 @@ mod tests {
     /// A TCP endpoint keeps what pico's TCP link reads and loses what it does not: an interface
     /// is no key of that link, so the locator is dialled bare; the metadata goes too.
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn a_tcp_endpoint_keeps_what_picos_tcp_link_reads() {
         for (written, expected) in [
             ("tcp/127.0.0.1:9000#iface=lo", "tcp/127.0.0.1:9000"),
@@ -250,7 +249,6 @@ mod tests {
     /// A UDP endpoint keeps its interface, which pico's UDP link reads, in that link's order of
     /// the keys.
     #[test]
-    #[cfg(feature = "link-udp")]
     fn a_udp_endpoint_keeps_its_interface() {
         assert_eq!(
             dialled("udp/127.0.0.1:9000#tout=5;iface=lo").as_deref(),
@@ -263,7 +261,6 @@ mod tests {
     /// not be the link's first key, and `;` between the rest. Turned red by a separator written
     /// before the link's first key only, or by a pair kept in the order it was written.
     #[test]
-    #[cfg(feature = "link-udp")]
     fn the_kept_pairs_follow_the_links_order_and_pass_over_a_key_with_no_value() {
         for (written, expected) in [
             // The link's first key has no value: the separator comes before its second.
@@ -295,7 +292,6 @@ mod tests {
     /// A config pico cannot read is refused as pico refuses it; a scheme whose config this ABI
     /// does not read goes on as written.
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn a_malformed_config_is_refused_and_an_unread_scheme_goes_as_written() {
         assert_eq!(
             dialled("tcp/127.0.0.1:9000#iface"),
@@ -338,8 +334,6 @@ mod tests {
     /// `MAX_LOCATOR_LEN`, measured on what pico keeps and not on what was written, a text at the
     /// bound taken and one a byte past it refused.
     #[test]
-    #[cfg(feature = "link-tcp")]
-    #[cfg(feature = "link-udp")]
     fn a_kept_text_past_its_room_is_refused() {
         let kept = "udp/127.0.0.1:9000#iface=lo;tout=5";
         assert_eq!(kept_len("udp/127.0.0.1:9000#tout=5;iface=lo"), kept.len());
@@ -376,8 +370,6 @@ mod tests {
     /// An endpoint's text is cut at the first of each separator: the metadata goes, an empty pair
     /// is skipped, a value keeps an `=` of its own, and a text with no scheme names none.
     #[test]
-    #[cfg(feature = "link-tcp")]
-    #[cfg(feature = "link-udp")]
     fn an_endpoint_is_cut_at_its_first_separators() {
         assert_eq!(cut("a#b#c", b'#'), Some(("a", "b#c")));
         assert_eq!(cut("#", b'#'), Some(("", "")));
@@ -427,8 +419,6 @@ mod tests {
     /// text with no scheme to the engine. Turned red by a scheme judged built that no link of the
     /// build opens, or by a built one refused.
     #[test]
-    #[cfg(feature = "link-tcp")]
-    #[cfg(feature = "link-udp")]
     fn a_scheme_without_a_link_in_this_build_is_unknown() {
         for unknown in ["vsock/2:7447", "reth/eth0", "tlsx/127.0.0.1:7447"] {
             assert_eq!(

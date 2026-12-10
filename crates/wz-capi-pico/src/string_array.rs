@@ -639,7 +639,6 @@ mod tests {
 
     /// An entry made from bytes holds a copy of its own, and its view reads that copy whole.
     #[test]
-    #[cfg(feature = "link-udp")]
     fn an_entry_copied_from_bytes_views_its_own_copy() {
         let bytes = *b"udp/10.0.0.1:7447";
         let entry = StringArrayEntry::copy_of(&bytes).expect("the test's heap");
@@ -657,7 +656,6 @@ mod tests {
     /// takes one block of the heap and not two. Turned red by bytes copied into a block apart from
     /// the view's.
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn an_entrys_bytes_lie_right_after_its_view() {
         for bytes in [&b"tcp/10.0.0.1:7447"[..], b"", b"x"] {
             let entry = StringArrayEntry::copy_of(bytes).expect("the test's heap");
@@ -690,8 +688,6 @@ mod tests {
     /// buffers, and the failure would look like a garbled locator rather than
     /// a use-after-free.
     #[test]
-    #[cfg(feature = "link-udp")]
-    #[cfg(feature = "link-tcp")]
     fn string_array_lends_each_locator_by_pointer() {
         let locators = ["tcp/127.0.0.1:7447", "udp/127.0.0.1:7448"];
         let state = OwnedStringArray::of_copies(2, locators.iter().map(|l| l.as_bytes()))
@@ -793,8 +789,6 @@ mod tests {
     /// A lent array reads the lender's bytes where they lie, and refuses a push: its strings are
     /// the lender's. Turned red by a lent array that copies its strings or takes a push.
     #[test]
-    #[cfg(feature = "link-udp")]
-    #[cfg(feature = "link-tcp")]
     fn a_lent_array_reads_the_lenders_strings_and_takes_no_push() {
         let strings = ["tcp/10.0.0.1:7447", "udp/10.0.0.1:7447"];
         let views = lent_views(&strings);
@@ -826,8 +820,6 @@ mod tests {
     /// A copy of a lent array holds every lent string, in order, in storage of its own, and owns
     /// them. Turned red by a copy that drops or reorders an entry, or keeps reading the lender's.
     #[test]
-    #[cfg(feature = "link-udp")]
-    #[cfg(feature = "link-tcp")]
     fn a_copy_of_a_lent_array_owns_each_string_in_order() {
         let strings = ["tcp/10.0.0.1:7447", "", "udp/10.0.0.2:7447"];
         let views = lent_views(&strings);
@@ -939,7 +931,6 @@ mod tests {
     /// which outlive the lender's, and the lender's array is not emptied into a handle that would
     /// free what it does not own.
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn taking_a_lent_array_copies_it_and_leaves_it() {
         let strings = ["tcp/10.0.0.1:7447"];
         let views = lent_views(&strings);

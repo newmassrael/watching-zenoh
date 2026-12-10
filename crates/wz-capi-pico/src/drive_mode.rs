@@ -519,7 +519,6 @@ mod world_tests {
     }
     /// A world of each kind a listener of the program's transport carries: streams, and with the
     /// udp listener datagrams.
-    #[cfg(feature = "link-udp")]
     fn worlds() -> Vec<Arc<World>> {
         Vec::from([
             World::new(),
@@ -596,7 +595,6 @@ mod world_tests {
     /// and by a listener never asked for a connection once it listens
     /// (`LinkSupervisor::accept_at` never marking it listening), whose dial finds no session.
     #[test]
-    #[cfg(feature = "link-udp")]
     fn a_listener_the_program_reports_up_after_the_open_takes_a_dial_and_carries_samples() {
         for world in worlds() {
             let listening = world.listening_late();
@@ -624,7 +622,6 @@ mod world_tests {
     /// passed over whatever the open required (`Core::port_refused`), and by a failure no step
     /// judges (`LinkSupervisor::accept_at` reading it as a listener that broke).
     #[test]
-    #[cfg(feature = "link-udp")]
     fn a_listener_the_program_reports_failed_after_the_open_ends_the_session() {
         for world in worlds() {
             let listening = world.listening_late();
@@ -656,7 +653,6 @@ mod world_tests {
     /// Turned red by a write judged by the faces up alone (`Session::write_unlinked` reading
     /// `faces_up` for `has_transport`), and by a write refused that is not counted.
     #[test]
-    #[cfg(feature = "link-udp")]
     fn a_listener_with_no_face_takes_a_write_once_it_listens() {
         for world in worlds() {
             let listening = world.listening_late();

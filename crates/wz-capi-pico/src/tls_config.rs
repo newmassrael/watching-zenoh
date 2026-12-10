@@ -738,7 +738,6 @@ mod tests {
     /// an endpoint of another link, has no material of its own. Turned red by a reader that
     /// reads past an unknown key or keeps a key's first value.
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn a_locator_is_read_up_to_the_first_key_its_link_does_not_know() {
         let tls = session_tls(&config(&[
             (

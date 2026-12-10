@@ -1123,7 +1123,6 @@ impl ListenerHandle {
 }
 
 #[cfg(all(test, feature = "link-event-cause"))]
-#[cfg(feature = "link-tcp")]
 mod cause_tests {
     use super::*;
     use crate::closures::zext_loaned_link_event_with_cause_t;
@@ -3417,7 +3416,6 @@ mod told_tests {
     /// link's assertion; one that writes into the row's bound alone cuts the long name and reds
     /// the pipe's.
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn a_links_ends_are_written_where_they_are_handed_out() {
         let local = core::net::SocketAddr::from(([10, 0, 0, 2], 40000));
         let peer = core::net::SocketAddr::from(([10, 0, 0, 1], 7447));
@@ -3457,7 +3455,6 @@ mod told_tests {
     /// compares the peer alone.
     #[cfg(feature = "link-facts")]
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn a_rows_link_is_its_peer_and_both_ends_and_a_full_heap_is_told() {
         let (unicast, texts) = row(3, "tcp/127.0.0.1:7447");
         let held = HeldLink(link_of_row(&unicast, &texts).expect("the test's heap"));
@@ -3508,8 +3505,6 @@ mod told_tests {
     /// member's assertion; one that writes a group's text for a row of no group reds the unicast
     /// link's.
     #[test]
-    #[cfg(feature = "link-tcp")]
-    #[cfg(feature = "link-udp")]
     fn a_members_link_starts_at_its_groups_text() {
         let joined = "udp/224.0.0.224:7447#iface=lo";
         let (member, texts) = member_of(joined);
@@ -3530,8 +3525,6 @@ mod told_tests {
     /// and, past the bound, again at its length. Turned red by a group's text cut at the bound, or
     /// by a writer whose second pass writes other bytes than its first.
     #[test]
-    #[cfg(feature = "link-tcp")]
-    #[cfg(feature = "link-udp")]
     fn a_groups_text_past_the_bound_is_written_whole() {
         let iface = "i".repeat(wz_session_core::caps::MAX_LOCATOR_LEN);
         let joined = format!("udp/224.0.0.224:7447#iface={iface}");
@@ -3555,7 +3548,6 @@ mod told_tests {
     /// aborts the test binary; a link event made of a link whose ends were refused reds the
     /// `is_none` assertion.
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn a_full_heap_refuses_a_links_texts_as_a_value() {
         let past = "p".repeat(wz_session_core::caps::MAX_LOCATOR_LEN + 1);
         assert!(refused(|| ConnText::written(|out| out.push_str("tcp/a"))).is_err());
@@ -3584,7 +3576,6 @@ mod told_tests {
     /// binary; one that answers the refusal but leaves the copy as the bitwise copy made it reds
     /// the null check, the copy holding the source's zid and texts.
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn a_full_heap_refuses_a_links_clone_and_leaves_the_copy_null() {
         let (told, texts) = row(3, "tcp/127.0.0.1:7447");
         let mut original = z_owned_link_t {
@@ -3681,7 +3672,6 @@ mod told_tests {
     /// written. Turned red by an accessor that answers a fact without `link-accessors`.
     #[cfg(not(feature = "link-accessors"))]
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn the_preset_answers_the_link_accessors_as_picos_stubs() {
         for (told, texts) in [
             row(3, "tcp/127.0.0.1:7447"),
@@ -3715,7 +3705,6 @@ mod told_tests {
     /// (its group the null string, a reliability written), or by a group read from another text.
     #[cfg(feature = "link-accessors")]
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn a_members_link_names_its_group_and_no_nic_or_reliability() {
         let (member, texts) = member_of("udp/224.0.0.224:7447#iface=lo");
         let held = reached_link(&member, &texts);
@@ -3741,7 +3730,6 @@ mod told_tests {
     /// a reach read from other words than it was written to, or by a reliability not written.
     #[cfg(feature = "link-accessors")]
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn a_unicast_link_states_its_reliability_and_a_clone_keeps_its_reach() {
         let (mut unicast, texts) = row(3, "tcp/127.0.0.1:7447");
         unicast.kind = Some(wz_session_core::link::LinkKind::Tcp);
@@ -3811,7 +3799,6 @@ mod told_tests {
 
     /// The row of a member at `192.0.2.9:7447` of the group joined by `joined`, with the texts it
     /// names: the group's endpoint.
-    #[cfg(feature = "link-tcp")]
     fn member_of(joined: &str) -> (FaceLinkRow, LinkTexts) {
         let (mut member, _) = row(2, "");
         let (_, group, texts) = LinkTexts::written("", "", Some(joined));
@@ -3824,7 +3811,6 @@ mod told_tests {
     }
 
     /// The row of a peer whose zid starts with `n`'s bytes, from `src`, with the texts it names.
-    #[cfg(feature = "link-tcp")]
     fn row(n: usize, src: &str) -> (FaceLinkRow, LinkTexts) {
         let mut zid = [0u8; 16];
         zid[..8].copy_from_slice(&u64::try_from(n).expect("a small n").to_le_bytes());

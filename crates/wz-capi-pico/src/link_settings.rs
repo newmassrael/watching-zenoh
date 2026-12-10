@@ -385,7 +385,6 @@ pub(crate) fn admit_at_open(
 }
 
 #[cfg(test)]
-#[cfg(feature = "link-tcp")]
 mod tests {
     use super::*;
     use crate::config::{Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY};

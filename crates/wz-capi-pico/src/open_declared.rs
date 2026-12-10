@@ -1330,7 +1330,6 @@ mod tests {
 }
 
 #[cfg(all(test, feature = "peer"))]
-#[cfg(feature = "link-tcp")]
 mod open_tests {
     use super::tests::{close_with, open_with, publisher, subscriber};
     use super::*;
@@ -1624,6 +1623,7 @@ mod open_tests {
     /// CONTROL is `z_open` of the same config. Turned red by a refusal of the links that leaves
     /// a declaration standing or a closure undropped.
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn links_refused_after_the_declarations_undo_them() {
         let taken = std::net::TcpListener::bind("127.0.0.1:0").expect("a port of the loopback");
         let port = taken.local_addr().expect("its address").port();

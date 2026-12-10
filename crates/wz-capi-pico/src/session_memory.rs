@@ -594,7 +594,6 @@ mod tests {
     /// its dial role's (`wz_capi_coop::arena::admitted_faces`), so its listener is lent none and a
     /// listener that dials holds its dial's link alone.
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn a_dial_holds_one_link_and_a_listener_its_engines_bound() {
         let accepted = |bound: usize| if cfg!(feature = "peer") { bound } else { 0 };
         let limits = SessionLimits::defaults();

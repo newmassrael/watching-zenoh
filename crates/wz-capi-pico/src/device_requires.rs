@@ -351,7 +351,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn a_client_dialling_an_address_requires_its_socket() {
         let got = requirement_of(&config(&[(Z_CONFIG_CONNECT_KEY, "tcp/192.0.2.1:7447")])).unwrap();
         assert_eq!(
@@ -376,7 +375,6 @@ mod tests {
     /// A host's network resolves a host name, on either engine, so the door asks for the
     /// resolver. Turned red by a name refused, or read as an address that asks for none.
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn a_host_named_locator_requires_the_resolver() {
         let got = requirement_of(&config(&[(
             Z_CONFIG_CONNECT_KEY,
@@ -393,7 +391,6 @@ mod tests {
     /// a build with the policy doors holds a statement to refuse.
     #[cfg(feature = "config-policy")]
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn a_config_whose_policies_the_open_refuses_is_refused() {
         use crate::config_policy::{Against, PolicyStatements};
         let refused = match PolicyStatements::against_the_resolution() {
@@ -446,7 +443,6 @@ mod tests {
     /// connect locator too, and a connect locator beside a listened one is a peer of that one's
     /// transport and no group. Turned red by a group read off the listen locator alone.
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn the_one_transport_is_a_group_when_its_locator_names_one() {
         use crate::session::group_endpoint;
         let udp = "udp/224.0.0.224:7447#iface=lo";
@@ -471,8 +467,6 @@ mod tests {
     /// moves nothing, and an `iface=` that is not a pair of the config span names no group.
     /// Turned red by a config span cut at a later `#`, or by a pair read off the locator.
     #[test]
-    #[cfg(feature = "link-tcp")]
-    #[cfg(feature = "link-udp")]
     fn a_group_endpoint_is_read_off_its_bytes() {
         use crate::session::is_group_endpoint;
         assert!(is_group_endpoint("udp/224.0.0.224:7447#iface=lo"));
@@ -521,7 +515,6 @@ mod tests {
     /// name apart from the open, that reads by another policy than the session's, or that answers
     /// a refusal of a name with the words of another.
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn the_door_reads_a_dial_as_the_open_reads_it() {
         use wz_session_core::facilities::Endpoint;
         use wz_session_core::locator::Proto;
@@ -618,7 +611,6 @@ mod tests {
     /// A listen endpoint the cooperative engine reads is answered with its socket.
     #[cfg(feature = "peer")]
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn a_listener_on_an_address_requires_its_socket() {
         use crate::config::Z_CONFIG_LISTEN_KEY;
         let got = requirement_of(&config(&[(Z_CONFIG_LISTEN_KEY, "tcp/127.0.0.1:0")])).unwrap();
@@ -713,8 +705,8 @@ mod against_the_open {
     /// the door (`a_name_the_reader_hands_on_is_the_resolvers_to_judge`). Turned red by a door
     /// that reads a dial by another policy than the open's.
     #[test]
-    #[cfg(feature = "link-tcp")]
     #[cfg(feature = "link-udp")]
+    #[cfg(feature = "link-tcp")]
     fn a_dial_the_open_refuses_is_refused_with_its_code() {
         for endpoint in ["vsock/2:7447", "udp/127.0.0.1:0", "tcp/127.0.0.1:7447#tout"] {
             let entries = [(Z_CONFIG_CONNECT_KEY, endpoint)];
@@ -799,7 +791,6 @@ mod against_the_open {
     /// the door answers the config; with every dial refused it answers the code of the last the
     /// open tries. Turned red by a door that refuses the first dial it cannot read.
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn a_dial_the_open_refuses_beside_one_it_takes_is_passed_over() {
         let beside = [
             (Z_CONFIG_CONNECT_KEY, "tcp/127.0.0.1:7447"),
@@ -823,7 +814,6 @@ mod against_the_open {
     /// the host resolver's answer, after the door, so it is not compared. Turned red by a door
     /// that judges the bytes of a name the resolver judges.
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn a_name_the_reader_hands_on_is_the_resolvers_to_judge() {
         assert_eq!(door(&[(Z_CONFIG_CONNECT_KEY, "tcp/router_1:7447")]), Z_OK);
         // Under the `dial-address-reader` policy off, the default, a dial hands `127.1` to the C
@@ -837,7 +827,6 @@ mod against_the_open {
     /// A listener the open opens is answered, and one it refuses is refused with its code.
     #[cfg(feature = "peer")]
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn a_listener_is_answered_as_the_open_takes_it() {
         use crate::config::Z_CONFIG_LISTEN_KEY;
         let taken = [(Z_CONFIG_LISTEN_KEY, "tcp/127.0.0.1:0")];
@@ -853,7 +842,6 @@ mod against_the_open {
     /// anything is dialled. Turned red by a door that reads the config apart from the open, which
     /// reads no id.
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn a_stated_id_the_open_refuses_is_refused_with_its_code() {
         let entries = [
             (Z_CONFIG_CONNECT_KEY, "tcp/127.0.0.1:7447"),

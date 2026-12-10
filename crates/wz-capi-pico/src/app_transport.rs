@@ -737,7 +737,6 @@ mod tests {
     /// each leaving the link as it was; the struct is read no further than its size. Turned red by
     /// a door that drops the cause, or closes a link before the cause is read.
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn a_failed_link_is_closed_with_the_cause_the_program_said() {
         use crate::link_cause::{zext_link_cause_t, ZEXT_LINK_CAUSE_REFUSED};
         use crate::result::{ZEXT_ERR_LINK_CLOSED, ZEXT_ERR_LINK_UNKNOWN};
@@ -920,8 +919,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "link-tcp")]
-    #[cfg(feature = "link-udp")]
     fn an_open_over_the_transport_is_refused_for_what_it_does_not_carry() {
         assert_eq!(refused_open(Some("tcp/192.0.2.8:7447"), None), None);
         assert_eq!(refused_open(None, Some("tcp/192.0.2.8:7447")), None);
@@ -1050,7 +1047,6 @@ mod tests {
     /// that drops the destination, queues on the link it was handed on, or maps the missing fact
     /// to another code.
     #[test]
-    #[cfg(feature = "link-udp")]
     fn a_group_datagram_goes_to_the_link_its_destination_names() {
         let (code, mut this) = transport_stating(ZEXT_DATAGRAM_FACT_DESTINATION);
         assert_eq!(code, Z_OK);
@@ -1124,7 +1120,6 @@ mod tests {
     /// `source` and a byte set past this build's struct are refused, and a string that is not
     /// UTF-8 is refused. Turned red by a door that reads the destination past the program's size.
     #[test]
-    #[cfg(feature = "link-udp")]
     fn the_datagram_meta_is_read_no_further_than_its_size() {
         let (code, mut this) = transport_stating(0);
         assert_eq!(code, Z_OK);

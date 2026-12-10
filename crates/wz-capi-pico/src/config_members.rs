@@ -654,7 +654,6 @@ mod tests {
     use super::*;
 
     /// Every object the reader walks.
-    #[cfg(feature = "link-tcp")]
     fn objects() -> [(&'static str, &'static [Member]); 6] {
         [
             ("", TOP),
@@ -670,7 +669,6 @@ mod tests {
     /// bits, and each key is written by one member: a second member writing one key would read as
     /// one value stated twice. Turned red by a row added twice, or a table past 64 names.
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn the_table_names_each_member_and_each_key_once() {
         let mut keys = Vec::new();
         for (path, members) in objects() {
@@ -693,7 +691,6 @@ mod tests {
     /// The keys the table writes are pico's own numbers, and none is the limits key, whose value a
     /// door judges. Turned red by a key number moved.
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn the_keys_are_picos_own() {
         assert_eq!(
             [

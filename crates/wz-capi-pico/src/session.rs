@@ -124,8 +124,6 @@ pub(crate) fn is_unpinned_group_endpoint(endpoint: &str) -> bool {
 }
 
 #[cfg(test)]
-#[cfg(feature = "link-tcp")]
-#[cfg(feature = "link-udp")]
 mod group_endpoint_tests {
     use super::is_group_endpoint;
 
@@ -2116,14 +2114,11 @@ mod open_persistence_tests {
     use crate::endpoint::checked_endpoint;
     use crate::result::{Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_TRANSPORT_OPEN_FAILED};
 
-    #[cfg(feature = "link-tcp")]
     const GOOD: &str = "tcp/127.0.0.1:7447";
-    #[cfg(feature = "link-tcp")]
     const ALSO_GOOD: &str = "tcp/127.0.0.1:7448";
     /// A scheme no build has a link for.
     const UNKNOWN: &str = "vsock/2:7447";
     /// A config pair pico's reading refuses.
-    #[cfg(feature = "link-tcp")]
     const UNREAD: &str = "tcp/127.0.0.1:7447#tout";
     const GROUP: &str = "udp/224.0.0.224:7447#iface=lo";
 
@@ -2307,7 +2302,6 @@ mod open_persistence_tests {
     /// The connect locators an open dials are those the reading takes, in the order pico tries
     /// them. Turned red by a filter that keeps a refused one or reorders them.
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn the_dialled_locators_pass_over_those_the_reading_refuses() {
         let cfg = config(&[
             (Z_CONFIG_CONNECT_KEY, GOOD),
@@ -2326,7 +2320,6 @@ mod open_persistence_tests {
     /// with the code of the last. Turned red by an open that refuses the first it cannot read, or
     /// answers another's code.
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn a_refused_connect_locator_is_passed_over_and_the_last_is_answered_when_none_is_left() {
         let mixed = [
             (Z_CONFIG_CONNECT_KEY, GOOD),
@@ -2351,7 +2344,6 @@ mod open_persistence_tests {
     /// on the first it tries where it listens on nothing, and on the last where it listens.
     /// Turned red by a peer that goes on past it, or answers the other end's code.
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn a_peer_told_to_fail_fails_on_a_refused_connect_locator() {
         let connects = [
             (Z_CONFIG_CONNECT_KEY, GOOD),
@@ -2384,7 +2376,6 @@ mod open_persistence_tests {
     /// no transport where it has none. Turned red by a listener refused or passed over the other
     /// way round.
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn a_refused_listen_locator_fails_the_open_only_where_it_is_told_to() {
         let alone = [(Z_CONFIG_LISTEN_KEY, UNKNOWN)];
         assert_eq!(judged(&alone, EXITING), Err(code(UNKNOWN)));
@@ -2397,7 +2388,6 @@ mod open_persistence_tests {
     /// a connect locator the reading refuses, or past a listen locator it refuses, and none beside
     /// a unicast listener. Turned red by a group read of a refused locator's place.
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn the_group_is_read_past_the_locators_the_reading_refuses() {
         let cfg = config(&[
             (Z_CONFIG_CONNECT_KEY, GROUP),
@@ -2427,7 +2417,6 @@ mod open_persistence_tests {
     /// Turned red by a reading that counts the listen key's own value alone.
     #[cfg(feature = "peer")]
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn a_second_listen_locator_is_refused() {
         // A key pico's open does not read, in the listen key's bucket.
         const MATE: u8 = 0x62;
@@ -2533,7 +2522,6 @@ mod open_config_tests {
     /// pico writes `peer` over the mode of a config that listens before it reads the mode, so a
     /// listener is a peer and its mode, whatever it said, is never refused.
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn a_listening_config_is_a_peer_whatever_its_mode() {
         for mode in [None, Some("client"), Some("router")] {
             let mut entries = vec![(Z_CONFIG_LISTEN_KEY, "tcp/127.0.0.1:7447")];
@@ -2547,7 +2535,6 @@ mod open_config_tests {
     /// The locators the open reads are the config's own texts, read where the config holds them
     /// and not copied. Turned red by a reading that copies them.
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn the_open_reads_the_configs_locators_where_it_holds_them() {
         let cfg = config(&[
             (Z_CONFIG_CONNECT_KEY, "tcp/127.0.0.1:7447"),
@@ -2571,8 +2558,6 @@ mod open_config_tests {
     /// reads them off its config's list, and a config of several is a peer only where its mode
     /// says so. Turned red by a reading of one locator, or of them in the order inserted.
     #[test]
-    #[cfg(feature = "link-udp")]
-    #[cfg(feature = "link-tcp")]
     fn every_connect_locator_is_read_the_last_inserted_first() {
         let cfg = config(&[
             (Z_CONFIG_CONNECT_KEY, "tcp/127.0.0.1:7447"),
@@ -2597,8 +2582,6 @@ mod open_config_tests {
     /// first, each where the config holds it, and a key the config does not state reads as none.
     /// Turned red by a reading that swaps the two keys or copies a text.
     #[test]
-    #[cfg(feature = "link-udp")]
-    #[cfg(feature = "link-tcp")]
     fn the_endpoint_keys_are_read_where_the_config_holds_them_connect_first() {
         let cfg = config(&[
             (Z_CONFIG_LISTEN_KEY, "udp/127.0.0.1:7448"),
@@ -2643,7 +2626,6 @@ mod read_open_tests {
     /// reading that keeps `scouts` from another config's locators, or reads it before the mode.
     #[cfg(any(feature = "scout", feature = "scout-mcu"))]
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn the_reading_says_whether_the_open_scouts() {
         let scouts = |entries: &[(u8, &str)]| {
             let mut cfg = ConfigState::default();
@@ -2665,7 +2647,6 @@ mod read_open_tests {
     /// order: a mode pico has no role for before an id its reader cannot take, and that id before
     /// anything read after it. Turned red by a reading that judges the id before the mode.
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn the_first_step_that_refuses_a_config_refuses_it() {
         let dial = (Z_CONFIG_CONNECT_KEY, "tcp/127.0.0.1:7447");
         let zid = (Z_CONFIG_SESSION_ZID_KEY, "not-a-uuid");
@@ -2682,7 +2663,6 @@ mod read_open_tests {
     /// peer mode in a client build, a group without the multicast transport. Turned red by a step
     /// answered with another's code, or by a step the build cannot take that the reading admits.
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn a_refusal_is_answered_with_its_steps_code() {
         assert_eq!(
             OpenRefused::Mode(Z_ERR_CONFIG_INVALID_MODE).code(),
@@ -2730,7 +2710,6 @@ mod read_open_tests {
     /// named.
     #[cfg(feature = "peer")]
     #[test]
-    #[cfg(feature = "link-udp")]
     fn a_group_to_listen_on_that_names_no_interface_is_refused_as_pico_refuses_it() {
         use crate::config::Z_CONFIG_LISTEN_KEY;
         use crate::session::is_unpinned_group_endpoint;
@@ -2830,7 +2809,6 @@ mod open_snapshot_tests {
     /// `OpenSnapshots::policy` or `limits` answering another value than the opening ones.
     #[cfg(not(any(feature = "config-policy", feature = "config-limits")))]
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn a_region_build_opens_under_the_snapshots_its_config_resolves_to() {
         use crate::config::{ConfigState, Z_CONFIG_CONNECT_KEY, Z_CONFIG_MODE_KEY};
         use crate::result::Z_OK;
@@ -3217,7 +3195,6 @@ mod unicast_endpoint_tests {
     /// The endpoint the config states to connect to is dialled and the one it states to listen on
     /// is listened on. Turned red by the listen endpoint handed as one to dial.
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn the_stated_dial_is_dialled_and_the_listen_one_listened_on() {
         let listen = Some("tcp/0.0.0.0:7448");
         let endpoints = unicast_endpoints(&["tcp/10.0.0.1:7447"], &listen);
@@ -3240,7 +3217,6 @@ mod unicast_endpoint_tests {
     /// Every endpoint the config states to connect to is dialled, in the order the config reads
     /// them. Turned red by a dial list of the first stated endpoint alone.
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn every_stated_dial_is_dialled_in_the_order_read() {
         let mut views = [""; REGION_DIALS];
         let stated = ["tcp/10.0.0.3:7447", "tcp/10.0.0.2:7447"];
@@ -3257,7 +3233,6 @@ mod unicast_endpoint_tests {
     /// past the region's rows, a first endpoint not the first read, or a count that stops where
     /// the views do (the walk of `stated_dials` cut at the region's rows).
     #[test]
-    #[cfg(feature = "link-udp")]
     fn the_stated_dials_past_the_regions_rows_are_left_out_of_the_views() {
         let mut views = [""; REGION_DIALS];
         let stated: Vec<String> = (0..=REGION_DIALS)
@@ -3277,7 +3252,6 @@ mod unicast_endpoint_tests {
     /// The engine reads each text as pico's link reads it: a key pico's TCP link does not know is
     /// left out. Turned red by the texts handed to the engine as written.
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn the_engine_reads_each_text_as_picos_link_does() {
         let endpoints = unicast_endpoints(&["tcp/127.0.0.1:7447#iface=lo"], &None);
         let mut kept = LocatorText::new();
