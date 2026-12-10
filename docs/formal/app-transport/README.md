@@ -194,6 +194,12 @@ failing.
 The tlapm used is built from source (tlapm 1.6.0-pre at 8759f9cb): its release binary needs a
 newer glibc than this machine's.
 
+No gate runs these proofs yet. SCE's judge of theorems (`sce-codegen formal theorems`, SCE ADR
+0179) proves only the skeleton it prints from a `theorems` entry of the manifest, one cell per
+named part of the invariant, and judges no module written by hand; the per-link parts, the typing
+cells and the deterministic budget these modules use have no form in it yet, which
+`docs/sce-proposals/formal-theorems-parts-over-a-set-and-a-budget.md` asks SCE for.
+
 ## The refinement
 
 `Refines` is `S!Spec`, the promise under a mapping of the protocol's state: `AbsSt` (where
