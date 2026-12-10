@@ -1,8 +1,9 @@
 # Size work: the register's view
 
-Written by `python3 scripts/lib/size_register_gate.py --render` from
-`deploy/size_register.toml`, and held to it by that gate's `--check`: edit the register, never
-this file. The rows are the explain reports' bytes of each family of work in each area of
+Written from `deploy/size_register.toml` on every landing by the landing's derive
+(`size_register_gate.py --write-view`, the action `size-view` of bx.toml): edit the register,
+never this file, and do not commit it. The rows are the explain reports' bytes of each family of
+work in each area of
 each case (wz against zenoh-pico); the steps are the ones their designs state.
 
 ## pico-api-coop-nostd
