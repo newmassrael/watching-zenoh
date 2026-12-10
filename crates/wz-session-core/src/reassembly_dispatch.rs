@@ -1102,6 +1102,17 @@ pub struct ReassemblyDispatcher<
     due_ms: u64,
 }
 
+// A Router stages a chain in each of its slots and frees the slot of a message it hands kept
+// (`ChainStaging::keep`), so a chain that starts while that message is read claims one more.
+impl<const SLOTS: usize, const CAP: usize, S, P> crate::chain_staging::ChainClaims
+    for ReassemblyDispatcher<SLOTS, CAP, S, P>
+where
+    S: ChainStaging<SLOTS, CAP>,
+    P: ChainPeers,
+{
+    const AT_ONCE: Option<usize> = SLOTS.checked_add(1);
+}
+
 impl<const SLOTS: usize, const CAP: usize, S, P> ReassemblyDispatcher<SLOTS, CAP, S, P>
 where
     S: ChainStaging<SLOTS, CAP>,

@@ -156,6 +156,33 @@ pub(crate) fn take_with_arena<S: ZeroEmpty, E>(
     Ok((unsafe { taken(base.cast()) }, rows, tail))
 }
 
+/// The layout of the block [`take_with_arena`] takes for an image of `S` and `E` with `rows` bytes
+/// of rows and an arena of `bytes` after them, laid as `take_block` lays it: what a memory that lays
+/// its blocks out when the build is compiled (`crate::arena::StaticBlocks`) sizes a block by. `None`
+/// past the address space.
+#[cfg(not(wz_on_use))]
+pub(crate) const fn block_layout<S, E>(rows: usize, bytes: usize) -> Option<Layout> {
+    let Some((head, _)) = with_rows(Layout::new::<ImageHead<S, E>>(), rows) else {
+        return None;
+    };
+    // At least one span, as `take_block` asks, after the head on a span's alignment.
+    let tail = if bytes > ARENA_ALIGN {
+        bytes
+    } else {
+        ARENA_ALIGN
+    };
+    let Some(at) = head.size().checked_next_multiple_of(ARENA_ALIGN) else {
+        return None;
+    };
+    let Some(size) = at.checked_add(tail) else {
+        return None;
+    };
+    match Layout::from_size_align(size, head.align()) {
+        Ok(layout) => Some(layout),
+        Err(_) => None,
+    }
+}
+
 /// The layout of `head` with `rows` bytes after it on a span's alignment, and the offset the rows
 /// start at: on [`ARENA_ALIGN`], as every span of an arena does. `None` past the address space.
 #[cfg(not(wz_on_use))]
@@ -619,6 +646,28 @@ mod tests {
         assert_eq!(PLAIN.counts(), (1, 0), "the arena keeps the block");
         drop(hold);
         assert_eq!(PLAIN.counts(), (1, 1), "given back once, whole");
+    }
+
+    /// The block a build sizes for an image (`block_layout`) is the block its take asks the memory
+    /// for, whatever its rows and arena, an arena of fewer bytes than a span among them. Turned red
+    /// by a size that leaves out the rows' or the head's padding, or the span an arena takes at
+    /// least.
+    #[cfg(not(wz_on_use))]
+    #[test]
+    fn the_block_a_build_sizes_for_an_image_is_the_block_its_take_asks() {
+        static PLAIN: Marking = Marking::new(false);
+        for (rows, bytes) in [(0, 0), (0, 1), (40, 256), (3, 4096), (48, 17)] {
+            let taken =
+                take_with_arena::<State, Engine>(rows, bytes, &PLAIN).expect("the memory answers");
+            let asked = PLAIN.last.load(Ordering::SeqCst);
+            drop(taken);
+            assert_eq!(
+                block_layout::<State, Engine>(rows, bytes).map(|layout| layout.size()),
+                Some(asked),
+                "{rows} bytes of rows and an arena of {bytes}"
+            );
+        }
+        assert_eq!(block_layout::<State, Engine>(0, usize::MAX), None);
     }
 
     /// An arena after an image of a memory said zero lends its tables' cells as the memory gave

@@ -78,7 +78,8 @@ pub(crate) fn checked_endpoint(endpoint: &str) -> Result<(), crate::result::ZRes
 /// last arm is `ret = _Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN;`). The cooperative engine dials and
 /// listens on `tcp/` in every build, as pico's TCP link is in every build of it; `udp/` with
 /// pico's unicast UDP link (`link-udp`, `Z_FEATURE_LINK_UDP_UNICAST`), `tls/` with its secure
-/// channel (`tls-mbedtls`), `serial/` with the host's ttys (`transport-link-serial`),
+/// channel (`link-tls`, which Mbed TLS or rustls provides), `serial/` with the host's ttys
+/// (`transport-link-serial`),
 /// `unixpipe/`, which pico has no link for, with the host's named FIFOs
 /// (`transport-link-unixpipe`, on Linux, Android and macOS; inert on a host with none), `ws/` with WebSocket links over the host's TCP
 /// (`transport-link-ws`), and `quic/`, which pico has no link for either, with the host's QUIC
@@ -87,7 +88,7 @@ fn link_built(scheme: Scheme) -> bool {
     match scheme {
         Scheme::Tcp => true,
         Scheme::Udp => cfg!(feature = "link-udp"),
-        Scheme::Tls => cfg!(any(feature = "tls-mbedtls", feature = "transport-link-tls")),
+        Scheme::Tls => cfg!(feature = "link-tls"),
         Scheme::Serial => cfg!(feature = "transport-link-serial"),
         Scheme::Ws => cfg!(feature = "transport-link-ws"),
         Scheme::Quic => cfg!(feature = "transport-link-quic"),
@@ -135,7 +136,7 @@ fn kept_text<'a>(
     let view = read_endpoint(endpoint);
     // A `tls/` link's config is its TLS material, read with the session's into the session's
     // (`crate::tls_config`), so the engine is handed the locator alone.
-    #[cfg(any(feature = "tls-mbedtls", feature = "transport-link-tls"))]
+    #[cfg(feature = "link-tls")]
     if view.scheme == Scheme::Tls {
         let read = crate::tls_config::LocatorTls::read(endpoint);
         if read.is_malformed() {
@@ -306,7 +307,7 @@ mod tests {
     /// material the open reads apart, and refused as pico refuses it when a pair before the first
     /// unknown key has no `=`. Turned red by a `tls/` endpoint handed over as written, which the
     /// engine refuses for its config.
-    #[cfg(feature = "tls-mbedtls")]
+    #[cfg(feature = "link-tls")]
     #[test]
     fn a_tls_endpoint_is_handed_over_as_its_locator() {
         for (written, expected) in [
@@ -403,7 +404,7 @@ mod tests {
         assert_eq!(checked_endpoint(malformed), Err(Z_ERR_CONFIG_INVALID_VALUE));
         assert_eq!(engine_string(malformed), malformed);
         let tls = "tls/127.0.0.1:9000#root_ca_certificate=x";
-        let (tls_checked, tls_handed) = if cfg!(feature = "tls-mbedtls") {
+        let (tls_checked, tls_handed) = if cfg!(feature = "link-tls") {
             (Ok(()), "tls/127.0.0.1:9000")
         } else {
             (Err(Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN), tls)
@@ -430,7 +431,7 @@ mod tests {
         }
         for (endpoint, built) in [
             ("udp/127.0.0.1:7447", cfg!(feature = "link-udp")),
-            ("tls/127.0.0.1:7447", cfg!(feature = "tls-mbedtls")),
+            ("tls/127.0.0.1:7447", cfg!(feature = "link-tls")),
             (
                 "serial//dev/ttyS0#baudrate=9600",
                 cfg!(feature = "transport-link-serial"),

@@ -1,0 +1,41 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+MCU RAM, reserve at open with zero heap: first steps of the mcuram lane, with the register row it owns.
+'''
+changes = '''
+- fix(capi-pico): Judge a tls/ endpoint by the link-tls switch alone.
+- docs(size): Plan T1, T2, S12 and the sieve step under lane mcuram.
+- feat(wz-capi-coop): Hold a datagram session's slots at the UDP MTU.
+- feat(wz-runtime-coop): Size a heap link's slots apart from its buffer.
+- test(wz-capi-coop): Print the speed client's arena under arm W's limits.
+- build(mcu-speed): Hold the one session the measured program opens.
+- docs(design): Put the put cell's allocation trace behind P1.
+- feat(session-core): Compose keys in a fixed buffer on fixed storage.
+- fix(pico): Size the session blocks without a panic or an index.
+- fix(coop): Find a static block's index without bare arithmetic.
+- test(coop): Reopen over the static block in a world of its own.
+- feat(pico): Hold an image's sessions and pools in static storage.
+- feat(coop): Lay a session's image out in static storage blocks.
+- refactor(pinned): Hand a projected Push from a frame of its own.
+- refactor(pull): Read each kind of record in a frame of its own.
+- docs(design): Read the reader's chain frame by frame for S2.
+- test(arena): Claim chains for the groups a plan makes rows for.
+- docs(design): Record H4 kept and size the chain pool by its claimants.
+- docs(config): Say the chain pool is lent up to what its links hold.
+- refactor(arena): Size the chain pool by what its claimants hold.
+- refactor(arena): Lay the lookup's place only for a shape that looks up.
+- refactor(wz-capi-coop): Keep a lookup's buffers in its place.
+- test(wz-capi-coop): Hold a lookup's record and buffer to its place.
+- docs(design): Settle which heap terms of arm W are already derived.
+- docs(design): Lay out where arm W's MCU heap, stack and work go.
+- fix(mcu-speed): Refuse a traced window over frames the guest dropped.
+- test(mcu-speed): Hold a traced cell to a network that took every frame.
+- feat(mcu-speed): Report the stacks and heap after the open.
+- feat(mcu-speed): Read where a cell's instructions and heap go.
+'''
+verification = '''
+- Agent: the named tests and clippy of the touched crates through bx; size_register_gate --check rc 0 after the main merge. Hosted CI judges after landing.
+'''
+carry = '''
+- T1b (link-tcp capability, SessionLinks::STREAMS) is in progress on the same branch.
+'''

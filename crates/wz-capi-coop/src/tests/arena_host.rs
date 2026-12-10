@@ -96,6 +96,61 @@ fn print_the_arena_a_listener_reserves_at_each_default() {
     }
 }
 
+/// The arena the pico ABI's client opens under the limits of the speed matrix's arm W
+/// (`deploy/zephyr-mcu-speed/arm_w.conf`): the pico preset with that image's own values, a
+/// client of one router dialled on `udp/` with no face besides its dial, on the preset's batch.
+/// Each row is printed with its count, entry and bytes, so the image's rest is read row by row.
+/// The links' cells are the host's; the other rows do not depend on the links. Read with
+/// `--ignored --nocapture`.
+#[test]
+#[ignore = "a measurement: prints the arena of the speed matrix's client under arm W's limits"]
+fn print_the_arena_of_the_speed_client_under_arm_w_limits() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../deploy/zephyr-mcu-speed/arm_w.conf"
+    );
+    let conf = std::fs::read_to_string(path).expect("arm W's configuration is in the tree");
+    let mut limits = pico_preset_limits();
+    for line in conf.lines() {
+        let Some((id, value)) = line
+            .strip_prefix("CONFIG_WZ_LIMIT_")
+            .and_then(|stated| stated.split_once('='))
+        else {
+            continue;
+        };
+        let Ok(value) = value.trim().parse::<usize>() else {
+            continue;
+        };
+        match selecting(limits, id, value) {
+            Some(selected) => limits = selected,
+            None => std::println!("{id}={value}: not a limit this build selects at an open"),
+        }
+    }
+    let config = CoopConfig {
+        endpoints: vec!["udp/10.0.2.2:7447".to_owned()],
+        max_faces: 0,
+        batch_size: u16::try_from(limits.pico_unicast_batch_bytes()).unwrap_or(u16::MAX),
+        limits,
+        ..client_config()
+    };
+    let plan = host_plan(&config).expect("arm W's limits lay an arena out");
+    std::println!(
+        "arm W client: batch {}, {} B reserved",
+        config.batch_size,
+        plan.reserved_bytes().unwrap_or(usize::MAX)
+    );
+    for row in plan.rows() {
+        std::println!(
+            "  {:<40} {:>6} x {:>7} = {:>9} B ({})",
+            row.part(),
+            row.count,
+            row.entry_bytes,
+            row.bytes().unwrap_or(usize::MAX),
+            row.basis()
+        );
+    }
+}
+
 /// The counts of each kind the pico preset is to be raised to, by the limit that counts it.
 const RAISED_PRESET: [(&str, usize); 4] = [
     ("MAX_PUBLISHERS", 100),

@@ -3293,6 +3293,40 @@ const fn dial_role_shape(
     )))
 }
 
+/// The shapes the build holds besides the dial role's for a session whose config names no link
+/// and whose walk looks its node up (`crate::scout::look_ask`): one where the build scouts, whose
+/// region alone holds the place of the lookup's sockets, so a session that dials the endpoints its
+/// config lists, asked first, reserves none of it.
+#[cfg(any(wz_preset_regions, test))]
+const LOOKED_UP_SHAPES: usize = cfg!(any(feature = "scout", feature = "scout-mcu")) as usize;
+
+/// The shape of the dial role's session whose walk looks its node up ([`LOOKED_UP_SHAPES`]):
+/// the dial role's (`dial_role_shape`) with the place of the lookup's sockets.
+#[cfg(all(
+    any(wz_preset_regions, test),
+    any(feature = "scout", feature = "scout-mcu")
+))]
+const fn looked_up_shape(
+    limits: &SessionLimits,
+    policy: &SessionPolicy,
+) -> Option<Result<wz_capi_coop::arena::PlanShape, wz_capi_coop::arena::ArenaRefused>> {
+    Some(match dial_role_shape(limits, policy) {
+        Ok(shape) => Ok(shape.looking_up()),
+        Err(refused) => Err(refused),
+    })
+}
+/// None where the build does not scout: see the shape of a build that does.
+#[cfg(all(
+    any(wz_preset_regions, test),
+    not(any(feature = "scout", feature = "scout-mcu"))
+))]
+const fn looked_up_shape(
+    _: &SessionLimits,
+    _: &SessionPolicy,
+) -> Option<Result<wz_capi_coop::arena::PlanShape, wz_capi_coop::arena::ArenaRefused>> {
+    None
+}
+
 /// `shape`, one that may gossip where the build gossips (`gossip`): a peer's config states the
 /// policy its gossip runs under, whose rows a region of the shape then holds
 /// (`PlanShape::gossiping`), and a session that does not gossip, a client's among them, opens in
@@ -3340,7 +3374,7 @@ const fn dialled_peer_shape(
 /// The shapes of a build that holds more than one, in order: `first`, then each of `listed` the
 /// build holds. A build whose shapes number other than `N` is refused where it is compiled: its
 /// regions are laid out by this list when it is.
-#[cfg(all(feature = "peer", any(wz_preset_regions, test)))]
+#[cfg(any(wz_preset_regions, test))]
 const fn listed_shapes<const N: usize>(
     first: Result<wz_capi_coop::arena::PlanShape, wz_capi_coop::arena::ArenaRefused>,
     listed: &[Option<Result<wz_capi_coop::arena::PlanShape, wz_capi_coop::arena::ArenaRefused>>],
@@ -3476,17 +3510,23 @@ const fn group_shape(
 }
 
 /// The shapes of every session this build opens on the cooperative engine under `limits` and
-/// `policy`, in the order an open asks their regions: the dial role's; with `peer`, a peer that
+/// `policy`, in the order an open asks their regions: the dial role's; where the build scouts, the
+/// dial role's whose walk looks its node up (`looked_up_shape`); with `peer`, a peer that
 /// dials several endpoints each a peer of its own where its region dials several
 /// ([`DIALLED_PEER_SHAPES`]), a stream listener that dials and one that does
 /// not; with `udp-listen`, the same two on `udp/`; with
-/// `multicast-transport`, a group's member. A client build opens the dial role's alone.
+/// `multicast-transport`, a group's member. A client build opens the dial role's alone, and the
+/// one that looks up where it scouts.
 #[cfg(all(any(wz_preset_regions, test), not(feature = "peer")))]
 const fn preset_shapes(
     limits: &SessionLimits,
     policy: &SessionPolicy,
-) -> [Result<wz_capi_coop::arena::PlanShape, wz_capi_coop::arena::ArenaRefused>; 1] {
-    [dial_role_shape(limits, policy)]
+) -> [Result<wz_capi_coop::arena::PlanShape, wz_capi_coop::arena::ArenaRefused>; 1 + LOOKED_UP_SHAPES]
+{
+    listed_shapes(
+        dial_role_shape(limits, policy),
+        &[looked_up_shape(limits, policy)],
+    )
 }
 /// See the shapes of a client build.
 #[cfg(all(
@@ -3499,10 +3539,11 @@ const fn preset_shapes(
     limits: &SessionLimits,
     policy: &SessionPolicy,
 ) -> [Result<wz_capi_coop::arena::PlanShape, wz_capi_coop::arena::ArenaRefused>;
-       3 + DIALLED_PEER_SHAPES] {
+       3 + LOOKED_UP_SHAPES + DIALLED_PEER_SHAPES] {
     listed_shapes(
         dial_role_shape(limits, policy),
         &[
+            looked_up_shape(limits, policy),
             dialled_peer_shape(limits, policy),
             Some(listener_shape(limits, true, policy)),
             Some(listener_shape(limits, false, policy)),
@@ -3519,10 +3560,11 @@ const fn preset_shapes(
     limits: &SessionLimits,
     policy: &SessionPolicy,
 ) -> [Result<wz_capi_coop::arena::PlanShape, wz_capi_coop::arena::ArenaRefused>;
-       5 + DIALLED_PEER_SHAPES] {
+       5 + LOOKED_UP_SHAPES + DIALLED_PEER_SHAPES] {
     listed_shapes(
         dial_role_shape(limits, policy),
         &[
+            looked_up_shape(limits, policy),
             dialled_peer_shape(limits, policy),
             Some(listener_shape(limits, true, policy)),
             Some(listener_shape(limits, false, policy)),
@@ -3541,10 +3583,11 @@ const fn preset_shapes(
     limits: &SessionLimits,
     policy: &SessionPolicy,
 ) -> [Result<wz_capi_coop::arena::PlanShape, wz_capi_coop::arena::ArenaRefused>;
-       4 + DIALLED_PEER_SHAPES] {
+       4 + LOOKED_UP_SHAPES + DIALLED_PEER_SHAPES] {
     listed_shapes(
         dial_role_shape(limits, policy),
         &[
+            looked_up_shape(limits, policy),
             dialled_peer_shape(limits, policy),
             Some(listener_shape(limits, true, policy)),
             Some(listener_shape(limits, false, policy)),
@@ -3562,10 +3605,11 @@ const fn preset_shapes(
     limits: &SessionLimits,
     policy: &SessionPolicy,
 ) -> [Result<wz_capi_coop::arena::PlanShape, wz_capi_coop::arena::ArenaRefused>;
-       6 + DIALLED_PEER_SHAPES] {
+       6 + LOOKED_UP_SHAPES + DIALLED_PEER_SHAPES] {
     listed_shapes(
         dial_role_shape(limits, policy),
         &[
+            looked_up_shape(limits, policy),
             dialled_peer_shape(limits, policy),
             Some(listener_shape(limits, true, policy)),
             Some(listener_shape(limits, false, policy)),
@@ -3778,9 +3822,145 @@ static PRESET_OPEN: PresetOpen = PresetOpen {
 pub(crate) const PRESET_MEMORY: &dyn wz_capi_coop::arena::ArenaMemory =
     &wz_capi_coop::arena::HostPages;
 
-/// An image's session arena is its heap's, written where a row must read empty, and so is its
-/// process pools' region.
-#[cfg(not(all(feature = "os-host", any(unix, windows))))]
+/// An image's sessions lie in its static storage, laid out when it is compiled: one block for
+/// each session the program holds at once (`caps::HELD_SESSIONS`), each the largest image an open
+/// by one of the build's regions takes ([`SESSION_IMAGE_BYTES`]), so the build reserves nothing at
+/// run time and what its sessions hold is its image's own RAM. An open past the blocks is refused
+/// for want of memory, as one the heap has no room for is.
+#[cfg(all(
+    wz_preset_regions,
+    not(feature = "tables-on-use"),
+    not(all(feature = "os-host", any(unix, windows)))
+))]
+pub(crate) const PRESET_MEMORY: &dyn wz_capi_coop::arena::ArenaMemory = &SESSION_IMAGES;
+
+/// The blocks an image's sessions lie in ([`PRESET_MEMORY`]).
+#[cfg(all(
+    wz_preset_regions,
+    not(feature = "tables-on-use"),
+    not(all(feature = "os-host", any(unix, windows)))
+))]
+static SESSION_IMAGES: wz_capi_coop::arena::StaticBlocks<
+    { wz_session_core::caps::HELD_SESSIONS },
+    SESSION_IMAGE_BYTES,
+> = wz_capi_coop::arena::StaticBlocks::new();
+
+/// The bytes of each block of an image's sessions: the largest block an open by one of the build's
+/// regions, over each stack of links the build opens on, takes for its session's image
+/// (`Engine::image_block_layout`), so the open's own layout sizes it and no estimate does.
+#[cfg(all(
+    wz_preset_regions,
+    any(
+        test,
+        all(
+            not(feature = "tables-on-use"),
+            not(all(feature = "os-host", any(unix, windows)))
+        )
+    )
+))]
+const SESSION_IMAGE_BYTES: usize = match SESSION_IMAGE {
+    Some(bytes) => bytes,
+    None => 0,
+};
+
+// A build whose image of a session lies in no block of static storage (past the address space, or
+// aligned past the blocks) is refused when it is compiled, not at its first open.
+#[cfg(all(
+    wz_preset_regions,
+    any(
+        test,
+        all(
+            not(feature = "tables-on-use"),
+            not(all(feature = "os-host", any(unix, windows)))
+        )
+    )
+))]
+const _: () = assert!(
+    SESSION_IMAGE.is_some(),
+    "a session's image of this build lies in no block of static storage"
+);
+
+/// The largest image an open by one of the build's regions takes over any stack it opens on;
+/// `None` where one lies in no block of static storage.
+#[cfg(all(
+    wz_preset_regions,
+    any(
+        test,
+        all(
+            not(feature = "tables-on-use"),
+            not(all(feature = "os-host", any(unix, windows)))
+        )
+    )
+))]
+const SESSION_IMAGE: Option<usize> = {
+    let most = largest_image(&PRESET);
+    #[cfg(feature = "app-transport")]
+    let most = larger_of(most, largest_image(&PRESET_APP));
+    #[cfg(all(feature = "app-transport", feature = "link-settings"))]
+    let most = larger_of(most, largest_image(&PRESET_BOTH));
+    most
+};
+
+/// The larger of two images, `None` where either lies in no block.
+#[cfg(all(
+    wz_preset_regions,
+    feature = "app-transport",
+    any(
+        test,
+        all(
+            not(feature = "tables-on-use"),
+            not(all(feature = "os-host", any(unix, windows)))
+        )
+    )
+))]
+const fn larger_of(one: Option<usize>, other: Option<usize>) -> Option<usize> {
+    match (one, other) {
+        (Some(one), Some(other)) if one > other => Some(one),
+        (Some(_), Some(other)) => Some(other),
+        _ => None,
+    }
+}
+
+/// The largest block an open by one of `regions` takes for its session's image; `None` when a
+/// region's image lies past the address space or asks an alignment the static storage does not
+/// give.
+#[cfg(all(
+    wz_preset_regions,
+    any(
+        test,
+        all(
+            not(feature = "tables-on-use"),
+            not(all(feature = "os-host", any(unix, windows)))
+        )
+    )
+))]
+const fn largest_image(regions: &PresetRegions) -> Option<usize> {
+    let regions: &wz_capi_coop::arena::OpenRegions = regions;
+    let mut rest = regions.regions();
+    let mut most = 0;
+    while let [region, after @ ..] = rest {
+        if let Ok(region) = region {
+            match Engine::image_block_layout(region) {
+                Some(layout) if layout.align() <= wz_capi_coop::arena::STATIC_BLOCK_ALIGN => {
+                    if layout.size() > most {
+                        most = layout.size();
+                    }
+                }
+                _ => return None,
+            }
+        }
+        rest = after;
+    }
+    Some(most)
+}
+
+/// An image's session arena is its heap's, written where a row must read empty, where the build
+/// lays no region out when it is compiled (its config may state its limits) or its tables take
+/// their memory at their first row (`tables-on-use`).
+#[cfg(all(
+    not(all(wz_preset_regions, not(feature = "tables-on-use"))),
+    not(all(feature = "os-host", any(unix, windows)))
+))]
 pub(crate) const PRESET_MEMORY: &dyn wz_capi_coop::arena::ArenaMemory =
     &wz_capi_coop::arena::AllocatorMemory;
 
@@ -3838,12 +4018,43 @@ mod preset_open_tests {
         let storage = PRESET_OPEN.over_host();
         assert_eq!(
             storage.memory.reserves_zeroed(),
-            cfg!(all(feature = "os-host", any(unix, windows)))
+            cfg!(any(
+                all(feature = "os-host", any(unix, windows)),
+                all(wz_preset_regions, not(feature = "tables-on-use"))
+            ))
         );
         #[cfg(wz_preset_regions)]
         assert!(opens_by(storage.plan, &super::PRESET_REGIONS));
         #[cfg(not(wz_preset_regions))]
         assert!(walks_its_config(storage.plan));
+    }
+
+    /// Each block an image's sessions lie in holds the image an open by any of the build's regions
+    /// takes (`Engine::image_block_layout`), on the alignment the static storage gives, and is no
+    /// larger than the largest of them where the build opens on one stack. Turned red by a block
+    /// sized off a region of the build, or by an estimate in place of the open's own layout.
+    #[cfg(wz_preset_regions)]
+    #[test]
+    fn a_block_of_an_images_sessions_holds_the_image_of_every_region() {
+        let regions: &wz_capi_coop::arena::OpenRegions = &super::PRESET;
+        let laid: Vec<core::alloc::Layout> = regions
+            .regions()
+            .iter()
+            .filter_map(|region| region.as_ref().ok())
+            .map(|region| {
+                super::Engine::image_block_layout(region).expect("the image lies in memory")
+            })
+            .collect();
+        assert!(!laid.is_empty(), "the build lays a region out");
+        for layout in &laid {
+            assert!(layout.size() <= super::SESSION_IMAGE_BYTES);
+            assert!(layout.align() <= wz_capi_coop::arena::STATIC_BLOCK_ALIGN);
+        }
+        #[cfg(not(feature = "app-transport"))]
+        assert_eq!(
+            laid.iter().map(|layout| layout.size()).max(),
+            Some(super::SESSION_IMAGE_BYTES)
+        );
     }
 
     /// An open over the program's transport reads the same memory, and the regions laid out over
@@ -4054,6 +4265,63 @@ mod preset_region_tests {
             assert!(
                 shapes.iter().skip(at + 1).all(|other| other != shape),
                 "shape {at} is listed again"
+            );
+        }
+    }
+
+    /// A session of one link and no group, the dial role's, holds two chain buffers in its pool
+    /// where its link rejoins in its own buffers (`reassembly-router` off), one for each
+    /// reliability, whatever more the build states: no chain of that session can take a third.
+    /// Turned red by a pool laid out at `REASSEMBLY_CHAINS` past what the link claims.
+    #[cfg(not(feature = "reassembly-router"))]
+    #[test]
+    fn the_dial_roles_pool_of_chains_is_one_buffer_a_reliability() {
+        let limits = opening_limits();
+        let stated = limits.reassembly_chains().most().unwrap_or(usize::MAX);
+        assert!(
+            stated > 2,
+            "CONTROL: the build states more than a link claims"
+        );
+        let chains =
+            wz_capi_coop::arena::link_buffers(1, super::pico_unicast_batch(&limits), &limits)
+                .expect("the build's batch")
+                .chains;
+        assert_eq!(chains, 2);
+    }
+
+    /// Where the build scouts, the dial role's shape is listed twice, the one that dials the
+    /// endpoints its config lists first and the one whose walk looks its node up after it, and no
+    /// other shape looks up: the first region holds no place for the lookup's sockets and the
+    /// second does. Turned red by the looked-up shape asked first, which a session that lists its
+    /// endpoints would open by, or by a lookup's place laid out in every region.
+    #[cfg(any(feature = "scout", feature = "scout-mcu"))]
+    #[test]
+    fn the_dial_roles_shape_that_looks_up_follows_the_one_that_lists() {
+        let shapes: Vec<_> = preset_shapes(&opening_limits(), &opening_policy())
+            .iter()
+            .map(|shape| shape.expect("the build's limits admit each shape"))
+            .collect();
+        let (Some(listed), Some(looked)) = (shapes.first().copied(), shapes.get(1).copied()) else {
+            panic!("a scouting build holds two shapes of the dial role: {shapes:?}");
+        };
+        assert!(
+            !listed.looks_up,
+            "CONTROL: the dial role's first shape lists its endpoints"
+        );
+        assert_eq!(looked, listed.looking_up());
+        assert_eq!(shapes.iter().filter(|shape| shape.looks_up).count(), 1);
+        // Where the tables take their memory on use no region reserves an arena.
+        #[cfg(not(feature = "tables-on-use"))]
+        {
+            let regions: &wz_capi_coop::arena::OpenRegions = &PRESET;
+            let [Ok(listed), Ok(looked), ..] = regions.regions() else {
+                panic!("both shapes of the dial role lay out");
+            };
+            let listed = listed.reserved_bytes().expect("the region's bytes");
+            let looked = looked.reserved_bytes().expect("the region's bytes");
+            assert!(
+                looked >= listed + crate::scout::LOOKUP_PLACE.size(),
+                "{looked} B for the looked-up dial role, {listed} B for the listed one"
             );
         }
     }

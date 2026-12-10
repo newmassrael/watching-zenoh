@@ -20,9 +20,20 @@ know (`commons/zenoh-codec/src/transport/init.rs` @
 acceptor that holds no credentials). Without it a link would refuse a
 message zenoh takes.
 
-Step **sieve-W** (not started, no design yet): read how zenoh-pico 1.10.2 receives such a message
-(its handshake's receive and its batch bound) and decide, by that reading, whether the work belongs
-to the zenoh-pico preset's contract. If zenoh-pico refuses the message, the work is a W (work
-zenoh-pico does not do) and the preset turns it off by a switch, as the peer's W switches are
-(`docs/size/steps/peer-proportion.md` section 4); if it takes it in another form, the form is the
-step's design. No byte is estimated before that reading.
+Step **sieve-W**, the reading. zenoh-pico 1.10.2 reads each handshake message into one buffer
+of its unicast batch (`vendor/zenoh-pico/src/transport/common/rx.c` @
+`_z_zbuf_t zbf = _z_zbuf_make(Z_BATCH_UNICAST_SIZE);`). On a stream, a length past what the buffer
+can still take is refused before a byte of the message is read
+(`vendor/zenoh-pico/src/transport/common/rx.c` @ `return _Z_ERR_TRANSPORT_NO_SPACE;`), and the
+handshake ends; on a datagram, the socket's read is cut at the buffer and the message's decode fails
+on its missing tail. So zenoh-pico refuses a handshake message longer than its batch: the sieve's
+work is a W, work zenoh-pico does not do.
+
+The decision (coordinator, 2026-12-10, option (a)): the sieve becomes a capability of its own,
+`handshake-sieve` (`CONFIG_WZ_CAP_HANDSHAKE_SIEVE`, with its ABI capability number), on in wz's
+own builds and `upstream_off` for the zenoh-pico preset, as the peer's W switches are
+(`docs/size/steps/peer-proportion.md` section 4). A build without it ends a link whose handshake
+message is longer than its buffer, as zenoh-pico does, and links none of the sieve's bodies; a build
+with it reads the message through as today. Both forms are tested, and the census and the
+capability-cost legs name both. The preset keeps parity with zenoh-pico; wz keeps the work above it.
+Owner: lane `mcuram`.
