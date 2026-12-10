@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
-"""R5013 (no register item) -- how many workers a pool of this workspace's Python tools starts.
+"""R<landing> (no register item) -- how many workers a pool of this workspace's Python tools starts.
 
 The one count every pool follows, by the rule of the Rust tools' `wz_corpus::jobs`
 (`tools/wz-verify/wz-corpus/src/jobs.rs`): what the caller asks (`WZ_JOBS`), else the cores bx

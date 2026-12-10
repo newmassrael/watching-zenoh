@@ -146,11 +146,12 @@ const REQUIRED: &[Required] = &[
     Required {
         needles: &["scripts/lib/gate_provenance_lint.py --landed"],
         seconds: "0.13 for git's reads of the 330 gates of main (ls-tree and one cat-file \
-                  --batch, 2026-12-07); the header reads after them were not timed",
+                  --batch, 2026-12-07); the header reads and the read of the landings table \
+                  after them were not timed",
         why: "a gate written before its landing cites R<landing>, since the round's number is \
-              the store's on the candidate, and the landing's filing writes the number there; \
-              this refuses a commit for main that still holds one, a gate whose landing filed \
-              no round",
+              the store's on the candidate, and the landing's filing writes it as the gate's \
+              row of deploy/gate-landings.toml; this refuses a commit for main that holds one \
+              with no row, a gate whose landing filed no round",
         judges: true,
     },
     Required {

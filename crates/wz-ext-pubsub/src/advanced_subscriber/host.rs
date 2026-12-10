@@ -40,7 +40,7 @@
 //! publisher's token, a get's reply and end, a job's run) walked by the engine in the column's
 //! turn, one thread at a time, with no lock of the engine held, the walk handing on what it lets
 //! go as it goes. A walk made from inside a callback the walk calls, on its thread, is kept for
-//! its turn and walked after, in the order made ([`Afters`]). The application may drop the
+//! its turn and walked after, in the order made (`Afters`). The application may drop the
 //! handle inside one of its callbacks, a walk of the column: an engine waits there for no call
 //! of a get, which may wait behind the walk, and a walk made after the teardown finds no
 //! column for the row and reaches nothing. Made anywhere else, the teardown waits until no call of

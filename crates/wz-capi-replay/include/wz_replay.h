@@ -1,10 +1,10 @@
 /* SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
  * SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
  *
- * Round 2441 (open-debt item 693) — the C ABI over wz-replay's PLAN half.
+ * The C ABI over wz-replay's PLAN half.
  *
  * MEMORY RULE, and it is the whole contract: NOTHING CROSSES THIS BOUNDARY
- * ALLOCATED. No strings, no handles, no callbacks. Every door writes into a
+ * ALLOCATED. No strings, no handles, no callbacks. Every function writes into a
  * buffer YOU own and sized, and every value it answers with is a scalar.
  * There is no free function in this library because there is nothing to
  * give back.
@@ -187,11 +187,11 @@ typedef struct wz_replay_emission {
     int32_t reserved;
 } wz_replay_emission;
 
-/* ------------------------------------------------------------------ doors */
+/* ------------------------------------------------------------------ functions */
 
 /* THE REVISION AS A MACRO, beside the function that reports it. wz_dissect.h
  * and wz_capi_c.h carry the same pair; this header carried the function alone, so
- * a consumer of these doors had one shape available and it was a number of its
+ * a consumer of these functions had one shape available and it was a number of its
  * own.
  *
  * The macro is what you COMPILED against; the function is what you are RUNNING
@@ -226,7 +226,7 @@ size_t wz_replay_emission_layout(size_t *out, size_t cap);
 
 /* Is this schedule one that can be played?
  *
- * The cheap door, for validating a control surface as an operator types into
+ * The cheap function, for validating a control surface as an operator types into
  * it rather than when they press play. Computes no delays and touches no
  * buffer.
  *

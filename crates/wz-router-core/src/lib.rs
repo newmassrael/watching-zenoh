@@ -8,8 +8,8 @@
 //!
 //! The crate is `no_std`. Without `routing-peer` it holds the face ids alone ([`face`]). The
 //! tables come with `routing-peer` and need an allocator: their maps hash a key a remote chooses
-//! under keys the router holds and a key this node assigns with a fixed hasher ([`hash`]), and the
-//! caller tells them the time as a reading of its own monotonic clock ([`tick`]). The gossip of a
+//! under keys the router holds and a key this node assigns with a fixed hasher (`hash`), and the
+//! caller tells them the time as a reading of its own monotonic clock (`tick`). The gossip of a
 //! peer comes with `gossip`, which needs an allocator too.
 //!
 //! The interceptors a router runs at its faces' boundary come with `interceptors`: the chain a

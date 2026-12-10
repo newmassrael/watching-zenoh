@@ -227,7 +227,7 @@ pub trait GroupTransport {
     /// Name to `each` the NICs that hold `address`, as the stack the group's sockets live in
     /// knows them, and answer whether the stack could say: asked once per join, for the subject
     /// the group is judged as where its `#iface=` names its NIC by an address
-    /// ([`group_subject`]). A stack that answers `true` and names none says no NIC holds the
+    /// (`group_subject`). A stack that answers `true` and names none says no NIC holds the
     /// address; `false`, the provided answer, leaves it undetermined, which a rule narrowed by
     /// `interfaces` reads as matching. A transport over another names that one's answer.
     fn interfaces_of(&self, address: IpAddr, each: &mut dyn FnMut(&str)) -> bool {
@@ -1135,7 +1135,7 @@ impl GroupJoiner for NoGroups {
 /// one group: what a join of a group again binds (a group named on port 0 keeps the port its
 /// first join was given), and what refuses a group on a port another group of the session is on
 /// over links that do not keep each datagram by the address it was sent to
-/// ([`GroupJoiner::tells_groups_apart`]). Upstream's multicast link binds each group's socket on
+/// (`GroupJoiner::tells_groups_apart`). Upstream's multicast link binds each group's socket on
 /// the family's unspecified address and the group's port, and refuses no group on another's port
 /// (`io/zenoh-links/zenoh-link-udp/src/multicast.rs` @
 /// `// Bind the socket: let's bind to the unspecified address so we can join and read`); the

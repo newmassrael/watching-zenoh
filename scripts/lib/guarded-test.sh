@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 #
-# R4988 (no register item) -- `_runci_guarded_test`: a test command judged by
+# R<landing> (no register item) -- `_runci_guarded_test`: a test command judged by
 # the names its harness lists, for every script that runs a test leg (`run-ci.sh`,
 # `kit-lane.sh`, `zephyr-passive-witness.sh` and the hosted workflows).
 #

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
-"""R5032 (no register item) -- the size register: the one source of what each losing cell of
+"""R<landing> (no register item) -- the size register: the one source of what each losing cell of
 the size ledger is made of, which readings and designs took it apart, and the steps that take it
 back, with the state of each.
 

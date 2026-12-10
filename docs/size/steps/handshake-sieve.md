@@ -14,8 +14,10 @@ extensions the session does not run as their bytes arrive, so the message is rea
 link already holds. A link's buffers hold the widest handshake message of the pinned release; a
 peer may still send a longer one (an extension of a later release, an authentication extension of
 credentials this session does not hold), and zenoh's reader passes over every extension it does not
-know (the module's own citations of `commons/zenoh-codec/src/transport/init.rs` and
-`io/zenoh-transport/src/unicast/establishment/ext/auth/mod.rs`). Without it a link would refuse a
+know (`commons/zenoh-codec/src/transport/init.rs` @
+`has_ext = extension::skip(reader, "InitSyn", ext)?;`, and
+`io/zenoh-transport/src/unicast/establishment/ext/auth/mod.rs` @ `(None, None) => {}` for an
+acceptor that holds no credentials). Without it a link would refuse a
 message zenoh takes.
 
 Step **sieve-W** (not started, no design yet): read how zenoh-pico 1.10.2 receives such a message

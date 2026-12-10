@@ -102,11 +102,13 @@ rebuilt against a later major.
 **Where the number comes from.** No change writes the revision. A change
 declares itself in a pending record (`docs/abi/pending/<name>.toml`: an
 addition; a meaning or a break, each with its reason and who approved it),
-and its "since revision N" notes are written `@abi-revision`. The landing
-queue numbers the records of one landing as one revision, the register's
-last + 1, in the register `docs/abi/capi-pico/register.toml`, replaces each
-`@abi-revision` with it and generates `zext/revision.h` and
-`revision_generated.rs` from the register
+and its "since revision N" notes are written `@abi-revision(<record>)`, naming
+the record. The landing queue numbers the records of one landing as one
+revision, the register's last + 1, in the register
+`docs/abi/capi-pico/register.toml`, whose row lists the records, and generates
+`zext/revision.h` and `revision_generated.rs` from the register; a header
+keeps its token, and the copy a package ships has the number written in
+(`scripts/lib/capi_headers.py`)
 (`docs/design/abi-revision-at-landing.md`). The order of landings is the
 order of the revisions, which only the queue knows, so two changes made at once
 never take one number.

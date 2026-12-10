@@ -2599,7 +2599,7 @@ where
 ///
 /// Its own type rather than a method on the forwarder because the admin GET
 /// handler is STORED INSIDE the forwarder, so it cannot borrow the forwarder to
-/// read the faces at query time. [`LinkstateNetView`] sidesteps the same
+/// read the faces at query time. `LinkstateNetView` sidesteps the same
 /// self-reference for the two graphs; this is that pattern for the third piece
 /// of live state the adminspace renders.
 #[cfg(feature = "adminspace-core")]
@@ -3242,11 +3242,11 @@ pub enum LocalFaceEvent {
     /// relayed a gateway's end of a current interest the face asked beyond the node
     #[cfg_attr(
         feature = "routing-token-tables",
-        doc = "([`RouterForwarder::ask_routers_current_tokens`]), or ended it unanswered."
+        doc = "([`FaceRouter::ask_routers_current_tokens`]), or ended it unanswered."
     )]
     #[cfg_attr(
         not(feature = "routing-token-tables"),
-        doc = "(`RouterForwarder::ask_routers_current_tokens`, a method of the builds that keep \
+        doc = "(`FaceRouter::ask_routers_current_tokens`, a method of the builds that keep \
                tokens), or ended it unanswered."
     )]
     InterestFinal { interest: u64 },
@@ -17626,7 +17626,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> crate::router_inbo
 
     /// The node's registry of links, asked by each link's handshake: a second link to a node this
     /// router holds a link to, or prefers another to, is closed with `MaxLinks` before either
-    /// end has declared anything over it. [`Self::judge_second_link`] stays the rule for a link
+    /// end has declared anything over it. `Self::judge_second_link` stays the rule for a link
     /// that came up while no rival was known (a loop that aggregates links asks nothing here).
     fn link_admission(&self) -> Arc<dyn wz_session_core::link_admission::LinkAdmission> {
         Arc::clone(&self.links) as Arc<dyn wz_session_core::link_admission::LinkAdmission>

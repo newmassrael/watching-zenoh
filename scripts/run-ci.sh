@@ -3108,6 +3108,11 @@ layer_c0_test_discipline() {
     # a module that leaned on it ran when called one way and failed the other. An ast read.
     _runci_leg sibling_import_path_gate.selftest -- python3 scripts/lib/sibling_import_path_gate.py --selftest
     _runci_leg sibling_import_path_gate --after sibling_import_path_gate.selftest -- python3 scripts/lib/sibling_import_path_gate.py --check
+    # A generated file under out/** still states the digest of the documents it is generated
+    # from, recomputed by the pinned SCE's rule without SCE: the commit hook asks it of the
+    # index, this of the tree, so a commit that never ran the hook is judged too.
+    _runci_leg out_source_hash_gate.selftest -- python3 scripts/lib/out_source_hash_gate.py --selftest
+    _runci_leg out_source_hash_gate --after out_source_hash_gate.selftest -- python3 scripts/lib/out_source_hash_gate.py --check
     # R311y606 — the DISCARDED-EVIDENCE lint. Layer E failed twice in six
     # sweeps with nothing to read but `exited ExitStatus(65280)`: the harness
     # captured each foreign child's stdout, printed it in the panic, and sent
@@ -4485,9 +4490,12 @@ layer_c0_test_discipline() {
     _runci_leg capi_abi_baseline_gate --after capi_abi_baseline_gate.selftest -- python3 scripts/lib/capi_abi_baseline_gate.py --check
     # The numbers those baselines record come from one register (docs/abi/capi-pico/register.toml,
     # docs/design/abi-revision-at-landing.md): the register, the pending records, the generated
-    # files, the catalog and the token @abi-revision agree. No compiler.
+    # files, the catalog and each @abi-revision(<record>) token agree. No compiler.
     _runci_leg abi_register.selftest -- python3 scripts/lib/abi_register.py --selftest >/dev/null
     _runci_leg abi_register --after abi_register.selftest -- python3 scripts/lib/abi_register.py --check
+    # A header as a package ships it (scripts/lib/capi_headers.py): each note's token the revision
+    # of the record it names, written into the shipped copy alone. Its fixtures; no compiler.
+    _runci_leg capi_headers.selftest -- python3 scripts/lib/capi_headers.py --selftest >/dev/null
     # The size register (deploy/size_register.toml, docs/size/README.md): every losing cell of the
     # size ledger's cases with the steps that take it back, the designs, commits and branches they
     # name, and the view it renders. Reads the explain reports only when a lane hands them over.
@@ -18292,10 +18300,42 @@ layer_c2_cargo_clippy() {
         nostd="$(bash scripts/wz-verify.sh nostd_workspace_members)" || return 1
         for member in $nostd; do excludes+=(--exclude "$member"); done
     }
+    # The packages outside crates/ that build on its crates, each a workspace of its own, were
+    # compiled by no lane of a push: Layer Qz builds the Rust halves of its Zephyr images with the
+    # Zephyr SDK and Layer Fzl the pico C ABI's fuzz targets with the release profile's features,
+    # both at night, so a public type that moved under them was found a night late. They are
+    # linted here, as the workspace is. An image takes the stand-ins the no-allocator census
+    # builds a Zephyr staticlib with, constants no item depends on, as Layer C1bf's Zephyr set
+    # does; the fuzz package takes every door it forwards, the largest host form of the library,
+    # of which the release profile is a subset.
+    _c2_zephyr_images() {
+        local standins image
+        local -a zephyr_values refused_images=()
+        standins="$(python3 scripts/lib/no_allocator_link_gate.py --zephyr-build-values)" || {
+            echo "  C2 FAIL: no Zephyr build values for the images (the line above says why)"
+            return 1
+        }
+        mapfile -t zephyr_values <<<"$standins"
+        for image in zephyr-app zephyr-admin-loopback zephyr-tls-loopback; do
+            if ! env "${zephyr_values[@]}" cargo clippy --locked --quiet \
+                --manifest-path "deploy/$image/rust/Cargo.toml" --target thumbv7m-none-eabi \
+                -- -D warnings; then
+                refused_images+=("$image")
+            fi
+        done
+        if [[ ${#refused_images[@]} -gt 0 ]]; then
+            echo "  C2 FAIL: clippy refuses the Rust half of ${refused_images[*]}"
+            return 1
+        fi
+    }
     _runci_legs_open C2 || return 1
     _runci_leg nostd-members -- _c2_excludes
     _runci_leg clippy-workspace --after nostd-members -- \
         _c2_cargo clippy --workspace --all-targets "${excludes[@]}" --exclude wz-runtime-tokio-multicast-tests --quiet -- -D warnings
+    _runci_leg zephyr-images-clippy -- _c2_zephyr_images
+    _runci_leg fuzz-pico-ext-clippy -- cargo clippy --locked --quiet \
+        --manifest-path crates/wz-fuzz/Cargo.toml -p wz-fuzz-pico-ext --all-targets --all-features \
+        -- -D warnings
     # The mcu-qemu deploy arm that sat here is Layer C2m (R3416): it SKIPped
     # wherever C2 ran, since no job running C2 installs `arm-none-eabi-gcc`, so
     # the deploy crate was linted by nothing while this lane passed.
