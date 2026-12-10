@@ -24,7 +24,9 @@ use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::qos::CongestionControl;
 use wz_session_core::session_init_params::TxQueueConf;
 
+#[cfg(any(feature = "threads", feature = "listen"))]
 use std::cell::RefCell;
+#[cfg(any(feature = "threads", feature = "listen"))]
 use std::rc::Rc;
 
 use super::sim::{each_seed, IpEngine, Sim, StandIn, STAND_IN_AT};
@@ -45,8 +47,10 @@ const AFTER: usize = 3;
 const KEY: &str = "demo/expiry";
 /// The key of the droppable put a test makes inside the blocking put's wait, as a second stream's
 /// thread puts while the first waits.
+#[cfg(feature = "threads")]
 const BESIDE_KEY: &str = "demo/beside";
 /// The payload of that put.
+#[cfg(feature = "threads")]
 const BESIDE: &[u8] = b"beside the wait";
 
 /// A blocking put on [`KEY`] with no subscriber of the session to reach.
@@ -72,6 +76,7 @@ fn keeping(no_progress_us: Option<u64>) -> TxQueueConf {
 }
 
 /// A droppable put on [`BESIDE_KEY`] with no subscriber of the session to reach.
+#[cfg(feature = "threads")]
 fn droppable() -> PublishOptions<'static> {
     PublishOptions::put()
         .with_locality(Locality::Remote)
@@ -186,8 +191,10 @@ struct Stalled {
     /// The payloads the peer's catch-all subscriber received, in order, once it read again.
     received: Vec<Vec<u8>>,
     /// What the droppable put made inside the first wait for room was answered, where one was.
+    #[cfg(feature = "threads")]
     beside: Option<Result<(), FanoutError>>,
     /// Whether the peer received that put.
+    #[cfg(feature = "threads")]
     beside_received: bool,
 }
 
@@ -198,7 +205,9 @@ struct Stall {
     no_progress_us: Option<u64>,
     /// Whether the blocking puts go through a declared publisher.
     declared: bool,
-    /// Whether a droppable put is made inside the first blocking put's wait for room.
+    /// Whether a droppable put is made inside the first blocking put's wait for room: only where
+    /// another thread of the program may put while one of its calls waits.
+    #[cfg(feature = "threads")]
     beside: bool,
 }
 
@@ -211,6 +220,7 @@ fn stall_past_the_deadline(seed: u64, stall: Stall) -> Stalled {
     let Stall {
         no_progress_us,
         declared,
+        #[cfg(feature = "threads")]
         beside,
     } = stall;
     let sim = Sim::new(seed);
@@ -224,7 +234,9 @@ fn stall_past_the_deadline(seed: u64, stall: Stall) -> Stalled {
     };
     sim.rest(&publisher);
     sim.withhold_room(STAND_IN_AT);
+    #[cfg(feature = "threads")]
     let beside_answer: Rc<RefCell<Option<Result<(), FanoutError>>>> = Rc::default();
+    #[cfg(feature = "threads")]
     if beside {
         let into = Rc::clone(&beside_answer);
         let beside_publisher = EngineHold::clone(&publisher);
@@ -258,26 +270,29 @@ fn stall_past_the_deadline(seed: u64, stall: Stall) -> Stalled {
         answered.push(payload);
     }
     sim.rest(&publisher);
-    let (received, beside_received) = peer.seen(|seen| {
-        let received = seen
-            .samples
+    let received: Vec<Vec<u8>> = peer.seen(|seen| {
+        seen.samples
             .iter()
             .filter(|(key, _)| key == KEY)
             .map(|(_, payload)| payload.clone())
-            .collect();
-        let beside_received = seen
-            .samples
-            .iter()
-            .any(|(key, payload)| key == BESIDE_KEY && payload == BESIDE);
-        (received, beside_received)
+            .collect()
     });
+    #[cfg(feature = "threads")]
     let beside = beside_answer.borrow_mut().take();
+    #[cfg(feature = "threads")]
+    let beside_received = peer.seen(|seen| {
+        seen.samples
+            .iter()
+            .any(|(key, payload)| key == BESIDE_KEY && payload == BESIDE)
+    });
     Stalled {
         answered,
         refused,
         closed,
         received,
+        #[cfg(feature = "threads")]
         beside,
+        #[cfg(feature = "threads")]
         beside_received,
     }
 }
@@ -323,6 +338,7 @@ const fn alone(no_progress_us: Option<u64>, declared: bool) -> Stall {
     Stall {
         no_progress_us,
         declared,
+        #[cfg(feature = "threads")]
         beside: false,
     }
 }
@@ -373,7 +389,9 @@ fn a_declared_publishers_blocking_put_past_its_deadline_is_refused() {
 /// while the first waits, leaves every blocking put answered as sent delivered, under the window
 /// and without it, and is itself delivered exactly when it is answered as sent. Turned red by a
 /// droppable send that takes or gives back the room or the slot the waiting put's link lent, so
-/// that a frame answered as sent never leaves.
+/// that a frame answered as sent never leaves. Built with `threads` alone: without it the program
+/// makes no call while another of its calls waits, and no put is made beside the wait.
+#[cfg(feature = "threads")]
 #[test]
 fn a_droppable_put_beside_the_wait_loses_no_answered_blocking_put() {
     each_seed(|seed| {
