@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+- The lane digest keys a formatter by the sources it formats and a sourced shell library by the functions a lane reaches.
+'''
+changes = '''
+- f5e2096aeb fix(plan): Key a formatter by the sources it formats, not the tree
+- b372b3fe1f fix(plan): Read a sourced library as the functions a lane reaches
+'''
+verification = '''
+- lane_digest selftest 316 pass; lane_digest --check at b372b3fe1f passes through bx.
+'''
+carry = '''
+- A cargo call with a computed toolchain word is read as opaque, not dropped (same lane).
+'''
