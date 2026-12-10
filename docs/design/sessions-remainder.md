@@ -473,6 +473,14 @@ client bytes of its own past what is built; its rest is the face table's walks, 
 client and 1,274 B on the peer, and the pooled tables' faces on the peer (2,691 B in 25 bodies),
 read when the peer's sessions are taken.
 
+**P4 read against the resolver as built (2026-12-10).** What 4b left to take is built: every
+wire form resolves through one body (`7b45a2e3b4`, `resolve_parts` inlined into its forms'
+doors and `resolve_rows` out of line, the one body the three named bodies were), over the own
+table's rows rather than its policies (`234013b8b2`, `d86c451920`), and a declaration is found
+by id in one body per key (`b89e4a150c`). On the client at `2333f1fd17` the resolver's lines
+are 1,050 B in nine bodies, `resolve_rows` 400 of them; the rest are its doors' calls. So P4
+holds no step past what is built.
+
 ## 6. What this note does not claim
 
 No range here is a reading. Section 1's split by name is approximate by a few hundred bytes a
