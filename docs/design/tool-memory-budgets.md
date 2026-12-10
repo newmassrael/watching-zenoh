@@ -72,25 +72,31 @@ tree's table with `tomllib` too where the interpreter has it, and requires the s
 ### Held while it runs
 
 A tool's `__main__` block calls `tool_memory.hold(__file__)` first. `hold` picks the
-run's table and reads the process every 50 ms of the CPU time it spends:
+run's table, and holds the tool to its `mem_mb`, or to 15/16 of a smaller bx grant
+(`BX_GRANT_MEM_MB`: the grant is a cgroup, which ends the whole run at once):
 
-* **A CPU-time timer, not a thread.** `ITIMER_PROF` fires only while the process runs,
-  which is the only time its memory grows, and no thread is started: a thread would make
-  every fork of the tool a fork of a threaded process. The timer is not inherited by a
-  fork; `hold` sets it again in every forked child (`os.register_at_fork`). A program the
-  tool runs (fork, then exec) has no timer and is not read against the tool's budget.
-* **Own memory each read, the group's every twentieth.** A process's own resident
-  anonymous memory and swap is a lower bound of its group's proportional sum (every page
-  it holds is counted, once, among the processes that share it), so one process past the
-  budget is a group past it; the group read walks the tool's forks (descendants that
-  still run the tool's command line) and sums their `smaps_rollup`.
-* **Ended, not swapped.** Past the budget a process says so on stderr and raises
+* **The whole tree, as the grant counts it.** What the tool holds is its own process and
+  every process it starts, its forks and the programs it runs (git, cargo) alike, summed as
+  proportional anonymous memory and swap (`Pss_Anon` + `SwapPss`), each page once. A first
+  version counted the tool's forks only and left its programs to their own limits; a bx
+  run of `lane_digest --check` then went past its 8192 MB grant while its own count said
+  6144 was not reached. A budget that leaves out what the tool runs is not the memory the
+  machine gives it.
+* **Wall time in the first process, CPU time in a fork.** The tool's first process reads
+  its own memory every 50 ms of wall time (`ITIMER_REAL`) and the whole tree every second:
+  a process waiting on its workers or on a program spends no CPU time, and a CPU-time timer
+  would not read it while what it waits on grows. A fork reads its own memory every 50 ms
+  of its CPU time (`ITIMER_PROF`; a fork has no timer of its parent's). No thread is
+  started: a thread would make every fork of the tool a fork of a threaded process.
+* **Ended, not swapped.** Past its limit a process says so on stderr and raises
   `OverBudget`, a `SystemExit` of status 75: no `except Exception` catches it, its finally
-  blocks run, and it ends. A process that catches it anyway and is still past 1.25 times
-  the budget at a later read ends at once. A forked worker is held to the same budget as
-  its parent: the workers share it.
-* **Not held where it cannot be.** On a platform with no CPU-time timer or no /proc
+  blocks run (`subprocess.run` ends its program), and it ends. A process that catches it
+  anyway and is still past 1.25 times the limit at a later read ends at once, and every
+  process it started is ended with it.
+* **Not held where it cannot be.** On a platform with no interval timer or no /proc
   (Windows, macOS) `hold` reads the budget and does not hold it.
+* **Pools.** `pool_size(most, per_mb)` is how many workers of a size the limit has room
+  for beside what the tree holds now.
 
 Why not `RLIMIT_AS` or `RLIMIT_DATA`: a limit is inherited by every program the tool
 runs, so a cargo build under a gate would be held to the gate's budget, and `RLIMIT_AS`
@@ -110,7 +116,7 @@ runners and build hosts do not give, and a cgroup holds the programs the tool ru
   every tool when the table changes) held more than its table allows, or failed.
 
 A run is measured in a child that writes its own `ru_maxrss` at exit; the group is read
-from /proc while it runs, and a cap stops the whole group, so a measurement cannot take
+from /proc while it runs and judged as `hold` judges it, its largest processes named, and a cap stops the whole group, so a measurement cannot take
 a machine down the way the tool it measures did. A selftest takes seconds, so the check
 is a gate a push can run; `--all` is the lane's.
 

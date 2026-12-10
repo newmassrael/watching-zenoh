@@ -2,14 +2,15 @@
 # read by scripts/lib/tool_memory.py and by the session guard.
 #
 # [tool."<script>"] holds every run of the tool whose flag has no table of its own;
-# [tool."<script> <flag>"] holds that run. mem_mb is the most MB the run may hold, its own
-# process and the processes it forks, each page once; the tool ends past it (tool_memory.hold).
+# [tool."<script> <flag>"] holds that run. mem_mb is the most MB the run may hold: its own
+# process and every process it starts, forks and programs alike, each page once, as a bx grant
+# counts them; the tool ends past it, or past its share of a smaller grant (tool_memory.hold).
 # A --selftest table is also measured by `tool_memory.py --check`. where = "bx" sends the run to
 # bx: a session does not run it on its own machine.
 #
 # The values were set from the census of 2026-12-10 (tool_memory.py --census through bx): a
 # selftest at 1.5 times its peak here or there, at least 128 MB; a tool at twice the most it held
-# of its own, at least 512 MB.
+# of its own or 1.5 times what it and its programs held, at least 512 MB.
 # A budget is raised only by a change that says, measured, why the tool holds more.
 
 [tool."abi_register.py"]
@@ -149,7 +150,7 @@ mem_mb = 128
 where = "local"
 
 [tool."bump_sweep.py"]
-mem_mb = 512
+mem_mb = 4096
 where = "local"
 
 # Census 2026-12-10 (bx): 31 MB its own, 2653 MB with what it runs.
@@ -178,7 +179,7 @@ mem_mb = 128
 where = "local"
 
 [tool."capacity_text_gate.py"]
-mem_mb = 512
+mem_mb = 768
 where = "local"
 
 [tool."capacity_text_gate.py --selftest"]
@@ -186,7 +187,7 @@ mem_mb = 128
 where = "local"
 
 [tool."capi_abi_baseline_gate.py"]
-mem_mb = 512
+mem_mb = 2048
 where = "local"
 
 # Census 2026-12-10 (bx): 81 MB its own, 1071 MB with what it runs.
@@ -368,7 +369,7 @@ mem_mb = 128
 where = "local"
 
 [tool."crate_layer_gate.py"]
-mem_mb = 512
+mem_mb = 768
 where = "local"
 
 [tool."crate_layer_gate.py --selftest"]
