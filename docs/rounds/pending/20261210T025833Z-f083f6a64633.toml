@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+- No since-mark in a header source is a number: a revision filed without records is named by a correction, so every mark names a record.
+'''
+changes = '''
+- 5a72caee29 feat(abi): Name each revision filed without records by a correction
+- f083f6a646 docs(abi): Say how a correction names a revision without records
+'''
+verification = '''
+- abi_register --selftest 202/202 with six red first, --check passes with 20 pending corrections; the 54 numbered marks are now 52 record tokens and 2 sentences without a number.
+'''
+carry = '''
+- none
+'''
