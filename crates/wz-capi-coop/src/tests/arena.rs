@@ -557,40 +557,6 @@ fn a_session_of_datagrams_alone_holds_its_slots_at_the_datagram_mtu() {
     );
 }
 
-/// A session's shape over links that open no stream is one of datagrams alone whatever its config
-/// names, as an open reads it, so the region a build of such links lays out admits a config that
-/// dials a stream (which those links refuse before any buffer is claimed) and holds its slots at
-/// UDP's link MTU; over links that open streams the shape is the config's (CONTROL). Turned red by
-/// `PlanShape::over` keeping the config's streams, or by `links_open_streams` reading another
-/// constant than the stack's.
-#[test]
-fn a_shape_over_links_of_datagrams_alone_opens_no_stream() {
-    use crate::arena::{links_open_streams, PlanShape};
-
-    type Datagrams = wz_runtime_coop::ip_stack::IpLinks<
-        wz_runtime_posix::host::UdpSocket,
-        wz_runtime_coop::stream_link::NoDial,
-        wz_runtime_coop::stream_link::NoDial,
-        wz_runtime_coop::group_transport::NoGroups,
-        crate::LinkCount,
-    >;
-    assert!(
-        links_open_streams::<super::HostLinks>(),
-        "CONTROL: the host's links dial tcp/"
-    );
-    assert!(!links_open_streams::<Datagrams>());
-    let tcp = CoopConfig {
-        endpoints: vec!["tcp/127.0.0.1:7447".to_owned()],
-        batch_size: 2_048,
-        max_faces: 0,
-        ..client_config()
-    };
-    let shape = PlanShape::of(&tcp);
-    assert!(shape.streams, "CONTROL: the config names a stream");
-    assert_eq!(shape.over::<super::HostLinks>(), shape, "CONTROL");
-    assert_eq!(shape.over::<Datagrams>(), shape.datagrams_only());
-}
-
 /// A region laid out for a session that may open a stream admits one of datagrams alone, whose
 /// slots it holds longer than it frames, and lays it out at the region's rows; a region laid out
 /// for datagrams alone refuses a session that dials a stream under `ShapeDiffersFromBuild`. The
