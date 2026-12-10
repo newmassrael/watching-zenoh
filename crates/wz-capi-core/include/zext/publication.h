@@ -201,7 +201,18 @@ ZEXT_API bool ZEXT_CALL zext_locality_is_valid(z_locality_t locality);
  * not NUL-terminated, and NULL for an id the table does not name; schema lies
  * in the encoding and is valid while the encoding is, NULL for none (an empty
  * schema is none). A struct the library writes, under the SIZED STRUCTS rule;
- * its base is the whole struct as declared here. */
+ * its base ends at schema_len.
+ *
+ * text_mime and text_schema read the encoding as the text it was made from:
+ * zenoh-pico makes a text whose MIME its table does not name the default id
+ * (zenoh/bytes) with the whole text for its schema, so for the default id
+ * with a schema they are that schema split at its first ';' (the bytes
+ * before it, NULL when none; the bytes after it, NULL when none), and for
+ * every other encoding they are mime and schema again. Both point where mime
+ * and schema point, nothing copied. A default id whose schema was set apart
+ * reads the same way, as zenoh-pico holds the two alike. Since revision
+ * @abi-revision(encoding-text-parts): a program built before them hands a
+ * struct that ends at schema_len, written no further. */
 typedef struct zext_encoding_parts_t {
   size_t struct_size;   /* set by the program */
   uint16_t id;          /* the encoding's id */
@@ -210,11 +221,15 @@ typedef struct zext_encoding_parts_t {
   size_t mime_len;
   const uint8_t *schema; /* the schema, in the encoding; NULL for none */
   size_t schema_len;
+  const char *text_mime; /* the MIME of the text it was made from */
+  size_t text_mime_len;
+  const uint8_t *text_schema; /* that text's schema; NULL for none */
+  size_t text_schema_len;
 } zext_encoding_parts_t;
 
 /* The parts of encoding, in out. A NULL encoding reads as the default it is
  * taken for, zenoh/bytes with no schema. Z_OK; ZEXT_ERR_NULL for a NULL out;
- * Z_EINVAL for a struct_size short of the struct, nothing written. */
+ * Z_EINVAL for a struct_size short of the base, nothing written. */
 #if defined(ZEXT_FEATURE_ENCODING_PARTS) && ZEXT_FEATURE_ENCODING_PARTS == 1
 ZEXT_API z_result_t ZEXT_CALL
 zext_encoding_get_parts(const z_loaned_encoding_t *encoding,
