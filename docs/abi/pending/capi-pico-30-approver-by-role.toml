@@ -1,0 +1,23 @@
+summary = '''
+The pico C ABI library a host program links with its own extension doors (`host-peer-ext`), and the
+Windows release library over it in both of zenoh-pico's threading arms (`host-peer-ext-admin`,
+`host-peer-ext-admin-st`), carry each of its own behaviours a session's policy chooses at the
+open, so their `config.h` states its `ZEXT_FEATURE_*` macro 1 where it stated 0. Each behaviour
+stays off until a session's document or policies turn it on, its policy's default being what
+zenoh-pico's session does, so a program that states no policy sees no change; one that asks
+`zext_capability_present` for such a capability, or reads its macro, is now told it is there.
+`concurrent-reads` is in the multi-threaded arms alone, which it implies. No signature, type or
+layout changes.
+A break, approved by the owner's delegate: the release arms carry each behaviour capability, off until a session's policy turns it on, so their config.h states its ZEXT_FEATURE_ macro 1
+'''
+change = "correction"
+corrects = 30
+reason = '''
+The approval line named the workflow that relayed the decision, or a role in words of the
+repository's own, where a reader is told who approved a change by role: the owner, or the owner's
+delegate for a decision made under the owner's delegation.
+'''
+approved_by = "the owner's delegate, 2026-12-10"
+baseline_reason = '''
+release-carries-behaviours: A break, approved by the owner's delegate: the release arms carry each behaviour capability, off until a session's policy turns it on, so their config.h states its ZEXT_FEATURE_ macro 1
+'''
