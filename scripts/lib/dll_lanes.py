@@ -34,8 +34,9 @@ on stderr what it cost (`spent`: unpacking, the builds, the closure, the lanes' 
 planner's context, the analyses, the grounds, and where the planner's analyses came from).
 
 A tree no store knows makes every unit's analysis (four hundred and more, ten minutes on one
-worker), as many at once as the caller gives workers: `WZ_JOBS` (`jobs.py`; one when unset, as
-for every pool of the workspace). `WZ_PLAN_STORE` names the planner's store in place of the
+worker), as many at once as the run was given workers (`jobs.py`, as for every pool of the workspace: the
+least of its CPUs, its cgroup's quota, bx's grant and the workers its memory holds, unless
+`WZ_JOBS` asks; the count and what bound it are said on stderr). `WZ_PLAN_STORE` names the planner's store in place of the
 clone's (`plan_store.py`), so a clone that has never planned can read another's.
 
 ## The derivation (`--lanes`, no network)

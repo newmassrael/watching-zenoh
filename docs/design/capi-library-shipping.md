@@ -688,8 +688,10 @@ picker reads:
   stderr.
 - A tree no store holds analyses for (a clone that never planned, or a commit that changes the
   planner's reader) makes every unit's analysis: some 440, about ten minutes on one worker. The
-  caller gives the workers with `WZ_JOBS` (`jobs.py`, one when unset) and may name another clone's
-  planner store with `WZ_PLAN_STORE` (`plan_store.py`).
+  workers are what the run was given (`jobs.py`: the least of its CPUs, its cgroup's quota, bx's
+  grant and the workers of 768 MB its memory holds, said on stderr as a `wz-jobs:` line), unless
+  `WZ_JOBS` asks; the caller may name another clone's planner store with `WZ_PLAN_STORE`
+  (`plan_store.py`).
 - The verdicts are `commit_verdict.read_commit`'s, the one reader of a commit's hosted verdicts
   (`commit-verdicts.md`), the running copy asked of `ci.yml` by `at`'s units: the runs of `SHA` (its push runs, the
   nights and change runs named for it), each unit's newest judging instance, and a unit a run's plan
