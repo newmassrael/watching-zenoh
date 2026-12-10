@@ -9210,6 +9210,11 @@ layer_c1ay_cargo_test_router_hat() {
     wz_test_args wz-ap-demo sessions_driver_group_binary
     _runci_leg sessions-driver-group-binary -- _runci_guarded_test "C1AY sessions_driver_group_binary" \
         cargo test -p wz-ap-demo --features group "${WZ_TEST_ARGS[@]}" --quiet
+    # The same document run on the cooperative engine (`--coop-engine`), with its scout role: the
+    # target is `#![cfg(feature = "engine-coop")]`, and its scout test enters a network of its own.
+    wz_test_args wz-ap-demo sessions_driver_coop_binary
+    _runci_leg sessions-driver-coop-binary -- _runci_guarded_test "C1AY sessions_driver_coop_binary" \
+        cargo test -p wz-ap-demo --features engine-coop,scouting-active "${WZ_TEST_ARGS[@]}" --quiet
     # R2087 (open-debt item 506) — the same argv -> exit status seam, for the qos
     # x lowlatency exclusivity that wiring `--qos` into `initiator_offer` made
     # this binary responsible for. Run at the feature set where BOTH modes are

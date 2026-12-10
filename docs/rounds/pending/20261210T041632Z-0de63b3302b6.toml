@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+- The coop sessions driver's scout test enters the multicast-loopback network and runs in a C1AY leg of its own, so no test of that target is left without a lane.
+'''
+changes = '''
+- 0de63b3302 test(ap-demo): scout test of the coop sessions driver enters its network and runs
+'''
+verification = '''
+- wz-ap-demo sessions_driver_coop_binary tests run 5 and pass isolated; clippy -D warnings passes for engine-coop with scouting-active.
+'''
+carry = '''
+- Per-test selection E from compile closures and declared runtime reads (lane testenv).
+'''
