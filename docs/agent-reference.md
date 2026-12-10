@@ -88,7 +88,16 @@ every landing"); bx installs `[land.merge.size-ledger]` the same way.
   `--entry-id`) are written as a descriptor under `docs/rounds/pending/`
   (`round_descriptor.py write`), checked with `file-round.sh --check` and
   committed into the item; a returned item keeps that commit, and
-  `bash scripts/land.sh` alone submits it again. `--status` shows the queue
+  `bash scripts/land.sh` alone submits it again. Before it submits, `land.sh`
+  says what the queue would return the item for that git alone decides
+  (`scripts/lib/land_preflight.py --check`): a conflict with `origin/main`,
+  made as the integrator merges, with `bx.toml`'s merge drivers; a merge of the
+  item that pre-push gate 0m refuses; and a conflict with an open item ahead of
+  it, the items stacked in the queue's order. It names the paths, the other
+  side's commits on them and how to land, and submits nothing (exit 1). It
+  reads git's objects for seconds and is no lane. `--land-after <item>` passes
+  that item to `bx --land`, for a branch that merged an open item's commit to
+  resolve its conflict with it. `--status` shows the queue
   (`bx --land-queue`). Exit codes: 0 landed, 1 returned or a step refused,
   2 usage or a dirty tree, 3 not submitted, cancelled or not known, 4 landed but the move
   onto `origin/main` conflicted.
