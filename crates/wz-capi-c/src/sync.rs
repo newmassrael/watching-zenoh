@@ -514,7 +514,9 @@ pub unsafe extern "C" fn z_condvar_drop(this_: *mut z_moved_condvar_t) {
 /// one signature discipline.
 #[no_mangle]
 pub unsafe extern "C" fn z_sleep_ms(time: usize) -> ZResult {
-    std::thread::sleep(std::time::Duration::from_millis(time as u64));
+    // The host's sleep, as `z_sleep_s` and `z_sleep_us` (`crate::platform`): one
+    // that cannot panic, where `std`'s asserts the result of its system call.
+    wz_host_sync::sleep_us((time as u64).saturating_mul(1_000));
     Z_OK
 }
 
