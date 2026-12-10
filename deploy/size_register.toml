@@ -1223,10 +1223,10 @@ title = "the lookup's place (RAM)"
 design = "docs/size/steps/mcu-heap-over-pico.md"
 section = "4"
 status = "branch"
-branch = "mcumem-h4-1209"
+branch = "mcuram-1210"
 families = []
 cases = ["*"]
-owner = "mcumem"
+owner = "mcuram"
 
 [[step]]
 id = "heap-H5"
@@ -1234,20 +1234,22 @@ title = "the chain pool by its claimants (RAM)"
 design = "docs/size/steps/mcu-heap-over-pico.md"
 section = "4"
 status = "branch"
-branch = "mcumem-h5-1209"
+branch = "mcuram-1210"
 families = []
 cases = ["*"]
-owner = "mcumem"
+owner = "mcuram"
 
 [[step]]
 id = "heap-T1"
-title = "a datagram link's transmit slot at its MTU (RAM)"
+title = "a link's transmit slot apart from its receive buffer, a datagram's at its MTU (RAM)"
 design = "docs/size/steps/mcu-heap-over-pico.md"
 section = "4"
-status = "not-started"
+status = "branch"
+branch = "mcuram-t1-1210"
 families = []
 cases = ["*"]
-owner = "mcumem"
+owner = "mcuram"
+after = ["heap-P1"]
 
 [[step]]
 id = "heap-T2"
@@ -1257,7 +1259,8 @@ section = "4"
 status = "not-started"
 families = []
 cases = ["*"]
-owner = "mcumem"
+owner = "mcuram"
+after = ["heap-H5"]
 
 [[step]]
 id = "heap-T3"
@@ -1287,10 +1290,10 @@ title = "the region and the image in static storage laid out by the build (RAM)"
 design = "docs/size/steps/mcu-heap-over-pico.md"
 section = "4"
 status = "branch"
-branch = "mcuheap-1210"
+branch = "mcuram-1210"
 families = []
 cases = ["*"]
-owner = "mcuheap"
+owner = "mcuram"
 after = ["heap-J1"]
 
 [[step]]
@@ -1422,7 +1425,7 @@ section = "6"
 status = "not-started"
 families = []
 cases = ["*"]
-owner = "size"
+owner = "mcuram"
 
 [[step]]
 id = "AX-1"
@@ -1479,13 +1482,13 @@ owner = "size"
 
 [[step]]
 id = "sieve-W"
-title = "the sieve's work in the zenoh-pico preset: a switch, or the owner's acceptance (no design yet)"
+title = "the sieve a capability of its own, off in the zenoh-pico preset"
 design = "docs/size/steps/handshake-sieve.md"
 section = "2"
 status = "not-started"
 families = ["sieve"]
 cases = ["*"]
-owner = "size"
+owner = "mcuram"
 
 # ---- documents: every file under docs/size ----
 
@@ -1580,6 +1583,10 @@ about = "Migration lane heap-native: the storage policy is the storage shape"
 [[document]]
 path = "docs/size/steps/mcu-heap-over-pico.md"
 about = "MCU heap over zenoh-pico: what each arm holds, and the structure for each term"
+
+[[document]]
+path = "docs/size/steps/one-session-config.md"
+about = "One session config, borrowed by each link (cfg-L1)"
 
 [[document]]
 path = "docs/size/steps/panic-report-parts.md"
