@@ -344,3 +344,24 @@ reading's questions about a directory, as a build system records a directory lis
 The selftests hold both directions: an analysis carried over a shifted path is the one made afresh
 there (`lane_digest` selftest, pairs of fixture commits that add, remove and re-add paths), and each
 kind of question, and the cache's replay, is red when it stops being recorded.
+
+## 15. A shell is read for what it runs and opens
+
+A lane's inputs are what its texts run and open, not every name its texts spell. Four readings were
+wider than the shell, and each made a lane opaque or moved hundreds of units on a change no lane read:
+
+- A word that glues an expansion onto the start of a name (`"netns_net_${net}"`) can call only a
+  function whose name starts with that text (`glued_prefixes`, `called`). It was read as a call by
+  any name, which put the whole dispatch script and every computed cargo call in it into a lane that
+  sources a library with such a word.
+- A cargo call's `--manifest-path` that a `for` over literal words or a constant decides is one call
+  for each word (`_word_values`), as a `-p` selector already was; it was read as computed.
+- A word the shell matches against a string is no path (`_matched`): the operand of a parameter
+  expansion's pattern operator (`${entry##*/}`), the right side of a `[[ ]]` comparison and a
+  `case` pattern. `*/` read as a glob named every file of the tree, so a sourced library that strips
+  a directory name made the dispatch script an input whole of every lane that sources it.
+- An interpreter a variable holds (`"$py" -I x.py --flag`) is read off the variable's bindings in
+  the whole file the line is in (`program_values`, `call_modes`); every binding must be a literal
+  interpreter or `$(command -v W)` of one. Unread, every mode of the script was read, the branches
+  its call sites never take with them. A variable the file binds nowhere (the environment gives it)
+  still reads every mode: what it runs is not on the text.
