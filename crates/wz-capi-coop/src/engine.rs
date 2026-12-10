@@ -7571,8 +7571,9 @@ impl UpFacts {
     ) -> Option<FaceSnapshot> {
         let row = self.row.as_ref()?;
         let mut face = FaceSnapshot::of_face_row(row);
-        face.links
-            .extend(LinkSnapshot::of_row_with(row, texts, link));
+        if let Some(link) = LinkSnapshot::of_row_with(row, texts, link) {
+            face.links = wz_session_core::face::FaceLinks::one(link);
+        }
         Some(face)
     }
 }
@@ -26021,7 +26022,6 @@ mod sending_on_tests {
 mod up_facts_tests {
     //! What a face's record keeps of its link as it came up, read without a lend of the link.
     use super::UpFacts;
-    use alloc::string::String;
     use wz_session_core::face::{
         EndNames, FaceLinkRow, FaceSnapshot, LinkSnapshot, LinkTexts, SnapshotFacts,
     };
