@@ -219,20 +219,21 @@ class Report:
                        "--commit <its commit>` and no round, or drop its descriptor in a commit first")
         if self.bare():
             out.append(f"  NOTHING OF ITS OWN: beside round descriptors, {self.head[:12]} changes nothing "
-                       f"that {BASE} and the queue's open items do not hold already")
+                       f"that {self.name} and the queue's open items do not hold already")
             out += [f"      {item.name()} carries this commit (the item is {item.commit[:12]})"
                     for item in self.carriers]
             out += [f"      {item.name()} already changes {_some(paths)} so"
                     for item, paths in self.held if item not in self.carriers]
             if self.in_base:
-                out.append(f"      {BASE} already holds every change of it")
+                out.append(f"      {self.name} already holds every change of it")
             out.append("  to land it: a round beside another item's work tells that item's work again; land "
                        "from the folder that is on the commit meant, named with --commit. A round of the "
-                       f"ledger alone starts at {BASE} and says --ledger-only")
+                       f"ledger alone starts at {self.name} and says --ledger-only")
         if self.beside:
             out.append(f"  NOT THE LEDGER ALONE: --ledger-only, and {self.head[:12]} changes "
-                       f"{_some(self.beside)} of {BASE}")
-            out.append(f"  to land it: without --ledger-only, or the round alone from a branch at {BASE}")
+                       f"{_some(self.beside)} of {self.name}")
+            out.append("  to land it: without --ledger-only, or the round alone from a branch at "
+                       f"{self.name}")
         out += [f"  {note}" for note in self.notes]
         if not self.refused() and not self.nothing:
             judged = len([v for v in self.merges if not v.unjudged])
@@ -723,7 +724,7 @@ def selftest() -> int:
         same = fx.commit({"a.txt": edit(body, 2, "main")})
         r = preflight(root, main, same, [], {})
         expect("a change main already made in another commit is refused, and main named",
-               r.refused() and any(f"{BASE} already holds every change of it" in ln for ln in r.lines()),
+               r.refused() and any(f"{main} already holds every change of it" in ln for ln in r.lines()),
                r.lines())
         at(main)
         alone = fx.commit({f"{ROUNDS_PENDING}alone.toml": "a round\n"})
