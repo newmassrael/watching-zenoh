@@ -15,12 +15,23 @@
 //! (`vendor/zenoh-pico/src/session/liveliness.c` @ `_z_liveliness_process_remote_token_undeclare(`).
 //! A token id is numbered by the session that declares it, so ids that came over two faces are
 //! two namespaces; wz keeps a remote token by its face and its id, and tells each token whole.
+//!
+//! The sessions are sessions of the simulated world (`crate::world`) over streams of the
+//! program's transport (`crate::streams`): every wait is a count of turns, so the outcome is the
+//! same on every host.
 
-#![cfg(all(feature = "peer", feature = "liveliness", feature = "multi-thread"))]
+// The sessions are driven by the program on its own time over the program's transport.
+#![cfg(all(
+    feature = "peer",
+    feature = "liveliness",
+    feature = "app-transport",
+    feature = "time-base",
+    feature = "session-step",
+    feature = "config-drive"
+))]
 
 use std::ffi::{c_void, CString};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
 
 use wz_capi_pico::liveliness::{
     z_liveliness_declare_subscriber, z_liveliness_declare_token,
@@ -28,15 +39,19 @@ use wz_capi_pico::liveliness::{
     z_liveliness_token_move, z_liveliness_undeclare_token, z_owned_liveliness_token_t,
 };
 use wz_capi_pico::{
-    z_close, z_closure_sample, z_closure_sample_move, z_config_default, z_config_loan_mut,
-    z_config_move, z_keyexpr_as_view_string, z_loaned_sample_t, z_open, z_owned_closure_sample_t,
-    z_owned_config_t, z_owned_session_t, z_owned_subscriber_t, z_sample_keyexpr, z_sample_kind,
-    z_session_drop, z_session_loan, z_session_loan_mut, z_session_move, z_string_data,
+    z_closure_sample, z_closure_sample_move, z_config_default, z_keyexpr_as_view_string,
+    z_loaned_sample_t, z_owned_closure_sample_t, z_owned_config_t, z_owned_session_t,
+    z_owned_subscriber_t, z_sample_keyexpr, z_sample_kind, z_session_loan, z_string_data,
     z_string_len, z_subscriber_drop, z_subscriber_move, z_view_keyexpr_from_str,
-    z_view_keyexpr_loan, z_view_keyexpr_t, z_view_string_loan, z_view_string_t, zp_config_insert,
-    Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_OK, Z_SAMPLE_KIND_DELETE, Z_SAMPLE_KIND_PUT,
+    z_view_keyexpr_loan, z_view_keyexpr_t, z_view_string_loan, z_view_string_t, Z_OK,
+    Z_SAMPLE_KIND_DELETE, Z_SAMPLE_KIND_PUT,
 };
-use wz_host_test_support::free_port;
+
+use crate::streams::Streams;
+use crate::world::{Node, World};
+
+/// World time past a declaration by which the other sessions hold it: a few turns.
+const DECLARED_MS: u64 = 100;
 
 const KEY: &str = "wz/live/two/holders";
 const ELSEWHERE: &str = "wz/other/two/holders";
@@ -67,26 +82,23 @@ unsafe extern "C" fn on_liveliness(sample: *const z_loaned_sample_t, ctx: *mut c
     heard.lock().unwrap().push((kind, text));
 }
 
-/// A session of this library with `key` set to `locator` in its configuration.
+/// A config at its defaults.
+unsafe fn config() -> z_owned_config_t {
+    let mut cfg: z_owned_config_t = std::mem::zeroed();
+    assert_eq!(z_config_default(&mut cfg), Z_OK);
+    cfg
+}
+
+/// A session of `world` that dials the listener, its link up.
 ///
 /// # Safety
-/// The returned session is closed and dropped by the caller.
-unsafe fn open(key: u8, locator: &str) -> z_owned_session_t {
-    let locator = CString::new(locator).unwrap();
-    for _ in 0..250 {
-        let mut cfg: z_owned_config_t = std::mem::zeroed();
-        assert_eq!(z_config_default(&mut cfg), Z_OK);
-        assert_eq!(
-            zp_config_insert(z_config_loan_mut(&mut cfg), key, locator.as_ptr()),
-            Z_OK
-        );
-        let mut opened: z_owned_session_t = std::mem::zeroed();
-        if z_open(&mut opened, z_config_move(&mut cfg), std::ptr::null()) == Z_OK {
-            return opened;
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    panic!("a session never opened on {locator:?}");
+/// The returned session is closed by the caller.
+unsafe fn dial(world: &World, streams: &Arc<Streams>) -> Node {
+    let dialer = streams.open_dialling(world, &mut config());
+    world.until("the dialer's link to come up", || {
+        world.faces_up(&dialer) > 0
+    });
+    dialer
 }
 
 /// A token of `session` on `key`.
@@ -110,27 +122,19 @@ unsafe fn token(session: &z_owned_session_t, key: &str) -> z_owned_liveliness_to
     token
 }
 
-/// Wait up to ten seconds for `heard` to hold `count` samples of `kind` on the key.
-fn heard_reaches(heard: &Heard, kind: i32, count: usize) -> bool {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while Instant::now() < deadline {
-        let seen = heard
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|(k, key)| *k == kind && key == KEY)
-            .count();
-        if seen >= count {
-            return true;
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    false
+/// How many samples of `kind` on the key `heard` holds.
+fn count(heard: &Heard, kind: i32) -> usize {
+    heard
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(k, key)| *k == kind && key == KEY)
+        .count()
 }
 
-/// The samples on the key `heard` holds after a second of quiet.
-fn settled(heard: &Heard) -> Vec<i32> {
-    std::thread::sleep(Duration::from_secs(1));
+/// The samples on the key `heard` holds once the world has carried what was sent before.
+fn settled(world: &World, heard: &Heard) -> Vec<i32> {
+    world.for_ms(DECLARED_MS);
     heard
         .lock()
         .unwrap()
@@ -145,13 +149,14 @@ fn settled(heard: &Heard) -> Vec<i32> {
 /// retracts its own, then the second its own: what the subscriber heard on the key after the
 /// first retraction, and after the second.
 fn two_holders(two_ids: bool) -> (Vec<i32>, Vec<i32>) {
-    let port = free_port();
+    let world = World::new();
+    let streams = Streams::new();
     let heard: Heard = Arc::new(Mutex::new(Vec::new()));
     let ctx = Box::into_raw(Box::new(heard.clone()));
     // SAFETY: every handle is made here and let go of once, below; `ctx` outlives the
     // subscriber, which is dropped before it.
     unsafe {
-        let mut listener = open(Z_CONFIG_LISTEN_KEY, &format!("tcp/127.0.0.1:{port}"));
+        let listener = streams.open_listening(&world, &mut config());
         let pattern = CString::new(KEY).unwrap();
         let mut view: z_view_keyexpr_t = std::mem::zeroed();
         assert_eq!(z_view_keyexpr_from_str(&mut view, pattern.as_ptr()), Z_OK);
@@ -162,7 +167,7 @@ fn two_holders(two_ids: bool) -> (Vec<i32>, Vec<i32>) {
         let mut sub: z_owned_subscriber_t = std::mem::zeroed();
         assert_eq!(
             z_liveliness_declare_subscriber(
-                z_session_loan(&listener),
+                z_session_loan(&*listener),
                 &mut sub,
                 z_view_keyexpr_loan(&view),
                 z_closure_sample_move(&mut closure),
@@ -171,37 +176,30 @@ fn two_holders(two_ids: bool) -> (Vec<i32>, Vec<i32>) {
             Z_OK
         );
 
-        let connect = format!("tcp/127.0.0.1:{port}");
-        let mut first = open(Z_CONFIG_CONNECT_KEY, &connect);
+        let first = dial(&world, &streams);
         let mut first_token = token(&first, KEY);
-        assert!(
-            heard_reaches(&heard, Z_SAMPLE_KIND_PUT, 1),
-            "the first token never reached the subscriber: {:?}",
-            heard.lock().unwrap()
-        );
-        let mut second = open(Z_CONFIG_CONNECT_KEY, &connect);
+        world.until("the first token to reach the subscriber", || {
+            count(&heard, Z_SAMPLE_KIND_PUT) >= 1
+        });
+        let second = dial(&world, &streams);
         let mut elsewhere = two_ids.then(|| token(&second, ELSEWHERE));
         let mut second_token = token(&second, KEY);
-        assert!(
-            heard_reaches(&heard, Z_SAMPLE_KIND_PUT, 2),
-            "the second token never reached the subscriber: {:?}",
-            heard.lock().unwrap()
-        );
+        world.until("the second token to reach the subscriber", || {
+            count(&heard, Z_SAMPLE_KIND_PUT) >= 2
+        });
 
         let _ = z_liveliness_undeclare_token(z_liveliness_token_move(&mut first_token));
-        let after_first = settled(&heard);
+        let after_first = settled(&world, &heard);
         let _ = z_liveliness_undeclare_token(z_liveliness_token_move(&mut second_token));
-        let _ = heard_reaches(&heard, Z_SAMPLE_KIND_DELETE, 2);
-        let after_second = settled(&heard);
+        let after_second = settled(&world, &heard);
 
         if let Some(elsewhere) = elsewhere.as_mut() {
             let _ = z_liveliness_undeclare_token(z_liveliness_token_move(elsewhere));
         }
         z_subscriber_drop(z_subscriber_move(&mut sub));
-        for session in [&mut second, &mut first, &mut listener] {
-            z_close(z_session_loan_mut(session), std::ptr::null());
-            z_session_drop(z_session_move(session));
-        }
+        world.close(second);
+        world.close(first);
+        world.close(listener);
         drop(Box::from_raw(ctx));
         (after_first, after_second)
     }
