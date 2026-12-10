@@ -1,0 +1,17 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Repair the night run's declared reds.
+'''
+changes = '''
+- fix(pico-upstream): Declare the perf pair not carried on Linux too.
+- fix(c11): Generate each generic instance and the charts' one variant.
+- build(codegen): Regenerate the charts that read the feature model.
+- chore(c11): Record the chart variants, serde units and varint growth.
+- fix(pico-upstream): Say it is the router that stops the perf pair.
+'''
+verification = '''
+- 194 selftests pass.
+'''
+carry = '''
+- None.
+'''
