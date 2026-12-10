@@ -1126,6 +1126,9 @@ class RustScan(NamedTuple):
     data: tuple[str, ...] = ()
     #: those outside the test-only items
     kept_data: tuple[str, ...] = ()
+    #: whether nothing the text declares reaches past its module and its descendants
+    #: (`_private_module`): a change of it moves only what that module's tests compile
+    private: bool = False
 
 
 #: The tokens `rust_scan` reads: punctuation, string literals (plain, prefixed and raw), the
@@ -1157,14 +1160,22 @@ def _push_string(text: str, out: list[Token], start: int, body: int) -> int:
     return end
 
 
-def _rust_tokens(text: str) -> list[Token]:
-    """(kind, value, start, end) of each token `_RUST_MARK` names: "p" punctuation, "i" an
+#: `_RUST_MARK` with every identifier read: what `_private_module` reads.
+_RUST_ALL_MARK = re.compile(
+    r"//|/\*|\"|'"
+    r"|(?<![A-Za-z0-9_])(?:[bc]\"|(?:r|br|cr)#*\"|b')"
+    r"|(?<![A-Za-z0-9_])[A-Za-z_][A-Za-z0-9_]*"
+    r"|[{}()\[\];,#!]")
+
+
+def _rust_tokens(text: str, marks: re.Pattern[str] = _RUST_MARK) -> list[Token]:
+    """(kind, value, start, end) of each token `marks` names: "p" punctuation, "i" an
     identifier, "s" a string literal's body as written."""
     out: list[Token] = []
     n = len(text)
     pos = 0
     while True:
-        m = _RUST_MARK.search(text, pos)
+        m = marks.search(text, pos)
         if m is None:
             break
         word, start, pos = m.group(0), m.start(), m.end()
@@ -1379,6 +1390,57 @@ def _rust_parts(text: str) -> tuple[str | None, RustScan]:
                           tuple(data), tuple(kept_data))
 
 
+#: Words whose item reaches past its module whatever its place: a visible item, an implementation
+#: (method resolution and trait coherence read every one of the crate), an exported macro or one
+#: a `mod` carries out of its module, an external crate or block, an assembly item.
+_REACHING_WORDS = frozenset({"pub", "impl", "macro_export", "macro_use", "extern", "global_asm"})
+#: The attributes whose item stays in its module: a test's, a lint's, a `cfg`, documentation, an
+#: inline or call-site hint, a `#[path]`. Any other (a proc-macro attribute, `no_mangle`,
+#: `export_name`, `used`, `cfg_attr`, which may carry any) may reach past it.
+_LOCAL_ATTRIBUTES = frozenset({"test", "ignore", "should_panic", "cfg", "allow", "warn", "deny", "forbid",
+                               "expect", "doc", "inline", "cold", "track_caller", "must_use", "path",
+                               "derive"})
+#: The derives of the standard library: each implements its trait for the type it marks alone.
+_STD_DERIVES = frozenset({"Debug", "Clone", "Copy", "PartialEq", "Eq", "PartialOrd", "Ord", "Hash", "Default"})
+
+
+def _private_module(text: str) -> bool:
+    """Whether nothing a Rust module's text declares reaches past the module and its
+    descendants, by Rust's privacy rule: no word of `_REACHING_WORDS`, every attribute one of
+    `_LOCAL_ATTRIBUTES` (a `derive` of `_STD_DERIVES` only), and no macro invoked where an item
+    stands (at the top of the text or of an inline `mod`), whose expansion may declare anything; a
+    `macro_rules!` definition reaches only the text after it and the module's children."""
+    toks = _rust_tokens(text, _RUST_ALL_MARK)
+    stack: list[bool] = []  # per open bracket: whether it is an inline module's body
+    for i, (kind, value, _s, _e) in enumerate(toks):
+        if kind == "i" and value in _REACHING_WORDS:
+            return False
+        if kind == "p" and value in _OPENS:
+            stack.append(value == "{" and i >= 2 and toks[i - 1][0] == "i" and _is(toks[i - 2], "i", "mod"))
+        elif kind == "p" and value in _CLOSES:
+            if stack:
+                stack.pop()
+        elif kind == "p" and value == "#":
+            at = i + 2 if i + 1 < len(toks) and _is(toks[i + 1], "p", "!") else i + 1
+            if at < len(toks) and _is(toks[at], "p", "["):
+                close = _closing(toks, at)
+                inner = toks[at + 1:close] if close is not None else toks[at + 1:]
+                path = []
+                for tok in inner:
+                    if tok[0] != "i":
+                        break
+                    path.append(tok[1])
+                name = "::".join(path)
+                if name not in _LOCAL_ATTRIBUTES:
+                    return False
+                if name == "derive" and not all(t[1] in _STD_DERIVES for t in inner[1:] if t[0] == "i"):
+                    return False
+        elif kind == "p" and value == "!" and i >= 1 and toks[i - 1][0] == "i" and all(stack):
+            if toks[i - 1][1] != "macro_rules":
+                return False
+    return True
+
+
 def without_test_items(text: str) -> str | None:
     """The Rust text without its test-only items; None when it has none."""
     return _rust_parts(text)[0]
@@ -1387,7 +1449,8 @@ def without_test_items(text: str) -> str | None:
 def rust_scan(text: str) -> RustScan:
     """What a Rust text holds for a build that is not its package's test build."""
     kept, scan = _rust_parts(text)
-    return scan._replace(free=None if kept is None else hashlib.sha256(kept.encode("utf-8")).hexdigest())
+    return scan._replace(free=None if kept is None else hashlib.sha256(kept.encode("utf-8")).hexdigest(),
+                         private=_private_module(text))
 
 
 def _join(base: str, rel: str) -> str:
@@ -1520,7 +1583,7 @@ def _stored_scan(oid: str) -> RustScan | None:
         doc = json.loads(plan_store.read_text(SCAN_STORE / _scanner_version() / oid[:2] / f"{oid}.json"))
         return RustScan(doc["free"], tuple((n, p) for n, p in doc["test_mods"]), tuple(doc["mods"]),
                         tuple(doc["kept_strings"]), tuple(doc["strings"]), tuple(doc["data"]),
-                        tuple(doc["kept_data"]))
+                        tuple(doc["kept_data"]), bool(doc["private"]))
     except (OSError, ValueError, KeyError, TypeError):
         return None
 
@@ -2273,6 +2336,29 @@ def selftest() -> int:
                          "const D: char = '\\u{1F600}';\nfn e<'a>() -> &'a str { \"q\\\"r\" }\n")
     # Red if a character literal, a byte literal or a raw string's quote is read as a string's.
     expect("literals are read as rustc reads them", literals.strings == ("x\"#y", "q\\\"r"), literals.strings)
+    # Red if a module whose items may reach past it is read as private (a change of it would move
+    # only its own tests), or one whose items cannot is not.
+    for text, want in [
+        ('#[test]\nfn t() { assert_eq!(f(), vec![1]); }\nfn f() -> Vec<u8> { vec![1] }\n', True),
+        ('#![allow(dead_code)]\nuse super::*;\nmod inner { #[test]\n#[should_panic(expected = "x")]\nfn t() {} }\n', True),
+        ('macro_rules! m { () => {} }\n#[derive(Debug, Clone)]\nstruct S;\nconst P: &str = "pub impl";\n', True),
+        ('// pub fn hidden() {}\n#[cfg(test)]\n#[path = "x.rs"]\nmod x;\n', True),
+        ("pub fn helper() {}\n", False),
+        ("pub(crate) fn helper() {}\n", False),
+        ("struct S;\nimpl S { fn f(&self) {} }\n", False),
+        ("struct S;\nimpl Clone for S { fn clone(&self) -> S { S } }\n", False),
+        ("#[macro_export]\nmacro_rules! m { () => {} }\n", False),
+        ("#[macro_use]\nmod m;\n", False),
+        ("define_items!{ a }\nfn f() {}\n", False),
+        ("mod inner { define_items!{ a } }\n", False),
+        ("#[tokio::test]\nasync fn t() {}\n", False),
+        ("#[no_mangle]\nfn f() {}\n", False),
+        ("#[cfg_attr(test, derive(Debug))]\nstruct S;\n", False),
+        ('#[derive(serde::Serialize)]\nstruct S;\n', False),
+        ("extern crate alloc;\n", False),
+    ]:
+        got_private = rust_scan(text).private
+        expect(f"{text!r} is private: {want}", got_private == want, got_private)
     with tempfile.TemporaryDirectory(prefix="wz-lane-graph-scans-") as store:
         SCAN_STORE = Path(store)
         source = "#[cfg(test)]\nmod unit;\nmod kept;\nconst P: &str = \"data/x.bin\";\n"
