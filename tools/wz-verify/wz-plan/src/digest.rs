@@ -1685,13 +1685,21 @@ struct CrateReach {
 
 /// `_LegReach`: what the build of a leg's package reads, the package's own tests run: the files
 /// it compiles and the ones those name, what it lists a dependency's source with in place of its
-/// blob ([`lane_graph::test_free`]), its gitlinks and its lock entries.
+/// blob ([`lane_graph::test_free`]), its gitlinks and its lock entries. `sources` are the Rust
+/// sources among them of each package the form compiles, by its key, and `named` those a source
+/// names ([`lane_graph::named_sources`]): what [`lane_graph::gated_off`] narrows by the features.
 struct LegReach {
     files: BTreeSet<String>,
     views: BTreeMap<String, String>,
     links: BTreeSet<String>,
     lock: Vec<String>,
+    sources: BTreeMap<String, Vec<String>>,
+    named: BTreeSet<String>,
 }
+
+/// `_GATED_OFF`'s key: a [`LegReach`]'s, a package of it and those of its features on that some
+/// source of it asks for.
+type GatedKey = (LegReachKey, String, BTreeSet<String>);
 
 type LegReachKey = (String, String, String, BTreeSet<String>);
 
@@ -1774,6 +1782,8 @@ pub struct Digester {
     /// `_LEG_REACH`: what the build of a leg reads, by (commit, workspace root, package, the
     /// packages the leg's form compiles)
     leg_reach: HashMap<LegReachKey, Rc<LegReach>>,
+    /// `_GATED_OFF`: what [`lane_graph::gated_off`] leaves out of a package of a [`LegReach`]
+    gated_off: HashMap<GatedKey, BTreeSet<String>>,
     asks: HashMap<String, IndexMap<String, Asks>>,
     machine: HashMap<Option<String>, Machine>,
     refs: HashMap<RefsKey, Option<Rc<PyRefs>>>,
@@ -1808,6 +1818,7 @@ impl Digester {
             narrowed: HashMap::new(),
             crate_reach: HashMap::new(),
             leg_reach: HashMap::new(),
+            gated_off: HashMap::new(),
             asks: HashMap::new(),
             machine: HashMap::new(),
             refs: HashMap::new(),
@@ -2372,28 +2383,62 @@ impl Digester {
         })
     }
 
-    /// `_leg_reach`: the [`LegReach`] of a test of the package `key` in the form `ask`: the packages
-    /// that form compiles ([`lane_graph::feature_closure`]), a dependency without its tests, and
-    /// what they name outside themselves, a run-time read a test declares among it.
+    /// `_leg_reach`: (the [`LegReach`] of a test of the package `key` in the form `ask`: the
+    /// packages that form compiles ([`lane_graph::feature_sets`]), a dependency without its tests,
+    /// and what they name outside themselves, a run-time read a test declares among it; the
+    /// sources of those packages the form's features leave out, [`lane_graph::gated_off`]).
     fn leg_reach(
         &mut self,
         b: &Base,
         root: &str,
         key: &str,
         ask: lane_graph::Ask,
-    ) -> Result<Rc<LegReach>, Error> {
+    ) -> Result<(Rc<LegReach>, BTreeSet<String>), Error> {
         let tree = &b.tree;
         let asks = BTreeMap::from([(key.to_string(), ask)]);
-        let compiled = lane_graph::feature_closure(tree, &b.spaces[root], &asks)?;
+        let sets = lane_graph::feature_sets(tree, &b.spaces[root], &asks)?;
         let memo: LegReachKey = (
             commit_of(tree).to_string(),
             root.to_string(),
             key.to_string(),
-            compiled,
+            sets.keys().cloned().collect(),
         );
-        if let Some(found) = self.leg_reach.get(&memo) {
-            return Ok(found.clone());
+        let reach = match self.leg_reach.get(&memo) {
+            Some(found) => found.clone(),
+            None => {
+                let made = Rc::new(self.leg_reach_of(b, root, key, asks, &memo.3)?);
+                self.leg_reach.insert(memo.clone(), made.clone());
+                made
+            }
+        };
+        let mut left_out = BTreeSet::new();
+        for (k, files) in &reach.sources {
+            let Some(features) = &sets[k] else {
+                continue;
+            };
+            let asked = lane_graph::cfg_features(tree, files, &mut self.scans)?;
+            let on: BTreeSet<String> = features.intersection(&asked).cloned().collect();
+            let held: GatedKey = (memo.clone(), k.clone(), on);
+            if !self.gated_off.contains_key(&held) {
+                let off =
+                    lane_graph::gated_off(tree, files, &held.2, &reach.named, &mut self.scans)?;
+                self.gated_off.insert(held.clone(), off);
+            }
+            left_out.extend(self.gated_off[&held].iter().cloned());
         }
+        Ok((reach, left_out))
+    }
+
+    /// The [`LegReach`] of [`Digester::leg_reach`], whose form compiles the packages `compiled`.
+    fn leg_reach_of(
+        &mut self,
+        b: &Base,
+        root: &str,
+        key: &str,
+        asks: BTreeMap<String, lane_graph::Ask>,
+        compiled: &BTreeSet<String>,
+    ) -> Result<LegReach, Error> {
+        let tree = &b.tree;
         let builds = IndexMap::from([(root.to_string(), BTreeSet::from([key.to_string()]))]);
         let got = self.built(b, &builds, &IndexMap::from([(root.to_string(), asks)]))?;
         let mut files: BTreeSet<String> = got.files.difference(&got.dropped).cloned().collect();
@@ -2405,9 +2450,14 @@ impl Digester {
             &mut self.scans,
             &mut self.places,
         )?;
+        let sources = lane_graph::package_sources(&b.spaces, root, compiled.iter(), &files);
         files.extend(named);
-        let made = Rc::new(LegReach {
+        let named =
+            lane_graph::named_sources(tree, &b.spaces, &files, &got.views, &mut self.scans)?;
+        Ok(LegReach {
             files,
+            sources,
+            named,
             views: got.views.clone(),
             links: got
                 .links
@@ -2416,15 +2466,14 @@ impl Digester {
                 .chain(named_links.into_keys())
                 .collect(),
             lock: got.lock.iter().cloned().collect(),
-        });
-        self.leg_reach.insert(memo, made.clone());
-        Ok(made)
+        })
     }
 
     /// `_leg_narrow`: the analysis of a part of a lane of [`runci_plan::LEG_TABLE_PARTED`], one leg
     /// of the table of legs its entry declares, the leg whose part [`row_table::leg_part`] names.
-    /// Of the files of local packages it keeps what the leg's build reads ([`Digester::leg_reach`]),
-    /// and it lists the table with that leg's rows alone ([`LEG_ROWS`]), so a row another leg owns
+    /// Of the files of local packages it keeps what the leg's build reads ([`Digester::leg_reach`]:
+    /// no module a `cfg` of a feature the form leaves off gates, which is a selection the night's
+    /// whole run of the lane holds), and it lists the table with that leg's rows alone ([`LEG_ROWS`]), so a row another leg owns
     /// moves no other part; the rest of the key is the whole lane's. An error for a part no leg of
     /// the table is, or of a package that is no one member of `crates/`.
     fn leg_narrow(
@@ -2472,12 +2521,12 @@ impl Digester {
                 leg.package
             )));
         };
-        let reach = self.leg_reach(&ctx.base, root, key, leg_ask(leg))?;
+        let (reach, left_out) = self.leg_reach(&ctx.base, root, key, leg_ask(leg))?;
         let owned = local_dirs(&ctx.base);
         let mut files: BTreeSet<String> = whole
             .files
             .iter()
-            .filter(|p| reach.files.contains(*p) || !locally(&owned, p))
+            .filter(|p| (reach.files.contains(*p) && !left_out.contains(*p)) || !locally(&owned, p))
             .cloned()
             .collect();
         files.remove(&table);

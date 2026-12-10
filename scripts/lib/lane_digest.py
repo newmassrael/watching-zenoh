@@ -5113,16 +5113,23 @@ def _crate_reach(ctx: Ctx, lane: str, canon: bytes, part: str, whole: Analysis) 
 class _LegReach(NamedTuple):
     """What the build of a leg's package reads, the package's own tests run: the files it
     compiles and the ones those name, what it lists a dependency's source with in place of its
-    blob (`lane_graph.test_free`), its gitlinks and its lock entries."""
+    blob (`lane_graph.test_free`), its gitlinks and its lock entries. `sources` are the Rust
+    sources among them of each package the form compiles, by its key, and `named` those a source
+    names (`lane_graph.named_sources`): what `lane_graph.gated_off` narrows by the features."""
     files: frozenset[str]
     views: dict[str, str]
     links: frozenset[str]
     lock: list[str]
+    sources: dict[str, list[str]]
+    named: frozenset[str]
 
 
 #: `_LegReach` by (commit, workspace root, package, the packages the leg's form compiles): two
 #: forms that compile the same packages read the same files.
 _LEG_REACH: dict[tuple[str, str, str, frozenset[str]], _LegReach] = {}
+#: What `lane_graph.gated_off` leaves out of a package of a `_LegReach`, by that one's key, the
+#: package and those of its features on that some source of it asks for.
+_GATED_OFF: dict[tuple[tuple, str, frozenset[str]], set[str]] = {}
 
 
 def _leg_ask(leg: row_table.Leg) -> lane_graph.Ask:
@@ -5132,28 +5139,44 @@ def _leg_ask(leg: row_table.Leg) -> lane_graph.Ask:
     return lane_graph.Ask(names, "-default" not in leg.tokens)
 
 
-def _leg_reach(ctx: Ctx, root: str, key: str, ask: lane_graph.Ask) -> _LegReach:
-    """The `_LegReach` of a test of the package `key` in the form `ask`: the packages that form
-    compiles (`lane_graph.feature_closure`), a dependency without its tests, and what they name
-    outside themselves, a run-time read a test declares among it."""
+def _leg_reach(ctx: Ctx, root: str, key: str, ask: lane_graph.Ask) -> tuple[_LegReach, set[str]]:
+    """(the `_LegReach` of a test of the package `key` in the form `ask`: the packages that form
+    compiles (`lane_graph.feature_sets`), a dependency without its tests, and what they name
+    outside themselves, a run-time read a test declares among it; the sources of those packages
+    the form's features leave out, `lane_graph.gated_off`)."""
     tree = ctx.tree
     asks = {key: ask}
-    memo = (tree.commit, root, key, frozenset(lane_graph.feature_closure(tree, ctx.spaces[root], asks)))
+    sets = lane_graph.feature_sets(tree, ctx.spaces[root], asks)
+    memo = (tree.commit, root, key, frozenset(sets))
     if memo not in _LEG_REACH:
         paths, links, lock = lane_graph.inputs(tree, ctx.spaces[root], {key}, asks)
         dropped, views = lane_graph.test_free(tree, ctx.spaces, {root: {key}}, paths, {root: asks})
         kept = paths - dropped
         named, named_links = lane_graph.named_reach(tree, ctx.spaces, kept, views)
         _LEG_REACH[memo] = _LegReach(frozenset(kept | named), views, frozenset(links) | frozenset(named_links),
-                                     sorted({f"{root}: {e}" for e in lock}))
-    return _LEG_REACH[memo]
+                                     sorted({f"{root}: {e}" for e in lock}),
+                                     lane_graph.package_sources(ctx.spaces, root, sets, kept),
+                                     frozenset(lane_graph.named_sources(tree, ctx.spaces, kept | named, views)))
+    reach = _LEG_REACH[memo]
+    left_out: set[str] = set()
+    for k, files in reach.sources.items():
+        features = sets[k]
+        if features is None:
+            continue
+        on = features & lane_graph.cfg_features(tree, files)
+        held = (memo, k, on)
+        if held not in _GATED_OFF:
+            _GATED_OFF[held] = lane_graph.gated_off(tree, files, on, reach.named)
+        left_out |= _GATED_OFF[held]
+    return reach, left_out
 
 
 def _leg_narrow(ctx: Ctx, lane: str, part: str, whole: Analysis) -> Analysis:
     """The analysis of a part of a lane of `runci_plan.LEG_TABLE_PARTED`: one leg of the table of
     legs its entry declares (`legs`), the leg whose part `row_table.leg_part` names. The part
     builds the leg's package alone, in the leg's form, so of the files of local packages it keeps
-    what that build reads (`_leg_reach`), and it reads the table for that leg's rows alone: the
+    what that build reads (`_leg_reach`: no module a `cfg` of a feature the form leaves off
+    gates, which is a selection the night's whole run of the lane holds), and it reads the table for that leg's rows alone: the
     table is listed with them (`LEG_ROWS` and their hash) in place of its blob, so a row another
     leg owns moves no other part. Everything else of the lane's key (its scripts, its
     definitions, the files outside every local package) is the whole lane's. DigestError for a
@@ -5172,9 +5195,9 @@ def _leg_narrow(ctx: Ctx, lane: str, part: str, whole: Analysis) -> Analysis:
     if len(found) != 1:
         raise DigestError(f"lane {lane} at {ctx.tree.commit[:12]}: part {part} is a leg of {leg.package}, "
                           "which is no one member of crates/")
-    reach = _leg_reach(ctx, *found[0], _leg_ask(leg))
+    reach, left_out = _leg_reach(ctx, *found[0], _leg_ask(leg))
     local = _locally(ctx)
-    files = {p for p in whole.files if p in reach.files or not local(p)}
+    files = {p for p in whole.files if (p in reach.files and p not in left_out) or not local(p)}
     scripts = dict(whole.scripts)
     rows = "\0".join((leg.name, leg.row))
     scripts[table] = LEG_ROWS + hashlib.sha256(rows.encode("utf-8")).hexdigest()
@@ -9132,7 +9155,7 @@ def selftest() -> int:
     # another leg's rows (a form's own change would run every leg), stops reading its own (a form
     # changed would land unjudged), reads another package than its leg's closure, or reads of that
     # closure what its leg's build does not compile: an optional dependency its features leave off,
-    # a dependency's tests. The fixture's lane W becomes C1bnl, whose entry declares a table of
+    # a dependency's tests, a module they gate off. The fixture's lane W becomes C1bnl, whose entry declares a table of
     # four legs: two of core, and two of app, whose feature `x` turns on its dependency on leaf.
     table_of = "scripts/lib/legs.toml"
     app_manifest, graph_lock = "crates/app/Cargo.toml", "crates/Cargo.lock"
@@ -9170,6 +9193,11 @@ def selftest() -> int:
         declared = fx6.commit({"crates/app/src/main.rs": 'fn main() {}\n#[cfg(test)]\nmod t {\n    #[test]\n    fn d() '
                                                          '{ wz_codegen_build::data_dir("crates/leaf/src"); }\n}\n'}, None)
         leaf_again = fx6.commit({"crates/leaf/src/lib.rs": "pub fn g() { 7; }\n"}, None)
+        gated = fx6.commit({"crates/app/src/main.rs": '#[cfg(feature = "x")]\nmod late;\nfn main() {}\n',
+                            "crates/app/src/late.rs": "// 1\n"}, None)
+        gated_again = fx6.commit({"crates/app/src/late.rs": "// 2\n"}, None)
+        opened = fx6.commit({"crates/app/src/main.rs": "mod late;\nfn main() {}\n"}, None)
+        open_again = fx6.commit({"crates/app/src/late.rs": "// 3\n"}, None)
 
         def dl(rev: str, leg: str | None) -> str:
             return digest(fx6.root, rev, "C1bnl" if leg is None else f"C1bnl:{one_leg[leg]}", env_reader=reader)
@@ -9190,6 +9218,11 @@ def selftest() -> int:
                 moved(core_test, core_tests) == [None, "core:*:0", "core:m:::1"],
             "a file a leg's test declares it reads moves that leg, whatever package holds it":
                 moved(declared, leaf_again) == [None, "core:*:0", "core:m:::1", "app:*:2", "app:*:3"],
+            "a module a feature gates moves the legs whose form may turn that feature on":
+                moved(gated, gated_again) == [None, "app:*:2"],
+            "and, gated no more, every leg of its package":
+                moved(gated_again, opened) == [None, "app:*:2", "app:*:3"]
+                and moved(opened, open_again) == [None, "app:*:2", "app:*:3"],
         }
         expect("a leg's part reads its leg's rows and its form's build and nothing else", all(got.values()),
                [name for name, held in got.items() if not held])
