@@ -4157,6 +4157,10 @@ struct ListenerGoing<Row> {
     told: Option<core::ptr::NonNull<Row>>,
 }
 
+/// What [`undeclare_retracted`] hands back of a live row: what its caller read off the row, and
+/// the answer, `None` where the row stands.
+type UndeclaredRead<X, U, Key> = (X, Option<RetractedUndeclared<U, Key>>);
+
 /// Remove the entity `handle` names from `table`, and its holds of the declarations it names
 /// ([`undeclare_slot`]), with what its retraction names read off the row ([`Retracting`]). The
 /// row's key goes to the retraction: moved out of a row that leaves its slot now, held once more
@@ -4172,7 +4176,7 @@ fn undeclare_retracted<'a, K: 'a, R, P, U, X>(
     rules: KeyexprRules,
     before: impl FnOnce(&R) -> X,
     into: impl FnOnce(R::Callback) -> Option<U>,
-) -> Option<(X, Option<RetractedUndeclared<U, P::Key>>)>
+) -> Option<UndeclaredRead<X, U, P::Key>>
 where
     R: RetractedEntity<Key = P::Key>,
     P: Storage,
