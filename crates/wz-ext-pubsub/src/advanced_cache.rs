@@ -733,7 +733,7 @@ impl TimeFilter for ChosenTime {
 }
 
 /// A cache's samples in its session's table of cached samples, as data: a queue of its own there
-/// ([`ChunkQueue`]), what it does with a sample it has no room for, and the QoS its answers carry.
+/// (`ChunkQueue`), what it does with a sample it has no room for, and the QoS its answers carry.
 /// It holds no reach of the table: each call is handed the table, under the one take of its lock
 /// the caller makes, so the cache is data of its publisher's row, which the
 /// publisher's put and its queryable's answer read alike, as zenoh-pico's cache is read under its
@@ -769,7 +769,7 @@ impl CacheRows {
 
     /// Admit `body` to the cache in `table`, asked before its put takes a time or a number: the
     /// room it will be kept in, taken now, so no other cache's put takes it before it is kept
-    /// ([`ChunkQueue::admit`]). Refused with [`PublishError::ExceedsCacheRoom`] when the cache
+    /// (`ChunkQueue::admit`). Refused with [`PublishError::ExceedsCacheRoom`] when the cache
     /// cannot keep it: the put then sends nothing, as a sample sent and not kept would leave empty a
     /// recovering subscriber's `get` that upstream's cache answers.
     pub fn check_room(

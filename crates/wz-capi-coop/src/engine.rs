@@ -16170,7 +16170,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         FilteredPut::Suppressed
     }
 
-    /// How many puts a write filter held back since the open, as [`Self::count_held_back`] counts
+    /// How many puts a write filter held back since the open, as `Self::count_held_back` counts
     /// them.
     pub fn held_back_puts(&self) -> usize {
         self.held_back_puts.load(Ordering::Relaxed)

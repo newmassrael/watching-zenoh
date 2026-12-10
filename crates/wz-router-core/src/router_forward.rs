@@ -3242,11 +3242,11 @@ pub enum LocalFaceEvent {
     /// relayed a gateway's end of a current interest the face asked beyond the node
     #[cfg_attr(
         feature = "routing-token-tables",
-        doc = "(`RouterForwarder::ask_routers_current_tokens`), or ended it unanswered."
+        doc = "([`FaceRouter::ask_routers_current_tokens`]), or ended it unanswered."
     )]
     #[cfg_attr(
         not(feature = "routing-token-tables"),
-        doc = "(`RouterForwarder::ask_routers_current_tokens`, a method of the builds that keep \
+        doc = "(`FaceRouter::ask_routers_current_tokens`, a method of the builds that keep \
                tokens), or ended it unanswered."
     )]
     InterestFinal { interest: u64 },
