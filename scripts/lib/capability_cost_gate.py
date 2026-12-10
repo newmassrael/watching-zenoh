@@ -1633,7 +1633,9 @@ CASES: tuple[Case, ...] = (
          require=(UDP, THREADED, CONNECTIVITY, COOP_ENGINE, COOP_SCOUT, COOP_LISTEN, CONFIG_LIMITS,
                   CONCURRENT_READS, REFUSAL_EXCLUDES, REASSEMBLY_ROUTER, POOL_COUNTS),
          profile="capi-nostd", cargo_configs=(NOSTD_CONFIG,),
-         exports=1225, features_from="host-peer-all",
+         # 1227 exports: `zext_scout_storage_size` and `zext_scout_in`, the profile's
+         # `scout-storage` (9b30ea9718, an addition), 1225 before.
+         exports=1227, features_from="host-peer-all",
          # It carries work zenoh-pico has no switch of, so it is no zenoh-pico bundle and has no
          # win target: it may not grow (owner, 2026-11-28, docs/upstream-parity.md D9 rule 10).
          ceiling_target=TARGET_RATCHET,
@@ -1873,7 +1875,9 @@ CASES: tuple[Case, ...] = (
          forbid=(PICO_ADV_ARMS, ADVANCED, ZENOH_ADV_ARMS, PERIODIC_AT_DECLARE, CONFIG_VERDICT),
          require=(ROUTER_NODE, ACCEPT, RESPONDER, SCOUTING, GOSSIP, UDP, CLOCK, MULTICAST,
                   ACCEPT_HANDSHAKE, COOKIE_MAC),
-         exports=719,
+         # 717 exports: the layout report (`wz_capi_c_layout`, `wz_capi_c_layout_name`) is behind
+         # the default-off `layout-doors` (fbd05d14a4, filed a break), 719 before.
+         exports=717,
          note="zenoh-c's default build: its links and authentications, the router node, gossip, "
               "the multicast transport and timestamps, with none of wz's extensions"),
     # The control of the extensions the crate's default carried until it became zenoh-c's own: the
@@ -2022,8 +2026,10 @@ CASES: tuple[Case, ...] = (
          require=(ROUTER_NODE, ACCEPT, RESPONDER, SCOUTING, GOSSIP, UDP, CLOCK, ADVANCED,
                   MULTICAST, ACCEPT_HANDSHAKE, COOKIE_MAC, CONFIG_VERDICT, ZENOH_ADV_ARMS,
                   PERIODIC_AT_DECLARE),
-         exports=838,
-         note="838 exports with the door that answers what a config's access control decides "
+         exports=836,
+         note="836 exports with the layout report's two doors behind the default-off "
+              "`layout-doors` (fbd05d14a4), 838 before. "
+              "838 exports with the door that answers what a config's access control decides "
               "(`wz_capi_c_config_acl_verdicts`, c87d823ca, `config-verdict` with `interceptors`), "
               "837 before. 837 with the conformance digest's door (`wz_capi_c_conformance_digest`, "
               "decision C15), 836 before. "
