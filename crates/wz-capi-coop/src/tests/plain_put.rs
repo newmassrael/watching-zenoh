@@ -766,6 +766,42 @@ fn a_bare_put_its_plan_prepared_is_sent_with_nothing_of_the_session_taken() {
     });
 }
 
+/// The bare puts of a filter its entity lifted are planned and prepared as an opened filter's are,
+/// with no subscriber declared: zenoh-c's publisher puts so. Turned red by a lifted filter whose
+/// puts no plan stands for.
+#[cfg(wz_prepared_puts)]
+#[test]
+fn a_lifted_filters_bare_puts_are_prepared_with_no_subscriber_declared() {
+    let router = Router::start(CatchAll::None);
+    let engine = open(&router);
+    let hold = engine
+        .acquire_keyexpr("demo/x")
+        .expect("a session with ids left declares");
+    let wire = WireKey::aliased_whole(hold.mapping_id()).at_row(hold.row());
+    let filter = filter_named(&engine, "demo/x", &wire);
+    let params = PublishOptions::put()
+        .plain_put_params()
+        .expect("a plain put");
+    engine.keep_write_filter_plain(filter, Some((params, wire.declared())));
+    assert!(engine.lift_write_filter(filter));
+
+    let ready = prepared(&engine);
+    for _ in 0..5 {
+        assert_eq!(
+            engine.publish_filtered(filter, b"v", super::bare()),
+            FilteredPut::Sent(Ok(0))
+        );
+    }
+    assert_eq!(
+        prepared(&engine) - ready,
+        3,
+        "each put after the one that plans and the one that prepares"
+    );
+    until(&engine, "the router to receive the puts", || {
+        router.seen(|s| s.pushes) == 5
+    });
+}
+
 /// How often a put looked its write filter's row up since the open.
 fn filter_rows(engine: &Engine) -> usize {
     engine.filter_rows()

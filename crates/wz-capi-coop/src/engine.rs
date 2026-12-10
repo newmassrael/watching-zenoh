@@ -11791,6 +11791,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
                 }
                 RowVerdict {
                     holds_back: judged
+                        && row.holds_writes()
                         && (row.node().is_some() || !inputs.unasked)
                         && !tables.write_filter_row_open(row, &peers),
                     wanted_here: self.wanted_here(row.key()),
@@ -17463,14 +17464,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         // A bare put of the row's way, where no group the session joined is sent it the general
         // way, is sent from the plan while it stands, and plans the way once it is sent otherwise.
-        // A plan sends to every face, so under `write-filter-scope = link`, which sends a filter's
-        // write only to the faces whose peers declared a match, no put is planned and none is sent
-        // from a plan.
-        let scope = core.engine.policy.write_filter_scope();
+        // A plan sends to every face, so a put whose filter sends it only to the faces whose peers
+        // declared a match (`write-filter-scope = link`) is not planned and not sent from a plan.
         // A plan sends to every face, too, so a publisher limited to a set is not planned either.
         let plans = match (put.by, row) {
             (PutBy::Plain { given: None, .. }, Some(row))
-                if scope != WriteFilterScope::Link && link_sets::states_no_set(row.links()) =>
+                if key.matching.is_none() && link_sets::states_no_set(row.links()) =>
             {
                 #[cfg(feature = "group")]
                 let groups_left = !core.engine.groups.joins().next().is_some();
@@ -17599,14 +17598,30 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         PutKey {
             keyexpr,
             wire: PutWire::Row(wire),
-            matching: FilterMatch::under(
-                core.engine.policy.write_filter_scope(),
-                row.plane(),
-                keyexpr,
-            ),
+            matching: Self::row_match(core, row, keyexpr),
             links: row.links(),
             node: row.node(),
         }
+    }
+
+    /// What the faces a write of `row`'s entity goes to must have declared on `keyexpr`, the row's
+    /// key: what the filter counts under `write-filter-scope = link`, nothing under the other
+    /// scopes and for a filter its entity lifted
+    /// (`wz_capi_port::SessionApi::lift_write_filter`).
+    #[inline(always)]
+    fn row_match<'k>(
+        core: &EngineState<L, C, Abi>,
+        row: &wz_session_core::session_tables::WriteFilterRow<
+            <RowPolicy as wz_session_core::bounded::Storage>::Key,
+        >,
+        keyexpr: &'k str,
+    ) -> Option<FilterMatch<'k>> {
+        FilterMatch::under(
+            core.engine.policy.write_filter_scope(),
+            row.plane(),
+            keyexpr,
+        )
+        .filter(|_| row.holds_writes())
     }
 
     /// The one node write filter `filter`'s row is addressed to
@@ -22699,10 +22714,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let row = tables(&core.app).write_filter(row_of(id)?)?;
         let (plane, keyexpr) = (row.plane(), row.key());
         let declared = FilterMatch::counting(plane, keyexpr);
-        let reach = Reach::new(
-            row.links(),
-            FilterMatch::under(core.engine.policy.write_filter_scope(), plane, keyexpr),
-        );
+        let reach = Reach::new(row.links(), Self::row_match(core, row, keyexpr));
         let goes = !Self::holds_back_in(core, published, id);
         // A filter of an entity that sends to its own session alone counts no peer's declaration.
         let counted = row.counts_peers();
@@ -23719,6 +23731,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // The way is written where a dropped put reads it as this hold lets the session go.
             core.0.engine.republish();
         }
+    }
+
+    /// The session's [`SessionApi::lift_write_filter`].
+    pub fn lift_write_filter(&self, filter: FilterId) -> bool {
+        let Some(core) = self.live() else {
+            return false;
+        };
+        let lifted =
+            row_of(filter).is_some_and(|handle| tables(&core.0.app).lift_write_filter(handle));
+        if lifted {
+            // The filter's word says it holds nothing back as this hold lets the session go.
+            core.0.engine.republish();
+        }
+        lifted
     }
 
     /// The session's [`SessionApi::limit_write_filter_links`].
@@ -25527,6 +25553,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         plain: Option<(PlainPutParams, KeyexprRef)>,
     ) {
         Session::keep_write_filter_plain(self, filter, plain)
+    }
+
+    #[inline(always)]
+    fn lift_write_filter(&self, filter: FilterId) -> bool {
+        Session::lift_write_filter(self, filter)
     }
 
     #[inline(always)]
