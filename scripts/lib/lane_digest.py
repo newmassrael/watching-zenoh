@@ -6093,7 +6093,7 @@ run_layer A layer_a_audit || overall=1
 exit "$overall"
 """
 
-_DECL_FIXTURE = """schema = "wz-lanes/4"
+_DECL_FIXTURE = """schema = "wz-lanes/5"
 
 [[lane]]
 id = "C"

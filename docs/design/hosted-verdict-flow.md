@@ -397,7 +397,8 @@ names (a package a lane installs from the network at no pinned version) is a lan
 inputs are incomplete, which the audit finds.
 
 **The store.** One rolling manifest in the Actions cache, `lane-verdicts-<run id>-<attempt>`: a JSON
-map from K to the pass it records (`lane`, `unit`, `run`, `attempt`, `job`, `commit`, `at`). A
+map from K to the verdict a run gave the unit there (`verdict` `pass` or `fail`, `lane`, `unit`,
+`job`, `run`, `attempt`, `commit`, `at`), and the runs it has recorded. A
 publisher restores the newest manifest (the prefix `lane-verdicts-`), adds the passes of the run that
 ended and saves it under the run's key; entries older than `KEEP_DAYS` leave it. Only runs of `main`
 save (push runs, nights and candidates, all on the ref `main`): a cache saved on a pull request's ref
@@ -444,15 +445,18 @@ it prints its seconds by phase, and `--profile` its costliest calls. It stands i
 push job, so its 8 minutes and `pico-dll-windows`'s 52 (the longest of its measured runs, with
 room) hold the push's 60.
 
-**The record.** `lane-verdicts.yml`, when a run of those workflows on `main` ends, reads the run's
-`lane-plan` artifact and its jobs: a unit that ran and passed enters the manifest under the K of the
-image its own job ran on; a unit that ran and did not pass leaves it. `hosted_ranges.py` reads the
+**The record.** `lane-verdicts.yml`, when a run of those workflows on `main` ends, reads every
+finished run of the last days that the manifest has not recorded (`--record --pending`), so a
+record that waited in the group and was replaced loses no run: of each, the `lane-plan` artifact
+and the jobs. A unit that ran and judged enters the manifest under the K of the image its own job
+ran on, with its verdict; a unit that ran and judged nothing (cancelled, skipped) leaves it. `hosted_ranges.py` reads the
 same artifact: a step or a job the plan skipped for a reused pass is that pass, named with the run
 and the commit it is from, never `masked`.
 
-**Red is never reused.** Only a unit that ran and passed enters the manifest; a red, a skipped, a
-cancelled or a timed-out one enters nothing and takes the pass its key held out, so a red unit runs
-again at its next run whatever its digest.
+**Red is never reused.** A red (failed, timed out) enters the manifest as the verdict at its key,
+which says what that key was judged and is never reused: the plan runs the unit again at its next
+run whatever its digest, and names the run whose red it is. A skipped or cancelled unit enters
+nothing and takes out what its key held.
 
 **The audit.** A key that leaves out an input the lane reads turns a red into a reused pass. Each
 night runs `AUDIT_SHARE` of the lanes it would reuse anyway (one constant, first a quarter, raised

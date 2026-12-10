@@ -56,6 +56,19 @@ receipt store (`postsubmit.keep_repay`, the shape the fleet's search writes), wi
 of the item that landed it (`postsubmit.first_red`) and the `scripts/land.sh` line that files
 them beside the fix.
 
+## The change runs (docs/design/commit-verdicts.md)
+
+A change run (`night_dispatch.CHANGES`, named `<title> @ <c>`) judges one commit of the branch, the
+newest when it was asked, so landings that come faster than the runs leave commits between two
+change runs that no run judged. `--culprits --change <title>` is the same search over the change
+runs of one workflow: their observations ordered by the first-parent history (`by_history`), the
+span between the newest commit that passed the unit and the oldest red one after it, the commits
+that moved its digest, and the next one to judge asked of the dispatcher as a change run there
+(`night_dispatch.py --sha <c> --runs "<title>"`). Each run of the search narrows the span itself,
+since the answer at the asked commit is one more observation. A named culprit is set on its commit
+as a commit status (`culprit_status`, context `CULPRIT_CONTEXT`), which `commit_verdict.py` reads
+as the commit's `culprit_of`. night-dispatch.yml runs it when a change run ends red.
+
 ## Flakes and quarantine
 
 Two observations of a unit at one commit that disagree (two attempts of a run, or a push run and an
@@ -72,10 +85,11 @@ whose `debt` is its repay item; the search does not run for it.
     hosted_ranges.py --repo <owner/name> --publish <run id> [--apply]
         the verdict of an ended run set on each commit of its range as a commit status
         (`STATUS_CONTEXT`); without --apply it prints the statuses it would set
-    hosted_ranges.py --repo <owner/name> --culprits [--unit <id>] [--since YYYY-MM-DD] [--apply]
+    hosted_ranges.py --repo <owner/name> --culprits [--change <title>] [--unit <id>] [--since YYYY-MM-DD] [--apply]
         for each unit red in the newest run (or the one named): its span, the candidates by
         digest, and the culprit or the next commit to judge, one JSON line each; with --apply the
-        next commit is asked of the dispatcher, and a named culprit's repay files are written
+        next commit is asked of the dispatcher, and a named culprit's repay files are written; with
+        --change, over the change runs of that title, and a named culprit is set as a commit status
     hosted_ranges.py --selftest
 
 ## A read that fails
@@ -144,6 +158,9 @@ PAGE_SIZES = (100, 50, 25)
 WIDER_PAGE_ATTEMPTS = 2
 #: The exit status of a reading some of whose reads still failed after the retries.
 PARTIAL = 3
+#: The context of the commit status that names a commit the first red of a unit, as the change
+#: runs' bisection found it: `first red: <unit> (<change run title>)` (`culprit_status`).
+CULPRIT_CONTEXT = "first red: {unit} ({title})"
 #: The context of the commit status a push run's verdict is set on each commit of its range with.
 STATUS_CONTEXT = "ci.yml push range"
 #: A run's conclusion, as the state of the statuses of its range; a conclusion not here sets none.
@@ -566,11 +583,11 @@ def first_parents(base: str, head: str) -> list[str]:
 _LANES: dict[str, dict[str, str]] = {}
 
 
-def lanes_at(commit: str) -> dict[str, str]:
-    """`step_lanes` of the workflow at a commit, read once per blob."""
+def lanes_at(commit: str, path: str = WORKFLOW_PATH) -> dict[str, str]:
+    """`step_lanes` of the workflow at `path` at a commit, read once per blob."""
     import yaml  # PyYAML, as night_dispatch.py --check reads the workflows
 
-    blob = git("rev-parse", f"{commit}:{WORKFLOW_PATH}").strip()
+    blob = git("rev-parse", f"{commit}:{path}").strip()
     if blob not in _LANES:
         _LANES[blob] = step_lanes(yaml.safe_load(git("cat-file", "blob", blob)) or {})
     return _LANES[blob]
@@ -589,8 +606,8 @@ def read_plan(repo: str, run_id: int) -> dict | None:
         return json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
 
 
-def observe(repo: str, run: dict, commit: str) -> list[Observation]:
-    lanes = lanes_at(commit)
+def observe(repo: str, run: dict, commit: str, path: str = WORKFLOW_PATH) -> list[Observation]:
+    lanes = lanes_at(commit, path)
     jobs = read_jobs(repo, int(run["id"]))
     reuse = reuse_of(read_plan(repo, int(run["id"])))
     sources = reused_sources(jobs, lanes, reuse)
@@ -608,6 +625,36 @@ def asked_runs(repo: str) -> list[tuple[dict, str]]:
         if m and run.get("status") == "completed":
             out.append((run, m.group(1)))
     return out
+
+
+def change_runs(repo: str, workflow: str, title: str, since: dt.date) -> list[tuple[dict, str]]:
+    """The finished change runs named `<title> @ <c>` of `workflow` on the branch created on or after
+    `since`, each with its commit `c`."""
+    named = re.compile("^" + re.escape(title) + r" @ ([0-9a-f]{40})$")
+    query = (f"repos/{repo}/actions/workflows/{workflow}/runs?branch={BRANCH}&event=workflow_dispatch"
+             f"&created=%3E%3D{since.isoformat()}")
+    out = []
+    for run in read_pages(query, ".workflow_runs[]"):
+        m = named.match(str(run.get("display_title", "")))
+        if m and run.get("status") == "completed":
+            out.append((run, m.group(1)))
+    return out
+
+
+def by_history(observations: list[Observation], order: list[str]) -> list[Observation]:
+    """The observations in the order of their commits in `order` (first-parent commits, newest
+    first), oldest first, and of one commit by run and attempt; one of a commit `order` does not
+    hold (not on the branch's first-parent line) is left out, as no span can be read across it."""
+    at = {commit: i for i, commit in enumerate(order)}
+    kept = [o for o in observations if o.commit in at]
+    return sorted(kept, key=lambda o: (-at[o.commit], o.run_id, o.attempt))
+
+
+def culprit_status(unit: str, title: str, span: Span, culprit: str, candidates: int) -> tuple[str, Status]:
+    """The context and the commit status that name `culprit` the first red of `unit`."""
+    text = (f"the first red of {unit}: bisected by {title} runs over {candidates} commit(s) that moved it "
+            f"after {span.good[:12] if span.good else 'none'}, red at {span.first_red[:12]}")
+    return CULPRIT_CONTEXT.format(unit=unit, title=title), Status(culprit, "failure", text[:STATUS_DESCRIPTION_MAX])
 
 
 def read_ranges(repo: str, since: dt.date) -> tuple[list[Range], list[dict]]:
@@ -712,10 +759,15 @@ def cmd_range(repo: str, run_id: int) -> int:
 def cmd_publish(repo: str, run_id: int, apply: bool) -> int:
     """Set an ended run's verdict on each commit of its range (`publish_statuses`); a dry run
     prints the statuses. Exit 0, or 1 when the range was not found or a status was refused."""
+    run = json.loads(gh("api", f"repos/{repo}/actions/runs/{run_id}"))
+    if not ran(run, job_count(repo, run)):
+        print(f"hosted-ranges: run {run_id} was replaced while it waited and ran no job: it judged nothing, and "
+              "the run that ran after it sets the verdict of its commits")
+        return 0
     found = find_range(repo, run_id)
     if found is None:
         print(f"hosted-ranges: run {run_id} and the run before it that ran were not found in 14 days of push "
-              "runs, or the run was replaced: no status set")
+              "runs: no status set")
         return 1
     rng, commits = found
     print(range_line(rng, commits))
@@ -779,18 +831,34 @@ def digests_for(unit: str, tip: str) -> Callable[[str], str | None]:
     return read
 
 
-def cmd_culprits(repo: str, since: dt.date, only: str | None, apply: bool) -> int:
+def cmd_culprits(repo: str, since: dt.date, only: str | None, apply: bool, change: str | None = None) -> int:
     import night_dispatch  # noqa: PLC0415
     import postsubmit  # noqa: PLC0415
 
-    read, unread = read_ranges(repo, since)
-    found = [rng for rng in read if rng.run.get("status") not in IN_FLIGHT]
-    try:
-        asked_list = asked_runs(repo)
-    except Unread as err:
-        asked_list = []
-        unread.append(unread_entry("the asked runs of the push jobs", err.why, ""))
-    history, asked, missed = gather(found, asked_list, lambda run, commit: observe(repo, run, commit))
+    asked_title = ASKED
+    if change is None:
+        read, unread = read_ranges(repo, since)
+        found = [rng for rng in read if rng.run.get("status") not in IN_FLIGHT]
+        try:
+            asked_list = asked_runs(repo)
+        except Unread as err:
+            asked_list = []
+            unread.append(unread_entry("the asked runs of the push jobs", err.why, ""))
+        history, asked, missed = gather(found, asked_list, lambda run, commit: observe(repo, run, commit))
+    else:
+        series = next((c for c in night_dispatch.CHANGES if c.title == change), None)
+        if series is None:
+            print(f"hosted-ranges: no change run is named {change!r}: {[c.title for c in night_dispatch.CHANGES]}",
+                  file=sys.stderr)
+            return 2
+        asked_title, path, unread = series.title, f".github/workflows/{series.workflow}", []
+        try:
+            runs = change_runs(repo, series.workflow, series.title, since)
+        except Unread as err:
+            runs = []
+            unread.append(unread_entry(f"the {series.title} runs", err.why, ""))
+        _, seen, missed = gather([], runs, lambda run, commit: observe(repo, run, commit, path))
+        history, asked = by_history(seen, git("rev-list", "--first-parent", "HEAD").split()), []
     unread += missed
     for entry in unread:
         print(json.dumps(unread_doc(entry), sort_keys=True))
@@ -824,7 +892,12 @@ def cmd_culprits(repo: str, since: dt.date, only: str | None, apply: bool) -> in
         if apply and not acting and step.word in ("named", "judge"):
             doc["applied"] = False
             doc["why_not_applied"] = f"{len(unread)} read(s) could not be read; --apply acts on a whole reading"
-        if step.word == "named" and acting:
+        if step.word == "named" and acting and change is not None:
+            context, status = culprit_status(unit, asked_title, span, str(step.commit), len(candidates))
+            gh("api", "-X", "POST", f"repos/{repo}/statuses/{status.commit}", "-f", f"state={status.state}",
+               "-f", f"context={context}", "-f", f"description={status.description}")
+            doc["status"] = context
+        elif step.word == "named" and acting:
             rows = [(span.good, digest_of(span.good) or "", "pass")]
             rows += [(c, digest_of(c) or "", str(verdicts[c])) for c in candidates if verdicts.get(c)]
             if rows[-1][0] != span.first_red:
@@ -835,7 +908,7 @@ def cmd_culprits(repo: str, since: dt.date, only: str | None, apply: bool) -> in
             doc["repay"] = str(here)
             print(postsubmit.repay_line(here), file=sys.stderr)
         if step.word == "judge" and acting:
-            doc["ask"] = night_dispatch.ask(repo, step.commit, [ASKED], True)
+            doc["ask"] = night_dispatch.ask(repo, step.commit, [asked_title], True)
         print(json.dumps(doc, sort_keys=True))
     return PARTIAL if unread else 0
 
@@ -925,6 +998,23 @@ def selftest() -> int:
     check("a unit whose newest verdict is a pass is not red",
           red_span("L", history + [Observation(5, 1, "e", {"L": "pass"})], set()) is None)
     check("a unit never judged is not red", red_span("M", history, set()) is None)
+    # Red if the change runs' observations are not put in the order of the first-parent history (a
+    # bisection's answer at an older commit is made after the head's run), or a commit off it is kept.
+    order = ["d", "c", "b", "a"]
+    later = [Observation(4, 1, "d", {"L": "fail"}), Observation(1, 1, "a", {"L": "pass"}),
+             Observation(9, 1, "b", {"L": "fail"}), Observation(7, 1, "x", {"L": "pass"}),
+             Observation(8, 1, "c", {"L": None})]
+    ordered = by_history(later, order)
+    check("change runs are read in the order of the history, a commit off it left out",
+          [o.commit for o in ordered] == ["a", "b", "c", "d"], [o.commit for o in ordered])
+    check("an asked change run narrows the span to the commit it judged",
+          red_span("L", by_history(later[:2], order), set()) == Span("L", "a", "d", "d")
+          and red_span("L", ordered, set()) == Span("L", "a", "b", "d"))
+    context, status = culprit_status("L", "CI change", Span("L", "a" * 40, "b" * 40, "d" * 40), "b" * 40, 2)
+    # Red if the culprit's status is not keyed by its unit and run, or is not a failure on the culprit.
+    check("a culprit is set on its commit as a failure of a context naming the unit and the change run",
+          context == "first red: L (CI change)" and status.commit == "b" * 40 and status.state == "failure"
+          and len(status.description) <= STATUS_DESCRIPTION_MAX, (context, status))
     # Red if a commit that did not move the digest is a candidate, or one that cannot be read is not.
     digests = {"g": "1", "c1": "1", "c2": "2", "c3": "2", "c4": None, "c5": "3"}
     got = moved(["c1", "c2", "c3", "c4", "c5"], "g", digests.get)
@@ -1075,7 +1165,7 @@ def main(argv: list[str]) -> int:
     if argv == ["--selftest"]:
         return selftest()
     repo, since, as_json, run_id, culprits, only, apply = None, None, False, None, False, None, False
-    publish = None
+    publish, change = None, None
     it = iter(argv)
     try:
         for key in it:
@@ -1093,6 +1183,8 @@ def main(argv: list[str]) -> int:
                 publish = int(next(it))
             elif key == "--unit":
                 only = next(it)
+            elif key == "--change":
+                change = next(it)
             elif key == "--apply":
                 apply = True
             else:
@@ -1101,7 +1193,7 @@ def main(argv: list[str]) -> int:
         print(__doc__, file=sys.stderr)
         return 2
     modes = sum((run_id is not None, culprits, publish is not None))
-    if not repo or modes > 1 or (only and not culprits) or (apply and not (culprits or publish is not None)):
+    if not repo or modes > 1 or ((only or change) and not culprits) or (apply and not (culprits or publish is not None)):
         print(__doc__, file=sys.stderr)
         return 2
     since = since or dt.datetime.now(dt.timezone.utc).date() - dt.timedelta(days=DAYS)
@@ -1111,7 +1203,7 @@ def main(argv: list[str]) -> int:
         if publish is not None:
             return cmd_publish(repo, publish, apply)
         if culprits:
-            return cmd_culprits(repo, since, only, apply)
+            return cmd_culprits(repo, since, only, apply, change)
         return cmd_list(repo, since, as_json)
     except (subprocess.CalledProcessError, KeyError, ValueError, Unread) as err:
         detail = getattr(err, "stderr", "") or err

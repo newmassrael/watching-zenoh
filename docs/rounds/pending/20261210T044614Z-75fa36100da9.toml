@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+- A commit's verdict is stored by its key, lanes that change run on change runs and the night, a change run's red is bisected to its commit, and a run cancelled while waiting is read through the run that covered it.
+'''
+changes = '''
+- cb2badb740..6f3d0a2e55 feat(ci): store verdict keys, change cadence, change-run bisection, main runs never cancelled
+- 38e0ce2fe6 docs: commit verdict design
+- 75fa36100d docs: adapt the design to the landed reader
+'''
+verification = '''
+- Selftests lane_decl 45, lanes_gate 55, lane_verdicts 88, night_dispatch 105, commit_verdict 37, hosted_ranges 49 pass; lanes_gate, lane_verdicts, night_dispatch and commit_verdict checks pass; wz-plan lane_decl and wz-verify workflow_cache_save tests pass; merge_keeps_parents_gate passes.
+'''
+carry = '''
+- Change runs and their bisection are first read on the hosted run (lane cijudge).
+'''

@@ -16,8 +16,10 @@
 # as not known.
 #
 # WHEN IT RUNS. When a run of those workflows ends on main, from this repository and by a push or a
-# dispatch. A run that ended `cancelled` is passed over: a push run is cancelled only while it waits,
-# replaced with no job run, and its range is judged by the run that replaced it.
+# dispatch, whatever its conclusion. A run replaced while it waited ran no job and meant to run
+# nothing (lane_verdicts.py --unjudged says so and sets no status); a run cancelled after its jobs
+# ran (a job's timeout, a manual cancel) is read as any run, since its jobs that did not end judged
+# nothing (docs/design/commit-verdicts.md, 1).
 #
 # WHAT IT HOLDS. `actions: read` (the run, its jobs and its plan), `contents: read` (the checkout and
 # the run's workflow file at its head) and `statuses: write` (the status `jobs judged (<workflow>)`
@@ -41,7 +43,6 @@ jobs:
     if: >-
       github.event.workflow_run.head_repository.full_name == github.repository
       && contains(fromJSON('["push", "schedule", "workflow_dispatch"]'), github.event.workflow_run.event)
-      && github.event.workflow_run.conclusion != 'cancelled'
     runs-on: ubuntu-22.04
     timeout-minutes: 5
     permissions:

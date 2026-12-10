@@ -1,15 +1,16 @@
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 #
-# Lane verdicts -- when a run of CI, Nightly, Mutation or Platform on main ends, the units it ran
-# and passed enter the manifest of hosted passes under their key, the units it ran that did not
-# pass leave it, and an audited unit that failed under a key held as a pass distrusts the key
-# (docs/design/hosted-verdict-flow.md, 2.7; scripts/lib/lane_verdicts.py).
+# Lane verdicts -- when a run of CI, Nightly, Mutation or Platform on main ends, the units each
+# finished run judged enter the manifest under their key with their verdict (a pass, which a plan
+# may reuse, or a red, which it never does), a unit it ran that judged nothing leaves it, and an
+# audited unit that failed under a key held as a pass distrusts the key
+# (docs/design/hosted-verdict-flow.md, 2.7; docs/design/commit-verdicts.md; scripts/lib/lane_verdicts.py).
 #
 # THE PLAN IS THE RUN'S OWN. Each of those workflows plans itself in its first job, `plan`, and keeps
-# the plan as the run's `lane-plan` artifact; this job reads that artifact, so what is recorded is
-# what the run was told to run. A run with no such artifact (one that predates the plan, or whose
-# plan job never ran) is passed over with a line saying so.
+# the plan as the run's `lane-plan` artifact; the record reads that artifact, so what is recorded is
+# what the run was told to run. A run with no such artifact (one that ran no job, predates the plan,
+# or whose plan job never ran) is recorded as read, with nothing in it.
 #
 # WHEN IT RUNS. When a run of those workflows ends on main, from this repository and by a push, the
 # schedule or a dispatch: a fork's pull request never writes a pass main reads. A run that ended
@@ -21,9 +22,11 @@
 # id: an entry is immutable, so each run saves the manifest it read with its own passes added, and
 # the pruner keeps the newest.
 #
-# ONE AT A TIME. Two runs that read the same manifest would each save it without the other's passes;
-# the group keeps one running. One that waits can be replaced by the next, and the passes of the
-# replaced one are then run again by a later run, never reused falsely.
+# ONE AT A TIME, AND NONE LOST. Two records that read the same manifest would each save it without
+# the other's entries; the group keeps one running. One that waits is replaced by the next, so a
+# record does not read only the run whose end started it: it reads every finished run of the last
+# days that the manifest has not recorded at its attempt (`--record --pending`, `pending_runs`),
+# so the runs of a replaced record are read by the one that replaced it.
 name: Lane verdicts
 
 on:
@@ -40,7 +43,7 @@ concurrency:
 
 jobs:
   record:
-    name: record the run's passes by their key
+    name: record each finished run's verdicts by their key
     if: >-
       github.event.workflow_run.head_repository.full_name == github.repository
       && contains(fromJSON('["push", "schedule", "workflow_dispatch"]'), github.event.workflow_run.event)
@@ -54,29 +57,11 @@ jobs:
         shell: bash
         run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
       - name: Checkout the recorder
-        # main's own: the record reads the run's plan, made by the run's head, and keys a pass as
+        # main's own: the record reads each run's plan, made by the run's head, and keys a verdict as
         # that plan says (its schema is checked).
         uses: actions/checkout@v4
         with:
           fetch-depth: 1
-
-      - name: Find the run's plan
-        id: find
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RUN_ID: ${{ github.event.workflow_run.id }}
-        run: |
-          kept="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/artifacts?name=lane-plan" --jq '.total_count')"
-          echo "kept=$kept" >> "$GITHUB_OUTPUT"
-
-      - name: Fetch the run's plan
-        if: ${{ steps.find.outputs.kept != '0' }}
-        uses: actions/download-artifact@v4
-        with:
-          name: lane-plan
-          path: lane-verdicts-plan
-          run-id: ${{ github.event.workflow_run.id }}
-          github-token: ${{ github.token }}
 
       - name: Restore the manifest of hosted passes
         uses: actions/cache/restore@v4
@@ -86,26 +71,15 @@ jobs:
           restore-keys: |
             lane-verdicts-
 
-      - name: Say a run with no plan
-        if: ${{ hashFiles('lane-verdicts-plan/lane-plan.json') == '' }}
-        run: |
-          echo "run ${{ github.event.workflow_run.id }} kept no lane-plan artifact (it predates the plan, or its plan job did not run): nothing is recorded" \
-            | tee -a "$GITHUB_STEP_SUMMARY"
-
-      - name: Record the run's passes
+      - name: Record every finished run not yet recorded
         id: record
-        # hashFiles reads the workspace only, so the plan is written there.
-        if: ${{ hashFiles('lane-verdicts-plan/lane-plan.json') != '' }}
         env:
           GH_TOKEN: ${{ github.token }}
-          RUN_ID: ${{ github.event.workflow_run.id }}
-          RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
         shell: bash
         run: |
           mkdir -p lane-verdicts-store
           rc=0
-          python3 scripts/lib/lane_verdicts.py --record --run "$RUN_ID" --attempt "$RUN_ATTEMPT" \
-            --plan-file lane-verdicts-plan/lane-plan.json --repo "$GITHUB_REPOSITORY" \
+          python3 scripts/lib/lane_verdicts.py --record --pending --repo "$GITHUB_REPOSITORY" \
             --manifest lane-verdicts-store/manifest.json --out lane-verdicts-store/manifest.json \
             > "$RUNNER_TEMP/record.txt" || rc=$?
           cat "$RUNNER_TEMP/record.txt" >> "$GITHUB_STEP_SUMMARY"

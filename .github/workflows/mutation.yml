@@ -26,18 +26,26 @@ on:
   # A dispatch with `sha` judges that commit: every job checks it out (each checkout's `ref`), and
   # the run is named `Mutation @ <sha>` so that scripts/lib/night_dispatch.py --verdict finds a
   # candidate's run by the commit and no reader of main's nights takes it for one (2.5 there).
+  # A dispatch with `change` and `sha` is the change run of that commit, named
+  # 'Mutation change @ <sha>': the plan reuses each scope whose key holds a pass, so it mutates the
+  # scopes the commit moved (docs/design/commit-verdicts.md).
   workflow_dispatch:
     inputs:
       sha:
         description: "A commit to judge instead of the branch's head (a release candidate); empty judges the head"
         type: string
         default: ""
+      change:
+        description: "With sha: the change run of that commit"
+        type: boolean
+        default: false
 
-run-name: ${{ inputs.sha && format('Mutation @ {0}', inputs.sha) || 'Mutation' }}
+run-name: ${{ inputs.sha && format('{0} @ {1}', inputs.change && 'Mutation change' || 'Mutation', inputs.sha) || 'Mutation' }}
 
-# One per commit given by `sha`, so a candidate's run and main's night never replace each other.
+# One per commit given by `sha`, so a candidate's run and main's night never replace each other,
+# and one per kind of run, so a change run and a candidate's run of one commit do not either.
 concurrency:
-  group: mutation-${{ inputs.sha }}
+  group: mutation-${{ inputs.change }}-${{ inputs.sha }}
   cancel-in-progress: false
 
 permissions:
@@ -124,7 +132,7 @@ jobs:
           python3 scripts/lib/lane_verdicts.py --plan --workflow mutation.yml --out lane-verdicts-plan \
             --rev "$WZ_JUDGED_SHA" --table lane-table/table.json \
             --manifest lane-verdicts-store/manifest.json --run "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" \
-            --apply --audit || rc=$?
+            --apply ${{ !inputs.change && '--audit' || '' }} || rc=$?
           if [ "$rc" != 0 ]; then
             echo "::error title=lane reuse plan::the planner exited $rc before it planned: every job runs"
             echo "lane-verdicts: the planner exited $rc before it planned: every job runs" >> "$GITHUB_STEP_SUMMARY"
