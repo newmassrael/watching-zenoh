@@ -90,7 +90,7 @@ impl<T, Buf> Typed<MaybeUninit<T>, Buf> {
                 slice.len()
             );
         }
-        if (slice.as_ptr() as usize) % mem::align_of::<T>() != 0 {
+        if !(slice.as_ptr() as usize).is_multiple_of(mem::align_of::<T>()) {
             bail!(
                 "Slice alignment does not match type alignment: expected {}, got {}",
                 mem::align_of::<T>(),

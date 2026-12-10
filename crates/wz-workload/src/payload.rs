@@ -118,7 +118,7 @@ impl core::fmt::Display for HexError {
 #[cfg(feature = "alloc")]
 pub fn parse_hex(text: &str) -> Result<Vec<u8>, HexError> {
     let digits = text.as_bytes();
-    if digits.len() % 2 != 0 {
+    if !digits.len().is_multiple_of(2) {
         return Err(HexError::OddLength);
     }
     let value = |at: usize| match digits[at] {

@@ -282,6 +282,12 @@ pub mod byte_cells;
 // session's arena, bytes a program lent. Unconditional, as `byte_cells` is: it allocates nothing.
 pub mod chunks;
 
+// `try_update` on portable-atomic's words, for the modules that take one where the core has none
+// (`counter` on a core without compare-and-swap) or where the `no_std` profile chooses it
+// (`interval_meter`, `session_actions`). Documented in its own `//!`.
+#[cfg(any(feature = "no_std", not(target_has_atomic = "ptr")))]
+mod atomic_update;
+
 // Witnesses: counts that rise and are read from any thread, each an atomic with `Relaxed` ordering.
 // The router's and the serialization codec's. Unconditional: it allocates nothing.
 pub mod counter;

@@ -142,12 +142,8 @@ const fn bit(set: bool, bit: u64) -> u64 {
 /// The zid's bytes as two words, little-endian.
 fn zid_words(zid: [u8; CREDENTIAL_ZID_BYTES]) -> [u64; 2] {
     let mut words = [0u64; 2];
-    for (word, half) in words.iter_mut().zip(zid.chunks_exact(ZID_HALF)) {
-        let mut bytes = [0u8; 8];
-        for (to, from) in bytes.iter_mut().zip(half) {
-            *to = *from;
-        }
-        *word = u64::from_le_bytes(bytes);
+    for (word, half) in words.iter_mut().zip(zid.as_chunks::<ZID_HALF>().0) {
+        *word = u64::from_le_bytes(*half);
     }
     words
 }
@@ -286,11 +282,8 @@ impl<W: WordCell> FactWords<W> {
             return None;
         }
         let mut zid = [0u8; CREDENTIAL_ZID_BYTES];
-        for (half, word) in zid.chunks_exact_mut(ZID_HALF).zip(&self.zid) {
-            let bytes = word.load(Ordering::Acquire).to_le_bytes();
-            for (to, from) in half.iter_mut().zip(bytes) {
-                *to = from;
-            }
+        for (half, word) in zid.as_chunks_mut::<ZID_HALF>().0.iter_mut().zip(&self.zid) {
+            *half = word.load(Ordering::Acquire).to_le_bytes();
         }
         Some(zid)
     }

@@ -174,33 +174,48 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         unsafe {
             core::mem::ManuallyDrop::drop(&mut self.beside);
             let transport = addr_of_mut!((*core).engine.transport);
-            core::ptr::drop_in_place(addr_of_mut!((*core).engine.face_chains));
-            core::ptr::drop_in_place(addr_of_mut!((*transport).endpoints));
+            drop_part(addr_of_mut!((*core).engine.face_chains));
+            drop_part(addr_of_mut!((*transport).endpoints));
             #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
-            core::ptr::drop_in_place(addr_of_mut!((*engine).handed));
-            core::ptr::drop_in_place(addr_of_mut!((*core).keys));
-            core::ptr::drop_in_place(addr_of_mut!((*core).faces));
-            core::ptr::drop_in_place(addr_of_mut!((*core).app));
-            core::ptr::drop_in_place(addr_of_mut!((*core).departed));
-            core::ptr::drop_in_place(addr_of_mut!((*core).decl_watches));
-            core::ptr::drop_in_place(addr_of_mut!((*core).delivery));
-            core::ptr::drop_in_place(addr_of_mut!((*core).gets));
+            drop_part(addr_of_mut!((*engine).handed));
+            drop_part(addr_of_mut!((*core).keys));
+            drop_part(addr_of_mut!((*core).faces));
+            drop_part(addr_of_mut!((*core).app));
+            drop_part(addr_of_mut!((*core).departed));
+            drop_part(addr_of_mut!((*core).decl_watches));
+            drop_part(addr_of_mut!((*core).delivery));
+            drop_part(addr_of_mut!((*core).gets));
             #[cfg(feature = "queryable")]
-            core::ptr::drop_in_place(addr_of_mut!((*core).plane));
-            core::ptr::drop_in_place(addr_of_mut!((*engine).handle_place));
+            drop_part(addr_of_mut!((*core).plane));
+            drop_part(addr_of_mut!((*engine).handle_place));
             #[cfg(wz_on_use)]
-            core::ptr::drop_in_place(addr_of_mut!((*core).holds._handle));
-            core::ptr::drop_in_place(addr_of_mut!((*core).engine.places));
-            core::ptr::drop_in_place(addr_of_mut!((*engine).abi_value));
+            drop_part(addr_of_mut!((*core).holds._handle));
+            drop_part(addr_of_mut!((*core).engine.places));
+            drop_part(addr_of_mut!((*engine).abi_value));
             #[cfg(feature = "lookup-walk")]
-            core::ptr::drop_in_place(addr_of_mut!((*core).engine.lookup));
+            drop_part(addr_of_mut!((*core).engine.lookup));
             #[cfg(feature = "advanced-cache")]
-            core::ptr::drop_in_place(addr_of_mut!((*engine).cache));
-            core::ptr::drop_in_place(addr_of_mut!((*core).holds._state));
+            drop_part(addr_of_mut!((*engine).cache));
+            drop_part(addr_of_mut!((*core).holds._state));
             #[cfg(not(wz_on_use))]
-            core::ptr::drop_in_place(addr_of_mut!((*core).holds.arena));
+            drop_part(addr_of_mut!((*core).holds.arena));
         }
     }
+}
+
+/// Drop the part of the engine's place at `part`, whatever form the build gave it. The parts' types
+/// are chosen by the build (a table lent from the arena is a handle that is `Copy`, the same table
+/// taken of the allocator owns what it holds), so the hold's drop names each part once, in its
+/// order, and each part's own type decides whether dropping it gives anything back.
+///
+/// # Safety
+///
+/// As [`core::ptr::drop_in_place`]: `part` is valid, aligned, holds a value whole, and is dropped
+/// by nothing else.
+#[inline(always)]
+unsafe fn drop_part<T: ?Sized>(part: *mut T) {
+    // SAFETY: the caller's.
+    unsafe { core::ptr::drop_in_place(part) }
 }
 
 impl<'h> OpenFrom<'h> {
