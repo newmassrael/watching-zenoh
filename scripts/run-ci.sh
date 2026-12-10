@@ -3707,6 +3707,11 @@ layer_c0_test_discipline() {
     # in the form its readers take.
     _runci_leg row_table.selftest -- python3 scripts/lib/row_table.py --selftest
     _runci_leg row_table --after row_table.selftest -- python3 scripts/lib/row_table.py --check
+    # The memory budget of every tool of scripts/lib (docs/design/tool-memory-budgets.md): the
+    # module's fixtures, then every tool has its table and holds itself to it, and every selftest,
+    # its representative input, holds within its budget.
+    _runci_leg tool_memory.selftest -- python3 scripts/lib/tool_memory.py --selftest
+    _runci_leg tool_memory --after tool_memory.selftest -- python3 scripts/lib/tool_memory.py --check --all
     # The test records (scripts/lib/test_sets.py): the judge's fixtures, then no script or workflow
     # counts its tests by hand and every record, removal and timing row is in its form.
     _runci_leg test_sets.selftest -- python3 scripts/lib/test_sets.py --selftest
