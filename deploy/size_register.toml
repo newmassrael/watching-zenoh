@@ -423,6 +423,18 @@ estimate = [100, 250]
 after = ["rem-P5"]
 
 [[step]]
+id = "rem-P1r"
+title = "an unbuilt kind refused once, by type, and the row's callback made in one match"
+design = "docs/design/sessions-remainder.md"
+section = "5"
+status = "branch"
+branch = "sessionsback-p8-1210"
+families = ["declare"]
+cases = ["pico-client-coop-nostd", "pico-api-coop-nostd"]
+owner = "sessionsback"
+estimate = [150, 300]
+
+[[step]]
 id = "rem-P6"
 title = "the tell and the replay one walk over the face rows"
 design = "docs/design/sessions-remainder.md"

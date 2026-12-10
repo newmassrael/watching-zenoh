@@ -496,6 +496,31 @@ by id in one body per key (`b89e4a150c`). On the client at `2333f1fd17` the reso
 are 1,050 B in nine bodies, `resolve_rows` 400 of them; the rest are its doors' calls. So P4
 holds no step past what is built.
 
+**P1r, P1's growth repaid: an unbuilt kind refused once, the row's callback made in one
+match (2026-12-10).** Read on the client's lines at `20c11d7f0e`, and on `ec247bdbcb^`
+(5,283 B): the client's port states queryables and liveliness, which the client's engine
+keeps no row of, so the refusal of a kind the build does not keep is live code twice, once in
+`declare_on` before the lock (`entity_table(kind).is_none()`) and once under it in
+`declare_row`, where the order's callback is made into the parts of a row by kind
+(`ListenerAsk::try_make`, each maker answering a `Result`), the refused order kept to be let
+go of after the lock (`unbuilt`) and the key step's hold given back; the tables then match the
+kind again to make the row of the parts (`declare_listener_on`'s maker). On the client's lines
+the arm that takes the made ask and the refusal under the lock are about 150 B (`engine.rs`
+@ `Ok(ask) => ask,` 101 B, the hold given back 12 B, the `unbuilt` drop 40 B), beside the
+makers' moves. The structure that takes it: `declare_on` narrows the port's order once, by
+type, to the kinds this build keeps (`built_ask`: a kind the build keeps no row of names
+`Infallible`, so its arm is no code under the lock and its order is let go of before the
+session is taken), and under the lock the program's callback is made into the row's in one
+match where the tables write the row, the key carried beside it (`ListenerAsk::carrying`) and
+handed back with a refusal; the parts (`RowParts`) and the second refusal are gone. Estimate:
+client -150 to -300, api twin about 0 (its engine keeps every kind the port states, so neither
+refusal is code there and only the parts' step goes). Built on `sessionsback-p8-1210`.
+
+The 171 B of `Vacant::insert` in `declare_row` that P1b names below is the write filter's row
+(`put_filter` is inlined into `declare_row`); an entity's row is written by
+`write_listener`, out of line, and its insert is the 46 B in that body. P1b's first share is
+therefore the write filter's row.
+
 **P1b, a declaration's row built in its slot (after P5).** `declare_row` builds the entity's
 row in its own frame and then takes the slot and moves the row in (`Vacant::insert`): on the
 client at `2333f1fd17` the move is 171 B of `declare_row` and 46 B of another declaration's
