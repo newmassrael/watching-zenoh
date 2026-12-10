@@ -153,8 +153,8 @@ impl CancellationToken {
         unsafe { lodge_token(make) }
     }
 
-    /// Lock. The port's lock treats a poisoned one as usable: every critical
-    /// section here leaves `Inner` consistent before it can panic.
+    /// Lock. A holder that panics lets the port's lock go as it was left, and
+    /// every critical section here leaves `Inner` consistent before it can panic.
     fn lock(&self) -> MutexGuard<'_, Inner> {
         self.inner.lock()
     }

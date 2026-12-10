@@ -18,9 +18,9 @@
 //! site what the engines' rule asks: nothing taken out of the set is called or dropped while the
 //! lock is held, so whatever the closure returns is released after it.
 //!
-//! A host lock is recovered when poisoned: every closure here leaves the state consistent before
-//! it can panic, and a C program must not lose its listeners or its pending legs because an
-//! earlier callback panicked.
+//! A host lock whose holder panicked is let go as it was left, and nothing reads it as poisoned:
+//! every closure here leaves the state consistent before it can panic, and a C program must not
+//! lose its listeners or its pending legs because an earlier callback panicked.
 
 /// A value reached from any thread, one closure at a time.
 pub struct Lock<T> {
@@ -312,14 +312,17 @@ mod tests {
 
     #[cfg(feature = "std")]
     #[test]
-    fn a_poisoned_host_lock_still_holds_its_value() {
+    fn a_host_lock_a_panic_let_go_still_holds_its_value() {
         let lock = std::sync::Arc::new(Lock::new(7));
         let held = std::sync::Arc::clone(&lock);
-        let _ = std::thread::spawn(move || held.with(|_| panic!("poison the lock"))).join();
+        let _ = std::thread::spawn(move || {
+            held.with(|_| panic!("the holder panics with the lock held"))
+        })
+        .join();
         assert_eq!(
             lock.with(|v| *v),
             7,
-            "the value outlives the panic that poisoned its lock"
+            "the value outlives the panic that let its lock go"
         );
     }
 }

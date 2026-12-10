@@ -401,3 +401,13 @@ cooperative engine as its default and bounded containers in the doors' paths, wi
 and wz's own sites repaid beside them. A growth of a `std` collection keeps its panic in the
 graph even behind `try_reserve`, which is why the containers are a track and not a repair at each
 site.
+
+No host lock is poisoned. `wz-host-sync`'s typed `Mutex`, `Condvar` and `RwLock` are its
+in-place forms in every build, with `std` or without, so a holder that panics lets the lock go as
+it left it and the next take hands it out. `std`'s locks read the thread's panic state at each take
+and release to poison themselves (`std::thread::panicking`), which links the panic machinery into
+every door that takes one. Poisoning serves a program that runs on past a panic; a wz library is
+proved to reach none from its doors and aborts where it is built to, and a panic a door's guard
+catches is already a defect this gate refuses, not a state a lock should keep. The two builds now
+mean one thing by a lock. The lock is `wz-host-sync`'s `RawLock`, whose release hands the lock to a
+sleeper rather than to whichever thread takes it first.
