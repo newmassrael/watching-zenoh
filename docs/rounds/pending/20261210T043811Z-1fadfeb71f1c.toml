@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+- The Rust planner judges the network door, the guarded leg and the kit lane as the Python planner does, and the per-test key names every input of a test's closure.
+'''
+changes = '''
+- f83cd6fd76 fix(plan): wz-plan judges the userns network door as runci_plan does
+- 1fadfeb71f docs: the per-test key's inputs and the runtime read resolver
+'''
+verification = '''
+- wz-plan runci_plan tests 5/5 and digest tests 24 pass; clippy -D warnings passes for wz-plan.
+'''
+carry = '''
+- wz-plan parity against the Python planner is read on the hosted run (lane testenv).
+- The runtime read resolver and its gate (lane testenv).
+'''
