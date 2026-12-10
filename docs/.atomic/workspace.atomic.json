@@ -6165,6 +6165,41 @@
       "carry_forward_bullets": [
         "Three cells sit at 2.9M under the 3M rule (lane formalproof)."
       ]
+    },
+    "Round 5083": {
+      "decision_summary": "- A lock merge first fetches the packages its three locks pin by checksum, then resolves offline from those alone, so the integrator's verdict no longer depends on what its machine happened to have downloaded.",
+      "changes_bullets": [
+        "9582e623df fix(merge): Fetch a merge's pinned crates before resolving offline"
+      ],
+      "verification_bullets": [
+        "derived_merge --selftest 72 cases (an empty-cache merge red before, green after) and replay 160 same, 2 differs, 0 refused; --check PASS; 14 static gates rc 0; on this machine with an empty CARGO_HOME, a real merge of 262ce46c86 (refused by the integrator for flate2) into the tip merged crates/Cargo.lock, and cargo metadata --locked --offline on the result rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The vendor fetch on the integrator spends about 0.8 GB per merge of the main workspace lock; the integrator's disk is watched (lane dmfetch)."
+      ]
+    },
+    "Round 5084": {
+      "decision_summary": "- The config store and the json5 reader answer a full heap as an error, a grown table adds no row on a full heap, and the z_task cap by HOST_THREADS is documented where the limit is declared.",
+      "changes_bullets": [
+        "808d5938de json5 read, copy and leaf walk answer a full heap",
+        "daec3428b3 bounded::insert_heap_row",
+        "8eb01cc93d wz-capi-c config store as a key-sorted Vec, Z_EINVAL on a full heap",
+        "e13ee4cbcb no_panic_reach rows lowered as --check reads them",
+        "0f247b2c61 the z_task cap by HOST_THREADS documented",
+        "57d966739d GrownRows::grow_with by try_reserve"
+      ],
+      "verification_bullets": [
+        "By bx: heap_refused_appends 9, config_heap_refused 3, wz-capi-c config::tests 26; clippy -D warnings wz-capi-c (default and config-verdict) and wz-session-core rc 0; static gates, wz_config --check and no_panic_gate --check and --selftest rc 0; capic-default reaching 184 to 180, sites 9077 to 8969."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Config doors still reach options_h expect_failed by identical-code folding; QuicStreams::offer, GroupMemberLink::udp, MarshalCache::with_view and SubscriberTable::numbered_by are next (lane nopanic)."
+      ]
     }
   },
   "inventory_entries": {
