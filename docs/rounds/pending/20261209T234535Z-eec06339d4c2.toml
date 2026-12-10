@@ -1,0 +1,21 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+- Reading never waits for send room; owed replies park requests.
+- Parked requests live in one batch of fixed session storage.
+'''
+changes = '''
+- eec06339d4 docs(census): Cite the kept Requests in the finals-kept r
+- 94771403f6 fix(coop): Keep the arithmetic of the kept Requests total
+- e227b3c309 docs(coop): Say the read of a link owed answers goes on
+- 5e34aa2f5c test(coop): Hand the first session before the second dial
+- 65be861499 fix(coop): Read on a link owed answers, keeping its Reque
+- 348a3743fe test(coop): Ask that a link owed answers is read on
+'''
+verification = '''
+- Coop LF form tests incl. parked 142/142; runtime-coop faces 84/84.
+- clippy of coop, session-core, runtime-coop, capi-port, capi-pico.
+'''
+carry = '''
+- S2-0 level-triggered declaration writer on top of this.
+- SL form test listen_host.rs:1312 place_tries is pre-existing.
+'''

@@ -177,8 +177,8 @@ pub enum DriveHandle {
         /// Whether room on it ends the wait as well as its input.
         room: bool,
     },
-    /// A socket of the stack's waited on for room alone: a link whose read stopped until it has
-    /// room for what its reader owes, whose input is left where it lies until then.
+    /// A socket of the stack's waited on for room alone: a link whose close drains what it owes,
+    /// whose input nothing reads any more.
     Room {
         /// The stack's number for it.
         handle: usize,

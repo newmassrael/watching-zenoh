@@ -1445,6 +1445,14 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
         self.request_read().map(|request| &request.view)
     }
 
+    /// The bytes the Request occupies where its frame lies, as its reader read them: what a reader
+    /// that dispatches it later keeps, to lend it again
+    /// (`crate::network_message::lend_kept_request`). `None` when the record is of another kind.
+    #[cfg(feature = "codec-request")]
+    pub fn request_wire(&self) -> Option<&'f [u8]> {
+        self.request_read().map(|request| request.wire)
+    }
+
     /// The Request as the reader read it: its view, and the extensions its dispatch reads, picked
     /// out of its chains as the reader decoded them, so the dispatch walks no chain again. `None`
     /// when the record is of another kind.
