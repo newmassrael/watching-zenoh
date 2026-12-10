@@ -45,7 +45,7 @@ type HoldRow<S> = BoundedVec<
     S,
 >;
 
-/// The bytes one held reply keeps in its row ([`HoldRow`]).
+/// The bytes one held reply keeps in its row (`HoldRow`).
 pub const HOLD_ROW_BYTES: usize = HoldRow::<crate::bounded::Static>::ROWS;
 
 /// The longest id a timestamp or a responder names on the wire.

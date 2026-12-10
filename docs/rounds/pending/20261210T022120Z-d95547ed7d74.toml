@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+- Doc links on public items point only at items every doc build has; the broken links the night C1bz lane found are fixed.
+'''
+changes = '''
+- 6ab6a5e4c6 cherry-pick of the session-core reduced-form doc and cfg fix
+- 0469b59a9c cherry-pick of the runtime doc link fix
+- d95547ed7d docs(crates): Keep doc links on public items every doc build has
+'''
+verification = '''
+- clippy -D warnings of the fifteen changed crates passes; the 44 findings of the night C1bz logs are each handled.
+'''
+carry = '''
+- Doc links are checked per crate in presubmit, so a broken link is refused the day it is written (lane nr-c1bz).
+'''

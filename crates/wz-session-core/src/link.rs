@@ -2043,7 +2043,7 @@ impl LinkSubject {
     /// The subject of a link over IP of `kind`, on the NICs `interfaces` names: what its local
     /// address resolved to when the link was made, `None` where that address could not be read
     /// or resolved, which leaves the set indeterminate rather than empty. A link that presents a
-    /// certificate adds it afterwards ([`Self::with_cert_common_name`]).
+    /// certificate adds it afterwards (`Self::with_cert_common_name`).
     pub fn ip(kind: LinkKind, interfaces: Option<InterfaceNames>) -> Self {
         Self {
             kind: Some(kind),
@@ -2132,7 +2132,7 @@ impl LinkSubject {
     }
 
     /// This subject with the zid its peer certificate's key names filled in,
-    /// for the reason and at the moment [`Self::with_cert_common_name`] is:
+    /// for the reason and at the moment `Self::with_cert_common_name` is:
     /// the chain is readable only inside the link's own wiring.
     #[must_use]
     pub fn with_cert_credential_zid(
@@ -2191,7 +2191,7 @@ impl LinkSubject {
     ///
     /// An EMPTY `protocols` list means the rule does not narrow by protocol at
     /// all, so it matches everything; the same holds for
-    /// [`opt_matches_interfaces`](Self::opt_matches_interfaces). That is what
+    /// `opt_matches_interfaces`. That is what
     /// makes both axes OPT-IN, as zenoh's `Option<NEVec<_>>` config fields are.
     pub fn opt_matches_protocols(subject: Option<&Self>, protocols: &[InterceptorLink]) -> bool {
         protocols.is_empty() || subject.is_none_or(|s| s.matches_protocols(protocols))

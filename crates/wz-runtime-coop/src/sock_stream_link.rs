@@ -8,7 +8,7 @@
 //! one and names the two ends of each connection as upstream's link of the family names them; its
 //! sockets ([`FamilySocket`]) and listeners ([`FamilyListen`]) are a platform's. The rest is
 //! here: the batches cross the socket as over any stream, behind their length, through the stream
-//! link ([`StreamFlow`](crate::stream_link::StreamFlow)) over a [`SockStream`], and the links are
+//! link ([`crate::stream_link::StreamFlow`]) over a [`SockStream`], and the links are
 //! placed by the stack they stand beside as its own stream links ([`PlacesStream`]).
 
 use alloc::string::String;
