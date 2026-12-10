@@ -18281,6 +18281,9 @@ layer_c1bn_passive_dissection_features() {
 # note where the call used to be. Nothing else changed: the same script, the same
 # flag, and the same "a filter that matches no test is a FAIL" guard inside it.
 layer_c1bnl_all_nondefault_test_legs() {
+    # A part is one leg (`runci_plan.LEG_TABLE_PARTED`, `row_table.leg_part`): its key reads that
+    # leg's package closure and rows, so a change moves the legs whose inputs it moved.
+    local -x WZ_LEGS_PART="${WZ_C1BNL_PART:-}"
     _runci_table_legs C1bnl scripts/lib/nondefault_test_legs.toml -- \
         bash scripts/lib/nondefault-tests-gate.sh --all-legs || return 1
 }

@@ -19,6 +19,7 @@ use crate::pyrefs::{
     self, call_modes, call_modes_in, dir_word_re, escaped, globs, matched, path_re, root_vars_re,
     said, sibling_re, Cond, Conds, Names, PyOptions, PyRefs, Runs, Slot, CARGO_ASKS, CARGO_READS,
 };
+use crate::row_table;
 use crate::runci_plan::{self, Asks, Env, Hosted, Parted, PlanError, Table};
 use indexmap::IndexMap;
 use sha2::{Digest as _, Sha256};
@@ -57,6 +58,10 @@ pub const UPSTREAM: &str = "scripts/lib/upstream_feature_census.py";
 /// `PRESENT`: the view a file is listed with when the lane reads only that it is there: a path
 /// that decides which targets cargo discovers, for a lane that reads the package graph.
 pub const PRESENT: &str = "present";
+/// `LEG_ROWS`: what a part of a lane of [`runci_plan::LEG_TABLE_PARTED`] lists its table of legs
+/// with in place of its blob: this prefix and the sha256 of its leg's name and row
+/// ([`Digester::leg_narrow`]).
+pub const LEG_ROWS: &str = "leg-rows:";
 const SCRIPT_SUFFIX: [&str; 4] = [".sh", ".bash", ".py", ".tcl"];
 
 /// What a machine reports about itself (see `machine_reader`).
@@ -2186,13 +2191,19 @@ impl Digester {
         entry: &str,
         part: &'p str,
         whole: &Analysis,
+        member: Option<&'p str>,
     ) -> Result<(Rc<CrateReach>, &'p str), Error> {
         let b = &ctx.base;
         let tree = &b.tree;
-        let by_member = runci_plan::CRATE_PARTED.contains(&lane);
+        let by_member = member.is_some() || runci_plan::CRATE_PARTED.contains(&lane);
         let sep = runci_plan::FEATURE_PART_SEP;
-        let (krate, feature) = part.split_once(sep).unwrap_or((part, ""));
-        let shaped = if by_member {
+        let (krate, feature) = match member {
+            Some(package) => (package, ""),
+            None => part.split_once(sep).unwrap_or((part, "")),
+        };
+        let shaped = if member.is_some() {
+            true
+        } else if by_member {
             !part.contains(sep)
         } else {
             !feature.is_empty()
@@ -2295,7 +2306,10 @@ impl Digester {
         part: &str,
         whole: &Analysis,
     ) -> Result<Analysis, Error> {
-        let (krate, feature) = self.crate_reach(ctx, lane, entry, part, whole)?;
+        if runci_plan::LEG_TABLE_PARTED.contains(&lane) {
+            return self.leg_narrow(ctx, lane, entry, part, whole);
+        }
+        let (krate, feature) = self.crate_reach(ctx, lane, entry, part, whole, None)?;
         let by_member = runci_plan::CRATE_PARTED.contains(&lane);
         let kept = if by_member {
             krate.sources.clone()
@@ -2311,6 +2325,75 @@ impl Digester {
         Ok(Analysis {
             runci: whole.runci.clone(),
             scripts: whole.scripts.clone(),
+            links: krate.links.clone(),
+            lock: krate.lock.clone(),
+            opaque: whole.opaque.clone(),
+            views: whole
+                .views
+                .iter()
+                .filter(|(p, _)| files.contains(*p))
+                .map(|(p, v)| (p.clone(), v.clone()))
+                .collect(),
+            files,
+            why: whole.why.clone(),
+            via: whole.via.clone(),
+        })
+    }
+
+    /// `_leg_narrow`: the analysis of a part of a lane of [`runci_plan::LEG_TABLE_PARTED`], one leg
+    /// of the table of legs its entry declares, the leg whose part [`row_table::leg_part`] names.
+    /// Of the files of local packages it keeps the leg's package's closure, as a member's part does,
+    /// and it lists the table with that leg's rows alone ([`LEG_ROWS`]), so a row another leg owns
+    /// moves no other part; the rest of the key is the whole lane's. An error for a part no leg of
+    /// the table is.
+    fn leg_narrow(
+        &mut self,
+        ctx: &Ctx,
+        lane: &str,
+        entry: &str,
+        part: &str,
+        whole: &Analysis,
+    ) -> Result<Analysis, Error> {
+        let tree = &ctx.base.tree;
+        let table = ctx
+            .decls
+            .get(lane)
+            .map(|e| e.legs.clone())
+            .unwrap_or_default();
+        let legs = if table.is_empty() {
+            Vec::new()
+        } else {
+            let text = tree.text(&table)?.unwrap_or_default();
+            row_table::parse(text)
+                .and_then(|t| row_table::legs(&t))
+                .map_err(|err| {
+                    digest_error(format!(
+                        "lane {lane} at {}: {table}: {err}",
+                        short(commit_of(tree))
+                    ))
+                })?
+        };
+        let Some(leg) = legs.iter().find(|l| row_table::leg_part(&l.name) == part) else {
+            let named = if table.is_empty() {
+                "its table"
+            } else {
+                table.as_str()
+            };
+            return Err(digest_error(format!(
+                "lane {lane} at {}: part {part} is no leg of {named} (row_table.leg_part)",
+                short(commit_of(tree))
+            )));
+        };
+        let (krate, _) =
+            self.crate_reach(ctx, lane, entry, part, whole, Some(leg.package.as_str()))?;
+        let mut files = krate.files.clone();
+        files.remove(&table);
+        let mut scripts = whole.scripts.clone();
+        let rows = format!("{}\0{}", leg.name, leg.row());
+        scripts.insert(table, format!("{LEG_ROWS}{}", sha(rows.as_bytes())));
+        Ok(Analysis {
+            runci: whole.runci.clone(),
+            scripts,
             links: krate.links.clone(),
             lock: krate.lock.clone(),
             opaque: whole.opaque.clone(),
