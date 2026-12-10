@@ -10544,6 +10544,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.timers.0.next_us().min(self.links_due_us())
     }
 
+    /// The bound a link's due word is lent with (`wz_session_core::due_word::DueLend`): every
+    /// write of the link that takes lowers it.
+    #[cfg(any(feature = "listen", feature = "group"))]
+    #[inline(always)]
+    fn due_bound(&self) -> NonNull<SessionTimers<LinkWord>> {
+        NonNull::from(&self.link_timers.0)
+    }
+
     /// When the rows' link due words are next due (`LinkTimers`): the bound the words' lend
     /// lowers to at once at every write of a link that takes, the words walked anew, every row's
     /// once, only where one was written since the last walk.
@@ -12054,12 +12062,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // re-arm), which costs the next wait a read, and a read reads it only while the
                 // row's link is established (`DirectFace::word_due_us`). The words' bound lies
                 // in the engine, which outlives every link, and is written as the words are
-                // (`LinkTimers`).
+                // (`Self::due_bound`).
                 #[cfg(any(feature = "listen", feature = "group"))]
                 due: Some(unsafe {
                     wz_session_core::due_word::DueLend::new(
                         NonNull::from(&face.due_word.0),
-                        Some(NonNull::from(&self.link_timers.0)),
+                        Some(self.due_bound()),
                     )
                 }),
                 #[cfg(not(any(feature = "listen", feature = "group")))]
@@ -14036,6 +14044,35 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .map(|face| face.word_due_us(self.epoch_us))
             .collect();
         (self.timers.0.next_us(), dues)
+    }
+
+    /// The bound of the rows' entries, the one a wait reads, after a walk of the rows and after a
+    /// link's word is lent with the bound links are lent (`Self::due_bound`): a word of the test's
+    /// own, so no link's lend is touched. The rows walked again after, the bound left as it was.
+    #[cfg(all(
+        test,
+        feature = "std",
+        feature = "listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads"
+    ))]
+    pub(crate) fn rows_bound_around_a_lend(&self) -> (u64, u64) {
+        use wz_session_core::due_word::{DueLend, DueWord, NO_DUE};
+        use wz_session_core::runtime_cell::WordCell;
+        let _core = self.lock();
+        self.walk_dues(true);
+        let walked = self.timers.0.next_us();
+        let word = <LinkWord as WordCell>::new(NO_DUE);
+        // SAFETY: the word outlives the link's word made of it, which goes at the end of the
+        // statement, and the bound lies in the engine; both are reached here alone, under the
+        // session's lock.
+        let _: DueWord<LinkWord> = DueWord::of(Some(unsafe {
+            DueLend::new(NonNull::from(&word), Some(self.due_bound()))
+        }));
+        let lent = self.timers.0.next_us();
+        self.walk_dues(true);
+        (walked, lent)
     }
 
     /// How many records the face table holds, and whether each lies in its own place of the

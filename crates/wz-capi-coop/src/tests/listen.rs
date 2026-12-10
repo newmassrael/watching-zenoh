@@ -2003,6 +2003,30 @@ fn the_rows_bound_stands_under_each_links_due() {
     });
 }
 
+/// A link's due word is lent with the one bound a wait reads, the rows': the lend's first write
+/// lowers it to be read at once, so a wait that reads the bound alone wakes for a link's due as
+/// for a row's entry. CONTROL: a walk of the rows left the bound at a due. Turned red by a link's
+/// word lent a bound of its own (`Session::due_bound` answering any bound but `RowsTimers`),
+/// which the rows' bound then never hears of. Run under each seed of `SEEDS`.
+#[test]
+fn a_lent_link_word_lowers_the_rows_bound() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, _client, _handed, _heard) = quiet_beside_a_keeping_client(&sim);
+        let (walked, lent) = listener.rows_bound_around_a_lend();
+        assert_ne!(
+            walked,
+            wz_session_core::due_word::DUE_READ_ANEW,
+            "CONTROL: the walk left the bound at a due"
+        );
+        assert_eq!(
+            lent,
+            wz_session_core::due_word::DUE_READ_ANEW,
+            "the lend lowered the bound a wait reads"
+        );
+    });
+}
+
 /// The face table is one table: the session's record of each face lies in that face's own place
 /// of the session's face table, and no table of records is kept apart. CONTROL: the dial role's record and the
 /// client's face's are held. Turned red by a face table that keeps its records apart from the rows
