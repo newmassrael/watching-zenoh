@@ -4872,7 +4872,8 @@ class Analysis(NamedTuple):
     #: `PRESENT` where the lane reads only that it is there)
     views: dict[str, str]
     #: the paths whose content the analysis read beyond the tree's context (`_carried`): the
-    #: scripts it read and every file of the packages it builds, test code too
+    #: scripts it read, every file of the packages it builds, test code too, and each source or
+    #: Python script those name
     reads: frozenset[str] = frozenset()
     #: what made the files of `files` inputs, for `explain` (`_origin`): "named:<path>", a file
     #: or directory, to the readings that name it, each [the text, the text whose reading queued
@@ -5175,8 +5176,8 @@ def _leg_narrow(ctx: Ctx, lane: str, part: str, whole: Analysis) -> Analysis:
     legs its entry declares (`legs`), the leg whose part `row_table.leg_part` names. The part
     builds the leg's package alone, in the leg's form, so of the files of local packages it keeps
     what that build reads (`_leg_reach`: no module a `cfg` of a feature the form leaves off
-    gates, which is a selection the night's whole run of the lane holds), and it reads the table for that leg's rows alone: the
-    table is listed with them (`LEG_ROWS` and their hash) in place of its blob, so a row another
+    gates, which is a selection the night's whole run of the lane holds), and it reads the table
+    for that leg's rows alone: the table is listed with them (`LEG_ROWS` and their hash) in place of its blob, so a row another
     leg owns moves no other part. Everything else of the lane's key (its scripts, its
     definitions, the files outside every local package) is the whole lane's. DigestError for a
     part no leg of the table is, or of a package that is no one member of `crates/`."""
@@ -6554,7 +6555,8 @@ def _analysis(ctx: Ctx, lane: str, part: str | None = None) -> Analysis:
         why["tests"] = sorted([root, key, None if t is None else sorted(t)]
                               for root, ran in r.tested.items() for key, t in ran.items())
     return Analysis(runci, scripts, files, links, sorted(lock), sorted(set(opaque)), views,
-                    frozenset(scripts) | frozenset(built), why, dict(r.via))
+                    frozenset(scripts) | frozenset(built) | {p for p in named if p.endswith((".rs", ".py"))},
+                    why, dict(r.via))
 
 
 # -- the machine -----------------------------------------------------------------------------------

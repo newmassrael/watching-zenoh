@@ -1901,6 +1901,27 @@ def _raw_places(tree, path: str, owner: str | None, narrowed: bool) -> set[str]:
     elif narrowed and posixpath.basename(path) == "Cargo.toml":
         for s in _manifest_strings(tree.text(path) or ""):
             _string_places(path, base, s, out)
+    elif path.endswith(".py"):
+        out.update(_join(posixpath.dirname(path), f"{name}.py") for name in _python_imports(tree.text(path) or ""))
+    return out
+
+
+_PYTHON_IMPORT = re.compile(r"[ \t]*(from|import)[ \t]+(.*)")
+_PYTHON_NAME = re.compile(r"[ \t]*([A-Za-z_][A-Za-z0-9_]*)")
+
+
+def _python_imports(text: str) -> list[str]:
+    """The top-level modules the lines of a Python text import, at any depth of it. A line of a
+    string that reads as an import is taken as one."""
+    out: list[str] = []
+    for line in text.split("\n"):
+        m = _PYTHON_IMPORT.match(line)
+        if m is None or (m.group(1) == "from" and " import" not in m.group(2)):
+            continue
+        for part in [m.group(2)] if m.group(1) == "from" else m.group(2).split(","):
+            name = _PYTHON_NAME.match(part)
+            if name is not None:
+                out.append(name.group(1))
     return out
 
 
@@ -2165,8 +2186,9 @@ def test_free(tree, spaces: dict[str, Workspace], builds: dict[str, set[str]],
 def named_reach(tree, spaces: dict[str, Workspace], paths: set[str], views: dict[str, str]
                 ) -> tuple[set[str], dict[str, str]]:
     """What the inputs `paths` of a build name outside themselves: every tracked file below a
-    place a Rust source's string literal or a manifest's string may name (`_raw_places`), and
-    what those files name in turn, until nothing new is named. A source `views` lists without its
+    place a Rust source's string literal or a manifest's string may name, or a module a Python
+    script imports from its own directory (`_raw_places`), and what those files name in turn,
+    until nothing new is named. A source `views` lists without its
     test-only items is a dependency's, read for its kept literals and `mod`s; any other source is
     read for every literal, as a build of its tests compiles them. This is how
     `include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../x/", ..))`, an `include_str!` and a
@@ -2187,7 +2209,7 @@ def named_reach(tree, spaces: dict[str, Workspace], paths: set[str], views: dict
     while queue:
         path = queue.pop()
         manifest = posixpath.basename(path) == "Cargo.toml"
-        if not (manifest or path.endswith(".rs")):
+        if not (manifest or path.endswith((".rs", ".py"))):
             continue
         for place, link in _named_files(tree, path, _owner(path, level), manifest or path in views, submodules,
                                         graph_dirs if manifest else frozenset()):
@@ -2828,7 +2850,12 @@ def selftest() -> int:
         "w/gen/Cargo.toml": '[package]\nname = "gen"\nversion = "0.1.0"\n\n[dependencies]\ndep = { path = "../dep" }\n',
         "w/gen/src/lib.rs": ('include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../out/gen/", "table.rs"));\n'
                              'const S: &str = include_str!("../../../share/data.txt");\n'
-                             'fn d(x: X) { wz_codegen_build::data("share/declared.txt"); x.data("share/method.txt"); }\n'),
+                             'fn d(x: X) { wz_codegen_build::data("share/declared.txt"); x.data("share/method.txt"); }\n'
+                             'fn s() { wz_codegen_build::data("tool/run.py"); }\n'),
+        "tool/run.py": ("import json, one as o\nfrom two import f\nfrom . import five\n"
+                        "def g():\n    import three.sub\n# import four\n"),
+        "tool/one.py": "import deep\n", "tool/two.py": "", "tool/three.py": "", "tool/four.py": "",
+        "tool/five.py": "", "tool/deep.py": "", "other/one.py": "",
         "w/dep/Cargo.toml": '[package]\nname = "dep"\nversion = "0.1.0"\nbuild = "../../build/dep.rs"\n',
         "w/dep/src/lib.rs": ('pub fn f() {}\nconst V: &str = include_str!("../../../vendor/sub/v.txt");\n'
                              '#[cfg(test)]\nmod t {\n    const T: &str = include_str!("../../../share/test-only.txt");\n'
@@ -2867,6 +2894,11 @@ def selftest() -> int:
     # method of the same name is read as a declaration.
     expect("a declared run-time read is reached from the tree's root, a method's literal is not",
            "share/declared.txt" in files and "share/method.txt" not in files, sorted(files))
+    # Red if a declared script's imports are not followed (a module it runs could change and the
+    # test stay judged), or a module it does not import, or one of another directory, is read.
+    expect("a declared script's imports are reached, transitively",
+           {p for p in files if p.endswith(".py")} == {f"tool/{n}.py" for n in ("run", "one", "two", "three", "deep")},
+           sorted(files))
     # Red if a dependency's test-only declaration is followed when its tests are not built.
     expect("a dependency's test-only declaration is not reached",
            "share/dep-tests/one.txt" not in files, sorted(files))

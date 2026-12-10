@@ -393,9 +393,9 @@ Declared wider than read, which is safe and costs only reruns:
 
 Not yet held:
 
-- A declared script (`scripts/lib/wz_node.py`) is keyed as a file, not with the modules it
-  imports; the key's reader is to follow its import closure as `lane_digest` does for a lane's
-  own scripts.
+- A declared Python script (`scripts/lib/wz_node.py`) is keyed with the modules it imports from
+  its own directory, transitively, and not with the files those modules open; a declared shell
+  script is keyed as a file, not with the scripts it sources.
 - Python and shell tests under `scripts/` read the tree through their own roots; the gate reads
   Rust only.
 
