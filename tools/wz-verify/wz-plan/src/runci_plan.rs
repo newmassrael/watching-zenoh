@@ -325,6 +325,16 @@ pub const PARTED_LANES: &[(&str, &str, &[&str])] = &[
         &["python3", "scripts/lib/runci_plan.py", "--leg-parts", "C0"],
     ),
     (
+        "C1ay",
+        "WZ_C1AY_PART",
+        &[
+            "python3",
+            "scripts/lib/runci_plan.py",
+            "--leg-parts",
+            "C1ay",
+        ],
+    ),
+    (
         "Z8",
         "WZ_Z8_PART",
         &["python3", "scripts/lib/z8_upstream_suite.py", "parts"],
@@ -347,7 +357,7 @@ pub const PARTED_LANES: &[(&str, &str, &[&str])] = &[
 ];
 
 /// `LEG_PARTED`: the parted lanes whose parts are the components of their leg ledger.
-pub const LEG_PARTED: &[&str] = &["C0"];
+pub const LEG_PARTED: &[&str] = &["C0", "C1ay"];
 
 /// `INPUT_PARTED`: the parted lanes whose part (`<crate>+<feature>`, or `<crate>` for a lane of
 /// [`CRATE_PARTED`]) reads less of the tree than the lane run whole

@@ -1250,6 +1250,89 @@ fn digest_a_ledger_part_reads_its_own_legs_alone() {
 }
 
 #[test]
+fn digest_a_test_leg_part_reads_the_crate_its_call_tests_alone() {
+    let machine: Machine = [
+        ("rustc", "rustc 1.0.0 (fixture)"),
+        ("cargo", "cargo 1.0.0"),
+        ("cc", "cc"),
+        ("python", "Python 3"),
+        ("machine", "m1"),
+    ]
+    .iter()
+    .map(|(k, v)| (k.to_string(), v.to_string()))
+    .collect();
+    let reading = |_: Option<&str>| machine.clone();
+    let reader: EnvReader = &reading;
+    // The fixture's lane C becomes C1ay, a test lane `runci_plan::LEG_PARTED` names, with a leg
+    // that tests each of two crates neither of which depends on the other.
+    assert!(runci_plan::LEG_PARTED.contains(&"C1ay"));
+    let runci = RUNCI_FIXTURE
+        .replace(
+            "layer_c_app() {\n    _fixture_helper\n    (cd crates && cargo test -p app) || return 1\n",
+            "layer_c_app() {\n    _runci_legs_open C1ay \"${WZ_C1AY_PART:-}\" \"${WZ_C1AY_PART_LEGS:-}\" || return 1\n    _runci_leg leaf -- cargo test -p leaf --lib g\n    _runci_leg support -- \\\n        cargo test -p support --lib h\n    _runci_legs_close\n",
+        )
+        .replace("run_layer C layer_c_app", "run_layer C1ay layer_c_app");
+    assert!(runci.contains("_runci_leg support") && runci.contains("run_layer C1ay layer_c_app"));
+    let decl = DECL_FIXTURE.replace("id = \"C\"", "id = \"C1ay\"");
+    let ci = CI_FIXTURE.replace("--layer C\n", "--layer C1ay\n");
+    assert!(ci.contains("--layer C1ay\n"));
+    let mut files = fixture();
+    for (path, text) in files.iter_mut() {
+        if path == RUNCI {
+            *text = runci.clone();
+        } else if path == lane_decl::DECL_PATH {
+            *text = decl.clone();
+        } else if path == WORKFLOW {
+            *text = ci.clone();
+        }
+    }
+    let fx = Fixture::new();
+    let first_files: Vec<(&str, Option<&str>)> = files
+        .iter()
+        .map(|(p, t)| (p.as_str(), Some(t.as_str())))
+        .collect();
+    let links: Vec<(&str, Option<&str>)> = LINKS.iter().map(|(p, c)| (*p, Some(*c))).collect();
+    let base = fx.commit(&first_files, &links);
+    let leaf = fx.commit(
+        &[("crates/leaf/src/lib.rs", Some("pub fn g() { 1; }\n"))],
+        &[],
+    );
+    let support = fx.commit(
+        &[("crates/support/src/lib.rs", Some("pub fn h() { 2; }\n"))],
+        &[],
+    );
+    let mut dg = Digester::new(fx.root());
+    let mut at = |rev: &str, lane: &str| -> String {
+        dg.digest(rev, lane, Some(reader), None).expect("a digest")
+    };
+    assert_ne!(
+        at(&base, "C1ay:leaf"),
+        at(&leaf, "C1ay:leaf"),
+        "the leaf leg's part reads the crate it tests"
+    );
+    assert_eq!(
+        at(&leaf, "C1ay:leaf"),
+        at(&support, "C1ay:leaf"),
+        "the leaf leg's part reads no crate the support leg tests"
+    );
+    assert_eq!(
+        at(&base, "C1ay:support"),
+        at(&leaf, "C1ay:support"),
+        "the support leg's part reads no crate the leaf leg tests"
+    );
+    assert_ne!(
+        at(&leaf, "C1ay:support"),
+        at(&support, "C1ay:support"),
+        "the support leg's part reads the crate it tests"
+    );
+    assert_ne!(
+        at(&leaf, "C1ay"),
+        at(&support, "C1ay"),
+        "the whole lane reads both crates"
+    );
+}
+
+#[test]
 fn digest_an_input_part_reads_what_its_feature_can_break() {
     let machine: Machine = [
         ("rustc", "rustc 1.0.0 (fixture)"),

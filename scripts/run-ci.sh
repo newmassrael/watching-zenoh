@@ -8980,7 +8980,9 @@ layer_c1ay_cargo_test_router_hat() {
     _c1ay_cargo() {
         (cd crates && cargo "$@")
     }
-    _runci_legs_open C1ay || return 1
+    # Each leg is a part of its own (`runci_plan.LEG_PARTED`): a part runs its leg alone and its
+    # key reads the crate that leg tests, so a change reruns only the legs that build it.
+    _runci_legs_open C1ay "${WZ_C1AY_PART:-}" "${WZ_C1AY_PART_LEGS:-}" || return 1
     # R2880 — SEVEN arms move -1 and the mcast-faces arm stays at 175: step 6
     # replaced three UNGATED master-election query tests with three UNGATED
     # inter-region-filter witnesses, and the election's removal gated
