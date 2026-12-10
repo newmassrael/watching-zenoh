@@ -6829,6 +6829,70 @@
       "carry_forward_bullets": [
         "The windows serial.rs is not compiled on Linux; the hosted Windows lane judges it."
       ]
+    },
+    "Round 5122": {
+      "decision_summary": "- The lane digest reads what a script really runs and opens, not the words it names (reads-1210: a for over a literal array is each call with its manifest, a python path counts only where its value is read, globs, computed words, cargo install, declared outside checkouts), merged with main's wz_test_args target keys; the merge carries only its conflict resolution and the next commit carries a call's targets on each manifest it builds. C2 and C1bs have no opaque call left.",
+      "changes_bullets": [
+        "57ee39973c through 9844d33c3a (reads-1210, lane verifyinc)",
+        "74d28c959b merge with origin/main 66025eb6bf (conflict resolution only)",
+        "5f2f0d029a fix(wz-plan): carry a call's targets on each manifest it builds"
+      ],
+      "verification_bullets": [
+        "By bx on the identical tree 986432c5eb: wz-plan calls, digest and lane_graph tests ran=51 passed; clippy wz-plan --all-targets -D warnings rc 0; lane_digest --selftest 396 and lane_graph --selftest 105; merge_keeps_parents_gate rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "lane_digest --check across all lanes and the records guard with the new reader are read after landing (lane testenv)."
+      ]
+    },
+    "Round 5123": {
+      "decision_summary": "Register the cfg-L1 design note as a document of the size register, so the register gate holds main again.",
+      "changes_bullets": [
+        "deploy/size_register.toml: a [[document]] row for docs/size/steps/one-session-config.md, the design f6fe8f36d2 filed for step cfg-L1 without its row.",
+        "docs/size/README.md: rendered from the register."
+      ],
+      "verification_bullets": [
+        "size_register_gate.py --check: size-register: ok (rc 0); it failed on origin/main ed7a747a8c with the missing row."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "sz-codec, sz-dleft, sz-link and mcuram branches carry their own copy of this row; each drops it on its next rebase onto main."
+      ]
+    },
+    "Round 5124": {
+      "decision_summary": "A placed gitlink is fetched whole in one fetch per commit, so placing a submodule tree no longer sends a fetch per missing blob (a derive --pick ran 44 minutes on it).",
+      "changes_bullets": [
+        "fix(gitlinks): Fetch a placed gitlink whole, one fetch per commit."
+      ],
+      "verification_bullets": [
+        "Agent: gitlinks.py --selftest rc 0 (11 cases; the four fetch-count cases red first: 4/3/3 fetches before, 1/1/0 after); python_floor_lint and gate_provenance_lint rc 0. Hosted CI judges after landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The derive becomes hermetic and content-addressed next (docs/design/derive-content-addressed.md, lane gitlinkfix)."
+      ]
+    },
+    "Round 5125": {
+      "decision_summary": "Repay two hosted reds of the night run: the discard-site lint and the 32-bit pico test build.",
+      "changes_bullets": [
+        "fix(capi-pico): Load a group peer's Join once for the files that take it.",
+        "fix(wz-verify): Register the interface stretches a release lets go."
+      ],
+      "verification_bullets": [
+        "Agent: discard_site_lint --check rc 0; C1p32 test build of wz-capi-pico through bx; prose_feature_gate and facade_forward_gate rc 0. Hosted CI judges the lanes after landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None beyond the hosted run of this landing."
+      ]
     }
   },
   "inventory_entries": {
