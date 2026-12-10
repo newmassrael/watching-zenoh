@@ -422,6 +422,18 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
         plain: Option<(PlainPutParams, KeyexprRef)>,
     );
 
+    /// State that write filter `filter` holds none of its entity's writes back, once, when the
+    /// entity is declared: each goes to every link, as zenoh's publisher writes whatever its
+    /// Interest found, while the filter still asks its Interest and answers its matching status.
+    /// So such an entity writes through its filter ([`SessionApi::publish_filtered`]) and by the
+    /// plain way the filter's row keeps. Whether the engine will do so: an engine that does not,
+    /// which is the provided answer, leaves the filter holding, and its caller writes past it
+    /// ([`SessionApi::publish_on_wire_all`]).
+    fn lift_write_filter(&self, filter: FilterId) -> bool {
+        let _ = filter;
+        false
+    }
+
     /// Limit every write of the entity holding write filter `filter` (a publisher) to the links of
     /// `links`: the filter's record keeps the set, and each write of the entity that states no set
     /// of its own is sent on those links only, as an entity declared on a set is declared to them

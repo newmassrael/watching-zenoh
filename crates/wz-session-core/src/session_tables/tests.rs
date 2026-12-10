@@ -1434,6 +1434,35 @@ fn only_a_change_of_the_subscribers_moves_their_epoch() {
     );
 }
 
+/// A filter holds its entity's writes until its entity lifts it, and lifting one says nothing of
+/// another, nor of a row let go of. Turned red by `SessionTables::lift_write_filter` writing
+/// another row, or answering for one that went.
+#[cfg(feature = "alloc")]
+#[test]
+fn a_filter_holds_its_entitys_writes_until_it_is_lifted() {
+    let mut tables = of_build::<Calls>();
+    let declare = |tables: &mut Tables, key: &str| {
+        tables
+            .declare_write_filter(Plane::Subscribers, key, false)
+            .unwrap()
+            .handle
+    };
+    let lifted = declare(&mut tables, "lifted");
+    let held = declare(&mut tables, "held");
+    let gone = declare(&mut tables, "gone");
+    assert!(tables.undeclare_write_filter_quietly(gone).is_some());
+    assert!(tables.lift_write_filter(lifted));
+    assert!(!tables.lift_write_filter(gone), "a row let go of");
+    let holds = |filter| {
+        tables
+            .write_filter(filter)
+            .expect("the filter stands")
+            .holds_writes()
+    };
+    assert!(!holds(lifted));
+    assert!(holds(held), "CONTROL: the other filter is as it was");
+}
+
 /// The verdict each write filter's row was published with is read back through its handle, and
 /// through no other: a row let go of answers nothing once the walk that follows is published, and a
 /// handle of a row whose slot was taken again answers nothing either, though a verdict stands at
@@ -3270,7 +3299,7 @@ fn a_lent_reply_stays_lent_past_its_gets_retirement_until_it_is_given_back() {
         Some(Removal::AfterCalls)
     ));
     assert!(
-        ended::<CClosure<u32>>(call),
+        ended::<CClosure<u32>, _>(call),
         "the last call of a retired get"
     );
     assert!(tables.release_get(get).is_some());

@@ -390,6 +390,9 @@ pub(crate) struct PublisherState {
     /// `base` is not plain, or the build has no Push codec; a session whose lane is closed is
     /// asked when the put is sent.
     plain: Option<wz_session_core::publish_options::PlainPutParams>,
+    /// How a put that brings nothing of its own rides where it goes the plain way the publisher's
+    /// filter keeps ([`plain_way`]); `None` where the engine lifted no filter for it.
+    rides: Option<wz_capi_port::BareWrite>,
     /// What the session copies a large put into its provider by, kept from the declaration
     /// because a put on the publisher is made without the session handle; `None` for a session
     /// opened without a provider.
@@ -430,6 +433,33 @@ impl PublisherState {
                 .as_ref()
                 .map(wz_capi_port::KeyHold::mapping_id)
         })
+    }
+
+    /// Put `payload` with nothing of its own from the facts worked out at declare time, with no
+    /// clone of the options: through the filter that keeps the publisher's plain way, or by its
+    /// declaration on an engine that lifts no filter. `None`, nothing sent, for a put that is not
+    /// plain on this session: the general publish sends it.
+    pub(crate) fn put_plain(
+        &self,
+        payload: &[u8],
+    ) -> Option<Result<usize, wz_capi_port::FanoutError>> {
+        use wz_capi_port::{FilteredPut, FilteredWrite};
+        if let (Some(filter), Some(rides)) = (self.interest, self.rides) {
+            return match self
+                .engine
+                .publish_filtered(filter, payload, FilteredWrite::Bare(rides))
+            {
+                FilteredPut::Sent(sent) => Some(sent),
+                // A lifted filter holds nothing back: one that answers so went with its session.
+                FilteredPut::Suppressed | FilteredPut::NotPlain => None,
+            };
+        }
+        self.engine.put_plain_declared(
+            &self.keyexpr.keyexpr,
+            self.wire_mapping()?,
+            payload,
+            self.plain.as_ref()?,
+        )
     }
 
     /// Record a background matching listener, retiring any previous one.
@@ -948,11 +978,19 @@ pub(crate) unsafe fn declare_publisher_stated(
         // listener is declared. Under `aggregation/publishers` it asks as the aggregate that
         // includes the key, once for every publisher under it. One that writes to its own
         // session alone asks nobody (`let declared_pub = (destination != Locality::SessionLocal)`).
+        // The filter's row names the key as the puts do, and holds that declaration as long as it
+        // stands; its Interest names the key whole.
+        let wire = match &own_declaration {
+            Some(hold) => {
+                wz_capi_port::WireKey::aliased_whole(hold.mapping_id()).at_row(hold.row())
+            }
+            None => crate::bytes::wire_key(declared),
+        };
         let interest = if base.allowed_destination.allows_remote() {
             let asked = engine.declare_write_filter(
                 wz_capi_port::FilterPlane::Subscribers,
                 &keyexpr,
-                &wz_capi_port::WireKey::literal(),
+                &wire,
                 Some(wz_session_core::declare_form::InterestAsk {
                     mapping_id: 0,
                     suffix: Some(keyexpr.as_str()),
@@ -975,6 +1013,9 @@ pub(crate) unsafe fn declare_publisher_stated(
         } else {
             None
         };
+        let rides = interest
+            .zip(plain.as_ref())
+            .and_then(|(filter, params)| plain_way(&engine, filter, params, wire.declared()));
         let mut boxed = Box::new(PublisherHandle::Registry(PublisherState {
             engine,
             // The mapping travels with the keyexpr rather than with the session, which is
@@ -989,6 +1030,7 @@ pub(crate) unsafe fn declare_publisher_stated(
             matching: wz_host_sync::Mutex::new(None),
             base,
             plain,
+            rides,
             #[cfg(all(
                 feature = "zenoh-c-shared-memory",
                 not(feature = "zenoh-c-no-unstable-api")
@@ -1001,6 +1043,28 @@ pub(crate) unsafe fn declare_publisher_stated(
         unsafe { *publisher = z_owned_publisher_t::from_handle(Box::into_raw(boxed) as Handle) };
         Z_OK
     })
+}
+
+/// How the puts of a publisher whose options are plain (`params`) ride where they go the plain way
+/// its write filter `filter` keeps, the filter lifted so that it holds none of them back, as no
+/// put of upstream's publisher is (`zenoh/src/api/builders/publisher.rs` @
+/// `self.publisher.session.resolve_put(`). `None` where the session's clock stamps each of its
+/// publications, which no plain put is, and on an engine that lifts no filter.
+fn plain_way(
+    engine: &crate::session::EngineHold,
+    filter: wz_capi_port::FilterId,
+    params: &wz_session_core::publish_options::PlainPutParams,
+    key: wz_session_core::session_tables::KeyexprRef,
+) -> Option<wz_capi_port::BareWrite> {
+    #[cfg(feature = "os-host")]
+    if crate::session::stamps_publications(engine) {
+        return None;
+    }
+    if !engine.lift_write_filter(filter) {
+        return None;
+    }
+    engine.keep_write_filter_plain(filter, Some((*params, key)));
+    Some(wz_capi_port::BareWrite::of_plain(params))
 }
 
 /// Publish on a declared publisher's keyexpr (zenoh-c `z_publisher_put`).
@@ -1101,25 +1165,18 @@ pub unsafe extern "C" fn z_publisher_put(
                 Err(why) => publish_refusal(why),
             };
         }
-        // A put on a declared key that brings nothing of its own, from a publisher whose
-        // options are plain, is sent from the facts worked out at declare time: no clone of
-        // the options, no list of faces built. A put this node's own subscriber wants, or one
-        // a face stamps, is answered `None` and takes the general publish below.
-        if overrides.is_empty() {
-            if let (Some(plain), Some(mapping), crate::bytes::Outbound::Bytes(bytes)) =
-                (state.plain.as_ref(), state.wire_mapping(), &payload)
-            {
-                if let Some(sent) =
-                    state
-                        .engine
-                        .put_plain_declared(&state.keyexpr.keyexpr, mapping, bytes, plain)
-                {
-                    return match sent {
-                        Ok(_) => Z_OK,
-                        Err(why) => publish_refusal(why),
-                    };
-                }
-            }
+        // A put that brings nothing of its own, from a publisher whose options are plain, is sent
+        // from the facts worked out at declare time. A put this node's own subscriber wants, or
+        // one a face stamps, is answered `None` and takes the general publish below.
+        let plain = match &payload {
+            crate::bytes::Outbound::Bytes(bytes) if overrides.is_empty() => state.put_plain(bytes),
+            _ => None,
+        };
+        if let Some(sent) = plain {
+            return match sent {
+                Ok(_) => Z_OK,
+                Err(why) => publish_refusal(why),
+            };
         }
         // The publisher's declare-time bundle is the base; the per-put options
         // taken above override it field by field.

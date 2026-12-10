@@ -1857,6 +1857,10 @@ pub struct WriteFilterRow<Key: KeyBacking> {
     /// ([`SessionTables::address_write_filter`]); `None` for every node.
     #[cfg(feature = "publish-statements")]
     node: Cell<Option<SessionZid>>,
+    /// Whether the filter holds none of its entity's writes back
+    /// ([`SessionTables::lift_write_filter`]).
+    #[cfg(feature = "alloc")]
+    lifted: Cell<bool>,
     /// How a write of the filter's entity that brings nothing of its own is sent the plain way,
     /// stated by that entity ([`SessionTables::keep_write_filter_plain`]); `None` sends it the
     /// general way.
@@ -2038,6 +2042,19 @@ impl<Key: KeyBacking> WriteFilterRow<Key> {
             FilterOwner::KeyListener { .. } => false,
             #[cfg(feature = "declaration-aggregation")]
             FilterOwner::Aggregate => false,
+        }
+    }
+
+    /// Whether it may hold a write of its entity back: every filter but one whose entity lifted it
+    /// ([`SessionTables::lift_write_filter`]).
+    pub fn holds_writes(&self) -> bool {
+        #[cfg(feature = "alloc")]
+        {
+            !self.lifted.get()
+        }
+        #[cfg(not(feature = "alloc"))]
+        {
+            true
         }
     }
 
@@ -6248,6 +6265,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             #[cfg(feature = "publish-statements")]
             node: Cell::new(None),
             #[cfg(feature = "alloc")]
+            lifted: Cell::new(false),
+            #[cfg(feature = "alloc")]
             plain: Cell::new(None),
             #[cfg(all(feature = "alloc", feature = "codec-push"))]
             planned: Cell::new(false),
@@ -6677,6 +6696,22 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         #[cfg(all(feature = "alloc", feature = "codec-push"))]
         row.planned.set(false);
         true
+    }
+
+    /// Lift write filter `filter`: it holds none of its entity's writes back and sends them to
+    /// every face, as zenoh's publisher writes whatever the subscribers its Interest asked for are
+    /// (`zenoh/src/api/builders/publisher.rs` @ `self.publisher.session.resolve_put(`). Its answer, its
+    /// listeners and its Interest are as they were. Stated once, when the entity is declared,
+    /// before any of its writes. Whether the tables hold the filter.
+    #[cfg(feature = "alloc")]
+    pub fn lift_write_filter(&self, filter: WriteFilterHandle) -> bool {
+        let row = self
+            .kept_write_filters()
+            .and_then(|filters| filters.get(filter));
+        if let Some(row) = row {
+            row.lifted.set(true);
+        }
+        row.is_some()
     }
 
     /// Keep how a write of write filter `filter`'s entity that brings nothing of its own is sent
