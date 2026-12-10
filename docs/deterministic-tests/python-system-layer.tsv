@@ -24,7 +24,7 @@ scripts/lib/capi_unknown_value_policy.py	pending	process	census 2026-11-28: reac
 scripts/lib/cargo_workspaces.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/changed_crate_packages.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/debt_plane_census.py	pending	process	census 2026-11-28: reached before the gate
-scripts/lib/derived_merge.py	system	process	its subject is a derived file as a merge driver gets it from the host's tools: the selftest has git merge the copies of a fixture repository it makes, and rustfmt lay a generated Rust file out as the commit hook grades it
+scripts/lib/derived_merge.py	system	process	its subject is a derived file as a merge driver gets it from the host's tools: the selftest has git merge the copies of a fixture repository it makes, rustfmt lay a generated Rust file out as the commit hook grades it, and cargo fetch and resolve the locks of a fixture workspace from a registry and a git remote it writes to disk
 scripts/lib/doc_rows.py	system	process	its subject is git's text merge as a merge driver is handed it: the selftest has git merge-file merge three copies it writes, the ancestor's lines kept and the markers at the size asked for, and merges the rows of each conflict
 scripts/lib/drop_in_header_gate.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/ensure_zenohd_at_pin.py	pending	process	census 2026-11-28: reached before the gate
