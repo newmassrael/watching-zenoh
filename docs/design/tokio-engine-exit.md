@@ -1036,7 +1036,8 @@ cooperative engine (`wz_config.py --default-on-engine c coop`). What still waits
   moves with the default.
 - The engine pair's cells (`deploy/engine_swap_perf.json`, swap `zenoh-c-client-peer`) are read by
   `scripts/pico-compare.sh parity c-engines` (arm P `engine-tokio`, arm W `os-host`, each with
-  `peer` and `interest-answer`), before the case move of T6.
+  `peer`, `interest-answer` and `concurrent-reads`, zenoh-c's reads of its links each on a task of
+  its own, which the cooperative engine makes only with that capability), before the case move of T6.
 
 ### 3.7 T9, the REST bridge, the storage host and configuration hot reload
 
