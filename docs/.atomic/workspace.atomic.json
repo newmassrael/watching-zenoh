@@ -5480,6 +5480,21 @@
       "carry_forward_bullets": [
         "The Qzb and Qzk pinned stack and text values are red on the same night job (lane nr-build)."
       ]
+    },
+    "Round 5042": {
+      "decision_summary": "- Cross-impl proof claims a coop leg cannot witness are retired: a leg claims only atoms whose feature its build closure contains.",
+      "changes_bullets": [
+        "3539224b09 test(crossimpl): Retire the claims coop legs cannot witness"
+      ],
+      "verification_bullets": [
+        "crossimpl_audit passes with A4-9 links at 1104; the seven refused claims are the ones whose feature only the tokio engine declares."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Four atoms gate only tokio engine code; the coop implementation needs the same feature gate so coop legs can witness them (tokio exit)."
+      ]
     }
   },
   "inventory_entries": {
