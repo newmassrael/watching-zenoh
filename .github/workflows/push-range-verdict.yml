@@ -57,6 +57,8 @@ jobs:
           filter: tree:0
           sparse-checkout: |
             scripts/lib/hosted_ranges.py
+            scripts/lib/tool_budgets.toml
+            scripts/lib/tool_memory.py
           sparse-checkout-cone-mode: false
 
       - name: Set the verdict on each commit of the range
