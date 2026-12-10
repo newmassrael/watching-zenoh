@@ -851,10 +851,11 @@ id = "S3-2"
 title = "one keeper of a frame's room per link"
 design = "docs/size/steps/s2-s3-declare-and-put.md"
 section = "4.2"
-status = "not-started"
+status = "branch"
+branch = "sizes-1211"
 families = ["publish-tx", "links"]
 cases = ["*"]
-owner = "size"
+owner = "sizes"
 
 [[step]]
 id = "S3-1a"
@@ -882,10 +883,11 @@ id = "S3-1c"
 title = "the core's entry for a put read the same way"
 design = "docs/size/steps/s3-1-one-put-record.md"
 section = "3"
-status = "not-started"
+status = "branch"
+branch = "sizes-1211"
 families = ["publish-tx", "transport"]
 cases = ["*"]
-owner = "size"
+owner = "sizes"
 after = ["S3-1b"]
 
 [[step]]
