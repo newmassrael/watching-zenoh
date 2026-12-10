@@ -1611,31 +1611,28 @@ pub(crate) struct Connectivity {
 }
 
 impl Connectivity {
-    /// A session's hub with no listener, kept in its place among this ABI's places in `engine`'s
-    /// session (`crate::session_places`) for the session's life, with its locks made where it
-    /// lies: one holder and no count, every reach of it borrowing it through an engine it holds,
-    /// and of each plane as many listeners as `limits`, the session's, state. `None` when the
-    /// session keeps no place for it, or keeps one already. The hub is made with no lock held, and
-    /// kept once whole.
-    pub(crate) fn keep_in<'e>(
-        engine: &'e crate::session::EngineHold,
+    /// A session's hub with no listener made at `place`, in the value `engine`'s session keeps for
+    /// this ABI (`crate::session_value::SessionValue::keep_in`), with its locks made
+    /// where it lies: one holder and no count, every reach of it borrowing it through an engine it
+    /// holds, and of each plane as many listeners as `limits`, the session's, state.
+    ///
+    /// # Safety
+    /// As [`Self::init_at`]'s, of `place`.
+    pub(crate) unsafe fn make_at(
+        place: NonNull<Self>,
+        engine: &crate::session::EngineHold,
         limits: &SessionLimits,
-    ) -> Option<&'e Self> {
-        let session = crate::session::EngineHold::as_ref(engine);
-        let place = session.with_places((), crate::session_places::PicoPlaces::claim_hub)?;
-        // SAFETY: the place is the session's, valid and aligned for one hub, holding none, never
-        // moved while the session's places stand, which drop the hub once it is kept.
+    ) {
+        // SAFETY: the caller's.
         unsafe { Self::init_at(place, limits) };
+        // SAFETY: the caller's; the field is written once, before the hub is read.
         #[cfg(feature = "link-accessors")]
-        // SAFETY: the hub's place, as above; the field is written once, before the hub is read.
         unsafe {
             addr_of_mut!((*place.as_ptr()).engine)
                 .write(crate::session::EngineHold::downgrade(engine));
         }
-        session.with_places(place, crate::session_places::PicoPlaces::keep_hub);
-        // SAFETY: made just above; it stands while the session's places do, so while the engine
-        // `engine` holds does.
-        Some(unsafe { place.as_ref() })
+        #[cfg(not(feature = "link-accessors"))]
+        let _ = engine;
     }
 
     /// A hub with no listener made at `at`, its lock made where it stays, holding of each plane
@@ -1661,14 +1658,9 @@ impl Connectivity {
         // The storage of the rows' listeners holds none until a row is taken (`Self::admit`).
     }
 
-    /// The hub `engine`'s session keeps for this ABI ([`Self::keep_in`]), borrowed while it is
-    /// held.
+    /// The hub `engine` keeps for this ABI, borrowed while it is held.
     pub(crate) fn of(engine: &crate::session::EngineHold) -> Option<&Self> {
-        let at = crate::session::EngineHold::as_ref(engine)
-            .with_places((), crate::session_places::PicoPlaces::hub)?;
-        // SAFETY: the hub the session's places keep (`keep_in`) stands while they do, so while
-        // the engine `engine` holds does.
-        Some(unsafe { at.as_ref() })
+        crate::session_value::SessionValue::of(engine).map(crate::session_value::SessionValue::hub)
     }
 
     /// The listener of `plane` owed change `change` of the first row from `at` on that holds

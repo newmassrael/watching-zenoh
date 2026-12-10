@@ -240,6 +240,7 @@ and changes none of them; zenoh-pico does neither: its publisher keeps what
 
 ```c
 #define ZEXT_QOS_DESTINATION ((uint32_t)1u << 4)
+#define ZEXT_QOS_TIMESTAMP ((uint32_t)1u << 5)
 
 typedef struct zext_publisher_settings_t {
   size_t struct_size;
@@ -250,6 +251,8 @@ typedef struct zext_publisher_settings_t {
   bool is_express;
   uint8_t allowed_destination;     /* a z_locality_t value */
   uint8_t reserved[7];
+  bool is_timestamped;             /* past the base */
+  uint8_t reserved_end[7];
 } zext_publisher_settings_t;
 
 z_result_t zext_publisher_get_settings(const z_loaned_publisher_t *publisher,
@@ -275,6 +278,19 @@ refuses one, since its writes reach no subscriber of the session; a build withou
 `local-subscriber`, which hands a write to no subscriber of the session, refuses one every
 publisher with `ZEXT_ERR_UNSUPPORTED`, since a filter counting the peers for it would report a
 match for writes that reach no one. The settings read back are taken whole.
+
+A publisher whose `is_timestamped` is set gives each put and delete that states no time of its own
+the session's next time, as `z_timestamp_new` gives it to a program: pico's time, strictly later
+than any the session gave, with the session's id, from the registered clock where one is registered
+(`clock-source`). A write the session has no time for is refused with that function's code, as
+zenoh-pico's advanced publisher refuses one. A publisher is declared without it, as upstream's is.
+The flag is a bit of the publisher's word, and the change withdraws the plain form, so every write
+from then on goes the general way, which is where the time is laid; the times the session gives are
+kept in the value the session's engine holds for the ABI (`crates/wz-capi-pico/src/session_value.rs`),
+since a publisher reaches its session's engine and not its handle. The member lies past the struct's
+base: a program whose struct ends before it reads settings whose `stated` does not name it, so
+handing them back leaves it as it is, and one that states it all the same is refused with
+`Z_EINVAL`.
 
 A write in flight while the destination changes is judged wholly by the destination it read. The
 write reads the publisher's word once, its destination among its bits, and the engine judges it by

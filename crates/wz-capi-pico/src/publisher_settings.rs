@@ -18,7 +18,7 @@
 use crate::encoding_parts::{parts_of, zext_encoding_parts_t};
 use crate::locality::z_locality_t;
 use crate::publication::{QosBytes, StatedQos, QOS_KNOWN};
-use crate::pubsub::{publisher_at, z_loaned_publisher_t, QosLevels};
+use crate::pubsub::{publisher_at, z_loaned_publisher_t, LiveSettings};
 use crate::result::{
     ZResult, ZEXT_ERR_NOT_FOUND, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_NULL, Z_OK,
 };
@@ -30,14 +30,17 @@ use wz_session_core::reliability::Reliability;
 /// The `allowed_destination` member is stated.
 pub const ZEXT_QOS_DESTINATION: u32 = 1 << 4;
 
+/// The `is_timestamped` member is stated.
+pub const ZEXT_QOS_TIMESTAMP: u32 = 1 << 5;
+
 /// Every bit of `stated` this library has a member for.
-const SETTINGS_KNOWN: u32 = QOS_KNOWN | ZEXT_QOS_DESTINATION;
+const SETTINGS_KNOWN: u32 = QOS_KNOWN | ZEXT_QOS_DESTINATION | ZEXT_QOS_TIMESTAMP;
 
 /// A publisher's settings, as `zext_publisher_get_settings` writes them and
 /// `zext_publisher_set_settings` reads them, in a struct the program sized (`crate::sized`,
 /// `crate::sized_in`). The members are bytes holding the values of zenoh-pico's enums, as wide on
-/// every target, and `is_express` is a byte, since a byte of a program's `bool` that is neither 0
-/// nor 1 is no Rust `bool`. `reserved` is zero; it keeps the struct free of padding on every
+/// every target, and `is_express` and `is_timestamped` are bytes, since a byte of a program's
+/// `bool` that is neither 0 nor 1 is no Rust `bool`. `reserved` is zero; it keeps the struct free of padding on every
 /// target, so a member a later library adds lies past the bytes of this one.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -60,28 +63,41 @@ pub struct zext_publisher_settings_t {
     pub allowed_destination: u8,
     /// Zero.
     pub reserved: [u8; 7],
+    /// Whether each write carries the session's time; not zero is true. A program whose struct
+    /// ends before this is told nothing of it.
+    pub is_timestamped: u8,
+    /// Zero.
+    pub reserved_end: [u8; 7],
 }
+
+/// The bytes every program's settings have: the members from `is_timestamped` on were added past
+/// them.
+const SETTINGS_BASE: usize = core::mem::offset_of!(zext_publisher_settings_t, is_timestamped);
+
+/// The bytes of a struct that holds `is_timestamped`.
+const HOLDS_TIMESTAMP: usize = SETTINGS_BASE + 1;
 
 // SAFETY: `#[repr(C)]`, `struct_size` first.
 unsafe impl SizedOut for zext_publisher_settings_t {
-    const BASE: usize = core::mem::size_of::<Self>();
+    const BASE: usize = SETTINGS_BASE;
 }
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are its absent values: nothing
 // stated.
 unsafe impl crate::sized_in::SizedIn for zext_publisher_settings_t {
-    const BASE: usize = core::mem::size_of::<Self>();
+    const BASE: usize = SETTINGS_BASE;
 }
 
-/// The settings `levels` are, every member stated. The bytes are zenoh-pico's values: a
+/// The settings `live` is, every member stated. The bytes are zenoh-pico's values: a
 /// congestion control of `Z_CONGESTION_CONTROL_DROP` (0) or `Z_CONGESTION_CONTROL_BLOCK` (1), or
 /// zenoh's block-first (2), which no pico publisher is declared or changed with; a priority's wire
 /// value, which pico's `z_priority_t` is; `Z_RELIABILITY_RELIABLE` (0) or
 /// `Z_RELIABILITY_BEST_EFFORT` (1), the inverse of wz's order; and a locality, whose values pico's
 /// agree with.
-fn settings_of(levels: QosLevels) -> zext_publisher_settings_t {
+fn settings_of(live: LiveSettings) -> zext_publisher_settings_t {
+    let LiveSettings { levels, timestamps } = live;
     zext_publisher_settings_t {
-        struct_size: 0,
+        struct_size: core::mem::size_of::<zext_publisher_settings_t>(),
         stated: SETTINGS_KNOWN,
         congestion_control: match levels.congestion_control {
             CongestionControl::Drop => 0,
@@ -96,21 +112,23 @@ fn settings_of(levels: QosLevels) -> zext_publisher_settings_t {
         is_express: u8::from(levels.is_express),
         allowed_destination: levels.destination as u8,
         reserved: [0; 7],
+        is_timestamped: u8::from(timestamps),
+        reserved_end: [0; 7],
     }
 }
 
-/// What `settings` make of `levels`, the levels a publisher sends with: the members they state
-/// laid over them, or the code they answer. `ZEXT_ERR_UNSUPPORTED` for a bit of `stated` this
+/// What `settings` make of `live`, what a publisher sends its writes with: the members they state
+/// laid over it, or the code they answer. `ZEXT_ERR_UNSUPPORTED` for a bit of `stated` this
 /// library has no member for, a reserved byte that is not zero, or a destination that admits the
 /// session's own subscribers in a build that delivers to none (`local-subscriber`); `Z_EINVAL`
 /// for a value a member's zenoh-pico enum does not name, and for such a destination on a
 /// publisher addressed to one node (`addressed`), whose writes reach no entity of the session.
 fn changed(
     settings: &zext_publisher_settings_t,
-    levels: QosLevels,
+    live: LiveSettings,
     addressed: bool,
-) -> Result<QosLevels, ZResult> {
-    if settings.reserved != [0; 7] {
+) -> Result<LiveSettings, ZResult> {
+    if settings.reserved != [0; 7] || settings.reserved_end != [0; 7] {
         return Err(ZEXT_ERR_UNSUPPORTED);
     }
     let qos = StatedQos::of(
@@ -123,6 +141,11 @@ fn changed(
         },
         SETTINGS_KNOWN,
     )?;
+    // A member the program's struct ends before cannot be stated: it was read as zero.
+    if settings.stated & ZEXT_QOS_TIMESTAMP != 0 && settings.struct_size < HOLDS_TIMESTAMP {
+        return Err(Z_EINVAL);
+    }
+    let mut levels = qos.laid_over(live.levels);
     if settings.stated & ZEXT_QOS_DESTINATION != 0 {
         let destination = match z_locality_t::from(settings.allowed_destination) {
             crate::locality::Z_LOCALITY_ANY => Locality::Any,
@@ -140,16 +163,21 @@ fn changed(
         if addressed && destination.allows_local() {
             return Err(Z_EINVAL);
         }
-        return Ok(QosLevels {
-            destination,
-            ..qos.laid_over(levels)
-        });
+        levels.destination = destination;
     }
-    Ok(qos.laid_over(levels))
+    Ok(LiveSettings {
+        levels,
+        timestamps: if settings.stated & ZEXT_QOS_TIMESTAMP != 0 {
+            settings.is_timestamped != 0
+        } else {
+            live.timestamps
+        },
+    })
 }
 
 /// Write the settings `publisher` sends with into `out`, every member stated: its congestion
-/// control, priority, reliability, express flag and destination, as a change last left them.
+/// control, priority, reliability, express flag, destination and timestamping, as a change last left
+/// them.
 /// `Z_OK`; `Z_ERR_NULL` for a null `publisher` or `out`; `Z_EINVAL` for a `struct_size` short of
 /// the struct, nothing written.
 ///
@@ -171,7 +199,13 @@ pub unsafe extern "C" fn zext_publisher_get_settings(
             Ok(out) => out,
             Err(code) => return code,
         };
-        out.put(&settings_of(handle.levels()));
+        let mut settings = settings_of(handle.settings());
+        // A member past the program's struct is not written, and so not stated: the settings read
+        // back would otherwise change it to the zero it is read as.
+        if out.room() < HOLDS_TIMESTAMP {
+            settings.stated &= !ZEXT_QOS_TIMESTAMP;
+        }
+        out.put(&settings);
         Z_OK
     })
 }
@@ -179,7 +213,10 @@ pub unsafe extern "C" fn zext_publisher_get_settings(
 /// Change the members `settings` states of the settings `publisher` sends with, from its next
 /// write on; a write in flight on another thread is sent wholly with the settings before or wholly
 /// with those after, and judged by the destination it read. A changed destination moves what the
-/// publisher's write filter counts and its matching listeners are told by. Refused, the publisher
+/// publisher's write filter counts and its matching listeners are told by. A publisher set to
+/// timestamp its writes gives each put and delete that states no time of its own the session's
+/// next time, as `z_timestamp_new` gives it, and a write the session has no time for is refused
+/// with that function's code. Refused, the publisher
 /// left as it was: `Z_ERR_NULL` for a null `publisher` or `settings`; `Z_EINVAL` for a
 /// `struct_size` short of the struct, a value a member's enum does not name, or a destination
 /// admitting the session's own entities on a publisher declared for one node;
@@ -208,7 +245,7 @@ pub unsafe extern "C" fn zext_publisher_set_settings(
         // A publisher's node is fixed for its life, so it is read once, before the change.
         let addressed = handle.addressed();
         handle
-            .change_levels(|levels| changed(&settings, levels, addressed))
+            .change_settings(|live| changed(&settings, live, addressed))
             .map_or_else(|code| code, |()| Z_OK)
     })
 }
@@ -253,6 +290,7 @@ mod tests {
     use crate::publication::{
         ZEXT_QOS_CONGESTION_CONTROL, ZEXT_QOS_EXPRESS, ZEXT_QOS_PRIORITY, ZEXT_QOS_RELIABILITY,
     };
+    use crate::pubsub::QosLevels;
     use wz_session_core::qos::Priority;
 
     fn levels() -> QosLevels {
@@ -265,11 +303,19 @@ mod tests {
         }
     }
 
+    /// [`levels`], of a publisher that timestamps none of its writes.
+    fn live() -> LiveSettings {
+        LiveSettings {
+            levels: levels(),
+            timestamps: false,
+        }
+    }
+
     fn stating(stated: u32) -> zext_publisher_settings_t {
         zext_publisher_settings_t {
             struct_size: core::mem::size_of::<zext_publisher_settings_t>(),
             stated,
-            ..settings_of(levels())
+            ..settings_of(live())
         }
     }
 
@@ -277,7 +323,7 @@ mod tests {
     /// red by a member added or resized without the reserved bytes moving with it.
     #[test]
     fn the_settings_have_no_padding() {
-        let members = core::mem::size_of::<usize>() + 4 + 5 + 7;
+        let members = core::mem::size_of::<usize>() + 4 + 5 + 7 + 1 + 7;
         assert_eq!(core::mem::size_of::<zext_publisher_settings_t>(), members);
     }
 
@@ -285,12 +331,15 @@ mod tests {
     /// reliability written in wz's order, or a member left unstated.
     #[test]
     fn the_settings_read_as_pico_values() {
-        let read = settings_of(QosLevels {
-            congestion_control: CongestionControl::Block,
-            priority: Priority::InteractiveLow,
-            is_express: true,
-            reliability: Reliability::BestEffort,
-            destination: Locality::SessionLocal,
+        let read = settings_of(LiveSettings {
+            levels: QosLevels {
+                congestion_control: CongestionControl::Block,
+                priority: Priority::InteractiveLow,
+                is_express: true,
+                reliability: Reliability::BestEffort,
+                destination: Locality::SessionLocal,
+            },
+            timestamps: true,
         });
         assert_eq!(read.stated, SETTINGS_KNOWN);
         assert_eq!(
@@ -303,11 +352,12 @@ mod tests {
             crate::pubsub::Z_RELIABILITY_BEST_EFFORT
         );
         assert_eq!(read.is_express, 1);
+        assert_eq!(read.is_timestamped, 1);
         assert_eq!(
             z_locality_t::from(read.allowed_destination),
             crate::locality::Z_LOCALITY_SESSION_LOCAL
         );
-        let plain = settings_of(levels());
+        let plain = settings_of(live());
         assert_eq!(
             crate::c_enum::PicoEnum::from(plain.congestion_control),
             crate::qos::Z_CONGESTION_CONTROL_DROP
@@ -317,7 +367,9 @@ mod tests {
             crate::pubsub::Z_RELIABILITY_RELIABLE
         );
         assert_eq!(plain.is_express, 0);
+        assert_eq!(plain.is_timestamped, 0);
         assert_eq!(plain.reserved, [0; 7]);
+        assert_eq!(plain.reserved_end, [0; 7]);
     }
 
     /// A change lays the stated members alone over the levels, and the settings read back, handed
@@ -330,46 +382,74 @@ mod tests {
         settings.is_express = 1;
         settings.congestion_control = 1;
         settings.reliability = 1;
-        let changed_levels = changed(&settings, levels(), false).expect("taken");
+        settings.is_timestamped = 1;
+        let taken = changed(&settings, live(), false).expect("taken");
         assert_eq!(
-            changed_levels,
-            QosLevels {
-                priority: Priority::from_wire(6),
-                is_express: true,
-                ..levels()
+            taken,
+            LiveSettings {
+                levels: QosLevels {
+                    priority: Priority::from_wire(6),
+                    is_express: true,
+                    ..levels()
+                },
+                timestamps: false,
             }
         );
         let mut settings = stating(ZEXT_QOS_CONGESTION_CONTROL | ZEXT_QOS_RELIABILITY);
         settings.congestion_control = 1;
         settings.reliability = 1;
+        let stamping = LiveSettings {
+            timestamps: true,
+            ..live()
+        };
         assert_eq!(
-            changed(&settings, levels(), false),
-            Ok(QosLevels {
-                congestion_control: CongestionControl::Block,
-                reliability: Reliability::BestEffort,
-                ..levels()
+            changed(&settings, stamping, false),
+            Ok(LiveSettings {
+                levels: QosLevels {
+                    congestion_control: CongestionControl::Block,
+                    reliability: Reliability::BestEffort,
+                    ..levels()
+                },
+                timestamps: true,
             })
         );
-        assert_eq!(
-            changed(&settings_of(levels()), levels(), false),
-            Ok(levels()),
-            "the settings read back are taken as they are"
-        );
+        let mut settings = stating(ZEXT_QOS_TIMESTAMP);
+        settings.is_timestamped = 1;
+        assert_eq!(changed(&settings, live(), false), Ok(stamping), "on");
+        settings.is_timestamped = 0;
+        assert_eq!(changed(&settings, stamping, false), Ok(live()), "off");
+        for kept in [live(), stamping] {
+            assert_eq!(
+                changed(&settings_of(kept), kept, false),
+                Ok(kept),
+                "the settings read back are taken as they are"
+            );
+        }
     }
 
     /// Refused changes: a bit or a reserved byte this library does not have, a value no enum
     /// names. Turned red by a change that takes any of them.
     #[test]
     fn a_change_refuses_what_it_cannot_take() {
-        let base = levels();
+        let base = live();
         assert_eq!(
-            changed(&stating(1 << 5), base, false),
+            changed(&stating(1 << 6), base, false),
             Err(ZEXT_ERR_UNSUPPORTED),
             "a bit past the members"
         );
         let mut reserved = stating(0);
         reserved.reserved[6] = 1;
         assert_eq!(changed(&reserved, base, false), Err(ZEXT_ERR_UNSUPPORTED));
+        let mut reserved = stating(0);
+        reserved.reserved_end[6] = 1;
+        assert_eq!(changed(&reserved, base, false), Err(ZEXT_ERR_UNSUPPORTED));
+        let mut short = stating(ZEXT_QOS_TIMESTAMP);
+        short.struct_size = SETTINGS_BASE;
+        assert_eq!(
+            changed(&short, base, false),
+            Err(Z_EINVAL),
+            "a member stated past the program's struct"
+        );
         for (bit, set) in [
             (
                 ZEXT_QOS_PRIORITY,
@@ -398,7 +478,7 @@ mod tests {
     /// was, or one admitting the session taken for a publisher whose writes go to one node.
     #[test]
     fn a_destination_is_changed_unless_its_publisher_is_for_one_node() {
-        let base = levels();
+        let base = live();
         for other in [Locality::Any, Locality::SessionLocal, Locality::Remote] {
             let mut settings = stating(ZEXT_QOS_DESTINATION);
             settings.allowed_destination = other as u8;
@@ -406,8 +486,11 @@ mod tests {
             assert_eq!(
                 changed(&settings, base, false),
                 if delivered {
-                    Ok(QosLevels {
-                        destination: other,
+                    Ok(LiveSettings {
+                        levels: QosLevels {
+                            destination: other,
+                            ..base.levels
+                        },
                         ..base
                     })
                 } else {
@@ -429,8 +512,8 @@ mod tests {
         settings.priority = 6;
         settings.allowed_destination = Locality::Any as u8;
         assert_eq!(
-            changed(&settings, base, false).map(|levels| levels.destination),
-            Ok(base.destination),
+            changed(&settings, base, false).map(|live| live.levels.destination),
+            Ok(base.levels.destination),
             "CONTROL: a destination not stated is not changed"
         );
     }
@@ -475,6 +558,8 @@ mod sessions {
     use std::sync::{Arc, Mutex};
 
     use super::*;
+    use wz_capi_port::SessionApi as _;
+
     use crate::abi::{z_loaned_keyexpr_t, z_owned_bytes_t};
     use crate::encoding::{z_encoding_from_str, z_encoding_move, z_owned_encoding_t};
     use crate::publication::{ZEXT_QOS_EXPRESS, ZEXT_QOS_PRIORITY};
@@ -573,7 +658,7 @@ mod sessions {
     /// an encoding reads it as its parts, the schema where the publisher keeps it, and one
     /// declared with none answers `ZEXT_ERR_NOT_FOUND`, nothing written. The bare put goes the plain
     /// way the filter's row keeps, worked out from priority 3: turned red by a change that leaves
-    /// that plain form standing (`PlainPublisher::change_levels`'s `keep_plain`), or one that
+    /// that plain form standing (`PlainPublisher::change_settings`'s `keep_plain`), or one that
     /// stores nothing.
     #[test]
     fn a_publisher_is_heard_with_the_settings_it_was_changed_to() {
@@ -657,7 +742,7 @@ mod sessions {
                 ZEXT_ERR_UNSUPPORTED
             );
             change.reserved[0] = 0;
-            change.stated = ZEXT_QOS_PRIORITY | 1 << 5;
+            change.stated = ZEXT_QOS_PRIORITY | 1 << 6;
             assert_eq!(
                 zext_publisher_set_settings(loaned, &change),
                 ZEXT_ERR_UNSUPPORTED
@@ -752,6 +837,157 @@ mod sessions {
             );
 
             z_publisher_drop(z_publisher_move(&mut with_encoding));
+            z_publisher_drop(z_publisher_move(&mut publisher));
+            z_subscriber_drop(z_subscriber_move(&mut subscriber));
+            world.end([dialler, listener]);
+        }
+    }
+
+    /// What a subscriber heard of each sample: its kind, and its time with the id that gave it.
+    type Stamped = (crate::pubsub::z_sample_kind_t, Option<(u64, [u8; 16])>);
+
+    unsafe extern "C" fn hear_stamp(sample: *const z_loaned_sample_t, context: *mut c_void) {
+        let heard = &*context.cast::<Mutex<Vec<Stamped>>>();
+        let stamp = crate::pubsub::z_sample_timestamp(sample);
+        let stamp = (!stamp.is_null()).then(|| ((*stamp).time, (*stamp).id.id));
+        heard
+            .lock()
+            .expect("the list")
+            .push((crate::pubsub::z_sample_kind(sample), stamp));
+    }
+
+    /// A publisher set to timestamp its writes is heard, a put and a delete alike, with times its
+    /// own session gives: the session's id, each later than the one before, and earlier than the
+    /// next `z_timestamp_new` gives. A time a put states is kept, and the publisher set back is
+    /// heard with none, as it was before. Turned red by a bare put sent the plain way past the
+    /// stamp, a stamp laid over a stated time, or a stamp of a clock apart from the session's.
+    #[test]
+    fn a_publisher_set_to_timestamp_is_heard_with_its_sessions_times() {
+        let world = World::new();
+        let heard = Mutex::new(Vec::<Stamped>::new());
+        let ctx = core::ptr::from_ref(&heard).cast_mut().cast::<c_void>();
+        let count = || heard.lock().expect("the list").len();
+        let last = || *heard.lock().expect("the list").last().expect("one heard");
+        // SAFETY: every pointer is to a live value of this frame; each owned block starts null
+        // and is let go before the frame ends.
+        unsafe {
+            let listener = open(&world, Z_CONFIG_LISTEN_KEY);
+            let mut closure: z_owned_closure_sample_t = core::mem::zeroed();
+            assert_eq!(
+                z_closure_sample(&mut closure, Some(hear_stamp), None, ctx),
+                Z_OK
+            );
+            let mut subscriber: z_owned_subscriber_t = core::mem::zeroed();
+            let at = key("demo/pubstamp/a");
+            assert_eq!(
+                z_declare_subscriber(
+                    z_session_loan(&*listener),
+                    &mut subscriber,
+                    &at,
+                    z_closure_sample_move(&mut closure),
+                    core::ptr::null(),
+                ),
+                Z_OK
+            );
+            let dialler = open(&world, Z_CONFIG_CONNECT_KEY);
+            let zs = z_session_loan(&*dialler);
+            let zid = crate::session::engine_held(
+                crate::session::session_handle(zs).expect("an open session"),
+            )
+            .zid();
+            let mut publisher: z_owned_publisher_t = core::mem::zeroed();
+            assert_eq!(
+                z_declare_publisher(zs, &mut publisher, &at, core::ptr::null()),
+                Z_OK
+            );
+            until_heard(&world, "the first put", &publisher, || count() > 0);
+            world.turns_to_rest();
+            assert!(
+                heard
+                    .lock()
+                    .expect("the list")
+                    .iter()
+                    .all(|(_, at)| at.is_none()),
+                "CONTROL: a publisher declared plainly timestamps none of its writes"
+            );
+            // Make one write and hand back the sample it was heard as.
+            let one = |write: &dyn Fn()| {
+                let before = count();
+                write();
+                world.turns_until("one write", || count() > before);
+                assert_eq!(count(), before + 1);
+                last()
+            };
+            let loaned = z_publisher_loan(&publisher);
+            let set = |on: u8| {
+                let change = zext_publisher_settings_t {
+                    struct_size: core::mem::size_of::<zext_publisher_settings_t>(),
+                    stated: ZEXT_QOS_TIMESTAMP,
+                    is_timestamped: on,
+                    ..zext_publisher_settings_t::default()
+                };
+                assert_eq!(zext_publisher_set_settings(loaned, &change), Z_OK);
+                assert_eq!(read(&publisher).is_timestamped, on);
+            };
+            set(1);
+            let first = one(&|| put(&publisher));
+            let second = one(&|| put(&publisher));
+            let deleted = one(&|| {
+                assert_eq!(
+                    crate::pubsub::z_publisher_delete(loaned, core::ptr::null()),
+                    Z_OK
+                );
+            });
+            assert_eq!(deleted.0, crate::pubsub::Z_SAMPLE_KIND_DELETE);
+            let mut before = 0;
+            for (_, stamp) in [first, second, deleted] {
+                let (time, id) = stamp.expect("a stamped write");
+                assert_eq!(id, zid, "the session's id");
+                assert!(time > before, "{time} after {before}");
+                before = time;
+            }
+            let mut asked: crate::pubsub::z_timestamp_t = core::mem::zeroed();
+            assert_eq!(crate::pubsub::z_timestamp_new(&mut asked, zs), Z_OK);
+            assert!(asked.time > before, "one order with the program's own");
+
+            let mut options: crate::pubsub::z_publisher_put_options_t = core::mem::zeroed();
+            crate::pubsub::z_publisher_put_options_default(&mut options);
+            let stated = crate::pubsub::z_timestamp_t {
+                valid: true,
+                id: crate::zid::z_id_t { id: [7; 16] },
+                time: 42,
+            };
+            options.timestamp = core::ptr::from_ref(&stated).cast_mut();
+            let (_, kept) = one(&|| {
+                let mut bytes: z_owned_bytes_t = core::mem::zeroed();
+                assert_eq!(z_bytes_copy_from_str(&mut bytes, c"x".as_ptr()), Z_OK);
+                assert_eq!(
+                    z_publisher_put(loaned, z_bytes_move(&mut bytes), &options),
+                    Z_OK
+                );
+            });
+            assert_eq!(kept, Some((42, [7; 16])), "a stated time is kept");
+
+            // A program built before the member is told nothing of it, and the settings it reads
+            // back and hands in leave it as it was.
+            let mut older = zext_publisher_settings_t {
+                struct_size: SETTINGS_BASE,
+                is_timestamped: 0xA5,
+                ..zext_publisher_settings_t::default()
+            };
+            assert_eq!(zext_publisher_get_settings(loaned, &mut older), Z_OK);
+            assert_eq!(older.struct_size, SETTINGS_BASE);
+            assert_eq!(older.stated, SETTINGS_KNOWN & !ZEXT_QOS_TIMESTAMP);
+            assert_eq!(
+                older.is_timestamped, 0xA5,
+                "nothing written past its struct"
+            );
+            assert_eq!(zext_publisher_set_settings(loaned, &older), Z_OK);
+            assert_eq!(read(&publisher).is_timestamped, 1, "left on");
+
+            set(0);
+            assert_eq!(one(&|| put(&publisher)).1, None, "set back, none");
+
             z_publisher_drop(z_publisher_move(&mut publisher));
             z_subscriber_drop(z_subscriber_move(&mut subscriber));
             world.end([dialler, listener]);

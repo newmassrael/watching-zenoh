@@ -510,13 +510,16 @@ ZEXT_API z_result_t ZEXT_CALL zext_declare_publisher(
  * unstable surface; in a build with the publisher-settings capability, off by
  * default. */
 
-/* The bit of zext_publisher_settings_t::stated naming allowed_destination;
- * the others are the ZEXT_QOS_* bits above. */
+/* The bits of zext_publisher_settings_t::stated naming allowed_destination and
+ * is_timestamped; the others are the ZEXT_QOS_* bits above. */
 #define ZEXT_QOS_DESTINATION ((uint32_t)1u << 4)
+#define ZEXT_QOS_TIMESTAMP ((uint32_t)1u << 5)
 
 /* A publisher's settings. A struct the library writes and reads, under the
- * SIZED STRUCTS rule; its base is the whole struct as declared here. The
- * members hold the values of zenoh-pico's enums in one byte each; reserved is
+ * SIZED STRUCTS rule; its base ends at is_timestamped, which is there since
+ * revision @abi-revision(publisher-timestamp): a program built before it hands
+ * a shorter struct, whose stated names it neither way. The members hold the
+ * values of zenoh-pico's enums in one byte each; the reserved members are
  * zero. */
 typedef struct zext_publisher_settings_t {
   size_t struct_size;            /* set by the program */
@@ -527,11 +530,14 @@ typedef struct zext_publisher_settings_t {
   bool is_express;
   uint8_t allowed_destination;   /* a z_locality_t value */
   uint8_t reserved[7];
+  bool is_timestamped;           /* whether each write carries a timestamp */
+  uint8_t reserved_end[7];
 } zext_publisher_settings_t;
 
 #if defined(ZEXT_FEATURE_PUBLISHER_SETTINGS) && ZEXT_FEATURE_PUBLISHER_SETTINGS == 1
-/* Writes every member, stated naming them all. Z_OK; ZEXT_ERR_NULL for a NULL
- * publisher or out; Z_EINVAL for a struct_size short of the struct. */
+/* Writes every member the struct holds, stated naming them all. Z_OK;
+ * ZEXT_ERR_NULL for a NULL publisher or out; Z_EINVAL for a struct_size short
+ * of the base. */
 ZEXT_API z_result_t ZEXT_CALL
 zext_publisher_get_settings(const z_loaned_publisher_t *publisher,
                             zext_publisher_settings_t *out);
@@ -540,13 +546,17 @@ zext_publisher_get_settings(const z_loaned_publisher_t *publisher,
  * or wholly with those after, and judged by its write filter by the
  * destination it was sent with. A changed allowed_destination moves what the
  * publisher's write filter counts: its matching status and its matching
- * listeners, told of a change, count by the new one. The settings read back
- * are taken whole. Refused, nothing changes: ZEXT_ERR_NULL for a NULL
- * argument; Z_EINVAL for a short struct, a value the enum does not name, or
- * a destination admitting the session's own subscribers on a publisher
- * declared for one node; ZEXT_ERR_UNSUPPORTED for a stated bit, a reserved
- * byte or a byte past the struct this library does not have, and for such a
- * destination in a build that delivers to none of the session's own. */
+ * listeners, told of a change, count by the new one. With is_timestamped, each
+ * put and delete whose options carry no timestamp carries the session's next
+ * time, as z_timestamp_new gives it, and one the session has no time for is
+ * refused with that function's code; a publisher is declared without it. The
+ * settings read back are taken whole. Refused, nothing changes: ZEXT_ERR_NULL
+ * for a NULL argument; Z_EINVAL for a short struct, a stated member the struct
+ * ends before, a value the enum does not name, or a destination admitting the
+ * session's own subscribers on a publisher declared for one node;
+ * ZEXT_ERR_UNSUPPORTED for a stated bit, a reserved byte or a byte past the
+ * struct this library does not have, and for such a destination in a build
+ * that delivers to none of the session's own. */
 ZEXT_API z_result_t ZEXT_CALL
 zext_publisher_set_settings(const z_loaned_publisher_t *publisher,
                             const zext_publisher_settings_t *settings);

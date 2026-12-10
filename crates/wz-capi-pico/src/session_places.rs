@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The places this ABI keeps in a session's region ([`wz_capi_port::AbiPlaces`]): the place of
-//! the session's handle, the place of its connectivity hub, and a table of places for each kind of
+//! the session's handle, the place of the value its entities reach, and a table of places for each kind of
 //! entity whose object keeps one (an advanced publisher's, an advanced subscriber's), as many as the
 //! session's limit of the kind admits. The engine lends them from the session's arena at its open,
 //! or counts them where the session's tables take their memory on use, keeps them with the
@@ -26,23 +26,23 @@ use wz_session_core::session_tables::EntityKind;
 
 /// The row of the place of the session's handle.
 const HANDLE: usize = 0;
-/// The row of the place of the session's connectivity hub.
-#[cfg(feature = "connectivity")]
-const HUB: usize = 1;
+/// The row of the place of the session's value (`crate::session_value`).
+#[cfg(any(feature = "connectivity", feature = "publisher-settings"))]
+const VALUE: usize = 1;
 
-/// The layout of the place of the session's connectivity hub: of no bytes in a build without the
-/// plane, whose row the session's plan lays out nothing for.
-#[cfg(feature = "connectivity")]
-const HUB_LAYOUT: Layout = Layout::new::<crate::connectivity::Connectivity>();
-#[cfg(not(feature = "connectivity"))]
-const HUB_LAYOUT: Layout = Layout::new::<()>();
+/// The layout of the place of the session's value: of no bytes in a build whose sessions keep
+/// none, whose row the session's plan lays out nothing for.
+#[cfg(any(feature = "connectivity", feature = "publisher-settings"))]
+const VALUE_LAYOUT: Layout = Layout::new::<crate::session_value::SessionValue>();
+#[cfg(not(any(feature = "connectivity", feature = "publisher-settings")))]
+const VALUE_LAYOUT: Layout = Layout::new::<()>();
 
-/// The rows of this ABI's places, the handle's, the hub's, then the objects' of each kind of entity
+/// The rows of this ABI's places, the handle's, the value's, then the objects' of each kind of entity
 /// that keeps one, in the order the open lends them. A row of no bytes, of a plane or a kind the
 /// build leaves out, takes none of the session's memory.
 const ROWS: [PlaceRow; 4] = [
     PlaceRow::session(crate::session::SessionPlace::LAYOUT),
-    PlaceRow::session(HUB_LAYOUT),
+    PlaceRow::session(VALUE_LAYOUT),
     PlaceRow::row_of(
         EntityKind::AdvancedPublisher,
         crate::object_slot::object_place(EntityKind::AdvancedPublisher),
@@ -190,10 +190,10 @@ impl OwnTable {
     }
 }
 
-/// The session's connectivity hub: its place once claimed, and whether a hub was made there.
-#[cfg(feature = "connectivity")]
-struct Hub {
-    at: Option<NonNull<crate::connectivity::Connectivity>>,
+/// The session's value: its place once claimed, and whether a value was made there.
+#[cfg(any(feature = "connectivity", feature = "publisher-settings"))]
+struct Value {
+    at: Option<NonNull<crate::session_value::SessionValue>>,
     made: bool,
 }
 
@@ -205,8 +205,8 @@ pub(crate) struct PicoPlaces {
     /// an allocation of its own.
     #[cfg(feature = "tables-on-use")]
     handle: Option<NonNull<u8>>,
-    #[cfg(feature = "connectivity")]
-    hub: Hub,
+    #[cfg(any(feature = "connectivity", feature = "publisher-settings"))]
+    value: Value,
 }
 
 // SAFETY: the places are addresses in the session's region, or allocations the places took, which
@@ -223,8 +223,8 @@ impl PicoPlaces {
             tables,
             #[cfg(feature = "tables-on-use")]
             handle: None,
-            #[cfg(feature = "connectivity")]
-            hub: Hub {
+            #[cfg(any(feature = "connectivity", feature = "publisher-settings"))]
+            value: Value {
                 at: None,
                 made: false,
             },
@@ -299,34 +299,35 @@ impl PicoPlaces {
         Self::row_of(kind).is_some_and(|row| self.give_back(row, at))
     }
 
-    /// The place of the session's connectivity hub, once, for the hub to be made in and then
-    /// kept ([`Self::keep_hub`]): `None` when it was claimed, or the session holds none.
-    #[cfg(feature = "connectivity")]
-    pub(crate) fn claim_hub(
+    /// The place of the session's value, once, for the value to be made in and then kept
+    /// ([`Self::keep_value`]): `None` when it was claimed, or the session holds none.
+    #[cfg(any(feature = "connectivity", feature = "publisher-settings"))]
+    pub(crate) fn claim_value(
         &mut self,
         (): (),
-    ) -> Option<NonNull<crate::connectivity::Connectivity>> {
-        if self.hub.at.is_some() {
+    ) -> Option<NonNull<crate::session_value::SessionValue>> {
+        if self.value.at.is_some() {
             return None;
         }
-        let at = self.claim(HUB)?.cast();
-        self.hub.at = Some(at);
+        let at = self.claim(VALUE)?.cast();
+        self.value.at = Some(at);
         Some(at)
     }
 
-    /// Keep the hub made at `at`, the place [`Self::claim_hub`] answered: [`Self::hub`] answers
-    /// it from here, and the places drop it as they go. A place they did not answer keeps nothing.
-    #[cfg(feature = "connectivity")]
-    pub(crate) fn keep_hub(&mut self, at: NonNull<crate::connectivity::Connectivity>) {
-        if self.hub.at == Some(at) {
-            self.hub.made = true;
+    /// Keep the value made at `at`, the place [`Self::claim_value`] answered: [`Self::value`]
+    /// answers it from here, and the places drop it as they go. A place they did not answer keeps
+    /// nothing.
+    #[cfg(any(feature = "connectivity", feature = "publisher-settings"))]
+    pub(crate) fn keep_value(&mut self, at: NonNull<crate::session_value::SessionValue>) {
+        if self.value.at == Some(at) {
+            self.value.made = true;
         }
     }
 
-    /// The session's hub, which stands while the places do; `None` before it was kept.
-    #[cfg(feature = "connectivity")]
-    pub(crate) fn hub(&mut self, (): ()) -> Option<NonNull<crate::connectivity::Connectivity>> {
-        self.hub.at.filter(|_| self.hub.made)
+    /// The session's value, which stands while the places do; `None` before it was kept.
+    #[cfg(any(feature = "connectivity", feature = "publisher-settings"))]
+    pub(crate) fn value(&mut self, (): ()) -> Option<NonNull<crate::session_value::SessionValue>> {
+        self.value.at.filter(|_| self.value.made)
     }
 
     /// How many places of `kind`'s objects are lent, and how many may be at once.
@@ -376,17 +377,21 @@ impl AbiPlaces for PicoPlaces {
 
 impl Drop for PicoPlaces {
     fn drop(&mut self) {
-        // The hub first, then the places of the session's own that were allocations of their own:
-        // every watcher of the session's faces, which may borrow the hub, went before the places.
-        #[cfg(feature = "connectivity")]
-        if let (Some(hub), true) = (self.hub.at, self.hub.made) {
-            // SAFETY: the hub made at its place (`Connectivity::keep_in`), dropped once, here;
+        // The value first, then the places of the session's own that were allocations of their
+        // own: every watcher of the session's faces, which may borrow the value's hub, went before
+        // the places.
+        #[cfg(any(feature = "connectivity", feature = "publisher-settings"))]
+        if let (Some(value), true) = (self.value.at, self.value.made) {
+            // SAFETY: the value made at its place (`SessionValue::keep_in`), dropped once, here;
             // nothing reaches it once the session's state went.
-            unsafe { core::ptr::drop_in_place(hub.as_ptr()) };
+            unsafe { core::ptr::drop_in_place(value.as_ptr()) };
         }
-        #[cfg(all(feature = "tables-on-use", feature = "connectivity"))]
-        if let Some(hub) = self.hub.at.take() {
-            let _ = self.give_back(HUB, hub.cast());
+        #[cfg(all(
+            feature = "tables-on-use",
+            any(feature = "connectivity", feature = "publisher-settings")
+        ))]
+        if let Some(value) = self.value.at.take() {
+            let _ = self.give_back(VALUE, value.cast());
         }
         #[cfg(feature = "tables-on-use")]
         if let Some(handle) = self.handle.take() {
@@ -399,22 +404,28 @@ impl Drop for PicoPlaces {
 mod tests {
     use super::*;
 
-    /// The rows are the handle's, of the layout of the session's handle's place, the hub's, of the
-    /// hub's where the build has the connectivity plane and of no bytes where it has not, and one
+    /// The rows are the handle's, of the layout of the session's handle's place, the value's,
+    /// of the value's where the build's sessions keep one and of no bytes where they keep none, and one
     /// for each kind of entity whose object keeps a place, of that object's place and counted by
     /// the kind, of no bytes where the build leaves the kind out; no more than a session's plan
     /// holds of an ABI's. A publisher's, a querier's and a subscriber's objects keep none: their
     /// handles are their engine and their row. Turned red by a row laid for a kind or a plane the
     /// build leaves out, a kind's places counted by another kind, or more rows than the plan holds.
     #[test]
-    fn the_rows_are_the_handles_the_hubs_and_each_kept_kinds_objects() {
+    fn the_rows_are_the_handles_the_values_and_each_kept_kinds_objects() {
         assert!(ROWS.len() <= wz_capi_port::MOST_PLACE_ROWS);
         assert_eq!(
             ROWS[HANDLE],
             PlaceRow::session(crate::session::SessionPlace::LAYOUT)
         );
         assert_eq!(ROWS[1].per, PlacesPer::Session);
-        assert_eq!(ROWS[1].layout.size() != 0, cfg!(feature = "connectivity"));
+        assert_eq!(
+            ROWS[1].layout.size() != 0,
+            cfg!(any(
+                feature = "connectivity",
+                feature = "publisher-settings"
+            ))
+        );
         for kind in [
             EntityKind::AdvancedPublisher,
             EntityKind::AdvancedSubscriber,
@@ -514,15 +525,15 @@ mod tests {
         assert!(bytes.iter().all(|byte| *byte == 0), "taken zero");
         assert_eq!(one.claim_handle(()), None, "one handle's place");
 
-        #[cfg(feature = "connectivity")]
+        #[cfg(any(feature = "connectivity", feature = "publisher-settings"))]
         {
-            assert_eq!(one.hub(()), None, "no hub before one is kept");
-            assert!(one.claim_hub(()).is_some(), "the hub's place");
-            assert_eq!(one.claim_hub(()), None, "one hub's place");
+            assert_eq!(one.value(()), None, "no value before one is kept");
+            assert!(one.claim_value(()).is_some(), "the value's place");
+            assert_eq!(one.claim_value(()), None, "one value's place");
             assert_eq!(
-                one.hub(()),
+                one.value(()),
                 None,
-                "a place claimed holds no hub until it is kept"
+                "a place claimed holds no value until it is kept"
             );
         }
     }

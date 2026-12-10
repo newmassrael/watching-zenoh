@@ -25,7 +25,7 @@
 
 #[cfg(feature = "admin-space")]
 use crate::prelude::String;
-#[cfg(any(feature = "advanced", feature = "clock-source"))]
+#[cfg(feature = "advanced")]
 use wz_node_time::node_clock::NodeHlcRef;
 #[cfg(feature = "connectivity")]
 use wz_session_core::face::{FaceEventKind, FaceRowSink, NumberedRow};
@@ -36,23 +36,27 @@ use wz_session_core::WhatAmI;
 
 #[cfg(feature = "connectivity")]
 use crate::connectivity::Connectivity;
-#[cfg(feature = "connectivity")]
+#[cfg(any(feature = "connectivity", feature = "publisher-settings"))]
 use crate::session::EngineHold;
 
 /// This session's pico-side state; see the module doc.
 pub(crate) struct PicoSessionExt {
     /// The session's own role — pico's `zn->_mode`.
     pub(crate) mode: WhatAmI,
-    /// How the session's clock is reached, which the advanced plane's publisher stamps with, and
-    /// which `z_timestamp_new` stamps with once a clock source is registered: a clock that stamps
-    /// nothing where [`holds_node_clock`] says the session holds none.
-    #[cfg(any(feature = "advanced", feature = "clock-source"))]
+    /// How the session's clock is reached, which the advanced plane's publisher stamps with: a
+    /// clock that stamps nothing where [`holds_node_clock`] says the session holds none.
+    #[cfg(feature = "advanced")]
     pub(crate) clock: NodeClockHold,
     /// Every time this session gives, through `z_timestamp_new` and through its advanced
     /// publisher: the last one given, which the session's clock learns.
+    #[cfg(not(feature = "publisher-settings"))]
     pub(crate) time: crate::last_timestamp::SessionTime,
+    /// As in every build, kept in the value the session's engine holds, where a publisher that
+    /// timestamps its writes reaches it.
+    #[cfg(feature = "publisher-settings")]
+    pub(crate) time: crate::session_value::TimeHold,
     /// The engine whose faces this session's connectivity hub watches, which keeps the hub for its
-    /// life (`Connectivity::keep_in`), and the id it watches under, so the watch can be dropped
+    /// life (`crate::session_value::SessionValue`), and the id it watches under, so the watch can be dropped
     /// with the session; the engine's refusal when it would not watch, which the open answers by
     /// refusing the session.
     #[cfg(feature = "connectivity")]
@@ -156,18 +160,20 @@ impl PicoSessionExt {
     /// nothing in place of the clock pico always gives one. Dropping it lets go of the watch.
     ///
     /// `None`, with the advanced plane, when the heap has no room for the last time given the
-    /// session shares with it, or, with the connectivity plane, when the engine keeps no place for
-    /// its hub ([`Connectivity::keep_in`]), which the open answers as pico answers a session it
+    /// session shares with it, or, with the connectivity plane or `publisher-settings`, when the
+    /// session keeps no place for the session's value
+    /// (`crate::session_value::SessionValue::keep_in`), which the open answers as pico answers a session it
     /// cannot allocate; nothing is watched then.
     pub(crate) fn new(
         mode: WhatAmI,
         zid: &[u8],
         policy: SessionPolicy,
         limits: SessionLimits,
-        #[cfg(feature = "connectivity")] engine: &EngineHold,
+        #[cfg(any(feature = "connectivity", feature = "publisher-settings"))] engine: &EngineHold,
     ) -> Option<Self> {
         // Shared with the advanced plane's publishers, the last time given is a block of the heap;
-        // a build without the plane holds it here, in the session's own state.
+        // a build without the plane holds it in the session's own state, or in the value the
+        // session's engine keeps where a publisher stamps its writes with it.
         #[cfg(feature = "advanced")]
         let time = crate::last_timestamp::SessionTime::try_new()?;
         #[cfg(not(feature = "advanced"))]
@@ -207,15 +213,24 @@ impl PicoSessionExt {
             )
         )))]
         let _ = limits;
+        #[cfg(any(feature = "connectivity", feature = "publisher-settings"))]
+        let value = crate::session_value::SessionValue::keep_in(
+            engine,
+            &limits,
+            #[cfg(feature = "publisher-settings")]
+            time,
+        )?;
+        #[cfg(feature = "publisher-settings")]
+        let time = crate::session_value::TimeHold::of(value);
         #[cfg(feature = "connectivity")]
         let watch_id = wz_capi_port::SessionApi::watch_face_rows(
             crate::session::EngineHold::as_ref(engine),
-            hub_watch(Connectivity::keep_in(engine, &limits)?),
+            hub_watch(value.hub()),
         );
         // Without the advanced plane or a registrable clock nothing stamps, so there is no clock to
         // build; the cooperative engine's open built the session's in its place.
         let _ = zid;
-        #[cfg(any(feature = "advanced", feature = "clock-source"))]
+        #[cfg(feature = "advanced")]
         let clock = NodeClockHold {};
         #[cfg(feature = "advanced")]
         let sweeps_sources = crate::advanced::sweeps_sources(&policy);
@@ -223,7 +238,7 @@ impl PicoSessionExt {
         let time_grammar = crate::advanced_block::reads_time_grammar(&policy);
         Some(Self {
             mode,
-            #[cfg(any(feature = "advanced", feature = "clock-source"))]
+            #[cfg(feature = "advanced")]
             clock,
             time,
             #[cfg(feature = "connectivity")]
@@ -336,11 +351,11 @@ impl PicoSessionExt {
 /// keeps the clock in its place (`CoopConfig::node_clock`), so this holds nothing there and each
 /// use borrows the clock through the engine the holder reaches already, counting no holder of it;
 /// the tokio engine keeps no clock of the session's, so this holds the session's counted one.
-#[cfg(any(feature = "advanced", feature = "clock-source"))]
+#[cfg(feature = "advanced")]
 #[derive(Clone)]
 pub(crate) struct NodeClockHold {}
 
-#[cfg(any(feature = "advanced", feature = "clock-source"))]
+#[cfg(feature = "advanced")]
 impl NodeClockHold {
     /// The session's node clock, lent for one use: `engine` is the session's engine.
     pub(crate) fn view<'a>(&'a self, engine: &'a crate::session::Engine) -> NodeHlcRef<'a> {
@@ -447,6 +462,7 @@ mod node_clock_policy_tests {
         feature = "advanced",
         feature = "clock-source",
         feature = "connectivity",
+        feature = "publisher-settings",
         feature = "admin-space"
     ))
 ))]

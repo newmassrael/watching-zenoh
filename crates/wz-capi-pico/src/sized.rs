@@ -55,6 +55,13 @@ impl<T: SizedOut> Out<T> {
         })
     }
 
+    /// The bytes the door writes, at most this build's struct: what a door that says which fields
+    /// it wrote says it by.
+    #[cfg(feature = "publisher-settings")]
+    pub(crate) fn room(&self) -> usize {
+        self.room
+    }
+
     /// Write `value` as far as the program's struct holds, `struct_size` set to the bytes written.
     pub(crate) fn put(&self, value: &T) {
         // SAFETY: `Self::of`'s caller promised `struct_size` writable bytes at `at`, and `room` is

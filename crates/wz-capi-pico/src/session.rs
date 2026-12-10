@@ -5091,7 +5091,7 @@ unsafe fn open_on_coop(
         return crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
     };
     let zid = drive.zid();
-    #[cfg(feature = "connectivity")]
+    #[cfg(any(feature = "connectivity", feature = "publisher-settings"))]
     let ext = crate::session_ext::PicoSessionExt::new(
         dial_whatami,
         &zid,
@@ -5099,7 +5099,7 @@ unsafe fn open_on_coop(
         limits,
         drive.engine_hold(),
     );
-    #[cfg(not(feature = "connectivity"))]
+    #[cfg(not(any(feature = "connectivity", feature = "publisher-settings")))]
     let ext = crate::session_ext::PicoSessionExt::new(dial_whatami, &zid, policy, limits);
     // A heap with no room for the session's own state is pico's out of memory, the engine's
     // session closed first.
