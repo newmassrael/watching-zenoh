@@ -293,6 +293,36 @@ report written 2026-12-09, each body's lines summed over its owners:
   re-read at C6's tip and is -2,000 to -4,000 B of what is left (the -5,000 to -9,000 above counted
   what C9 and C6 now take).
 
+**AX-2b's design, at C6's plan (lane `sz-codec-1210`, 2026-12-11).** After C6a the Request's and
+the Response's readers (`network_message`'s `read_request`, `read_response` and their
+`request_read`, `response_read`) are each a call of the generated `decode_with` with the
+crate's hook, the verdict, and (for the Request) the bytes the record occupies, which
+`lend_kept_request` reads again. What is left of the three forms is then:
+
+- *The record walk's arms.* `read_request` and `read_response` are out of line so the record walk
+  holds one body of each; their glue (the `RequestRead` and `ResponseRead` wrappers, the
+  `admit_lent` map, the wire slice) is the whole of what they add over the view's read. AX-2b-1:
+  the record walk's Request and Response arms read the view straight into the record
+  (`InPlaceRecord`'s `RecordView`), the wrappers go, and the Request's bytes are the walk's
+  record span, which the walk already knows. Folded into C8 where C8's generated record walk
+  reaches these arms first.
+- *The projections.* `query::in_place` and `reply::in_place` build a projection of the lent
+  message (`fire_projection`, `LentReply`) from the view's fields and kept entries, so the
+  sinks read one type whether the message was owned or lent. The owned projection is a heap
+  build's alone (`rx-lent-only` links none). AX-2b-2: the projection is the view (a sink's record
+  lends the view and answers its reads from it), and the owned path's projection reads the
+  owned value through the same accessors; the per-field copy in each `in_place` goes.
+- *Unchanged:* the two Requests and two replies the lent form does not represent (a value or a
+  payload that is a list of slices, a key past `KeyexprBuf`) still take the owned path; no
+  sink's contract changes; no byte on the wire.
+
+Tests: `request_read::tests` and `response_read::tests` (the reader against the codec over every
+shape) hold AX-2b-1; the in-place dispatch tests (`query::in_place`, `reply::in_place`: the
+lent dispatch equals the owned one field for field) hold AX-2b-2, and the red test of AX-2b-2 is a
+sink that reads a reply's attachment through the record a lent reply and an owned reply both hand
+it, red while the two projections are two types. The estimate stays -2,000 to -4,000 B, re-read
+at C6a's measured tip; AX-2b starts after C6a and after C8's record walk, whose arms it edits.
+
 ### 4.3 AX-3: the multicast plane (+46.9 KB): read and owned
 
 `docs/c-abi-migration/arch-api-mcast.md` (2026-12-09) read this plane by body (wz 61,452 against
