@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+- The pico mock world runs on its own time base: every session opens on the world's clock and an idle turn moves time to the earliest session deadline, so link_sets, token_state, link_reads, link_table, key_set and advanced session tests no longer wait on a host loopback and a wall clock; the tick conversion is crate-private again, which repays the public-surface census red its last landing made.
+'''
+changes = '''
+- 9f72235fae test(capi-pico): the mock world runs on its own time base; 16 session tests moved into it
+- eb96f1e0e6 fix(capi-pico): ticks_of_nanos is pub(crate)
+'''
+verification = '''
+- By bx: wide form sessions:: 17, world 12, connectivity+advanced+link_table 25 passed; clippy -D warnings pico in three forms rc 0; 14 static gates; feature_public_surface_census --check rc 0; nondefault_legs --selftest rc 0; merge_keeps_parents_gate rc 0.
+'''
+carry = '''
+- The deterministic-test gate does not read wz_host_test_support's free_port, refusing_port and bind_unautoselected as socket needles, so host socket tests through them are outside its table (lane flakezero).
+'''

@@ -2910,18 +2910,20 @@ mod tests {
         feature = "link-set-reads",
         feature = "peer",
         feature = "config-policy",
-        feature = "config-limits"
+        feature = "config-limits",
+        feature = "app-transport",
+        feature = "session-step",
+        feature = "config-drive",
+        feature = "connectivity",
+        feature = "time-base"
     ))]
     #[test]
     fn an_advanced_publisher_and_every_part_of_it_take_the_set_of_its_key() {
-        use crate::link_sets::tests::sessions::{close, config_for, key, listen_locator};
+        use crate::link_sets::tests::sessions::{key, state, World};
         use crate::link_sets::zext_link_set_t;
         use crate::link_table::{zext_config_set_entity_links, zext_entity_links_row_t};
         use crate::session::{engine_held, session_handle};
-        use crate::{
-            z_config_loan_mut, z_config_move, z_open, z_owned_session_t, z_session_loan,
-            Z_CONFIG_LISTEN_KEY,
-        };
+        use crate::z_session_loan;
         use wz_session_core::link_restriction::LinkRestriction;
 
         let rows = [zext_entity_links_row_t {
@@ -2933,21 +2935,19 @@ mod tests {
         // SAFETY: every pointer is to a live value of this frame, the rows outliving the session;
         // each owned block starts null and is let go of once below.
         unsafe {
-            let mut config = config_for(Z_CONFIG_LISTEN_KEY, &listen_locator(), c"on");
-            assert_eq!(
-                zext_config_set_entity_links(
-                    z_config_loan_mut(&mut config),
-                    rows.as_ptr(),
-                    rows.len()
-                ),
-                Z_OK
-            );
-            let mut session: z_owned_session_t = core::mem::zeroed();
-            assert_eq!(
-                z_open(&mut session, z_config_move(&mut config), core::ptr::null()),
-                Z_OK
-            );
-            let zs = z_session_loan(&session);
+            let world = World::new();
+            let (at, len) = (rows.as_ptr() as usize, rows.len());
+            // The statement runs within this block: the config of the world's next open, loaned
+            // mutably, and the rows of this frame, which outlive the session.
+            world.configure_next_open(move |config| {
+                state(config, c"on");
+                assert_eq!(
+                    zext_config_set_entity_links(config, at as *const zext_entity_links_row_t, len),
+                    Z_OK
+                );
+            });
+            let session = world.listening();
+            let zs = z_session_loan(&*session);
             let engine =
                 engine_held(session_handle(zs).expect("an open session has its handle")).clone();
             let mut options: ze_advanced_publisher_options_t = core::mem::zeroed();
@@ -2986,7 +2986,7 @@ mod tests {
                 );
             }
             drop(engine);
-            close(session);
+            world.end([session]);
         }
     }
 

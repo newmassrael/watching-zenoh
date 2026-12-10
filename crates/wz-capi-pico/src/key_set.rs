@@ -360,11 +360,21 @@ mod tests {
         );
     }
 
-    /// Sessions of the cooperative engine opened through `z_open`, which installs the gate.
-    #[cfg(all(feature = "peer", feature = "config-policy", feature = "config-limits"))]
+    /// Sessions of the cooperative engine in the simulated world, opened through `z_open`, which
+    /// installs the gate.
+    #[cfg(all(
+        feature = "peer",
+        feature = "config-policy",
+        feature = "config-limits",
+        feature = "app-transport",
+        feature = "session-step",
+        feature = "config-drive",
+        feature = "connectivity",
+        feature = "time-base"
+    ))]
     mod sessions {
         use core::ffi::CStr;
-        use std::ffi::CString;
+        use std::sync::Arc;
 
         use super::*;
         use crate::abi::z_loaned_keyexpr_t;
@@ -372,49 +382,32 @@ mod tests {
         use crate::result::{
             ZEXT_ERR_KEY_OUTSIDE_SET, ZEXT_ERR_KEY_ROLE_UNDECLARED, Z_ERR_CONFIG_INVALID_VALUE,
         };
+        use crate::sim_world::{Node, World};
         use crate::{
-            z_close, z_closure_sample, z_closure_sample_move, z_config_default, z_config_loan_mut,
-            z_config_move, z_declare_publisher, z_declare_subscriber, z_open,
-            z_owned_closure_sample_t, z_owned_config_t, z_owned_publisher_t, z_owned_session_t,
-            z_owned_subscriber_t, z_publisher_drop, z_publisher_move, z_session_drop,
-            z_session_loan, z_session_loan_mut, z_session_move, zp_config_insert,
-            Z_CONFIG_LISTEN_KEY,
+            z_closure_sample, z_closure_sample_move, z_declare_publisher, z_declare_subscriber,
+            z_owned_closure_sample_t, z_owned_publisher_t, z_owned_session_t, z_owned_subscriber_t,
+            z_publisher_drop, z_publisher_move, z_session_loan,
         };
 
-        /// A config that listens on a free port, its `key-set` stated `key_set`, handed the
-        /// two-key set when `with_set`.
-        unsafe fn config_of(key_set: &CStr, with_set: bool) -> z_owned_config_t {
-            let locator = CString::new(format!(
-                "tcp/127.0.0.1:{}",
-                wz_host_test_support::free_port()
-            ))
-            .expect("a locator");
-            let mut config: z_owned_config_t = core::mem::zeroed();
-            assert_eq!(z_config_default(&mut config), Z_OK);
-            assert_eq!(
-                zp_config_insert(
-                    z_config_loan_mut(&mut config),
-                    Z_CONFIG_LISTEN_KEY,
-                    locator.as_ptr()
-                ),
-                Z_OK
-            );
-            assert_eq!(
-                zext_config_set_policy(
-                    z_config_loan_mut(&mut config),
-                    c"key-set".as_ptr(),
-                    key_set.as_ptr(),
-                ),
-                Z_OK,
-                "the test build's domain of key-set holds {key_set:?}"
-            );
-            if with_set {
-                assert_eq!(
-                    zext_config_set_key_set(z_config_loan_mut(&mut config), &two_keys()),
-                    Z_OK
-                );
-            }
-            config
+        /// The listening session of a world of its own, its `key-set` stated `key_set`, handed the
+        /// two-key set when `with_set`; the code the open was refused with otherwise.
+        fn open(key_set: &'static CStr, with_set: bool) -> (Arc<World>, Result<Node, ZResult>) {
+            let world = World::new();
+            world.configure_next_open(move |config| {
+                // SAFETY: the config of the world's next open, loaned mutably.
+                unsafe {
+                    assert_eq!(
+                        zext_config_set_policy(config, c"key-set".as_ptr(), key_set.as_ptr()),
+                        Z_OK,
+                        "the test build's domain of key-set holds {key_set:?}"
+                    );
+                    if with_set {
+                        assert_eq!(zext_config_set_key_set(config, &two_keys()), Z_OK);
+                    }
+                }
+            });
+            let opened = world.try_listening();
+            (world, opened)
         }
 
         fn key(text: &'static str) -> z_loaned_keyexpr_t {
@@ -444,12 +437,8 @@ mod tests {
             // SAFETY: every pointer is to a live value of this frame; each owned block starts
             // null and is dropped once below.
             unsafe {
-                let mut config = config_of(c"closed", true);
-                let mut session: z_owned_session_t = core::mem::zeroed();
-                assert_eq!(
-                    z_open(&mut session, z_config_move(&mut config), core::ptr::null()),
-                    Z_OK
-                );
+                let (world, opened) = open(c"closed", true);
+                let session = opened.expect("a closed session opens with its set");
                 assert_eq!(
                     publisher_on(&session, "lab/ks/elsewhere"),
                     ZEXT_ERR_KEY_OUTSIDE_SET
@@ -462,7 +451,7 @@ mod tests {
                 let mut subscriber: z_owned_subscriber_t = core::mem::zeroed();
                 assert_eq!(
                     z_declare_subscriber(
-                        z_session_loan(&session),
+                        z_session_loan(&*session),
                         &mut subscriber,
                         &key("lab/ks/pub"),
                         z_closure_sample_move(&mut closure),
@@ -471,8 +460,7 @@ mod tests {
                     ZEXT_ERR_KEY_ROLE_UNDECLARED
                 );
                 assert_eq!(publisher_on(&session, "lab/ks/pub"), Z_OK);
-                z_close(z_session_loan_mut(&mut session), core::ptr::null());
-                z_session_drop(z_session_move(&mut session));
+                world.end([session]);
             }
         }
 
@@ -483,20 +471,13 @@ mod tests {
         fn a_set_on_an_open_session_is_refused_at_the_open() {
             // SAFETY: as above.
             unsafe {
-                let mut config = config_of(c"open", true);
-                let mut session: z_owned_session_t = core::mem::zeroed();
-                assert_eq!(
-                    z_open(&mut session, z_config_move(&mut config), core::ptr::null()),
-                    Z_ERR_CONFIG_INVALID_VALUE
-                );
-                let mut config = config_of(c"open", false);
-                assert_eq!(
-                    z_open(&mut session, z_config_move(&mut config), core::ptr::null()),
-                    Z_OK
-                );
+                let (world, opened) = open(c"open", true);
+                assert_eq!(opened.err(), Some(Z_ERR_CONFIG_INVALID_VALUE));
+                world.end([]);
+                let (world, opened) = open(c"open", false);
+                let session = opened.expect("CONTROL: the config with no set opens");
                 assert_eq!(publisher_on(&session, "lab/ks/elsewhere"), Z_OK);
-                z_close(z_session_loan_mut(&mut session), core::ptr::null());
-                z_session_drop(z_session_move(&mut session));
+                world.end([session]);
             }
         }
     }
