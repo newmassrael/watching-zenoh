@@ -69,6 +69,7 @@ Exit codes: 0 pass (or the measurement made); 1 a finding, or a measured run tha
 
 from __future__ import annotations
 
+import ast
 import atexit
 import importlib
 import os
@@ -104,8 +105,6 @@ DEFAULT_TIMEOUT = 600.0
 #: The directories --census walks.
 CENSUS_DIRS = ("scripts/lib", "scripts/host-bench")
 _FLAG = re.compile(r"""["'](--[a-z][a-z0-9-]*)["']""")
-_MAIN = re.compile(r"""^if __name__ == ["']__main__["']:""", re.M)
-_HOLDS = re.compile(r"^\s+tool_memory\.hold\(__file__\)$", re.M)
 _HEADER = re.compile(r'\[tool\."([^"\\]+)"\]')
 _INT = re.compile(r"mem_mb = ([1-9][0-9]*)")
 _WHERE = re.compile(r'where = "([a-z]+)"')
@@ -434,8 +433,11 @@ def measure(script: str, args: list[str], cap_mb: int = DEFAULT_CAP_MB,
     read_end, write_end = os.pipe()
     start = time.monotonic()
     try:
+        # The run is judged against its own table: a grant this process was given is its own,
+        # not one the tool it measures was given.
+        env = {k: v for k, v in os.environ.items() if k != GRANT_ENV}
         child = subprocess.Popen([sys.executable, "-I", "-c", _BOOT, str(write_end), script, *args],
-                                 cwd=cwd, stdin=subprocess.DEVNULL, stdout=out, stderr=out,
+                                 cwd=cwd, stdin=subprocess.DEVNULL, stdout=out, stderr=out, env=env,
                                  pass_fds=(write_end,), start_new_session=True)
     finally:
         os.close(write_end)
@@ -485,30 +487,66 @@ def verdict(name: str, mem_mb: int, got: Measured) -> str | None:
     return None
 
 
-def tools(root: pathlib.Path) -> dict[str, str]:
-    """Each tool of scripts/lib (a file with a `__main__` block) and its text."""
+def main_block(text: str) -> list[ast.stmt] | None:
+    """The statements of a module's own `if __name__ == "__main__":` block, None where it has none: read
+    as Python, so a block written inside a string (a fixture) is no block."""
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        return None
+    blocks = [n.body for n in tree.body if isinstance(n, ast.If) and isinstance(n.test, ast.Compare)
+              and isinstance(n.test.left, ast.Name) and n.test.left.id == "__name__"
+              and len(n.test.ops) == 1 and isinstance(n.test.ops[0], ast.Eq)
+              and isinstance(n.test.comparators[0], ast.Constant) and n.test.comparators[0].value == "__main__"]
+    return blocks[-1] if blocks else None
+
+
+def holds_first(block: list[ast.stmt]) -> bool:
+    """True where the block calls `tool_memory.hold(__file__)` before anything but imports and
+    statements that put a path on sys.path."""
+    for stmt in block:
+        if isinstance(stmt, (ast.Import, ast.ImportFrom)):
+            continue
+        call = stmt.value if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call) else None
+        func = call.func if call is not None else None
+        if not isinstance(func, ast.Attribute):
+            return False
+        owner = func.value
+        if (isinstance(owner, ast.Attribute) and owner.attr == "path" and isinstance(owner.value, ast.Name)
+                and owner.value.id == "sys"):
+            continue
+        if isinstance(owner, ast.Name) and owner.id == "tool_memory" and func.attr == "hold":
+            return [ast.dump(a) for a in call.args] == [ast.dump(ast.Name("__file__", ast.Load()))]
+        return False
+    return False
+
+
+def tools(root: pathlib.Path) -> dict[str, tuple[str, bool]]:
+    """Each tool of scripts/lib (a module with a `__main__` block of its own), its text, and whether
+    the block holds it first."""
     out = {}
     for path in sorted((root / LIB).glob("*.py")):
         text = path.read_text(encoding="utf-8", errors="replace")
-        if _MAIN.search(text):
-            out[path.name] = text
+        block = main_block(text)
+        if block is not None:
+            out[path.name] = (text, holds_first(block))
     return out
 
 
 def table_findings(root: pathlib.Path, budgets: dict[str, Budget]) -> list[str]:
     found = []
     texts = tools(root)
-    for name, text in texts.items():
+    for name, (text, held) in texts.items():
         if name not in budgets:
             found.append(f'{name}: a tool with no [tool."{name}"] in {TABLE}')
-        if name != pathlib.Path(__file__).name and not _HOLDS.search(text):
-            found.append(f"{name}: a tool whose __main__ does not call tool_memory.hold(__file__)")
+        if name != pathlib.Path(__file__).name and not held:
+            found.append(f"{name}: a tool whose __main__ does not call tool_memory.hold(__file__) first")
         if "--selftest" in _FLAG.findall(text) and f"{name} --selftest" not in budgets:
             found.append(f'{name}: has a --selftest and no [tool."{name} --selftest"] in {TABLE}')
     for b in budgets.values():
         if b.script not in texts:
             found.append(f"{b.name}: names no tool of {LIB}")
-        elif b.flag is not None and b.flag not in _FLAG.findall(texts[b.script]):
+        elif b.flag is not None and b.flag not in _FLAG.findall(texts[b.script][0]):
             found.append(f"{b.name}: {b.script} names no {b.flag}")
     return found
 
@@ -658,11 +696,11 @@ def selftest() -> int:
         lib = root / LIB
         lib.mkdir(parents=True)
         (lib / "tool_budgets.toml").write_text(table(
-            ("balloons.py", 4000, "local"), ("fails.py", 100, "local"), ("fails.py --selftest", 100, "local"),
+            ("balloons.py", 4000, "local"), ("decoy.py", 100, "local"), ("fails.py", 100, "local"), ("fails.py --selftest", 100, "local"),
             ("forks.py", 64, "local"), ("grows.py", 48, "local"), ("grows.py --selftest", 48, "local"), ("holds.py", 500, "local"),
             ("holds.py --big", 400, "local"), ("holds.py --selftest", 100, "local"),
-            ("lingers.py", 64, "local"), ("missing.py", 10, "local"), ("nohold.py", 100, "local"),
-            ("nohold.py --check", 10, "local"), ("spawns.py", 400, "local"), ("swallows.py", 48, "local"),
+            ("late.py", 100, "local"), ("lingers.py", 64, "local"), ("missing.py", 10, "local"), ("nohold.py", 100, "local"),
+            ("nohold.py --check", 10, "local"), ("pathed.py", 100, "local"), ("spawns.py", 400, "local"), ("swallows.py", 48, "local"),
             ("waits.py", 64, "local")))
         # A tool that holds N MB of its own (--big: 72, else 8), for S seconds.
         (lib / "holds.py").write_text(tool(
@@ -699,6 +737,17 @@ def selftest() -> int:
         (lib / "nohold.py").write_text(tool("CHECK = '--check'", holds=False))
         (lib / "norow.py").write_text(tool("pass"))
         (lib / "helper.py").write_text("VALUE = 1\n")
+        # A tool whose fixture string holds a held main block, and whose own block holds nothing.
+        (lib / "decoy.py").write_text(tool("pass", holds=False).replace(
+            "def run():", "FIXTURE = '''\nif __name__ == \"__main__\":\n    tool_memory.hold(__file__)\n'''\n\n\ndef run():"))
+        # A tool that puts its directory on sys.path in its block before it holds itself: no finding.
+        (lib / "pathed.py").write_text(tool("pass").replace(
+            '    tool_memory.hold(__file__)\n',
+            '    sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parent))\n'
+            '    tool_memory.hold(__file__)\n'))
+        # A tool that works before it holds itself.
+        (lib / "late.py").write_text(tool("pass").replace("    tool_memory.hold(__file__)\n",
+                                                          "    run()\n    tool_memory.hold(__file__)\n"))
         (lib / "untested.py").write_text(tool("SELFTEST = '--selftest'"))
         (lib / "sleeps.py").write_text("import time\ntime.sleep(30)\n")
 
@@ -758,11 +807,20 @@ def selftest() -> int:
         expect("a tool that waits on a program past its budget ends OVER_BUDGET, the program with it",
                waited.rc == OVER_BUDGET and waited.seconds < 3.5, waited)
         # Red if the grant were not read: the run's table allows 500 MB.
-        granted = subprocess.run([sys.executable, "-I", str(lib / "holds.py"), "120"], capture_output=True,
+        granted = subprocess.run([sys.executable, "-I", str(lib / "holds.py"), "120", "1"], capture_output=True,
                                  text=True, timeout=60, env={**os.environ, GRANT_ENV: "64"})
         expect("a run granted less than its budget holds itself to its share of the grant",
                granted.returncode == OVER_BUDGET and "over the 60 MB" in granted.stderr,
                (granted.returncode, granted.stderr[-300:]))
+        # Red if a measurement passed its own grant on: the measured run would end at the
+        # measuring run's share, not at its own table.
+        os.environ[GRANT_ENV] = "64"
+        try:
+            ungranted = measure(f"{LIB}/holds.py", ["120", "1"], cwd=root)
+        finally:
+            del os.environ[GRANT_ENV]
+        expect("a measured run is held to its table, not to the grant of the run measuring it",
+               ungranted.rc == 0, ungranted)
         expect("a grant above the budget leaves the budget", limit_mb(Budget("x.py", 100, "local"),
                                                                        {GRANT_ENV: "4096"}) == 100)
         expect("a grant that is no number is no grant", limit_mb(Budget("x.py", 100, "local"),
@@ -806,6 +864,9 @@ def selftest() -> int:
         found = check(root)
         want = ("grows.py --selftest: ended 75, stopped by its own budget",
                 "nohold.py: a tool whose __main__ does not call",
+                # Red if a hold written in a string counted, or one after the tool's work.
+                "decoy.py: a tool whose __main__ does not call",
+                "late.py: a tool whose __main__ does not call",
                 "norow.py: a tool with no",
                 "untested.py: a tool with no",
                 "untested.py: has a --selftest and no",
