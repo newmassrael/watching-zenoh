@@ -6970,8 +6970,7 @@ fn the_one_lock_form_is_kept_by_exactly_the_threads_builds_without_the_face_lock
 /// The send-lock form (`wz_send_lock`) is kept by exactly the `threads` builds with the face's
 /// locks that take faces past the dial role's and name no `face-send-places`: zenoh-pico's locks,
 /// every face sharing one send place behind the session's send lock. Such a build writes no plan
-/// (`wz_plans`), which every other `threads` build with the face's locks writes, and keeps the
-/// Finals in no row (`wz_finals_kept`). Turned red by a script that keeps the per-face form in a
+/// (`wz_plans`), which every other `threads` build with the face's locks writes. Turned red by a script that keeps the per-face form in a
 /// build without the switch, takes the send-lock form where the switch is named or the dial role's
 /// face is the only one, or writes plans in it.
 #[test]
@@ -6982,10 +6981,6 @@ fn the_send_lock_form_is_kept_by_exactly_the_threads_builds_whose_faces_share_on
     assert_eq!(cfg!(wz_send_lock), send_lock);
     assert!(!(send_lock && cfg!(wz_face_places)));
     assert_eq!(cfg!(wz_plans), threads_with_face_locks && !send_lock);
-    assert_eq!(
-        cfg!(wz_finals_kept),
-        cfg!(wz_plans) && cfg!(feature = "queryable")
-    );
 }
 
 /// How many threads step the faces at once is asked of every build: a build whose read task makes

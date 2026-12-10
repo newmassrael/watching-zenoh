@@ -1989,6 +1989,17 @@
 "wz-capi-coop:tests::one_thread::shared_key_ids:::fe268dde queryable" = ""
 "wz-capi-coop:tests::one_thread::shared_key_ids:::fe268dde shared-key-ids" = ""
 "wz-capi-coop:tests::one_thread::shared_key_ids:::fe268dde std" = ""
+
+# The answers a link has no room for, in the send-lock form (zenoh-pico's three locks, the
+# multi-threaded library's default), which no other leg builds with `queryable`.
+"wz-capi-coop:tests::queryable:::e71b3f34" = "wz-capi-coop|hook|tests::queryable::|"
+"wz-capi-coop:tests::queryable:::e71b3f34 -default" = ""
+"wz-capi-coop:tests::queryable:::e71b3f34 key-matching-listener" = ""
+"wz-capi-coop:tests::queryable:::e71b3f34 listen" = ""
+"wz-capi-coop:tests::queryable:::e71b3f34 query" = ""
+"wz-capi-coop:tests::queryable:::e71b3f34 queryable" = ""
+"wz-capi-coop:tests::queryable:::e71b3f34 std" = ""
+"wz-capi-coop:tests::queryable:::e71b3f34 threads" = ""
 "wz-capi-coop:tests::redial_heap:::277e4e1f" = "wz-capi-coop|hook|tests::redial_heap::|"
 "wz-capi-coop:tests::redial_heap:::277e4e1f host-pages" = ""
 
