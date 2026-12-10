@@ -24,7 +24,12 @@ use wz_capi_pico::app_transport::{
     ZEXT_LINK_WOULD_BLOCK,
 };
 use wz_capi_pico::result::ZEXT_ERR_LINK_FULL;
-use wz_capi_pico::{z_config_loan_mut, z_owned_config_t, Z_OK};
+use wz_capi_pico::{
+    z_config_loan_mut, z_owned_config_t, zp_config_insert, Z_CONFIG_CONNECT_KEY,
+    Z_CONFIG_LISTEN_KEY, Z_OK,
+};
+
+use crate::world::{Node, World};
 
 /// One end of a stream: the transport it is a link of, by its index, and the link.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -117,6 +122,57 @@ impl Streams {
                 zext_config_set_transport(z_config_loan_mut(config), zext_transport_loan(owned)),
                 Z_OK
             );
+        }
+    }
+
+    /// Open a session of `world` from `config` that listens on [`Self::LOCATOR`] over these
+    /// streams: the end every other session of the world dials.
+    ///
+    /// # Safety
+    /// `config` is an owned config, which the open consumes.
+    pub(crate) unsafe fn open_listening(
+        self: &Arc<Self>,
+        world: &World,
+        config: &mut z_owned_config_t,
+    ) -> Node {
+        // SAFETY: as the caller promises.
+        unsafe { self.open_on(world, config, Z_CONFIG_LISTEN_KEY) }.expect("the listener opens")
+    }
+
+    /// Open a session of `world` from `config` that dials [`Self::LOCATOR`] over these
+    /// streams. The listener takes the dial in the call, so the open needs no listener to come up
+    /// first and is never retried.
+    ///
+    /// # Safety
+    /// `config` is an owned config, which the open consumes.
+    pub(crate) unsafe fn open_dialling(
+        self: &Arc<Self>,
+        world: &World,
+        config: &mut z_owned_config_t,
+    ) -> Node {
+        // SAFETY: as the caller promises.
+        unsafe { self.open_on(world, config, Z_CONFIG_CONNECT_KEY) }.expect("the dialler opens")
+    }
+
+    /// Open a session of `world` from `config` with [`Self::LOCATOR`] under `key`, carried
+    /// by a transport of these streams.
+    ///
+    /// # Safety
+    /// `config` is an owned config, which the open consumes.
+    unsafe fn open_on(
+        self: &Arc<Self>,
+        world: &World,
+        config: &mut z_owned_config_t,
+        key: u8,
+    ) -> Result<Node, wz_capi_pico::ZResult> {
+        // SAFETY: as the caller promises; the locator is a C string of this program's.
+        unsafe {
+            assert_eq!(
+                zp_config_insert(z_config_loan_mut(config), key, Self::LOCATOR.as_ptr()),
+                Z_OK
+            );
+            self.carry(config);
+            world.open(config)
         }
     }
 

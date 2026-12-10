@@ -3009,6 +3009,16 @@
 "wz-capi-pico:files::app_transport_doors::link_cause:::ec257cf3 link-event-cause" = ""
 "wz-capi-pico:files::app_transport_doors::link_cause:::ec257cf3 object-pool" = ""
 
+# A sample with no attachment after one with an attachment, read between two sessions of the
+# simulated world of `it` (`files::attachment_absent_reads_as_empty::`): the program's transport,
+# the time base and the drive doors, so it waits by turns and never on the wall clock.
+"wz-capi-pico:files::attachment_absent_reads_as_empty:::5a1be054" = "wz-capi-pico|hook|files::attachment_absent_reads_as_empty::|"
+"wz-capi-pico:files::attachment_absent_reads_as_empty:::5a1be054 app-transport" = ""
+"wz-capi-pico:files::attachment_absent_reads_as_empty:::5a1be054 config-drive" = ""
+"wz-capi-pico:files::attachment_absent_reads_as_empty:::5a1be054 object-pool" = ""
+"wz-capi-pico:files::attachment_absent_reads_as_empty:::5a1be054 session-step" = ""
+"wz-capi-pico:files::attachment_absent_reads_as_empty:::5a1be054 time-base" = ""
+
 # Two peers that each dial a third come to hold a link to each other, and stay apart under a
 # document that gives gossip nobody to dial (`files::coop_gossip_mesh::`, the `it` target).
 "wz-capi-pico:files::coop_gossip_mesh:::941f65f7" = "wz-capi-pico|hook|files::coop_gossip_mesh::|"
@@ -3060,6 +3070,16 @@
 "wz-capi-pico:files::decl_watch_doors:::89e120c3 remote-declaration-watch" = ""
 "wz-capi-pico:files::decl_watch_doors:::89e120c3 scout" = ""
 "wz-capi-pico:files::decl_watch_doors:::89e120c3 unstable-api" = ""
+
+# A reply and a sample with no encoding after one with an encoding, read between two sessions of
+# the simulated world of `it` (`files::encoding_absent_reads_as_default::`), in the build the
+# world needs, as the row of `files::attachment_absent_reads_as_empty::` builds it.
+"wz-capi-pico:files::encoding_absent_reads_as_default:::5a1be054" = "wz-capi-pico|hook|files::encoding_absent_reads_as_default::|"
+"wz-capi-pico:files::encoding_absent_reads_as_default:::5a1be054 app-transport" = ""
+"wz-capi-pico:files::encoding_absent_reads_as_default:::5a1be054 config-drive" = ""
+"wz-capi-pico:files::encoding_absent_reads_as_default:::5a1be054 object-pool" = ""
+"wz-capi-pico:files::encoding_absent_reads_as_default:::5a1be054 session-step" = ""
+"wz-capi-pico:files::encoding_absent_reads_as_default:::5a1be054 time-base" = ""
 
 # The extension handles shared by threads (`files::ext_handles_across_threads`), which needs
 # five doors at once, where each leg of one of them names it alone.
@@ -3211,6 +3231,16 @@
 "wz-capi-pico:files::placed_channel_doors:::97b9ce0d" = "wz-capi-pico|hook|files::placed_channel_doors::|"
 "wz-capi-pico:files::placed_channel_doors:::97b9ce0d object-pool" = ""
 "wz-capi-pico:files::placed_channel_doors:::97b9ce0d placed-channels" = ""
+
+# What a querier's get moves in, read between two sessions of the simulated world of `it`
+# (`files::querier_get_moved_parts::`), in the build the world needs, as the row of
+# `files::attachment_absent_reads_as_empty::` builds it.
+"wz-capi-pico:files::querier_get_moved_parts:::5a1be054" = "wz-capi-pico|hook|files::querier_get_moved_parts::|"
+"wz-capi-pico:files::querier_get_moved_parts:::5a1be054 app-transport" = ""
+"wz-capi-pico:files::querier_get_moved_parts:::5a1be054 config-drive" = ""
+"wz-capi-pico:files::querier_get_moved_parts:::5a1be054 object-pool" = ""
+"wz-capi-pico:files::querier_get_moved_parts:::5a1be054 session-step" = ""
+"wz-capi-pico:files::querier_get_moved_parts:::5a1be054 time-base" = ""
 "wz-capi-pico:files::replay_cache_doors:::875ca7de" = "wz-capi-pico|lane|files::replay_cache_doors::|"
 "wz-capi-pico:files::replay_cache_doors:::875ca7de -default" = ""
 "wz-capi-pico:files::replay_cache_doors:::875ca7de advanced" = ""
