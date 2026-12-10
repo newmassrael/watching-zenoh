@@ -271,8 +271,10 @@ its matching status counts the session's own subscribers where the new destinati
 the peers' where it admits them, and its matching listeners are told a change of it. No member names
 the node a publisher was declared for (section 1), which no change moves; a destination that admits
 the session's own subscribers is refused such a publisher with `Z_EINVAL`, as its declaration
-refuses one, since its writes reach no subscriber of the session. The settings read back are taken
-whole.
+refuses one, since its writes reach no subscriber of the session; a build without
+`local-subscriber`, which hands a write to no subscriber of the session, refuses one every
+publisher with `ZEXT_ERR_UNSUPPORTED`, since a filter counting the peers for it would report a
+match for writes that reach no one. The settings read back are taken whole.
 
 A write in flight while the destination changes is judged wholly by the destination it read. The
 write reads the publisher's word once, its destination among its bits, and the engine judges it by
