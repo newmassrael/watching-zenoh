@@ -46,7 +46,8 @@ unit's job conclusion, or `reused` for a step or a job the run's plan skipped fo
 same key (a skipped step is never read as `skipped` when the plan names it reused) (`lane_verdicts.py`, the plan), which is the verdict of the run that passed it there,
 named as `inherited` ({run, commit, job}). The newest observation that judged (`success`,
 `failure`, `timed_out`, `reused`) is the unit's verdict, `pass` or `fail`; when the ones that
-judged disagree the unit is `flaky` there, and its verdict is still the newest. A unit with none is
+judged disagree the unit is `flaky` there, and its verdict is `fail`, named by the newest red: a
+pass after a fail at one commit is no pass (docs/design/red-lifecycle.md 8). A unit with none is
 `unjudged` with why: `in progress`, the newest instance's `cancelled`, `skipped` or `not run`,
 `no job` (a run that owes it has no job of it), `moved` (a range's run judged it at a commit where
 its inputs differ), `fingerprint unreadable: <why>` (whether they differ could not be read: one
@@ -449,7 +450,10 @@ def fold(seen: list[Seen]) -> dict:
     """A unit's verdict from its observations (module docstring)."""
     judged = sorted((s for s in seen if s.outcome in JUDGED + (REUSED,)), key=lambda s: (s.when, s.run), reverse=True)
     if judged:
-        top = judged[0]
+        # A pass after a fail at one commit is a flake, and a flake is a fail: a retry never makes
+        # a red green (docs/design/red-lifecycle.md 8). The newest red names it.
+        reds = [s for s in judged if s.outcome in RED]
+        top = reds[0] if reds else judged[0]
         passes = {s.outcome not in RED for s in judged}
         return {"verdict": "fail" if top.outcome in RED else "pass", "conclusion": top.outcome, "run": top.run,
                 "attempt": top.attempt, "inherited": top.inherited, "flaky": len(passes) > 1, "why": "",
@@ -1342,15 +1346,19 @@ def selftest() -> int:
                             "head_sha": sha, "plan": "kept", "range": False}], got["runs"])
     expect("a step's digest comes from the run's plan", by.get(("test", "Layer C1"), {}).get("digest") == "d-C1", by)
 
-    # A newer candidate run that passes C1 at the same commit: the newest judging instance wins, flaky.
+    # A newer candidate run that passes C1 at the same commit: a pass after a fail at one commit is a
+    # flake, and a flake is a fail there (red-lifecycle.md 8), named by the run that failed.
     again = RunRead(run(101, "workflow_dispatch", f"CI @ {sha}", created="2026-12-10T02:00:00Z", head=other), "ci.yml",
                     "CI", [job("test", "success", [("Layer C1", "success"), ("Layer L", "success")],
                                at="2026-12-10T03:00:00Z")], None, doc)
     got2 = table(sha, sha, want, [push, again])
     by2 = {(u["job"], u["step"]): u for u in got2["units"]}
-    expect("the newest instance that judged is the verdict, and disagreement is flaky",
-           by2[("test", "Layer C1")]["verdict"] == "pass" and by2[("test", "Layer C1")]["flaky"]
-           and by2[("test", "Layer C1")]["run"] == 101, by2[("test", "Layer C1")])
+    # Red if the newer pass is the verdict: a retry would make the commit green.
+    expect("a pass after a fail at one commit is flaky and reads fail, named by the run that failed",
+           by2[("test", "Layer C1")]["verdict"] == "fail" and by2[("test", "Layer C1")]["flaky"]
+           and by2[("test", "Layer C1")]["run"] == 100 and got2["verdict"] == "red"
+           and {"lane": "C1", "job": "test", "step": "Layer C1", "conclusion": "failure", "run": 100} in got2["reds"],
+           (by2[("test", "Layer C1")], got2["reds"]))
     expect("agreeing passes are not flaky", not by2[("test", "Layer L")]["flaky"], by2[("test", "Layer L")])
 
     # A plan its planner did not make reuses nothing: a skipped step is unjudged, never a pass.
