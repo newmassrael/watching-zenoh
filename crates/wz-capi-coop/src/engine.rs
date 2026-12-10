@@ -5725,14 +5725,10 @@ impl<Abi: EngineCallbacks> RowCallbacks for CoopRows<Abi> {
     type GetPresence = wz_session_core::session_tables::Present;
     #[cfg(not(feature = "query"))]
     type GetPresence = wz_session_core::session_tables::Absent;
-    // What each face was told is kept beside the rows: a change a link had no room for under the
-    // take that made it stays owed, written once the link has room (`Replays::tell_owed`). The
-    // form that writes plans sends each change as it is made.
-    #[cfg(not(wz_plans))]
+    // What each face was told is kept beside the rows, in every form: a change a link had no room
+    // for stays owed, written once the link has room (`Replays::tell_owed`).
     type Told<K> =
         wz_session_core::session_tables::told::ToldRows<K, { crate::arena::FACE_SLOT_WORDS }>;
-    #[cfg(wz_plans)]
-    type Told<K> = wz_session_core::session_tables::told::Untold<K>;
     // A get's legs are a column of its row: a bit for each place of the face table.
     type GetLegs = registry::GetColumn;
     // Where several threads read the session's links, a Push of a link is handed with nothing of
@@ -6028,7 +6024,6 @@ pub(crate) type CoopTables<Abi> = SessionTables<CoopRows<Abi>, RowPolicy>;
 
 /// A set of the faces of the engine's face table, as the session's tables keep what each face was
 /// told: a bit for each place.
-#[cfg(not(wz_plans))]
 type ToldFaces = wz_session_core::session_tables::told::FaceBits<{ crate::arena::FACE_SLOT_WORDS }>;
 
 /// A subscriber's row of the session's tables, as they tell it to the engine's lists (`published`).
@@ -16152,9 +16147,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// send lock the caller holds, each change asked for room once (`Replays::tell_owed`): what the
     /// session's reader writes a face left owing, and what a send made after a take writes first,
     /// so no message overtakes what it may name. Whether the face is owed anything still.
-    #[cfg(wz_send_lock)]
+    #[cfg(any(wz_send_lock, wz_plans))]
     #[inline(never)]
-    fn tell_owed_on(&self, at: usize, actions: &LinkHandle<C, SinkOf<L>>) -> bool {
+    pub(super) fn tell_owed_on(&self, at: usize, actions: &LinkHandle<C, SinkOf<L>>) -> bool {
         let Some(mut live) = self.live() else {
             return false;
         };
@@ -18678,7 +18673,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// holds with the session's lock let go of, as every send this form makes after the take that
     /// decided it is (`Self::legs_after_take`, `Self::own_after_take`): `None` where the face's
     /// place holds no link by now, as a link that is down.
-    #[cfg(wz_send_lock)]
+    #[cfg(any(wz_send_lock, wz_plans))]
     #[inline(always)]
     fn lend_after_take<T>(
         &self,

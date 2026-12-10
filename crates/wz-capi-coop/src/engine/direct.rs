@@ -4700,7 +4700,6 @@ pub(super) struct DirectFace<L: CoopLinks + 'static, C: ClockSource + 'static, A
     /// tables keep what each face was told: written by the take that leaves it so
     /// (`Session::note_owing`), read with no lock by the read of the face, which writes them once
     /// its link has room, and by a send made after a take, which writes them first.
-    #[cfg(not(wz_plans))]
     told_owed: AtomicBool,
     /// The read half of the face's row: when the face is next due, written by the holder of its
     /// read slot, and where the table holds rows past the dial role's the marks a walk of the
@@ -4951,7 +4950,7 @@ unsafe impl Sync for ReadHalf {}
 // A router's messages to a face, and a put's legs written after the take that decided them where
 // the faces share the session's send lock (`Session::legs_after_take`), reach the face's link
 // with its place waited for.
-#[cfg(any(feature = "router", wz_send_lock))]
+#[cfg(any(feature = "router", wz_send_lock, wz_plans))]
 impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> DirectFace<L, C, Abi> {
     /// `f` on the actions of the face's link, the send place waited for, what the lend left owed
     /// on the link told to the place as it lets go; `None` while the place holds no link.
@@ -5238,7 +5237,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).owed_spent).write(AtomicBool::new(false));
             #[cfg(feature = "queryable")]
             addr_of_mut!((*at).owes).write(owed::OwesMark::new());
-            #[cfg(not(wz_plans))]
             addr_of_mut!((*at).told_owed).write(AtomicBool::new(false));
             #[cfg(wz_plans)]
             super::plan::FaceLegs::init_at(addr_of_mut!((*at).legs));
@@ -10881,7 +10879,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let owes = false;
         // A face owed changes of the declarations its link had no room for is written them before
         // its input is read, so nothing it answers overtakes what they declare.
-        #[cfg(not(wz_plans))]
         if self.told_owes(face.row) {
             self.write_told();
         }
@@ -11033,7 +11030,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             due_us
         };
         // A face still owed changes of the declarations is waited on for its room as well.
-        #[cfg(not(wz_plans))]
         let owes = owes || self.told_owes(face.row);
         // A step that ended the pump or moved the link's session tells the life an event: its
         // entry armed at once, so the turn looks at it.
@@ -11062,7 +11058,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Whether the face at place `at` is owed changes of the declarations its link had no room
     /// for (`DirectFace::told_owed`), read with no lock.
-    #[cfg(not(wz_plans))]
     pub(super) fn told_owes(&self, at: usize) -> bool {
         self.direct
             .get(at)
@@ -11072,7 +11067,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Note on each face whether it is owed changes of the declarations still, after a take that
     /// wrote what its link had room for (`Replays::owing_faces`): a face found owing anew has its
     /// read due, which writes what it owes once its link has room. The faces left owing.
-    #[cfg(not(wz_plans))]
     pub(super) fn note_owing(&self, core: &mut EngineState<L, C, Abi>) -> super::ToldFaces {
         let owing = core.owing_faces();
         let now_us = core.now_us();
@@ -11086,6 +11080,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
         }
         owing
+    }
+
+    /// Write each face owed changes of the declarations what it is owed, each under its own send
+    /// place and then the session's lock, as a plan's leg is written, each change asked for room
+    /// once (`Self::tell_owed_on`): what the read of a face left owing writes, and what a plan's
+    /// decision left owing writes before its legs.
+    #[cfg(wz_plans)]
+    #[inline(never)]
+    fn write_told(&self) {
+        for at in 0..self.direct.len() {
+            if self.told_owes(at) {
+                let _ = self.lend_after_take(at, |actions: &LinkHandle<C, SinkOf<L>>| {
+                    self.tell_owed_on(at, actions)
+                });
+            }
+        }
     }
 
     /// Write every face what it is owed of the declarations, under one take, each change asked for
@@ -12201,25 +12211,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         })
     }
 
-    /// The turn of the replay the look owed the face at `at` (`Self::turn_replay`), decided into a
-    /// plan and written to the face after the session's lock, as an operation's legs are. A build
-    /// that reaches no pace tells the whole sequence in one lap, which no plan's room holds
-    /// (`Self::lap_on_its_place`). `None` once the session is closed.
-    #[cfg(wz_plans)]
-    fn replay_face(&self, at: usize, now_us: u64) -> Option<TurnEnd> {
-        if !ReplayPacing::REACHABLE {
-            return self.lap_on_its_place(at, now_us);
-        }
-        self.planned(|core, legs| self.turn_replay(core, at, now_us, legs))
-    }
-
-    /// The lap of the replay of the face at `at` where the build reaches no pace: the whole of the
-    /// sequence in one turn, told under the face's own send place and then the session's lock, as
-    /// zenoh-pico's reopen holds its transmit lock across all of it. No other face's place is held,
-    /// so no other face waits on this one's link. `None` once the session is closed.
+    /// The turn of the replay the look owed the face at `at` (`Self::turn_replay`), written as
+    /// what the face is owed is (`Replays::tell_owed`): under the face's own send place and then
+    /// the session's lock, as zenoh-pico's reopen holds its transmit lock across all of it, each
+    /// change asked for room once, so the tables note what the link took as it takes it. No other
+    /// face's place is held, so no other face waits on this one's link. `None` once the session is
+    /// closed.
     #[cfg(wz_plans)]
     #[inline(never)]
-    fn lap_on_its_place(&self, at: usize, now_us: u64) -> Option<TurnEnd> {
+    fn replay_face(&self, at: usize, now_us: u64) -> Option<TurnEnd> {
         let face = self.direct.get(at)?;
         // SAFETY: no handle on a cell of the link leaves the parts or comes into them: the lap
         // reaches the send part only as `LinkTx`, a shared borrow of the hold that ends before it.
@@ -12239,7 +12239,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             wire,
         };
         let mut live = self.live()?;
-        Some(self.turn_replay(&mut live.0, at, now_us, &mut Legs::now(tx, None)))
+        let turn = self.turn_replay(&mut live.0, at, now_us, &mut Legs::now(tx, None));
+        // What the link had no room for, and what was made meanwhile, the face's read writes once
+        // its link has room.
+        let _ = self.note_owing(&mut live.0);
+        Some(turn)
     }
 
     /// Tell every face whose link is up everything the session holds again, as a link that has
@@ -12350,8 +12354,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         planning: Planning<'_, L, C, Abi>,
         own: Option<&dyn SendTo<C, SinkOf<L>>>,
     ) -> bool {
-        let Planning { slot, held, .. } = planning;
+        let Planning { slot, mut held, .. } = planning;
+        // What the decision left the faces owed of the declarations is written before its legs,
+        // so no message of the plan overtakes a declaration it may name.
+        let owing = self.note_owing(&mut held.0 .0);
         drop(held);
+        if !owing.is_empty() {
+            self.write_told();
+        }
         self.write_plan(&slot, own);
         slot.refused_whole()
     }
@@ -12591,7 +12601,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let named = wire.actions.set_chain_sender(sender);
             let (refused, stopped) = if refused_by_test {
                 (None, 0)
-            } else if self.passes_over(at, pass.again, || wire.actions.keeps_chain_for(sender)) {
+            } else if self.passes_over(at, pass.again, || wire.actions.keeps_chain_for(sender))
+                // A face still owed changes of the declarations is written them first, as one with
+                // no room while it owes any: the leg may name what they declare.
+                || (self.told_owes(at) && self.tell_owed_on(at, &wire.actions))
+            {
                 (None, leg.entries)
             } else {
                 write_entries(slot.plan(), leg.entries, &wire.actions, noted)
