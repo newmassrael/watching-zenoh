@@ -68,17 +68,19 @@ multi-thread = []
 time-base = []
 # The doors, each the wz-capi-pico feature of that name, with what the doors' own rules need of
 # the libraries they link (`wz-app-frame`, the models of `wz-session-core`).
-e2e-sender = ["unstable-api", "dep:wz-app-frame"]
-e2e-receiver = ["unstable-api", "dep:wz-app-frame"]
+e2e-sender = ["unstable-api", "dep:wz-app-frame", "dep:wz-session-core"]
+e2e-receiver = ["unstable-api", "dep:wz-app-frame", "dep:wz-session-core"]
 e2e-sender-demux = ["e2e-receiver", "wz-session-core/e2e-sender-demux"]
-e2e-supervision = ["unstable-api", "wz-session-core/e2e-supervision"]
+# Its door names no item of the session core: the core's feature follows it into a build that links
+# the core for another door.
+e2e-supervision = ["unstable-api", "wz-session-core?/e2e-supervision"]
 instance-key = [
     "unstable-api",
     "dep:wz-app-frame",
     "wz-app-frame/instance-key",
     "wz-session-core/instance-key",
 ]
-message-catalog = ["unstable-api", "dep:wz-app-frame"]
+message-catalog = ["unstable-api", "dep:wz-app-frame", "dep:wz-session-core"]
 message-payload = ["message-catalog", "dep:wz-app-frame", "wz-app-frame/message-payload"]
 # The doors of `message-payload` and `instance-key` that read a schema from `.proto` text, over the
 # text reader of `wz-app-frame`; it turns neither of them on.
@@ -98,8 +100,9 @@ replay-cache = [
 # this library for itself as the core links them: they hold no state of a session.
 wz-app-frame = { path = "../wz-app-frame", optional = true }
 # The session core's stateless modules the doors name (policies, quotas, the replay and supervision
-# models, the build limits of the additional features): linked by this library for itself.
-wz-session-core = { path = "../wz-session-core", default-features = false, features = ["alloc"] }
+# models, the build limits of the additional features): linked by this library for itself. Optional,
+# pulled by the doors whose files name it, as `wz-app-frame` is: a build of no door names neither.
+wz-session-core = { path = "../wz-session-core", default-features = false, features = ["alloc"], optional = true }
 # The host's lock, condition variable, threads and monotonic clock, which the doors take in place of
 # `std`'s in a build without it (`scripts/lib/layer_direction_gate.py`'s `LIBRARY_CRATES`): named
 # here so that the doors' files name the same crate in both libraries that compile them.
