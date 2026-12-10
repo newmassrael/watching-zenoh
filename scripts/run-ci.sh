@@ -22003,43 +22003,18 @@ PY
         "${WZ_TEST_ARGS[@]}" -- --ignored
     # Open-debt items 911 and 913 — zenoh-pico's raw Ethernet transport: upstream's own scenario
     # (`tests/raweth.py`) across the real library and wz's drop-in both ways, and `z_info.c`
-    # reporting the real publisher as a member line for line. Each program runs under `sudo -n`,
-    # as upstream's scenario runs it, because an `AF_PACKET` socket needs CAP_NET_RAW; a host
-    # without non-interactive sudo SKIPs, FATAL under WZ_M_REQUIRE. The drop-in is built from
-    # the raweth arm's config.h, the reference arm being built (with its two library patches) by
-    # `scripts/build-zenoh-pico-cli.sh`.
-    #
-    # No sudo is not the end of it: the namespace sandbox of `netns-topology.sh` holds
-    # CAP_NET_RAW itself, and `lo` is its own, so the programs run as they are inside it
-    # (`netns_sandbox_probe`: 0 = it can be built, 2 = this host cannot, 4 = it broke).
-    local -a reth_wrap=()
-    local reth_can=0 reth_sandbox_rc=0
-    if sudo -n true 2>/dev/null; then
-        reth_can=1
-    else
-        # shellcheck source=scripts/lib/netns-topology.sh
-        (source scripts/lib/netns-topology.sh && netns_sandbox_probe) || reth_sandbox_rc=$?
-        if (( reth_sandbox_rc == 0 )); then
-            reth_wrap=(bash "$PWD/scripts/lib/netns-sandbox.sh")
-            reth_can=1
-        fi
-    fi
-    if (( reth_can )); then
-        # The arm's library is the test fixture `wz-capi-pico-arm-reth` (`pico_build_arm`).
-        _runci_leg pico.reth -- _runci_fixture wz-capi-pico-arm-reth
-        wz_test_args wz-integration-tests pico_raweth_on_wz_capi
-        _runci_leg pico-raweth-scenario-on-wz --after pico.reth -- _runci_guarded_test "M pico raweth scenario on wz" \
-            "${reth_wrap[@]}" cargo test -p wz-integration-tests \
-            "${WZ_TEST_ARGS[@]}" -- --ignored --test-threads=1
-    elif (( reth_sandbox_rc != 2 )); then
-        _runci_leg pico-raweth.sandbox -- _m_absent \
-            "  Layer M FAIL: the namespace sandbox broke (rc=$reth_sandbox_rc) for the raweth legs"
-    elif (( m_required )); then
-        _runci_leg pico-raweth.sudo -- _m_absent \
-            "  Layer M FAIL: no non-interactive sudo for the raweth legs, but WZ_M_REQUIRE=1"
-    else
-        _runci_skip environment "Layer M SKIP pico raweth scenario on wz (neither non-interactive sudo nor a bwrap sandbox for CAP_NET_RAW)"
-    fi
+    # reporting the real publisher as a member line for line. Each leg enters a network fixture
+    # first (`enter_network`), whose stack holds what an `AF_PACKET` socket needs (CAP_NET_RAW in
+    # the sandbox, `sudo -n` where the stack is a named namespace), so the lane probes for nothing:
+    # a host that can make no stack fails the test, by its reason. The drop-in is built from the
+    # raweth arm's config.h, the reference arm being built (with its two library patches) by
+    # `scripts/build-zenoh-pico-cli.sh`. The arm's library is the test fixture
+    # `wz-capi-pico-arm-reth` (`pico_build_arm`).
+    _runci_leg pico.reth -- _runci_fixture wz-capi-pico-arm-reth
+    wz_test_args wz-integration-tests pico_raweth_on_wz_capi
+    _runci_leg pico-raweth-scenario-on-wz --after pico.reth -- _runci_guarded_test "M pico raweth scenario on wz" \
+        cargo test -p wz-integration-tests \
+        "${WZ_TEST_ARGS[@]}" -- --ignored --test-threads=1
     # Open-debt item 913 — the zenoh-c ABI's group: a stock zenohd joins
     # `udp/224.0.0.226:7451#iface=lo`, and upstream's `z_info.c` (events) and its printers (listing)
     # report it, once on libzenohc and once on wz's drop-in, which must agree block for block;

@@ -191,7 +191,7 @@ tests).
 |---|---|---|---|
 | `multicast-loopback` | `netns_net_multicast_loopback` | the default-route device `wzhost0` (a dummy, multicast on) carries `224.0.0.0/4` and `ff00::/8`, so every group is on one device, the one an unpinned sender and an unpinned or listed join both use; `lo` multicast on for a program pinned to it | NET_ADMIN |
 | `multicast-loopback`, with the test's own pairs | the same, then the test's own `NetnsPair` | the above, plus the namespaces and veth pairs the test builds inside it, with the stack's privilege: the sandbox's capabilities (`WZ_NETNS_SANDBOX=1`), or `sudo -n` where the stack is a named namespace. Not a network of its own: what it adds is built by the test, so no second declaration names it | NET_ADMIN, SYS_ADMIN |
-| `raw-ethernet` | the same | the above, with raw sockets allowed | NET_ADMIN, NET_RAW |
+| `multicast-loopback`, with raw sockets | the same | the above, the stack's own `lo` carrying the raw frames; a raw socket is allowed by the stack's privilege, as the pairs are: `CAP_NET_RAW` in the sandbox, `sudo -n` per program where the stack is a named namespace. Not a network of its own, for the same reason | NET_ADMIN, NET_RAW |
 
 Measured on the first tests in it (N2, by name, on the host where Layer M failed): the
 groups were first routed to `lo`. A wz scouting responder then saw no Scout, because a scouting
@@ -220,7 +220,7 @@ scouting socket to the wildcard, or leaving the option on, turns its arm red.
 | multicast-locator-flag-installs-its-memberships | wz_multicast_locator_flag_installs_its_memberships | multicast-loopback (IPv6 groups) |
 | pico-to-wz-join-across-a-namespace, scout-fan-out-reaches-a-second-interface, datagram-link-lost-at-a-failed-write, multicast-ttl-on-the-wire-vs-zenohd, group-session-re-joins-a-re-attached-device | the five `*_netns*` files (eight tests, the ttl file's calibration half among them) | multicast-loopback, with the test's own pairs |
 | Layer Z: pico-zscout-legs-hold-in-a-namespace-with-no-default-route-against-a-zenohd; Layer C1cc: the-scouting-legs-hold-in-a-namespace-with-no-default-route | the two no-default-route witnesses, which re-run legs of their files in a namespace they build | multicast-loopback, with the test's own pairs |
-| pico-raweth-scenario-on-wz, pico-open-failure-codes-on-wz | pico_raweth_on_wz_capi, pico_open_failure_on_wz_capi | raw-ethernet (today `reth_wrap` in the lane) |
+| pico-raweth-scenario-on-wz | pico_raweth_on_wz_capi (three tests) | multicast-loopback, with raw sockets. pico_open_failure_on_wz_capi stays out: its `reth/` case is a failed open on both libraries (the test refuses a case the real library opens), so it is no raw-socket leg |
 | a-c-abi-session-scouts-and-is-found, a-scout-carries-the-configured-multicast-ttl, autoconnect-decides-… | scouting_open, scouting_ttl, scouting_autoconnect (wz-capi-c) | multicast-loopback |
 | cooperative-groups-on-the-host-s-sockets(-one-thread) | `host_group::` unit tests of the library and of its test module (wz-capi-coop) | multicast-loopback |
 | group-links-on-one-port-read-their-own-groups, a-member-s-datagram-reaches-another-from-its-own-port | `multicast::tests::` and `group::tests::` unit tests (wz-runtime-posix) | multicast-loopback |
@@ -258,7 +258,9 @@ not kept by hand.
    (`wz_test_args`, a `--lib` filter, the test's name) and from the doors themselves
    (`fixtures.network_doors`, which also refuses a door that names no test by
    `libtest_name!`).
-5. **N5.** `raw-ethernet`. Layer M's `reth_wrap` and its decline go away.
+5. **N5** (done). The raweth legs enter `multicast-loopback` and open their raw sockets in its
+   stack, with its privilege. Layer M's `sudo`/sandbox probe for them, its `reth_wrap` and its
+   two declines are gone, and so is the test's own skip without sudo.
 6. **N6.** `fixtures.py --check` refuses a test under `crates/*/tests` that names a multicast
    group and enters no network.
 
