@@ -493,6 +493,29 @@ against C9a's base). Its acceptance rows: the codec cell lower on both cases; th
 Put's chains are judged by the scan in place of the inlined screen; every `ext_admit` test kept
 green with the same verdicts (the tests read `ExtAdmission`, which the hook still answers).
 
+What C9a must carry besides the documents, read from the runtime at the pin:
+
+- **The participant's hook chooses the set in C9a, not in C9b.** A chain that states its admission
+  is judged by the scan before any hook is shown an entry, by `AdmissionSet::DOCUMENT` unless the
+  hook answers `admission`. A session under `ScoutingExtRule::ReadPast` would then refuse a Hello
+  the hand rule reads past, so `ChainAdmission::admission` (the set of its `ChainRules`, and the
+  scouting set at a scouting site) and `ChainAdmission::refused` (the `RefusedEntry` turned into
+  the `ExtAdmission` the readers report: `UnknownMandatory`, `ReservedEncoding`, `MalformedExt`)
+  come with the documents. C9b then deletes the hand judgement behind them.
+- **An observer reads as one.** `()` is a participant's hook (`ChainHook::ADMITS` is true), so
+  once the documents state their admission every read with no hook refuses what a participant
+  refuses. The decode reads whatever the peer sent and the refusal is the participant's (this
+  module's founding rule, `ext_admit`'s module doc): every read of a view for an observer (the
+  dissector, the capture plane, the analyzer's doors, the corpus and parity tests that read a
+  frame to compare it) takes an observer hook (`ADMITS = false`), and the generated eager read of
+  an owned value already reads as an observer. C9a lists those reads from the regenerated tree and
+  gives each its hook in the same commit.
+- **The shared-memory marker is known under a feature.** `<sce:known id="0x02" mandatory="true"
+  feature="shm">` on the Put's and the Err's chains; `wz-codecs` declares `shm` (default on, as
+  ADR 0201 asks of a crate that compiles such a codec) and `wz-session-core`'s `transport-shm`
+  forwards to it, so a build without shared memory refuses the marked message as upstream's
+  default build does (`reads_mandatory`).
+
 Tests written first, red before each step:
 
 - C9a: `ext_admit::tests::every_documented_admission_judges_as_the_hand_rule` (new): for every
