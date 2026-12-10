@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+- An aggregate whose interest answer waits for room is told once: the resumed answer reads the kept row's ledger first, skips a row already announced, and tells an aggregate only if a subscriber still meets it, so a subscriber that left while the answer waited leaves no declaration that can never be retracted.
+'''
+changes = '''
+- 60b813f3f0 test: an aggregate told while its answer waits for room is told once (red first)
+- 69465fae9b test: an aggregate whose subscribers went while its answer waits is not told
+- 9fe176889c fix(capi-coop): a resumed answer reads the kept row's ledger
+'''
+verification = '''
+- By bx: aggregate_ and interest_read_on_a_full_link in sl 4, stl 5, pl 5, ol 5 passed; clippy -D warnings capi-coop in seven forms and session-core in two; 13 static gates. feature_public_surface_census red is main's own (pico model), repaid by item 1468.
+'''
+carry = '''
+- A non-aggregate current answer resumed after a stall may tell a subscriber declared in between twice (future declaration and answer); paid next on the same seam (lane neg3).
+'''
