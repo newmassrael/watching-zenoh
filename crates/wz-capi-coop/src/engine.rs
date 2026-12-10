@@ -4768,18 +4768,19 @@ mod room_wait_tests {
 /// it, which each link's leg is named from (`Session::leg_of`), and what every leg sends.
 struct Publication<'a> {
     keyexpr: &'a str,
-    wire: &'a WireKey,
+    wire: PutWire<'a>,
     body: PutBody<'a>,
 }
 
 /// What every leg of one put sends and how it rides, read from the put's options or from its plain
 /// way (`Session::put_leg`): one record, which each link's leg borrows (`LinkLeg::put`) beside the
 /// key it names, so no leg copies it.
-#[derive(Clone, Copy)]
 struct PutBody<'a> {
     payload: &'a [u8],
     kind: SampleKind,
-    meta: &'a PushMetadata<'a>,
+    /// The record's own metadata: a plain put's QoS alone, or whatever its options carry, so the
+    /// record borrows nothing of the frame that decided it.
+    meta: PushMetadata<'a>,
     send: wz_session_core::session_actions::SendAs,
     /// The Put's head the plain way of the publisher's write filter wrote at its declare, read with
     /// the filter's answer (`Session::decide_put`): a plain put is written from it on each link
@@ -4942,6 +4943,80 @@ impl<'a> PutOn<'a> {
             PutBy::Plain { .. } => reach,
         }
     }
+
+    /// The record of this put, which its take decided to send on `key` from `facts`: `head` the
+    /// Put's head its plain way wrote, `planned` the plan it is written from while that stands, and
+    /// `plans` whether it plans its way once sent (`Session::decide_put`).
+    #[inline(always)]
+    fn decided(
+        &self,
+        key: PutKey<'a>,
+        facts: PutFacts<'a>,
+        head: Option<lent_push::PutHead>,
+        planned: Option<wz_session_core::session_tables::PlannedPut<'a>>,
+        plans: bool,
+    ) -> Decided<'a> {
+        let (kind, meta, send) = match facts {
+            // A plain put carries its QoS and nothing else of a publication's, and rides as its
+            // facts say, whether its plan writes it or its key is named.
+            PutFacts::Plain(params) => (
+                SampleKind::Put,
+                PushMetadata {
+                    qos: params.qos,
+                    ..PushMetadata::default()
+                },
+                wz_session_core::session_actions::SendAs {
+                    reliable: params.reliable,
+                    express: params.express,
+                    priority: params.priority,
+                },
+            ),
+            PutFacts::Options(opts) => {
+                let meta = opts.push_metadata();
+                let send = wz_session_core::session_actions::SendAs {
+                    reliable: opts.reliable_bool(),
+                    express: meta.is_express(),
+                    priority: opts.priority_band(),
+                };
+                (opts.kind, meta, send)
+            }
+        };
+        // A planned put names no set and no node: it reaches every face, as its plan was made for,
+        // a filter addressed to a node or limited to a set keeping no plan.
+        let reach = match planned {
+            Some(_) => self.reach(self.links(), None, None),
+            None => self.reach(
+                link_sets::of_put(self.links(), key.links),
+                key.matching,
+                key.node,
+            ),
+        };
+        Decided {
+            put: Publication {
+                keyexpr: key.keyexpr,
+                wire: key.wire,
+                body: PutBody {
+                    payload: self.payload,
+                    kind,
+                    meta,
+                    send,
+                    head,
+                    shm: self.shm,
+                    #[cfg(not(wz_face_places))]
+                    reach,
+                },
+            },
+            planned,
+            plans,
+            #[cfg(wz_face_places)]
+            reach,
+            #[cfg(all(wz_face_places, feature = "group"))]
+            plain: match facts {
+                PutFacts::Plain(params) => Some(params),
+                PutFacts::Options(_) => None,
+            },
+        }
+    }
 }
 
 /// What the first leg of a put that held the session answered of it ([`Asked`]).
@@ -5018,80 +5093,137 @@ impl<'p> Asked<'p> {
 
 /// How the leg of a put that holds the session sends it (`Session::decide_put`).
 // A value of one put's decision, made and read on the sender's stack: the sent variant carries
-// the put's facts and its key, the other an answer, and clippy weighs that as a large difference.
+// the put's record, the other an answer, and clippy weighs that as a large difference.
 // Boxing the sent variant would take the heap once per put, which the engine's sends never do.
 #[allow(clippy::large_enum_variant)]
 enum PutGoes<'r> {
-    /// Sent, as [`SentPut`] says: the leg makes its metadata and its send of them once, whichever
-    /// way the put rides and whatever names its key.
-    Sent(SentPut<'r>),
+    /// Sent, as [`Decided`] says: its record made once, whichever way the put rides and whatever
+    /// names its key.
+    Sent(Decided<'r>),
     /// Not sent, and answered so; a plain put whose destination admits no peer is answered as
     /// sent, to none.
     Unsent(Answer<'r>),
 }
 
-/// A put the leg that holds the session sends (`PutGoes::Sent`).
-struct SentPut<'r> {
-    /// The facts of a plain Put, its plan's or its filter's way's or its caller's; `None` for a
-    /// publish sent from its options.
-    plain: Option<PlainPutParams>,
-    /// The Put's head its plan or its filter's plain way wrote, if any, which a link writes it
-    /// from where it names the key by the head's declaration and the put is a plain Put
-    /// (`PushParts::takes_head`).
-    head: Option<lent_push::PutHead>,
+/// A put the leg that holds the session sends (`PutGoes::Sent`): its one record, which every leg
+/// borrows, and the two facts of the decision no leg reads.
+struct Decided<'r> {
+    put: Publication<'r>,
+    /// The plan the put is written from while it stands: its key as the plan names it, no link
+    /// asked again, and the head and facts the puts after it are prepared from. `None` for a put
+    /// whose key is named in the session's tables.
+    planned: Option<wz_session_core::session_tables::PlannedPut<'r>>,
     /// Whether a bare put of its filter's way found no plan, and plans the way once it is sent
     /// (`Session::keep_plan`).
     plans: bool,
-    /// The key it rides on.
-    key: LegKey<'r>,
+    /// The faces and groups the put goes to, which the take that decides it marks where each
+    /// face's leg is sent apart (`Session::put_on_faces`), and no record carries.
+    #[cfg(wz_face_places)]
+    reach: Reach<'r>,
+    /// The facts of a plain Put the record was made from, which a session whose faces all rest
+    /// keeps for the bare puts after it (`Session::put_on_faces`); `None` for a put by options.
+    #[cfg(all(wz_face_places, feature = "group"))]
+    plain: Option<PlainPutParams>,
 }
 
-/// The key a put the leg sends rides on (`SentPut`): its plan's, nothing asked again, or named
-/// in the session's tables from its text and wire form.
-enum LegKey<'r> {
-    /// The key the plan's row keeps, as the plan names it, and the key as the take resolved it,
-    /// which a put that waits for a face's room sends again by after the wait.
-    Planned(NamedKey<'r>, PutKey<'r>),
-    /// The key's text and wire form, which the leg names in the session's tables.
-    Named(PutKey<'r>),
+/// What a decided put's record is made from (`PutOn::decided`): the facts of a plain Put, its
+/// plan's, its filter's way's or its caller's, or the options of a put that brings them.
+#[derive(Clone, Copy)]
+enum PutFacts<'p> {
+    Plain(PlainPutParams),
+    Options(&'p PublishOptions<'p>),
 }
 
-impl<'r> LegKey<'r> {
-    /// The key's text: what the put is answered with as it goes (`Answer::Through`).
-    fn keyexpr(&self) -> &'r str {
-        match self {
-            Self::Planned(_, key) | Self::Named(key) => key.keyexpr,
+#[cfg(test)]
+mod put_record_tests {
+    use super::*;
+
+    fn put_on<'a>(wire: &'a WireKey, by: PutBy<'a>) -> PutOn<'a> {
+        PutOn {
+            named: PutNamed::Given {
+                keyexpr: "a/b",
+                wire,
+            },
+            payload: b"v",
+            by,
+            shm: InShm::default(),
+            #[cfg(all(feature = "transport-shm", feature = "local-subscriber"))]
+            own: None,
         }
     }
 
-    /// What the put's write filter counts on the key (`PutKey::matching`): none for a planned
-    /// put, whose plan names its key with no filter's count.
-    #[cfg(wz_face_places)]
-    fn matching(&self) -> Option<FilterMatch<'r>> {
-        match self {
-            Self::Planned(..) => None,
-            Self::Named(key) => key.matching,
+    fn key() -> PutKey<'static> {
+        PutKey {
+            keyexpr: "a/b",
+            wire: PutWire::Row(WireKey::literal()),
+            matching: None,
+            links: RowLinks::ANY,
+            node: None,
         }
     }
 
-    /// The links the put's publisher is limited to (`PutKey::links`): every link for a planned
-    /// put, which no write filter names.
-    #[cfg(wz_face_places)]
-    fn links(&self) -> RowLinks {
-        match self {
-            Self::Planned(..) => RowLinks::ANY,
-            Self::Named(key) => key.links,
-        }
+    /// A put by options is recorded with its own kind, every metadata field its options carry and
+    /// the ride they state.
+    #[test]
+    fn a_put_by_options_records_its_options_metadata() {
+        let mut opts = PublishOptions::del();
+        opts.attachment = Some(b"at");
+        let wire = WireKey::literal();
+        let put = put_on(&wire, PutBy::Options(&opts));
+        let decided = put.decided(key(), PutFacts::Options(&opts), None, None, false);
+        let body = &decided.put.body;
+        let meta = opts.push_metadata();
+        assert_eq!(body.kind, SampleKind::Del);
+        assert_eq!(body.meta.attachment, meta.attachment);
+        assert_eq!(body.meta.qos, meta.qos);
+        assert_eq!(
+            body.send,
+            wz_session_core::session_actions::SendAs {
+                reliable: opts.reliable_bool(),
+                express: meta.is_express(),
+                priority: opts.priority_band(),
+            }
+        );
+        assert_eq!(decided.put.keyexpr, "a/b");
+        assert!(body.head.is_none());
+        assert!(decided.planned.is_none());
+        assert!(!decided.plans);
     }
 
-    /// The one node the put's write filter addresses (`PutKey::node`): none for a planned put,
-    /// as a filter addressed to a node keeps no plan (`Session::decide_put`).
-    #[cfg(wz_face_places)]
-    fn node(&self) -> Option<SessionZid> {
-        match self {
-            Self::Planned(..) => None,
-            Self::Named(key) => key.node,
-        }
+    /// A plain put is recorded as a Put carrying its facts' QoS and nothing else, riding as its
+    /// facts say.
+    #[test]
+    fn a_plain_put_records_its_qos_alone() {
+        let params = PlainPutParams {
+            destination: Locality::Any,
+            qos: Some(QosLevel::from_raw(0x02)),
+            reliable: false,
+            express: true,
+            priority: wz_session_core::qos::Priority::DataLow,
+        };
+        let wire = WireKey::literal();
+        let put = put_on(
+            &wire,
+            PutBy::Plain {
+                given: Some(params),
+                rides: wz_capi_port::BareWrite::of_plain(&params),
+            },
+        );
+        let decided = put.decided(key(), PutFacts::Plain(params), None, None, true);
+        let body = &decided.put.body;
+        assert_eq!(body.kind, SampleKind::Put);
+        assert_eq!(body.meta.qos, params.qos);
+        assert!(body.meta.attachment.is_none());
+        assert!(body.meta.encoding.is_none());
+        assert_eq!(
+            body.send,
+            wz_session_core::session_actions::SendAs {
+                reliable: false,
+                express: true,
+                priority: wz_session_core::qos::Priority::DataLow,
+            }
+        );
+        assert!(decided.plans);
     }
 }
 
@@ -5274,7 +5406,7 @@ impl LinkLeg<'_> {
         let parts = wz_session_core::session_actions::PushParts {
             kind: self.put.kind,
             value: self.put.payload,
-            meta: self.put.meta,
+            meta: &self.put.meta,
             head: self.put.head,
         };
         (key, parts)
@@ -5361,7 +5493,7 @@ impl LinkLeg<'_> {
         let PutBody {
             payload,
             kind,
-            meta,
+            ref meta,
             ..
         } = *self.put;
         let suffix = key.wire().suffix();
@@ -5513,12 +5645,12 @@ impl LinkLeg<'_> {
         let reservation = buffer.reserve_for_receiver();
         let descriptor = reservation.descriptor();
         let push = match key.wire().id() {
-            0 => push_build::build_push_shm_literal(key.text(), &descriptor, self.put.meta),
+            0 => push_build::build_push_shm_literal(key.text(), &descriptor, &self.put.meta),
             mapping_id => push_build::build_push_shm_aliased(
                 mapping_id,
                 key.wire().suffix(),
                 &descriptor,
-                self.put.meta,
+                &self.put.meta,
             ),
         };
         let Ok(push) = push else {
@@ -17560,7 +17692,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         match Self::decide_put(&core.0, put) {
             PutGoes::Unsent(answer) => answer,
-            PutGoes::Sent(sent) => Answer::Through(sent.key.keyexpr()),
+            PutGoes::Sent(sent) => Answer::Through(sent.put.keyexpr),
         }
     }
 
@@ -17599,12 +17731,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let groups_left = true;
                 if groups_left {
                     if let Some(planned) = row.planned_put(key.keyexpr) {
-                        return PutGoes::Sent(SentPut {
-                            plain: Some(planned.params()),
-                            head: Some(planned.head()),
-                            plans: false,
-                            key: LegKey::Planned(planned.key(), key),
-                        });
+                        return PutGoes::Sent(put.decided(
+                            key,
+                            PutFacts::Plain(planned.params()),
+                            Some(planned.head()),
+                            Some(planned),
+                            false,
+                        ));
                     }
                 }
                 groups_left
@@ -17616,13 +17749,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let way = row.and_then(|row| row.plain());
         let head = way.and_then(|way| way.head);
         let params = match put.by {
-            PutBy::Options(_) => {
-                return PutGoes::Sent(SentPut {
-                    plain: None,
-                    head,
-                    plans: false,
-                    key: LegKey::Named(key),
-                })
+            PutBy::Options(opts) => {
+                return PutGoes::Sent(put.decided(key, PutFacts::Options(opts), head, None, false))
             }
             PutBy::Plain {
                 given: Some(params),
@@ -17648,12 +17776,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if !params.destination.allows_remote() {
             return PutGoes::Unsent(Answer::Through(key.keyexpr));
         }
-        PutGoes::Sent(SentPut {
-            plain: Some(params),
-            head,
-            plans,
-            key: LegKey::Named(key),
-        })
+        PutGoes::Sent(put.decided(key, PutFacts::Plain(params), head, None, plans))
     }
 
     /// The key `put` is named by and its wire form, read under the take `core` is, `row` its
@@ -17915,11 +18038,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .map_or(Ok(0), |(out, _)| *out);
         #[cfg(not(wz_send_lock))]
         let so_far = Ok(0);
-        // A plain put's facts are read under the take; how it rides, its caller's.
-        let options = match put.by {
-            PutBy::Options(opts) => Some((opts, opts.push_metadata())),
-            PutBy::Plain { .. } => None,
-        };
         let droppable = put.by.droppable() && self.drops_for_room();
         let leg = tx.leg_place();
         // Dropped behind a holder of the session on its first pass alone: a pass after it is of a
@@ -17944,160 +18062,79 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The first leg alone plans the put's way: a leg after it that found no plan was sent as
         // the first was named, and asks the links nothing again.
         let first = asked.first();
-        let sent = match Self::decide_put(&core.0, put) {
+        let decided = match Self::decide_put(&core.0, put) {
             PutGoes::Unsent(answer) => {
                 asked.answer_first(answer);
                 return so_far;
             }
-            PutGoes::Sent(sent) => sent,
+            PutGoes::Sent(decided) => decided,
         };
-        #[cfg(wz_send_lock)]
-        let plain = sent.plain;
         // Named in the session's tables by a face's leg alone (`publish_through`), a plain put that
         // reaches a face up is counted for the tests, as the face places' leg counts one.
         #[cfg(test)]
-        let plain_named = sent.plain.is_some()
-            && matches!(sent.key, LegKey::Named(_))
+        let plain_named = matches!(put.by, PutBy::Plain { .. })
+            && decided.planned.is_none()
             && core.0.up_wires_at().next().is_some();
-        let plain_meta;
-        let (kind, meta, send) = match sent.plain {
-            // A plain put carries its QoS and nothing else of a publication's, and rides as its
-            // facts say, whether its plan writes it or its key is named.
-            Some(params) => {
-                plain_meta = PushMetadata {
-                    qos: params.qos,
-                    ..PushMetadata::default()
-                };
-                let send = wz_session_core::session_actions::SendAs {
-                    reliable: params.reliable,
-                    express: params.express,
-                    priority: params.priority,
-                };
-                (SampleKind::Put, &plain_meta, send)
-            }
-            // A put by options read them before the take.
-            None => {
-                let Some((opts, meta)) = &options else {
-                    return Ok(0);
-                };
-                let send = wz_session_core::session_actions::SendAs {
-                    reliable: opts.reliable_bool(),
-                    express: meta.is_express(),
-                    priority: opts.priority_band(),
-                };
-                (opts.kind, meta, send)
-            }
-        };
-        let SentPut {
-            head, plans, key, ..
-        } = sent;
+        let Decided {
+            put: publication,
+            planned,
+            plans,
+        } = decided;
+        let keyexpr = publication.keyexpr;
         // A put that states the all-or-none form or an admission retry is sent by passes of its
         // own (`Self::atomic_on_links`, `Self::retry_on_links`), each naming its key in the
-        // session's tables, a planned put's among them.
+        // session's tables.
         #[cfg(any(wz_atomic_tx, all(feature = "admission-retry", feature = "listen")))]
-        if let Some((opts, _)) = &options {
-            let passes = opts.admission_retry.is_some();
+        if let PutBy::Options(opts) = put.by {
             #[cfg(wz_atomic_tx)]
-            let passes = passes || opts.atomic_tx;
-            if passes {
-                let (LegKey::Planned(_, resolved) | LegKey::Named(resolved)) = &key;
-                let publication = Publication {
-                    keyexpr: resolved.keyexpr,
-                    wire: resolved.wire.get(),
-                    body: PutBody {
-                        payload: put.payload,
-                        kind,
-                        meta,
-                        send,
-                        head,
-                        shm: put.shm,
-                        reach: put.reach(
-                            link_sets::of_put(put.links(), resolved.links),
-                            resolved.matching,
-                            resolved.node,
-                        ),
-                    },
-                };
-                let keyexpr = key.keyexpr();
-                #[cfg(wz_atomic_tx)]
-                if opts.atomic_tx {
-                    let (answer, sent) =
-                        match self.atomic_on_links(core, &publication, opts.admission_retry, tx) {
-                            Ok(Some(sent)) => (Answer::Through(keyexpr), Ok(sent)),
-                            // Sent to no face, and so handed to no subscriber of the session.
-                            Ok(None) => (Answer::Dropped, Ok(0)),
-                            Err(error) => (Answer::Through(keyexpr), Err(error)),
-                        };
-                    asked.answer_first(answer);
-                    return sent;
-                }
-                #[cfg(all(feature = "admission-retry", feature = "listen"))]
-                if let Some(retry) = opts.admission_retry {
-                    asked.answer_first(Answer::Through(keyexpr));
-                    return self.retry_on_links(core, &publication, retry, tx);
-                }
+            if opts.atomic_tx {
+                let (answer, sent) =
+                    match self.atomic_on_links(core, &publication, opts.admission_retry, tx) {
+                        Ok(Some(sent)) => (Answer::Through(keyexpr), Ok(sent)),
+                        // Sent to no face, and so handed to no subscriber of the session.
+                        Ok(None) => (Answer::Dropped, Ok(0)),
+                        Err(error) => (Answer::Through(keyexpr), Err(error)),
+                    };
+                asked.answer_first(answer);
+                return sent;
+            }
+            #[cfg(all(feature = "admission-retry", feature = "listen"))]
+            if let Some(retry) = opts.admission_retry {
+                asked.answer_first(Answer::Through(keyexpr));
+                return self.retry_on_links(core, &publication, retry, tx);
             }
         }
         // A put its plan wrote is prepared for the puts after it, which read it under the send lock
         // alone and go to the faces this take reads up (`Self::put_prepared`): a planned put
         // reaches every face, as its plan was made for.
         #[cfg(wz_send_lock)]
-        if let (true, LegKey::Planned(..), Some(filter), Some(head), Some(params)) =
-            (first_pass, &key, put.filter().and_then(row_of), head, plain)
+        if let (true, Some(planned), Some(filter)) =
+            (first_pass, planned, put.filter().and_then(row_of))
         {
             let mut reached = DroppedOn::none(0);
             for (at, _) in core.0.up_wires_on(Reach::new(put.links(), None)) {
                 reached.insert(at);
             }
             self.prepared
-                .keep(filter, key.keyexpr(), head, params, &reached);
+                .keep(filter, keyexpr, planned.head(), planned.params(), &reached);
         }
-        asked.answer_first(Answer::Through(key.keyexpr()));
-        // One leg whichever way the put was named, and one send of it: the plan's own leg while the
-        // plan stands, else the key named now, whose first bare put with no plan plans its way
-        // as it is sent. The plan is what this path reads, never a second path beside it.
-        let (planned, key) = match key {
-            LegKey::Planned(named, key) => (Some(named), key),
-            LegKey::Named(key) => (None, key),
-        };
+        asked.answer_first(Answer::Through(keyexpr));
         #[cfg(test)]
         if planned.is_some() {
             self.takes.plans.fetch_add(1, Ordering::Relaxed);
         } else if plain_named {
             self.takes.namings.fetch_add(1, Ordering::Relaxed);
         }
-        let publication = Publication {
-            keyexpr: key.keyexpr,
-            wire: key.wire.get(),
-            body: PutBody {
-                payload: put.payload,
-                kind,
-                meta,
-                send,
-                head,
-                shm: put.shm,
-                reach: put.reach(
-                    link_sets::of_put(put.links(), key.links),
-                    key.matching,
-                    key.node,
-                ),
-            },
-        };
-        // A planned put names no set and no node: it reaches every face, as its plan was made for.
-        // An empty key names nothing a link carries.
-        let planned_body;
+        // One leg whichever way the put was named, and one send of it: the plan's own leg while the
+        // plan stands, else the key named now, whose first bare put with no plan plans its way
+        // as it is sent. The plan is what this path reads, never a second path beside it. An
+        // empty key names nothing a link carries.
         let leg = match planned {
-            Some(named) => {
-                planned_body = PutBody {
-                    reach: Reach::new(put.links(), None),
-                    ..publication.body
-                };
-                Some(LinkLeg {
-                    put: &planned_body,
-                    named,
-                    planned: true,
-                })
-            }
+            Some(planned) => Some(LinkLeg {
+                put: &publication.body,
+                named: planned.key(),
+                planned: true,
+            }),
             None => Self::leg_of(&core.0, &publication),
         };
         let plan = (plans && first).then_some(put);
@@ -18192,20 +18229,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // (`Self::row_key`): its owner, the one that lets it go, cannot while the put runs.
         let prepared = unsafe { self.prepared.read(filter) }?;
         let params = prepared.params();
-        let meta = PushMetadata {
-            qos: params.qos,
-            ..PushMetadata::default()
-        };
-        let send = wz_session_core::session_actions::SendAs {
-            reliable: params.reliable,
-            express: params.express,
-            priority: params.priority,
-        };
         let body = PutBody {
             payload: put.payload,
             kind: SampleKind::Put,
-            meta: &meta,
-            send,
+            meta: PushMetadata {
+                qos: params.qos,
+                ..PushMetadata::default()
+            },
+            send: wz_session_core::session_actions::SendAs {
+                reliable: params.reliable,
+                express: params.express,
+                priority: params.priority,
+            },
             head: Some(prepared.head()),
             shm: put.shm,
             // A planned put names no set and no node: it reaches every face, as its plan was made
@@ -18413,15 +18448,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return sent;
             }
         }
-        // A put by options read them before the take; a plain put's facts are read under it.
-        let options = match put.by {
-            PutBy::Options(opts) => Some((opts, opts.push_metadata())),
-            PutBy::Plain { .. } => None,
-        };
-        // The put's reach is kept here, not in its leg: the take that decides the put reads the
-        // faces it reaches alone (`Self::faces_reached`), and the groups' rows it reaches are read
-        // under the same take.
-        let links = put.links();
         // The take holds no face's place, and a droppable put that finds the session held is
         // dropped by no holder there: it is dropped, if at all, on each face's place after.
         let deciding: LinkTxOf<'_, C, L> = direct::FaceTx::deciding();
@@ -18441,87 +18467,50 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 };
             }
         };
-        let sent = match Self::decide_put(&core.0, put) {
+        let decided = match Self::decide_put(&core.0, put) {
             PutGoes::Unsent(answer) => return (Some(answer), Ok(0)),
-            PutGoes::Sent(sent) => sent,
+            PutGoes::Sent(decided) => decided,
         };
         // Named in the session's tables only for a face's leg (`Self::leg_of`), a plain put is
         // counted for the tests.
         #[cfg(test)]
-        match sent.key {
-            LegKey::Planned(..) => {
-                self.takes.plans.fetch_add(1, Ordering::Relaxed);
-            }
-            LegKey::Named(_) if sent.plain.is_some() && faces_awake => {
-                self.takes.namings.fetch_add(1, Ordering::Relaxed);
-            }
-            LegKey::Named(_) => {}
+        if decided.planned.is_some() {
+            self.takes.plans.fetch_add(1, Ordering::Relaxed);
+        } else if matches!(put.by, PutBy::Plain { .. }) && faces_awake {
+            self.takes.namings.fetch_add(1, Ordering::Relaxed);
         }
-        let plain_meta;
-        let (kind, meta, send) = match sent.plain {
-            // A plain put carries its QoS and nothing else of a publication's, and rides as its
-            // facts say, whether its plan writes it or its key is named.
-            Some(params) => {
-                plain_meta = PushMetadata {
-                    qos: params.qos,
-                    ..PushMetadata::default()
-                };
-                let send = wz_session_core::session_actions::SendAs {
-                    reliable: params.reliable,
-                    express: params.express,
-                    priority: params.priority,
-                };
-                (SampleKind::Put, &plain_meta, send)
-            }
-            None => {
-                let Some((opts, meta)) = &options else {
-                    return (None, Ok(0));
-                };
-                let send = wz_session_core::session_actions::SendAs {
-                    reliable: opts.reliable_bool(),
-                    express: meta.is_express(),
-                    priority: opts.priority_band(),
-                };
-                (opts.kind, meta, send)
-            }
-        };
-        let SentPut {
-            plain,
-            head,
+        // The put's reach is kept beside its record, not in it: the take that decides the put reads
+        // the faces it reaches alone (`Self::faces_reached`), and the groups' rows it reaches are
+        // read under the same take.
+        let Decided {
+            put: publication,
+            planned,
             plans,
-            key,
-        } = sent;
-        let keyexpr = key.keyexpr();
+            reach,
+            #[cfg(feature = "group")]
+                plain: plain_facts,
+        } = decided;
+        let keyexpr = publication.keyexpr;
         // A session whose faces all rest sends the put to its groups' rows alone, after the take
         // that decided it, its key named nowhere in the session's tables. An empty key is no
         // group's: a plain put is left to the general publish, which refuses it on every leg alike,
         // and a put by options is refused here. A planned put is named by its plan, and is no
         // group's.
-        // The faces and groups the put reaches: those of its set, and under
-        // `write-filter-scope = link` those its filter sends it to, read under this take.
-        let reach = put.reach(
-            link_sets::of_put(links, key.links()),
-            key.matching(),
-            key.node(),
-        );
         #[cfg(feature = "group")]
         let groups_to = core.0.groups_reached(reach);
         // A put limited to a set is sent the groups whose slots it names alone, as `groups_to`
         // says.
         #[cfg(feature = "group")]
-        let group_put = match &key {
-            LegKey::Named(key) => Some(GroupPut {
-                keyexpr: key.keyexpr,
-                wire: key.wire.get(),
-                payload: put.payload,
-                kind,
-                meta,
-                reliable: send.reliable,
-                priority: send.priority,
-                shm: put.shm,
-            }),
-            _ => None,
-        };
+        let group_put = planned.is_none().then(|| GroupPut {
+            keyexpr,
+            wire: publication.wire.get(),
+            payload: publication.body.payload,
+            kind: publication.body.kind,
+            meta: &publication.body.meta,
+            reliable: publication.body.send.reliable,
+            priority: publication.body.send.priority,
+            shm: publication.body.shm,
+        });
         #[cfg(feature = "group")]
         if !faces_awake {
             if keyexpr.is_empty() {
@@ -18538,7 +18527,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return (Some(Answer::Through(keyexpr)), Ok(0));
             };
             #[cfg(feature = "transport-shm")]
-            self.plan_shm_uses(&core.0, put, keyexpr, kind, None, Some(groups_to));
+            self.plan_shm_uses(
+                &core.0,
+                put,
+                keyexpr,
+                publication.body.kind,
+                None,
+                Some(groups_to),
+            );
             // A bare put of the filter's way that this take sends to every group is kept for the
             // puts after it, which send it with nothing taken (`Self::put_prepared_group`). One
             // whose key a declaration names only in part is not: the groups are told it by what
@@ -18546,7 +18542,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if let (true, Some(filter), Some(params), None) = (
                 matches!(put.by, PutBy::Plain { given: None, .. }),
                 put.filter().and_then(row_of),
-                plain,
+                plain_facts,
                 groups_to,
             ) {
                 let (mapping_id, rest) = group_put.wire.names_in(keyexpr);
@@ -18563,27 +18559,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         // A planned put is sent on its plan's key; any other is named in the session's tables, and
         // an empty key names nothing a link carries.
-        let body = PutBody {
-            payload: put.payload,
-            kind,
-            meta,
-            send,
-            head,
-            shm: put.shm,
-        };
-        let publication;
-        let leg = match &key {
-            LegKey::Planned(named, _) => LinkLeg {
-                put: &body,
-                named: *named,
+        let leg = match planned {
+            Some(planned) => LinkLeg {
+                put: &publication.body,
+                named: planned.key(),
                 planned: true,
             },
-            LegKey::Named(key) => {
-                publication = Publication {
-                    keyexpr: key.keyexpr,
-                    wire: key.wire.get(),
-                    body,
-                };
+            None => {
                 let Some(leg) = Self::leg_of(&core.0, &publication) else {
                     return (
                         Some(Answer::Through(keyexpr)),
@@ -18610,17 +18592,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             &core.0,
             put,
             keyexpr,
-            kind,
+            publication.body.kind,
             Some(&reached),
             #[cfg(feature = "group")]
             group_legs,
         );
         // A put its plan wrote is prepared for the puts after it, which read it with nothing taken
         // and go to the faces this take reached (`Self::put_prepared`).
-        if let (LegKey::Planned(..), Some(filter), Some(head), Some(params)) =
-            (&key, put.filter().and_then(row_of), head, plain)
-        {
-            self.prepared.keep(filter, keyexpr, head, params, &reached);
+        if let (Some(planned), Some(filter)) = (planned, put.filter().and_then(row_of)) {
+            self.prepared
+                .keep(filter, keyexpr, planned.head(), planned.params(), &reached);
         }
         if plans {
             Self::keep_plan(&core.0, put, leg.named, deciding);
@@ -18629,8 +18610,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // room sends every put as one that may not be dropped.
         let drops = self.drops_for_room()
             && face_send::droppable(
-                send.reliable,
-                meta.qos.unwrap_or(QosLevel::DEFAULT).congestion(),
+                publication.body.send.reliable,
+                publication
+                    .body
+                    .meta
+                    .qos
+                    .unwrap_or(QosLevel::DEFAULT)
+                    .congestion(),
             );
         drop(core);
         // Where groups lie beside the links, each group's row is sent its leg on the row's own
@@ -19652,7 +19638,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // or none, is written from the head its plain way wrote, which the put's decision read:
         // each link's send takes the head where the link names the key by the head's declaration
         // and the put is a plain Put carrying the head's QoS, and the parts otherwise.
-        let named = tables(&core.app).named_at(put.keyexpr, put.wire.declared())?;
+        let named = tables(&core.app).named_at(put.keyexpr, put.wire.get().declared())?;
         Some(LinkLeg {
             put: &put.body,
             named,
@@ -19663,30 +19649,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// The publication `put` as each group is sent it, riding as `send` says.
     #[cfg(all(feature = "group", not(wz_face_places)))]
     fn group_put<'p>(
-        put: &Publication<'p>,
+        put: &'p Publication<'p>,
         send: wz_session_core::session_actions::SendAs,
     ) -> GroupPut<'p> {
-        let Publication {
-            keyexpr,
-            wire,
-            body:
-                PutBody {
-                    payload,
-                    kind,
-                    meta,
-                    shm,
-                    ..
-                },
-        } = *put;
         GroupPut {
-            keyexpr,
-            wire,
-            payload,
-            kind,
-            meta,
+            keyexpr: put.keyexpr,
+            wire: put.wire.get(),
+            payload: put.body.payload,
+            kind: put.body.kind,
+            meta: &put.body.meta,
             reliable: send.reliable,
             priority: send.priority,
-            shm,
+            shm: put.body.shm,
         }
     }
 
@@ -20017,21 +19991,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if let Some(named) = named {
                 let opts = leg.options();
                 let meta = opts.push_metadata();
+                let send = wz_session_core::session_actions::SendAs {
+                    reliable: opts.reliable_bool(),
+                    express: meta.is_express(),
+                    priority: opts.priority_band(),
+                };
                 // The caller was answered when the publish was kept.
                 let _ = self.fan_out(
                     core,
                     &Publication {
                         keyexpr: named.keyexpr,
-                        wire: named.wire.get(),
+                        wire: named.wire,
                         body: PutBody {
                             payload: leg.payload(),
                             kind: opts.kind,
-                            meta: &meta,
-                            send: wz_session_core::session_actions::SendAs {
-                                reliable: opts.reliable_bool(),
-                                express: meta.is_express(),
-                                priority: opts.priority_band(),
-                            },
+                            meta,
+                            send,
                             head: None,
                             shm: InShm::default(),
                             reach: Reach::new(
