@@ -5026,7 +5026,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // A build that sends no network message opens no batch.
             #[cfg(wz_data_send)]
             self.tx.conduits.with_conduit(priority, |batch| {
-                batch.count = 0;
                 // A slot no link records went back with the link that lent it, and a link retired
                 // under the session took its slots with it.
                 let route = self.route();
@@ -5052,7 +5051,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             self.tx.conduits.with_conduit(priority, |batch| {
                 let len = batch.place.batch_len();
                 if !batch.place.lend_mut().move_off(link, len, &self.tx) {
-                    batch.count = 0;
                     batch.place.lose_batch();
                 }
             });
@@ -5071,7 +5069,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // A build that sends no network message opens no frame.
         #[cfg(wz_data_send)]
         {
-            self.tx.conduits.with_conduit(priority, |batch| batch.count)
+            self.tx
+                .conduits
+                .with_conduit(priority, |batch| batch.place.open_messages())
         }
         #[cfg(not(wz_data_send))]
         {

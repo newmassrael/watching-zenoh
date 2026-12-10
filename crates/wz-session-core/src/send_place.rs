@@ -577,6 +577,10 @@ struct PlaceState {
     /// other message is written on the place until that sender goes on with it or lets it go.
     #[cfg(all(feature = "alloc", feature = "transport-fragmentation"))]
     kept: Option<KeptChain>,
+    /// How many messages the batch's frame holds: what is read of an open one
+    /// (`SendPlace::open_messages`), and what the loss of a batch loses.
+    #[cfg(any(feature = "transport-batching", feature = "link-loss-count"))]
+    messages: u32,
     /// What the batch's loss loses of the messages the place was handed.
     #[cfg(feature = "link-loss-count")]
     loss: BatchLoss,
@@ -588,8 +592,6 @@ struct PlaceState {
 #[cfg(feature = "link-loss-count")]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct BatchLoss {
-    /// The messages written into the batch's frame; none for a fragment.
-    messages: u32,
     /// `Some(more)` where the batch is a fragment of a chain: whether fragments follow it.
     fragment: Option<bool>,
     /// Whether a fragment of the chain being sent was lost, which loses its message.
@@ -598,17 +600,10 @@ struct BatchLoss {
 
 #[cfg(feature = "link-loss-count")]
 impl BatchLoss {
-    /// A frame opened with one message.
+    /// The batch is a frame.
     #[cfg(wz_data_send)]
     fn opened(&mut self) {
-        self.messages = 1;
         self.fragment = None;
-    }
-
-    /// A message joined the open frame.
-    #[cfg(wz_data_send)]
-    fn joined(&mut self) {
-        self.messages = self.messages.saturating_add(1);
     }
 
     /// A fragment written, the chain's first where `first` says so, followed by more where
@@ -622,16 +617,15 @@ impl BatchLoss {
         if first {
             self.chain_lost = false;
         }
-        self.messages = 0;
         self.fragment = Some(more);
     }
 
-    /// The batch left (`sent`) or was given up: the messages that loses, none counted twice, and
-    /// nothing of the batch kept for the next one.
-    fn settled(&mut self, sent: bool) -> u32 {
+    /// The batch left (`sent`) or was given up, its frame holding `messages`: the messages that
+    /// loses, none counted twice, and nothing of the batch kept for the next one.
+    fn settled(&mut self, sent: bool, messages: u32) -> u32 {
         let lost = match self.fragment {
             None if sent => 0,
-            None => self.messages,
+            None => messages,
             Some(true) => {
                 self.chain_lost |= !sent;
                 0
@@ -642,7 +636,6 @@ impl BatchLoss {
                 lost
             }
         };
-        self.messages = 0;
         self.fragment = None;
         lost
     }
@@ -1051,6 +1044,8 @@ impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
                 stop: None,
                 #[cfg(all(feature = "alloc", feature = "transport-fragmentation"))]
                 kept: None,
+                #[cfg(any(feature = "transport-batching", feature = "link-loss-count"))]
+                messages: 0,
                 #[cfg(feature = "link-loss-count")]
                 loss: BatchLoss::default(),
             },
@@ -1122,6 +1117,15 @@ impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
             .head
             .filter(|_| self.state.open && !self.state.held())
             .map(|head| (head.lane.reliable, head.sn))
+    }
+
+    /// How many messages the frame open at the end of the batch holds, none where no frame is open.
+    #[cfg(feature = "transport-batching")]
+    pub fn open_messages(&self) -> usize {
+        match self.open_frame() {
+            Some(_) => self.state.messages as usize,
+            None => 0,
+        }
     }
 
     /// How many bytes of the batch are written.
@@ -1302,6 +1306,7 @@ impl PlaceState {
         #[cfg(feature = "link-loss-count")]
         {
             self.loss = BatchLoss::default();
+            self.messages = 0;
         }
     }
 
@@ -1442,7 +1447,8 @@ impl PlaceState {
     fn settle<I: Io + ?Sized>(&mut self, io: &mut I, offered: PlaceOffer) {
         #[cfg(feature = "link-loss-count")]
         {
-            let lost = self.loss.settled(offered == PlaceOffer::Sent);
+            let messages = core::mem::take(&mut self.messages);
+            let lost = self.loss.settled(offered == PlaceOffer::Sent, messages);
             if lost != 0 {
                 let lane = self.lane();
                 io.lost_messages(lost, lane.priority, lane.reliable);
@@ -1630,8 +1636,10 @@ impl PlaceState {
             match self.write_at(io, at, |buf| body.write_body(&mut TxSink::new(buf))) {
                 Ok(((), written)) => {
                     self.len = at.saturating_add(written);
-                    #[cfg(feature = "link-loss-count")]
-                    self.loss.joined();
+                    #[cfg(any(feature = "transport-batching", feature = "link-loss-count"))]
+                    {
+                        self.messages = self.messages.saturating_add(1);
+                    }
                     return Ok(self.written(io, message.express, ride.in_window, may_wait));
                 }
                 // The open frame has no room for it: the frame leaves, and the message opens one
@@ -1682,8 +1690,7 @@ impl PlaceState {
                 self.len = written;
                 self.head = Some(FrameHead { lane, sn });
                 self.open = true;
-                #[cfg(feature = "link-loss-count")]
-                self.loss.opened();
+                self.opened();
                 io.began();
                 Ok(self.written(io, message.express, ride.in_window, may_wait))
             }
@@ -1745,7 +1752,7 @@ impl PlaceState {
                 #[cfg(feature = "link-loss-count")]
                 {
                     self.loss.opened();
-                    let lost = self.loss.settled(sent);
+                    let lost = self.loss.settled(sent, 1);
                     if lost != 0 {
                         io.lost_messages(lost, lane.priority, lane.reliable);
                     }
@@ -1887,8 +1894,7 @@ impl PlaceState {
                 self.head = None;
                 self.lean = Some(lane);
                 self.open = false;
-                #[cfg(feature = "link-loss-count")]
-                self.loss.opened();
+                self.opened();
                 io.began();
                 self.send_batch(io, may_wait);
                 Ok(PushOutcome::Pushed)
@@ -1904,6 +1910,16 @@ impl PlaceState {
                 Ok(PushOutcome::Refused(error))
             }
         }
+    }
+
+    /// The batch is a frame opened with one message.
+    fn opened(&mut self) {
+        #[cfg(any(feature = "transport-batching", feature = "link-loss-count"))]
+        {
+            self.messages = 1;
+        }
+        #[cfg(feature = "link-loss-count")]
+        self.loss.opened();
     }
 
     /// Whether a message of `lane` riding a window where `in_window` says so joins the frame open
@@ -4570,6 +4586,37 @@ mod tests {
         assert_eq!(socket.room_asks.get(), 2, "one ask for each frame opened");
     }
 
+    /// The place counts the messages of the frame open in it: none before one opens, one more
+    /// for each that joins it, one again where a message of the other channel opens its own, and
+    /// none once the frame left. Turned red by a message that joins uncounted, or a count that
+    /// outlives its frame.
+    #[cfg(feature = "transport-batching")]
+    #[test]
+    fn the_open_frames_messages_are_counted_until_it_leaves() {
+        let socket = Socket::with_room(8);
+        let mut place = place(64, false);
+        let windowed = PlaceRide {
+            in_window: true,
+            ..ALONE
+        };
+        assert_eq!(place.open_messages(), 0);
+        for (reliable, counted) in [(true, 1), (true, 2), (false, 1)] {
+            assert_eq!(
+                ride(
+                    &mut place,
+                    &socket,
+                    message(reliable, false),
+                    b"a",
+                    windowed
+                ),
+                Ok(PushOutcome::Pushed)
+            );
+            assert_eq!(place.open_messages(), counted);
+        }
+        place.flush(&socket);
+        assert_eq!(place.open_messages(), 0, "the frame left");
+    }
+
     /// Each fragment after a chain's first asks its link for room: one with none cuts the chain
     /// there, the blocking message's expiry, the fragments before it gone and, where the build
     /// carries it, the stop fragment at the cut's number after them, and a link whose writer went
@@ -4677,18 +4724,26 @@ mod tests {
     #[cfg(feature = "link-loss-count")]
     #[test]
     fn lost_messages_of_a_batch_given_up_are_each_counted_once() {
-        let mut loss = super::BatchLoss::default();
-        loss.opened();
-        loss.joined();
-        loss.joined();
-        assert_eq!(loss.settled(false), 3, "each message of the frame");
+        let windowed = PlaceRide {
+            in_window: true,
+            ..ALONE
+        };
+        let socket = Socket::with_room(8);
+        let mut window = place(64, false);
+        for bytes in [b"a", b"b", b"c"] {
+            assert_eq!(
+                ride(&mut window, &socket, message(true, false), bytes, windowed),
+                Ok(PushOutcome::Pushed)
+            );
+        }
+        socket.fail.set(true);
+        window.flush(&socket);
+        assert_eq!(socket.lost.get(), 3, "each message of the frame");
         assert_eq!(
-            loss.settled(false),
-            0,
-            "nothing carried into the next batch"
+            ride(&mut window, &socket, message(true, false), b"d", ALONE),
+            Ok(PushOutcome::Pushed)
         );
-        loss.opened();
-        assert_eq!(loss.settled(true), 0, "CONTROL: a batch that left");
+        assert_eq!(socket.lost.get(), 4, "nothing carried into the next batch");
 
         let socket = Socket::with_room(8);
         socket.fail.set(true);

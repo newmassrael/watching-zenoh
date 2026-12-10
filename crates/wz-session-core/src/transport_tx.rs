@@ -1409,7 +1409,6 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         // A build that sends no network message opens no frame.
         #[cfg(wz_data_send)]
         {
-            batch.count = 0;
             batch.place.flush(&LinkWire::new(self));
         }
         #[cfg(not(wz_data_send))]
@@ -1820,8 +1819,6 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         place.numbers_mut().on_ring(emit.sn_mask);
         #[cfg(not(feature = "tx-lend-only"))]
         place.lend_mut().size_next_frame(emit.worst_case_payload);
-        #[cfg(feature = "transport-batching")]
-        let open_before = place.open_frame();
         let wire = LinkWire::new(self);
         let message = PlaceMessage {
             priority,
@@ -1833,10 +1830,6 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         #[cfg(feature = "transport-lowlatency")]
         if on.lean {
             let pushed = place.push_lean(&wire, message, encode_body, reserved, emit.deadline);
-            #[cfg(feature = "transport-batching")]
-            {
-                batch.count = 0;
-            }
             return Pushed::Written(pushed);
         }
         let pushed = place.push_riding(
@@ -1849,20 +1842,6 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             },
             emit.deadline,
         );
-        // How many messages the open frame holds: one more where this one joined it, one where it
-        // opened it, none where no frame is left open.
-        #[cfg(feature = "transport-batching")]
-        {
-            let open_after = batch.place.open_frame();
-            batch.count = match open_after {
-                None => 0,
-                Some(_) if open_after != open_before => 1,
-                Some(_) if pushed == Ok(crate::tx_deadline::PushOutcome::Pushed) => {
-                    batch.count.saturating_add(1)
-                }
-                Some(_) => batch.count,
-            };
-        }
         match pushed {
             #[cfg(all(feature = "transport-fragmentation", feature = "alloc"))]
             Ok(crate::tx_deadline::PushOutcome::Congested) if wire.put_chain_down() => {
@@ -2699,10 +2678,6 @@ pub struct BatchTx {
     /// sender's door to them is all that numbers its frames.
     #[cfg(not(wz_data_send))]
     sn: ConduitTxSn,
-    /// Network messages in the open frame: zenoh-pico's batch count, read per conduit. The flush
-    /// trigger is the byte budget, never this count.
-    #[cfg(all(feature = "transport-batching", wz_data_send))]
-    pub(crate) count: usize,
 }
 
 /// A conduit with nothing staged, whose first frame on either channel is numbered zero: what a
@@ -2738,8 +2713,6 @@ impl BatchTx {
             ),
             #[cfg(not(wz_data_send))]
             sn: ConduitTxSn::new(initial_sn),
-            #[cfg(all(feature = "transport-batching", wz_data_send))]
-            count: 0,
         }
     }
 
@@ -2774,10 +2747,6 @@ impl BatchTx {
         self.numbers_mut().reset(initial_sn);
         #[cfg(wz_data_send)]
         self.place.lose_batch();
-        #[cfg(all(feature = "transport-batching", wz_data_send))]
-        {
-            self.count = 0;
-        }
     }
 }
 
