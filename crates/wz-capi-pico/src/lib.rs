@@ -765,7 +765,8 @@ pub mod transmit_hold;
     feature = "peer",
     feature = "session-step",
     feature = "config-drive",
-    feature = "connectivity"
+    feature = "connectivity",
+    feature = "time-base"
 ))]
 mod sim_world;
 // A judge's verdict as C reads it, with its writer: the receiving doors' and, for the verdict a

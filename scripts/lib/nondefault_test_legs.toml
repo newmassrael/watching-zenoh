@@ -2989,6 +2989,7 @@
 "wz-capi-pico:connectivity:::c386e3e6 config-drive" = ""
 "wz-capi-pico:connectivity:::c386e3e6 link-accessors" = ""
 "wz-capi-pico:connectivity:::c386e3e6 session-step" = ""
+"wz-capi-pico:connectivity:::c386e3e6 time-base" = ""
 
 # A listener's history over the simulated world behind the ABI (`sim_world`), whose sessions
 # open over the program's transport and are stepped from the test's thread.
@@ -2997,6 +2998,7 @@
 "wz-capi-pico:connectivity::history_tests:::50997a15 config-drive" = ""
 "wz-capi-pico:connectivity::history_tests:::50997a15 connectivity" = ""
 "wz-capi-pico:connectivity::history_tests:::50997a15 session-step" = ""
+"wz-capi-pico:connectivity::history_tests:::50997a15 time-base" = ""
 "wz-capi-pico:device_requires:::ee3ced12" = "wz-capi-pico|lane|device_requires::|"
 "wz-capi-pico:device_requires:::ee3ced12 -default" = ""
 "wz-capi-pico:device_requires:::ee3ced12 advanced" = ""
@@ -3032,6 +3034,7 @@
 "wz-capi-pico:drive_mode::world_tests:::e4da4c78 config-limits" = ""
 "wz-capi-pico:drive_mode::world_tests:::e4da4c78 connectivity" = ""
 "wz-capi-pico:drive_mode::world_tests:::e4da4c78 session-step" = ""
+"wz-capi-pico:drive_mode::world_tests:::e4da4c78 time-base" = ""
 "wz-capi-pico:e2e_sender:::9c88c362" = "wz-capi-pico|hook|e2e_sender::|"
 "wz-capi-pico:e2e_sender:::9c88c362 e2e-sender" = ""
 "wz-capi-pico:e2e_sender:::9c88c362 e2e-sender-demux" = ""
@@ -3518,6 +3521,7 @@
 "wz-capi-pico:link_report:::db5e7839 connectivity" = ""
 "wz-capi-pico:link_report:::db5e7839 link-report" = ""
 "wz-capi-pico:link_report:::db5e7839 session-step" = ""
+"wz-capi-pico:link_report:::db5e7839 time-base" = ""
 
 # An entity, a get or a put limited to a set of the session's links
 # (`zext_link_set_from_slots`, the `links` of a door's options): the module's unit tests, its
@@ -3530,11 +3534,16 @@
 # three), and a config's table of sets, read back by the set doors (`link_table`). Off by
 # default, as zenoh-pico states no such set.
 "wz-capi-pico:link_sets:::e56bee03" = "wz-capi-pico|hook|link_sets::|"
+"wz-capi-pico:link_sets:::e56bee03 app-transport" = ""
+"wz-capi-pico:link_sets:::e56bee03 config-drive" = ""
 "wz-capi-pico:link_sets:::e56bee03 config-limits" = ""
 "wz-capi-pico:link_sets:::e56bee03 config-policy" = ""
+"wz-capi-pico:link_sets:::e56bee03 connectivity" = ""
 "wz-capi-pico:link_sets:::e56bee03 get-options" = ""
 "wz-capi-pico:link_sets:::e56bee03 interest-answer" = ""
+"wz-capi-pico:link_sets:::e56bee03 session-step" = ""
 "wz-capi-pico:link_sets:::e56bee03 switch-doors" = ""
+"wz-capi-pico:link_sets:::e56bee03 time-base" = ""
 
 # What one link is opened with apart from the session's (`link-settings`): the door's unit
 # tests and the integration file that reads it on the wire (`files::link_settings::`), each
@@ -3701,6 +3710,7 @@
 "wz-capi-pico:sim_world:::e4da4c78 config-drive" = ""
 "wz-capi-pico:sim_world:::e4da4c78 connectivity" = ""
 "wz-capi-pico:sim_world:::e4da4c78 session-step" = ""
+"wz-capi-pico:sim_world:::e4da4c78 time-base" = ""
 
 # A time base the program supplies (`zext_time_base_*`): the doors' refusals and ownership
 # and a listening session that runs on the program's time with its control on the system's

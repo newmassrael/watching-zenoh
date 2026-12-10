@@ -4159,7 +4159,8 @@ mod session_row_tests {
     feature = "app-transport",
     feature = "peer",
     feature = "session-step",
-    feature = "config-drive"
+    feature = "config-drive",
+    feature = "time-base"
 ))]
 mod history_tests {
     use super::*;
@@ -4813,7 +4814,8 @@ mod listener_door_tests {
     feature = "app-transport",
     feature = "peer",
     feature = "session-step",
-    feature = "config-drive"
+    feature = "config-drive",
+    feature = "time-base"
 ))]
 mod accessor_tests {
     use super::*;

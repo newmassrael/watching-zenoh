@@ -24,6 +24,13 @@
 //! the next), so whether a pass carried anything says nothing of rest. Guards are counts of
 //! passes, never time.
 //!
+//! Time is the world's too: every session opens on the world's time base (`zext_time_base_*`),
+//! which stands still while the world turns and moves only when the world rests and a turn waits
+//! on something that has not come about, to the soonest deadline the sessions' last steps reported
+//! (`next_due_ms`), or when a test moves it ([`World::advance_ms`]). A lease, a keep-alive or a
+//! get's timeout therefore passes in a number of passes, never in the host's time, as the time of
+//! a discrete-event simulation does.
+//!
 //! A world carries streams, or datagrams whose listener tells each source apart as a link of its
 //! own; either way its program may answer the open of the listener as under way and report how it
 //! went later (`World::listening_late`), as a program whose sockets finish a listen
@@ -44,13 +51,19 @@ use crate::app_transport::{
 use crate::drive_mode::{zext_config_set_drive, ZEXT_DRIVE_APPLICATION};
 use crate::result::{ZResult, ZEXT_ERR_LINK_FULL, Z_OK};
 use crate::session::{engine_held, session_handle};
-use crate::session_step::zext_session_step;
+use crate::session_step::{zext_session_step, zext_session_step_report_t};
+use crate::time_base::{
+    zext_config_set_time_base, zext_owned_time_base_t, zext_time_base_advanced,
+    zext_time_base_drop, zext_time_base_loan, zext_time_base_move, zext_time_base_new,
+    zext_time_base_t,
+};
 use crate::{
-    z_close, z_config_default, z_config_loan_mut, z_config_move, z_open, z_open_options_default,
-    z_open_options_t, z_owned_config_t, z_owned_session_t, z_session_drop, z_session_loan,
-    z_session_loan_mut, z_session_move, zp_config_insert, Z_CONFIG_CONNECT_KEY,
+    z_close, z_config_default, z_config_loan_mut, z_config_move, z_loaned_config_t, z_open,
+    z_open_options_default, z_open_options_t, z_owned_config_t, z_owned_session_t, z_session_drop,
+    z_session_loan, z_session_loan_mut, z_session_move, zp_config_insert, Z_CONFIG_CONNECT_KEY,
     Z_CONFIG_LISTEN_KEY,
 };
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// What a world carries: the locator its listening session listens on and every other session
 /// dials (synthetic), the kinds the program is asked to open a listener and a dial of it as, and
@@ -133,7 +146,14 @@ struct State {
     /// The bytes the program took in its sends since the last take (`World::take_carried`).
     #[cfg(feature = "config-limits")]
     carried: usize,
+    /// What the next session opened states in its config beside the world's own keys
+    /// (`World::configure_next_open`).
+    configure: Option<Configure>,
 }
+
+/// A statement a test makes in the config of the next session the world opens, which it is
+/// handed loaned, mutably.
+type Configure = Box<dyn FnOnce(*mut z_loaned_config_t) + Send>;
 
 impl State {
     /// The other end of the stream `end` is an end of.
@@ -154,6 +174,23 @@ impl State {
 pub(crate) struct World {
     network: Network,
     state: StdMutex<State>,
+    /// The world's time in nanoseconds, which its time base reads.
+    time: Arc<AtomicU64>,
+    /// The program's reference to the world's time base, at a place of the world's own; null once
+    /// the world has ended.
+    time_base: core::sync::atomic::AtomicPtr<zext_owned_time_base_t>,
+}
+
+/// The world's time base's read of its time.
+unsafe extern "C" fn world_now_ns(context: *mut c_void) -> u64 {
+    // SAFETY: the context is a reference to the world's time the time base holds until its drop.
+    unsafe { (*context.cast::<AtomicU64>()).load(Ordering::SeqCst) }
+}
+
+/// The world's time base's drop: its reference to the world's time let go of.
+unsafe extern "C" fn world_time_dropped(context: *mut c_void) {
+    // SAFETY: the reference `carrying` made for the time base, let go of once, here.
+    drop(unsafe { Arc::from_raw(context.cast::<AtomicU64>().cast_const()) });
 }
 
 /// What a transport's calls are made with: the world, and the transport's index in it. Let go of
@@ -199,10 +236,37 @@ impl World {
     }
 
     fn carrying(network: Network) -> Arc<Self> {
+        let time = Arc::new(AtomicU64::new(0));
+        let calls = zext_time_base_t {
+            struct_size: core::mem::size_of::<zext_time_base_t>(),
+            context: Arc::into_raw(Arc::clone(&time)).cast_mut().cast(),
+            now_ns: Some(world_now_ns),
+            drop: Some(world_time_dropped),
+        };
+        let time_base = Box::into_raw(Box::new(zext_owned_time_base_t {
+            handle: core::ptr::null_mut(),
+        }));
+        // SAFETY: a place of the world's own, and the calls, which the time base copies.
+        assert_eq!(unsafe { zext_time_base_new(time_base, &calls) }, Z_OK);
         Arc::new(Self {
             network,
             state: StdMutex::new(State::default()),
+            time,
+            time_base: core::sync::atomic::AtomicPtr::new(time_base),
         })
+    }
+
+    /// Move the world's time on by `ms` and tell every session over its time base, each of which
+    /// acts on a deadline passed at its next step.
+    pub(crate) fn advance_ms(&self, ms: u64) {
+        self.time.fetch_add(ms * 1_000_000, Ordering::SeqCst);
+        let time_base = self.time_base.load(Ordering::SeqCst);
+        assert!(!time_base.is_null(), "the world has not ended");
+        // SAFETY: the program's reference to the world's time base, which stands until the end.
+        assert_eq!(
+            unsafe { zext_time_base_advanced(zext_time_base_loan(time_base)) },
+            Z_OK
+        );
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -250,6 +314,21 @@ impl World {
     #[cfg(feature = "config-limits")]
     pub(crate) fn limit_next_open(&self, limits: &str) {
         self.state().limits = Some(CString::new(limits).expect("the statement has no NUL"));
+    }
+
+    /// Have the next session the world opens state what `configure` writes in its config, after the
+    /// world's locator, transport and drive, and before the open: a policy, limits, or a key of
+    /// the session's own. `configure` asserts what it writes.
+    pub(crate) fn configure_next_open(
+        &self,
+        configure: impl FnOnce(*mut z_loaned_config_t) + Send + 'static,
+    ) {
+        let mut state = self.state();
+        assert!(
+            state.configure.is_none(),
+            "one statement for the next open, made once"
+        );
+        state.configure = Some(Box::new(configure));
     }
 
     /// The bytes the program took in the sends of every link since the last take.
@@ -314,10 +393,28 @@ impl World {
         assert_eq!(told, Z_OK, "the transport takes the report");
     }
 
+    /// The listening session's open, which the library may refuse: the code it refused it with,
+    /// and no session then. Nothing of a refused open is stepped.
+    pub(crate) fn try_listening(self: &Arc<Self>) -> Result<Node, ZResult> {
+        self.try_open(Z_CONFIG_LISTEN_KEY, false)
+    }
+
     /// A session opened from a config whose `key` names the world's locator, over a transport of
     /// its own, without its read task, and stepped by the turns from here on; driven by the
     /// application when `driven`, whose open waits on nothing, so no send of it turns the world.
     fn open(self: &Arc<Self>, key: u8, driven: bool) -> Node {
+        let opened = self.try_open(key, driven);
+        match opened {
+            Ok(node) => node,
+            Err(code) => panic!(
+                "a session of the world opens: refused {code} ({})",
+                self.reading()
+            ),
+        }
+    }
+
+    /// [`Self::open`], or the code the library refused the open with.
+    fn try_open(self: &Arc<Self>, key: u8, driven: bool) -> Result<Node, ZResult> {
         let (index, transport) = self.transport();
         // SAFETY: a zeroed handle is the null one, which the open overwrites.
         let mut node = Node(Box::new(unsafe { core::mem::zeroed() }));
@@ -341,6 +438,14 @@ impl World {
                 ),
                 Z_OK
             );
+            assert_eq!(
+                zext_config_set_time_base(
+                    z_config_loan_mut(&mut config),
+                    zext_time_base_loan(self.time_base.load(Ordering::SeqCst))
+                ),
+                Z_OK,
+                "the session runs on the world's time"
+            );
             if driven {
                 assert_eq!(
                     zext_config_set_drive(z_config_loan_mut(&mut config), ZEXT_DRIVE_APPLICATION),
@@ -361,6 +466,10 @@ impl World {
                     "the session states its limits"
                 );
             }
+            let configure = self.state().configure.take();
+            if let Some(configure) = configure {
+                configure(z_config_loan_mut(&mut config));
+            }
             let mut options: z_open_options_t = core::mem::zeroed();
             z_open_options_default(&mut options);
             options.auto_start_read_task = false;
@@ -371,14 +480,11 @@ impl World {
             self.state().opening.retain(|&at| at != index);
             opened
         };
-        assert_eq!(
-            opened,
-            Z_OK,
-            "a session of the world opens ({})",
-            self.reading()
-        );
+        if opened != Z_OK {
+            return Err(opened);
+        }
         self.state().stepped.push(node.key());
-        node
+        Ok(node)
     }
 
     /// A transport whose program is the world: its index, and the program's reference to it.
@@ -571,8 +677,9 @@ impl World {
     }
 
     /// One pass: each end whose send took the cap reported writable (`Self::cap_sends`), then each
-    /// session of the world stepped once, waiting for nothing.
-    fn pass(&self) {
+    /// session of the world stepped once, waiting for nothing. The soonest a session stepped is
+    /// next due, in milliseconds of the world's time: `u32::MAX` with nothing due.
+    fn pass(&self) -> u32 {
         let writable = core::mem::take(&mut self.state().blocked);
         for end in writable {
             // SAFETY: a loan of the world's transport, made with the world's lock let go, as a
@@ -582,22 +689,28 @@ impl World {
             };
         }
         let stepped = self.state().stepped.clone();
+        let mut soonest = u32::MAX;
         for session in stepped {
-            // SAFETY: a session of the world's, whose handle stands while it is stepped (`Node`).
+            let mut report = zext_session_step_report_t::default();
+            // SAFETY: a session of the world's, whose handle stands while it is stepped (`Node`),
+            // and a report of this frame.
             let step = unsafe {
                 zext_session_step(
                     z_session_loan(session as *const z_owned_session_t),
                     0,
-                    core::ptr::null_mut(),
+                    &mut report,
                 )
             };
-            if step != Z_OK {
+            if step == Z_OK {
+                soonest = soonest.min(report.next_due_ms);
+            } else {
                 let mut state = self.state();
                 if state.refused.is_none() {
                     state.refused = Some(step);
                 }
             }
         }
+        soonest
     }
 
     /// Whether transport `index` owes nothing to the sessions over it or to the program
@@ -633,7 +746,7 @@ impl World {
             if self.rests() {
                 return true;
             }
-            self.pass();
+            let _ = self.pass();
         }
         self.rests()
     }
@@ -647,15 +760,20 @@ impl World {
         );
     }
 
-    /// Turn the world until `done` holds, at most [`TURNS`] passes; whether it holds. Asserts
-    /// nothing, so a callback of the ABI, whose panic the call catches, may wait by it.
+    /// Turn the world until `done` holds, at most [`TURNS`] passes; whether it holds. A pass that
+    /// leaves the world at rest with `done` not holding moves the world's time to the soonest
+    /// deadline of its sessions, as nothing but time can then bring `done` about. Asserts nothing,
+    /// so a callback of the ABI, whose panic the call catches, may wait by it.
     pub(crate) fn turn_until(&self, done: impl Fn() -> bool) -> bool {
         self.turning(|| {
             for _ in 0..TURNS {
                 if done() {
                     return true;
                 }
-                self.pass();
+                let due = self.pass();
+                if due != u32::MAX && !done() && self.rests() {
+                    self.advance_ms(u64::from(due.max(1)));
+                }
             }
             done()
         })
@@ -728,6 +846,15 @@ impl World {
             unsafe {
                 zext_transport_drop(zext_transport_move(owned));
                 drop(Box::from_raw(owned));
+            }
+        }
+        let time_base = self.time_base.swap(core::ptr::null_mut(), Ordering::SeqCst);
+        if !time_base.is_null() {
+            // SAFETY: the program's reference the world made, let go of once, then its place;
+            // the time base goes with the last session that holds it.
+            unsafe {
+                zext_time_base_drop(zext_time_base_move(time_base));
+                drop(Box::from_raw(time_base));
             }
         }
     }
