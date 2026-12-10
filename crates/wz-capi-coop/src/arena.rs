@@ -4229,6 +4229,148 @@ impl ArenaMemory for HostPages {
     }
 }
 
+/// The alignment every block of a [`StaticBlocks`] lies on, and the most a reservation of one may
+/// ask: an image's head and a process's pools ask no more.
+pub const STATIC_BLOCK_ALIGN: usize = 16;
+
+/// One block of a [`StaticBlocks`], on [`STATIC_BLOCK_ALIGN`].
+#[repr(C, align(16))]
+struct StaticBlock<const BYTES: usize>([u8; BYTES]);
+
+const _: () = assert!(core::mem::align_of::<StaticBlock<1>>() == STATIC_BLOCK_ALIGN);
+
+/// `N` blocks of `BYTES` bytes in the library's static storage, laid out when the build is
+/// compiled: the memory of a build that reserves nothing at run time, each block's size derived
+/// from the build's limits by its owner (a session's image, a process's pools), so what such a
+/// build holds is in its image's own RAM and never on a heap. Zero in every byte as given
+/// ([`ArenaMemory::reserves_zeroed`]): a block lies in `.bss`, zero before its first use, and is
+/// zeroed where it was used when it is given back. A reservation larger than a block, aligned past
+/// [`STATIC_BLOCK_ALIGN`], or made while every block is held is refused, as a heap with no room is.
+pub struct StaticBlocks<const N: usize, const BYTES: usize> {
+    held: [portable_atomic::AtomicBool; N],
+    blocks: core::cell::UnsafeCell<[StaticBlock<BYTES>; N]>,
+}
+
+// SAFETY: a block is reached only by the one reservation that claimed its flag, until it is
+// given back and its flag cleared.
+unsafe impl<const N: usize, const BYTES: usize> Sync for StaticBlocks<N, BYTES> {}
+
+impl<const N: usize, const BYTES: usize> StaticBlocks<N, BYTES> {
+    /// Every block free and zero.
+    #[allow(clippy::new_without_default)]
+    pub const fn new() -> Self {
+        Self {
+            held: [const { portable_atomic::AtomicBool::new(false) }; N],
+            blocks: core::cell::UnsafeCell::new([const { StaticBlock([0; BYTES]) }; N]),
+        }
+    }
+
+    /// The first block's address.
+    fn first(&self) -> *mut StaticBlock<BYTES> {
+        self.blocks.get().cast::<StaticBlock<BYTES>>()
+    }
+}
+
+impl<const N: usize, const BYTES: usize> ArenaMemory for StaticBlocks<N, BYTES> {
+    fn reserve(&self, layout: Layout) -> Option<NonNull<u8>> {
+        if layout.size() > BYTES || layout.align() > STATIC_BLOCK_ALIGN {
+            return None;
+        }
+        let index = self.held.iter().position(|held| {
+            held.compare_exchange(
+                false,
+                true,
+                core::sync::atomic::Ordering::Acquire,
+                core::sync::atomic::Ordering::Relaxed,
+            )
+            .is_ok()
+        })?;
+        // SAFETY: `index` is below `N`, so the block lies inside the array.
+        NonNull::new(unsafe { self.first().add(index) }.cast::<u8>())
+    }
+
+    fn reserves_zeroed(&self) -> bool {
+        true
+    }
+
+    unsafe fn release(&self, base: NonNull<u8>, layout: Layout) {
+        let index = (base.as_ptr() as usize).saturating_sub(self.first() as usize)
+            / core::mem::size_of::<StaticBlock<BYTES>>();
+        // SAFETY: the caller's: `base` is the block `reserve` gave for `layout`, which nothing
+        // uses after, so its used bytes are written back to zero before another takes it.
+        unsafe { base.as_ptr().write_bytes(0, layout.size()) };
+        if let Some(held) = self.held.get(index) {
+            held.store(false, core::sync::atomic::Ordering::Release);
+        }
+    }
+}
+
+#[cfg(test)]
+mod static_blocks_tests {
+    use super::{ArenaMemory, StaticBlocks, STATIC_BLOCK_ALIGN};
+    use core::alloc::Layout;
+
+    fn layout(size: usize, align: usize) -> Layout {
+        Layout::from_size_align(size, align).expect("a layout")
+    }
+
+    /// Each block is its own, on the static alignment, zero as given, and one more than the
+    /// blocks is refused until one goes back. Turned red by two reservations given one block, a
+    /// block off its alignment, or a reservation past the last block answered.
+    #[test]
+    fn static_blocks_give_each_block_once_and_refuse_past_the_last() {
+        static BLOCKS: StaticBlocks<2, 100> = StaticBlocks::new();
+        let first = BLOCKS.reserve(layout(100, 16)).expect("the first block");
+        let second = BLOCKS.reserve(layout(8, 8)).expect("the second block");
+        assert_ne!(first, second);
+        assert_eq!(first.as_ptr() as usize % STATIC_BLOCK_ALIGN, 0);
+        assert_eq!(second.as_ptr() as usize % STATIC_BLOCK_ALIGN, 0);
+        assert!(BLOCKS.reserves_zeroed());
+        // SAFETY: the block is the first reservation's, read while it is held.
+        assert!(unsafe { core::slice::from_raw_parts(first.as_ptr(), 100) }
+            .iter()
+            .all(|byte| *byte == 0));
+        assert_eq!(BLOCKS.reserve(layout(1, 1)), None, "every block is held");
+        // SAFETY: `second` is the block given for that layout, given back once.
+        unsafe { BLOCKS.release(second, layout(8, 8)) };
+        assert_eq!(
+            BLOCKS.reserve(layout(1, 1)),
+            Some(second),
+            "the block given back"
+        );
+    }
+
+    /// A block given back is zero where it was used, so the next reservation of it is as said.
+    /// Turned red by a release that leaves the bytes it was given back with.
+    #[test]
+    fn a_static_block_given_back_is_zero_again() {
+        static BLOCKS: StaticBlocks<1, 64> = StaticBlocks::new();
+        let block = BLOCKS.reserve(layout(64, 16)).expect("the block");
+        // SAFETY: the block is this reservation's, 64 bytes.
+        unsafe { block.as_ptr().write_bytes(0xA5, 64) };
+        // SAFETY: `block` is the block given for that layout, given back once.
+        unsafe { BLOCKS.release(block, layout(64, 16)) };
+        let again = BLOCKS.reserve(layout(64, 16)).expect("the block again");
+        // SAFETY: as above.
+        assert!(unsafe { core::slice::from_raw_parts(again.as_ptr(), 64) }
+            .iter()
+            .all(|byte| *byte == 0));
+    }
+
+    /// A reservation larger than a block or aligned past the blocks is refused, taking none.
+    /// Turned red by a block handed out for bytes it does not hold or an alignment it is not on.
+    #[test]
+    fn a_static_block_refuses_what_it_cannot_hold() {
+        static BLOCKS: StaticBlocks<1, 64> = StaticBlocks::new();
+        assert_eq!(BLOCKS.reserve(layout(65, 1)), None, "past a block");
+        assert_eq!(BLOCKS.reserve(layout(16, 32)), None, "past the alignment");
+        assert!(
+            BLOCKS.reserve(layout(64, 16)).is_some(),
+            "the refusals took none"
+        );
+    }
+}
+
 /// An arena of `bytes` over memory of the allocator the test leaks, so it outlives every table and
 /// value lent from it: the key arena a test of the declaration watch keeps a watch's key in.
 #[cfg(all(

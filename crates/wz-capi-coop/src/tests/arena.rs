@@ -3827,6 +3827,110 @@ fn an_open_by_a_region_reserves_the_plan_its_config_lays_out_and_no_other() {
     });
 }
 
+/// The memory a test's opens reserve from, recording the size of the last block asked for and how
+/// many are held.
+#[derive(Default)]
+struct LastBlock {
+    size: std::sync::atomic::AtomicUsize,
+    held: std::sync::atomic::AtomicUsize,
+}
+
+impl ArenaMemory for LastBlock {
+    fn reserve(&self, layout: core::alloc::Layout) -> Option<core::ptr::NonNull<u8>> {
+        let base = AllocatorMemory.reserve(layout)?;
+        self.size.store(layout.size(), Ordering::SeqCst);
+        self.held.fetch_add(1, Ordering::SeqCst);
+        Some(base)
+    }
+
+    unsafe fn release(&self, base: core::ptr::NonNull<u8>, layout: core::alloc::Layout) {
+        self.held.fetch_sub(1, Ordering::SeqCst);
+        // SAFETY: the caller's contract: the allocator gave `base` for `layout`, given back once.
+        unsafe { AllocatorMemory.release(base, layout) }
+    }
+}
+
+/// The block an open by a region asks its memory for is the one the engine says it takes for that
+/// region (`Session::image_block_layout`), which a build that lays its images out in its static
+/// storage sizes each block by. Turned red by a layout that leaves out the image's head, the rows
+/// beside its state or the region's arena, or pads them otherwise than the take does.
+#[test]
+fn an_open_by_a_region_asks_the_block_the_engine_sizes_for_it() {
+    use crate::arena::{HeldPlaces, OpenRegions, OpenStorage, PlanFrom, PlanShape};
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let own: &'static OpenRegions = Box::leak(Box::new(SimEngine::open_regions(
+            sim.config().limits,
+            [Ok(PlanShape::of(&sim.config()))],
+            HeldPlaces::NONE,
+        )));
+        let region = own.regions()[0]
+            .as_ref()
+            .expect("the build's limits lay a region out");
+        let memory: &'static LastBlock = Box::leak(Box::default());
+        let engine = sim
+            .try_open_made_in(
+                sim.entropy(),
+                || sim.config(),
+                SessionPolicy::defaults(),
+                OpenStorage {
+                    memory,
+                    plan: PlanFrom::Regions(own),
+                },
+            )
+            .expect("the session opens by its region");
+        assert_eq!(memory.held.load(Ordering::SeqCst), 1, "one block");
+        assert_eq!(
+            SimEngine::image_block_layout(region).map(|layout| layout.size()),
+            Some(memory.size.load(Ordering::SeqCst))
+        );
+        drop(engine);
+    });
+}
+
+/// A session opens over blocks of static storage (`StaticBlocks`), which give their blocks zero,
+/// and its close gives its block back zero, so the next open takes the same block and opens as the
+/// first did; with its one block held, another open is refused for want of memory. Turned red by
+/// a release that leaves the block held or written, so the second open is refused or lends a table
+/// over a used block, or by a block given to two sessions.
+#[test]
+fn a_session_opens_again_over_the_static_block_its_close_gave_back() {
+    use crate::arena::{HeldPlaces, OpenRegions, OpenStorage, PlanFrom, PlanShape, StaticBlocks};
+
+    static BLOCKS: StaticBlocks<1, { 1 << 22 }> = StaticBlocks::new();
+    let sim = Sim::new(1);
+    let _router = sim.stand_in(CatchAll::None);
+    let own: &'static OpenRegions = Box::leak(Box::new(SimEngine::open_regions(
+        sim.config().limits,
+        [Ok(PlanShape::of(&sim.config()))],
+        HeldPlaces::NONE,
+    )));
+    let open = || {
+        sim.try_open_made_in(
+            sim.entropy(),
+            || sim.config(),
+            SessionPolicy::defaults(),
+            OpenStorage {
+                memory: &BLOCKS,
+                plan: PlanFrom::Regions(own),
+            },
+        )
+    };
+    let first = open().expect("the session opens over the static block");
+    assert!(
+        matches!(
+            open().err(),
+            Some(OpenError::Arena(ArenaRefused::NoMemory { .. }))
+        ),
+        "the one block is held"
+    );
+    drop(first);
+    let second = open().expect("the session opens again over the block given back");
+    drop(second);
+}
+
 /// A set of regions admits a config by the first region whose shape admits it, the config's limits
 /// held to the set's once that region is found; a config no region admits is refused under what
 /// the first region refused it for, the refusal a shape kept where the build could not lay it out

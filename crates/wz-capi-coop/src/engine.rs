@@ -352,7 +352,7 @@ mod registry;
 mod open;
 #[cfg(feature = "udp-listen")]
 use open::PortsLent;
-use open::{lend_session, LentBeside};
+use open::{image_block_layout, lend_session, LentBeside};
 // Which faces an entity's set of links reaches, and the slot each face is numbered by.
 mod link_sets;
 // A publish to all of its faces or none (`atomic-tx`).
@@ -13731,6 +13731,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             ..holds
         };
         OpenRegion::laid(rows, &holds)
+    }
+
+    /// The layout of the block an open of this engine by `region` takes for its session's image: the
+    /// image, the rows the build sizes beside its state and the arena the region reserves, as the
+    /// open asks its memory for them. `None` past the address space. A `const fn`, so a build that
+    /// lays its images out in its static storage (`crate::arena::StaticBlocks`) sizes each block
+    /// by the layout the open asks for, when it is compiled. Where the tables take their memory at
+    /// their first row the image is its head alone.
+    pub const fn image_block_layout(region: &ShapeRegion) -> Option<core::alloc::Layout> {
+        match region.reserved_bytes() {
+            Some(reserved) => image_block_layout::<L, C, Abi>(reserved),
+            None => None,
+        }
     }
 
     /// The regions an open of this engine by them lays out no row for ([`OpenRegions`]): one for
