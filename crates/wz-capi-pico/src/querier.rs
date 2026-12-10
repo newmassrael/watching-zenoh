@@ -54,7 +54,6 @@ use crate::abi::{impl_handle_ownership7, z_loaned_keyexpr_t, z_moved_bytes_t};
 use crate::ffi::guarded;
 use crate::get::{z_moved_closure_reply_t, GetFacts, GetFrom, GetShape, GetSource, ShapeFacts};
 use crate::get::{z_query_consolidation_t, z_query_target_t};
-use crate::keyexpr::declared_of;
 use crate::matching::{
     declare_on_filter, status_on_filter, z_matching_status_t, z_moved_closure_matching_status_t,
     z_owned_matching_listener_t,
@@ -64,7 +63,7 @@ use crate::option_fields::field_at;
 use crate::reply_keyexpr::z_reply_keyexpr_t;
 use crate::result::{ZResult, Z_ERR_NULL, Z_ERR_SESSION_CLOSED, Z_OK};
 use crate::session::{z_loaned_session_t, EngineHold};
-use crate::write_filter::{FilterOn, PicoSession, WriteFilter};
+use crate::write_filter::{FilterOn, WriteFilter};
 
 // --- options ---------------------------------------------------------------
 
@@ -466,15 +465,6 @@ unsafe fn declare_querier_into(
     let encoding = unsafe { querier_encoding(options) };
     // No door of a querier states a node.
     let links = stated.links.admitted()?;
-    // SAFETY: the caller's: `zs` and `keyexpr` are null or live loans.
-    let (handle, ke) = unsafe {
-        crate::session::declaration_prologue(zs, keyexpr, crate::session::OnClosed::Declare)
-    }?;
-    // A door that stated no set takes the one its session's config gives the key, if any.
-    #[cfg(feature = "entity-link-table")]
-    let links = handle.ext.entity_links.entity_set(ke, links);
-    let session = PicoSession::of(handle);
-    let engine = session.engine;
     // pico dereferences `options` only when non-null and otherwise takes the
     // defaults, so a null `options` is a valid default querier — which is
     // exactly what `z_get_lat.c` passes.
@@ -487,19 +477,26 @@ unsafe fn declare_querier_into(
     // filter, counting QUERYABLES; a target of `ALL_COMPLETE` counts only the ones declared
     // complete (`vendor/zenoh-pico/src/api/api.c` @
     // `querier->_val._target == Z_QUERY_TARGET_ALL_COMPLETE`).
-    let crate::write_filter::Filtered { filter, loan, .. } = crate::write_filter::declare_filtered(
-        session,
-        FilterPlane::Queryables {
-            complete_required: shape.target == crate::get::Z_QUERY_TARGET_ALL_COMPLETE,
-        },
-        ke,
-        // SAFETY: the caller's: `keyexpr` is a live loan, which the prologue read.
-        unsafe { declared_of(keyexpr) },
-        shape.qos.destination,
-        None,
-        links,
-        None,
-    )?;
+    // SAFETY: the caller's: `zs` and `keyexpr` are null or live loans.
+    let declared = unsafe {
+        crate::write_filter::declare_door_filtered(
+            zs,
+            keyexpr,
+            links,
+            crate::write_filter::FilteredAsk {
+                plane: FilterPlane::Queryables {
+                    complete_required: shape.target == crate::get::Z_QUERY_TARGET_ALL_COMPLETE,
+                },
+                destination: shape.qos.destination,
+                schema: None,
+                node: None,
+            },
+        )
+    }?;
+    let crate::write_filter::Filtered { filter, loan, .. } = declared.filtered;
+    let engine = declared.session.engine;
+    #[cfg(feature = "switch-doors")]
+    let links = declared.links;
     // SAFETY: the caller's: `out` is a writable block that holds a handle (the size and alignment
     // assertion of `QuerierHandle`).
     unsafe {

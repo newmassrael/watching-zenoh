@@ -55,7 +55,9 @@ use crate::bytes::{Block, ByteBuf, NoRoom};
 use crate::door_links::{DoorLinks, DoorRetry};
 use crate::encoding::OwnedEncoding;
 use crate::ffi::{guarded, CClosure as FfiClosure};
-use crate::keyexpr::{declared_of, keyexpr_str, wire_key_of, DeclaredKeyexpr};
+#[cfg(feature = "advanced")]
+use crate::keyexpr::DeclaredKeyexpr;
+use crate::keyexpr::{keyexpr_str, wire_key_of};
 use crate::option_defaults::{image, preset, write_defaults, Defaults, Preset};
 use crate::option_fields::{field, field_at, unstable_option_fields};
 use crate::publication::WriteStatements;
@@ -65,7 +67,9 @@ use crate::result::{
     Z_OK,
 };
 use crate::session::{engine_ref, session_handle, z_loaned_session_t};
-use crate::write_filter::{FilterOn, PicoSession, WriteFilter};
+#[cfg(feature = "advanced")]
+use crate::write_filter::PicoSession;
+use crate::write_filter::{FilterOn, WriteFilter};
 // The cooperative engine is its own type, so the operations it does not name itself are the
 // trait's methods in scope: a key's loan, read by the advanced publisher, and the session's zid,
 // read by the unstable API.
@@ -1829,6 +1833,14 @@ impl PublisherQos {
         }
     }
 
+    /// The schema of the encoding the publisher is declared with, which its filter's row keeps;
+    /// `None` for none or one with no schema.
+    pub(crate) fn schema(&self) -> Option<&[u8]> {
+        self.encoding
+            .as_ref()
+            .and_then(|encoding| encoding.view().schema)
+    }
+
     /// Make `opts` what this publisher sends, where they lie: its QoS on top of whatever the call
     /// carried, and its encoding when the call carried none. The call's attachment and encoding
     /// stay where they are and are not copied; the publisher's encoding is lent for the publish, so
@@ -1874,6 +1886,13 @@ const ADMITS_RETRY: u32 = 1 << (u32::BITS - 1);
 const ENCODING_BITS: u32 = u32::BITS - 1 - ENCODING_AT;
 
 impl PublisherBits {
+    /// The bits a publisher declared with `declared` sends with: `Z_EINVAL` for an encoding whose
+    /// packed id the bits cannot hold, refused before anything is declared.
+    fn declared(declared: &PublisherQos) -> Result<Self, ZResult> {
+        let encoding = declared.encoding.as_ref().map(OwnedEncoding::view);
+        Self::of(declared.levels, encoding.map(|encoding| encoding.packed_id)).ok_or(Z_EINVAL)
+    }
+
     /// The bits of `levels` and `encoding`, the packed id of the encoding a publisher is declared
     /// with, its session letting no publish state a retry; `None` for a packed id past the
     /// `ENCODING_BITS` it is kept in (an encoding id is 16 bits and its schema's mark one more,
@@ -1928,47 +1947,49 @@ impl PlainPublisher {
         declared: PublisherQos,
         links: wz_session_core::link_restriction::LinkRestriction,
     ) -> Result<Self, ZResult> {
-        Self::declare_on(session, keyexpr, None, declared, links, None)
+        let bits = PublisherBits::declared(&declared)?;
+        let filtered = crate::write_filter::declare_filtered(
+            session,
+            FilterPlane::Subscribers,
+            keyexpr,
+            None,
+            declared.destination(),
+            declared.schema(),
+            links,
+            None,
+        )?;
+        Ok(Self::of_filtered(
+            session.engine,
+            keyexpr,
+            declared,
+            bits,
+            None,
+            filtered,
+        ))
     }
 
-    /// Declare a publisher on `keyexpr`: its key's declaration, then the write filter that names
-    /// it — pico's order in `z_declare_publisher` — whose row keeps the schema of the encoding it
-    /// is declared with, the loan of its key, its id and the plain way a put that brings nothing
-    /// of its own is sent, worked out from `declared`, which is let go of once read; the QoS and
-    /// the encoding's packed id are the publisher's own ([`PublisherBits`]). Refused, nothing is
-    /// declared: an encoding whose packed id the bits cannot hold with `Z_EINVAL`.
-    ///
-    /// `existing` is the caller's own key when it is already a declaration (`declared_of`), which
-    /// is shared rather than declared again.
-    fn declare_on(
-        session: PicoSession<'_>,
+    /// The publisher over the write filter declared for it (`filtered`), which counts
+    /// subscribers, keeps the schema of the encoding it is declared with, the loan of its key and
+    /// its id — pico's order in `z_declare_publisher`, the key's declaration then the filter — and
+    /// is told here the plain way a put that brings nothing of its own is sent, worked out from
+    /// `declared`, which is let go of once read; the QoS and the encoding's packed id are the
+    /// publisher's own (`bits`, [`PublisherBits`]). A publisher addressed to `node` keeps no
+    /// plain way, as the plain way writes to every face.
+    fn of_filtered(
+        engine: &crate::session::EngineHold,
         keyexpr: &str,
-        existing: Option<&DeclaredKeyexpr>,
         declared: PublisherQos,
-        links: wz_session_core::link_restriction::LinkRestriction,
+        bits: PublisherBits,
         node: Option<wz_session_core::session_zid::SessionZid>,
-    ) -> Result<Self, ZResult> {
-        let engine = session.engine;
-        let encoding = declared.encoding.as_ref().map(OwnedEncoding::view);
-        let bits = PublisherBits::of(declared.levels, encoding.map(|encoding| encoding.packed_id))
-            .ok_or(Z_EINVAL)?;
+        filtered: crate::write_filter::Filtered,
+    ) -> Self {
         let crate::write_filter::Filtered {
             filter,
             loan,
             declared: entity,
-        } = crate::write_filter::declare_filtered(
-            session,
-            FilterPlane::Subscribers,
-            keyexpr,
-            existing,
-            declared.destination(),
-            encoding.and_then(|encoding| encoding.schema),
-            links,
-            node,
-        )?;
+        } = filtered;
         // How a put that brings nothing of its own is sent plain, worked out once from the QoS it
-        // was declared with, when a declaration names the whole key: the filter's row keeps it. A
-        // publisher addressed to one node keeps none, as the plain way writes to every face.
+        // was declared with, when a declaration names the whole key: the filter's row keeps it.
         let wire = &entity.wire;
         filter.keep_plain(
             engine,
@@ -1981,11 +2002,11 @@ impl PlainPublisher {
                 .flatten()
                 .map(|params| (params, wire.declared())),
         );
-        Ok(Self {
+        Self {
             filter,
             bits: AtomicU32::new(bits.0),
             loan,
-        })
+        }
     }
 
     /// The publisher, keeping whether its session lets a publish state a retry (`admits`, the
@@ -4726,7 +4747,7 @@ pub(crate) static PUBLISHER: crate::door::DeclareRow = crate::door::DeclareRow {
 /// (nothing from `z_declare_publisher`; `zext_declare_publisher`'s set of links and the one node
 /// every put and delete of the publisher is addressed to): the options' moved encoding taken
 /// first, then the set's and the node's admissions, then the publisher declared
-/// ([`PlainPublisher::declare_on`]), whose filter's row is all there is of it and keeps the set
+/// (`crate::write_filter::declare_door_filtered`), whose filter's row is all there is of it and keeps the set
 /// and the node, and its handle written whole into `out`; refused, by an admission or the
 /// declaration, nothing is declared or written.
 ///
@@ -4749,21 +4770,34 @@ unsafe fn declare_publisher_into(
         Some(_) => declared.addressed()?,
         None => declared,
     };
+    let bits = PublisherBits::declared(&declared)?;
     // A closed session is met by the declaration.
     // SAFETY: the caller's: `zs` and `keyexpr` are null or live loans.
-    let (handle, ke) = unsafe {
-        crate::session::declaration_prologue(zs, keyexpr, crate::session::OnClosed::Declare)
+    let entity = unsafe {
+        crate::write_filter::declare_door_filtered(
+            zs,
+            keyexpr,
+            links,
+            crate::write_filter::FilteredAsk {
+                plane: FilterPlane::Subscribers,
+                destination: declared.destination(),
+                schema: declared.schema(),
+                node,
+            },
+        )
     }?;
-    // A door that stated no set takes the one its session's config gives the key, if any.
-    #[cfg(feature = "entity-link-table")]
-    let links = handle.ext.entity_links.entity_set(ke, links);
-    let session = PicoSession::of(handle);
-    // SAFETY: the caller's: `keyexpr` is a live loan, which the prologue read.
-    let existing = unsafe { declared_of(keyexpr) };
-    let publisher = PlainPublisher::declare_on(session, ke, existing, declared, links, node)?;
+    let session = entity.session;
+    let publisher = PlainPublisher::of_filtered(
+        session.engine,
+        entity.key,
+        declared,
+        bits,
+        node,
+        entity.filtered,
+    );
     // The session's policy stands for its life, so the publisher keeps what its doors admit by.
     #[cfg(feature = "publish-retry")]
-    let publisher = publisher.admitting_retry(handle.ext.policy.publisher_admission_retry());
+    let publisher = publisher.admitting_retry(entity.handle.ext.policy.publisher_admission_retry());
     // SAFETY: the caller's: `out` is a writable block that holds a handle (the size assertion of
     // `PublisherHandle`).
     unsafe {
