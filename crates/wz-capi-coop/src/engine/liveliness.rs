@@ -21,8 +21,9 @@
 
 use super::DynSink;
 use super::LinkActions;
-use wz_capi_port::{PortLiveliness, SubId, WireKey};
+use wz_capi_port::{EngineCallbacks, PortLiveliness, SubId, WireKey};
 use wz_runtime_coop::ClockSource;
+use wz_session_core::callbacks::LivelinessCallback;
 use wz_session_core::declare::liveliness_sample::LivelinessSample;
 use wz_session_core::session_tables::WireForm;
 
@@ -35,28 +36,10 @@ use crate::prelude::*;
 /// of it, its callback. The subscriber is that one row (`docs/c-abi-architecture.md`, P1), and so
 /// is its callback's life (P11): a call is begun on the row's latch with the session held and made
 /// after it, and an undeclared row is let go of by whoever sees its last call end.
-pub(crate) type LivelinessRow<Abi> = super::LatchedRow<
+pub(crate) type LivelinessRow<Abi> = super::RowRecord<
     <Abi as wz_session_core::callbacks::AbiCallbacks>::Liveliness,
     super::LivelinessShown,
 >;
-
-impl<V: PortLiveliness> super::LatchedRow<V, super::LivelinessShown> {
-    /// Hand `sample` to the callback, unless the subscriber was undeclared since the call was
-    /// begun: the one place a token's change is handed to a liveliness subscriber's callback.
-    fn hand(&self, sample: LivelinessSample<'_>) {
-        if !self.latch.retired() {
-            self.sink.hand(sample);
-        }
-    }
-
-    /// [`Self::hand`] of a token that reached the session through the leg `leg` names
-    /// (`PortLiveliness::hand_through`): a face's place, or the session's own tokens'.
-    fn hand_through(&self, leg: u64, sample: LivelinessSample<'_>) {
-        if !self.latch.retired() {
-            self.sink.hand_through(leg, sample);
-        }
-    }
-}
 
 /// Send the Interest of liveliness subscriber `id` on `keyexpr` over `actions`: the tokens to
 /// come, and with `history` the ones alive now, its key named as the session's tables name it
@@ -80,43 +63,52 @@ pub(super) fn ask<C: ClockSource + 'static, D: ?Sized + DynSink>(
 /// makes after it, as a subscriber's ([`super::SubscriberCall`]): where its row lies, and nothing
 /// else. Each is ended once ([`Self::end`]), or its row would keep its slot for good.
 #[must_use = "a call is ended, or its row is never let go of"]
-pub(crate) struct LivelinessCall<V> {
-    call: super::RowCall<V, super::LivelinessShown>,
+pub(crate) struct LivelinessCall<Abi: EngineCallbacks> {
+    call: super::EntityCall<Abi>,
 }
 
-impl<V: PortLiveliness> LivelinessCall<V> {
+impl<Abi: EngineCallbacks> LivelinessCall<Abi> {
     /// `call`, begun on a liveliness subscriber's row.
-    pub(crate) fn new(call: super::RowCall<V, super::LivelinessShown>) -> Self {
+    pub(crate) fn new(call: super::EntityCall<Abi>) -> Self {
         Self { call }
+    }
+
+    /// The liveliness subscriber's record, where its row lies until the call ends; `None` for a
+    /// row of another kind, on which no call of this one is begun.
+    fn row(&self) -> Option<&LivelinessRow<Abi>> {
+        // SAFETY: the row lies where the call began until its last call ended, and this one has
+        // not; nothing writes a row's sink after it is declared.
+        unsafe { self.call.row() }.tokens()
     }
 
     /// The subscriber row whose column walks the row's changes, for a side row the engine hands by
     /// its route; none for a callback's.
     #[cfg(feature = "advanced")]
     pub(crate) fn route(&self) -> Option<wz_capi_port::EntityRow> {
-        // SAFETY: as `Self::hand`'s.
-        unsafe { self.call.0.as_ref() }.sink.column_route()
+        self.row()?.sink.column_route()
     }
 
-    /// Whether the subscriber was undeclared since the call was begun.
-    #[cfg(feature = "advanced")]
+    /// Whether the subscriber was undeclared since the call was begun: its callback is handed
+    /// nothing more.
     pub(crate) fn retired(&self) -> bool {
-        // SAFETY: as `Self::hand`'s.
-        unsafe { self.call.0.as_ref() }.latch.retired()
+        // SAFETY: as `Self::row`'s.
+        unsafe { self.call.row() }.retired()
     }
 
-    /// Hand `sample` to the row's callback.
+    /// Hand `sample` to the row's callback, unless the subscriber was undeclared since the call
+    /// was begun: the one place a token's change is handed to a liveliness subscriber's callback.
     pub(crate) fn hand(&self, sample: LivelinessSample<'_>) {
-        // SAFETY: the row lies where the call began until its last call ended, and this one has
-        // not; nothing writes a row's sink after it is declared.
-        unsafe { self.call.0.as_ref() }.hand(sample);
+        if let (false, Some(row)) = (self.retired(), self.row()) {
+            row.sink.hand(sample);
+        }
     }
 
-    /// Hand `sample`, a token that reached the session through the leg `leg` names, to the
-    /// row's callback.
+    /// [`Self::hand`] of a token that reached the session through the leg `leg` names
+    /// (`PortLiveliness::hand_through`): a face's place, or the session's own tokens'.
     pub(crate) fn hand_through(&self, leg: u64, sample: LivelinessSample<'_>) {
-        // SAFETY: as `Self::hand`'s.
-        unsafe { self.call.0.as_ref() }.hand_through(leg, sample);
+        if let (false, Some(row)) = (self.retired(), self.row()) {
+            row.sink.hand_through(leg, sample);
+        }
     }
 
     /// End the call: what its ender does of the row, the last call of an undeclared subscriber
@@ -125,6 +117,6 @@ impl<V: PortLiveliness> LivelinessCall<V> {
         // SAFETY: the row lies where the call began (the tables never move a row) and keeps its
         // slot until its last call ended, which this one is not yet; a call ends with no lock held
         // (`Latch::ENDS_HELD` is asserted false where the rows are chosen).
-        unsafe { self.call.finish() }
+        unsafe { super::finish(self.call) }
     }
 }

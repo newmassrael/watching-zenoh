@@ -99,7 +99,7 @@ use wz_session_core::reassembly_dispatch::OnePeer;
 use wz_session_core::reply_acceptance::ReplyKeyDialect;
 use wz_session_core::round::RowReleases;
 use wz_session_core::row_callback::{
-    EntityCallback, Finish, Listener, ListenerKind, RowCallback, RowLatch, ThreadForm,
+    EntityCallback, Finish, Latched, Listener, ListenerKind, RowCallback, ThreadForm,
 };
 use wz_session_core::session_state::{MatchingRead, SessionParts};
 use wz_session_core::session_tables::{
@@ -5709,6 +5709,8 @@ impl<Abi: EngineCallbacks> RowCallbacks for CoopRows<Abi> {
     type Reply = ReplyRow<Abi>;
     #[cfg(not(feature = "query"))]
     type Reply = ();
+    // Every row's calls are counted on the latch of the engine's thread form.
+    type Latch = Latch;
     // A session that answers no query keeps no table of queryables.
     #[cfg(feature = "queryable")]
     type QueryablePresence = wz_session_core::session_tables::Present;
@@ -5749,7 +5751,7 @@ impl<Abi: EngineCallbacks> RowCallbacks for CoopRows<Abi> {
 /// found under the session's lock and owed in the row; the delivery after the lock begins a call
 /// of the callback while none runs (`PinReach::Verdict`), and the last call of a
 /// row undeclared meanwhile lets it go (`Session::entity_call_ended`).
-pub(crate) type ListenerRow<M> = LatchedRow<M, (), ()>;
+pub(crate) type ListenerRow<M> = RowRecord<M, (), ()>;
 
 /// What the tables answer a matching listener's declaration: the row and the Interest it opened,
 /// or the refusal, which hands its callback back.
@@ -6103,6 +6105,18 @@ type CoopSubscriber<Abi> = wz_session_core::session_tables::Subscriber<CoopRows<
 pub(crate) type CoopGet<Abi> =
     wz_session_core::session_tables::PendingGet<CoopRows<Abi>, RowPolicy>;
 
+/// A get's row of the session's tables as a mark of its retirement reads it: its record, beside
+/// the latch its calls are counted on, which a canceller that waits joins.
+#[cfg(feature = "query")]
+pub(crate) type GetLatched<Abi> = wz_session_core::session_tables::ReplyCallback<CoopRows<Abi>>;
+
+/// The record a get's row of the session's tables kept, the row let go of: what is dropped with
+/// no lock held.
+#[cfg(feature = "query")]
+fn get_callback<Abi: EngineCallbacks>(row: CoopGet<Abi>) -> ReplyRow<Abi> {
+    row.into_callback().into_callback()
+}
+
 /// What the session's lock reads off a record the read lends and hands on past that lock, for as
 /// long as the record is lent ([`past_the_lock`]): a peer's query to the queryables it reaches, a
 /// reply to the get it answers.
@@ -6152,7 +6166,7 @@ unsafe fn past_the_lock<'r, T: HeldPast<'r>, R: ?Sized>(value: T, _record: &'r R
 /// the call that runs ends. `None` once the walk is through: the cursor moves past every get it
 /// reads, so a walk the caller carries across its holds of the session ends.
 /// The latch an undeclaration said it waits on, before the row was retired, read where the row lies
-/// until that undeclaration lets the row go ([`RowCallback::join`]).
+/// until that undeclaration lets the row go ([`Latched::join`]).
 #[cfg(feature = "threads")]
 #[derive(Clone, Copy)]
 struct Joined(NonNull<wz_session_core::row_callback::CallLatch>);
@@ -6172,7 +6186,7 @@ impl Joined {
 #[derive(Clone, Copy)]
 enum Joined {}
 
-/// The latch a join answered ([`RowCallback::join`]), kept as the undeclaration waits on it.
+/// The latch a join answered ([`Latched::join`]), kept as the undeclaration waits on it.
 #[inline(always)]
 fn join_latch(latch: Option<&wz_session_core::row_callback::CallLatch>) -> Option<Joined> {
     #[cfg(feature = "threads")]
@@ -6197,7 +6211,7 @@ type TakenEntity<Abi> = (
 /// as its asker's cancellation or the session's close ends it, its callback told which (`end`):
 /// marked cancelled, so no call of it hands anything from here (`get::GetShown`), retired, what it
 /// held back and its legs' column gone with it. Its handle, how its row left, and, when `joins`,
-/// the latch its canceller waits on while a call of it runs ([`RowCallback::join`]): taken, its
+/// the latch its canceller waits on while a call of it runs ([`Latched::join`]): taken, its
 /// key let go of here under the session's lock and its callback handed back to drop with no lock
 /// held, or kept until the call that runs ends. `None` once the walk is through: the cursor moves
 /// past every get it reads, so a walk the caller carries across its holds of the session ends.
@@ -6213,18 +6227,14 @@ fn cancel_next_get<Rec: 'static, Abi: EngineCallbacks, Eng, Held>(
     let (handle, retired) = tables_mut(&mut hand.state.app).retire_next_get_of(
         cursor,
         picks,
-        |row: &ReplyRow<Abi>| {
+        |row: &GetLatched<Abi>| {
             if joins {
                 joined.set(join_latch(row.join()));
             }
             row.cancel_as(end);
         },
     )?;
-    Some((
-        handle,
-        retired.map(CoopGet::<Abi>::into_callback),
-        joined.get(),
-    ))
+    Some((handle, retired.map(get_callback::<Abi>), joined.get()))
 }
 
 /// Who ends a walk of the session's gets (`Session::retire_gets_by`), which says the gets it
@@ -6252,13 +6262,13 @@ fn cancel_get_in<Rec: 'static, Abi: EngineCallbacks, Eng, Held>(
     joins: bool,
 ) -> Option<(Removal<ReplyRow<Abi>>, Option<Joined>)> {
     let mut joined = None;
-    let retired = tables_mut(&mut hand.state.app).cancel_get(get, |row: &ReplyRow<Abi>| {
+    let retired = tables_mut(&mut hand.state.app).cancel_get(get, |row: &GetLatched<Abi>| {
         if joins {
             joined = join_latch(row.join());
         }
         row.cancel_as(wz_capi_port::GetOutcome::Cancelled);
     })?;
-    Some((retired.map(CoopGet::<Abi>::into_callback), joined))
+    Some((retired.map(get_callback::<Abi>), joined))
 }
 
 /// The session's one table set, read where the application's half keeps it: the application's
@@ -6282,8 +6292,20 @@ fn column_row<Abi: EngineCallbacks>(
     tables: &CoopTables<Abi>,
     row: EntityRow,
 ) -> Option<&SubscriberRow<Abi>> {
+    column_entity(tables, row)?.samples()
+}
+
+/// The subscriber's row of the one table of entities `row` names, as a call is begun on it;
+/// `None` for a row that stands no more or is no subscriber's.
+#[cfg(feature = "advanced")]
+fn column_entity<Abi: EngineCallbacks>(
+    tables: &CoopTables<Abi>,
+    row: EntityRow,
+) -> Option<&EntityLatched<Abi>> {
     let handle = DeclaredRow::from_bits(row.bits())?.handle::<kind::Subscriber>()?;
-    tables.subscriber(handle)?.callback().samples()
+    let entity = tables.subscriber(handle)?.callback();
+    entity.samples()?;
+    Some(entity)
 }
 
 /// One more hold of the column that lies at `owner`, where a get's own callback is called
@@ -7906,7 +7928,7 @@ fn sleep_ms(ms: u32) {
 /// is handed (`A`): a subscriber's ([`SubscriberRow`]), a queryable's, a liveliness subscriber's,
 /// a get's. What it keeps of the ABI's key (`K`) is a [`KeyAnchor`] for a declared entity and
 /// nothing for a get, which the program names by no key of its own.
-pub(crate) struct LatchedRow<S, A = (), K = KeyAnchor> {
+pub(crate) struct RowRecord<S, A = (), K = KeyAnchor> {
     /// What the ABI's key kept alive (an object of the ABI's), let go of with the row, with no
     /// lock of the session held: the declarations the key and the retraction name are the tables'
     /// row's to hold.
@@ -7919,8 +7941,6 @@ pub(crate) struct LatchedRow<S, A = (), K = KeyAnchor> {
     /// (`get::GetShown`); nothing for the other kinds. A field of the row and not of the
     /// callback's, so the row is laid out as one record.
     shown: A,
-    /// How many calls of the callback run, and whether the entity was undeclared.
-    latch: Latch,
 }
 
 /// What a queryable's or a liveliness subscriber's callback is shown, made with no state of its
@@ -7937,7 +7957,7 @@ impl PlainShown for () {}
 pub(crate) type LivelinessShown = ();
 
 #[cfg(any(feature = "queryable", feature = "liveliness"))]
-impl<S, A: PlainShown> LatchedRow<S, A> {
+impl<S, A: PlainShown> RowRecord<S, A> {
     /// An entity keeping `anchor`, calling `sink`: a queryable's or a liveliness subscriber's.
     #[cfg(any(feature = "queryable", feature = "liveliness"))]
     pub(crate) fn new(anchor: KeyAnchor, sink: S) -> Self {
@@ -7945,7 +7965,6 @@ impl<S, A: PlainShown> LatchedRow<S, A> {
             _anchor: anchor,
             sink,
             shown: A::default(),
-            latch: Latch::new(),
         }
     }
 }
@@ -7960,9 +7979,9 @@ type SubscriberShown = bool;
 
 /// One of the session's own subscribers: its callback, and what the callback is shown.
 pub(crate) type SubscriberRow<Abi> =
-    LatchedRow<<Abi as wz_session_core::callbacks::AbiCallbacks>::Sample, SubscriberShown>;
+    RowRecord<<Abi as wz_session_core::callbacks::AbiCallbacks>::Sample, SubscriberShown>;
 
-impl<S: PortSample> LatchedRow<S, SubscriberShown> {
+impl<S: PortSample> RowRecord<S, SubscriberShown> {
     /// A subscriber keeping `anchor`, handing what it hears to `sink`, the timestamp shown when
     /// `expose`.
     // Out of line: measured smaller apart from the declaration that builds the row.
@@ -7976,7 +7995,6 @@ impl<S: PortSample> LatchedRow<S, SubscriberShown> {
             _anchor: anchor,
             sink,
             shown,
-            latch: Latch::new(),
         }
     }
 
@@ -8021,11 +8039,15 @@ const _: () = assert!(
     "a call of a subscriber's callback ends with no lock held"
 );
 
-/// A call of an entity's callback, begun on its row's latch: where the row lies.
-pub(crate) struct RowCall<S, A = (), K = KeyAnchor>(NonNull<LatchedRow<S, A, K>>);
+/// The row of the one table of entities a call of one of the session's own entities is begun on:
+/// the entity's record, its kind the variant, beside the latch its calls are counted on.
+pub(crate) type EntityLatched<Abi> =
+    wz_session_core::session_tables::SubscriberCallback<CoopRows<Abi>>;
 
-/// How the end of a call left its row ([`RowCall::finish`]), for its ender to act on with no lock
-/// held.
+/// A call of an entity's callback, begun on its row's latch: where the row lies.
+pub(crate) type EntityCall<Abi> = wz_session_core::row_callback::RowCall<EntityLatched<Abi>>;
+
+/// How the end of a call left its row ([`finish`]), for its ender to act on with no lock held.
 #[must_use = "the last call of a retired row lets it go or wakes the undeclaration that waits"]
 pub(crate) enum CallEnd {
     /// The row stands, or another call of it still runs.
@@ -8038,22 +8060,22 @@ pub(crate) enum CallEnd {
     Joined,
 }
 
-impl<S, A, K> RowCall<S, A, K> {
-    /// End the call, as its row's latch tells the end ([`Finish`]).
-    ///
-    /// # Safety
-    ///
-    /// The row lies where the call began (the tables never move a row) and keeps its slot until
-    /// its last call ended, which this one is not yet; a call ends with no lock held.
-    #[inline]
-    unsafe fn finish(self) -> CallEnd {
-        // SAFETY: the caller's.
-        match unsafe { self.0.as_ref() }.latch.finish() {
-            Finish::Running => CallEnd::Running,
-            // The row is retired and keeps its slot until its ender gives it back by this place.
-            Finish::Last => CallEnd::LetGo(self.0.cast()),
-            Finish::Joined => CallEnd::Joined,
-        }
+/// End `call`, as its row's latch tells the end ([`Finish`]): the one end of every kind's call
+/// and of a get's.
+///
+/// # Safety
+///
+/// The row lies where the call began (the tables never move a row) and keeps its slot until its
+/// last call ended, which this one is not yet; a call ends with no lock held.
+#[inline]
+unsafe fn finish<Cb>(call: wz_session_core::row_callback::RowCall<Latched<Cb, Latch>>) -> CallEnd {
+    let at = call.place();
+    // SAFETY: the caller's.
+    match unsafe { call.finish() } {
+        Finish::Running => CallEnd::Running,
+        // The row is retired and keeps its slot until its ender gives it back by this place.
+        Finish::Last => CallEnd::LetGo(at),
+        Finish::Joined => CallEnd::Joined,
     }
 }
 
@@ -8064,18 +8086,17 @@ impl<M: MatchingCallback> ListenerRow<M> {
             _anchor: (),
             sink,
             shown: (),
-            latch: Latch::new(),
         }
     }
 }
 
-impl<M: MatchingCallback> RowCall<M, (), ()> {
-    /// Tell the listener's callback `matching`; its caller ends the call, by the one end every
-    /// kind's call shares in the hand-out.
-    fn tell(&self, matching: bool) {
-        // SAFETY: the row lies where the call began until its last call ended, and this one has
-        // not; nothing writes a row's sink after it is declared.
-        MatchingCallback::tell(&unsafe { self.0.as_ref() }.sink, matching);
+/// Tell the callback of the matching listener whose row `call` was begun on `matching`; its
+/// caller ends the call, by the one end every kind's call shares in the hand-out.
+fn tell_matching<Abi: EngineCallbacks>(call: &EntityCall<Abi>, matching: bool) {
+    // SAFETY: the row lies where the call began until its last call ended, and this one has not;
+    // nothing writes a row's sink after it is declared.
+    if let Some(listener) = unsafe { call.row() }.matching() {
+        MatchingCallback::tell(&listener.callback().sink, matching);
     }
 }
 
@@ -8098,37 +8119,14 @@ impl RowShown for () {}
 #[cfg(not(feature = "advanced"))]
 impl RowShown for bool {}
 
-impl<S, A: RowShown, K> RowCallback for LatchedRow<S, A, K> {
-    type Call = RowCall<S, A, K>;
-
-    const READS_ROW_IN_PLACE: bool = true;
-
-    #[inline]
-    fn begin(&self) -> Option<RowCall<S, A, K>> {
-        self.latch.begin().then(|| RowCall(NonNull::from(self)))
-    }
+// Every kind's record is called where its row lies; what it is shown is told as the row is
+// retired and numbered. The latch is the row's (`Latched`).
+impl<S, A: RowShown, K> RowCallback for RowRecord<S, A, K> {
+    const CALLED: bool = true;
 
     #[inline]
-    unsafe fn end(call: RowCall<S, A, K>) -> bool {
-        // SAFETY: the caller's: the row has not moved since the call began and is still in its
-        // table, which keeps it until its last call ended.
-        unsafe { call.0.as_ref() }.latch.end()
-    }
-
-    #[inline]
-    fn retire(&self) -> bool {
+    fn retiring(&self) {
         self.shown.retired();
-        self.latch.retire()
-    }
-
-    #[inline]
-    fn join(&self) -> Option<&wz_session_core::row_callback::CallLatch> {
-        RowLatch::join(&self.latch)
-    }
-
-    #[inline]
-    fn running(&self) -> bool {
-        RowLatch::running(&self.latch)
     }
 
     #[inline]
@@ -8142,14 +8140,31 @@ impl<S, A: RowShown, K> RowCallback for LatchedRow<S, A, K> {
 /// where it lies and not by a handle. Neither copied nor dropped unended: each is ended once
 /// ([`Self::end`]), or its row would keep its slot for good.
 #[must_use = "a call is ended, or its row is never let go of"]
-pub(crate) struct SubscriberCall<S> {
-    call: RowCall<S, SubscriberShown>,
+pub(crate) struct SubscriberCall<Abi: EngineCallbacks> {
+    call: EntityCall<Abi>,
 }
 
-impl<S: PortSample> SubscriberCall<S> {
+impl<Abi: EngineCallbacks> SubscriberCall<Abi> {
     /// `call`, begun on a subscriber's row.
-    pub(crate) fn new(call: RowCall<S, SubscriberShown>) -> Self {
+    pub(crate) fn new(call: EntityCall<Abi>) -> Self {
         Self { call }
+    }
+
+    /// The subscriber's record, which stands until the call ends: a pinned call of a row whose
+    /// callbacks share a machine is walked through the row's column, not handed the sample. `None`
+    /// for a row of another kind, on which no call of this one is begun.
+    #[inline]
+    pub(crate) fn row(&self) -> Option<&SubscriberRow<Abi>> {
+        // SAFETY: the row lies where the call began until its last call ended, and this one has
+        // not; nothing writes a row's sink or its timestamp choice after it is declared.
+        unsafe { self.call.row() }.samples()
+    }
+
+    /// Whether the subscriber was undeclared since the call was begun.
+    #[cfg(feature = "advanced")]
+    pub(crate) fn retired(&self) -> bool {
+        // SAFETY: as `Self::row`'s.
+        unsafe { self.call.row() }.retired()
     }
 
     /// Hand `sample` to the row's callback, whether or not the subscriber was undeclared since the
@@ -8163,18 +8178,9 @@ impl<S: PortSample> SubscriberCall<S> {
     /// in the hold of its leg to them (`Session::publish_to_subscribers`).
     #[inline]
     pub(crate) fn hand_pinned(&self, sample: &SampleRef<'_>) {
-        // SAFETY: the row lies where the call began until its last call ended, and this one has
-        // not; nothing writes a row's sink or its timestamp choice after it is declared.
-        unsafe { self.call.0.as_ref() }.hand(sample);
-    }
-
-    /// The row the call was begun on, which stands until the call ends: a pinned call of a row
-    /// whose callbacks share a machine is walked through the row's column, not handed the sample.
-    #[cfg(feature = "advanced")]
-    pub(crate) fn row(&self) -> &LatchedRow<S, SubscriberShown> {
-        // SAFETY: the row lies where the call began until its last call ended, and this one has
-        // not.
-        unsafe { self.call.0.as_ref() }
+        if let Some(row) = self.row() {
+            row.hand(sample);
+        }
     }
 
     /// End the call: what its ender does of the row, the last call of an undeclared subscriber
@@ -8184,7 +8190,7 @@ impl<S: PortSample> SubscriberCall<S> {
         // SAFETY: the row lies where the call began (the tables never move a row, asserted above)
         // and keeps its slot until its last call ended, which this one is not yet; a call ends with
         // no lock held (asserted above).
-        unsafe { self.call.finish() }
+        unsafe { finish(self.call) }
     }
 }
 
@@ -8239,8 +8245,13 @@ impl<Abi: EngineCallbacks>
         // (`queries`), so only the session's own get is asked here, which hands the calls its
         // queryables begin its own view; a build whose own gets ask none of them asks none.
         #[cfg(feature = "local-queryable")]
-        cx.plane
-            .arrive_own(|| QueryableCall::begin(row.row()), query);
+        if let Some(place) = row.place() {
+            // SAFETY: the tables of this engine hand in place the rows of their one table of
+            // entities, each an `EntityLatched` of theirs.
+            let entity = unsafe { place.row::<EntityLatched<Abi>>() };
+            cx.plane
+                .arrive_own(|| QueryableCall::<Abi>::begin(entity), query);
+        }
         #[cfg(not(feature = "local-queryable"))]
         let _ = (cx, row, query);
     }
@@ -16722,7 +16733,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // waits for the call (`Self::join_owed`).
                 let call = tables
                     .begin_reply(handle)
-                    .map(|call| (GetCall::new(call), self.deliveries.owe()));
+                    .map(|call| (GetCall::<Abi>::new(call), self.deliveries.owe()));
                 drop(core);
                 if let Some((call, _owed)) = call {
                     self.make_get_call(call, &room.record());
@@ -16738,7 +16749,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 GetEnd::TimedOut => tables.timeout_reply_of(handle).and_then(|reply| {
                     tables
                         .begin_reply(handle)
-                        .map(|call| (reply, GetCall::new(call)))
+                        .map(|call| (reply, GetCall::<Abi>::new(call)))
                 }),
                 GetEnd::Answered | GetEnd::Standing => None,
             };
@@ -16749,8 +16760,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 GetEnd::Answered | GetEnd::Standing => wz_capi_port::GetOutcome::Answered,
             };
             let retired = tables
-                .cancel_get(handle, |row: &ReplyRow<Abi>| row.end_as(outcome))
-                .map(|removal| removal.map(CoopGet::<Abi>::into_callback));
+                .cancel_get(handle, |row: &GetLatched<Abi>| row.end_as(outcome))
+                .map(|removal| removal.map(get_callback::<Abi>));
             // The get left the tables, its timeout's call and its drop still to come with no lock
             // held: owed until both are over, so a cancellation of its owner's gets, or the close,
             // that finds it gone waits for them.
@@ -16916,12 +16927,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// on the Final is let go. A queryable undeclared since lets go of the hold all the same. The
     /// caller ends the call.
     #[cfg(feature = "queryable")]
-    fn run_queryable(
-        &self,
-        call: &QueryableCall<Abi::Queryable>,
-        query: &QueryRef<'_>,
-        generation: u64,
-    ) {
+    fn run_queryable(&self, call: &QueryableCall<Abi>, query: &QueryRef<'_>, generation: u64) {
         // The record of the answer lies in this frame for the call, so every reply the callback
         // makes by its row is built from it and joins one turn.
         let raised = !call.retired() && {
@@ -19293,9 +19299,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 Removal::Taken(callback) => drop(callback),
                 // Unjoined, the call that ends last lets the row go.
                 Removal::AfterCalls => self.let_go_when_joined(joined, |tables| {
-                    tables
-                        .release_get(handle)
-                        .map(CoopGet::<Abi>::into_callback)
+                    tables.release_get(handle).map(get_callback::<Abi>)
                 }),
             }
         }
@@ -19306,7 +19310,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// session inside the call hands out nothing itself; the delivery the caller is inside of, or
     /// enters after, does.
     #[cfg(feature = "query")]
-    fn make_get_call(&self, call: GetCall<Abi::Reply>, reply: &ReplyRef<'_>) {
+    fn make_get_call(&self, call: GetCall<Abi>, reply: &ReplyRef<'_>) {
         self.deliveries.within(|_| call.hand(reply));
         self.end_get_call(call);
     }
@@ -19314,7 +19318,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// End `call`, made of a get's row: a get retired while it ran, whose last call it was, is let
     /// go of here, with no lock held, as a Push's walk lets a subscriber's go (`pinned`).
     #[cfg(feature = "query")]
-    fn end_get_call(&self, call: GetCall<Abi::Reply>) {
+    fn end_get_call(&self, call: GetCall<Abi>) {
         self.get_call_ended(call.end());
     }
 
@@ -19332,9 +19336,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(feature = "query")]
     fn get_call_ended(&self, end: CallEnd) {
         self.call_ended(end, |tables, at| {
-            tables
-                .release_get_over(at)
-                .map(CoopGet::<Abi>::into_callback)
+            tables.release_get_over(at).map(get_callback::<Abi>)
         });
     }
 
@@ -21625,7 +21627,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(feature = "liveliness")]
     pub(super) fn tell_token(
         &self,
-        call: &LivelinessCall<Abi::Liveliness>,
+        call: &LivelinessCall<Abi>,
         sample: LivelinessSample<'_>,
         leg: Option<u64>,
     ) {
@@ -21827,7 +21829,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// call it was is let go of here, with no lock held, as a link's query's walk lets it go
     /// (`queries`).
     #[cfg(feature = "local-queryable")]
-    fn end_own_call(&self, call: QueryableCall<Abi::Queryable>) {
+    fn end_own_call(&self, call: QueryableCall<Abi>) {
         self.entity_call_ended(call.end());
     }
 
@@ -23965,14 +23967,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let Some(core) = self.live() else {
                 return;
             };
-            column_row(tables(&core.0.app), row)
-                .and_then(RowCallback::begin)
-                .map(SubscriberCall::new)
+            column_entity(tables(&core.0.app), row)
+                .and_then(EntityLatched::<Abi>::begin)
+                .map(SubscriberCall::<Abi>::new)
         };
         let Some(call) = call else {
             return;
         };
-        self.walk_turn(call.row(), entry);
+        if let Some(row) = call.row() {
+            self.walk_turn(row, entry);
+        }
         // A row undeclared while the walk held it is let go of by the call that ends last.
         self.entity_call_ended(call.end());
     }

@@ -434,7 +434,7 @@ fn admit_to<Abi: EngineCallbacks>(
     at: usize,
     member: Option<&[u8]>,
     reply: &wz_session_core::reply_sink::ReplyRef<'_>,
-) -> Option<GetCall<Abi::Reply>> {
+) -> Option<GetCall<Abi>> {
     #[cfg(wz_group_senders)]
     let admitted = tables.admit_reply_from(get, answers, at, member, reply);
     #[cfg(not(wz_group_senders))]
@@ -443,7 +443,9 @@ fn admit_to<Abi: EngineCallbacks>(
         tables.admit_reply(get, answers, at, reply)
     };
     match admitted {
-        wz_session_core::session_tables::ReplyAdmitted::Passed(call) => call.map(GetCall::new),
+        wz_session_core::session_tables::ReplyAdmitted::Passed(call) => {
+            call.map(GetCall::<Abi>::new)
+        }
         wz_session_core::session_tables::ReplyAdmitted::Held
         | wz_session_core::session_tables::ReplyAdmitted::Dropped => None,
     }
@@ -2488,7 +2490,7 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
             wz_session_core::multicast_peer_lost::MulticastPeerId,
         >,
         reply: &wz_session_core::reply_sink::ReplyRef<'_>,
-    ) -> Option<GetCall<Abi::Reply>> {
+    ) -> Option<GetCall<Abi>> {
         let set = face_set(
             #[cfg(all(test, feature = "std"))]
             &mut self.state.delivery.counts,
@@ -2537,7 +2539,7 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
     pub(super) fn admit_local_reply(
         &mut self,
         reply: &wz_session_core::reply_sink::ReplyRef<'_>,
-    ) -> Option<GetCall<Abi::Reply>> {
+    ) -> Option<GetCall<Abi>> {
         let get = wz_session_core::session_tables::get_of_request(reply.rid)?;
         admit_to(
             &mut self.state.app.tables,
@@ -2567,7 +2569,7 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
         &mut self,
         receive: &mut wz_session_core::reply::ReplyReceive,
         reply: &wz_session_core::reply_sink::ReplyRef<'_>,
-    ) -> Option<GetCall<Abi::Reply>> {
+    ) -> Option<GetCall<Abi>> {
         let get = wz_session_core::session_tables::get_of_request(reply.rid)?;
         admit_to(
             &mut self.state.app.tables,
@@ -2586,7 +2588,7 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
         &mut self,
         get: PendingGetHandle,
         reply: &wz_session_core::reply_sink::ReplyRef<'_>,
-    ) -> Option<GetCall<Abi::Reply>> {
+    ) -> Option<GetCall<Abi>> {
         admit_to(
             &mut self.state.app.tables,
             get,
@@ -2725,7 +2727,7 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
         face: HeldFace,
         interest_id: u64,
         reply: &wz_session_core::reply_sink::ReplyRef<'_>,
-    ) -> Option<GetCall<Abi::Reply>> {
+    ) -> Option<GetCall<Abi>> {
         face_set(
             #[cfg(all(test, feature = "std"))]
             &mut self.state.delivery.counts,
@@ -2759,7 +2761,7 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
         &mut self,
         get: PendingGetHandle,
         reply: &wz_session_core::reply_sink::ReplyRef<'_>,
-    ) -> Option<GetCall<Abi::Reply>> {
+    ) -> Option<GetCall<Abi>> {
         admit_to(
             &mut self.state.app.tables,
             get,

@@ -32,18 +32,33 @@ kind to find the latch in the same way, in each hand-out of a sample, a query an
 What a row's calls are counted on is the row's, not its kind's: every kind counts its calls the
 same way, on the latch its engine's thread form names (`ThreadForm::Latch`). So:
 
-1. **The latch is a field of the row.** `SubscriberRow` keeps one latch (`RowCallbacks` names its
-   type, the engine's `ThreadForm::Latch`), and the kinds' callbacks keep none. `begin`, `end`,
-   `retire`, `join` and `running` read that one word at one offset, with no match on the kind.
-   A call carries the row's place, through which its end finds the latch and its callback.
-2. **The kind is a value of the row.** The row keeps its `ListenerKind` as written at its
-   declaration. What the kinds differ by in a row's undeclaration is one row of the kinds' facts
-   table (`ListenerKind::facts`, `KindFacts`): the table its retraction is told as, whether a
-   reader apart from the tables was told it (a subscriber's), whether its retraction names its
-   key (all but a liveliness subscriber's). The quota is the kind's, with the row's `history`.
-3. **The undeclaration's body reads no callback.** It reads the row's head (id, key, kind, links,
-   origin, history) and retires the row on its latch; only the taking of the callback out of a
-   row that leaves its slot touches the kind's payload, once, by moving it out whole.
+1. **The latch is the row's.** A row of the one table of entities and a pending get's row keep
+   their callback as `Latched<Cb, Lt>` (`row_callback.rs`): the callback and one latch, of the
+   type the build's callbacks name (`RowCallbacks::Latch: RowLatch`). `begin`, `end`, `retire`,
+   `join` and `running` are `Latched`'s, one body for every kind and for the gets' rows, and
+   read that one word at one offset, with no match on the kind. The kinds' callbacks keep no
+   latch: a callback says only whether a call begins on it at all (`RowCallback::CALLED`; the
+   session's own token and an aggregate's row call nothing) and what it is told as its row is
+   retired or numbered.
+2. **A call is the row's place.** `RowCall<Row>` is the address of the `Latched` a call was
+   begun on: its end reads the latch there, and what it calls reads the kind's callback there.
+   A pin of the one table of entities holds one address a call, with no tag of the kind; the
+   delivery reads the kind off the row, which keeps it until the call ends.
+3. **The kind is a value of the row.** What the kinds differ by in a row's undeclaration is one
+   row of the kinds' facts table (`ListenerKind::facts`, `KindFacts`).
+
+Each form's latch:
+
+| Form | Crate | Its rows' latch (`RowCallbacks::Latch`) | A call reads the row |
+|---|---|---|---|
+| The engine's records (`CoopRows`: a subscriber's, a liveliness subscriber's, a queryable's, a matching listener's, a get's) | `wz-capi-coop` | `ThreadForm::Latch`, in the row: `CallLatch` where calls run on other threads, `LocalLatch` where they run on one | in place: the rows lie in the session's arena and never move |
+| A C closure (`CClosure`), the tables' tests of calls | `wz-session-core` | `CallLatch`, in the row | in place |
+| A callback the tables call while held (`()`, `BoxedSink`, `NoSink`; `CoreRows` of `wz-capi-core`, the tests' numbers) | `wz-session-core`, `wz-capi-core`, `wz-session-control` | `NoCalls`, of no bytes: no call begins, and a retired row is let go of at once | no call |
+| A shared Rust closure (`ArcCallback`) | `wz-runtime-tokio` | none of the tables': its row's sink is called while held (`NoCalls`), and the closure keeps its own latch in the share, which each call holds, as its table moves its rows | no: the call holds the share |
+
+The shared form is not a row's callback: the heap tables call a row's sink with the tables held,
+and the sink begins a call on the closure it shares with the subscriber's handle. Its latch counts
+that closure's calls, not a row's, so it stays in the share.
 
 What does not change: a row is let go of by the call that ends last once it is retired, a reader
 apart from the tables is told before the row is retired, and an undeclaration that joins waits on

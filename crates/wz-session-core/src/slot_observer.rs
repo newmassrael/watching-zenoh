@@ -3378,17 +3378,7 @@ mod tests {
         any(feature = "query-queryable", feature = "liveliness-subscriber")
     ))]
     impl crate::row_callback::RowCallback for AskedRow {
-        type Call = core::convert::Infallible;
-        const READS_ROW_IN_PLACE: bool = false;
-        fn begin(&self) -> Option<core::convert::Infallible> {
-            None
-        }
-        unsafe fn end(call: core::convert::Infallible) -> bool {
-            match call {}
-        }
-        fn retire(&self) -> bool {
-            true
-        }
+        const CALLED: bool = false;
     }
 
     /// The callbacks of a table set whose queryables a context asks: boxed closures for the
@@ -3403,6 +3393,7 @@ mod tests {
         type LivelinessSubscriber = NoSink;
         type Matching = NoSink;
         type Reply = NoSink;
+        type Latch = crate::row_callback::NoCalls;
         type QueryablePresence = crate::session_tables::Present;
         type LivelinessPresence = crate::session_tables::Present;
         type FilterPresence = crate::session_tables::Present;
@@ -3423,6 +3414,7 @@ mod tests {
         type LivelinessSubscriber = NoSink;
         type Matching = NoSink;
         type Reply = NoSink;
+        type Latch = crate::row_callback::NoCalls;
         type QueryablePresence = crate::session_tables::Present;
         type LivelinessPresence = crate::session_tables::Present;
         type FilterPresence = crate::session_tables::Present;
@@ -3742,6 +3734,7 @@ mod tests {
         type LivelinessSubscriber = AskedRow;
         type Matching = NoSink;
         type Reply = NoSink;
+        type Latch = crate::row_callback::NoCalls;
         type QueryablePresence = crate::session_tables::Present;
         type LivelinessPresence = crate::session_tables::Present;
         type FilterPresence = crate::session_tables::Present;
@@ -4695,6 +4688,7 @@ mod placed_tests {
         type LivelinessSubscriber = NoSink;
         type Matching = NoSink;
         type Reply = NoSink;
+        type Latch = crate::row_callback::NoCalls;
         type QueryablePresence = crate::session_tables::Present;
         type LivelinessPresence = crate::session_tables::Present;
         type FilterPresence = crate::session_tables::Present;
