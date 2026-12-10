@@ -6527,6 +6527,21 @@
       "carry_forward_bullets": [
         "Clippy of capi-coop and session-core in their transport-shm and close-scope-link forms was not run."
       ]
+    },
+    "Round 5104": {
+      "decision_summary": "- Each DLL unit that has no verdict says why (no run, judged elsewhere, night only, other), and the pick asks for the night run its units owe once, recording each ask.",
+      "changes_bullets": [
+        "560106f822 feat(dll-lanes): say why each DLL unit is not judged, and ask once"
+      ],
+      "verification_bullets": [
+        "dll_lanes --selftest 56 cases (red first), --check rc 0; 16 static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The hosted plan fails since 12-09 11:45Z (cargo cannot load crates/Cargo.toml without submodules); its fix follows on this lane."
+      ]
     }
   },
   "inventory_entries": {
