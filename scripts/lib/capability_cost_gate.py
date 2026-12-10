@@ -1042,7 +1042,7 @@ CASES: tuple[Case, ...] = (
     # +2,828 capic-client-small, +13,988 capic-scout. Chosen: the boundaries are the structure that
     # keeps a library's code from growing with the number of places that drive it, and each case's
     # budget moves by its own change and keeps its headroom.
-    Case("pico-client","wz-capi-pico", "libwz_capi_pico.so", PICO_BASE, 2_024_404,
+    Case("pico-client","wz-capi-pico", "libwz_capi_pico.so", PICO_BASE + ",link-tcp", 2_024_404,
          # 2026-11-22 -- the step 4b carry and run 44895098050's reading:
          # 2,007,557 hosted, +9,344 on one machine.
          # 2026-11-25 -- the crate's default and the pico base name the cooperative engine (P1 of
@@ -1077,7 +1077,7 @@ CASES: tuple[Case, ...] = (
     # one machine.
     # 2026-11-23 -- one session drive, dial and open for every caller, as pico-client's note of
     # this day says: +2,364 on one machine; the budget moves by it and keeps its headroom.
-    Case("pico-client-small", "wz-capi-pico", "libwz_capi_pico.so", PICO_BASE, 1_657_964,
+    Case("pico-client-small", "wz-capi-pico", "libwz_capi_pico.so", PICO_BASE + ",link-tcp", 1_657_964,
          # 2026-11-22 -- the step 4b carry and run 44895098050's reading:
          # 1,644,062 hosted, +8,004 on one machine.
          # 2026-11-25 -- the crate's default and the pico base name the cooperative engine (P1 of
@@ -1113,7 +1113,7 @@ CASES: tuple[Case, ...] = (
     # one machine.
     # 2026-11-23 -- one session drive, dial and open for every caller, as pico-client's note of
     # this day says: +1,360 on one machine; the budget moves by it and keeps its headroom.
-    Case("pico-client-udp", "wz-capi-pico", "libwz_capi_pico.so", PICO_BASE + ",link-udp", 2_088_660,
+    Case("pico-client-udp", "wz-capi-pico", "libwz_capi_pico.so", PICO_BASE + ",link-udp,link-tcp", 2_088_660,
          # 2026-11-22 -- the step 4b carry and run 44895098050's reading:
          # 2,075,981 hosted, +7,732 on one machine.
          # 2026-11-25 -- the crate's default and the pico base name the cooperative engine (P1 of
@@ -1239,7 +1239,7 @@ CASES: tuple[Case, ...] = (
     # Its threading arm is stated (`single-thread`), so the host's locks are built in their form
     # of one thread, as zenoh-pico's single-threaded build has no lock.
     Case("pico-client-coop-nostd", "wz-capi-pico", "libwz_capi_pico.so",
-         "os-host,link-udp,single-thread",
+         "os-host,link-udp,link-tcp,single-thread",
          # 2026-11-28 -- set from its reading at `ce63a0f7bd` (GNU ld 2.42), 237,978 against
          # zenoh-pico's 329,664, by `budget_for`. The 1,049,200 it carried was pico-client-coop's
          # budget of 2026-11-21, taken when the case was added as a ceiling the form sat under
@@ -1284,7 +1284,7 @@ CASES: tuple[Case, ...] = (
          # first reading's 246,600 ratcheted down by the on-use bodies taken back since.
          # 2026-12-10 -- its build host reading at `9026cc8cb8`, 258,491, to the hundred, with
          # no margin as pico-client-coop-nostd's of this day; its growth is that case's.
-         "os-host,link-udp,single-thread,tables-on-use", 258_500,
+         "os-host,link-udp,link-tcp,single-thread,tables-on-use", 258_500,
          forbid=(ACCEPT, RESPONDER, SCOUTING, GOSSIP, CLOCK, ADVANCED, THREADED, CONNECTIVITY,
                  MULTICAST, TOKIO_ENGINE, COOP_LISTEN, STD_RUNTIME, KECCAK, LOG_FACADE, HEAP_ABORT,
                  CONFIG_LIMITS, POOL_COUNTS, REASSEMBLY_ROUTER, *COOP_REMOVED),
@@ -1306,7 +1306,7 @@ CASES: tuple[Case, ...] = (
          # 2026-11-21 -- the fifth PoC set, as pico-client-coop's note says: +8,680 on one host.
          # 2026-11-22 -- the step 4b carry and run 44895098050's reading:
          # 1,159,413 hosted, +9,488 on one machine.
-         "os-host,link-udp,unstable-api", 1_172_500,
+         "os-host,link-udp,link-tcp,unstable-api", 1_172_500,
          forbid=(ACCEPT, RESPONDER, SCOUTING, GOSSIP, CLOCK, ADVANCED, THREADED, CONNECTIVITY,
                  MULTICAST, TOKIO_ENGINE, COOP_LISTEN,
                  *COOP_REMOVED),
@@ -1331,7 +1331,7 @@ CASES: tuple[Case, ...] = (
          # 2026-11-21 -- the fifth PoC set, as pico-client-coop's note says: +8,524 on one host.
          # 2026-11-22 -- the step 4b carry and run 44895098050's reading:
          # 1,054,174 hosted, +9,592 on one machine.
-         "os-host,link-udp,locality-options-sub", 1_067_300,
+         "os-host,link-udp,link-tcp,locality-options-sub", 1_067_300,
          forbid=(ACCEPT, RESPONDER, SCOUTING, GOSSIP, CLOCK, ADVANCED, THREADED, CONNECTIVITY,
                  MULTICAST, TOKIO_ENGINE, COOP_LISTEN,
                  *COOP_REMOVED),
@@ -1354,7 +1354,7 @@ CASES: tuple[Case, ...] = (
          # 2026-11-21 -- the fifth PoC set, as pico-client-coop's note says: +8,572 on one host.
          # 2026-11-22 -- the step 4b carry and run 44895098050's reading:
          # 1,229,265 hosted, +9,580 on one machine.
-         "os-host,link-udp,unstable-api,connectivity", 1_242_400,
+         "os-host,link-udp,link-tcp,unstable-api,connectivity", 1_242_400,
          forbid=(ACCEPT, RESPONDER, SCOUTING, GOSSIP, CLOCK, ADVANCED, THREADED, MULTICAST,
                  TOKIO_ENGINE, COOP_LISTEN,
                  *COOP_REMOVED),
@@ -1378,7 +1378,7 @@ CASES: tuple[Case, ...] = (
          # 2026-11-21 -- the fifth PoC set, as pico-client-coop's note says: +8,429 on one host.
          # 2026-11-22 -- the step 4b carry and run 44895098050's reading:
          # 1,420,192 hosted, +10,054 on one machine.
-         "os-host,link-udp,admin-space", 1_433_800,
+         "os-host,link-udp,link-tcp,admin-space", 1_433_800,
          forbid=(ACCEPT, RESPONDER, SCOUTING, GOSSIP, CLOCK, ADVANCED, THREADED, CONNECTIVITY,
                  MULTICAST, TOKIO_ENGINE, COOP_LISTEN,
                  *COOP_REMOVED),
@@ -1418,7 +1418,7 @@ CASES: tuple[Case, ...] = (
          # 2026-11-21 -- the fifth PoC set, as pico-client-coop's note says: +8,868 on one host.
          # 2026-11-22 -- the step 4b carry and run 44895098050's reading:
          # 1,373,248 hosted, +10,300 on one machine.
-         "os-host,link-udp,query,queryable", 1_387_100,
+         "os-host,link-udp,link-tcp,query,queryable", 1_387_100,
          forbid=(ACCEPT, RESPONDER, SCOUTING, GOSSIP, CLOCK, ADVANCED, THREADED, CONNECTIVITY,
                  MULTICAST, TOKIO_ENGINE, COOP_LISTEN,
                  *COOP_REMOVED),
@@ -1449,7 +1449,7 @@ CASES: tuple[Case, ...] = (
          # 2026-11-21 -- the fifth PoC set, as pico-client-coop's note says: +8,304 on one host.
          # 2026-11-22 -- the step 4b carry and run 44895098050's reading:
          # 1,389,476 hosted, +10,324 on one machine.
-         "os-host,link-udp,query,queryable,locality-options-query", 1_403_300,
+         "os-host,link-udp,link-tcp,query,queryable,locality-options-query", 1_403_300,
          forbid=(ACCEPT, RESPONDER, SCOUTING, GOSSIP, CLOCK, ADVANCED, THREADED, CONNECTIVITY,
                  MULTICAST, TOKIO_ENGINE, COOP_LISTEN,
                  *COOP_REMOVED),
@@ -1476,7 +1476,7 @@ CASES: tuple[Case, ...] = (
          # 2026-11-21 -- the fifth PoC set, as pico-client-coop's note says: +8,660 on one host.
          # 2026-11-22 -- the step 4b carry and run 44895098050's reading:
          # 1,131,749 hosted, +9,444 on one machine.
-         "os-host,link-udp,scout", 1_144_700,
+         "os-host,link-udp,link-tcp,scout", 1_144_700,
          forbid=(ACCEPT, RESPONDER, SCOUTING, GOSSIP, CLOCK, ADVANCED, THREADED, CONNECTIVITY,
                  MULTICAST, TOKIO_ENGINE, COOP_LISTEN,
                  *COOP_REMOVED),
@@ -1505,7 +1505,7 @@ CASES: tuple[Case, ...] = (
          # 2026-11-21 -- the fifth PoC set, as pico-client-coop's note says: +8,788 on one host.
          # 2026-11-22 -- the step 4b carry and run 44895098050's reading:
          # 1,195,275 hosted, +9,544 on one machine.
-         "os-host,link-udp,peer", 1_208_400,
+         "os-host,link-udp,link-tcp,peer", 1_208_400,
          # The listening role without `accept-cookie`, as the zenoh-pico preset's peer listens:
          # each accept held with an empty cookie, so no cookie codec and no MAC is linked.
          forbid=(ACCEPT, RESPONDER, SCOUTING, GOSSIP, CLOCK, ADVANCED, THREADED, CONNECTIVITY,
@@ -1585,7 +1585,7 @@ CASES: tuple[Case, ...] = (
     # one machine.
     # 2026-11-23 -- one session drive, dial and open for every caller, as pico-client's note of
     # this day says: -28,336 on one machine; the budget moves by it and keeps its headroom.
-    Case("pico-peer", "wz-capi-pico", "libwz_capi_pico.so", PICO_BASE + ",peer", 3_218_864,
+    Case("pico-peer", "wz-capi-pico", "libwz_capi_pico.so", PICO_BASE + ",link-tcp,peer", 3_218_864,
          # 2026-11-22 -- the step 4b carry and run 44895098050's reading:
          # 3,241,530 hosted, +2,124 on one machine.
          # 2026-11-25 -- the crate's default and the pico base name the cooperative engine (P1 of
@@ -2319,7 +2319,7 @@ class StatementCase:
 
 STATEMENT_CASES: tuple[StatementCase, ...] = (
     StatementCase("statement-pico-stated", "wz-capi-pico", "libwz_capi_pico.so",
-                  "os-host,link-udp,conformance-digest",
+                  "os-host,link-udp,link-tcp,conformance-digest",
                   (("WZ_LIMIT_MAX_SUBSCRIPTIONS", "32"), ("WZ_POLICY_SN_RESOLUTION", "bits-16")),
                   profile="capi-nostd", cargo_configs=(NOSTD_CONFIG,),
                   note="the pico client on the cooperative engine (pico-client-coop-nostd's features "

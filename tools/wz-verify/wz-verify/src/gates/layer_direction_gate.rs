@@ -124,8 +124,8 @@ const EXTENSION_INTERFACE: &str = "ext_interface";
 /// Helpers of a core module that hold no state of the core: a panic guard and a pointer marked
 /// `Send`, the writer of a struct the program sized (`sized`, with its test of a short struct), the
 /// reader of one (`sized_in`, with its test of the size rule), the one writer of an options
-/// struct's defaults with the row a door hands it and the macro that names a row's field
-/// (`option_defaults`), the test that a sized struct's defaults stop at its size (`sized_options`,
+/// struct's defaults with the row a door hands it, the macro that names a row's field and the one
+/// that lays a row's bytes when the library is compiled (`option_defaults`), the test that a sized struct's defaults stop at its size (`sized_options`,
 /// whose file also gives a row the program's size), the runtime's rows and the program's time base
 /// held as a clock, each read through the interface (`door_reads`), and a judge's verdict as C reads
 /// it with its writer (`e2e_verdict`).
@@ -136,7 +136,10 @@ const BOUNDARY_TOOLKIT: [(&str, &[&str]); 7] = [
         &["Out", "SizedOut", "a_short_struct_is_refused_untouched"],
     ),
     ("sized_in", &["SizedIn", "read_in", "the_size_rule_holds"]),
-    ("option_defaults", &["Defaults", "preset", "write_defaults"]),
+    (
+        "option_defaults",
+        &["Defaults", "image", "preset", "write_defaults"],
+    ),
     (
         "sized_options",
         &["the_default_writes_no_further_than_its_size"],

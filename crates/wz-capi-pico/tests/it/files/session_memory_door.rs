@@ -187,9 +187,11 @@ fn a_dialling_session_holds_one_link_and_a_listener_its_engines_bound() {
             .most()
             .expect("the build bounds a rejoined message");
         let (chains, rx_bytes) = (
+            // Its links are streams (`tcp/`), whose slots hold the whole batch.
             wz_capi_coop::arena::link_buffers(
                 1,
                 u16::try_from(limits.pico_unicast_batch_bytes()).expect("a batch is a u16"),
+                true,
                 &limits,
             )
             .expect("the build's batch and pools")
@@ -221,6 +223,7 @@ fn a_dialling_session_holds_one_link_and_a_listener_its_engines_bound() {
             let shared = wz_capi_coop::arena::link_buffers(
                 faces,
                 u16::try_from(batch).expect("a batch is a u16"),
+                true,
                 &limits,
             )
             .expect("the build's batch and pools")

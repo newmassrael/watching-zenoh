@@ -923,6 +923,10 @@ where
 
     const IPV6: bool = opens_ipv6::<U, D, L>();
 
+    // A stream is opened by the plain dial or the secure one; a stack that names neither
+    // (`NoDial`) opens datagram links alone.
+    const STREAMS: bool = D::CARRIED || L::CARRIED;
+
     // The platform whose sockets these are resolves a name for each of its links, as its waits
     // wait on each of them.
     const RESOLVES: bool = U::RESOLVES;
@@ -3587,6 +3591,30 @@ mod tests {
         assert!(matches!(failing.poll(), Some(Err(LinkOpenError::Refused))));
         assert_eq!(tables.in_use(), 0, "a refused dial gives its buffers back");
         assert_eq!(waited.get(), 0, "no dial waited for its channel");
+    }
+
+    /// The constant a session's plan reads of a stack, through a function so that the assertions
+    /// below are on its answer and not on a constant.
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    fn opens_streams<L: SessionLinks>() -> bool {
+        L::STREAMS
+    }
+
+    /// A stack opens streams where it names a plain dial or a secure one, and one that names
+    /// neither opens datagram links alone (CONTROL: the plain dial). Turned red by `STREAMS` left
+    /// at the trait's default, read off the datagram socket, or by one of the two dials left out.
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    #[test]
+    fn a_stack_opens_streams_where_it_names_a_stream_dial() {
+        assert!(
+            opens_streams::<IpLinks<Datagrams, Dial>>(),
+            "CONTROL: a plain dial"
+        );
+        assert!(!opens_streams::<IpLinks<Datagrams, NoDial>>());
+        assert!(
+            opens_streams::<IpLinks<Datagrams, NoDial, Dial>>(),
+            "a secure dial alone"
+        );
     }
 
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]

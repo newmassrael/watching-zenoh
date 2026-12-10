@@ -143,6 +143,55 @@ impl<S: SerialEnvelopeStorage> Default for SerialEnvelopeIn<S> {
 }
 
 #[allow(dead_code)]
+impl<S: SerialEnvelopeStated> SerialEnvelopeIn<S> {
+    /// The rows of the value's table, one per field in wire order
+    /// (docs/adr/0180, D3).
+    const LAYOUT_ROWS: &'static [::sce_forge_runtime::table::CodecRow] = &[
+        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, header), ::sce_forge_runtime::table::Form::Fixed { bytes: 1, order: ::sce_forge_runtime::table::Order::Little, signed: false, into: Some(<u8 as ::sce_forge_runtime::table::StatedScalar>::SCALAR) }),
+        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, payload_len), ::sce_forge_runtime::table::Form::Fixed { bytes: 2, order: ::sce_forge_runtime::table::Order::Little, signed: false, into: Some(<u16 as ::sce_forge_runtime::table::StatedScalar>::SCALAR) }).keeping(0).deriving(&[::sce_forge_runtime::table::Derivation { shift: 0, width: 16, from: ::sce_forge_runtime::table::DerivedFrom::Count(2) }]),
+        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, payload), ::sce_forge_runtime::table::Form::Bytes { count: ::sce_forge_runtime::table::Count::Kept { of: ::sce_forge_runtime::table::Bits { from: ::sce_forge_runtime::table::Source::Row(0), shift: 0, mask: u64::MAX }, plus: 0 }, bound: ::sce_forge_runtime::table::Bound::new(0, 1500), held: <S as ::sce_forge_runtime::table::StatesBytes<SerialEnvelopePayloadField>>::BYTES }),
+        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, crc32), ::sce_forge_runtime::table::Form::Fixed { bytes: 4, order: ::sce_forge_runtime::table::Order::Little, signed: false, into: Some(<u32 as ::sce_forge_runtime::table::StatedScalar>::SCALAR) }),
+    ];
+}
+
+impl<S: SerialEnvelopeStated> ::sce_forge_runtime::__private::Sealed for SerialEnvelopeIn<S> {}
+
+// SAFETY: each row's offset is its field's own (`offset_of!`), the place of
+// each field has the type its row's form writes, which the calls below name,
+// and every field is a row, which the destructure below names; the size and
+// the alignment are the type's own, which `CodecTable::new` and `LAID_OUT`
+// hold the table to.
+unsafe impl<S: SerialEnvelopeStated> ::sce_forge_runtime::table::TableType for SerialEnvelopeIn<S> {
+    const TABLE: &'static ::sce_forge_runtime::table::CodecTable = {
+        ::sce_forge_runtime::table::place_is::<Self, u8>(|v| &v.header);
+        ::sce_forge_runtime::table::place_is::<Self, u16>(|v| &v.payload_len);
+        ::sce_forge_runtime::table::place_is::<Self, ::sce_forge_runtime::codec::Bounded<<S as ::sce_forge_runtime::codec::HoldsBytes<SerialEnvelopePayloadField>>::Bytes, 1500>>(|v| &v.payload);
+        ::sce_forge_runtime::table::place_is::<Self, u32>(|v| &v.crc32);
+        let _: fn(&Self) = |v| {
+            let Self { header: _, payload_len: _, payload: _, crc32: _ } = v;
+        };
+        &::sce_forge_runtime::table::CodecTable::new(
+            ::sce_forge_runtime::table::TableKey {
+                document: 0,
+                codec: "serial_envelope",
+                form: ::sce_forge_runtime::table::TableForm::Owned { profile: <S as ::sce_forge_runtime::table::StatedProfile>::NAME },
+            },
+            ::core::mem::size_of::<Self>(),
+            ::core::mem::align_of::<Self>(),
+            Self::LAYOUT_ROWS,
+        )
+    };
+}
+
+// SAFETY: every place the table writes as lent is a byte string or a text of
+// the profile `S`, here and in each codec the value holds, and `S` takes a
+// frame of `'f` (`LendsFor<'f>`).
+unsafe impl<'f, S: SerialEnvelopeStated + ::sce_forge_runtime::table::LendsFor<'f>> ::sce_forge_runtime::table::TableLayout<'f> for SerialEnvelopeIn<S> {}
+
+
+// `SerialEnvelope` by the size model (docs/adr/0203): printed: owned 644 B as a table, 192 B printed; parts 620 B as a table, 104 B printed; its owned table is no smaller than its printed body.
+
+#[allow(dead_code)]
 impl<S: SerialEnvelopeStorage> SerialEnvelopeIn<S> {
     /// Construct an instance with every field at its own type's
     /// [`Default`]. Generated procedure_l2 code stores codec instances
@@ -527,6 +576,48 @@ impl SerialEnvelopeWire {
         Ok(sink.position())
     }
 }
+
+
+#[allow(dead_code)]
+impl<'a> SerialEnvelopeParts<'a> {
+    /// The rows of the value's table, one per field in wire order
+    /// (docs/adr/0180, D3).
+    const LAYOUT_ROWS: &'static [::sce_forge_runtime::table::CodecRow] = &[
+        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, header), ::sce_forge_runtime::table::Form::Fixed { bytes: 1, order: ::sce_forge_runtime::table::Order::Little, signed: false, into: Some(<u8 as ::sce_forge_runtime::table::StatedScalar>::SCALAR) }),
+        ::sce_forge_runtime::table::CodecRow::new(0, ::sce_forge_runtime::table::Form::Fixed { bytes: 2, order: ::sce_forge_runtime::table::Order::Little, signed: false, into: None }).keeping(0).deriving(&[::sce_forge_runtime::table::Derivation { shift: 0, width: 16, from: ::sce_forge_runtime::table::DerivedFrom::Count(2) }]),
+        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, payload), ::sce_forge_runtime::table::Form::Run { count: ::sce_forge_runtime::table::Count::Kept { of: ::sce_forge_runtime::table::Bits { from: ::sce_forge_runtime::table::Source::Row(0), shift: 0, mask: u64::MAX }, plus: 0 }, bound: ::sce_forge_runtime::table::Bound::new(0, 1500) }),
+        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, crc32), ::sce_forge_runtime::table::Form::Fixed { bytes: 4, order: ::sce_forge_runtime::table::Order::Little, signed: false, into: Some(<u32 as ::sce_forge_runtime::table::StatedScalar>::SCALAR) }),
+    ];
+}
+
+impl<'a> ::sce_forge_runtime::__private::Sealed for SerialEnvelopeParts<'a> {}
+
+// SAFETY: each row's offset is its field's own (`offset_of!`), the place of
+// each field has the type its row's form writes, which the calls below name,
+// and every field is a row, which the destructure below names; the size and
+// the alignment are the type's own, which `CodecTable::new` and `LAID_OUT`
+// hold the table to.
+unsafe impl<'a> ::sce_forge_runtime::table::TableType for SerialEnvelopeParts<'a> {
+    const TABLE: &'static ::sce_forge_runtime::table::CodecTable = {
+        ::sce_forge_runtime::table::place_is::<Self, u8>(|v| &v.header);
+        ::sce_forge_runtime::table::place_is::<Self, ::sce_forge_runtime::codec::Bounded<::sce_forge_runtime::codec::FrameRun<'a>, 1500>>(|v| &v.payload);
+        ::sce_forge_runtime::table::place_is::<Self, u32>(|v| &v.crc32);
+        let _: fn(&Self) = |v| {
+            let Self { header: _, payload: _, crc32: _ } = v;
+        };
+        &::sce_forge_runtime::table::CodecTable::new(
+            ::sce_forge_runtime::table::TableKey {
+                document: 0,
+                codec: "serial_envelope",
+                form: ::sce_forge_runtime::table::TableForm::Parts,
+            },
+            ::core::mem::size_of::<Self>(),
+            ::core::mem::align_of::<Self>(),
+            Self::LAYOUT_ROWS,
+        )
+    };
+}
+
 
 
 // ── View (ADR 0049) ──────────────────────────────────────────────────

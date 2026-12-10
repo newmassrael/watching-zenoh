@@ -14,7 +14,7 @@
 //! cargo build --release -p wz-capi-pico --example hold_a_listener
 //! WZ_PICO_LISTENER_BIN=$PWD/target/release/examples/hold_a_listener \
 //!     cargo test --release -p wz-capi-pico --no-default-features \
-//!     --features os-host,link-udp,query,queryable,liveliness-get,object-pool \
+//!     --features os-host,link-udp,link-tcp,query,queryable,liveliness-get,object-pool \
 //!     --test it files::client_only_dials_a_listener::
 //! ```
 //!

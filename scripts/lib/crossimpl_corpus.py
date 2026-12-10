@@ -185,6 +185,10 @@ FOREIGN_ROOTS = {
     # over zenoh Rust, not the router, and folding it in would make every claim
     # read `wz->zenohd` against a counterparty that is not zenohd.
     "zenoh_c_shared_library": "zenoh-c-lib",
+    # The same reference library reached as its headers and library directory, which the
+    # twice-and-diff legs compile a probe against and link it to. It is the resolver the one above
+    # calls, not one that calls it, so the helper graph does not carry the class to it.
+    "zenoh_c_oracle": "zenoh-c-lib",
 }
 # A wz binary is EXTERNAL (needs #[ignore]) but not FOREIGN (cannot witness parity).
 # The package each root resolves to is what Layer A4's containment arm needs: the
@@ -192,6 +196,9 @@ FOREIGN_ROOTS = {
 # actually drives.
 WZ_BINARY_ROOTS = {
     "wz_ap_demo_binary": "wz-ap-demo",
+    # The demo built in the form a test states; it reaches the build through
+    # `workspace_binary_with`, not through the resolver above.
+    "wz_ap_demo_binary_with": "wz-ap-demo",
     "wz_e2e_pubsub_binary": "wz-e2e-pubsub",
     "wz_e2e_queryable_binary": "wz-e2e-queryable",
     "wz_e2e_zget_binary": "wz-e2e-zget",

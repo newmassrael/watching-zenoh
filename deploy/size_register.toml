@@ -536,77 +536,85 @@ estimate = [300, 800]
 id = "codec-C5"
 title = "declarations on their arm entries over the one layout"
 design = "docs/size/steps/codec-parity.md"
-section = "5"
-status = "not-started"
+section = "11.1"
+status = "folded"
+into = ["D7-G1a", "D7-G1b", "D7-G1c"]
 families = ["codec"]
 cases = ["pico-api-coop-nostd"]
-owner = "codec"
+owner = "sz-codec-1210"
 estimate = [700, 1500]
 
 [[step]]
 id = "codec-C6"
-title = "the Response's and the Request's entries kept by the one read"
+title = "the readers and consumers read the entries the view keeps"
 design = "docs/size/steps/codec-parity.md"
-section = "5"
+section = "11.4"
 status = "not-started"
-families = ["codec"]
-cases = ["pico-api-coop-nostd"]
-owner = "codec"
-estimate = [2500, 3400]
+families = ["codec", "inbound"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd"]
+owner = "sz-codec-1210"
+estimate = [1000, 2500]
+after = ["codec-C9"]
 
 [[step]]
 id = "codec-C8"
 title = "the network message a peek-byte variant of the record's bodies"
 design = "docs/size/steps/codec-parity.md"
-section = "5"
+section = "11.4"
 status = "not-started"
 families = ["codec"]
 cases = ["pico-api-coop-nostd"]
-owner = "codec"
+owner = "sz-codec-1210"
 estimate = [0, 700]
+after = ["codec-C6"]
 
 [[step]]
 id = "codec-C9"
-title = "the admission rule as data"
+title = "the admission rule as document data, judged by the scan"
 design = "docs/size/steps/codec-parity.md"
-section = "5"
-status = "not-started"
+section = "11.4"
+status = "branch"
+branch = "sz-codec-c9a-1210"
 families = ["codec"]
 cases = ["pico-api-coop-nostd"]
-owner = "codec"
-estimate = [1500, 2500]
+owner = "sz-codec-1210"
+estimate = [500, 3000]
 
 [[step]]
 id = "codec-C10"
 title = "cold printed bodies through the runtime's out-of-line forms"
 design = "docs/size/steps/codec-parity.md"
-section = "5"
-status = "not-started"
+section = "11.1"
+status = "landed"
+commit = "08a844299f"
 families = ["codec"]
 cases = ["pico-api-coop-nostd"]
-owner = "codec"
+owner = "sz-codec-1210"
 estimate = [2000, 4000]
+measured = ["pico-api-coop-nostd=-7851"]
 
 [[step]]
 id = "codec-C11"
-title = "the control and scouting messages as tables"
+title = "the cold codecs as tables, each printed where its table is larger"
 design = "docs/size/steps/codec-parity.md"
-section = "5"
-status = "not-started"
+section = "11.4"
+status = "landed"
+commit = "0ad8741b6b"
 families = ["codec"]
 cases = ["pico-api-coop-nostd"]
-owner = "codec"
-estimate = [2300, 5000]
+owner = "sz-codec-1210"
+estimate = [0, 5000]
+measured = ["pico-api-coop-nostd=-13"]
 
 [[step]]
 id = "codec-C12"
 title = "one chain walk per entry type"
 design = "docs/size/steps/codec-parity.md"
-section = "5"
+section = "11.1"
 status = "not-started"
 families = ["codec"]
 cases = ["pico-api-coop-nostd"]
-owner = "codec"
+owner = "sz-codec-1210"
 estimate = [400, 700]
 
 [[step]]
@@ -1176,10 +1184,11 @@ owner = "d7"
 id = "D7-R2"
 title = "consumers read the entry the hook kept"
 design = "docs/design/d7-one-body-helpers.md"
-status = "not-started"
+status = "folded"
+into = ["codec-C6"]
 families = ["codec", "inbound"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd"]
-owner = "d7"
+owner = "sz-codec-1210"
 
 [[step]]
 id = "heap-J1"
@@ -1223,10 +1232,10 @@ title = "the lookup's place (RAM)"
 design = "docs/size/steps/mcu-heap-over-pico.md"
 section = "4"
 status = "branch"
-branch = "mcumem-h4-1209"
+branch = "mcuram-1210"
 families = []
 cases = ["*"]
-owner = "mcumem"
+owner = "mcuram"
 
 [[step]]
 id = "heap-H5"
@@ -1234,20 +1243,22 @@ title = "the chain pool by its claimants (RAM)"
 design = "docs/size/steps/mcu-heap-over-pico.md"
 section = "4"
 status = "branch"
-branch = "mcumem-h5-1209"
+branch = "mcuram-1210"
 families = []
 cases = ["*"]
-owner = "mcumem"
+owner = "mcuram"
 
 [[step]]
 id = "heap-T1"
-title = "a datagram link's transmit slot at its MTU (RAM)"
+title = "a link's transmit slot apart from its receive buffer, a datagram's at its MTU (RAM)"
 design = "docs/size/steps/mcu-heap-over-pico.md"
 section = "4"
-status = "not-started"
+status = "branch"
+branch = "mcuram-t1-1210"
 families = []
 cases = ["*"]
-owner = "mcumem"
+owner = "mcuram"
+after = ["heap-P1"]
 
 [[step]]
 id = "heap-T2"
@@ -1257,7 +1268,8 @@ section = "4"
 status = "not-started"
 families = []
 cases = ["*"]
-owner = "mcumem"
+owner = "mcuram"
+after = ["heap-H5"]
 
 [[step]]
 id = "heap-T3"
@@ -1287,10 +1299,10 @@ title = "the region and the image in static storage laid out by the build (RAM)"
 design = "docs/size/steps/mcu-heap-over-pico.md"
 section = "4"
 status = "branch"
-branch = "mcuheap-1210"
+branch = "mcuram-1210"
 families = []
 cases = ["*"]
-owner = "mcuheap"
+owner = "mcuram"
 after = ["heap-J1"]
 
 [[step]]
@@ -1422,7 +1434,7 @@ section = "6"
 status = "not-started"
 families = []
 cases = ["*"]
-owner = "size"
+owner = "mcuram"
 
 [[step]]
 id = "AX-1"
@@ -1443,7 +1455,9 @@ section = "4.2"
 status = "not-started"
 families = ["query", "inbound"]
 cases = ["pico-api-coop-nostd"]
-owner = "size"
+owner = "sz-codec-1210"
+estimate = [3000, 5000]
+after = ["get-G3"]
 
 [[step]]
 id = "AX-2b"
@@ -1453,7 +1467,9 @@ section = "4.2"
 status = "not-started"
 families = ["query", "codec"]
 cases = ["pico-api-coop-nostd"]
-owner = "size"
+owner = "sz-codec-1210"
+estimate = [2000, 4000]
+after = ["codec-C6"]
 
 [[step]]
 id = "AX-3"
@@ -1479,13 +1495,13 @@ owner = "size"
 
 [[step]]
 id = "sieve-W"
-title = "the sieve's work in the zenoh-pico preset: a switch, or the owner's acceptance (no design yet)"
+title = "the sieve a capability of its own, off in the zenoh-pico preset"
 design = "docs/size/steps/handshake-sieve.md"
 section = "2"
 status = "not-started"
 families = ["sieve"]
 cases = ["*"]
-owner = "size"
+owner = "mcuram"
 
 # ---- documents: every file under docs/size ----
 
@@ -1580,6 +1596,10 @@ about = "Migration lane heap-native: the storage policy is the storage shape"
 [[document]]
 path = "docs/size/steps/mcu-heap-over-pico.md"
 about = "MCU heap over zenoh-pico: what each arm holds, and the structure for each term"
+
+[[document]]
+path = "docs/size/steps/one-session-config.md"
+about = "cfg-L1: one session config the runtime holds, each link borrowing it"
 
 [[document]]
 path = "docs/size/steps/panic-report-parts.md"

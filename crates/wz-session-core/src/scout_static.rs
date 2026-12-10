@@ -137,7 +137,7 @@ pub fn synth_static_locators<S: AsRef<str>>(connect: &[S]) -> StaticLocators {
         if trimmed.is_empty() {
             continue;
         }
-        let mut locator: BoundedString<{ caps::MAX_LOCATOR_LEN }> = BoundedString::new();
+        let mut locator: BoundedString<{ caps::MAX_LOCATOR_LEN }> = BoundedString::default();
         if locator.push_str(trimmed).is_err() {
             // Over-long locator: deploy-authoring bound exceeded on the
             // no-alloc backing. Skip rather than truncate (a truncated
@@ -321,7 +321,7 @@ pub fn resolve_static_config<S: AsRef<str>>(
         });
     };
 
-    let mut endpoint: BoundedString<{ caps::MAX_LOCATOR_LEN }> = BoundedString::new();
+    let mut endpoint: BoundedString<{ caps::MAX_LOCATOR_LEN }> = BoundedString::default();
     if endpoint.push_str(listen).is_err() {
         return Err(StaticConfigError::ListenTooLong);
     }
