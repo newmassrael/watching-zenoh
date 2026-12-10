@@ -314,10 +314,6 @@ crate = "wz-heap"
 on = ["wz-runtime-core"]
 
 [[peer]]
-crate = "wz-host-interop-tests"
-on = ["wz-integration-tests"]
-
-[[peer]]
 crate = "wz-integration-tests"
 on = ["wz-host-test-support", "wz-packet-fixtures"]
 
