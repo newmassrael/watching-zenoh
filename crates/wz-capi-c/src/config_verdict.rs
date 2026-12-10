@@ -114,7 +114,7 @@ use wz_open_plan::zenoh_config::{
 use wz_open_plan::zenoh_config_finding::{variant_name, BlamedSite, Finding};
 
 use crate::abi::{z_loaned_config_t, z_owned_string_t};
-use crate::config::{config_state, NestConflict};
+use crate::config::{config_state, NestConflict, NestRefused};
 use crate::ffi::guarded;
 use crate::result::{ZResult, Z_EINVAL, Z_ENULL, Z_EPARSE, Z_OK};
 
@@ -149,6 +149,9 @@ pub(crate) enum DoorRefusal {
         /// Its position in the array.
         index: usize,
     },
+    /// The heap had no room to read the config into a document: a refusal of the moment, not
+    /// of the config or of an argument.
+    NoRoom,
 }
 
 impl std::fmt::Display for DoorRefusal {
@@ -159,6 +162,7 @@ impl std::fmt::Display for DoorRefusal {
             DoorRefusal::ExternalNotUtf8 { index } => write!(f, "external {index}: not UTF-8"),
             DoorRefusal::NameNotUtf8 { index } => write!(f, "name {index}: not UTF-8"),
             DoorRefusal::NameEmpty { index } => write!(f, "name {index}: empty"),
+            DoorRefusal::NoRoom => write!(f, "no room on the heap to read the config"),
         }
     }
 }
@@ -186,7 +190,7 @@ impl Refusal {
     pub(crate) fn code(&self) -> ZResult {
         match self {
             Refusal::Door(DoorRefusal::NoConfig | DoorRefusal::NoExternal { .. }) => Z_ENULL,
-            Refusal::Door(DoorRefusal::NameEmpty { .. }) => Z_EINVAL,
+            Refusal::Door(DoorRefusal::NameEmpty { .. } | DoorRefusal::NoRoom) => Z_EINVAL,
             Refusal::Door(
                 DoorRefusal::ExternalNotUtf8 { .. } | DoorRefusal::NameNotUtf8 { .. },
             )
@@ -260,7 +264,10 @@ pub(crate) unsafe fn node_config(
     let Some(state) = (unsafe { config_state(config as *mut z_loaned_config_t) }) else {
         return Err(Refusal::Door(DoorRefusal::NoConfig));
     };
-    let nested = state.render_nested().map_err(Refusal::Nest)?;
+    let nested = state.render_nested().map_err(|why| match why {
+        NestRefused::Conflict(conflict) => Refusal::Nest(conflict),
+        NestRefused::NoRoom => Refusal::Door(DoorRefusal::NoRoom),
+    })?;
     ZenohNodeConfig::from_json5(&nested)
         .map(|ingest| ingest.config)
         .map_err(Refusal::Ingest)
@@ -597,6 +604,15 @@ pub extern "C" fn wz_capi_c_config_link_scheme_count() -> usize {
     crate::session::link_schemes().len()
 }
 
+/// The schemes stock zenoh carries, which hold every scheme a build carries: the room of both
+/// scheme tables.
+const SCHEME_LISTS: &[&[&str]] = &[ZENOH_LINK_PROTOCOLS];
+const _: () = assert!(crate::nul_names::holds_no_nul(SCHEME_LISTS));
+type SchemeNames = crate::nul_names::NulNames<
+    { crate::nul_names::nul_terminated_len(SCHEME_LISTS) },
+    { crate::nul_names::names_in(SCHEME_LISTS) },
+>;
+
 /// R2300 (open-debt item 631) — the NUL-terminated name of link scheme
 /// `index`, or NULL past the end.
 ///
@@ -608,17 +624,10 @@ pub extern "C" fn wz_capi_c_config_link_scheme_count() -> usize {
 /// Takes no pointers; the returned pointer is `'static` and must not be freed.
 #[no_mangle]
 pub unsafe extern "C" fn wz_capi_c_config_link_scheme(index: usize) -> *const c_char {
-    use std::sync::OnceLock;
-    static NUL_TERMINATED: OnceLock<Vec<std::ffi::CString>> = OnceLock::new();
-    let table = NUL_TERMINATED.get_or_init(|| {
-        crate::session::link_schemes()
-            .iter()
-            // The schemes are ASCII literals from a `const`, so the only way
-            // this could fail is an embedded NUL nobody can write by accident.
-            .map(|s| std::ffi::CString::new(*s).expect("a link scheme has no interior NUL"))
-            .collect()
-    });
-    table.get(index).map_or(std::ptr::null(), |s| s.as_ptr())
+    static NUL_TERMINATED: wz_host_sync::OnceLock<SchemeNames> = wz_host_sync::OnceLock::new();
+    NUL_TERMINATED
+        .get_or_init(|| SchemeNames::of(crate::session::link_schemes().iter().copied()))
+        .get(index)
 }
 
 /// R2300 (open-debt item 631) — how many link schemes STOCK ZENOH carries, and
@@ -644,15 +653,10 @@ pub extern "C" fn wz_capi_c_config_zenoh_link_scheme_count() -> usize {
 /// Takes no pointers; the returned pointer is `'static` and must not be freed.
 #[no_mangle]
 pub unsafe extern "C" fn wz_capi_c_config_zenoh_link_scheme(index: usize) -> *const c_char {
-    use std::sync::OnceLock;
-    static NUL_TERMINATED: OnceLock<Vec<std::ffi::CString>> = OnceLock::new();
-    let table = NUL_TERMINATED.get_or_init(|| {
-        ZENOH_LINK_PROTOCOLS
-            .iter()
-            .map(|s| std::ffi::CString::new(*s).expect("a link scheme has no interior NUL"))
-            .collect()
-    });
-    table.get(index).map_or(std::ptr::null(), |s| s.as_ptr())
+    static NUL_TERMINATED: wz_host_sync::OnceLock<SchemeNames> = wz_host_sync::OnceLock::new();
+    NUL_TERMINATED
+        .get_or_init(|| SchemeNames::of(ZENOH_LINK_PROTOCOLS.iter().copied()))
+        .get(index)
 }
 
 // `pub(crate)` so the row doors' tests build their fixtures and ask the string
@@ -667,6 +671,31 @@ pub(crate) mod tests {
     use std::ffi::CString;
 
     use wz_open_plan::zenoh_config::{ConfigDefect, TopologyDefect};
+
+    /// Each link scheme door hands, at each index, the scheme its list holds there, and NULL
+    /// past the end. Turned red by a table that drops or reorders a scheme, or answers past its
+    /// end.
+    #[test]
+    fn each_link_scheme_door_hands_its_list_in_order() {
+        let read = |door: unsafe extern "C" fn(usize) -> *const c_char, index: usize| {
+            // SAFETY: the door takes no pointer and hands a `'static` string or NULL.
+            let at = unsafe { door(index) };
+            // SAFETY: a non-null answer is a NUL-terminated `'static` string.
+            (!at.is_null()).then(|| unsafe { std::ffi::CStr::from_ptr(at) }.to_str().ok())
+        };
+        for (door, list) in [
+            (
+                wz_capi_c_config_zenoh_link_scheme as unsafe extern "C" fn(usize) -> *const c_char,
+                ZENOH_LINK_PROTOCOLS,
+            ),
+            (wz_capi_c_config_link_scheme, crate::session::link_schemes()),
+        ] {
+            for (index, scheme) in list.iter().enumerate() {
+                assert_eq!(read(door, index), Some(Some(*scheme)));
+            }
+            assert_eq!(read(door, list.len()), None, "NULL past the end");
+        }
+    }
 
     use crate::abi::{z_moved_string_t, z_owned_config_t};
     use crate::config::{

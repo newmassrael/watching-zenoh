@@ -17,6 +17,7 @@ use std::ffi::c_void;
 use wz_open_plan::open_plan::{
     dial_role, EngineBuild, EngineCarries, OpenPlan, OpenRefusal, StatedEndpoints,
 };
+use wz_session_core::bounded::{heap_text_copy, CapacityFull};
 use wz_session_core::json5::Json5Value;
 use wz_session_core::policy::Original;
 
@@ -232,12 +233,15 @@ fn stated_strings<'a>(cfg: &'a ConfigState, key: &str) -> Vec<&'a str> {
 /// `connect/timeout_ms: { client: 0, peer: -1 }` read through that reader would then be resolved
 /// for a role the session does not dial as; stating the dialled role first makes the two
 /// readings one.
-fn stating_mode(cfg: &ConfigState, mode: &str) -> ConfigState {
-    let mut copy = cfg.deep_copy();
+///
+/// `Err` when the heap has no room for the copy.
+fn stating_mode(cfg: &ConfigState, mode: &str) -> Result<ConfigState, CapacityFull<()>> {
+    let mut copy = cfg.try_deep_copy()?;
     if copy.value(MODE_KEY).is_none() {
-        copy.insert_value(MODE_KEY, Json5Value::String(mode.to_owned()));
+        let mode = heap_text_copy(mode).ok_or(CapacityFull(()))?;
+        copy.try_insert_value(MODE_KEY, Json5Value::String(mode))?;
     }
-    copy
+    Ok(copy)
 }
 
 /// The endpoints the flat config store states for this open: `connect/endpoints` is the whole
@@ -331,7 +335,10 @@ pub(crate) fn plan_of(cfg: &ConfigState) -> Result<OpenPlan, OpenRefusal> {
     type E = engine::Build;
     let role = dial_role::<E>(stated_strings(cfg, MODE_KEY).first().copied());
     let stated = stated_endpoints(cfg);
-    let document = stating_mode(cfg, role.to_str()).render_nested().ok();
+    // A heap with no room for the document leaves none, which the plan refuses as unreadable.
+    let document = stating_mode(cfg, role.to_str())
+        .ok()
+        .and_then(|stated| stated.render_nested().ok());
     let plan = OpenPlan::resolve::<E>(role, stated, document.as_deref(), STANDS_IN_FOR)?;
     // Subregions of `gateway/south` are placed by a node alone. An engine that runs one opens
     // one where the plan fits it; one that does not has nothing here to place a remote by, and
@@ -746,12 +753,16 @@ mod stated_key_tests {
     fn a_stated_mode_is_kept_and_an_absent_one_is_the_dialled_role() {
         let peer = stating(MODE_KEY, text("peer"));
         assert_eq!(
-            stating_mode(&peer, "client").value(MODE_KEY),
+            stating_mode(&peer, "client")
+                .expect("room for the copy")
+                .value(MODE_KEY),
             Some(&text("peer"))
         );
         let none = ConfigState::default();
         assert_eq!(
-            stating_mode(&none, "client").value(MODE_KEY),
+            stating_mode(&none, "client")
+                .expect("room for the copy")
+                .value(MODE_KEY),
             Some(&text("client"))
         );
         assert_eq!(

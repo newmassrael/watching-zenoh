@@ -389,7 +389,8 @@ z_result_t wz_capi_c_config_validate_topology_with_external(
  * refusal is named as a defect is: OutOfRange, UnknownMode,
  * NestConflict and the rest of the reader's own for a config; NoConfig,
  * NoExternal, ExternalNotUtf8, NameNotUtf8 (Z_EPARSE) and NameEmpty
- * (Z_EINVAL) for an argument.
+ * (Z_EINVAL) for an argument; NoRoom (Z_EINVAL) when the heap had no
+ * room to read the config.
  *
  * MEMORY. The verdict is yours and is freed by
  * wz_capi_c_config_verdict_drop. It is written on EVERY path that can

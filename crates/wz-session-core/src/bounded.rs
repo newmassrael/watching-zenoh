@@ -1585,6 +1585,56 @@ pub fn heap_copy(s: &[u8]) -> Option<Vec<u8>> {
     Some(copy)
 }
 
+/// [`heap_copy`] of a text: a heap text of its own holding `s`, or `None` when the heap has no
+/// room for it.
+#[cfg(feature = "alloc")]
+pub fn heap_text_copy(s: &str) -> Option<String> {
+    let mut copy = String::new();
+    push_heap_text(&mut copy, s).ok()?;
+    Some(copy)
+}
+
+/// Append `value` to `rows` on the heap, or hand it back when the heap has no room for one more
+/// row. The room is asked with `try_reserve` and the row written into it, so the append has no
+/// path that ends the program, where `Vec::push` growing would; every heap sequence of the crate
+/// that a door grows by a row grows through this.
+#[cfg(feature = "alloc")]
+pub fn push_heap_row<T>(rows: &mut Vec<T>, value: T) -> Result<(), CapacityFull<T>> {
+    if rows.try_reserve(1).is_err() {
+        return Err(CapacityFull(value));
+    }
+    let len = rows.len();
+    let Some(cell) = rows.spare_capacity_mut().first_mut() else {
+        return Err(CapacityFull(value));
+    };
+    cell.write(value);
+    // SAFETY: the first cell past the length holds the row written just above.
+    unsafe { rows.set_len(len.saturating_add(1)) };
+    Ok(())
+}
+
+/// Place `value` at `at` in `rows` on the heap, the rows from `at` moved one down, or hand it
+/// back when the heap has no room for one more row or `at` is past the last row. A sorted heap
+/// sequence takes a row in its place through this, where `Vec::insert` would end the program on
+/// a refusal and assert the index.
+#[cfg(feature = "alloc")]
+pub fn insert_heap_row<T>(rows: &mut Vec<T>, at: usize, value: T) -> Result<(), CapacityFull<T>> {
+    let len = rows.len();
+    if at > len || rows.try_reserve(1).is_err() {
+        return Err(CapacityFull(value));
+    }
+    // SAFETY: `at <= len` and room for one more row was reserved above, so the rows from `at` are
+    // moved within the allocation to free the cell at `at`, which `value` is written into, and
+    // the length then covers the one row more.
+    unsafe {
+        let cell = rows.as_mut_ptr().add(at);
+        core::ptr::copy(cell, cell.add(1), len.wrapping_sub(at));
+        core::ptr::write(cell, value);
+        rows.set_len(len.saturating_add(1));
+    }
+    Ok(())
+}
+
 impl<const N: usize> TextBacking for heapless::String<N> {
     #[inline(always)]
     fn empty() -> Self {

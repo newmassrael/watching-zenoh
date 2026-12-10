@@ -42,7 +42,7 @@ pub(crate) struct BytesState {
     /// ([`Self::share`]) and kept, so the second clone and every later one is a reference
     /// count. A payload is immutable once built, which is what makes the cache a copy that can
     /// never go stale; `Self::reset`, the one thing that replaces a payload, drops it.
-    share: std::sync::OnceLock<std::sync::Arc<Vec<u8>>>,
+    share: wz_host_sync::OnceLock<std::sync::Arc<Vec<u8>>>,
     /// The `z_loaned_shm_t` this payload answers `z_bytes_as_loaned_shm` with, made the
     /// first time it is asked and kept for as long as the payload lives, because
     /// the loan is a pointer the caller holds (R3052). `None` inside is a payload
@@ -51,7 +51,7 @@ pub(crate) struct BytesState {
         feature = "zenoh-c-shared-memory",
         not(feature = "zenoh-c-no-unstable-api")
     ))]
-    pub(crate) shm_loan: std::sync::OnceLock<Option<crate::shm::ReceivedShm>>,
+    pub(crate) shm_loan: wz_host_sync::OnceLock<Option<crate::shm::ReceivedShm>>,
 }
 
 /// The bytes of a payload: a buffer of its own, or the bytes a session delivered
@@ -301,7 +301,7 @@ impl BytesState {
     fn install(&mut self, payload: Payload) {
         self.payload = payload;
         if self.share.get().is_some() {
-            self.share = std::sync::OnceLock::new();
+            self.share = wz_host_sync::OnceLock::new();
         }
         // The loan of shared memory made for the previous payload is not this one's.
         #[cfg(all(
@@ -310,7 +310,7 @@ impl BytesState {
         ))]
         {
             if self.shm_loan.get().is_some() {
-                self.shm_loan = std::sync::OnceLock::new();
+                self.shm_loan = wz_host_sync::OnceLock::new();
             }
         }
     }
@@ -324,7 +324,7 @@ impl BytesState {
         self.payload = Payload::Owned(Vec::new());
         self.bounds.clear();
         if self.share.get().is_some() {
-            self.share = std::sync::OnceLock::new();
+            self.share = wz_host_sync::OnceLock::new();
         }
         #[cfg(all(
             feature = "zenoh-c-shared-memory",
@@ -332,7 +332,7 @@ impl BytesState {
         ))]
         {
             if self.shm_loan.get().is_some() {
-                self.shm_loan = std::sync::OnceLock::new();
+                self.shm_loan = wz_host_sync::OnceLock::new();
             }
         }
     }
@@ -387,12 +387,12 @@ impl BytesState {
         Self {
             payload,
             bounds,
-            share: std::sync::OnceLock::new(),
+            share: wz_host_sync::OnceLock::new(),
             #[cfg(all(
                 feature = "zenoh-c-shared-memory",
                 not(feature = "zenoh-c-no-unstable-api")
             ))]
-            shm_loan: std::sync::OnceLock::new(),
+            shm_loan: wz_host_sync::OnceLock::new(),
         }
     }
 
@@ -500,13 +500,13 @@ impl BytesState {
     fn recycle(mut state: Box<Self>) -> Payload {
         let payload = core::mem::replace(&mut state.payload, Payload::Owned(Vec::new()));
         state.bounds = Bounds::Empty;
-        state.share = std::sync::OnceLock::new();
+        state.share = wz_host_sync::OnceLock::new();
         #[cfg(all(
             feature = "zenoh-c-shared-memory",
             not(feature = "zenoh-c-no-unstable-api")
         ))]
         {
-            state.shm_loan = std::sync::OnceLock::new();
+            state.shm_loan = wz_host_sync::OnceLock::new();
         }
         let _ = SPARE_STATE.try_with(move |slot| drop(slot.replace(Some(state))));
         payload

@@ -132,7 +132,9 @@ The reading of a case:
 
   exports         the exported functions;
   reaching        the doors with a path to a panic entry;
-  indirect_only   the doors with no such path that have one through an indirect call's candidates;
+  indirect_only   the doors with no such path that have one through an indirect call's candidates
+                  (printed, not held);
+  reaching_or_indirect  the doors with a path to a panic entry either way, each counted once;
   sites           the distinct (own function, foreign callee) pairs reached from a door;
   ending          the doors with a path to an end entry;
   end_sites       the sites of the end entries, as `sites` are of the panic entries;
@@ -140,8 +142,11 @@ The reading of a case:
 
 ## The rule
 
-Each case of the table holds a row of the five counts `reaching`, `indirect_only`, `sites`,
-`ending` and `end_sites`: a ratchet. A reading above its row, in any of them, fails with the
+Each case of the table holds a row of the five counts `reaching`, `reaching_or_indirect`,
+`sites`, `ending` and `end_sites`: a ratchet. The doors that reach a panic only through an
+indirect call are held inside `reaching_or_indirect` and not as a count of their own: a door whose
+direct path is repaid while an indirect one stays moves from `reaching` to them, which is a
+repayment, and only a door new to either way is a regression. A reading above its row, in any of them, fails with the
 sites it names; a reading below it prints the tighter row to commit, as the inline copies gate
 does. A case whose row is null, or a count of it that is null, is unfilled and fails with the row
 this run reads; `--measure` prints every row and every door's paths. The rows only go down. The
@@ -184,8 +189,8 @@ from dataclasses import dataclass, field
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 TABLE = ROOT / "deploy" / "no_panic_reach.json"
-SCHEMA = 2
-ROW_KEYS = ("reaching", "indirect_only", "sites", "ending", "end_sites")
+SCHEMA = 3
+ROW_KEYS = ("reaching", "reaching_or_indirect", "sites", "ending", "end_sites")
 TABLE_KEYS = frozenset(("about", "schema", "cases"))
 MEASURE = "python3 scripts/lib/no_panic_gate.py --measure"
 #: Sites printed by --check; --measure and --image print every one.
@@ -868,7 +873,8 @@ class Reading:
     panicking: dict[int, str] = field(default_factory=dict)
 
     def row(self) -> dict[str, int]:
-        return {"reaching": len(self.reaching), "indirect_only": len(self.indirect_only),
+        return {"reaching": len(self.reaching),
+                "reaching_or_indirect": len(set(self.reaching) | set(self.indirect_only)),
                 "sites": len(self.sites), "ending": len(self.ending), "end_sites": len(self.end_sites)}
 
 
@@ -1643,9 +1649,9 @@ def cmd_selftest() -> int:
     expect("a door's path ends at its nearest site holder",
            [graph.names[p] for p in path] == ["d_bounds", "wz_a::pick"] and site is not None
            and graph.names[site.own] == "wz_a::pick")
-    expect("the reading counts doors, reaching, indirect-only, sites, ending and end sites",
+    expect("the reading counts doors, reaching, reaching by any path, sites, ending and end sites",
            reading.exports == len(_SYNTH_DOORS)
-           and reading.row() == {"reaching": 6, "indirect_only": 2, "sites": 6, "ending": 2, "end_sites": 2})
+           and reading.row() == {"reaching": 6, "reaching_or_indirect": 8, "sites": 6, "ending": 2, "end_sites": 2})
     expect("the entry's own indirect call is not read: a path ends at the entry",
            n("core::panicking::panic_fmt") not in graph.unresolved)
     cut = _SYNTH_DIS.replace("    110a:\tcall   1300 <core::panicking::panic_bounds_check>\n", "")
@@ -1713,8 +1719,14 @@ def cmd_selftest() -> int:
            == "it escapes: its address is taken in wz_b::hand at 0x1150: lea -0x17(%rip),%rax")
 
     # The table and the rule.
-    row = {"reaching": 3, "indirect_only": 2, "sites": 4, "ending": 1, "end_sites": 1}
+    row = {"reaching": 3, "reaching_or_indirect": 5, "sites": 4, "ending": 1, "end_sites": 1}
     expect("a reading at its row holds", grade("c", dict(row), row) == ([], []))
+    found, notes = grade("c", {**row, "reaching": 2}, row)
+    expect("a door whose direct path is gone and an indirect one stays holds, its row tighter",
+           found == [] and any("reaching 2" in x and "lower the row to 2" in x for x in notes))
+    found, _ = grade("c", {**row, "reaching_or_indirect": 6}, row)
+    expect("a new door that reaches a panic only through an indirect call fails",
+           len(found) == 1 and "reaching_or_indirect 6" in found[0])
     found, _ = grade("c", {**row, "end_sites": 2}, row)
     expect("an end count above its row fails as a panic count does",
            len(found) == 1 and "end_sites 2" in found[0])

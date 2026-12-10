@@ -60,7 +60,6 @@
 # probes, so the row is excused only while the axis could take it for free.
 "axis_reachable wz-app-schema proto-text" = ""
 "axis_reachable wz-host-sync" = ""
-"axis_reachable wz-host-sync std" = ""
 "axis_reachable wz-link-cause" = ""
 
 # `std` gates one site, `LinkCause::of_io_error`, a method inside `impl LinkCause`: nested,
@@ -877,8 +876,7 @@
 "off_axis wz-ext-pubsub transport-shm" = ""
 "off_axis wz-host-net" = "the host's network facts and the multicast sockets built from them, reached through the tokio runtime's `link-interfaces` and `locator-iface` (which forward here) and by the cooperative host; it is not a surface the analyzer's diagnostic axis probes, and its one feature, `locator-iface`, is run by this crate's own tests on the host's interface table"
 "off_axis wz-host-net locator-iface" = ""
-"off_axis wz-host-sync" = "the host's locks, condition variables and threads every engine and C ABI of this workspace takes, a workspace-internal rlib: `std` swaps the typed forms (`Mutex`, `Condvar`, `RwLock`, re-exported at the crate root either way) for `std`'s where those lie in their own bytes, their methods inside `std_lock`, behind a compound of `std` and those hosts. Held to `AXIS_REACHABLE` below rather than to this sentence"
-"off_axis wz-host-sync std" = ""
+"off_axis wz-host-sync" = "the host's locks, condition variables and threads every engine and C ABI of this workspace takes, a workspace-internal rlib: the typed forms (`Mutex`, `Condvar`, `RwLock`) are the in-place ones in every build, so no feature swaps them. Held to `AXIS_REACHABLE` below rather than to this sentence"
 "off_axis wz-host-test-support" = "a test-support crate: `publish = false`, and the libraries consuming it outside a `dev-dependency` are `wz-runtime-tokio-test-support`, which re-exports it, and that crate's own library consumers, each consumed only by packages with no library target, so no library a Rust consumer could name reaches its gated paths. Held to `TEST_ONLY_REACH` below"
 "off_axis wz-host-test-support tls-fixtures" = ""
 "off_axis wz-keyexpr-match" = "`publish = false`, and the only workspace edge that turns `walk-count` on is a `dev-dependency` (`wz-session-core`'s, whose registry tests read how many times the matcher walked two keys); no feature definition anywhere in this workspace enables it either, so the only sites that can name `intersect_walks` are test targets. The CRATE is not test-only -- the session core and `zenoh-keyexpr` take it as a normal dependency -- which is why this is held to `TEST_ONLY_FEATURE` and not to `TEST_ONLY_REACH`"

@@ -153,6 +153,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-c/src/loan_at.rs` | S8 | |
 | `crates/wz-capi-c/src/log.rs` | S8 | |
 | `crates/wz-capi-c/src/matching.rs` | S8 | |
+| `crates/wz-capi-c/src/nul_names.rs` | S8 | |
 | `crates/wz-capi-c/src/offload.rs` | S8 | |
 | `crates/wz-capi-c/src/platform.rs` | S8 | |
 | `crates/wz-capi-c/src/publisher.rs` | S8 | |
@@ -668,7 +669,6 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-host-sync/src/once.rs` | S9 | |
 | `crates/wz-host-sync/src/pages.rs` | S9 | |
 | `crates/wz-host-sync/src/raw.rs` | S9 | |
-| `crates/wz-host-sync/src/std_lock.rs` | S9 | |
 | `crates/wz-host-sync/src/turn.rs` | S9 | |
 | `crates/wz-host-sync/src/unix.rs` | S9 | |
 | `crates/wz-host-sync/src/windows.rs` | S9 | |
