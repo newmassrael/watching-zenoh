@@ -7308,23 +7308,28 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     }
 
     #[cfg(feature = "storage-profile")]
-    /// Copy the next reply the get `handle` names held back into `room`, its parts alone, for its
-    /// caller to hand to the get's callback once the tables are let go, the row it lay in freed:
-    /// what a consolidating get delivers at its end, before [`Self::cancel_get`] lets go of what is
-    /// left. Whether one was copied.
-    pub fn take_held_into(
+    /// Lend out the next reply the get `handle` names held back, for its caller to hand to the
+    /// get's callback from its row once the tables are let go: what a consolidating get delivers at
+    /// its end, before [`Self::cancel_get`] lets go of what is left. The row is the caller's until
+    /// it gives it back ([`Self::give_held_back`]), though the get is retired or lends another
+    /// meanwhile; it is read after the tables are let go only where the policy keeps rows apart
+    /// from the tables ([`Storage::ROWS_STAY_APART`]). `None` once none is left.
+    pub fn lend_held(
         &mut self,
         handle: PendingGetHandle,
-        room: &mut crate::reply_hold::HeldReply<P>,
-    ) -> bool {
+    ) -> Option<crate::reply_hold::HeldLent<P>> {
         let (lend, held) = (self.pending_gets_lend(), self.held_lend());
-        let Some(row) =
+        let row =
             <F::GetPresence as Presence>::get_mut::<PendingGets<F, P>>(&mut self.pending_gets)
-                .and_then(|gets| gets.get_mut_in(lend, handle))
-        else {
-            return false;
-        };
-        self.held.lend(held).take_into(&mut row.held, room)
+                .and_then(|gets| gets.get_mut_in(lend, handle))?;
+        self.held.lend(held).lend_next(&mut row.held)
+    }
+
+    /// Give back a row [`Self::lend_held`] lent out, once its caller reads it no more.
+    #[cfg(feature = "storage-profile")]
+    pub fn give_held_back(&mut self, lent: crate::reply_hold::HeldLent<P>) {
+        let held = self.held_lend();
+        self.held.lend(held).give_back(lent);
     }
 
     /// How many replies the consolidating gets could not hold back, for want of room.

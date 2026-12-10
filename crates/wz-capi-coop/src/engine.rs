@@ -6254,6 +6254,10 @@ fn plane_of(plane: FilterPlane) -> Plane {
 /// (`AppHold`), read through [`tables`].
 pub(crate) type CoopTables<Abi> = SessionTables<CoopRows<Abi>, RowPolicy>;
 
+/// The row of a reply a get held back, lent out of the session's tables for its call.
+#[cfg(feature = "query")]
+type HeldLentReply = wz_session_core::reply_hold::HeldLent<RowPolicy>;
+
 /// A set of the faces of the engine's face table, as the session's tables keep what each face was
 /// told: a bit for each place.
 type ToldFaces = wz_session_core::session_tables::told::FaceBits<{ crate::arena::FACE_SLOT_WORDS }>;
@@ -19987,6 +19991,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The get the walk ends next, found in the hold before; none before the first hold, where
         // the walk finds its first.
         let mut next = None;
+        // The row a reply the walk handed out lies in, given back in the hold after its call: this
+        // walk's own, as another walk may hand the same get's next reply meanwhile.
+        let mut lent: Option<HeldLentReply> = None;
         loop {
             let mut core = match ender {
                 GetsEnder::Close => self.lock_called(),
@@ -20001,6 +20008,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if ended_walk {
                 self.takes.ended_walk_holds.fetch_add(1, Ordering::Relaxed);
             }
+            if let Some(lent) = lent.take() {
+                tables_mut(&mut core.0.app).give_held_back(lent);
+            }
             let at_deadline = core.0.engine.policy.held_replies_at_deadline();
             let found = next
                 .take()
@@ -20010,7 +20020,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             };
             if ended_walk && end.hands_held(at_deadline) {
                 match self.hand_held_of(core, handle) {
-                    Ok(()) => {
+                    Ok(handed) => {
+                        lent = Some(handed);
                         next = Some((handle, end));
                         continue;
                     }
@@ -20080,27 +20091,33 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 break;
             }
         }
+        // A session closed while the call ran: its tables stand still, and take the row back.
+        if let Some(lent) = lent {
+            tables_mut(&mut self.lock().0.app).give_held_back(lent);
+        }
     }
 
-    /// Hand the get `handle` names the next reply it held back, under the hold `core` is: the reply
-    /// copied out of the tables into a room of this frame's, its parts and not its row's room, a
-    /// call begun on the get's row, and the call made with the hold let go of. The hold handed
-    /// back where the get holds no more, for the walk to retire the get in it
-    /// (`Self::retire_gets_by`).
-    // Out of line: the room a held reply is copied into lies in a frame of its own, which the walks
-    // a cancellation or the close makes never take.
+    /// Hand the get `handle` names the next reply it held back, under the hold `core` is: the
+    /// reply's row lent out of the tables, a call begun on the get's row, and the call made from
+    /// the lent row with the hold let go of. The row lent, for the walk to give back in its next
+    /// hold; or the hold handed back where the get holds no more, for the walk to retire the get in
+    /// it (`Self::retire_gets_by`).
     #[cfg(feature = "query")]
-    #[inline(never)]
     fn hand_held_of<'a>(
         &'a self,
         mut core: CoreGuard<'a, L, C, Abi>,
         handle: PendingGetHandle,
-    ) -> Result<(), CoreGuard<'a, L, C, Abi>> {
-        let mut room = wz_session_core::reply_hold::HeldReply::room();
-        let tables = tables_mut(&mut core.0.app);
-        if !tables.take_held_into(handle, &mut room) {
-            return Err(core);
+    ) -> Result<HeldLentReply, CoreGuard<'a, L, C, Abi>> {
+        const {
+            assert!(
+                <crate::RowPolicy as wz_session_core::bounded::Storage>::ROWS_STAY_APART,
+                "a held reply is read where it lies with the session's lock let go: its row lies apart from the tables"
+            );
         }
+        let tables = tables_mut(&mut core.0.app);
+        let Some(lent) = tables.lend_held(handle) else {
+            return Err(core);
+        };
         // Owed from its begin to its end: a canceller that finds the get retired after waits for
         // the call (`Self::join_owed`).
         let call = tables
@@ -20108,9 +20125,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .map(|call| (GetCall::new(call), self.deliveries.owe()));
         drop(core);
         if let Some((call, _owed)) = call {
-            self.make_get_call(call, &room.record());
+            // SAFETY: the tables stand, as the row of the get the call runs on does, and keep their
+            // rows apart from themselves (`ROWS_STAY_APART`).
+            let reply = unsafe { lent.reply() };
+            self.make_get_call(call, &reply.record());
         }
-        Ok(())
+        Ok(lent)
     }
 
     /// Make `call`, begun on a get's row under the session's lock, with no lock held, in either
