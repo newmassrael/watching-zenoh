@@ -580,13 +580,13 @@ mod handed {
         }
     }
 
-    /// Install the process's log as `out`, bounded at `level`: `out` handed back where the
-    /// process has a logger already.
-    fn install(out: Out, level: Option<Level>) -> Result<(), Out> {
+    /// Install the process's log as what `out` makes of `value`, bounded at `level`: `value`
+    /// handed back where the process has a logger already.
+    fn install<V>(value: V, out: impl FnOnce(V) -> Out, level: Option<Level>) -> Result<(), V> {
         if diag::install(&LOGGER).is_err() {
-            return Err(out);
+            return Err(value);
         }
-        OUT.set(out)?;
+        OUT.set_with(value, out)?;
         diag::set_level(level);
         Ok(())
     }
@@ -598,20 +598,17 @@ mod handed {
         closure: zc_owned_closure_log_t,
     ) -> Result<(), zc_owned_closure_log_t> {
         install(
-            Out::Closure(Mutex::new(Closure(closure))),
+            closure,
+            |closure| Out::Closure(Mutex::new(Closure(closure))),
             level_of(min_severity),
         )
-        .map_err(|out| match out {
-            Out::Closure(closure) => closure.into_inner().0,
-            Out::Print(_) => unreachable!("a closure was installed"),
-        })
     }
 
     /// Print the records `filter` admits, where the process has no log yet.
     pub(super) fn to_print(filter: &str) {
         let filter = Filter::parse(filter);
         let level = filter.most_verbose();
-        let _ = install(Out::Print(filter), level);
+        let _ = install(filter, Out::Print, level);
     }
 }
 

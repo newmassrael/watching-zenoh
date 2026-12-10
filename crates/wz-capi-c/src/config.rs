@@ -322,13 +322,14 @@ impl ConfigState {
         let prefix = format!("{key}/");
         let mut root = NestNode::default();
         let mut found = false;
-        for (stored, value) in self
-            .entries
-            .range(prefix.clone()..)
-            .take_while(|(k, _)| k.starts_with(&prefix))
+        for (stored, below, value) in
+            self.entries
+                .range(prefix.clone()..)
+                .map_while(|(stored, value)| {
+                    Some((stored, stored.strip_prefix(prefix.as_str())?, value))
+                })
         {
-            let segments: Vec<&str> = stored[prefix.len()..].split('/').collect();
-            root.insert(&segments, value, stored).ok()?;
+            root.insert(below, value, stored).ok()?;
             found = true;
         }
         if !found {
@@ -371,8 +372,7 @@ impl ConfigState {
     pub(crate) fn render_nested(&self) -> Result<String, NestConflict> {
         let mut root = NestNode::default();
         for (key, value) in &self.entries {
-            let segments: Vec<&str> = key.split('/').collect();
-            root.insert(&segments, value, key)?;
+            root.insert(key, value, key)?;
         }
         // Each top-level `zext` member as it was stated, so the document read back, here or by any
         // other reader of it, resolves as the stated one does.
@@ -454,8 +454,21 @@ impl Default for NestNode<'_> {
     }
 }
 
+/// The first segment of `path` and what follows its `/`, where one does. The `/` is found as a
+/// byte, and an ASCII byte is a char boundary on both sides, so neither half is cut inside a char.
+fn first_segment(path: &str) -> (&str, Option<&str>) {
+    let Some(slash) = path.bytes().position(|byte| byte == b'/') else {
+        return (path, None);
+    };
+    match (path.get(..slash), path.get(slash + 1..)) {
+        (Some(head), Some(rest)) => (head, Some(rest)),
+        _ => (path, None),
+    }
+}
+
 impl<'a> NestNode<'a> {
-    /// Place `values` at `segments`, or name the key already sitting in the way.
+    /// Place `values` at `path`, its segments split at `/`, or name the key already sitting in the
+    /// way.
     ///
     /// Both directions of the collision are caught, and they are NOT the same
     /// event: walking INTO a leaf means the shorter key was stored first
@@ -466,7 +479,7 @@ impl<'a> NestNode<'a> {
     /// overwrites.
     fn insert(
         &mut self,
-        segments: &[&'a str],
+        path: &'a str,
         value: &'a Json5Value,
         key: &str,
     ) -> Result<(), NestConflict> {
@@ -481,10 +494,8 @@ impl<'a> NestNode<'a> {
                 wanted: String::from(key),
             });
         };
-        let (head, rest) = segments
-            .split_first()
-            .expect("a stored key splits into at least one segment");
-        if rest.is_empty() {
+        let (head, rest) = first_segment(path);
+        let Some(rest) = rest else {
             // Tested BEFORE inserting. Replacing first and reporting afterwards
             // would leave the tree holding the loser of a collision this
             // function is refusing to adjudicate — harmless only for as long as
@@ -501,11 +512,11 @@ impl<'a> NestNode<'a> {
             }
             children.insert(head, NestNode::Leaf(value));
             return Ok(());
-        }
+        };
         let child = children.entry(head).or_default();
         if !matches!(child, NestNode::Branch(_)) {
             return Err(NestConflict {
-                held: String::from(*head),
+                held: String::from(head),
                 wanted: String::from(key),
             });
         }
@@ -1361,6 +1372,34 @@ mod tests {
             })
             .collect();
         format!("{{\n{}\n}}", body.join(",\n"))
+    }
+
+    #[test]
+    fn a_path_splits_at_its_first_slash_and_nowhere_else() {
+        assert_eq!(first_segment("a/b/c"), ("a", Some("b/c")));
+        assert_eq!(first_segment("mode"), ("mode", None));
+        assert_eq!(first_segment(""), ("", None));
+        assert_eq!(first_segment("a/"), ("a", Some("")));
+        assert_eq!(first_segment("/a"), ("", Some("a")));
+        assert_eq!(
+            first_segment("\u{e9}t\u{e9}/\u{fc}"),
+            ("\u{e9}t\u{e9}", Some("\u{fc}"))
+        );
+    }
+
+    #[test]
+    fn a_subtree_and_the_document_nest_each_key_by_its_segments() {
+        let mut state = ConfigState::default();
+        state.insert_value("wz-fixture/inner/alpha", scalar_of("a").expect("a scalar"));
+        state.insert_value("wz-fixture/beta", scalar_of("b").expect("a scalar"));
+        state.insert_value("wz-fixturex", scalar_of("x").expect("a scalar"));
+        assert_eq!(
+            state.render("wz-fixture").as_deref(),
+            Some("{\"beta\":\"b\",\"inner\":{\"alpha\":\"a\"}}")
+        );
+        let document = state.render_nested().expect("no conflicting keys here");
+        assert!(document.contains("wz-fixturex"), "{document}");
+        assert!(document.contains("alpha"), "{document}");
     }
 
     #[test]
