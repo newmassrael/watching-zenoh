@@ -46,7 +46,7 @@ impl RowCallbacks for Kept {
     type LivelinessPresence = Absent;
     type FilterPresence = Present;
     type GetPresence = Absent;
-    type Told<K> = ToldRows<K, 1, 2>;
+    type Told<K> = ToldRows<K, 1>;
     type GetLegs = wz_session_core::get_legs::OwedLegs<0, 0>;
     type Published<Row> = Unpublished;
 }
@@ -173,7 +173,7 @@ fn an_undeclared_entity_is_written_as_its_retraction_to_the_faces_told_it() {
     assert_eq!(told.written, ["keyexpr", "entity"], "CONTROL");
     let handle = row.handle().expect("a subscriber's row");
     let gone = tables.undeclare_subscriber(handle).expect("declared");
-    tables.owe_retraction(row, gone.id, gone.retraction);
+    tables.name_retraction(row, gone.retraction);
     let mut untold = Link::with_room(8);
     assert_eq!(write(&mut tables, 1, 8, &mut untold), WriteEnd::Done);
     assert_eq!(untold.written, ["keyexpr"], "never told the entity");

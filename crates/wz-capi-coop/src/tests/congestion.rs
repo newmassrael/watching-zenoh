@@ -2172,44 +2172,6 @@ mod stalled_link {
         rows
     }
 
-    /// Where the faces share the session's send lock, as many retractions as the tables keep owed
-    /// (`OWED_RETRACTIONS`) made while the link has no room each return retracted, and the peer is
-    /// told each once the link has room, in the order they were made. CONTROL: each subscriber was
-    /// told while the link had room. Turned red by an owed retraction dropped or reordered, and by
-    /// a store that holds fewer than it names, which ends the link.
-    #[cfg(wz_send_lock)]
-    #[test]
-    fn as_many_retractions_as_the_tables_keep_owed_are_told_once_the_link_has_room() {
-        each_seed(|seed| {
-            let sim = Sim::new(seed);
-            let peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
-            let sender = opened_on_a_stalling_link(&sim, 0xc3);
-            let rows = told_subscribers(&sim, &sender, crate::engine::OWED_RETRACTIONS);
-            let ids = peer.seen(|seen| seen.subscribers.clone());
-            assert_eq!(
-                ids.len(),
-                rows.len(),
-                "CONTROL: each subscriber was told (seed {seed:#x})"
-            );
-            sim.withhold_room(STAND_IN_AT);
-            fill_until_a_send_waits(&sim, &sender, seed);
-            for row in rows {
-                assert_eq!(
-                    sender.undeclare_entity(row),
-                    wz_capi_port::Retraction::Retracted,
-                    "each subscriber is retracted with no room (seed {seed:#x})"
-                );
-            }
-            let open = rested_with_room(&sim, &sender);
-            assert_eq!(
-                peer.seen(|seen| seen.undeclared_subscribers.clone()),
-                ids,
-                "each retraction is told, in the order made (seed {seed:#x})"
-            );
-            assert!(open, "the session is kept (seed {seed:#x})");
-        });
-    }
-
     /// Where the faces share the session's send lock, every retraction made while the link has no
     /// room is told to the peer once the link has room, in the order made, however many there are
     /// (more than a store of sixteen would keep), and the link is kept: each retraction is read

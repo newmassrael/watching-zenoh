@@ -5724,11 +5724,8 @@ impl<Abi: EngineCallbacks> RowCallbacks for CoopRows<Abi> {
     // rows: a change a link had no room for under the take that made it stays owed, written once
     // the link has room (`Replays::tell_owed`). Every other form sends each change as it is made.
     #[cfg(wz_send_lock)]
-    type Told<K> = wz_session_core::session_tables::told::ToldRows<
-        K,
-        { crate::arena::FACE_SLOT_WORDS },
-        OWED_RETRACTIONS,
-    >;
+    type Told<K> =
+        wz_session_core::session_tables::told::ToldRows<K, { crate::arena::FACE_SLOT_WORDS }>;
     #[cfg(not(wz_send_lock))]
     type Told<K> = wz_session_core::session_tables::told::Untold<K>;
     // A get's legs are a column of its row: a bit for each place of the face table.
@@ -6028,12 +6025,6 @@ pub(crate) type CoopTables<Abi> = SessionTables<CoopRows<Abi>, RowPolicy>;
 /// told where the faces share the session's send lock: a bit for each place.
 #[cfg(wz_send_lock)]
 type ToldFaces = wz_session_core::session_tables::told::FaceBits<{ crate::arena::FACE_SLOT_WORDS }>;
-
-/// How many retractions the session's tables keep owed to faces whose links had no room for them
-/// where the faces share the session's send lock: one past it ends the links it is owed to, each
-/// told again from nothing as it comes up (`SessionTables::take_lost`).
-#[cfg(wz_send_lock)]
-pub(crate) const OWED_RETRACTIONS: usize = 16;
 
 /// A subscriber's row of the session's tables, as they tell it to the engine's lists (`published`).
 #[cfg(wz_pushes_apart)]
@@ -11534,9 +11525,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
             .flatten();
         self.retract(place, gone, undeclared.links, legs);
         // Where the tables keep what each face was told, the faces told the entity are owed its
-        // retraction, written by the one writer of what a face is owed.
+        // retraction from its row's going, written by the one writer of what a face is owed; it
+        // names what the row handed as it went.
         if CoopTables::<Abi>::TOLD_KEPT {
-            tables_mut(&mut self.app).owe_retraction(row, undeclared.id, undeclared.retraction);
+            tables_mut(&mut self.app).name_retraction(row, undeclared.retraction);
         }
         self.retract_keyexpr(undeclared.keyexpr, legs);
         self.retract_keyexpr(undeclared.named, legs);
@@ -11679,11 +11671,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
         let gone = tables_mut(&mut self.app).unwatch(filter)?;
         // The row went before the links are told: a send never finds the tables borrowed.
         self.end_interest(gone.interest_final, asked_groups, place, links, legs);
-        // Where the tables keep what each face was told, the faces told its Interest are owed its
-        // end.
-        if let Some(interest) = gone.interest_final.filter(|_| CoopTables::<Abi>::TOLD_KEPT) {
-            tables_mut(&mut self.app).owe_retraction(DeclaredRow::of(filter), interest, None);
-        }
         // The key expressions come first in the replay's order, so the Interest's end moved no
         // place of theirs.
         if let Some(held) = gone.held {
@@ -11969,10 +11956,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
             return;
         };
         let place = self.place(DeclaredTable::Keyexprs, gone.rank.get());
-        // Where the tables keep what each face was told, the faces told it are owed its retraction.
-        if gone.told && CoopTables::<Abi>::TOLD_KEPT {
-            tables_mut(&mut self.app).owe_keyexpr_retraction(&gone);
-        }
         // One the peers were never told goes with nothing sent, every replay moved past its place.
         let told = gone.told.then_some(Delta::KeyexprGone(gone.id));
         self.retract(place, told, gone.links, legs);
@@ -16136,7 +16119,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// The faces written what they are owed after a decision ([`Self::planned_told`]), which marked
-    /// the faces it may owe something (`Replays::announce`, `SessionTables::owe_retraction`). A face the operation's own message was held back from
+    /// the faces it may owe something (`Replays::announce`, a row's going). A face the operation's own message was held back from
     /// (`Legs::own`) is written what it is owed waiting for its link's room, as the message waits,
     /// then the message. Whether a link refused the declaration the operation fails whole.
     #[cfg(wz_send_lock)]
@@ -16166,7 +16149,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let _ = legs.own(at, &wire, &mut None);
             }
         }
-        core.end_lost_faces();
         self.note_owing(core);
         refused
     }
@@ -16196,7 +16178,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if turn.end == TurnEnd::EndsLink {
             core.engine.transport.links.abort_link(&core.faces, at);
         }
-        core.end_lost_faces();
         self.note_owing(core).has(at)
     }
 

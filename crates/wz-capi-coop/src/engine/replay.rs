@@ -940,16 +940,10 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
         whole: Option<DeclaredRow>,
     ) -> OwedTurn;
 
-    /// [`Self::tell_owed`] of every face, through `legs`, the links a replay gave up on and those
-    /// owed a retraction the tables had no room to keep ended: whether a link refused the
-    /// declaration the operation fails whole.
+    /// [`Self::tell_owed`] of every face, through `legs`, the links a replay gave up on ended:
+    /// whether a link refused the declaration the operation fails whole.
     #[cfg(wz_send_lock)]
     fn tell_owed_faces(&mut self, legs: &mut Legs<'_, C, L, Abi>, now_ms: u64) -> bool;
-
-    /// End the links of the faces owed a retraction the tables had no room to keep
-    /// (`SessionTables::take_lost`): each comes up again told nothing.
-    #[cfg(wz_send_lock)]
-    fn end_lost_faces(&mut self);
 
     /// The faces that are up, whose replay is done, and that are owed something still: what the
     /// session's reader writes once their links have room.
@@ -1286,8 +1280,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if !self.engine.speaks_on_faces() {
             return;
         }
-        // Where the tables keep what each face was told, a retraction is owed as the row goes
-        // (`SessionTables::owe_retraction`), to the faces it was told to.
+        // Where the tables keep what each face was told, a retraction is owed as the row goes, to
+        // the faces it was told to, read off the slot the row keeps until each took it.
         if super::CoopTables::<Abi>::TOLD_KEPT {
             return;
         }
@@ -1427,7 +1421,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 &mut |wire, row, delta| legs.tell(at, wire, row, delta, &mut None),
                 None,
             );
-            self.end_lost_faces();
             turn.end
         }
         #[cfg(not(wz_send_lock))]
@@ -1533,7 +1526,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let wrote = write_owed(tables, at, link, budget, &mut |read, owed, change| {
                 let row = match owed {
                     Owed::Declared(row) => Some(row),
-                    Owed::Debt(_) => None,
+                    Owed::Retraction(_) => None,
                 };
                 #[cfg(feature = "interest-answer")]
                 let took = tell_face_by(
@@ -1648,16 +1641,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 self.engine.transport.links.abort_link(&self.faces, at);
             }
         }
-        self.end_lost_faces();
         refused
-    }
-
-    #[cfg(wz_send_lock)]
-    fn end_lost_faces(&mut self) {
-        let lost = super::tables_mut(&mut self.app).take_lost();
-        for at in lost.places() {
-            self.engine.transport.links.abort_link(&self.faces, at);
-        }
     }
 
     #[cfg(wz_send_lock)]

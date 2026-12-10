@@ -4889,10 +4889,29 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         if withdrawn {
             self.published.withdrawn(handle.place());
         }
+        // The table its retraction is told as, read while the row stands.
+        let table = self
+            .subscriber(handle)
+            .map(|row| DeclaredTable::of_listener(row.callback.kind()));
         // The answer is handed back as it was made, so it is built once, in the caller's place.
         let rules = self.keyexpr_rules;
         let (entities, keyexprs) = self.entities_and_keyexprs();
         let undeclared = undeclare_retracted::<_, _, P, _>(entities, keyexprs, handle, rules, into);
+        if let (Some(undeclared), Some(table)) = (&undeclared, table) {
+            // The entity's retraction is owed before those of the declarations its key was named
+            // by, which its going let go of.
+            let row = DeclaredRow {
+                table,
+                row: handle.to_bits(),
+            };
+            self.owe_retraction(row, undeclared.id);
+            for gone in [&undeclared.keyexpr, &undeclared.named]
+                .into_iter()
+                .flatten()
+            {
+                self.owe_keyexpr_retraction(gone);
+            }
+        }
         if undeclared.is_some() {
             self.subscriber_epoch = self.subscriber_epoch.wrapping_add(1);
             self.declared_epoch = self.declared_epoch.wrapping_add(1);
@@ -5057,9 +5076,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             retire_at_close: false,
             ..self.keyexpr_rules
         };
-        release_keyexpr::<P>(self.keyexprs_mut(), handle, rules)
-            .filter(|gone| gone.told)
-            .map(|gone| gone.id)
+        let gone = release_keyexpr::<P>(self.keyexprs_mut(), handle, rules)?;
+        self.owe_keyexpr_retraction(&gone);
+        gone.told.then_some(gone.id)
     }
 
     /// Let go of one hold of the declaration `handle` names, as its holder does: what its
@@ -5068,7 +5087,15 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// nothing is answered.
     pub fn let_go_of_keyexpr(&mut self, handle: KeyexprHandle) -> Option<KeyexprGone> {
         let rules = self.keyexpr_rules;
-        release_keyexpr::<P>(self.keyexprs_mut(), handle, rules)
+        let gone = release_keyexpr::<P>(self.keyexprs_mut(), handle, rules)?;
+        self.owe_keyexpr_retraction(&gone);
+        Some(gone)
+    }
+
+    /// The key expression declaration `gone` went: its retraction is owed to the faces it was
+    /// told to ([`Self::owe_retraction`]).
+    fn owe_keyexpr_retraction(&mut self, gone: &KeyexprGone) {
+        self.owe_retraction(DeclaredRow::of(gone.handle), EntityId::from(gone.id));
     }
 
     /// State what the session's policies say of its declarations' life on the wire
@@ -5127,6 +5154,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             told: true,
         };
         let _ = entry.discard();
+        self.owe_keyexpr_retraction(&gone);
         Some(gone)
     }
 
@@ -5160,6 +5188,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         // gives its own back to the table, which finds the row gone.
         row.head.count().retract(handle);
         let _ = entry.discard();
+        if let Some(id) = id {
+            self.owe_retraction(DeclaredRow::of(handle), EntityId::from(id));
+        }
         id
     }
 
@@ -6096,6 +6127,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         // Its key is the arena's and its drop no program's, so it goes where it lies, with no copy
         // of the row moved out to be dropped by the caller under the same lock.
         self.kept_write_filters_mut()?.discard(handle)?;
+        if let Some(interest) = interest_final {
+            self.owe_retraction(DeclaredRow::of(handle), interest);
+        }
         self.declared_epoch = self.declared_epoch.wrapping_add(1);
         Some(FilterUnwatched {
             interest_final,

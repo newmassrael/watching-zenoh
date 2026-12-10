@@ -10,13 +10,14 @@
 //! kept in a column of its table beside the rows and tagged with the generation of the row it is
 //! of, so a row that takes a slot again starts told to no face. A face is owed a declaration where
 //! its row stands, its links admit the face, and the face's bit is clear; it is owed a retraction
-//! where the face's bit is set and the row stands no more. A row goes from its table at once, its
-//! callback let go of and its slot free for the next, so what its retraction says is kept as a
-//! debt in a bounded store of its own, with the faces still told, in the order the rows went. A
-//! debt the store has no room for is not kept: the faces it was owed to are handed to the engine
-//! ([`SessionTables::take_lost`]), which ends their links, so each comes up again told nothing.
-//! The tables keep one set of the faces that may be owed anything (`owes`), which a writer clears
-//! once it found a face owed nothing.
+//! where the face's bit is set and the row stands no more. A row told to a face keeps its slot
+//! (`RawSlots::keep`): it goes from every lookup as it goes, its callback let go of, but no row
+//! takes its slot and its generation stays, so its told set names the faces its retraction is owed
+//! to, and what that retraction says is kept beside the set, until every one of them took it and
+//! the slot is let go of. So the retractions owed are as many as the tables' rows at most, and a
+//! table whose slots wait on them refuses the next row as a full table does. The tables keep one
+//! set of the faces that may be owed anything (`owes`), which a writer clears once it found a face
+//! owed nothing.
 //!
 //! A build that keeps none of this (`Untold`) has a state of no bytes, and every read of it finds
 //! every face told nothing and owed nothing.
@@ -52,7 +53,7 @@ use core::num::NonZeroU32;
 use crate::bounded::Storage;
 use crate::link_restriction::FaceLink;
 use crate::row_callback::ListenerKind;
-use crate::slot_map::RawHandle;
+use crate::slot_map::{RawHandle, RawSlots};
 
 use super::{
     DeclaredRow, DeclaredTable, FilterInterest, KeyexprHandle, KeyexprStage, Retracting,
@@ -153,7 +154,7 @@ pub struct Debt<K> {
 
 /// What the tables keep of what each face's peer was told ([`FaceBits`]), and of the retractions
 /// owed ([`Debt`]): of no bytes where the build keeps none ([`Untold`]), or a column of a told set
-/// per row of each table and a bounded store of debts ([`ToldRows`]).
+/// per row of each table, with the retraction of each row that went beside it ([`ToldRows`]).
 ///
 /// # Safety
 /// A state of all zero bytes tells no face anything, owes nothing and holds no debt.
@@ -177,14 +178,11 @@ pub unsafe trait ToldState<K>: ZeroEmpty + Default {
     /// The row was told to the face at `at`.
     fn tell(&mut self, table: ToldTable, place: usize, generation: u16, at: usize);
 
-    /// The row's retraction was told to the face at `at`: whether no face is told it any more.
-    fn untell(&mut self, table: ToldTable, place: usize, generation: u16, at: usize) -> bool;
+    /// The row's retraction was told to the face at `at`.
+    fn untell(&mut self, table: ToldTable, place: usize, generation: u16, at: usize);
 
     /// Every face is told the row anew: no face holds it.
     fn untell_all(&mut self, table: ToldTable, place: usize, generation: u16);
-
-    /// The faces the row is told to, taken out of its column as the row goes.
-    fn take(&mut self, table: ToldTable, place: usize, generation: u16) -> Self::Faces;
 
     /// Whether the face at `at` may be owed anything.
     fn owes(&self, at: usize) -> bool;
@@ -196,33 +194,40 @@ pub unsafe trait ToldState<K>: ZeroEmpty + Default {
     fn settled(&mut self, at: usize);
 
     /// The face at `at` holds nothing from now on: its link ended, or a new one came up, whose
-    /// peer was told nothing. Debts no face is told any more stay for [`Self::take_paid`].
+    /// peer was told nothing.
     fn forget(&mut self, at: usize);
 
-    /// How many debts are held.
-    fn debts(&self) -> usize;
+    /// How many rows of `table` a told set is kept for.
+    fn places(&self, table: ToldTable) -> usize;
 
-    /// The debt at `index`, the oldest first, with the faces still owed it.
-    fn debt(&self, index: usize) -> Option<(&Debt<K>, Self::Faces)>;
+    /// The generation of the row the told set at `place` of `table` was last written for.
+    fn generation(&self, table: ToldTable, place: usize) -> u16;
 
-    /// Hold `debt`, owed to `faces`: handed back where the store is full.
-    fn record(&mut self, debt: Debt<K>, faces: Self::Faces) -> Result<(), Debt<K>>;
+    /// The row at `place` of `table`, of `generation`, went while told to the faces of its set:
+    /// `debt`, its retraction, is owed to them, after every retraction owed before it. Handed
+    /// back where the row is told to no face, or owes a retraction already.
+    fn went(
+        &mut self,
+        table: ToldTable,
+        place: usize,
+        generation: u16,
+        debt: Debt<K>,
+    ) -> Result<(), Debt<K>>;
 
-    /// The face at `at` was told the debt at `index`.
-    fn paid(&mut self, index: usize, at: usize);
+    /// The retraction owed of the row at `place` of `table`, of `generation`, which went.
+    fn gone(&self, table: ToldTable, place: usize, generation: u16) -> Option<&Debt<K>>;
 
-    /// Take out the oldest debt no face is owed any more, for the caller to drop where the tables
-    /// are held.
-    fn take_paid(&mut self) -> Option<Debt<K>>;
+    /// [`Self::gone`], to change.
+    fn gone_mut(&mut self, table: ToldTable, place: usize, generation: u16)
+        -> Option<&mut Debt<K>>;
 
-    /// Take out the oldest debt, whoever is owed it: what the session's close drops.
-    fn take_any(&mut self) -> Option<Debt<K>>;
+    /// The row that went first of those whose retraction the face at `at` is owed: its table,
+    /// place and generation.
+    fn first_gone(&self, at: usize) -> Option<(ToldTable, usize, u16)>;
 
-    /// The faces of `faces` were owed a retraction the store had no room for.
-    fn lose(&mut self, faces: Self::Faces);
-
-    /// The faces owed a retraction the store had no room for, since the last take.
-    fn take_lost(&mut self) -> Self::Faces;
+    /// Take out the retraction owed of the row at `place` of `table`, of `generation`, for the
+    /// caller to drop where the tables are held.
+    fn take_gone(&mut self, table: ToldTable, place: usize, generation: u16) -> Option<Debt<K>>;
 
     /// The row is told to the faces of `faces`, and to no other.
     fn tell_faces(&mut self, table: ToldTable, place: usize, generation: u16, faces: Self::Faces);
@@ -260,15 +265,9 @@ unsafe impl<K> ToldState<K> for Untold<K> {
 
     fn tell(&mut self, _: ToldTable, _: usize, _: u16, _: usize) {}
 
-    fn untell(&mut self, _: ToldTable, _: usize, _: u16, _: usize) -> bool {
-        true
-    }
+    fn untell(&mut self, _: ToldTable, _: usize, _: u16, _: usize) {}
 
     fn untell_all(&mut self, _: ToldTable, _: usize, _: u16) {}
-
-    fn take(&mut self, _: ToldTable, _: usize, _: u16) -> FaceBits<0> {
-        FaceBits::NONE
-    }
 
     fn owes(&self, _: usize) -> bool {
         false
@@ -280,96 +279,105 @@ unsafe impl<K> ToldState<K> for Untold<K> {
 
     fn forget(&mut self, _: usize) {}
 
-    fn debts(&self) -> usize {
+    fn places(&self, _: ToldTable) -> usize {
         0
     }
 
-    fn debt(&self, _: usize) -> Option<(&Debt<K>, FaceBits<0>)> {
-        None
+    fn generation(&self, _: ToldTable, _: usize) -> u16 {
+        0
     }
 
-    fn record(&mut self, debt: Debt<K>, _: FaceBits<0>) -> Result<(), Debt<K>> {
+    fn went(&mut self, _: ToldTable, _: usize, _: u16, debt: Debt<K>) -> Result<(), Debt<K>> {
         Err(debt)
     }
 
-    fn paid(&mut self, _: usize, _: usize) {}
-
-    fn take_paid(&mut self) -> Option<Debt<K>> {
+    fn gone(&self, _: ToldTable, _: usize, _: u16) -> Option<&Debt<K>> {
         None
     }
 
-    fn take_any(&mut self) -> Option<Debt<K>> {
+    fn gone_mut(&mut self, _: ToldTable, _: usize, _: u16) -> Option<&mut Debt<K>> {
         None
     }
 
-    fn lose(&mut self, _: FaceBits<0>) {}
+    fn first_gone(&self, _: usize) -> Option<(ToldTable, usize, u16)> {
+        None
+    }
 
-    fn take_lost(&mut self) -> FaceBits<0> {
-        FaceBits::NONE
+    fn take_gone(&mut self, _: ToldTable, _: usize, _: u16) -> Option<Debt<K>> {
+        None
     }
 
     fn tell_faces(&mut self, _: ToldTable, _: usize, _: u16, _: FaceBits<0>) {}
 }
 
-/// The told set of one row, of the generation of the row it was written for.
+/// The told set of one row, of the generation of the row it was written for, and the mark of the
+/// row's going: `0` while the row stands, otherwise the count its going was given, which orders
+/// the retractions owed in the order the rows went.
 #[derive(Clone, Copy)]
 struct Told<const WORDS: usize> {
     generation: u16,
+    went: u32,
     faces: FaceBits<WORDS>,
 }
 
 impl<const WORDS: usize> Told<WORDS> {
     const NONE: Self = Self {
         generation: 0,
+        went: 0,
         faces: FaceBits::NONE,
     };
 }
 
-/// A debt held, with the faces still owed it.
-struct Held<K, const WORDS: usize> {
-    debt: Debt<K>,
-    faces: FaceBits<WORDS>,
-}
-
 /// The told sets of a build that keeps them: a column per table, at the build's bound of its rows,
-/// a set of `WORDS` words per row, and a store of at most `DEBTS` debts.
-pub struct ToldRows<K, const WORDS: usize, const DEBTS: usize> {
+/// a set of `WORDS` words per row, and beside each column the retraction of each of its rows that
+/// went while told, written where its told set's mark of going is set. A row told to a face keeps
+/// its slot past its going, so the retractions owed are as many as the rows of the tables at most.
+pub struct ToldRows<K, const WORDS: usize> {
     keyexprs: [Told<WORDS>; caps::MAX_DECLARED_KEYEXPRS],
     entities: [Told<WORDS>; SUBSCRIBER_ROWS],
     filters: [Told<WORDS>; FILTER_ROWS],
+    gone_keyexprs: [MaybeUninit<Debt<K>>; caps::MAX_DECLARED_KEYEXPRS],
+    gone_entities: [MaybeUninit<Debt<K>>; SUBSCRIBER_ROWS],
+    gone_filters: [MaybeUninit<Debt<K>>; FILTER_ROWS],
     owes: FaceBits<WORDS>,
-    /// The faces owed a retraction the store had no room for.
-    lost: FaceBits<WORDS>,
-    /// The debts, the oldest first; the first `held` are written.
-    debts: [MaybeUninit<Held<K, WORDS>>; DEBTS],
-    held: usize,
+    /// The count the last row that went was given.
+    went: u32,
 }
 
-impl<K, const WORDS: usize, const DEBTS: usize> Default for ToldRows<K, WORDS, DEBTS> {
+impl<K, const WORDS: usize> Default for ToldRows<K, WORDS> {
     fn default() -> Self {
         Self {
             keyexprs: [Told::NONE; caps::MAX_DECLARED_KEYEXPRS],
             entities: [Told::NONE; SUBSCRIBER_ROWS],
             filters: [Told::NONE; FILTER_ROWS],
+            gone_keyexprs: [const { MaybeUninit::uninit() }; caps::MAX_DECLARED_KEYEXPRS],
+            gone_entities: [const { MaybeUninit::uninit() }; SUBSCRIBER_ROWS],
+            gone_filters: [const { MaybeUninit::uninit() }; FILTER_ROWS],
             owes: FaceBits::NONE,
-            lost: FaceBits::NONE,
-            debts: [const { MaybeUninit::uninit() }; DEBTS],
-            held: 0,
+            went: 0,
         }
     }
 }
 
-// SAFETY: at all zero bytes every told set is of generation 0 and names no face, no face is owed,
-// and no debt is held, the debts' rows being `MaybeUninit`.
-unsafe impl<K, const WORDS: usize, const DEBTS: usize> ZeroEmpty for ToldRows<K, WORDS, DEBTS> {}
+// SAFETY: at all zero bytes every told set is of generation 0, names no face and is marked as of a
+// row that stands, so no retraction is written; no face is owed.
+unsafe impl<K, const WORDS: usize> ZeroEmpty for ToldRows<K, WORDS> {}
 
-impl<K, const WORDS: usize, const DEBTS: usize> Drop for ToldRows<K, WORDS, DEBTS> {
+impl<K, const WORDS: usize> Drop for ToldRows<K, WORDS> {
     fn drop(&mut self) {
-        while self.take_any().is_some() {}
+        for table in [ToldTable::Keyexprs, ToldTable::Entities, ToldTable::Filters] {
+            let (told, gone) = self.parts_mut(table);
+            for (told, debt) in told.iter_mut().zip(gone.iter_mut()) {
+                if core::mem::take(&mut told.went) != 0 {
+                    // SAFETY: a retraction is written where its told set is marked gone.
+                    unsafe { debt.assume_init_drop() };
+                }
+            }
+        }
     }
 }
 
-impl<K, const WORDS: usize, const DEBTS: usize> ToldRows<K, WORDS, DEBTS> {
+impl<K, const WORDS: usize> ToldRows<K, WORDS> {
     /// The column of `table`.
     fn column(&self, table: ToldTable) -> &[Told<WORDS>] {
         match table {
@@ -379,60 +387,60 @@ impl<K, const WORDS: usize, const DEBTS: usize> ToldRows<K, WORDS, DEBTS> {
         }
     }
 
-    /// The column of `table`, to change.
-    fn column_mut(&mut self, table: ToldTable) -> &mut [Told<WORDS>] {
+    /// The retractions beside the column of `table`.
+    fn gone_column(&self, table: ToldTable) -> &[MaybeUninit<Debt<K>>] {
         match table {
-            ToldTable::Keyexprs => &mut self.keyexprs,
-            ToldTable::Entities => &mut self.entities,
-            ToldTable::Filters => &mut self.filters,
+            ToldTable::Keyexprs => &self.gone_keyexprs,
+            ToldTable::Entities => &self.gone_entities,
+            ToldTable::Filters => &self.gone_filters,
+        }
+    }
+
+    /// The column of `table` and the retractions beside it, to change.
+    fn parts_mut(&mut self, table: ToldTable) -> (&mut [Told<WORDS>], &mut [MaybeUninit<Debt<K>>]) {
+        match table {
+            ToldTable::Keyexprs => (&mut self.keyexprs, &mut self.gone_keyexprs),
+            ToldTable::Entities => (&mut self.entities, &mut self.gone_entities),
+            ToldTable::Filters => (&mut self.filters, &mut self.gone_filters),
         }
     }
 
     /// The told set of the row at `place`, written for `generation` from here on: a set of
-    /// another generation is of a row that went, and names no face.
+    /// another generation is of a row whose slot was let go of, and names no face.
     fn entry(
         &mut self,
         table: ToldTable,
         place: usize,
         generation: u16,
     ) -> Option<&mut FaceBits<WORDS>> {
-        let told = self.column_mut(table).get_mut(place)?;
+        let (column, gone) = self.parts_mut(table);
+        let told = column.get_mut(place)?;
         if told.generation != generation {
+            if core::mem::take(&mut told.went) != 0 {
+                if let Some(debt) = gone.get_mut(place) {
+                    // SAFETY: a retraction is written where its told set is marked gone.
+                    unsafe { debt.assume_init_drop() };
+                }
+            }
             *told = Told {
                 generation,
+                went: 0,
                 faces: FaceBits::NONE,
             };
         }
         Some(&mut told.faces)
     }
 
-    /// The debt held at `index`.
-    fn held_at(&self, index: usize) -> Option<&Held<K, WORDS>> {
-        let held = self.debts.get(index).filter(|_| index < self.held)?;
-        // SAFETY: every debt before `held` was written by `record` and is moved, never copied.
-        Some(unsafe { held.assume_init_ref() })
-    }
-
-    /// Take the debt at `index` out, the later ones moved down over it.
-    fn remove(&mut self, index: usize) -> Option<Debt<K>> {
-        if index >= self.held {
-            return None;
-        }
-        let place = self.debts.get_mut(index)?;
-        // SAFETY: a debt before `held` is written; it is read out once, and its place written over
-        // by the move below, or left past `held`.
-        let taken = unsafe { place.assume_init_read() };
-        let last = self.held.saturating_sub(1);
-        if let Some(rest) = self.debts.get_mut(index..=last) {
-            rest.rotate_left(1);
-        }
-        self.held = last;
-        Some(taken.debt)
+    /// The told set at `place` of `table` where it is of `generation` and marked gone.
+    fn gone_at(&self, table: ToldTable, place: usize, generation: u16) -> Option<&Told<WORDS>> {
+        self.column(table)
+            .get(place)
+            .filter(|told| told.generation == generation && told.went != 0)
     }
 }
 
 // SAFETY: as `ZeroEmpty`'s, the zero state tells, owes and holds nothing.
-unsafe impl<K, const WORDS: usize, const DEBTS: usize> ToldState<K> for ToldRows<K, WORDS, DEBTS> {
+unsafe impl<K, const WORDS: usize> ToldState<K> for ToldRows<K, WORDS> {
     type Faces = FaceBits<WORDS>;
 
     const KEPT: bool = WORDS > 0;
@@ -458,23 +466,16 @@ unsafe impl<K, const WORDS: usize, const DEBTS: usize> ToldState<K> for ToldRows
         }
     }
 
-    fn untell(&mut self, table: ToldTable, place: usize, generation: u16, at: usize) -> bool {
-        self.entry(table, place, generation).is_none_or(|faces| {
+    fn untell(&mut self, table: ToldTable, place: usize, generation: u16, at: usize) {
+        if let Some(faces) = self.entry(table, place, generation) {
             faces.clear(at);
-            faces.is_empty()
-        })
+        }
     }
 
     fn untell_all(&mut self, table: ToldTable, place: usize, generation: u16) {
         if let Some(faces) = self.entry(table, place, generation) {
             *faces = FaceBits::NONE;
         }
-    }
-
-    fn take(&mut self, table: ToldTable, place: usize, generation: u16) -> FaceBits<WORDS> {
-        let told = self.told(table, place, generation);
-        self.untell_all(table, place, generation);
-        told
     }
 
     fn owes(&self, at: usize) -> bool {
@@ -498,59 +499,90 @@ unsafe impl<K, const WORDS: usize, const DEBTS: usize> ToldState<K> for ToldRows
         {
             told.faces.clear(at);
         }
-        let held = self.held;
-        for place in self.debts.iter_mut().take(held) {
-            // SAFETY: the first `held` debts are written.
-            unsafe { place.assume_init_mut() }.faces.clear(at);
-        }
         self.owes.set(at);
     }
 
-    fn debts(&self) -> usize {
-        self.held
+    fn places(&self, table: ToldTable) -> usize {
+        self.column(table).len()
     }
 
-    fn debt(&self, index: usize) -> Option<(&Debt<K>, FaceBits<WORDS>)> {
-        self.held_at(index).map(|held| (&held.debt, held.faces))
+    fn generation(&self, table: ToldTable, place: usize) -> u16 {
+        self.column(table)
+            .get(place)
+            .map_or(0, |told| told.generation)
     }
 
-    fn record(&mut self, debt: Debt<K>, faces: FaceBits<WORDS>) -> Result<(), Debt<K>> {
-        let Some(place) = self.debts.get_mut(self.held) else {
+    fn went(
+        &mut self,
+        table: ToldTable,
+        place: usize,
+        generation: u16,
+        debt: Debt<K>,
+    ) -> Result<(), Debt<K>> {
+        // The count is never `0`, which marks a row that stands.
+        let went = self.went.wrapping_add(1).max(1);
+        let (column, gone) = self.parts_mut(table);
+        let (Some(told), Some(slot)) = (column.get_mut(place), gone.get_mut(place)) else {
             return Err(debt);
         };
-        place.write(Held { debt, faces });
-        self.held = self.held.saturating_add(1);
+        if told.generation != generation || told.went != 0 || told.faces.is_empty() {
+            return Err(debt);
+        }
+        slot.write(debt);
+        told.went = went;
+        let faces = told.faces;
+        self.went = went;
         self.owes.join(&faces);
         Ok(())
     }
 
-    fn paid(&mut self, index: usize, at: usize) {
-        if index < self.held {
-            if let Some(place) = self.debts.get_mut(index) {
-                // SAFETY: a debt before `held` is written.
-                unsafe { place.assume_init_mut() }.faces.clear(at);
+    fn gone(&self, table: ToldTable, place: usize, generation: u16) -> Option<&Debt<K>> {
+        self.gone_at(table, place, generation)?;
+        let debt = self.gone_column(table).get(place)?;
+        // SAFETY: a retraction is written where its told set is marked gone.
+        Some(unsafe { debt.assume_init_ref() })
+    }
+
+    fn gone_mut(
+        &mut self,
+        table: ToldTable,
+        place: usize,
+        generation: u16,
+    ) -> Option<&mut Debt<K>> {
+        self.gone_at(table, place, generation)?;
+        let (_, gone) = self.parts_mut(table);
+        let debt = gone.get_mut(place)?;
+        // SAFETY: a retraction is written where its told set is marked gone.
+        Some(unsafe { debt.assume_init_mut() })
+    }
+
+    fn first_gone(&self, at: usize) -> Option<(ToldTable, usize, u16)> {
+        // The row that went first is the one whose count lies furthest behind the last given.
+        let mut first: Option<(u32, ToldTable, usize, u16)> = None;
+        for table in [ToldTable::Keyexprs, ToldTable::Entities, ToldTable::Filters] {
+            for (place, told) in self.column(table).iter().enumerate() {
+                if told.went == 0 || !told.faces.has(at) {
+                    continue;
+                }
+                let behind = self.went.wrapping_sub(told.went);
+                if first.is_none_or(|(most, ..)| behind > most) {
+                    first = Some((behind, table, place, told.generation));
+                }
             }
         }
+        first.map(|(_, table, place, generation)| (table, place, generation))
     }
 
-    fn take_paid(&mut self) -> Option<Debt<K>> {
-        let index = (0..self.held).find(|&index| {
-            self.held_at(index)
-                .is_some_and(|held| held.faces.is_empty())
-        })?;
-        self.remove(index)
-    }
-
-    fn take_any(&mut self) -> Option<Debt<K>> {
-        self.remove(0)
-    }
-
-    fn lose(&mut self, faces: FaceBits<WORDS>) {
-        self.lost.join(&faces);
-    }
-
-    fn take_lost(&mut self) -> FaceBits<WORDS> {
-        core::mem::take(&mut self.lost)
+    fn take_gone(&mut self, table: ToldTable, place: usize, generation: u16) -> Option<Debt<K>> {
+        let (column, gone) = self.parts_mut(table);
+        let told = column
+            .get_mut(place)
+            .filter(|told| told.generation == generation && told.went != 0)?;
+        let debt = gone.get_mut(place)?;
+        told.went = 0;
+        // SAFETY: a retraction is written where its told set was marked gone; the mark is cleared
+        // as it is read out, once.
+        Some(unsafe { debt.assume_init_read() })
     }
 
     fn tell_faces(
@@ -569,8 +601,8 @@ unsafe impl<K, const WORDS: usize, const DEBTS: usize> ToldState<K> for ToldRows
 /// What a face is owed next ([`SessionTables::next_owed`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Owed {
-    /// The retraction held as the debt at this index ([`SessionTables::owed_debt`]).
-    Debt(usize),
+    /// The retraction of the row this names, which went ([`SessionTables::owed_retraction`]).
+    Retraction(DeclaredRow),
     /// The declaration this row holds.
     Declared(DeclaredRow),
 }
@@ -583,6 +615,14 @@ pub type FacesOf<F, P> =
 fn slot_of(row: NonZeroU32) -> Option<(usize, u16)> {
     let handle = RawHandle::from_bits(row)?;
     Some((handle.place(), handle.generation()))
+}
+
+/// The told table, place and generation of the row `row` names: `None` for a table no row of
+/// which is told.
+fn told_slot(row: DeclaredRow) -> Option<(ToldTable, usize, u16)> {
+    let table = ToldTable::of(row.table)?;
+    let (place, generation) = slot_of(row.row)?;
+    Some((table, place, generation))
 }
 
 impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
@@ -608,30 +648,33 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
 
     /// The faces the row `row` names is told to.
     pub fn told_to(&self, row: DeclaredRow) -> FacesOf<F, P> {
-        match (ToldTable::of(row.table), slot_of(row.row)) {
-            (Some(table), Some((place, generation))) => self.told.told(table, place, generation),
-            _ => Default::default(),
+        match told_slot(row) {
+            Some((table, place, generation)) => self.told.told(table, place, generation),
+            None => Default::default(),
         }
     }
 
     /// What the face at `at`, whose link is `link`, is owed first, in the order a writer tells it:
     /// the retractions before the declarations, so an id is retracted before a declaration takes
     /// another; the retractions in the order the rows went, so an entity's goes before that of the
-    /// key expression its key was named by, which its going let go of; then the declarations in the
-    /// replay's order, the key expressions first, since
-    /// an entity or an Interest may name one, then the entities, then the write filters' Interests.
-    /// A declaration is owed where its row stands, its links admit the face and the face was not
-    /// told it; `None` where the face is owed nothing.
+    /// key expression its key was named by, which its going let go of; then the declarations in
+    /// the replay's order, the key expressions first, since an entity or an Interest may name one,
+    /// then the entities, then the write filters' Interests. A retraction is owed where a row the
+    /// face was told went; a declaration where its row stands, its links admit the face and the
+    /// face was not told it. `None` where the face is owed nothing.
     pub fn next_owed(&self, at: usize, link: FaceLink) -> Option<Owed> {
         type T<F, P> = <F as RowCallbacks>::Told<<P as Storage>::Key>;
         let has = |faces: &FacesOf<F, P>| <T<F, P> as ToldState<P::Key>>::has(faces, at);
         if !Self::TOLD_KEPT {
             return None;
         }
-        if let Some(index) = (0..self.told.debts())
-            .find(|&index| self.told.debt(index).is_some_and(|(_, faces)| has(&faces)))
-        {
-            return Some(Owed::Debt(index));
+        if let Some((table, place, generation)) = self.told.first_gone(at) {
+            let debt = self.told.gone(table, place, generation)?;
+            let handle = RawHandle::at(place, generation)?;
+            return Some(Owed::Retraction(DeclaredRow {
+                table: debt.table,
+                row: handle.to_bits(),
+            }));
         }
         let told = |table: ToldTable, handle: RawHandle| {
             has(&self.told.told(table, handle.place(), handle.generation()))
@@ -664,35 +707,33 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             .map(|(handle, _)| Owed::Declared(DeclaredRow::of(handle)))
     }
 
-    /// The debt at `index` ([`Owed::Debt`]).
-    pub fn owed_debt(&self, index: usize) -> Option<&Debt<P::Key>> {
-        self.told.debt(index).map(|(debt, _)| debt)
+    /// The retraction owed of the row `row` names, which went ([`Owed::Retraction`]).
+    pub fn owed_retraction(&self, row: DeclaredRow) -> Option<&Debt<P::Key>> {
+        let (table, place, generation) = told_slot(row)?;
+        self.told.gone(table, place, generation)
     }
 
     /// The face at `at` took `owed` ([`Self::next_owed`]): a declaration is told to it, a
-    /// retraction no more; a debt or a key expression's row no face is owed any more goes.
+    /// retraction no more; the slot of a row that went goes once no face is owed its retraction.
     pub fn settle_owed(&mut self, at: usize, owed: Owed) {
+        let (Owed::Retraction(row) | Owed::Declared(row)) = owed;
+        let Some((table, place, generation)) = told_slot(row) else {
+            return;
+        };
         match owed {
-            Owed::Debt(index) => self.told.paid(index, at),
-            Owed::Declared(row) => {
-                if let (Some(table), Some((place, generation))) =
-                    (ToldTable::of(row.table), slot_of(row.row))
-                {
-                    self.told.tell(table, place, generation, at);
-                }
-            }
+            Owed::Retraction(_) => self.told.untell(table, place, generation, at),
+            Owed::Declared(_) => self.told.tell(table, place, generation, at),
         }
-        self.drop_paid();
+        self.hold_told_slot(table, place, generation);
     }
 
     /// Every face is to be told the declaration `row` names again, as a face whose peer holds
     /// none of it: what a redeclaration of a row marks.
     pub fn tell_again(&mut self, row: DeclaredRow) {
-        if let (Some(table), Some((place, generation))) =
-            (ToldTable::of(row.table), slot_of(row.row))
-        {
+        if let Some((table, place, generation)) = told_slot(row) {
             self.told.untell_all(table, place, generation);
             self.told.owe_every();
+            self.hold_told_slot(table, place, generation);
         }
     }
 
@@ -704,57 +745,27 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             return;
         }
         self.told.forget(at);
-        self.drop_paid();
+        self.hold_every_told_slot();
     }
 
-    /// The row `row` names went from its table, its retraction saying what `id` and `facts`
-    /// say: owed to the faces the row was told to, as a debt, and owed to none where it was told to
-    /// none. Called as the row goes, before any row takes its slot. Where the store of debts is full
-    /// the debt is not kept, and the faces it was owed to are lost ([`Self::take_lost`]).
-    pub fn owe_retraction(
-        &mut self,
-        row: DeclaredRow,
-        id: EntityId,
-        facts: Option<Retracting<P::Key>>,
-    ) {
-        let (Some(table), Some((place, generation))) = (ToldTable::of(row.table), slot_of(row.row))
-        else {
-            return;
-        };
-        let faces = self.told.take(table, place, generation);
-        if <F::Told<P::Key> as ToldState<P::Key>>::none(&faces) {
-            return;
+    /// The entity `row` names went, its retraction owed to the faces it was told to: what that
+    /// retraction says beside its id is what `facts` says, read off its row as it went. Dropped
+    /// where the row is told to no face.
+    pub fn name_retraction(&mut self, row: DeclaredRow, facts: Option<Retracting<P::Key>>) {
+        let debt = told_slot(row)
+            .and_then(|(table, place, generation)| self.told.gone_mut(table, place, generation));
+        if let Some(debt) = debt {
+            debt.facts = facts;
         }
-        let debt = Debt {
-            table: row.table,
-            id,
-            facts,
-        };
-        if self.told.record(debt, faces).is_err() {
-            self.told.lose(faces);
-        }
-    }
-
-    /// The key expression declaration `gone` went ([`Self::let_go_of_keyexpr`]): its retraction
-    /// is owed to the faces it was told to ([`Self::owe_retraction`]).
-    pub fn owe_keyexpr_retraction(&mut self, gone: &super::KeyexprGone) {
-        self.owe_retraction(DeclaredRow::of(gone.handle), EntityId::from(gone.id), None);
-    }
-
-    /// The faces owed a retraction the store of debts had no room for, since the last take: their
-    /// links are to end, so each comes up again told nothing and is owed what stands.
-    pub fn take_lost(&mut self) -> FacesOf<F, P> {
-        self.told.take_lost()
     }
 
     /// The declaration `row` names is held as told to the faces of `faces` alone: what a
     /// declaration the peers are asked by later marks, so no writer tells it before then
     /// ([`Self::tell_again`]).
     pub fn tell_faces(&mut self, row: DeclaredRow, faces: FacesOf<F, P>) {
-        if let (Some(table), Some((place, generation))) =
-            (ToldTable::of(row.table), slot_of(row.row))
-        {
+        if let Some((table, place, generation)) = told_slot(row) {
             self.told.tell_faces(table, place, generation, faces);
+            self.hold_told_slot(table, place, generation);
         }
     }
 
@@ -783,17 +794,93 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             let handle = handle.erase();
             self.told
                 .tell(ToldTable::Entities, handle.place(), handle.generation(), at);
+            self.hold_told_slot(ToldTable::Entities, handle.place(), handle.generation());
         }
     }
 
-    /// Drop the debts no face is owed any more, where the tables are held.
-    fn drop_paid(&mut self) {
-        while self.told.take_paid().is_some() {}
+    /// The row `row` names went: where it was told to a face, its slot, which it kept, holds its
+    /// retraction, under `id`, owed to those faces from here on. Called as the row goes, before
+    /// anything else changes the tables.
+    pub(super) fn owe_retraction(&mut self, row: DeclaredRow, id: EntityId) {
+        if !Self::TOLD_KEPT {
+            return;
+        }
+        let Some((table, place, generation)) = told_slot(row) else {
+            return;
+        };
+        let debt = Debt {
+            table: row.table,
+            id,
+            facts: None,
+        };
+        if self.told.went(table, place, generation, debt).is_err() {
+            // Told to no face: its slot, kept by none, is free already.
+            self.hold_told_slot(table, place, generation);
+        }
     }
 
-    /// Drop every debt, whoever is owed it: the session's close ends what the peers hold.
+    /// Hold the slot of the row at `place` of `table`, of `generation`, for as long as a face is
+    /// told the row: past the row's going, until every face it was told to took its retraction,
+    /// when the retraction is dropped and the slot let go of.
+    fn hold_told_slot(&mut self, table: ToldTable, place: usize, generation: u16) {
+        type T<F, P> = <F as RowCallbacks>::Told<<P as Storage>::Key>;
+        let Some(handle) = RawHandle::at(place, generation) else {
+            return;
+        };
+        let told = self.told.told(table, place, generation);
+        if !<T<F, P> as ToldState<P::Key>>::none(&told) {
+            self.with_slots(table, |slots| slots.keep(handle));
+            return;
+        }
+        let paid = self.told.take_gone(table, place, generation);
+        self.with_slots(table, |slots| slots.let_go_kept(handle));
+        drop(paid);
+    }
+
+    /// [`Self::hold_told_slot`] of every row a told set is kept for.
+    fn hold_every_told_slot(&mut self) {
+        for table in [ToldTable::Keyexprs, ToldTable::Entities, ToldTable::Filters] {
+            for place in 0..self.told.places(table) {
+                let generation = self.told.generation(table, place);
+                self.hold_told_slot(table, place, generation);
+            }
+        }
+    }
+
+    /// `act` on the slots of `table`, where the tables keep the table: its answer, `false`
+    /// where they do not.
+    fn with_slots(
+        &mut self,
+        table: ToldTable,
+        act: impl FnOnce(&mut RawSlots<'_>) -> bool,
+    ) -> bool {
+        match table {
+            ToldTable::Keyexprs => act(&mut self.keyexprs_mut().into_raw()),
+            ToldTable::Entities => act(&mut self.subscribers_mut().into_raw()),
+            ToldTable::Filters => self
+                .kept_write_filters_mut()
+                .is_some_and(|filters| act(&mut filters.into_raw())),
+        }
+    }
+
+    /// Drop every retraction owed, and let go of the slots that held them: the session's close ends
+    /// what the peers hold.
     pub fn end_debts(&mut self) {
-        while self.told.take_any().is_some() {}
+        if !Self::TOLD_KEPT {
+            return;
+        }
+        for table in [ToldTable::Keyexprs, ToldTable::Entities, ToldTable::Filters] {
+            for place in 0..self.told.places(table) {
+                let generation = self.told.generation(table, place);
+                let Some(debt) = self.told.take_gone(table, place, generation) else {
+                    continue;
+                };
+                if let Some(handle) = RawHandle::at(place, generation) {
+                    self.with_slots(table, |slots| slots.let_go_kept(handle));
+                }
+                drop(debt);
+            }
+        }
     }
 }
 
@@ -867,8 +954,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// kind the build declares to no peer, which the face takes as told.
     pub fn owed_change(&self, owed: Owed) -> Option<OwedChange<'_>> {
         match owed {
-            Owed::Debt(index) => {
-                let debt = self.owed_debt(index)?;
+            Owed::Retraction(row) => {
+                let debt = self.owed_retraction(row)?;
                 if debt.table == DeclaredTable::Keyexprs {
                     return ExprId::try_from(debt.id).ok().map(OwedChange::KeyexprGone);
                 }
