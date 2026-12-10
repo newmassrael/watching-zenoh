@@ -99,7 +99,7 @@ import sys
 import time
 import zipfile
 from pathlib import Path
-from typing import Callable, NamedTuple
+from typing import Callable, Iterable, NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -303,11 +303,13 @@ def _job_outcome(job: dict) -> str:
 Row = tuple[str, str, str]
 
 
-def observe(read: RunRead, differs: Callable[[str], str] | None = None
+def observe(read: RunRead, differs: Callable[[str], str] | None = None, lanes: Iterable[str] | None = None
             ) -> tuple[dict[Row, list[Seen]], dict[Row, tuple[str, str]]]:
     """What one run says of each unit instance: its observations by (workflow, job name, step
     name), and each instance's (job id, lane). A run read for its range (`read.head`) says it
-    only of the units `differs` finds unmoved between this commit and its head (`in_range`)."""
+    only of the units `differs` finds unmoved between this commit and its head (`in_range`).
+    With `lanes`, only of the units of those lanes: no other unit's fingerprint is made."""
+    wanted = set(lanes) if lanes is not None else None
     run = read.run
     run_id = int(run["id"])
     attempt = int(run.get("run_attempt") or 1)
@@ -324,6 +326,8 @@ def observe(read: RunRead, differs: Callable[[str], str] | None = None
     ids: dict[Row, tuple[str, str]] = {}
 
     def add(job_name: str, job_id: str, step: str, lane: str, seen: Seen) -> None:
+        if wanted is not None and lane not in wanted:
+            return
         row = (read.workflow, job_name, step)
         obs.setdefault(row, []).append(seen)
         ids[row] = (job_id, lane)
@@ -381,10 +385,10 @@ def uid_of(row: Row, ids: dict[Row, tuple[str, str]], unit_ids: dict[tuple[str, 
     return unit_ids.get((row[1], row[2])) or (f"{job_id}/{lane}" if lane else job_id)
 
 
-def judged_rows(read: RunRead) -> dict[Row, tuple[str, str]]:
+def judged_rows(read: RunRead, lanes: Iterable[str] | None = None) -> dict[Row, tuple[str, str]]:
     """The unit instances a run judged (a verdict, or a pass its plan reused), as `observe` reads
-    them at the run's own commit, each with its (job id, lane)."""
-    seen, ids = observe(read._replace(head=None))
+    them at the run's own commit, each with its (job id, lane); with `lanes`, of those lanes."""
+    seen, ids = observe(read._replace(head=None), lanes=lanes)
     return {row: ids[row] for row, got in seen.items() if any(s.outcome in JUDGED + (REUSED,) for s in got)}
 
 
@@ -464,9 +468,13 @@ def fold(seen: list[Seen]) -> dict:
             "inherited": None, "flaky": False, "why": why, "digest": newest.digest}
 
 
-def table(sha: str, at: str, expected: list[Owed], runs: list[RunRead], prints: Prints | None = None) -> dict:
+def table(sha: str, at: str, expected: list[Owed], runs: list[RunRead], prints: Prints | None = None,
+          lanes: Iterable[str] | None = None) -> dict:
     """The answer (module docstring) from the units `at` defines and the runs read of `sha`;
-    `prints` reads a unit's fingerprint at a commit for a run read for its range."""
+    `prints` reads a unit's fingerprint at a commit for a run read for its range. With `lanes`,
+    the answer of those lanes' units alone, for which only their fingerprints are made."""
+    lanes = list(lanes) if lanes is not None else None
+    expected = [o for o in expected if lanes is None or o.lane in lanes]
     obs: dict[Row, list[Seen]] = {}
     ids: dict[Row, tuple[str, str]] = {}
     given: set[tuple[str, str]] = set()
@@ -509,7 +517,7 @@ def table(sha: str, at: str, expected: list[Owed], runs: list[RunRead], prints: 
                         except Exception:  # noqa: BLE001 -- asked again unit by unit
                             pass
                 differs.warm = warm
-        o, i = observe(read, differs)
+        o, i = observe(read, differs, lanes)
         for row, seen in o.items():
             obs.setdefault(row, []).extend(seen)
         ids.update(i)
@@ -1074,11 +1082,12 @@ def _contents(fetch: Fetch, repo: str, path: str, ref: str) -> str | None:
         return None
 
 
-def warm_neighbours(prints: Prints, sha: str, runs: list[RunRead]) -> None:
+def warm_neighbours(prints: Prints, sha: str, runs: list[RunRead], lanes: Iterable[str] | None = None) -> None:
     """Analyses at `sha`, before `table` asks a fingerprint, the lanes of every unit a neighbour's
     run judged, in one plan of the tree (`LocalPrints.warm_all`), and makes their fingerprints
     there, which every neighbour compares with; each neighbour's own commit is warmed by `in_range`
-    for the units it is asked. A failure is left to the unit that asks, which names it."""
+    for the units it is asked. A failure is left to the unit that asks, which names it. With
+    `lanes`, the units of those lanes alone."""
     warm_all = getattr(prints, "warm_all", None)
     if warm_all is None:
         return
@@ -1086,7 +1095,7 @@ def warm_neighbours(prints: Prints, sha: str, runs: list[RunRead]) -> None:
     for read in runs:
         if read.head is not None:
             unit_ids = unit_ids_of(read)
-            rows = judged_rows(read)
+            rows = judged_rows(read, lanes)
             asks.setdefault(read.workflow, set()).update(uid_of(row, rows, unit_ids) for row in rows)
     try:
         warm_all(sha, {wf: sorted(uids) for wf, uids in asks.items()})
@@ -1102,10 +1111,12 @@ def warm_neighbours(prints: Prints, sha: str, runs: list[RunRead]) -> None:
 
 def read_commit(fetch: Fetch, repo: str, sha: str, at: str | None = None, workflows: list[str] | None = None,
                 root: Path = ROOT, show: Show | None = None, prints: Prints | None = None,
-                kept: Path | None | bool = True) -> dict:
+                kept: Path | None | bool = True, lanes: Iterable[str] | None = None) -> dict:
     """The answer of `--sha` (module docstring). Refusal when `at` defines none of the workflows;
     Unreadable when the runs cannot be read. `kept` is where the answers that never change are
-    kept (`KeptFetch`): the plan store's by default, None for nowhere."""
+    kept (`KeptFetch`): the plan store's by default, None for nowhere. With `lanes` (`--lane`),
+    the answer of those lanes' units: no other lane is analysed nor its runs read for a range."""
+    lanes = list(lanes) if lanes else None
     import plan_store
 
     fetch = KeptFetch(fetch, plan_store.store(API_STORE, checkout=root) if kept is True else (kept or None))
@@ -1131,7 +1142,7 @@ def read_commit(fetch: Fetch, repo: str, sha: str, at: str | None = None, workfl
         defined += 1
         doc = workflow_doc(text)
         kinds = contexts_of(wf, doc, dispatched)
-        expected += owed(wf, doc, kinds)
+        expected += [o for o in owed(wf, doc, kinds) if lanes is None or o.lane in lanes]
         own = read_runs(fetch, repo, sha, wf)
 
         def read_of(run: dict, kind: str, wf: str = wf, path: str = path, doc: dict = doc) -> RunRead:
@@ -1150,14 +1161,14 @@ def read_commit(fetch: Fetch, repo: str, sha: str, at: str | None = None, workfl
         def covers(run: dict, kind: str) -> set[tuple[str, str]]:
             # The units a run judged, by (job, lane): a run whose plan was not made can end its jobs
             # well with every lane step skipped, and judge only the jobs it ran whole.
-            return set(judged_rows(read_of(run, kind)).values())
+            return set(judged_rows(read_of(run, kind), lanes).values())
 
         def planned(run: dict, kind: str) -> bool:
             plan = read_of(run, kind).plan
             return bool(plan) and not plan.get("failed")
 
         # The kinds no run of which judged `sha` are read from the runs of that kind nearest it.
-        wanted = owed(wf, doc, kinds)
+        wanted = [o for o in owed(wf, doc, kinds) if lanes is None or o.lane in lanes]
         near: dict[int, tuple[str, dict]] = {}
         for kind, _ in kinds:
             mine = [r for r in own if kind_of_run(r, kinds) == kind]
@@ -1174,9 +1185,9 @@ def read_commit(fetch: Fetch, repo: str, sha: str, at: str | None = None, workfl
             runs.append(read._replace(head=judged_commit(run), role=near[run_id][0]) if run_id in near else read)
     if not defined:
         raise Refusal(f"{at} defines none of the workflows {', '.join(names)}")
-    warm_neighbours(prints, sha, runs)
+    warm_neighbours(prints, sha, runs, lanes)
     try:
-        return {**table(sha, at, expected, runs, prints), "culprit_of": culprits_of(read_statuses(fetch, repo, sha))}
+        return {**table(sha, at, expected, runs, prints, lanes), "culprit_of": culprits_of(read_statuses(fetch, repo, sha))}
     finally:
         if hasattr(prints, "keep"):
             prints.keep()
@@ -1490,6 +1501,20 @@ def selftest() -> int:
     expect("and every other unit keeps its inheritance",
            by_i[("test", "Layer C1")]["verdict"] == "pass"
            and (by_i[("test", "Layer C1")]["inherited"] or {}).get("range_run") == 302, by_i.get(("test", "Layer C1")))
+    # Red if a reading asked for one lane made the fingerprint of another lane's unit, or answered
+    # other than the whole answer narrowed to that lane; it reads no run that judged none of it.
+    made: list[str] = []
+
+    def counted(commit: str, workflow: str, uid: str) -> str | None:
+        made.append(uid)
+        return prints(commit, workflow, uid)
+
+    one = read_unkept(fetch, "o/r", replaced, workflows=["ci.yml"], show=lambda rev, p: files.get((rev, p)),
+                      prints=counted, lanes=["C1"])
+    expect("a reading asked for one lane makes the fingerprints of that lane's units alone",
+           made and set(made) == {"test/C1"} and {k: v for k, v in only(one, None, ["C1"]).items() if k != "runs"}
+           == {k: v for k, v in only(ranged, None, ["C1"]).items() if k != "runs"}
+           and {r["id"] for r in one["runs"]} < {r["id"] for r in ranged["runs"]}, made)
     # GitHub's answers: each path asked once in a reading; one that never changes, and a completed
     # run attempt's jobs, kept between readings; a run not known completed, or re-run, asked again.
     asked: list[str] = []
@@ -1704,7 +1729,7 @@ def main(argv: list[str]) -> int:
         sha = commit_of(root, args.sha)
         at = commit_of(root, args.at) if args.at else sha
         repo = args.repo or origin_repo(root)
-        answer = read_commit(gh_fetch, repo, sha, at, args.workflow, root=root)
+        answer = read_commit(gh_fetch, repo, sha, at, args.workflow, root=root, lanes=args.lane)
     except Refusal as err:
         print(f"commit-verdict: {err}", file=sys.stderr)
         return USAGE
