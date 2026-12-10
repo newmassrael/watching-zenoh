@@ -19,20 +19,36 @@ At a commit, a unit's verdict comes from, in this order of trust:
 2. a run at the commit whose plan reused the unit for a pass at the same key `K` (hosted-verdict-flow
    2.7): `pass`, `inherited {run, commit, job}` naming the run that passed it; a step the plan
    skipped is read as that pass, never as `skipped`;
-3. when the commit's own push run did not run (replaced while it waited) or it had none, the push
-   run that ran next with the commit in its history: the run that judged the commit's range, as
-   `hosted_ranges.py` sets its statuses (section 2);
+3. for a kind of run (a push run, a night, a change run) no run of which ran at the commit (its push
+   run was replaced while it waited, or the night ran at another commit), the runs of that kind
+   nearest it, its own verdicts and the passes its plan reused, unit by unit where the unit's
+   inputs are the same (section 2);
 4. otherwise `unjudged`, with why.
 
-## 2. Inheritance over a push run's range
+## 2. Inheritance from the nearest runs of a kind
 
-`range_run` finds the push run, oldest first after the commit was committed, whose head holds the
-commit (the compare API, halving the push runs in time order, since a head that holds it is
-followed only by heads that hold it) and takes the first from there that ran. That run's verdict of
-a unit is the commit's only when the unit's fingerprint is the same at both commits; it is then
-`inherited` with `by: range`, `range_run` and `range_head`. A unit whose fingerprint differs is
-`moved`: the run judged other inputs, and the commit's own verdict of it is owed by a later run that
-reaches it.
+`neighbour_runs` reads, for each kind of run the commit owes and has no run of that ran, two runs
+of that kind: the one that judged the commit's range, the oldest after it was committed whose
+judged commit (the commit its name gives, else its head) holds it, found by the compare API halving
+the runs in time order (a commit that holds it is followed only by ones that do), as
+`hosted_ranges.py` sets a push run's range; then the newest before it. Which is read first decides
+which verdict is asked first, not what makes it the commit's: that is the fingerprint. A run's
+verdict of a unit, its own or a pass its plan reused at the same key, is the commit's only when the
+unit's fingerprint is the same at both commits; it is then `inherited` with `by` (`range` or
+`earlier`), `range_run` and `range_head`. A unit whose fingerprint differs is `moved`: the run
+judged other inputs, and the commit's verdict of it is owed by a run that reaches it. A unit the
+nearer run gave its verdict is not read from the farther one, whose reading costs.
+
+So a unit only a night owes, such as a shard of the formal models (Layer FM, `formal-models/FM/<k>`),
+has at every commit the verdict of the nearest night that judged the same inputs: the shard's
+fingerprint is the FM lane's digest with the shard's matrix value and env, and a shard that night's
+plan reused is the pass the plan names, read through that night.
+
+Each commit is read as a compared tree (`lane_digest.lanes`, `judged=False`): planned with its
+own script's parting, so a tree whose parting this code would refuse is still read, and a lane
+parted at one commit and whole at the other has other units there, so another fingerprint. A
+fingerprint that cannot be read leaves that unit `fingerprint unreadable: <why>` and every other
+unit as it is.
 
 The fingerprint (`commit_verdict.local_prints`) is what the plan's key holds of the tree and the job,
 read from the clone at each commit:
