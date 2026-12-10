@@ -1652,7 +1652,7 @@ fn the_one_drain_hands_on_what_goes_least_key_first_and_lets_the_rest_go() {
 /// a source's get end releases its own held samples alone, and the timestamped source drops an
 /// instant before its last. Turned red by an admission that keys one source's samples to another's
 /// row, a get end that drains another source, or a timestamped key read in a sequenced order
-/// (instant 150 after 200 is then a forward step and goes on).
+/// (instant 300 after 200 is then a hole and is held back).
 #[cfg(feature = "advanced-history")]
 #[test]
 fn two_sources_interleaved_hand_each_in_its_order() {
