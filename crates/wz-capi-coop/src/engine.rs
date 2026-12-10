@@ -5119,18 +5119,6 @@ enum PutGoes<'r> {
     Unsent(Answer<'r>),
 }
 
-/// What a put sent as its plan prepared it came to (`Session::send_prepared`).
-#[cfg(wz_prepared_puts)]
-enum PreparedSend {
-    /// Sent to each face it reaches, or dropped there: what the last that failed came to, else
-    /// `Ok(0)`.
-    Done(Result<usize, FanoutError>),
-    /// Sent under the session's send lock to the faces that had room: the passes every put's leg
-    /// makes go on from that one (`Session::put_legs`).
-    #[cfg(wz_send_lock)]
-    GoesOn(Passes),
-}
-
 /// A put the leg that holds the session sends (`PutGoes::Sent`): its one record, which every leg
 /// borrows, and the two facts of the decision no leg reads.
 struct Decided<'r> {
@@ -17555,20 +17543,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(not(wz_face_places))]
         let (answer, sent) = {
             let asked = Asked::new();
+            // The passes that put each leg where its face had room, in this frame alone: a pass
+            // that went before the take's is told to them in place, never carried.
+            #[cfg(not(wz_dial_alone))]
+            let mut passes = Passes::fresh(droppable);
             // A bare put whose plan a take found standing is sent as that take prepared it, under
             // the send lock alone (`Self::put_prepared`), and the passes after that one, where a
             // face had no room for it, are the ones every put's leg makes.
             #[cfg(wz_send_lock)]
-            let (done, ran) = match remote.then(|| self.put_prepared(put)).flatten() {
-                Some((answer, made)) => {
+            let done = remote
+                .then(|| self.put_prepared(put, &mut passes))
+                .flatten()
+                .and_then(|(answer, sent)| {
                     asked.answer_first(answer);
-                    match made {
-                        PreparedSend::Done(sent) => (Some(sent), None),
-                        PreparedSend::GoesOn(passes) => (None, Some(passes)),
-                    }
-                }
-                None => (None, None),
-            };
+                    passes.first.is_none().then_some(sent)
+                });
             #[cfg(not(wz_send_lock))]
             let done = None;
             let sent = match done {
@@ -17577,8 +17566,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     put,
                     &asked,
                     droppable,
-                    #[cfg(wz_send_lock)]
-                    ran,
+                    #[cfg(not(wz_dial_alone))]
+                    &mut passes,
                 ),
                 None => Ok(0),
             };
@@ -17990,14 +17979,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// face (`Self::put_on_links`), each through `Self::put_leg`. Where the dial role's face is
     /// the only face, a put waits for its face's room as every send that waits does, with nothing
     /// held, within its own wait (`Self::on_dial_unheld`). A prepared put a face had no room for
-    /// goes on from the pass it was prepared for (`ran`, `Self::send_prepared`).
+    /// goes on from the pass `passes` says was made (`Self::send_prepared`).
     #[cfg(not(wz_face_places))]
     fn put_legs<'p>(
         &self,
         put: &PutOn<'p>,
         asked: &Asked<'p>,
         droppable: bool,
-        #[cfg(wz_send_lock)] ran: Option<Passes>,
+        #[cfg(not(wz_dial_alone))] passes: &mut Passes,
     ) -> Result<usize, FanoutError> {
         // A put dropped at a face's place another send holds, before anything of the session is
         // taken, is answered as one dropped behind the session. The one-lock form holds no place
@@ -18027,20 +18016,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         {
             self.on_faces(
                 droppable,
-                |tx: LinkTxOf<'_, C, L>| {
-                    #[cfg(wz_send_lock)]
-                    let first_pass = ran.is_none();
-                    #[cfg(not(wz_send_lock))]
-                    let first_pass = true;
-                    self.put_leg(
-                        put,
-                        asked,
-                        tx,
-                        first_pass,
-                        #[cfg(wz_send_lock)]
-                        ran,
-                    )
-                },
+                |tx: LinkTxOf<'_, C, L>| self.put_leg(put, asked, tx, passes),
                 dropped,
             )
         }
@@ -18060,20 +18036,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         put: &PutOn<'p>,
         asked: &Asked<'p>,
         tx: LinkTxOf<'_, C, L>,
-        first_pass: bool,
-        #[cfg(wz_send_lock)] ran: Option<Passes>,
+        #[cfg(wz_dial_alone)] first_pass: bool,
+        #[cfg(not(wz_dial_alone))] passes: &mut Passes,
     ) -> Result<usize, FanoutError> {
         if asked.stops() {
             return Ok(0);
         }
         // What the put came to before this leg: the first pass of a prepared put
         // (`Self::send_prepared`), else nothing.
-        #[cfg(wz_send_lock)]
-        let so_far = ran
-            .as_ref()
-            .and_then(|ran| ran.first.as_ref())
-            .map_or(Ok(0), |(out, _)| *out);
-        #[cfg(not(wz_send_lock))]
+        #[cfg(not(wz_dial_alone))]
+        let (first_pass, so_far) = match &passes.first {
+            Some((out, _)) => (false, *out),
+            None => (true, Ok(0)),
+        };
+        #[cfg(wz_dial_alone)]
         let so_far = Ok(0);
         let droppable = put.by.droppable() && self.drops_for_room();
         let leg = tx.leg_place();
@@ -18192,10 +18168,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // afresh.
         #[cfg(not(wz_dial_alone))]
         {
-            #[cfg(wz_send_lock)]
-            let passes = ran.unwrap_or_else(|| Passes::fresh(droppable));
-            #[cfg(not(wz_send_lock))]
-            let passes = Passes::fresh(droppable);
             self.fan_out_unheld(core, &publication, leg, plan, tx, passes)
         }
         // Where the dial role's face is the only face, the put is sent under the session's lock
@@ -18244,7 +18216,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// take sends it.
     #[cfg(wz_prepared_puts)]
     #[inline(always)]
-    fn put_prepared<'p>(&self, put: &PutOn<'p>) -> Option<(Answer<'p>, PreparedSend)> {
+    fn put_prepared<'p>(
+        &self,
+        put: &PutOn<'p>,
+        #[cfg(wz_send_lock)] passes: &mut Passes,
+    ) -> Option<(Answer<'p>, Result<usize, FanoutError>)> {
         let PutBy::Plain { given: None, .. } = put.by else {
             return None;
         };
@@ -18282,7 +18258,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             planned: true,
         };
         let answer = Answer::Through(prepared.key().text());
-        let sent = self.send_prepared(put, &leg, prepared.reached())?;
+        #[cfg(wz_face_places)]
+        let sent = self.send_prepared(&leg, prepared.reached());
+        #[cfg(wz_send_lock)]
+        let sent = self.send_prepared(&leg, prepared.reached(), passes)?;
         #[cfg(test)]
         {
             self.takes.plans.fetch_add(1, Ordering::Relaxed);
@@ -18296,18 +18275,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// take's put is (`Self::put_on_faces`), by the take's own passes (`Self::legs_unheld`).
     #[cfg(wz_face_places)]
     #[inline(always)]
-    fn send_prepared(
-        &self,
-        _put: &PutOn<'_>,
-        leg: &LinkLeg<'_>,
-        reached: &DroppedOn,
-    ) -> Option<PreparedSend> {
+    fn send_prepared(&self, leg: &LinkLeg<'_>, reached: &DroppedOn) -> Result<usize, FanoutError> {
         let drops = self.drops_for_room()
             && face_send::droppable(
                 leg.put.send.reliable,
                 leg.put.meta.qos.unwrap_or(QosLevel::DEFAULT).congestion(),
             );
-        Some(PreparedSend::Done(self.legs_unheld(leg, reached, drops)))
+        self.legs_unheld(leg, reached, drops)
     }
 
     /// The legs of a prepared put (`Self::put_prepared`) where every face shares the session's
@@ -18316,21 +18290,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// take's first pass sends its faces (`Self::legs_after_take`), as zenoh-pico's put writes its
     /// transport under its transmit lock alone. A face with no room is not waited for under the
     /// lock: the passes after this one are the take's own, which take the session and name the
-    /// key afresh (`Self::put_legs`, handed this pass). `None`, with nothing sent,
+    /// key afresh (`Self::put_legs`), told of this one in `passes`. `None`, with nothing sent,
     /// where the take answers the put: a lock another send holds (a held lock's drop is the
     /// take's to decide), a closed session, a set that names no place or every face.
     #[cfg(wz_send_lock)]
     fn send_prepared(
         &self,
-        put: &PutOn<'_>,
         leg: &LinkLeg<'_>,
         reached: &DroppedOn,
-    ) -> Option<PreparedSend> {
+        passes: &mut Passes,
+    ) -> Option<Result<usize, FanoutError>> {
         if reached.is_every() {
             return None;
         }
         let last = reached.last()?;
-        let droppable = put.by.droppable() && self.drops_for_room();
+        let droppable = passes.wait.droppable();
         let send = if droppable {
             self.try_send_held()?
         } else {
@@ -18339,7 +18313,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.closed.load(Ordering::Acquire) {
             return None;
         }
-        let wait = SendWait::of(droppable);
         let mut no_room = DroppedOn::none(0);
         // Marked as a publish's holder of the lock, as the take's put is while it holds it.
         let publishing = SendingOn::enter(&self.sending_on, Holder::Publish);
@@ -18350,19 +18323,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             again: None,
             no_room: Some(&mut no_room),
             sender,
-            wait: Some(&wait),
+            wait: Some(&passes.wait),
         };
         let out = self.legs_after_take(leg, fan, reached, Some(last));
         drop(publishing);
         drop(send);
-        if no_room.is_empty() {
-            return Some(PreparedSend::Done(out));
+        if !no_room.is_empty() {
+            passes.first = Some((out, no_room));
+            passes.sender = Some(sender);
         }
-        Some(PreparedSend::GoesOn(Passes {
-            wait,
-            first: Some((out, no_room)),
-            sender: Some(sender),
-        }))
+        Some(out)
     }
 
     /// `put` sent to the session's groups as the take that last sent its filter's bare put to
@@ -18457,7 +18427,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A bare put whose plan a take found standing is sent as that take prepared it, with
         // nothing of the session taken: to the faces, or, where they rest, to the groups.
         if faces_awake {
-            if let Some((answer, PreparedSend::Done(sent))) = self.put_prepared(put) {
+            if let Some((answer, sent)) = self.put_prepared(put) {
                 return (Some(answer), sent);
             }
         }
@@ -19280,14 +19250,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         first: Option<LinkLeg<'p>>,
         plan: Option<&PutOn<'_>>,
         tx: LinkTxOf<'_, C, L>,
-        passes: Passes,
+        passes: &mut Passes,
     ) -> Result<usize, FanoutError> {
-        let Passes {
-            wait,
-            first: first_pass,
-            sender,
-        } = passes;
-        let wait = &wait;
+        let first_pass = passes.first.take();
+        let sender = passes.sender;
+        let wait = &passes.wait;
         let droppable = wait.droppable();
         // A put whose first pass was made before this take (`Self::send_prepared`) goes on from
         // its second, the session let go of first.

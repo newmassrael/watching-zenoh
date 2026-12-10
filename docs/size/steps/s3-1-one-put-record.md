@@ -114,20 +114,24 @@ written again from that reading if they moved.
 ## 6. S3-1d: a prepared put's passes after its first are the put's own
 
 A bare put whose plan stands is sent under the send lock alone (`Session::send_prepared`), and where a face
-had no room for it the put goes on by the take's passes. The builds that share one send lock (`wz_send_lock`,
-the api twin's) weigh that function at 2,701 B (the size-verdict difference of 2a232b66c6 to 5dd31e1361), because
-it made those passes itself: `put_leg`, inlined whole where it is called, was called there a second time, beside
-the one call every other put makes (`put_legs`). Two copies of the decision, the naming, the plan, the preparing of
-the next put and the send, of which the second runs only for a put that found a face full.
+had no room for it the put goes on by the take's passes. In the builds that share one send lock (`wz_send_lock`,
+the api twin's) that function made those passes itself: `put_leg`, inlined whole where it is called, was called
+there a second time, beside the one call every other put makes (`put_legs`), for a put that found a face full.
+`send_prepared` read 1,349 B in the api twin at 852d5b65c2 (2,701 B at 5dd31e1361, before S3-1a and S3-1b).
 
-zenoh-pico has one body for both: a put that finds its socket full waits in the write it already made
-(`_z_transport_tx_send_n_msg`), and no second put path exists.
+The put has one `Passes`, made in the frame of `put_on_links` and lent to whatever sends: `send_prepared` tells
+in it what its first pass came to, and the passes after it are made by the same `put_legs` a put that was not
+prepared calls. A put sent whole on its first pass, the one a message takes each time, sends what it did.
 
-So the prepared put hands back what its first pass came to (`PreparedSend::GoesOn`, a `Passes` that owns its
-wait), and `put_on_links` makes the passes after it by the same `put_legs` it calls for a put that was not
-prepared. `Passes` borrows nothing, so it can cross that return. A put sent whole on its first pass, the one a
-message takes each time, does what it did. Not measured yet; the estimate of the register is the copy's lines, read
-off `put_leg`'s 1,577 B of section 1.
+| form | `put_on_links` | `send_prepared` | api twin |
+|---|---:|---:|---:|
+| 852d5b65c2, the copy | 2,635 | 1,349 | 643,888 |
+| 134981700b, the pass handed back by value | 3,263 | 809 | 643,951 |
+| the pass told in place | not measured | not measured | not measured |
+
+The copy was worth 540 B, not the 2,701 B the function was when it was named. Handed back by value the pass cost
+`put_on_links` 628 B, more than the copy saved: it is moved through each of the calls between
+`send_prepared` and `fan_out_unheld`. Told in place it is moved through none.
 
 The test is `tests::send_lock`'s `chains_cut_on_a_full_link_go_on_under_their_name`, which puts on a full link
 from two threads: red where the passes after a prepared first are made under a name of their own, or not made.

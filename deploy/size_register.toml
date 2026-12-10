@@ -921,7 +921,6 @@ branch = "putsize-1211"
 families = ["publish-tx"]
 cases = ["pico-api-coop-nostd"]
 owner = "perfput"
-estimate = [1000, 1900]
 after = ["S3-1b"]
 
 [[step]]
