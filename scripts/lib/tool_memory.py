@@ -1,0 +1,369 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+# SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+"""R<landing> (no register item) -- the memory a python tool of this tree holds, measured, and
+held under the ceiling the tool declares.
+
+## Why
+
+A tool that reads a whole input into one object grows with its input, not with its work: a
+python process of one gate held 13 GB of anonymous memory and 14 GB of swap on a 31 GB
+workstation before the kernel killed it, and the session around it with it. Nothing in the
+tree said how much any tool may hold, so no change that made a tool grow was ever refused.
+docs/design/tool-memory.md is the design; this module is its measuring half.
+
+## What it measures
+
+A tool runs in a child python started by `measure`: the child runs the script as `__main__`
+(`runpy`), and when it ends it writes its own `ru_maxrss` (RUSAGE_SELF) to a pipe. That is the
+peak of the tool's own resident memory and nothing else: a cargo build or an `nm` the tool
+starts is the tool's child and is not counted, because what is judged is the python's own
+structure. While the child runs, its `/proc` status is read every `POLL_SECONDS`; resident
+anonymous memory plus swap above the cap (`--cap-mb`) stops the child's whole process group, so
+a measurement cannot take a machine down the way the tool it measures did.
+
+## The ceilings
+
+`TABLE` (scripts/lib/tool_budgets.toml) is a row table (`row_table.parse`): a row's key is a
+command line under scripts/ (`"lib/size_register_gate.py --check"`), its value the most MB of
+resident memory that command may hold. `--check` runs every row and is red where a command held
+more than its row allows, ended other than 0, or could not be run; each row is a representative
+input that takes seconds, so the check is a gate a push can run.
+
+    python3 scripts/lib/tool_memory.py --check
+    python3 scripts/lib/tool_memory.py --measure [--cap-mb N] [--timeout S] -- SCRIPT [ARGS...]
+    python3 scripts/lib/tool_memory.py --census [--cap-mb N] [--timeout S] [--out FILE]
+                                    every --selftest and --check of scripts/lib and
+                                    scripts/host-bench, one line each as it ends
+    python3 scripts/lib/tool_memory.py --selftest
+
+Exit codes: 0 every row within its ceiling (or the measurement made); 1 a row over its ceiling,
+failed or unrunnable; 2 usage.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import pathlib
+import re
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+from dataclasses import dataclass
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import row_table  # noqa: E402 -- after the path insert
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+TABLE = "scripts/lib/tool_budgets.toml"
+#: How often a running child's memory is read against the cap.
+POLL_SECONDS = 0.1
+#: What a measurement lets a child hold before it stops it, when no --cap-mb is given.
+DEFAULT_CAP_MB = 4096
+DEFAULT_TIMEOUT = 600.0
+#: The directories --census walks.
+CENSUS_DIRS = ("scripts/lib", "scripts/host-bench")
+_MODE = re.compile(r"""["'](--selftest|--check)["']""")
+
+# The child: run the script as __main__ and, at exit, write its own peak (KB) to the pipe.
+_BOOT = (
+    "import atexit, os, resource, runpy, sys\n"
+    "fd = int(sys.argv[1]); script = sys.argv[2]\n"
+    "sys.argv = [script] + sys.argv[3:]\n"
+    "sys.path.insert(0, os.path.dirname(os.path.abspath(script)))\n"
+    "atexit.register(lambda: os.write(fd, b'%d\\n' % resource.getrusage(resource.RUSAGE_SELF).ru_maxrss))\n"
+    "runpy.run_path(script, run_name='__main__')\n"
+)
+
+
+@dataclass(frozen=True)
+class Measured:
+    """One run: `peak_kb` the child's own resident peak (its `ru_maxrss`, or the most `/proc`
+    showed when it ended without reporting), `held_kb` the most resident anonymous memory and
+    swap `/proc` showed, `rc` its exit status (None when it was stopped), `stopped` why it was
+    stopped ("" when it ended by itself), `seconds` how long it ran."""
+    peak_kb: int
+    held_kb: int
+    rc: int | None
+    stopped: str
+    seconds: float
+
+    @property
+    def peak_mb(self) -> float:
+        return max(self.peak_kb, self.held_kb) / 1024
+
+
+def _status_kb(pid: int) -> tuple[int, int]:
+    """The process's resident peak (VmHWM) and its resident anonymous memory plus swap, in KB;
+    zeros once it has gone."""
+    try:
+        text = pathlib.Path(f"/proc/{pid}/status").read_text(encoding="ascii", errors="replace")
+    except OSError:
+        return 0, 0
+    fields = {}
+    for line in text.splitlines():
+        name, _, rest = line.partition(":")
+        if name in ("VmHWM", "RssAnon", "VmSwap"):
+            fields[name] = int(rest.split()[0])
+    return fields.get("VmHWM", 0), fields.get("RssAnon", 0) + fields.get("VmSwap", 0)
+
+
+def measure(script: str, args: list[str], cap_mb: int = DEFAULT_CAP_MB,
+            timeout: float = DEFAULT_TIMEOUT, cwd: pathlib.Path = ROOT,
+            out: int | None = subprocess.DEVNULL) -> Measured:
+    """Run `python3 SCRIPT ARGS` from `cwd` and measure its own memory (above)."""
+    read_end, write_end = os.pipe()
+    start = time.monotonic()
+    try:
+        child = subprocess.Popen([sys.executable, "-I", "-c", _BOOT, str(write_end), script, *args],
+                                 cwd=cwd, stdin=subprocess.DEVNULL, stdout=out, stderr=out,
+                                 pass_fds=(write_end,), start_new_session=True)
+    finally:
+        os.close(write_end)
+    hwm = held = 0
+    stopped = ""
+    while child.poll() is None:
+        now_hwm, now_held = _status_kb(child.pid)
+        hwm, held = max(hwm, now_hwm), max(held, now_held)
+        if held > cap_mb * 1024:
+            stopped = f"held {held // 1024} MB, over the cap of {cap_mb} MB"
+        elif time.monotonic() - start > timeout:
+            stopped = f"ran past {timeout:g} s"
+        if stopped:
+            try:
+                os.killpg(child.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            child.wait()
+            break
+        time.sleep(POLL_SECONDS)
+    seconds = time.monotonic() - start
+    with os.fdopen(read_end, "rb") as pipe:
+        reported = pipe.read().split()
+    peak = int(reported[-1]) if reported else hwm
+    return Measured(max(peak, 0), held, None if stopped else child.returncode, stopped, seconds)
+
+
+def command_of(key: str) -> tuple[str, list[str]]:
+    """A row's key as the script (from the root) and its arguments; `ValueError` for a key that
+    names no python script under scripts/."""
+    words = key.split()
+    if not words or not words[0].endswith(".py") or ".." in words[0] or words[0].startswith("/"):
+        raise ValueError(f"{key!r} is no command: a key is a python script under scripts/ and "
+                         f"its arguments")
+    return f"scripts/{words[0]}", words[1:]
+
+
+def ceilings(text: str) -> dict[str, int]:
+    """The rows of a table of ceilings, each command's MB; `row_table.Malformed` for a text that is
+    no row table, a value that is no positive whole number, or a key that is no command."""
+    out: dict[str, int] = {}
+    for row in row_table.parse(text).rows:
+        if not re.fullmatch(r"[1-9][0-9]*", row.value):
+            raise row_table.Malformed(f"{row.key!r}: the ceiling {row.value!r} is no whole number of MB")
+        try:
+            command_of(row.key)
+        except ValueError as e:
+            raise row_table.Malformed(str(e)) from e
+        out[row.key] = int(row.value)
+    return out
+
+
+def verdict(key: str, ceiling_mb: int, got: Measured) -> str | None:
+    """What is wrong with a row's run, None when nothing is."""
+    if got.stopped:
+        return f"{key}: stopped, {got.stopped}"
+    if got.rc != 0:
+        return f"{key}: ended {got.rc}, so its memory measures no complete run"
+    if got.peak_mb > ceiling_mb:
+        return (f"{key}: held {got.peak_mb:.0f} MB, over its ceiling of {ceiling_mb} MB "
+                f"({TABLE}); a tool that grows with its input reads it as a stream "
+                f"(docs/design/tool-memory.md)")
+    return None
+
+
+def check(root: pathlib.Path = ROOT, table: str = TABLE) -> list[str]:
+    try:
+        rows = ceilings((root / table).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        return [f"{table}: {e}"]
+    findings = []
+    for key, ceiling_mb in rows.items():
+        script, args = command_of(key)
+        if not (root / script).is_file():
+            findings.append(f"{key}: no {script}")
+            continue
+        # The cap stops a run well past its ceiling; the ceiling itself is judged after.
+        got = measure(script, args, cap_mb=max(4 * ceiling_mb, 256), cwd=root)
+        print(f"  {got.peak_mb:7.0f} MB of {ceiling_mb:5d}  {got.seconds:6.1f} s  {key}")
+        finding = verdict(key, ceiling_mb, got)
+        if finding:
+            findings.append(finding)
+    return findings
+
+
+def census_commands(root: pathlib.Path = ROOT) -> list[tuple[str, list[str]]]:
+    """Every `--selftest` and `--check` a script under `CENSUS_DIRS` names, sorted."""
+    out = []
+    for directory in CENSUS_DIRS:
+        for path in sorted((root / directory).glob("*.py")):
+            if path.name == pathlib.Path(__file__).name:
+                continue
+            modes = sorted(set(_MODE.findall(path.read_text(encoding="utf-8", errors="replace"))),
+                           reverse=True)
+            out.extend((f"{directory}/{path.name}", [mode]) for mode in modes)
+    return out
+
+
+def census(out_path: pathlib.Path | None, cap_mb: int, timeout: float) -> int:
+    """Measure every census command one after another, each line written as its run ends."""
+    sink = open(out_path, "w", encoding="utf-8", buffering=1) if out_path else None
+    try:
+        for script, args in census_commands():
+            got = measure(script, args, cap_mb=cap_mb, timeout=timeout)
+            line = (f"{got.peak_kb}\t{got.held_kb}\t{got.seconds:.1f}\t"
+                    f"{got.rc if got.rc is not None else 'stopped'}\t{script} {' '.join(args)}"
+                    f"{chr(9) + got.stopped if got.stopped else ''}")
+            print(line, flush=True)
+            if sink:
+                sink.write(line + "\n")
+    finally:
+        if sink:
+            sink.close()
+    return 0
+
+
+def selftest() -> int:
+    failures = 0
+    cases = 0
+
+    def expect(what: str, ok: bool, got: object = None) -> None:
+        nonlocal failures, cases
+        cases += 1
+        if not ok:
+            failures += 1
+            print(f"tool_memory selftest: FAIL {what}: got {got!r}")
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = pathlib.Path(tmp)
+        lib = root / "scripts" / "lib"
+        lib.mkdir(parents=True)
+        # A tool that holds N MB of its own, touched so that it is resident.
+        (lib / "holds.py").write_text(
+            "import sys\nblock = bytearray(int(sys.argv[1]) << 20)\n"
+            "for i in range(0, len(block), 4096):\n    block[i] = 1\n")
+        # A tool whose child holds the memory and which holds little itself.
+        (lib / "spawns.py").write_text(
+            "import pathlib, subprocess, sys\n"
+            "here = pathlib.Path(__file__).parent\n"
+            "subprocess.run([sys.executable, str(here / 'holds.py'), '96'], check=True)\n")
+        # A tool that grows until it is stopped.
+        (lib / "grows.py").write_text(
+            "import time\nheld = []\nwhile True:\n    held.append(bytearray(8 << 20))\n"
+            "    for i in range(0, len(held[-1]), 4096):\n        held[-1][i] = 1\n"
+            "    time.sleep(0.01)\n")
+        (lib / "sleeps.py").write_text("import time\ntime.sleep(30)\n")
+        (lib / "fails.py").write_text("import sys\nsys.exit(3)\n")
+
+        small = measure("scripts/lib/holds.py", ["8"], cwd=root)
+        large = measure("scripts/lib/holds.py", ["72"], cwd=root)
+        # Red if the child's peak were not read: both would read the same.
+        expect("a tool holding 64 MB more is measured 64 MB higher, within 8",
+               56 <= large.peak_mb - small.peak_mb <= 72, (small, large))
+        expect("a tool that ends by itself has its status and no stop", large.rc == 0 and not large.stopped,
+               large)
+        spawned = measure("scripts/lib/spawns.py", [], cwd=root)
+        # Red if the measurement counted the tool's children (RUSAGE_BOTH, or a wait4 rusage).
+        expect("memory a tool's child holds is not the tool's", spawned.rc == 0
+               and spawned.peak_mb < small.peak_mb + 40, (small, spawned))
+        grown = measure("scripts/lib/grows.py", [], cap_mb=64, cwd=root)
+        expect("a tool past the cap is stopped, its status None", grown.rc is None
+               and "over the cap of 64 MB" in grown.stopped, grown)
+        expect("a stopped tool is a finding", verdict("lib/grows.py", 1000, grown) is not None)
+        slept = measure("scripts/lib/sleeps.py", [], timeout=0.5, cwd=root)
+        expect("a tool past its time is stopped", slept.rc is None and "ran past" in slept.stopped
+               and slept.seconds < 10, slept)
+        failed = measure("scripts/lib/fails.py", [], cwd=root)
+        expect("a tool's exit status is kept", failed.rc == 3, failed)
+        expect("a failed run is a finding", "ended 3" in (verdict("lib/fails.py", 1000, failed) or ""))
+        expect("a run within its ceiling is no finding", verdict("lib/holds.py 72", 200, large) is None)
+        # Red if the comparison were the other way or against the wrong field.
+        expect("a run over its ceiling is a finding naming both",
+               "over its ceiling of 40 MB" in (verdict("lib/holds.py 72", 40, large) or ""))
+
+        header = "# ceilings\n\n"
+        (root / "scripts" / "lib" / "tool_budgets.toml").write_text(
+            header + '"lib/fails.py" = "100"\n"lib/holds.py 72" = "40"\n"lib/holds.py 8" = "100"\n'
+            '"lib/missing.py" = "100"\n')
+        found = check(root)
+        expect("check names the row over its ceiling, the failed row and the missing script",
+               len(found) == 3 and any("holds.py 72" in f and "over its ceiling" in f for f in found)
+               and any("fails.py" in f for f in found) and any("no scripts/lib/missing.py" in f for f in found),
+               found)
+        expect("a row within its ceiling passes", not any(f.startswith("lib/holds.py 8:") for f in found),
+               found)
+        for bad, why in ((header + '"lib/holds.py" = "0"\n', "zero"),
+                         (header + '"lib/holds.py" = "1.5"\n', "fraction"),
+                         (header + '"holds" = "10"\n', "no script"),
+                         (header + '"lib/../x.py" = "10"\n', "outside scripts/"),
+                         (header + '"lib/b.py" = "10"\n"lib/a.py" = "10"\n', "unsorted")):
+            try:
+                ceilings(bad)
+                expect(f"a table with a {why} row is refused", False, bad)
+            except row_table.Malformed:
+                expect(f"a table with a {why} row is refused", True)
+        expect("check of a table that is no table is one finding",
+               len(check(root, "scripts/lib/holds.py")) == 1)
+        (lib / "modes.py").write_text('import sys\nif "--selftest" in sys.argv: pass\nMODE = "--check"\n')
+        listed = [c for c in census_commands(root) if c[0].endswith("modes.py")]
+        expect("the census lists a script's --selftest and --check", listed == [
+            ("scripts/lib/modes.py", ["--selftest"]), ("scripts/lib/modes.py", ["--check"])], listed)
+
+    if failures:
+        print(f"tool_memory selftest: {failures} of {cases} cases FAIL")
+        return 1
+    print(f"tool_memory selftest: {cases} cases pass")
+    return 0
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--selftest", action="store_true")
+    mode.add_argument("--check", action="store_true")
+    mode.add_argument("--measure", action="store_true")
+    mode.add_argument("--census", action="store_true")
+    parser.add_argument("--cap-mb", type=int, default=DEFAULT_CAP_MB)
+    parser.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT)
+    parser.add_argument("--out", type=pathlib.Path)
+    parser.add_argument("command", nargs="*")
+    args = parser.parse_args(argv)
+    if args.selftest:
+        return selftest()
+    if args.census:
+        return census(args.out, args.cap_mb, args.timeout)
+    if args.measure:
+        if not args.command:
+            parser.error("--measure takes -- SCRIPT [ARGS...]")
+        got = measure(args.command[0], args.command[1:], args.cap_mb, args.timeout,
+                      cwd=pathlib.Path.cwd(), out=None)
+        print(f"tool_memory: {got.peak_mb:.0f} MB peak, {got.held_kb // 1024} MB held at most, "
+              f"{got.seconds:.1f} s, {got.stopped or f'ended {got.rc}'} :: {' '.join(args.command)}",
+              file=sys.stderr)
+        return 0 if got.rc == 0 else 1
+    if args.command:
+        parser.error("--check takes no command")
+    findings = check()
+    for line in findings:
+        print(f"tool_memory: FAIL {line}")
+    if findings:
+        return 1
+    print(f"tool_memory: PASS -- every command of {TABLE} within its ceiling")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
