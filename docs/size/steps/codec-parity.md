@@ -524,10 +524,25 @@ What C9a must carry besides the documents, read from the runtime at the pin:
   an owned value already reads as an observer. C9a lists those reads from the regenerated tree and
   gives each its hook in the same commit.
 - **The shared-memory marker is known under a feature.** `<sce:known id="0x02" mandatory="true"
-  feature="shm">` on the Put's and the Err's chains; `wz-codecs` declares `shm` (default on, as
-  ADR 0201 asks of a crate that compiles such a codec) and `wz-session-core`'s `transport-shm`
-  forwards to it, so a build without shared memory refuses the marked message as upstream's
-  default build does (`reads_mandatory`).
+  feature="shm">` on the Put's and the Err's chains; `wz-codecs` declares `shm` and
+  `wz-session-core`'s `transport-shm` forwards to it, so a build without shared memory refuses
+  the marked message as upstream's default build does (`reads_mandatory`). The feature is off by
+  default, where ADR 0201 suggests on: several crates take `wz-codecs` with its defaults
+  (`wz-session-core-test-support` among them), and feature unification would turn the marker on
+  in a participant built without shared memory.
+- **The documents and the bodies are written** (branch `sz-codec-c9a-1210`): every chain the
+  naming table's rows stand for states its known identities, their mandatory marks and the body
+  codecs of the identities a hand reader judges (`timestamp_ext`, `source_info_ext` over
+  `source_info` and `entity_global_id`, `responder_ext`, `query_target`, `wire_expr_ext`);
+  the chains that read none state their admission with no known identity. Network, zenoh and
+  transport documents name the sets `pico` and `strict`, the scouting ones `read-past` and
+  `strict-read-past` besides. The generated tree waits for the pin move that reads
+  `mandatory=`; `wz-codecs/src/lib.rs` gains the new modules in the regeneration commit.
+- **The red test** is `ext_admit::tests::documented_admission`, a final's and an oam's chains read
+  under the `pico` set and compared with `judge_entries` under `ChainRules::Pico`; it runs in
+  `--features codec-frame,codec-response-final,rx-response,rx-control` and fails today on the
+  first unknown mandatory entry. The strict set's comparison and the C33 rules a body codec
+  cannot state are C9b's (SR12).
 
 Tests written first, red before each step:
 
