@@ -2524,16 +2524,20 @@ pub(super) struct OwedAnswer {
     tokens: bool,
     aggregate: bool,
     key: OwedKey,
+    /// The key's text when `key` is [`OwedKey::Key`], empty otherwise: the row's one place for
+    /// it, in a buffer of the build's longest key (`MAX_KEYEXPR_BYTES`).
+    key_text: KeyexprBuf,
     kept: Option<u32>,
     progress: AnswerProgress,
 }
 
-/// The key an owed answer's Interest restricts it to ([`LinkKey`]), the key itself in a buffer of
-/// the build's longest key (`MAX_KEYEXPR_BYTES`).
+/// The key an owed answer's Interest restricts it to ([`LinkKey`]); a key itself is the text the
+/// row holds in [`OwedAnswer::key_text`], so no form of it carries a buffer of its own.
 #[cfg(feature = "interest-answer")]
+#[derive(Clone, Copy)]
 enum OwedKey {
     Every,
-    Key(KeyexprBuf),
+    Key,
     PastBound,
 }
 
@@ -2542,12 +2546,12 @@ impl OwedAnswer {
     /// `asked`, whose answer stopped where `progress` says, kept. `None` for a key longer than
     /// the session composes one, which no Interest's resolved key is.
     pub(super) fn of(asked: &LinkInterest<'_>, progress: AnswerProgress) -> Option<Self> {
+        let mut key_text = KeyexprBuf::new();
         let key = match asked.key {
             LinkKey::Every => OwedKey::Every,
             LinkKey::Key(key) => {
-                let mut kept = KeyexprBuf::new();
-                kept.push_str(key).ok()?;
-                OwedKey::Key(kept)
+                key_text.push_str(key).ok()?;
+                OwedKey::Key
             }
             LinkKey::PastBound => OwedKey::PastBound,
         };
@@ -2558,6 +2562,7 @@ impl OwedAnswer {
             tokens: asked.tokens,
             aggregate: asked.aggregate,
             key,
+            key_text,
             kept: asked.kept,
             progress,
         })
@@ -2571,9 +2576,9 @@ impl OwedAnswer {
             queryables: self.queryables,
             tokens: self.tokens,
             aggregate: self.aggregate,
-            key: match &self.key {
+            key: match self.key {
                 OwedKey::Every => LinkKey::Every,
-                OwedKey::Key(key) => LinkKey::Key(key.as_str()),
+                OwedKey::Key => LinkKey::Key(self.key_text.as_str()),
                 OwedKey::PastBound => LinkKey::PastBound,
             },
             kept: self.kept,
@@ -3592,6 +3597,43 @@ impl Told {
 mod tests {
     use super::*;
     use wz_session_core::session_tables::Retracting;
+
+    /// An owed answer keeps its Interest's key in the row's one place for it and gives each form
+    /// of the key back as it was asked; a key longer than the build composes one is not kept.
+    /// Turned red by an arm of `asked` that reads the row's text for another form, or by `of`
+    /// keeping no text for a key.
+    #[cfg(feature = "interest-answer")]
+    #[test]
+    fn an_owed_answer_gives_back_the_key_it_was_asked_under() {
+        let progress = AnswerProgress {
+            from: AnswerAt::FIRST,
+            made_from: None,
+            met: AnswerMet {
+                subscribers: false,
+                #[cfg(feature = "queryable")]
+                queryables: None,
+                #[cfg(feature = "liveliness")]
+                tokens: false,
+                told: 0,
+            },
+        };
+        let asked = |key| LinkInterest {
+            id: 7,
+            subscribers: true,
+            queryables: false,
+            tokens: false,
+            aggregate: false,
+            key,
+            kept: None,
+        };
+        for key in [LinkKey::Every, LinkKey::Key("demo/**"), LinkKey::PastBound] {
+            let owed = OwedAnswer::of(&asked(key), progress).expect("a key within the bound");
+            assert_eq!(owed.asked().key, key);
+            assert_eq!(owed.asked().id, 7);
+        }
+        let long = "k".repeat(wz_session_core::caps::MAX_KEYEXPR_BYTES + 1);
+        assert!(OwedAnswer::of(&asked(LinkKey::Key(&long)), progress).is_none());
+    }
 
     /// Each table of entities names the kind its rows are told and retracted as, through the
     /// session's one send of an entity's declaration and retraction, and a table whose rows are
