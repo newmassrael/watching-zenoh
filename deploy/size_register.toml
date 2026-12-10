@@ -415,7 +415,7 @@ id = "rem-P1b"
 title = "a declaration's row built in its slot, not moved into it"
 design = "docs/design/sessions-remainder.md"
 section = "5"
-status = "not-started"
+status = "withdrawn"
 families = ["declare"]
 cases = ["pico-client-coop-nostd"]
 owner = "sessionsback"
@@ -434,6 +434,19 @@ cases = ["pico-client-coop-nostd", "pico-api-coop-nostd"]
 owner = "sessionsback"
 estimate = [150, 300]
 measured = ["pico-client-coop-nostd=-118", "pico-api-coop-nostd=-1377"]
+
+[[step]]
+id = "rem-fold"
+title = "a refused ask handed back whole into its order, one value let go after the lock"
+design = "docs/design/sessions-remainder.md"
+section = "5"
+status = "branch"
+branch = "sessionsback-fold-1210"
+families = ["declare"]
+cases = ["pico-client-coop-nostd", "pico-api-coop-nostd"]
+owner = "sessionsback"
+estimate = [40, 80]
+measured = ["pico-client-coop-nostd=-110", "pico-api-coop-nostd=-311"]
 
 [[step]]
 id = "rem-P6"

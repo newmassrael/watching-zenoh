@@ -753,14 +753,26 @@ fn not_ported(what: &str) -> Report {
     report
 }
 
+/// The script's subcommands, in the order its parser adds them; a test holds them to the script.
 const COMMANDS: [&str; 5] = ["measure", "parts", "settle", "weights", "ledger"];
 
-const TOP_USAGE: &str =
-    "usage: reduced_docs_gate.py [-h] {measure,parts,settle,weights,ledger} ...\n";
+/// The subcommands as argparse lists them in a usage line, `{a,b}`.
+fn braced_commands() -> String {
+    format!("{{{}}}", COMMANDS.join(","))
+}
 
-const TOP_HELP: &str =
-    "\npositional arguments:\n  {measure,parts,settle,weights,ledger}\n\noptions:\n  \
-     -h, --help            show this help message and exit\n";
+/// The top parser's usage line.
+fn top_usage() -> String {
+    format!("usage: {PROG} [-h] {} ...\n", braced_commands())
+}
+
+/// The top parser's help after its usage line.
+fn top_help() -> String {
+    format!(
+        "\npositional arguments:\n  {}\n\noptions:\n  -h, --help            show this help message and exit\n",
+        braced_commands()
+    )
+}
 
 static MEASURE: Cli = Cli::new(&[
     Arg::value(&["--out"], "out").required(),
@@ -777,7 +789,7 @@ static LEDGER_CLI: Cli = Cli::new(&[Arg::flag(&["--write"], "write"), Arg::many(
 /// The top parser's `error`.
 fn top_error(message: &str) -> Report {
     Report {
-        stderr: format!("{TOP_USAGE}{PROG}: error: {message}\n"),
+        stderr: format!("{}{PROG}: error: {message}\n", top_usage()),
         code: 2,
         ..Report::default()
     }
@@ -820,7 +832,7 @@ fn run(cx: &Context, argv: &[String]) -> Report {
         if let Some(explicit) = help_option(arg) {
             return match explicit {
                 None => Report {
-                    stdout: format!("{TOP_USAGE}{TOP_HELP}"),
+                    stdout: format!("{}{}", top_usage(), top_help()),
                     ..Report::default()
                 },
                 Some(explicit) => top_error(&format!(
@@ -1416,23 +1428,47 @@ mod tests {
         );
     }
 
+    /// Red if a subcommand of the script is not one of the port's, or the order differs (argparse
+    /// lists them in the order the parser adds them).
+    #[test]
+    fn reduced_docs_gate_commands_are_the_scripts_subcommands() {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the test reads the script this repository keeps, in no run of a gate"
+        )]
+        let source = std::fs::read_to_string(
+            crate::gate::this_repository().join("scripts/lib/reduced_docs_gate.py"),
+        )
+        .expect("the script");
+        let added = regex::Regex::new(r#"commands\.add_parser\("([a-z-]+)"\)"#).expect("a pattern");
+        let scripts: Vec<&str> = added
+            .captures_iter(&source)
+            .map(|m| m.get(1).expect("a name").as_str())
+            .collect();
+        assert_eq!(scripts, COMMANDS);
+    }
+
     #[test]
     fn reduced_docs_gate_reads_the_top_level_as_argparse() {
         let cx = nowhere();
         let none = ReducedDocs.main(&cx, &[]);
         assert_eq!(
-            (none.code, none.stderr.as_str()),
+            (none.code, none.stderr),
             (
                 2,
-                "usage: reduced_docs_gate.py [-h] {measure,settle,weights,ledger} ...\n\
-                 reduced_docs_gate.py: error: the following arguments are required: command\n"
+                format!(
+                    "usage: reduced_docs_gate.py [-h] {} ...\n\
+                     reduced_docs_gate.py: error: the following arguments are required: command\n",
+                    braced_commands()
+                )
             )
         );
         let unknown = ReducedDocs.main(&cx, &argv(&["check"]));
-        assert!(unknown.stderr.ends_with(
-            "error: argument command: invalid choice: 'check' (choose from 'measure', \
-             'settle', 'weights', 'ledger')\n"
-        ));
+        let choices: Vec<String> = COMMANDS.iter().map(|c| format!("'{c}'")).collect();
+        assert!(unknown.stderr.ends_with(&format!(
+            "error: argument command: invalid choice: 'check' (choose from {})\n",
+            choices.join(", ")
+        )));
         let help = ReducedDocs.main(&cx, &argv(&["--he"]));
         assert_eq!(help.code, 0);
         assert!(help

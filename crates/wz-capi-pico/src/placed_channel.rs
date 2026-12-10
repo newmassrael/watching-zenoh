@@ -2148,7 +2148,7 @@ mod tests {
         }
 
         /// The deadline a reading of the monotonic clock `ms` ahead.
-        #[cfg(feature = "multi-thread")]
+        #[cfg(all(feature = "multi-thread", feature = "model"))]
         fn deadline_in(ms: core::ffi::c_ulong) -> crate::platform::z_clock_t {
             // SAFETY: a live local.
             unsafe {
@@ -2159,13 +2159,10 @@ mod tests {
         }
 
         /// The answer of a receive that waits until `deadline` (none: no bound), its payload and
-        /// how long it took.
-        #[cfg(feature = "multi-thread")]
-        fn recv(
-            channel: &Channel,
-            deadline: Option<crate::platform::z_clock_t>,
-        ) -> (ZResult, Option<Vec<u8>>, std::time::Duration) {
-            let started = std::time::Instant::now();
+        /// how long it took on the clock of the model's run.
+        #[cfg(all(feature = "multi-thread", feature = "model"))]
+        fn recv(channel: &Channel, deadline: Option<crate::platform::z_clock_t>) -> Received {
+            let started = wz_host_sync::monotonic_ns();
             // SAFETY: the handle is live; the out and the deadline are locals.
             unsafe {
                 let mut out: z_owned_reply_t = core::mem::zeroed();
@@ -2174,74 +2171,112 @@ mod tests {
                     &mut out,
                     deadline.as_ref().map_or(ptr::null(), ptr::from_ref),
                 );
-                (answer, take_payload(&mut out), started.elapsed())
+                Received {
+                    answer,
+                    payload: take_payload(&mut out),
+                    took_ns: wz_host_sync::monotonic_ns() - started,
+                }
             }
         }
 
+        /// What a waiting receive answered, and after how long.
+        #[cfg(all(feature = "multi-thread", feature = "model"))]
+        struct Received {
+            answer: ZResult,
+            payload: Option<Vec<u8>>,
+            took_ns: u64,
+        }
+
+        /// A millisecond of the model's clock.
+        #[cfg(all(feature = "multi-thread", feature = "model"))]
+        const MS: u64 = 1_000_000;
+
         /// A receive on an empty channel answers no data at its deadline and not before; one with
-        /// a reply held takes it even past its deadline. Turned red by a receive that answers at
-        /// once, or that waits past its deadline.
-        #[cfg(feature = "multi-thread")]
+        /// a reply held takes it even past its deadline. On the model's clock, which moves only to
+        /// the next deadline, the wait is the deadline's to the millisecond it is rounded up to.
+        /// Turned red by a receive that answers at once, or that waits past its deadline.
+        #[cfg(all(feature = "multi-thread", feature = "model"))]
         #[test]
         fn a_receive_waits_until_its_deadline() {
-            let channel = Channel::new(2, ZEXT_CHANNEL_FULL_REFUSE);
-            let (answer, payload, took) = recv(&channel, Some(deadline_in(60)));
-            assert_eq!((answer, payload), (Z_RES_CHANNEL_NODATA, None));
-            assert!(
-                took >= std::time::Duration::from_millis(59),
-                "answered after {took:?}, before its deadline"
-            );
-            assert!(took < std::time::Duration::from_secs(5), "{took:?}");
-            channel.put(b"held");
-            let passed = deadline_in(0);
-            let (answer, payload, _) = recv(&channel, Some(passed));
-            assert_eq!((answer, payload), (Z_OK, Some(b"held".to_vec())));
+            wz_host_sync::model::check(|| {
+                let channel = Channel::new(2, ZEXT_CHANNEL_FULL_REFUSE);
+                let waited = recv(&channel, Some(deadline_in(60)));
+                assert_eq!(
+                    (waited.answer, waited.payload),
+                    (Z_RES_CHANNEL_NODATA, None)
+                );
+                assert!(
+                    (60 * MS..=61 * MS).contains(&waited.took_ns),
+                    "answered after {} ns, not at its deadline",
+                    waited.took_ns
+                );
+                channel.put(b"held");
+                let held = recv(&channel, Some(deadline_in(0)));
+                assert_eq!((held.answer, held.payload), (Z_OK, Some(b"held".to_vec())));
+            });
         }
 
-        /// A waiting receive takes the reply another thread puts while it waits. Turned red by a
-        /// put that does not wake the waiter.
-        #[cfg(feature = "multi-thread")]
+        /// A waiting receive takes the reply another thread puts while it waits, in every schedule
+        /// of the two within the model checker's bound, and at the put rather than at its deadline.
+        /// Turned red by a put that does not wake the waiter.
+        #[cfg(all(feature = "multi-thread", feature = "model"))]
         #[test]
         fn a_waiting_receive_takes_what_another_thread_puts() {
-            let channel = Channel::new(2, ZEXT_CHANNEL_FULL_REFUSE);
-            let (context, call) = (channel.callback.context as usize, channel.callback.call);
-            let putter = std::thread::spawn(move || {
-                std::thread::sleep(std::time::Duration::from_millis(50));
-                put_through_as(context, call, ReplyKind::Put, b"late");
+            wz_host_sync::model::check(|| {
+                let channel = Channel::new(2, ZEXT_CHANNEL_FULL_REFUSE);
+                let (context, call) = (channel.callback.context as usize, channel.callback.call);
+                let putter = wz_host_sync::spawn_fn(move || {
+                    wz_host_sync::sleep_ms(50);
+                    put_through_as(context, call, ReplyKind::Put, b"late");
+                })
+                .expect("a thread of the model");
+                let waited = recv(&channel, Some(deadline_in(10_000)));
+                putter.join();
+                assert_eq!(
+                    (waited.answer, waited.payload),
+                    (Z_OK, Some(b"late".to_vec()))
+                );
+                assert!(
+                    (50 * MS..=51 * MS).contains(&waited.took_ns),
+                    "took {} ns",
+                    waited.took_ns
+                );
             });
-            let (answer, payload, took) = recv(&channel, Some(deadline_in(10_000)));
-            putter.join().expect("the putting thread");
-            assert_eq!((answer, payload), (Z_OK, Some(b"late".to_vec())));
-            assert!(took >= std::time::Duration::from_millis(40), "{took:?}");
-            assert!(took < std::time::Duration::from_secs(10), "{took:?}");
         }
 
-        /// A receive with no deadline wakes at the close and answers it. Turned red by a close
+        /// A receive with no deadline wakes at the close and answers it, in every schedule of the
+        /// waiter and the closing thread within the model checker's bound. Turned red by a close
         /// that wakes no waiter.
-        #[cfg(feature = "multi-thread")]
+        #[cfg(all(feature = "multi-thread", feature = "model"))]
         #[test]
         fn a_receive_with_no_deadline_wakes_at_the_close() {
-            let mut channel = Channel::new(2, ZEXT_CHANNEL_FULL_REFUSE);
-            // The closure is a raw pointer and two calls; it crosses to the closing thread as
-            // its parts and is dropped there once, the test's copy left null.
-            // SAFETY: an all-zero closure is the null one.
-            let callback =
-                core::mem::replace(&mut channel.callback, unsafe { core::mem::zeroed() });
-            let (context, call, on_drop) =
-                (callback.context as usize, callback.call, callback.drop);
-            let closer = std::thread::spawn(move || {
-                std::thread::sleep(std::time::Duration::from_millis(50));
-                let mut callback = z_owned_closure_reply_t {
-                    context: context as *mut c_void,
-                    call,
-                    drop: on_drop,
-                };
-                // SAFETY: the closure new_in wrote, dropped once, here.
-                unsafe { z_closure_reply_drop(z_closure_reply_move(&mut callback)) };
+            wz_host_sync::model::check(|| {
+                let mut channel = Channel::new(2, ZEXT_CHANNEL_FULL_REFUSE);
+                // The closure is a raw pointer and two calls; it crosses to the closing thread as
+                // its parts and is dropped there once, the test's copy left null.
+                // SAFETY: an all-zero closure is the null one.
+                let callback =
+                    core::mem::replace(&mut channel.callback, unsafe { core::mem::zeroed() });
+                let (context, call, on_drop) =
+                    (callback.context as usize, callback.call, callback.drop);
+                let closer = wz_host_sync::spawn_fn(move || {
+                    wz_host_sync::sleep_ms(50);
+                    let mut callback = z_owned_closure_reply_t {
+                        context: context as *mut c_void,
+                        call,
+                        drop: on_drop,
+                    };
+                    // SAFETY: the closure new_in wrote, dropped once, here.
+                    unsafe { z_closure_reply_drop(z_closure_reply_move(&mut callback)) };
+                })
+                .expect("a thread of the model");
+                let waited = recv(&channel, None);
+                closer.join();
+                assert_eq!(
+                    (waited.answer, waited.payload),
+                    (Z_RES_CHANNEL_CLOSED, None)
+                );
             });
-            let (answer, payload, _) = recv(&channel, None);
-            closer.join().expect("the closing thread");
-            assert_eq!((answer, payload), (Z_RES_CHANNEL_CLOSED, None));
         }
     }
 }

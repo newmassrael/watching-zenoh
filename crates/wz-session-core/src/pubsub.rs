@@ -2235,7 +2235,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
                 Ok(Some(p)) => Some(p),
                 Ok(None) => return,
                 Err(crate::wireexpr_resolve::KeyexprPastBound) => {
-                    answers.send_declare_final_reply(interest_id);
+                    let _ = answers.send_declare_final_reply(interest_id);
                     return;
                 }
             },
@@ -2300,7 +2300,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
                 Ok(Some(p)) => Some(p),
                 Ok(None) => return,
                 Err(crate::wireexpr_resolve::KeyexprPastBound) => {
-                    answers.send_declare_final_reply(interest_id);
+                    let _ = answers.send_declare_final_reply(interest_id);
                     return;
                 }
             },
@@ -3525,6 +3525,21 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<P>> {
         table.take_link_interest(keys, subs, interest, sender, keeps, answer)
     }
 
+    /// Hold the declaration of the aggregated subscribers of the Interest `id` keeps as told to
+    /// the peer: what an answer that stopped for room and went on after
+    /// [`Self::take_link_interest`] says once it declared them by the kept row's id, so the last
+    /// subscriber they stood for retracts them, as a whole answer leaves it.
+    #[cfg(all(
+        feature = "storage-profile",
+        feature = "interest-future",
+        feature = "declare-undeclare"
+    ))]
+    #[cfg(all(feature = "declare-subscriber", feature = "interest-answer"))]
+    pub fn hold_link_interest_told(&mut self, id: u64) {
+        let (table, keys) = self.parts();
+        table.interests.mark_announced(keys, id);
+    }
+
     /// Hold the peer's alias table to the `MAX_PEER_KEYEXPR_ALIASES` the creator of the
     /// session's tables resolved: a `DeclKexpr` for a NEW id that would leave more aliases than
     /// `quota` admits is refused and counted as a full table refuses it
@@ -3604,6 +3619,12 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<P>> {
         self.parts().0.set_shm_negotiated(negotiated)
     }
 
+    /// [`SubscriberPeer::set_shm_peer_protocols`] through the view.
+    #[cfg(feature = "transport-shm")]
+    pub fn set_shm_peer_protocols(&mut self, protocols: Option<alloc::sync::Arc<[u32]>>) {
+        self.parts().0.set_shm_peer_protocols(protocols)
+    }
+
     /// R3040 (transport-shm) -- install or withdraw the means of acknowledging the
     /// peer's shared-memory slices. `None` withdraws, which a new establishment
     /// does first, so a registry never writes the counters of a peer the session
@@ -3626,6 +3647,12 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<P>> {
         handoff: Option<alloc::sync::Arc<dyn crate::extshm::ShmHandoff>>,
     ) {
         self.parts().0.set_shm_handoff_shared(handoff)
+    }
+
+    /// transport-shm -- [`SubscriberPeer::let_go_shm`] through the set's view.
+    #[cfg(feature = "transport-shm")]
+    pub fn let_go_shm(&mut self) {
+        self.parts().0.let_go_shm()
     }
 
     /// Say which declared peer this session's peer is, once its zid is known:
@@ -3800,6 +3827,20 @@ impl<P: Storage> SubscriberPeer<P> {
         self.shm.set_negotiated(negotiated);
     }
 
+    /// Restamp the protocols the peer's reader resolves, beside the capability
+    /// ([`crate::extshm::ShmReceiveState::set_peer_protocols`]).
+    #[cfg(feature = "transport-shm")]
+    pub fn set_shm_peer_protocols(&mut self, protocols: Option<alloc::sync::Arc<[u32]>>) {
+        self.shm.set_peer_protocols(protocols);
+    }
+
+    /// Whether a put sends this peer a buffer of `protocol` as its descriptor, by the rule its
+    /// link's leg chooses it by ([`crate::extshm::admits_protocol`]).
+    #[cfg(feature = "transport-shm")]
+    pub fn shm_admits(&self, protocol: u32) -> bool {
+        self.shm.admits(protocol)
+    }
+
     /// R3040 (transport-shm) -- install or withdraw the means of acknowledging the
     /// peer's shared-memory slices. `None` withdraws, which a new establishment
     /// does first, so a registry never writes the counters of a peer the session
@@ -3822,6 +3863,13 @@ impl<P: Storage> SubscriberPeer<P> {
         handoff: Option<alloc::sync::Arc<dyn crate::extshm::ShmHandoff>>,
     ) {
         self.shm.set_handoff(handoff);
+    }
+
+    /// transport-shm -- let go of the resolver and the handoff the session installed, with the
+    /// face whose tables are released where they lie (`ShmReceiveState::let_go`).
+    #[cfg(feature = "transport-shm")]
+    pub fn let_go_shm(&mut self) {
+        self.shm.let_go();
     }
 
     /// R3040 (transport-shm) -- whether a handoff is installed. For tests and
@@ -4699,7 +4747,7 @@ impl<P: Storage> InterestSide<P> {
                 // A keyexpr past the bounded field, or with no room where the side keeps its
                 // keys, cannot be replied with anyway: the answer is its terminating `Final`
                 // alone, which ends the peer's solicitation honestly.
-                answers.send_declare_final_reply(interest_id);
+                let _ = answers.send_declare_final_reply(interest_id);
                 return 0;
             }
             Err(Unkept::Full) => {
@@ -4720,7 +4768,7 @@ impl<P: Storage> InterestSide<P> {
         // The AGGREGATE dump: one declaration under the interest's own keyexpr where any
         // subscription matches, by the id the row took, then the `Final`.
         if !any_matches(&*subs, pattern, self.face) {
-            answers.send_declare_final_reply(interest_id);
+            let _ = answers.send_declare_final_reply(interest_id);
             return 0;
         }
         let Some(decl_id) = decl_id else {
@@ -4729,14 +4777,14 @@ impl<P: Storage> InterestSide<P> {
             self.refusals.chains = self.refusals.chains.saturating_add(1);
             return 0;
         };
-        answers.send_declare_subscriber_reply(
+        let _ = answers.send_declare_subscriber_reply(
             u64::from(decl_id),
             pattern.unwrap_or("**"),
             interest_id,
         );
         #[cfg(feature = "declare-undeclare")]
         self.mark_announced(keys, interest_id);
-        answers.send_declare_final_reply(interest_id);
+        let _ = answers.send_declare_final_reply(interest_id);
         1
     }
 
@@ -4783,11 +4831,15 @@ impl<P: Storage> InterestSide<P> {
         let mut replies = 0usize;
         subs.for_each_subscription(self.face, &mut |subscription_id, sub_pattern, _| {
             if subscription_matches_interest(sub_pattern, pattern) {
-                answers.send_declare_subscriber_reply(subscription_id, sub_pattern, interest_id);
+                let _ = answers.send_declare_subscriber_reply(
+                    subscription_id,
+                    sub_pattern,
+                    interest_id,
+                );
                 replies = replies.saturating_add(1);
             }
         });
-        answers.send_declare_final_reply(interest_id);
+        let _ = answers.send_declare_final_reply(interest_id);
         replies
     }
 
@@ -4806,7 +4858,7 @@ impl<P: Storage> InterestSide<P> {
         let face = self.face;
         for row in Self::rows_mut(&mut self.rows, keys).iter_mut() {
             if row.aggregate && row.announced && !any_matches(subs, Some(&*row.keyexpr), face) {
-                answers.send_undeclare_subscriber_reply(u64::from(row.aggregate_decl_id));
+                let _ = answers.send_undeclare_subscriber_reply(u64::from(row.aggregate_decl_id));
                 row.announced = false;
             }
         }
@@ -5041,14 +5093,18 @@ impl<P: Storage> SubscriberPeer<P> {
                     return;
                 }
                 if !aggregate {
-                    answers.send_declare_subscriber_reply(subscription_id, pattern, interest_id);
+                    let _ = answers.send_declare_subscriber_reply(
+                        subscription_id,
+                        pattern,
+                        interest_id,
+                    );
                     return;
                 }
                 if told {
                     return;
                 }
                 told = true;
-                answers.send_declare_subscriber_reply(
+                let _ = answers.send_declare_subscriber_reply(
                     u64::from(row.aggregate_decl_id),
                     &row.keyexpr,
                     interest_id,

@@ -2754,20 +2754,40 @@ mod queryable_interest_reply_tests {
 
     impl DeclareReplySink for RecordingSink {
         #[cfg(feature = "liveliness-token")]
-        fn send_declare_token_reply(&self, _token_id: u64, _keyexpr: &str, _interest_id: u64) {}
+        fn send_declare_token_reply(
+            &self,
+            _token_id: u64,
+            _keyexpr: &str,
+            _interest_id: u64,
+        ) -> crate::response_sink::ReplySent {
+            Ok(())
+        }
 
-        fn send_declare_final_reply(&self, interest_id: u64) {
+        fn send_declare_final_reply(&self, interest_id: u64) -> crate::response_sink::ReplySent {
             self.wire
                 .lock()
                 .unwrap()
                 .push(alloc::format!("final {interest_id}"));
+            Ok(())
         }
 
         #[cfg(feature = "declare-subscriber")]
-        fn send_declare_subscriber_reply(&self, _id: u64, _keyexpr: &str, _interest_id: u64) {}
+        fn send_declare_subscriber_reply(
+            &self,
+            _id: u64,
+            _keyexpr: &str,
+            _interest_id: u64,
+        ) -> crate::response_sink::ReplySent {
+            Ok(())
+        }
 
         #[cfg(all(feature = "declare-subscriber", feature = "declare-undeclare"))]
-        fn send_undeclare_subscriber_reply(&self, _subscriber_id: u64) {}
+        fn send_undeclare_subscriber_reply(
+            &self,
+            _subscriber_id: u64,
+        ) -> crate::response_sink::ReplySent {
+            Ok(())
+        }
 
         fn send_declare_queryable_reply(
             &self,
@@ -2775,10 +2795,11 @@ mod queryable_interest_reply_tests {
             keyexpr: &str,
             complete: bool,
             interest_id: u64,
-        ) {
+        ) -> crate::response_sink::ReplySent {
             self.wire.lock().unwrap().push(alloc::format!(
                 "queryable {queryable_id} {keyexpr} complete={complete} interest={interest_id}"
             ));
+            Ok(())
         }
     }
 
