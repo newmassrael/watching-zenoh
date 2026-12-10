@@ -498,7 +498,7 @@
   {
    "major": 1,
    "revision": 41,
-   "reason": "pico-default-build-is-zenoh-picos: A break, approved by the coordinator (main session), 2026-12-09: the default build's stamp turned off a capability it stated on, so a program built against that build loses the doors of it; pico-object-pool-kind-of-writers: A break, approved by the coordinator (main session), 2026-12-09: the numbers of the pools of payload blocks moved up by one to keep them the last numbers after the new kind of writers, so a program built against the old numbers reads another pool",
+   "reason": "pico-default-build-is-zenoh-picos: A break, approved by the owner's delegate, 2026-12-09: the default build's stamp turned off a capability it stated on, so a program built against that build loses the doors of it; pico-object-pool-kind-of-writers: A break, approved by the owner's delegate, 2026-12-09: the numbers of the pools of payload blocks moved up by one to keep them the last numbers after the new kind of writers, so a program built against the old numbers reads another pool",
    "breaks": [
     "macro ZEXT_OBJECT_POOL_KINDS: = 26 -> = 27",
     "macro ZEXT_OBJECT_POOL_KIND_LARGE_PAYLOAD_BLOCK: = 25 -> = 26",

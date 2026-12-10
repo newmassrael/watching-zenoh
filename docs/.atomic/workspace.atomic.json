@@ -5182,6 +5182,25 @@
       "carry_forward_bullets": [
         "31 rows behind pico stay debt-mcu-speed-behind-pico."
       ]
+    },
+    "Round 5025": {
+      "decision_summary": "- An ABI approver is a role: the owner or the owner's delegate.\n- Revisions 41 and 44 are restated by correction records, not edits.",
+      "changes_bullets": [
+        "2ee4a8c283 docs(abi): Name the approvers of revisions 41 and 44 by r",
+        "1f3e17ee05 fix(abi): Hold every ABI approver to a role, never a sess"
+      ],
+      "verification_bullets": [
+        "abi_register selftest 180/180; baseline gate selftest passes.",
+        "With the new checks off, 9 register and 2 baseline arms go red.",
+        "abi_register --check and capi_abi_baseline_gate --check pass."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The --restate subprocess path first runs in this landing filing.",
+        "Unlanded branches with a non-role approved_by are refused after this."
+      ]
     }
   },
   "inventory_entries": {
