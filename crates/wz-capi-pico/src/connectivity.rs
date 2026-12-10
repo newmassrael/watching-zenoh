@@ -4166,7 +4166,6 @@ mod history_tests {
     use core::ptr::addr_of_mut;
     use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::Mutex as StdMutex;
-    use std::time::Duration;
 
     use crate::sim_world::{Node, World};
     use crate::zid::z_info_zid;
@@ -4580,15 +4579,12 @@ mod history_tests {
         }
     }
 
-    /// How long the test waits for the declaring thread's answer before it calls the run stalled:
-    /// a guard against a hang, never a verdict.
-    const STALL: Duration = Duration::from_secs(30);
-
     /// A history callback runs on the thread that declares, before the declare returns, with no
     /// lock of the engine held, so one that reads the session's list of transports completes and
-    /// reads the face its history told. The declare runs on a thread of its own so that a wait on
-    /// itself is reported, past [`STALL`], rather than hanging the run: a liveness property has
-    /// no verdict but the guard. Turned red by a history called under the engine's lock, whose
+    /// reads the face its history told. The declare runs on a thread of its own, whose identity the
+    /// history must report, and the test waits for its answer with no deadline: a declare that
+    /// waits on itself hangs the run, which the lane's progress limit ends, where a bound of the
+    /// wall clock would fail a run whose host was only slow. Turned red by a history called under the engine's lock, whose
     /// list read waits on that lock.
     #[test]
     fn a_history_callback_that_reads_the_transports_completes() {
@@ -4612,7 +4608,7 @@ mod history_tests {
         });
         let across = Across(session.place(), reading);
         let (answered, answers) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
+        let declaring_thread = std::thread::spawn(move || {
             let across = across;
             let mut listener =
                 transport_listener(across.0, reading_the_list, across.1.cast_mut().cast(), true);
@@ -4633,8 +4629,9 @@ mod history_tests {
                 .ok();
         });
         let (calls, undeclared, declaring) = answers
-            .recv_timeout(STALL)
-            .expect("STALL: a declare whose history reads the transports returns");
+            .recv()
+            .expect("the declaring thread answers before it ends");
+        declaring_thread.join().expect("the declaring thread ends");
         assert_eq!(calls, 1, "the history was told before the declare returned");
         assert_eq!(undeclared, Z_OK);
         assert_eq!(
