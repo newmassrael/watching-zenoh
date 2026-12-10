@@ -447,7 +447,7 @@ struct that ends at `schema_len` and is written no further):
 
 For an id the table names they are `mime` and `schema` again. For the default id with a schema,
 the schema is the text: `text_mime` is its bytes before its first `;` and `text_schema` those
-after it, NULL when it has no `;` or nothing follows it. For the default id with no schema they are
+after it, each NULL when it is empty (no `;`, or nothing after it, leaves no schema). For the default id with no schema they are
 the table's `zenoh/bytes` and NULL. Both point into what `mime` and `schema` point into, so
 nothing is copied. The reading is zenoh-pico's own split (`_z_encoding_convert_from_substr`, the
 first separator), applied to the one place zenoh-pico leaves the text whole; an encoding of the
