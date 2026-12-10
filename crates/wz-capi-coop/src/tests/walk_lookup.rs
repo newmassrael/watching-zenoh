@@ -16,7 +16,7 @@ use wz_session_core::policy::{MulticastLoopback, SessionPolicy};
 use super::redial_heap::counted;
 use super::sim::{Sim, SimEngine, SimUdpSocket, STAND_IN_AT};
 use super::{CatchAll, Command, ROUTER_ZID};
-use crate::look_up::{LookAsk, LookSockets, LookupPort};
+use crate::look_up::{lookup_place, LookAsk, LookSockets, LookupPort};
 use crate::scout_datagram::LookSocket;
 use crate::{CoopConfig, DialFrom, EndpointAt, EndpointRefusal, OpenError, Refusal};
 
@@ -110,7 +110,7 @@ fn only_the_region_of_a_session_that_looks_up_holds_its_sockets_place() {
         ..looked_shape
     };
     assert_eq!(looked_shape, listed_shape.looking_up());
-    let held = HeldPlaces::NONE.with_lookup(SIM_LOOKUP.layout());
+    let held = HeldPlaces::NONE.with_lookup(lookup_place(&SIM_LOOKUP));
     let both = SimEngine::open_regions(looked.limits, [Ok(listed_shape), Ok(looked_shape)], held);
     let set: &OpenRegions = &both;
     let [Ok(first), Ok(second)] = set.regions() else {
@@ -119,7 +119,7 @@ fn only_the_region_of_a_session_that_looks_up_holds_its_sockets_place() {
     let first = first.reserved_bytes().expect("the region's bytes");
     let second = second.reserved_bytes().expect("the region's bytes");
     assert!(
-        second >= first + SIM_LOOKUP.layout().size(),
+        second >= first + lookup_place(&SIM_LOOKUP).size(),
         "{second} B looking up, {first} B dialling what it lists"
     );
     let shape_of = |config: &CoopConfig| set.admitted(config).map(|region| *region.shape());
