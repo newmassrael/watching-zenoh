@@ -6128,6 +6128,43 @@
       "carry_forward_bullets": [
         "Other test lanes join LEG_PARTED one at a time (lane testenv)."
       ]
+    },
+    "Round 5081": {
+      "decision_summary": "- A face site wakes the waiting side through one cold body; the five bodies that place a face keep only the look at the word, so the waking code is not inlined five times.",
+      "changes_bullets": [
+        "68e748e864 refactor(runtime-coop): wake the asked side in one cold body",
+        "2333f1fd17 docs(size): read the face site lends, register site-W1",
+        "cefecd6993 docs(size): record site-W1 as measured",
+        "ef127d88e0 docs(size): name the owning steps",
+        "0fccbcae85 docs(size): render the register's README"
+      ],
+      "verification_bullets": [
+        "Measured by bx against b9051a1047: pico-client-coop-nostd -286 B (driver -256, sessions -31), on-use -258, peer -245, api -118; wz-runtime-coop clippy in four forms rc 0; the two W1 tests by name 2 of 2; static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "rem-P8 and rem-P4 move to lane sessionsback (u-lane is gone)."
+      ]
+    },
+    "Round 5082": {
+      "decision_summary": "- The app-transport TLAPS proof is judged by a deterministic z3 budget (rlimit, no wall clock), and every obligation fits under 3M.",
+      "changes_bullets": [
+        "cdff6e977f BeginSend obligations split",
+        "51a965514f SMTT(r10) in all 52 modules and narrowed heavy cells",
+        "b2495c781b the rest, including the RefStep Connected cell that spent its budget",
+        "aec5905421 README: budget, the 3M rule, how to count a cell, results, ADR 0179 plan"
+      ],
+      "verification_bullets": [
+        "tlapm 8759f9cb on this machine, one module at a time with z3 -st rlimit-count: all 52 modules prove every obligation, 14,883 in total, largest 2,980,098; the 12 rerun after the disk recovered rc 0; 14 static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Three cells sit at 2.9M under the 3M rule (lane formalproof)."
+      ]
     }
   },
   "inventory_entries": {
