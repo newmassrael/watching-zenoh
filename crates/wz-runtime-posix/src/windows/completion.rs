@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The I/O completion port a session's read task waits on (docs/win-budget/win-io-structure.md
+//! The I/O completion port a session's read task waits on (docs/size/win-budget/win-io-structure.md
 //! section 4.1): made once a session, each socket the task reads associated with it under the
 //! socket's own handle, which is what a wait names the socket by, a wake posted to it as a packet no
 //! socket's key names, and one dequeue taking every completion that is ready.
@@ -15,7 +15,7 @@
 //!
 //! With `owner-ports` a socket can be moved from the port it is associated with to another
 //! ([`CompletionPort::take_over`]): how a thread of a read team that owns a face has the face's
-//! completions on a port of its own (docs/win-budget/win-io-structure.md section 4.5).
+//! completions on a port of its own (docs/size/win-budget/win-io-structure.md section 4.5).
 
 use core::sync::atomic::{AtomicU8, Ordering};
 

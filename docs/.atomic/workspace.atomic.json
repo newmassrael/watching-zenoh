@@ -5301,6 +5301,152 @@
       "carry_forward_bullets": [
         "In-place fills (gate header R numbers, ABI revision tokens) still make scripts/lib and the token directories derive outputs; they move to files of their own."
       ]
+    },
+    "Round 5031": {
+      "decision_summary": "- The measurement commands tolerate the measure taint, so only they are placed on a measurement machine (pc5, owner 12-10).",
+      "changes_bullets": [
+        "e37cbe8569 build(bx): Let the measurement commands onto a measurement machine"
+      ],
+      "verification_bullets": [
+        "bx release 6ab0f14f reads tolerates (RFC 0100); the registry marks pc5 after this lands."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5032": {
+      "decision_summary": "- Size work has one source: deploy/size_register.toml, held by size_register_gate, with every size design and reading under docs/size.",
+      "changes_bullets": [
+        "6c329ab93f feat(size): Hold the size work in one register and its gate",
+        "ee7e8e42fa docs(size): Move the size readings and designs under docs/size",
+        "f952b201cc feat(size): Fold a register step into the steps that carry it",
+        "76932c12f3 fix(size): Read the ledger's areas by id and judge branches apart",
+        "5767028c65 docs(size): Point the MCU notes at the heap design's new place",
+        "78d9fbd125 feat(size): Fill the size register and render its view",
+        "35a90d6b36 docs(size): Carry the readings kept outside the tree into docs/size"
+      ],
+      "verification_bullets": [
+        "size_register_gate --check, --check --explain, --check --branches pass; --refresh and --render leave no diff.",
+        "reason_citation_gate --check passes after the moves."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "One store reason still cites a pre-move size path; it moves through a typed mutation.",
+        "The pico doors query-get 807 B row is a ledger question (docs/size/readings/open-questions.md)."
+      ]
+    },
+    "Round 5033": {
+      "decision_summary": "- Committed out/** again equals what the pinned SCE regenerates from the sources.",
+      "changes_bullets": [
+        "71303270ab build(sce): Regenerate the machines that import the feature model"
+      ],
+      "verification_bullets": [
+        "regen-codegen through bx changed only the source-hash line of the three machines."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A pre-commit check that refuses a feature model change without the regeneration it needs (lane nr-b2)."
+      ]
+    },
+    "Round 5034": {
+      "decision_summary": "- The lane digest keys a formatter by the sources it formats and a sourced shell library by the functions a lane reaches.",
+      "changes_bullets": [
+        "f5e2096aeb fix(plan): Key a formatter by the sources it formats, not the tree",
+        "b372b3fe1f fix(plan): Read a sourced library as the functions a lane reaches"
+      ],
+      "verification_bullets": [
+        "lane_digest selftest 316 pass; lane_digest --check at b372b3fe1f passes through bx."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A cargo call with a computed toolchain word is read as opaque, not dropped (same lane)."
+      ]
+    },
+    "Round 5035": {
+      "decision_summary": "- The export pins follow the two filed ABI moves (layout doors off by default, scout storage in peer-all).",
+      "changes_bullets": [
+        "75a965309a build(cost): Pin the export counts the two filed ABI moves set"
+      ],
+      "verification_bullets": [
+        "capability_cost_gate --selftest 230/230; the moves are filed in docs/abi pending records."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The C1cs text budget reds are being attributed by symbol diff (lane nr-c1cs)."
+      ]
+    },
+    "Round 5036": {
+      "decision_summary": "- The live twin of the atom test graph is asked with the catalog handed in, as the lane asks.",
+      "changes_bullets": [
+        "43bd864943 fix(atom-test-graph): Ask the live twin with the catalog handed in"
+      ],
+      "verification_bullets": [
+        "atom_test_graph --selftest red on the old call and green on the new; retired_script_gate, prose_feature_gate and facade_forward_gate pass."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The catalog-less graph call goes away; depth_axis_census and token_plane_parity_gate hand the catalog in (lane a3twin)."
+      ]
+    },
+    "Round 5037": {
+      "decision_summary": "- A measurement command requires the quiet-measurement capability as well as tolerating the measure taint, so it runs only on the measurement machine.",
+      "changes_bullets": [
+        "8023814f14 build(bx): Require a quiet measurement machine for measurement commands"
+      ],
+      "verification_bullets": [
+        "bx --explain-candidates --command pico-perf names pc5 as the only candidate."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5038": {
+      "decision_summary": "- A commit that leaves a committed out/** source-hash stale is refused before it is made, with the machines that need regeneration named.",
+      "changes_bullets": [
+        "7f67adbb23 feat(hooks): Refuse a stale out/** source-hash before the commit"
+      ],
+      "verification_bullets": [
+        "out_source_hash_gate --check named exactly the three stale machines and computed the hashes the regeneration wrote; selftest red first."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The gate ports SCE's closure hash; SCE is asked for a hash subcommand of its own so the port retires."
+      ]
+    },
+    "Round 5039": {
+      "decision_summary": "- Doc links on public items point only at items every doc build has; the broken links the night C1bz lane found are fixed.",
+      "changes_bullets": [
+        "6ab6a5e4c6 cherry-pick of the session-core reduced-form doc and cfg fix",
+        "0469b59a9c cherry-pick of the runtime doc link fix",
+        "d95547ed7d docs(crates): Keep doc links on public items every doc build has"
+      ],
+      "verification_bullets": [
+        "clippy -D warnings of the fifteen changed crates passes; the 44 findings of the night C1bz logs are each handled."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Doc links are checked per crate in presubmit, so a broken link is refused the day it is written (lane nr-c1bz)."
+      ]
     }
   },
   "inventory_entries": {

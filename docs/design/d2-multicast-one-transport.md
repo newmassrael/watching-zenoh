@@ -48,7 +48,7 @@ job): `GroupStep::step::{closure#3}` 12,300; `TransportState::open_group` 10,479
 `GroupTable::lent_in` 965; `Plan::fill_unspecified` 815; `put_on_group_rows` 780; `leave_group`
 718; `group_leg_held` 646; `try_group_leg` 381. The client builds no group (56 B at `int-1202w2`).
 Instructions, the fourth reading of the multicast arm of `pico-compare`
-(`docs/win-budget/ir-multicast.md` 7.9, not read again): a member's message received 4,808.0 Ir
+(`docs/size/win-budget/ir-multicast.md` 7.9, not read again): a member's message received 4,808.0 Ir
 against zenoh-pico's 3,531.9; a put 3,814.5 against 2,554.8.
 
 ### 1.1 zenoh-pico's job, by function

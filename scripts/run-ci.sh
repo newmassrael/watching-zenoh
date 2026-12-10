@@ -3108,6 +3108,11 @@ layer_c0_test_discipline() {
     # a module that leaned on it ran when called one way and failed the other. An ast read.
     _runci_leg sibling_import_path_gate.selftest -- python3 scripts/lib/sibling_import_path_gate.py --selftest
     _runci_leg sibling_import_path_gate --after sibling_import_path_gate.selftest -- python3 scripts/lib/sibling_import_path_gate.py --check
+    # A generated file under out/** still states the digest of the documents it is generated
+    # from, recomputed by the pinned SCE's rule without SCE: the commit hook asks it of the
+    # index, this of the tree, so a commit that never ran the hook is judged too.
+    _runci_leg out_source_hash_gate.selftest -- python3 scripts/lib/out_source_hash_gate.py --selftest
+    _runci_leg out_source_hash_gate --after out_source_hash_gate.selftest -- python3 scripts/lib/out_source_hash_gate.py --check
     # R311y606 — the DISCARDED-EVIDENCE lint. Layer E failed twice in six
     # sweeps with nothing to read but `exited ExitStatus(65280)`: the harness
     # captured each foreign child's stdout, printed it in the panic, and sent
@@ -4491,6 +4496,11 @@ layer_c0_test_discipline() {
     # A header as a package ships it (scripts/lib/capi_headers.py): each note's token the revision
     # of the record it names, written into the shipped copy alone. Its fixtures; no compiler.
     _runci_leg capi_headers.selftest -- python3 scripts/lib/capi_headers.py --selftest >/dev/null
+    # The size register (deploy/size_register.toml, docs/size/README.md): every losing cell of the
+    # size ledger's cases with the steps that take it back, the designs, commits and branches they
+    # name, and the view it renders. Reads the explain reports only when a lane hands them over.
+    _runci_leg size_register_gate.selftest -- python3 scripts/lib/size_register_gate.py --selftest >/dev/null
+    _runci_leg size_register_gate --after size_register_gate.selftest -- python3 scripts/lib/size_register_gate.py --check
     # The reference facts a manual of the pico library is made from (capi_manual.py --export): every
     # public declaration of the shipped headers commented, the register read, the export held to its
     # committed schema and that schema to its version. The manual is its package maker's. No compiler.
@@ -10956,7 +10966,7 @@ pico_lib_args() {
 }
 
 # The cargo words that build the cooperative engine's pico C library, which has no `std` form
-# (docs/win-budget/std-heap.md, S1): the `capi-nostd` profile and its configuration, for the
+# (docs/size/win-budget/std-heap.md, S1): the `capi-nostd` profile and its configuration, for the
 # host's own target, so it lands in `<target dir>/<host>/capi-nostd/`, where
 # wz-integration-tests looks for it (`pico_cdylib_candidates`).
 # A profile that unwinds cannot build it. Run from `crates/`.

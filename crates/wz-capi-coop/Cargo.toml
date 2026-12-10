@@ -1346,7 +1346,7 @@ open-plan = [
 runtime-plan = []
 # The session's tables take their memory from the allocator at each table's first row, and a key at
 # its making, rather than at the open (`wz_session_core::bounded::OnUse`,
-# docs/c-abi-migration/heap-native.md section 11): the registry is made by value, each table counted
+# docs/size/steps/heap-native.md section 11): the registry is made by value, each table counted
 # from the limits the open resolved and holding no row, and the session's keys are counted against a
 # budget of its `KEY_ARENA_BYTES`. The budget and the places of the state's own values (its planes,
 # the cells it lends for a step, the rows of its plain tables) lie in a state of the

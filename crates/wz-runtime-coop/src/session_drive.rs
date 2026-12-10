@@ -388,7 +388,7 @@ pub trait SessionDatagramLink: LinkReadiness {
 
 /// Where a read a socket posted into its link's buffer stands, for a socket whose reads complete
 /// into the buffer they are given after the call that posts them (a Windows socket on a completion
-/// port, docs/win-budget/win-io-structure.md section 4): the link keeps its buffer where it is
+/// port, docs/size/win-budget/win-io-structure.md section 4): the link keeps its buffer where it is
 /// while one is posted, and steps the link before any wait once one has completed. A socket whose
 /// reads complete in the call answers [`PostedRead::None`] always.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -553,7 +553,7 @@ pub trait LinkWaits: Send + Sync {
     /// Register `on`, the input wait of a link just placed in its session, for as long as the link
     /// lives: what a stack whose waits are made by registration and not gathered each pass needs
     /// once a link (a Windows socket on the session's completion port, the key of its packets
-    /// `on` itself; docs/win-budget/win-io-structure.md section 4.1). Called by the session's one
+    /// `on` itself; docs/size/win-budget/win-io-structure.md section 4.1). Called by the session's one
     /// reader, as the link is placed. Nothing undoes it: the registration ends with the link's
     /// handle, and a packet that names a handle closed meanwhile is a hint the step looks at
     /// again, as every wait's answer is ([`WaitOn`]). What the stack wrote into a link's buffer
@@ -2369,7 +2369,7 @@ pub trait LinkListener<
     /// for that work as it ends for their input. The provided form keeps nothing: a port whose
     /// work every wait on its input finds, or whose links tell of it, as a `udp/` port's do: a
     /// link that read a new source off the socket they share waits as a link waits for a buffer
-    /// ([`SessionDatagramLink::waits_for_buffer`]), and the port names no wait and is asked at
+    /// (`SessionDatagramLink::waits_for_buffer`), and the port names no wait and is asked at
     /// every step while the source waits for it ([`Self::asked_when_ready`]).
     fn wake_on_progress(&self, waker: &core::task::Waker) {
         let _ = waker;

@@ -241,7 +241,7 @@ impl<P: Storage> RowFacts for PeerDeclaration<P> {
     }
 }
 
-/// How a declared row's key is read against an entity's: the one choice [`reach_of`] makes beside
+/// How a declared row's key is read against an entity's: the one choice `reach_of` makes beside
 /// the completeness and the locality it reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KeyRule {

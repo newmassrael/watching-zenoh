@@ -10,7 +10,7 @@
 //! @ `pub(crate) fn spawn_digest_publisher(`) around them, on a thread of the host and a
 //! subscriber of the session.
 //!
-//! A replica is named by its session's zid ([`session_zid`](crate::session_zid)), as upstream's is
+//! A replica is named by its session's zid ([`session_zid`]), as upstream's is
 //! (`plugins/zenoh-plugin-storage-manager/src/replication/core.rs`
 //! @ `zid = replication.zenoh_session.zid(),`), so the key a digest is published on and the
 //! aligner a peer then asks are the session's own.

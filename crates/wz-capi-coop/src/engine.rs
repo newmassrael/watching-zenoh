@@ -16170,7 +16170,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         FilteredPut::Suppressed
     }
 
-    /// How many puts a write filter held back since the open, as [`Self::count_held_back`] counts
+    /// How many puts a write filter held back since the open, as `Self::count_held_back` counts
     /// them.
     pub fn held_back_puts(&self) -> usize {
         self.held_back_puts.load(Ordering::Relaxed)
@@ -24984,7 +24984,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 /// lock taken, and refused past the session's `MAX_KEYEXPR_BYTES` as the arena refuses it, or as no
 /// room when the heap has none. Their bytes are not counted against the session's key budget until
 /// a held key is a holder of the key its row keeps (section 4 of
-/// `docs/c-abi-migration/heap-native.md`, N3e).
+/// `docs/size/steps/heap-native.md`, N3e).
 #[cfg(wz_on_use)]
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks> SessionKeys
     for Session<L, C, Abi>

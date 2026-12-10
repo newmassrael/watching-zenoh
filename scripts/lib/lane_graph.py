@@ -1014,6 +1014,27 @@ def manifest_inputs(tree) -> tuple[set[str], dict[str, str]]:
     return paths, dict(links)
 
 
+#: The files rustfmt reads beside the sources it formats: its configuration, looked for in each
+#: source's directories, and the toolchain pin that chooses which rustfmt formats.
+FORMAT_CONFIGS = frozenset({"rustfmt.toml", ".rustfmt.toml", "rust-toolchain", "rust-toolchain.toml"})
+
+
+def format_file(path: str) -> bool:
+    """Whether `path` is a file `cargo fmt` reads: a Rust source, a manifest (the targets it
+    follows `mod` items from, and each source's edition) or a file of `FORMAT_CONFIGS`."""
+    name = posixpath.basename(path)
+    return path.endswith(".rs") or name == "Cargo.toml" or name in FORMAT_CONFIGS
+
+
+def format_inputs(tree) -> tuple[set[str], dict[str, str]]:
+    """What `cargo fmt` reads when the caller cannot tell which workspace it formats: every
+    tracked file `format_file` holds, and every submodule gitlink (a workspace's members can be
+    inside one). A document, a script or a data file formats nothing, so none moves it.
+    (tracked paths, {gitlink: commit})."""
+    links = tree.gitlinks()
+    return {p for p in tree.entries if p not in links and format_file(p)}, dict(links)
+
+
 def inputs(tree, ws: Workspace, keys, asks: dict[str, Ask] | None = None
            ) -> tuple[set[str], dict[str, str], list[str]]:
     """What the closure of `keys` reads (see the module docstring): (tracked paths, {gitlink:

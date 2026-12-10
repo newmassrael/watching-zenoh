@@ -75,7 +75,7 @@ the explain document of 2026-11-27 places them (read by the arch-engine-own lane
    pre-take rules act on a publish, whose options say how before it. A single-threaded build
    cannot tell the two apart. What lets the bare put follow them is its way readable without the
    lock (the send plan published with its droppable bit, `S-PLAN` of
-   `docs/win-budget/ir-send-query.md`).
+   `docs/size/win-budget/ir-send-query.md`).
 2. **A plain put is sent by the publish's run.** In a `wz_round` build with `listen` or `group`
    it now sends what was handed to the session before and after it, as a publish does; in a
    `listen` build with the probe stage (`tx-probe`) whose links share fewer outbound slots than
@@ -128,5 +128,5 @@ Together about -0.9 KB to -2.0 KB on the case (E1's -300 to -600 apart).
   alone), `listen`, `group`, `local-subscriber`, `shared-key-ids`, `transport-stats`, and the
   `wz_round` form (`WZ_COOP_VALUE_LOCKS=off`, with `listen` and with `group`).
 
-The notes under `docs/win-budget/` (`size.md`, `ir-send-query.md`, `ir-multicast.md`) name the
+The notes under `docs/size/win-budget/` (`size.md`, `ir-send-query.md`, `ir-multicast.md`) name the
 bodies this lane merged by their old names; their readings predate it.

@@ -36,7 +36,7 @@
 //! the width are stuck. The time is the clock's, not a count of looks: an owner holding faces looks
 //! at every wake of its own, and two of those may come within a short turn.
 //!
-//! The seat makes no program call (docs/win-budget/win-io-structure.md, 4.6): the calls a pass of
+//! The seat makes no program call (docs/size/win-budget/win-io-structure.md, 4.6): the calls a pass of
 //! it leaves owed (a get's end, a matching verdict, a lost link's tokens, a periodic job) are
 //! noted in the session's record ([`Owners::owe`]) and made by an owner in a turn of the session
 //! ([`OwnerPool::owe`]), so a callback that blocks there holds up no accept of the seat's.

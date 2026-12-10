@@ -415,9 +415,19 @@ verify = "bash scripts/run-ci.sh"
 # min after it came to the queue, naming what kept the machine busy, rather than holding it in turns until its
 # deadline. That leaves 1 h 15 min of a job's default four hours for the run itself, the build of the arms
 # included; a caller expecting a longer run gives `bx --timeout`.
+#
+# THE MEASUREMENT MACHINE (bx RFC 0100): a machine the fleet keeps for measurements is tainted `measure` and
+# takes only a run whose command tolerates it, one at a time in the order they came, without the let-go of the
+# starvation bound above, since no other work can come between. Every command here that holds its machine alone
+# is a measurement and says `tolerates = ["measure"]`; a build, a test, a group or trace lane and the counted
+# instructions of `ap-fanout-callgrind` do not, so none of them takes that machine from a measurement. To
+# tolerate is to be let in and not to ask for it: the run still goes to any machine, and `--host <alias>`
+# chooses the measurement machine. A measurement run through ad hoc words says it with `BX_TOLERATE=measure`.
 [commands.pico-perf]
 run = "bash scripts/pico-compare.sh perf 3 8,64,1024"
 alone = true
+tolerates = ["measure"]
+capabilities = ["quiet-measurement"]
 alone_uncovered = { wait_s = 900 }
 alone_quiet_within = "15m"
 alone_on_starve = "retry"
@@ -427,6 +437,8 @@ alone_starve_cycles = 4
 [commands.pico-perf-tcp]
 run = "PICO_CMP_PERF_TRANSPORTS=tcp bash scripts/pico-compare.sh perf 3 8,64,1024"
 alone = true
+tolerates = ["measure"]
+capabilities = ["quiet-measurement"]
 alone_uncovered = { wait_s = 900 }
 alone_quiet_within = "15m"
 alone_on_starve = "retry"
@@ -436,6 +448,8 @@ alone_starve_cycles = 4
 [commands.pico-subprofile]
 run = "bash scripts/pico-compare.sh subprofile 8 12000 10000"
 alone = true
+tolerates = ["measure"]
+capabilities = ["quiet-measurement"]
 alone_uncovered = { wait_s = 900 }
 alone_quiet_within = "15m"
 alone_on_starve = "retry"
@@ -452,6 +466,8 @@ alone_starve_cycles = 4
 [commands.pico-opprofile]
 run = "bash scripts/pico-compare.sh opprofile"
 alone = true
+tolerates = ["measure"]
+capabilities = ["quiet-measurement"]
 alone_uncovered = { wait_s = 900 }
 alone_quiet_within = "15m"
 alone_on_starve = "retry"
@@ -461,6 +477,8 @@ alone_starve_cycles = 4
 [commands.pico-parity-pico]
 run = "bash scripts/pico-compare.sh parity pico 24"
 alone = true
+tolerates = ["measure"]
+capabilities = ["quiet-measurement"]
 alone_uncovered = { wait_s = 900 }
 alone_quiet_within = "15m"
 alone_on_starve = "retry"
@@ -470,6 +488,8 @@ alone_starve_cycles = 4
 [commands.pico-parity-c]
 run = "bash scripts/pico-compare.sh parity c 24"
 alone = true
+tolerates = ["measure"]
+capabilities = ["quiet-measurement"]
 alone_uncovered = { wait_s = 900 }
 alone_quiet_within = "15m"
 alone_on_starve = "retry"
@@ -479,6 +499,8 @@ alone_starve_cycles = 4
 [commands.pico-parity-c-engines]
 run = "bash scripts/pico-compare.sh parity c-engines 24"
 alone = true
+tolerates = ["measure"]
+capabilities = ["quiet-measurement"]
 alone_uncovered = { wait_s = 900 }
 alone_quiet_within = "15m"
 alone_on_starve = "retry"
@@ -496,6 +518,8 @@ alone_starve_cycles = 4
 [commands.ap-router-engines]
 run = "python3 -I scripts/host-bench/ap_matrix.py run --router-engines --cells 'router/fanout/r1/1,router/fanout/r1/16,router/thr/r1/8,router/multihop/r2/8,router/scaling/r1/*,router/heap/r1/1024' --run target/ap-matrix/router-engines/$(date -u +%Y%m%dT%H%M%SZ)"
 alone = true
+tolerates = ["measure"]
+capabilities = ["quiet-measurement"]
 alone_uncovered = { wait_s = 900 }
 alone_quiet_within = "15m"
 alone_on_starve = "retry"
@@ -514,6 +538,8 @@ alone_starve_cycles = 4
 [commands.ap-fanout-m1]
 run = "python3 -I scripts/host-bench/ap_matrix.py plan --cells 'router/fanout/r1/16' && R=target/ap-matrix/fanout-m1/$(date -u +%Y%m%dT%H%M%SZ) && python3 -I scripts/host-bench/ap_matrix.py run --cells 'router/fanout/r1/*,router/thr/r1/8,api/thr/p2p/8,api/thr/r1/8' --reps 5 --run $R; rc=$? && cat $R/reading.json && exit $rc"
 alone = true
+tolerates = ["measure"]
+capabilities = ["quiet-measurement"]
 alone_uncovered = { wait_s = 900 }
 alone_quiet_within = "15m"
 alone_on_starve = "retry"
@@ -529,6 +555,8 @@ alone_starve_cycles = 4
 [commands.ap-fanout-m2]
 run = "python3 -I scripts/host-bench/ap_matrix.py plan --cells 'router/fanout/r1/16' && R=target/ap-matrix/fanout-m2/$(date -u +%Y%m%dT%H%M%SZ) && python3 -I scripts/host-bench/ap_matrix.py run --cells 'router/fanout/r1/1' --reps 3 --run $R/build && perf record -g -a -o $R/fanout16.data -- python3 -I scripts/host-bench/ap_matrix.py run --cells 'router/fanout/r1/16' --reps 3 --bin-dir $R/build/bin --run $R/prof && perf report --no-children --sort comm,dso,sym --percent-limit 0.2 --stdio -i $R/fanout16.data"
 alone = true
+tolerates = ["measure"]
+capabilities = ["quiet-measurement"]
 alone_uncovered = { wait_s = 900 }
 alone_quiet_within = "15m"
 alone_on_starve = "retry"
@@ -546,6 +574,8 @@ run = "O=$PWD/target/fanout-cg/$(date -u +%Y%m%dT%H%M%SZ) && mkdir -p $O && cd c
 [commands.pico-parity-rust]
 run = "bash scripts/pico-compare.sh parity rust 24"
 alone = true
+tolerates = ["measure"]
+capabilities = ["quiet-measurement"]
 alone_uncovered = { wait_s = 900 }
 alone_quiet_within = "15m"
 alone_on_starve = "retry"
@@ -564,6 +594,8 @@ alone_starve_cycles = 4
 run = "bash scripts/pico-compare.sh fanin 24 3 4000000 20 10 block WW,CC"
 memory = { floor_mb = 6144, want_mb = 8192 }
 alone = true
+tolerates = ["measure"]
+capabilities = ["quiet-measurement"]
 alone_uncovered = { wait_s = 900 }
 alone_quiet_within = "15m"
 alone_on_starve = "retry"
