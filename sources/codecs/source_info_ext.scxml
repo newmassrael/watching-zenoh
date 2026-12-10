@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!-- The body of the source info extension (`0x1`, a ZBuf, not mandatory) of a
+     Put, a Del, a Query and an Err, as a chain that states its admission reads
+     it: a length and the source info it bounds. -->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       sce:kind="codec" sce:default-endian="big" name="source_info_ext">
+  <sce:import src="source_info.scxml" kind="codec" as="codec_zenoh_source_info"/>
+  <datamodel>
+    <sce:field id="ext_size" sce:type="uint64" sce:byte="0" sce:bit-size="vle"/>
+    <sce:embed id="info" type="codec_zenoh_source_info" sce:byte="1"
+               sce:length-from="ext_size"/>
+  </datamodel>
+</scxml>

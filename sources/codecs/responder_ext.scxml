@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!-- The body of a Response's responder extension (`0x3`, a ZBuf, not
+     mandatory), as a chain that states its admission reads it: a length and
+     the entity global id it bounds. -->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       sce:kind="codec" sce:default-endian="big" name="responder_ext">
+  <sce:import src="entity_global_id.scxml" kind="codec" as="codec_zenoh_entity_global_id"/>
+  <datamodel>
+    <sce:field id="ext_size" sce:type="uint64" sce:byte="0" sce:bit-size="vle"/>
+    <sce:embed id="responder" type="codec_zenoh_entity_global_id" sce:byte="1"
+               sce:length-from="ext_size"/>
+  </datamodel>
+</scxml>

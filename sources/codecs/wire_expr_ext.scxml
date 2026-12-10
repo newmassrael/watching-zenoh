@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!-- The body of an undeclaration's wire expression extension (`0xf`, a ZBuf,
+     mandatory), as a chain that states its admission reads it: a length, and
+     within it a flags byte, a ZInt scope of at most 16 bits and, when the
+     flags' low bit says so, the suffix, the rest of the body
+     (`commons/zenoh-codec/src/network/declare.rs` @
+     `let mut zeader = ext.value.reader();`), as zenoh-pico reads it
+     (`vendor/zenoh-pico/src/protocol/codec/declarations.c` @
+     `_Z_RETURN_IF_ERR(_z_zint16_decode(&ke->_id, zbf));`). -->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       sce:kind="codec" sce:default-endian="big" name="wire_expr_ext">
+  <sce:import src="wire_expr_ext_body.scxml" kind="codec" as="codec_zenoh_wire_expr_ext_body"/>
+  <datamodel>
+    <sce:field id="ext_size" sce:type="uint64" sce:byte="0" sce:bit-size="vle"/>
+    <sce:embed id="expr" type="codec_zenoh_wire_expr_ext_body" sce:byte="1"
+               sce:length-from="ext_size"/>
+  </datamodel>
+</scxml>

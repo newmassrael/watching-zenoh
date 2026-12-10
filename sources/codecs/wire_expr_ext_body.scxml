@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!-- What a wire expression extension's length bounds (wire_expr_ext.scxml). -->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       sce:kind="codec" sce:default-endian="big" name="wire_expr_ext_body">
+  <datamodel>
+    <sce:flags id="flags" sce:type="uint8" sce:byte="0" sce:bit-size="8">
+      <sce:flag name="named" bit="0"/>
+    </sce:flags>
+    <sce:field id="scope" sce:type="uint16" sce:byte="1" sce:bit-size="vle"/>
+    <sce:field id="suffix" sce:type="bytes" sce:byte="2" sce:bit-size="tail"
+               sce:present-if="flags.named"/>
+  </datamodel>
+</scxml>
