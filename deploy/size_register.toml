@@ -892,100 +892,101 @@ after = ["S3-1b"]
 id = "edge-DR1"
 title = "the get family"
 design = "docs/design/edge-parity-2.md"
-section = "5"
+section = "8.9"
 status = "not-started"
 families = ["doors"]
 cases = ["pico-api-coop-nostd"]
-owner = "edge"
-estimate = [2650, 3000]
+owner = "sz-edge"
+estimate = [600, 1200]
 
 [[step]]
 id = "edge-DR2"
 title = "the reply and the held query"
 design = "docs/design/edge-parity-2.md"
-section = "5"
+section = "8.8"
 status = "not-started"
 families = ["doors"]
 cases = ["pico-api-coop-nostd"]
-owner = "edge"
-estimate = [3700, 4200]
+owner = "sz-edge"
+estimate = [700, 1100]
 
 [[step]]
 id = "edge-DR3"
 title = "the filtered entities"
 design = "docs/design/edge-parity-2.md"
-section = "5"
+section = "8.6"
 status = "not-started"
 families = ["doors"]
 cases = ["*"]
-owner = "edge"
-estimate = [1050, 1400]
+owner = "sz-edge"
+estimate = [700, 1100]
 
 [[step]]
 id = "edge-DR4"
 title = "the write family"
 design = "docs/design/edge-parity-2.md"
-section = "5"
+section = "8.5"
 status = "not-started"
 families = ["doors"]
 cases = ["*"]
-owner = "edge"
-estimate = [730, 1020]
+owner = "sz-edge"
+estimate = [300, 500]
 
 [[step]]
 id = "edge-DK1"
 title = "the key expressions"
 design = "docs/design/edge-parity-2.md"
-section = "5"
+section = "8.7"
 status = "not-started"
 families = ["doors"]
 cases = ["*"]
-owner = "edge"
-estimate = [1300, 1780]
+owner = "sz-edge"
+estimate = [1300, 1800]
 
 [[step]]
 id = "edge-DS1"
 title = "the kept sample"
 design = "docs/design/edge-parity-2.md"
-section = "5"
+section = "8.4"
 status = "not-started"
 families = ["doors"]
 cases = ["pico-client-coop-nostd", "pico-client-coop-nostd-on-use"]
-owner = "edge"
-estimate = [700, 840]
+owner = "sz-edge"
+estimate = [400, 700]
 
 [[step]]
 id = "edge-SW1"
 title = "the hello doors as rows"
 design = "docs/design/edge-parity-2.md"
-section = "5"
+section = "8.3"
 status = "not-started"
 families = ["scouting"]
 cases = ["pico-api-coop-nostd", "pico-peer-coop"]
-owner = "edge"
-estimate = [100, 300]
+owner = "sz-edge"
+estimate = [100, 250]
 
 [[step]]
 id = "edge-SW2"
 title = "the scout door and the lookup over one delivery"
 design = "docs/design/edge-parity-2.md"
-section = "5"
+section = "8.12"
 status = "not-started"
 families = ["scouting", "interfaces"]
 cases = ["pico-api-coop-nostd", "pico-peer-coop"]
-owner = "edge"
-estimate = [2500, 2800]
+owner = "sz-edge"
+estimate = [600, 1200]
+after = ["B1b2"]
 
 [[step]]
 id = "edge-LK1"
 title = "the open from its plan"
 design = "docs/design/edge-parity-2.md"
-section = "5"
+section = "8.13"
 status = "not-started"
 families = ["links", "open-close"]
 cases = ["*"]
-owner = "edge"
-estimate = [1950, 2150]
+owner = "sz-edge"
+estimate = [1200, 2000]
 
 [[step]]
 id = "edge-LK3"
@@ -1014,22 +1015,22 @@ measured = ["pico-client-coop-nostd=+175", "pico-client-coop-nostd-on-use=+178",
 id = "edge-AV2"
 title = "a miss listener a row of the place"
 design = "docs/design/edge-parity-2.md"
-section = "5"
+section = "8.10"
 status = "not-started"
-families = ["advanced"]
+families = ["advanced", "doors"]
 cases = ["pico-api-coop-nostd"]
-owner = "edge"
+owner = "sz-edge"
 estimate = [1100, 1600]
 
 [[step]]
 id = "edge-AV3"
 title = "one admission over the source row"
 design = "docs/design/edge-parity-2.md"
-section = "5"
+section = "8.11"
 status = "not-started"
-families = ["advanced"]
+families = ["advanced", "doors"]
 cases = ["pico-api-coop-nostd"]
-owner = "edge"
+owner = "sz-edge"
 estimate = [1280, 1660]
 
 [[step]]

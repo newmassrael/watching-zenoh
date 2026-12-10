@@ -489,3 +489,212 @@ is above its ceiling's high end is paid inside the step before the next lands.
 - The client's doors margin depends on DS1's reading of `element_copy_into`: its 1,063 B are the sample's
   keep in the client's image (one keeper linked) and 130 B in the twin's, and the step's figure is read on
   each.
+
+## 8. The steps read again on `f84427586e` (lane sz-edge, 2026-12-10)
+
+### 8.1 Reading
+
+Sections 1 to 6 were written on `6e0274026f`; ten days of other lanes have landed since, some of them
+on the bodies these steps delete. This section re-reads every step this lane holds on the explain
+reports of `f84427586e` (2026-12-09, `pico-api-coop-nostd` and `pico-client-coop-nostd`, zenoh-pico
+`6a881c21dad1`), states what of each step is already in the code, the structural cause of what is
+left, and the stages that take it, each one commit with its red test first. Figures are whole bodies
+summed over every area the line tables split them into, unless "lines" names an owner; nothing here
+was built or measured by this section. Where a figure below and an earlier section disagree, this
+section is the step's.
+
+The cells: the doors area is one family (`doors`) of the register; the advanced subscriber's bodies
+sit in the doors area of the twin (`wz_ext_pubsub::advanced_cache::ring` 8,241, `::state` 7,573,
+`::host` 6,987 lines), so AV2 and AV3 reach the `doors` family as well as `advanced`.
+
+| cell | wz | zenoh-pico | gap |
+|---|---:|---:|---:|
+| twin, doors | 122,248 | 74,440 | +47,808 |
+| client, doors | 32,831 | 19,034 | +13,797 |
+| twin, sessions, advanced | 7,417 | 942 | +6,475 |
+| twin, driver, links | 10,311 | 6,409 | +3,902 |
+| twin, driver + sessions, scouting | 7,000 | 2,601 | +4,399 |
+
+### 8.2 Order and the lanes beside
+
+The lane runs the steps in this order: SW1, DS1, DR4, DR3, DK1, DR2, DR1, AV2, AV3, SW2, LK1. The
+first five read and write door bodies alone (`wz-capi-pico`), the next two the get's and the reply's
+door halves, the advanced pair `wz-ext-pubsub` and the listener table of `wz-session-core`, and the
+last two the scouting window and the dial of `wz-runtime-coop`. Overlaps, told to the lanes before
+their files are edited:
+
+- DR3 declares through the engine's write filter, which L3 E1's rest makes a kind of the one relation
+  (sessionsback, `sessions-remainder.md` 4c): the door's one filtered-entity body calls whatever the
+  engine's declaration is when DR3 lands, and edits none of `session_tables.rs` or `engine.rs`.
+- DK1 keeps the door's owned key as the arena's hold; rem-P4 (sessionsback) makes the session core's
+  table of declared keys one table with one resolve body. DK1 reads that table through the core's
+  key hold and edits none of its bodies.
+- SW2 follows B1b2 (`b1-read-turn.md` 8, branch `sizestruct-b1b2-code`): B1b2 makes the window one
+  stepped driver for `z_scout` and the lookup; SW2 makes the delivery of its table one body over it.
+- LK1 edits the dial (`wz-runtime-coop/src/dial.rs`, `ip_stack.rs`), which rem-P5's open
+  (`lend_session`, `assemble`) does not; the open's other lanes are told before it starts.
+
+### 8.3 SW1, the hello doors as rows
+
+Already in the code: the hello closure's doors are rows of `impl_closure_doors!`
+(`z_closure_hello_drop` and `_take` are one call each); a delivered hello is lent from the window's
+table (`lend_hello` over `lend_locators`, one body for every delivery); a kept hello is one object in
+the pool of kept hellos (`KeptHello`). Left: `z_hello_clone` (524 B) writes its own copy body
+(`keep` and `KeptHello::write_at` inlined, with its own null, refusal and handle write), where
+every other door that keeps a loaned element goes through `abi::element_copy_into` over its type's
+facts; `z_hello_take_from_loaned` and `z_hello_locators` read the hello again each.
+
+Stages: (a) red: `a_hello_cloned_and_taken_from_its_loan_reads_alike` (a clone and a take of one
+loaned hello read the same zid, role and locators, and a refused clone leaves `dst` null; red if the
+take reads another hello's locators or a refused clone writes a handle); (b) `z_hello_clone` and
+`z_hello_take_from_loaned` rows of `element_copy_into` over the hello's facts and `keep`, the hand
+written null and handle writes deleted. Estimate -100 / -250 (twin, peer).
+
+### 8.4 DS1, the kept sample
+
+Already in the code: a kept sample is one object (`KeptSample`: its marshal over its parts) whose
+bytes are copied into one block (`SampleParts::write_kept`, one body for the kept sample and the
+kept reply), and every keeper goes through `element_copy_into`. Left, read in the client (one
+keeper linked): `element_copy_into` is 1,121 B, of which 685 B are lines of `pubsub` and 263 of
+`bytes`: the keep, the copy of every part including the payload, and the marshal's views bound one by
+one. zenoh-pico's `_z_sample_copy` counts the payload (`_z_bytes_copy`, an arc of each slice) and
+copies the rest. The structural cause is that a kept sample copies its payload: a sample the receive
+lends from a counted cell (`SampleRef::payload_cell`, `byte_cells::PayloadCell`) can be kept by
+a count of the cell, as the payload of a sample a program moves already is (`ByteBuf::lent_in`).
+
+Stages: (a) red: `a_kept_sample_shares_its_counted_payload` (a sample lent over a counted cell, kept,
+holds the cell's count and reads the same bytes at the same address; red if the payload is copied or
+not counted) and `a_kept_sample_outlives_its_session` unchanged; (b) the keep: the payload a share of
+its cell where it has one, copied where it has none; the key, the attachment, the schema and the
+timestamp's id copied into the one block as now; the marshal's views written once at the keep
+(`bind_views`, one call). Estimate client -400 / -700, twin 0 / -50.
+
+### 8.5 DR4, the write family
+
+Already in the code: the options are read by one table body (`SendParts::of` over `SendFacts`,
+`fold`), the put and the delete are one body per source (`session_write`, `publisher_write`), and
+`PutCarried` and `PublisherQos::apply` as section 1.4 named them are gone. Left: the two sources are
+two bodies, each reading the payload, folding the options, admitting the door's statements and the
+retry, judging the sample (`config-e2e`) and calling the core: twin `session_write` 491,
+`publisher_write` 354, client 532 and 727.
+
+Stages: (a) red: `a_put_and_a_delete_read_their_source_once` (each of put and delete, from a session
+and from a publisher, with its options set and absent, reaches the core with its own key and QoS; red
+if a publisher's put reads the session's QoS or a session's put the publisher's key); (b) one
+`#[inline(never)]` body `write_family(source, payload, write, links, retry, stated)` over a
+`WriteSource` (a session and its key, or a publisher), the four doors and the `zext_` forms rows of
+it; `session_write` and `publisher_write` deleted. Estimate twin -300 / -500, client -350 / -600.
+
+### 8.6 DR3, the filtered entities
+
+Already in the code: the write filter is declared by one body (`write_filter::declare_filtered`),
+the matching listener by `matching::declare_on_filter`. Left: three declarations of a filtered
+entity, each in line in its own body: the publisher (`PlainPublisher::declare_on` 1,131 twin,
+inlined into `z_declare_publisher` in the client, 1,740), the querier (`declare_querier_into` 596),
+each calling `declare_filtered` (620) for its filter; zenoh-pico makes the filter beside the
+declaration from the same key (`_z_write_filter_create`).
+
+Stages: (a) red: `each_filtered_entity_declares_with_its_own_filter_plane` (a publisher and a querier
+on one key each declare a filter of their own plane and retract it with their row; red if a querier's
+filter is the publisher's or a filter outlives its undeclare); (b) one body over `FilteredFacts` (the
+entity's kind, its options' table, its handle's place) for the publisher and the querier, the filter
+made in it; `declare_on`'s and `declare_querier_into`'s bodies deleted. After L3 E1's rest the
+engine's call is the relation's insert; this step does not wait on it. Estimate twin -700 / -1,100,
+client -400 / -700.
+
+### 8.7 DK1, the key expressions
+
+Already in the code: the view constructors are one body over `how` flags (`key_from`), the relations
+one (`key_pair`), concat and join one (`key_compose`), and an owned key is six words, no box
+(`DeclaredKeyexpr`). Left: the owned key holds its text in a held key of its own and, when declared,
+a second hold of the session's declaration (`Covering`, `hold_shared`); a clone copies the text
+(`kept_with` 547); a composed key is written twice (`key_compose` then `store_canonized` 938);
+the loan of an owned key resolves its form each call (`lent_of` 871 client). Twin 5,841 B of key
+door bodies, client 6,130, against zenoh-pico's 1,725 owner lines (2,326 whole shells).
+
+Stages: (a) red: `a_composed_key_is_held_once_and_lent_from_its_hold` (a concat's view is the held
+bytes and its clone a second hold of them; red if the owned block keeps a text of its own) and
+`a_full_arena_refuses_a_key_with_its_code_and_a_null_key`; (b) the owned key the hold alone: its
+text the hold's bytes, a clone a hold, a composition written once into the hold's place; `kept_with`,
+the text copy of `store_canonized` and the second resolution of `wire_key_of` deleted. Estimate
+-1,300 / -1,800 both cases.
+
+### 8.8 DR2, the reply's half
+
+The query's half is D3-4's (`d3-one-call-path.md` 6.2), whose rest is D3-left. This lane holds the
+get's half, which no lane holds: a reply handed to a get's C closure is marshalled into a
+`ReplyMarshal` (`marshal_reply` 859, twin) and a kept reply copies every part
+(`z_owned_reply_t::keep_copy` 594). zenoh-pico hands the closure its pending query's reply and a clone
+is a count of it (`_z_reply_copy`).
+
+Stages: (a) red: `a_reply_lent_reads_its_row_and_a_kept_one_its_copy` (a reply's accessors read the
+fields the reply carried for each kind, OK and ERR; red if a field is read at another kind's offset)
+and the kept-reply tests of `get.rs` unchanged; (b) the reply's call lends a view of the reply row,
+its views written on call as the sample's are, the marshal's own copy deleted; a kept reply
+`SampleParts::write_kept` as now. Estimate twin -700 / -1,100, client 0 (no get).
+
+### 8.9 DR1, the get family's residue
+
+Already in the code: section 1.4's shape is built (`get_family` over `GetFacts`, `GetSource`,
+`GetFor`; the six doors rows of 34 to 88 B; `get_door`, `get_options` and `asked_on_session`
+gone). Left: `get_family` 3,023 B (2,258 lines of `get.rs`), `session_source` 593,
+`GetMoved::of` 351, `GetShape::of` 120: the core's request is built by the door field by field
+through `QueryOptionsOf`'s setters (`GetMoved::request`), in line in the one body, where zenoh-pico
+hands `_z_query` its arguments.
+
+Stages: (a) red: `a_get_hands_the_core_its_shape_as_read` (each field of a get's shape, set and
+defaulted, reaches the query the core sends; red if a querier's shape is read for a session's get);
+(b) the shape handed to the core as one value its one get body reads (U6-1's inherent get), the
+setter chain deleted from the door. Estimate twin -600 / -1,200, client 0.
+
+### 8.10 AV2, a miss listener a row of the subscriber's place
+
+Today a sample-miss listener is a row of one table the session holds for every advanced subscriber
+(`ExtListenerRows`, `wz-session-core/src/ext_listeners.rs`: rows found by a walk of the whole
+table by owner, blocks added on the heap, a reentrant switch), reached from the subscriber's walk
+through the engine (`out_miss`). Bodies: `ExtListenerRows::insert` 1,124, the drops of its blocks
+895, `each_locked` 292, `retract` 187, `Stage::miss` 600, the doors about 600. zenoh-pico holds the
+handlers in its subscriber's state, an integer map under the subscriber's lock.
+
+Stages: (a) red: `two_listeners_on_one_subscriber_each_fire_once`,
+`a_listener_undeclared_from_its_own_callback_fires_no_more` (where the build lets a listener retract
+itself) and `a_full_table_refuses_and_drops_the_closure`; (b) the listeners a table of the subscriber's state
+(id, callback) of `MAX_SAMPLE_MISS_LISTENERS` rows, the id the state's counter, fired by the one miss
+body, removed by its id; `ExtListenerRows` and the engine's table deleted. Estimate twin -1,100 /
+-1,600.
+
+### 8.11 AV3, one admission over the source row
+
+Already in the code: a source's held records are one chain in the ring (`5644c73f5f`), held and
+drained by one body over the order (`Outlet::hold`, `Outlet::drain` over `Order`). Left:
+`State::admit` 2,181 and `Outlet::hold_back` 2,093, `deliver` 776, `pass` 433, `drain_contiguous`
+382: the sequenced and the timestamped arms are still two paths through admit, each with its own
+flush (`flush_sequenced`, `flush_timestamped`).
+
+Stages: (a) red: `two_sources_interleaved_hand_each_in_its_order` and
+`a_timestamped_and_a_sequenced_source_each_hand_by_their_own_order`; (b) one admit over the order
+the source's row names, inserting into the chain or handing on, and one drain; the two flushes
+deleted. Estimate twin -1,280 / -1,660.
+
+### 8.12 SW2, the scout's delivery over the stepped window
+
+After B1b2 the window is one stepped driver. Left for SW2: `z_scout` 2,919 B (1,096 lines of
+`scout.rs`: the config read, the delivery of the table newest first and the lend), the config read
+again by `ScoutConfig::read` 238 and `config_number` 436 beside the open's reader of the same keys.
+
+Stages: (a) red: `a_scout_hands_its_hellos_newest_first` and `the_lookup_and_the_scout_read_one_table`;
+`two_threads_that_scout_at_once_both_complete` unchanged; (b) the keys read by the open's reader, the
+delivery one body `deliver(table, closure)`. Estimate twin -600 / -1,200.
+
+### 8.13 LK1, the open from its plan
+
+Already in the code: a dial is one plan of the endpoint (`dial::LinkPlan`), walked by `dial_step`.
+Left: `IpLinks::begin_initiator_for` 2,102 twin / 2,461 client (lines of `ip_stack` 1,075, of
+`udp_link` 488, of the posix stream 293), `dial::begin` 861, `LinkPlace::stream` 649, `dial_step`
+314: the dial passes through three bodies that each choose by the protocol, where zenoh-pico's
+`_z_open_link` reads the endpoint once and the scheme's `_z_new_link_*` opens it.
+
+Stages: (a) red: `a_plan_of_each_carriage_opens_into_its_row` (red if a datagram plan connects) and
+`a_resolve_that_answers_nothing_refuses_with_no_socket_left`; (b) one body per carriage
+`open_in(row, plan)`, `begin_initiator_for`'s choice and `LinkPlace::stream`'s made one. Estimate
+twin -1,200 / -2,000, client -1,000 / -1,700.
