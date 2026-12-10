@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+# SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# One reading of the red sheriff (docs/design/red-lifecycle.md 5): main's hosted runs read, and the
+# rows of deploy/red-lanes.json they change landed as an item through scripts/land.sh. Host-neutral:
+# the clone, the repository and the PATH holding gh and bx are the environment file's, which
+# deploy/red-sheriff/install.sh writes. Oneshot, so the timer never starts a reading while one runs.
+[Unit]
+Description=watching-zenoh red sheriff: land the rows of main's hosted reds
+
+[Service]
+Type=oneshot
+EnvironmentFile=%E/wz-red-sheriff/env
+ExecStart=/usr/bin/env bash ${WZ_SHERIFF_CLONE}/deploy/red-sheriff/run.sh
+# A reading waits for its item's end in the landing queue.
+TimeoutStartSec=2h
+Nice=10
