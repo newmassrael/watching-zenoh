@@ -444,7 +444,7 @@ ZEXT_API z_result_t ZEXT_CALL zext_open(z_owned_session_t *session,
  * read task asked of the session (zp_start_read_task, zext_session_task_run)
  * is refused ZEXT_ERR_SESSION_NOT_STARTED, an armed task staying armed. Z_OK;
  * ZEXT_ERR_NULL for a NULL session; Z_EINVAL for one not prepared or started
- * already, nothing changed; Z_ERR_SESSION_CLOSED for a closed one; for links
+ * already, nothing changed; ZEXT_ERR_SESSION_CLOSED for a closed one; for links
  * refused, the code z_open answers them with, the session closed; for a read
  * task that did not start, zp_start_read_task's code, the links open.
  * Since revision @abi-revision(open-start-later).
