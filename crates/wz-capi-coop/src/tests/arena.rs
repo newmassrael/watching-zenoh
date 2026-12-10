@@ -3900,35 +3900,37 @@ fn a_session_opens_again_over_the_static_block_its_close_gave_back() {
     use crate::arena::{HeldPlaces, OpenRegions, OpenStorage, PlanFrom, PlanShape, StaticBlocks};
 
     static BLOCKS: StaticBlocks<1, { 1 << 22 }> = StaticBlocks::new();
-    let sim = Sim::new(1);
-    let _router = sim.stand_in(CatchAll::None);
-    let own: &'static OpenRegions = Box::leak(Box::new(SimEngine::open_regions(
-        sim.config().limits,
-        [Ok(PlanShape::of(&sim.config()))],
-        HeldPlaces::NONE,
-    )));
-    let open = || {
-        sim.try_open_made_in(
-            sim.entropy(),
-            || sim.config(),
-            SessionPolicy::defaults(),
-            OpenStorage {
-                memory: &BLOCKS,
-                plan: PlanFrom::Regions(own),
-            },
-        )
-    };
-    let first = open().expect("the session opens over the static block");
-    assert!(
-        matches!(
-            open().err(),
-            Some(OpenError::Arena(ArenaRefused::NoMemory { .. }))
-        ),
-        "the one block is held"
-    );
-    drop(first);
-    let second = open().expect("the session opens again over the block given back");
-    drop(second);
+    // A world of its own for each open, so the second session meets a stand-in that never knew
+    // the first; the block is the one thing the two share.
+    for seed in [1, 2] {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let own: &'static OpenRegions = Box::leak(Box::new(SimEngine::open_regions(
+            sim.config().limits,
+            [Ok(PlanShape::of(&sim.config()))],
+            HeldPlaces::NONE,
+        )));
+        let open = || {
+            sim.try_open_made_in(
+                sim.entropy(),
+                || sim.config(),
+                SessionPolicy::defaults(),
+                OpenStorage {
+                    memory: &BLOCKS,
+                    plan: PlanFrom::Regions(own),
+                },
+            )
+        };
+        let session = open().expect("the session opens over the static block");
+        assert!(
+            matches!(
+                open().err(),
+                Some(OpenError::Arena(ArenaRefused::NoMemory { .. }))
+            ),
+            "the one block is held"
+        );
+        drop(session);
+    }
 }
 
 /// A set of regions admits a config by the first region whose shape admits it, the config's limits
