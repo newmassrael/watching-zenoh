@@ -222,6 +222,10 @@ fn the_encoding_of_an_error_reply_crosses_the_wire_and_null_options_leave_it_abs
         );
 
         let getter = streams.open_dialling(&world, &mut config());
+        // A get from a session with no link up is refused.
+        world.until("the getter's link to come up", || {
+            world.faces_up(&getter) > 0
+        });
 
         let seen: Arc<Mutex<Vec<Seen>>> = Arc::new(Mutex::new(Vec::new()));
 

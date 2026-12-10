@@ -193,6 +193,8 @@ fn a_reply_names_the_session_that_answered_it() {
     unsafe {
         let answering_session = streams.open_listening(&world, &mut config());
         let asker = streams.open_dialling(&world, &mut config());
+        // A get from a session with no link up is refused.
+        world.until("the asker's link to come up", || world.faces_up(&asker) > 0);
         let answering = Arc::new(Answering {
             arm: Mutex::new(Arm::Sample),
             kept: Mutex::new(None),
