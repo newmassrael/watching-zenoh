@@ -179,7 +179,7 @@ What is lost, stated:
   heap form is the one that would be shipped by default and the no-heap one the one that rots.
   The decision is one form. The Rust API preset is not a C ABI and keeps its heap.
 - **A `std` host library.** `std` brings its panic machinery and backtrace symbolizer
-  (estimated 150,000 to 350,000 bytes per case, `docs/host-size-debt.md` on its branch,
+  (estimated 150,000 to 350,000 bytes per case, `docs/size/readings/host-size-debt.md` on its branch,
   decision Q5), unwinding, and a global allocator that every crate reaches; a host library built
   that way is not the MCU build, so the two are measured, tested and certified apart. The OS
   layer the host needs already exists without `std` (`wz-runtime-posix`).
@@ -189,14 +189,14 @@ What is lost, stated:
 The cooperative client's 2.5569 (1,030,646 over 403,086, 627,560 bytes over pico), by what takes it
 away. Measured is a committed reading or a case note of the gate; an estimate is labelled with its
 source and the `footprint_attribution.py` scope that turns it into a measurement
-(`docs/host-size-debt.md`, section 6, on the branch `debt-host-size-1`, read-only here).
+(`docs/size/readings/host-size-debt.md`, section 6, on the branch `debt-host-size-1`, read-only here).
 
 | what | bytes | basis | removed by |
 |------|------:|-------|-----------|
 | unwind tables, landing pads, `catch_unwind` at every door | about 187,000 | estimate: the 18.2 percent the tokio client measured (`pico-client` 1,989,401 to `pico-client-small` 1,627,962, 361,439 bytes) applied to the cooperative client | P4 (a `no_std` library cannot unwind), or earlier by a `panic = "abort"` shipped profile once the no-panic gate holds (decision Q5) |
-| `std`'s panic hook and backtrace symbolizer (`backtrace_rs`, `gimli`, `addr2line`, `miniz_oxide`, `rustc_demangle`) | 150,000 to 350,000 | estimate (`host-size-debt.md` Q5); `panic = "abort"` alone keeps it | P4 |
+| `std`'s panic hook and backtrace symbolizer (`backtrace_rs`, `gimli`, `addr2line`, `miniz_oxide`, `rustc_demangle`) | 150,000 to 350,000 | estimate (`docs/size/readings/host-size-debt.md` Q5); `panic = "abort"` alone keeps it | P4 |
 | the allocator's growth paths and the collections (`RawVec` growth, B-trees, `hashbrown`, deques, the drop glue of boxed trait objects, text built with `format!`) | not estimated | no reading; scope `alloc::\|hashbrown\|btree\|as core::fmt::(Debug\|Display)` before and after | P2 |
-| `log` call sites (21 in `wz-session-core`) | small | estimate (`host-size-debt.md` Q4) | a static level for the C libraries (open question) |
+| `log` call sites (21 in `wz-session-core`) | small | estimate (`docs/size/readings/host-size-debt.md` Q4) | a static level for the C libraries (open question) |
 | the engine, the generated codecs and machines, the ABI layer | the rest | measured only as the remainder | the D9 debt loop, symbol by symbol |
 
 Projection, an estimate and not a reading: after P4 the client is 1,030,646 less 337,000 to
@@ -210,11 +210,11 @@ the logic fits; the remainder is what a library exports and an image drops, and 
 is the first thing P4 measures.
 
 The planes over the base client are outliers of their own, measured from paired cases
-(`host-size-debt.md` section 2), and a case of a plane crosses 1.0 only when the plane does:
+(`docs/size/readings/host-size-debt.md` section 2), and a case of a plane crosses 1.0 only when the plane does:
 
 | plane (cooperative) | wz bytes | pico bytes | wz / pico | what removes it |
 |---------------------|--------:|----------:|----------:|-----------------|
-| unstable API | +111,803 | +1,866 | 59.9 | not a phase: the device-requirements door reads endpoints with every scheme's parser (`host-size-debt.md` Q6, estimate up to 110,000); a reduction of its own, before P1 |
+| unstable API | +111,803 | +1,866 | 59.9 | not a phase: the device-requirements door reads endpoints with every scheme's parser (`docs/size/readings/host-size-debt.md` Q6, estimate up to 110,000); a reduction of its own, before P1 |
 | peer over scout | +63,954 | +5,136 | 12.5 | P2 (the face and admission tables in the arena), then the debt loop |
 | scout | +84,207 | +7,377 | 11.4 | P2 (the Hellos to a borrowed buffer), then the debt loop |
 | query and queryable | +325,190 | +34,610 | 9.4 | P2 in part: the case notes of 2026-11-03 put that growth in `decode_one_record`'s borrowed-to-owned conversions, which the in-place forms of P2 replace (unit U3 of the pool note); the rest by the debt loop (R4) |
@@ -261,7 +261,7 @@ moves toward its target, and a reading under it is committed as the tighter row.
   `serial-drive-own-thread`, `rx-busy-poll`, `transport-link-unixpipe`, `transport-link-quic`,
   `transport-link-tls`, `transport-link-ws`, `transport-link-serial`, `raweth-transport`. What
   each becomes: `default` names `engine-coop` (P1); `gossip` is linked and never started in
-  the pico ABI (`gossip: None` in every build, `host-size-debt.md` Q3), leaves the pico
+  the pico ABI (`gossip: None` in every build, `docs/size/readings/host-size-debt.md` Q3), leaves the pico
   preset's default and becomes an opt-in the cooperative engine starts (decision Q7);
   `serial-drive-own-thread` and `rx-busy-poll` are knobs of the tokio engine and retire with it;
   `transport-link-tls` (rustls on the tokio engine) gives way to `tls-mbedtls`, the cooperative
@@ -368,5 +368,5 @@ The questions this record left open, decided. Each keeps its number, so a refere
   leaves off, not one that leaves wz because upstream lacks it.
 - **Q7. `gossip` is off in the pico preset's default and becomes a working opt-in on the
   cooperative engine.** Reason: in the pico ABI it is linked and never started today
-  (`gossip: None` in every build, `host-size-debt.md` Q3), which is code paid for and not run.
+  (`gossip: None` in every build, `docs/size/readings/host-size-debt.md` Q3), which is code paid for and not run.
   As an opt-in it is started and does what it states; off, it is not linked.

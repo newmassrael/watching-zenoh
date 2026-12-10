@@ -10,7 +10,7 @@
 # rustls is driven through its unbuffered API, which reads and writes byte slices the caller
 # holds and never a socket, so the channel is a computation over memory as the stream asks, and
 # links no `std`: the pico C library's cooperative engine links none
-# (`docs/win-budget/std-heap.md`, S1). The crypto provider is upstream zenoh's at the pinned
+# (`docs/size/win-budget/std-heap.md`, S1). The crypto provider is upstream zenoh's at the pinned
 # version, 1.10.2: `ring`, with TLS 1.2 beside TLS 1.3, as its workspace manifest names `rustls`
 # (features `logging`, `ring`, `tls12`; `logging` is left out, as nothing here logs).
 

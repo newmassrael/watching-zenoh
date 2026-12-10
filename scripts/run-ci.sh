@@ -3108,6 +3108,11 @@ layer_c0_test_discipline() {
     # a module that leaned on it ran when called one way and failed the other. An ast read.
     _runci_leg sibling_import_path_gate.selftest -- python3 scripts/lib/sibling_import_path_gate.py --selftest
     _runci_leg sibling_import_path_gate --after sibling_import_path_gate.selftest -- python3 scripts/lib/sibling_import_path_gate.py --check
+    # A generated file under out/** still states the digest of the documents it is generated
+    # from, recomputed by the pinned SCE's rule without SCE: the commit hook asks it of the
+    # index, this of the tree, so a commit that never ran the hook is judged too.
+    _runci_leg out_source_hash_gate.selftest -- python3 scripts/lib/out_source_hash_gate.py --selftest
+    _runci_leg out_source_hash_gate --after out_source_hash_gate.selftest -- python3 scripts/lib/out_source_hash_gate.py --check
     # R311y606 — the DISCARDED-EVIDENCE lint. Layer E failed twice in six
     # sweeps with nothing to read but `exited ExitStatus(65280)`: the harness
     # captured each foreign child's stdout, printed it in the panic, and sent
@@ -3658,6 +3663,10 @@ layer_c0_test_discipline() {
     # history's lock merges, then .gitattributes and [land.merge.derived] held to the derived files.
     _runci_leg derived_merge.selftest -- python3 scripts/lib/derived_merge.py --selftest
     _runci_leg derived_merge --after derived_merge.selftest -- python3 scripts/lib/derived_merge.py --check
+    # The derive actions' outputs (scripts/lib/derive_outputs_gate.py): its fixtures, then each action
+    # of bx.toml's [land] derive held to what its code writes, no wider.
+    _runci_leg derive_outputs_gate.selftest -- python3 scripts/lib/derive_outputs_gate.py --selftest
+    _runci_leg derive_outputs_gate --after derive_outputs_gate.selftest -- python3 scripts/lib/derive_outputs_gate.py --check
     # Its performance rule (A5): a build's default moves to the cooperative engine only with every
     # cell of its swap measured on both engines and held.
     _runci_leg engine_swap_perf_gate.selftest --after tokio_exit_ratchet.selftest -- python3 scripts/lib/engine_swap_perf_gate.py --selftest
@@ -4481,9 +4490,17 @@ layer_c0_test_discipline() {
     _runci_leg capi_abi_baseline_gate --after capi_abi_baseline_gate.selftest -- python3 scripts/lib/capi_abi_baseline_gate.py --check
     # The numbers those baselines record come from one register (docs/abi/capi-pico/register.toml,
     # docs/design/abi-revision-at-landing.md): the register, the pending records, the generated
-    # files, the catalog and the token @abi-revision agree. No compiler.
+    # files, the catalog and each @abi-revision(<record>) token agree. No compiler.
     _runci_leg abi_register.selftest -- python3 scripts/lib/abi_register.py --selftest >/dev/null
     _runci_leg abi_register --after abi_register.selftest -- python3 scripts/lib/abi_register.py --check
+    # A header as a package ships it (scripts/lib/capi_headers.py): each note's token the revision
+    # of the record it names, written into the shipped copy alone. Its fixtures; no compiler.
+    _runci_leg capi_headers.selftest -- python3 scripts/lib/capi_headers.py --selftest >/dev/null
+    # The size register (deploy/size_register.toml, docs/size/README.md): every losing cell of the
+    # size ledger's cases with the steps that take it back, the designs, commits and branches they
+    # name, and the view it renders. Reads the explain reports only when a lane hands them over.
+    _runci_leg size_register_gate.selftest -- python3 scripts/lib/size_register_gate.py --selftest >/dev/null
+    _runci_leg size_register_gate --after size_register_gate.selftest -- python3 scripts/lib/size_register_gate.py --check
     # The reference facts a manual of the pico library is made from (capi_manual.py --export): every
     # public declaration of the shipped headers commented, the register read, the export held to its
     # committed schema and that schema to its version. The manual is its package maker's. No compiler.
@@ -10949,7 +10966,7 @@ pico_lib_args() {
 }
 
 # The cargo words that build the cooperative engine's pico C library, which has no `std` form
-# (docs/win-budget/std-heap.md, S1): the `capi-nostd` profile and its configuration, for the
+# (docs/size/win-budget/std-heap.md, S1): the `capi-nostd` profile and its configuration, for the
 # host's own target, so it lands in `<target dir>/<host>/capi-nostd/`, where
 # wz-integration-tests looks for it (`pico_cdylib_candidates`).
 # A profile that unwinds cannot build it. Run from `crates/`.
@@ -18283,10 +18300,40 @@ layer_c2_cargo_clippy() {
         nostd="$(bash scripts/wz-verify.sh nostd_workspace_members)" || return 1
         for member in $nostd; do excludes+=(--exclude "$member"); done
     }
+    # The packages outside crates/ that build on its crates, each a workspace of its own, were
+    # compiled by no lane of a push: Layer Qz builds the Rust halves of its Zephyr images with the
+    # Zephyr SDK and Layer Fzl the pico C ABI's fuzz targets with the release profile's features,
+    # both at night, so a public type that moved under them was found a night late. They are
+    # compiled here, not linted. An image takes the stand-ins the no-allocator census builds a
+    # Zephyr staticlib with, constants no item depends on, as Layer C1bf's Zephyr set does; the
+    # fuzz package takes every door it forwards, the largest host form of the library, of which the
+    # release profile is a subset.
+    _c2_zephyr_images() {
+        local standins image
+        local -a zephyr_values uncompiled=()
+        standins="$(python3 scripts/lib/no_allocator_link_gate.py --zephyr-build-values)" || {
+            echo "  C2 FAIL: no Zephyr build values for the images (the line above says why)"
+            return 1
+        }
+        mapfile -t zephyr_values <<<"$standins"
+        for image in zephyr-app zephyr-admin-loopback zephyr-tls-loopback; do
+            if ! env "${zephyr_values[@]}" cargo check --locked --quiet \
+                --manifest-path "deploy/$image/rust/Cargo.toml" --target thumbv7m-none-eabi; then
+                uncompiled+=("$image")
+            fi
+        done
+        if [[ ${#uncompiled[@]} -gt 0 ]]; then
+            echo "  C2 FAIL: the Rust half of ${uncompiled[*]} does not compile on the crates it builds on"
+            return 1
+        fi
+    }
     _runci_legs_open C2 || return 1
     _runci_leg nostd-members -- _c2_excludes
     _runci_leg clippy-workspace --after nostd-members -- \
         _c2_cargo clippy --workspace --all-targets "${excludes[@]}" --exclude wz-runtime-tokio-multicast-tests --quiet -- -D warnings
+    _runci_leg zephyr-images-check -- _c2_zephyr_images
+    _runci_leg fuzz-pico-ext-check -- cargo check --locked --quiet \
+        --manifest-path crates/wz-fuzz/Cargo.toml -p wz-fuzz-pico-ext --all-targets --all-features
     # The mcu-qemu deploy arm that sat here is Layer C2m (R3416): it SKIPped
     # wherever C2 ran, since no job running C2 installs `arm-none-eabi-gcc`, so
     # the deploy crate was linted by nothing while this lane passed.

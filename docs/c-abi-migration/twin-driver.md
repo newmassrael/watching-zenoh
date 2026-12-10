@@ -6,8 +6,8 @@ by S1r after main's measure (section 6), W4's count priced and not written (sect
 structure's steps read by line and designed (section 8).
 Nothing here was built, run or measured by this lane: every current
 figure is a reading named in section 1 or 8, every expected figure an estimate that says its basis. It
-extends `twin-areas.md` (which read the twin's driver area by job on an older tree),
-`peer-proportion.md`, `peer-rows.md` and `arch-l0-driver.md`, and changes none of them. The
+extends `docs/size/readings/twin-areas.md` (which read the twin's driver area by job on an older tree),
+`docs/size/steps/peer-proportion.md`, `docs/size/steps/peer-rows.md` and `arch-l0-driver.md`, and changes none of them. The
 lane's subject, as the main session scoped it: what `peer` and `multi-thread` add to the API twin
 (`pico-api-coop-nostd`), every area of both; `multicast-transport` and `advanced` are other
 lanes' (the group as a face of the one session, and the advanced plane).
@@ -48,8 +48,8 @@ says more (se sessions, dr driver):
 |---|---|---|---|
 | P1 the read over the faces a listener accepts | `read_direct` +3,707 (in the twin it lies in the read task's body and in `zext_session_step`, section 4), `face_turn` +2,321 (twin se 3,276, dr 884), `drive_link` +1,903 (se 5,054, dr 2,104), `wait_for_slots` 1,682 (se 1,461, dr 324), `wait_on_faces` +1,003 | **work**: a listener's read tries every row around its wait where the dial role keeps one slot (`read_faces`' two arms), and a put waits for a link's outbound slot (`tx-probe`, C1); **shape** in part: the wait for a slot is written twice (W3) | this lane: W3 |
 | P2 the listener and the accept | `accept_links` (twin se 1,614, dr 1,596), `IpListener::accept` 668, `PosixTcpListener::accept` 400, `net::poll_on` 350, `LendInto::on` 654, `IpLink::waits_for_buffer` 392, `tx_slot_spare` 302, `TxLender::acquire` 336, `place_link_session` +429 | **work** of the accepting end; zenoh-pico's peer adds 507 B to its driver area in all; the line reading of `accept_links` is the next reading this lane asks for before a step is priced | this lane: W4, read first |
-| P3 each face's session and tables, lent from the peer pools | `lend_session` +2,106, `PeerPools::lent` 1,427, `assemble` +1,149, `lend_set` 1,082, `DirectFaces::lent_in` 847, `FaceTables::give_back` 547, `push_unpeered` 488, `PeerTables::init_in` 451, `Core::remove_face` 429, `Registry::add_face` 338, `row_pool`'s `detach`, `reserve`, `retain`, `find_id`, `take`, `next_raw`, `find` 1,617 | **contract** (each face a session of its own, `peer-proportion.md` section 6) in a **form** the face rows replace | `peer-rows.md` (its R steps) |
-| P4 the remote tables lent, not laid in the region | `dispatch_iteration_event_with_local` +1,990 against -1,182, `undeclare_entity` +1,907 against -1,907, `apply_undeclared` +857 against -529, `resolve_parts` and `own_append` +862 against -726 | **moved**: the same walks over the peer pools' `Lent` storage in place of the region's; net +1,272, the lent form's walk the larger | `peer-rows.md` |
+| P3 each face's session and tables, lent from the peer pools | `lend_session` +2,106, `PeerPools::lent` 1,427, `assemble` +1,149, `lend_set` 1,082, `DirectFaces::lent_in` 847, `FaceTables::give_back` 547, `push_unpeered` 488, `PeerTables::init_in` 451, `Core::remove_face` 429, `Registry::add_face` 338, `row_pool`'s `detach`, `reserve`, `retain`, `find_id`, `take`, `next_raw`, `find` 1,617 | **contract** (each face a session of its own, `docs/size/steps/peer-proportion.md` section 6) in a **form** the face rows replace | `docs/size/steps/peer-rows.md` (its R steps) |
+| P4 the remote tables lent, not laid in the region | `dispatch_iteration_event_with_local` +1,990 against -1,182, `undeclare_entity` +1,907 against -1,907, `apply_undeclared` +857 against -529, `resolve_parts` and `own_append` +862 against -726 | **moved**: the same walks over the peer pools' `Lent` storage in place of the region's; net +1,272, the lent form's walk the larger | `docs/size/steps/peer-rows.md` |
 | P5 link admission and the dial role standing by | `LinkSupervisor::node_is_held` 1,004 (dr 481), `read_node` 611 (dr 440), `owing_waits` 227 | **work** of `link-admission` (C23, C24): a switch's | `contract-switches.md` |
 | P6 the accepting handshake | `encode_init_into` 774 against `write_init` -536, `send_open_lent` 488 | **work**: the InitAck and the acceptor's Open | none |
 
@@ -62,14 +62,14 @@ Whole-body growth from `+11` to `+12`:
 | M1 the read task | `run_body` of the read task +6,405 against `read_direct` -6,646 | **moved**: the read's body is the task's | none |
 | M2 the faces' walk twice | `read_faces::<TASK>` made for each reader: the read task's (`true`, in its body) and a program's step (`false`): `zext_session_step` 2,288, of which about 1,750 the walk (`read_faces` 412, `faces_due_us` 366, `read_ends` 247, `wait_or_await_group` 117, the walk's closures and the slots' takes); the task's copy holds the same lines (`read_faces` 555, `faces_due_us` 422, `read_ends` 247, `wait_or_await_group` 144) | **shape**: one walk, two copies, which differ in two branches (a held slot waited behind, the quiet read after a turn) | this lane: **W1** |
 | M3 bodies out of line because their caller is made twice | `accept_links` 3,349, `step_pump` 1,300, `run_due_tickers` 1,265, `DirectSlot::tell_facts` 942 | **moved**: inlined into the one walk without `threads`, called from both walks with it | falls with W1 or stays a call |
-| M4 a publish's legs, one send place a face | `put_on_links::{closure#1}` 4,142 (a face's leg, `put_leg` with `decide_put` inlined), `publish_alone` 1,369, `send_leg_alone` 1,001, `LinkLeg::send_to` 602, `DirectSlot::pay_site` 470, `try_leg` 466, `tx_slot_claimable` 415, `empty_site` 385, `send_through` 379, `hold_faces` 337, `DirectSlot::let_go` 223, against `put_on_links` -2,285 | **contract** of the threaded form (`face-send-places`: a put holds one face's send place at a time, a blocking put waits with that place alone held, `peer-rows.md` section 8.3); **shape** in part: `decide_put` is inlined whole into each leg (`#[inline(always)]`, the put path's instructions), four legs in the twin | the groups' legs (`put_plain_groups_leg` 1,446, `publish_to_groups_on` 1,400, `publish_to_groups` 234) go with the group made a face of the session (the twin-sessions lane); the faces' legs' wait is W3 |
+| M4 a publish's legs, one send place a face | `put_on_links::{closure#1}` 4,142 (a face's leg, `put_leg` with `decide_put` inlined), `publish_alone` 1,369, `send_leg_alone` 1,001, `LinkLeg::send_to` 602, `DirectSlot::pay_site` 470, `try_leg` 466, `tx_slot_claimable` 415, `empty_site` 385, `send_through` 379, `hold_faces` 337, `DirectSlot::let_go` 223, against `put_on_links` -2,285 | **contract** of the threaded form (`face-send-places`: a put holds one face's send place at a time, a blocking put waits with that place alone held, `docs/size/steps/peer-rows.md` section 8.3); **shape** in part: `decide_put` is inlined whole into each leg (`#[inline(always)]`, the put path's instructions), four legs in the twin | the groups' legs (`put_plain_groups_leg` 1,446, `publish_to_groups_on` 1,400, `publish_to_groups` 234) go with the group made a face of the session (the twin-sessions lane); the faces' legs' wait is W3 |
 | M5 a release waited for, a body a kind | `wait_until_let_go` 326 three times (a subscriber's, a liveliness subscriber's, a queryable's; a get's is inlined into its caller) | **shape**: one wait over a generic table probe and a generic `settled` that is always the same call | this lane: **W2** |
 | M6 the threaded form's own work | `PosixWaits::wait_ready` 265 and `wake` 131, `lent_head::<Atomic>` 132, `SiteSend::drop` 178, `FacesMark`'s drop 145, `z_condvar_init` 116, `zp_read_task_is_running` and `zp_lease_task_is_running` 145 each | **work**: zenoh-pico's `multi-thread` adds 4,404 to its driver area (its tasks, mutexes and condition variables) | none |
 
 ## 5. Steps
 
 Estimates are the twin's bytes; "receive" is the instruction count a delivered message costs on
-`pico-client-coop-nostd` (`docs/win-budget/ir-receive.md`), which builds neither `threads` nor
+`pico-client-coop-nostd` (`docs/size/win-budget/ir-receive.md`), which builds neither `threads` nor
 `listen`.
 
 | step | job | change | estimate, B | receive | state |
@@ -87,7 +87,7 @@ Estimates are the twin's bytes; "receive" is the instruction count a delivered m
 | R3b-2 | P3 | the sets let go of by `FaceTables::give_back` over each where faces beside the dial role's come and go and the arena holds their rows (the lent form, R3b-2n), their drop glue gone; dropped, as before, on use and in a build of the dial role's face alone | -400 to -700 in the twin (section 8.2) | none | **landed** (section 6) |
 
 What is left, and why: P3 is read by line in section 8.2 (a set's life, R3b-1 and R3b-2; the
-relations' operations, the work of shared rows without a heap) and P4 stays `peer-rows.md`'s
+relations' operations, the work of shared rows without a heap) and P4 stays `docs/size/steps/peer-rows.md`'s
 R3b; P5 is a switch's (`link-admission`); M4's contract part is the threaded form's, its shape
 W5 and S1 (section 8.1), and its groups' legs the group's; M6 is the work zenoh-pico's
 `multi-thread` does too.
@@ -291,7 +291,7 @@ for a put no leg answered, and the groups' two legs), the send three ways (under
 `send_on_links`, with the session let go of through `publish_alone` and `send_leg_alone`, and the
 groups'), and the wait for an outbound slot twice. None of this is the contract of
 `face-send-places`, which asks only that a put hold one face's send place at a time and wait for a
-face's room with that place alone held (`peer-rows.md` section 8.3).
+face's room with that place alone held (`docs/size/steps/peer-rows.md` section 8.3).
 
 - **W5, one decision body.** `decide_put` is `#[inline(always)]` because the put's path is the
   one a message takes each time. Where the legs are sent apart (`wz_face_places`), every leg takes
@@ -389,7 +389,7 @@ lists, which no wz case may compile (no heap): **contract** of the no-heap build
   forgotten, where the arena holds their rows; dropped, as now, on use. Held, when it lands, by
   `registry::tests`' `a_dropped_registry_gives_back_the_keys_of_its_faces` and a test that the
   pools are as full after a registry with faces is dropped as before it was made.
-- **R3b-3**: `peer-rows.md` section 7.6's R3b. Its first premise now holds on this tree
+- **R3b-3**: `docs/size/steps/peer-rows.md` section 7.6's R3b. Its first premise now holds on this tree
   (`FaceToken` lies in `crates/wz-session-core/src/declare/liveliness_subscriber.rs`); it is read
   again after R3b-1 and R3b-2, which leave a set as its rows' heads and its own stages.
 

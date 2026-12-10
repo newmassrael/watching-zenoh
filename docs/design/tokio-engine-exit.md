@@ -1543,7 +1543,7 @@ The steps the exit waits on:
 ### 5.2 Windows
 
 - **The host layer waits on a session's I/O completion port** (`crates/wz-runtime-posix/src/windows/posted.rs`,
-  `docs/win-budget/win-io-structure.md` step W5). Each socket a session's waits hold is associated
+  `docs/size/win-budget/win-io-structure.md` step W5). Each socket a session's waits hold is associated
   with the port once and keeps one overlapped operation standing: a receive into its link's buffer,
   a listener's `AcceptEx`, or a receive of no bytes behind a read made in the call. The wait is one
   dequeue whatever the count of faces, with no 64-socket set, and the wake is a posted packet, as the

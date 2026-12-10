@@ -3,9 +3,9 @@
 Status: a reading, a design and the steps of section 6, 2026-11-28, lane api-size-1128 (from
 `origin/main` with `int-1128m` merged). Nothing here was built, run or measured by this lane:
 every current figure is read from a report named in section 1, every expected figure is an
-estimate that says its basis. It extends `size-steps.md` section 7.1 (the row of
+estimate that says its basis. It extends `docs/size/steps/size-steps.md` section 7.1 (the row of
 `pico-api-coop-nostd`) and the feature notes (`feat-mcast.md`, `feat-peer.md`,
-`feat-query.md`, `feat-adv.md`, `feat-conn-scout.md`, `twin-areas.md`) and changes none of them.
+`feat-query.md`, `feat-adv.md`, `feat-conn-scout.md`, `docs/size/readings/twin-areas.md`) and changes none of them.
 
 ## 1. Readings
 
@@ -29,7 +29,7 @@ estimate that says its basis. It extends `size-steps.md` section 7.1 (the row of
 ### 1.1 The run plan (main's)
 
 The per-feature report is older than the steps of 2026-11-28 (`feat-mcast.md` F3 to F9,
-`twin-areas.md` TD1 to TD5, the D9 ledger rules, `ext-body-rules` and `multicast-send-hold`,
+`docs/size/readings/twin-areas.md` TD1 to TD5, the D9 ledger rules, `ext-body-rules` and `multicast-send-hold`,
 which its chain does not step yet). Main reads it again on the integration that carries this lane:
 
 ```
@@ -45,7 +45,7 @@ owners' bodies, by which section 4's steps are read.
 ## 2. The excess by feature (per-feature report, 2026-11-27)
 
 The client base already exceeds zenoh-pico by +32,923 in sessions, +20,287 in doors, +11,151 in
-transport and +6,761 in driver (`size-steps.md` sections 3 to 6 are that case's). Each step below
+transport and +6,761 in driver (`docs/size/steps/size-steps.md` sections 3 to 6 are that case's). Each step below
 is what the feature adds to wz less what its switch adds to zenoh-pico, by area:
 
 | feature | sessions | doors | transport | driver | keyexpr | codec | language | sum |
@@ -97,8 +97,8 @@ transport grew by more than 200 bytes: the area took code from sessions by the l
 | change | transport | sessions | source |
 |---|---:|---:|---|
 | `transport_tx` and its seven sub-owners named transport (10:17 to 13:23) | +2,512 | -2,512 | the ledger rule placing `wz_session_core::transport_tx` |
-| D9 (owner-delegated, 2026-11-28): `link_life` and its sub-owners, `chain_staging`, `unicast_transport`, `datagram_peer`, `session_init_params`, `peer_init_caps`, `session_timeouts` named transport (13:23 to 16:52) | about +4,440 | about -4,440 | `size-steps.md` section 8, item 6 |
-| SS-0: `unicast_link` and `session_fsm_unicast` by the module that includes them, out of `sce_rust_runtime::engine` | +546, -546 | 0 | `size-steps.md` section 8, item 1 |
+| D9 (owner-delegated, 2026-11-28): `link_life` and its sub-owners, `chain_staging`, `unicast_transport`, `datagram_peer`, `session_init_params`, `peer_init_caps`, `session_timeouts` named transport (13:23 to 16:52) | about +4,440 | about -4,440 | `docs/size/steps/size-steps.md` section 8, item 6 |
+| SS-0: `unicast_link` and `session_fsm_unicast` by the module that includes them, out of `sce_rust_runtime::engine` | +546, -546 | 0 | `docs/size/steps/size-steps.md` section 8, item 1 |
 | code that changed | about +100 | | `session_actions` +193, `drive` +70, `transport_tx` -135, `tx_lease::acquire` -59, `emit_on_link` -50 |
 
 The whole library fell from 192,093 to 187,762 bytes in the same readings. The transport row's
@@ -111,7 +111,7 @@ ratchet moves with the ruling that moved the rules (D9), not with a change of co
 `pico-api-coop-nostd` reads its features from `configs/profiles/host-peer.conf`
 (`pico_windows_package.LIKE_PROFILE`). Until this ruling that profile turned on every behaviour of
 the second group of section 2, which `configs/zenoh-pico_defconfig` turns off, because the release
-library ships them; the ruling of 2026-11-28 (`size-steps.md`, head) makes the twin a win target on
+library ships them; the ruling of 2026-11-28 (`docs/size/steps/size-steps.md`, head) makes the twin a win target on
 zenoh-pico's preset bundle. The two did not agree: built from `host-peer` the twin carried +48,884
 (2026-11-27, two behaviours more since) that no zenoh-pico build has.
 
@@ -159,7 +159,7 @@ reading fills them: the job prints each row to paste. The `pico-api-coop-nostd` 
 
 | body or family | bytes (2026-11-28) | step | whose |
 |---|---:|---|---|
-| `Core::join_group` | 18,996 (driver 9,628, sessions 8,523): `runtime_posix::multicast` 5,527, `group_locator` 2,355, `host_group` 1,721, `engine::group` 1,697, `engine` 1,592, `group_drive::stage` 1,245, `transport::state` 1,149, `locator_grammar` 920 | `feat-mcast.md` F5's rest (the join built in its place) and `peer-rows.md` R5 (the group a row of the face table) | feat-mcast; see 5.1 |
+| `Core::join_group` | 18,996 (driver 9,628, sessions 8,523): `runtime_posix::multicast` 5,527, `group_locator` 2,355, `host_group` 1,721, `engine::group` 1,697, `engine` 1,592, `group_drive::stage` 1,245, `transport::state` 1,149, `locator_grammar` 920 | `feat-mcast.md` F5's rest (the join built in its place) and `docs/size/steps/peer-rows.md` R5 (the group a row of the face table) | feat-mcast; see 5.1 |
 | `GroupRun::step` closure 2 (the group's walk) | 12,255 (transport 5,215, sessions 4,895: `multicast_dispatch` 3,656) | the receive of a group: F3's hand landed; what is left is the walk's own form, which a group's row (R5) reads as a link's | R5 |
 | `TxRoute::write_n_msg`, `emit_fragment_chain`, `flush_conduit` | two copies each, 4,683 (one over the link's runtime, one over the group's `dyn BoxedLinkDriver`), excess 2,227 | one transmit pipeline for a link and a group: `feat-mcast.md` F7 | group-link-writer |
 | `MemberRecords::record` | 4,987 | D3 keeps the member scope; the heapless vector inlined into it (1,738) is `lang-rt.md`'s | lang-rt |
@@ -205,9 +205,9 @@ each declaration, `feat-adv.md`'s steps, and its locks (AS-7).
 
 ### 4.5 `peer` (+48,057), `scout` (+41,125), `connectivity` (+40,938)
 
-`feat-peer.md` S1 and S2, `twin-areas.md` TD1 to TD5 and TL1 to TL4, and `feat-conn-scout.md`
+`feat-peer.md` S1 and S2, `docs/size/readings/twin-areas.md` TD1 to TD5 and TL1 to TL4, and `feat-conn-scout.md`
 SC1 to SC5, CN1 to CN4 and K1, K2 landed or are designed there. Left large: `drive_link` 8,902,
-`open_links` 6,709, `accept_links` 3,355, `link_wait` 4,388 (`size-steps.md` SS-11 and
+`open_links` 6,709, `accept_links` 3,355, `link_wait` 4,388 (`docs/size/steps/size-steps.md` SS-11 and
 `arch-l0-driver.md` 6b), `FaceLinkRow`'s clone 3,701 and `link_of_row` 3,581 (CN1's), `z_scout`
 3,276 and `window_hellos` 2,845.
 
@@ -229,7 +229,7 @@ composite's ring and subscriber state (`lock_or_panic`, `lock_past_poison`: take
 12 sites, releases 641 at 17) and the connectivity hub's (`connectivity::lock`: 382 at 7, 401 at
 8). **AS-7** gives them a guard whose take and release are calls of the host lock's one body
 (section 6). The cancellation token's lock and the miss listeners' rooms keep the inline guard:
-their guards are waited on with a condition variable, which takes the typed guard. `size-steps.md`
+their guards are waited on with a condition variable, which takes the typed guard. `docs/size/steps/size-steps.md`
 AD-4 (one lock a session at the facade) is the larger form after it.
 
 ### 4.7 `liveliness` (+12,341) and `liveliness-get` (+8,531)

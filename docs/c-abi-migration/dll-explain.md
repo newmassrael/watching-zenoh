@@ -12,7 +12,7 @@ DLL by crate, read from `llvm-pdbutil` text) with the reading that section could
 
 ## 1. What is missing
 
-The closure table (`closure.md`, branch `closure-table-1128`) holds four Windows size rows above
+The closure table (`docs/size/readings/closure.md`, branch `closure-table-1128`) holds four Windows size rows above
 1 whose residue no design owns: `pico-api-windows-x64` and `-x86` ("the Windows-only excess over
 the Linux twin (no area reading of the DLL)") and `pico-release-windows-x64` and `-x86` ("the
 DLL's excess over its Linux twin beyond loop and function padding (unwind data the x64 dispatch

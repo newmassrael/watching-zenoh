@@ -3775,7 +3775,7 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
 
     /// Have every port the session listens on, and each it listens on from now on, wake `waker`
     /// when work of its own moves where no wait on the port finds it
-    /// ([`LinkListener::wake_on_progress`]), and so each link the stack dials from now on
+    /// (`LinkListener::wake_on_progress`), and so each link the stack dials from now on
     /// (`SessionLinks::wake_on_progress`). The session's wake is what its owner gives, before
     /// it dials: a wait that finds it gathers the session's wait anew, which asks each port how
     /// it stands and reads each link's stack.

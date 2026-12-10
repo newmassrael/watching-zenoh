@@ -129,8 +129,8 @@ pub type RowSessionOf<T> = RowSession<LinkRuntime<T>, LinkTime<T>>;
 /// (`TransportState::place_actions`). Dropped whole, the two go in the order they are declared,
 /// the cell first, whose actions' drop reaches no kernel. The kernel of a face a second link
 /// joins is held by both links' actions and may outlive the cell of the link the face came up on,
-/// so with `transport-multilink` the two are dropped apart as well ([`RowSession::drop_cell`],
-/// [`RowSession::drop_kernel`]).
+/// so with `transport-multilink` the two are dropped apart as well (`RowSession::drop_cell`,
+/// `RowSession::drop_kernel`).
 pub struct RowSession<R: SessionRuntime, T: TimeSource> {
     cell: ActionsCell<R, T>,
     kernel: SessionCore<R, T>,

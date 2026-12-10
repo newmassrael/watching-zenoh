@@ -46,7 +46,7 @@ committed rows.
         the code of LIBRARY (the run's lib-W or lib-P copy) each role of arm ARM (W by default) held
         resident in the run whose perf.json is RESULT, made with PERF_SMAPS=1: the present pages of its
         executable mapping, named by the crate of each text symbol on them and by the planes a perf run
-        never calls (docs/win-budget/rss.md, R3); for a library a run-text list laid out (its .text.run), the
+        never calls (docs/size/win-budget/rss.md, R3); for a library a run-text list laid out (its .text.run), the
         pages each role held outside the fault-around windows of that code, named by crate (section 5.4); exit 1
         when a role held any (a function the list does not place ran: the list is stale), 3 when the run printed
         no page map of it
@@ -56,7 +56,7 @@ committed rows.
         out together, and for SCRIPT (crates/wz-capi-pico/link/run-text.ld; `-` writes nothing) the linker
         script's statement that lays them out together ahead of the rest of the text, what every transport and
         role ran first and then each transport and role's own code, the fewest bytes first, its head kept
-        (docs/win-budget/rss.md, section 5.4); exit 2 when an input was refused, 3 when no profile names a
+        (docs/size/win-budget/rss.md, section 5.4); exit 2 when an input was refused, 3 when no profile names a
         text symbol of LIBRARY. `scripts/pico-compare.sh run-text` runs the traced run and this for both arms
     perf_matrix.py run-text-check LIBRARY [SCRIPT]
         whether the run-text list SCRIPT (by default crates/wz-capi-pico/link/run-text.ld) still lays out the
@@ -67,7 +67,7 @@ committed rows.
         lld-link's order file (`/ORDER:@OUT`) of the functions the run-text list SCRIPT places, made of the
         names a listing of a Windows link holds (LISTING: the last word of each line, as a list of names, `nm`
         and lld-link's `/lldmap` with `/demangle:no` write one), a name placed when its patterns are a line of
-        the list whatever its hash (docs/win-budget/rss.md, section 5.4); exit 2 when an input was refused, 3
+        the list whatever its hash (docs/size/win-budget/rss.md, section 5.4); exit 2 when an input was refused, 3
         when no name of LISTING is one the list places
     perf_matrix.py external-record OUT [WHY]
         the record of arm X written to OUT: with WHY, not measured for that reason; without, built from
@@ -130,7 +130,7 @@ committed rows.
         `perf_matrix.ps1 -Mode count` writes: one cell an arm traced with the kernel's system-call events and
         the Winsock AFD provider): each process's system calls, its services and its AFD operations divided by
         the messages of its own side (COUNT_DIVISORS), printed a process a line
-        (docs/win-budget/win-io-structure.md, W0a); exit 2 when a line is refused
+        (docs/size/win-budget/win-io-structure.md, W0a); exit 2 when a line is refused
     perf_matrix.py phases RESULT
         where the wall-clock time of the run RESULT (a perf.json) went: each cell's seconds by phase (PHASE_COLUMNS:
         the server side's start, the client side's open and close, the warm-up, the measured part, a publisher's
@@ -342,7 +342,7 @@ METRICS = {
 }
 
 #: What a mapping of a probe's resident set is counted as (`smaps_class`), when the run asks with PERF_SMAPS=1
-#: (perf_probe.c; docs/win-budget/rss.md, cell R0): the library of the arm, the C library, the loader, the
+#: (perf_probe.c; docs/size/win-budget/rss.md, cell R0): the library of the arm, the C library, the loader, the
 #: compiler's runtime, any other library, the program itself, the brk heap, the main thread's stack, every
 #: anonymous mapping (the session's arena, the pools' pages, the other threads' stacks, a malloc arena), the
 #: kernel's pages and the rest.
@@ -568,7 +568,7 @@ def smaps_figures(client: dict | None, server: dict | None) -> dict:
     return figures
 
 
-# -- which code of a library a run holds resident (docs/win-budget/rss.md, R3) ------------------------------
+# -- which code of a library a run holds resident (docs/size/win-budget/rss.md, R3) ------------------------------
 
 #: A demangled name with no path is one of the pico ABI's C doors when it carries a door's prefix.
 C_DOOR_PREFIXES = ("z_", "ze_", "zp_", "wz_", "_z_")
@@ -782,7 +782,7 @@ def cmd_resident_text(result: pathlib.Path, library: pathlib.Path, arm: str) -> 
     return 0
 
 
-# -- the code a run executes, laid out in one place (docs/win-budget/rss.md, section 5.4) ----------------------
+# -- the code a run executes, laid out in one place (docs/size/win-budget/rss.md, section 5.4) ----------------------
 
 #: What a run with --trace-text starts each probe under: callgrind counts every function a process executes, a
 #: path run once (the open, the handshake) as surely as the loop, where a sampling profile misses what runs
@@ -3018,7 +3018,7 @@ def resolution_said(record: object, cells: object, platform: str, what: str) -> 
     (`timer_resolution_us`, `power_plan`, read by the runner as the run starts), or in which the cells of one row
     read more than one resolution (each cell's `timer_resolution_us`, read while its two programs ran): a wait a
     timeout ends lasts to a tick of the host's timer, so a row whose arms ran at two resolutions compares two
-    hosts (docs/win-budget/win-io-structure.md section 6.1). A run on Linux states neither."""
+    hosts (docs/size/win-budget/win-io-structure.md section 6.1). A run on Linux states neither."""
     if platform == DEFAULT_PLATFORM:
         return
     said = record.get("timer_resolution_us") if isinstance(record, dict) else None
@@ -3178,7 +3178,7 @@ def base_report(cells: list[dict], record: object) -> list[str]:
     have, read by the rule a judged pair is read by (`readings`: W's cost over B's, its bootstrap interval, and
     WIN, TIE or LOSS), a line a row under a line that counts them. It is a report: no table holds a row of it and
     the gate's outcome is the judged pairs' alone, since what a step may cost is the step's to say
-    (docs/win-budget/win-io-structure.md section 6.3). A run without arm B says nothing."""
+    (docs/size/win-budget/win-io-structure.md section 6.3). A run without arm B says nothing."""
     if not any(cell.get("arm") == BASE_ARM for cell in cells):
         return []
     found = readings(cells, BASE_ARM, "the package before")
@@ -3638,7 +3638,7 @@ def count_number(line: dict, key: str, what: str) -> int:
 
 
 def count_rows(lines: list) -> list[dict]:
-    """Each process of a counted run (`perf_matrix.ps1 -Mode count`, docs/win-budget/win-io-structure.md W0a): its
+    """Each process of a counted run (`perf_matrix.ps1 -Mode count`, docs/size/win-budget/win-io-structure.md W0a): its
     kernel entries (the trace's system calls), its AFD operations and each service it entered, divided by the
     messages of its own side (COUNT_DIVISORS); a cell the runner lost is kept with why. A line of another schema, a
     role no divisor names, a figure that is no count, and a side that handled no message are refused."""

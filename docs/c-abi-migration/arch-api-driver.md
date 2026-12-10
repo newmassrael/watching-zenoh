@@ -4,8 +4,8 @@ Status: a reading and a design, 2026-12-09, corrected the same day by the readin
 (AD-1b, section 3), which withdrew AD-2 and AD-5. The first reading is one run of
 `size_ledger_gate.py --explain --bodies` on `pico-api-coop-nostd` at `f5d1102e86` (main of
 2026-12-08), against zenoh-pico `6a881c21dad1` as the same build. Nothing here was built or measured
-beyond that run. It is step AD-1 of `size-steps.md` 7.1, which names the driver area of this case as
-the one with no design at its scale (`closure.md` 1.2).
+beyond that run. It is step AD-1 of `docs/size/steps/size-steps.md` 7.1, which names the driver area of this case as
+the one with no design at its scale (`docs/size/readings/closure.md` 1.2).
 
 ## 1. The reading
 
@@ -52,7 +52,7 @@ What the table says:
 
 ## 2. Steps
 
-Each lands under its job's bound, the zenoh-pico column (`size-steps.md` 2), read on the ledger row
+Each lands under its job's bound, the zenoh-pico column (`docs/size/steps/size-steps.md` 2), read on the ledger row
 of the job. None is a step of `control-plane-one-body.md` (CP-1 to CP-8 move the control plane,
 none of these bodies).
 

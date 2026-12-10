@@ -1436,6 +1436,35 @@ pub fn graph_file(path: &str) -> bool {
     ) || format!("/{path}").contains("/.cargo/")
 }
 
+/// The files rustfmt reads beside the sources it formats: its configuration, looked for in each
+/// source's directories, and the toolchain pin that chooses which rustfmt formats.
+pub const FORMAT_CONFIGS: [&str; 4] = [
+    "rustfmt.toml",
+    ".rustfmt.toml",
+    "rust-toolchain",
+    "rust-toolchain.toml",
+];
+
+/// `format_file`: whether `path` is a file `cargo fmt` reads: a Rust source, a manifest (the
+/// targets it follows `mod` items from, and each source's edition) or a file of [`FORMAT_CONFIGS`].
+pub fn format_file(path: &str) -> bool {
+    let name = py::basename(path);
+    path.ends_with(".rs") || name == "Cargo.toml" || FORMAT_CONFIGS.contains(&name)
+}
+
+/// `format_inputs`: what `cargo fmt` reads when the caller cannot tell which workspace it
+/// formats: every tracked file [`format_file`] holds, and every submodule gitlink.
+pub fn format_inputs(tree: &Corpus) -> (BTreeSet<String>, IndexMap<String, String>) {
+    let links = tree.gitlinks();
+    let paths = tree
+        .entries()
+        .keys()
+        .filter(|p| !links.contains_key(*p) && format_file(p))
+        .cloned()
+        .collect();
+    (paths, links)
+}
+
 /// What a call that reads the package graph and builds nothing reads.
 pub fn manifest_inputs(tree: &Corpus) -> (BTreeSet<String>, IndexMap<String, String>) {
     let links = tree.gitlinks();

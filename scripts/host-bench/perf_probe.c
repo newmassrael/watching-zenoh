@@ -130,7 +130,7 @@
 // VmHWM belongs to the memory exec made new. Linux prints no line when /proc gives no figure, so the
 // runner reads none rather than a zero.
 //
-// PERF_SMAPS=1 (Linux) asks what that resident set is made of (docs/win-budget/rss.md, cell R0). Once its
+// PERF_SMAPS=1 (Linux) asks what that resident set is made of (docs/size/win-budget/rss.md, cell R0). Once its
 // role has run, before it closes its session, so the session's arena and pools are still mapped, a role
 // prints
 //
@@ -454,7 +454,7 @@ static int smaps_line(FILE *in, char *line, size_t size) {
 
 // Which pages of an executable mapping are in the process's page table, from /proc/self/pagemap (bit 63 of
 // each page's entry, which needs no privilege), as one hex digit for four pages, the lowest page in the
-// lowest bit of the first digit: the pages of a library's code its run holds (docs/win-budget/rss.md, R3).
+// lowest bit of the first digit: the pages of a library's code its run holds (docs/size/win-budget/rss.md, R3).
 static void print_pages(int pagemap, unsigned long long start, unsigned long long end) {
     const long page = sysconf(_SC_PAGESIZE);
     if (pagemap < 0 || page <= 0 || end <= start) return;

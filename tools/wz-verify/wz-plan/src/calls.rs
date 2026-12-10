@@ -318,7 +318,12 @@ pub fn cargo_calls(text: &str) -> Vec<Call> {
         if let Some(bare) = bare_cd_re().match_(line) {
             last_cd = Some(expand(bare.g(1), &assigned));
         }
+        // `for tool in git cargo rustfmt` lists words; a `cargo` among them runs nothing.
+        let listed = for_re().match_(line).and_then(|lp| lp.span(2));
         for m in cargo_re().finditer(line) {
+            if listed.is_some_and(|(a, b)| a <= m.start() && m.start() < b) {
+                continue;
+            }
             let quoted = line[..m.start()].matches('"').count() % 2 == 1;
             let toks: Vec<&str> = py::split_ws(m.g(2))
                 .into_iter()
@@ -393,6 +398,105 @@ pub fn cargo_calls(text: &str) -> Vec<Call> {
         }
     }
     out
+}
+
+/// `_COMMAND_LEAD`: where a command starts on a line: its start, an operator or a reserved word
+/// that leads one.
+pub const COMMAND_LEAD: &str = r"(?:^|[;&|({!]|\b(?:then|do|else|elif|if|while|until)\b)[ \t]*";
+
+/// `_POSITIONAL`: a positional parameter a function is given, `$1` or `${1}`.
+pub fn positional_re() -> &'static Re {
+    static RE: OnceLock<Re> = OnceLock::new();
+    re(&RE, r"\$(?:([1-9])|\{([1-9])\})")
+}
+
+/// `_REPOSITIONS`: what gives a function's positional parameters other values than its call's
+/// words.
+fn repositions_re() -> &'static Re {
+    static RE: OnceLock<Re> = OnceLock::new();
+    re(
+        &RE,
+        r"(?<![\w-])(?:shift|getopts)(?![\w-])|(?<![\w-])set[ \t]+--",
+    )
+}
+
+fn command_ends_re() -> &'static Re {
+    static RE: OnceLock<Re> = OnceLock::new();
+    re(&RE, &format!("{COMMAND_LEAD}$"))
+}
+
+fn empty_parens_re() -> &'static Re {
+    static RE: OnceLock<Re> = OnceLock::new();
+    re(&RE, r"[ \t]*\([ \t]*\)")
+}
+
+fn function_word_before_re() -> &'static Re {
+    static RE: OnceLock<Re> = OnceLock::new();
+    re(&RE, r"(?:^|[ \t])function[ \t]+$")
+}
+
+fn call_rest_re() -> &'static Re {
+    static RE: OnceLock<Re> = OnceLock::new();
+    re(&RE, r"[^;&|)<>]*")
+}
+
+/// `call_words`: the words each call of function `name` in `texts` gives it, quotes taken off;
+/// None where a text names it other than as the first word of a command whose words this reader
+/// splits (a name handed to another command, which may call it with any words). Its own definition
+/// is no call.
+pub fn call_words<'t>(
+    texts: impl IntoIterator<Item = &'t str>,
+    name: &str,
+) -> Option<Vec<Vec<String>>> {
+    let pattern = Re::new(
+        &format!(r"(?<![\w:.-]){}(?![\w:.-])", pyre::escape(name)),
+        pyre::NONE,
+    );
+    let mut sites = vec![];
+    for text in texts {
+        let body = executed(text);
+        for line in py::splitlines(&body) {
+            for m in pattern.finditer(line) {
+                let after = &line[m.end()..];
+                let before = &line[..m.start()];
+                if empty_parens_re().match_(after).is_some()
+                    || function_word_before_re().search(before).is_some()
+                {
+                    continue;
+                }
+                command_ends_re().search(before)?;
+                let rest = call_rest_re().match_(after).map_or("", |c| c.whole());
+                sites.push(shell_words(rest)?);
+            }
+        }
+    }
+    Some(sites)
+}
+
+/// `given_texts`: a function's definition as each call in `sites` runs it: each positional
+/// parameter the call gives a literal word replaced by that word ([`call_words`]). The definition
+/// as written where no call is known, or where it moves its parameters (`shift`, `set --`,
+/// `getopts`).
+pub fn given_texts(text: &str, sites: Option<&[Vec<String>]>) -> Vec<String> {
+    let sites = match sites {
+        Some(sites) if !sites.is_empty() && repositions_re().search(&executed(text)).is_none() => {
+            sites
+        }
+        _ => return vec![text.to_string()],
+    };
+    let given: BTreeSet<String> = sites
+        .iter()
+        .map(|words| {
+            positional_re().sub(text, |m| {
+                let k: usize = m.get(1).or(m.get(2)).unwrap_or("0").parse().unwrap_or(0);
+                match words.get(k.wrapping_sub(1)) {
+                    Some(w) if literal_re().fullmatch(w).is_some() => w.clone(),
+                    _ => m.whole().to_string(),
+                }
+            })
+        })
+        .collect();
+    given.into_iter().collect()
 }
 
 #[cfg(test)]
@@ -473,6 +577,47 @@ mod tests {
                 ("test", strs(&["a"]), None, Some("crates")),
                 ("build", vec![], Some("$ROOT/deploy/x/Cargo.toml"), None)
             ]
+        );
+    }
+
+    #[test]
+    fn a_call_gives_its_words_to_the_positional_parameters() {
+        let def = "b() {\n    cargo build -p \"$1\" --target-dir \"${2}\"\n}";
+        let sites = call_words(
+            ["b leaf \"$dir\" || return 1\nif ! b core; then x; fi", def],
+            "b",
+        );
+        // Red if a call's words are not read, or the definition's own header is read as a call.
+        assert_eq!(sites, Some(vec![strs(&["leaf", "$dir"]), strs(&["core"])]));
+        // Red if a literal word is not put in place of its parameter, or a computed one is.
+        assert_eq!(
+            given_texts(def, sites.as_deref()),
+            vec![
+                "b() {\n    cargo build -p \"core\" --target-dir \"${2}\"\n}".to_string(),
+                "b() {\n    cargo build -p \"leaf\" --target-dir \"${2}\"\n}".to_string(),
+            ]
+        );
+        // Red if a name handed to another command is read as a call with known words.
+        assert_eq!(call_words(["retry b leaf"], "b"), None);
+        // Red if a definition that moves its parameters is read with its calls' words.
+        let shifted = "b() {\n    shift\n    cargo build -p \"$1\"\n}";
+        assert_eq!(
+            given_texts(shifted, Some(&[strs(&["leaf", "core"])])),
+            vec![shifted.to_string()]
+        );
+    }
+
+    #[test]
+    fn a_cargo_a_for_lists_is_no_call() {
+        // Red if the word list of a `for` is read as a command: `cargo rustfmt` would be a call.
+        assert!(
+            cargo_calls("for tool in git cargo rustfmt; do\n    command -v \"$tool\"\ndone\n")
+                .is_empty()
+        );
+        // Red if the body after `; do` on the same line is left out with the list.
+        assert_eq!(
+            cargo_calls("for m in a; do cargo test -p \"$m\"; done\n").len(),
+            1
         );
     }
 
