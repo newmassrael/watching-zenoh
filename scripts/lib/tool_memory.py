@@ -72,6 +72,7 @@ Exit codes: 0 pass (or the measurement made); 1 a finding, or a measured run tha
 from __future__ import annotations
 
 import atexit
+import importlib
 import os
 import pathlib
 import re
@@ -570,7 +571,8 @@ def selftest() -> int:
            and [(b.name, b.mem_mb, b.where) for b in budgets] == [("a.py", 10, "local"), ("a.py --check", 20, "bx"),
                                                                   ("b_c.py --selftest", 5, "local")], budgets)
     try:
-        import tomllib  # noqa: PLC0415 -- 3.11 and on; the floor reads with parse
+        # 3.11 and on, so by name: the floor (3.10) has none and reads with parse.
+        tomllib = importlib.import_module("tomllib")
         expect("tomllib reads the same tables", tomllib.loads(text)["tool"] == {
             b.name: {"mem_mb": b.mem_mb, "where": b.where} for b in budgets})
         if (ROOT / TABLE).is_file():
