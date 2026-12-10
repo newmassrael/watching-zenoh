@@ -1647,6 +1647,10 @@ name = "model_sessions"
 required-features = [
     "model",
     "peer",
+    "query",
+    "queryable",
+    "liveliness",
+    "advanced",
     "app-transport",
     "time-base",
     "session-step",
