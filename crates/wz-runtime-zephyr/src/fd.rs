@@ -197,13 +197,13 @@ mod tests {
         };
         let set = [on(&quiet), on(&ready)];
         let started = Instant::now();
-        ZephyrWaits.wait(&set, 100);
+        ZephyrWaits.wait(&set, 100_000);
         assert!(
             started.elapsed() >= Duration::from_millis(80),
             "CONTROL: quiet sockets sleep the wait's time"
         );
         let started = Instant::now();
-        ZephyrWaits.wait(&[on(&quiet), LinkWait::input(WaitOn::AppLink(7))], 5_000);
+        ZephyrWaits.wait(&[on(&quiet), LinkWait::input(WaitOn::AppLink(7))], 5_000_000);
         assert!(
             started.elapsed() < Duration::from_millis(1_000),
             "a handle of another stack's is the bounded look"
@@ -212,7 +212,7 @@ mod tests {
             .send_to(b"wake", ready.local_addr().expect("bound"))
             .expect("a send");
         let started = Instant::now();
-        ZephyrWaits.wait(&set, 5_000);
+        ZephyrWaits.wait(&set, 5_000_000);
         assert!(
             started.elapsed() < Duration::from_millis(2_500),
             "the datagram on the last descriptor ended the wait"
@@ -246,7 +246,7 @@ mod tests {
             .send_to(b"wake", ready.local_addr().expect("bound"))
             .expect("a send");
         // The datagram has arrived once a wait on its socket alone ends; nothing reads it.
-        ZephyrWaits.wait(&[on(&ready)], 5_000);
+        ZephyrWaits.wait(&[on(&ready)], 5_000_000);
         let mut set = [on(&quiet), on(&ready), on(&quiet), elsewhere, wake];
         let found = ZephyrWaits.wait_ready(&mut set, 5_000_000);
         assert_eq!(found, 3, "the socket with a datagram and the handles it cannot name");
@@ -270,13 +270,13 @@ mod tests {
         let on = WaitOn::Socket(usize::try_from(writer.as_raw_fd()).expect("a descriptor"));
 
         let started = Instant::now();
-        ZephyrWaits.wait(&[LinkWait::input(on)], 100);
+        ZephyrWaits.wait(&[LinkWait::input(on)], 100_000);
         assert!(
             started.elapsed() >= Duration::from_millis(80),
             "CONTROL: a wait for input alone sleeps over a stream with room"
         );
         let started = Instant::now();
-        ZephyrWaits.wait(&[LinkWait::input_or_room(on)], 5_000);
+        ZephyrWaits.wait(&[LinkWait::input_or_room(on)], 5_000_000);
         assert!(
             started.elapsed() < Duration::from_millis(2_500),
             "a wait that asks for room ends at once over a stream with room"
