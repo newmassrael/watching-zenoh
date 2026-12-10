@@ -56,6 +56,20 @@ evaluates each job's `if` as GitHub does on every run the workflow's triggers ca
 finished run for what still judged nothing: a job its plan meant to run that was skipped or is not
 listed, and one red after a job whose artifacts it reads did not pass (`unjudged`).
 
+## The plan held to its own rule (`--sound`, docs/design/red-lifecycle.md 7)
+
+A plan skips a unit whose key holds a pass; `--sound` reads a finished run and checks that from
+outside the plan (`soundness`). P1: the plan was made (an unmade plan reused nothing, which is sound
+and costly, and said). P2: each reused unit's source run planned it under the same key and passed
+it, followed through the runs that reused it in turn up to `SOUND_HOPS`; a source that failed it,
+skipped it, keyed it otherwise or cannot be read is unsound. P3: the unit's fingerprint at the
+run's commit is its fingerprint at the commit its source judged (`commit_verdict.LocalPrints`, both
+trees read afresh, not by the plan's key path); one not read is said, not judged. P4: a unit the plan
+did not reuse whose job ran has a step verdict, or a step before it in its job failed and masked it.
+With `--apply` it sets the status `plan sound (<workflow>)` on the commit the run judged, naming the
+run; `commit_verdict.py` reads a run whose plan is not sound as one whose plan was not made, and
+inherits no pass it reused.
+
 ## The record
 
 `--record` reads a run's plan (its `lane-plan` artifact) and its jobs. A unit that ran and judged
@@ -81,6 +95,9 @@ not recorded at its attempt (`pending_runs`), so a record that waited and was re
     lane_verdicts.py --unjudged --run <id> --repo <o/r> [--attempt <n>] [--plan-file <file>] [--apply]
                      the jobs of a run its plan meant to run that judged nothing (exit 1 when any);
                      --apply sets the status `jobs judged (<workflow>)` on the commit it judged
+    lane_verdicts.py --sound --run <id> --repo <o/r> [--attempt <n>] [--apply]
+                     whether the run's plan reused only passes at unmoved inputs and ran the rest
+                     (exit 1 when not); --apply sets the status `plan sound (<workflow>)`
     lane_verdicts.py --simulate <base>   what a night of each workflow at HEAD would run had every unit
                                          passed at <base>, the image and the actions held
     lane_verdicts.py --check      the workflows carry the plan's guards, and why each unit with no
@@ -1681,6 +1698,13 @@ UNMADE_SCHEMA = "wz-hosted-lane-plan-unmade/1"
 PLAN_RESET = "printf 'jobs=\\nreuse=\\nmatrices=\\n' >> \"$GITHUB_OUTPUT\""
 #: The context of the commit status the reading of a run's unjudged jobs sets (`cmd_unjudged`).
 JUDGED_CONTEXT = "jobs judged"
+#: The status `--sound` sets on the commit a run judged: `plan sound (<workflow>)`, its target the run.
+SOUND_CONTEXT = "plan sound"
+#: How many runs `--sound` follows from a reused unit to the run that judged it.
+SOUND_HOPS = 8
+#: A step's conclusions that judged the unit, and those that mask the steps after them.
+STEP_JUDGED = ("success", "failure", "timed_out")
+STEP_MASKS = ("failure", "timed_out", "cancelled")
 
 
 def _triggers_of(doc: dict) -> dict:
@@ -1988,6 +2012,141 @@ def cmd_unjudged(repo: str, run: str, attempt: int | None, plan_file: Path | Non
         except subprocess.CalledProcessError as err:
             print(f"lane-verdicts: the status was not set ({err.stderr.strip()})")
     return 1 if lines else 0
+
+
+def _outcome(jobs: list[dict], unit: dict) -> str:
+    """A unit's conclusion in a run's jobs: its lane step's, or its job's for a job unit; "not run"
+    when the run has no such job or step."""
+    job = next((j for j in jobs if str(j.get("name")) == str(unit.get("job_name"))), None)
+    if job is None:
+        return "not run"
+    if not unit.get("lane"):
+        return str(job.get("conclusion") or "not run")
+    step = next((s for s in job.get("steps") or [] if str(s.get("name")) == str(unit.get("name"))), None)
+    return str(step.get("conclusion") or "not run") if step else "not run"
+
+
+Source = Callable[[str], "tuple[dict, list[dict]] | None"]
+Prints = Callable[[str, str, str], "str | None"]
+
+
+def soundness(plan: dict | None, jobs: list[dict], source: Source, prints: Prints | None = None,
+              hops: int = SOUND_HOPS) -> tuple[list[str], list[str]]:
+    """(the violations, the notes) of a finished run's plan against its rule (module docstring,
+    "--sound"): `jobs` the run's jobs with their steps, `source(run)` another run's (plan, jobs) or
+    None when it cannot be read, `prints(commit, workflow, unit id)` a unit's fingerprint at a commit
+    (None: not read; raising: not read, said)."""
+    why = plan_unmade(plan)
+    if why:
+        return [], [f"P1: the plan was not made ({why}): every job ran and nothing was reused"]
+    assert plan is not None
+    workflow, commit = str(plan.get("workflow") or ""), str(plan.get("commit") or "")
+    bad: list[str] = []
+    notes: list[str] = []
+    for u in plan.get("units") or []:
+        uid = str(u.get("id"))
+        held = u.get("reused")
+        if not held:
+            job = next((j for j in jobs if str(j.get("name")) == str(u.get("job_name"))), None)
+            if job is None or job.get("conclusion") in (None, "skipped", "cancelled") or not u.get("lane"):
+                continue
+            steps = list(job.get("steps") or [])
+            at = next((i for i, s in enumerate(steps) if str(s.get("name")) == str(u.get("name"))), None)
+            got = str(steps[at].get("conclusion")) if at is not None else "not run"
+            if got in STEP_JUDGED:
+                continue
+            masked = [str(s.get("name")) for s in steps[:at if at is not None else len(steps)]
+                      if s.get("conclusion") in STEP_MASKS]
+            if masked:
+                notes.append(f"P4: {uid}: {got}, masked by the step {masked[0]!r} before it")
+            else:
+                bad.append(f"P4: {uid}: its job ran and its step gave no verdict ({got}), and the plan did not "
+                           "reuse it")
+            continue
+        run, key, final = str(held.get("run")), u.get("key"), None
+        for _ in range(hops):
+            got_run = source(run)
+            if got_run is None:
+                bad.append(f"P2: {uid}: its source run {run} cannot be read, so no pass of it is shown")
+                break
+            splan, sjobs = got_run
+            su = next((x for x in (splan or {}).get("units") or [] if str(x.get("id")) == uid), None)
+            if su is None:
+                bad.append(f"P2: {uid}: run {run}, whose pass it reused, planned no such unit")
+                break
+            if su.get("key") != key:
+                bad.append(f"P2: {uid}: run {run} planned it under another key ({str(su.get('key'))[:12]}, not "
+                           f"{str(key)[:12]})")
+                break
+            if su.get("reused"):
+                run = str(su["reused"].get("run"))
+                continue
+            outcome = _outcome(sjobs, su)
+            if outcome != "success":
+                bad.append(f"P2: {uid}: run {run}, whose pass it reused, judged it {outcome}")
+            else:
+                final = (run, str(splan.get("commit") or ""))
+            break
+        else:
+            bad.append(f"P2: {uid}: no run within {hops} reuses of it judged it")
+        if final is None or prints is None:
+            continue
+        try:
+            here, there = prints(commit, workflow, uid), prints(final[1], workflow, uid)
+        except Exception as err:  # noqa: BLE001 -- a fingerprint not read is said, not judged
+            notes.append(f"P3: {uid}: its fingerprint was not read: {type(err).__name__}: {err}")
+            continue
+        if here is None or there is None:
+            notes.append(f"P3: {uid}: it has no fingerprint at {commit[:12] if here is None else final[1][:12]}")
+        elif here != there:
+            bad.append(f"P3: {uid}: its inputs at {commit[:12]} are not those run {final[0]} passed at "
+                       f"{final[1][:12]}, and the plan reused that pass")
+    return bad, notes
+
+
+def cmd_sound(repo: str, run: str, attempt: int | None, apply: bool) -> int:
+    """`--sound`: `soundness` of a finished run, read through the API; with `apply`, the status
+    `SOUND_CONTEXT` on the commit it judged. Exit 1 when it finds a violation."""
+    import commit_verdict
+    import plan_store
+
+    fetch = commit_verdict.KeptFetch(commit_verdict.gh_fetch,
+                                     plan_store.store(commit_verdict.API_STORE, checkout=ROOT))
+    info = json.loads(fetch(f"repos/{repo}/actions/runs/{run}"))
+    workflow = Path(str(info.get("path") or "").split("@", 1)[0]).name
+    plan = commit_verdict.read_plan(fetch, repo, int(run))
+    jobs = _run_jobs(repo, run, attempt or int(info.get("run_attempt") or 1))
+    if replaced(info, jobs):
+        print(f"lane-verdicts: run {run} ({workflow}) was replaced while it waited and ran no job: no plan to hold")
+        return 0
+
+    def source(other: str) -> tuple[dict, list[dict]] | None:
+        try:
+            return (commit_verdict.read_plan(fetch, repo, int(other)) or {},
+                    commit_verdict.read_jobs(fetch, repo, int(other)))
+        except (commit_verdict.Unreadable, ValueError):
+            return None
+
+    prints = commit_verdict.local_prints(ROOT, commit_verdict.git_show(ROOT))
+    try:
+        bad, notes = soundness(plan, jobs, source, prints)
+    finally:
+        prints.keep()
+    commit = str((plan or {}).get("commit") or info["head_sha"])
+    for line in bad + notes:
+        print(line)
+    reused = sum(1 for u in (plan or {}).get("units") or [] if u.get("reused"))
+    said = (f"{len(bad)} unit(s) against the plan's rule" if bad
+            else f"{reused} reused unit(s) held passes at unmoved inputs; the rest ran")
+    print(f"lane-verdicts: run {run} ({workflow}) at {commit[:12]}: {said}")
+    if apply:
+        try:
+            gh("api", "-X", "POST", f"repos/{repo}/statuses/{commit}", "-f", f"state={'failure' if bad else 'success'}",
+               "-f", f"context={SOUND_CONTEXT} ({workflow})", "-f", f"description={said[:STATUS_DESCRIPTION_MAX]}",
+               "-f", f"target_url=https://github.com/{repo}/actions/runs/{run}")
+        except subprocess.CalledProcessError as err:
+            print(f"lane-verdicts: the status was not set ({err.stderr.strip()})")
+    return 1 if bad else 0
 
 
 def replaced(info: dict, jobs: list[dict]) -> bool:
@@ -2789,6 +2948,59 @@ def selftest() -> int:
           [rc for rc, _ in rcs] == [0, 1, 1] and rcs[0][1] == "lane-verdicts: the run was planned: 2 unit(s), 1 reused"
           and rcs[1][1].startswith("::error title=lane reuse plan::the run was not planned (PlanError: cargo")
           and "the plan cannot be read" in rcs[2][1], rcs)
+    # Red when a plan's reuse of a pass it cannot show, or at moved inputs, or a step its plan did
+    # not reuse that gave no verdict, is let through (docs/design/red-lifecycle.md 7).
+    def sunit(uid: str, key: str, reused: dict | None = None, lane: str = "L", name: str = "Layer L") -> dict:
+        return {"id": uid, "job_name": "test", "name": name, "lane": lane, "key": key, "reused": reused}
+
+    def sjob(*steps: tuple[str, str], concl: str = "success") -> list[dict]:
+        return [{"name": "test", "conclusion": concl, "steps": [{"name": n, "conclusion": c} for n, c in steps]}]
+
+    sruns = {"10": ({"commit": "c10", "units": [sunit("u", "k")]}, sjob(("Layer L", "success"))),
+             "11": ({"commit": "c11", "units": [sunit("u", "k")]}, sjob(("Layer L", "failure"))),
+             "12": ({"commit": "c12", "units": [sunit("u", "k", {"run": 10})]}, sjob(("Layer L", "skipped"))),
+             "13": ({"commit": "c13", "units": [sunit("u", "other")]}, sjob(("Layer L", "success"))),
+             "14": ({"commit": "c14", "units": [sunit("u", "k", {"run": 14})]}, sjob()),
+             "15": ({"commit": "c15", "units": [sunit("u", "k", {"run": 11})]}, sjob())}
+
+    def sound_of(units: list[dict], jobs: list[dict] | None = None, prints: Prints | None = None) -> tuple:
+        return soundness({"schema": SCHEMA, "failed": "", "workflow": "ci.yml", "commit": "c20", "units": units},
+                         sjob(("Layer L", "skipped")) if jobs is None else jobs, sruns.get, prints)
+
+    def kinds(units: list[dict], **kw) -> list[str]:
+        return [line.split(":", 1)[0] for line in sound_of(units, **kw)[0]]
+
+    check("a reused pass its source run passed at the same key is sound, and one followed through a run "
+          "that reused it in turn too", kinds([sunit("u", "k", {"run": 10})]) == []
+          and kinds([sunit("u", "k", {"run": 12})]) == [])
+    check("a reused pass whose source failed it, or reused a red, keyed it otherwise, cannot be read or "
+          "never reaches a run that judged it, is unsound",
+          kinds([sunit("u", "k", {"run": 11})]) == ["P2"] and kinds([sunit("u", "k", {"run": 15})]) == ["P2"]
+          and kinds([sunit("u", "k", {"run": 13})]) == ["P2"] and kinds([sunit("u", "k", {"run": 99})]) == ["P2"]
+          and kinds([sunit("u", "k", {"run": 14})]) == ["P2"], [sound_of([sunit("u", "k", {"run": r})])[0]
+                                                               for r in (11, 15, 13, 99, 14)])
+    moved = {("c20", "u"): "a", ("c10", "u"): "b"}
+    same = {("c20", "u"): "a", ("c10", "u"): "a"}
+    check("a reused pass at inputs that moved since its source is unsound; at the same inputs it is "
+          "sound; a fingerprint not read is said and not judged",
+          kinds([sunit("u", "k", {"run": 10})], prints=lambda c, _w, i: moved[(c, i)]) == ["P3"]
+          and kinds([sunit("u", "k", {"run": 12})], prints=lambda c, _w, i: same[(c, i)]) == []
+          and sound_of([sunit("u", "k", {"run": 10})], prints=lambda *_: None)[1][0].startswith("P3"))
+    check("a step the plan did not reuse that ran gives a verdict; one skipped with nothing failed before "
+          "it is unsound, one masked by a failed step is said",
+          kinds([sunit("u", None)], jobs=sjob(("Layer L", "failure"))) == []
+          and kinds([sunit("u", None)], jobs=sjob(("Layer L", "skipped"))) == ["P4"]
+          and kinds([sunit("u", None)], jobs=sjob(("build", "failure"), ("Layer L", "skipped"))) == []
+          and sound_of([sunit("u", None)], jobs=sjob(("build", "failure"), ("Layer L", "skipped")))[1][0]
+          .startswith("P4: u: skipped, masked by the step 'build'")
+          and kinds([sunit("u", None)], jobs=sjob(concl="skipped")) == [])
+    check("an unmade plan is sound and says so",
+          soundness({"schema": UNMADE_SCHEMA, "failed": ""}, [], sruns.get) == (
+              [], ["P1: the plan was not made (the planner did not plan): every job ran and nothing was reused"]))
+    check("a --sound call is one this script takes, and one with another option is not",
+          parse_call(["--sound", "--run", "1", "--repo", "o/r", "--apply"])
+          == ("sound", {"--sound": "", "--run": "1", "--repo": "o/r", "--apply": ""})
+          and parse_call(["--sound", "--run", "1", "--repo", "o/r", "--out", "x"]) is None)
     mdoc = json.loads(json.dumps(cdoc))
     mdoc["jobs"]["d"] = rdoc["jobs"]["d"]
     mdoc["jobs"]["plan"]["outputs"]["jobs"] = "${{ steps.plan.outputs.jobs || '[\"a\",\"b\",\"d\"]' }}"
@@ -2801,7 +3013,7 @@ def selftest() -> int:
 
 #: The words of a call: flags, and options that take the next word as their value.
 FLAGS = ("--plan", "--record", "--pending", "--audit", "--apply", "--profile", "--table-key", "--unjudged",
-         "--made")
+         "--made", "--sound")
 VALUED = ("--workflow", "--out", "--manifest", "--run", "--repo", "--attempt", "--plan-file", "--rev",
           "--simulate", "--table")
 
@@ -2842,6 +3054,9 @@ def parse_call(argv: list[str]) -> tuple[str, dict[str, str]] | None:
     if "--unjudged" in opts and "--run" in opts and "--repo" in opts \
             and set(opts) <= {"--unjudged", "--run", "--attempt", "--repo", "--plan-file", "--apply"}:
         return "unjudged", opts
+    if "--sound" in opts and "--run" in opts and "--repo" in opts \
+            and set(opts) <= {"--sound", "--run", "--attempt", "--repo", "--apply"}:
+        return "sound", opts
     return None
 
 
@@ -2865,6 +3080,9 @@ def main(argv: list[str]) -> int:
     if cmd == "unjudged":
         return cmd_unjudged(opts["--repo"], opts["--run"], int(opts["--attempt"]) if opts.get("--attempt") else None,
                             Path(opts["--plan-file"]) if opts.get("--plan-file") else None, "--apply" in opts)
+    if cmd == "sound":
+        return cmd_sound(opts["--repo"], opts["--run"], int(opts["--attempt"]) if opts.get("--attempt") else None,
+                         "--apply" in opts)
     if cmd == "record-pending":
         return cmd_record_pending(opts["--repo"], opts.get("--manifest"), Path(opts["--out"]))
     if cmd == "record":

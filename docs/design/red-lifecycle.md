@@ -191,7 +191,9 @@ outside the plan. It runs in `jobs-judged.yml`, beside `--unjudged`, and sets th
 
 A violation is a red of the run (the status is `failure`, with one line per unit), and
 `commit_verdict.py` reads a run whose plan is not sound as it reads an unmade plan: it inherits no
-pass that plan reused, and those units are `unjudged` with why. P3 shares the lane reader with the
+pass that plan reused, and those units are `unjudged` with why. A run with no such status, or whose
+statuses cannot be read, keeps its plan: soundness is a finding against a plan, never presumed.
+The status names the run in its target, so two runs of one commit are each judged. P3 shares the lane reader with the
 plan (`lane_digest`). It checks the plan's bookkeeping, not the key's completeness, which the audit
 draw checks.
 

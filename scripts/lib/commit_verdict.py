@@ -47,7 +47,10 @@ same key (a skipped step is never read as `skipped` when the plan names it reuse
 named as `inherited` ({run, commit, job}). The newest observation that judged (`success`,
 `failure`, `timed_out`, `reused`) is the unit's verdict, `pass` or `fail`; when the ones that
 judged disagree the unit is `flaky` there, and its verdict is `fail`, named by the newest red: a
-pass after a fail at one commit is no pass (docs/design/red-lifecycle.md 8). A unit with none is
+pass after a fail at one commit is no pass (docs/design/red-lifecycle.md 8). A run whose plan
+`lane_verdicts.py --sound` found against its rule (a `plan sound (<workflow>)` status of failure
+naming the run, `unsound_runs`) is read as a run whose plan was not made: none of its reused
+passes is inherited (docs/design/red-lifecycle.md 7). A unit with none is
 `unjudged` with why: `in progress`, the newest instance's `cancelled`, `skipped` or `not run`,
 `no job` (a run that owes it has no job of it), `moved` (a range's run judged it at a commit where
 its inputs differ), `fingerprint unreadable: <why>` (whether they differ could not be read: one
@@ -1127,6 +1130,7 @@ def read_commit(fetch: Fetch, repo: str, sha: str, at: str | None = None, workfl
     runs: list[RunRead] = []
     docs: dict[tuple[str, str], dict] = {}
     reads: dict[tuple[str, int], RunRead] = {}
+    sound: dict[str, list[dict]] = {}
     for wf in names:
         path = f"{WORKFLOW_DIR}/{wf}"
         text = show(at, path)
@@ -1147,8 +1151,19 @@ def read_commit(fetch: Fetch, repo: str, sha: str, at: str | None = None, workfl
                     if ran is None:
                         ran = _contents(fetch, repo, path, head)
                     docs[(head, wf)] = workflow_doc(ran) if ran is not None else doc
-                reads[(wf, run_id)] = RunRead(run, wf, kind, read_jobs(fetch, repo, run_id),
-                                              read_plan(fetch, repo, run_id), docs[(head, wf)])
+                plan = read_plan(fetch, repo, run_id)
+                commit = judged_commit(run)
+                if plan and commit not in sound:
+                    # No status read is no finding: a run's plan stands until --sound finds it unsound.
+                    try:
+                        sound[commit] = read_statuses(fetch, repo, commit)
+                    except Unreadable:
+                        sound[commit] = []
+                unsound = unsound_runs(sound.get(commit, []), wf).get(run_id)
+                if plan and unsound:
+                    # Read as a plan not made: none of the passes it reused is inherited.
+                    plan = {**plan, "failed": f"its plan broke its own rule ({unsound})"}
+                reads[(wf, run_id)] = RunRead(run, wf, kind, read_jobs(fetch, repo, run_id), plan, docs[(head, wf)])
             return reads[(wf, run_id)]
 
         def covers(run: dict, kind: str) -> set[tuple[str, str]]:
@@ -1195,6 +1210,22 @@ def read_statuses(fetch: Fetch, repo: str, sha: str) -> list[dict]:
     """The commit statuses of `sha`, newest first (one page: a commit carries few)."""
     got = json.loads(fetch(f"repos/{repo}/commits/{sha}/statuses?per_page=100"))
     return got if isinstance(got, list) else []
+
+
+#: The run a status names (its target).
+TARGET_RUN = re.compile(r"/actions/runs/(\d+)(?:/|$)")
+
+
+def unsound_runs(statuses: list[dict], workflow: str) -> dict[int, str]:
+    """The runs of `workflow` whose plan `lane_verdicts.py --sound` found against its rule, by the
+    newest `plan sound (<workflow>)` status naming each (statuses newest first), with its description."""
+    context = f"{lane_verdicts.SOUND_CONTEXT} ({workflow})"
+    newest: dict[int, dict] = {}
+    for status in statuses:
+        m = TARGET_RUN.search(str(status.get("target_url") or ""))
+        if status.get("context") == context and m and int(m.group(1)) not in newest:
+            newest[int(m.group(1))] = status
+    return {run: str(s.get("description") or "") for run, s in newest.items() if s.get("state") == "failure"}
 
 
 def culprits_of(statuses: list[dict]) -> list[dict]:
@@ -1383,6 +1414,23 @@ def selftest() -> int:
     by4 = {(u["job"], u["step"]): u for u in got4["units"]}
     expect("a job in progress is unjudged: in progress", by4[("test", "Layer C1")]["why"] == "in progress", by4)
     expect("a cancelled job unit is unjudged: cancelled", by4[("windows dll", "")]["why"] == "cancelled", by4)
+
+    # Red when a run whose plan --sound found against its rule is missed, read from an older status of
+    # it, or another workflow's or context's status is read as one (docs/design/red-lifecycle.md 7).
+    statuses = [
+        {"context": "plan sound (ci.yml)", "state": "failure", "description": "1 unit(s) against the plan's rule",
+         "target_url": "https://github.com/o/r/actions/runs/201"},
+        {"context": "plan sound (ci.yml)", "state": "success", "description": "ok",
+         "target_url": "https://github.com/o/r/actions/runs/202"},
+        {"context": "plan sound (ci.yml)", "state": "failure", "description": "old",
+         "target_url": "https://github.com/o/r/actions/runs/202"},
+        {"context": "plan sound (nightly.yml)", "state": "failure", "description": "n",
+         "target_url": "https://github.com/o/r/actions/runs/203"},
+        {"context": "jobs judged (ci.yml)", "state": "failure", "description": "j",
+         "target_url": "https://github.com/o/r/actions/runs/204"}]
+    expect("a run is unsound by the newest plan-sound status of its workflow naming it",
+           unsound_runs(statuses, "ci.yml") == {201: "1 unit(s) against the plan's rule"}
+           and unsound_runs(statuses, "nightly.yml") == {203: "n"}, unsound_runs(statuses, "ci.yml"))
 
     # Narrowing to lanes keeps only their units and makes the lists again.
     narrow = only(got, None, ["C1"])
