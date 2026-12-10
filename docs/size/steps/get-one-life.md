@@ -351,6 +351,8 @@ the row up once and read the end in one place (an empty column ends the get answ
 `owe_leg`, `unsent_leg`, `answer_leg`, `answer_leg_from` and `settle_get` are its arms by
 name; `answer_leg_of` goes; `lose_face_legs` settles each row through it. A loss takes the
 face's bit whatever the get's end, so the face that takes the place next is owed nothing of it.
+Measured on the twin against `d3c4da5d23`, with G1b under it: -722 B. Its measure without G1b
+under it is the revert's (`ad744736f7`) read with it.
 
 **G3 (`9e42a21a3b`, `6705ff405b`, `26f0d3aec7`, `9fec812107`).** Two steps:
 - *The table's walk.* `SessionTables::next_get(cursor, GetPick)` reads the ended gets
@@ -366,6 +368,7 @@ face's bit whatever the get's end, so the face that takes the place next is owed
   reply is copied into lies in `hand_held_of`'s own frame, which a cancellation and the close never
   take. `hand_out_ended_gets`, `cancel_next_get` and `ending_gets` go; the cancellation's hold is
   `unreleased`, which reaches the same session `live` and then `unreleased` did, in one take.
+Measured on the twin against `1851639c68`: -1,180 B.
 
 | step | test | red if |
 |---|---|---|

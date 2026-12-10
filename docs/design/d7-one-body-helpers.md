@@ -623,6 +623,7 @@ Lane `sz-get`, branch `sz-get-1210`, commit `19b52e9732`. SCE now emits `Interes
 - **Expected.** The two inlined entry writers go, less the calls of the shared one: -100 to
   -170 B on the twin, and the interest's share on the client. The `TxSink` copy of
   `write_parts_in` (378 B, a fragment head's chain) is W2's and stays.
+- **Measured** against `9fec812107`: -234 B on the twin and -152 B on the client.
 - **Tests.** The byte-for-byte pairs of every composer against its owned builder stand
   (`lent_control`'s `an_exact_interest_is_written_as_its_builder_writes_it`,
   `a_response_final_is_written_as_its_builder_writes_it`, the propagated and final matrices, and

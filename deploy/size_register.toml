@@ -345,12 +345,12 @@ id = "get-G1b"
 title = "a get's seven columns one record of each leg's outcome"
 design = "docs/size/steps/get-one-life.md"
 section = "8"
-# Measured +295 B on the twin (66025eb6bf -> d3c4da5d23), reverted.
 status = "withdrawn"
 families = ["query"]
 cases = ["pico-api-coop-nostd"]
 owner = "sz-get"
 estimate = [400, 900]
+measured = ["pico-api-coop-nostd=+295"]
 after = ["get-G1"]
 
 [[step]]
@@ -364,6 +364,7 @@ families = ["query"]
 cases = ["pico-api-coop-nostd"]
 owner = "sz-get"
 estimate = [150, 350]
+measured = ["pico-api-coop-nostd=-722"]
 after = ["get-G1"]
 
 [[step]]
@@ -377,6 +378,7 @@ families = ["query"]
 cases = ["pico-api-coop-nostd"]
 owner = "sz-get"
 estimate = [200, 600]
+measured = ["pico-api-coop-nostd=-1180"]
 after = ["get-G2"]
 
 [[step]]
@@ -1179,6 +1181,7 @@ families = ["codec"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd"]
 owner = "sz-get"
 estimate = [100, 170]
+measured = ["pico-api-coop-nostd=-234", "pico-client-coop-nostd=-152"]
 
 [[step]]
 id = "D7-R2"
