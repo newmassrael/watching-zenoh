@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+- A tool's install reads only what its declaration names: the ARM toolchain installer fetches and verifies the pinned release itself instead of calling the SCE submodule, zig's install declares the cargo shim it reads, and a gate follows every install command's shell and Python reads and refuses a file missing from install_inputs, a submodule read, or a listed input the tree lacks.
+'''
+changes = '''
+- 257238fd7a feat(wz-verify): tool_install_inputs_gate and its C0 legs
+- cce9f3e83f fix(tools): the ARM toolchain installs from its own pins; zig declares the shim
+'''
+verification = '''
+- The gate's tests failed on the gate-only commit (3 findings: arm read vendor/sce twice, zig shim missing) and pass on the fix: 7 passed; clippy wz-verify -D warnings clean; sce_pin_copies --selftest and --check rc 0; bash -n of the installer rc 0; 14 static gates rc 0.
+'''
+carry = '''
+- Paths assembled from pieces are not followed by the gate (documented); pc6 rebuilds the ARM toolchain on bx-provision's next pass.
+'''
