@@ -66,9 +66,15 @@ from then on (`forget_told`), so the slots held only for it are let go of too. T
 owed are as many as the tables' rows at most, and none is ever dropped or ends a link for want of
 a place to keep it.
 
-What this costs is a table's room: a table whose slots wait on retractions refuses the next row
-as a full table does, at the declaration, with the refusal a full table answers. No declaration
-made is answered as written and then dropped unseen.
+What this costs is a table's room, and it is counted where the row was: a kept slot counts under
+its row's own bound beside the table's rows (`Quota`, written into the told set as the row
+goes), an entity's under its kind's, a write filter's under its owner's and plane's, a key
+declaration's under the table's alone. So one kind whose peers are slow to take its retractions
+fills its own bound and no other kind's, and a row its kept slots leave no room for is refused at
+the declaration as waiting on retractions (`RegisterError::RetractionsOwed`,
+`Refusal::RetractionsOwed`), not as a full table: the standing rows alone would have left it
+room, and the room comes back as the retractions are told, not by an undeclaration. No
+declaration made is answered as written and then dropped unseen.
 
 ## 4. One body
 
