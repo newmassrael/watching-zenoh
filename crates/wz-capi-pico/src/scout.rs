@@ -2163,6 +2163,68 @@ mod tests {
         }
     }
 
+    /// A clone and a take of one loaned hello go through the one body every kept element goes
+    /// through: each reads the same id, role and locators, the take empties its source, and a
+    /// null argument is `Z_ERR_NULL` with the destination left null, as a sample's clone answers.
+    ///
+    /// # Control
+    ///
+    /// A clone that answers a null destination or hello with a code of its own (`Z_EINVAL`), or
+    /// leaves a destination it was handed unwritten, reds the null arm; a take that leaves its
+    /// source named reds the source's check.
+    #[test]
+    fn a_hello_cloned_and_taken_from_its_loan_reads_alike() {
+        let locators = vec![String::from("tcp/10.0.0.9:7447")];
+        let source = OwnedHello::new(
+            z_id_t::from_wire(&[0x6B; 16]),
+            1,
+            locators.len(),
+            bytes_of(&locators),
+        )
+        .expect("the test's heap");
+        let mut lent = loaned_of(&source);
+        let mut cloned = z_owned_hello_t::null_value();
+        let mut taken = z_owned_hello_t::null_value();
+        // SAFETY: a live hello and writable destinations; each kept hello is dropped once.
+        unsafe {
+            assert_eq!(z_hello_clone(&mut cloned, &lent), crate::result::Z_OK);
+            assert_eq!(
+                z_hello_take_from_loaned(&mut taken, &mut lent),
+                crate::result::Z_OK
+            );
+            assert!(lent.handle.is_null(), "a take empties its source");
+            for kept in [&cloned, &taken] {
+                let loaned = z_hello_loan(kept);
+                assert_eq!(z_hello_zid(loaned).id, [0x6B; 16]);
+                assert_eq!(z_hello_whatami(loaned), 1);
+                let array = zp_hello_locators(loaned);
+                assert_eq!(z_string_array_len(array), 1);
+                let view = &*z_string_array_get(array, 0);
+                let bytes = core::slice::from_raw_parts(view._start, view._len);
+                assert_eq!(bytes, locators[0].as_bytes());
+            }
+            z_hello_drop(z_hello_move(&mut cloned));
+            z_hello_drop(z_hello_move(&mut taken));
+
+            let held = loaned_of(&source);
+            assert_eq!(
+                z_hello_clone(core::ptr::null_mut(), &held),
+                crate::result::Z_ERR_NULL
+            );
+            let mut named = z_owned_hello_t::null_value();
+            named.handle = core::ptr::NonNull::<u8>::dangling().as_ptr().cast();
+            assert_eq!(
+                z_hello_clone(&mut named, core::ptr::null()),
+                crate::result::Z_ERR_NULL
+            );
+            assert!(named.handle.is_null(), "a refused clone leaves dst null");
+            assert_eq!(
+                z_hello_take_from_loaned(&mut named, core::ptr::null_mut()),
+                crate::result::Z_ERR_NULL
+            );
+        }
+    }
+
     /// A kept hello is a slot of the process pools, reads as the hello it was cloned from, and its
     /// locators are views of its own text, so it outlives the hello it copied.
     #[test]
