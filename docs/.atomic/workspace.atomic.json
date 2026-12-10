@@ -6047,6 +6047,69 @@
       "carry_forward_bullets": [
         "A second reading still spends 13 s listing runs (lane cijudge)."
       ]
+    },
+    "Round 5076": {
+      "decision_summary": "- The transport's inductive invariant is declared to SCE's judge in models.json at four sizes, with seven runs that must fail without a part, and the TLAPS forms the proof needs are asked of SCE.",
+      "changes_bullets": [
+        "9801c85733 docs(formal): Have the judge check the transport's inductive invariant",
+        "beedff62f8 docs(formal): Ask SCE for the forms the transport's TLAPS proof needs"
+      ],
+      "verification_bullets": [
+        "16 static gates rc 0; the declarations are judged by Layer FM after landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The cooperative-engine size and the seven violates runs are unrun by hand (lane fmall)."
+      ]
+    },
+    "Round 5077": {
+      "decision_summary": "- A reply whose payload, attachment or schema lies across chunks is written whole through the SCE run walk, bounded by its length limit, the same bytes as the one-slice form.",
+      "changes_bullets": [
+        "cb4912ae91 fix(reply): Write a reply whose parts lie across chunks whole"
+      ],
+      "verification_bullets": [
+        "Red first on a witness over main (LengthOutOfRange); after: the new test ran 1 by bx; clippy -p wz-session-core -D warnings rc 0 in that form and the default; 14 static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A coop engine test of a cached sample across chunks being answered (lane nr-c1co)."
+      ]
+    },
+    "Round 5078": {
+      "decision_summary": "- The full tokio preset links no pico C ABI crate by design (9ea4328c13), so the cargo tree test separates the presets by the REST crate and asserts neither tokio preset links wz-capi-pico.",
+      "changes_bullets": [
+        "25c928aacd test(integration): Separate the presets by the REST crate, not pico"
+      ],
+      "verification_bullets": [
+        "The test ran 1 by bx: failed on origin/main (the full preset links the pico C ABI crate), passes at the tip; 14 static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "clippy type_complexity in wz-capi-coop engine/replay.rs 2858 and 2873 under interest-answer (lane nr-neg3)."
+      ]
+    },
+    "Round 5079": {
+      "decision_summary": "- FacePlaces says in one place what a face table of one or of many places does (role_at, known_role, shares_nodes, closes_side_by_side); the reads and the close call it.",
+      "changes_bullets": [
+        "472fe69df1 docs(size): edge-LK3 kept as not-started with its reading",
+        "80aee1a416 docs(size): render the register's README",
+        "b23340ae03 refactor(runtime-coop): FacePlaces provides what TAKES decides"
+      ],
+      "verification_bullets": [
+        "wz-runtime-coop clippy -D warnings in four forms rc 0; faces tests 116 by bx in the widest form; 14 static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The large client bodies (dispatch_datagram, look, name_key) are read next (lane sessionsback)."
+      ]
     }
   },
   "inventory_entries": {
