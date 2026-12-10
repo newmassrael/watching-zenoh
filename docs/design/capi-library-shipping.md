@@ -632,10 +632,12 @@ directory, with what cargo reads of each submodule at the commit's gitlink, read
 submodule's repository among the clone's git directories (`<common dir>/modules/<path>`, then
 the worktree's own), never from the submodule checked out in the caller's work tree
 (`gitlinks.py`; the hosted plan's check that cargo loads a commit reads them the same way). A
-gitlink no such repository holds is fetched from that repository's `origin`, one commit deep when
-that repository is shallow; one still missing refuses the
-derivation (exit 2, `the commit cannot be derived: <path> <sha> is in no repository of the
-submodule (...)`), so a derivation is a function of the commit alone. The code that reads it is
+gitlink no such repository holds (a pinning repository's clone fills only the submodules it
+builds) is read from the user's cache (`~/.cache/wz-gitlinks/<path>.git`), fetched there from the
+URL the commit's .gitmodules names, that commit alone, one deep and without the blobs cargo does
+not read; the clone is not written. One that still cannot be had refuses the derivation (exit 2,
+`the commit cannot be derived: <path> <sha> is in no repository of the clone, and <why>`, a
+failed fetch with git's words), so a derivation is a function of the commit alone. The code that reads it is
 the code that runs, never the commit's own: a pinned commit is older than the reader and may hold
 none of it. The running reader's modules (`scripts/lib` beside `dll_lanes.py`) are written over
 the unpacked tree's, so the tree's manifests, configurations, lane declarations and workflow are

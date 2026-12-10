@@ -717,9 +717,9 @@ fn serial_endpoint(endpoint: &str) -> Result<Locator, DialRefused> {
     }
     let line = match read.address {
         SerialAddress::Device(path) => {
-            SerialLine::Device(SerialPath::new(path).ok_or(DialRefused::BadAddress)?)
+            SerialLine::device(SerialPath::new(path).ok_or(DialRefused::BadAddress)?)
         }
-        SerialAddress::Pins { tx, rx } => SerialLine::Pins { tx, rx },
+        SerialAddress::Pins { tx, rx } => SerialLine::pins(tx, rx),
     };
     Ok(Locator::Serial(SerialLocator {
         line,
@@ -1841,7 +1841,7 @@ mod tests {
         let serial = read.as_serial().expect("a serial locator");
         std::assert_eq!(
             serial.line,
-            SerialLine::Device(SerialPath::new("/dev/ttyACM0").expect("short"))
+            SerialLine::device(SerialPath::new("/dev/ttyACM0").expect("short"))
         );
         std::assert_eq!(serial.baudrate, 9600);
         std::assert_eq!(serial.options, SerialOptions::UPSTREAM);
@@ -1854,7 +1854,7 @@ mod tests {
             .and_then(Locator::as_serial);
         std::assert_eq!(
             pins.map(|serial| (serial.line, serial.baudrate, serial.options.timeout_us)),
-            Some((SerialLine::Pins { tx: 3, rx: 4 }, 57600, 10))
+            Some((SerialLine::pins(3, 4), 57600, 10))
         );
     }
 

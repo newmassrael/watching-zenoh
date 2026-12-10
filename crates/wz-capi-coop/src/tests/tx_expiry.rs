@@ -24,7 +24,9 @@ use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::qos::CongestionControl;
 use wz_session_core::session_init_params::TxQueueConf;
 
+#[cfg(feature = "threads")]
 use std::cell::RefCell;
+#[cfg(feature = "threads")]
 use std::rc::Rc;
 
 use super::sim::{each_seed, IpEngine, Sim, StandIn, STAND_IN_AT};
@@ -45,8 +47,10 @@ const AFTER: usize = 3;
 const KEY: &str = "demo/expiry";
 /// The key of the droppable put a test makes inside the blocking put's wait, as a second stream's
 /// thread puts while the first waits.
+#[cfg(feature = "threads")]
 const BESIDE_KEY: &str = "demo/beside";
 /// The payload of that put.
+#[cfg(feature = "threads")]
 const BESIDE: &[u8] = b"beside the wait";
 
 /// A blocking put on [`KEY`] with no subscriber of the session to reach.
@@ -72,6 +76,7 @@ fn keeping(no_progress_us: Option<u64>) -> TxQueueConf {
 }
 
 /// A droppable put on [`BESIDE_KEY`] with no subscriber of the session to reach.
+#[cfg(feature = "threads")]
 fn droppable() -> PublishOptions<'static> {
     PublishOptions::put()
         .with_locality(Locality::Remote)
@@ -186,8 +191,10 @@ struct Stalled {
     /// The payloads the peer's catch-all subscriber received, in order, once it read again.
     received: Vec<Vec<u8>>,
     /// What the droppable put made inside the first wait for room was answered, where one was.
+    #[cfg(feature = "threads")]
     beside: Option<Result<(), FanoutError>>,
     /// Whether the peer received that put.
+    #[cfg(feature = "threads")]
     beside_received: bool,
 }
 
@@ -198,7 +205,9 @@ struct Stall {
     no_progress_us: Option<u64>,
     /// Whether the blocking puts go through a declared publisher.
     declared: bool,
-    /// Whether a droppable put is made inside the first blocking put's wait for room.
+    /// Whether a droppable put is made inside the first blocking put's wait for room: a second
+    /// thread's, which only a build of threads has.
+    #[cfg(feature = "threads")]
     beside: bool,
 }
 
@@ -211,6 +220,7 @@ fn stall_past_the_deadline(seed: u64, stall: Stall) -> Stalled {
     let Stall {
         no_progress_us,
         declared,
+        #[cfg(feature = "threads")]
         beside,
     } = stall;
     let sim = Sim::new(seed);
@@ -224,7 +234,9 @@ fn stall_past_the_deadline(seed: u64, stall: Stall) -> Stalled {
     };
     sim.rest(&publisher);
     sim.withhold_room(STAND_IN_AT);
+    #[cfg(feature = "threads")]
     let beside_answer: Rc<RefCell<Option<Result<(), FanoutError>>>> = Rc::default();
+    #[cfg(feature = "threads")]
     if beside {
         let into = Rc::clone(&beside_answer);
         let beside_publisher = EngineHold::clone(&publisher);
@@ -258,26 +270,29 @@ fn stall_past_the_deadline(seed: u64, stall: Stall) -> Stalled {
         answered.push(payload);
     }
     sim.rest(&publisher);
-    let (received, beside_received) = peer.seen(|seen| {
-        let received = seen
-            .samples
+    let received = peer.seen(|seen| {
+        seen.samples
             .iter()
             .filter(|(key, _)| key == KEY)
             .map(|(_, payload)| payload.clone())
-            .collect();
-        let beside_received = seen
-            .samples
-            .iter()
-            .any(|(key, payload)| key == BESIDE_KEY && payload == BESIDE);
-        (received, beside_received)
+            .collect()
     });
+    #[cfg(feature = "threads")]
     let beside = beside_answer.borrow_mut().take();
+    #[cfg(feature = "threads")]
+    let beside_received = peer.seen(|seen| {
+        seen.samples
+            .iter()
+            .any(|(key, payload)| key == BESIDE_KEY && payload == BESIDE)
+    });
     Stalled {
         answered,
         refused,
         closed,
         received,
+        #[cfg(feature = "threads")]
         beside,
+        #[cfg(feature = "threads")]
         beside_received,
     }
 }
@@ -323,6 +338,7 @@ const fn alone(no_progress_us: Option<u64>, declared: bool) -> Stall {
     Stall {
         no_progress_us,
         declared,
+        #[cfg(feature = "threads")]
         beside: false,
     }
 }
@@ -373,7 +389,10 @@ fn a_declared_publishers_blocking_put_past_its_deadline_is_refused() {
 /// while the first waits, leaves every blocking put answered as sent delivered, under the window
 /// and without it, and is itself delivered exactly when it is answered as sent. Turned red by a
 /// droppable send that takes or gives back the room or the slot the waiting put's link lent, so
-/// that a frame answered as sent never leaves.
+/// that a frame answered as sent never leaves. A build of one thread has no second thread to put
+/// while a put waits: every call runs on the thread that steps the session, which is inside the
+/// put, so the interleaving is not one it can reach.
+#[cfg(feature = "threads")]
 #[test]
 fn a_droppable_put_beside_the_wait_loses_no_answered_blocking_put() {
     each_seed(|seed| {
@@ -421,28 +440,16 @@ static CHAIN: [u8; 8_000] = [b'c'; 8_000];
 #[cfg(feature = "listen")]
 const SECOND_READS_AT_US: u64 = 300_000;
 
-/// Set `act` beside the first wait for room withheld at or past `at_us` of `clock`, by setting
-/// itself beside each wait before it.
-#[cfg(feature = "listen")]
-fn at_the_clock(clock: super::sim::SetClock, at_us: u64, act: impl FnOnce() + 'static) {
-    super::sim::beside_the_next_withheld_room(move || {
-        if clock.now_us() >= at_us {
-            act();
-        } else {
-            at_the_clock(clock, at_us, act);
-        }
-    });
-}
-
 /// A publisher with two faces, each a stream whose peer reads nothing, makes a blocking put that
 /// leaves as a chain on each, under a no-progress window. The first face's link took one write
 /// more before the put, so its chain is kept further than the second's; inside the window the
 /// second face's peer reads one write, and only the second face's chain goes on. The put is
 /// refused a whole window after that and not before, and before its whole wait is spent, the
 /// session kept. CONTROL: the second face's peer read its write within the put's wait. Turned red
-/// by a wait that reads the window off the furthest chain alone, or by a call site that does not
-/// tell the wait what its face's link made of the send (`SendWait::answered`), each of which ends
-/// the put at the window counted from its first wait.
+/// by a wait that reads the window off the furthest chain alone, by a call site that does not
+/// tell the wait what its face's link made of the send (`SendWait::answered`), or, in a build of
+/// one thread, whose wait is the window whole, by a wait for room on the first face's link alone,
+/// each of which ends the put at the window counted from its first wait.
 #[cfg(feature = "listen")]
 #[test]
 fn a_blocking_chain_whose_second_face_alone_goes_on_is_refused_a_window_after_it() {
@@ -470,21 +477,17 @@ fn a_blocking_chain_whose_second_face_alone_goes_on_is_refused_a_window_after_it
         super::sim::room_for_one_write(STAND_IN_AT);
         let clock = sim.clock();
         let started = clock.now_us();
-        let read_at: Rc<RefCell<Option<u64>>> = Rc::default();
-        let into = Rc::clone(&read_at);
-        let at = clock.clone();
-        at_the_clock(clock.clone(), started + SECOND_READS_AT_US, move || {
-            super::sim::room_for_one_write(SECOND_AT);
-            *into.borrow_mut() = Some(at.now_us() - started);
-        });
+        let read_us = SECOND_READS_AT_US;
+        sim.room_for_one_write_at(SECOND_AT, started + read_us);
         let answer = publisher
             .publish_on_wire_all(KEY, &WireKey::literal(), &CHAIN, &blocking())
             .map(drop);
         let took_us = clock.now_us() - started;
-        let read_us = read_at
-            .borrow_mut()
-            .take()
-            .expect("CONTROL: the second face's peer read a write within the put's wait");
+        assert_eq!(
+            sim.rooms_on_the_clock(),
+            0,
+            "CONTROL: the second face's peer read a write within the put's wait"
+        );
         assert_eq!(answer, Err(FanoutError::Expired), "took {took_us} us");
         assert!(
             took_us >= read_us + NO_PROGRESS_US,

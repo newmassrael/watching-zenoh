@@ -11181,14 +11181,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Write each face owed changes of the declarations what it is owed, each under its own send
     /// place and then the session's lock, as a plan's leg is written, each change asked for room
     /// once (`Self::tell_owed_on`): what the read of a face left owing writes, and what a plan's
-    /// decision left owing writes before its legs.
+    /// decision left owing writes before its legs. A face another send's wait for its room stands
+    /// on is passed over, as a leg passes it (`Self::passes_over`): the room the link makes is
+    /// that send's, and the face's read, made due when it was left owing, writes it after.
     #[cfg(wz_plans)]
     #[inline(never)]
     fn write_told(&self) {
         for at in 0..self.direct.len() {
             if self.told_owes(at) {
                 let _ = self.lend_after_take(at, |actions: &LinkHandle<C, SinkOf<L>>| {
-                    self.tell_owed_on(at, actions)
+                    self.passes_over(at, None, || false) || self.tell_owed_on(at, actions)
                 });
             }
         }
