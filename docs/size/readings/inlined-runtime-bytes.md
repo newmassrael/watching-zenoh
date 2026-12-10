@@ -129,7 +129,7 @@ Zephyr and Windows waits, the stand-ins of the tests); a program's bound in mill
 | step | change | test, red when | estimate (api) |
 |---|---|---|---|
 | R1a | `LinkWaits::wait` and `wait_ready` and `IdleWait` carry microseconds; each implementor converts once at its system call | a wait handed 1,500 µs asks its system for 2 ms and one handed 999 µs for 1 ms, never 0 (red when the conversion rounds down: a due under a millisecond would be polled at once, again and again); the implementors' tests restated in microseconds | 0 to 1,682 (the lines whole, section 3) |
-| R1b | the engine's and the life's bounds handed on in microseconds: the `div_ceil(1000)` sites of the read path go | `a_message_reads_no_clock` and the wait tests of `wz-capi-coop` unchanged; a test that the wait the read asks equals the earliest due in microseconds (red when a bound is rounded to a millisecond on the way) | as R1a, the two together |
+| R1b | the engine's and the life's bounds handed on in microseconds: the `div_ceil(1000)` sites of the read path go, and the session's own due word with them (`SessionDue`'s milliseconds and their conversion back, S1-4b, section 7.1 of `docs/size/steps/s1-link-life-owner.md`) | `a_message_reads_no_clock` and the wait tests of `wz-capi-coop` unchanged; a test that the wait the read asks equals the earliest due in microseconds (red when a bound is rounded to a millisecond on the way) | as R1a, the two together |
 
 **R2.** A refusal is a type of its layer and is converted at each `?` that crosses into the next
 (section 3). The step is taken where the layer below has no reader of its kind but the conversion:

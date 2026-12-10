@@ -785,11 +785,12 @@ id = "S1-4"
 title = "one bound of the dues: the engine's bounds over the core's due words the core's alone"
 design = "docs/size/steps/s1-link-life-owner.md"
 section = "7"
-status = "not-started"
+status = "branch"
+branch = "sz-dleft-1210"
 families = ["lease"]
 cases = ["*"]
 owner = "sz-dleft-1210"
-estimate = [300, 600]
+estimate = [150, 300]
 
 [[step]]
 id = "S2-0"
