@@ -2915,3 +2915,131 @@ fn digest_a_sourced_library_is_read_as_the_functions_a_lane_reaches() {
         "an edit to a library's top moves every lane of the script that sources it"
     );
 }
+
+#[test]
+fn digest_a_word_a_cargo_call_or_a_gate_run_computes_is_read_not_left_out() {
+    let reading = |_: Option<&str>| {
+        [
+            ("rustc", "rustc 1.0.0 (fixture)"),
+            ("cargo", "cargo 1.0.0"),
+            ("cc", "cc"),
+            ("python", "Python 3"),
+            ("machine", "m1"),
+        ]
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect::<Machine>()
+    };
+    let reader: EnvReader = &reading;
+    let lanes = [
+        ("T", "layer_t_toolchain"),
+        ("K", "layer_k_computed"),
+        ("F", "layer_f_forward"),
+        ("Y", "layer_y_gate"),
+        ("Q", "layer_q_quoted"),
+    ];
+    let runci = RUNCI_FIXTURE
+        .replacen(
+            "overall=0\n",
+            concat!(
+                "overall=0\n",
+                "if [[ -n \"${FIXTURE_COLLECT:-}\" ]]; then\n",
+                "    _collect() {\n        local -a args=(\"$@\" --no-run)\n",
+                "        command cargo \"${args[@]}\" >/dev/null\n    }\n",
+                "    cargo() {\n        command cargo \"$@\"\n        _collect \"$@\"\n    }\n",
+                "fi\n",
+            ),
+            1,
+        )
+        .replace(
+            "run_layer C layer_c_app",
+            concat!(
+                "layer_t_toolchain() {\n    local dir chan=stable\n",
+                "    for dir in $(git ls-files \"*Cargo.toml\"); do\n",
+                "        (cd \"$(dirname \"$dir\")\" && cargo \"+${chan}\" fmt -- --check) || return 1\n",
+                "    done\n}\n",
+                "layer_k_computed() {\n    local sub\n    read -r sub\n",
+                "    (cd crates && cargo \"$sub\" -p core) || return 1\n}\n",
+                "layer_f_forward() {\n    _f_cargo() {\n        (cd crates && cargo \"$@\")\n    }\n",
+                "    _f_leg one -- _f_cargo test -p leaf --quiet || return 1\n}\n",
+                "_f_leg() {\n    shift 2\n    \"$@\"\n}\n",
+                "layer_y_gate() {\n    local gate\n    read -r gate\n",
+                "    bash scripts/wz-verify.sh \"$gate\" --check || return 1\n}\n",
+                "layer_q_quoted() {\n    bash \"scripts/run-ci.sh\" --layer C || return 1\n}\n",
+                "run_layer T layer_t_toolchain || overall=1\n",
+                "run_layer K layer_k_computed || overall=1\n",
+                "run_layer F layer_f_forward || overall=1\n",
+                "run_layer Y layer_y_gate || overall=1\n",
+                "run_layer Q layer_q_quoted || overall=1\n",
+                "run_layer C layer_c_app",
+            ),
+        );
+    let decl = lanes.iter().fold(DECL_FIXTURE.to_string(), |acc, (id, f)| {
+        acc + &format!("\n[[lane]]\nid = \"{id}\"\nfn = \"{f}\"\nclass = \"D\"\n")
+    });
+    let ci = lanes.iter().fold(CI_FIXTURE.to_string(), |acc, (id, _)| {
+        acc + &format!("      - run: bash scripts/run-ci.sh --layer {id}\n")
+    });
+    let mut files = fixture();
+    for (path, text) in [
+        (RUNCI, runci.as_str()),
+        (lane_decl::DECL_PATH, decl.as_str()),
+        (WORKFLOW, ci.as_str()),
+    ] {
+        files
+            .iter_mut()
+            .find(|(p, _)| p == path)
+            .expect("a fixture file")
+            .1 = text.to_string();
+    }
+    files.push(("rustfmt.toml".into(), "max_width = 100\n".into()));
+    let first_files: Vec<(&str, Option<&str>)> = files
+        .iter()
+        .map(|(p, t)| (p.as_str(), Some(t.as_str())))
+        .collect();
+    let links: Vec<(&str, Option<&str>)> = LINKS.iter().map(|(p, c)| (*p, Some(*c))).collect();
+    let fx = Fixture::new();
+    let first = fx.commit(&first_files, &links);
+    let mut dg = Digester::new(fx.root());
+    let mut rec = |lane: &str| -> (Vec<String>, Vec<String>) {
+        let rec = dg
+            .record(&first, lane, Some(reader), None)
+            .expect("a record");
+        let opaque = match rec.get("opaque") {
+            Some(J::List(v)) => v.iter().map(|w| py::py_str(Some(w))).collect(),
+            _ => vec!["no opaque list".into()],
+        };
+        (opaque, files_of(&rec))
+    };
+    let (c, _) = rec("C");
+    // Red if a wrapper of cargo itself, or what it forwards to, is read as a call of its own: every
+    // lane of the script would be opaque.
+    assert!(
+        c.is_empty(),
+        "a wrapper of cargo itself forwards what each cargo call reads: {c:?}"
+    );
+    let (t, tfiles) = rec("T");
+    // Red if a computed toolchain word hides the call: the formatter would read no source at all.
+    assert!(
+        t.is_empty() && tfiles.iter().any(|p| p == "rustfmt.toml"),
+        "a computed toolchain word is skipped to the subcommand: {t:?} {tfiles:?}"
+    );
+    let (k, _) = rec("K");
+    // Red if a computed subcommand is left out of the lane's inputs instead of making it opaque.
+    assert!(
+        k.iter().any(|why| why.contains("subcommand")),
+        "a computed subcommand leaves its lane opaque: {k:?}"
+    );
+    let (f, ffiles) = rec("F");
+    // Red if a call of a wrapper that forwards its words to cargo is not read as that cargo call.
+    assert!(
+        f.is_empty() && ffiles.iter().any(|p| p == "crates/leaf/src/lib.rs"),
+        "a wrapper that forwards its words to cargo builds what each call names: {f:?} {ffiles:?}"
+    );
+    let (y, _) = rec("Y");
+    // Red if a gate whose name a word computes is left out of the lane's inputs.
+    assert!(!y.is_empty(), "a gate a word names leaves its lane opaque");
+    let (q, _) = rec("Q");
+    // Red if a quoted path of the dispatch script hides a run of another lane.
+    assert!(!q.is_empty(), "a quoted run of another lane is read as one");
+}

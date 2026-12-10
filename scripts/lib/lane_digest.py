@@ -173,9 +173,16 @@ whole.
 
 A definition's cargo call that a positional parameter decides (`-p "$1"`) is read as each call of the
 function runs it, once every text of its shell is read: the words each call gives
-(`call_words`) put in place of the parameters they bind (`given_texts`). A function named other
-than as the first word of a command, called with a word that is not one literal word, or that moves
-its parameters (`shift`, `set --`, `getopts`) leaves the call unresolved, as it was.
+(`given_sites`) put in place of the parameters they bind, and of the words it forwards (`"$@"`), in
+the code of the function that holds the call (`units`, `given_texts`). A mention of the function
+outside a string is read as a call with the words after it, a name handed to a command that runs it
+too; a call that forwards its own function's words is read as each call of that function, and one
+that reaches a wrapper of cargo itself (`cargo() { command cargo "$@"; }`) is the cargo call each of
+its callers makes, read where it stands. A word that is not one literal word, words that forward
+what no call of a function gives, or a function that moves its parameters (`shift`, `set --`,
+`getopts`) leaves the call unresolved, as it was. A cargo call whose subcommand a word computes is
+unresolved, never left out; a computed toolchain word (`cargo "+${chan}" fmt`) is skipped to the
+subcommand.
 
 A script the reader cannot split is no key of any lane: bash cannot run it either, so every lane of
 that tree fails before it judges anything, and reading it whole would only make every lane opaque
@@ -384,6 +391,8 @@ _COMMAND_LEAD = r"(?:^|[;&|({!]|\b(?:then|do|else|elif|if|while|until)\b)[ \t]*"
 _SOURCES = re.compile(_COMMAND_LEAD + r"(?:source|\.)[ \t]+[^\n;&|)]+", re.M)
 #: A command whose first word is an expansion: it runs what its caller hands it, a function too.
 _EXPANDED_COMMAND = re.compile(_COMMAND_LEAD + r"\"?\$", re.M)
+#: Whether a text reads a function's parameters: `$1`, `${1}`, `$@`, `$*`.
+_PARAMETERS = re.compile(r"\$(?:[1-9@*]|\{[1-9@*]\})")
 #: A positional parameter a function is given, `$1` or `${1}`.
 _POSITIONAL = re.compile(r"\$(?:([1-9])|\{([1-9])\})")
 #: What gives a function's positional parameters other values than its call's words.
@@ -422,6 +431,8 @@ class _ShellReader:
         self.comments: list[tuple[int, int]] = []
         #: (name, start, the index after its closing brace) of each top-level function
         self.defs: list[tuple[str, int, int]] = []
+        #: the same of every function, one defined in another's body or in a compound command too
+        self.inner: list[tuple[str, int, int]] = []
 
     def fail(self, at: int, what: str) -> ShellParseError:
         return ShellParseError(f"line {self.t.count(chr(10), 0, at) + 1}: {what}")
@@ -583,6 +594,8 @@ class _ShellReader:
                 if not stack or stack[-1][0] != "{":
                     raise self.fail(start, "a } closes no {")
                 _, name, first = stack.pop()
+                if name is not None and not nested:
+                    self.inner.append((name, first, i))
                 if name is not None and not stack and not nested:
                     self.defs.append((name, first, i))
                 return i, False
@@ -789,40 +802,121 @@ def defined_name(text: str) -> str | None:
     return (m.group(1) or m.group(2)) if m else None
 
 
-def call_words(texts: Iterable[str], name: str) -> list[list[str]] | None:
-    """The words each call of function `name` in `texts` gives it, quotes taken off; None where a
-    text names it other than as the first word of a command whose words this reader splits (a name
-    handed to another command, which may call it with any words). Its own definition is no call."""
+@functools.lru_cache(maxsize=None)
+def inner_defs(body: str) -> tuple[tuple[str, int, int], ...] | None:
+    """Every function an executed shell text defines, at any depth (in another's body, in an `if`),
+    as (name, start, the index after its closing brace) in order of start; None for a text the
+    reader cannot split."""
+    reader = _ShellReader(body)
+    try:
+        reader.run(0, nested=False)
+    except ShellParseError:
+        return None
+    return tuple(sorted(reader.inner, key=lambda d: (d[1], -d[2])))
+
+
+def units(text: str) -> list[tuple[str | None, str]]:
+    """A shell text's executed code cut into the code of each function it defines, a function
+    defined in its body left to that one, and the code outside them (name None); one unit of the
+    function it defines, or None, for a text the reader cannot split."""
+    body = executed(text)
+    defs = inner_defs(body)
+    if defs is None:
+        return [(defined_name(text), body)]
+
+    def own(lo: int, hi: int, of: int | None) -> str:
+        # The code from lo to hi without each function defined in it but the one, `of`, it is.
+        out: list[str] = []
+        at = lo
+        for k, (_, a, b) in enumerate(defs):
+            if k != of and lo <= a and b <= hi and a >= at:
+                out.append(body[at:a])
+                at = b
+        out.append(body[at:hi])
+        return "".join(out)
+    return [(name, own(a, b, k)) for k, (name, a, b) in enumerate(defs)] + [(None, own(0, len(body), None))]
+
+
+def call_sites(texts: Iterable[str], name: str) -> list[tuple[str | None, list[str]]] | None:
+    """Each call of function `name` in `texts`: the function whose code holds it (None outside
+    any) and the words after the name to the end of its command, quotes taken off. Every mention
+    outside a string is read as a call, a name handed to a command that runs it too; its own
+    definition is none. None where the words of one do not split (a quote left open)."""
     pattern = re.compile(rf"(?<![\w:.-]){re.escape(name)}(?![\w:.-])")
-    command = re.compile(_COMMAND_LEAD + r"$")
-    sites: list[list[str]] = []
+    sites: list[tuple[str | None, list[str]]] = []
     for text in texts:
-        for line in executed(text).splitlines():
+        body = executed(text)
+        if not pattern.search(body):
+            continue
+        defs = inner_defs(body)
+        at = 0
+        for line in body.split("\n"):
             for m in pattern.finditer(line):
-                after = line[m.end():]
-                if re.match(r"[ \t]*\([ \t]*\)", after) or re.search(r"(?:^|[ \t])function[ \t]+$", line[:m.start()]):
+                before, after = line[:m.start()], line[m.end():]
+                if re.match(r"[ \t]*\([ \t]*\)", after) or re.search(r"(?:^|[ \t])function[ \t]+$", before):
                     continue
-                if not command.search(line[:m.start()]):
-                    return None
+                if before.count('"') % 2 == 1:
+                    continue
                 words = _shell_words(re.match(r"[^;&|)<>]*", after).group(0))
                 if words is None:
                     return None
-                sites.append(words)
+                where = at + m.start()
+                if defs is None:
+                    holder = defined_name(text)
+                else:
+                    inside = [d for d in defs if d[1] <= where < d[2]]
+                    holder = max(inside, key=lambda d: d[1])[0] if inside else None
+                sites.append((holder, words))
+            at += len(line) + 1
     return sites
 
 
-def given_texts(text: str, sites: list[list[str]] | None) -> list[str]:
-    """A function's definition as each call in `sites` runs it: each positional parameter the call
-    gives a literal word replaced by that word (`call_words`). The definition as written where no
-    call is known, or where it moves its parameters (`shift`, `set --`, `getopts`)."""
-    if not sites or _REPOSITIONS.search(executed(text)):
+def given_sites(texts: Iterable[str], name: str,
+                seen: frozenset[str] = frozenset()) -> tuple[list[list[str]] | None, bool]:
+    """The words each call of function `name` in `texts` gives it (`call_sites`), a call that
+    forwards the words of the function that holds it (`f "$@"`) read as each call of that
+    function; and whether a forward reaches a wrapper of cargo itself, whose calls are read where
+    they stand. None where a call's words are not read: they do not split, or forward words no
+    call of a function gives (the script's own, or part of a function's)."""
+    texts = tuple(texts)
+    sites = call_sites(texts, name)
+    if sites is None:
+        return None, False
+    out: list[list[str]] = []
+    covered = False
+    for holder, words in sites:
+        if not any(re.search(r"\$\{?[@*]", w) for w in words):
+            out.append(words)
+            continue
+        if len(words) != 1 or not _FORWARDED.fullmatch(words[0]) or holder is None:
+            return None, False
+        if holder == "cargo":
+            covered = True
+            continue
+        if holder == name or holder in seen:
+            continue
+        more, also = given_sites(texts, holder, seen | {name})
+        if more is None:
+            return None, False
+        out.extend(more)
+        covered = covered or also
+    return out, covered
+
+
+def given_texts(text: str, sites: list[list[str]]) -> list[str]:
+    """A function's code as each call in `sites` runs it: each positional parameter a call gives a
+    literal word replaced by that word, and its forwarded words (`"$@"`) by the call's words. The
+    code as written where no call is known, or where it moves its parameters (`shift`, `set --`,
+    `getopts`)."""
+    if not sites or _REPOSITIONS.search(text):
         return [text]
 
     def given(words: list[str]) -> str:
         def word(m: re.Match[str]) -> str:
             k = int(m.group(1) or m.group(2))
             return words[k - 1] if k <= len(words) and _LITERAL.fullmatch(words[k - 1]) else m.group(0)
-        return _POSITIONAL.sub(word, text)
+        spelled_words = " ".join(w if _LITERAL.fullmatch(w) else '"' + w.replace('"', '\\"') + '"' for w in words)
+        return _FORWARDED.sub(lambda _: spelled_words, _POSITIONAL.sub(word, text))
     return sorted({given(words) for words in sites})
 
 
@@ -2951,7 +3045,13 @@ def _names_in(text: str, base: str, tree, dirs: frozenset[str] | set[str], kind:
 
 # -- cargo calls ---------------------------------------------------------------------------------
 
-_CARGO = re.compile(r"(?<![\w/.-])cargo(?:\s+\+[\w.-]+)?\s+([A-Za-z][\w-]*)([^\n;&|)]*)")
+#: A cargo call: a toolchain word (`+stable`, or one a word computes, `"+${chan}"`) skipped, then its
+#: subcommand, a name or a word an expansion computes (read as unresolved, never as no call).
+_CARGO = re.compile(r"(?<![\w/.-])cargo(?:\s+[\"']?\+[^\s;&|)]*)?\s+([A-Za-z][\w-]*|[\"']?\$[^\s;&|)]*)([^\n;&|)]*)")
+#: Why a cargo call whose words are all its function's parameters is not read where it stands.
+FORWARDS_WHY = "cargo runs the words its caller gives"
+#: The words a function forwards to the command it runs: all its positional parameters.
+_FORWARDED = re.compile(r"[\"']?\$(?:@|\*|\{[@*]\})[\"']?")
 # A program's argv written as a list (`["cargo", "tree", ...]`), the shape a script spawns cargo in.
 _SPAWNS_CARGO = re.compile(r"[\"']cargo[\"']\s*,")
 _CD = re.compile(r"\bcd\s+[\"']?([^\s\"';&|)]+)")
@@ -3158,6 +3258,15 @@ def _cargo_calls(text: str) -> tuple[Call, ...]:
             if loop and loop.start(2) <= m.start() < loop.end(2):
                 continue
             quoted = line[: m.start()].count('"') % 2 == 1
+            if not m.group(1)[0].isalpha():
+                # A subcommand a word computes: what it builds or reads is not on the line.
+                if not quoted:
+                    word = m.group(1)
+                    why = (f"{FORWARDS_WHY} ({word})" if _FORWARDED.fullmatch(word)
+                           else f"cargo runs a subcommand a word computes ({word})")
+                    cds = _CD.findall(line[: m.start()])
+                    out.append(Call("?", (), None, False, _expand(cds[-1], assigned) if cds else last_cd, why, None, True))
+                continue
             toks = [t.strip("\"'") for t in m.group(2).split()]
             packages: list[str] = []
             manifest: str | None = None
@@ -4000,6 +4109,10 @@ def report() -> str:
 #: and the words after it to the end of the command, which say the mode it runs in (`_selftest_alone`).
 _GATE_RUN = re.compile(r"wz-verify\.sh[\"']?[ \t]+[\"']?([a-z_][a-z0-9_]*)[\"']?"
                        r"((?:[ \t]+[^\s;)|&<>]+)*)(?=[\s\"';)|&<>])")
+#: A run of a gate through the wrapper whose name a word computes: which gate runs is not read.
+_GATE_COMPUTED = re.compile(r"wz-verify\.sh[\"']?[ \t]+[\"']?\$")
+#: A run of another lane of the dispatch script, its path quoted or not.
+_RUNS_LANE = re.compile(r"run-ci\.sh[\"']?\s+--layer")
 #: The argv of a run of a gate's selftest alone, the one run a port may declare apart
 #: (`const SELFTEST_READS`, `Gate::selftest_reads`).
 SELFTEST = "--selftest"
@@ -4123,9 +4236,9 @@ class _Space:
         self.texts: list[str] = []
         #: whether a text may call a function by a name it does not spell: every one is reached
         self.everything = False
-        #: the definitions whose cargo calls are read with the words their calls give
-        #: (`given_texts`), once every text that may call them is read: (name, text)
-        self.positional: list[tuple[str, str]] = []
+        #: the texts whose cargo calls a function's parameters decide, read with the words its calls
+        #: give (`_given_calls`) once every text that may call it is read
+        self.positional: list[str] = []
 
 
 #: The fields of a node that hold a block of statements (or of handlers, or of cases).
@@ -4356,23 +4469,26 @@ def _walk(ctx: Ctx, queue: list[_Reading], r: _Reach) -> None:
             if refs is not None:
                 r.environ.extend(f"{where} {read}" for read in refs.environ)
         elif kind == "shell":
-            if re.search(r"run-ci\.sh\s+--layer", body):
+            if _RUNS_LANE.search(body):
                 r.unresolved.append("it runs another lane of run-ci.sh")
             if _SPAWNS_CARGO.search(body):
                 r.unresolved.append("a text it runs spawns cargo from an argv list")
             shell = shell or where
             space = r.spaces.setdefault(shell, _Space(program=True))
-            name = defined_name(text)
-            # A definition's call that a positional parameter decides is read with its calls' words.
-            given = name is not None and bool(_POSITIONAL.search(body))
-            if given:
-                space.positional.append((name, text))
+            calls = []
             for call in cargo_calls(text):
                 if call.sub in CARGO_READS:
                     r.reads_graph = True
                     r.graph_by.add(reading)
                     continue
-                got, call_links, why = _resolve_call(ctx, call)
+                calls.append((call, *_resolve_call(ctx, call)))
+            # A call a function's parameters decide is read with the words its calls give, once
+            # every text of its shell is read (`_given_calls`).
+            given = bool(_PARAMETERS.search(body)) and any(why and call.sub not in CARGO_FORMATS
+                                                           for call, _, _, why in calls)
+            if given:
+                space.positional.append(text)
+            for call, got, call_links, why in calls:
                 if why and call.sub in CARGO_FORMATS:
                     # A formatter in a workspace not seen reads the sources of whichever it is.
                     r.formats = True
@@ -4388,6 +4504,8 @@ def _walk(ctx: Ctx, queue: list[_Reading], r: _Reach) -> None:
                     r.unresolved.append(why)
             for gate, words in _GATE_RUN.findall(body + "\n"):
                 _reach_gate(tree, gate, r, reading, _selftest_alone(words.split()))
+            if _GATE_COMPUTED.search(body):
+                r.unresolved.append("it runs a gate through the wrapper whose name a word computes")
             sourced = {p for m in _SOURCES.finditer(body)
                        for p in names_in(m.group(0), base, tree, ctx.dirs, "shell").scripts if not p.endswith(".py")}
         named = names_in(text, base, tree, ctx.dirs, kind, modes, used)
@@ -4446,8 +4564,8 @@ def _walk(ctx: Ctx, queue: list[_Reading], r: _Reach) -> None:
         if kind == "shell":
             _read_in_shell(ctx, r, shell, text, where, sourced, queue)
     for space in r.spaces.values():
-        for name, text in space.positional:
-            _given_calls(ctx, r, space, name, text)
+        for text in space.positional:
+            _given_calls(ctx, r, space, text)
         space.positional.clear()
 
 
@@ -4487,24 +4605,36 @@ def _read_in_shell(ctx: Ctx, r: _Reach, shell: str, text: str, where: str, sourc
             queue.append((definition, posixpath.dirname(path), "shell", path, None, None, where, shell))
 
 
-def _given_calls(ctx: Ctx, r: _Reach, space: _Space, name: str, text: str) -> None:
-    """The cargo calls of definition `text` of `name` that a positional parameter decides, read as
-    each call of it in the texts its shell read runs them (`given_texts`); a call that leaves one
-    unread is unresolved, as the definition alone would be."""
+def _given_calls(ctx: Ctx, r: _Reach, space: _Space, text: str) -> None:
+    """The cargo calls of `text` that a function's parameters decide, read in each function it
+    defines (`units`) as each call of the function runs them (`given_sites`, `given_texts`); a call
+    that leaves one unread is unresolved, as the text alone would leave it. A forward of the words
+    a wrapper of cargo itself is given is the call each cargo call makes where it stands."""
     gitlinks = ctx.tree.gitlinks()
-    for given in given_texts(text, call_words(space.texts, name)):
-        for call in cargo_calls(given):
-            if call.sub in CARGO_READS:
-                continue
-            got, call_links, why = _resolve_call(ctx, call)
-            if why and call.sub in CARGO_FORMATS:
-                continue
-            for root, key in got:
-                r.build(root, key, call.ask())
-            for link in call_links:
-                r.links[link] = gitlinks[link]
-            if why:
-                r.unresolved.append(why)
+    for name, unit in units(text):
+        if name is None or name == "cargo" or not _PARAMETERS.search(unit):
+            given = [unit]
+        else:
+            sites, covered = given_sites(space.texts, name)
+            if sites is None or not (sites or covered):
+                given = [unit]
+            else:
+                # Each call of it runs it with its words; a forward into cargo's own wrapper is
+                # the cargo call of that wrapper's caller, read where that stands.
+                given = given_texts(unit, sites) if sites else []
+        for once in given:
+            for call in cargo_calls(once):
+                if call.sub in CARGO_READS:
+                    continue
+                got, call_links, why = _resolve_call(ctx, call)
+                if why and (call.sub in CARGO_FORMATS or (name == "cargo" and why.startswith(FORWARDS_WHY))):
+                    continue
+                for root, key in got:
+                    r.build(root, key, call.ask())
+                for link in call_links:
+                    r.links[link] = gitlinks[link]
+                if why:
+                    r.unresolved.append(why)
 
 
 def _analyse(ctx: Ctx, lane: str, part: str | None = None) -> Analysis:
@@ -7707,15 +7837,22 @@ def selftest() -> int:
                {"crates/leaf/src/lib.rs", "crates/core/src/lib.rs"} <= sfiles and "tool/src/main.rs" not in sfiles,
                (srec["opaque"], sorted(sfiles)))
         definition = 'b() {\n    cargo build -p "$1" --target-dir "${2}"\n}'
-        sites = call_words(['b leaf "$dir" || return 1\nif ! b core; then x; fi', definition], "b")
+        sites, covered = given_sites(['b leaf "$dir" || return 1\nif ! b core; then x; fi', definition], "b")
+        wrapper = 'w() {\n    (cd crates && cargo "$@")\n}'
         # Red if a call's words are not read, a literal word is not put in place of its parameter or
-        # a computed one is, a name handed to another command is read as a call with known words, or
-        # a definition that moves its parameters is read with its calls' words.
+        # a computed one is, a name handed to a command that runs it is not read as a call, words
+        # that do not split are read, a forward is not read as its function's calls or one into
+        # cargo's own wrapper is, forwarded words are not put in place, or a definition that moves
+        # its parameters is read with its calls' words.
         expect("a call gives its words to the positional parameters",
-               sites == [["leaf", "$dir"], ["core"]]
+               sites == [["leaf", "$dir"], ["core"]] and not covered
+               and given_sites(["retry b leaf"], "b") == ([["leaf"]], False)
+               and given_sites(['b "leaf'], "b") == (None, False)
+               and given_sites(['g() {\n    b "$@"\n}\ng core'], "b") == ([["core"]], False)
+               and given_sites(['cargo() {\n    command cargo "$@"\n    b "$@"\n}'], "b") == ([], True)
+               and given_texts(wrapper, [["test", "-p", "leaf"]]) == ['w() {\n    (cd crates && cargo test -p leaf)\n}']
                and given_texts(definition, sites) == [definition.replace('"$1"', '"core"'),
                                                       definition.replace('"$1"', '"leaf"')]
-               and call_words(["retry b leaf"], "b") is None
                and given_texts("b() {\n    shift\n    cargo build -p \"$1\"\n}", [["leaf", "core"]])
                == ["b() {\n    shift\n    cargo build -p \"$1\"\n}"], (sites, given_texts(definition, sites)))
         vrec = record(fxs.root, srevs[0], "V", env_reader=reader)
@@ -7733,6 +7870,57 @@ def selftest() -> int:
         # Red if the library's top, which runs where it is sourced, is left out of a lane's key.
         expect("an edit to a library's top moves every lane of the script that sources it",
                smoved({"scripts/lib/builds.sh": top}, "CS") == "CS")
+    # A cargo call the reader cannot read is no call it may leave out: a computed toolchain word is
+    # skipped to the subcommand, a computed subcommand is unresolved, a wrapper that forwards its
+    # words to cargo is read with the words each call gives it, and a wrapper of cargo itself
+    # forwards what each cargo call reads where it stands.
+    fw_runci = _RUNCI_FIXTURE.replace("overall=0\n", (
+        "overall=0\n"
+        "if [[ -n \"${FIXTURE_COLLECT:-}\" ]]; then\n"
+        '    _collect() {\n        local -a args=("$@" --no-run)\n        command cargo "${args[@]}" >/dev/null\n    }\n'
+        '    cargo() {\n        command cargo "$@"\n        _collect "$@"\n    }\n'
+        "fi\n"), 1).replace("run_layer C layer_c_app", (
+            'layer_t_toolchain() {\n    local dir chan=stable\n    for dir in $(git ls-files "*Cargo.toml"); do\n'
+            '        (cd "$(dirname "$dir")" && cargo "+${chan}" fmt -- --check) || return 1\n    done\n}\n'
+            'layer_k_computed() {\n    local sub\n    read -r sub\n    (cd crates && cargo "$sub" -p core) || return 1\n}\n'
+            'layer_f_forward() {\n    _f_cargo() {\n        (cd crates && cargo "$@")\n    }\n'
+            "    _f_leg one -- _f_cargo test -p leaf --quiet || return 1\n}\n"
+            '_f_leg() {\n    shift 2\n    "$@"\n}\n'
+            'layer_y_gate() {\n    local gate\n    read -r gate\n    bash scripts/wz-verify.sh "$gate" --check || return 1\n}\n'
+            'layer_q_quoted() {\n    bash "scripts/run-ci.sh" --layer C || return 1\n}\n'
+            "run_layer T layer_t_toolchain || overall=1\n"
+            "run_layer K layer_k_computed || overall=1\n"
+            "run_layer F layer_f_forward || overall=1\n"
+            "run_layer Y layer_y_gate || overall=1\n"
+            "run_layer Q layer_q_quoted || overall=1\n"
+            "run_layer C layer_c_app"))
+    fw_lanes = (("T", "layer_t_toolchain"), ("K", "layer_k_computed"), ("F", "layer_f_forward"),
+                ("Y", "layer_y_gate"), ("Q", "layer_q_quoted"))
+    fw_decl = _DECL_FIXTURE + "".join(f'\n[[lane]]\nid = "{i}"\nfn = "{f}"\nclass = "D"\n' for i, f in fw_lanes)
+    fw_ci = _CI_FIXTURE + "".join(f"      - run: bash scripts/run-ci.sh --layer {i}\n" for i, _ in fw_lanes)
+    with Fixture() as fxw:
+        wrev = fxw.commit({**FIXTURE, RUNCI: fw_runci, lane_decl.DECL_PATH: fw_decl, WORKFLOWS[0]: fw_ci,
+                           "rustfmt.toml": "max_width = 100\n"}, lane_graph.FIXTURE_LINKS)
+        wrec = {lane: record(fxw.root, wrev, lane, env_reader=reader) for lane in ("C", "T", "K", "F", "Y", "Q")}
+        wfiles = {lane: {row[0] for row in rec["inputs"]["files"]} for lane, rec in wrec.items()}
+        # Red if a wrapper of cargo itself, or what it forwards to, is read as a call of its own: every
+        # lane of the script would be opaque.
+        expect("a wrapper of cargo itself forwards what each cargo call reads", wrec["C"]["opaque"] == [],
+               wrec["C"]["opaque"])
+        # Red if a computed toolchain word hides the call: the formatter would read no source at all.
+        expect("a computed toolchain word is skipped to the subcommand",
+               wrec["T"]["opaque"] == [] and "rustfmt.toml" in wfiles["T"], (wrec["T"]["opaque"], sorted(wfiles["T"])))
+        # Red if a computed subcommand is left out of the lane's inputs instead of making it opaque.
+        expect("a computed subcommand leaves its lane opaque",
+               any("subcommand" in why for why in wrec["K"]["opaque"]), wrec["K"]["opaque"])
+        # Red if a call of a wrapper that forwards its words to cargo is not read as that cargo call.
+        expect("a wrapper that forwards its words to cargo builds what each call of it names",
+               wrec["F"]["opaque"] == [] and "crates/leaf/src/lib.rs" in wfiles["F"],
+               (wrec["F"]["opaque"], sorted(wfiles["F"])))
+        # Red if a gate whose name a word computes is left out of the lane's inputs.
+        expect("a gate a word names leaves its lane opaque", wrec["Y"]["opaque"] != [], wrec["Y"]["opaque"])
+        # Red if a quoted path of the dispatch script hides a run of another lane.
+        expect("a quoted run of another lane is read as one", wrec["Q"]["opaque"] != [], wrec["Q"]["opaque"])
     print(f"lane_digest selftest: {cases} cases pass")
     return 0
 

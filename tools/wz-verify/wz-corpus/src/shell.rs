@@ -88,6 +88,8 @@ struct Reader<'a> {
     n: usize,
     comments: Vec<(usize, usize)>,
     defs: Vec<(String, usize, usize)>,
+    /// the same of every function, one defined in another's body or in a compound command too
+    inner: Vec<(String, usize, usize)>,
 }
 
 impl<'a> Reader<'a> {
@@ -325,6 +327,9 @@ impl<'a> Reader<'a> {
                     ..
                 }) = stack.pop()
                 {
+                    if !nested {
+                        self.inner.push((name.clone(), first, i));
+                    }
                     if stack.is_empty() && !nested {
                         self.defs.push((name, first, i));
                     }
@@ -473,6 +478,7 @@ pub fn parse_shell(text: &str) -> R<ShellDefs> {
         n: text.len(),
         comments: Vec::new(),
         defs: Vec::new(),
+        inner: Vec::new(),
     };
     reader.run(0, false)?;
     let bytes = text.as_bytes();
@@ -529,6 +535,24 @@ pub fn parse_shell(text: &str) -> R<ShellDefs> {
     }
     top.push_str(&code(at, text.len()));
     Ok(ShellDefs { funcs, top })
+}
+
+/// `inner_defs`: every function an executed shell text defines, at any depth (in another's body,
+/// in an `if`), as (name, start, the index after its closing brace) in order of start; None for a
+/// text the reader cannot split.
+pub fn inner_defs(body: &str) -> Option<Vec<(String, usize, usize)>> {
+    let mut reader = Reader {
+        t: body,
+        b: body.as_bytes(),
+        n: body.len(),
+        comments: Vec::new(),
+        defs: Vec::new(),
+        inner: Vec::new(),
+    };
+    reader.run(0, false).ok()?;
+    let mut defs = reader.inner;
+    defs.sort_by_key(|d| (d.1, std::cmp::Reverse(d.2)));
+    Some(defs)
 }
 
 /// `defined_name`: the function a text is the definition of, as [`parse_shell`] cuts one; None

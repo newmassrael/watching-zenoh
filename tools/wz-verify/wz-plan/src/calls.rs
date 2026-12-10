@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 use std::sync::OnceLock;
 use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
-use wz_corpus::shell::executed;
+use wz_corpus::shell::{defined_name, executed, inner_defs};
 
 /// `Call`: one cargo call as read.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -41,12 +41,30 @@ fn re(cell: &'static OnceLock<Re>, pattern: &str) -> &'static Re {
     cell.get_or_init(|| Re::new(pattern, pyre::NONE))
 }
 
+/// `_CARGO`: a cargo call: a toolchain word (`+stable`, or one a word computes) skipped, then its
+/// subcommand, a name or a word an expansion computes (read as unresolved, never as no call).
 fn cargo_re() -> &'static Re {
     static RE: OnceLock<Re> = OnceLock::new();
     re(
         &RE,
-        r"(?<![\w/.-])cargo(?:\s+\+[\w.-]+)?\s+([A-Za-z][\w-]*)([^\n;&|)]*)",
+        r#"(?<![\w/.-])cargo(?:\s+["']?\+[^\s;&|)]*)?\s+([A-Za-z][\w-]*|["']?\$[^\s;&|)]*)([^\n;&|)]*)"#,
     )
+}
+
+/// `FORWARDS_WHY`: why a cargo call whose words are all its function's parameters is not read
+/// where it stands.
+pub const FORWARDS_WHY: &str = "cargo runs the words its caller gives";
+
+/// `_FORWARDED`: the words a function forwards to the command it runs: all its parameters.
+pub fn forwarded_re() -> &'static Re {
+    static RE: OnceLock<Re> = OnceLock::new();
+    re(&RE, r#"["']?\$(?:@|\*|\{[@*]\})["']?"#)
+}
+
+/// `_PARAMETERS`: whether a text reads a function's parameters: `$1`, `${1}`, `$@`, `$*`.
+pub fn parameters_re() -> &'static Re {
+    static RE: OnceLock<Re> = OnceLock::new();
+    re(&RE, r"\$(?:[1-9@*]|\{[1-9@*]\})")
 }
 
 pub fn spawns_cargo_re() -> &'static Re {
@@ -325,6 +343,33 @@ pub fn cargo_calls(text: &str) -> Vec<Call> {
                 continue;
             }
             let quoted = line[..m.start()].matches('"').count() % 2 == 1;
+            if !m.g(1).starts_with(|c: char| c.is_ascii_alphabetic()) {
+                // A subcommand a word computes: what it builds or reads is not on the line.
+                if !quoted {
+                    let word = m.g(1);
+                    let why = if forwarded_re().fullmatch(word).is_some() {
+                        format!("{FORWARDS_WHY} ({word})")
+                    } else {
+                        format!("cargo runs a subcommand a word computes ({word})")
+                    };
+                    let cds = cd_re().findall(&line[..m.start()]);
+                    let cwd = match cds.last() {
+                        Some(cd) => Some(expand(cd, &assigned)),
+                        None => last_cd.clone(),
+                    };
+                    out.push(Call {
+                        sub: "?".into(),
+                        packages: vec![],
+                        manifest: None,
+                        whole: false,
+                        cwd,
+                        unresolved: why,
+                        features: None,
+                        default: true,
+                    });
+                }
+                continue;
+            }
             let toks: Vec<&str> = py::split_ws(m.g(2))
                 .into_iter()
                 .map(|t| py::strip_chars(t, "\"'"))
@@ -420,11 +465,6 @@ fn repositions_re() -> &'static Re {
     )
 }
 
-fn command_ends_re() -> &'static Re {
-    static RE: OnceLock<Re> = OnceLock::new();
-    re(&RE, &format!("{COMMAND_LEAD}$"))
-}
-
 fn empty_parens_re() -> &'static Re {
     static RE: OnceLock<Re> = OnceLock::new();
     re(&RE, r"[ \t]*\([ \t]*\)")
@@ -440,14 +480,48 @@ fn call_rest_re() -> &'static Re {
     re(&RE, r"[^;&|)<>]*")
 }
 
-/// `call_words`: the words each call of function `name` in `texts` gives it, quotes taken off;
-/// None where a text names it other than as the first word of a command whose words this reader
-/// splits (a name handed to another command, which may call it with any words). Its own definition
-/// is no call.
-pub fn call_words<'t>(
-    texts: impl IntoIterator<Item = &'t str>,
-    name: &str,
-) -> Option<Vec<Vec<String>>> {
+fn forwards_any_re() -> &'static Re {
+    static RE: OnceLock<Re> = OnceLock::new();
+    re(&RE, r"\$\{?[@*]")
+}
+
+/// `units`: a shell text's executed code cut into the code of each function it defines, a
+/// function defined in its body left to that one, and the code outside them (name None); one unit
+/// of the function it defines, or None, for a text the reader cannot split.
+pub fn units(text: &str) -> Vec<(Option<String>, String)> {
+    let body = executed(text);
+    let Some(defs) = inner_defs(&body) else {
+        return vec![(defined_name(text), body)];
+    };
+    let own = |lo: usize, hi: usize, of: Option<usize>| -> String {
+        let mut out = String::new();
+        let mut at = lo;
+        for (k, (_, a, b)) in defs.iter().enumerate() {
+            if Some(k) != of && lo <= *a && *b <= hi && *a >= at {
+                out.push_str(&body[at..*a]);
+                at = *b;
+            }
+        }
+        out.push_str(&body[at..hi]);
+        out
+    };
+    let mut out: Vec<(Option<String>, String)> = defs
+        .iter()
+        .enumerate()
+        .map(|(k, (name, a, b))| (Some(name.clone()), own(*a, *b, Some(k))))
+        .collect();
+    out.push((None, own(0, body.len(), None)));
+    out
+}
+
+/// One call of a function: the function whose code holds it (None outside any) and its words.
+type Site = (Option<String>, Vec<String>);
+
+/// `call_sites`: each call of function `name` in `texts`: the function whose code holds it and
+/// the words after the name to the end of its command, quotes taken off. Every mention outside a
+/// string is read as a call, a name handed to a command that runs it too; its own definition is
+/// none. None where the words of one do not split.
+pub fn call_sites(texts: &[&str], name: &str) -> Option<Vec<Site>> {
     let pattern = Re::new(
         &format!(r"(?<![\w:.-]){}(?![\w:.-])", pyre::escape(name)),
         pyre::NONE,
@@ -455,45 +529,111 @@ pub fn call_words<'t>(
     let mut sites = vec![];
     for text in texts {
         let body = executed(text);
-        for line in py::splitlines(&body) {
+        if pattern.search(&body).is_none() {
+            continue;
+        }
+        let defs = inner_defs(&body);
+        let mut at = 0;
+        for line in body.split('\n') {
             for m in pattern.finditer(line) {
-                let after = &line[m.end()..];
                 let before = &line[..m.start()];
+                let after = &line[m.end()..];
                 if empty_parens_re().match_(after).is_some()
                     || function_word_before_re().search(before).is_some()
+                    || before.matches('"').count() % 2 == 1
                 {
                     continue;
                 }
-                command_ends_re().search(before)?;
                 let rest = call_rest_re().match_(after).map_or("", |c| c.whole());
-                sites.push(shell_words(rest)?);
+                let words = shell_words(rest)?;
+                let place = at + m.start();
+                let holder = match &defs {
+                    None => defined_name(text),
+                    Some(defs) => defs
+                        .iter()
+                        .filter(|d| d.1 <= place && place < d.2)
+                        .max_by_key(|d| d.1)
+                        .map(|d| d.0.clone()),
+                };
+                sites.push((holder, words));
             }
+            at += line.len() + 1;
         }
     }
     Some(sites)
 }
 
-/// `given_texts`: a function's definition as each call in `sites` runs it: each positional
-/// parameter the call gives a literal word replaced by that word ([`call_words`]). The definition
-/// as written where no call is known, or where it moves its parameters (`shift`, `set --`,
-/// `getopts`).
-pub fn given_texts(text: &str, sites: Option<&[Vec<String>]>) -> Vec<String> {
-    let sites = match sites {
-        Some(sites) if !sites.is_empty() && repositions_re().search(&executed(text)).is_none() => {
-            sites
-        }
-        _ => return vec![text.to_string()],
+/// `given_sites`: the words each call of function `name` gives it ([`call_sites`]), a call that
+/// forwards the words of the function that holds it (`f "$@"`) read as each call of that
+/// function; and whether a forward reaches a wrapper of cargo itself, whose calls are read where
+/// they stand. None where a call's words are not read.
+pub fn given_sites(
+    texts: &[&str],
+    name: &str,
+    seen: &BTreeSet<String>,
+) -> (Option<Vec<Vec<String>>>, bool) {
+    let Some(sites) = call_sites(texts, name) else {
+        return (None, false);
     };
+    let mut out = vec![];
+    let mut covered = false;
+    for (holder, words) in sites {
+        if !words.iter().any(|w| forwards_any_re().search(w).is_some()) {
+            out.push(words);
+            continue;
+        }
+        let forwards = words.len() == 1 && forwarded_re().fullmatch(&words[0]).is_some();
+        let Some(holder) = holder.filter(|_| forwards) else {
+            return (None, false);
+        };
+        if holder == "cargo" {
+            covered = true;
+            continue;
+        }
+        if holder == name || seen.contains(&holder) {
+            continue;
+        }
+        let mut deeper = seen.clone();
+        deeper.insert(name.to_string());
+        let (more, also) = given_sites(texts, &holder, &deeper);
+        let Some(more) = more else {
+            return (None, false);
+        };
+        out.extend(more);
+        covered = covered || also;
+    }
+    (Some(out), covered)
+}
+
+/// `given_texts`: a function's code as each call in `sites` runs it: each positional parameter a
+/// call gives a literal word replaced by that word, and its forwarded words by the call's words.
+/// The code as written where no call is known, or where it moves its parameters.
+pub fn given_texts(text: &str, sites: &[Vec<String>]) -> Vec<String> {
+    if sites.is_empty() || repositions_re().search(text).is_some() {
+        return vec![text.to_string()];
+    }
     let given: BTreeSet<String> = sites
         .iter()
         .map(|words| {
-            positional_re().sub(text, |m| {
+            let spelled_words = words
+                .iter()
+                .map(|w| {
+                    if literal_re().fullmatch(w).is_some() {
+                        w.clone()
+                    } else {
+                        format!("\"{}\"", w.replace('"', "\\\""))
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(" ");
+            let positional = positional_re().sub(text, |m| {
                 let k: usize = m.get(1).or(m.get(2)).unwrap_or("0").parse().unwrap_or(0);
                 match words.get(k.wrapping_sub(1)) {
                     Some(w) if literal_re().fullmatch(w).is_some() => w.clone(),
                     _ => m.whole().to_string(),
                 }
-            })
+            });
+            forwarded_re().sub(&positional, |_| spelled_words.clone())
         })
         .collect();
     given.into_iter().collect()
@@ -583,28 +723,80 @@ mod tests {
     #[test]
     fn a_call_gives_its_words_to_the_positional_parameters() {
         let def = "b() {\n    cargo build -p \"$1\" --target-dir \"${2}\"\n}";
-        let sites = call_words(
-            ["b leaf \"$dir\" || return 1\nif ! b core; then x; fi", def],
+        let none = BTreeSet::new();
+        let (sites, covered) = given_sites(
+            &["b leaf \"$dir\" || return 1\nif ! b core; then x; fi", def],
             "b",
+            &none,
         );
         // Red if a call's words are not read, or the definition's own header is read as a call.
         assert_eq!(sites, Some(vec![strs(&["leaf", "$dir"]), strs(&["core"])]));
+        assert!(!covered);
         // Red if a literal word is not put in place of its parameter, or a computed one is.
         assert_eq!(
-            given_texts(def, sites.as_deref()),
+            given_texts(def, sites.as_deref().unwrap_or_default()),
             vec![
                 "b() {\n    cargo build -p \"core\" --target-dir \"${2}\"\n}".to_string(),
                 "b() {\n    cargo build -p \"leaf\" --target-dir \"${2}\"\n}".to_string(),
             ]
         );
-        // Red if a name handed to another command is read as a call with known words.
-        assert_eq!(call_words(["retry b leaf"], "b"), None);
+        // Red if a name handed to a command that runs it is not read as a call.
+        assert_eq!(
+            given_sites(&["retry b leaf"], "b", &none),
+            (Some(vec![strs(&["leaf"])]), false)
+        );
+        // Red if words that do not split are read.
+        assert_eq!(given_sites(&["b \"leaf"], "b", &none), (None, false));
+        // Red if a forward is not read as each call of the function that holds it.
+        assert_eq!(
+            given_sites(&["g() {\n    b \"$@\"\n}\ng core"], "b", &none),
+            (Some(vec![strs(&["core"])]), false)
+        );
+        // Red if a forward into cargo's own wrapper is read as words no call gives.
+        assert_eq!(
+            given_sites(
+                &["cargo() {\n    command cargo \"$@\"\n    b \"$@\"\n}"],
+                "b",
+                &none
+            ),
+            (Some(vec![]), true)
+        );
+        // Red if forwarded words are not put in place of the call's words.
+        assert_eq!(
+            given_texts(
+                "w() {\n    (cd crates && cargo \"$@\")\n}",
+                &[strs(&["test", "-p", "leaf"])]
+            ),
+            vec!["w() {\n    (cd crates && cargo test -p leaf)\n}".to_string()]
+        );
         // Red if a definition that moves its parameters is read with its calls' words.
         let shifted = "b() {\n    shift\n    cargo build -p \"$1\"\n}";
         assert_eq!(
-            given_texts(shifted, Some(&[strs(&["leaf", "core"])])),
+            given_texts(shifted, &[strs(&["leaf", "core"])]),
             vec![shifted.to_string()]
         );
+    }
+
+    #[test]
+    fn a_computed_cargo_word_is_read_not_left_out() {
+        // Red if a computed toolchain word hides the call it precedes.
+        let fmt = cargo_calls("(cd \"$d\" && cargo \"+${chan}\" fmt -- --check)\n");
+        assert_eq!(
+            fmt.iter().map(|c| c.sub.as_str()).collect::<Vec<_>>(),
+            ["fmt"]
+        );
+        // Red if a computed subcommand is left out instead of read as unresolved.
+        let computed = cargo_calls("(cd crates && cargo \"$sub\" -p core)\n");
+        assert_eq!(computed.len(), 1);
+        assert_eq!(computed[0].sub, "?");
+        assert!(computed[0]
+            .unresolved
+            .contains("subcommand a word computes"));
+        // Red if a forward of a function's words is not told apart from another computed word.
+        let forward = cargo_calls("    command cargo \"$@\"\n");
+        assert!(forward[0].unresolved.starts_with(FORWARDS_WHY));
+        // Red if a computed subcommand inside a string is read as a call.
+        assert!(cargo_calls("echo \"cargo $sub\"\n").is_empty());
     }
 
     #[test]

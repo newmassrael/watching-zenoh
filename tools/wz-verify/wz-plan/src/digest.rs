@@ -7,8 +7,8 @@
 //! analysis per tree and entry, one machine reading per channel).
 
 use crate::calls::{
-    call_words, cargo_calls, given_texts, plain_word_re, positional_re, spawns_cargo_re, Call,
-    COMMAND_LEAD,
+    cargo_calls, given_sites, given_texts, parameters_re, plain_word_re, spawns_cargo_re, units,
+    Call, COMMAND_LEAD, FORWARDS_WHY,
 };
 use crate::error::Error;
 use crate::lane_decl::{self, LaneDecl};
@@ -32,9 +32,7 @@ use wz_corpus::glob_regex;
 use wz_corpus::py::{self, dumps, Dump, J};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::scratch::TempDir;
-use wz_corpus::shell::{
-    computed_calls, defined_name, executed, function_closure, spelled, ShellDefs,
-};
+use wz_corpus::shell::{computed_calls, executed, function_closure, spelled, ShellDefs};
 use wz_corpus::yaml::{self, Y};
 use wz_corpus::{Corpus, Entry};
 
@@ -381,6 +379,13 @@ fn upstream_re() -> &'static Re {
 /// `_GATE_RUN`: a shell line's run of a gate through the wrapper, the word after the wrapper's
 /// name, read from the executed lines with a newline after them; and the words after it to the
 /// end of the command, which say the mode it runs in ([`selftest_alone`]).
+/// `_GATE_COMPUTED`: a run of a gate through the wrapper whose name a word computes: which gate
+/// runs is not read.
+fn gate_computed_re() -> &'static Re {
+    static RE: OnceLock<Re> = OnceLock::new();
+    re(&RE, r#"wz-verify\.sh["']?[ \t]+["']?\$"#)
+}
+
 fn gate_run_re() -> &'static Re {
     static RE: OnceLock<Re> = OnceLock::new();
     re(
@@ -547,7 +552,7 @@ fn reach_gate(
 
 fn runs_lane_re() -> &'static Re {
     static RE: OnceLock<Re> = OnceLock::new();
-    re(&RE, r"run-ci\.sh\s+--layer")
+    re(&RE, r#"run-ci\.sh["']?\s+--layer"#)
 }
 
 /// `_SOURCES`: a command that sources a file into the shell that runs it (`source x`, `. x`), to
@@ -993,8 +998,8 @@ enum Step {
         names: BTreeSet<String>,
         sub: &'static str,
     },
-    /// it is the definition of this function, whose cargo calls a positional parameter decides
-    Given(String),
+    /// it holds a cargo call a function's parameters decide
+    Given,
     /// it sources these shell scripts into the shell that runs it
     Sources(BTreeSet<String>),
 }
@@ -1091,9 +1096,9 @@ struct Space {
     texts: Vec<Rc<str>>,
     /// whether a text may call a function by a name it does not spell: every one is reached
     everything: bool,
-    /// the definitions whose cargo calls are read with the words their calls give
-    /// ([`given_texts`]), once every text that may call them is read: (name, text)
-    positional: Vec<(String, Rc<str>)>,
+    /// the texts whose cargo calls a function's parameters decide, read with the words its calls
+    /// give ([`given_sites`], [`given_texts`]) once every text that may call it is read
+    positional: Vec<Rc<str>>,
 }
 
 /// `_key_libraries`: each library of `r.libraries` keyed by what its shells reached of it:
@@ -1957,9 +1962,7 @@ impl Digester {
             let mut sourced: BTreeSet<String> = BTreeSet::new();
             for step in steps.iter() {
                 match step {
-                    Step::Given(name) => r.spaces[&shell]
-                        .positional
-                        .push((name.clone(), text.clone())),
+                    Step::Given => r.spaces[&shell].positional.push(text.clone()),
                     Step::Sources(paths) => sourced.clone_from(paths),
                     Step::Graph => {
                         r.reads_graph = true;
@@ -2068,24 +2071,50 @@ impl Digester {
             }
         }
         for space in r.spaces.values_mut() {
-            for (name, text) in std::mem::take(&mut space.positional) {
-                let sites = call_words(space.texts.iter().map(|t| &**t), &name);
-                for given in given_texts(&text, sites.as_deref()) {
-                    for call in cargo_calls(&given) {
-                        if CARGO_READS.contains(&call.sub.as_str()) {
-                            continue;
+            let texts: Vec<&str> = space.texts.iter().map(|t| &**t).collect();
+            for text in std::mem::take(&mut space.positional) {
+                for (name, unit) in units(&text) {
+                    let given: Vec<String> = match name.as_deref() {
+                        Some(name)
+                            if name != "cargo" && parameters_re().search(&unit).is_some() =>
+                        {
+                            match given_sites(&texts, name, &BTreeSet::new()) {
+                                (Some(sites), covered) if !sites.is_empty() || covered => {
+                                    // Each call of it runs it with its words; a forward into
+                                    // cargo's own wrapper is the cargo call of that wrapper's
+                                    // caller, read where that stands.
+                                    if sites.is_empty() {
+                                        vec![]
+                                    } else {
+                                        given_texts(&unit, &sites)
+                                    }
+                                }
+                                _ => vec![unit],
+                            }
                         }
-                        let (got, call_links, why) = resolve_call(b, &call)?;
-                        if !why.is_empty() && CARGO_FORMATS.contains(&call.sub.as_str()) {
-                            continue;
-                        }
-                        record_builds(got, &call.ask(), &mut r.builds, &mut r.asks);
-                        for link in call_links {
-                            let commit = gitlinks[&link].clone();
-                            r.links.insert(link, commit);
-                        }
-                        if !why.is_empty() {
-                            r.unresolved.push(why);
+                        _ => vec![unit],
+                    };
+                    let wrapper = name.as_deref() == Some("cargo");
+                    for once in given {
+                        for call in cargo_calls(&once) {
+                            if CARGO_READS.contains(&call.sub.as_str()) {
+                                continue;
+                            }
+                            let (got, call_links, why) = resolve_call(b, &call)?;
+                            if !why.is_empty()
+                                && (CARGO_FORMATS.contains(&call.sub.as_str())
+                                    || (wrapper && why.starts_with(FORWARDS_WHY)))
+                            {
+                                continue;
+                            }
+                            record_builds(got, &call.ask(), &mut r.builds, &mut r.asks);
+                            for link in call_links {
+                                let commit = gitlinks[&link].clone();
+                                r.links.insert(link, commit);
+                            }
+                            if !why.is_empty() {
+                                r.unresolved.push(why);
+                            }
                         }
                     }
                 }
@@ -2335,20 +2364,25 @@ impl Digester {
                     "a text it runs spawns cargo from an argv list".into(),
                 ));
             }
-            // A definition's call that a positional parameter decides is read with its calls' words.
-            let given = match defined_name(text) {
-                Some(name) if positional_re().search(&body).is_some() => {
-                    steps.push(Step::Given(name));
-                    true
-                }
-                _ => false,
-            };
+            let mut calls = vec![];
             for call in cargo_calls(text) {
                 if CARGO_READS.contains(&call.sub.as_str()) {
                     steps.push(Step::Graph);
                     continue;
                 }
                 let (got, call_links, why) = resolve_call(b, &call)?;
+                calls.push((call, got, call_links, why));
+            }
+            // A call a function's parameters decide is read with the words its calls give, once
+            // every text of its shell is read.
+            let given = parameters_re().search(&body).is_some()
+                && calls.iter().any(|(call, _, _, why)| {
+                    !why.is_empty() && !CARGO_FORMATS.contains(&call.sub.as_str())
+                });
+            if given {
+                steps.push(Step::Given);
+            }
+            for (call, got, call_links, why) in calls {
                 if !why.is_empty() && CARGO_FORMATS.contains(&call.sub.as_str()) {
                     // A formatter in a workspace not seen reads the sources of whichever it is.
                     steps.push(Step::Formats);
@@ -2366,6 +2400,11 @@ impl Digester {
             for m in gate_run_re().finditer(&lines) {
                 let words: Vec<&str> = m.g(2).split_whitespace().collect();
                 steps.push(Step::Gate(m.g(1).to_string(), selftest_alone(&words)));
+            }
+            if gate_computed_re().search(&body).is_some() {
+                steps.push(Step::Unresolved(
+                    "it runs a gate through the wrapper whose name a word computes".into(),
+                ));
             }
             for m in sources_re().finditer(&body) {
                 let named = self.names_in(b, m.whole(), base, "shell", &None, &None);
