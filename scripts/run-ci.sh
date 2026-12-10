@@ -18301,26 +18301,27 @@ layer_c2_cargo_clippy() {
     # compiled by no lane of a push: Layer Qz builds the Rust halves of its Zephyr images with the
     # Zephyr SDK and Layer Fzl the pico C ABI's fuzz targets with the release profile's features,
     # both at night, so a public type that moved under them was found a night late. They are
-    # compiled here, not linted. An image takes the stand-ins the no-allocator census builds a
-    # Zephyr staticlib with, constants no item depends on, as Layer C1bf's Zephyr set does; the
-    # fuzz package takes every door it forwards, the largest host form of the library, of which the
-    # release profile is a subset.
+    # linted here, as the workspace is. An image takes the stand-ins the no-allocator census
+    # builds a Zephyr staticlib with, constants no item depends on, as Layer C1bf's Zephyr set
+    # does; the fuzz package takes every door it forwards, the largest host form of the library,
+    # of which the release profile is a subset.
     _c2_zephyr_images() {
         local standins image
-        local -a zephyr_values uncompiled=()
+        local -a zephyr_values refused_images=()
         standins="$(python3 scripts/lib/no_allocator_link_gate.py --zephyr-build-values)" || {
             echo "  C2 FAIL: no Zephyr build values for the images (the line above says why)"
             return 1
         }
         mapfile -t zephyr_values <<<"$standins"
         for image in zephyr-app zephyr-admin-loopback zephyr-tls-loopback; do
-            if ! env "${zephyr_values[@]}" cargo check --locked --quiet \
-                --manifest-path "deploy/$image/rust/Cargo.toml" --target thumbv7m-none-eabi; then
-                uncompiled+=("$image")
+            if ! env "${zephyr_values[@]}" cargo clippy --locked --quiet \
+                --manifest-path "deploy/$image/rust/Cargo.toml" --target thumbv7m-none-eabi \
+                -- -D warnings; then
+                refused_images+=("$image")
             fi
         done
-        if [[ ${#uncompiled[@]} -gt 0 ]]; then
-            echo "  C2 FAIL: the Rust half of ${uncompiled[*]} does not compile on the crates it builds on"
+        if [[ ${#refused_images[@]} -gt 0 ]]; then
+            echo "  C2 FAIL: clippy refuses the Rust half of ${refused_images[*]}"
             return 1
         fi
     }
@@ -18328,9 +18329,10 @@ layer_c2_cargo_clippy() {
     _runci_leg nostd-members -- _c2_excludes
     _runci_leg clippy-workspace --after nostd-members -- \
         _c2_cargo clippy --workspace --all-targets "${excludes[@]}" --exclude wz-runtime-tokio-multicast-tests --quiet -- -D warnings
-    _runci_leg zephyr-images-check -- _c2_zephyr_images
-    _runci_leg fuzz-pico-ext-check -- cargo check --locked --quiet \
-        --manifest-path crates/wz-fuzz/Cargo.toml -p wz-fuzz-pico-ext --all-targets --all-features
+    _runci_leg zephyr-images-clippy -- _c2_zephyr_images
+    _runci_leg fuzz-pico-ext-clippy -- cargo clippy --locked --quiet \
+        --manifest-path crates/wz-fuzz/Cargo.toml -p wz-fuzz-pico-ext --all-targets --all-features \
+        -- -D warnings
     # The mcu-qemu deploy arm that sat here is Layer C2m (R3416): it SKIPped
     # wherever C2 ran, since no job running C2 installs `arm-none-eabi-gcc`, so
     # the deploy crate was linted by nothing while this lane passed.
