@@ -5313,7 +5313,7 @@ mod staged_replies {
         control.send_reply_parts(ReplyParts {
             kind: PartsKind::Err {
                 encoding: None,
-                payload: crate::session_actions::UNWRITABLE_REPLY,
+                payload: ReplyParts::UNWRITABLE_PAYLOAD,
             },
             ..refused
         });
@@ -5329,6 +5329,88 @@ mod staged_replies {
             .clone();
         assert_eq!(err.len(), 1, "CONTROL: the Err is one frame");
         assert_eq!(sent, err, "the refused reply's place holds its Err");
+    }
+
+    /// The writer of a reply held for its link writes the Err in the place of a reply whose own bytes
+    /// it cannot write, counted once as the send counts it, in the bytes the Err of the same
+    /// envelope is written as; a reply that does not fit the bytes it is handed is none and counted
+    /// nowhere, as it may be held again where there is room.
+    ///
+    /// Turned red by a `write_reply_parts` that answers `None` for such a reply, as a refusal for
+    /// room, or that counts a reply refused for room.
+    #[cfg(all(feature = "query-reply-err", feature = "pubsub-encoding"))]
+    #[test]
+    fn a_held_reply_the_codec_refuses_is_written_as_its_err() {
+        let schema = [b's'; 300];
+        let refused = past_its_schema(&schema);
+        let (actions, _link) = established_bundle();
+        let mut out = [0u8; 512];
+        let written = actions
+            .write_reply_parts(refused, &mut out)
+            .expect("the Err in its place is written");
+        assert_eq!(
+            actions.unwritable_replies(),
+            1,
+            "the refused reply is counted"
+        );
+        let (control, _control_link) = established_bundle();
+        let mut control_out = [0u8; 512];
+        let err = control
+            .write_reply_parts(
+                refused
+                    .err_in_place()
+                    .expect("an Err stands in a reply's place"),
+                &mut control_out,
+            )
+            .expect("CONTROL: the Err is written");
+        assert_eq!(control.unwritable_replies(), 0, "CONTROL: and not counted");
+        assert_eq!(
+            out[..written.len],
+            control_out[..err.len],
+            "the refused reply's place holds its Err"
+        );
+        let mut small = [0u8; 4];
+        assert_eq!(
+            control.write_reply_parts(staged("demo/asked", Some((&[1, 2, 3, 4], 5))), &mut small),
+            None,
+            "a reply past the bytes it is handed"
+        );
+        assert_eq!(control.unwritable_replies(), 0, "is not counted");
+    }
+
+    /// A send answers the parts that went to the link: the reply's own, the Err in the place of a
+    /// reply whose own bytes it could not write, or none where the Err could not be written either,
+    /// that reply counted once. What a caller holding a reply for its link holds.
+    ///
+    /// Turned red by a `send_reply_or_err` that answers the refused reply's own parts, or counts a
+    /// reply and its Err twice.
+    #[cfg(all(feature = "query-reply-err", feature = "pubsub-encoding"))]
+    #[test]
+    fn a_send_answers_the_parts_that_went_to_the_link() {
+        let schema = [b's'; 300];
+        let (actions, _link) = established_bundle();
+        let taken = actions.send_reply_or_err(staged("demo/asked", Some((&[1, 2, 3, 4], 5))));
+        assert!(
+            matches!(taken.map(|parts| parts.kind), Some(PartsKind::Reply { .. })),
+            "a reply it writes goes as its own"
+        );
+        let in_place = actions
+            .send_reply_or_err(past_its_schema(&schema))
+            .map(|parts| parts.kind);
+        assert!(
+            matches!(
+                in_place,
+                Some(PartsKind::Err { payload, .. }) if payload == ReplyParts::UNWRITABLE_PAYLOAD
+            ),
+            "the Err goes in the place of a reply it cannot write"
+        );
+        assert!(
+            actions
+                .send_reply_or_err(staged("demo/asked", Some((&[], 1))))
+                .is_none(),
+            "neither the reply of no identity nor its Err"
+        );
+        assert_eq!(actions.unwritable_replies(), 2, "each counted once");
     }
 
     /// A build that writes no Err counts a reply whose own bytes the codec refuses and sends

@@ -234,6 +234,32 @@ impl<'a> ReplyParts<'a> {
         parts
     }
 
+    /// The payload of the Err a session sends in the place of a reply whose own bytes it could not
+    /// write ([`Self::err_in_place`]).
+    #[cfg(feature = "query-reply-err")]
+    pub const UNWRITABLE_PAYLOAD: &'static [u8] = b"the reply could not be written";
+
+    /// The Err that stands in the place of this reply where its own bytes cannot be written: of
+    /// the same envelope (request, key, responder, QoS), its payload
+    /// [`Self::UNWRITABLE_PAYLOAD`], so the query's requester reads a failure rather than a reply
+    /// that never comes. `None` for an Err,
+    /// in whose place nothing stands, and in a build that writes no Err (`query-reply-err`).
+    pub fn err_in_place(self) -> Option<Self> {
+        #[cfg(feature = "query-reply-err")]
+        if matches!(self.kind, PartsKind::Reply { .. }) {
+            return Some(Self {
+                kind: PartsKind::Err {
+                    encoding: None,
+                    payload: Self::UNWRITABLE_PAYLOAD,
+                },
+                ..self
+            });
+        }
+        #[cfg(not(feature = "query-reply-err"))]
+        let _ = self;
+        None
+    }
+
     /// Whether the parts are an Err that names no key ([`Self::with_err_key`]): the one reply a
     /// writer writes with no key.
     pub fn is_keyless_err(&self) -> bool {

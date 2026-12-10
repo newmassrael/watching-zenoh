@@ -3801,9 +3801,15 @@ mod tests {
                 self.0.borrow_mut().push("owned".to_string());
             }
 
-            fn enqueue_reply(&self, reply: MulticastReply<'_>) {
+            fn enqueue_reply(
+                &self,
+                reply: MulticastReply<'_>,
+            ) -> wz_session_core::multicast_reply_sink::Enqueued {
                 self.0.borrow_mut().push(answer_line(reply));
+                wz_session_core::multicast_reply_sink::Enqueued::Taken
             }
+
+            fn count_unwritable_reply(&self) {}
         }
 
         impl MemberReplies for Written {

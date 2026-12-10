@@ -11332,7 +11332,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         reads: bool,
     ) -> bool {
         let owes = self.direct.get(to.place()).map(|face| &face.owes);
-        let hold = || match owes {
+        let hold = |parts: ReplyParts<'_>| match owes {
             Some(owes) => self
                 .answers_owed
                 .hold(to, owes, |out| actions.write_reply_parts(parts, out)),
@@ -11346,16 +11346,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.send_owed_before(actions, &to);
             if self.holds_replies_for(&to) {
                 if reads {
-                    return hold();
+                    return hold(parts);
                 }
                 actions.note_room_refused();
                 return true;
             }
         }
-        wz_session_core::response_sink::ResponseSink::send_reply_parts(actions, parts);
+        // What went to the link is held: the reply, or the Err in the place of a reply whose own
+        // bytes cannot be written. One neither of which could be written was counted, and nothing
+        // of it is held.
+        let Some(sent) = actions.send_reply_or_err(parts) else {
+            return true;
+        };
         // Read here, the refusal is the reply's own: a reader holds the reply and the plan's write
         // finds none to write again; a writer that waits for room comes back with it.
-        !(reads && actions.take_room_refused()) || hold()
+        !(reads && actions.take_room_refused()) || hold(sent)
     }
 
     /// Send the Final of the query `to` names over `actions`, its link's, on the share of the
