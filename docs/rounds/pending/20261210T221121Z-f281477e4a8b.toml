@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Make each form leg of C1bnl a verification unit of its own, and let a narrowed run's pass stand only on a pass at its base.
+'''
+changes = '''
+- fix(lane-digest): Keep the selftest's narrow callable.
+- feat(verify): Make each form leg of C1bnl a unit of its own.
+- docs(design): Record step 4, each form leg a unit.
+- feat(verify): Let a narrowed run's pass stand on a pass at its base.
+'''
+verification = '''
+- runci_plan --check OK (2684 units); gate_ledger selftest OK.
+'''
+carry = '''
+- None.
+'''
