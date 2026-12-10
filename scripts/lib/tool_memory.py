@@ -27,11 +27,19 @@ peak and its group's, so a tool cannot pass by moving its work into forked worke
 
 ## The ceilings
 
-`TABLE` (scripts/lib/tool_budgets.toml) is a row table (`row_table.parse`): a row's key is a
-command line under scripts/ (`"lib/size_register_gate.py --check"`), its value the most MB of
-resident memory that command may hold. `--check` runs every row and is red where a command held
-more than its row allows, ended other than 0, or could not be run; each row is a representative
-input that takes seconds, so the check is a gate a push can run.
+`TABLE` (scripts/lib/tool_budgets.toml) is a row table (`row_table.parse`) of two kinds of row,
+each valued in MB:
+
+* A script alone (`"lib/lane_digest.py"`) is that tool's ceiling on any input. The tool holds
+  itself to it: its `main` calls `hold(__file__)`, which reads the row and reads the process
+  every `HOLD_SECONDS` of the CPU time it spends (`ITIMER_PROF`, so no thread, and memory grows
+  only while it runs), in every process it forks too; a process past its ceiling says so and ends
+  with `OVER_CEILING` before it can take the machine. `--check` refuses a ceiling row whose
+  script does not call `hold`, and a script that calls it with no row.
+* A command line (`"lib/lane_digest.py --selftest"`) is a representative input of a tool with a
+  ceiling row, and its value what that run may hold. `--check` runs each one and is red where it
+  held more, ended other than 0, or could not be run. Each takes seconds, so the check is a gate
+  a push can run; a tool that starts to grow with its input grows past its row here first.
 
     python3 scripts/lib/tool_memory.py --check
     python3 scripts/lib/tool_memory.py --measure [--cap-mb N] [--timeout S] -- SCRIPT [ARGS...]
@@ -41,12 +49,13 @@ input that takes seconds, so the check is a gate a push can run.
     python3 scripts/lib/tool_memory.py --selftest
 
 Exit codes: 0 every row within its ceiling (or the measurement made); 1 a row over its ceiling,
-failed or unrunnable; 2 usage.
+failed or unrunnable; 2 usage. A tool stopped by `hold` ends `OVER_CEILING`.
 """
 
 from __future__ import annotations
 
 import argparse
+import atexit
 import os
 import pathlib
 import re
@@ -69,6 +78,10 @@ GROUP_POLLS = 5
 #: What a measurement lets a child hold before it stops it, when no --cap-mb is given.
 DEFAULT_CAP_MB = 4096
 DEFAULT_TIMEOUT = 600.0
+#: The status a tool `hold` stops ends with (EX_SOFTWARE is taken by too much; this says memory).
+OVER_CEILING = 75
+#: Every how many seconds of CPU time `hold` reads its process.
+HOLD_SECONDS = 0.05
 #: The directories --census walks.
 CENSUS_DIRS = ("scripts/lib", "scripts/host-bench")
 _MODE = re.compile(r"""["'](--selftest|--check)["']""")
@@ -105,17 +118,22 @@ class Measured:
 
 def _status_kb(pid: int) -> tuple[int, int]:
     """The process's resident peak (VmHWM) and its resident anonymous memory plus swap, in KB;
-    zeros once it has gone."""
+    zeros once it has gone. Read with no codec and no lock, since `hold` reads it from a signal
+    handler, in forked children too."""
     try:
-        text = pathlib.Path(f"/proc/{pid}/status").read_text(encoding="ascii", errors="replace")
+        fd = os.open(f"/proc/{pid}/status", os.O_RDONLY)
     except OSError:
         return 0, 0
+    try:
+        data = os.read(fd, 1 << 16)
+    finally:
+        os.close(fd)
     fields = {}
-    for line in text.splitlines():
-        name, _, rest = line.partition(":")
-        if name in ("VmHWM", "RssAnon", "VmSwap"):
+    for line in data.split(b"\n"):
+        name, _, rest = line.partition(b":")
+        if name in (b"VmHWM", b"RssAnon", b"VmSwap"):
             fields[name] = int(rest.split()[0])
-    return fields.get("VmHWM", 0), fields.get("RssAnon", 0) + fields.get("VmSwap", 0)
+    return fields.get(b"VmHWM", 0), fields.get(b"RssAnon", 0) + fields.get(b"VmSwap", 0)
 
 
 def _group_kb(pgid: int) -> int:
@@ -178,6 +196,53 @@ def measure(script: str, args: list[str], cap_mb: int = DEFAULT_CAP_MB,
     return Measured(max(peak, 0), held, group, None if stopped else child.returncode, stopped, seconds)
 
 
+def _own_kb() -> int:
+    """This process's resident anonymous memory and swap, in KB."""
+    return _status_kb(os.getpid())[1]
+
+
+def hold(script: str) -> int:
+    """Hold this process, and every process it forks, under the ceiling row of `script` (its
+    `__file__`) in the table of the tree it is in; the ceiling in MB. A process past it prints why
+    on stderr and ends `OVER_CEILING` at once: what it was doing is lost either way, and a tool
+    that is let grow takes the processes around it with it. A script with no row is a usage
+    error the tool's author meets on the first run (`LookupError`). Called from the main thread
+    (it sets a signal handler). A thread would make every fork of the tool a fork of a threaded
+    process; a CPU-time timer is not inherited by a fork and is set again in the child, so a
+    program the tool runs (a fork, then an exec) never has it. It is stopped at exit, before the
+    interpreter gives SIGPROF its default action back, and `release` stops it before a tool
+    replaces itself with another program (`os.exec*`), which keeps a timer."""
+    path = pathlib.Path(script).resolve()
+    root = path.parents[2]
+    key = path.relative_to(root / "scripts").as_posix()
+    ceiling_mb = ceilings((root / TABLE).read_text(encoding="utf-8")).get(key)
+    if ceiling_mb is None:
+        raise LookupError(f"{key} holds itself to its ceiling, and {TABLE} has no row {key!r}")
+
+    said = (f"{key}: holds %d MB, over its ceiling of {ceiling_mb} MB ({TABLE}); stopped "
+            f"(docs/design/tool-memory.md)\n").encode()
+
+    def read(_signum: int, _frame: object) -> None:
+        held = _own_kb()
+        if held > ceiling_mb * 1024:
+            os.write(2, said % (held // 1024))
+            os._exit(OVER_CEILING)
+
+    def arm() -> None:
+        signal.setitimer(signal.ITIMER_PROF, HOLD_SECONDS, HOLD_SECONDS)
+
+    signal.signal(signal.SIGPROF, read)
+    arm()
+    os.register_at_fork(after_in_child=arm)
+    atexit.register(release)
+    return ceiling_mb
+
+
+def release() -> None:
+    """Stop `hold`'s reading of this process."""
+    signal.setitimer(signal.ITIMER_PROF, 0)
+
+
 def command_of(key: str) -> tuple[str, list[str]]:
     """A row's key as the script (from the root) and its arguments; `ValueError` for a key that
     names no python script under scripts/."""
@@ -203,6 +268,14 @@ def ceilings(text: str) -> dict[str, int]:
     return out
 
 
+_HOLDS = re.compile(r"\btool_memory\.hold\(__file__\)")
+
+
+def holds(text: str) -> bool:
+    """Whether a script's source holds itself to its ceiling."""
+    return bool(_HOLDS.search(text))
+
+
 def verdict(key: str, ceiling_mb: int, got: Measured) -> str | None:
     """What is wrong with a row's run, None when nothing is."""
     if got.stopped:
@@ -222,8 +295,27 @@ def check(root: pathlib.Path = ROOT, table: str = TABLE) -> list[str]:
     except (OSError, ValueError) as e:
         return [f"{table}: {e}"]
     findings = []
+    held = {command_of(key)[0] for key in rows if not command_of(key)[1]}
+    for script in sorted(held):
+        try:
+            text = (root / script).read_text(encoding="utf-8")
+        except OSError:
+            findings.append(f"{script}: a ceiling row names no script")
+            continue
+        if not holds(text):
+            findings.append(f"{script}: has a ceiling row and does not call tool_memory.hold(__file__)")
+    for directory in CENSUS_DIRS:
+        for path in sorted((root / directory).glob("*.py")):
+            rel = f"{directory}/{path.name}"
+            if rel not in held and path.name != pathlib.Path(__file__).name and \
+                    holds(path.read_text(encoding="utf-8", errors="replace")):
+                findings.append(f"{rel}: calls tool_memory.hold and {table} has no ceiling row for it")
     for key, ceiling_mb in rows.items():
         script, args = command_of(key)
+        if not args:
+            continue
+        if script not in held:
+            findings.append(f"{key}: a representative input of a tool with no ceiling row")
         if not (root / script).is_file():
             findings.append(f"{key}: no {script}")
             continue
@@ -281,13 +373,24 @@ def selftest() -> int:
             failures += 1
             print(f"tool_memory selftest: FAIL {what}: got {got!r}")
 
+    here = pathlib.Path(__file__).resolve().parent
+    held_prelude = (f"import sys\nsys.path.insert(0, {str(here)!r})\nimport tool_memory\n"
+                    "tool_memory.hold(__file__)\n")
+    grow = ("import time\nheld = []\nwhile True:\n    held.append(bytearray(8 << 20))\n"
+            "    for i in range(0, len(held[-1]), 4096):\n        held[-1][i] = 1\n"
+            "    time.sleep(0.01)\n")
     with tempfile.TemporaryDirectory() as tmp:
         root = pathlib.Path(tmp)
         lib = root / "scripts" / "lib"
         lib.mkdir(parents=True)
-        # A tool that holds N MB of its own, touched so that it is resident.
+        (lib / "tool_budgets.toml").write_text(
+            "# ceilings\n\n"
+            '"lib/fails.py" = "100"\n"lib/fails.py --x" = "100"\n"lib/forks.py" = "48"\n'
+            '"lib/grows.py" = "48"\n"lib/holds.py" = "500"\n"lib/holds.py 72" = "40"\n'
+            '"lib/holds.py 8" = "100"\n"lib/missing.py --x" = "100"\n"lib/unheld.py" = "100"\n')
+        # A tool that holds N MB of its own, touched so that it is resident, for M seconds.
         (lib / "holds.py").write_text(
-            "import sys, time\nblock = bytearray(int(sys.argv[1]) << 20)\n"
+            held_prelude + "import time\nblock = bytearray(int(sys.argv[1]) << 20)\n"
             "for i in range(0, len(block), 4096):\n    block[i] = 1\n"
             "time.sleep(float(sys.argv[2]) if len(sys.argv) > 2 else 0)\n")
         # A tool whose child holds the memory and which holds little itself.
@@ -295,13 +398,16 @@ def selftest() -> int:
             "import pathlib, subprocess, sys\n"
             "here = pathlib.Path(__file__).parent\n"
             "subprocess.run([sys.executable, str(here / 'holds.py'), '96', '1.2'], check=True)\n")
-        # A tool that grows until it is stopped.
-        (lib / "grows.py").write_text(
-            "import time\nheld = []\nwhile True:\n    held.append(bytearray(8 << 20))\n"
-            "    for i in range(0, len(held[-1]), 4096):\n        held[-1][i] = 1\n"
-            "    time.sleep(0.01)\n")
+        (lib / "balloons.py").write_text(grow)
+        (lib / "grows.py").write_text(held_prelude + grow)
+        (lib / "forks.py").write_text(
+            held_prelude + "import os\npid = os.fork()\nif pid == 0:\n"
+            + "".join("    " + line + "\n" for line in grow.splitlines())
+            + "_, status = os.waitpid(pid, 0)\nsys.exit(os.waitstatus_to_exitcode(status))\n")
         (lib / "sleeps.py").write_text("import time\ntime.sleep(30)\n")
-        (lib / "fails.py").write_text("import sys\nsys.exit(3)\n")
+        (lib / "fails.py").write_text(held_prelude + "sys.exit(3)\n")
+        (lib / "unheld.py").write_text("print('no hold')\n")
+        (lib / "unrowed.py").write_text(held_prelude)
 
         small = measure("scripts/lib/holds.py", ["8"], cwd=root)
         large = measure("scripts/lib/holds.py", ["72"], cwd=root)
@@ -316,10 +422,10 @@ def selftest() -> int:
                and spawned.peak_kb < small.peak_kb + (40 << 10), (small, spawned))
         # Red if the group were not read: the child's 96 MB would be seen nowhere.
         expect("memory a tool's child holds is the group's", spawned.group_kb >= 80 << 10, spawned)
-        grown = measure("scripts/lib/grows.py", [], cap_mb=64, cwd=root)
+        grown = measure("scripts/lib/balloons.py", [], cap_mb=64, cwd=root)
         expect("a tool past the cap is stopped, its status None", grown.rc is None
                and "over the cap of 64 MB" in grown.stopped, grown)
-        expect("a stopped tool is a finding", verdict("lib/grows.py", 1000, grown) is not None)
+        expect("a stopped tool is a finding", verdict("lib/balloons.py", 1000, grown) is not None)
         slept = measure("scripts/lib/sleeps.py", [], timeout=0.5, cwd=root)
         expect("a tool past its time is stopped", slept.rc is None and "ran past" in slept.stopped
                and slept.seconds < 10, slept)
@@ -331,17 +437,26 @@ def selftest() -> int:
         expect("a run over its ceiling is a finding naming both",
                "over its ceiling of 40 MB" in (verdict("lib/holds.py 72", 40, large) or ""))
 
-        header = "# ceilings\n\n"
-        (root / "scripts" / "lib" / "tool_budgets.toml").write_text(
-            header + '"lib/fails.py" = "100"\n"lib/holds.py 72" = "40"\n"lib/holds.py 8" = "100"\n'
-            '"lib/missing.py" = "100"\n')
+        # Red if hold did not watch, or watched against another row.
+        held = measure("scripts/lib/grows.py", [], cap_mb=1024, cwd=root)
+        expect("a tool past its own ceiling ends OVER_CEILING before the cap",
+               held.rc == OVER_CEILING and held.peak_mb < 1024, held)
+        # Red if the watch did not restart in a forked child: the child would grow to the cap.
+        forked = measure("scripts/lib/forks.py", [], cap_mb=1024, cwd=root)
+        expect("a forked child past the ceiling ends OVER_CEILING", forked.rc == OVER_CEILING, forked)
+        unrowed = subprocess.run([sys.executable, "-I", str(lib / "unrowed.py")], capture_output=True, text=True)
+        expect("a tool that holds itself with no row stops on its first run",
+               unrowed.returncode != 0 and "has no row 'lib/unrowed.py'" in unrowed.stderr, unrowed.stderr[-300:])
+
         found = check(root)
-        expect("check names the row over its ceiling, the failed row and the missing script",
-               len(found) == 3 and any("holds.py 72" in f and "over its ceiling" in f for f in found)
-               and any("fails.py" in f for f in found) and any("no scripts/lib/missing.py" in f for f in found),
-               found)
-        expect("a row within its ceiling passes", not any(f.startswith("lib/holds.py 8:") for f in found),
-               found)
+        want = ("lib/holds.py 72: held", "lib/fails.py --x: ended 3",
+                "lib/missing.py --x: a representative input of a tool with no ceiling row",
+                "lib/missing.py --x: no scripts/lib/missing.py",
+                "scripts/lib/unheld.py: has a ceiling row and does not call",
+                "scripts/lib/unrowed.py: calls tool_memory.hold and")
+        expect("check names each row wrong and only those", len(found) == len(want)
+               and all(any(f.startswith(w) for f in found) for w in want), found)
+        header = "# ceilings\n\n"
         for bad, why in ((header + '"lib/holds.py" = "0"\n', "zero"),
                          (header + '"lib/holds.py" = "1.5"\n', "fraction"),
                          (header + '"holds" = "10"\n', "no script"),
