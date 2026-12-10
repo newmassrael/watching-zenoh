@@ -1,0 +1,23 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Add four small doors of the pico C library (locality-is-valid, clock-get-time, encoding text parts, query request id) and the session-task base its start-later step builds on: the link-activation policy, the open that holds a session until it is started, and their design.
+'''
+changes = '''
+- docs(design): Describe link-activation and the TLS memory pair.
+- feat(open): Hold a session's links to its read task's first run.
+- feat(policy): Declare link-activation and test each value.
+- feat(capi-pico): Give a node a slot of links by its zid.
+- docs(design): Name a peer by its zid in an entity's set of links.
+- fix(capi-pico): Adapt the doors of this branch to main.
+- feat(capi-pico): Read the id of the REQUEST a query came in.
+- feat(capi-pico): Read an encoding back as the text it was made from.
+- feat(capi-pico): Read the registered clock's time with no session.
+- feat(capi-pico): Tell a named locality from any other value.
+- docs(design): State four small zext doors a surface check asked for.
+'''
+verification = '''
+- Agent through bx on the tip: wz-capi-pico lib 28 passed and it-tests 4 passed in the feature set of these doors, wz-capi-coop peer-slot 4 passed, wz-session-core link_restriction 19 passed; clippy wz-capi-pico --all-targets -D warnings rc 0; 14 static gates rc 0; merged origin/main with no conflicts. Hosted CI judges other forms after landing.
+'''
+carry = '''
+- START_LATER with zext_session_start follows in lane parsurf; the coop entity_tables red in the group form is lane c1bnl-coop's.
+'''
