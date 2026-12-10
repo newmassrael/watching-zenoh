@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Repay two more unowned reds: the coop world socket test expects a datagram cut to the buffer, as Received documents and the sim answers; the quic test that binds a listen interface enters a declared network with a device beside loopback, since every lane test now runs on an isolated stack.
+'''
+changes = '''
+- fix(runtime-tokio): Run the quic iface A/B where a device stands by lo.
+- fix(capi-coop): Expect a datagram longer than the buffer told cut.
+'''
+verification = '''
+- Agent: bx wz-capi-coop the world socket test 1 passed; bx wz-runtime-tokio quic_e2e the named test 1 passed through the child network. Coordinator: bx fixtures.py --check rc 0. Hosted CI judges after landing.
+'''
+carry = '''
+- None beyond the hosted run of this landing.
+'''

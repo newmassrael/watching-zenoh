@@ -196,6 +196,7 @@ tests).
 |---|---|---|---|
 | `isolated` (the base) | `netns_net_isolated` | `lo` alone, up, no multicast flag and no route off it. Every test a guarded leg runs through cargo runs here (`_runci_isolated_runner` of `scripts/lib/guarded-test.sh` gives cargo the runner), and a door asked for from it is a fresh stack of its own network | NET_ADMIN |
 | `multicast-loopback` | `netns_net_multicast_loopback` | the default-route device `wzhost0` (a dummy, multicast on) carries `224.0.0.0/4` and `ff00::/8`, so every group is on one device, the one an unpinned sender and an unpinned or listed join both use; `lo` multicast on for a program pinned to it | NET_ADMIN |
+| `device-beside-loopback` | `netns_net_device_beside_loopback` | `lo` up and `wzdev0` (a dummy, up, with no address and no route): a device a socket can be bound to (`SO_BINDTODEVICE`) that the loopback's traffic never reaches | NET_ADMIN |
 | `multicast-loopback`, with the test's own pairs | the same, then the test's own `NetnsPair` | the above, plus the namespaces and veth pairs the test builds inside it, with the stack's privilege: the sandbox's capabilities (`WZ_NETNS_SANDBOX=1`), or `sudo -n` where the stack is a named namespace. Not a network of its own: what it adds is built by the test, so no second declaration names it | NET_ADMIN, SYS_ADMIN |
 | `multicast-loopback`, with raw sockets | the same | the above, the stack's own `lo` carrying the raw frames; a raw socket is allowed by the stack's privilege, as the pairs are: `CAP_NET_RAW` in the sandbox, `sudo -n` per program where the stack is a named namespace. Not a network of its own, for the same reason | NET_ADMIN, NET_RAW |
 
@@ -232,6 +233,7 @@ scouting socket to the wildcard, or leaving the option on, turns its arm red.
 | group-links-on-one-port-read-their-own-groups, a-member-s-datagram-reaches-another-from-its-own-port | `multicast::tests::` and `group::tests::` unit tests (wz-runtime-posix) | multicast-loopback |
 | a-pico-c-abi-session-joins-the-group-its-connect-names | connect_group_roundtrip (wz-capi-pico) | multicast-loopback |
 | sessions-scout-role | sessions_driver_scout_binary (wz-ap-demo) | multicast-loopback |
+| quic_e2e (Layer C1bd) | a_listen_iface_bind_decides_whether_a_loopback_quic_dial_connects (wz-runtime-tokio) | device-beside-loopback |
 | clippy.*, demo.*, group-package(.dir), pico.coop-reference, admin-probe.* | builds and checks | none |
 
 This table was read from each test's source (the groups it names, and whether it builds a
