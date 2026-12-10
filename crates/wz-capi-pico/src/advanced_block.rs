@@ -65,7 +65,12 @@ use crate::write_filter::PicoSession;
     feature = "link-set-reads",
     feature = "peer",
     feature = "config-policy",
-    feature = "config-limits"
+    feature = "config-limits",
+    feature = "app-transport",
+    feature = "session-step",
+    feature = "config-drive",
+    feature = "connectivity",
+    feature = "time-base"
 ))]
 pub(crate) unsafe fn part_sets(
     block: &Block,
