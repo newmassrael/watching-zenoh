@@ -1,0 +1,71 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+- A retracted row keeps its slot until every told face has the retraction, and a kept slot counts against its kind's bound, so a full kind refuses with RetractionsOwed rather than overflowing or ending the link.
+'''
+changes = '''
+- 2466c6c107 docs(told): Say a kept slot counts under the bound of its row
+- 691b3ee9fc fix(told): Count a kept slot under the bound of its row
+- 907fcfaee8 test(told): Count a kind's kept slots under its own bound
+- 2d1b037542 feat(core): Name a refusal for room held by retractions owed
+- deda84465c docs(census): Cite the told rows where they lie after the id columns
+- 7016bd7e69 refactor(told): Keep an id alone for a key's or Interest's retraction
+- 6ad784a7ee docs(told): Say a retraction is held by its row's slot
+- eaf231195d fix(told): Hold each owed retraction by the slot of its row
+- ae3c933c4b feat(core): Keep a slot past its row until it is let go of
+- b050cf1973 test(coop): Tell every retraction made with no room, link kept
+- 066dd98577 docs(census): Cite the owed writer where it now lies
+- d35c56a2c8 fix(coop): Keep the scan of the tables where an Interest is answered
+- 32651f1d7b refactor(coop): Name how the owed writer tells a face's link
+- dfa4d0dd4a refactor(control): Name the sink the owed writer hands each change
+- c2650b793b docs(coop): Describe what each face is owed under the send lock
+- 89786da485 fix(coop): Owe a face only what a decision changed
+- af0a3667dc fix(coop): Reach a face to write it only when it is owed
+- 4620db2b36 test(coop): Wait for the end of a link owed past the store
+- 1e4e43125d feat(coop): Write what each face is owed under the send lock
+- 0a5266d78f refactor(control): Name the refused change and pass an unnamed one
+- a2540fcf8e feat(tables): Hold a face told the asks a new link is not asked
+- 5fad774c92 Merge branch 'nrt-read-on-2' into nrt-s2
+- 62ef23df0f fix(coop): Read a face's link where its Requests are kept
+- 12cc7df155 refactor(coop): Take out the send lock's keep of an operation's changes
+- 7c408a98fd refactor(control): Hand the writer's sink what it writes for
+- 11ac0f9daa refactor(tables): Owe a told key's retraction as a debt
+- 372826f5e2 feat(control): Write what a face is owed, one change each
+- 779f72f25e feat(tables): Read what a face is owed off its row
+- 42186a20c0 feat(tables): Keep what each face was told beside the rows
+- 2c8e0eac86 Merge the send lock's keep into the reader's read-on lane
+- d335660205 refactor(coop): Name the decision the send lock's one body takes
+- 02451dc629 refactor(coop): Make the passes of a send waiting for room one body
+- 5c842d70d3 docs(design): Reserve a declaration's room and owe a retraction
+- fe0893199d fix(coop): Reserve a declaration's room and owe a key's retraction
+- 6fc5ffaa01 test(coop): Read a full keep's key release and refused declarations
+- 575c35733c feat(cost): Print the code bodies of the library a case measured
+- 25026d5c70 feat(tables): Keep a declaration's retraction owed until it is repaid
+- 2e0152bafe fix(coop): Write a face's kept changes ahead of a send under the take
+- f750a02b2d test(coop): A send under the take stands behind a kept change
+- 87b155e86f docs(census): Place the send lock's keep and the copies in S7
+- 88bde9fb68 fix(coop): Stand a kept operation behind the sends that wait
+- a508e08b9c fix(coop): Keep a send-lock change and write it after the take
+- c0d69a6da6 feat(control): Name the declaration a retraction ends
+- c6db0cef20 test(coop): Keep a waiting declaration's order and its retraction
+- a9d088bf1e test(coop): A declaration and a retraction wait with the session free
+- 7d8129bd28 docs(design): Answer a dropped message as dropped, in stages
+- 07d7f49e1f fix(coop): Write a get's request after the take in the send-lock form
+- 528410ceb0 test(coop): A get waits for its link's room with the session free
+- f8b30e3650 test(coop): Count the shared place a put's leg holds in every form
+- f3c9d6a6fd fix(coop): Let a reader's owed answers take a face's room first
+- 51bee97bdc fix(coop): Keep the reader's owed answers in the send-lock form
+- 93db3da100 fix(session): Send a pico-dialect Final as one never dropped for room
+- 4766aa412e test(capi-pico): Wait for a link's end on any drive thread
+- 22d2f1adb4 test(capi-pico): Leave the allocator count out of a sanitizer's build
+- 9961f10a2d test(session-core): Read a shared link's keys as the build keeps them
+- 9347f1f8d0 test(session-core): Read a dropping session's kept chain at its expiry
+- d1f46ee5a3 test(session-core): Read the event-ring bit as the crate's feature
+- 39042fd3b6 test(capi-pico): Count the instruments' block in the pool region
+- 55b644e9b1 test(capi-pico): Expect pooled writer states under a full heap
+'''
+verification = '''
+- The three kind-quota tests fail before the fix and pass after; core told, slot_map and bound tests 91/91, declare-subscriber told 14/14, capi-port refusal 3/3 and session-control owed 3/3 pass; clippy -D warnings passes for five crate forms.
+'''
+carry = '''
+- Measure the debt column's size cost on the kit images after this landing (lane nrt-s2).
+'''
