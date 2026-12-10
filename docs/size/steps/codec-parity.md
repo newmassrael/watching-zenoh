@@ -493,6 +493,12 @@ against C9a's base). Its acceptance rows: the codec cell lower on both cases; th
 Put's chains are judged by the scan in place of the inlined screen; every `ext_admit` test kept
 green with the same verdicts (the tests read `ExtAdmission`, which the hook still answers).
 
+C11 measured (size-verdict, `66025eb6bf` against `0ad8741b6b`): nostd -8 B, pdef -13 B, api -13 B. The size
+model (ADR 0203) keeps the printed form of every cold codec the images link: no codec of them became a
+table, and what moved is the extension entry's writer, its parts no longer lowered through a second
+form. So the codec cell's gap is not in the form the cold codecs take; it is in what the readers and
+the admission do by hand, which C9, C6 and C8 take. No Ir row was measured for C11; it moves no read.
+
 What C9a must carry besides the documents, read from the runtime at the pin:
 
 - **The participant's hook chooses the set in C9a, not in C9b.** A chain that states its admission
