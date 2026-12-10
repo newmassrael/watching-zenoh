@@ -119,6 +119,7 @@
   <sce:feature name="link-loss-count"/>
   <sce:feature name="link-peer"/>
   <sce:feature name="link-quic-datagram"/>
+  <sce:feature name="link-report"/>
   <sce:feature name="link-sets"/>
   <sce:feature name="link-settings" requires="alloc codec-open-body"/>
   <sce:feature name="link-wire-reports"/>
