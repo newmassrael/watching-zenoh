@@ -912,6 +912,44 @@ mod tests {
         }
     }
 
+    /// The generated relation answers the match (its code 0) as the glob walk answers it, on the
+    /// growable backing and on the fixed one, for every pair of sequences of one to three chunks
+    /// over every kind of chunk: the match is the relation's third code, read through the same
+    /// programme, and a `**` of its key is two bytes on either backing.
+    #[test]
+    fn the_relation_answers_the_match_on_both_backings() {
+        const MATCHES: u8 = 0;
+        let n = TABLE_ALPHABET.len();
+        let sequences = n + n * n + n * n * n;
+        for x in 0..sequences {
+            let (a, a_len) = table_sequence(x);
+            let a = &a[..a_len];
+            let a_text = joined(a);
+            for y in 0..sequences {
+                let (b, b_len) = table_sequence(y);
+                let b = &b[..b_len];
+                let b_text = joined(b);
+                let want = reference::matches_by_walk(a, b);
+                for bounded in [false, true] {
+                    assert_eq!(
+                        generated::keyexpr_relation::keyexpr_relation(
+                            a_text.as_bytes(),
+                            b_text.as_bytes(),
+                            MATCHES,
+                            WILD_SINGLE,
+                            WILD_DOUBLE,
+                            WILD_DSL,
+                            bounded,
+                            CHUNK_BOUND,
+                        ),
+                        want,
+                        "matches {a:?} {b:?} bounded {bounded}"
+                    );
+                }
+            }
+        }
+    }
+
     /// The two generated relations `keyexpr_relation` replaced, transcribed from the documents
     /// they were generated from, over the same generated steps: the reference the one document
     /// is held to.
