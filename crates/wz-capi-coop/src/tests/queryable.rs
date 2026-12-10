@@ -925,12 +925,14 @@ fn with_every_row_held_and_no_room_each_refused_final_leaves_in_order_once_the_l
     });
 }
 
-/// The Finals the session owes its links are bounded by its rows for queries, whichever links stop
-/// taking bytes in turn: a Final left unsent keeps its query's place in the quota, so a second
-/// link's queries take no row the first link's unsent Finals hold and are refused instead, each
-/// answered by its Final alone. Once both links take bytes again every query has its Final once
-/// and none is dropped. CONTROL: the first link's Finals have not reached its peer while it takes
-/// no bytes, and the second link's queries take every row once those Finals have left. Turned red
+/// The Finals the session owes its links are bounded by its rows for queries, whichever link stops
+/// taking bytes: a Final left unsent keeps its query's place in the quota, so a second link's
+/// queries take no row the first link's unsent Finals hold and are refused instead, each answered
+/// by its Final alone. The first link's kept queries are let go of in a callback the second link's
+/// query makes, on the thread that reads the session, where a Final waits for no room. Once the
+/// first link takes bytes again every query has its Final once and none is dropped. CONTROL: the
+/// first link's Finals have not reached its peer while it takes no bytes, no wait for room moved
+/// the clock, and the second link's queries take every row once those Finals have left. Turned red
 /// by a Final left unsent that lets its row's place in the quota go: the second link's queries
 /// then take the rows the first link's Finals held, and each link that stops in turn adds as many
 /// unsent Finals again.
@@ -938,7 +940,7 @@ fn with_every_row_held_and_no_room_each_refused_final_leaves_in_order_once_the_l
 #[test]
 fn a_link_takes_no_row_that_another_links_unsent_finals_hold() {
     /// The rows the session holds for queries.
-    const ROWS: u32 = 4;
+    const ROWS: u32 = 6;
     /// Where the second face's peer accepts, beside the first stand-in's address.
     const SECOND_AT: std::net::SocketAddr = std::net::SocketAddr::new(
         std::net::IpAddr::V4(std::net::Ipv4Addr::new(10, 0, 0, 3)),
@@ -962,6 +964,17 @@ fn a_link_takes_no_row_that_another_links_unsent_finals_hold() {
         let slot = kept.clone();
         declare(&engine, "demo/turn/**", move |engine, query, row| {
             let of_second = query.keyexpr.ends_with("/b");
+            let let_go = if of_second {
+                let mut kept = slot.lock().unwrap();
+                let (of_this, of_first) = kept.drain(..).partition(|(of_second, _)| *of_second);
+                *kept = of_this;
+                of_first
+            } else {
+                Vec::new()
+            };
+            for (_, row) in let_go {
+                engine.release_query(row);
+            }
             if let Some(row) = engine.keep_query(row).expect("room to keep the query") {
                 slot.lock().unwrap().push((of_second, row));
             }
@@ -992,21 +1005,25 @@ fn a_link_takes_no_row_that_another_links_unsent_finals_hold() {
                 .filter(|(of, _)| *of == of_second)
                 .count()
         };
-        for rid in 1..=ROWS {
+        for rid in 1..ROWS {
             first.send(Command::Query(rid, "demo/turn/a"));
         }
         sim.steps_until(
             &engine,
             0,
-            "every row kept by the first link's queries",
-            || kept_of(false) == ROWS as usize,
+            "every row but one kept by the first link's queries",
+            || kept_of(false) == ROWS as usize - 1,
         );
         sim.rest(&engine);
         sim.withhold_room(STAND_IN_AT);
-        let held = core::mem::take(&mut *kept.lock().unwrap());
-        for (_, row) in held {
-            engine.release_query(row);
-        }
+        let withheld_ms = engine.now_ms();
+        second.send(Command::Query(1, "demo/turn/b"));
+        sim.steps_until(
+            &engine,
+            0,
+            "the second link's query to let go of the first link's",
+            || kept_of(true) == 1 && kept_of(false) == 0,
+        );
         let mut steps = 0;
         sim.steps_until(
             &engine,
@@ -1021,7 +1038,12 @@ fn a_link_takes_no_row_that_another_links_unsent_finals_hold() {
             finals(&first).is_empty(),
             "CONTROL: the first link's Finals wait for its room"
         );
-        for rid in 1..=ROWS {
+        assert_eq!(
+            engine.now_ms(),
+            withheld_ms,
+            "CONTROL: no Final waited for room"
+        );
+        for rid in 2..=ROWS {
             second.send(Command::Query(rid, "demo/turn/b"));
         }
         sim.steps_until(
@@ -1046,7 +1068,7 @@ fn a_link_takes_no_row_that_another_links_unsent_finals_hold() {
         sim.rest(&engine);
         assert_eq!(
             finals(&first),
-            (1..=ROWS).collect::<Vec<_>>(),
+            (1..ROWS).collect::<Vec<_>>(),
             "the first link's Finals, each once"
         );
         let more = ROWS - taken as u32;
