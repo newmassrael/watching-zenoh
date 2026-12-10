@@ -518,6 +518,81 @@ fn a_key_declarations_slot_kept_for_its_retraction_is_refused_as_owed() {
     );
 }
 
+/// The places marked gone in each column, read off the column itself, against the set of gone
+/// places the tables keep beside it: the two are the same after every change.
+fn assert_gone_index(tables: &Tables, when: &str) {
+    for table in [ToldTable::Keyexprs, ToldTable::Entities, ToldTable::Filters] {
+        let marked: std::vec::Vec<usize> = tables
+            .told
+            .column(table)
+            .iter()
+            .enumerate()
+            .filter(|(_, told)| told.went != 0)
+            .map(|(place, _)| place)
+            .collect();
+        let indexed: std::vec::Vec<usize> = tables.told.gone.places_of(table).collect();
+        assert_eq!(indexed, marked, "{when}: {table:?}");
+    }
+}
+
+/// The retractions owed are read off the set of gone places, which names exactly the rows marked
+/// gone through every change that marks or pays one: a retraction made, taken by one of its faces,
+/// taken by the last, dropped by a forget and paid by the close; and they are owed in the order the
+/// rows went across the tables, not in the tables' order. The CONTROL is the filter's Interest end
+/// owed first, the first made. Turned red by `went` not marking the gone set (no retraction is
+/// owed), by `take_gone` or `drop_entity_gone` leaving a paid place in it, or by `first_gone`
+/// reading the set in the tables' order (the key's retraction first).
+#[test]
+fn the_retractions_owed_are_read_off_the_gone_places_in_the_order_made() {
+    let mut tables: Tables = of_build();
+    let key = tables.declare_keyexpr("demo/g").expect("a key");
+    let sub = subscribe(&mut tables, "demo/g/s");
+    let stays = subscribe(&mut tables, "demo/g/t");
+    let filter = tables
+        .declare_write_filter(Plane::Subscribers, "demo/g/f", false)
+        .expect("a filter");
+    tell_all(&mut tables, 0);
+    tell_all(&mut tables, 1);
+    assert_gone_index(&tables, "told");
+    tables
+        .undeclare_write_filter_quietly(filter.handle)
+        .expect("a declared filter");
+    let sub_gone = retract(&mut tables, &sub);
+    let key_gone = tables.let_go_of_keyexpr(key.handle).expect("the last hold");
+    assert!(key_gone.told);
+    assert_gone_index(&tables, "three retractions made");
+    let filter_gone = Owed::Retraction(DeclaredRow::of(filter.handle));
+    let key_gone = Owed::Retraction(DeclaredRow::of(key.handle));
+    assert_eq!(tables.next_owed(0, LINK), Some(filter_gone), "CONTROL");
+    assert_eq!(
+        tell_all(&mut tables, 0),
+        [filter_gone, sub_gone, key_gone],
+        "in the order the rows went"
+    );
+    assert_gone_index(&tables, "face 1 owed all three still");
+    assert_eq!(tables.next_owed(1, LINK), Some(filter_gone));
+    tables.settle_owed(1, filter_gone);
+    assert_gone_index(&tables, "the filter's end paid");
+    tables.forget_told(1);
+    assert_gone_index(&tables, "face 1 forgotten");
+    assert_eq!(
+        tables
+            .next_owed(1, LINK)
+            .map(|owed| matches!(owed, Owed::Declared(_))),
+        Some(true)
+    );
+    let again = retract(&mut tables, &stays);
+    assert_eq!(again, Owed::Retraction(sub_row(&stays)));
+    assert_gone_index(&tables, "one more made");
+    tables.end_debts();
+    assert_gone_index(&tables, "the close");
+    assert_eq!(
+        tables.next_owed(0, LINK),
+        None,
+        "nothing is owed past the close"
+    );
+}
+
 /// A row that takes the slot of one that went is told to no face, whatever its slot's last row
 /// was told. The CONTROL is the first row told. Turned red by a told set read without its row's
 /// generation.

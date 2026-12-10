@@ -457,6 +457,21 @@ impl Emptied {
         }
     }
 
+    /// The places of `table` in the set, the lowest first.
+    fn places_of(&self, table: ToldTable) -> impl Iterator<Item = usize> + '_ {
+        let bits = match table {
+            ToldTable::Keyexprs => &self.keyexprs.0[..],
+            ToldTable::Entities => &self.entities.0[..],
+            ToldTable::Filters => &self.filters.0[..],
+        };
+        let mut from = 0usize;
+        core::iter::from_fn(move || {
+            let at = first_bit_from(bits, from)?;
+            from = at.checked_add(1)?;
+            Some(at)
+        })
+    }
+
     /// Each table and place of the set.
     pub fn places(self) -> impl Iterator<Item = (ToldTable, usize)> {
         let at = |table| move |place| (table, place);
@@ -483,6 +498,10 @@ pub struct ToldRows<K, const WORDS: usize> {
     /// The places of each column whose told set names a face: a forget walks these, the rows told,
     /// and not the column's bound.
     named: Emptied,
+    /// The places of each column whose told set is marked gone, the rows whose retraction is owed:
+    /// what a face is owed first, and the slots kept for them, are read off these, the debts, and
+    /// not off the column's bound.
+    gone: Emptied,
     owes: FaceBits<WORDS>,
     /// The count the last row that went was given.
     went: u32,
@@ -498,6 +517,7 @@ impl<K, const WORDS: usize> Default for ToldRows<K, WORDS> {
             gone_entities: [const { MaybeUninit::uninit() }; SUBSCRIBER_ROWS],
             gone_filters: [0; FILTER_ROWS],
             named: Emptied::default(),
+            gone: Emptied::default(),
             owes: FaceBits::NONE,
             went: 0,
         }
@@ -558,6 +578,7 @@ impl<K, const WORDS: usize> ToldRows<K, WORDS> {
             // SAFETY: an entity's retraction is written where its told set is marked gone, and
             // the mark is cleared as it is dropped, once.
             unsafe { debt.assume_init_drop() };
+            self.gone.mark(ToldTable::Entities, place, false);
         }
     }
 
@@ -583,6 +604,7 @@ impl<K, const WORDS: usize> ToldRows<K, WORDS> {
                     ..Told::NONE
                 };
             }
+            self.gone.mark(table, place, false);
         }
         self.column_mut(table)
             .get_mut(place)
@@ -724,14 +746,17 @@ unsafe impl<K, const WORDS: usize> ToldState<K> for ToldRows<K, WORDS> {
             told.went = went;
             told.quota = quota;
         }
+        self.gone.mark(table, place, true);
         self.went = went;
         self.owes.join(&told.faces);
         Ok(())
     }
 
     fn kept(&self, table: ToldTable, counts: impl Fn(Quota) -> bool) -> usize {
-        self.column(table)
-            .iter()
+        let column = self.column(table);
+        self.gone
+            .places_of(table)
+            .filter_map(|place| column.get(place))
             .filter(|told| told.went != 0 && counts(told.quota))
             .count()
     }
@@ -780,15 +805,16 @@ unsafe impl<K, const WORDS: usize> ToldState<K> for ToldRows<K, WORDS> {
     fn first_gone(&self, at: usize) -> Option<(ToldTable, usize, u16)> {
         // The row that went first is the one whose count lies furthest behind the last given.
         let mut first: Option<(u32, ToldTable, usize, u16)> = None;
-        for table in [ToldTable::Keyexprs, ToldTable::Entities, ToldTable::Filters] {
-            for (place, told) in self.column(table).iter().enumerate() {
-                if told.went == 0 || !told.faces.has(at) {
-                    continue;
-                }
-                let behind = self.went.wrapping_sub(told.went);
-                if first.is_none_or(|(most, ..)| behind > most) {
-                    first = Some((behind, table, place, told.generation));
-                }
+        for (table, place) in self.gone.places() {
+            let Some(told) = self.column(table).get(place) else {
+                continue;
+            };
+            if told.went == 0 || !told.faces.has(at) {
+                continue;
+            }
+            let behind = self.went.wrapping_sub(told.went);
+            if first.is_none_or(|(most, ..)| behind > most) {
+                first = Some((behind, table, place, told.generation));
             }
         }
         first.map(|(_, table, place, generation)| (table, place, generation))
@@ -801,11 +827,13 @@ unsafe impl<K, const WORDS: usize> ToldState<K> for ToldRows<K, WORDS> {
             let debt = self.gone_entities.get_mut(place)?;
             let told = self.entities.get_mut(place)?;
             told.went = 0;
+            self.gone.mark(ToldTable::Entities, place, false);
             // SAFETY: an entity's retraction is written where its told set was marked gone; the
             // mark is cleared as it is read out, once.
             return Some(unsafe { debt.assume_init_read() });
         }
         self.column_mut(table).get_mut(place)?.went = 0;
+        self.gone.mark(table, place, false);
         Some(Debt {
             table: declared,
             id,
