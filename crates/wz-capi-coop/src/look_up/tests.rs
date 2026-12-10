@@ -69,9 +69,12 @@ impl Drop for Held {
 
 static PORT: LookupPort = LookupPort::of::<Held>();
 
-/// The place a lookup's sockets lie in, aligned for any of them.
+/// The bytes of a place of the test's port and one more, so a place can start one byte in.
+const PLACE_BYTES: usize = LookupPort::of::<Held>().layout().size() + 1;
+
+/// The place a lookup's sockets and buffers lie in, aligned for any of them.
 #[repr(C, align(16))]
-struct Place([u8; 64]);
+struct Place([u8; PLACE_BYTES]);
 
 /// A fresh thread's state, the next open finding a socket.
 fn reset() {
@@ -150,7 +153,7 @@ fn node(zid: u8) -> NodeZid {
 fn a_look_takes_the_first_node_that_answers_and_lets_its_socket_go() {
     reset();
     let ask = ask(1000, false);
-    let mut place = Place([0; 64]);
+    let mut place = Place([0; PLACE_BYTES]);
     let mut lookup = lookup(&mut place);
     assert_eq!(live(), 0, "no socket is open before a look");
     assert!(lookup.begin(&ask, None, 0));
@@ -186,7 +189,7 @@ fn a_look_takes_the_first_node_that_answers_and_lets_its_socket_go() {
 fn a_look_nobody_answers_ends_at_its_budget() {
     reset();
     let ask = ask(50, false);
-    let mut place = Place([0; 64]);
+    let mut place = Place([0; PLACE_BYTES]);
     let mut lookup = lookup(&mut place);
     assert!(lookup.begin(&ask, None, 0));
     assert_eq!(lookup.until_us(), Some(50_000));
@@ -205,7 +208,7 @@ fn a_look_that_asks_again_scouts_each_window_until_its_budget() {
     for (asks_again, scouts) in [(false, 1), (true, 2)] {
         reset();
         let ask = ask(3000, asks_again);
-        let mut place = Place([0; 64]);
+        let mut place = Place([0; PLACE_BYTES]);
         let mut lookup = lookup(&mut place);
         assert!(lookup.begin(&ask, None, 0));
         assert_eq!(lookup.step(&ask, 1_000_000), LookStep::Waiting);
@@ -222,7 +225,7 @@ fn a_look_that_asks_again_scouts_each_window_until_its_budget() {
 fn a_look_with_no_socket_ends_with_no_node() {
     reset();
     let ask = ask(1000, true);
-    let mut place = Place([0; 64]);
+    let mut place = Place([0; PLACE_BYTES]);
     let mut lookup = lookup(&mut place);
     OPENS.with(|opens| opens.set(false));
     assert!(!lookup.begin(&ask, None, 0), "no socket opens");
@@ -241,7 +244,7 @@ fn a_look_with_no_socket_ends_with_no_node() {
 fn a_look_given_up_or_dropped_lets_its_socket_go() {
     reset();
     let ask = ask(1000, false);
-    let mut place = Place([0; 64]);
+    let mut place = Place([0; PLACE_BYTES]);
     let mut lookup = lookup(&mut place);
     assert!(!lookup.give_up(), "no look is under way");
     assert!(lookup.begin(&ask, None, 0));
@@ -264,7 +267,7 @@ fn a_found_locator_is_read_as_the_abis_endpoints_are() {
     let rows = |reading: Option<EndpointReading>| {
         reset();
         let ask = ask(1000, false);
-        let mut place = Place([0; 64]);
+        let mut place = Place([0; PLACE_BYTES]);
         let mut lookup = lookup(&mut place);
         if let Some(reading) = reading {
             lookup.read_found_by(reading);
@@ -291,7 +294,7 @@ fn a_looks_scouts_name_the_zid_it_was_begun_with() {
     let scout_names = |asker: Option<SessionZid>| {
         reset();
         let ask = ask(1000, false);
-        let mut place = Place([0; 64]);
+        let mut place = Place([0; PLACE_BYTES]);
         let mut lookup = lookup(&mut place);
         assert!(lookup.begin(&ask, asker, 0));
         let scout = LAST_SCOUT.with(|last| last.borrow().clone());
@@ -305,7 +308,7 @@ fn a_looks_scouts_name_the_zid_it_was_begun_with() {
 /// a place taken whatever its size or its alignment.
 #[test]
 fn a_place_short_of_the_sockets_is_refused() {
-    let mut place = Place([0; 64]);
+    let mut place = Place([0; PLACE_BYTES]);
     let base = NonNull::from(&mut place.0).cast::<u8>();
     let size = PORT.layout().size();
     // SAFETY: each place is of the bytes named, within `place`.
@@ -337,5 +340,25 @@ fn a_looks_dials_are_held_to_the_runtime_limits_static_connect() {
     assert_eq!(
         LookAsk::dials_under(&limits),
         1.min(caps::SCOUT_HELLO_LOCATORS)
+    );
+}
+
+/// A lookup keeps the record of the Hello it took and the bytes each look reads into in its place,
+/// after its sockets, and not in itself: a session keeps of a lookup it may never begin a few
+/// words and the look under way, and the open that makes it moves no buffer through its frame.
+/// Turned red by a lookup that holds the record or the buffer inline (its size past one Hello's
+/// bytes), or a place laid out for the sockets alone.
+#[test]
+fn a_lookups_record_and_buffer_lie_in_its_place() {
+    assert!(
+        core::mem::size_of::<Lookup>() < FIRST_HELLO_BYTES,
+        "the lookup holds no buffer of a Hello's bytes"
+    );
+    assert!(
+        PORT.layout().size()
+            >= core::mem::size_of::<Option<Held>>()
+                + core::mem::size_of::<FirstHello>()
+                + FIRST_HELLO_BYTES,
+        "the place holds the sockets, the record and the buffer"
     );
 }

@@ -2065,6 +2065,141 @@ jobs:
           name: run-ci-logs-${{ github.job }}-${{ strategy.job-index }}
 
   # ─────────────────────────────────────────────────────────────────
+  # Layer C1ef — every member compiles with each feature alone, over its default set and over none.
+  #
+  # No lane compiled a member with ONE capability turned on: the largest sets (C1bf) turn every
+  # feature on, the reduced ones (C1cf, C1bzr) turn the default or one feature off, so a feature
+  # that reads an item another feature gates compiled wherever a lane built it (`config-e2e` read a
+  # row of `e2e-sender-demux`, 2026-12-10). `scripts/lib/each_feature.py` reads the members, their
+  # features and the forms from the manifests and the sources and folds the features that compile
+  # the same code; the population was 1,701 features of 71 members before the fold.
+  #
+  # The fleet judges the lane by part (`<crate>`, runci_plan.py CRATE_PARTED), a part keyed by its
+  # member's closure. This job is the night's whole run. Modelled on `reduced-docs` rather than
+  # `defaults-off`: it compiles every member at many feature sets, so it frees the disk and
+  # restores the RocksDB engine as that job does. SIXTEEN SHARDS AND 360 MINUTES are a start
+  # with no measurement behind them (a check was taken as 20 to 60 s, the lane 19 to 57 CPU-hours);
+  # the shards move to the dynamic bins of Layer C1bnl's parts once they land (scripts/lib/lanes.toml,
+  # C1ef), and the budget margin carries no floor until a run has measured the shards.
+  each-feature:
+    name: each feature alone (Layer C1ef, shard ${{ matrix.shard }}/16)
+    needs: plan
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'each-feature')) }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+    env:
+      WZ_C1EF_SHARDS: "16"
+      WZ_C1EF_SHARD: ${{ matrix.shard }}
+    steps:
+      - name: Give the tools' pools the runner's CPUs
+        shell: bash
+        run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
+      - name: Budget stamp — start this job's own clock
+        # Same reason the `ci` job stamps: `timeout-minutes` measures from when
+        # the job is CREATED, and the margin gate needs elapsed RUN time.
+        run: date +%s > "$RUNNER_TEMP/wz_job_start"
+
+      - name: Free runner disk space (headroom for the feature sets)
+        # Every form is a distinct feature set, so a distinct set of checked dependencies in
+        # `crates/target`: the reason `reduced-docs` prunes.
+        run: |
+          echo "=== free space BEFORE prune ==="
+          df -h /
+          prune() {
+            local started=$SECONDS
+            "$@" || true
+            echo "prune: $* took $((SECONDS - started))s"
+          }
+          prune sudo rm -rf /usr/share/dotnet &
+          prune sudo rm -rf /usr/local/lib/android &
+          prune sudo rm -rf /opt/ghc &
+          prune sudo rm -rf /usr/local/share/boost &
+          prune sudo rm -rf /opt/hostedtoolcache/CodeQL &
+          prune sudo docker image prune --all --force &
+          wait
+          echo "=== free space AFTER prune ==="
+          df -h /
+
+      - name: Checkout (with submodules)
+        # `recursive` is load-bearing: a check runs every build script of the member, and those
+        # resolve vendor/sce, cc-build vendor/lwip and cmake-build the vendored zenoh-pico.
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.sha }}
+          submodules: recursive
+
+      - name: Restore apt archives (R311y882 — keep the mirror off the path)
+        # See the `verdict-legs` copy for the measurement and for why RESTORE
+        # and SAVE are split.
+        id: apt-archives
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/wz-apt
+          key: apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/nightly/{0}.list', github.job)) }}
+          restore-keys: |
+            apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/nightly/{0}.list', github.job)) }}-
+
+      - name: Install system dependencies
+        # `reduced-docs`'s set: this lane compiles every member, as that one documents every
+        # member, so the same build scripts run. No `libxml2-dev`: no `xtask`.
+        run: |
+          bash scripts/lib/apt-install.sh --list ".github/apt-packages/nightly/${GITHUB_JOB}.list"
+
+      - name: Save apt archives
+        if: always() && github.ref == 'refs/heads/main' && !inputs.sha && env.WZ_APT_CACHE_DIRTY == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/wz-apt
+          key: ${{ steps.apt-archives.outputs.cache-primary-key }}-${{ github.run_id }}
+
+      - name: Install Rust toolchain (pinned by rust-toolchain.toml)
+        run: bash scripts/lib/rust-toolchain-pinned.sh
+
+      - name: Cache Cargo registry + build artifacts
+        # A READER of the `ci` job's entry (class `rust-ci`), as `reduced-docs` is: the forms
+        # differ per shard, so a private entry would hold little the next run asks for.
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ci
+          add-job-id-key: "false"
+          save-if: "false"
+          workspaces: |
+            crates -> target
+            vendor/sce -> target
+
+      - name: Reuse the RocksDB native engine across feature sets
+        uses: ./.github/actions/rocksdb-engine
+
+      - name: Prerequisites ready
+        id: ready
+        run: echo "every prerequisite of this job's lanes passed"
+
+      - name: No verdict, a prerequisite failed
+        if: ${{ !cancelled() && steps.ready.outcome != 'success' }}
+        run: |
+          echo "::error::no verdict: a prerequisite of this job failed, so none of its lanes ran"
+          exit 1
+
+      - name: Layer C1ef — each feature alone (this shard)
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), format('each-feature/C1ef/{0}', matrix.shard)) }}
+        run: bash scripts/run-ci.sh --layer C1ef
+
+      - name: Budget margin — this job's own clock
+        # No floor until a run has measured the shards (the header above).
+        if: always()
+        run: bash scripts/lib/job-budget-margin.sh "$RUNNER_TEMP/wz_job_start" 21600 90
+
+      - name: Keep the run-ci logs of a failed lane
+        if: failure()
+        uses: ./.github/actions/keep-run-ci-logs
+        with:
+          name: run-ci-logs-${{ github.job }}-${{ strategy.job-index }}
+
+  # ─────────────────────────────────────────────────────────────────
   # Layer C1bzr — the docs resolve in the REDUCED configurations, C1bz's other direction.
   #
   # C1bz documents each crate in its largest configurations, where a link to an item behind a

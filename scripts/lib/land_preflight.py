@@ -25,7 +25,13 @@ before submission: nothing of them has to wait for the integrator.
   3. the queue: the open items ahead, in the queue's order, are merged one by one onto the tip
      the ones before them made (an item that conflicts there would be returned, and is left out
      and named), and the item is merged onto each of those tips; a path that first conflicts on
-     the tip item N made is item N's conflict.
+     the tip item N made is item N's conflict;
+  4. with `--new-round` (land.sh has a round to write): each round descriptor already in the
+     item's tree (`docs/rounds/pending`) is carried, the same blob at the same path, by an open
+     item of the queue (`uncarried_rounds`). One no open item carries is the round of an item
+     that was returned or never submitted; a new round beside it would file the same work twice,
+     and `land.sh` alone lands it. A branch submitted again while its item is open carries that
+     item's round, which is no refusal (docs/design/land-submit-side.md, 7).
 
 Every object these merges write goes to a directory of this process (`git_tree.scratch_objects`)
 and is gone when the judgment is made. It reads git's objects and nothing else: no lane, build or
@@ -40,13 +46,14 @@ queue (`bx --land-queue --json`, `read_queue`) and fetching the commits of its i
 (`fetch_items`) are apart from it, so `scripts/land.sh`'s one call is what moves when `bx --land`
 judges the same before it submits.
 
-  python3 scripts/lib/land_preflight.py --check [--bx <path>] [--base <rev>]
+  python3 scripts/lib/land_preflight.py --check [--bx <path>] [--new-round] [--base <rev>]
       HEAD against origin/main (or `<rev>`: land.sh names main's tip it fetched, since its fetch
       moves no remote-tracking ref) and the queue's open items
   python3 scripts/lib/land_preflight.py --selftest
 
 Exit codes: 0 the queue would take the item as far as git says; 1 it would return it (a conflict
-with main or with an item ahead, or a merge gate 0m refuses); 2 usage, or git failed.
+with main or with an item ahead, or a merge gate 0m refuses), or a new round would file a round
+twice; 2 usage, or git failed.
 """
 
 from __future__ import annotations
@@ -85,6 +92,8 @@ BASE = f"{REMOTE}/{TARGET}"
 ITEM_REFS = ("refs/bx-land/{target}/items/{id}", "refs/heads/bx-land/{target}/items/{id}")
 #: How many commits a conflict names for the other side.
 COMMITS_SHOWN = 6
+#: Where the round descriptors an item carries are (`scripts/lib/round_descriptor.py`).
+ROUNDS_PENDING = "docs/rounds/pending/"
 #: The identity and dates of the trial commits that stack the queue's items: no host's identity,
 #: so a host without one judges too.
 TRIAL_COMMIT_ENV = {
@@ -136,9 +145,11 @@ class Report:
     nothing: bool = False
     #: what the base is called to whoever reads the report: the name it was asked by
     name: str = BASE
+    #: the round descriptors of the head no open item carries, judged when a new round is asked
+    rounds: list[str] = field(default_factory=list)
 
     def refused(self) -> bool:
-        return bool(self.main or self.queue or any(v.findings for v in self.merges))
+        return bool(self.main or self.queue or self.rounds or any(v.findings for v in self.merges))
 
     def lines(self) -> list[str]:
         out = [f"land preflight: {self.head[:12]} onto {self.name} {self.base[:12]}"]
@@ -167,6 +178,12 @@ class Report:
                        "conflicts and land again; or now: git fetch origin "
                        f"{ref} && git merge FETCH_HEAD, resolve only the conflicts, and land with "
                        f"--land-after {item.id}")
+        for path in self.rounds:
+            out.append(f"  ROUND {path} is in the tree and no open item of the queue carries it")
+        if self.rounds:
+            out.append("  it is the round of an item that was returned or never submitted, and a new round "
+                       "beside it would file the same work twice: land it with `bash scripts/land.sh` "
+                       "alone, or drop its descriptor in a commit first")
         out += [f"  {note}" for note in self.notes]
         if not self.refused() and not self.nothing:
             judged = len([v for v in self.merges if not v.unjudged])
@@ -265,6 +282,28 @@ def preflight(root: Path, base: str, head: str, queue: list[Queued] | None,
     return report
 
 
+def _blob(root: Path, rev: str, path: str) -> str | None:
+    try:
+        return _text(root, "rev-parse", "--verify", "-q", f"{rev}:{path}").strip()
+    except GitError:
+        return None
+
+
+def uncarried_rounds(root: Path, head: str, queue: list[Queued] | None) -> list[str]:
+    """The round descriptors of `head`'s tree that no open item of `queue` carries as the same
+    blob at the same path; every one of them where the queue was not read (None)."""
+    listed = _text(root, "ls-tree", "-r", "--name-only", head, "--", ROUNDS_PENDING)
+    paths = [p for p in listed.splitlines() if p.endswith(".toml")]
+    out: list[str] = []
+    for path in paths:
+        mine = _blob(root, head, path)
+        carried = queue is not None and any(
+            _has_commit(root, item.commit) and _blob(root, item.commit, path) == mine for item in queue)
+        if not carried:
+            out.append(path)
+    return out
+
+
 def queue_ahead(doc: dict) -> list[Queued]:
     """The open items of `bx --land-queue --json`'s document, in the queue's order (`order`);
     ValueError where it does not read so."""
@@ -324,7 +363,7 @@ def fetch_items(root: Path, items: list[Queued]) -> None:
                 continue
 
 
-def run_check(root: Path, bx: str | None, base: str = BASE) -> int:
+def run_check(root: Path, bx: str | None, new_round: bool = False, base: str = BASE) -> int:
     notes: list[str] = []
     queue: list[Queued] | None = None
     if bx is None:
@@ -337,6 +376,8 @@ def run_check(root: Path, bx: str | None, base: str = BASE) -> int:
         if queue:
             fetch_items(root, queue)
         report = preflight(root, base, "HEAD", queue)
+        if new_round:
+            report.rounds = uncarried_rounds(root, "HEAD", queue)
     except GitError as err:
         print(f"land preflight: {err}", file=sys.stderr)
         return EXIT_USAGE
@@ -478,6 +519,33 @@ def selftest() -> int:
         expect("the trial merges leave no object in the clone",
                git(root, "count-objects").split()[0] == held, git(root, "count-objects"))
 
+        # A new round beside a descriptor already in the tree (judged with --new-round).
+        at(start)
+        r1 = f"{ROUNDS_PENDING}r1.toml"
+        first = fx.commit({r1: "round 1\n", "b.txt": edit(body, 4, "first")})
+        stacked = fx.commit({"b.txt": edit(body, 5, "second")})
+        expect("CONTROL: a tree with no descriptor carries nothing to refuse",
+               uncarried_rounds(root, start, []) == [], uncarried_rounds(root, start, []))
+        # Red when an open item's round in the branch is taken for a returned item's.
+        expect("a descriptor an open item carries is no refusal",
+               uncarried_rounds(root, stacked, [item(20, first)]) == [],
+               uncarried_rounds(root, stacked, [item(20, first)]))
+        expect("a descriptor no open item carries is named", uncarried_rounds(root, stacked, []) == [r1],
+               uncarried_rounds(root, stacked, []))
+        expect("an unread queue carries no descriptor", uncarried_rounds(root, stacked, None) == [r1],
+               uncarried_rounds(root, stacked, None))
+        changed = fx.commit({r1: "round 1, edited\n"})
+        expect("a descriptor the branch changed is not the open item's",
+               uncarried_rounds(root, changed, [item(20, first)]) == [r1],
+               uncarried_rounds(root, changed, [item(20, first)]))
+        expect("an item whose commit the clone lacks carries nothing",
+               uncarried_rounds(root, stacked, [item(21, "0" * 40)]) == [r1],
+               uncarried_rounds(root, stacked, [item(21, "0" * 40)]))
+        held_round = Report(main, stacked, rounds=[r1])
+        expect("a descriptor no open item carries refuses, and says how to land it",
+               held_round.refused() and any("land.sh` alone" in ln for ln in held_round.lines()),
+               held_round.lines())
+
     doc = {"order": [4, 2], "items": [
         {"seq": 2, "id": "b", "commit": "c2", "branch": "x", "state": "open"},
         {"seq": 3, "id": "c", "commit": "c3", "state": "landed"},
@@ -502,12 +570,24 @@ def main(argv: list[str]) -> int:
     if argv == ["--selftest"]:
         return selftest()
     if argv[:1] == ["--check"]:
-        given = dict(zip(argv[1::2], argv[2::2]))
-        if len(argv) % 2 == 1 and set(given) <= {"--bx", "--base"} and len(given) == len(argv[1:]) // 2:
-            return run_check(Path.cwd(), given.get("--bx") or find_bx(), given.get("--base", BASE))
-    print("usage: land_preflight.py --check [--bx <path>] [--base <rev>] | --selftest", file=sys.stderr)
+        rest, bx, new_round, base = argv[1:], find_bx(), False, BASE
+        while rest:
+            if rest[0] == "--bx" and len(rest) >= 2:
+                bx, rest = rest[1], rest[2:]
+            elif rest[0] == "--base" and len(rest) >= 2:
+                base, rest = rest[1], rest[2:]
+            elif rest[0] == "--new-round":
+                new_round, rest = True, rest[1:]
+            else:
+                break
+        if not rest:
+            return run_check(Path.cwd(), bx, new_round, base)
+    print("usage: land_preflight.py --check [--bx <path>] [--new-round] [--base <rev>] | --selftest", file=sys.stderr)
     return EXIT_USAGE
 
 
 if __name__ == "__main__":
+    import tool_memory
+
+    tool_memory.hold(__file__)
     sys.exit(main(sys.argv[1:]))

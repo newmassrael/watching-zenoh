@@ -182,13 +182,17 @@ for _codec_package in ("libsnappy-dev", "liblz4-dev", "libzstd-dev", "zlib1g-dev
           # The second feature-gates peel restores the same engine for C2's
           # workspace build.
           "feature-gates-peel-2",
-          "transport-modes", "reduced-docs", "capi-c-arms", "e2e-demo", "e2e-demo-pico",
+          "transport-modes", "reduced-docs",
+          # Layer C1ef checks wz-runtime-tokio's `rocksdb` feature, so its job restores the engine.
+          "each-feature",
+          "capi-c-arms", "e2e-demo", "e2e-demo-pico",
           "e2e-router-scale",
           # Layer C1bf clippies every member at its largest feature sets, which turns
           # on wz-runtime-tokio's `rocksdb`, so its job restores the engine.
           "allfeat-clippy"])
 _add("cmake", "Builds the cached native RocksDB engine via the local composite action.",
-     ["nondefault", "nondefault-builds", "nondefault-legs", "reduced-docs", "allfeat-clippy"])
+     ["nondefault", "nondefault-builds", "nondefault-legs", "reduced-docs", "each-feature",
+      "allfeat-clippy"])
 _add("strace", "Layer C1st's facility oracle reads each packaged artifact's runs through it "
      "(scripts/lib/facility_trace.py --judge).", ["capi-c-arms"])
 _add("bubblewrap", "Layer C1st's facility oracle runs a raw Ethernet group on a network of its own "
@@ -278,6 +282,9 @@ _add(
         # Layer C1bzr's shards: `cargo doc` of every member in its reduced
         # configurations runs the same build scripts `nondefault` compiles.
         "reduced-docs",
+        # Layer C1ef's shards: `cargo check` of every member with each feature alone runs
+        # the same build scripts, as the reduced configurations do.
+        "each-feature",
         # R2525 — Layer C0 + C1cf's own job, peeled off `ci` for item 590's
         # budget. C1cf builds EVERY workspace member with default features OFF,
         # so every reason on this row that reaches a member reaches it. ⚠ It
@@ -362,6 +369,9 @@ _add(
         # Layer C1bzr's shards: `cargo doc` of every member in its reduced
         # configurations runs the same build scripts `nondefault` compiles.
         "reduced-docs",
+        # Layer C1ef's shards: `cargo check` of every member with each feature alone runs
+        # the same build scripts, as the reduced configurations do.
+        "each-feature",
         # R2525 — Layer C0 + C1cf's own job, peeled off `ci` for item 590's
         # budget. C1cf builds EVERY workspace member with default features OFF,
         # so every reason on this row that reaches a member reaches it. ⚠ It
@@ -434,6 +444,9 @@ _add(
         # Layer C1bzr's shards: `cargo doc` of every member in its reduced
         # configurations runs the same build scripts `nondefault` compiles.
         "reduced-docs",
+        # Layer C1ef's shards: `cargo check` of every member with each feature alone runs
+        # the same build scripts, as the reduced configurations do.
+        "each-feature",
         # R2525 — Layer C0 + C1cf's own job, peeled off `ci` for item 590's
         # budget. C1cf builds EVERY workspace member with default features OFF,
         # so every reason on this row that reaches a member reaches it. ⚠ It
@@ -667,6 +680,9 @@ _add(
         # Layer C1bzr's shards: `cargo doc` of every member in its reduced
         # configurations runs the same build scripts `nondefault` compiles.
         "reduced-docs",
+        # Layer C1ef's shards: `cargo check` of every member with each feature alone runs
+        # the same build scripts, as the reduced configurations do.
+        "each-feature",
         # R2525 — Layer C0 + C1cf's own job, peeled off `ci` for item 590's
         # budget. C1cf builds EVERY workspace member with default features OFF,
         # so every reason on this row that reaches a member reaches it. ⚠ It
@@ -2303,4 +2319,7 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    import tool_memory
+
+    tool_memory.hold(__file__)
     sys.exit(main())

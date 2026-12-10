@@ -392,6 +392,16 @@ pub use wz_runtime_coop::either_links;
 /// The place of one of two sockets, nested for more: what a composer states the place of its
 /// links' sockets with (`ComposedLinks::PlacedIn`).
 pub use wz_runtime_coop::erased_socket::OneOf;
+/// What an ABI composes the links of its system's sockets of, by the links its build carries: the
+/// IP stack's links over a datagram socket and a stream dial (`IpLinks`), the datagram socket of
+/// a build that links no `udp/` link (`NoDatagramOf`), the dial of one that links no stream
+/// (`NoDial`), and the joiner of no group (`NoGroups`).
+pub mod ip_links {
+    pub use wz_runtime_coop::group_transport::NoGroups;
+    pub use wz_runtime_coop::ip_stack::IpLinks;
+    pub use wz_runtime_coop::stream_link::NoDial;
+    pub use wz_runtime_coop::udp_link::NoDatagramOf;
+}
 /// The joiner of the groups over raw Ethernet (`raweth_group::RawethJoiner`), which an ABI wraps
 /// the host's groups in where its build joins `reth/` groups.
 #[cfg(feature = "raweth")]

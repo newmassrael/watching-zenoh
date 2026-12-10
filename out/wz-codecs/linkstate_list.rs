@@ -143,6 +143,8 @@ impl<S: LinkstateListStorage> Default for LinkstateListIn<S> {
     }
 }
 
+// `LinkstateList` by the size model (docs/adr/0203): printed: no table states it, since it holds `linkstate`, whose value states no layout in this build.
+
 #[allow(dead_code)]
 impl<S: LinkstateListStorage> LinkstateListIn<S> {
     /// Construct an instance with every field at its own type's

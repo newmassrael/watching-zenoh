@@ -3665,8 +3665,8 @@ fn a_socket_of_the_world_binds_sends_and_is_found_ready_by_its_wait() {
     assert_eq!(waits.wait_ready(&mut asked, 0), 1, "a datagram waits there");
     assert_eq!(
         socket.try_recv(&mut buf),
-        Ok(Some(Received::whole(4, dialling.local()))),
-        "cut to the buffer, with who sent it"
+        Ok(Some(Received::cut_to(4, dialling.local()))),
+        "cut to the buffer and told so, with who sent it"
     );
     assert_eq!(&buf, b"a da");
     assert_eq!(

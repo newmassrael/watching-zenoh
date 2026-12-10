@@ -12,7 +12,7 @@
 //! document door, a session opened with a document that lowers the batch size reports its link's
 //! queue at the lowered size, as its snapshot holds it, and not at the build's.
 
-#![cfg(all(feature = "session-memory", feature = "peer"))]
+#![cfg(all(feature = "session-memory", feature = "peer", feature = "link-tcp"))]
 
 use std::ffi::{CStr, CString};
 
@@ -182,9 +182,11 @@ fn a_dialling_session_holds_one_link_and_a_listener_its_engines_bound() {
             .most()
             .expect("the build bounds a rejoined message");
         let (chains, rx_bytes) = (
+            // Its links are streams (`tcp/`), whose slots hold the whole batch.
             wz_capi_coop::arena::link_buffers(
                 1,
                 u16::try_from(limits.pico_unicast_batch_bytes()).expect("a batch is a u16"),
+                true,
                 &limits,
             )
             .expect("the build's batch and pools")
@@ -216,6 +218,7 @@ fn a_dialling_session_holds_one_link_and_a_listener_its_engines_bound() {
             let shared = wz_capi_coop::arena::link_buffers(
                 faces,
                 u16::try_from(batch).expect("a batch is a u16"),
+                true,
                 &limits,
             )
             .expect("the build's batch and pools")

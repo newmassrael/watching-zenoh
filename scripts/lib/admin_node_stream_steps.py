@@ -1429,6 +1429,10 @@ def selftest() -> int:
 
 
 if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import tool_memory
+
+    tool_memory.hold(__file__)
     if sys.argv[1:] == ["--selftest"]:
         sys.exit(selftest())
     sys.stderr.write("usage: admin_node_stream_steps.py --selftest\n")

@@ -143,6 +143,51 @@ The multi-threaded arm's tasks' stacks are a static array, not heap
 `K_THREAD_STACK_ARRAY_DEFINE(thread_stack_area, Z_THREADS_NUM, Z_PTHREAD_STACK_SIZE_DEFAULT);`), as
 arm W's read task's is (`deploy/zephyr-mcu-speed/arm_w_mt.conf`).
 
+### 2.3 The allocation trace of put 8 B, both arms (step M0)
+
+Run `20261209T235506`, over the `mcumem-s2-1209` lane (H4 and H5 in), single-threaded unless said:
+
+| arm | step | allocations | bytes | site |
+|---|---|---:|---:|---|
+| W | `z_config_default` | 1 | 36,516 | the process pools' region (`process_pool::Reserved::region`) |
+| W | `z_open` | 1 | 22,244 (mt 22,756) | the session's image and its arena (`wz_capi_coop::image::take_block`) |
+| W | `z_open` | 1 | 12 | a row of the engines' table on the heap policy (`EngineRows<0, true>::claim`) |
+| W | `z_open` | 1 | 24 | a link cell no table is lent for (`link_cells::heap_head`) |
+| W | `z_open` | 1 | 60 | the room of a read's waits (`faces::WaitRoom::reserved`) |
+| W | `z_open`, mt | 2 | 16 | the read task's start (`start_reader`, the kernel's own) |
+| W | `z_declare` | 1 | 8 | the buffer a key is composed in, of the heap policy (`KeyexprBuf`) |
+| W | the window | 0 | 0 | |
+| P | `z_config_default` | 25 | 248 | the config's strings, lists and map |
+| P | `z_open` | 31 | 14,232 | the session (3,056), the read and write buffers (6,144 and 4,350), the transport and the rest |
+| P | `z_declare` | 24 | 808 | the declaration's lists, slices and filter |
+| P | the window | 2,000 | 24,000 | `_z_svec_copy`, 12 bytes for each put, each freed again |
+
+Arm W allocates nothing after its open; arm P frees 2,027 of its 2,080 blocks. The two vectors' growth
+(`finish_grow`) is read off the image's code (`arm-none-eabi-objdump -d` of `W-st.elf`): it has two
+callers, `grow_amortized`, called only from `wz_session_core::bounded::push_heap_bytes` (the heap
+policy's text, here `KeyexprBuf`), and `try_reserve_exact`, called only from `WaitRoom::reserved`
+(`crates/wz-runtime-coop/src/faces.rs` @ `waits_room.try_reserve_exact(waits).ok()?;`).
+
+Static RAM outside `noinit`: W 23.2 KB (`bss` 21,220), P 19.9 KB (`bss` 18,088). The RAM of the
+cell, static plus heap: W 82.7 KB, P 28.3 KB (2.9 times); of the 54.4 KB between them, the two blocks of
+the first two rows are 58.8 KB, so the gap is the region and the image, and what P1 moves.
+
+What P1 moves:
+
+- the region: one block of static storage of the bytes of the build's plan, a constant of the build
+  (`crates/wz-capi-pico/src/process_pool.rs` @ `const BUILT_REGION_BYTES: usize`);
+- the image: `caps::HELD_SESSIONS` blocks, each the largest image an open by one of the build's
+  regions takes, sized by the open's own layout (`Session::image_block_layout`,
+  `crates/wz-capi-pico/src/session.rs` @ `const SESSION_IMAGE_BYTES: usize`);
+- the key buffer: `KeyexprBuf` is the fixed `KeyexprRow` where the session's storage is fixed
+  (`session-fixed-storage`, which the C library names), so a key past `MAX_KEYEXPR_BYTES`, which
+  such a build's tables already refuse, is refused here too.
+
+The image blocks are `HELD_SESSIONS`, a count the build states: the measured image states the one
+session its program opens (`deploy/zephyr-mcu-speed/arm_w.conf`), so its static RAM holds one image,
+as the heap held one, and both arms are read under the same promise. Left on the heap after P1: the row claim (12), the link cell (24), the waits'
+room (60) and, mt, the read task's start (16): T4.
+
 ## 3. The three kinds of term
 
 ### 3.1 The price of a contract arm W keeps and arm P does not
@@ -229,9 +274,9 @@ not move as stated. No held ratio is raised.
 | J1 | `ram_bytes` held, `heap_peak_bytes` read and not held: `mcu_speed.py` reads each image's RAM sections (`size -A`, every section at or above the RAM base but `noinit`) and adds the cell's heap; the 22 heap rows become `ram_bytes` rows, filled from a run | none moves; the instrument is placement-invariant | `scripts/host-bench/mcu_speed.py`, `deploy/pico_perf_ceiling_mcu.json`, `docs/mcu-speed-matrix.md` | `docs/design/mcu-parity.md` step 7 (the images' static RAM rows, the same reader) |
 | J2 | the image rows (`<threads>/image/ram_bytes`): the largest heap of the image's cells plus its static RAM | st 2.71, mt 2.71 today | the same | the same |
 | J3 | the `hold` workload in `deploy/zephyr-mcu-speed/src/main.c` and the harness | W/P 1.12 to 1.20 today, 0.97 to 1.07 after H4 to T4 (est.) | `main.c`, `mcu_speed.py`, the table | none |
-| H4, H5 | the lookup's place; the chain pool by its claimants | heap -1,216, -4,096 | `wz-capi-coop` | lane `mcumem-s2-1209` (owns them) |
-| T1 | a datagram link's transmit slot at its MTU, no less than the handshake's room | -598 (est.) | `wz-capi-coop` `arena.rs` (`link_capacity`) | `mcumem` (the arena's rows) |
-| T2 | the image's rest row by row (M1), each row derived | -1,500 to -3,000 (est.) | `wz-capi-coop` | `mcumem` step M1 |
+| H4, H5 | the lookup's place; the chain pool by its claimants | heap -1,216, -4,096 | `wz-capi-coop` | lane `mcuram` (branch `mcuram-1210`) |
+| T1 | a link's transmit slot apart from its receive buffer: a datagram's at its MTU, no less than the handshake's room (4.1) | -598 a link (est.) | `wz-capi-coop` `arena.rs` (`slot_capacity`), `wz-runtime-coop` (`HeapBuffers::slotted`), `wz-capi-pico` (T1b) | lane `mcuram` |
+| T2 | the image's rest row by row (M1, 4.2), each row derived | -1,500 to -3,000 (est.) | `wz-capi-coop` | lane `mcuram` |
 | T3 | no 64-bit atomic on the image's path | static -2,144 | `wz-capi-coop`, `wz-runtime-coop` | D6 (`docs/design/d6-one-lock.md`), `docs/design/mcu-rx-parity.md` R7 |
 | T4 | the open's four small blocks in the image | heap -96 to -112 | `wz-capi-coop`, `wz-runtime-coop` | D5 |
 | P1 | the region and the image in static storage laid out by the build (after J1, never before it) | ram 0; heap -64,056, static +64,056 | `wz-capi-pico` (`PRESET_MEMORY` of an image), `wz-capi-coop` | D5 (`docs/design/d5-build-time-open.md`), U1 R1, `no_allocator_link_gate.py` |
@@ -242,6 +287,56 @@ reassembly buffer (4,096) are what is left of the contract: without them 35,700 
 1.32), the rest being the first reassembly buffer reserved at the open (4,096, which zenoh-pico's
 put cell does not hold), the state and tables against zenoh-pico's session and lists (about 2,100
 to 3,600 more) and static RAM T3 does not reach (about 1,200).
+
+### 4.1 T1: a link's transmit slot apart from its receive buffer
+
+The cause: the arena lays one length out for a link's receive buffer and for each of its transmit
+slots (`link_capacity`: the batch, or the handshake's room where that is wider). A receive buffer
+must hold the whole batch a peer may send; a slot holds only what this side frames, and a datagram
+link frames no batch past UDP's link MTU (`crates/wz-runtime-coop/src/udp_link.rs` @
+`storage.min(UDP_LINK_MTU)`, 1,450 B), so of arm W's 2,048-byte slot 598 bytes are never written.
+zenoh-pico sizes its write buffer the same way, the smaller of the link's MTU and the batch, and
+its read buffer at the batch (`vendor/zenoh-pico/src/transport/common/rx.c` @
+`_z_zbuf_t zbf = _z_zbuf_make(Z_BATCH_UNICAST_SIZE);`).
+
+- **T1a** (branch `mcuram-t1-1210`): the slot is a row of its own (`slot_capacity`). A session
+  whose links are datagrams alone (every endpoint it dials and listens on is `udp/`, it looks no
+  node up and does not gossip: `PlanShape::streams`) holds slots of `min(batch, UDP_LINK_MTU)`,
+  never less than the handshake's room; a session that may open a stream keeps slots of the
+  batch. A region laid out for streams admits a session of datagrams, and the other way is refused
+  under `ShapeDiffersFromBuild`. A link never frames past its slot (a stream at
+  `framing.mtu(slot_len)`, a datagram at `link_mtu`), so a slot shorter than the batch bounds
+  only what one batch of this side carries. The build's constant shapes (`PlanShape::dial_only`
+  and the constructors over it) name a session that may open a stream, so a build-planned region
+  (P1) is unchanged by T1a alone.
+- **T1b** (branch `mcuram-t1-1210`): the pico ABI's `Z_FEATURE_LINK_TCP` as a capability of
+  its own (`link-tcp`, on by default, class `maps` in `deploy/wz-config.toml`; `link-tls`
+  implies it). Arm P's image is built with it off (`deploy/zephyr-mcu-speed/CMakeLists.txt` @
+  `Z_FEATURE_QUERY Z_FEATURE_LINK_TCP`) and `CONFIG_NET_TCP=n`; arm W, built without it,
+  carries no stream dial (`NoDial`) and refuses a `tcp/` endpoint as a scheme no link of the
+  build opens. Whether a session's links may open a stream is read from the links' type
+  (`SessionLinks::STREAMS`: an `IpLinks` that names a stream dial, a pair of stacks where
+  either does, every other stack), and both the open's shape and the build's regions are
+  narrowed by it (`PlanShape::over`), so the two never disagree and the static block of P1
+  shrinks by the same 598 B a link. Every build list that named the pico crate's features
+  without its default (the size ledger's cases, the test legs, the CI's builds) names
+  `link-tcp`, so no case loses the link.
+
+Figure: arm W `ram_bytes` -598 a link (est.), in the image's static block once P1 lands.
+
+### 4.2 T2: the image's rest, row by row
+
+M1 is `wz-capi-coop` `tests::arena_host::print_the_arena_of_the_speed_client_under_arm_w_limits`
+(ignored; `--ignored --nocapture`): the plan of the speed program's client under
+`deploy/zephyr-mcu-speed/arm_w.conf`'s limits, its links' cells the host's. Read at `ddc2f5c543`
+in the crate's default form (not arm W's: that form has `reassembly-router`, which counts three
+chains a link), 18,048 B: endpoint texts 288, the receive buffer 2,048 and its head 16, the
+transmit record 32 and slot 2,048, reassembly 32 and 3 x 4,096, link cells 32 and 864, rooms 48,
+the runtime 352. The same test in arm W's form of the crate (`--no-default-features --features
+c-library-form,engine-rows,host-pages,host-sys,liveliness,lookup-walk,queryable,scout-datagram,tx-lend-only`)
+is the reading T2 derives from; each row is then held to what the client uses, a row a test that
+names the limit it follows, and the session image's head (`SESSION_IMAGE_BYTES`) read beside it
+in `wz-capi-pico`.
 
 ## 5. What the owner decides
 
@@ -260,6 +355,14 @@ to 3,600 more) and static RAM T3 does not reach (about 1,200).
    first object (`process_pool.rs` has no on-use form), so (b) also needs the process pools taken on
    use, designed nowhere yet. (a) is this note's recommendation: it keeps one form shipped and
    measured, and J3 is the cell where the structure must win.
+
+3. **Ruled by the owner, 2026-12-10.** Arm W reserves at the open and allocates nothing after its
+   initialisation (the ISO 26262 and MISRA form); the target is no heap at all: the pools and the
+   session's image in static storage the build lays out, sized by the configuration (P1). The
+   verdict is `ram_bytes` (static RAM outside `noinit` and the heap's peak), not
+   `heap_peak_bytes`, with the image row of its worst cell (J2) and the hold workload under the
+   same promise on both arms (J3). Items 1 and 2 are decided by it: the figure as recommended, and
+   (a) for the pico preset's contract.
 
 ## 6. Measurements for the coordinator to run
 
