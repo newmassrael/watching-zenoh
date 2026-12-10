@@ -661,6 +661,7 @@ def cmd_sheriff(root: Path, repo: str | None, days: int, apply: bool, today: dt.
     for line in said:
         print(line)
     if land:
+        got = got._replace(text=landed_text(text, got.text))
         rc, why = land_change(root, got.text, land_message(text, got), submit_item)
         print(f"red-sheriff: {why}")
         return rc
@@ -690,6 +691,21 @@ def _bullet(what: str, units: list[str]) -> str:
         return f"- {what} {len(units)} unit(s)"[:LINE_BYTES]
     rest = len(units) - len(shown)
     return f"- {what} {', '.join(shown)}" + (f" and {rest} more" if rest else "")
+
+
+def landed_text(before: str | None, after: str) -> str:
+    """What `--land` writes: `after`, except that a note already standing is kept when only its
+    words changed. A failed reading's reason varies from one reading to the next (an HTTP status, a
+    count of runs), and landing each wording would be an item an hour that says nothing new; the note
+    says the runs are unread and since when, and the journal of each reading says why."""
+    held, note = red_lanes.sheriff_of(before), red_lanes.sheriff_of(after)
+    if not (held and note) or before is None:
+        return after
+    rows_after, _ = red_lanes.load(after)
+    rows_before, _ = red_lanes.load(before)
+    if rows_after != rows_before:
+        return after
+    return red_lanes.with_sheriff(after, held.get("unread"), str(held.get("since")))
 
 
 def land_message(before: str | None, got: Sheriffed) -> str:
@@ -1112,6 +1128,17 @@ def selftest() -> int:
     expect("a reading's file and lines are what the sheriff says",
            read_got.text == got.text and any(x.startswith("red-sheriff: opens N1") for x in read_said)
            and any(x.startswith("red-sheriff: closes Z8") for x in read_said), read_said)
+
+    # Red when an unread reading whose only change is the wording of its reason lands an item, or
+    # when keeping the note hides a row that changed.
+    noted = red_lanes.with_sheriff(text, "gh: HTTP 502", "2026-12-09")
+    reworded = red_lanes.with_sheriff(noted, "gh: HTTP 401", "2026-12-10")
+    expect("a note whose words alone changed lands nothing, and rows that changed land",
+           landed_text(noted, reworded) == noted
+           and landed_text(noted, red_lanes.with_sheriff(got.text, "gh: HTTP 401", "2026-12-10"))
+           != noted
+           and landed_text(text, noted) == noted and landed_text(noted, got.text) == got.text,
+           landed_text(noted, reworded))
 
     # Red when the item the queue took is misread, so the wait waits for another or none.
     expect("the submitted item is read from land.sh's own line",
