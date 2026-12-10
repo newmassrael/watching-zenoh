@@ -1,0 +1,20 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Add the peer-slots capability of the C ABI: zext_config_set_peer_slots lends rows of peer id and slot, the coop engine names each face by its peer's row as the link comes up and clears it at link loss, and an open refuses a slot that a dial, port or group names, a peer id twice, or rows without entity link restriction.
+'''
+changes = '''
+- feat(capi-pico): Give a node a slot of links by its zid.
+- docs(design): Name a peer by its zid in an entity's set of links.
+- fix(capi-pico): Adapt the doors of this branch to main.
+- feat(capi-pico): Read the id of the REQUEST a query came in.
+- feat(capi-pico): Read an encoding back as the text it was made from.
+- feat(capi-pico): Read the registered clock's time with no session.
+- feat(capi-pico): Tell a named locality from any other value.
+- docs(design): State four small zext doors a surface check asked for.
+'''
+verification = '''
+- Agent: bx test wz-session-core link-sets link_restriction 19 passed, wz-capi-pico peer_slots 2 passed, four coop tests passed; clippy -D warnings rc 0 on core, coop and pico forms; 14 static gates rc 0; tree identical to the gated one after rebuilding the merge for gate 0m. Hosted CI judges after landing.
+'''
+carry = '''
+- The coop entity_tables red in the group form predates this; lane c1bnl-coop takes it.
+'''
