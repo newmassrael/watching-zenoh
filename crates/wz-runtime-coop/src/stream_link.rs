@@ -5015,7 +5015,7 @@ mod tests {
         use crate::session_drive::{SerialLine, SerialLocator, SerialPath};
         use wz_session_core::locator_grammar::SerialOptions;
         StreamFraming::Serial(crate::serial_link::SerialFraming::new(SerialLocator {
-            line: SerialLine::Device(SerialPath::new("/dev/ttyTEST0").expect("a path a row holds")),
+            line: SerialLine::device(SerialPath::new("/dev/ttyTEST0").expect("a path a row holds")),
             baudrate: 115_200,
             options: SerialOptions {
                 exclusive: true,
