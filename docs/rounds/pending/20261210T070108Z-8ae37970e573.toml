@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+- A DLL candidate is compared by reds only when none of its units is unjudged; an incomparable candidate asks for the run that would judge it.
+'''
+changes = '''
+- 8ae37970e5 dll_lanes: comparable, --ask and --pick
+'''
+verification = '''
+- --selftest 35 (comparable stub red first), --check rc 0 (76 of 171 lanes, 160 s), 16 static gates rc 0.
+'''
+carry = '''
+- The pin's 146 lanes are an over-read of a variable interpreter in guarded-test.sh (lane verifyinc).
+'''
