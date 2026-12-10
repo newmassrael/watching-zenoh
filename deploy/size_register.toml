@@ -734,7 +734,7 @@ section = "3.3"
 status = "not-started"
 families = ["declare"]
 cases = ["*"]
-owner = "size"
+owner = "perfdecl"
 after = ["S2-0"]
 
 [[step]]
@@ -745,7 +745,7 @@ section = "3.3"
 status = "not-started"
 families = ["interest-replay"]
 cases = ["*"]
-owner = "size"
+owner = "perfdecl"
 after = ["S2-1"]
 
 [[step]]
@@ -756,7 +756,7 @@ section = "3.3"
 status = "not-started"
 families = ["declare"]
 cases = ["*"]
-owner = "size"
+owner = "perfdecl"
 after = ["S2-1"]
 
 [[step]]
@@ -1112,7 +1112,7 @@ section = "7"
 status = "not-started"
 families = ["declare", "interest-replay", "matching"]
 cases = ["*"]
-owner = "d4"
+owner = "perfdecl"
 
 [[step]]
 id = "D5-left"
