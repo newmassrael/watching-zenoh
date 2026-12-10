@@ -12,8 +12,9 @@ table through the same host.
 Status, 2026-12-02: every configuration here was run with TLC 1.7.4 and answered as
 `models.json` declares. The model found four defects of the table, each fixed on 2026-12-01; the
 configuration that takes the fix out is the record of each (below). The inductive invariant
-`IndInv` of `AppTransport.tla` (with every part in), with `RefInv`, is checked by Apalache
-0.63.0 for base, step and implies at three sizes ("Apalache without the judge" below). The
+`IndInv` of `AppTransport.tla` (with every part in), with `RefInv` and every count bounded
+(`IndInvBounded`), is checked by Apalache for base, step and implies at four sizes, through the
+manifest ("Apalache, by the judge" below). The
 modules of `proof/` prove with TLAPS, for every set of links, listeners, accepted links and
 writers and every bound, that `IndInv` holds initially, that every step keeps it and that it
 implies the six safety invariants (`Spec => []IndInv`), and that the protocol refines the promise
@@ -37,7 +38,8 @@ TLC checks the same refinement at the holding sizes.
 | `AppTransportEndCause.cfg`, `AppTransportEndCause_datagram.cfg`, `AppTransportEndCause_coop.cfg`, `AppTransportEndCause_accept.cfg` | Hold: the bounds of `AppTransport.cfg`, `AppTransport_datagram.cfg`, `AppTransport_coop.cfg` and `AppTransport_accept.cfg`; every invariant of the table and of the cause, `DecidedOnce`, and `Refines`. |
 | `AppTransportEndCause_without_end_by_event.cfg` | Fails: each reach picks its own cause (`EndToldAsDecided`). |
 | `proof/` | The TLAPS proofs, one module per action for each step so that each is checked by a run of its own ("TLAPS" below). `AppTransportProofBase.tla`: what they assume (`Assumptions`, every part in). `AppTransportProofStep<Action>.tla`: the action keeps `IndInv`, split into the 37 typing conjuncts, the 12 global and the 43 per-link conjuncts; the three writer actions carry lemmas on how a ticket's change moves `OnLink`, `SendHeld`, `ProgramBusy` and `Busy`. `AppTransportProof.tla`: `InitIndInv`, `StepIndInv` from the actions' theorems, `IndInvSafe`, `SpecIndInv`. `AppTransportRefStep<Action>.tla`: the action keeps `RefInv`, and is a step of the promise or leaves the mapped state as it was. `AppTransportRefinement.tla`: `InitRefInv`, `StepRefInv`, `InitRef`, `StepRef`, `Refinement` (`Spec => S!Spec`) and `SpecRefines`. |
-| `apalache/AppTransportInductive.tla` | For manual runs outside the judge: the constants of three sizes (`ConstInit`, one stream link; `ConstInitWide`, a stream and a datagram link; `ConstInitAccept`, a listener and a link accepted on it), `TypeOK` with every count bounded (`IndInvA`, and `IndInvRA` with `RefInv`), and `Safety`, the six invariants `IndInv` implies. |
+| `AppTransport_inductive.cfg`, `AppTransport_inductive_wide.cfg`, `AppTransport_inductive_accept.cfg`, `AppTransport_inductive_coop.cfg` | Not TLC runs: the four sizes at which Apalache checks `IndInvBounded` inductive, the bounds of `AppTransport.cfg`; a stream and a datagram link at those bounds; a listener and a link accepted on it; the cooperative engine's remainder. Strings where the TLC runs have model values, since the judge gives Apalache a configuration that gives `AcceptedOn` by a definition only beside values a module can name. |
+| `AppTransport_inductive_without_*.cfg` | One part taken out each, at the constants of the TLC run of that part: the step of `IndInvBounded` fails. |
 | `models.json` | The manifest (`"v": 1`). |
 
 ## Each part has a configuration that fails without it
@@ -74,7 +76,7 @@ run shows one of them fail has a run of its own over the causes
 SCE's judge refuses a check no run shows can fail. Where no part of the protocol is what keeps a
 check, its run puts a mutant in place of one step (the "Mutants" of `AppTransport.tla` and
 `AppTransportEndCause.tla`, TLC's `<-` in the configuration), declared `against` it; the modules
-of `proof/` and `apalache/` read none of them.
+of `proof/` and the inductive runs read none of them.
 
 | Check | Run | What it puts in place | Promise |
 |---|---|---|---|
@@ -151,21 +153,26 @@ sent or handed in before the link is up (`L15`), and the close and the drained t
 holds or has called each have one place at a time (`L18` to `L34`), and a link accepted and
 not yet taken holds nothing of the session's on a listener the session holds (`L37` to `L39`).
 
-### Apalache without the judge
+### Apalache, by the judge
 
-```sh
-APALACHE=~/.local/apalache/0.63.0/bin/apalache-mc
-S=$(mktemp -d)
-cp docs/formal/app-transport/*.tla docs/formal/app-transport/apalache/*.tla "$S"/
-cd "$S"
-for size in ConstInit ConstInitWide ConstInitAccept; do
-  "$APALACHE" check --cinit=$size --init=Init --inv=IndInvRA --length=0 AppTransportInductive.tla
-  "$APALACHE" check --cinit=$size --init=IndInvRA --inv=IndInvRA --length=1 AppTransportInductive.tla
-  "$APALACHE" check --cinit=$size --init=IndInvA --inv=Safety --length=0 AppTransportInductive.tla
-done
-```
+`models.json` declares `IndInvBounded` an inductive invariant of `AppTransport` (`inductive`, SCE
+ADR 0115 D3): `IndInv` and `RefInv` with `TypeOKBounded` in place of `TypeOK`, which says `Nat`
+where the solver needs a finite set. At the constants of each `AppTransport_inductive*.cfg` the
+judge has Apalache check that `Init` implies it (base), that a step of `Next` from every state
+that satisfies it keeps it (step), and that it implies the eight safety invariants the holding runs
+check (implies): for every length of execution at those constants, not only the states TLC
+reaches. Layer FM runs them with the rest of the manifest; `sce-codegen formal models --manifest
+docs/formal/app-transport/models.json --only AppTransport` runs this module's alone.
 
-Each must end `EXITCODE: OK` (status 0; 12 is a violation). All nine did on 2026-12-02.
+Each part whose TLC run finds a safety invariant violated (`SeeWritables`, `ResumeAtOffset`,
+`OneCallPerLink`, `RefuseTakesNothing`, `FreeWhenNoCallOut`, `OneLender`, `KeepLentRow`) has a
+run that takes it out and whose step must fail: no clause of `IndInvBounded` reads a part, `Init`
+satisfies it, and TLC reaches a state that violates an invariant it implies, so some step from a
+state that satisfies it leaves it. The parts whose runs find only `Refines` or a progress property
+violated have no such run; that failure is TLC's to show.
+
+Run by hand before the judge ran them, base, step and implies held at the first three sizes on
+2026-12-02 (Apalache 0.63.0, nine runs).
 
 ### TLAPS
 
