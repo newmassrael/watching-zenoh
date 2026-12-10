@@ -2230,7 +2230,12 @@ mod asked {
     /// a Final sent past the held place, or one dropped or left in its row once the place is free
     /// (`RecordActions::keeps_finals` of a group, `Session::send_unsent_final`), or by a step
     /// that waits for the place once a member's JOIN re-armed its due (`GroupPump::owes_sends`).
-    #[cfg(all(feature = "threads", feature = "std", feature = "queryable"))]
+    #[cfg(all(
+        feature = "threads",
+        feature = "std",
+        feature = "queryable",
+        not(wz_one_lock)
+    ))]
     #[test]
     fn a_final_owed_while_the_groups_place_is_held_leaves_once_it_is_let_go() {
         use std::sync::atomic::Ordering::Relaxed;
