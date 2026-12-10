@@ -93,6 +93,11 @@ run's table, and holds the tool to its `mem_mb`, or to 15/16 of a smaller bx gra
   blocks run (`subprocess.run` ends its program), and it ends. A process that catches it
   anyway and is still past 1.25 times the limit at a later read ends at once, and every
   process it started is ended with it.
+* **Nothing left behind.** A fork of a held tool asks the kernel for SIGKILL when the process
+  that forked it ends (`PR_SET_PDEATHSIG`), and ends at once if that process is already gone:
+  a worker of a killed pool no longer runs on under init (63 of them held 29 GB on 12-10). A
+  tool ended by SIGTERM tells what it runs to end and runs its finally blocks. Near its limit
+  (past 3/4) the tool's first process reads its tree at every read, not every second.
 * **The machine's share.** A budget bounds one run; a caller that starts a tool once per
   commit and lane starts dozens at once (65 runs of `commit_verdict`, 30 GB, on 12-10). So a
   tool outside bx reserves its MB, before it runs, in a ledger every held tool of the machine

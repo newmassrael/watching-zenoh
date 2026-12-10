@@ -108,6 +108,10 @@ LEDGER_ENV = "WZ_TOOL_MEMORY_LEDGER"
 HELD_ENV = "WZ_TOOL_MEMORY_HELD"
 #: How long a tool waiting for the machine's share sleeps between looks.
 WAIT_SECONDS = 0.25
+#: Past this share of its limit, the tool's first process reads its whole tree at every read.
+NEAR = 0.75
+#: prctl's option that names the signal a process gets when the thread that forked it ends.
+PR_SET_PDEATHSIG = 1
 #: Past this many times its budget at a read after the first, a process ends at once.
 HARD_FACTOR = 1.25
 #: How often a measured child is read, and every how many reads its whole group.
@@ -345,15 +349,17 @@ def hold(script: str, argv: list[str] | None = None, root: pathlib.Path | None =
     os.environ[HELD_ENV] = str(os.getpid())
     limit = mb * 1024
     owner = os.getpid()
-    state = {"reads": 0, "over": False}
+    state = {"reads": 0, "over": False, "tree": 0, "parent": owner}
     _HELD.update(budget=budget, owner=owner, limit_mb=mb)
+    deathsig = _deathsig()
 
     def read(_signum: int, _frame: object) -> None:
         state["reads"] += 1
         me = os.getpid()
         held = _status_kb(me)[1]
-        if held <= limit and me == owner and state["reads"] % GROUP_EVERY == 0:
-            held = max(held, _group_kb(owner, False))
+        if held <= limit and me == owner and reads_tree(state["reads"], state["tree"], limit):
+            state["tree"] = _group_kb(owner, False)
+            held = max(held, state["tree"])
         if held <= limit:
             return
         if state["over"] and held > HARD_FACTOR * limit:
@@ -370,18 +376,56 @@ def hold(script: str, argv: list[str] | None = None, root: pathlib.Path | None =
                      f"itself to ({TABLE}, {GRANT_ENV}); stopped (docs/design/tool-memory-budgets.md)\n").encode())
         raise OverBudget(OVER_BUDGET)
 
+    def forking() -> None:
+        state["parent"] = os.getpid()
+
     def forked() -> None:
-        # A fork has no timer of its parent's (fork clears them): it reads its own memory as it runs;
-        # the tool's first process reads the whole tree.
+        # A fork ends with the process that forked it, which no longer reads it once gone, and is
+        # ended by a SIGTERM (a pool's terminate). It has no timer of its parent's (fork clears
+        # them): it reads its own memory as it runs; the tool's first process reads the tree.
+        if deathsig is not None:
+            deathsig(PR_SET_PDEATHSIG, signal.SIGKILL, 0, 0, 0)
+        if os.getppid() != state["parent"]:
+            os._exit(1)
+        signal.signal(signal.SIGTERM, signal.SIG_DFL)
         state["reads"] = 0
         signal.setitimer(signal.ITIMER_PROF, HOLD_SECONDS, HOLD_SECONDS)
 
+    def terminated(signum: int, _frame: object) -> None:
+        # Ended from outside: what it runs is told to end too, not left running under init, and
+        # its own finally blocks run.
+        for pid in _descendants(os.getpid()):
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except OSError:
+                pass
+        raise SystemExit(128 + signum)
+
     signal.signal(signal.SIGALRM, read)
     signal.signal(signal.SIGPROF, read)
+    signal.signal(signal.SIGTERM, terminated)
     signal.setitimer(signal.ITIMER_REAL, HOLD_SECONDS, HOLD_SECONDS)
-    os.register_at_fork(after_in_child=forked)
+    os.register_at_fork(before=forking, after_in_child=forked)
     atexit.register(release)
     return mb
+
+
+def reads_tree(reads: int, last_kb: int, limit_kb: int) -> bool:
+    """Whether this read of the first process reads the whole tree: every `GROUP_EVERY`th, and every
+    one once the tree was last read past `NEAR` of the limit, where a second of growth would pass it."""
+    return reads % GROUP_EVERY == 0 or last_kb > NEAR * limit_kb
+
+
+def _deathsig():  # noqa: ANN202 -- a ctypes function, or None
+    """libc's prctl, loaded before any fork (a fork child loads nothing), or None off Linux."""
+    if not sys.platform.startswith("linux"):
+        return None
+    try:
+        import ctypes  # noqa: PLC0415 -- held tools on Linux only
+
+        return ctypes.CDLL(None, use_errno=True).prctl
+    except (OSError, AttributeError):
+        return None
 
 
 def _started(pid: int) -> str:
@@ -806,8 +850,8 @@ def selftest() -> int:
             ("forks.py", 64, "local"), ("grows.py", 48, "local"), ("grows.py --selftest", 48, "local"), ("holds.py", 500, "local"),
             ("holds.py --big", 400, "local"), ("holds.py --selftest", 100, "local"),
             ("late.py", 100, "local"), ("lingers.py", 64, "local"), ("missing.py", 10, "local"), ("nester.py", 100, "local"), ("nohold.py", 100, "local"),
-            ("nohold.py --check", 10, "local"), ("pathed.py", 100, "local"), ("sleeper.py", 100, "local"), ("spawns.py", 400, "local"), ("swallows.py", 48, "local"),
-            ("waits.py", 64, "local")))
+            ("nohold.py --check", 10, "local"), ("orphans.py", 100, "local"), ("pathed.py", 100, "local"), ("sleeper.py", 100, "local"), ("spawns.py", 400, "local"), ("swallows.py", 48, "local"),
+            ("terminated.py", 400, "local"), ("waits.py", 64, "local")))
         # A tool that holds N MB of its own (--big: 72, else 8), for S seconds.
         (lib / "holds.py").write_text(tool(
             "import time\nwords = sys.argv[1:]\nn = 72 if '--big' in words else int(words[0]) if words[:1] and "
@@ -826,6 +870,16 @@ def selftest() -> int:
             "child = subprocess.Popen([sys.executable, str(here / 'holds.py'), '96', '30'])\n"
             "(here / 'lingers.pid').write_text(str(child.pid))\nwhile True:\n    try:\n        child.wait()\n"
             "        break\n    except BaseException:\n        pass"))
+        # A tool that forks a worker and is killed: the worker's pid where the selftest reads it.
+        (lib / "orphans.py").write_text(tool(
+            "import os, pathlib, signal, time\npid = os.fork()\nif pid == 0:\n    time.sleep(30)\n    os._exit(0)\n"
+            "(pathlib.Path(__file__).parent / 'orphans.pid').write_text(str(pid))\n"
+            "os.kill(os.getpid(), signal.SIGKILL)"))
+        # A tool that waits on a program for 30 s; the selftest ends it with SIGTERM.
+        (lib / "terminated.py").write_text(tool(
+            "import pathlib, subprocess\nhere = pathlib.Path(__file__).parent\n"
+            "child = subprocess.Popen([sys.executable, str(here / 'holds.py'), '8', '30'])\n"
+            "(here / 'terminated.pid').write_text(str(child.pid))\nchild.wait()"))
         (lib / "sleeper.py").write_text(tool("import time\ntime.sleep(float(sys.argv[1]))"))
         (lib / "nester.py").write_text(tool(
             "import pathlib, subprocess\nhere = pathlib.Path(__file__).parent\n"
@@ -944,6 +998,35 @@ def selftest() -> int:
         stat = _read(f"/proc/{left}/stat").split(b") ")[-1][:1]
         expect("a tool that swallows OverBudget ends, and what it runs is ended with it",
                lingered.returncode == OVER_BUDGET and stat in (b"", b"Z"), (lingered.returncode, stat, state))
+        def gone(pid_file: str) -> bool:
+            pid = (lib / pid_file).read_text() if (lib / pid_file).exists() else ""
+            for _ in range(20):
+                state = _read(f"/proc/{pid}/stat").rpartition(b")")[2].split()[:1] if pid.isdigit() else []
+                if state in ([], [b"Z"]):
+                    return True
+                time.sleep(0.1)
+            os.kill(int(pid), signal.SIGKILL)
+            return False
+
+        # Red if a fork did not end with the process that forked it: killed, the tool would leave
+        # its worker running under init.
+        subprocess.run([sys.executable, "-I", str(lib / "orphans.py")], timeout=60)
+        expect("a held tool's fork ends when the tool is killed", gone("orphans.pid"))
+        # Red if SIGTERM ended the tool without its finally blocks: its program would run on.
+        ended = subprocess.Popen([sys.executable, "-I", str(lib / "terminated.py")])
+        for _ in range(50):
+            if (lib / "terminated.pid").exists():
+                break
+            time.sleep(0.1)
+        time.sleep(0.3)
+        ended.send_signal(signal.SIGTERM)
+        ended_rc = ended.wait(timeout=30)
+        expect("a held tool ended by SIGTERM ends the program it waits on", ended_rc == 128 + signal.SIGTERM
+               and gone("terminated.pid"), ended_rc)
+        # Red if the tree were read once a second near the limit: a second of growth passes it.
+        expect("the tree is read every twentieth read far from the limit, every read near it",
+               [reads_tree(n, last, 1000) for n, last in ((1, 0), (20, 0), (1, 700), (1, 800))]
+               == [False, True, False, True])
         # The machine's share: two tools of 100 MB where 150 may be held run one after the other.
         # Red if hold did not reserve: the second would end long before the first.
         shared = {**os.environ, SHARE_ENV: "150"}
