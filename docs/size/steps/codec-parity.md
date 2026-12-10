@@ -242,6 +242,17 @@ SR11 and SR12 are built in SCE (ADR 0199, amendment of 2026-12-10), in the form
 `<sce:body chain="C" id="V" codec="A"/>`: the set names the chain, since a set is handed to every
 chain of a frame. The documents are written against it (section 11.4, C9a).
 
+**SR13 (wanted). A codec's named bound resolved per read.** Extends ADR 0077 section 8. A bound
+that names a limit gets its number when the tree is generated, so one tree has one number; a
+workspace whose builds unify their features links one tree for every deployment (section 7). Asked:
+a named bound whose number the read and the encode are handed, as a read is handed its admission
+set (ADR 0199 D1): the document writes `sce:max-size="schema_max=255"` and marks the limit as
+one a read supplies; the generated decode, every form of it, and the encode take a value that
+answers each such limit (the default where the value names none) and refuse past it as past the
+bound (`LengthOutOfRange`); the size analysis reads the default or a ceiling the build states.
+What wz needs it for: an encoding's schema, bounded to 255 by zenoh and by nothing by zenoh-pico,
+each the contract of its preset (section 12).
+
 ## 7. Tests that keep the wire bytes identical
 
 Every step keeps the bytes; these hold them, and the main session runs them on the step's merge:
@@ -620,3 +631,51 @@ matrix (`read_declare`, 483 Ir an op) stays at or under today's.
 `extensions_has_0x12`) keeps the entries after the marker in the same field: SR10 asks for that
 walk to be the hooked one, and C6a reads the regenerated Put view before it removes
 `keep_body_entry`.
+
+## 12. An encoding's schema: one grammar, the bound the preset chooses
+
+**The departure.** Every encoding wz reads or writes holds its schema to 255 bytes
+(`sources/codecs/encoding.scxml`, `sce:max-size="255"`): the Put's and the Err's encoding, a
+Reply's and a Query's value. zenoh 1.10.2 reads and writes the schema's length as a ZInt bounded
+to a byte's range (`commons/zenoh-codec/src/core/encoding.rs` @
+`schema = Some(zodec.read(&mut *reader)?);`), so the bound is zenoh's. zenoh-pico 1.10.2 reads a
+schema of any length (`vendor/zenoh-pico/src/protocol/codec.c` @
+`_Z_RETURN_IF_ERR(_z_string_decode(&en->schema, zbf));`) and builds one of any length. The
+zenoh-pico preset's contract is zenoh-pico's reading, so under it wz refuses a message zenoh-pico
+reads, and refuses to build an encoding zenoh-pico builds: a PARTIAL of that preset, filed as a
+debt of its own.
+
+**Why it is structural.** The bound is the codec's, in the one generated tree every preset links
+(the workspace's builds unify their features, so a tree per preset cannot exist: ADR 0077 section 7
+of the pinned SCE). ADR 0077 section 8 lets a bound name a limit (`sce:max-size="schema_max=255"`),
+but the build gives it its number when the tree is generated, so one tree still has one number.
+The admission sets (ADR 0199) are chosen per read and could carry it, but they govern a chain's
+entries, and the schema is a positional field of a body. Neither a lenient and a strict codec
+(two grammars for one language) nor a check in wz's readers after the decode (a second rule beside
+the document's) is the structure: the language is one, and the bound is a value of the deployment.
+
+**The structure.** One grammar: the schema's length is the ZInt the protocol writes, and the
+bound is a named limit the read and the encode are handed, the number the preset chooses: no bound
+past what the frame holds for the zenoh-pico preset, 255 for the zenoh preset and for a build that
+names none. Past it a frame is refused as past its bound (`LengthOutOfRange`), by every form, a
+view and a lent decode included, and the encode refuses a value past it. The program-side room an
+encoding is built into (`WZ_LIMIT_MAX_ENCODING_SCHEMA_BYTES`, the pool slot of the C ABI) stays a
+capacity of its own, raised past 255 in the zenoh-pico preset so a program builds what zenoh-pico
+lets it build.
+
+**Steps.**
+
+| step | change | needs |
+|---|---|---|
+| SB1 | SCE: a named codec bound resolved by a value the read and the encode are handed, so one tree serves every preset (SR13) | SCE |
+| SB2 | `encoding.scxml` names the bound (`schema_max`); wz hands each read and encode the preset's number from the build's limits; regenerated | SB1 |
+| SB3 | wz's holders of a schema (`lent_push`, `lent_request`, `query_parts`, the C ABI's encoding pool) take their room from `WZ_LIMIT_MAX_ENCODING_SCHEMA_BYTES` and refuse past it as a capacity, not as a malformed frame; the limit's range opens past 255 | SB2 |
+| SB4 | the departure leaves the zenoh-pico preset's parity rows | SB3 |
+
+**Tests, red first.** A Put whose encoding's schema is 256 bytes and one of 1,000: read under the
+zenoh-pico preset, admitted with the schema whole; under the zenoh preset, refused as past its
+bound; the same bytes against zenoh-pico's decode and zenoh's in the differential test that already
+reads zenoh's answer for 255 and 256 (`conformance/differential/tests/zenoh_codec_core.rs`,
+`encoding_rows`). Red today on the first case. A program of the pico C ABI building an encoding
+whose schema is 256 bytes: accepted under the zenoh-pico preset, red today
+(`_Z_ERR_SYSTEM_OUT_OF_MEMORY` at the 255 room).
