@@ -429,8 +429,21 @@ section = "4b"
 status = "not-started"
 families = ["read-turn", "tasks"]
 cases = ["*"]
-owner = "u-lane"
+owner = "sessionsback"
 estimate = [1500, 2500]
+
+[[step]]
+id = "close-D1"
+title = "a table of one face closes its link by the link's own end"
+design = "docs/size/steps/close-drain.md"
+section = "3"
+status = "branch"
+branch = "sessionsback-clean-1210"
+families = ["peers", "open-close"]
+cases = ["pico-client-coop-nostd"]
+owner = "sessionsback"
+estimate = [250, 450]
+measured = ["pico-client-coop-nostd=-909"]
 
 [[step]]
 id = "rem-P8"
@@ -825,13 +838,23 @@ estimate = [1950, 2150]
 [[step]]
 id = "edge-LK3"
 title = "the stream carriage's read"
-design = "docs/design/edge-parity-2.md"
-section = "5"
+design = "docs/size/steps/stream-read.md"
+section = "2"
 status = "not-started"
 families = ["links", "read-turn"]
 cases = ["*"]
-owner = "edge"
-estimate = [750, 1350]
+owner = "sessionsback"
+
+[[step]]
+id = "edge-LK3a"
+title = "the handshake read through as one cold body out of the receive"
+design = "docs/size/steps/stream-read.md"
+section = "3"
+status = "withdrawn"
+families = ["links", "read-turn"]
+cases = ["*"]
+owner = "sessionsback"
+measured = ["pico-client-coop-nostd=+175", "pico-client-coop-nostd-on-use=+178", "pico-peer-coop=+365"]
 
 [[step]]
 id = "edge-AV2"
@@ -887,6 +910,17 @@ families = ["links"]
 cases = ["pico-client-coop-nostd", "pico-client-coop-nostd-on-use", "pico-peer-coop"]
 owner = "sessionsback"
 estimate = [600, 1500]
+
+[[step]]
+id = "drv-F2"
+title = "a panic's report written as its parts, with no buffer"
+design = "docs/size/steps/panic-report-parts.md"
+section = "6"
+status = "withdrawn"
+families = ["platform"]
+cases = ["pico-client-coop-nostd", "pico-client-coop-nostd-on-use", "pico-peer-coop"]
+owner = "sessionsback"
+measured = ["pico-client-coop-nostd=+184", "pico-client-coop-nostd-on-use=+184", "pico-peer-coop=+184"]
 
 [[step]]
 id = "e2d-T2-3"
@@ -1439,6 +1473,10 @@ path = "docs/size/steps/b1-read-turn.md"
 about = "B1: the read turn, read against zenoh-pico's read task"
 
 [[document]]
+path = "docs/size/steps/close-drain.md"
+about = "a link's close by one path, and the read turn's wait"
+
+[[document]]
 path = "docs/size/steps/codec-parity.md"
 about = "Codec parity: the codec job at zenoh-pico's bytes"
 
@@ -1461,6 +1499,10 @@ about = "Migration lane heap-native: the storage policy is the storage shape"
 [[document]]
 path = "docs/size/steps/mcu-heap-over-pico.md"
 about = "MCU heap over zenoh-pico: what each arm holds, and the structure for each term"
+
+[[document]]
+path = "docs/size/steps/panic-report-parts.md"
+about = "a panic's report written as its parts, with no buffer and no formatting state"
 
 [[document]]
 path = "docs/size/steps/peer-proportion.md"
@@ -1493,6 +1535,10 @@ about = "Migration lane session-row: one session, one row"
 [[document]]
 path = "docs/size/steps/size-steps.md"
 about = "Size steps: the client cases' areas broken into body-level steps, and every cell above 1 after them"
+
+[[document]]
+path = "docs/size/steps/stream-read.md"
+about = "the stream carriage's read, read by line, and its steps"
 
 [[document]]
 path = "docs/size/win-budget/codec-scale.md"
