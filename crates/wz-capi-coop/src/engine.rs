@@ -16135,8 +16135,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         legs.stand_behind(core.owing_faces());
     }
 
-    /// The faces written what they are owed after a decision ([`Self::planned_told`]): every face
-    /// may be owed what it changed. A face the operation's own message was held back from
+    /// The faces written what they are owed after a decision ([`Self::planned_told`]), which marked
+    /// the faces it may owe something (`Replays::announce`, `SessionTables::owe_retraction`). A face the operation's own message was held back from
     /// (`Legs::own`) is written what it is owed waiting for its link's room, as the message waits,
     /// then the message. Whether a link refused the declaration the operation fails whole.
     #[cfg(wz_send_lock)]
@@ -16147,7 +16147,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         legs: &mut Legs<'_, C, L, Abi>,
     ) -> bool {
         let now_ms = core.now_us() / 1000;
-        tables_mut(&mut core.app).owe_every();
         let refused = core.tell_owed_faces(legs, now_ms);
         for at in legs.take_held_own().places() {
             let turn = core.tell_owed(

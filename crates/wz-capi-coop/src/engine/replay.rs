@@ -360,6 +360,13 @@ impl Replay {
         }
     }
 
+    /// Whether the link is owed a turn of its transfer still: a replay under way, or, in a build
+    /// that reaches no pace, the one lap its link came up with.
+    #[cfg(wz_send_lock)]
+    fn owes_turn(&self) -> bool {
+        !self.finished() || (!ReplayPacing::REACHABLE && self.lap_owed)
+    }
+
     /// The end taken ([`Self::take_end`]) was not sent: it is owed again.
     #[cfg(wz_send_lock)]
     fn owe_end_again(&mut self) {
@@ -1094,6 +1101,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             return false;
         }
+        // Where the tables keep what each face was told, every face may be owed the declaration,
+        // written by the one writer of what a face is owed (`Self::tell_owed`).
+        if super::CoopTables::<Abi>::TOLD_KEPT {
+            #[cfg(feature = "group")]
+            if let Some(delta) = delta.as_ref() {
+                self.tell_groups(delta, Some(declared), links, legs, &mut entry);
+            }
+            super::tables_mut(&mut self.app).owe_every();
+            return false;
+        }
         let refused = fan_out(
             self.engine.transport.links.places_mut(&mut self.faces),
             Place::Made(place, declared),
@@ -1266,6 +1283,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(feature = "router")]
         if !self.engine.speaks_on_faces() {
+            return;
+        }
+        // Where the tables keep what each face was told, a retraction is owed as the row goes
+        // (`SessionTables::owe_retraction`), to the faces it was told to.
+        if super::CoopTables::<Abi>::TOLD_KEPT {
             return;
         }
         #[cfg(feature = "interest-answer")]
@@ -1497,7 +1519,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return out;
         };
         let link = link_sets::face_link(&*held.row);
-        let mut turn = if face.up.replay.finished() {
+        let mut turn = if !face.up.replay.owes_turn() {
             None
         } else {
             match face.up.replay.plan(now_ms, pacing, usize::MAX) {
@@ -1653,7 +1675,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if place.row.life.phase() == LinkPhase::Up
                 && place.face.link.wire().is_some()
                 && replay.admits_changes()
-                && (!replay.finished() || tables.owes_face(at) || replay.owes_end())
+                && (replay.owes_turn() || tables.owes_face(at) || replay.owes_end())
             {
                 owing.set(at);
             }
@@ -1665,11 +1687,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn owing_faces(&mut self) -> super::ToldFaces {
         let mut owing = self.owing_faces_among(None);
         for at in owing.places() {
-            let finished = self
+            let turning = self
                 .faces
                 .place(at)
-                .is_some_and(|place| place.face.up.replay.finished());
-            if !finished {
+                .is_none_or(|place| place.face.up.replay.owes_turn());
+            if turning {
                 owing.clear(at);
             }
         }
