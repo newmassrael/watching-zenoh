@@ -139,7 +139,8 @@ which is the lane's unit with that key set to the part; `--layer <lane>` alone
 still runs the lane whole, with the key cleared. The parts are read from the
 tree each time the set is planned and never written here. A listing that fails,
 lists nothing, names a part twice or names one a unit cannot carry fails the
-plan, and so does a lane whose function does not read its key, whose every
+plan, as does a unit whose name bx does not read as one (`UNIT_NAME`, bx-fleet's
+`is_unit_name`: bx-provision refuses the whole set on it), and so does a lane whose function does not read its key, whose every
 part would run the whole lane: a part missing from the plan is a part no
 machine judges.
 
@@ -191,7 +192,7 @@ for the scenarios of the examples bridge (`examples`); each part compiles the fa
 
 Layer C1bzr is the fifth, and the first parted by what its parts read (`INPUT_PARTED`). Run
 whole it documents some 1,900 reduced configurations, about 19,000 s, which the night shards.
-Its parts are a crate and a feature (`reduced_docs_gate.py parts`, `<crate>+<feature>`), each
+Its parts are a crate and a feature (`reduced_docs_gate.py parts`, `<crate>.<feature>`), each
 the crate's reduced configurations that give the feature up, judged in the rising direction
 alone. A part's key holds the crate's closure and, of the crate's own sources, only those that
 name the feature, sit in a module it gates, or link an item such a source defines
@@ -480,9 +481,12 @@ def scope_parts(text: str) -> list[str]:
 #: part runs its legs alone and its digest reads them alone (`leg_slice`).
 LEG_PARTED = ("C0", "C1ay")
 #: The parted lanes whose part reads less of the tree than the lane run whole: a part of one is a
-#: crate and a feature (`<crate>+<feature>`), and its digest reads the crate's closure and, of the
+#: crate and a feature (`<crate>.<feature>`), and its digest reads the crate's closure and, of the
 #: crate's own sources, those `doc_part_sources.py` selects for the feature (`lane_digest._narrow`).
 INPUT_PARTED = ("C1bzr", "C1bz")
+#: What parts a crate from its feature in a part of `INPUT_PARTED`: a unit carries it (`UNIT_NAME`),
+#: a crate's name never holds it and a feature's name holds it only after the crate's.
+FEATURE_PART_SEP = "."
 #: The lanes of `INPUT_PARTED` whose part is a member alone (`<crate>`): it documents the crate in
 #: every set it declares, so its digest reads the crate's closure and every source of the crate.
 CRATE_PARTED = ("C1bz",)
@@ -491,7 +495,11 @@ PART_LEGS_SUFFIX = "_LEGS"
 _LEG_START = re.compile(r"^\s*_runci_leg\s")
 
 # A part's name as a unit's name and an argument carry it: no space and no separator of either.
-PART_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]*$")
+PART_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+#: A unit's name as bx reads a set's declaration (bx-fleet `declaration::is_unit_name`): a set with
+#: one name past these is refused whole, by bx-provision as by the run.
+UNIT_NAME = re.compile(r"[A-Za-z0-9_.:-]+")
+UNIT_NAME_MAX = 128
 
 
 def lane_commands() -> dict[str, list[str]]:
@@ -988,6 +996,11 @@ def plan(
             units += [unit(i, asks[i], part) for part in listed]
         else:
             units.append(unit(i, asks[i]))
+    unnamed = [u["name"] for u in units
+               if len(u["name"]) > UNIT_NAME_MAX or not UNIT_NAME.fullmatch(u["name"])]
+    if unnamed:
+        raise ValueError(f"unit(s) bx cannot name (at most {UNIT_NAME_MAX} of A-Z a-z 0-9 _ - . :): "
+                         f"{', '.join(unnamed)}")
     return units
 
 
@@ -1243,12 +1256,12 @@ def selftest() -> int:
         return {"C1": ("WZ_C1_PART", [sys.executable, "-c", source])}
 
     a_unit, *c1_units = plan(table, None, hosted, commands, {},
-                             lister("print('p1 x y'); print(); print('p+2 z')"), tools_by_lane={}, doors=())
-    assert [u["name"] for u in c1_units] == ["C1:p1", "C1:p+2"], (
+                             lister("print('p1 x y'); print(); print('p.2 z')"), tools_by_lane={}, doors=())
+    assert [u["name"] for u in c1_units] == ["C1:p1", "C1:p.2"], (
         f"lane C1 in parts plans {c1_units}: one unit a part, in the listing's order, a blank line none"
     )
-    assert c1_units[1] == {"name": "C1:p+2",
-                           "argv": ["python3", "scripts/lib/runci_plan.py", "--layer", "C1", "--part", "p+2"],
+    assert c1_units[1] == {"name": "C1:p.2",
+                           "argv": ["python3", "scripts/lib/runci_plan.py", "--layer", "C1", "--part", "p.2"],
                            "exclusive": [EXCLUSIVE], "capabilities": [SANDBOX_CAPABILITY]}, (
         f"a part's unit is {c1_units[1]}: the lane's unit with the part on its argv"
     )
@@ -1270,6 +1283,10 @@ def selftest() -> int:
         ("pass", "a listing of no part"),
         ("print('p1 x'); print('p1 y')", "a part listed twice"),
         ("print('p:1 x')", "a part name a unit cannot carry"),
+        # Red if the plan holds a unit name bx's declaration check refuses (bx-fleet
+        # `is_unit_name`): bx-provision then reads no unit of the set.
+        ("print('p+1 x')", "a part name with a character bx refuses in a unit's"),
+        (f"print('p' * {UNIT_NAME_MAX - 2})", "a unit name longer than bx carries"),
     ):
         try:
             plan(table, None, hosted, commands, {}, lister(source), tools_by_lane={}, doors=())

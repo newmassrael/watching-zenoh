@@ -4,7 +4,7 @@
 """R<landing> (no register item) — the sources of a crate that one part of Layer C1bzr reads,
 a crate and a feature.
 
-A part `<crate>+<feature>` documents the crate's reduced configurations that give the feature up
+A part `<crate>.<feature>` documents the crate's reduced configurations that give the feature up
 (`reduced_docs_gate.py measure --only CRATE --without FEATURE`), and rustdoc judges them. Its key
 (`lane_digest.py`) holds, of the crate's own sources under `src/`, only those that can make or
 break a doc link in those configurations. This module says which, from the texts alone:
