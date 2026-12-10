@@ -323,6 +323,35 @@ sink that reads a reply's attachment through the record a lent reply and an owne
 it, red while the two projections are two types. The estimate stays -2,000 to -4,000 B, re-read
 at C6a's measured tip; AX-2b starts after C6a and after C8's record walk, whose arms it edits.
 
+**AX-2a' as written, and the bound of the Finals (lane `sizeget2-1210`, 2026-12-11).**
+
+- *AX-2a'-1* (`765b081c5b`): one `DebtLog` in `engine/owed.rs` in place of `OwedAnswers` and
+  `KeptRequests` (`parked.rs` goes). Both kinds share one lock, one entry head (a place, a
+  link's generation, the length of a first part and of a second, flags and a priority: 12 bytes,
+  as a reply's message needs a length past 16 bits), one walk and one move down. Each kind keeps
+  its own part of the bytes, the kept Requests' `KEPT_BYTES` and the replies' bytes of one
+  reply with a head and an address for each of `MAX_PENDING_REPLIES`, so what is held and what
+  is refused is what each store held and refused. A reply's first part is its address (the query
+  it answers and what its writer said of it); a kept Request's, its resolved key. Measured against
+  `a5c9ccfb4d`; reverted if it does not shrink.
+- *The bound of the Finals* (the coordinator, 2026-12-11). A Final its link had no room for keeps
+  its query's place in `MAX_PENDING_FINALS` today because its row stays (`FinalHolds`, stage
+  `Unsent`), and that is what bounds the Finals owed. AX-2a'-2 moves the Final into the log and
+  lets the row go, so the place moves with it: `FinalHolds` counts the Finals the log owes, and
+  the rows and those Finals together take at most `MAX_PENDING_FINALS`, one static bound. The
+  log's Finals take `MAX_PENDING_FINALS` heads and one for each link's place (the Final of the
+  one Request a link refuses before its read stops). Without the count a link that stops would
+  hand its rows on: a second link's queries would take them, then stop in turn, and the Finals
+  owed would grow by the rows with each link that stops. The `Unsent` and `Again` stages, their
+  walks (`take_unsent`, `unsent_left`, `unsent_walked`) and `RowSend::refused` for links go.
+  Pinned before any code by
+  `a_link_takes_no_row_that_another_links_unsent_finals_hold` (`tests/queryable.rs`), which
+  holds on the rows as they are and is red under a step that lets the row's place go.
+- *A group's refused Finals* stay in its send place, four a place, as now. One past the four is
+  dropped today, which leaves its asker's query without an end: a defect of its own, registered
+  as `group-final-drop`: a group's Request takes a place for its Final as it enters, and one that
+  finds none is refused there, before any callback.
+
 ### 4.3 AX-3: the multicast plane (+46.9 KB): read and owned
 
 `docs/c-abi-migration/arch-api-mcast.md` (2026-12-09) read this plane by body (wz 61,452 against
