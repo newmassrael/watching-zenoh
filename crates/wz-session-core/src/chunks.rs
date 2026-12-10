@@ -1,45 +1,50 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! A table of fixed chunks laid over one span of memory: the one form every pool of fixed blocks
-//! takes, whether the span is the process's pools, a session's arena or bytes a program lent.
+//! Fixed chunks laid over one span of memory: the one form every pool of fixed blocks takes,
+//! whether the span is the process's pools, a session's arena or bytes a program lent.
 //!
-//! The span holds the chunks and nothing else. Its chunks fall into classes, each of chunks of
-//! one size and a count of them, laid one class after another in the order the plan lists them,
-//! each class's chunks one after another. What the table knows of a class (its size, its count,
-//! its first free chunk, how many are held, where it starts and the index of its first chunk) is
-//! a record in the table's value, not in the span: a span of the classes' chunks is exactly the
-//! sum of their bytes ([`ChunkTable::span`]). Where a class starts and its first index are the
-//! sums of the classes before it: kept when the plan is made ([`ChunkPlan`]), so a take and a find
-//! read where a class lies without summing the classes before it; a give by index sums them again,
-//! walking the classes anyway.
+//! # A pool and a table
 //!
-//! # One body for every table
+//! A class of chunks of one size, laid one after another, is a pool ([`ChunkPool`]): where its
+//! first chunk lies, the size and the count of its chunks, its first free chunk and how many it
+//! holds. Every step on a free list is a pool's: a take and a give, a chain taken and given whole,
+//! a share reserved and released. A table of `N` classes ([`ChunkTable`]) is `N` pools laid one
+//! after another in the order its plan lists them, and the index of each pool's first chunk among
+//! the table's: it finds the pool an index or a place is of and hands the step to it, so every
+//! step is written once. A holder of one class (a cache, a subscriber's hold-back) holds a pool
+//! and names no class at all.
+//!
+//! What a table knows of its classes is in its value, not in the span: a span of the classes'
+//! chunks is exactly the sum of their bytes ([`ChunkTable::span`]). Where a class starts and the
+//! index of its first chunk are the sums of the classes before it, kept when the plan is made
+//! ([`ChunkPlan`]).
 //!
 //! The table is generic over its count of classes only so its value can be held where its owner
-//! keeps it. Every step it takes is one body over the classes as a slice, the same for every
-//! table: a table's count of classes adds nothing to the code that reaches it.
+//! keeps it. Every step it takes is one body over its pools as a slice, the same for every table:
+//! a table's count of classes adds nothing to the code that reaches it.
 //!
 //! # Free chunks and chains
 //!
 //! The first [`LINK_BYTES`] of a chunk link it to another. While the chunk is free they link it
-//! to the next free chunk of its class, so a take and a give are one step each and the free chunks
+//! to the next free chunk of its pool, so a take and a give are one step each and the free chunks
 //! need no list beside them. A free chunk's link is kept as the distance past the chunk after it,
 //! so a link of zero names the next chunk and a span of zeros is already every chunk free in
 //! order: a table laid over zeroed memory ([`ChunkTable::lay`]) writes nothing into it, and one
 //! laid over memory of any bytes ([`ChunkTable::lay_dirty`]) writes one link in each chunk.
-//! While the chunk is held in a chain ([`ChunkTable::take_chain`]) the same bytes hold the index
-//! of the next chunk of its chain, and what the chain holds lies after them. A chunk taken alone
-//! ([`ChunkTable::take_in`]) is its holder's whole: the link is written again when it is given
-//! back.
+//! While the chunk is held in a chain ([`ChunkPool::take_chain`]) the same bytes hold the place,
+//! in its pool, of the next chunk of its chain, and what the chain holds lies after them. A chunk
+//! taken alone ([`ChunkPool::take`]) is its holder's whole: the link is written again when it is
+//! given back.
 //!
-//! The table keeps no mark of which chunks are held: a holder gives back only a chunk it holds,
-//! once. A give-back the table can tell is wrong (an index of no chunk, a place that is no chunk's
-//! start, a class that holds none) changes nothing.
+//! A pool keeps no mark of which chunks are held: a holder gives back only a chunk it holds,
+//! once. A give-back a pool or a table can tell is wrong (an index of no chunk, a place that is no
+//! chunk's start, a pool that holds none) changes nothing.
 //!
-//! A table is reached by one holder at a time (`&mut`): a table several threads take from is
-//! held behind its owner's lock.
+//! A pool or a table is reached by one holder at a time (`&mut`): one several threads take from
+//! is held behind its owner's lock.
 
+use core::marker::PhantomData;
 use core::ptr::NonNull;
 
 /// The bytes at the start of a chunk that link it to another: a `u32`, aligned as one. A chunk's
@@ -49,20 +54,20 @@ pub const LINK_BYTES: usize = core::mem::size_of::<u32>();
 /// The link that ends a chain; also the bound of the chunks' indices, none of which is it.
 const END: u32 = u32::MAX;
 
-/// A chunk of a table, by its place among all the table's chunks, the classes' in the order they
-/// are laid.
+/// A chunk of a pool, by its place among the pool's chunks, or of a table, by its place among all
+/// the table's chunks, the classes' in the order they are laid.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ChunkId(u32);
 
 impl ChunkId {
-    /// The chunk's place among all the table's chunks.
+    /// The chunk's place among its pool's chunks, or among all its table's.
     pub const fn index(self) -> usize {
         self.0 as usize
     }
 
-    /// The chunk at `index` among a table's chunks: how a holder that keeps a chunk's index in
-    /// memory of its own (a link of a list it lays in its chunks) names the chunk again. Every
-    /// call of a table that takes an id answers nothing for an index of none of its chunks.
+    /// The chunk at `index` among a pool's or a table's chunks: how a holder that keeps a chunk's
+    /// index in memory of its own (a link of a list it lays in its chunks) names the chunk again.
+    /// Every call that takes an id answers nothing for an index of none of the chunks.
     pub const fn from_index(index: u32) -> Self {
         Self(index)
     }
@@ -78,115 +83,316 @@ pub struct ChunkClass {
     pub count: usize,
 }
 
-/// What a table keeps of a class of chunks laid one after another from a first byte its holder
-/// knows: three words and the holder's own (`W`). A [`ChunkTable`] keeps there how many of the
-/// class's chunks are held, so its free count is one subtraction ([`ChunkTable::free_in`]), and
-/// where the class lies among its chunks (`Lies`). Every word of a class of no chunk is zero,
-/// so a table of none ([`ChunkTable::none`]) is zeroed memory.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct ClassRecord<W> {
-    pub(crate) size: u32,
-    pub(crate) count: u32,
-    /// Its first free chunk, by its place in the class; [`Self::count`] or past it when none is.
-    pub(crate) free: u32,
-    pub(crate) word: W,
-}
-
-/// The word of a [`ChunkTable`]'s class: how many of its chunks are held, and where the class
-/// lies, which the classes before it decide.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Lies {
-    held: u32,
-    /// The index of the class's first chunk among the table's.
-    first: u32,
-    /// The bytes into the span where the class's first chunk lies.
-    start: usize,
-}
-
-/// A class of a [`ChunkTable`].
-type Laid = ClassRecord<Lies>;
-
-impl Laid {
-    /// A class of no chunk.
-    const NONE: Self = Self {
-        size: 0,
-        count: 0,
-        free: 0,
-        word: Lies {
-            held: 0,
-            first: 0,
-            start: 0,
-        },
-    };
-}
-
-impl<W> ClassRecord<W> {
-    /// The bytes of the class's chunks.
-    const fn bytes(&self) -> usize {
-        (self.size as usize).wrapping_mul(self.count as usize)
-    }
-}
-
-/// The first free chunk of a class of `count` chunks of `size` bytes laid from `first`, whose
-/// first free chunk is `free`: its place in the class and its first byte, the next free one written
-/// to `free`; `None`, changing nothing, when none is free. The one body every table of chunks
-/// takes a chunk by.
-///
-/// # Safety
-/// The class's chunks lie from `first`, each at least a link long, and its free list is as
-/// [`pop`] and [`push`] left it, or a zeroed span's; nothing else reaches it during the call.
-#[inline(never)]
-pub(crate) unsafe fn pop(
-    first: NonNull<u8>,
+/// One class of chunks laid one after another: the unit every table of chunks is made of, and what
+/// a holder of one class holds. Five words: where its first chunk lies, the size and the count of
+/// its chunks, its first free chunk and how many are held, so its free count is one subtraction
+/// ([`Self::free`]). Neither `Clone` nor `Copy`: a pool is the one holder of its free list. A pool
+/// of no chunk ([`Self::NONE`]) is zeroed memory, so a table of none is laid by a fill of zeroes.
+#[derive(Debug)]
+pub struct ChunkPool {
+    /// The first byte of the first chunk; null for a pool of no chunk, which reaches none.
+    first: *mut u8,
     size: u32,
     count: u32,
-    free: &mut u32,
-) -> Option<(u32, NonNull<u8>)> {
-    let at = *free;
-    if at >= count {
-        return None;
-    }
-    // SAFETY: `at` is below the count, so the chunk is the class's (the caller's).
-    let chunk = unsafe {
-        NonNull::new_unchecked(
-            first
-                .as_ptr()
-                .add((at as usize).wrapping_mul(size as usize)),
-        )
+    /// The first free chunk, by its place in the pool; [`Self::count`] or past it when none is.
+    vacant: u32,
+    held: u32,
+}
+
+// SAFETY: the pool is reached through `&mut` alone and names memory lent to it alone, so it may
+// move to another thread with its owner, as the memory does.
+unsafe impl Send for ChunkPool {}
+
+impl ChunkPool {
+    /// The pool of no chunk, over no memory.
+    pub const NONE: Self = Self {
+        first: core::ptr::null_mut(),
+        size: 0,
+        count: 0,
+        vacant: 0,
+        held: 0,
     };
-    // SAFETY: a free chunk holds the distance to the next free one past the chunk after it, in its
-    // first bytes, at whatever alignment its size leaves it.
-    let past = unsafe { chunk.cast::<u32>().as_ptr().read_unaligned() };
-    *free = at.wrapping_add(1).wrapping_add(past);
-    Some((at, chunk))
+
+    /// The pool of no chunk, over no memory: what a pool is before its span is laid.
+    pub const fn none() -> Self {
+        Self::NONE
+    }
+
+    /// The pool of `class`, its first chunk at `first`, every chunk free as a zeroed span holds
+    /// it.
+    const fn laid(first: NonNull<u8>, class: &Planned) -> Self {
+        Self {
+            first: first.as_ptr(),
+            size: class.size,
+            count: class.count,
+            vacant: 0,
+            held: 0,
+        }
+    }
+
+    /// The pool of the one class of `plan` over the zeroed span at `base`; `None` for a `base`
+    /// not aligned to a link.
+    ///
+    /// # Safety
+    /// As [`ChunkTable::lay`].
+    pub unsafe fn over(base: NonNull<u8>, plan: &ChunkPlan<1>) -> Option<Self> {
+        let [class] = &plan.classes;
+        (base.as_ptr() as usize)
+            .is_multiple_of(LINK_BYTES)
+            .then(|| Self::laid(base, class))
+    }
+
+    /// The bytes of each chunk.
+    pub const fn size(&self) -> usize {
+        self.size as usize
+    }
+
+    /// How many chunks the pool has.
+    pub const fn capacity(&self) -> usize {
+        self.count as usize
+    }
+
+    /// How many chunks are free now: what an admission reads before it takes anything.
+    pub const fn free(&self) -> usize {
+        self.count.wrapping_sub(self.held) as usize
+    }
+
+    /// The first byte of chunk `at`, below the count.
+    fn chunk(&self, at: u32) -> NonNull<u8> {
+        // SAFETY: `at` is below the count, so the pool is laid, its first byte not null, and the
+        // chunk lies in its span.
+        unsafe {
+            NonNull::new_unchecked(
+                self.first
+                    .add((at as usize).wrapping_mul(self.size as usize)),
+            )
+        }
+    }
+
+    /// The free chunk after free chunk `at`, by its place in the pool; the count or past it at the
+    /// list's end.
+    // Out of line: a walk along the free list is a call a step, not the step laid out again for
+    // each chunk of an unrolled walk.
+    #[inline(never)]
+    fn free_after(&self, at: u32) -> u32 {
+        // SAFETY: the chunk is free chunk `at` of the pool.
+        unsafe { Self::next_free(self.chunk(at), at) }
+    }
+
+    /// The free chunk after free chunk `at`, whose first byte is `chunk`, as
+    /// [`Self::free_after`] reads it: what a take reads off the chunk it has placed already.
+    ///
+    /// # Safety
+    /// `chunk` is the first byte of free chunk `at` of the pool.
+    unsafe fn next_free(chunk: NonNull<u8>, at: u32) -> u32 {
+        // SAFETY: the caller's: a free chunk holds the distance to the next free one past the
+        // chunk after it, in its first bytes, at whatever alignment its size leaves it.
+        let past = unsafe { chunk.cast::<u32>().as_ptr().read_unaligned() };
+        at.wrapping_add(1).wrapping_add(past)
+    }
+
+    /// Make `next` the free chunk after free chunk `at`, as [`Self::free_after`] reads it.
+    fn set_free_after(&self, at: u32, next: u32) {
+        // SAFETY: the chunk lies in the span and is free, its holder gave it up, so its first
+        // bytes are free to hold the link.
+        unsafe {
+            self.chunk(at)
+                .cast::<u32>()
+                .as_ptr()
+                .write_unaligned(next.wrapping_sub(at.wrapping_add(1)))
+        };
+    }
+
+    /// A free chunk, by its place in the pool, and its first byte, held until it is given back;
+    /// `None`, changing nothing, when none is free. The one body every pool and every table takes
+    /// a chunk by.
+    #[inline(never)]
+    fn take_at(&mut self) -> Option<(u32, NonNull<u8>)> {
+        let at = self.vacant;
+        if at >= self.count {
+            return None;
+        }
+        let chunk = self.chunk(at);
+        // SAFETY: `at` is the head of the free list, below the count.
+        self.vacant = unsafe { Self::next_free(chunk, at) };
+        self.held = self.held.wrapping_add(1);
+        Some((at, chunk))
+    }
+
+    /// Put chunk `at`, which its holder gives up, at the head of the free list; `false`, changing
+    /// nothing, for a place of no chunk or a pool that holds none. The one body every pool and
+    /// every table gives a chunk back by.
+    #[inline(never)]
+    fn give_at(&mut self, at: u32) -> bool {
+        if at >= self.count || self.held == 0 {
+            return false;
+        }
+        self.set_free_after(at, self.vacant);
+        self.vacant = at;
+        self.held = self.held.wrapping_sub(1);
+        true
+    }
+
+    /// A free chunk, held until it is given back ([`Self::give`]); `None` when none is free.
+    pub fn take(&mut self) -> Option<ChunkId> {
+        self.take_at().map(|(at, _)| ChunkId(at))
+    }
+
+    /// Give back `id`, a chunk this pool handed out and its holder holds: `false`, changing
+    /// nothing, for an index of no chunk of the pool or a pool that holds none.
+    pub fn give(&mut self, id: ChunkId) -> bool {
+        self.give_at(id.0)
+    }
+
+    /// The first byte of chunk `id`, of [`Self::size`] bytes; `None` for an index of no chunk.
+    pub fn place(&self, id: ChunkId) -> Option<NonNull<u8>> {
+        (id.0 < self.count).then(|| self.chunk(id.0))
+    }
+
+    /// The bytes of chunk `id`, to read: nothing for an index of no chunk. What a holder that is
+    /// handed the pool reads its chunks through; a span of it ([`ChunkSpan::bytes`]) reads the
+    /// same bytes with no borrow of the pool.
+    // Out of line, handed the pool where it lies: a call reaching a chunk through a span made
+    // there would first lay the span's words out for it.
+    #[inline(never)]
+    pub fn bytes(&self, id: ChunkId) -> &[u8] {
+        match self.place(id) {
+            // SAFETY: the chunk lies in the pool, which is borrowed for as long as the answer is,
+            // and its holder reads it while nothing writes it.
+            Some(at) => unsafe { core::slice::from_raw_parts(at.as_ptr(), self.size()) },
+            None => &[],
+        }
+    }
+
+    /// The bytes of chunk `id`, to write: nothing for an index of no chunk.
+    // Out of line: as `Self::bytes`.
+    #[inline(never)]
+    pub fn bytes_mut(&mut self, id: ChunkId) -> &mut [u8] {
+        match self.place(id) {
+            // SAFETY: as `Self::bytes`'s; the pool is borrowed mutably, so no other reference to
+            // the bytes is formed through it while the answer lives.
+            Some(at) => unsafe { core::slice::from_raw_parts_mut(at.as_ptr(), self.size()) },
+            None => &mut [],
+        }
+    }
+
+    /// A chain of chunks that holds `bytes` after the link of each, the least number of them and
+    /// one at least, taken whole or not at all: `None`, taking nothing, when fewer are free. Its
+    /// first chunk names it; its chunks are read in order through a span of the pool
+    /// ([`ChunkSpan::after`]) and given back together by [`Self::give_chain`].
+    #[inline(never)]
+    pub fn take_chain(&mut self, bytes: usize) -> Option<ChunkId> {
+        let each = (self.size as usize)
+            .checked_sub(LINK_BYTES)
+            .filter(|each| *each > 0)?;
+        let needed = bytes.div_ceil(each).max(1);
+        if needed > self.free() {
+            return None;
+        }
+        let (head, mut tail) = self.take_at()?;
+        for _ in 1..needed {
+            // Counted free above, so every take finds one.
+            let (next, at) = self.take_at()?;
+            // SAFETY: the chunk is held in the chain being written, whose link is its first bytes.
+            unsafe { tail.cast::<u32>().as_ptr().write(next) };
+            tail = at;
+        }
+        // SAFETY: as above, for the chain's last chunk.
+        unsafe { tail.cast::<u32>().as_ptr().write(END) };
+        Some(ChunkId(head))
+    }
+
+    /// Give back every chunk of the chain `head` names; how many were given back.
+    ///
+    /// # Safety
+    /// `head` is a chain [`Self::take_chain`] handed out, which its holder gives up here whole.
+    #[inline(never)]
+    pub unsafe fn give_chain(&mut self, head: ChunkId) -> usize {
+        let mut given: usize = 0;
+        let mut at = head.0;
+        while at < self.count {
+            // The link is read before the give writes the free list's over it.
+            // SAFETY: the caller's: every chunk of the chain holds its link.
+            let link = unsafe { self.chunk(at).cast::<u32>().as_ptr().read() };
+            if !self.give_at(at) {
+                break;
+            }
+            given = given.wrapping_add(1);
+            at = link;
+        }
+        given
+    }
+
+    /// A pool of its own over `n` of this pool's free chunks, taken whole or not at all: they
+    /// leave this pool's free list for the new one's, which names and places them by the same
+    /// indices and stays counted held here until [`Self::release`]. Its holder takes and gives
+    /// among them with no lock of this pool's, which hands none of them out meanwhile. `None`,
+    /// taking nothing, for no chunk or more than are free.
+    ///
+    /// The first `n` chunks of the free list become the share's list as they are linked: the
+    /// `n`th is made its end and this list goes on from the chunk after it.
+    #[must_use = "a reserved pool is released, or its chunks stay held"]
+    pub fn reserve(&mut self, n: usize) -> Option<Self> {
+        if n == 0 || n > self.free() {
+            return None;
+        }
+        let head = self.vacant;
+        let mut last = head;
+        for _ in 1..n {
+            last = self.free_after(last);
+        }
+        self.vacant = self.free_after(last);
+        self.set_free_after(last, self.count);
+        // `n` is at most the count, a `u32`.
+        let n = n as u32;
+        self.held = self.held.wrapping_add(n);
+        Some(Self {
+            first: self.first,
+            size: self.size,
+            count: self.count,
+            vacant: head,
+            held: self.count.wrapping_sub(n),
+        })
+    }
+
+    /// Give back to this pool every chunk `share` holds free, `share` being a pool
+    /// [`Self::reserve`] made of it; how many. A pool over other chunks gives back nothing. A
+    /// chunk the share still holds in a chain stays held by this pool: its holder gives its
+    /// chains back to the share first.
+    pub fn release(&mut self, mut share: Self) -> usize {
+        if share.first != self.first || share.size != self.size || share.count != self.count {
+            return 0;
+        }
+        let mut given: usize = 0;
+        while let Some((at, _)) = share.take_at() {
+            if self.give_at(at) {
+                given = given.wrapping_add(1);
+            }
+        }
+        given
+    }
+
+    /// Write the link of every chunk as a zeroed span holds it.
+    fn clear_links(&self) {
+        for at in 0..self.count {
+            // SAFETY: `at` is below the count, and the span is the pool's alone.
+            unsafe { self.chunk(at).cast::<u32>().as_ptr().write(0) };
+        }
+    }
 }
 
-/// Put chunk `at` of a class, whose first byte is `chunk`, at the head of the class's free list,
-/// whose first free chunk is `free`. The one body every table of chunks and every table of byte
-/// cells gives a chunk back by.
-///
-/// # Safety
-/// `chunk` is the class's chunk `at`, at least a link long, which its holder gives up here; the
-/// free list is as in [`pop`].
-#[inline(never)]
-pub(crate) unsafe fn push(chunk: NonNull<u8>, at: u32, free: &mut u32) {
-    let link = free.wrapping_sub(at.wrapping_add(1));
-    // SAFETY: the caller's: the chunk is given up, so its first bytes are free to hold the link.
-    unsafe { chunk.cast::<u32>().as_ptr().write_unaligned(link) };
-    *free = at;
-}
-
-/// A table of chunks of `N` classes over a span of memory. A value of two words and a record
-/// per class: the span is the memory's owner's, which lends it for as long as the table and every
+/// A table of chunks of `N` classes over a span of memory: a pool for each class
+/// ([`ChunkPool`]), laid one after another, and the index of each pool's first chunk among the
+/// table's. The span is the memory's owner's, which lends it for as long as the table and every
 /// chunk taken from it live.
 #[derive(Debug)]
 pub struct ChunkTable<const N: usize> {
     base: NonNull<u8>,
     /// The bytes of the span: every class's chunks.
     bytes: usize,
-    classes: [Laid; N],
+    pools: [ChunkPool; N],
+    /// The index of each pool's first chunk among the table's.
+    firsts: [u32; N],
 }
 
 // SAFETY: the table is reached through `&mut` alone and names memory lent to it alone, so it may
@@ -199,7 +405,8 @@ impl<const N: usize> ChunkTable<N> {
         Self {
             base: NonNull::dangling(),
             bytes: 0,
-            classes: [Laid::NONE; N],
+            pools: [ChunkPool::NONE; N],
+            firsts: [0; N],
         }
     }
 
@@ -213,21 +420,22 @@ impl<const N: usize> ChunkTable<N> {
     }
 
     /// Lay the table over the zeroed span at `base` by `plan`, every chunk free and none
-    /// written: the plan's records, checked and laid when it was made, copied into the table where
-    /// it is held. `false`, leaving a table of no chunk, for a `base` not aligned to a link.
+    /// written: a pool for each of the plan's classes, checked and placed when it was made, where
+    /// the plan lays it from `base`. `false`, leaving a table of no chunk, for a `base` not
+    /// aligned to a link.
     ///
     /// # Safety
     /// The plan's bytes ([`ChunkPlan::bytes`]) from `base` are zero, valid for reads and writes,
     /// used by nothing but the table and the chunks it hands out, and stay so while the table or a
     /// chunk it handed out lives. The table holds no chunk handed out.
     pub unsafe fn lay(&mut self, base: NonNull<u8>, plan: &ChunkPlan<N>) -> bool {
-        if (base.as_ptr() as usize) % LINK_BYTES != 0 {
+        if !(base.as_ptr() as usize).is_multiple_of(LINK_BYTES) {
             *self = Self::none();
             return false;
         }
         self.base = base;
         self.bytes = plan.bytes;
-        self.classes = plan.classes;
+        lay_pools(base, &plan.classes, &mut self.pools, &mut self.firsts);
         true
     }
 
@@ -240,7 +448,7 @@ impl<const N: usize> ChunkTable<N> {
         // SAFETY: the caller's, but for the zeroes, which are written below before any take.
         let laid = unsafe { self.lay(base, plan) };
         if laid {
-            clear_links(self.base, &self.classes);
+            clear_links(&self.pools);
         }
         laid
     }
@@ -274,126 +482,245 @@ impl<const N: usize> ChunkTable<N> {
 
     /// The bytes of a chunk of class `class`; 0 past the classes.
     pub fn size(&self, class: usize) -> usize {
-        self.classes.get(class).map_or(0, |laid| laid.size as usize)
+        self.pools.get(class).map_or(0, ChunkPool::size)
     }
 
     /// How many chunks class `class` has; 0 past the classes.
     pub fn capacity(&self, class: usize) -> usize {
-        self.classes
-            .get(class)
-            .map_or(0, |laid| laid.count as usize)
+        self.pools.get(class).map_or(0, ChunkPool::capacity)
     }
 
-    /// How many chunks of class `class` are free now; 0 past the classes. One subtraction: what
-    /// an admission reads before it takes anything.
+    /// How many chunks of class `class` are free now; 0 past the classes.
     pub fn free_in(&self, class: usize) -> usize {
-        self.classes
-            .get(class)
-            .map_or(0, |laid| laid.count.wrapping_sub(laid.word.held) as usize)
+        self.pools.get(class).map_or(0, ChunkPool::free)
     }
 
     /// The smallest class whose chunks hold `bytes` and that has any chunk, free or held; `None`
     /// when none does. What a holder asks once, when it is made, for the class it takes from.
     pub fn class_for(&self, bytes: usize) -> Option<usize> {
-        class_for(&self.classes, bytes)
+        class_for(&self.pools, bytes)
     }
 
     /// A free chunk of class `class`, held until it is given back ([`Self::give`]); `None` when
     /// the class has none free, or past the classes.
     pub fn take_in(&mut self, class: usize) -> Option<ChunkId> {
-        take(self.base, &mut self.classes, class).map(|(id, _)| ChunkId(id))
+        take(&mut self.pools, &self.firsts, class).map(|(id, _)| ChunkId(id))
     }
 
     /// [`Self::take_in`] for a holder that names its chunk by its first byte, of
     /// [`Self::size`] bytes, and gives it back by it ([`Self::give_place`]).
     pub fn take_place(&mut self, class: usize) -> Option<NonNull<u8>> {
-        take(self.base, &mut self.classes, class).map(|(_, at)| at)
+        take(&mut self.pools, &self.firsts, class).map(|(_, at)| at)
     }
 
     /// Give back `id`, a chunk this table handed out and its holder holds: `false`, changing
     /// nothing, for an index of no chunk of the table or of a class that holds none.
     pub fn give(&mut self, id: ChunkId) -> bool {
-        give(self.base, &mut self.classes, id.0)
+        give(&mut self.pools, &self.firsts, id.0)
     }
 
     /// Give back the chunk whose first byte is `place`, which this table handed out and its
     /// holder holds; the class it is of, or `None`, changing nothing, for a place that is no
     /// chunk's start or of a class that holds none.
     pub fn give_place(&mut self, place: NonNull<u8>) -> Option<usize> {
-        give_place(self.base, self.bytes, &mut self.classes, place)
+        give_place(self.base, self.bytes, &mut self.pools, place)
     }
 
     /// The chunk whose first byte is `place`; `None` for a place that is no chunk's start.
     pub fn id_of(&self, place: NonNull<u8>) -> Option<ChunkId> {
-        find(self.base, self.bytes, &self.classes, place).map(|found| ChunkId(found.id))
+        let (class, at) = find(self.base, self.bytes, &self.pools, place)?;
+        Some(ChunkId(self.firsts.get(class)?.wrapping_add(at)))
     }
 
     /// The first byte of chunk `id`, of [`Self::chunk_size`] bytes.
     pub fn place(&self, id: ChunkId) -> Option<NonNull<u8>> {
-        place(self.base, &self.classes, id.0).map(|(at, _)| at)
+        let (class, at) = locate(&self.pools, &self.firsts, id.0)?;
+        self.pools.get(class)?.place(ChunkId(at))
     }
 
     /// The class chunk `id` is of; `None` for an index of no chunk.
     pub fn class_of(&self, id: ChunkId) -> Option<usize> {
-        locate(&self.classes, id.0).map(|found| found.class)
+        locate(&self.pools, &self.firsts, id.0).map(|(class, _)| class)
     }
 
     /// The bytes of chunk `id`; `None` for an index of no chunk.
     pub fn chunk_size(&self, id: ChunkId) -> Option<usize> {
-        place(self.base, &self.classes, id.0).map(|(_, size)| size)
-    }
-
-    /// A chain of chunks of class `class` that holds `bytes` after the link of each, the least
-    /// number of them and one at least, taken whole or not at all: `None`, taking nothing, when
-    /// the class has fewer free. Its first chunk names it; its chunks are read in order by
-    /// [`Self::next`] and given back together by [`Self::give_chain`].
-    pub fn take_chain(&mut self, class: usize, bytes: usize) -> Option<ChunkId> {
-        take_chain(self.base, &mut self.classes, class, bytes).map(ChunkId)
-    }
-
-    /// The chunk after `id` in its chain; `None` at its end.
-    ///
-    /// # Safety
-    /// `id` is a chunk of a chain this table handed out, which its holder holds.
-    pub unsafe fn next(&self, id: ChunkId) -> Option<ChunkId> {
-        let (at, _) = place(self.base, &self.classes, id.0)?;
-        // SAFETY: the caller's: a chunk of a chain holds its link at its start.
-        let link = unsafe { at.cast::<u32>().as_ptr().read() };
-        (link != END).then_some(ChunkId(link))
-    }
-
-    /// The bytes of chunk `id` of a chain that follow its link: where what the chain holds lies.
-    pub fn chained(&self, id: ChunkId) -> Option<(NonNull<u8>, usize)> {
-        let (at, size) = place(self.base, &self.classes, id.0)?;
-        // SAFETY: a chunk is a link and more, inside the span.
-        let after = unsafe { NonNull::new_unchecked(at.as_ptr().add(LINK_BYTES)) };
-        Some((after, size.wrapping_sub(LINK_BYTES)))
-    }
-
-    /// Give back every chunk of the chain `head` names; how many were given back.
-    ///
-    /// # Safety
-    /// `head` is a chain [`Self::take_chain`] handed out, which its holder gives up here whole.
-    pub unsafe fn give_chain(&mut self, head: ChunkId) -> usize {
-        // SAFETY: the caller's.
-        unsafe { give_chain(self.base, &mut self.classes, head.0) }
+        let (class, _) = locate(&self.pools, &self.firsts, id.0)?;
+        self.pools.get(class).map(ChunkPool::size)
     }
 }
 
-/// A plan of a table of `N` classes, checked and laid once: the record of each class as a laid
-/// table holds it, and the bytes of the span. Made where the classes are known, which for a plan
+/// Where the chunks of a pool lie, read once from it ([`Self::of`]): what a chain is read and
+/// written through by its holder with no borrow of the pool, whose free list another holder may
+/// change meanwhile. The chunks lie one after another, so where a chunk lies is its
+/// index times their size. A chunk is reached only by the holder of the chain it is of.
+#[derive(Clone, Copy)]
+pub struct ChunkSpan<'t> {
+    /// The first byte of the first chunk, as its pool holds it: null for a span of no chunk,
+    /// which reaches none.
+    first: *mut u8,
+    // Words, as the pool keeps them: a span is two words, which every run along a chain carries.
+    size: u32,
+    count: u32,
+    _span: PhantomData<&'t [u8]>,
+}
+
+// SAFETY: a span reads a chunk only for the holder of its chain, which keeps it unwritten while it
+// is read, and writes one only through `ChunkSpan::bytes_mut`, whose caller keeps every other
+// reference to it away: it is reached from any thread as a shared slice is.
+unsafe impl Send for ChunkSpan<'_> {}
+// SAFETY: as `Send`'s.
+unsafe impl Sync for ChunkSpan<'_> {}
+
+impl<'t> ChunkSpan<'t> {
+    /// The span of no chunk.
+    pub const NONE: Self = Self {
+        first: core::ptr::null_mut(),
+        size: 0,
+        count: 0,
+        _span: PhantomData,
+    };
+
+    /// The chunks of `pool`, standing while it is borrowed.
+    pub fn of(pool: &'t ChunkPool) -> Self {
+        Self {
+            first: pool.first,
+            size: pool.size,
+            count: pool.count,
+            _span: PhantomData,
+        }
+    }
+
+    /// The chunks of `size` bytes `span` holds whole, one after another from its start, each
+    /// linked by the word at its start as a chain's chunk is.
+    pub fn over_bytes(span: &'t mut [u8], size: usize) -> Self {
+        // A size past a word lays no chunk, and a count past one fewer chunks than the bytes hold,
+        // never more.
+        let (size, count) = match u32::try_from(size) {
+            Ok(size) => (
+                size,
+                span.len()
+                    .checked_div(size as usize)
+                    .map_or(0, |count| u32::try_from(count).unwrap_or(u32::MAX)),
+            ),
+            Err(_) => (0, 0),
+        };
+        Self {
+            first: span.as_mut_ptr(),
+            size,
+            count,
+            _span: PhantomData,
+        }
+    }
+
+    /// The span for as long as its reader says.
+    ///
+    /// # Safety
+    /// The chunks stand, and their table is not laid again, for as long as the answer or anything
+    /// made of it is read.
+    pub unsafe fn standing(self) -> ChunkSpan<'static> {
+        ChunkSpan {
+            first: self.first,
+            size: self.size,
+            count: self.count,
+            _span: PhantomData,
+        }
+    }
+
+    /// Whether `address` lies in the chunks.
+    pub fn holds(&self, address: usize) -> bool {
+        let start = self.first as usize;
+        let bytes = (self.count as usize).saturating_mul(self.size as usize);
+        (start..start.saturating_add(bytes)).contains(&address)
+    }
+
+    /// The first byte of chunk `id`; `None` for an index of no chunk.
+    fn place(&self, id: ChunkId) -> Option<NonNull<u8>> {
+        // SAFETY: the index is below the count, so the span is of a chunk at least, its first byte
+        // not null, and the chunk lies in it.
+        (id.0 < self.count).then(|| unsafe {
+            NonNull::new_unchecked(self.first.add(id.index().wrapping_mul(self.size as usize)))
+        })
+    }
+
+    /// The bytes of chunk `id`, to read: nothing for an index of no chunk.
+    // Out of line: every walk of a chain reads its chunks through this one body.
+    #[inline(never)]
+    pub fn bytes(&self, id: ChunkId) -> &'t [u8] {
+        match self.place(id) {
+            // SAFETY: the chunk lies in the span, and its holder reads it while nothing writes it.
+            Some(at) => unsafe { core::slice::from_raw_parts(at.as_ptr(), self.size as usize) },
+            None => &[],
+        }
+    }
+
+    /// The bytes of chunk `id`, to write: nothing for an index of no chunk.
+    ///
+    /// # Safety
+    /// The chunk is of a chain the caller holds, and no other reference to its bytes lives while
+    /// the answer does.
+    // Out of line: every write of a chain reaches its chunks through this one body.
+    #[inline(never)]
+    pub unsafe fn bytes_mut(&self, id: ChunkId) -> &'t mut [u8] {
+        match self.place(id) {
+            // SAFETY: as `Self::bytes`'s, and the caller's: the bytes are reached through this
+            // slice alone.
+            Some(at) => unsafe { core::slice::from_raw_parts_mut(at.as_ptr(), self.size as usize) },
+            None => &mut [],
+        }
+    }
+
+    /// The bytes chunk `id` of a chain holds after its link, to read.
+    pub fn chained(&self, id: ChunkId) -> &'t [u8] {
+        self.bytes(id).get(LINK_BYTES..).unwrap_or_default()
+    }
+
+    /// The chunk after `id` in its chain: the link at its start, `None` at the chain's end.
+    // Out of line: one body for every step along a chain.
+    #[inline(never)]
+    pub fn after(&self, id: ChunkId) -> Option<ChunkId> {
+        let link = self
+            .bytes(id)
+            .first_chunk::<4>()
+            .map_or(END, |word| u32::from_ne_bytes(*word));
+        (link < self.count).then_some(ChunkId(link))
+    }
+}
+
+/// A plan of a table of `N` classes, checked and laid once: where each class lies, and the bytes
+/// of the span. Made where the classes are known, which for a plan
 /// of constants is when the program is compiled, so laying a table ([`ChunkTable::lay`]) is a
 /// copy of its records and checks nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ChunkPlan<const N: usize> {
-    classes: [Laid; N],
+    classes: [Planned; N],
     bytes: usize,
+}
+
+/// Where a class of a plan lies: its chunks' size and count, the index of its first chunk among
+/// the table's and the bytes into the span where it starts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Planned {
+    size: u32,
+    count: u32,
+    first: u32,
+    start: usize,
+}
+
+impl Planned {
+    /// A class of no chunk.
+    const NONE: Self = Self {
+        size: 0,
+        count: 0,
+        first: 0,
+        start: 0,
+    };
 }
 
 impl<const N: usize> ChunkPlan<N> {
     /// The plan of no chunk, which lays a table of none.
     pub const NONE: Self = Self {
-        classes: [Laid::NONE; N],
+        classes: [Planned::NONE; N],
         bytes: 0,
     };
 
@@ -404,22 +731,18 @@ impl<const N: usize> ChunkPlan<N> {
     pub const fn of(classes: &[ChunkClass; N]) -> Option<Self> {
         let mut plan = Self::NONE;
         let (mut total, mut chunks) = (0usize, 0usize);
-        let mut rows: (&mut [Laid], &[ChunkClass]) = (&mut plan.classes, classes);
+        let mut rows: (&mut [Planned], &[ChunkClass]) = (&mut plan.classes, classes);
         while let ([laid, laid_rest @ ..], [class, class_rest @ ..]) = rows {
             let Some((after, all)) = add_class(class, total, chunks) else {
                 return None;
             };
             // `add_class` holds the size, the count and the chunks before the class below a
             // `u32`'s end.
-            *laid = Laid {
+            *laid = Planned {
                 size: class.size as u32,
                 count: class.count as u32,
-                free: 0,
-                word: Lies {
-                    held: 0,
-                    first: chunks as u32,
-                    start: total,
-                },
+                first: chunks as u32,
+                start: total,
             };
             (total, chunks) = (after, all);
             rows = (laid_rest, class_rest);
@@ -439,7 +762,7 @@ impl<const N: usize> ChunkPlan<N> {
 const fn add_class(class: &ChunkClass, total: usize, chunks: usize) -> Option<(usize, usize)> {
     if class.count != 0
         && (class.size < LINK_BYTES
-            || class.size % LINK_BYTES != 0
+            || !class.size.is_multiple_of(LINK_BYTES)
             || class.size > u32::MAX as usize)
     {
         return None;
@@ -459,32 +782,30 @@ const fn add_class(class: &ChunkClass, total: usize, chunks: usize) -> Option<(u
     Some((total, all))
 }
 
-/// Write the link of every chunk of `classes` as a zeroed span holds it: one body for every
-/// table.
-#[inline(never)]
-fn clear_links(base: NonNull<u8>, classes: &[Laid]) {
-    let mut start: usize = 0;
-    for laid in classes {
-        for at in 0..laid.count {
-            // SAFETY: `at` is below the class's count, and the span is the table's alone.
-            unsafe {
-                chunk_at(base, start, laid, at)
-                    .cast::<u32>()
-                    .as_ptr()
-                    .write(0)
-            };
-        }
-        start = start.wrapping_add(laid.bytes());
+/// Lay a pool for each of `planned` from `base`, and keep the index of its first chunk.
+fn lay_pools(base: NonNull<u8>, planned: &[Planned], pools: &mut [ChunkPool], firsts: &mut [u32]) {
+    for ((class, pool), first) in planned.iter().zip(pools).zip(firsts) {
+        // SAFETY: the plan lays the class `start` bytes into the span (`ChunkPlan::of`).
+        *pool = ChunkPool::laid(unsafe { base.add(class.start) }, class);
+        *first = class.first;
     }
 }
 
-/// [`ChunkTable::class_for`] over the classes as laid: one body for every table.
+/// Write the link of every chunk of `pools` as a zeroed span holds it: one body for every table.
 #[inline(never)]
-fn class_for(classes: &[Laid], bytes: usize) -> Option<usize> {
+fn clear_links(pools: &[ChunkPool]) {
+    for pool in pools {
+        pool.clear_links();
+    }
+}
+
+/// [`ChunkTable::class_for`] over the pools: one body for every table.
+#[inline(never)]
+fn class_for(pools: &[ChunkPool], bytes: usize) -> Option<usize> {
     let mut found: Option<(usize, usize)> = None;
-    for (at, laid) in classes.iter().enumerate() {
-        let size = laid.size as usize;
-        if laid.count == 0 || size < bytes {
+    for (at, pool) in pools.iter().enumerate() {
+        let size = pool.size();
+        if pool.count == 0 || size < bytes {
             continue;
         }
         if found.is_none_or(|(_, least)| size < least) {
@@ -494,100 +815,55 @@ fn class_for(classes: &[Laid], bytes: usize) -> Option<usize> {
     found.map(|(at, _)| at)
 }
 
-/// The first byte of chunk `at` of `laid`, whose class starts `start` bytes into the span,
-/// below its count.
-fn chunk_at(base: NonNull<u8>, start: usize, laid: &Laid, at: u32) -> NonNull<u8> {
-    let offset = start.wrapping_add((at as usize).wrapping_mul(laid.size as usize));
-    // SAFETY: `at` is below the class's count, so the chunk lies in the span.
-    unsafe { NonNull::new_unchecked(base.as_ptr().add(offset)) }
-}
-
-/// A chunk found: its index, its class, its place in it and where the class starts.
-struct Found {
-    id: u32,
-    class: usize,
-    at: u32,
-    start: usize,
-}
-
-/// Chunk `id` found among the classes; `None` for an index of no chunk.
-fn locate(classes: &[Laid], id: u32) -> Option<Found> {
-    let (mut start, mut first) = (0usize, 0u32);
-    for (class, laid) in classes.iter().enumerate() {
-        let at = id.wrapping_sub(first);
-        if id >= first && at < laid.count {
-            return Some(Found {
-                id,
-                class,
-                at,
-                start,
-            });
+/// Chunk `id` of a table found among its pools: its class and its place in that pool; `None` for
+/// an index of no chunk.
+fn locate(pools: &[ChunkPool], firsts: &[u32], id: u32) -> Option<(usize, u32)> {
+    for (class, (pool, first)) in pools.iter().zip(firsts).enumerate() {
+        let at = id.wrapping_sub(*first);
+        if id >= *first && at < pool.count {
+            return Some((class, at));
         }
-        start = start.wrapping_add(laid.bytes());
-        first = first.wrapping_add(laid.count);
     }
     None
 }
 
-/// The chunk whose first byte is `place`, in a span of `bytes` from `base`; `None` for a
-/// place that is no chunk's start. The classes lie in order and a class of no chunk starts where
-/// the next one does, so the class a place in the span lies in is the last that starts at or before
-/// it, found by halves over where each starts, as laid: no class's bytes are summed again.
-fn find(base: NonNull<u8>, bytes: usize, classes: &[Laid], place: NonNull<u8>) -> Option<Found> {
-    let offset = (place.as_ptr() as usize).checked_sub(base.as_ptr() as usize)?;
-    if offset >= bytes {
+/// The chunk whose first byte is `place`, in a span of `bytes` from `base`: its class and its
+/// place in that pool; `None` for a place that is no chunk's start. The pools lie in order and a
+/// pool of no chunk starts where the next one does, so the pool a place in the span lies in is the
+/// last that starts at or before it, found by halves over where each starts.
+fn find(
+    base: NonNull<u8>,
+    bytes: usize,
+    pools: &[ChunkPool],
+    place: NonNull<u8>,
+) -> Option<(usize, u32)> {
+    let address = place.as_ptr() as usize;
+    if address.checked_sub(base.as_ptr() as usize)? >= bytes {
         return None;
     }
-    let class = classes
-        .partition_point(|laid| laid.word.start <= offset)
+    let class = pools
+        .partition_point(|pool| pool.first as usize <= address)
         .checked_sub(1)?;
-    let laid = classes.get(class)?;
-    let start = laid.word.start;
-    let within = offset.wrapping_sub(start);
-    let size = laid.size as usize;
-    let at = within.checked_div(size)?;
-    (at.wrapping_mul(size) == within).then_some(Found {
-        id: laid.word.first.wrapping_add(at as u32),
-        class,
-        at: at as u32,
-        start,
-    })
+    let pool = pools.get(class)?;
+    let within = address.wrapping_sub(pool.first as usize);
+    let at = within.checked_div(pool.size())?;
+    (at.wrapping_mul(pool.size()) == within && at < pool.capacity()).then_some((class, at as u32))
 }
 
-/// A free chunk of class `class`, its index and its first byte; `None` when the class has
-/// none free, or past the classes. One body for every table.
+/// A free chunk of class `class`, its index among the table's and its first byte; `None` when
+/// the class has none free, or past the classes. One body for every table.
 #[inline(never)]
-fn take(base: NonNull<u8>, classes: &mut [Laid], class: usize) -> Option<(u32, NonNull<u8>)> {
-    let laid = classes.get_mut(class)?;
-    let first = chunk_at(base, laid.word.start, laid, 0);
-    // SAFETY: the class's chunks lie from `first`, each at least a link (`ChunkPlan::of`), and the
-    // table is reached through `&mut` alone.
-    let (at, chunk) = unsafe { pop(first, laid.size, laid.count, &mut laid.free) }?;
-    laid.word.held = laid.word.held.wrapping_add(1);
-    Some((laid.word.first.wrapping_add(at), chunk))
-}
-
-/// Put the chunk `found` back on the free list of its class; `false`, changing nothing, for a
-/// class that holds none.
-fn release(base: NonNull<u8>, classes: &mut [Laid], found: &Found) -> bool {
-    let Some(laid) = classes.get_mut(found.class) else {
-        return false;
-    };
-    if laid.word.held == 0 {
-        return false;
-    }
-    let chunk = chunk_at(base, found.start, laid, found.at);
-    // SAFETY: the chunk was handed out and its holder gives it up, and the table is reached
-    // through `&mut` alone.
-    unsafe { push(chunk, found.at, &mut laid.free) };
-    laid.word.held = laid.word.held.wrapping_sub(1);
-    true
+fn take(pools: &mut [ChunkPool], firsts: &[u32], class: usize) -> Option<(u32, NonNull<u8>)> {
+    let (pool, first) = pools.iter_mut().zip(firsts).nth(class)?;
+    let (at, chunk) = pool.take_at()?;
+    Some((first.wrapping_add(at), chunk))
 }
 
 /// [`ChunkTable::give`]: one body for every table.
 #[inline(never)]
-fn give(base: NonNull<u8>, classes: &mut [Laid], id: u32) -> bool {
-    locate(classes, id).is_some_and(|found| release(base, classes, &found))
+fn give(pools: &mut [ChunkPool], firsts: &[u32], id: u32) -> bool {
+    locate(pools, firsts, id)
+        .is_some_and(|(class, at)| pools.get_mut(class).is_some_and(|pool| pool.give_at(at)))
 }
 
 /// [`ChunkTable::give_place`]: one body for every table.
@@ -595,75 +871,17 @@ fn give(base: NonNull<u8>, classes: &mut [Laid], id: u32) -> bool {
 fn give_place(
     base: NonNull<u8>,
     bytes: usize,
-    classes: &mut [Laid],
+    pools: &mut [ChunkPool],
     place: NonNull<u8>,
 ) -> Option<usize> {
-    let found = find(base, bytes, classes, place)?;
-    release(base, classes, &found).then_some(found.class)
-}
-
-/// The first byte of chunk `id` and its bytes. One body for every table.
-#[inline(never)]
-fn place(base: NonNull<u8>, classes: &[Laid], id: u32) -> Option<(NonNull<u8>, usize)> {
-    let found = locate(classes, id)?;
-    let laid = classes.get(found.class)?;
-    Some((
-        chunk_at(base, found.start, laid, found.at),
-        laid.size as usize,
-    ))
-}
-
-/// [`ChunkTable::take_chain`]: one body for every table. Each chunk's link is written through
-/// the place its take answered, the chain's last ending it.
-#[inline(never)]
-fn take_chain(base: NonNull<u8>, classes: &mut [Laid], class: usize, bytes: usize) -> Option<u32> {
-    let laid = classes.get(class)?;
-    let each = (laid.size as usize)
-        .checked_sub(LINK_BYTES)
-        .filter(|each| *each > 0)?;
-    let needed = bytes.div_ceil(each).max(1);
-    if needed > laid.count.wrapping_sub(laid.word.held) as usize {
-        return None;
-    }
-    let (head, mut tail) = take(base, classes, class)?;
-    for _ in 1..needed {
-        // Counted free above, so every take finds one.
-        let (next, at) = take(base, classes, class)?;
-        // SAFETY: the chunk is held in the chain being written, whose link is its first bytes.
-        unsafe { tail.cast::<u32>().as_ptr().write(next) };
-        tail = at;
-    }
-    // SAFETY: as above, for the chain's last chunk.
-    unsafe { tail.cast::<u32>().as_ptr().write(END) };
-    Some(head)
-}
-
-/// [`ChunkTable::give_chain`]: one body for every table.
-///
-/// # Safety
-/// As [`ChunkTable::give_chain`].
-#[inline(never)]
-unsafe fn give_chain(base: NonNull<u8>, classes: &mut [Laid], head: u32) -> usize {
-    let mut given: usize = 0;
-    let mut at = Some(head);
-    while let Some(id) = at {
-        // The link is read before the give writes the free list's over it.
-        at = place(base, classes, id).and_then(|(place, _)| {
-            // SAFETY: the caller's: every chunk of the chain holds its link.
-            let link = unsafe { place.cast::<u32>().as_ptr().read() };
-            (link != END).then_some(link)
-        });
-        if !give(base, classes, id) {
-            break;
-        }
-        given = given.wrapping_add(1);
-    }
-    given
+    let (class, at) = find(base, bytes, pools, place)?;
+    pools.get_mut(class)?.give_at(at).then_some(class)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::vec::Vec;
 
     /// Memory aligned to a link.
     struct Span([u32; 64]);
@@ -694,6 +912,141 @@ mod tests {
     /// The plan of `classes`, which the test lays.
     fn plan<const N: usize>(classes: [ChunkClass; N]) -> ChunkPlan<N> {
         ChunkPlan::of(&classes).expect("a plan of whole links")
+    }
+
+    /// The pool of the one class of a plan is laid over a span aligned to a link and writes
+    /// nothing into it, and a pool of no chunk takes and gives back nothing. Turned red by a pool
+    /// laid over a span that is not aligned, or one of none that hands out a chunk.
+    #[test]
+    fn a_pool_is_laid_over_an_aligned_span_and_one_of_none_holds_nothing() {
+        let mut span = Span::dirty();
+        let base = span.base();
+        // SAFETY: the array is aligned, holds the span and is used by nothing else.
+        let pool = unsafe { ChunkPool::over(base, &plan([class(16, 3)])) }.expect("aligned");
+        assert_eq!((pool.size(), pool.capacity(), pool.free()), (16, 3, 3));
+        assert_eq!(pool.place(ChunkId(2)), {
+            // SAFETY: the third chunk lies 32 bytes on.
+            Some(unsafe { NonNull::new_unchecked(base.as_ptr().add(32)) })
+        });
+        assert_eq!(pool.place(ChunkId(3)), None, "an index of no chunk");
+        assert!(span.0.iter().all(|&word| word == DIRTY));
+        // SAFETY: as above; the place is one byte in.
+        let off = unsafe { NonNull::new_unchecked(base.as_ptr().add(1)) };
+        // SAFETY: refused before it is laid.
+        assert!(unsafe { ChunkPool::over(off, &plan([class(16, 1)])) }.is_none());
+        let mut none = ChunkPool::none();
+        assert_eq!(
+            (none.capacity(), none.take(), none.take_chain(0)),
+            (0, None, None)
+        );
+        assert!(!none.give(ChunkId(0)));
+        assert!(none.reserve(1).is_none());
+    }
+
+    /// A pool reads and writes a chunk's bytes where its span does, and an index of no chunk
+    /// reaches no byte. Turned red by `ChunkPool::bytes` or `ChunkPool::bytes_mut` reaching
+    /// another chunk than its place, or a length other than its size.
+    #[test]
+    fn a_pool_reaches_a_chunks_bytes_where_its_span_does() {
+        let mut span = Span::zeroed();
+        // SAFETY: the span is zero and the test's alone.
+        let mut pool =
+            unsafe { ChunkPool::over(span.base(), &plan([class(16, 3)])) }.expect("aligned");
+        pool.bytes_mut(ChunkId(1)).fill(7);
+        assert_eq!(pool.bytes(ChunkId(1)), &[7; 16]);
+        assert_eq!(
+            pool.bytes(ChunkId(1)).as_ptr(),
+            ChunkSpan::of(&pool).bytes(ChunkId(1)).as_ptr()
+        );
+        assert_eq!(
+            pool.bytes(ChunkId(0)),
+            &[0; 16],
+            "the chunk before is not written"
+        );
+        assert_eq!(
+            pool.bytes(ChunkId(2)),
+            &[0; 16],
+            "the chunk after is not written"
+        );
+        assert!(pool.bytes(ChunkId(3)).is_empty(), "an index of no chunk");
+        assert!(pool.bytes_mut(ChunkId(3)).is_empty());
+        assert!(ChunkPool::none().bytes(ChunkId(0)).is_empty());
+    }
+
+    /// A share takes its chunks from the pool whole, and the pool hands none of them out while
+    /// the share holds them; the share's chains take and give among its own chunks, by the
+    /// pool's indices; a release gives back every chunk the share holds free, and the next share
+    /// takes the same chunks again. Turned red by a share that leaves a chunk on the pool's free
+    /// list, a chain of the share that names another index than the pool does, or a release that
+    /// loses or doubles a chunk.
+    #[test]
+    fn a_share_takes_its_chunks_whole_and_gives_them_back_on_release() {
+        let mut span = Span::zeroed();
+        // SAFETY: the span is zero and the test's alone.
+        let mut pool =
+            unsafe { ChunkPool::over(span.base(), &plan([class(16, 8)])) }.expect("aligned");
+        assert!(pool.reserve(0).is_none(), "a share of no chunk");
+        assert!(pool.reserve(9).is_none(), "more than are free");
+        assert_eq!(pool.free(), 8, "a refused share takes nothing");
+        let mut share = pool.reserve(5).expect("five free");
+        assert_eq!(
+            (pool.free(), share.free(), share.capacity()),
+            (3, 5, 8),
+            "five of the eight free in the share, by the pool's indices"
+        );
+        let mut outside = Vec::new();
+        while let Some(id) = pool.take() {
+            outside.push(id);
+        }
+        assert_eq!(outside.len(), 3, "the pool hands out none of the share's");
+        assert!(pool.reserve(1).is_none(), "the pool is spent");
+        let chain = share.take_chain(3 * 12).expect("three of the share's");
+        let mut ids = alloc::vec![chain];
+        while let Some(next) = ChunkSpan::of(&share).after(*ids.last().expect("one")) {
+            ids.push(next);
+        }
+        assert_eq!(ids.len(), 3);
+        for id in &ids {
+            assert!(
+                !outside.contains(id),
+                "a chunk of the share's, by the pool's index"
+            );
+            assert_eq!(share.place(*id), pool.place(*id), "the same chunk");
+        }
+        assert_eq!(share.free(), 2);
+        // SAFETY: the chain is the share's and given up here whole.
+        assert_eq!(unsafe { share.give_chain(chain) }, 3);
+        let mut places: Vec<_> = (0..8)
+            .map(ChunkId)
+            .filter(|id| !outside.contains(id))
+            .collect();
+        assert_eq!(pool.release(share), 5, "every chunk of the share");
+        assert_eq!(pool.free(), 5);
+        let mut again = pool.reserve(5).expect("the chunks given back");
+        let mut taken = Vec::new();
+        while let Some(id) = again.take_chain(1) {
+            taken.push(id);
+        }
+        taken.sort();
+        places.sort();
+        assert_eq!(taken, places, "the next share takes the same chunks");
+    }
+
+    /// A share is released only into the pool it was made of. Turned red by a release that
+    /// pushes another pool's chunks onto this one's free list.
+    #[test]
+    fn a_share_of_another_pool_is_not_released_into_this_one() {
+        let (mut one, mut two) = (Span::zeroed(), Span::zeroed());
+        // SAFETY: each span is zero and the test's alone.
+        let (mut first, mut second) = unsafe {
+            (
+                ChunkPool::over(one.base(), &plan([class(16, 4)])).expect("aligned"),
+                ChunkPool::over(two.base(), &plan([class(16, 4)])).expect("aligned"),
+            )
+        };
+        let share = second.reserve(2).expect("two free");
+        assert_eq!(first.release(share), 0);
+        assert_eq!((first.free(), second.free()), (4, 2));
     }
 
     /// A plan of constants is made when the program is compiled, and a table laid by it holds the
@@ -749,6 +1102,26 @@ mod tests {
             None,
             "an index past the last names no chunk"
         );
+    }
+
+    /// A span over bytes holds as many chunks as the bytes hold whole, each of its size; a size of
+    /// no byte, or past a word, lays no chunk. Turned red by `ChunkSpan::over_bytes` laying a
+    /// chunk the bytes do not hold whole, or one of a size cut to a word.
+    #[test]
+    fn a_span_over_bytes_lays_the_chunks_they_hold_whole() {
+        let mut bytes = [0u8; 70];
+        let span = ChunkSpan::over_bytes(&mut bytes, 16);
+        assert_eq!(span.bytes(ChunkId(3)).len(), 16);
+        assert!(span.bytes(ChunkId(4)).is_empty(), "six bytes are no chunk");
+        assert!(span.holds(span.bytes(ChunkId(0)).as_ptr() as usize + 63));
+        assert!(!span.holds(span.bytes(ChunkId(0)).as_ptr() as usize + 64));
+        let none = ChunkSpan::over_bytes(&mut bytes, 0);
+        assert!(none.bytes(ChunkId(0)).is_empty(), "a size of no byte");
+        #[cfg(target_pointer_width = "64")]
+        {
+            let past = ChunkSpan::over_bytes(&mut bytes, (1 << 32) + 16);
+            assert!(past.bytes(ChunkId(0)).is_empty(), "a size past a word");
+        }
     }
 
     /// A table is laid over a span aligned to a link and writes nothing into it; one over a span
@@ -876,44 +1249,41 @@ mod tests {
     /// that leaves one held.
     #[test]
     fn a_chain_is_taken_whole_or_not_at_all_and_given_back_together() {
-        let mut span = Span::zeroed();
+        let (mut span, mut links) = (Span::zeroed(), Span::zeroed());
         let base = span.base();
-        // SAFETY: the array is aligned, holds the span and is used by nothing else.
-        let mut table =
-            unsafe { ChunkTable::over(base, &plan([class(16, 4), class(LINK_BYTES, 1)])) }
-                .expect("an aligned span");
-        let held = table.take_in(0).expect("a free chunk");
-        assert_eq!(
-            table.take_chain(0, 3 * 12 + 1),
-            None,
-            "four needed, three free"
-        );
-        assert_eq!(table.free_in(0), 3, "nothing taken");
-        let head = table.take_chain(0, 2 * 12 + 1).expect("three chunks");
-        assert_eq!(table.free_in(0), 0);
+        // SAFETY: each array is aligned, holds its span and is used by nothing else.
+        let (mut pool, mut bare) = unsafe {
+            (
+                ChunkPool::over(base, &plan([class(16, 4)])).expect("an aligned span"),
+                ChunkPool::over(links.base(), &plan([class(LINK_BYTES, 1)])).expect("aligned"),
+            )
+        };
+        let held = pool.take().expect("a free chunk");
+        assert_eq!(pool.take_chain(3 * 12 + 1), None, "four needed, three free");
+        assert_eq!(pool.free(), 3, "nothing taken");
+        let head = pool.take_chain(2 * 12 + 1).expect("three chunks");
+        assert_eq!(pool.free(), 0);
         let mut chunks = alloc::vec![head];
-        // SAFETY: the chain is held.
-        while let Some(next) = unsafe { table.next(*chunks.last().expect("one")) } {
+        while let Some(next) = ChunkSpan::of(&pool).after(*chunks.last().expect("one")) {
             chunks.push(next);
         }
         assert_eq!(chunks.len(), 3);
-        let (after, len) = table.chained(head).expect("a chunk of the chain");
-        assert_eq!(len, 12);
+        let after = ChunkSpan::of(&pool).chained(head);
+        assert_eq!(after.len(), 12);
         assert_eq!(
-            after.as_ptr() as usize - table.place(head).expect("a place").as_ptr() as usize,
+            after.as_ptr() as usize - pool.place(head).expect("a place").as_ptr() as usize,
             LINK_BYTES
         );
         // SAFETY: the chain is given up whole.
-        assert_eq!(unsafe { table.give_chain(head) }, 3);
-        assert_eq!(table.free_in(0), 3);
-        assert!(table.give(held));
-        let one = table.take_chain(0, 0).expect("one chunk");
-        // SAFETY: the chain is held.
-        assert_eq!(unsafe { table.next(one) }, None);
+        assert_eq!(unsafe { pool.give_chain(head) }, 3);
+        assert_eq!(pool.free(), 3);
+        assert!(pool.give(held));
+        let one = pool.take_chain(0).expect("one chunk");
+        assert_eq!(ChunkSpan::of(&pool).after(one), None);
         // SAFETY: the chain is given up whole.
-        assert_eq!(unsafe { table.give_chain(one) }, 1);
+        assert_eq!(unsafe { pool.give_chain(one) }, 1);
         assert_eq!(
-            table.take_chain(1, 0),
+            bare.take_chain(0),
             None,
             "a chunk of a link alone holds nothing"
         );

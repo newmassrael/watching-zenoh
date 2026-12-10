@@ -48,7 +48,7 @@ pub const READS: Reads = Reads {
     graph: false,
     paths: &[""],
     env: &[],
-    outside: &[],
+    outside: &["the location of the tree", "the tree --root names"],
 };
 
 /// What a run of the selftest alone reads (`Gate::selftest_reads`), as its run over this

@@ -6,15 +6,16 @@
 
 use sce_forge_runtime::codec::{CodecError, SceCursor, SceReader, SceSink};
 // RFC §synth-5-B: `VecSink` and the heap-backed `encode_to_vec` facade
-// are gated on the `alloc` feature (see
+// exist where the runtime is built with its `alloc` feature (see
 // `backends/rust/forge-runtime/src/codec.rs`). MCU / `no_std` consumers see
-// only the sink-based primary `encode` + `SliceSink` paths.
-#[cfg(feature = "alloc")]
-extern crate alloc;
-#[cfg(feature = "alloc")]
-use alloc::vec::Vec;
-#[cfg(feature = "alloc")]
-use sce_forge_runtime::codec::VecSink;
+// only the sink-based primary `encode` + `SliceSink` paths. The runtime's
+// `with_alloc!` reads that choice where the runtime is built, so this unit
+// names no feature of the crate that includes it (docs/adr/0053, amendment
+// of 2026-12-07).
+sce_forge_runtime::with_alloc! {
+    use sce_forge_runtime::__private::Vec;
+    use sce_forge_runtime::codec::VecSink;
+}
 
 use super::query_value_zbuf::QueryValueZbufView;
 use super::query_ext_body::QueryExtBodyView;
@@ -256,6 +257,8 @@ impl<S: QueryExtEntryStorage> Default for QueryExtEntryVariantIn<S> {
 // `QueryExtEntry` is not a table of its value's layout (docs/adr/0180, D1):
 // its caller hands it flag inputs, which no table reads, so every build reads and writes it by its printed body.
 
+// `QueryExtEntry` by the size model (docs/adr/0203): printed: no table states it, since its caller hands it flag inputs, which no table reads.
+
 #[allow(dead_code)]
 impl<S: QueryExtEntryStorage> QueryExtEntryIn<S> {
     /// Construct an instance with every field at its own type's
@@ -416,23 +419,25 @@ impl<S: QueryExtEntryStorage> QueryExtEntryIn<S> {
         QueryExtEntryWire::encode_form(self, w)
     }
 
-    /// Heap-backed convenience facade. It reserves nothing, since the
-    /// largest frame passes `u32` (docs/adr/0077 §7), and delegates to
-    /// `encode` over a
-    /// `VecSink`, and returns the freshly-encoded bytes: the encode refuses
-    /// no value and the vector cannot run out of room. Callers targeting
-    /// zero-alloc hot paths should call `encode` directly against a
-    /// caller-owned sink.
-    ///
-    /// Gated on the `alloc` feature — `VecSink` lives behind the
-    /// same gate (see `backends/rust/forge-runtime/src/codec.rs`). MCU /
-    /// `no_std` builds without `alloc` only see the sink-based
-    /// primary `encode`.
-    #[cfg(feature = "alloc")]
-    pub fn encode_to_vec(&self) -> Vec<u8> where S: QueryExtEntryWrite {
-        let mut _sce_v: Vec<u8> = Vec::new();
-        let Ok(()) = self.encode(&mut VecSink::new(&mut _sce_v));
-        _sce_v
+    sce_forge_runtime::with_alloc! {
+        /// Heap-backed convenience facade. It reserves nothing, since the
+        /// codec has no largest frame or one past `u32` (docs/adr/0077 §7), and
+        /// delegates to `encode` over a
+        /// `VecSink`, and returns the freshly-encoded bytes: the encode refuses
+        /// no value and the vector cannot run out of room. Callers targeting
+        /// zero-alloc hot paths should call `encode` directly against a
+        /// caller-owned sink.
+        ///
+        /// Present exactly where `sce-forge-runtime` is built with its `alloc`
+        /// feature, as `VecSink` is: the runtime's `with_alloc!` reads that
+        /// choice, so the crate that includes this unit declares nothing for it
+        /// (docs/adr/0053, amendment of 2026-12-07). `no_std` builds without
+        /// `alloc` see only the sink-based primary `encode`.
+        pub fn encode_to_vec(&self) -> Vec<u8> where S: QueryExtEntryWrite {
+            let mut _sce_v: Vec<u8> = Vec::new();
+            let Ok(()) = self.encode(&mut VecSink::new(&mut _sce_v));
+            _sce_v
+        }
     }
 }
 
@@ -749,13 +754,30 @@ impl QueryExtEntryWire {
         Ok(())
     }
 
-    /// The bytes [`Self::write_printed`] writes for `src`, counted with
-    /// nothing written.
-    #[doc(hidden)]
-    pub fn count_printed<S: QueryExtEntryForm + ?Sized>(src: &S) -> usize {
-        let mut _c = ::sce_forge_runtime::codec::CountSink::new();
-        let Ok(()) = Self::write_printed(src, &mut _c);
-        _c.len()
+    /// The bytes [`Self::encode_form`] writes for `src`, found without
+    /// writing them: the sum of the widths of its fields, each codec it
+    /// holds by its own `size_of` (docs/adr/0200).
+    #[inline]
+    pub fn size_of<S: QueryExtEntryForm + ?Sized>(src: &S) -> usize {
+        Self::size_of_in(src, &QueryExtEntryOverrides::default())
+    }
+
+    /// [`Self::size_of`] with the flags a parent sets in place of the
+    /// ones `src` holds, the size of `write_printed_in`.
+    #[allow(unused_variables, unused_assignments)]
+    pub fn size_of_in<S: QueryExtEntryForm + ?Sized>(src: &S, over: &QueryExtEntryOverrides) -> usize {
+        let mut _n: usize = 0;
+        let _d_header: u8 = src.body().tag();
+        let mut _c_header: u8 = (src.header() & !0x7F) | _d_header;
+        if let Some(_o) = over.header_z {
+            _c_header = (_c_header & !0x80) | (u8::from(_o) << 7);
+        }
+        _n += 1;
+        _n += match src.body() {
+            QueryExtEntryVariantForm::CodecZenohQueryValueZbuf(_b) => super::query_value_zbuf::QueryValueZbufWire::size_of(_b),
+            QueryExtEntryVariantForm::Default(QueryExtEntryDefaultArm { body: _b, .. }) => super::query_ext_body::QueryExtBodyWire::size_of(_b),
+        };
+        _n
     }
 
     /// Encode the fields `src` holds beside the arm and `body`, the body of
@@ -788,12 +810,21 @@ impl QueryExtEntryWire {
     }
 
     /// The bytes [`Self::write_codec_zenoh_query_value_zbuf`] writes for `src` and `body`,
-    /// counted with nothing written.
+    /// found without writing them: the sum of their widths
+    /// (docs/adr/0200).
+    #[allow(unused_variables, unused_assignments)]
     #[doc(hidden)]
     pub fn count_codec_zenoh_query_value_zbuf(src: &QueryExtEntryEnvelopeParts, body: &super::query_value_zbuf::QueryValueZbufParts<'_>) -> usize {
-        let mut _c = ::sce_forge_runtime::codec::CountSink::new();
-        let Ok(()) = Self::write_codec_zenoh_query_value_zbuf(src, body, &mut _c);
-        _c.len()
+        let over = &QueryExtEntryOverrides::default();
+        let mut _n: usize = 0;
+        let _d_header: u8 = 67;
+        let mut _c_header: u8 = (src.header() & !0x7F) | _d_header;
+        if let Some(_o) = over.header_z {
+            _c_header = (_c_header & !0x80) | (u8::from(_o) << 7);
+        }
+        _n += 1;
+        _n += super::query_value_zbuf::QueryValueZbufWire::size_of(body);
+        _n
     }
 
     /// Encode the fields `src` holds beside the arm and `body`, the body of
@@ -827,12 +858,22 @@ impl QueryExtEntryWire {
     }
 
     /// The bytes [`Self::write_default`] writes for `src` and `body`,
-    /// counted with nothing written.
+    /// found without writing them: the sum of their widths
+    /// (docs/adr/0200).
+    #[allow(unused_variables, unused_assignments)]
     #[doc(hidden)]
     pub fn count_default(src: &QueryExtEntryEnvelopeParts, default: QueryExtEntryDefaultArm<&super::query_ext_body::QueryExtBodyParts<'_>>) -> usize {
-        let mut _c = ::sce_forge_runtime::codec::CountSink::new();
-        let Ok(()) = Self::write_default(src, default, &mut _c);
-        _c.len()
+        let (tag, body) = (default.tag(), *default.body());
+        let over = &QueryExtEntryOverrides::default();
+        let mut _n: usize = 0;
+        let _d_header: u8 = tag.get();
+        let mut _c_header: u8 = (src.header() & !0x7F) | _d_header;
+        if let Some(_o) = over.header_z {
+            _c_header = (_c_header & !0x80) | (u8::from(_o) << 7);
+        }
+        _n += 1;
+        _n += super::query_ext_body::QueryExtBodyWire::size_of(body);
+        _n
     }
 }
 
@@ -841,6 +882,11 @@ impl<S: QueryExtEntryForm + ?Sized> ::sce_forge_runtime::codec::SourceWrite<S> f
 
     fn write<K: SceSink>(src: &S, w: &mut K) -> Result<(), K::Error> where CodecError: From<K::Error> {
         <S as QueryExtEntryForm>::write_form(src, w)
+    }
+
+    #[inline]
+    fn size(src: &S) -> Result<usize, Self::Error<::core::convert::Infallible>> {
+        Ok(Self::size_of(src))
     }
 }
 
@@ -906,6 +952,38 @@ pub trait QueryExtEntryHook<'f>: super::query_value_zbuf::QueryValueZbufHook<'f>
         }
         None
     }
+
+    /// The set of rules the `ChainHook` of the type of `entry` judges the entries
+    /// of the chain `site` by (docs/adr/0199, D1); `None` for an entry of a type no
+    /// chain the read reaches holds.
+    #[doc(hidden)]
+    fn table_admission(
+        &self,
+        entry: &'static ::sce_forge_runtime::table::TableKey,
+        site: ::sce_forge_runtime::codec::ChainSite,
+    ) -> Option<&'static ::sce_forge_runtime::codec::AdmissionSet> {
+        if let Some(set) = <Self as super::query_value_zbuf::QueryValueZbufHook<'f>>::table_admission(self, entry, site) {
+            return Some(set);
+        }
+        if let Some(set) = <Self as super::query_ext_body::QueryExtBodyHook<'f>>::table_admission(self, entry, site) {
+            return Some(set);
+        }
+        None
+    }
+
+    /// Hand `refused`, the entry of the chain `site` its admission refused, to the
+    /// `ChainHook` of the type of `entry` (docs/adr/0199, D5); false for an entry of
+    /// a type no chain the read reaches holds.
+    #[doc(hidden)]
+    fn table_refused(
+        &mut self,
+        entry: &'static ::sce_forge_runtime::table::TableKey,
+        site: ::sce_forge_runtime::codec::ChainSite,
+        refused: ::sce_forge_runtime::codec::RefusedEntry,
+    ) -> bool {
+        <Self as super::query_value_zbuf::QueryValueZbufHook<'f>>::table_refused(self, entry, site, refused)
+            || <Self as super::query_ext_body::QueryExtBodyHook<'f>>::table_refused(self, entry, site, refused)
+    }
 }
 
 impl<'f, H: ?Sized> QueryExtEntryHook<'f> for H where H: super::query_value_zbuf::QueryValueZbufHook<'f> + super::query_ext_body::QueryExtBodyHook<'f> {}
@@ -929,6 +1007,24 @@ impl<'f, H: ?Sized + QueryExtEntryHook<'f>> ::sce_forge_runtime::table::TableHoo
         entry: ::sce_forge_runtime::table::ShownEntry<'_, 'f>,
     ) -> Result<(), ::sce_forge_runtime::codec::EntryRefused> {
         <H as QueryExtEntryHook<'f>>::show_table_entry(self.0, site, bytes, entry).unwrap_or(Ok(()))
+    }
+
+    fn admission(
+        &self,
+        entry: &'static ::sce_forge_runtime::table::TableKey,
+        site: ::sce_forge_runtime::codec::ChainSite,
+    ) -> &'static ::sce_forge_runtime::codec::AdmissionSet {
+        <H as QueryExtEntryHook<'f>>::table_admission(self.0, entry, site)
+            .unwrap_or(&::sce_forge_runtime::codec::AdmissionSet::DOCUMENT)
+    }
+
+    fn refused(
+        &mut self,
+        entry: &'static ::sce_forge_runtime::table::TableKey,
+        site: ::sce_forge_runtime::codec::ChainSite,
+        refused: ::sce_forge_runtime::codec::RefusedEntry,
+    ) {
+        <H as QueryExtEntryHook<'f>>::table_refused(self.0, entry, site, refused);
     }
 }
 
@@ -1128,13 +1224,14 @@ impl<'a> QueryExtEntryView<'a> {
         QueryExtEntryWire::encode_form(self, w)
     }
 
-    /// Heap-backed convenience facade over [`Self::encode`], which refuses no
-    /// value (docs/adr/0065).
-    #[cfg(feature = "alloc")]
-    pub fn encode_to_vec(&self) -> Vec<u8> {
-        let mut _sce_v: Vec<u8> = Vec::new();
-        let Ok(()) = self.encode(&mut VecSink::new(&mut _sce_v));
-        _sce_v
+    sce_forge_runtime::with_alloc! {
+        /// Heap-backed convenience facade over [`Self::encode`], which refuses no
+        /// value (docs/adr/0065).
+        pub fn encode_to_vec(&self) -> Vec<u8> {
+            let mut _sce_v: Vec<u8> = Vec::new();
+            let Ok(()) = self.encode(&mut VecSink::new(&mut _sce_v));
+            _sce_v
+        }
     }
 
     pub fn ext_id(&self) -> u8 {

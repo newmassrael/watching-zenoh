@@ -141,11 +141,54 @@ pub(super) const SEEDS: [u64; 8] = [
     u64::MAX,
 ];
 
-/// Run `test` under each of [`SEEDS`] in order. The first seed it fails under fails the test,
-/// that seed named in the message: a run of one seed is a function of it, so the seed is all a
-/// failure needs to be had again.
+/// The variable that names seeds a run takes beside [`SEEDS`] (`docs/design/flake-zero.md`,
+/// 5.2): the nightly lane names seeds drawn from the tree, and the value a red prints replays it.
+pub(super) const SEEDS_VARIABLE: &str = "WZ_SIM_SEEDS";
+
+/// The seeds a test of the world runs under: [`SEEDS`], then each seed `named` lists (decimal,
+/// or hexadecimal after `0x`, separated by commas or white space) in its order. A list that does
+/// not read is refused, not run as [`SEEDS`] alone: a lane that named seeds would otherwise pass on
+/// the fixed ones and report seeds it never ran.
+fn seeds_of(named: Option<&str>) -> Result<Vec<u64>, String> {
+    let mut seeds = SEEDS.to_vec();
+    let words = named
+        .unwrap_or_default()
+        .split(|c: char| c == ',' || c.is_whitespace())
+        .filter(|word| !word.is_empty());
+    for word in words {
+        let read = match word.strip_prefix("0x").or_else(|| word.strip_prefix("0X")) {
+            Some(hex) => u64::from_str_radix(hex, 16),
+            None => word.parse::<u64>(),
+        };
+        seeds.push(read.map_err(|why| format!("`{word}` is not a seed ({why})"))?);
+    }
+    Ok(seeds)
+}
+
+/// The seeds of this run: [`seeds_of`] what [`SEEDS_VARIABLE`] holds, read once for the process
+/// and handed to every world as a value, so no test reads the environment. A value that does not
+/// read fails each test that asks, naming the variable.
+fn run_seeds() -> &'static [u64] {
+    static RUN: std::sync::OnceLock<Result<Vec<u64>, String>> = std::sync::OnceLock::new();
+    let read = RUN.get_or_init(|| {
+        let named = std::env::var_os(SEEDS_VARIABLE);
+        match named.as_deref().map(std::ffi::OsStr::to_str) {
+            None => seeds_of(None),
+            Some(Some(text)) => seeds_of(Some(text)),
+            Some(None) => Err("the value is not UTF-8".to_string()),
+        }
+    });
+    match read {
+        Ok(seeds) => seeds,
+        Err(why) => panic!("{SEEDS_VARIABLE}: {why}"),
+    }
+}
+
+/// Run `test` under each seed of the run ([`run_seeds`]) in order. The first seed it fails under
+/// fails the test, that seed named in the message: a run of one seed is a function of it, so the
+/// seed is all a failure needs to be had again.
 pub(super) fn each_seed(test: impl Fn(u64)) {
-    for seed in SEEDS {
+    for &seed in run_seeds() {
         if let Err(failure) = std::panic::catch_unwind(AssertUnwindSafe(|| test(seed))) {
             let said = failure
                 .downcast_ref::<String>()
@@ -298,6 +341,12 @@ struct NetState {
     withheld: BTreeSet<SocketAddr>,
     /// The peers whose withheld room takes one write more (`room_for_one_write`).
     one_write: BTreeSet<SocketAddr>,
+    /// The peers whose withheld room takes one write more once the clock reaches the time beside
+    /// each (`Sim::room_for_one_write_at`), not reached yet.
+    rooms_at: Vec<(u64, SocketAddr)>,
+    /// The most bytes a stream end holds unread before the stream to it takes no more
+    /// (`Sim::bound_streams`); `None` holds any.
+    window: Option<usize>,
     next_id: usize,
     next_port: u16,
     /// The draws of a network that disorders ([`Sim::disorder`]); `None`: every datagram arrives,
@@ -376,8 +425,21 @@ impl NetState {
     /// Whether the stream end `on` names takes more bytes: every one does but one to a peer the
     /// test withholds the room of, as a stream to a peer that reads nothing stops taking them.
     fn has_room(&self, on: WaitOn) -> bool {
-        !matches!(on, WaitOn::Socket(id)
-            if self.streams.get(&id).is_some_and(|end| self.withheld(end.peer)))
+        let WaitOn::Socket(id) = on else {
+            return true;
+        };
+        self.streams
+            .get(&id)
+            .is_none_or(|end| !self.withheld(end.peer) && self.unread_room(end.other) > 0)
+    }
+
+    /// How many bytes more the stream end `other` holds unread before its window is full
+    /// (`Sim::bound_streams`): any number where no window is set.
+    fn unread_room(&self, other: usize) -> usize {
+        match (self.window, self.streams.get(&other)) {
+            (Some(window), Some(end)) => window.saturating_sub(end.inbox.len()),
+            _ => usize::MAX,
+        }
     }
 
     /// Whether the streams to `peer` take no bytes now: its room is withheld and not given for a
@@ -519,9 +581,10 @@ impl NetState {
         Some((id, end.local, end.peer))
     }
 
-    /// Write `bytes` from the stream end `id` to the other end: how many the stream took, all of
-    /// them, or none while the room of its peer is withheld. A stream either end has ended takes
-    /// nothing more, as a connection reset fails its writes.
+    /// Write `bytes` from the stream end `id` to the other end: how many the stream took, as
+    /// many as the other end's window holds (all of them where no window is set), or none while the
+    /// room of its peer is withheld. A stream either end has ended takes nothing more, as a
+    /// connection reset fails its writes.
     fn write(&mut self, id: usize, bytes: &[u8]) -> Result<usize, StreamReset> {
         let (ended, other) = self
             .streams
@@ -537,6 +600,7 @@ impl NetState {
         if let Some(peer) = self.streams.get(&id).map(|end| end.peer) {
             self.one_write.remove(&peer);
         }
+        let bytes = &bytes[..bytes.len().min(self.unread_room(other))];
         let other = self.streams.get_mut(&other).ok_or(StreamReset)?;
         other.inbox.extend(bytes);
         #[cfg(all(
@@ -743,9 +807,49 @@ impl Net {
     }
 
     /// Spend `us` of the world's clock: what a wait for room that finds none takes, as a host's
-    /// wait on a full stream takes its whole bound.
+    /// wait on a full stream takes its whole bound. A room given on the clock
+    /// (`Sim::room_for_one_write_at`) whose time the clock reaches is given.
     fn spend_us(&self, us: u64) {
-        self.state().clock.advance_us(us);
+        uncounted(|| {
+            let mut state = self.state();
+            state.clock.advance_us(us);
+            let now = state.clock.now_us();
+            let mut given = Vec::new();
+            state.rooms_at.retain(|&(at, peer)| {
+                let due = at <= now;
+                if due {
+                    given.push(peer);
+                }
+                !due
+            });
+            state.one_write.extend(given);
+        });
+    }
+
+    /// A wait on `on` with a bound of `us` that found no room: it spends the clock to the first
+    /// room given on the clock to the peer of a stream end it waits on, where one falls within its
+    /// bound, and its whole bound where none does, as a host's wait ends on the room it waits for
+    /// or at its bound. Whether such a room ended it.
+    fn spend_waiting(&self, on: &[WaitOn], us: u64) -> bool {
+        let first = uncounted(|| {
+            let state = self.state();
+            let until = state.clock.now_us().saturating_add(us);
+            let peers: Vec<SocketAddr> = on
+                .iter()
+                .filter_map(|on| match on {
+                    WaitOn::Socket(id) => state.streams.get(id).map(|end| end.peer),
+                    _ => None,
+                })
+                .collect();
+            state
+                .rooms_at
+                .iter()
+                .filter(|(at, peer)| *at <= until && peers.contains(peer))
+                .map(|&(at, _)| at.saturating_sub(state.clock.now_us()))
+                .min()
+        });
+        self.spend_us(first.unwrap_or(us));
+        first.is_some()
     }
 
     /// The datagrams sent to `at` since the network was made, whether or not an end was bound there
@@ -1030,6 +1134,21 @@ pub(super) fn beside_the_next_withheld_room(beside: impl FnOnce() + 'static) {
     WORLD.with(|world| *world.beside.borrow_mut() = Some(Box::new(beside)));
 }
 
+/// Run what the test set beside the world's stream writes (`Sim::beside_stream_writes`), on the
+/// writer's thread, with nothing of the world borrowed while it runs.
+fn run_beside_stream_write() {
+    let Some(mut beside) = WORLD.with(|world| world.beside_writes.borrow_mut().take()) else {
+        return;
+    };
+    beside();
+    WORLD.with(|world| {
+        let mut slot = world.beside_writes.borrow_mut();
+        if slot.is_none() {
+            *slot = Some(beside);
+        }
+    });
+}
+
 /// Run what was set beside a wait for room withheld (`Sim::beside_withheld_room`), once.
 fn run_beside_withheld_room() {
     let beside = WORLD.with(|world| world.beside.borrow_mut().take());
@@ -1063,7 +1182,7 @@ impl LinkWaits for SimWaits {
             if timeout_us > 0 {
                 run_beside_withheld_room();
             }
-            self.net.spend_us(timeout_us);
+            return self.net.spend_waiting(&[on], timeout_us);
         }
         room
     }
@@ -1126,7 +1245,13 @@ impl SimWaits {
                 ready = self.found_ready(on);
             }
             if ready == 0 && timeout_ms != u32::MAX {
-                self.net.spend_us(u64::from(timeout_ms) * 1000);
+                let waited: Vec<WaitOn> = uncounted(|| on.iter().map(|wait| wait.on).collect());
+                if self
+                    .net
+                    .spend_waiting(&waited, u64::from(timeout_ms) * 1000)
+                {
+                    ready = self.found_ready(on);
+                }
                 spent = true;
             }
         } else if rested && ready == 0 && world_rests() {
@@ -1258,6 +1383,8 @@ pub(super) struct DialLinks {
 /// A dial of [`DialLinks`]: one the plain network made as it began, one answered at the first ask
 /// once the session's clock reaches a reading, or one that answers nothing (never answered, or
 /// answered already).
+// A later dial holds its locator in place, as the engine's own steps do (MAX_LOCATOR_LEN).
+#[allow(clippy::large_enum_variant)]
 pub(super) enum PlannedDial {
     /// Made as it began.
     Now(Dialled<SimPump, crate::LinkCount>),
@@ -1580,7 +1707,11 @@ impl StreamSocket for SimStream {
     }
 
     fn write(&self, bytes: &[u8]) -> Result<usize, StreamReset> {
-        uncounted(|| self.net.state().write(self.id, bytes))
+        let taken = uncounted(|| self.net.state().write(self.id, bytes))?;
+        if taken > 0 {
+            uncounted(run_beside_stream_write);
+        }
+        Ok(taken)
     }
 
     // A wait of the world is its owner's, which turns the world; the stream's own takes no time.
@@ -1651,6 +1782,9 @@ struct World {
     turn_in: Cell<u64>,
     /// What the test runs inside the next wait a stream's sender makes for room withheld.
     beside: RefCell<Option<Box<dyn FnOnce()>>>,
+    /// What the test runs after each write a stream of the world takes bytes of
+    /// (`Sim::beside_stream_writes`).
+    beside_writes: RefCell<Option<Box<dyn FnMut()>>>,
     /// The engines handed to the world (`Sim::beside`).
     engines: RefCell<Vec<Handed>>,
     /// The host each engine the simulation opened is on, by where the engine lies
@@ -2279,14 +2413,26 @@ impl Sim {
     /// engine's own over the world's sockets, lending its session [`ROUTER_TX_SLOTS`] slots of its
     /// batch as the host's stand-in's links do (`router_links`).
     pub(super) fn tcp_stand_in(&self, at: SocketAddr, zid: u8, catch_all: CatchAll) -> StandIn {
-        let batch = usize::from(super::params(WhatAmI::Router, zid).batch_size);
+        self.tcp_stand_in_announcing(at, zid, WhatAmI::Router, catch_all)
+    }
+
+    /// [`Self::tcp_stand_in`], announcing itself as `whatami`: a peer listening where the session
+    /// dials it, as a router does not.
+    pub(super) fn tcp_stand_in_announcing(
+        &self,
+        at: SocketAddr,
+        zid: u8,
+        whatami: WhatAmI,
+        catch_all: CatchAll,
+    ) -> StandIn {
+        let batch = usize::from(super::params(whatami, zid).batch_size);
         let listener = IpLinks::<SimUdpSocket, SimTcpDial>::new(at.ip(), SimTcpDial::on(at.ip()))
             .with_tx_buffers(ROUTER_TX_SLOTS, batch)
             .open_listener(Locator::tcp(at))
             .expect("the stand-in's port is free");
         let listening = StandInListening {
             listener,
-            node: stand_in_node(zid, WhatAmI::Router, catch_all),
+            node: stand_in_node(zid, whatami, catch_all),
             entropy: SeededEntropy(self.seed ^ STAND_IN_STREAM),
             clock: self.clock(),
         };
@@ -2484,6 +2630,31 @@ impl Sim {
         self.net.state().tapped.clone().unwrap_or_default()
     }
 
+    /// From now on a stream end holds at most `bytes` its reader has not read: the stream to it
+    /// takes no more past them and more again as its reader reads, as a host's socket buffers do.
+    /// Two sessions that each stop reading the other fill each other's window and are left with no
+    /// room either way.
+    #[cfg(all(feature = "queryable", feature = "listen", feature = "query"))]
+    pub(super) fn bound_streams(&self, bytes: usize) {
+        self.net.state().window = Some(bytes);
+    }
+
+    /// Give the streams to `peer`, whose room is withheld, room for one write once the world's
+    /// clock reaches `at_us`, as [`room_for_one_write`] gives it, as a peer that reads one
+    /// message then: a wait for room on a stream to it ends there, as a host's wait ends on the room
+    /// it waits for, and a wait on anything else spends past it with the room given.
+    #[cfg(feature = "listen")]
+    pub(super) fn room_for_one_write_at(&self, peer: SocketAddr, at_us: u64) {
+        self.net.state().rooms_at.push((at_us, peer));
+    }
+
+    /// How many rooms given on the clock ([`Self::room_for_one_write_at`]) the clock has not
+    /// reached yet.
+    #[cfg(feature = "listen")]
+    pub(super) fn rooms_on_the_clock(&self) -> usize {
+        self.net.state().rooms_at.len()
+    }
+
     /// Give back the room [`Self::withhold_room`] withheld from the streams to `peer`.
     pub(super) fn give_room(&self, peer: SocketAddr) {
         self.net.state().withheld.remove(&peer);
@@ -2506,6 +2677,28 @@ impl Sim {
     /// An ask with no bound runs nothing: it waits for nothing.
     pub(super) fn beside_withheld_room(&self, beside: impl FnOnce() + 'static) {
         beside_the_next_withheld_room(beside);
+    }
+
+    /// Run `beside` on this thread after each write a stream of the world takes bytes of, until
+    /// [`Self::stop_beside_stream_writes`]: what a test reads at the moment a frame is on its way
+    /// to the peer, before the call that sent it returns.
+    #[cfg(all(
+        feature = "transport-shm",
+        feature = "listen",
+        feature = "connectivity"
+    ))]
+    pub(super) fn beside_stream_writes(&self, beside: impl FnMut() + 'static) {
+        WORLD.with(|world| *world.beside_writes.borrow_mut() = Some(Box::new(beside)));
+    }
+
+    /// Run nothing more beside the world's stream writes ([`Self::beside_stream_writes`]).
+    #[cfg(all(
+        feature = "transport-shm",
+        feature = "listen",
+        feature = "connectivity"
+    ))]
+    pub(super) fn stop_beside_stream_writes(&self) {
+        WORLD.with(|world| world.beside_writes.borrow_mut().take());
     }
 
     /// From now on a wait at rest, one that found none of its inputs ready on a turn made while
@@ -3472,8 +3665,8 @@ fn a_socket_of_the_world_binds_sends_and_is_found_ready_by_its_wait() {
     assert_eq!(waits.wait_ready(&mut asked, 0), 1, "a datagram waits there");
     assert_eq!(
         socket.try_recv(&mut buf),
-        Ok(Some(Received::whole(4, dialling.local()))),
-        "cut to the buffer, with who sent it"
+        Ok(Some(Received::cut_to(4, dialling.local()))),
+        "cut to the buffer and told so, with who sent it"
     );
     assert_eq!(&buf, b"a da");
     assert_eq!(
@@ -4357,9 +4550,47 @@ fn schedule_of(seed: u64) -> (Vec<bool>, Vec<u8>) {
     (turns, arrived)
 }
 
+/// A run takes [`SEEDS`] and then the seeds its variable names, in their order, decimal or
+/// hexadecimal, between commas or white space; a value with no seed adds none. Turned red by a
+/// list that drops a named seed, reads one in another base or reorders them.
+#[test]
+fn a_run_takes_the_fixed_seeds_and_then_the_ones_it_names() {
+    assert_eq!(seeds_of(None), Ok(SEEDS.to_vec()), "CONTROL: none named");
+    assert_eq!(
+        seeds_of(Some("")),
+        Ok(SEEDS.to_vec()),
+        "CONTROL: an empty value"
+    );
+    let mut named = SEEDS.to_vec();
+    named.extend([0x10, 7, 0xff, u64::MAX]);
+    assert_eq!(
+        seeds_of(Some("0x10, 7\n0XfF 18446744073709551615")),
+        Ok(named)
+    );
+}
+
+/// A named seed that does not read refuses the whole list, naming the word: a lane that asked for
+/// seeds is not run on the fixed ones alone. Turned red by a word skipped, or a seed past 64 bits
+/// cut to fit.
+#[test]
+fn a_named_seed_that_does_not_read_refuses_the_list() {
+    for (value, word) in [
+        ("0x10,seven", "seven"),
+        ("18446744073709551616", "18446744073709551616"),
+        ("0x", "0x"),
+        ("-1", "-1"),
+    ] {
+        let refused = seeds_of(Some(value)).expect_err(value);
+        assert!(
+            refused.contains(&format!("`{word}`")),
+            "{value}: the refusal names the word: {refused}"
+        );
+    }
+}
+
 /// The seed decides the schedule, and the same seed the same schedule: which waits turn the world,
 /// and on a network that disorders the order of the datagrams queued at one end and the ones lost.
-/// Over the fixed seeds the schedule is no constant: some wait passes without a turn, some datagram
+/// Over the seeds of the run (the fixed ones, and those it names) the schedule is no constant: some wait passes without a turn, some datagram
 /// overtakes one sent before it, and some is lost, while no wait in more than
 /// [`MOST_DEFERRED_WAITS`] + 1 passes without one. Turned red by a schedule drawn from anything but
 /// the seed, and by a network that disorders nothing.
@@ -4368,7 +4599,7 @@ fn the_seed_decides_the_schedule_and_the_same_seed_the_same_one() {
     let mut deferred = false;
     let mut overtaken = false;
     let mut lost = false;
-    for seed in SEEDS {
+    for &seed in run_seeds() {
         let (turns, arrived) = schedule_of(seed);
         assert_eq!(
             (turns.clone(), arrived.clone()),

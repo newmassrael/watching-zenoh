@@ -16,6 +16,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use wz_capi_port::{EngineCallbacks, ScoutAsk, SessionDrive};
+use wz_host_sync::std_thread::{self, StdThread};
 use wz_platform::caller_span::CallerSpan;
 use wz_runtime_coop::faces::NodeZid;
 use wz_runtime_coop::ClockSource;
@@ -49,7 +50,7 @@ pub struct Connecting {
     stop: Arc<AtomicBool>,
     /// Set once the first node found is reached: what a peer's open waits for in its start window.
     reached: Arc<AtomicBool>,
-    thread: Option<std::thread::JoinHandle<()>>,
+    thread: Option<StdThread>,
 }
 
 impl Connecting {
@@ -86,36 +87,34 @@ impl Connecting {
         // In the span current where the scouting is started, as upstream's orchestrator scouts
         // in a task spawned from the open's span.
         let caller = CallerSpan::current();
-        let thread = std::thread::Builder::new()
-            .name(String::from("wz-scout-autoconnect"))
-            .spawn(move || {
-                caller.in_scope(|| {
-                    let mut buffer = vec![0u8; DATAGRAM_BYTES];
-                    let stop_now =
-                        || stopped.load(Ordering::Acquire) || SessionDrive::is_closed(&*engine);
-                    survey_until::<S, K>(
-                        &clock,
-                        ask,
-                        AskSockets {
-                            interface: sockets.interface.as_deref(),
-                            ttl: sockets.ttl,
-                            loopback: sockets.loopback,
-                        },
-                        &mut buffer,
-                        |hello| {
-                            let dials = EngineDials {
-                                engine: &engine,
-                                clock: &clock,
-                            };
-                            if admit(hello) && connect(&dials, hello, open_wait, &stop_now) {
-                                reaching.store(true, Ordering::Release);
-                            }
-                            true
-                        },
-                        &stop_now,
-                    );
-                })
-            })?;
+        let thread = std_thread::spawn(String::from("wz-scout-autoconnect"), move || {
+            caller.in_scope(|| {
+                let mut buffer = vec![0u8; DATAGRAM_BYTES];
+                let stop_now =
+                    || stopped.load(Ordering::Acquire) || SessionDrive::is_closed(&*engine);
+                survey_until::<S, K>(
+                    &clock,
+                    ask,
+                    AskSockets {
+                        interface: sockets.interface.as_deref(),
+                        ttl: sockets.ttl,
+                        loopback: sockets.loopback,
+                    },
+                    &mut buffer,
+                    |hello| {
+                        let dials = EngineDials {
+                            engine: &engine,
+                            clock: &clock,
+                        };
+                        if admit(hello) && connect(&dials, hello, open_wait, &stop_now) {
+                            reaching.store(true, Ordering::Release);
+                        }
+                        true
+                    },
+                    &stop_now,
+                );
+            })
+        })?;
         Ok(Self {
             stop,
             reached,
@@ -202,7 +201,7 @@ where
     }
 
     fn rest(&self, ms: u32) {
-        std::thread::sleep(Duration::from_millis(u64::from(ms)));
+        wz_host_sync::sleep_ms(u64::from(ms));
     }
 }
 

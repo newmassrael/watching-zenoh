@@ -232,7 +232,7 @@ def check(files: dict[str, str], published: str) -> tuple[bool, list[str]]:
 # first one already is (the whole of item 617), and a consumer pointed at a
 # prefix nothing provisions (which is how an arm becomes a guess).
 
-_INSTALLER_ARCHIVE = 'PREFIX="${WZ_ZENOH_C_PREFIX:-$HOME/.local}"\n'
+_INSTALLER_ARCHIVE = 'PREFIX="${WZ_ZENOH_C_PREFIX:-$WZ_ARTIFACTS/target/zenoh-c}"\n'
 _INSTALLER_SHM = (
     'PREFIX="${WZ_ZENOH_C_SHM_PREFIX:-$ROOT/target/zenoh-c-shm}"\n'
     'exec bash "$ROOT/scripts/install-zenoh-c-arm.sh" unstable-shm "$PREFIX"\n')
@@ -244,23 +244,23 @@ _CASES = [
     ("two prefixes, the SAME arm", False, {
         "scripts/install-zenoh-c.sh": _INSTALLER_ARCHIVE,
         "scripts/install-zenoh-c-shm.sh": _INSTALLER_SHM,
-        "scripts/run-ci.sh": 'a="${WZ_ZENOH_C_PREFIX:-$HOME/.local}"\n'
+        "scripts/run-ci.sh": 'a="${WZ_ZENOH_C_PREFIX:-$WZ_ARTIFACTS/target/zenoh-c}"\n'
                              'b="${WZ_ZENOH_C_SHM_PREFIX:-$repo_root/target/zenoh-c-shm}"\n',
     }),
     ("two prefixes, DIFFERENT arms", True, {
         "scripts/install-zenoh-c.sh": _INSTALLER_ARCHIVE,
         "scripts/install-zenoh-c-unstable.sh": _INSTALLER_UNSTABLE,
-        "scripts/run-ci.sh": 'a="${WZ_ZENOH_C_PREFIX:-$HOME/.local}"\n'
+        "scripts/run-ci.sh": 'a="${WZ_ZENOH_C_PREFIX:-$WZ_ARTIFACTS/target/zenoh-c}"\n'
                              'b="${WZ_ZENOH_C_UNSTABLE_PREFIX:-$repo_root/target/zenoh-c-unstable}"\n',
     }),
     ("a consumer prefix nothing provisions", False, {
         "scripts/install-zenoh-c.sh": _INSTALLER_ARCHIVE,
-        "scripts/run-ci.sh": 'a="${WZ_ZENOH_C_PREFIX:-$HOME/.local}"\n'
+        "scripts/run-ci.sh": 'a="${WZ_ZENOH_C_PREFIX:-$WZ_ARTIFACTS/target/zenoh-c}"\n'
                              'b="${WZ_ZENOH_C_ODD_PREFIX:-$repo_root/target/zenoh-c-mystery}"\n',
     }),
     ("the parametric rule provisions it", True, {
         "scripts/install-zenoh-c.sh": _INSTALLER_ARCHIVE,
-        "scripts/run-ci.sh": 'a="${WZ_ZENOH_C_PREFIX:-$HOME/.local}"\n'
+        "scripts/run-ci.sh": 'a="${WZ_ZENOH_C_PREFIX:-$WZ_ARTIFACTS/target/zenoh-c}"\n'
                              'b="${WZ_ZENOH_C_NS_PREFIX:-$repo_root/target/zenoh-c-nounstable}"\n',
     }),
     ("no consumer at all", False, {
@@ -270,7 +270,7 @@ _CASES = [
     ("an installer nothing reads", False, {
         "scripts/install-zenoh-c.sh": _INSTALLER_ARCHIVE,
         "scripts/install-zenoh-c-shm.sh": _INSTALLER_SHM,
-        "scripts/run-ci.sh": 'a="${WZ_ZENOH_C_PREFIX:-$HOME/.local}"\n',
+        "scripts/run-ci.sh": 'a="${WZ_ZENOH_C_PREFIX:-$WZ_ARTIFACTS/target/zenoh-c}"\n',
     }),
 ]
 
@@ -309,4 +309,7 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    import tool_memory
+
+    tool_memory.hold(__file__)
     sys.exit(main())

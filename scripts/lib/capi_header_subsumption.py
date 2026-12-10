@@ -11,7 +11,8 @@ does for item 521.
 
 ## The gap
 
-R311y932 gave `wz_dissect_readable_surfaces` a `doors` axis, so a consumer can
+R311y932 gave `wz_dissect_readable_surfaces` a list of its functions (`functions`
+since that document's revision 6), so a consumer can
 ASK which door is the current shape for each job. A consumer reading
 `wz_dissect.h` still saw nine entry points in a row with nothing to separate a
 current one from an older one it should not reach for. Measured before writing
@@ -109,7 +110,7 @@ def doors() -> list[dict]:
         document = json.loads(out.value.decode())
     finally:
         lib.wz_dissect_string_free(out)
-    return document.get("doors", [])
+    return document.get("functions", [])
 
 
 def spans(text: str) -> list[tuple[str, int, int]]:
@@ -237,4 +238,7 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    import tool_memory
+
+    tool_memory.hold(__file__)
     sys.exit(main())

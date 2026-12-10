@@ -70,7 +70,7 @@ use wz_session_core::qos::Priority;
 use wz_session_core::reliability::Reliability;
 
 use crate::atomic::{AtomicU8, Ordering};
-use crate::erased_socket::{ErasedSocket, HoldsSocket, SocketFault};
+use crate::erased_socket::{ErasedSocket, HoldsSocket, PlacedSockets, SocketFault, StreamSide};
 use crate::link_storage::{RxRegion, TxRegion};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::session_drive::WaitOn;
@@ -78,6 +78,7 @@ use crate::session_drive::{CloseTurn, LinkProto, PostedRead};
 use crate::udp_link::{ends_fit, SERVICE_WAIT_MS};
 use wz_session_core::handshake_sieve::HandshakeSieve;
 use wz_session_core::transport_refusal::LinkOpenError;
+use wz_session_core::tx_ring::Clear;
 // The traits the docs name: a flow answers them through the link body it is a variant of.
 #[cfg(doc)]
 use crate::session_drive::SessionDatagramLink;
@@ -178,6 +179,12 @@ pub trait StreamSocket: Sized {
     /// makes the next frame ask ([`Self::wait_writable`]). A stream whose write waits is asked
     /// before every frame, its write saying nothing of the room left.
     const WRITES_NOW: bool = false;
+
+    /// Whether a stream of this type can be made at all: `false` for [`NoStream`], the stream of a
+    /// dial a stack does not carry. A stack that names no stream it can make holds links with none
+    /// of the stream flow's code (`crate::ip_stack::SlotFlows`). The datagram twin is
+    /// `DatagramSocket::CARRIED`.
+    const CARRIED: bool = true;
 
     /// Write `bytes`, in order, as far as the stream takes them: how many it took. A stream that
     /// writes without waiting ([`Self::WRITES_NOW`]) takes what it has room for, `0` when
@@ -285,7 +292,7 @@ pub trait StreamSocket: Sized {
 
     /// Whether a read of this stream by its link is posted into the buffer it is given and
     /// completes there after the call returns, as a socket on a completion port does
-    /// (docs/win-budget/win-io-structure.md section 4.1), in place of a read of what is queued:
+    /// (docs/size/win-budget/win-io-structure.md section 4.1), in place of a read of what is queued:
     /// the link then reads through [`Self::read_posted`], keeps its buffer where it is while a read
     /// is posted ([`Self::posted_read`]), and takes a completed read as input it holds. The
     /// provided answer is no; a build whose streams all answer so leaves out the `posted-reads`
@@ -527,7 +534,7 @@ pub trait StreamDial {
     /// stack calls for every stream it dials. A stream that names no peer of its own (a plain
     /// connection) is the dial of the address; a secure channel checks the server by the host
     /// `peer` names, and takes the material of that endpoint. A dial that sizes no socket refuses
-    /// an endpoint that states a buffer (`stream-socket-buffers`, [`refuse_stated_buffers`]).
+    /// an endpoint that states a buffer (`stream-socket-buffers`, `refuse_stated_buffers`).
     fn dial_for(&self, to: SocketAddr, peer: DialPeer<'_>) -> Result<Self::Stream, LinkOpenError> {
         #[cfg(feature = "stream-socket-buffers")]
         refuse_stated_buffers(peer.endpoint())?;
@@ -620,7 +627,7 @@ pub trait StreamListen {
         None
     }
 
-    /// Whether a connection lies on the listener only while its wait ([`Self::input_wait`])
+    /// Whether a connection lies on the listener only while its wait (`Self::input_wait`)
     /// finds it ready, as a port's is asked for (`LinkListener::asked_when_ready`): `true`, the
     /// provided form, for a listener whose accept takes what a queue holds. One whose accept has
     /// work of its own under way at times (a secure channel's handshake, a QUIC endpoint's)
@@ -638,7 +645,7 @@ pub trait StreamListen {
         let _ = waker;
     }
 
-    /// Whether the listener's wait ([`Self::input_wait`]) ends for room as well as for input
+    /// Whether the listener's wait (`Self::input_wait`) ends for room as well as for input
     /// (`LinkListener::waits_for_room`): a handshake under way whose flight the stream below had
     /// no room for. The provided form waits for input alone.
     #[cfg(feature = "secure-stream")]
@@ -994,6 +1001,7 @@ impl<'a> StreamEnds<'a> {
 pub fn link_over<S, P, C>(socket: S, rx: RxRegion<C>, tx: TxRegion<C>) -> StreamFlow<P, C>
 where
     S: StreamSocket + 'static,
+    P: PlacedSockets,
     C: CellFlag + HoldsSocket<S>,
 {
     StreamFlow::framed(socket, rx, 0, tx, StreamFraming::LengthPrefix)
@@ -1009,6 +1017,7 @@ pub fn link_over_in<S, P, C>(
 ) -> &mut StreamFlow<P, C>
 where
     S: StreamSocket + 'static,
+    P: PlacedSockets,
     C: CellFlag + HoldsSocket<S>,
 {
     StreamFlow::framed_in(place, socket, rx, 0, tx, StreamFraming::LengthPrefix)
@@ -1025,6 +1034,8 @@ pub enum NoStream {}
 
 impl StreamSocket for NoStream {
     type Error = core::convert::Infallible;
+
+    const CARRIED: bool = false;
 
     fn ends(&self) -> StreamEnds<'_> {
         match *self {}
@@ -1047,7 +1058,7 @@ impl StreamSocket for NoStream {
     }
 }
 
-/// The listener of a dial that never listens ([`StreamDial::Listener`]): no value of it exists,
+/// The listener of a dial that never listens (`StreamDial::Listener`): no value of it exists,
 /// so a port over it is never made and its calls are never reached.
 pub struct NoListen<S>(
     core::convert::Infallible,
@@ -1551,7 +1562,7 @@ fn front(held: &[u8], capacity: usize) -> Front {
 pub struct StreamFlow<P, C: CellFlag = Cell<bool>> {
     /// Dropped before the receive buffer (`rx`): a read the stream posted into the buffer
     /// ([`StreamSocket::read_posted`]) ends in the stream's drop, before its bytes go.
-    socket: ErasedSocket<P, C>,
+    socket: ErasedSocket<P, C, StreamSide>,
     /// How batches lie on the stream.
     framing: StreamFraming,
     /// What the link's receive keeps ([`RxHalf`]).
@@ -1742,6 +1753,11 @@ mod tx_half {
                 if let Some(held) = self.try_hold() {
                     return held;
                 }
+                // The host's seam where there is a host, so a model checker's run gives way to
+                // the holder.
+                #[cfg(any(unix, windows))]
+                wz_host_sync::spin_loop();
+                #[cfg(not(any(unix, windows)))]
                 core::hint::spin_loop();
             }
         }
@@ -1891,7 +1907,7 @@ impl<E: Copy> FirstError<E> {
 }
 
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-impl<P> StreamFlow<P> {
+impl<P: PlacedSockets> StreamFlow<P> {
     /// The link over `socket`, receiving a batch of up to `rx_capacity` bytes with its length (the
     /// largest zenoh negotiates is [`STREAM_RX_CAPACITY`]) and encoding into the slots of `tx`.
     pub fn with_buffers<S: StreamSocket + 'static>(
@@ -1903,7 +1919,7 @@ impl<P> StreamFlow<P> {
     }
 }
 
-impl<P, C: CellFlag> StreamFlow<P, C> {
+impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// The link over the connected `socket`, receiving into `rx_buf` and building its frames in
     /// `tx`.
     pub fn over<S: StreamSocket + 'static>(socket: S, rx_buf: RxRegion<C>, tx: TxRegion<C>) -> Self
@@ -1974,7 +1990,7 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
     /// type of the stream's, so a stack's open over several stream types is one body.
     pub(crate) fn erased_in(
         place: &mut MaybeUninit<Self>,
-        socket: ErasedSocket<P, C>,
+        socket: ErasedSocket<P, C, StreamSide>,
         mut rx_buf: RxRegion<C>,
         held: usize,
         tx: TxRegion<C>,
@@ -2013,8 +2029,11 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
             not(feature = "session-slot")
         ))]
         let subject = subject.map(|mut subject| {
+            // The stream refused a certificate whose name is past the bound where it opened, so
+            // the name it reads is held whole.
             socket.peer_common_name(&mut |name| {
-                subject.cert_common_name = Some(alloc::string::String::from(name));
+                subject.cert_common_name =
+                    wz_session_core::credential_identity::held_common_name(name).ok();
             });
             subject
         });
@@ -2682,6 +2701,20 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
     fn room_for(&self, lend: bool) -> (RoomAnswer, Option<TxLent>) {
         let free = RoomAnswer::at_once(LinkRoom::Free);
         let tx = self.tx.hold();
+        // One take of the ring answers whether it owes the stream and lends, where the framing owes
+        // nothing of its own: the walk of what is owed has nothing to write then.
+        if lend
+            && !self.framing.owes_control()
+            && !self.framing.control_begun()
+            && !self.unwritable()
+        {
+            match tx.region().lend_clear(usize::MAX, self.headroom()) {
+                Clear::Granted(lent) => return (free, Some(lent)),
+                // Held by the frames the session holds lent, as below.
+                Clear::Full => return (free, None),
+                Clear::Owed => {}
+            }
+        }
         self.write_owed(&tx);
         if self.unwritable() {
             return (free, None);
@@ -2703,7 +2736,7 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
 // The entries of the link this flow is a variant of (`crate::link_body::LinkBody`), which answers
 // each call through them and is the one link type: each entry with more than a field to read is out
 // of line on the heap profile, so the body's tag test calls it and copies none of it in.
-impl<P, C: CellFlag> StreamFlow<P, C> {
+impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // The bytes are copied into a slot the link lends and sent as one, so a frame handed over as
     // bytes takes the steps of a lent one, and the stream's answer to it is a lent frame's. The
     // heap profile's link sends through its own type's slot entries instead
@@ -2873,14 +2906,50 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
             ring.abort(slot);
             return LinkSendOutcome::Sent;
         }
-        let sealed = ring.publish(slot, start, len, lane_mark(priority), |bytes, at, end| {
-            self.seal(bytes, at, end)
-        });
-        // A reservation refused here is let go, and may have led the ring: what was published
-        // behind it leads now, and is written with the rest.
-        self.write_owed(&tx);
-        if sealed.is_none() {
+        // A frame that leads is written from where it was sealed, the walk of what is owed
+        // (`Self::write_owed`) left for what it does not settle: a unit of the framing's own the
+        // stream took part of, which goes first, or what is still owed once the frame is written.
+        let mut failed = None;
+        let mut begun = false;
+        let through = ring.publish(
+            slot,
+            start,
+            len,
+            lane_mark(priority),
+            |bytes, at, end| self.seal(bytes, at, end),
+            |rest| {
+                if self.framing.control_begun() {
+                    begun = true;
+                    return 0;
+                }
+                if !self.may_write() {
+                    return 0;
+                }
+                #[cfg(feature = "quic")]
+                let written = self.socket.write_lane(rest, priority);
+                #[cfg(not(feature = "quic"))]
+                let written = self.socket.write(rest);
+                written.unwrap_or_else(|e| {
+                    failed = Some(e);
+                    0
+                })
+            },
+        );
+        if let Some(e) = failed {
+            self.fail(&tx, e);
+            return LinkSendOutcome::Dropped(LinkDropCause::WriterGone);
+        }
+        let Some(through) = through else {
+            // A reservation refused here is let go, and may have led the ring: what was published
+            // behind it leads now, and is written with the rest.
+            self.write_owed(&tx);
             return LinkSendOutcome::Dropped(LinkDropCause::Oversize);
+        };
+        // A stream that took part of the frame, or none, has no room now: the rest is written by
+        // the next step that finds it room, as the walk leaves it.
+        let short = through.taken.is_some_and(|taken| taken < through.published);
+        if begun || (!short && (through.owes || self.framing.owes_control())) {
+            self.write_owed(&tx);
         }
         if self.unwritable() {
             LinkSendOutcome::Dropped(LinkDropCause::WriterGone)
@@ -3040,7 +3109,7 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
 // (`io/zenoh-links/zenoh-link-quic/src/unicast.rs` @ `Ok(LinkUnicast(NewLink::MixedReliability {`).
 // Each leaves whole, at once and with no length before it, ahead of whatever the streams owe.
 #[cfg(feature = "quic")]
-impl<P, C: CellFlag> StreamFlow<P, C> {
+impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// The longest frame of `class` the connection carries apart, `None` for a class its
     /// streams carry: the reliable class too on a connection with no stream
     /// (`StreamSocket::apart_only`).
@@ -3127,7 +3196,7 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
 
 // The slot entries the copying send writes a frame through (`crate::link_storage::send_copied`),
 // answered as the flow answers them for its link.
-impl<P, C: CellFlag> crate::link_storage::SlotLink for StreamFlow<P, C> {
+impl<P: PlacedSockets, C: CellFlag> crate::link_storage::SlotLink for StreamFlow<P, C> {
     fn tx_lend(&self, want: usize, priority: Priority) -> Option<TxLent> {
         self.tx_lend(want, priority)
     }
@@ -3148,7 +3217,7 @@ impl<P, C: CellFlag> crate::link_storage::SlotLink for StreamFlow<P, C> {
     }
 }
 
-impl<P, C: CellFlag> StreamFlow<P, C> {
+impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     pub(crate) fn service(&self) {
         // What the link owes the stream is written as far as the stream takes it, every step, unless
         // a send holds the send half now: that send writes it, and the read does not wait for it.
@@ -3344,15 +3413,18 @@ mod tests {
     /// The place of the tests' links: each stream they hold one in, as a composer states it.
     #[cfg(feature = "posted-reads")]
     type Tested = crate::erased_socket::OneOf<Pipe, Posting>;
-    /// See the form with posted reads, which has a posting stream beside the pipe.
+    /// See the form with posted reads, which has a posting stream beside the pipe: here the pipes
+    /// that wait for room and that try their writes, two types, read through their tables.
     #[cfg(not(feature = "posted-reads"))]
-    type Tested = Pipe;
+    type Tested = crate::erased_socket::OneOf<Pipe, Pipe<true>>;
 
     /// The link the tests make, over the streams of [`Tested`].
     type StreamFlow = super::StreamFlow<Tested>;
 
     /// The locator pair a reader of the link writes its ends as, `None` while it names none.
-    fn endpoints<P, C: CellFlag>(link: &super::StreamFlow<P, C>) -> Option<LinkEndpoints> {
+    fn endpoints<P: PlacedSockets, C: CellFlag>(
+        link: &super::StreamFlow<P, C>,
+    ) -> Option<LinkEndpoints> {
         link.link_ends()?.endpoints().ok()
     }
 
@@ -4188,7 +4260,7 @@ mod tests {
         slotted(2, 32)
     }
 
-    impl<P> super::StreamFlow<P> {
+    impl<P: crate::erased_socket::PlacedSockets> super::StreamFlow<P> {
         /// The test's socket the link holds, read as the type it was placed as.
         fn held<S: 'static>(&self) -> &S {
             self.socket.peek::<S>()
@@ -4943,7 +5015,7 @@ mod tests {
         use crate::session_drive::{SerialLine, SerialLocator, SerialPath};
         use wz_session_core::locator_grammar::SerialOptions;
         StreamFraming::Serial(crate::serial_link::SerialFraming::new(SerialLocator {
-            line: SerialLine::Device(SerialPath::new("/dev/ttyTEST0").expect("a path a row holds")),
+            line: SerialLine::device(SerialPath::new("/dev/ttyTEST0").expect("a path a row holds")),
             baudrate: 115_200,
             options: SerialOptions {
                 exclusive: true,
@@ -6979,7 +7051,9 @@ mod tests {
             }
         }
 
-        type Heap = LinkBody<Pipe>;
+        // The tests put a pipe of either kind in one place, so the place composes both and its
+        // links read their stream through the table each was held with.
+        type Heap = LinkBody<crate::erased_socket::OneOf<Pipe<false>, Pipe<true>>>;
 
         /// What the test's pipe under `link`, made as a stream, recorded.
         fn pipe(link: &Heap) -> &super::PipeState {
@@ -7383,7 +7457,12 @@ mod tests {
         #[cfg(feature = "transport-keepalive")]
         #[test]
         fn a_keep_alive_sent_while_a_frame_stands_in_part_is_answered_by_it() {
-            wait_behind_a_frame_taken_in_part(|actions| actions.send_keep_alive(), &[]);
+            wait_behind_a_frame_taken_in_part(
+                |actions| {
+                    let _ = actions.send_keep_alive();
+                },
+                &[],
+            );
         }
 
         /// A Close the session sends while its link has written only part of a data frame is
@@ -7410,7 +7489,7 @@ mod tests {
         fn a_close_sent_behind_an_answered_keep_alive_leaves_behind_the_frame() {
             wait_behind_a_frame_taken_in_part(
                 |actions| {
-                    actions.send_keep_alive();
+                    let _ = actions.send_keep_alive();
                     actions
                         .send_close_with_reason(wz_session_core::close_reason::CloseReason::Generic)
                 },
@@ -7474,7 +7553,7 @@ mod tests {
         fn a_close_at_once_behind_an_answered_keep_alive_is_the_links_last_write() {
             wait_behind_a_frame_taken_in_part(
                 |actions| {
-                    actions.send_keep_alive();
+                    let _ = actions.send_keep_alive();
                     actions.close_for_capacity();
                 },
                 &[wz_session_core::wire_const::T_MID_CLOSE],
@@ -7793,7 +7872,7 @@ mod tests {
             actions
                 .send_push_literal_qos("home/first", b"F", true, Priority::Data)
                 .expect("begun: the stream takes a part");
-            actions.send_keep_alive();
+            let _ = actions.send_keep_alive();
             let mut push = wz_session_core::push_build::build_push_literal("home/second", b"S")
                 .expect("a literal Put encodes");
             wz_session_core::declare_ext_qos::set_push_qos(
@@ -8096,7 +8175,7 @@ mod tests {
             }
         }
 
-        type Heap = LinkBody<Pipe>;
+        type Heap = LinkBody<crate::erased_socket::OneStream<Pipe>>;
 
         /// What the test's pipe under `link`, made as a stream, recorded.
         fn pipe(link: &Heap) -> &super::PipeState {

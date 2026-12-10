@@ -288,7 +288,7 @@ mod tests {
 
     use super::*;
     use std::sync::Mutex as StdMutex;
-    use wz_session_core::face::LinkSnapshot;
+    use wz_session_core::face::{FaceLinks, LinkSnapshot, FACE_LINKS};
 
     /// An engine a test drives: the watch the record made of it, and the faces it says stand.
     struct Engine {
@@ -329,17 +329,20 @@ mod tests {
         }
     }
 
-    /// A unicast face of `first`'s zid with `links` links.
+    /// A unicast face of `first`'s zid with `links` links, as many of them as a face of the build
+    /// holds (`FACE_LINKS`).
     fn face(first: u8, links: usize) -> FaceSnapshot {
+        let mut held = FaceLinks::new();
+        for _ in 0..links.min(FACE_LINKS) {
+            assert!(held.push(LinkSnapshot::unicast("tcp/a", "tcp/b", None, 1500)));
+        }
         FaceSnapshot {
             zid: [first; 16],
             whatami: 1,
             is_qos: false,
             is_multicast: false,
             is_shm: false,
-            links: (0..links)
-                .map(|_| LinkSnapshot::unicast("tcp/a", "tcp/b", None, 1500))
-                .collect(),
+            links: held,
             closed_whole: false,
         }
     }
@@ -374,14 +377,12 @@ mod tests {
         engine.tell(FaceEventKind::Down, &face(3, 1));
         engine.tell(FaceEventKind::Up, &face(2, 2));
         engine.tell(FaceEventKind::Down, &face(1, 1));
-        assert_eq!(
-            *told.lock().unwrap(),
-            [
-                (FaceEventKind::Up, 2, 0, 2),
-                (FaceEventKind::Up, 2, 1, 2),
-                (FaceEventKind::Down, 1, 0, 3),
-            ]
-        );
+        let mut rows = alloc::vec![(FaceEventKind::Up, 2, 0, 2)];
+        if FACE_LINKS > 1 {
+            rows.push((FaceEventKind::Up, 2, 1, 2));
+        }
+        rows.push((FaceEventKind::Down, 1, 0, 3));
+        assert_eq!(*told.lock().unwrap(), rows);
         assert!(record.unwatch(first));
         assert!(!record.unwatch(first), "a watcher is stopped once");
     }

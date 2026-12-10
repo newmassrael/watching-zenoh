@@ -437,9 +437,9 @@ struct RowPlace {
     /// The flow's word for whether its bytes are zenoh, as the walk's census
     /// held it, kept with the place for the same reason the place is.
     zenoh: Option<crate::session_table::ZenohVerdict>,
-    /// The capture interfaces the row's direction was read off, kept with the
+    /// The capture interface the row's packet was read off, kept with the
     /// place for the same reason.
-    interfaces: Option<crate::filter::DirectionInterfaces>,
+    interface: Option<crate::ip_facts::PacketInterface>,
 }
 
 impl RowPlace {
@@ -455,7 +455,7 @@ impl RowPlace {
             list: ctx.list(),
             direction: frame.direction,
             zenoh: ctx.zenoh(),
-            interfaces: ctx.interfaces(frame.direction),
+            interface: ctx.interface(frame.direction),
         }
     }
 
@@ -471,7 +471,7 @@ impl RowPlace {
                 self.direction,
                 self.zenoh,
             )
-            .with_interfaces(self.interfaces),
+            .with_interface(self.interface),
         )
     }
 }
@@ -1199,7 +1199,7 @@ impl ExchangeTable {
             // this plane most often holds -- and that is the honest answer
             // rather than the close's delay standing in for the request's.
             source_delay_ms: entry.requested_delay_ms,
-            observed_at_ms: requested_at_ms,
+            observed_at_ns: entry.requested_at_ns,
             // A request and its close are an exchange, never a published
             // sample: no frame, whatever the declarations say.
             e2e: Some(crate::e2e_words::E2eWords::NONE),

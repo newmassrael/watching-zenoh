@@ -33,7 +33,7 @@
 //! word at once, one sees the other.
 //!
 //! A node reading the time does not enter: it reads the registry under the registry's own lock
-//! ([`Instruments::clocks`]), which holds no source while the instruments are not open, so the
+//! (`Instruments::clocks`), which holds no source while the instruments are not open, so the
 //! system clock answers then. Taking the slots back waits for that lock, so a reading that is
 //! calling a program's clock keeps a release waiting until the clock returns.
 

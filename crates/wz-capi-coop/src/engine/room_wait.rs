@@ -21,6 +21,15 @@ const NAMED_SENDER: u64 = 1 << 63;
 /// past the names the count gives under `NAMED_SENDER` and every plan leg's.
 const PROGRAM_SENDER: u64 = u64::MAX;
 
+/// How the passes of a send that waits for its links' room ended (`Session::passes_until_room`):
+/// with the last pass's outcome as it is, or with it handed to the answer of a sender that waits
+/// for no room and found none.
+#[derive(Clone, Copy)]
+enum PassesEnded {
+    Done,
+    ToReader,
+}
+
 /// How long a send waits for its links' room with nothing held (`Session::until_room`): its
 /// message's own deadline (`PushDeadline`). A message that may not be dropped waits its
 /// `wait_before_close`, within the lease (`blocking_wait_us`), and under
@@ -109,6 +118,21 @@ impl SendWait {
     }
 }
 
+/// How a put's passes go where the session is let go of between them (`Session::fan_out_unheld`):
+/// the wait they spend, and, where the first was made before the take that goes on with it
+/// (`Session::send_prepared`), what it came to and the faces it found no room on, which the
+/// take's passes go on from (`Session::until_room_after`); `None` where the take makes it.
+#[cfg(not(any(wz_face_places, wz_dial_alone)))]
+pub(super) struct Passes<'w> {
+    pub(super) wait: &'w SendWait,
+    pub(super) first: Option<(Result<usize, FanoutError>, DroppedOn)>,
+    /// The name the first pass made before the take sent under (`Session::chain_sender`), which
+    /// the take's passes send under too: a link keeps a chain that pass cut for that name alone
+    /// and refuses every other sender behind it, so passes of another name would find no room
+    /// there until their wait is spent. `None` where the take makes the first pass and names it.
+    pub(super) sender: Option<u64>,
+}
+
 /// A send's deadline as its wait for room spends it (`Session::until_room`): spent by the
 /// session's clock up to `at_us`, extended by the fragments of the furthest chain kept for the
 /// send up to `counted` of them, and its window whole again after a pass in which something of
@@ -187,13 +211,51 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// sends or expiries. Once its wait is spent the send is counted out of every line at once
     /// (`WaitingOnSet::leave_every_line`) and its last pass asks each face as a send in no line:
     /// its expiry is settled at its deadline whether or not the line ahead of it moved.
+    ///
+    /// `first`, where the send's first pass was made before this wait (`Self::send_prepared`): what
+    /// it came to and the faces it found no room on, which the send goes on from in place of a
+    /// first pass of its own.
     pub(super) fn until_room<O>(
         &self,
         mark: u64,
         wait: &SendWait,
+        first: Option<(O, DroppedOn)>,
         mut pass: impl FnMut(bool, Option<&Again>, &mut DroppedOn) -> O,
         to_reader: impl FnOnce(O) -> O,
     ) -> O {
+        let mut first = first;
+        let pass: &mut dyn FnMut(bool, Option<&Again>, &mut DroppedOn) -> O = &mut pass;
+        let mut out = None;
+        let ended = self.passes_until_room(mark, wait, &mut |spent, again, no_room| {
+            out = Some(match first.take() {
+                Some((made, found)) => {
+                    *no_room = found;
+                    made
+                }
+                None => pass(spent, again, no_room),
+            });
+        });
+        // The passes make their first before anything ends them; a send that made none makes its
+        // last, its wait spent.
+        let out = match out {
+            Some(out) => out,
+            None => pass(true, None, &mut DroppedOn::none(mark)),
+        };
+        match ended {
+            PassesEnded::Done => out,
+            PassesEnded::ToReader => to_reader(out),
+        }
+    }
+
+    /// The passes of [`Self::until_room`], each handed to `pass`: how they ended. One body for
+    /// every send that waits for its links' room.
+    #[inline(never)]
+    fn passes_until_room(
+        &self,
+        mark: u64,
+        wait: &SendWait,
+        pass: &mut dyn FnMut(bool, Option<&Again>, &mut DroppedOn),
+    ) -> PassesEnded {
         let mut spent = false;
         #[cfg(wz_behind_waiters)]
         let mut again: Option<WaitingOnSet<'_, L::Waits>> = None;
@@ -208,7 +270,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let handed = again.as_deref();
             #[cfg(not(wz_behind_waiters))]
             let handed = again.as_ref();
-            let out = pass(spent, handed, &mut no_room);
+            pass(spent, handed, &mut no_room);
             #[cfg(wz_behind_waiters)]
             let behind = match again.as_mut() {
                 Some(waiting) => {
@@ -218,14 +280,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 None => 0,
             };
             if no_room.is_empty() || spent {
-                return out;
+                return PassesEnded::Done;
             }
             if self.waits_for_no_room() {
                 if wait.droppable() {
                     self.count_unsent_drop();
-                    return out;
+                    return PassesEnded::Done;
                 }
-                return to_reader(out);
+                return PassesEnded::ToReader;
             }
             #[cfg(all(test, feature = "listen"))]
             if _counted.is_none() {
@@ -240,7 +302,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     .behind_on(&no_room)
             };
             let Some(core) = self.live() else {
-                return out;
+                return PassesEnded::Done;
             };
             let now_us = core.0.now_us();
             let config = &core.0.engine.config;
@@ -248,7 +310,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 Spending::new(wait.deadline(&config.tx_queue, config.lease_ms), now_us)
             });
             spending.after_pass(now_us, wait);
-            let owing = core.0.engine.transport.links.owing_waits(&core.0.faces);
+            let mut owing = core.0.engine.transport.links.owing_waits(&core.0.faces);
             drop(core);
             let left_us = spending.left_us();
             // Passed over on every face it waits on, the send waits a tick for the line to move: a
@@ -257,14 +319,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if behind == no_room.len() {
                 sleep_ms(u32::try_from(ROOM_LOOK_MS).unwrap_or(1));
             } else if left_us > 0 {
-                self.look_for_room(&no_room, &owing, left_us);
+                self.look_for_room(&no_room, &mut owing, left_us);
             }
             #[cfg(not(wz_behind_waiters))]
             if left_us > 0 {
-                self.look_for_room(&no_room, &owing, left_us);
+                self.look_for_room(&no_room, &mut owing, left_us);
             }
             let Some(core) = self.live() else {
-                return out;
+                return PassesEnded::Done;
             };
             core.0.engine.transport.links.write_owed_now(&core.0.faces);
             spending.spend_to(core.0.now_us());
@@ -301,6 +363,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.until_room(
             waited.as_of(),
             &SendWait::of(false),
+            None,
             |spent, again, no_room| {
                 if spent {
                     return;
@@ -340,6 +403,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// chain for, as `keeps_chain` answers (`SessionLinkActions::keeps_chain_for`): the link
     /// writes nothing else until that send comes back, so a send ahead of it in the line waits on
     /// its chain, and it would wait on that send in turn until one of the two spent its wait.
+    /// What the reader owes a face's link stands first in its line (`Self::owed_first`): a send
+    /// that waits takes the room only once those answers left, since the reader asks the link once
+    /// a pass and a send that waits beside it would take each room the link makes.
     #[inline(always)]
     pub(super) fn passes_over(
         &self,
@@ -349,9 +415,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> bool {
         #[cfg(wz_behind_waiters)]
         {
-            let behind = self.rooms.behind(at, again.map(|again| &again.line))
-                && !self.reads_here()
-                && !keeps_chain();
+            let ahead = self.rooms.behind(at, again.map(|again| &again.line));
+            let behind = (ahead || self.owed_first(at)) && !self.reads_here() && !keeps_chain();
             #[cfg(test)]
             if behind {
                 self.takes
@@ -365,6 +430,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let _ = (at, again, keeps_chain);
             false
         }
+    }
+
+    /// Whether the session's reader owes the link of the face at place `at` answers it had no room
+    /// for (`Self::face_owes`): a reply it held and a Final left in its query's row, which no send
+    /// that waits for room goes before (`Self::passes_over`). Its read of that link stops until
+    /// they left, so a peer that waits on that read for room of its own would otherwise wait on
+    /// the sends of this side's program, and a get there for its Final, for as long as they keep
+    /// the link full.
+    #[cfg(all(wz_behind_waiters, feature = "queryable"))]
+    fn owed_first(&self, at: usize) -> bool {
+        self.face_owes(at)
+    }
+
+    /// A build that keeps no answer for its link's room sends each as it is made.
+    #[cfg(all(wz_behind_waiters, not(feature = "queryable")))]
+    fn owed_first(&self, _at: usize) -> bool {
+        false
     }
 
     /// [`Self::passes_over`] of a send standing in the faces' lines as `again` says, the face's
@@ -458,15 +540,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Wait with nothing of the session or of any face held, within `left_us` (and
     /// `ROOM_LOOK_MS` where other threads' droppable sends would take the room), on the stack's
-    /// own waits, whose time is the session's clock: for the first link that owes its stack
-    /// (`owing`) to take bytes, the others looked at by the write that follows, or, where none
-    /// owes, for the input of a face of `waited`, the faces the wait is for, as the slot it lacks
+    /// own waits, whose time is the session's clock: for a link that owes its stack (`owing`) to
+    /// take bytes, the others looked at by the write that follows, or, where none owes, for the input of a face of `waited`, the faces the wait is for, as the slot it lacks
     /// is held by a frame another sender builds within its call. A link's readiness to be written
     /// is reported only once its stack takes a share of what it holds, below which the link would
     /// wait on its stack long after it could take bytes: past the look the waiter has every link
     /// write what it owes itself, as far as each stack takes it now, so a slot a stack took the
     /// bytes of is back. Where nothing names a wait, a tick passes, as nothing names the release.
-    fn look_for_room(&self, waited: &DroppedOn, owing: &OwingWaits, left_us: u64) {
+    ///
+    /// Where other threads send, the look is a tick on the first link that owes, and every link is
+    /// looked at after it. Where none does, the look is the send's whole wait left, so it waits
+    /// for room on every link that owes at once: a face whose peer reads again while another's
+    /// stays full ends the wait there, and the pass after it gives the send's window back, where a
+    /// wait on the first link alone would spend the window to its end and expire the send. Input
+    /// does not end it: no read runs beside the send, so input once there would end each wait at
+    /// once.
+    fn look_for_room(&self, waited: &DroppedOn, owing: &mut OwingWaits, left_us: u64) {
         let ms = left_us.div_ceil(1_000);
         #[cfg(wz_behind_waiters)]
         let ms = ms.min(ROOM_LOOK_MS);
@@ -478,10 +567,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .count(),
             ms,
         );
+        #[cfg(wz_behind_waiters)]
         if let Some(owing) = owing.first() {
             self.rooms
                 .waits()
                 .wait_room(owing.on, u64::from(ms).saturating_mul(1_000));
+            return;
+        }
+        #[cfg(not(wz_behind_waiters))]
+        if !owing.is_empty() {
+            for wait in owing.iter_mut() {
+                *wait = wz_runtime_coop::session_drive::LinkWait::room(wait.on);
+            }
+            self.rooms.waits().wait(owing, ms);
             return;
         }
         #[cfg(any(feature = "tx-held-wait", wz_behind_waiters))]

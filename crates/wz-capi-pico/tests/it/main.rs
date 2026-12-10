@@ -17,14 +17,6 @@
 mod files;
 mod programs;
 
-// The relay the files whose peer must vanish dial it through.
-#[cfg(all(
-    feature = "peer",
-    feature = "multi-thread",
-    any(feature = "liveliness", all(feature = "query", feature = "queryable"))
-))]
-mod relay;
-
 // The helper the link files of `files/` run a sample through. A file that named it by `#[path]`
 // would load it again in a build that holds two of them, which rustc refuses ("file is loaded as
 // a module multiple times"), so it is loaded here once and the files `use` it.
@@ -49,6 +41,26 @@ mod link_roundtrip;
 ))]
 #[path = "../support/program_transports.rs"]
 mod program_transports;
+
+// A zenoh-pico peer's Join and the members a session lists, for the file of the transport doors
+// under the model and the file of a session's groups, each in the form it builds in.
+#[cfg(all(
+    feature = "multicast-transport",
+    feature = "app-transport",
+    feature = "peer",
+    feature = "query",
+    feature = "queryable",
+    any(
+        feature = "model",
+        all(
+            feature = "session-groups",
+            feature = "time-base",
+            feature = "session-step",
+            feature = "config-drive"
+        )
+    )
+))]
+mod group_peers;
 
 // The simulated world the files that play a program step their sessions in, on the program's
 // time; loaded here once, as `program_transports` is.

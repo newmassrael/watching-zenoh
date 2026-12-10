@@ -216,12 +216,16 @@ impl Written {
     }
 
     fn keep(&mut self, parts: ReplyParts<'_>) {
+        // A Put's payload is a run, which may lie in more than one slice: it is kept slice by slice.
         let (payload, err) = match parts.kind {
             PartsKind::Reply {
-                body: PartsBody::Put(payload),
+                body: PartsBody::Put(run),
                 ..
-            } => (payload, None),
-            PartsKind::Err { encoding, payload } => (payload, Some(encoding.is_some())),
+            } => (run, None),
+            PartsKind::Err { encoding, payload } => (
+                wz_session_core::byte_run::RunRef::of(payload),
+                Some(encoding.is_some()),
+            ),
             PartsKind::Reply { .. } => panic!("an admin reply is a Put"),
         };
         assert!(
@@ -230,7 +234,7 @@ impl Written {
             "the room made before the GET holds every reply"
         );
         self.replies.push((self.bytes.len(), payload.len(), err));
-        self.bytes.extend_from_slice(payload);
+        payload.each(&mut |slice| self.bytes.extend_from_slice(slice));
     }
 
     fn replies(&self) -> Vec<Reply<'_>> {

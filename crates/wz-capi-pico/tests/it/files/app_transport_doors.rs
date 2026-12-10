@@ -12,21 +12,35 @@
 //! completes, a put reaches the subscriber, the sequence arrives whole and in order, a query gets
 //! its reply. Cutting the pipe closes both ends, and the dialling session (pico re-opens a lost
 //! client session by default) dials again over the transport and is served again.
+//!
+//! Every test runs under the model checker (`wz_host_sync::model`): the sessions' read tasks, the
+//! program's own threads that report a link a moment later and the test's thread are the model's,
+//! and so is the clock every wait here reads, which moves only when every thread waits. A wait is
+//! a span of the model's time, the same in every run on every host, and an interleaving that
+//! breaks a session is a run of the search that fails, with the choices that led to it. The
+//! sessions' scenarios are searched by runs that PCT's priorities draw from one seed; the
+//! scenarios whose subject is the threads around one door, under every schedule with at most two
+//! preemptions.
 
 #![cfg(all(
     feature = "app-transport",
     feature = "peer",
     feature = "query",
-    feature = "queryable"
+    feature = "queryable",
+    feature = "model"
 ))]
 
+use core::time::Duration;
 use std::collections::{HashMap, HashSet};
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
-use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Mutex};
 
+use wz_host_sync::model::{self, Sampled, Search};
+use wz_host_sync::Thread;
+
+#[cfg(feature = "multicast-transport")]
+use crate::group_peers::{members, pico_join};
 use crate::program_transports::ProgramTransports;
 use wz_capi_pico::app_transport::{
     zext_config_set_transport, zext_internal_transport_check, zext_link_kind_t, zext_link_result_t,
@@ -53,6 +67,31 @@ use wz_capi_pico::{
     z_undeclare_queryable, z_undeclare_subscriber, z_view_keyexpr_from_str, z_view_keyexpr_loan,
     z_view_keyexpr_t, zp_config_insert, ZResult, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY,
     Z_ERR_NULL, Z_OK,
+};
+
+/// The search of a scenario of sessions: runs drawn by PCT's priorities from one seed, each the
+/// same on every host. Every timer of every read task fires in such a run, so even the schedules
+/// without a preemption are more than a bounded walk can make.
+const SESSIONS: Search = Search {
+    preemptions: 0,
+    runs: model::RUNS,
+    stuck: model::STUCK,
+    bounded: false,
+    sampled: Some(Sampled {
+        seed: 0xa77a_d002,
+        runs: 40,
+        depth: 3,
+    }),
+};
+
+/// The search of a scenario whose subject is the threads around one door of the transport: every
+/// schedule that switches away from a thread that could go on at most twice.
+const DOORS: Search = Search {
+    preemptions: 2,
+    runs: model::RUNS,
+    stuck: model::STUCK,
+    bounded: true,
+    sampled: None,
 };
 
 /// The locators the sessions name. Synthetic: no socket is opened for any.
@@ -127,7 +166,7 @@ struct Pipe {
     refusals: Mutex<Vec<ZResult>>,
     /// The threads that tell a transport of a link a moment after the call that began it (a dial
     /// up, a stream writable again), which reach the transport through its slot.
-    later_threads: Mutex<Vec<JoinHandle<()>>>,
+    later_threads: Mutex<Vec<Thread>>,
 }
 
 impl Pipe {
@@ -141,10 +180,12 @@ impl Pipe {
     /// link's state after the call that asked has answered.
     fn later(self: &Arc<Self>, tell: impl FnOnce(&Pipe) + Send + 'static) {
         let pipe = Arc::clone(self);
-        let thread = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(2));
+        let tell: Box<dyn FnOnce(&Pipe) + Send> = Box::new(tell);
+        let thread = wz_host_sync::spawn_fn(move || {
+            wz_host_sync::sleep_ms(2);
             tell(&pipe);
-        });
+        })
+        .expect("a thread of the program's");
         self.later_threads.lock().unwrap().push(thread);
     }
 
@@ -158,9 +199,7 @@ impl Pipe {
                 return;
             }
             for thread in threads {
-                thread
-                    .join()
-                    .expect("a thread that tells a transport later ends");
+                thread.join();
             }
         }
     }
@@ -448,6 +487,12 @@ fn config_over(key: u8, locator: &str, transport: *mut zext_owned_transport_t) -
     }
 }
 
+/// `duration` in nanoseconds, the unit of the model's clock (`model::now_ns`).
+fn nanos(duration: Duration) -> u64 {
+    u64::try_from(duration.as_nanos()).unwrap_or(u64::MAX)
+}
+
+/// Wait until `done`, for at most `within` of the model's time.
 fn wait_until(what: &str, within: Duration, done: impl Fn() -> bool) {
     wait_until_told(what, within, done, || None);
 }
@@ -459,15 +504,43 @@ fn wait_until_told(
     done: impl Fn() -> bool,
     detail: impl Fn() -> Option<String>,
 ) {
-    let deadline = Instant::now() + within;
+    let deadline = model::now_ns().saturating_add(nanos(within));
     while !done() {
-        if Instant::now() >= deadline {
+        if model::now_ns() >= deadline {
             match detail() {
                 Some(detail) => panic!("timed out waiting for {what}: {detail}"),
                 None => panic!("timed out waiting for {what}"),
             }
         }
-        std::thread::sleep(Duration::from_millis(10));
+        wz_host_sync::sleep_ms(10);
+    }
+}
+
+/// A gate one thread opens and others wait at, on the host's lock and condition variable through
+/// `wz-host-sync`, so a run of the model checker sees a thread at the gate as waiting.
+struct Gate {
+    open: wz_host_sync::Mutex<bool>,
+    opened: wz_host_sync::Condvar,
+}
+
+impl Gate {
+    fn new() -> Self {
+        Self {
+            open: wz_host_sync::Mutex::new(false),
+            opened: wz_host_sync::Condvar::new(),
+        }
+    }
+
+    fn open(&self) {
+        *self.open.lock() = true;
+        self.opened.notify_all();
+    }
+
+    fn wait(&self) {
+        let mut open = self.open.lock();
+        while !*open {
+            open = self.opened.wait(open);
+        }
     }
 }
 
@@ -552,8 +625,9 @@ struct Replies {
     /// The replies that were not ok.
     errors: AtomicUsize,
     done: AtomicBool,
-    /// When the get's closure was dropped, which is the get's end; written before `done`.
-    ended_at: Mutex<Option<Instant>>,
+    /// When the get's closure was dropped, which is the get's end, on the model's clock in
+    /// nanoseconds; written before `done`.
+    ended_at: Mutex<Option<u64>>,
 }
 
 unsafe extern "C" fn on_reply(reply: *mut z_loaned_reply_t, context: *mut c_void) {
@@ -568,7 +642,7 @@ unsafe extern "C" fn on_reply(reply: *mut z_loaned_reply_t, context: *mut c_void
 
 unsafe extern "C" fn on_reply_drop(context: *mut c_void) {
     let replies = Arc::from_raw(context as *const Replies);
-    *replies.ended_at.lock().unwrap() = Some(Instant::now());
+    *replies.ended_at.lock().unwrap() = Some(model::now_ns());
     replies.done.store(true, Ordering::SeqCst);
 }
 
@@ -591,7 +665,7 @@ unsafe fn put(session: &z_owned_session_t, key: &CStr, payload: &str) -> ZResult
 /// takes a moment to reach the putting session. A put refused meanwhile (a link not up yet, or
 /// lost and dialled again) is put again, and the count of those is told if none ever arrives.
 unsafe fn converge(session: &z_owned_session_t, key: &CStr, heard: &Heard, probe: &str) {
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let deadline = model::now_ns().saturating_add(nanos(Duration::from_secs(15)));
     let (mut refused, mut last) = (0usize, Z_OK);
     loop {
         let code = put(session, key, probe);
@@ -599,7 +673,7 @@ unsafe fn converge(session: &z_owned_session_t, key: &CStr, heard: &Heard, probe
             refused += 1;
             last = code;
         }
-        std::thread::sleep(Duration::from_millis(20));
+        wz_host_sync::sleep_ms(20);
         if heard
             .payloads
             .lock()
@@ -610,7 +684,7 @@ unsafe fn converge(session: &z_owned_session_t, key: &CStr, heard: &Heard, probe
             return;
         }
         assert!(
-            Instant::now() < deadline,
+            model::now_ns() < deadline,
             "the probe {probe:?} never arrived; z_put refused {refused} of its puts, the last with {last}"
         );
     }
@@ -619,328 +693,337 @@ unsafe fn converge(session: &z_owned_session_t, key: &CStr, heard: &Heard, probe
 #[test]
 fn two_sessions_joined_by_the_programs_transport_carry_a_put_a_sequence_and_a_query() {
     let _program = crate::programs::admit();
-    let pipe = Arc::new(Pipe::default());
-    pipe.faults.store(true, Ordering::SeqCst);
-    let listening = make_transport(&pipe, Side::Listening);
-    let dialling = make_transport(&pipe, Side::Dialling);
+    model::check_with(SESSIONS, || {
+        let pipe = Arc::new(Pipe::default());
+        pipe.faults.store(true, Ordering::SeqCst);
+        let listening = make_transport(&pipe, Side::Listening);
+        let dialling = make_transport(&pipe, Side::Dialling);
 
-    unsafe {
-        // The listening session: its open is its listener's, which the program answers up.
-        let mut listener: z_owned_session_t = std::mem::zeroed();
-        let mut cfg = config_over(Z_CONFIG_LISTEN_KEY, LISTEN, listening);
-        assert_eq!(
-            z_open(&mut listener, z_config_move(&mut cfg), std::ptr::null()),
-            Z_OK
-        );
-        assert_ne!(
-            pipe.listener.load(Ordering::SeqCst),
-            0,
-            "the listener was opened"
-        );
-
-        let heard = Arc::new(Heard::default());
-        let mut closure = std::mem::zeroed();
-        assert_eq!(
-            z_closure_sample(
-                &mut closure,
-                Some(on_sample),
-                Some(on_sample_drop),
-                Arc::into_raw(Arc::clone(&heard)) as *mut c_void,
-            ),
-            Z_OK
-        );
-        let mut sub_ke: z_view_keyexpr_t = std::mem::zeroed();
-        assert_eq!(
-            z_view_keyexpr_from_str(&mut sub_ke, c"demo/pipe/**".as_ptr()),
-            Z_OK
-        );
-        let mut subscriber: z_owned_subscriber_t = std::mem::zeroed();
-        assert_eq!(
-            z_declare_subscriber(
-                z_session_loan(&listener),
-                &mut subscriber,
-                z_view_keyexpr_loan(&sub_ke),
-                z_closure_sample_move(&mut closure),
-                std::ptr::null(),
-            ),
-            Z_OK
-        );
-
-        let served = Arc::new(Served::default());
-        let mut query_closure = std::mem::zeroed();
-        assert_eq!(
-            z_closure_query(
-                &mut query_closure,
-                Some(on_query),
-                Some(on_query_drop),
-                Arc::into_raw(Arc::clone(&served)) as *mut c_void,
-            ),
-            Z_OK
-        );
-        let mut qbl_ke: z_view_keyexpr_t = std::mem::zeroed();
-        assert_eq!(
-            z_view_keyexpr_from_str(&mut qbl_ke, c"demo/ask".as_ptr()),
-            Z_OK
-        );
-        let mut opts: z_queryable_options_t = std::mem::zeroed();
-        z_queryable_options_default(&mut opts);
-        let mut queryable: z_owned_queryable_t = std::mem::zeroed();
-        assert_eq!(
-            z_declare_queryable(
-                z_session_loan(&listener),
-                &mut queryable,
-                z_view_keyexpr_loan(&qbl_ke),
-                z_closure_query_move(&mut query_closure),
-                &opts,
-            ),
-            Z_OK
-        );
-
-        // The dialling session: z_open runs the whole handshake over the pipe, through the
-        // partial sends and the would-blocks the pipe injects from the first byte on.
-        let mut dialler: z_owned_session_t = std::mem::zeroed();
-        let mut cfg = config_over(Z_CONFIG_CONNECT_KEY, LISTEN, dialling);
-        assert_eq!(
-            z_open(&mut dialler, z_config_move(&mut cfg), std::ptr::null()),
-            Z_OK,
-            "the dial over the program's transport opens"
-        );
-        assert_eq!(pipe.dials.load(Ordering::SeqCst), 1);
-
-        // A put reaches the subscriber.
-        converge(&dialler, c"demo/pipe/probe", &heard, "probe");
-
-        // A sequence arrives whole and in order, through the injected faults.
-        heard.payloads.lock().unwrap().clear();
-        let sequence: Vec<String> = (0..40).map(|n| format!("seq-{n:03}")).collect();
-        for (n, item) in sequence.iter().enumerate() {
+        unsafe {
+            // The listening session: its open is its listener's, which the program answers up.
+            let mut listener: z_owned_session_t = std::mem::zeroed();
+            let mut cfg = config_over(Z_CONFIG_LISTEN_KEY, LISTEN, listening);
             assert_eq!(
-                put(&dialler, c"demo/pipe/seq", item),
-                Z_OK,
-                "z_put of item {n} of the sequence; {}",
-                pipe.summary()
+                z_open(&mut listener, z_config_move(&mut cfg), std::ptr::null()),
+                Z_OK
             );
-        }
-        let arrived = || {
-            heard
+            assert_ne!(
+                pipe.listener.load(Ordering::SeqCst),
+                0,
+                "the listener was opened"
+            );
+
+            let heard = Arc::new(Heard::default());
+            let mut closure = std::mem::zeroed();
+            assert_eq!(
+                z_closure_sample(
+                    &mut closure,
+                    Some(on_sample),
+                    Some(on_sample_drop),
+                    Arc::into_raw(Arc::clone(&heard)) as *mut c_void,
+                ),
+                Z_OK
+            );
+            let mut sub_ke: z_view_keyexpr_t = std::mem::zeroed();
+            assert_eq!(
+                z_view_keyexpr_from_str(&mut sub_ke, c"demo/pipe/**".as_ptr()),
+                Z_OK
+            );
+            let mut subscriber: z_owned_subscriber_t = std::mem::zeroed();
+            assert_eq!(
+                z_declare_subscriber(
+                    z_session_loan(&listener),
+                    &mut subscriber,
+                    z_view_keyexpr_loan(&sub_ke),
+                    z_closure_sample_move(&mut closure),
+                    std::ptr::null(),
+                ),
+                Z_OK
+            );
+
+            let served = Arc::new(Served::default());
+            let mut query_closure = std::mem::zeroed();
+            assert_eq!(
+                z_closure_query(
+                    &mut query_closure,
+                    Some(on_query),
+                    Some(on_query_drop),
+                    Arc::into_raw(Arc::clone(&served)) as *mut c_void,
+                ),
+                Z_OK
+            );
+            let mut qbl_ke: z_view_keyexpr_t = std::mem::zeroed();
+            assert_eq!(
+                z_view_keyexpr_from_str(&mut qbl_ke, c"demo/ask".as_ptr()),
+                Z_OK
+            );
+            let mut opts: z_queryable_options_t = std::mem::zeroed();
+            z_queryable_options_default(&mut opts);
+            let mut queryable: z_owned_queryable_t = std::mem::zeroed();
+            assert_eq!(
+                z_declare_queryable(
+                    z_session_loan(&listener),
+                    &mut queryable,
+                    z_view_keyexpr_loan(&qbl_ke),
+                    z_closure_query_move(&mut query_closure),
+                    &opts,
+                ),
+                Z_OK
+            );
+
+            // The dialling session: z_open runs the whole handshake over the pipe, through the
+            // partial sends and the would-blocks the pipe injects from the first byte on.
+            let mut dialler: z_owned_session_t = std::mem::zeroed();
+            let mut cfg = config_over(Z_CONFIG_CONNECT_KEY, LISTEN, dialling);
+            assert_eq!(
+                z_open(&mut dialler, z_config_move(&mut cfg), std::ptr::null()),
+                Z_OK,
+                "the dial over the program's transport opens"
+            );
+            assert_eq!(pipe.dials.load(Ordering::SeqCst), 1);
+
+            // A put reaches the subscriber.
+            converge(&dialler, c"demo/pipe/probe", &heard, "probe");
+
+            // A sequence arrives whole and in order, through the injected faults.
+            heard.payloads.lock().unwrap().clear();
+            let sequence: Vec<String> = (0..40).map(|n| format!("seq-{n:03}")).collect();
+            for (n, item) in sequence.iter().enumerate() {
+                assert_eq!(
+                    put(&dialler, c"demo/pipe/seq", item),
+                    Z_OK,
+                    "z_put of item {n} of the sequence; {}",
+                    pipe.summary()
+                );
+            }
+            let arrived = || {
+                heard
+                    .payloads
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|payload| payload.starts_with(b"seq-"))
+                    .count()
+            };
+            wait_until_told(
+                "the whole sequence",
+                Duration::from_secs(15),
+                || arrived() >= sequence.len(),
+                || {
+                    Some(format!(
+                        "{} of {} items arrived; {}",
+                        arrived(),
+                        sequence.len(),
+                        pipe.summary()
+                    ))
+                },
+            );
+            let got: Vec<Vec<u8>> = heard
                 .payloads
                 .lock()
                 .unwrap()
                 .iter()
                 .filter(|payload| payload.starts_with(b"seq-"))
-                .count()
-        };
-        wait_until_told(
-            "the whole sequence",
-            Duration::from_secs(15),
-            || arrived() >= sequence.len(),
-            || {
-                Some(format!(
-                    "{} of {} items arrived; {}",
-                    arrived(),
-                    sequence.len(),
-                    pipe.summary()
-                ))
-            },
-        );
-        let got: Vec<Vec<u8>> = heard
-            .payloads
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|payload| payload.starts_with(b"seq-"))
-            .cloned()
-            .collect();
-        let sent: Vec<Vec<u8>> = sequence
-            .iter()
-            .map(|item| item.as_bytes().to_vec())
-            .collect();
-        assert_eq!(got, sent, "every put arrives once, in order");
-        assert!(
-            pipe.partials.load(Ordering::SeqCst) > 0,
-            "partial sends were injected"
-        );
-        assert!(
-            pipe.blocks.load(Ordering::SeqCst) > 0,
-            "would-blocks were injected"
-        );
+                .cloned()
+                .collect();
+            let sent: Vec<Vec<u8>> = sequence
+                .iter()
+                .map(|item| item.as_bytes().to_vec())
+                .collect();
+            assert_eq!(got, sent, "every put arrives once, in order");
+            assert!(
+                pipe.partials.load(Ordering::SeqCst) > 0,
+                "partial sends were injected"
+            );
+            assert!(
+                pipe.blocks.load(Ordering::SeqCst) > 0,
+                "would-blocks were injected"
+            );
 
-        // A query gets its reply.
-        let replies = Arc::new(Replies::default());
-        let mut reply_closure = std::mem::zeroed();
-        assert_eq!(
-            z_closure_reply(
-                &mut reply_closure,
-                Some(on_reply),
-                Some(on_reply_drop),
-                Arc::into_raw(Arc::clone(&replies)) as *mut c_void,
-            ),
-            Z_OK
-        );
-        let mut get_ke: z_view_keyexpr_t = std::mem::zeroed();
-        assert_eq!(
-            z_view_keyexpr_from_str(&mut get_ke, c"demo/ask".as_ptr()),
-            Z_OK
-        );
-        let mut get_opts: z_get_options_t = std::mem::zeroed();
-        z_get_options_default(&mut get_opts);
-        get_opts.timeout_ms = 5000;
-        let asked = Instant::now();
-        assert_eq!(
-            z_get(
-                z_session_loan(&dialler),
-                z_view_keyexpr_loan(&get_ke),
-                std::ptr::null(),
-                z_closure_reply_move(&mut reply_closure),
-                &mut get_opts,
-            ),
-            Z_OK
-        );
-        wait_until_told(
-            "the get to complete",
-            Duration::from_secs(10),
-            || replies.done.load(Ordering::SeqCst),
-            || {
-                Some(format!(
-                    "the queryable was asked {} times; {}",
-                    served.asked.load(Ordering::SeqCst),
-                    pipe.summary()
-                ))
-            },
-        );
-        // A get that ended well before its deadline reached no queryable, or was answered with a
-        // Final alone; one that ended at it lost its request or its answer on the way.
-        let took = replies
-            .ended_at
-            .lock()
-            .unwrap()
-            .expect("the end is stamped before it is told")
-            .duration_since(asked);
-        let failures = served.failures.lock().unwrap().clone();
-        assert!(
+            // A query gets its reply.
+            let replies = Arc::new(Replies::default());
+            let mut reply_closure = std::mem::zeroed();
+            assert_eq!(
+                z_closure_reply(
+                    &mut reply_closure,
+                    Some(on_reply),
+                    Some(on_reply_drop),
+                    Arc::into_raw(Arc::clone(&replies)) as *mut c_void,
+                ),
+                Z_OK
+            );
+            let mut get_ke: z_view_keyexpr_t = std::mem::zeroed();
+            assert_eq!(
+                z_view_keyexpr_from_str(&mut get_ke, c"demo/ask".as_ptr()),
+                Z_OK
+            );
+            let mut get_opts: z_get_options_t = std::mem::zeroed();
+            z_get_options_default(&mut get_opts);
+            get_opts.timeout_ms = 5000;
+            let asked = model::now_ns();
+            assert_eq!(
+                z_get(
+                    z_session_loan(&dialler),
+                    z_view_keyexpr_loan(&get_ke),
+                    std::ptr::null(),
+                    z_closure_reply_move(&mut reply_closure),
+                    &mut get_opts,
+                ),
+                Z_OK
+            );
+            wait_until_told(
+                "the get to complete",
+                Duration::from_secs(10),
+                || replies.done.load(Ordering::SeqCst),
+                || {
+                    Some(format!(
+                        "the queryable was asked {} times; {}",
+                        served.asked.load(Ordering::SeqCst),
+                        pipe.summary()
+                    ))
+                },
+            );
+            // A get that ended well before its deadline reached no queryable, or was answered with a
+            // Final alone; one that ended at it lost its request or its answer on the way.
+            let took = replies
+                .ended_at
+                .lock()
+                .unwrap()
+                .expect("the end is stamped before it is told");
+            let took = Duration::from_nanos(took.saturating_sub(asked));
+            let failures = served.failures.lock().unwrap().clone();
+            assert!(
             failures.is_empty(),
             "every call of the queryable's answer returned Z_OK: {failures:?}; the get ended after \
              {took:?}; {}",
             pipe.summary()
         );
-        assert_eq!(
-            served.asked.load(Ordering::SeqCst),
-            1,
-            "the query reached the queryable once; the get ended after {took:?}; {}",
-            pipe.summary()
-        );
-        assert_eq!(
-            replies.payloads.lock().unwrap().as_slice(),
-            [b"answer-over-the-pipe".to_vec()],
-            "the query got its one reply; {} error replies; the get ended after {took:?}; {}",
-            replies.errors.load(Ordering::SeqCst),
-            pipe.summary()
-        );
+            assert_eq!(
+                served.asked.load(Ordering::SeqCst),
+                1,
+                "the query reached the queryable once; the get ended after {took:?}; {}",
+                pipe.summary()
+            );
+            assert_eq!(
+                replies.payloads.lock().unwrap().as_slice(),
+                [b"answer-over-the-pipe".to_vec()],
+                "the query got its one reply; {} error replies; the get ended after {took:?}; {}",
+                replies.errors.load(Ordering::SeqCst),
+                pipe.summary()
+            );
 
-        // Cutting the pipe closes both ends; the dialling session dials again over the
-        // transport, and a put reaches the subscriber over the new link.
-        let cut: Vec<((Side, u64), u64)> = pipe.peers.lock().unwrap().drain().collect();
-        for ((side, link), _) in &cut {
-            let _ = pipe.through(*side, |transport| {
-                zext_transport_event(transport, *link, ZEXT_LINK_EVENT_CLOSED)
-            });
+            // Cutting the pipe closes both ends; the dialling session dials again over the
+            // transport, and a put reaches the subscriber over the new link.
+            let cut: Vec<((Side, u64), u64)> = pipe.peers.lock().unwrap().drain().collect();
+            for ((side, link), _) in &cut {
+                let _ = pipe.through(*side, |transport| {
+                    zext_transport_event(transport, *link, ZEXT_LINK_EVENT_CLOSED)
+                });
+            }
+            wait_until(
+                "the dialling session to dial again",
+                Duration::from_secs(15),
+                || pipe.dials.load(Ordering::SeqCst) >= 2,
+            );
+            heard.payloads.lock().unwrap().clear();
+            converge(&dialler, c"demo/pipe/probe", &heard, "after-the-cut");
+
+            // Teardown. Every link the sessions held is closed on the program, and once the
+            // sessions and the program's own references are gone, each transport's drop runs once.
+            z_undeclare_subscriber(z_subscriber_move(&mut subscriber));
+            z_undeclare_queryable(z_queryable_move(&mut queryable));
+            z_close(z_session_loan_mut(&mut dialler), std::ptr::null());
+            z_session_drop(z_session_move(&mut dialler));
+            z_close(z_session_loan_mut(&mut listener), std::ptr::null());
+            z_session_drop(z_session_move(&mut listener));
         }
-        wait_until(
-            "the dialling session to dial again",
-            Duration::from_secs(15),
-            || pipe.dials.load(Ordering::SeqCst) >= 2,
+        drop_transport(&pipe, Side::Dialling);
+        drop_transport(&pipe, Side::Listening);
+        wait_until("both transports to drop", Duration::from_secs(10), || {
+            pipe.drops.load(Ordering::SeqCst) == 2
+        });
+        assert!(
+            pipe.closes.load(Ordering::SeqCst) > 0,
+            "the sessions closed their links"
         );
-        heard.payloads.lock().unwrap().clear();
-        converge(&dialler, c"demo/pipe/probe", &heard, "after-the-cut");
-
-        // Teardown. Every link the sessions held is closed on the program, and once the
-        // sessions and the program's own references are gone, each transport's drop runs once.
-        z_undeclare_subscriber(z_subscriber_move(&mut subscriber));
-        z_undeclare_queryable(z_queryable_move(&mut queryable));
-        z_close(z_session_loan_mut(&mut dialler), std::ptr::null());
-        z_session_drop(z_session_move(&mut dialler));
-        z_close(z_session_loan_mut(&mut listener), std::ptr::null());
-        z_session_drop(z_session_move(&mut listener));
-    }
-    drop_transport(&pipe, Side::Dialling);
-    drop_transport(&pipe, Side::Listening);
-    wait_until("both transports to drop", Duration::from_secs(10), || {
-        pipe.drops.load(Ordering::SeqCst) == 2
     });
-    assert!(
-        pipe.closes.load(Ordering::SeqCst) > 0,
-        "the sessions closed their links"
-    );
 }
 
 #[test]
 fn an_open_over_the_transport_refuses_what_it_does_not_carry_by_name() {
     let _program = crate::programs::admit();
-    let pipe = Arc::new(Pipe::default());
-    let transport = make_transport(&pipe, Side::Dialling);
-    for (key, locator, code) in [
-        (
-            Z_CONFIG_CONNECT_KEY,
-            "tls/192.0.2.100:7447",
-            Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN,
-        ),
-        (
-            Z_CONFIG_CONNECT_KEY,
-            "serial//dev/ttyQ9",
-            Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN,
-        ),
-        (
-            Z_CONFIG_LISTEN_KEY,
-            "quic/192.0.2.100:7447",
-            Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN,
-        ),
-    ] {
-        let mut cfg = config_over(key, locator, transport);
-        let mut session: z_owned_session_t = unsafe { std::mem::zeroed() };
-        let rc = unsafe { z_open(&mut session, z_config_move(&mut cfg), std::ptr::null()) };
-        assert_eq!(rc, code, "{locator}");
-    }
-    // A config with no locator would scout on the system's sockets.
-    unsafe {
-        let mut cfg: z_owned_config_t = std::mem::zeroed();
-        assert_eq!(z_config_default(&mut cfg), Z_OK);
+    model::check_with(DOORS, || {
+        let pipe = Arc::new(Pipe::default());
+        let transport = make_transport(&pipe, Side::Dialling);
+        for (key, locator, code) in [
+            (
+                Z_CONFIG_CONNECT_KEY,
+                "tls/192.0.2.100:7447",
+                Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN,
+            ),
+            (
+                Z_CONFIG_CONNECT_KEY,
+                "serial//dev/ttyQ9",
+                Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN,
+            ),
+            (
+                Z_CONFIG_LISTEN_KEY,
+                "quic/192.0.2.100:7447",
+                Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN,
+            ),
+        ] {
+            let mut cfg = config_over(key, locator, transport);
+            let mut session: z_owned_session_t = unsafe { std::mem::zeroed() };
+            let rc = unsafe { z_open(&mut session, z_config_move(&mut cfg), std::ptr::null()) };
+            assert_eq!(rc, code, "{locator}");
+        }
+        // A config with no locator would scout on the system's sockets.
+        unsafe {
+            let mut cfg: z_owned_config_t = std::mem::zeroed();
+            assert_eq!(z_config_default(&mut cfg), Z_OK);
+            assert_eq!(
+                zext_config_set_transport(
+                    z_config_loan_mut(&mut cfg),
+                    zext_transport_loan(transport)
+                ),
+                Z_OK
+            );
+            let mut session: z_owned_session_t = std::mem::zeroed();
+            assert_eq!(
+                z_open(&mut session, z_config_move(&mut cfg), std::ptr::null()),
+                ZEXT_ERR_UNSUPPORTED
+            );
+        }
+        assert_eq!(pipe.dials.load(Ordering::SeqCst), 0, "nothing was opened");
+        drop_transport(&pipe, Side::Dialling);
         assert_eq!(
-            zext_config_set_transport(z_config_loan_mut(&mut cfg), zext_transport_loan(transport)),
-            Z_OK
+            pipe.drops.load(Ordering::SeqCst),
+            1,
+            "the last reference ran drop once"
         );
-        let mut session: z_owned_session_t = std::mem::zeroed();
-        assert_eq!(
-            z_open(&mut session, z_config_move(&mut cfg), std::ptr::null()),
-            ZEXT_ERR_UNSUPPORTED
-        );
-    }
-    assert_eq!(pipe.dials.load(Ordering::SeqCst), 0, "nothing was opened");
-    drop_transport(&pipe, Side::Dialling);
-    assert_eq!(
-        pipe.drops.load(Ordering::SeqCst),
-        1,
-        "the last reference ran drop once"
-    );
+    });
 }
 
 #[test]
 fn a_dial_the_program_refuses_fails_the_open_and_leaves_no_link() {
     let _program = crate::programs::admit();
-    let pipe = Arc::new(Pipe::default());
-    pipe.refusing.store(true, Ordering::SeqCst);
-    let transport = make_transport(&pipe, Side::Dialling);
-    let mut cfg = config_over(Z_CONFIG_CONNECT_KEY, LISTEN, transport);
-    let mut session: z_owned_session_t = unsafe { std::mem::zeroed() };
-    let rc = unsafe { z_open(&mut session, z_config_move(&mut cfg), std::ptr::null()) };
-    assert!(rc < 0, "a refused dial fails the open: {rc}");
-    assert_eq!(
-        pipe.closes.load(Ordering::SeqCst),
-        0,
-        "a refused link is not closed again"
-    );
-    drop_transport(&pipe, Side::Dialling);
-    wait_until("the transport to drop", Duration::from_secs(10), || {
-        pipe.drops.load(Ordering::SeqCst) == 1
+    model::check_with(DOORS, || {
+        let pipe = Arc::new(Pipe::default());
+        pipe.refusing.store(true, Ordering::SeqCst);
+        let transport = make_transport(&pipe, Side::Dialling);
+        let mut cfg = config_over(Z_CONFIG_CONNECT_KEY, LISTEN, transport);
+        let mut session: z_owned_session_t = unsafe { std::mem::zeroed() };
+        let rc = unsafe { z_open(&mut session, z_config_move(&mut cfg), std::ptr::null()) };
+        assert!(rc < 0, "a refused dial fails the open: {rc}");
+        assert_eq!(
+            pipe.closes.load(Ordering::SeqCst),
+            0,
+            "a refused link is not closed again"
+        );
+        drop_transport(&pipe, Side::Dialling);
+        wait_until("the transport to drop", Duration::from_secs(10), || {
+            pipe.drops.load(Ordering::SeqCst) == 1
+        });
     });
 }
 
@@ -950,33 +1033,35 @@ fn a_dial_the_program_refuses_fails_the_open_and_leaves_no_link() {
 #[test]
 fn a_transport_the_program_drops_waits_for_the_events_its_threads_still_tell() {
     let _program = crate::programs::admit();
-    let pipe = Arc::new(Pipe::default());
-    make_transport(&pipe, Side::Dialling);
-    let told = Arc::new(Mutex::new(Vec::new()));
-    let teller = Arc::clone(&told);
-    pipe.later(move |pipe| {
-        // A link closed since is refused by name; the event is then moot.
-        let code = pipe.through(Side::Dialling, |transport| unsafe {
-            zext_transport_event(transport, 42, ZEXT_LINK_EVENT_CONNECTED)
+    model::check_with(DOORS, || {
+        let pipe = Arc::new(Pipe::default());
+        make_transport(&pipe, Side::Dialling);
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let teller = Arc::clone(&told);
+        pipe.later(move |pipe| {
+            // A link closed since is refused by name; the event is then moot.
+            let code = pipe.through(Side::Dialling, |transport| unsafe {
+                zext_transport_event(transport, 42, ZEXT_LINK_EVENT_CONNECTED)
+            });
+            teller.lock().unwrap().push(code);
         });
-        teller.lock().unwrap().push(code);
-    });
-    drop_transport(&pipe, Side::Dialling);
-    assert_eq!(
-        told.lock().unwrap().as_slice(),
-        [ZEXT_ERR_LINK_UNKNOWN],
-        "the thread told its event before the transport went"
-    );
-    assert!(
-        pipe.later_threads.lock().unwrap().is_empty(),
-        "no thread is left"
-    );
-    assert!(
-        pipe.through(Side::Dialling, |transport| transport.is_null()),
-        "a dropped transport lends nothing"
-    );
-    wait_until("the transport to drop", Duration::from_secs(10), || {
-        pipe.drops.load(Ordering::SeqCst) == 1
+        drop_transport(&pipe, Side::Dialling);
+        assert_eq!(
+            told.lock().unwrap().as_slice(),
+            [ZEXT_ERR_LINK_UNKNOWN],
+            "the thread told its event before the transport went"
+        );
+        assert!(
+            pipe.later_threads.lock().unwrap().is_empty(),
+            "no thread is left"
+        );
+        assert!(
+            pipe.through(Side::Dialling, |transport| transport.is_null()),
+            "a dropped transport lends nothing"
+        );
+        wait_until("the transport to drop", Duration::from_secs(10), || {
+            pipe.drops.load(Ordering::SeqCst) == 1
+        });
     });
 }
 
@@ -986,133 +1071,148 @@ fn a_transport_the_program_drops_waits_for_the_events_its_threads_still_tell() {
 #[test]
 fn a_transport_drop_waits_for_the_call_still_inside_it() {
     let _program = crate::programs::admit();
-    let pipe = Arc::new(Pipe::default());
-    make_transport(&pipe, Side::Dialling);
-    let (entered, inside) = mpsc::channel::<()>();
-    let (release, released) = mpsc::channel::<()>();
-    let caller = {
-        let pipe = Arc::clone(&pipe);
-        std::thread::spawn(move || {
-            pipe.through(Side::Dialling, |transport| {
-                entered.send(()).unwrap();
-                released.recv().unwrap();
-                unsafe { zext_transport_event(transport, 42, ZEXT_LINK_EVENT_CONNECTED) }
+    model::check_with(DOORS, || {
+        let pipe = Arc::new(Pipe::default());
+        make_transport(&pipe, Side::Dialling);
+        let (entered, released) = (Arc::new(Gate::new()), Arc::new(Gate::new()));
+        let answered = Arc::new(Mutex::new(None));
+        let caller = {
+            let (pipe, entered, released, answered) = (
+                Arc::clone(&pipe),
+                Arc::clone(&entered),
+                Arc::clone(&released),
+                Arc::clone(&answered),
+            );
+            wz_host_sync::spawn_fn(move || {
+                let code = pipe.through(Side::Dialling, |transport| {
+                    entered.open();
+                    released.wait();
+                    unsafe { zext_transport_event(transport, 42, ZEXT_LINK_EVENT_CONNECTED) }
+                });
+                *answered.lock().unwrap() = Some(code);
             })
-        })
-    };
-    inside.recv().unwrap();
-    let dropped = Arc::new(AtomicBool::new(false));
-    let dropper = {
-        let (pipe, dropped) = (Arc::clone(&pipe), Arc::clone(&dropped));
-        std::thread::spawn(move || {
-            drop_transport(&pipe, Side::Dialling);
-            dropped.store(true, Ordering::SeqCst);
-        })
-    };
-    wait_until(
-        "the drop to take the transport out",
-        Duration::from_secs(10),
-        || pipe.through(Side::Dialling, |transport| transport.is_null()),
-    );
-    std::thread::sleep(Duration::from_millis(50));
-    assert!(
-        !dropped.load(Ordering::SeqCst),
-        "the drop waits for the call inside the transport"
-    );
-    assert_eq!(
-        pipe.drops.load(Ordering::SeqCst),
-        0,
-        "nothing was released yet"
-    );
-    release.send(()).unwrap();
-    assert_eq!(
-        caller.join().unwrap(),
-        ZEXT_ERR_LINK_UNKNOWN,
-        "the call inside ran on a live transport"
-    );
-    dropper.join().unwrap();
-    assert!(dropped.load(Ordering::SeqCst));
-    assert_eq!(
-        pipe.through(Side::Dialling, |transport| unsafe {
-            zext_transport_event(transport, 42, ZEXT_LINK_EVENT_CONNECTED)
-        }),
-        Z_ERR_NULL,
-        "a call after the drop is refused by name"
-    );
-    wait_until("the transport to drop", Duration::from_secs(10), || {
-        pipe.drops.load(Ordering::SeqCst) == 1
+            .expect("a thread of the program's")
+        };
+        entered.wait();
+        let dropped = Arc::new(AtomicBool::new(false));
+        let dropper = {
+            let (pipe, dropped) = (Arc::clone(&pipe), Arc::clone(&dropped));
+            wz_host_sync::spawn_fn(move || {
+                drop_transport(&pipe, Side::Dialling);
+                dropped.store(true, Ordering::SeqCst);
+            })
+            .expect("a thread of the program's")
+        };
+        wait_until(
+            "the drop to take the transport out",
+            Duration::from_secs(10),
+            || pipe.through(Side::Dialling, |transport| transport.is_null()),
+        );
+        // The model's clock moves these 50 ms only once every thread waits: the drop's on the
+        // call inside, the caller's at its gate.
+        wz_host_sync::sleep_ms(50);
+        assert!(
+            !dropped.load(Ordering::SeqCst),
+            "the drop waits for the call inside the transport"
+        );
+        assert_eq!(
+            pipe.drops.load(Ordering::SeqCst),
+            0,
+            "nothing was released yet"
+        );
+        released.open();
+        caller.join();
+        assert_eq!(
+            *answered.lock().unwrap(),
+            Some(ZEXT_ERR_LINK_UNKNOWN),
+            "the call inside ran on a live transport"
+        );
+        dropper.join();
+        assert!(dropped.load(Ordering::SeqCst));
+        assert_eq!(
+            pipe.through(Side::Dialling, |transport| unsafe {
+                zext_transport_event(transport, 42, ZEXT_LINK_EVENT_CONNECTED)
+            }),
+            Z_ERR_NULL,
+            "a call after the drop is refused by name"
+        );
+        wait_until("the transport to drop", Duration::from_secs(10), || {
+            pipe.drops.load(Ordering::SeqCst) == 1
+        });
     });
 }
 
 #[test]
 fn the_programs_calls_are_refused_by_name() {
     let _program = crate::programs::admit();
-    let pipe = Arc::new(Pipe::default());
-    let transport = make_transport(&pipe, Side::Listening);
-    unsafe {
-        let loan = zext_transport_loan(transport);
-        assert_eq!(
-            zext_transport_received(loan, 42, b"x".as_ptr(), 1, std::ptr::null()),
-            ZEXT_ERR_LINK_UNKNOWN
-        );
-        assert_eq!(
-            zext_transport_received(loan, 42, std::ptr::null(), 1, std::ptr::null()),
-            Z_ERR_NULL
-        );
-        assert_eq!(zext_transport_event(loan, 42, 9), Z_EINVAL);
-        assert_eq!(
-            zext_transport_event(loan, 42, ZEXT_LINK_EVENT_CONNECTED),
-            ZEXT_ERR_LINK_UNKNOWN
-        );
-        let mut out: zext_link_t = 7;
-        assert_eq!(
-            zext_transport_accepted(loan, 42, c"tcp/192.0.2.1:1".as_ptr(), &mut out),
-            ZEXT_ERR_LINK_UNKNOWN
-        );
-        assert_eq!(out, 0, "no handle on an error");
-        assert_eq!(
-            zext_transport_accepted(loan, 42, std::ptr::null(), &mut out),
-            Z_ERR_NULL
-        );
-        assert_eq!(
-            zext_transport_received(std::ptr::null(), 1, std::ptr::null(), 0, std::ptr::null()),
-            Z_ERR_NULL
-        );
-        // A transport without its required calls is not made.
-        let calls = zext_transport_t {
-            struct_size: core::mem::size_of::<zext_transport_t>(),
-            context: std::ptr::null_mut(),
-            open: Some(on_open),
-            send: None,
-            close: Some(on_close),
-            drained: None,
-            drop: None,
-            datagram_facts: 0,
-            reserved: 0,
-        };
-        let mut owned: zext_owned_transport_t = std::mem::zeroed();
-        assert_eq!(zext_transport_new(&mut owned, &calls), Z_ERR_NULL);
-        assert!(!zext_internal_transport_check(&owned));
-        // A config given the transport holds it past the program's own reference.
-        let mut cfg: z_owned_config_t = std::mem::zeroed();
-        assert_eq!(z_config_default(&mut cfg), Z_OK);
-        assert_eq!(
-            zext_config_set_transport(z_config_loan_mut(&mut cfg), loan),
-            Z_OK
-        );
-        drop_transport(&pipe, Side::Listening);
-        assert_eq!(
-            pipe.drops.load(Ordering::SeqCst),
-            0,
-            "the config still holds it"
-        );
-        z_config_drop(z_config_move(&mut cfg));
-        assert_eq!(
-            pipe.drops.load(Ordering::SeqCst),
-            1,
-            "drop ran with the last reference"
-        );
-    }
+    model::check_with(DOORS, || {
+        let pipe = Arc::new(Pipe::default());
+        let transport = make_transport(&pipe, Side::Listening);
+        unsafe {
+            let loan = zext_transport_loan(transport);
+            assert_eq!(
+                zext_transport_received(loan, 42, b"x".as_ptr(), 1, std::ptr::null()),
+                ZEXT_ERR_LINK_UNKNOWN
+            );
+            assert_eq!(
+                zext_transport_received(loan, 42, std::ptr::null(), 1, std::ptr::null()),
+                Z_ERR_NULL
+            );
+            assert_eq!(zext_transport_event(loan, 42, 9), Z_EINVAL);
+            assert_eq!(
+                zext_transport_event(loan, 42, ZEXT_LINK_EVENT_CONNECTED),
+                ZEXT_ERR_LINK_UNKNOWN
+            );
+            let mut out: zext_link_t = 7;
+            assert_eq!(
+                zext_transport_accepted(loan, 42, c"tcp/192.0.2.1:1".as_ptr(), &mut out),
+                ZEXT_ERR_LINK_UNKNOWN
+            );
+            assert_eq!(out, 0, "no handle on an error");
+            assert_eq!(
+                zext_transport_accepted(loan, 42, std::ptr::null(), &mut out),
+                Z_ERR_NULL
+            );
+            assert_eq!(
+                zext_transport_received(std::ptr::null(), 1, std::ptr::null(), 0, std::ptr::null()),
+                Z_ERR_NULL
+            );
+            // A transport without its required calls is not made.
+            let calls = zext_transport_t {
+                struct_size: core::mem::size_of::<zext_transport_t>(),
+                context: std::ptr::null_mut(),
+                open: Some(on_open),
+                send: None,
+                close: Some(on_close),
+                drained: None,
+                drop: None,
+                datagram_facts: 0,
+                reserved: 0,
+            };
+            let mut owned: zext_owned_transport_t = std::mem::zeroed();
+            assert_eq!(zext_transport_new(&mut owned, &calls), Z_ERR_NULL);
+            assert!(!zext_internal_transport_check(&owned));
+            // A config given the transport holds it past the program's own reference.
+            let mut cfg: z_owned_config_t = std::mem::zeroed();
+            assert_eq!(z_config_default(&mut cfg), Z_OK);
+            assert_eq!(
+                zext_config_set_transport(z_config_loan_mut(&mut cfg), loan),
+                Z_OK
+            );
+            drop_transport(&pipe, Side::Listening);
+            assert_eq!(
+                pipe.drops.load(Ordering::SeqCst),
+                0,
+                "the config still holds it"
+            );
+            z_config_drop(z_config_move(&mut cfg));
+            assert_eq!(
+                pipe.drops.load(Ordering::SeqCst),
+                1,
+                "drop ran with the last reference"
+            );
+        }
+    });
 }
 
 /// Declare a subscriber on `key` of `session`, which records what it is handed.
@@ -1177,7 +1277,7 @@ unsafe fn serve(session: &z_owned_session_t, key: &CStr) -> z_owned_queryable_t 
 /// Ask `key` of `session` until a reply comes, or the bound runs out: the queryable's declaration
 /// takes a moment to reach the asking session. The replies of the get that was answered.
 unsafe fn ask(session: &z_owned_session_t, key: &CStr) -> Vec<Vec<u8>> {
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let deadline = model::now_ns().saturating_add(nanos(Duration::from_secs(15)));
     loop {
         let replies = Arc::new(Replies::default());
         let mut closure = std::mem::zeroed();
@@ -1212,9 +1312,9 @@ unsafe fn ask(session: &z_owned_session_t, key: &CStr) -> Vec<Vec<u8>> {
         if !got.is_empty() {
             return got;
         }
-        assert!(Instant::now() < deadline, "no get was ever answered");
+        assert!(model::now_ns() < deadline, "no get was ever answered");
         // A get that found no target completed at once; the next is asked after a pause.
-        std::thread::sleep(Duration::from_millis(200));
+        wz_host_sync::sleep_ms(200);
     }
 }
 
@@ -1293,21 +1393,23 @@ unsafe fn put_and_get(listener: &z_owned_session_t, dialler: &z_owned_session_t)
 #[test]
 fn a_client_session_opens_over_the_programs_transport_on_the_builds_engine() {
     let _program = crate::programs::admit();
-    let pipe = Arc::new(Pipe::default());
-    let listening = make_transport(&pipe, Side::Listening);
-    let dialling = make_transport(&pipe, Side::Dialling);
-    unsafe {
-        let listener = open_over(Z_CONFIG_LISTEN_KEY, LISTEN, listening);
-        let dialler = open_over(Z_CONFIG_CONNECT_KEY, LISTEN, dialling);
-        assert_eq!(pipe.dials.load(Ordering::SeqCst), 1);
-        put_and_get(&listener, &dialler);
-        close(dialler);
-        close(listener);
-    }
-    drop_transport(&pipe, Side::Dialling);
-    drop_transport(&pipe, Side::Listening);
-    wait_until("both transports to drop", Duration::from_secs(10), || {
-        pipe.drops.load(Ordering::SeqCst) == 2
+    model::check_with(SESSIONS, || {
+        let pipe = Arc::new(Pipe::default());
+        let listening = make_transport(&pipe, Side::Listening);
+        let dialling = make_transport(&pipe, Side::Dialling);
+        unsafe {
+            let listener = open_over(Z_CONFIG_LISTEN_KEY, LISTEN, listening);
+            let dialler = open_over(Z_CONFIG_CONNECT_KEY, LISTEN, dialling);
+            assert_eq!(pipe.dials.load(Ordering::SeqCst), 1);
+            put_and_get(&listener, &dialler);
+            close(dialler);
+            close(listener);
+        }
+        drop_transport(&pipe, Side::Dialling);
+        drop_transport(&pipe, Side::Listening);
+        wait_until("both transports to drop", Duration::from_secs(10), || {
+            pipe.drops.load(Ordering::SeqCst) == 2
+        });
     });
 }
 
@@ -1330,7 +1432,7 @@ unsafe fn timed_get(session: &z_owned_session_t, key: &CStr) -> Duration {
     let mut opts: z_get_options_t = std::mem::zeroed();
     z_get_options_default(&mut opts);
     opts.timeout_ms = 5000;
-    let asked = Instant::now();
+    let asked = model::now_ns();
     assert_eq!(
         z_get(
             z_session_loan(session),
@@ -1354,52 +1456,53 @@ unsafe fn timed_get(session: &z_owned_session_t, key: &CStr) -> Duration {
         .lock()
         .unwrap()
         .expect("the end is stamped before it is told");
-    ended.duration_since(asked)
+    Duration::from_nanos(ended.saturating_sub(asked))
 }
 
-/// A get between two open sessions over the program's transport ends within a few milliseconds,
-/// on the engine the build has: the request, the reply and the Final are each written by the
-/// thread that makes them and wake the read task at the other end at once, as zenoh-pico sends a
-/// query's replies and its final from the call that answers it
-/// (`vendor/zenoh-pico/src/session/queryable.c` @ `z_result_t _z_trigger_queryables(`). The figure
-/// read is the median of `GETS` gets, timed from the call to the drop of the get's closure, so a
-/// get a busy host holds up does not decide it. A read task that waits for its link with the
-/// session held makes the asking thread wait for the session turn after turn, and each get then
-/// takes hundreds of milliseconds.
+/// A get between two open sessions over the program's transport ends within a few milliseconds of
+/// the model's time, on the engine the build has: the request, the reply and the Final are each
+/// written by the thread that makes them and wake the read task at the other end at once, as
+/// zenoh-pico sends a query's replies and its final from the call that answers it
+/// (`vendor/zenoh-pico/src/session/queryable.c` @ `z_result_t _z_trigger_queryables(`). Each of
+/// `GETS` gets is timed from the call to the drop of the get's closure on the model's clock, which
+/// moves only when every thread waits for a time: no host holds one up, so every get is held to
+/// the bound and not a median. A read task that waits for its link with the session held makes the
+/// asking thread wait for the session turn after turn, and each get then takes hundreds of
+/// milliseconds of that clock.
 #[test]
 fn a_get_between_two_open_sessions_over_the_programs_transport_ends_at_once() {
     let _program = crate::programs::admit();
-    const GETS: usize = 21;
-    let pipe = Arc::new(Pipe::default());
-    let listening = make_transport(&pipe, Side::Listening);
-    let dialling = make_transport(&pipe, Side::Dialling);
-    unsafe {
-        let listener = open_over(Z_CONFIG_LISTEN_KEY, LISTEN, listening);
-        let dialler = open_over(Z_CONFIG_CONNECT_KEY, LISTEN, dialling);
-        let mut queryable = serve(&listener, c"demo/ask");
-        wait_for_peer(&dialler);
-        // The route made: a get is answered before any is timed.
-        assert_eq!(
-            ask(&dialler, c"demo/ask"),
-            [b"answer-over-the-pipe".to_vec()]
-        );
-        let mut took: Vec<Duration> = (0..GETS)
-            .map(|_| timed_get(&dialler, c"demo/ask"))
-            .collect();
-        took.sort();
-        let median = took[GETS / 2];
-        assert!(
-            median < Duration::from_millis(20),
-            "the median get took {median:?}; every get: {took:?}"
-        );
-        z_undeclare_queryable(z_queryable_move(&mut queryable));
-        close(dialler);
-        close(listener);
-    }
-    drop_transport(&pipe, Side::Dialling);
-    drop_transport(&pipe, Side::Listening);
-    wait_until("both transports to drop", Duration::from_secs(10), || {
-        pipe.drops.load(Ordering::SeqCst) == 2
+    model::check_with(SESSIONS, || {
+        const GETS: usize = 5;
+        let pipe = Arc::new(Pipe::default());
+        let listening = make_transport(&pipe, Side::Listening);
+        let dialling = make_transport(&pipe, Side::Dialling);
+        unsafe {
+            let listener = open_over(Z_CONFIG_LISTEN_KEY, LISTEN, listening);
+            let dialler = open_over(Z_CONFIG_CONNECT_KEY, LISTEN, dialling);
+            let mut queryable = serve(&listener, c"demo/ask");
+            wait_for_peer(&dialler);
+            // The route made: a get is answered before any is timed.
+            assert_eq!(
+                ask(&dialler, c"demo/ask"),
+                [b"answer-over-the-pipe".to_vec()]
+            );
+            let took: Vec<Duration> = (0..GETS)
+                .map(|_| timed_get(&dialler, c"demo/ask"))
+                .collect();
+            assert!(
+                took.iter().all(|took| *took < Duration::from_millis(20)),
+                "every get ends within 20 ms of the model's time: {took:?}"
+            );
+            z_undeclare_queryable(z_queryable_move(&mut queryable));
+            close(dialler);
+            close(listener);
+        }
+        drop_transport(&pipe, Side::Dialling);
+        drop_transport(&pipe, Side::Listening);
+        wait_until("both transports to drop", Duration::from_secs(10), || {
+            pipe.drops.load(Ordering::SeqCst) == 2
+        });
     });
 }
 
@@ -1409,26 +1512,28 @@ fn a_get_between_two_open_sessions_over_the_programs_transport_ends_at_once() {
 #[test]
 fn a_datagram_pair_carries_a_put_and_a_get() {
     let _program = crate::programs::admit();
-    let pipe = Arc::new(Pipe::default());
-    let listening = make_transport(&pipe, Side::Listening);
-    let dialling = make_transport(&pipe, Side::Dialling);
-    unsafe {
-        let listener = open_over(Z_CONFIG_LISTEN_KEY, DATAGRAM_LISTEN, listening);
-        let dialler = open_over(Z_CONFIG_CONNECT_KEY, DATAGRAM_LISTEN, dialling);
-        assert_eq!(pipe.dials.load(Ordering::SeqCst), 1);
-        assert_eq!(
-            pipe.datagrams.lock().unwrap().len(),
-            2,
-            "both ends of the pair are datagram links"
-        );
-        put_and_get(&listener, &dialler);
-        close(dialler);
-        close(listener);
-    }
-    drop_transport(&pipe, Side::Dialling);
-    drop_transport(&pipe, Side::Listening);
-    wait_until("both transports to drop", Duration::from_secs(10), || {
-        pipe.drops.load(Ordering::SeqCst) == 2
+    model::check_with(SESSIONS, || {
+        let pipe = Arc::new(Pipe::default());
+        let listening = make_transport(&pipe, Side::Listening);
+        let dialling = make_transport(&pipe, Side::Dialling);
+        unsafe {
+            let listener = open_over(Z_CONFIG_LISTEN_KEY, DATAGRAM_LISTEN, listening);
+            let dialler = open_over(Z_CONFIG_CONNECT_KEY, DATAGRAM_LISTEN, dialling);
+            assert_eq!(pipe.dials.load(Ordering::SeqCst), 1);
+            assert_eq!(
+                pipe.datagrams.lock().unwrap().len(),
+                2,
+                "both ends of the pair are datagram links"
+            );
+            put_and_get(&listener, &dialler);
+            close(dialler);
+            close(listener);
+        }
+        drop_transport(&pipe, Side::Dialling);
+        drop_transport(&pipe, Side::Listening);
+        wait_until("both transports to drop", Duration::from_secs(10), || {
+            pipe.drops.load(Ordering::SeqCst) == 2
+        });
     });
 }
 
@@ -1439,80 +1544,29 @@ fn a_datagram_pair_carries_a_put_and_a_get() {
 #[test]
 fn a_two_member_group_carries_a_put_and_a_get() {
     let _program = crate::programs::admit();
-    let pipe = Arc::new(Pipe::default());
-    let first = make_transport(&pipe, Side::Listening);
-    let second = make_transport(&pipe, Side::Dialling);
-    unsafe {
-        let one = open_over(Z_CONFIG_LISTEN_KEY, GROUP, first);
-        let two = open_over(Z_CONFIG_LISTEN_KEY, GROUP, second);
-        assert_eq!(pipe.groups.lock().unwrap().len(), 2, "both members joined");
-        put_and_get(&one, &two);
-        close(two);
-        wait_until(
-            "the second member to leave",
-            Duration::from_secs(10),
-            || !pipe.groups.lock().unwrap().contains_key(&Side::Dialling),
-        );
-        close(one);
-    }
-    drop_transport(&pipe, Side::Dialling);
-    drop_transport(&pipe, Side::Listening);
-    wait_until("both transports to drop", Duration::from_secs(10), || {
-        pipe.drops.load(Ordering::SeqCst) == 2
+    model::check_with(SESSIONS, || {
+        let pipe = Arc::new(Pipe::default());
+        let first = make_transport(&pipe, Side::Listening);
+        let second = make_transport(&pipe, Side::Dialling);
+        unsafe {
+            let one = open_over(Z_CONFIG_LISTEN_KEY, GROUP, first);
+            let two = open_over(Z_CONFIG_LISTEN_KEY, GROUP, second);
+            assert_eq!(pipe.groups.lock().unwrap().len(), 2, "both members joined");
+            put_and_get(&one, &two);
+            close(two);
+            wait_until(
+                "the second member to leave",
+                Duration::from_secs(10),
+                || !pipe.groups.lock().unwrap().contains_key(&Side::Dialling),
+            );
+            close(one);
+        }
+        drop_transport(&pipe, Side::Dialling);
+        drop_transport(&pipe, Side::Listening);
+        wait_until("both transports to drop", Duration::from_secs(10), || {
+            pipe.drops.load(Ordering::SeqCst) == 2
+        });
     });
-}
-
-/// zenoh-pico's Join of a peer of `zid` built with `batch` as its `BATCH_MULTICAST_SIZE`, `sn_res` as
-/// the code of its `Z_SN_RESOLUTION` and its other switches at their defaults, byte for byte as it
-/// writes one (`vendor/zenoh-pico/src/protocol/definitions/transport.c` @
-/// `_z_transport_message_t _z_t_msg_make_join(`, `vendor/zenoh-pico/src/protocol/codec/transport.c` @
-/// `z_result_t _z_join_encode(`): the S flag, and the resolutions and the batch after the zid, only
-/// when the batch is not the protocol's 8192 or the resolution not its 2; its 10 s lease in whole
-/// seconds (T); both next sequence numbers 0; and the patch level its fragmentation states, the one
-/// extension (Z).
-#[cfg(feature = "multicast-transport")]
-pub(super) fn pico_join(zid: [u8; 16], batch: u16, sn_res: u8) -> Vec<u8> {
-    let stated = batch != 8192 || sn_res != 0x02;
-    let s_flag = if stated { 0x40 } else { 0x00 };
-    // mid 0x07 with T, S and Z; the protocol version; a peer whose zid is 16 bytes
-    let mut join = vec![0x07 | 0x20 | s_flag | 0x80, 0x09, 0xf1];
-    join.extend_from_slice(&zid);
-    if stated {
-        // the SN resolution, the request id resolution 2 above it; the batch, little endian
-        join.push((sn_res & 0x03) | (0x02 << 2));
-        join.extend_from_slice(&batch.to_le_bytes());
-    }
-    // the lease, 10 s; next reliable SN; next best-effort SN; the patch extension, level 1
-    join.extend_from_slice(&[0x0a, 0x00, 0x00, 0x27, 0x01]);
-    join
-}
-
-#[cfg(feature = "multicast-transport")]
-unsafe extern "C" fn on_member(id: *const wz_capi_pico::zid::z_id_t, context: *mut c_void) {
-    let members = &*(context as *const Mutex<Vec<Vec<u8>>>);
-    members.lock().unwrap().push((*id).id.to_vec());
-}
-
-/// The zids of the peers `session` knows, as `z_info_peers_zid` lists them.
-#[cfg(feature = "multicast-transport")]
-pub(super) unsafe fn members(session: &z_owned_session_t) -> Vec<Vec<u8>> {
-    use wz_capi_pico::zid::{z_closure_zid, z_closure_zid_move, z_info_peers_zid};
-    let found = Mutex::new(Vec::new());
-    let mut closure = std::mem::zeroed();
-    assert_eq!(
-        z_closure_zid(
-            &mut closure,
-            Some(on_member),
-            None,
-            &found as *const Mutex<Vec<Vec<u8>>> as *mut c_void,
-        ),
-        Z_OK
-    );
-    assert_eq!(
-        z_info_peers_zid(z_session_loan(session), z_closure_zid_move(&mut closure)),
-        Z_OK
-    );
-    found.into_inner().unwrap()
 }
 
 /// The members `session`, which joined the group over `pipe`'s listening side, knows once the
@@ -1574,41 +1628,44 @@ const ADMITTED_PEER: ([u8; 16], &CStr) = ([0xa5; 16], c"udp/192.0.2.4:7447");
 #[test]
 fn a_group_member_admits_a_pico_join_of_its_batch_and_refuses_one_of_another() {
     let _program = crate::programs::admit();
-    let own =
-        u16::try_from(wz_session_core::limits::SessionLimits::BUILD.pico_multicast_batch_bytes())
-            .expect("the group batch fits the two bytes a Join states it in");
-    assert_eq!(
-        usize::from(own),
-        wz_session_core::limit_binding::opening_value(
-            2048,
-            wz_session_core::caps::PICO_MULTICAST_BATCH_BYTES
-        ),
-        "a session that states nothing opens at zenoh-pico's CMake default under the capacity"
-    );
-    let other = if own == 8192 { 2048 } else { 8192 };
-    let pipe = Arc::new(Pipe::default());
-    let transport = make_transport(&pipe, Side::Listening);
-    unsafe {
-        let session = open_over(Z_CONFIG_LISTEN_KEY, GROUP, transport);
-        let (refused, refused_from) = REFUSED_PEER;
-        let (admitted, admitted_from) = ADMITTED_PEER;
+    model::check_with(SESSIONS, || {
+        let own = u16::try_from(
+            wz_session_core::limits::SessionLimits::BUILD.pico_multicast_batch_bytes(),
+        )
+        .expect("the group batch fits the two bytes a Join states it in");
         assert_eq!(
-            members_after_joins(
-                &pipe,
-                &session,
-                &[
-                    (refused, other, refused_from),
-                    (admitted, own, admitted_from)
-                ],
+            usize::from(own),
+            wz_session_core::limit_binding::opening_value(
+                2048,
+                wz_session_core::caps::PICO_MULTICAST_BATCH_BYTES
             ),
-            [admitted.to_vec()],
-            "the peer built at {own} is a member and the one built at {other} is not"
+            "a session that states nothing opens at zenoh-pico's CMake default under the capacity"
         );
-        close(session);
-    }
-    drop_transport(&pipe, Side::Listening);
-    wait_until("the transport to drop", Duration::from_secs(10), || {
-        pipe.drops.load(Ordering::SeqCst) == 1
+        let other = if own == 8192 { 2048 } else { 8192 };
+        let pipe = Arc::new(Pipe::default());
+        let transport = make_transport(&pipe, Side::Listening);
+        unsafe {
+            let session = open_over(Z_CONFIG_LISTEN_KEY, GROUP, transport);
+            let (refused, refused_from) = REFUSED_PEER;
+            let (admitted, admitted_from) = ADMITTED_PEER;
+            assert_eq!(
+                members_after_joins(
+                    &pipe,
+                    &session,
+                    &[
+                        (refused, other, refused_from),
+                        (admitted, own, admitted_from)
+                    ],
+                ),
+                [admitted.to_vec()],
+                "the peer built at {own} is a member and the one built at {other} is not"
+            );
+            close(session);
+        }
+        drop_transport(&pipe, Side::Listening);
+        wait_until("the transport to drop", Duration::from_secs(10), || {
+            pipe.drops.load(Ordering::SeqCst) == 1
+        });
     });
 }
 
@@ -1626,37 +1683,38 @@ fn a_group_member_admits_a_pico_join_of_its_batch_and_refuses_one_of_another() {
 #[test]
 fn a_session_stated_at_the_groups_batch_up_to_the_capacity_joins_that_group() {
     let _program = crate::programs::admit();
-    use wz_capi_pico::config_limits::ZEXT_CONFIG_LIMITS_KEY;
-    let statement = c"PICO_MULTICAST_BATCH_BYTES=8192";
-    let pipe = Arc::new(Pipe::default());
-    let transport = make_transport(&pipe, Side::Listening);
-    unsafe {
-        let mut cfg = config_over(Z_CONFIG_LISTEN_KEY, GROUP, transport);
-        let taken = zp_config_insert(
-            z_config_loan_mut(&mut cfg),
-            ZEXT_CONFIG_LIMITS_KEY,
-            statement.as_ptr(),
-        );
-        if wz_session_core::caps::PICO_MULTICAST_BATCH_BYTES < 8192 {
-            assert_ne!(
-                taken, Z_OK,
-                "a statement past the build's capacity is refused"
+    model::check_with(SESSIONS, || {
+        use wz_capi_pico::config_limits::ZEXT_CONFIG_LIMITS_KEY;
+        let statement = c"PICO_MULTICAST_BATCH_BYTES=8192";
+        let pipe = Arc::new(Pipe::default());
+        let transport = make_transport(&pipe, Side::Listening);
+        unsafe {
+            let mut cfg = config_over(Z_CONFIG_LISTEN_KEY, GROUP, transport);
+            let taken = zp_config_insert(
+                z_config_loan_mut(&mut cfg),
+                ZEXT_CONFIG_LIMITS_KEY,
+                statement.as_ptr(),
             );
-            z_config_drop(z_config_move(&mut cfg));
-        } else {
-            assert_eq!(
-                taken, Z_OK,
-                "a statement up to the build's capacity is taken"
-            );
-            let mut session: z_owned_session_t = std::mem::zeroed();
-            assert_eq!(
-                z_open(&mut session, z_config_move(&mut cfg), std::ptr::null()),
-                Z_OK,
-                "the session opens at the stated group batch"
-            );
-            let (refused, refused_from) = REFUSED_PEER;
-            let (admitted, admitted_from) = ADMITTED_PEER;
-            assert_eq!(
+            if wz_session_core::caps::PICO_MULTICAST_BATCH_BYTES < 8192 {
+                assert_ne!(
+                    taken, Z_OK,
+                    "a statement past the build's capacity is refused"
+                );
+                z_config_drop(z_config_move(&mut cfg));
+            } else {
+                assert_eq!(
+                    taken, Z_OK,
+                    "a statement up to the build's capacity is taken"
+                );
+                let mut session: z_owned_session_t = std::mem::zeroed();
+                assert_eq!(
+                    z_open(&mut session, z_config_move(&mut cfg), std::ptr::null()),
+                    Z_OK,
+                    "the session opens at the stated group batch"
+                );
+                let (refused, refused_from) = REFUSED_PEER;
+                let (admitted, admitted_from) = ADMITTED_PEER;
+                assert_eq!(
                 members_after_joins(
                     &pipe,
                     &session,
@@ -1668,12 +1726,13 @@ fn a_session_stated_at_the_groups_batch_up_to_the_capacity_joins_that_group() {
                 [admitted.to_vec()],
                 "the peer built by make is a member and the one built at the CMake default is not"
             );
-            close(session);
+                close(session);
+            }
         }
-    }
-    drop_transport(&pipe, Side::Listening);
-    wait_until("the transport to drop", Duration::from_secs(10), || {
-        pipe.drops.load(Ordering::SeqCst) == 1
+        drop_transport(&pipe, Side::Listening);
+        wait_until("the transport to drop", Duration::from_secs(10), || {
+            pipe.drops.load(Ordering::SeqCst) == 1
+        });
     });
 }
 
@@ -1797,51 +1856,53 @@ mod living {
     #[test]
     fn a_peers_liveliness_interest_is_answered_with_the_listeners_token() {
         let _program = crate::programs::admit();
-        let pipe = Arc::new(Pipe::default());
-        let listening = make_transport(&pipe, Side::Listening);
-        let dialling = make_transport(&pipe, Side::Dialling);
-        unsafe {
-            let listener = open_answering(listening);
-            let dialler = open_over(Z_CONFIG_CONNECT_KEY, LISTEN, dialling);
-            wait_for_peer(&dialler);
-            let mut ke: z_view_keyexpr_t = std::mem::zeroed();
-            assert_eq!(
-                z_view_keyexpr_from_str(&mut ke, c"demo/alive/one".as_ptr()),
-                Z_OK
-            );
-            let mut token: z_owned_liveliness_token_t = std::mem::zeroed();
-            assert_eq!(
-                z_liveliness_declare_token(
-                    z_session_loan(&listener),
-                    &mut token,
-                    z_view_keyexpr_loan(&ke),
-                    std::ptr::null(),
-                ),
-                Z_OK
-            );
-            assert_eq!(
-                alive_on(&dialler, c"demo/alive/**"),
-                ["demo/alive/one"],
-                "the listener's token answers the Interest"
-            );
-            assert_eq!(
-                alive_on(&dialler, c"demo/nobody/**"),
-                Vec::<String>::new(),
-                "CONTROL: a key no token is on is answered with the DeclFinal alone"
-            );
-            z_liveliness_token_drop(z_liveliness_token_move(&mut token));
-            assert_eq!(
-                alive_on(&dialler, c"demo/alive/**"),
-                Vec::<String>::new(),
-                "a token dropped answers no more"
-            );
-            close(dialler);
-            close(listener);
-        }
-        drop_transport(&pipe, Side::Dialling);
-        drop_transport(&pipe, Side::Listening);
-        wait_until("both transports to drop", Duration::from_secs(10), || {
-            pipe.drops.load(Ordering::SeqCst) == 2
+        model::check_with(SESSIONS, || {
+            let pipe = Arc::new(Pipe::default());
+            let listening = make_transport(&pipe, Side::Listening);
+            let dialling = make_transport(&pipe, Side::Dialling);
+            unsafe {
+                let listener = open_answering(listening);
+                let dialler = open_over(Z_CONFIG_CONNECT_KEY, LISTEN, dialling);
+                wait_for_peer(&dialler);
+                let mut ke: z_view_keyexpr_t = std::mem::zeroed();
+                assert_eq!(
+                    z_view_keyexpr_from_str(&mut ke, c"demo/alive/one".as_ptr()),
+                    Z_OK
+                );
+                let mut token: z_owned_liveliness_token_t = std::mem::zeroed();
+                assert_eq!(
+                    z_liveliness_declare_token(
+                        z_session_loan(&listener),
+                        &mut token,
+                        z_view_keyexpr_loan(&ke),
+                        std::ptr::null(),
+                    ),
+                    Z_OK
+                );
+                assert_eq!(
+                    alive_on(&dialler, c"demo/alive/**"),
+                    ["demo/alive/one"],
+                    "the listener's token answers the Interest"
+                );
+                assert_eq!(
+                    alive_on(&dialler, c"demo/nobody/**"),
+                    Vec::<String>::new(),
+                    "CONTROL: a key no token is on is answered with the DeclFinal alone"
+                );
+                z_liveliness_token_drop(z_liveliness_token_move(&mut token));
+                assert_eq!(
+                    alive_on(&dialler, c"demo/alive/**"),
+                    Vec::<String>::new(),
+                    "a token dropped answers no more"
+                );
+                close(dialler);
+                close(listener);
+            }
+            drop_transport(&pipe, Side::Dialling);
+            drop_transport(&pipe, Side::Listening);
+            wait_until("both transports to drop", Duration::from_secs(10), || {
+                pipe.drops.load(Ordering::SeqCst) == 2
+            });
         });
     }
 }
@@ -1935,7 +1996,9 @@ mod link_cause {
     #[test]
     fn each_end_of_a_failed_stream_is_told_why_it_went() {
         let _program = crate::programs::admit();
-        each_end_is_told_why_it_went(LISTEN);
+        model::check_with(SESSIONS, || {
+            each_end_is_told_why_it_went(LISTEN);
+        });
     }
 
     /// The same for a datagram pair, which ends by the same rule as a stream. Turned red by a
@@ -1943,7 +2006,9 @@ mod link_cause {
     #[test]
     fn each_end_of_a_failed_datagram_link_is_told_why_it_went() {
         let _program = crate::programs::admit();
-        each_end_is_told_why_it_went(DATAGRAM_LISTEN);
+        model::check_with(SESSIONS, || {
+            each_end_is_told_why_it_went(DATAGRAM_LISTEN);
+        });
     }
 
     /// The caller holds its program's permit.
@@ -2043,8 +2108,8 @@ mod time_base {
         zext_time_base_loan, zext_time_base_move, zext_time_base_new, zext_time_base_t,
     };
 
-    /// How long the dialling open is given on the wall clock: the dial is reported up 2 ms after
-    /// it is asked (`Pipe::later`), and the handshake runs over the pipe with no wait.
+    /// How long the dialling open is given on the model's clock: the dial is reported up 2 ms
+    /// after it is asked (`Pipe::later`), and the handshake runs over the pipe with no wait.
     const OPEN_BOUND: Duration = Duration::from_secs(10);
 
     /// The program's time in nanoseconds, which the library reads and nothing moves.
@@ -2059,7 +2124,7 @@ mod time_base {
     // it, which it does only once the thread that opens over it has ended.
     unsafe impl Send for Dialling {}
 
-    /// The dialling session's open returns `Z_OK` within the bound of the wall clock, the
+    /// The dialling session's open returns `Z_OK` within the bound of the model's clock, the
     /// program's time standing still at zero. Turned red by an open that asks its dial under way
     /// only at the pace of a dial's look on the session's clock, which a time that stands still
     /// never reaches: the open then never returns, and the test fails at the bound with the
@@ -2067,59 +2132,62 @@ mod time_base {
     #[test]
     fn a_dial_the_program_reports_up_later_opens_while_its_time_stands_still() {
         let _program = crate::programs::admit();
-        let pipe = Arc::new(Pipe::default());
-        let listening = make_transport(&pipe, Side::Listening);
-        let dialling = Dialling(make_transport(&pipe, Side::Dialling));
-        let listener = unsafe { open_over(Z_CONFIG_LISTEN_KEY, LISTEN, listening) };
+        model::check_with(SESSIONS, || {
+            let pipe = Arc::new(Pipe::default());
+            let listening = make_transport(&pipe, Side::Listening);
+            let dialling = Dialling(make_transport(&pipe, Side::Dialling));
+            let listener = unsafe { open_over(Z_CONFIG_LISTEN_KEY, LISTEN, listening) };
 
-        // The dialling program on a thread of its own, which owns its time and its session, so an
-        // open that never returns leaves nothing of the test's behind it.
-        let (told, opened) = mpsc::channel();
-        let dialler = std::thread::spawn(move || {
-            let dialling = dialling;
-            let time = AtomicU64::new(0);
-            let mut time_base: zext_owned_time_base_t = unsafe { std::mem::zeroed() };
-            unsafe {
-                let calls = zext_time_base_t {
-                    struct_size: core::mem::size_of::<zext_time_base_t>(),
-                    context: &time as *const AtomicU64 as *mut c_void,
-                    now_ns: Some(now_ns),
-                    drop: None,
-                };
-                assert_eq!(zext_time_base_new(&mut time_base, &calls), Z_OK);
-                let mut cfg = config_over(Z_CONFIG_CONNECT_KEY, LISTEN, dialling.0);
-                assert_eq!(
-                    zext_config_set_time_base(
-                        z_config_loan_mut(&mut cfg),
-                        zext_time_base_loan(&time_base)
-                    ),
-                    Z_OK
-                );
-                let mut session: z_owned_session_t = std::mem::zeroed();
-                let rc = z_open(&mut session, z_config_move(&mut cfg), std::ptr::null());
-                let _ = told.send(rc);
-                if rc == Z_OK {
-                    close(session);
+            // The dialling program on a thread of its own, which owns its time and its session, so an
+            // open that never returns leaves nothing of the test's behind it.
+            let opened = Arc::new(Mutex::new(None));
+            let told = Arc::clone(&opened);
+            let dialler = wz_host_sync::spawn_fn(move || {
+                let dialling = dialling;
+                let time = AtomicU64::new(0);
+                let mut time_base: zext_owned_time_base_t = unsafe { std::mem::zeroed() };
+                unsafe {
+                    let calls = zext_time_base_t {
+                        struct_size: core::mem::size_of::<zext_time_base_t>(),
+                        context: &time as *const AtomicU64 as *mut c_void,
+                        now_ns: Some(now_ns),
+                        drop: None,
+                    };
+                    assert_eq!(zext_time_base_new(&mut time_base, &calls), Z_OK);
+                    let mut cfg = config_over(Z_CONFIG_CONNECT_KEY, LISTEN, dialling.0);
+                    assert_eq!(
+                        zext_config_set_time_base(
+                            z_config_loan_mut(&mut cfg),
+                            zext_time_base_loan(&time_base)
+                        ),
+                        Z_OK
+                    );
+                    let mut session: z_owned_session_t = std::mem::zeroed();
+                    let rc = z_open(&mut session, z_config_move(&mut cfg), std::ptr::null());
+                    *told.lock().unwrap() = Some(rc);
+                    if rc == Z_OK {
+                        close(session);
+                    }
+                    zext_time_base_drop(zext_time_base_move(&mut time_base));
                 }
-                zext_time_base_drop(zext_time_base_move(&mut time_base));
-            }
-        });
+            })
+            .expect("a thread of the dialling program's");
 
-        let answered = opened.recv_timeout(OPEN_BOUND);
-        let rc = answered.unwrap_or_else(|_| {
-            panic!(
-                "the dialling open did not return within {OPEN_BOUND:?} of the wall clock, the \
-                 program's time standing still; {}",
-                pipe.summary()
-            )
-        });
-        assert_eq!(rc, Z_OK, "the dialling open on the program's time base");
-        dialler.join().expect("the dialling program ends");
-        unsafe { close(listener) };
-        drop_transport(&pipe, Side::Dialling);
-        drop_transport(&pipe, Side::Listening);
-        wait_until("both transports to drop", Duration::from_secs(10), || {
-            pipe.drops.load(Ordering::SeqCst) == 2
+            wait_until_told(
+                "the dialling open to return, the program's time standing still",
+                OPEN_BOUND,
+                || opened.lock().unwrap().is_some(),
+                || Some(pipe.summary()),
+            );
+            let rc = opened.lock().unwrap().expect("the open answered");
+            assert_eq!(rc, Z_OK, "the dialling open on the program's time base");
+            dialler.join();
+            unsafe { close(listener) };
+            drop_transport(&pipe, Side::Dialling);
+            drop_transport(&pipe, Side::Listening);
+            wait_until("both transports to drop", Duration::from_secs(10), || {
+                pipe.drops.load(Ordering::SeqCst) == 2
+            });
         });
     }
 }

@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
-"""R4980 (no register item) -- where wz's formal checks find the TLA+ tools SCE's judge pins.
+"""R<landing> (no register item) -- where wz's formal checks find the TLA+ tools SCE's judge pins.
 
     formal_tools.py --install [--cache DIR]
-    formal_tools.py --store java|tlc --prefix DIR
+    formal_tools.py --store java|tlc [--prefix DIR]
     formal_tools.py --selftest
 
 One supply path for every reader of a TLA+ module in this tree that is not SCE's judge
@@ -25,8 +25,9 @@ A build machine is given the Java runtime and TLC the trace checker runs on as t
 (`[tools.jre]` and `[tools.tlc]` of bx.toml), each at the place SCE's own declaration gives its
 runtime: `~/.local/jre/<version>` (the release's tree, `bin/java`) and `~/.local/tlc/<version>`
 (`tla2tools.jar`, and `bin/tlc`, which answers `--version` by itself and runs the jar on that
-runtime). `--store` installs one of them into the directory the store gives it, by the pins of
-`scripts/formal-tools.json`: bx reads a tool's version from a file of this repository, and the
+runtime). `--store` installs one of them into the directory the store gives it (`--prefix`), else
+into the place the store links it, which a machine without bx's store (a hosted runner) is given
+so, by the pins of `scripts/formal-tools.json`: bx reads a tool's version from a file of this repository, and the
 toolchain is a file of the SCE submodule, so those two entries are copied there, and
 `sce_pin_copies.py --check` holds each to the toolchain's. Java is taken from an option, JAVA or JAVA_HOME, else the store's runtime,
 else the machine's; TLC from an option or TLA2TOOLS_JAR, else the store's, else the cache.
@@ -37,6 +38,7 @@ installations on literals.
 
 import argparse
 import hashlib
+import http.client
 import io
 import json
 import os
@@ -44,6 +46,8 @@ import shutil
 import sys
 import tarfile
 import tempfile
+import time
+import urllib.error
 import urllib.request
 import zipfile
 
@@ -87,6 +91,12 @@ def store_place(name, pins=STORE_PINS):
     """Where a build machine's store links the tool `name` (`java` or `tlc`) of its pin."""
     place = {"java": "jre", "tlc": "tlc"}[name]
     return os.path.join(os.path.expanduser("~"), ".local", place, pinned(name, pins)["version"])
+
+
+def store_prefix(name, prefix=None, pins=STORE_PINS):
+    """The directory `--store` installs `name` into: the one bx's store gives, else the place it
+    links the tool, where the readers above look on a machine bx's store does not keep."""
+    return prefix or store_place(name, pins)
 
 
 def tlc_wrapper(tlc_version, java_version):
@@ -185,9 +195,41 @@ def admit(data, sha256, what):
     return data
 
 
+#: How often `fetch` asks for a release, and how long it waits before asking the second time; each
+#: wait after is twice the one before (2, 4, 8 s): a release host's passing failure is not the
+#: tool's, and four asks over 14 s outlast one without holding a job on a host that is down.
+FETCH_TRIES = 4
+FETCH_FIRST_WAIT = 2.0
+
+
 def fetch(url):
-    with urllib.request.urlopen(url, timeout=300) as r:
-        return r.read()
+    """The bytes at `url`, from the release host over the network (`asking`)."""
+    return asking(url, lambda u: urllib.request.urlopen(u, timeout=300), time.sleep)
+
+
+def asking(url, opener, sleep, tries=FETCH_TRIES, first_wait=FETCH_FIRST_WAIT):
+    """The bytes `opener(url)` answers. A failure of the network or the server (an answer of 5xx
+    or 429, a connection lost or a read cut short) is asked again after `first_wait` s on
+    `sleep`, each wait twice the last, up to `tries` asks; any other answer (a 404) fails at
+    once. What it returns is not trusted yet: the caller admits it by its pinned digest (`admit`)."""
+    wait = first_wait
+    for ask in range(1, tries + 1):
+        try:
+            with opener(url) as r:
+                return r.read()
+        except urllib.error.HTTPError as e:
+            if (e.code < 500 and e.code != 429) or ask == tries:
+                raise
+            why = "HTTP %d" % e.code
+        except (OSError, http.client.HTTPException) as e:
+            if ask == tries:
+                raise
+            why = str(e) or type(e).__name__
+        print("formal_tools: %s failed (%s), asking again in %g s (%d of %d)"
+              % (url, why, wait, ask + 1, tries), file=sys.stderr)
+        sleep(wait)
+        wait *= 2
+    raise AssertionError("unreachable: the last ask returns or raises")
 
 
 def unpack_apalache(data, dest):
@@ -245,13 +287,33 @@ def unpack_release(data, dest, what, links):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def kept_tlc(prefix, pins):
+    """Whether `prefix` holds the whole TLC installation of `pins`, as a restored cache gives it:
+    its jar is admitted again by the pinned digest, so one of another digest raises Missing."""
+    jar = os.path.join(prefix, "tla2tools.jar")
+    program = os.path.join(prefix, "bin", "tlc")
+    if not (os.path.isfile(jar) and os.path.isfile(program)):
+        return False
+    entry = pinned("tlc", pins)
+    with open(jar, "rb") as f:
+        admit(f.read(), entry["sha256"], jar)
+    with open(program, encoding="utf-8") as f:
+        wrapper = f.read()
+    return (wrapper == tlc_wrapper(entry["version"], pinned("java", pins)["version"])
+            and os.access(program, os.X_OK))
+
+
 def store_install(name, prefix, pins, get):
     """Install the tool `name` of `pins` into `prefix`, which must be absent or an empty directory,
     as a build machine's store gives it: the Java runtime's tree, or TLC's jar with `bin/tlc`.
-    What is at `prefix` is a whole installation or nothing. `get(url)` returns a release's bytes
-    (`fetch` for the command)."""
+    What is at `prefix` is a whole installation or nothing. A TLC installation already there whose
+    jar the pin admits is kept (`kept_tlc`), and nothing is fetched. `get(url)` returns a
+    release's bytes (`fetch` for the command)."""
     if name not in STORE_TOOLS:
         raise Missing("no store tool %r; the store keeps %s" % (name, ", ".join(STORE_TOOLS)))
+    if name == "tlc" and kept_tlc(prefix, pins):
+        print("formal_tools: tlc %s kept at %s" % (pinned("tlc", pins)["version"], prefix))
+        return
     if os.path.exists(prefix) and (not os.path.isdir(prefix) or os.listdir(prefix)):
         raise Missing("%s holds something; a store's place is absent or empty" % prefix)
     entry = pinned(name, pins)
@@ -309,6 +371,72 @@ def install(cache=None):
           % (ap["version"], ", ".join(APALACHE_MODULES), release))
 
 
+class _CutShort(http.client.HTTPException):
+    """A read the host cut short, as `http.client` raises it (`IncompleteRead`), for the selftest."""
+
+
+class _Answer:
+    """A release host's answer as `urlopen` gives it, for the selftest."""
+
+    def __init__(self, body):
+        self.body = body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def read(self):
+        return self.body
+
+
+def _selftest_fetch():
+    """The asks and waits of `asking`, on answers it is handed: no network and no clock."""
+    fails = []
+
+    def host(answers):
+        asked = []
+
+        def opener(url):
+            asked.append(url)
+            answer = answers.pop(0)
+            if isinstance(answer, BaseException):
+                raise answer
+            return _Answer(answer)
+        return opener, asked
+
+    def status(code):
+        return urllib.error.HTTPError("u:x", code, "status %d" % code, None, None)
+
+    # Red if a passing failure is not asked again, or the waits do not double from the first.
+    waits = []
+    opener, asked = host([urllib.error.URLError("reset"), status(503), b"jar"])
+    if asking("u:x", opener, waits.append, tries=4, first_wait=2.0) != b"jar" \
+            or len(asked) != 3 or waits != [2.0, 4.0]:
+        fails.append("fetch does not ask again after a passing failure, waiting 2 s then twice it")
+    # Red if a host that keeps failing is asked more than `tries` times, or its failure is lost.
+    waits = []
+    opener, asked = host([status(502), status(429), _CutShort("read cut short"), TimeoutError("t")])
+    try:
+        asking("u:x", opener, waits.append, tries=4, first_wait=2.0)
+        fails.append("fetch returned from a host that failed every ask")
+    except TimeoutError:
+        if len(asked) != 4 or waits != [2.0, 4.0, 8.0]:
+            fails.append("fetch asked %d times, waiting %s, not 4 times over 2, 4, 8 s"
+                         % (len(asked), waits))
+    # Red if an answer that no ask changes (a 404) is asked again.
+    waits = []
+    opener, asked = host([status(404), b"jar"])
+    try:
+        asking("u:x", opener, waits.append, tries=4, first_wait=2.0)
+        fails.append("fetch returned after a 404")
+    except urllib.error.HTTPError:
+        if len(asked) != 1 or waits:
+            fails.append("fetch asked again after a 404")
+    return fails
+
+
 def _selftest_store(work):
     """The store's installations, on literals: no network and no process."""
     fails = []
@@ -333,6 +461,12 @@ def _selftest_store(work):
 
     write_pins(pins, hashlib.sha256(runtime).hexdigest())
     got = {"u:java": runtime, "u:tlc": jar_bytes}.get
+    # Red if a store's directory given is not taken, or none given is not the place the readers
+    # look (`store_place`), at the pin's version.
+    if (store_prefix("tlc", "/given", pins) != "/given"
+            or store_prefix("tlc", None, pins) != os.path.join(os.path.expanduser("~"), ".local", "tlc", "8.8")
+            or store_prefix("java", None, pins) != os.path.join(os.path.expanduser("~"), ".local", "jre", "9.9.9+1")):
+        fails.append("--store does not install where it is told, else where the store links the tool")
     tlc = os.path.join(work, "store", "tlc")
     store_install("tlc", tlc, pins, got)
     program = os.path.join(tlc, "bin", "tlc")
@@ -350,8 +484,12 @@ def _selftest_store(work):
     if (not os.access(os.path.join(jre, "bin", "java"), os.X_OK)
             or os.readlink(os.path.join(jre, "legal", "LICENSE")) != "../lib/modules"):
         fails.append("the store's runtime is not the archive's tree, its link inside it kept")
+    busy = os.path.join(work, "store", "busy")
+    os.makedirs(busy)
+    with open(os.path.join(busy, "other"), "w", encoding="utf-8") as f:
+        f.write("x")
     for what, call in (("a place that holds something",
-                        lambda: store_install("tlc", tlc, pins, got)),
+                        lambda: store_install("tlc", busy, pins, got)),
                        ("a digest the pin does not name",
                         lambda: store_install("tlc", os.path.join(work, "store", "t2"), pins,
                                               {"u:tlc": b"other"}.get)),
@@ -365,6 +503,24 @@ def _selftest_store(work):
             pass
     if os.path.exists(os.path.join(work, "store", "t2")):
         fails.append("a refused installation left its place behind")
+
+    def unreachable(url):
+        raise OSError("fetched %s for an installation already kept" % url)
+
+    # Red if a whole installation of the pin, as a restored cache gives it, is fetched again or
+    # refused.
+    try:
+        store_install("tlc", tlc, pins, unreachable)
+    except (Missing, OSError) as e:
+        fails.append("a kept TLC of the pin is not kept: %s" % e)
+    # Red if a kept jar the pinned digest does not name is used, or the installation is let pass.
+    with open(os.path.join(tlc, "tla2tools.jar"), "wb") as f:
+        f.write(b"another jar")
+    try:
+        store_install("tlc", tlc, pins, got)
+        fails.append("a kept TLC whose jar the pin does not name is kept")
+    except Missing:
+        pass
     escaping = io.BytesIO()
     with tarfile.open(fileobj=escaping, mode="w:gz") as tar:
         link = tarfile.TarInfo("jre-x/bin/java")
@@ -435,6 +591,7 @@ def selftest():
         if os.path.exists(os.path.join(work, "escape")) or os.path.exists(os.path.join(work, "bad")):
             fails.append("a refused archive left files behind")
         fails += _selftest_store(work)
+        fails += _selftest_fetch()
     finally:
         shutil.rmtree(work, ignore_errors=True)
     for f in fails:
@@ -451,15 +608,14 @@ def main(argv=None):
     mode.add_argument("--selftest", action="store_true")
     ap.add_argument("--cache", help="the cache directory (default SCE_FORMAL_CACHE, else %s)"
                     % DEFAULT_CACHE)
-    ap.add_argument("--prefix", help="the store's directory of the tool (--store)")
+    ap.add_argument("--prefix", help="the store's directory of the tool (--store; default the "
+                    "place the store links it, ~/.local/jre/<version> or ~/.local/tlc/<version>)")
     args = ap.parse_args(argv)
     if args.selftest:
         return selftest()
-    if args.store and not args.prefix:
-        ap.error("--store takes --prefix DIR")
     try:
         if args.store:
-            store_install(args.store, args.prefix, STORE_PINS, fetch)
+            store_install(args.store, store_prefix(args.store, args.prefix), STORE_PINS, fetch)
             return 0
         install(args.cache)
     except (Missing, OSError) as e:
@@ -469,4 +625,9 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
+    import pathlib
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+    import tool_memory
+
+    tool_memory.hold(__file__)
     sys.exit(main())

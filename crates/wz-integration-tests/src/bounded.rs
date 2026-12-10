@@ -1112,10 +1112,12 @@ mod census {
     /// Every `.rs` file of this crate's `tests/` and `src/`, parsed, and the makers read
     /// across all of them. A file that does not parse fails here: the census cannot read it.
     fn crate_sources() -> (PathBuf, Vec<(PathBuf, syn::File)>, Makers) {
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let tests = wz_codegen_build::data_dir("crates/wz-integration-tests/tests");
+        let src = wz_codegen_build::data_dir("crates/wz-integration-tests/src");
+        let root = src.parent().expect("the crate's directory").to_path_buf();
         let mut files = Vec::new();
-        rust_files(&root.join("tests"), &mut files);
-        rust_files(&root.join("src"), &mut files);
+        rust_files(&tests, &mut files);
+        rust_files(&src, &mut files);
         assert!(
             files.len() > 50,
             "the census read {} file(s), which is not this crate's tests",

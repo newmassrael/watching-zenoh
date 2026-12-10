@@ -193,10 +193,16 @@ where
 /// The aligner reply `view` carries, read off the reply record: the encoding a Put names, never
 /// an error's.
 fn decode_reply(view: &ReplyRef<'_>) -> Option<DecodedReply> {
+    let encoding = view.encoding.filter(|_| view.kind == ReplyKind::Put);
+    let schema = encoding
+        .and_then(|(_, schema)| schema)
+        .map(|schema| schema.as_cow());
     decode_alignment_reply_parts(
-        view.attachment,
-        view.payload,
-        view.encoding.filter(|_| view.kind == ReplyKind::Put),
+        view.attachment
+            .map(|attachment| attachment.as_cow())
+            .as_deref(),
+        &view.payload.as_cow(),
+        encoding.map(|(packed_id, _)| (packed_id, schema.as_deref())),
     )
 }
 
@@ -448,7 +454,7 @@ mod tests {
             .reply;
         let attachment = encode_alignment_reply(&retrieval);
         let mut view = ReplyRef::new(1, "@zid/01/9/aligner", ReplyKind::Put, &[5, 6]);
-        view.attachment = Some(&attachment);
+        view.attachment = Some(attachment[..].into());
         view.encoding = Some((7, None));
 
         let (_, value) = decode_reply(&view).expect("a Put reply decodes");

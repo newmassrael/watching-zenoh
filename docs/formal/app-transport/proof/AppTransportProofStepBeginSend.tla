@@ -1,8 +1,12 @@
 ---- MODULE AppTransportProofStepBeginSend ----
 (***************************************************************************)
 (* IndInv is kept by BeginSend.                                             *)
+(* Each SMT obligation is bounded by a deterministic z3 rlimit budget,     *)
+(* USE SMTT("r10") below (30,000,000), never by a wall-clock timeout.      *)
 (***************************************************************************)
 EXTENDS AppTransportProofBase
+
+USE SMTT("r10")
 
 THEOREM StepBeginSend == ASSUME IndInv, NEW w \in Writers, NEW l \in Links, BeginSend(w, l) PROVE IndInv'
 <1> USE Assumptions DEF PartsIn, IndInv, IndRest
@@ -29,6 +33,14 @@ THEOREM StepBeginSend == ASSUME IndInv, NEW w \in Writers, NEW l \in Links, Begi
   BY <1>s, <1>t DEF BeginSend, ProgramBusy, Busy, HostHolds
 <1>v. ~SendHeld(l)
   BY <1>0 DEF LinkInv, L8
+<1>g. m[l] = "Open" /\ off[l] < wanted[l] /\ ~Coop
+  BY DEF BeginSend
+<1>uc. /\ m' = m /\ released' = released /\ freed' = freed /\ closeDue' = closeDue
+       /\ drainDue' = drainDue /\ wanted' = wanted /\ off' = off /\ taken' = taken
+       /\ read' = read /\ closeCalls' = closeCalls /\ waiting' = waiting
+  BY DEF BeginSend
+<1>w. ~waiting[l]
+  BY <1>g DEF L37, LinkInv, TypeOK, TV19, TV20
 <1>1. TV1'
   BY <1>0, <1>p, <1>q, <1>r, <1>s, <1>t, <1>u, <1>v DEF BeginSend, TV1, TypeOK
 <1>2. TV2'
@@ -112,7 +124,7 @@ THEOREM StepBeginSend == ASSUME IndInv, NEW w \in Writers, NEW l \in Links, Begi
 <1>39. G4'
   BY <1>q DEF G4, TypeOK, TV22, Ticket, IdleTicket
 <1>40. G5'
-  BY <1>0, <1>p, <1>q, <1>r, <1>s, <1>t, <1>u, <1>v DEF BeginSend, G5, TypeOK, TV1, TV2, TV3, TV4, TV5, TV6, TV7, TV8, TV9, TV10, TV11, TV12, TV13, TV14, TV15, TV16, TV17, TV18, TV19, TV20, TV21, TV22, TV23, TV24, TV25, TV26, TV27, TV28, TV29, TV30, TV31, TV32, TV33, TV34, TV35, TV36, TV37, LinkInv, L1, L2, L3, L4, L5, L6, L7, L8, L9, L10, L11, L12, L13, L14, L15, L16, L17, L18, L19, L20, L21, L22, L23, L24, L25, L26, L27, L28, L29, L30, L31, L32, L33, L34, L35, L36, L37, L38, L39, L40, L41, L42, L43, G1, G2, G3, G4, G5, G6, G7, G8, G9, G10, G11, G12, Busy, SendHeld, HostHolds, ProgramBusy, OnLink, IdleTicket, Ticket, Machine, Answers, Held, Done, MayCall, SawNewWritable, Named, Lends
+  BY <1>q DEF G5
 <1>41. G6'
   BY <1>0, <1>p, <1>q, <1>r, <1>s, <1>t, <1>u, <1>v DEF G6, TypeOK, TV1, TV2, TV3, TV4, TV5, TV6, TV7, TV8, TV9, TV10, TV11, TV12, TV13, TV14, TV15, TV16, TV17, TV18, TV19, TV20, TV21, TV22, TV23, TV24, TV25, TV26, TV27, TV28, TV29, TV30, TV31, TV32, TV33, TV34, TV35, TV36, TV37, Ticket, Answers, Machine, IdleTicket, OnLink
 <1>42. G7'
@@ -203,7 +215,10 @@ THEOREM StepBeginSend == ASSUME IndInv, NEW w \in Writers, NEW l \in Links, Begi
   <2>36. L36(j)'
     BY <2>0 , <1>0, <1>p, <1>q, <1>r, <1>s, <1>t, <1>u, <1>v DEF BeginSend, L36, LinkInv, Busy, SendHeld, HostHolds, ProgramBusy, OnLink, IdleTicket, Ticket, Machine, Answers, Held, Done, MayCall, SawNewWritable, Named, Lends
   <2>37. L37(j)'
-    BY <2>0 DEF BeginSend, L37, LinkInv, TypeOK, TV1, TV2, TV3, TV4, TV5, TV6, TV7, TV8, TV9, TV10, TV11, TV12, TV13, TV14, TV15, TV16, TV17, TV18, TV19, TV20, TV21, TV22, TV23, TV24, TV25, TV26, TV27, TV28, TV29, TV30, TV31, TV32, TV33, TV34, TV35, TV36, TV37, G1, G2, G3, G4, G5, G6, G7, G8, G9, G10, G11, G12, Busy, SendHeld, HostHolds, ProgramBusy, OnLink, IdleTicket, Ticket, Machine, Answers, Held, Done, MayCall, SawNewWritable, Named, Lends
+    <3>0. L37(j)
+      BY <2>0 DEF LinkInv
+    <3>. QED
+      BY <3>0, <1>u, <1>uc, <1>w DEF L37
   <2>38. L38(j)'
     BY <2>0 DEF BeginSend, L38, LinkInv, TypeOK, TV1, TV2, TV3, TV4, TV5, TV6, TV7, TV8, TV9, TV10, TV11, TV12, TV13, TV14, TV15, TV16, TV17, TV18, TV19, TV20, TV21, TV22, TV23, TV24, TV25, TV26, TV27, TV28, TV29, TV30, TV31, TV32, TV33, TV34, TV35, TV36, TV37, G1, G2, G3, G4, G5, G6, G7, G8, G9, G10, G11, G12, Busy, SendHeld, HostHolds, ProgramBusy, OnLink, IdleTicket, Ticket, Machine, Answers, Held, Done, MayCall, SawNewWritable, Named, Lends
   <2>39. L39(j)'
@@ -211,9 +226,17 @@ THEOREM StepBeginSend == ASSUME IndInv, NEW w \in Writers, NEW l \in Links, Begi
   <2>40. L40(j)'
     BY <2>0 DEF BeginSend, L40, LinkInv, TypeOK, TV1, TV2, TV3, TV4, TV5, TV6, TV7, TV8, TV9, TV10, TV11, TV12, TV13, TV14, TV15, TV16, TV17, TV18, TV19, TV20, TV21, TV22, TV23, TV24, TV25, TV26, TV27, TV28, TV29, TV30, TV31, TV32, TV33, TV34, TV35, TV36, TV37, G1, G2, G3, G4, G5, G6, G7, G8, G9, G10, G11, G12, Busy, SendHeld, HostHolds, ProgramBusy, OnLink, IdleTicket, Ticket, Machine, Answers, Held, Done, MayCall, SawNewWritable, Named, Lends
   <2>41. L41(j)'
-    BY <2>0 DEF BeginSend, L41, LinkInv, TypeOK, TV1, TV2, TV3, TV4, TV5, TV6, TV7, TV8, TV9, TV10, TV11, TV12, TV13, TV14, TV15, TV16, TV17, TV18, TV19, TV20, TV21, TV22, TV23, TV24, TV25, TV26, TV27, TV28, TV29, TV30, TV31, TV32, TV33, TV34, TV35, TV36, TV37, G1, G2, G3, G4, G5, G6, G7, G8, G9, G10, G11, G12, Busy, SendHeld, HostHolds, ProgramBusy, OnLink, IdleTicket, Ticket, Machine, Answers, Held, Done, MayCall, SawNewWritable, Named, Lends
+    <3>0. L41(j)
+      BY <2>0 DEF LinkInv
+    <3>1. off[l] + n <= wanted[l]
+      BY <1>p DEF TypeOK, TV19, TV20
+    <3>. QED
+      BY <3>0, <3>1, <1>q, <1>uc DEF L41, Lends
   <2>42. L42(j)'
-    BY <2>0 DEF BeginSend, L42, LinkInv, TypeOK, TV1, TV2, TV3, TV4, TV5, TV6, TV7, TV8, TV9, TV10, TV11, TV12, TV13, TV14, TV15, TV16, TV17, TV18, TV19, TV20, TV21, TV22, TV23, TV24, TV25, TV26, TV27, TV28, TV29, TV30, TV31, TV32, TV33, TV34, TV35, TV36, TV37, G1, G2, G3, G4, G5, G6, G7, G8, G9, G10, G11, G12, Busy, SendHeld, HostHolds, ProgramBusy, OnLink, IdleTicket, Ticket, Machine, Answers, Held, Done, MayCall, SawNewWritable, Named, Lends
+    <3>1. \A v \in Writers : tk[v].ph # "heard"
+      BY <1>g DEF G9
+    <3>. QED
+      BY <3>1, <1>q DEF L42
   <2>43. L43(j)'
     BY <2>0 DEF BeginSend, L43, LinkInv, TypeOK, TV1, TV2, TV3, TV4, TV5, TV6, TV7, TV8, TV9, TV10, TV11, TV12, TV13, TV14, TV15, TV16, TV17, TV18, TV19, TV20, TV21, TV22, TV23, TV24, TV25, TV26, TV27, TV28, TV29, TV30, TV31, TV32, TV33, TV34, TV35, TV36, TV37, G1, G2, G3, G4, G5, G6, G7, G8, G9, G10, G11, G12, Busy, SendHeld, HostHolds, ProgramBusy, OnLink, IdleTicket, Ticket, Machine, Answers, Held, Done, MayCall, SawNewWritable, Named, Lends
   <2>. QED

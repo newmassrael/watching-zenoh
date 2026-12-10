@@ -1,0 +1,380 @@
+# One get life: its legs owed at once, one end walk
+
+Status: design, 2026-12-10, read at `a65c97f3d8` (the twin reading R3 of
+`docs/size/readings/api-twin-over-peer.md` section 4.5). Documentation only; no code changes with it. It is the
+code-level design of that section's largest structural excess, *the get's life in several
+holders* (+20,388 B), in the shape of `docs/size/steps/s3-1-one-put-record.md`: what each image holds, the target,
+the steps, their tests and their order. Every step is measured on its own against one base and
+reverted if the image does not shrink. No budget or ratchet moves.
+
+## 0. Owners and what they left
+
+- **A4** (`docs/design/api-one-body-per-job.md` @ `| A4 | the get one row with its legs, one reply admit |`)
+  was carried by U6. **U6-1 to U6-5, U6-3b and U6-2b are all done** on main
+  (`docs/design/u456-advanced-group-kinds.md` section 4.1, @ `| U6-1 | -3,000 to -5,000 | U1 K2, P1 | done (4.1) |`),
+  and none of them waits on SCE.
+- **H3** (`docs/design/api-one-body-per-job.md` @ `| H3 | a get's end handed out by the get row in one body (U6-4) |`):
+  its first step (`GetsEnder::One`) is done, at -333 B on the twin. Its second step, folding the
+  answered and timed-out walk into the same walk (`GetsEnder::Ended`), is held at an estimated
+  -100 B. Step G3 below takes that second step in with the expiry walk.
+- **U6-2b's ruling is only half realised.** It said "the leg count derived (the bits set plus
+  `group_finals`), not stored". The row still stores the count beside the column:
+  `crates/wz-session-core/src/session_tables.rs` @
+  `/// The legs that owe a Final, a group's member each, and the asker's own while it issues them.`
+  The count stays because of the asker's own leg: the issue holds one leg of its own so that no
+  hold between two legs ends the get (section 2, F1). Step G1 removes that reason.
+- **SCE is not a precondition.** The get's rows are S2 66 (`SessionTables`, "bounded-collection
+  rows ... with M for the lookups") and S2 72 (`GetLegs`, kind U1) in
+  `docs/zenoh-logic-as-sce-kinds/S2.md`. Gap M is "No keyed table can be held by a machine"
+  (`docs/zenoh-logic-as-sce-kinds/S1.md` @ `**M**, 12 rows`), and U1 is in the pin
+  (`docs/zenoh-logic-as-sce-kinds.md` @ `` At the pin `ac5e3072e04` (2026-12-08): ADR 0154 ``).
+  Nothing below changes a row's kind: the row keeps one keyed table with a column. Moving the
+  get's life into a machine is a later, separate step, and no Rust step waits for it.
+
+## 1. What each image holds
+
+zenoh-pico keeps one record per get, `_z_pending_query_t`, with:
+- key, consolidation, callback, dropper, timeout and start time;
+- a count of the Finals still owed;
+- the list of replies held back for a `Latest` get;
+- the cancellation.
+
+The record's life:
+
+| step | where |
+|---|---|
+| **issue** | `_z_query` counts the Finals before anything is sent (`vendor/zenoh-pico/src/net/primitives.c` @ `size_t remaining_finals = (allow_local ? 1 : 0) + remote_targets;`), registers the record once under the session's lock (@ `_z_pending_query_t *pq = _z_unsafe_register_pending_query(zn);`, @ `pq->_remaining_finals = (uint32_t)remaining_finals;`), sends one message and unregisters on a failed send (@ `_Z_CLEAN_RETURN_IF_ERR(ret, _z_unregister_pending_query(zn, qid));`) |
+| **end by Final** | one decrement; at zero it hands what `Latest` held and drops the record (`vendor/zenoh-pico/src/session/query.c` @ `bool do_finalize = (pen_qry->_remaining_finals == 0);`) |
+| **end by deadline** | one filter over the list (@ `zn->_pending_queries = _z_pending_query_slist_drop_all_filter(zn->_pending_queries, _z_pending_query_timeout, NULL);`) |
+| **end by cancel, querier or close** | the same filter by id or querier (@ `void _z_unregister_pending_queries_from_querier(`, @ `void _z_flush_pending_queries(_z_session_t *zn) {`) |
+
+The dropper, called by the one clear (@ `void _z_pending_query_clear(_z_pending_query_t *pen_qry) {`),
+is the end every path shares. zenoh-pico's API rows in R3 are:
+
+| job | bytes |
+|---|---:|
+| P3, get out | 5,011 |
+| P4, reply in | 4,345 |
+| P5, get end | 1,139 |
+| total | 10,495 |
+
+wz's get life in R3 is 26 bodies, 31,138 B. Grouped by the same three jobs:
+
+| job | wz bodies (B) | wz total | pico | excess |
+|---|---|---:|---:|---:|
+| issue | `Session::get_on` 8,963 (`ask_legs` inlined, 3,394 of its own lines); `hold_leg` 3,109; `end_asker_in` 142; `unsent_leg` 236; the door: `get_family` 3,590, `session_source` 617, `GetMoved::of` 382, `fan_get_told` 317, `GetShape::of` 120 | 17,476 | 5,011 | 12,465 |
+| reply in | `DirectSink::response` 2,883; `admit_to` 1,656; `HeldReply::fill` 970; `HeldReply::record` 628; `answer_leg_of` 259; `snapshot_get` 162; the door: `marshal_reply` 867, `keep_copy` 696 | 8,121 | 4,345 | 3,776 |
+| end | `hand_ended_gets` 2,273; `retire_gets_by`'s closure 1,068; `retire_gets_by` 872; `make_get_call` 753; `forget_face_legs` 415; `cancel_get`'s closures 138; `look_after_let_go` 22 | 5,541 | 1,139 | 4,402 |
+
+These lists sum to 20,643 B of excess. Section 4.5 read 20,388 B because its rule picks bodies
+whose query lines are at least a quarter of them, and a few bodies near that line fall
+differently. Each figure is an upper bound on what a step can remove.
+
+## 2. The forms: the same work written more than once
+
+**F1. The issue: one plan hold, then a hold per group, each leg begun alone.** `ask_legs`
+(`crates/wz-capi-coop/src/engine.rs` @ `fn ask_legs(`) holds, in its first hold (`planned_with`),
+the leg to the session's own queryables, a snapshot's leg to its own tokens, the router role's leg
+and each link's; the links' writes follow that hold where the build writes a plan, and what no
+link took is taken back in a hold after them. Each group is then asked in a hold of its own, its
+send place taken before the session. The session's own queryables and tokens are asked last.
+
+Each leg passes through `hold_leg`, which has six outcomes (`LegHeld::{Held, Refused, Gone,
+Ended, PastGroups, NoRoom}`). The first leg begins the row (`begin_get` with one leg); every
+later leg adds to it (`owe_leg`).
+
+Because the groups' legs are held in later holds, the asker holds a leg of its own until the
+issue ends (@ `` get's asker is held by its `LegAsk` and ended in the hold the walk ends in ``).
+The last leg takes over that count (`owe_leg`'s `takes_asker`, which needs a second walk to
+the next face up to know a leg is the last), or `end_asker_in` ends it in whichever hold finds
+nothing left. Around this:
+- `unsent_leg` is called at four sites;
+- `answer_leg` answers a leg refused by the egress gate at two sites;
+- `get_outcome` is read at five sites.
+
+zenoh-pico counts the Finals once, registers once and sends once.
+
+**F2. Two records of one debt.** The row keeps the count `legs: u16` and the column `owed: L`.
+Every transition writes both:
+- `owe_leg` adds to both;
+- `answer_leg_of` and `unsent_leg` take from both;
+- `lose_face_legs` takes the column's part, then calls `end_legs` on the count;
+- `end_legs` alone sets `GetEnd::Answered`.
+
+The count is the column's total plus the asker's leg (F1). zenoh-pico keeps one count.
+
+**F3. Seven entries into a row's debt or end.** They are `end_leg` (the asker), `answer_leg` and
+`answer_leg_from` (a Final), `unsent_leg`, `lose_face_legs`, `forget_face_legs` and
+`time_out_get`, plus `cancel_get` through `retire_next_get_of`. Four of them walk every pending
+get (`lose_face_legs`, `forget_face_legs`, `next_expired_get` and `retire_next_get_of`), and
+`settle_get_due` walks them a fifth time to set the next due time.
+
+**F4. Two walks hand an end out.**
+- `hand_out_ended_gets` (@ `fn hand_out_ended_gets(&self) -> bool {`) hands out each get its
+  answer or its deadline ended: what it held, then its timeout. It retires each through
+  `cancel_get`.
+- `retire_gets_by` (@ `fn retire_gets_by(&self, ender: GetsEnder, joins: bool) {`) retires the
+  gets a token, an owner or the close picks. Each one is marked and retired, then dropped or
+  joined.
+
+Both walks begin a call under the lock, make it with no lock held, and drop the row or let the
+last call drop it. Expiry is a third walk, before the first (`SessionState::time_out_gets` then
+`next_expired_get`).
+
+## 3. Target
+
+**T1. A get's debt is its column, owed whole in one hold.** The issue plans every leg its reach
+takes:
+- the session's own queryables, or a snapshot's own tokens;
+- each link that is up;
+- each group, owing its members' count;
+- the router.
+
+It begins the row with that column whole (`begin_get` takes the column). The leg count is
+derived and not stored, as U6-2b ruled, and the asker has no leg of its own. The row ends
+`Answered` when the column owes nothing (`LegColumn::is_empty`).
+
+The writes happen after the hold, as the links' writes already do (`GetSend::told`). What a write
+did not deliver is taken back in one hold after the writes. That one correction also covers a
+group whose members changed between the plan and the write: it is owed the members written.
+
+A Final can arrive only after its Request is written, and its bit is owed before that, as
+zenoh-pico counts its Finals before it sends.
+
+**T2. One transition over the column.** `settle_leg(handle, at, Settle)`, where `Settle` is one of
+`Final { member }`, `Unsent` or `Lost`, is the one write of a row's debt. It replaces
+`end_leg`, `end_legs`, `answer_leg`, `answer_leg_from`, `unsent_leg` and `lose_face_legs`'s
+per-row part. `forget_face_legs` stays the one walk a face that leaves makes.
+
+**T3. One end walk.** One walk of the pending gets picks:
+- the rows that ended;
+- the standing rows past their deadline (they are timed out as the walk reads them);
+- the rows a token, an owner or the close names.
+
+It hands what a row held when its end hands it, then the row's timeout reply when the row was
+told by reply. It retires the row with its mark, then drops it or joins its call. It lowers the
+next due time as it passes, so `next_expired_get`, `time_out_gets` and `settle_get_due`'s own
+walk go. A cancellation and the close run the same walk with their picks, and join where they
+join today. This is zenoh-pico's one filter, with the calls kept out of the lock as wz's rule
+requires.
+
+## 4. Steps
+
+| step | what | bodies | est. twin (B) | depends on |
+|---|---|---|---:|---|
+| **G1** | the legs owed whole in one plan hold; the count, the asker's leg, `end_asker_in` and `owe_leg`'s `takes_asker` go; `hold_leg`'s six outcomes become the plan's one outcome; `get_outcome` is read once, after the write's report | `get_on` 8,963, `hold_leg` 3,109, `end_asker_in` 142, `unsent_leg` 236 (12,450) | -3,500 to -6,000 | none |
+| **G2** | `settle_leg` the one write of the column; `end_legs` goes, the end read as `is_empty` in one place | `answer_leg_of` 259, `unsent_leg`, `lose_face_legs`, `end_legs`, `owe_leg` (about 900 of lines) | -300 to -700 | G1 |
+| **G3** | the one end walk: expiry, hand-out of the ended and retirement by picks; takes in H3's second step | `hand_ended_gets` 2,273, `retire_gets_by` and its closure 1,940, `make_get_call` 753, `cancel_get`'s closures 138, the expiry walk | -600 to -1,500 | G2 |
+
+The three steps together are estimated at -4,400 to -8,200 B of the 20,643 B.
+
+**What this leaves:**
+- The reply-in excess (3,776 B) stays with its owners:
+  - by ruling, the held replies remain one pool (U6-2);
+  - the door's copies (`marshal_reply`, `keep_copy`) are `docs/design/d3-one-call-path.md` 2.5's;
+  - the Response's read inside `DirectSink::response` is AX-2b's.
+- The issue's door half (`get_family`, 3,590 B against zenoh-pico's `z_get`) is U2 G1's.
+
+**G1's three questions, answered from the code at `b48f09e6a8`:**
+1. *A group's member count in the plan hold.* The group's face and its member count are read off
+   the session's own state, `core.engine.groups`, under the session's hold
+   (@ `None => opts.remote_finals(group.member_count()),`); the group's send place is taken
+   for the write alone (@ `let written = group.zip(place.tx()).is_some_and(|(group, tx)| {`).
+   So the plan hold owes each reachable group its members' count. The count can change between
+   the plan and the group's own hold (a member joins or leaves), so that hold reads it again, as it
+   does today, and, where the group's bit is still owed, takes the leg back and owes the count it
+   writes, in the same hold, before it writes. A group the walk finds gone, or with no member, or
+   whose write is refused, is taken back there. A fallback group (a get addressed to one node) is
+   owed in the plan and taken back in the hold after the links' writes where a link took the get
+   (@ `let linked = issued > 0;`).
+2. *The router role's leg.* It is already held in the plan hold
+   (@ `face: registry::ROUTER_FACE,`) and written after it (`route_get`, `route_snapshot`);
+   it is the last only through `links_last`. Under G1 it is one more leg of the plan, with no
+   `last`.
+3. *The builds that write no plan.* `wz_plans` is set where `threads && !one_lock && !send_lock`
+   (`crates/wz-capi-coop/build.rs` @ `println!("cargo:rustc-cfg=wz_plans");`), so the twin
+   (the send-lock form), the one-lock form, a build of one thread and `wz_dial_alone` write no
+   plan; `wz_face_places` names the send places and is set with or without it. Where no plan is
+   written, `Legs::own` writes the leg inside the plan hold
+   (`crates/wz-capi-coop/src/engine/replay.rs` @ `let took = super::send_through(wire, self.tx, own)?;`),
+   and a Final is read only under the session's lock, so a leg owed just before its write in that
+   hold is owed before any answer can come, as a planned leg is. What these forms need is that a
+   leg taken back inside the plan hold ends nothing: the take-back takes the leg's bit alone, and
+   the row's end is read once, at the end of each hold that changed it
+   (`SessionTables::settle_get`, below), so no leg of the walk ends the get before the walk
+   owed the rest.
+
+**The shape G1 writes, from these answers.** `SessionTables` keeps the column and no count:
+- `begin_get` begins a standing row that owes nothing;
+- `owe_leg` owes a face's leg;
+- `unsent_leg` takes a leg back and ends nothing;
+- `settle_get` ends the row answered when its column owes nothing, read once at the end of the
+  plan hold, of the hold after the links' writes and of each group's hold;
+- a Final (`answer_leg`, `answer_leg_from`) and a lost face (`lose_face_legs`) end the row
+  when its column owes nothing, as they do today when the count reaches zero: after the plan hold
+  nothing is owed that the column does not already hold.
+
+`hold_leg` loses `LegEntry::last` and `LegHeld::Ended` (no leg is held after the row's first
+hold), and `end_asker_in` and `owe_leg`'s `takes_asker` go.
+
+## 5. Tests
+
+G1 to G3 change no behaviour. The existing tests stand:
+- `crates/wz-capi-coop/src/tests/get.rs`'s `a_get_is_answered_and_ends_with_its_final`,
+  `a_gets_leg_carries_the_id_of_its_row` and `a_get_of_one_peer_holds_the_session_once_for_its_links`;
+- `local_query.rs`'s `a_get_for_the_session_alone_is_answered_by_its_own_queryables_inside_the_call`;
+- the cancellation tests of U6-5;
+- `session_tables/tests.rs`'s expiry tests (`next_expired_get`, `time_out_get`).
+
+Each step adds tests that pin what the replaced structure kept. Each is named with the change
+that turns it red.
+
+| step | test | red if |
+|---|---|---|
+| G1 | a get to two links whose first Final comes before the second Request is written stands until the second Final | the row is begun with less than the whole plan |
+| G1 | a get whose every write is refused is refused once, with the write's error, and is never handed an end | the correction ends it `Answered` |
+| G1 | a group whose members changed between the plan and the write owes the members written | the plan's count stands |
+| G1 | a get that reaches nobody leaves no row | a row is begun |
+| G2 | a stray Final changes no get | `Final` takes from a face that owes nothing |
+| G2 | a lost face ends the get whose last leg it was, and only that one | `Lost` ends a get another face still owes |
+| G3 | a timed-out `Latest` get hands what it held, then its timeout, in one walk, and under `Discard` hands its timeout alone | the order or the policy is lost |
+| G3 | a cancel picked while the walk hands out another get hands nothing after it | the walk hands a cancelled row its held replies |
+| G3 | after a walk the due time is the earliest standing deadline | the walk leaves a retired row's deadline |
+
+## 6. Order and overlaps
+
+- **Order:** G1, then G2, then G3, each from origin/main at its start. Each is measured on the
+  twin against the same base by the coordinator; the cooperative cells build no get (section 7).
+- **Branches that touch the same files:**
+  - The unlanded `m2b2` and `apibase` branches change `reply_hold.rs`; none of G1 to G3 does.
+  - `nrt-s2` changes `session_tables.rs`, but only the declarations' retraction; G2 touches the
+    get rows of the same file, so the second to land merges.
+- **Other lanes:**
+  - D3 2.5 and AX-2b own the reply-in residue.
+  - AX-2a' (the reader's log of owed Finals) does not touch the get's row.
+
+## 7. G1 measured, and G2 and G3 estimated again
+
+The coordinator measured G1 with `size_ledger_gate.py --measure` on every case, base
+`b48f09e6a8` against head `f476c03ca1`.
+
+**The cooperative cells build no get.** `pico-client-coop-nostd`, its `-on-use` form and
+`pico-peer-coop` were byte for byte the same (sessions 73,266, 78,972 and 99,585). Their
+features are `os-host,link-udp,single-thread` (`-on-use` adds `tables-on-use`) and
+`os-host,link-udp,peer` (`scripts/lib/capability_cost_gate.py` @
+`"os-host,link-udp,peer", 1_208_400,`), built with no default features. None of them names
+`query`, which alone turns on `wz-capi-coop/query` (`crates/wz-capi-pico/Cargo.toml` @
+`query = ["wz-capi-coop?/query"]`). So `ask_legs`, `hold_leg` and the pending-get rows are
+not in those images: their job table reads `doors/query-get` 0 for wz. G1, G2 and G3 reach the
+twin (`pico-api-coop-nostd`) alone. Section 6 named peer-coop as a second measurement; that was
+wrong, and no estimate here holds for a cooperative cell. The same table reads 807 B of
+`doors/query-get` on the zenoh-pico side of peer-coop, a reference built with its query plane;
+that is the ledger's own question and not this design's.
+
+**The twin: total -185 B, sessions -490 B.** The area rows split each body by the source its line
+table names, so a body whose inlined callees changed moves bytes between areas. The other areas
+moved +305 B: codec +244 (`lent_request` +193 and `lent_layout` +12 inlined into `get_on`,
+`sce_forge_runtime::storage` +39 inlined into `finals_of`), language +74 and transport +38,
+less driver -33 and doors -18. No other code grew: the 17 bodies that changed sum to -185 B, the
+total's change.
+
+| body | base | head | change |
+|---|---:|---:|---:|
+| `Session::get_on` (now holding `next_face_on` and `GroupFace::ask`) | 8,963 | 9,603 | +640 |
+| `Session::next_face_on` (inlined, one caller left) | 761 | 0 | -761 |
+| `GroupFace::ask` (inlined) | 385 | 0 | -385 |
+| `Session::hold_leg` | 3,109 | 2,617 | -492 |
+| `SessionTables::unsent_leg` (inlined) | 236 | 0 | -236 |
+| `SessionTables::end_legs` | 144 | 0 | -144 |
+| `Session::end_asker_in` | 142 | 0 | -142 |
+| `sent_wire` (inlined) | 79 | 0 | -79 |
+| `GroupFace::finals_of` (new, two callers) | 0 | 564 | +564 |
+| `SessionTables::owe_leg` (out of line, two callers) | 0 | 325 | +325 |
+| `ControlParts::lose_face` | 535 | 686 | +151 |
+| `SessionTables::settle_get` | 0 | 142 | +142 |
+| `Session::settle_issue` | 0 | 117 | +117 |
+| `Reach::face` (out of line) | 0 | 116 | +116 |
+| two drop glues of `GroupRowHold` | 26 | 30 | +4 |
+| `SessionTables::answer_leg_of` | 259 | 254 | -5 |
+
+**Why the estimate missed.** Section 4 took G1's bound from the bodies it touched (12,450 B) and
+expected a third to a half of it to go. What G1 removes is the asker's bookkeeping alone:
+`hold_leg`'s last-leg and ended arms, `end_asker_in`, `end_legs` and the count, about
+1,400 B with `get_on`'s own share. The rest of `get_on` is the walk itself (the links' sends,
+the query's options, the key's resolution), which G1 keeps. And G1 wrote back about 1,200 B:
+`finals_of` (564), `owe_leg` out of line (325), `settle_get` and `settle_issue` (259) and
+`lose_face`'s settle (151). Inside `get_on` the bytes of `get_legs`, the column's operations
+inlined at each use, went from 750 to 1,329 B: the issue now keeps seven columns of the same type
+(`planned`, `took`, `ended`, `answered`, `untaken`, `link_ended` and `groups_owed`), each
+with its own inlined copies of `owe`, `take` and `next_owed`.
+
+**What this says for the next steps.** The rule the estimate should have used is the bytes of the
+bodies a step deletes or merges, less the bodies it writes, not a share of the bodies it touches.
+Read that way, at head `f476c03ca1`, on the twin alone:
+
+| step | what it deletes or merges | est. twin (B) | coop cells |
+|---|---|---:|---:|
+| **G1b** | the issue's seven columns become one record of each leg's outcome, so the column's operations are inlined once (`get_legs` 1,329 B inside `get_on`), and `finals_of` is read once in the group's write hold with the plan owing the group's bit alone | -400 to -900 | 0 |
+| **G2** | `owe_leg` 325, `settle_get` 142, `answer_leg_of` 254 and the inlined `unsent_leg` each look the row up and test that it stands (`slot_map` 29 to 41 B and `session_tables` 56 to 76 B a body); one `settle_leg` keeps one look-up | -150 to -350 | 0 |
+| **G3** | `hand_ended_gets` 2,273, `retire_gets_by` and its closures 1,940 and the expiry walk each walk the table (`slot_map` 105 to 134 B and `session_tables` 49 to 322 B a walk); one walk keeps one | -200 to -600 | 0 |
+
+Each is still measured on its own against one base and reverted if the twin does not shrink.
+G1 itself shrank the twin by 185 B; the cooperative cells' size excess lies outside the get.
+
+## 8. G1b, G2 and G3 as written
+
+Lane `sz-get`, branch `sz-get-1210`, from `66025eb6bf`. Each step is measured on the twin by the
+coordinator against the commit before it; the cooperative cells build no get (section 7).
+
+**G1b (`6554f24b43`, `d3c4da5d23`), withdrawn by `ad744736f7`.** The issue's columns of the
+same type became one record, `get_legs::LegOutcomes`: one set of bits per outcome of a leg, its
+marks, takes and walk out of line once (`LegOutcomes::next`), and `GetSend` kept the record in
+one cell instead of three columns. Measured on the twin against `66025eb6bf` it grew by 295 B:
+the out-of-line walk itself (115 B), `GetSend`'s send (101 and 31 B), the drop of a group's row
+hold (30 B) and the session (18 B). With one word to a column (`LEG_FACES` fits in 64 bits) the
+inlined walk of a column is a few instructions at each use, cheaper than a call into a shared walk
+that must also select the outcome's word; the record moved the column's bytes rather than removing
+them. So G1b is reverted as section 7 requires, and the issue keeps its columns. A column record
+pays only where the columns span several words, which the twin's leg count does not reach.
+
+*What G1b kept, and why.* Section 7 also planned to read `GroupFace::finals_of` once, in the
+group's write hold, with the plan owing the group's bit alone. That part was not done: the plan
+hold owes a group the member count it reads there, and that count is what refuses a group past the
+groups the row's column counts (`LegHeld::PastGroups`) and a group with no member, in the same
+hold, before any Final can come. Owing the bit alone would move both refusals after the write,
+where a Final of another leg can already have ended the get. So `finals_of` stays in the plan
+hold, and the group's hold reads it again as section 4 says.
+
+**G2 (`bbdb8dfb19`, `1851639c68`).** `SessionTables::settle_leg(handle, LegSettle)` is the one
+out-of-line write of a get's column: `Owe`, `Unsent`, `Final`, `Lost` and `Whole` each look
+the row up once and read the end in one place (an empty column ends the get answered).
+`owe_leg`, `unsent_leg`, `answer_leg`, `answer_leg_from` and `settle_get` are its arms by
+name; `answer_leg_of` goes; `lose_face_legs` settles each row through it. A loss takes the
+face's bit whatever the get's end, so the face that takes the place next is owed nothing of it.
+Measured on the twin against `d3c4da5d23`, with G1b under it: -722 B. Its measure without G1b
+under it is the revert's (`ad744736f7`) read with it.
+
+**G3 (`9e42a21a3b`, `6705ff405b`, `26f0d3aec7`, `9fec812107`).** Two steps:
+- *The table's walk.* `SessionTables::next_get(cursor, GetPick)` reads the ended gets
+  (`GetPick::Ended`) and an asker's or every get (`GetPick::Of`) by one body, and reads no row
+  while no ended get is owed. `time_out_gets(now)` times the due gets out and sets the due time
+  to the earliest deadline of a get that still stands in one walk; `next_expired_get`,
+  `settle_get_due`, `next_ended_get` and `next_get_of` go.
+- *The engine's walk.* `Session::retire_gets_by` ends every walk: `GetsEnder::Ended` hands out
+  the ended gets (what each held, one reply a hold, then its timeout) by the body that cancels an
+  owner's gets, a token's one get and the close's. The next get is found in the hold that ended
+  the one before (`next_get_to_end`, out of line), so no walk takes the session once more only to
+  find none; a cancellation of one get takes the session once instead of twice. The room a held
+  reply is copied into lies in `hand_held_of`'s own frame, which a cancellation and the close never
+  take. `hand_out_ended_gets`, `cancel_next_get` and `ending_gets` go; the cancellation's hold is
+  `unreleased`, which reaches the same session `live` and then `unreleased` did, in one take.
+Measured on the twin against `1851639c68`: -1,180 B.
+
+| step | test | red if |
+|---|---|---|
+| G2 | `a_faces_loss_takes_its_bit_from_an_ended_get_and_ends_no_get_another_face_owes` | `Lost` keeps an ended get's bit, or ends a get another face owes |
+| G3 | `after_the_gets_time_out_the_due_time_is_the_earliest_standing_deadline` | the walk reads the deadline of a get no longer standing |
+| G3 | `a_cancellation_takes_the_session_once_for_each_get_it_ends` (red on `6705ff405b`: 2 takes for 1) | the walk takes the session again after its last get |
+
+The policy of what a get held at its deadline stays pinned end to end by
+`wz-capi-pico`'s `a_latest_get_its_deadline_ends_hands_what_it_held_as_the_policy_says`.

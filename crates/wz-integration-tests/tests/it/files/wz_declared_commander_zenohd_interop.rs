@@ -63,8 +63,8 @@
 //!
 //! Requires python3, cargo (the node is built when the first leg runs) and the reference zenohd
 //! and its examples (`scripts/build-zenohd.sh`), and for the witness a C compiler, zenoh-c's
-//! headers (`WZ_ZENOH_C_PREFIX`) and the library built with its doors, named by
-//! `WZ_CAPI_C_LIFECYCLE_LIB`. Runs on the `--ignored` lane; the file's `zenohd`
+//! headers (`WZ_ZENOH_C_PREFIX`) and the library built with its doors
+//! (`wz_capi_c_lifecycle_cdylib`). Runs on the `--ignored` lane; the file's `zenohd`
 //! token keeps Layer E's sweep off it.
 
 use std::fs::File;
@@ -76,8 +76,8 @@ use std::time::Duration;
 use wz_host_test_support::{free_port, key_named_identity, KeyNamedIdentity};
 use wz_integration_tests::bounded::BoundedOutput as _;
 use wz_integration_tests::common::{
-    graceful_terminate, read_captured, wait_for_substring, zenoh_core_example_binary,
-    zenohd_binary, ChildGuard,
+    graceful_terminate, read_captured, wait_for_substring, wz_capi_c_lifecycle_cdylib,
+    zenoh_c_prefix, zenoh_core_example_binary, zenohd_binary, ChildGuard,
 };
 use wz_session_core::credential_identity::zid_from_spki_der;
 
@@ -202,10 +202,6 @@ struct Witness {
     _dir: tempfile::TempDir,
 }
 
-/// The library the witness links: `libwz_capi_c.so` built with `lifecycle-doors` and
-/// `identity-make` (both off by default), named by the lane that built it.
-const WITNESS_LIBRARY: &str = "WZ_CAPI_C_LIFECYCLE_LIB";
-
 impl Witness {
     /// Run the witness with `args`: what it printed on standard output, or why it failed.
     fn run(&self, args: &[&str]) -> Result<String, String> {
@@ -231,41 +227,32 @@ impl Witness {
 fn witness() -> &'static Witness {
     static WITNESS: OnceLock<Witness> = OnceLock::new();
     WITNESS.get_or_init(|| {
-        let library = PathBuf::from(std::env::var(WITNESS_LIBRARY).unwrap_or_else(|_| {
-            panic!(
-                "{WITNESS_LIBRARY} names no library: build `cargo build -p wz-capi-c --features \
-                 lifecycle-doors,identity-make` and name the libwz_capi_c.so it wrote"
-            )
-        }));
-        assert!(
-            library.is_file(),
-            "{WITNESS_LIBRARY}: no file at {library:?}"
-        );
+        // The library the witness links: built with `lifecycle-doors` and `identity-make`.
+        let library = wz_capi_c_lifecycle_cdylib();
+        assert!(library.is_file(), "no lifecycle library at {library:?}");
         let libdir = library
             .parent()
             .expect("the library's directory")
             .to_owned();
-        // `wz_capi_c.h` includes zenoh-c's `zenoh.h`: the headers of the pinned zenoh-c, under
-        // the prefix the C lanes name (`WZ_ZENOH_C_PREFIX`, default `~/.local`).
-        let include = std::env::var("WZ_ZENOH_C_PREFIX")
-            .map(PathBuf::from)
-            .unwrap_or_else(|_| PathBuf::from(std::env::var("HOME").expect("HOME")).join(".local"))
-            .join("include");
+        // `wz_capi_c.h` includes zenoh-c's `zenoh.h`: the headers of the pinned zenoh-c, the
+        // `zenoh-c` fixture unless the caller names its prefix (`WZ_ZENOH_C_PREFIX`).
+        let include = zenoh_c_prefix().join("include");
         assert!(
             include.join("zenoh.h").is_file(),
             "no zenoh.h under {include:?} for wz_capi_c.h to include (WZ_ZENOH_C_PREFIX)"
         );
-        let root = repo_root();
         let dir = tempfile::tempdir().expect("a directory for the witness");
         let binary = dir.path().join("c_lifecycle_witness");
         let cc = std::env::var("CC").unwrap_or_else(|_| "cc".to_string());
         let compiled = Command::new(cc)
             .args(["-std=c11", "-Wall", "-Wextra", "-Werror"])
             .arg("-I")
-            .arg(root.join("crates/wz-capi-c/include"))
+            .arg(wz_codegen_build::data_dir("crates/wz-capi-c/include"))
             .arg("-I")
             .arg(&include)
-            .arg(root.join("crates/wz-capi-c/tests/c_lifecycle_witness.c"))
+            .arg(wz_codegen_build::data(
+                "crates/wz-capi-c/tests/c_lifecycle_witness.c",
+            ))
             .arg("-L")
             .arg(&libdir)
             .args(["-lwz_capi_c", "-o"])
@@ -300,24 +287,18 @@ struct Built {
     _dir: tempfile::TempDir,
 }
 
-pub(super) fn repo_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .canonicalize()
-        .expect("the repository root")
-}
-
 /// Make the keys, write the declaration for their zids and build the node from it.
 fn built() -> &'static Built {
     static BUILT: OnceLock<Built> = OnceLock::new();
     BUILT.get_or_init(|| {
-        let root = repo_root();
         let dir = tempfile::tempdir().expect("a directory for the node");
         let client = dir.path().join("client");
         std::fs::create_dir(&client).expect("a directory for the client's identity");
         let granted = Party::made_by_the_library(&client);
         let (stranger, router) = (Party::new(), Party::new());
-        let text = std::fs::read_to_string(root.join(DECLARATION)).expect("read the declaration");
+        let text =
+            std::fs::read_to_string(wz_codegen_build::data("deploy/nodes/slot-commander.toml"))
+                .expect("read the declaration");
         assert_eq!(
             text.matches(STATUS_ZID).count(),
             1,
@@ -345,12 +326,11 @@ fn built() -> &'static Built {
 /// Write the declaration `text` of the node `id` into `dir` and build the node from it as a
 /// consumer does (`wz_package.py --node-file`): the packaged executable.
 pub(super) fn package(dir: &Path, id: &str, text: &str) -> PathBuf {
-    let root = repo_root();
     let file = dir.join(format!("{id}.toml"));
     std::fs::write(&file, text).expect("write the declaration");
     let out = dir.join(format!("package-{id}"));
     let built = Command::new("python3")
-        .arg(root.join("scripts/lib/wz_package.py"))
+        .arg(wz_codegen_build::data("scripts/lib/wz_package.py"))
         .args([
             "--platform",
             "linux-x86_64-glibc",
@@ -361,7 +341,8 @@ pub(super) fn package(dir: &Path, id: &str, text: &str) -> PathBuf {
         .arg(&file)
         .arg("--out")
         .arg(&out)
-        .current_dir(&root)
+        // It builds the node from the workspace's packages.
+        .current_dir(wz_codegen_build::data_dir("crates"))
         .output_bounded()
         .expect("run wz_package.py");
     assert!(
@@ -582,7 +563,7 @@ fn a_zenoh_zget_granted_nothing_is_refused_status_on_its_own_session() {
 /// The canonical configuration of a commanding client (`deploy/clients/commander.json5`), with
 /// its words filled for `party` asking `node`, written into `dir`.
 fn canonical_config(node: &Node, dir: &Path, party: &Party) -> PathBuf {
-    let text = std::fs::read_to_string(repo_root().join(CANONICAL_CONFIG))
+    let text = std::fs::read_to_string(wz_codegen_build::data("deploy/clients/commander.json5"))
         .expect("read the canonical configuration");
     let (cert, key) = match &party.made {
         Some(files) => files.clone(),
@@ -710,7 +691,7 @@ fn pipe_lines(peer: &str) -> Vec<(String, &'static str)> {
 /// the vocabulary states as `line_bytes`).
 fn wz_runtime_posix_line_bytes() -> usize {
     let vocabulary = Command::new("python3")
-        .arg(repo_root().join("scripts/lib/wz_node.py"))
+        .arg(wz_codegen_build::data("scripts/lib/wz_node.py"))
         .args(["--vocabulary", "slot"])
         .output_bounded()
         .expect("run wz_node.py --vocabulary");
@@ -894,8 +875,6 @@ fn through_zenohd_the_commander_is_the_router_and_not_the_client_that_asked() {
 
 // ---- two declared nodes, each provisioned with an identity, one commanding the other ----
 
-/// The declaration of the commanding node, with the zid of the node it commands to replace.
-const SUBJECT_DECLARATION: &str = "deploy/nodes/slot-subject.toml";
 /// The zid the subject's declaration names for the node it holds and asks.
 const TARGET_ZID: &str = "c3";
 /// The files the subject's declaration names for its identity, which the test replaces.
@@ -972,7 +951,7 @@ fn make_identity(node: &Path, dir: &Path, name: &str) -> (PathBuf, PathBuf) {
 /// The zid the tool a consumer is given (`wz_node.py --zid-of`) prints for `certificate`.
 pub(super) fn zid_by_the_tool(certificate: &Path) -> String {
     let printed = Command::new("python3")
-        .arg(repo_root().join("scripts/lib/wz_node.py"))
+        .arg(wz_codegen_build::data("scripts/lib/wz_node.py"))
         .arg("--zid-of")
         .arg(certificate)
         .output_bounded()
@@ -1036,8 +1015,9 @@ fn two_provisioned_nodes_command_by_a_zid_known_before_either_runs_with_no_zenoh
     assert_ne!(subject_zid, target_zid, "two devices made two identities");
 
     // The target grants `status` to the subject's zid, and `close` to a zid no node here holds.
-    let root = repo_root();
-    let commander = std::fs::read_to_string(root.join(DECLARATION)).expect("read the declaration");
+    let commander =
+        std::fs::read_to_string(wz_codegen_build::data("deploy/nodes/slot-commander.toml"))
+            .expect("read the declaration");
     let commander = commander
         .replace(STATUS_ZID, &format!("zid = \"{subject_zid}\""))
         .replace(CLOSE_ZID, &format!("zid = \"{}\"", stranger.zid))
@@ -1046,8 +1026,9 @@ fn two_provisioned_nodes_command_by_a_zid_known_before_either_runs_with_no_zenoh
             target_cert.display().to_string(),
             target_key.display().to_string()
         );
-    // The subject holds the target by the zid the tool printed, and asks it.
-    let asker = std::fs::read_to_string(root.join(SUBJECT_DECLARATION))
+    // The subject holds the target by the zid the tool printed, and asks it: the declaration of
+    // the commanding node, with the zid of the node it commands to replace.
+    let asker = std::fs::read_to_string(wz_codegen_build::data("deploy/nodes/slot-subject.toml"))
         .expect("read the subject's declaration");
     // The zid is named by the peer endpoint and by each querier's `of`, never inside a key: the
     // generator makes the keys.
@@ -1182,8 +1163,9 @@ fn room_node() -> &'static Path {
     BUILT
         .get_or_init(|| {
             let dir = tempfile::tempdir().expect("a directory for the node");
-            let text = std::fs::read_to_string(repo_root().join(DECLARATION))
-                .expect("read the declaration");
+            let text =
+                std::fs::read_to_string(wz_codegen_build::data("deploy/nodes/slot-commander.toml"))
+                    .expect("read the declaration");
             assert!(
                 !text.contains("[limits]"),
                 "{DECLARATION} states limits of its own, which the test's table would repeat"

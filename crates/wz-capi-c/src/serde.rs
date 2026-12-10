@@ -33,7 +33,7 @@
 //!   zenoh-pico ABI's protocol VLE: the two differ for a length of 2^63 or more.
 //!
 //! A serializer is held to the process's quota of serialized bytes, and a write
-//! past it is refused with the writer's code ([`crate::bytes::refusal_code`]).
+//! past it is refused with the writer's code (`crate::bytes::refusal_code`).
 
 use std::ffi::{c_char, CStr};
 

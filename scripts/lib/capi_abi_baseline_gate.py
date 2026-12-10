@@ -18,6 +18,10 @@ reading of the text for one data model.
     --against REV        with --check: judge the committed baselines' own change since REV
                          (default: the merge base with origin/main), so a hand-edited baseline is
                          judged as the headers are
+    --restate N --reason R
+                         write R as the reason each baseline records for its change of revision
+                         N: the landing's act for a correction of N's words (abi_register.py,
+                         section Corrections); no compiler, and no fact of a baseline moves
     --selftest           every class of change, and C++ linkage, on fixture headers
 
 ## The population
@@ -1295,17 +1299,17 @@ def linkage(arm_header: str, functions: list[str]) -> list[str]:
 def linkage_all(jobs: list[tuple[str, str, list[str]]]) -> dict[str, list[str]]:
     """The C++ linkage findings of every (arm, header, functions) in 'jobs', side by side as
     probe_all runs the probes."""
-    return side_by_side(linkage, {arm: (header, functions) for arm, header, functions in jobs})
+    return side_by_side(linkage, {arm: (header, functions) for arm, header, functions in jobs},
+                        wz_jobs.process_pool)
 
 
-def side_by_side(run: Callable, calls: dict, workers: int | None = None) -> dict:
-    """`run(*args)` of each key's `args` in `calls`, by key, in processes `workers` at a time
-    (`wz_jobs.workers` unless given); a call that raises raises here as it would alone."""
+def side_by_side(run: Callable, calls: dict, pool: wz_jobs.PoolOf) -> dict:
+    """`run(*args)` of each key's `args` in `calls`, by key, on `pool` (`wz_jobs.process_pool`
+    for a run); a call that raises raises here as it would alone."""
     if not calls:
         return {}
-    width = wz_jobs.workers(len(calls)) if workers is None else workers
-    with concurrent.futures.ProcessPoolExecutor(max_workers=width) as pool:
-        futures = {key: pool.submit(run, *args) for key, args in calls.items()}
+    with pool(len(calls)) as running:
+        futures = {key: running.submit(run, *args) for key, args in calls.items()}
         return {key: future.result() for key, future in futures.items()}
 
 
@@ -1388,7 +1392,7 @@ def kind_findings(adds: list[str], breaks: list[str], records: list[dict]) -> li
     if "addition" in kinds and not added and not numbers("addition", "adds"):
         found.append(f'{named("addition")}: change = "addition", and the headers add no name and '
                      "the record numbers no capability: a change of what a door does is "
-                     'change = "meaning", with the coordinator\'s approval')
+                     'change = "meaning", with its approver (abi_register.py, section Approvers)')
     if "break" in kinds and not broken and not numbers("break", "retires"):
         found.append(f'{named("break")}: change = "break", and no signature, value or layout '
                      "changed, the default build's stamp lost nothing and the record retires no "
@@ -1748,7 +1752,7 @@ def probe_all(jobs: list[tuple[str, dict, str]]) -> dict[tuple[str, str], dict]:
     reading is Python, which threads would serialise); a probe that fails raises here as it
     would alone."""
     return side_by_side(probe, {(arm, target): (spec["headers"][target], target)
-                                for arm, spec, target in jobs})
+                                for arm, spec, target in jobs}, wz_jobs.process_pool)
 
 
 def undeclared_enums(base: dict, declared: frozenset) -> list[str]:
@@ -1870,6 +1874,35 @@ def cxx_findings(every: list, facts: dict, deferred: list[str]) -> list[str]:
         print(f"capi_abi_baseline_gate: C++ linkage of {len(jobs)} arm(s) on {CXX_TARGET}: every "
               "public function links by its C name")
     return found
+
+
+def restated(doc: dict, revision: int, reason: str) -> dict | None:
+    """'doc' with 'reason' as the reason of each of its changes of 'revision' that states one (a
+    change of notation states none), or None when it records no such change."""
+    changes = doc.get("changes", [])
+    at = [i for i, change in enumerate(changes)
+          if change.get("revision") == revision and change.get("reason") != NOTATION_CHANGE]
+    if not at:
+        return None
+    return dict(doc, changes=[dict(change, reason=reason) if i in at else change
+                              for i, change in enumerate(changes)])
+
+
+def cmd_restate(revision: int, reason: str) -> int:
+    if not reason.strip():
+        print("capi_abi_baseline_gate: NOT WRITTEN --restate needs a reason")
+        return 1
+    written = 0
+    for path in sorted(BASELINES.glob("*.json")):
+        doc = restated(load(path) or {}, revision, reason)
+        if doc is not None:
+            path.write_text(json.dumps(doc, indent=1) + "\n", encoding="utf-8")
+            written += 1
+    if not written:
+        print(f"capi_abi_baseline_gate: NOT WRITTEN no baseline records a change of revision {revision}")
+        return 1
+    print(f"capi_abi_baseline_gate: restated revision {revision} in {written} baseline(s)")
+    return 0
 
 
 def cmd_write(reason: str | None) -> int:
@@ -2590,9 +2623,23 @@ def cmd_selftest() -> int:
            len(c_only) == 1 and c_only[0].startswith("the headers do not compile as C++"))
     alone = {"linked": [], "unlinked": unlinked}
     calls = {"linked": (SELFTEST_LINKED + inline, []), "unlinked": (SELFTEST_HEADER + inline, [])}
-    # Red if a probe's findings depend on how many probes run at once, or land under another key.
-    expect("the probes side by side find what each finds alone, for any number of workers",
-           [side_by_side(selftest_linkage_of, calls, n) for n in (1, 2)] == [alone] * 2)
+    # Red if a probe's findings land under another key than the probe's.
+    expect("the probes side by side find what each finds alone, each under its key",
+           side_by_side(selftest_linkage_of, calls, wz_jobs.SerialPool) == alone)
+    noted = {"revision": 1, "reason": NOTATION_CHANGE}
+    stated = {"major": 1, "revision": 2, "reason": "a: A break, approved by a session: why", "breaks": ["b"]}
+    other = {"major": 1, "revision": 3, "reason": "c: why", "breaks": ["d"]}
+    doc = dict(base, changes=[noted, dict(stated, revision=1), stated, other])
+    again = restated(doc, 2, "a: A break, approved by the owner: why")
+    expect("a restatement rewrites the reason of its revision's changes and nothing else",
+           again is not None and again["changes"] == [noted, dict(stated, revision=1),
+                                                       dict(stated, reason="a: A break, approved by the owner: why"),
+                                                       other]
+           and {k: v for k, v in again.items() if k != "changes"} == {k: v for k, v in doc.items() if k != "changes"}
+           and doc["changes"][2] == stated)
+    expect("a restatement of a revision a baseline records no stated change of writes nothing",
+           restated(doc, 4, "why") is None and restated(dict(base, changes=[noted]), 1, "why") is None
+           and restated({}, 1, "why") is None)
     expect("a mangled symbol names its function",
            mangled_function("_Z6z_takePK9z_sized_t9z_plain_t") == "z_take"
            and mangled_function("_ZL8z_inlinev") == "z_inline"
@@ -2613,6 +2660,8 @@ def main(argv: list[str]) -> int:
             return cmd_check(against)
         if args == ["--write"] or (len(args) == 3 and args[:2] == ["--write", "--reason"]):
             return cmd_write(args[2] if len(args) == 3 else None)
+        if len(args) == 4 and args[0] == "--restate" and args[1].isdigit() and args[2] == "--reason":
+            return cmd_restate(int(args[1]), args[3])
         if args[0] == "--selftest":
             return cmd_selftest()
     except Refusal as err:
@@ -2623,4 +2672,7 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
+    import tool_memory
+
+    tool_memory.hold(__file__)
     sys.exit(main(sys.argv[1:]))

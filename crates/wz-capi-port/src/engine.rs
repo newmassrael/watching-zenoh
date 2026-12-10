@@ -41,7 +41,7 @@ use crate::cancellation::TokenRef;
 use crate::declare_request::{
     DeclareRefusal, DeclareRequest, DeclaredFiltered, EntityOrder, FilterOrder, FilteredRequest,
 };
-use crate::entity_place::{CacheBytes, PlaceLender};
+use crate::entity_place::{CacheChunks, PlaceLender};
 use crate::peers::PeerIdentity;
 use crate::{
     BatchStep, Declared, EntityRow, FanoutError, FilterId, FilterPlane, FilteredPut, FilteredWrite,
@@ -1152,10 +1152,10 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
         None
     }
 
-    /// The ring the session's advanced publishers' caches keep their samples in, when the session
-    /// reserves one at its open. `None`, the provided answer, from an engine whose sessions keep
-    /// none, whose caches keep their samples on the heap.
-    fn cache_bytes(&self) -> Option<&dyn CacheBytes> {
+    /// The table of chunks the session's advanced publishers' caches keep their samples in, when
+    /// the session reserves one at its open. `None`, the provided answer, from an engine whose
+    /// sessions keep none, whose caches keep their samples on the heap.
+    fn cache_chunks(&self) -> Option<&dyn CacheChunks> {
         None
     }
 

@@ -54,6 +54,7 @@ use zenoh::sample::{Sample, SampleKind};
 use zenoh::time::{Timestamp, TimestampId, NTP64};
 use zenoh::{Session, Wait};
 
+use wz_session_core::byte_run::RunRef;
 use wz_session_core::query_sink::{AnswerParts, ErrParts, QueryRef, ReplyError, ReplyOut};
 use wz_session_core::sample::{EncodingHint, QosLevel, TimestampHint};
 use wz_session_core::session_zid::SessionZid;
@@ -210,11 +211,15 @@ impl ReplyOut for QueryReplies<'_> {
         let timestamp = parts
             .timestamp
             .and_then(|stamp| timestamp_of_parts(stamp.time, stamp.zid));
-        let attachment = parts.attachment.map(ZBytes::from);
-        let sent = match parts.body.bytes() {
+        let attachment = parts
+            .attachment
+            .map(|attachment| ZBytes::from(attachment.as_cow()));
+        // A Put's payload in whichever form its storage lends it: one read as a single slice
+        // would take a payload lent in several for a Del.
+        let sent = match parts.body.payload() {
             Some(payload) => self
                 .query
-                .reply(key, payload)
+                .reply(key, payload.as_cow())
                 .encoding(encoding_of_parts(
                     parts.encoding.map(|e| (e.packed_id, e.schema)),
                 ))
@@ -233,11 +238,12 @@ impl ReplyOut for QueryReplies<'_> {
 
     fn send_err(&mut self, parts: ErrParts<'_>) -> Result<(), ReplyError> {
         // An Err's encoding names the id itself, not the packed word.
-        let encoding = encoding_of_parts(
-            parts
-                .encoding
-                .map(|(id, schema)| ((id << 1) | u32::from(schema.is_some()), schema)),
-        );
+        let encoding = encoding_of_parts(parts.encoding.map(|(id, schema)| {
+            (
+                (id << 1) | u32::from(schema.is_some()),
+                schema.map(RunRef::of),
+            )
+        }));
         self.query
             .reply_err(parts.payload)
             .encoding(encoding)
@@ -308,7 +314,7 @@ pub(crate) fn encoding_hint_of(encoding: &Encoding) -> Option<EncodingHint> {
 
 /// The encoding its packed id and schema say; none, or an id wider than an encoding's, is the
 /// default one.
-fn encoding_of_parts(parts: Option<(u32, Option<&[u8]>)>) -> Encoding {
+fn encoding_of_parts(parts: Option<(u32, Option<RunRef<'_>>)>) -> Encoding {
     parts
         .and_then(|(packed_id, schema)| {
             let id = u16::try_from(packed_id >> 1).ok()?;

@@ -248,7 +248,9 @@ def owned_symbols() -> set[str]:
     sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
     import atom_test_graph
 
-    owned, _ref = atom_test_graph.graph().get(ATOM, (set(), set()))
+    owned, _ref = atom_test_graph.graph(
+        atom_test_graph.catalog(str(ROOT / atom_test_graph.STORE))
+    ).get(ATOM, (set(), set()))
     return set(owned)
 
 
@@ -449,4 +451,8 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+    import tool_memory
+
+    tool_memory.hold(__file__)
     sys.exit(main())

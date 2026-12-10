@@ -6,8 +6,8 @@
 //!
 //! [`PosixFamilySocket`] is the one socket of every family ([`FamilySocket`]): once connected or
 //! accepted it never blocks, as the host's TCP socket does not (`crate::stream`), and a family's
-//! addresses are its own business, so a dial ([`connect_to`]), a listener ([`bind_and_listen`])
-//! and an accept ([`accept_on`]) are written here once for every family.
+//! addresses are its own business, so a dial (`connect_to`), a listener (`bind_and_listen`)
+//! and an accept (`accept_on`) are written here once for every family.
 
 #![cfg(unix)]
 

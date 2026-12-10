@@ -42,6 +42,28 @@
 #   --deny warnings. The clippy gate runs on the entire crate tree
 #   including generated code; deny-warnings is the production policy
 #   ratified in workspace Cargo.toml `[workspace.lints.rust]`.
+#
+# Every job of every workflow here opens with the same step, "Give the tools' pools the runner's
+# CPUs", which writes WZ_JOBS=<the runner's CPUs> to GITHUB_ENV: a pool of the tools starts the
+# workers WZ_JOBS asks, else the fewest that what the run was given allows (its CPU mask, its
+# cgroup's quota, bx's grant and the workers its memory holds; scripts/lib/jobs.py), and a hosted
+# job's runner is the job's alone, so it asks for all of them. The line is copied into each job
+# because no place one copy could live serves:
+#   - the workflow's `env:` holds expressions, and no context of one names the runner's CPUs;
+#     only a command run on the runner reads them (`nproc`, and `getconf` on macOS, which has
+#     no nproc);
+#   - a composite action of .github/actions is read from the checked-out tree, so it runs only
+#     after the checkout, where the count is to be set before it, so that no step of the job runs
+#     without it and the rule needs no list of the steps that pool; and a job that checks out a
+#     candidate (`inputs.sha`) or a release tag would look for the action in that tree, which an
+#     older one lacks, though the count is the runner's and not the tree's;
+#   - an action of this repository named with a ref (`<repository>/.github/actions/<name>@<ref>`)
+#     could run first, but every job would carry that ref: still a copy per job, and a pin to move;
+#   - a YAML anchor would hold it once per workflow, not once, and the workflow gates of this tree
+#     read each job's own text, where an alias shows no step.
+# The workflow_preamble gate of tools/wz-verify (its row POOLS) refuses a job that runs steps
+# without this one or checks out before it, as it refuses a Windows job that checks out before
+# git may write long paths.
 
 name: CI
 
@@ -59,10 +81,20 @@ on:
   # this file as the dispatched branch holds it, and the run is named `<title> @ <sha>` so that
   # scripts/lib/night_dispatch.py --verdict finds a candidate's runs by the commit and no reader of
   # the branch's own runs takes it for one of them (docs/design/hosted-verdict-flow.md, 2.5).
+  # A dispatch with `night` and `change` is the change run of the commit `sha` names: the night
+  # less the jobs whose `if` holds `!inputs.change`, those of a lane whose cadence is nightly
+  # (scripts/lib/lanes.toml), which no change run can afford. The dispatcher asks one at each
+  # commit of main, the newest first; its plan reuses every unit whose key holds a pass, so it runs
+  # what the commit moved (docs/design/commit-verdicts.md). `change` chooses jobs and nothing
+  # else: lane_verdicts.py --check refuses a job that reads it outside its `if`.
   workflow_dispatch:
     inputs:
       night:
         description: "Run the night (the jobs a push does not start) instead of the push run's jobs"
+        type: boolean
+        default: false
+      change:
+        description: "With night and sha: the change run of that commit, the night less its nightly-cadence jobs"
         type: boolean
         default: false
       sha:
@@ -71,16 +103,18 @@ on:
         default: ""
 
 # The night says so in its name, which night-dispatch.yml and the `nightly-verdict` job read to
-# tell it from the other runs, and a run of a commit given by `sha` names the commit after it; every
-# other run keeps GitHub's own name, which a name of whitespace alone leaves it.
-run-name: ${{ inputs.sha && format('{0} @ {1}', inputs.night && 'CI night' || 'CI', inputs.sha) || (inputs.night && 'CI night' || ' ') }}
+# tell it from the other runs, and a run of a commit given by `sha` names the commit after it, a
+# change run as 'CI change'; every other run keeps GitHub's own name, which a name of whitespace
+# alone leaves it.
+run-name: ${{ inputs.sha && format('{0} @ {1}', inputs.change && 'CI change' || inputs.night && 'CI night' || 'CI', inputs.sha) || (inputs.night && 'CI night' || ' ') }}
 
 # PUSH TIER. A push to main may hold at most six of the account's twenty runners, and its run
 # may take at most 60 minutes (owner decision 2026-12-06: no paid plan and no runner of this
 # tree's own; docs/verdicts-in-the-fleet.md, "One push in six slots"). Run 47711311365
 # (4c466326f4) made 42 jobs, and 70 minutes after it started 32 of them still waited for a
-# runner. So a push starts the six jobs whose red is the costliest to learn a day late, and
-# every other job of this file runs once a day, in the night above:
+# runner. So a push starts the six jobs whose red is the costliest to learn later, and every
+# other job of this file runs in the change run of each commit the night dispatcher reaches
+# (`change` above), or, for the few whose run is longer than a change run may take, in the night:
 #   ci                    the workspace build and its tests (C1 and the job's other legs),
 #                         every committed lock (L)
 #   validate-codegen      the store and the gates that read it (Layers A to A5, C0i, U, C0b
@@ -96,8 +130,10 @@ run-name: ${{ inputs.sha && format('{0} @ {1}', inputs.night && 'CI night' || 'C
 # by cache-prune.yml, which the run's end starts (workflow_run), so the run and its concurrency
 # group end when its verdicts do (docs/design/hosted-verdict-flow.md, 2.1). What a push
 # still judges of each job the night took is written per job in that document. Every lane of a
-# nightly job has `cadence = "nightly"` in scripts/lib/lanes.toml; a lane that is presubmit
-# there still gates, in the fleet, the landing of each branch that moves it.
+# job the push does not start has `cadence = "change"` in scripts/lib/lanes.toml, or "nightly"
+# with the hosted times that keep it there (`cadence_reason`), and such a job's `if` holds
+# `!inputs.change`; a lane that is presubmit there still gates, in the fleet, the landing of each
+# branch that moves it.
 #
 # Every job says which run it belongs to, and scripts/lib/lanes_gate.py (CADENCE) holds that to
 # each lane's declared cadence: a push job's `if` holds
@@ -118,62 +154,85 @@ run-name: ${{ inputs.sha && format('{0} @ {1}', inputs.night && 'CI night' || 'C
 # GitHub gave it 2 of the 6 times asked, and each judged what the next push run judges too, since
 # a push run that starts is never cut and runs to its end (docs/design/hosted-verdict-flow.md, 3).
 
-# Latest-only, and a run in flight is never cancelled (owner decision,
-# 2026-10-01).
+# Only a pending run is replaced by the newest; a run in progress runs to its end, and only a
+# pull request's is cancelled by a newer one (decided 2026-12-10, docs/design/commit-verdicts.md,
+# 1; it restates the 10-01 decision below, whose "latest-only" read as if a run in flight could
+# be cut, and adds the pull request).
 #
-# While a run for a ref is executing, a newer push neither cancels it nor
-# starts a second run beside it. The push waits, and when the running one ends
-# the group runs ONE more run: for the newest commit pushed in the meantime.
-# GitHub keeps at most one running and one pending run per group, and a newer
-# pending run replaces an older pending one, so a burst of N pushes costs two
-# runs (the one in flight and the last), not N.
+# Why a pull request's run is cancelled and main's never is: a run of main judges commits of the
+# trunk, every one of which owes a verdict of every lane (continuous integration's own
+# definition), and a run cut in flight leaves its range with none. A pull request's run judges a
+# head its next push replaces; nothing reads the verdict of the replaced head, and cutting it
+# frees the runners for the head that is read. `cancel-in-progress` is the expression
+# `github.event_name == 'pull_request'`, false on every push and dispatch, and
+# workflow_cache_save_gate (rule 4) holds this file to that expression or to false.
 #
-# `cancel-in-progress: false` is what protects the run that is already
-# executing. Replacing a PENDING run is not controlled by that flag; it is how
-# a concurrency group behaves (measured at R311y706: the run for `3210c80a`,
-# the commit carrying a fix, was cancelled while still queued). The replaced
-# run ends `cancelled` having executed no job.
+# The pending run a newer push replaces still has a verdict: the run that runs next judges every
+# commit since the one before it (scripts/lib/hosted_ranges.py, push-range-verdict.yml sets it on
+# each commit as a status), and the change runs judge each commit the night dispatcher reaches
+# lane by lane, reusing every unit whose key holds a pass (scripts/lib/commit_verdict.py reads a
+# commit's whole table). A queue of push runs is not cut to save runners; the cache of verdicts
+# by key is what makes a run of an unmoved tree cheap.
 #
-# What this trades, stated rather than hidden:
-#   - An intermediate commit on main can end without a verdict of its own, so a
-#     red is attributable only to the range between two graded commits. That is
-#     bisect cost rather than a lost verdict: every hosted job here grades the
-#     tree at its sha and none is selected by change set, so the run for a
-#     later commit answers for the commits it contains (R2643).
-#   - A burst is judged only after the run in flight has finished, so the
-#     newest commit's verdict can arrive later than it did with a group per
-#     commit.
+# The decision this restates, as it was written (2026-10-01), with its grounds:
 #
-# What this replaces. R311y619 grouped by ref and cancelled in progress;
-# R311y704 found that on main a sequence of pushes then left no commit with a
-# verdict (R311y701 to R311y703 all came back `cancelled`); R311y706 keyed the
-# group on the commit sha on main so that every commit queued a full run of its
-# own. That per-commit group is the behaviour this block ends.
-#
-# Grouped by ref rather than globally: a `pull_request` carries a different
-# `github.ref` from a push to main, so neither supersedes the other. And by event and `night`:
-# the night shares main's ref with the pushes, and in one group a push would replace it while
-# it waited, so that on a busy day no night would be judged, and a night in flight would hold
-# every push behind it for hours; a manual dispatch of the push run's jobs would replace a
-# waiting night the same way. nightly.yml is another workflow and so another group, which no
-# push replaces while it waits. A job that ended
-# `cancelled` is read by whether it started (`scripts/lib/hosted_cancelled_kind.py`).
-#
-# Why no push run of main was judged to its end (2026-12-06, 22:38Z to 23:43Z): the run in
-# flight, 47711311365, was never cancelled; each of the six runs created behind it waited
-# pending and was replaced by the next landing with no job run (47712664541: `total_count`
-# 0). The run in flight held the group for hours because 42 jobs queued for six free runners.
-# Cancelling in progress would cut the one run that can still give a verdict; what ends the
-# starvation is the PUSH TIER above. Its run ends within the hour and the newest landing's
-# run starts then, so a commit of main is graded at least once in every two run lengths.
-#
-# What a group per commit or a cancel in progress would cost at the measured
-# landing rate, and why neither gives more verdicts: docs/verdicts-in-the-fleet.md
-# (Hosted runs on main). `scripts/lib/workflow_cache_save_gate.py` (rule 4) holds
-# this block and `platform.yml`'s.
+#   | Latest-only, and a run in flight is never cancelled (owner decision,
+#   | 2026-10-01).
+#   |
+#   | While a run for a ref is executing, a newer push neither cancels it nor
+#   | starts a second run beside it. The push waits, and when the running one ends
+#   | the group runs ONE more run: for the newest commit pushed in the meantime.
+#   | GitHub keeps at most one running and one pending run per group, and a newer
+#   | pending run replaces an older pending one, so a burst of N pushes costs two
+#   | runs (the one in flight and the last), not N.
+#   |
+#   | `cancel-in-progress: false` is what protects the run that is already
+#   | executing. Replacing a PENDING run is not controlled by that flag; it is how
+#   | a concurrency group behaves (measured at R311y706: the run for `3210c80a`,
+#   | the commit carrying a fix, was cancelled while still queued). The replaced
+#   | run ends `cancelled` having executed no job.
+#   |
+#   | What this trades, stated rather than hidden:
+#   |   - An intermediate commit on main can end without a verdict of its own, so a
+#   |     red is attributable only to the range between two graded commits. That is
+#   |     bisect cost rather than a lost verdict: every hosted job here grades the
+#   |     tree at its sha and none is selected by change set, so the run for a
+#   |     later commit answers for the commits it contains (R2643).
+#   |   - A burst is judged only after the run in flight has finished, so the
+#   |     newest commit's verdict can arrive later than it did with a group per
+#   |     commit.
+#   |
+#   | What this replaces. R311y619 grouped by ref and cancelled in progress;
+#   | R311y704 found that on main a sequence of pushes then left no commit with a
+#   | verdict (R311y701 to R311y703 all came back `cancelled`); R311y706 keyed the
+#   | group on the commit sha on main so that every commit queued a full run of its
+#   | own. That per-commit group is the behaviour this block ends.
+#   |
+#   | Grouped by ref rather than globally: a `pull_request` carries a different
+#   | `github.ref` from a push to main, so neither supersedes the other. And by event and `night`:
+#   | the night shares main's ref with the pushes, and in one group a push would replace it while
+#   | it waited, so that on a busy day no night would be judged, and a night in flight would hold
+#   | every push behind it for hours; a manual dispatch of the push run's jobs would replace a
+#   | waiting night the same way. nightly.yml is another workflow and so another group, which no
+#   | push replaces while it waits. A job that ended
+#   | `cancelled` is read by whether it started (`scripts/lib/hosted_cancelled_kind.py`).
+#   |
+#   | Why no push run of main was judged to its end (2026-12-06, 22:38Z to 23:43Z): the run in
+#   | flight, 47711311365, was never cancelled; each of the six runs created behind it waited
+#   | pending and was replaced by the next landing with no job run (47712664541: `total_count`
+#   | 0). The run in flight held the group for hours because 42 jobs queued for six free runners.
+#   | Cancelling in progress would cut the one run that can still give a verdict; what ends the
+#   | starvation is the PUSH TIER above. Its run ends within the hour and the newest landing's
+#   | run starts then, so a commit of main is graded at least once in every two run lengths.
+#   |
+#   | What a group per commit or a cancel in progress would cost at the measured
+#   | landing rate, and why neither gives more verdicts: docs/verdicts-in-the-fleet.md
+#   | (Hosted runs on main). `scripts/lib/workflow_cache_save_gate.py` (rule 4) holds
+#   | this block and `platform.yml`'s.
+
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}-${{ inputs.night }}-${{ inputs.sha }}
-  cancel-in-progress: false
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}-${{ inputs.night }}-${{ inputs.change }}-${{ inputs.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -242,21 +301,31 @@ jobs:
     permissions:
       contents: read
       statuses: write
+    # The commit this run judges: a dispatch's sha, else the run's own. The planner is not read
+    # from it but from this workflow's own revision (the checkout below): a dispatch of an older
+    # commit would run a planner that does not know this file's call to it (lane_verdicts.py
+    # --check holds the job to this shape).
+    env:
+      WZ_JUDGED_SHA: ${{ inputs.sha || github.sha }}
     outputs:
-      # A plan step that wrote no outputs (a planner that did not start) runs every job.
+      # A plan step that wrote no outputs (a planner that did not plan) runs every job and every
+      # row of each matrix; a plan job that did not pass runs every job by each job's guard.
       jobs: ${{ steps.plan.outputs.jobs || '["adminspace-lanes","allfeat-clippy","analyzer-crates","analyzer-docs","capability-cost","capture-shard","ci","codegen-verify","cross-mcu","defaults-off","feature-gates","feature-gates-peel","feature-gates-peel-2","feature-gates-peel-3","footprint","fuzz-regress","gate-provenance","interop","isolated-crates","nightly-verdict","pico-client-only","pico-dll-windows","pico-i686","routing-adminspace","session-observer","session-planes","tokio-matrices","transport-modes","validate-codegen","zephyr-admin","zephyr-mcu"]' }}
       reuse: ${{ steps.plan.outputs.reuse || '[]' }}
       matrices: ${{ steps.plan.outputs.matrices || '{}' }}
     steps:
-      # The runner is this job's alone, so every pool of the tools takes each of its CPUs
-      # (WZ_JOBS, scripts/lib/jobs.py; unset, a pool starts one). macOS has no nproc.
       - name: Give the tools' pools the runner's CPUs
         shell: bash
         run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
-      - name: Checkout
+      - name: Checkout the planner, at this workflow's own revision
         uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.sha }}
+          ref: ${{ github.workflow_sha }}
+          # One commit deep, at this revision's gitlinks: cargo loads a path dependency inside a
+          # submodule, and another commit's gitlink is fetched as deep (scripts/lib/gitlinks.py).
+          submodules: true
+      - name: Fetch the commit this run judges
+        run: git cat-file -e "$WZ_JUDGED_SHA^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$WZ_JUDGED_SHA"
 
       - name: Restore the manifest of hosted passes
         uses: actions/cache/restore@v4
@@ -268,11 +337,11 @@ jobs:
 
       # One reading of this commit's lanes for every run of it (docs/design/hosted-verdict-flow.md,
       # 2.8), keyed by its tree and the reader's code with no restore prefix: a table of another
-      # tree or code is never read. On a miss the plan makes it; only main's runs keep it.
+      # tree or code is never read. On a miss the plan makes it; only main's own runs keep it.
       - name: Name the table of this commit's lanes
         id: table
         run: |
-          key="$(python3 scripts/lib/lane_verdicts.py --table-key)" || key=""
+          key="$(python3 scripts/lib/lane_verdicts.py --table-key --rev "$WZ_JUDGED_SHA")" || key=""
           echo "key=$key" >> "$GITHUB_OUTPUT"
 
       - name: Restore the table of this commit's lanes
@@ -288,38 +357,55 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           WZ_RUN_INPUTS: ${{ toJSON(inputs) }}
-        # Its exit is read, not raised: a planner that cannot start (an argument, an import, its
-        # syntax) leaves the outputs to their fallback above, and failing this job would skip every
-        # job that needs it. scripts/lib/lane_verdicts.py --check holds the call to the parser.
+        # Its exit is read, not raised: a planner that did not plan (an argument, an import, its
+        # syntax) has the outputs it may have written emptied, so the outputs above fall back to
+        # every job and every row, and keeps a plan saying so for the record of the run's unjudged
+        # jobs (lane_verdicts.py --unjudged). lane_verdicts.py --check holds the call to the
+        # parser and this fallback.
         run: |
           rc=0
           python3 scripts/lib/lane_verdicts.py --plan --workflow ci.yml --out lane-verdicts-plan \
-            --table lane-table/table.json \
+            --rev "$WZ_JUDGED_SHA" --table lane-table/table.json \
             --manifest lane-verdicts-store/manifest.json --run "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" \
-            --apply ${{ github.event_name == 'workflow_dispatch' && inputs.night && '--audit' || '' }} || rc=$?
+            --apply ${{ github.event_name == 'workflow_dispatch' && inputs.night && !inputs.change && '--audit' || '' }} || rc=$?
           if [ "$rc" != 0 ]; then
             echo "::error title=lane reuse plan::the planner exited $rc before it planned: every job runs"
             echo "lane-verdicts: the planner exited $rc before it planned: every job runs" >> "$GITHUB_STEP_SUMMARY"
+            printf 'jobs=\nreuse=\nmatrices=\n' >> "$GITHUB_OUTPUT"
+            mkdir -p lane-verdicts-plan
+            jq -n --arg workflow ci.yml --arg run "$GITHUB_RUN_ID" --arg commit "$WZ_JUDGED_SHA" \
+              --arg event "$GITHUB_EVENT_NAME" --argjson inputs "${WZ_RUN_INPUTS:-null}" \
+              --arg failed "the planner exited $rc" \
+              '{schema: "wz-hosted-lane-plan-unmade/1", workflow: $workflow, run: $run, commit: $commit,
+                context: {event: $event, inputs: ($inputs // {})}, failed: $failed, jobs: null, units: []}' \
+              > lane-verdicts-plan/lane-plan.json
           fi
 
       - name: Keep the table of this commit's lanes
-        if: ${{ github.ref == 'refs/heads/main' && steps.table.outputs.key != '' && steps.table-restore.outputs.cache-hit != 'true' && hashFiles('lane-table/table.json') != '' }}
+        if: ${{ github.ref == 'refs/heads/main' && !inputs.sha && steps.table.outputs.key != '' && steps.table-restore.outputs.cache-hit != 'true' && hashFiles('lane-table/table.json') != '' }}
         uses: actions/cache/save@v4
         with:
           path: lane-table
           key: lane-table-${{ steps.table.outputs.key }}
 
       - name: Keep the plan for the record
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
           name: lane-plan
           path: lane-verdicts-plan/lane-plan.json
           retention-days: 30
 
+      # A plan not made runs every job and reuses nothing; this red is what says so. The jobs still
+      # run: each one's guard runs it when the plan job did not pass (lane_verdicts.py, JOBS_GUARD).
+      - name: Fail the job when the run was not planned
+        if: ${{ !cancelled() }}
+        run: python3 scripts/lib/lane_verdicts.py --made --plan-file lane-verdicts-plan/lane-plan.json
+
   ci:
     name: validate + verify + test
     needs: plan
-    if: ${{ contains(fromJSON(needs.plan.outputs.jobs), 'ci') && (github.event_name != 'workflow_dispatch' || !inputs.night) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'ci')) && (github.event_name != 'workflow_dispatch' || !inputs.night) }}
     # Ubuntu 22.04 ships gcc 11 + libclang-14 + cmake 3.22 (sufficient
     # for zenoh-pico CMakeLists.txt) + bash 5. Pinning the runner OS
     # version keeps Layer 2 byte-golden output deterministic across
@@ -328,8 +414,6 @@ jobs:
     timeout-minutes: 30
 
     steps:
-      # The runner is this job's alone, so every pool of the tools takes each of its CPUs
-      # (WZ_JOBS, scripts/lib/jobs.py; unset, a pool starts one). macOS has no nproc.
       - name: Give the tools' pools the runner's CPUs
         shell: bash
         run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
@@ -600,11 +684,11 @@ jobs:
           exit 1
 
       - name: Layer C1 — cargo test --workspace
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'ci/C1') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'ci/C1') }}
         run: bash scripts/run-ci.sh --layer C1
 
       - name: Layer C1so — every cdylib carries its SONAME
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'ci/C1so') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'ci/C1so') }}
         # R2103 (open-debt item 521). In THIS job because Layer C1 above has
         # just compiled the whole workspace at the dev profile, so the five
         # cdylibs the gate reads are already linked and it costs a `readelf`
@@ -625,7 +709,7 @@ jobs:
       # budget note at the `Budget margin` step below for the measurement that
       # forced it.
       - name: Layer C1bv — §5.24 dynamic storage-volume loading (unit + ABI + wire)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'ci/C1bv') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'ci/C1bv') }}
         # R311y497. Wired in the SAME commit that adds the lane.
         #
         # In THIS job rather than the cross-impl one, and that placement is the
@@ -646,7 +730,7 @@ jobs:
         run: bash scripts/run-ci.sh --layer C1bv
 
       - name: Layer C1b — cargo test -p wz-runtime-core --features alloc
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'ci/C1b') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'ci/C1b') }}
         # R269 — workspace test uses default features so the alloc-
         # gated panic_payload / Error-trait tests in wz-runtime-core
         # would otherwise never run in CI. This lane runs them
@@ -662,7 +746,7 @@ jobs:
       # above that job for the measurement and for what the move costs.
 
       - name: Layer C1ca — the derived Open-body initial_sn
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'ci/C1ca') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'ci/C1ca') }}
         # R311y816 — zenoh derives an OpenSyn / OpenAck `initial_sn` from the
         # (own zid, peer zid) pair (`compute_sn`); wz announced a literal 0.
         # Count-guarded on both halves: the wz-session-core derivation is
@@ -673,7 +757,7 @@ jobs:
         run: bash scripts/run-ci.sh --layer C1ca
 
       - name: Layer C1cb — the initiator's InitAck admission rules
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'ci/C1cb') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'ci/C1cb') }}
         # R311y817 — both references refuse an InitAck that over-claims
         # against the InitSyn actually sent, on FOUR parameters: the body's
         # three sizes (enforced since R311kc) and the `0x7` PATCH level on
@@ -685,7 +769,7 @@ jobs:
         run: bash scripts/run-ci.sh --layer C1cb
 
       - name: Layer C1cg — subsystem runtime partitioning
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'ci/C1cg') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'ci/C1cg') }}
         # R311y825 — zenoh isolates five runtimes (app/acc/tx/rx/net) with
         # independently tunable worker and blocking-thread counts; wz spawned
         # onto whichever runtime was ambient, so a saturated RX path starved
@@ -696,7 +780,7 @@ jobs:
         run: bash scripts/run-ci.sh --layer C1cg
 
       - name: Layer C1ch — the linked library says which config keys it honours
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'ci/C1ch') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'ci/C1ch') }}
         # R2172 (open-debt item 548) — `wz_dissect_readable_surfaces` set the
         # precedent that a build reports what it can READ out of its own
         # dispatch; configuration had no counterpart, so a consumer asking
@@ -735,11 +819,11 @@ jobs:
           key: ${{ steps.apt-archives.outputs.cache-primary-key }}-${{ github.run_id }}
 
       - name: Layer D — deploy/*.yaml schema validate
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'ci/D') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'ci/D') }}
         run: bash scripts/run-ci.sh --layer D
 
       - name: Layer L — every committed Cargo.lock resolves
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'ci/L') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'ci/L') }}
         # R311y490. Wired in the SAME commit that adds the lane. Eight independent
         # cargo workspaces live here (crates/, xtask/, six under deploy/) and NONE
         # of their locks was checked, so deploy/mcu-multicast-e2e/Cargo.lock rotted
@@ -878,12 +962,10 @@ jobs:
   capture-shard:
     name: workspace tests, the wz-capture shard (Layer C1cap)
     needs: plan
-    if: ${{ contains(fromJSON(needs.plan.outputs.jobs), 'capture-shard') && (github.event_name == 'workflow_dispatch' && inputs.night) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'capture-shard')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     steps:
-      # The runner is this job's alone, so every pool of the tools takes each of its CPUs
-      # (WZ_JOBS, scripts/lib/jobs.py; unset, a pool starts one). macOS has no nproc.
       - name: Give the tools' pools the runner's CPUs
         shell: bash
         run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
@@ -919,7 +1001,7 @@ jobs:
           exit 1
 
       - name: Layer C1cap — wz-capture's tests at Layer C1's features
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'capture-shard/C1cap') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'capture-shard/C1cap') }}
         run: bash scripts/run-ci.sh --layer C1cap
 
       - name: Keep the run-ci logs of a failed lane
@@ -952,12 +1034,10 @@ jobs:
   validate-codegen:
     name: validate (Layers A + C0)
     needs: plan
-    if: ${{ contains(fromJSON(needs.plan.outputs.jobs), 'validate-codegen') && (github.event_name != 'workflow_dispatch' || !inputs.night) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'validate-codegen')) && (github.event_name != 'workflow_dispatch' || !inputs.night) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     steps:
-      # The runner is this job's alone, so every pool of the tools takes each of its CPUs
-      # (WZ_JOBS, scripts/lib/jobs.py; unset, a pool starts one). macOS has no nproc.
       - name: Give the tools' pools the runner's CPUs
         shell: bash
         run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
@@ -1100,27 +1180,27 @@ jobs:
           exit 1
 
       - name: Layer A — Mnemosyne workspace validate
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'validate-codegen/A') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'validate-codegen/A') }}
         run: bash scripts/run-ci.sh --layer A
 
       - name: Layer A2 — Envelope mid value= audit
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'validate-codegen/A2') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'validate-codegen/A2') }}
         run: bash scripts/run-ci.sh --layer A2
 
       - name: Layer A3 — catalog status truthfulness
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'validate-codegen/A3') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'validate-codegen/A3') }}
         env:
           WZ_A3_REQUIRE: "1"
         run: bash scripts/run-ci.sh --layer A3
 
       - name: Layer A4 — cross-impl proof axis
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'validate-codegen/A4') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'validate-codegen/A4') }}
         env:
           WZ_A4_REQUIRE: "1"
         run: bash scripts/run-ci.sh --layer A4
 
       - name: Layer A5 — preset-ap-full membership
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'validate-codegen/A5') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'validate-codegen/A5') }}
         # R311y496. Wired in the SAME commit that adds the lane.
         #
         # preset-ap-full's membership was hand-maintained and dropped a WHOLE
@@ -1146,7 +1226,7 @@ jobs:
       # `gate-provenance`, which installs mnemosyne-cli and kconfiglib for it.
 
       - name: Layer C0i (armed) — the impact-ref gate discriminates both ways
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'validate-codegen/C0i') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'validate-codegen/C0i') }}
         # R311y783. `scripts/append-round.sh` refuses a round whose `--impact`
         # ids name no section, BEFORE `append-changelog-entry` freezes the
         # entry -- the only cheap moment there is, since a frozen entry costs
@@ -1163,7 +1243,7 @@ jobs:
         run: bash scripts/run-ci.sh --layer C0i
 
       - name: Layer C0s — which lane runs an e2e test, and what a barrier waits for
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'validate-codegen/C0s') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'validate-codegen/C0s') }}
         # Three gates over the tracked Rust corpus (silent skips, barrier needles,
         # lane membership of every `#[ignore]` test). A lane of its own and in THIS
         # job only: Layer C0 runs in two jobs and `defaults-off` is at 83.6% of its
@@ -1192,7 +1272,7 @@ jobs:
       # position and give up the refusal, which is the half worth keeping.
 
       - name: Layer C0b — the job budget-margin gate discriminates both ways
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'validate-codegen/C0b') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'validate-codegen/C0b') }}
         # R311y791. The `ci` job's last step runs
         # scripts/lib/job-budget-margin.sh, whose whole value is a refusal near
         # the ceiling. This lane drives BOTH arms with a placed clock, for the
@@ -1205,7 +1285,7 @@ jobs:
         run: bash scripts/run-ci.sh --layer C0b
 
       - name: Layer C0g — the apt ceiling discriminates both ways
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'validate-codegen/C0g') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'validate-codegen/C0g') }}
         # R311y865. `scripts/lib/apt-install.sh` is what every apt step in this
         # file routes through, and its whole value is a REFUSAL that fires only
         # when a package mirror is down — i.e. almost never, so on almost every
@@ -1219,7 +1299,7 @@ jobs:
         run: bash scripts/run-ci.sh --layer C0g
 
       - name: Layer C0d — the doc-link dependent expansion discriminates both ways
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'validate-codegen/C0d') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'validate-codegen/C0d') }}
         # R311y793. pre-push gate 4 widens its crate set through
         # scripts/lib/doclink-dependents.sh; an expander that returned its input
         # unchanged would be invisible from the hook's side. Same reason C0i and
@@ -1227,7 +1307,7 @@ jobs:
         run: bash scripts/run-ci.sh --layer C0d
 
       - name: Layer C0e — the inventory tag reader tells a tag from a word
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'validate-codegen/C0e') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'validate-codegen/C0e') }}
         # R311y800. Layer A5 above rests on five predicates that nothing drove,
         # and one of them was a substring search: R311y799 wrote the word
         # "unbuilt" into a RETRACTION inside session-matching's inventory reason
@@ -1238,7 +1318,7 @@ jobs:
         run: bash scripts/run-ci.sh --layer C0e
 
       - name: Layer C0f — a lane that restates a build's features declares its shape
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'validate-codegen/C0f') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'validate-codegen/C0f') }}
         # R311y845. R311y843 registered this lane in run-ci.sh only, so it ran
         # in a local full sweep and nowhere else — and Layer C0's own
         # lane-parity gate reddened hosted CI for exactly that, one push later.
@@ -1252,7 +1332,7 @@ jobs:
       # reason is a measured cold run, written there.
 
       - name: Layer U — how many releases behind each pinned upstream is
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'validate-codegen/U') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'validate-codegen/U') }}
         # R2228 (open-debt item 578). Two rounds judged "what a genuine zenoh
         # does" from a checkout pinned five minors back, and the only thing
         # that surfaced it was a person asking. This lane asks instead.
@@ -1313,12 +1393,10 @@ jobs:
   codegen-verify:
     name: codegen verify (Layers B + B2 + Bc)
     needs: plan
-    if: ${{ contains(fromJSON(needs.plan.outputs.jobs), 'codegen-verify') && (github.event_name == 'workflow_dispatch' && inputs.night) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'codegen-verify')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     steps:
-      # The runner is this job's alone, so every pool of the tools takes each of its CPUs
-      # (WZ_JOBS, scripts/lib/jobs.py; unset, a pool starts one). macOS has no nproc.
       - name: Give the tools' pools the runner's CPUs
         shell: bash
         run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
@@ -1401,13 +1479,13 @@ jobs:
       # provisioning broke — the same rule WZ_A3_REQUIRE / WZ_C0_REQUIRE apply,
       # and the reason both of those exist: a lane that skips still prints green.
       - name: Layer B — verify-codegen.sh per codec
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'codegen-verify/B') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'codegen-verify/B') }}
         env:
           WZ_SCE_ORACLE_REQUIRE: "1"
         run: bash scripts/run-ci.sh --layer B
 
       - name: Layer B2 — regen-diff (committed out/** == regenerated)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'codegen-verify/B2') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'codegen-verify/B2') }}
         env:
           WZ_SCE_ORACLE_REQUIRE: "1"
         run: bash scripts/run-ci.sh --layer B2
@@ -1420,7 +1498,7 @@ jobs:
         run: bash scripts/install-arm-gnu-toolchain.sh
 
       - name: Layer Bc — the C11 emission compiled with no C library, weighed, vectors run
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'codegen-verify/Bc') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'codegen-verify/Bc') }}
         # WZ_BC_REQUIRE=1: this job provisions the compiler and sce-codegen, so a
         # "could not run" here is a provisioning regression, not a skip.
         env:
@@ -1509,12 +1587,10 @@ jobs:
   session-planes:
     name: session-core feature planes (Layers C1c, C1d, C1e, C1f, C1own, C1h)
     needs: plan
-    if: ${{ contains(fromJSON(needs.plan.outputs.jobs), 'session-planes') && (github.event_name == 'workflow_dispatch' && inputs.night) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'session-planes')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 20
     steps:
-      # The runner is this job's alone, so every pool of the tools takes each of its CPUs
-      # (WZ_JOBS, scripts/lib/jobs.py; unset, a pool starts one). macOS has no nproc.
       - name: Give the tools' pools the runner's CPUs
         shell: bash
         run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
@@ -1587,7 +1663,7 @@ jobs:
           exit 1
 
       - name: Layer C1c — cargo test -p wz-session-core --features codec-declare
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'session-planes/C1c') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'session-planes/C1c') }}
         # R311ds — same shape as C1b. The workspace test runs the
         # codec-declare-gated wz-session-core declare tests only because
         # wz-runtime-tokio's defaults transitively enable
@@ -1597,7 +1673,7 @@ jobs:
         run: bash scripts/run-ci.sh --layer C1c
 
       - name: Layer C1d — cargo test -p wz-session-core (pub/sub data plane)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'session-planes/C1d') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'session-planes/C1d') }}
         # R311du — same shape as C1c. The migrated pubsub
         # SubscriberRegistry test module gates on the full pub/sub
         # data-plane feature union; the workspace lane runs them only via
@@ -1607,7 +1683,7 @@ jobs:
         run: bash scripts/run-ci.sh --layer C1d
 
       - name: Layer C1e — cargo test -p wz-session-core (query dispatch plane)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'session-planes/C1e') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'session-planes/C1e') }}
         # R311dx — same shape as C1d. The migrated QueryableRegistry test
         # module gates on the query dispatch feature union (query-queryable
         # implies codec-request + codec-response, plus query-attachment /
@@ -1618,7 +1694,7 @@ jobs:
         run: bash scripts/run-ci.sh --layer C1e
 
       - name: Layer C1f — cargo test -p wz-session-core (reply dispatch plane)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'session-planes/C1f') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'session-planes/C1f') }}
         # R311dy — same shape as C1e. The migrated ReplyRegistry test
         # module gates on the reply dispatch union (codec-response +
         # codec-response-final + pubsub-put + pubsub-delete +
@@ -1629,7 +1705,7 @@ jobs:
         run: bash scripts/run-ci.sh --layer C1f
 
       - name: Layer C1own — the own-space (M=0) witness lane (R311y740)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'session-planes/C1own') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'session-planes/C1own') }}
         # R311y744 — wired here, one round LATE. R311y740 registered the lane
         # in run-ci.sh and did not add it to this file, so it ran only in a
         # local full sweep; Layer C0's unwired-lane gate (R311y581) caught it
@@ -1638,7 +1714,7 @@ jobs:
         run: bash scripts/run-ci.sh --layer C1own
 
       - name: Layer C1h — wz-session-core arbitrary-subset composability matrix
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'session-planes/C1h') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'session-planes/C1h') }}
         # R311ea — the C1c-g lanes each build wz-session-core under ONE
         # maximal feature union, so a gating regression that only shows in
         # a deliberately-incomplete coherent subset passes CI invisibly.
@@ -1649,7 +1725,7 @@ jobs:
         run: bash scripts/run-ci.sh --layer C1h
 
       - name: Layer C1sb — the switchboard crates, each selected by name
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'session-planes/C1sb') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'session-planes/C1sb') }}
         # The three crates that compile the committed switchboard artifacts
         # (`wz-switchboard-codegen`, `wz-switchboard-example`, `wz-ap-demo-app`)
         # were run only inside Layer C1's unfiltered workspace suite, where a
@@ -1696,12 +1772,10 @@ jobs:
   session-observer:
     name: session-core observer plane (Layer C1g)
     needs: plan
-    if: ${{ contains(fromJSON(needs.plan.outputs.jobs), 'session-observer') && (github.event_name == 'workflow_dispatch' && inputs.night) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'session-observer')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 20
     steps:
-      # The runner is this job's alone, so every pool of the tools takes each of its CPUs
-      # (WZ_JOBS, scripts/lib/jobs.py; unset, a pool starts one). macOS has no nproc.
       - name: Give the tools' pools the runner's CPUs
         shell: bash
         run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
@@ -1774,7 +1848,7 @@ jobs:
           exit 1
 
       - name: Layer C1g — cargo test -p wz-session-core (observer dispatch plane)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'session-observer/C1g') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'session-observer/C1g') }}
         # R311dz — same shape as C1f. The migrated ApplicationLayerObserver
         # test module gates on the full fan-out union (codec-push +
         # codec-declare + query-queryable + liveliness-token +
@@ -1870,12 +1944,14 @@ jobs:
   #
   # THREE SHARDS, by night 48197397628: cancelled at 1800s, its checkout 341s (235s
   # the full history only C0 read) and 80 of 123 members built in 1360s. One commit
-  # is fetched, and each shard builds every third member (near 700s); each member
-  # prints a `C1cf cost:` line. `shard` lists [0 .. WZ_C1CF_SHARDS-1].
+  # is fetched, and each member prints a `C1cf cost:` line. The shards are dealt
+  # by those seconds (scripts/lib/c1cf_member_weights.tsv): by position, run
+  # 48540162073 read 358, 441 and 1,301 s, and the first shard tripped the 20%
+  # floor with nothing failed. `shard` lists [0 .. WZ_C1CF_SHARDS-1].
   defaults-off:
     name: default-off builds (Layer C1cf, shard ${{ matrix.shard }}/3)
     needs: plan
-    if: ${{ contains(fromJSON(needs.plan.outputs.jobs), 'defaults-off') && (github.event_name == 'workflow_dispatch' && inputs.night) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'defaults-off')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     strategy:
@@ -1886,8 +1962,6 @@ jobs:
       WZ_C1CF_SHARDS: "3"
       WZ_C1CF_SHARD: ${{ matrix.shard }}
     steps:
-      # The runner is this job's alone, so every pool of the tools takes each of its CPUs
-      # (WZ_JOBS, scripts/lib/jobs.py; unset, a pool starts one). macOS has no nproc.
       - name: Give the tools' pools the runner's CPUs
         shell: bash
         run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
@@ -1935,6 +2009,11 @@ jobs:
       - name: Install Rust toolchain (pinned by rust-toolchain.toml)
         run: bash scripts/lib/rust-toolchain-pinned.sh
 
+      - name: Build the gates binary (tools/wz-verify)
+        # The sweep deals its members to the shards through census_shard_plan.
+        uses: ./.github/actions/wz-verify
+        with: {save: "${{ !inputs.sha }}"}
+
       - name: Cache Cargo registry + build artifacts
         # A READER of the `ci` job's entry (class `rust-ci`); see there.
         uses: Swatinem/rust-cache@v2
@@ -1957,7 +2036,7 @@ jobs:
           exit 1
 
       - name: Layer C1cf — every crate builds with default features off
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), format('defaults-off/C1cf/{0}', matrix.shard)) }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), format('defaults-off/C1cf/{0}', matrix.shard)) }}
         # R311y821 — nothing local built a SHRUNKEN feature combination of a
         # changed crate, so a cfg-gated import behind an ungated signature was
         # invisible to `--all-features` clippy BY CONSTRUCTION. The class fired
@@ -1990,12 +2069,10 @@ jobs:
   gate-provenance:
     name: gate provenance (Layer C0)
     needs: plan
-    if: ${{ contains(fromJSON(needs.plan.outputs.jobs), 'gate-provenance') && (github.event_name != 'workflow_dispatch' || !inputs.night) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'gate-provenance')) && (github.event_name != 'workflow_dispatch' || !inputs.night) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     steps:
-      # The runner is this job's alone, so every pool of the tools takes each of its CPUs
-      # (WZ_JOBS, scripts/lib/jobs.py; unset, a pool starts one). macOS has no nproc.
       - name: Give the tools' pools the runner's CPUs
         shell: bash
         run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
@@ -2118,7 +2195,7 @@ jobs:
           exit 1
 
       - name: Layer C0 (armed) — binary-dep discipline and gate provenance citations
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'gate-provenance/C0') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'gate-provenance/C0') }}
         # R235-hotfix — pre-flight scan: any wz-integration-tests
         # `tests/*.rs` that calls wz_ap_demo_binary() or
         # zenoh_pico_cli_binary( MUST mark every #[test] with an
@@ -2152,7 +2229,7 @@ jobs:
           bash scripts/run-ci.sh --layer C0
 
       - name: Layer C0hb — the gates of the host benches
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'gate-provenance/C0hb') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'gate-provenance/C0hb') }}
         # The host benches' readers and rules (the perf, MCU speed and AP superiority matrices and the
         # committed tables of each, the parity, batch, fan-in, stage and heap readers, the readiness wait),
         # once legs of C0. A lane of its own so that it is presubmit, judged for every branch that moves it,
@@ -2202,7 +2279,7 @@ jobs:
     name: capability cost of the C ABI builds (Layer C1cs, shard ${{ matrix.shard }}/2)
     needs: plan
     # Nightly since 2026-12-07: the push's runner went to the release DLL (PUSH TIER).
-    if: ${{ contains(fromJSON(needs.plan.outputs.jobs), 'capability-cost') && (github.event_name == 'workflow_dispatch' && inputs.night) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'capability-cost')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 20
     strategy:
@@ -2213,8 +2290,6 @@ jobs:
       WZ_C1CS_SHARDS: "2"
       WZ_C1CS_SHARD: ${{ matrix.shard }}
     steps:
-      # The runner is this job's alone, so every pool of the tools takes each of its CPUs
-      # (WZ_JOBS, scripts/lib/jobs.py; unset, a pool starts one). macOS has no nproc.
       - name: Give the tools' pools the runner's CPUs
         shell: bash
         run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
@@ -2277,7 +2352,7 @@ jobs:
           exit 1
 
       - name: Layer C1cs — what a capability costs in the C ABI binaries
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), format('capability-cost/C1cs/{0}', matrix.shard)) }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), format('capability-cost/C1cs/{0}', matrix.shard)) }}
         run: bash scripts/run-ci.sh --layer C1cs
 
       - name: Layer C1tw — the API twin's jobs against their ratchet
@@ -2286,7 +2361,7 @@ jobs:
         # reads it again from its case directory, the other builds it.
         # `!cancelled()` rather than the default `success()`: a red of C1cs must not leave the
         # twin's jobs unjudged.
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), format('capability-cost/C1tw/{0}', matrix.shard)) }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), format('capability-cost/C1tw/{0}', matrix.shard)) }}
         run: bash scripts/run-ci.sh --layer C1tw
 
       - name: Budget margin — this job's own clock
@@ -2332,9 +2407,9 @@ jobs:
   # 11 keep the job inside the push's 60 (PUSH TIME) whatever a scenario does. No size is read here:
   # those are `package-windows`' own steps, every night.
   pico-dll-windows:
-    name: pico DLL packages x64 of host-peer-all, both arms, and zenoh-pico's programs on them (windows-latest)
+    name: pico DLL packages x64 of host-peer-all, both arms, zenoh-pico's programs on them (windows)
     needs: plan
-    if: ${{ contains(fromJSON(needs.plan.outputs.jobs), 'pico-dll-windows') && (github.event_name != 'workflow_dispatch' || !inputs.night) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'pico-dll-windows')) && (github.event_name != 'workflow_dispatch' || !inputs.night) }}
     runs-on: windows-latest
     # 52 = the plan's 8 short of the push's 60 (soft_job_gate.py, PUSH_TIME). Of the 393 push runs
     # read on 2026-12-09, 47 ran this job; the ones that ran it whole took 34.9 to 48.7 minutes
@@ -2342,8 +2417,6 @@ jobs:
     timeout-minutes: 52
     continue-on-error: true
     steps:
-      # The runner is this job's alone, so every pool of the tools takes each of its CPUs
-      # (WZ_JOBS, scripts/lib/jobs.py; unset, a pool starts one). macOS has no nproc.
       - name: Give the tools' pools the runner's CPUs
         shell: bash
         run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
@@ -2449,12 +2522,10 @@ jobs:
   pico-client-only:
     name: pico client-only build against a listener (Layer C1co)
     needs: plan
-    if: ${{ contains(fromJSON(needs.plan.outputs.jobs), 'pico-client-only') && (github.event_name == 'workflow_dispatch' && inputs.night) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'pico-client-only')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     steps:
-      # The runner is this job's alone, so every pool of the tools takes each of its CPUs
-      # (WZ_JOBS, scripts/lib/jobs.py; unset, a pool starts one). macOS has no nproc.
       - name: Give the tools' pools the runner's CPUs
         shell: bash
         run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
@@ -2489,7 +2560,7 @@ jobs:
           exit 1
 
       - name: Layer C1co — the pico client-only build dials a listener
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'pico-client-only/C1co') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'pico-client-only/C1co') }}
         run: bash scripts/run-ci.sh --layer C1co
 
       - name: Layer S — the pico C ABI under load, faults, close and reopen
@@ -2500,7 +2571,7 @@ jobs:
         # (docs/pico-stability-lane.md).
         # `!cancelled()` rather than the default `success()`: no layer of this job needs another
         # to have passed, so a red of one must not leave the others unjudged.
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'pico-client-only/S') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'pico-client-only/S') }}
         env:
           WZ_STABILITY_SECONDS: "10"
         run: bash scripts/run-ci.sh --layer S
@@ -2511,7 +2582,7 @@ jobs:
         # deploy/no_heap_ratchet.json holds them so that they only fall. A row not filled yet fails
         # as NOT-MEASURED. Here beside Layer S, whose memory legs build the same engine's tests.
         # `!cancelled()` as Layer S above.
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'pico-client-only/C1nh') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'pico-client-only/C1nh') }}
         run: bash scripts/run-ci.sh --layer C1nh
 
       - name: Keep the run-ci logs of a failed lane
@@ -2538,12 +2609,10 @@ jobs:
   pico-i686:
     name: pico C ABI and its crates at 32 bits (Layer C1p32)
     needs: plan
-    if: ${{ contains(fromJSON(needs.plan.outputs.jobs), 'pico-i686') && (github.event_name == 'workflow_dispatch' && inputs.night) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'pico-i686')) && (github.event_name == 'workflow_dispatch' && inputs.night) && !inputs.change }}
     runs-on: ubuntu-22.04
     timeout-minutes: 90
     steps:
-      # The runner is this job's alone, so every pool of the tools takes each of its CPUs
-      # (WZ_JOBS, scripts/lib/jobs.py; unset, a pool starts one). macOS has no nproc.
       - name: Give the tools' pools the runner's CPUs
         shell: bash
         run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
@@ -2601,7 +2670,7 @@ jobs:
           exit 1
 
       - name: Layer C1p32 — the pico C ABI and the crates it links, at 32 bits
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'pico-i686/C1p32') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'pico-i686/C1p32') }}
         env:
           WZ_C1P32_REQUIRE: "1"
         run: bash scripts/run-ci.sh --layer C1p32
@@ -2621,12 +2690,10 @@ jobs:
   fuzz-regress:
     name: fuzz seeds and reproducers (Layers Fzl, Fz)
     needs: plan
-    if: ${{ contains(fromJSON(needs.plan.outputs.jobs), 'fuzz-regress') && (github.event_name == 'workflow_dispatch' && inputs.night) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'fuzz-regress')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     steps:
-      # The runner is this job's alone, so every pool of the tools takes each of its CPUs
-      # (WZ_JOBS, scripts/lib/jobs.py; unset, a pool starts one). macOS has no nproc.
       - name: Give the tools' pools the runner's CPUs
         shell: bash
         run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
@@ -2656,11 +2723,11 @@ jobs:
       # nightly itself.
       # Layer Fzl gates each landing that moves its inputs in the fleet; here the night judges main.
       - name: Layer Fzl — the fuzz workspace through clippy, warnings denied
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'fuzz-regress/Fzl') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'fuzz-regress/Fzl') }}
         run: bash scripts/run-ci.sh --layer Fzl
 
       - name: Layer Fz — every seed and reproducer through its fuzz target
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'fuzz-regress/Fz') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'fuzz-regress/Fz') }}
         run: bash scripts/run-ci.sh --layer Fz
 
       - name: Budget margin — this job's own clock
@@ -2725,7 +2792,7 @@ jobs:
   footprint:
     name: codec-footprint Layer F (shard ${{ matrix.shard }}/4)
     needs: plan
-    if: ${{ contains(fromJSON(needs.plan.outputs.jobs), 'footprint') && (github.event_name == 'workflow_dispatch' && inputs.night) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'footprint')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
     runs-on: ubuntu-22.04
     # R311y388 — SHARDED. F was ~13min as ONE job (13 codec lanes + baseline +
     # minus-all-codecs + handshake-only, each a release+LTO build in its own
@@ -2751,8 +2818,6 @@ jobs:
       WZ_FOOTPRINT_SHARD: ${{ matrix.shard }}
     timeout-minutes: 30
     steps:
-      # The runner is this job's alone, so every pool of the tools takes each of its CPUs
-      # (WZ_JOBS, scripts/lib/jobs.py; unset, a pool starts one). macOS has no nproc.
       - name: Give the tools' pools the runner's CPUs
         shell: bash
         run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
@@ -2872,7 +2937,7 @@ jobs:
           exit 1
 
       - name: Layer F — codec-footprint catalog truthfulness gate
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), format('footprint/F/{0}', matrix.shard)) }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), format('footprint/F/{0}', matrix.shard)) }}
         # R311pt — F is host-only (python3 + cargo; no cross-toolchain).
         # Default-on in run-ci.sh; CI invokes it by name to keep the lane
         # list explicit.
@@ -2913,9 +2978,9 @@ jobs:
   # corroboration. run-ci.sh's own "opt-in" wording stays correct and is not the
   # same claim: the lane is off by DEFAULT there and selected explicitly here.
   interop:
-    name: cross-impl proof lanes (E2 + E5z + E6 + E6b + E6e + E6f + E6g + E6h + E6i + E6j + E7 + E8 + E8t + E9 + E10 + E11 + E12 + E13 + E13c + E14 + E15 + C1bp + Z)
+    name: cross-impl proof lanes (E2, E5z, E6 + E6b..E6j, E7..E15 + E8t + E13c, C1bp, Z)
     needs: plan
-    if: ${{ contains(fromJSON(needs.plan.outputs.jobs), 'interop') && (github.event_name == 'workflow_dispatch' && inputs.night) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'interop')) && (github.event_name == 'workflow_dispatch' && inputs.night) && !inputs.change }}
     runs-on: ubuntu-22.04
     # A cold cache must build: the zenoh-pico CMake tree, the whole zenoh workspace in
     # release (zenohd AND the storage-manager plugin), four differently-featured
@@ -2939,8 +3004,6 @@ jobs:
       # "this lane is in ci.yml" as evidence its proofs executed.
       WZ_PICO_REQUIRE: "1"
     steps:
-      # The runner is this job's alone, so every pool of the tools takes each of its CPUs
-      # (WZ_JOBS, scripts/lib/jobs.py; unset, a pool starts one). macOS has no nproc.
       - name: Give the tools' pools the runner's CPUs
         shell: bash
         run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
@@ -3277,25 +3340,19 @@ jobs:
         id: zenoh-c-cache
         uses: actions/cache/restore@v4
         with:
-          path: |
-            ~/.local/include
-            ~/.local/lib/libzenohc.so
-            ~/zenoh-c-ref
-          key: zenoh-c-1.10.2-ubuntu-22.04-${{ hashFiles('scripts/install-zenoh-c.sh', 'scripts/zenoh-c-oracle.pin') }}
+          path: ~/.cache/watching-zenoh/oracles/fixtures/zenoh-c
+          key: zenoh-c-1.10.2-ubuntu-22.04-${{ hashFiles('scripts/install-zenoh-c.sh', 'scripts/zenoh-c-oracle.pin', 'scripts/lib/artifact-root.sh', 'scripts/lib/fixtures.toml') }}
 
-      - name: Provision the zenoh-c oracle (cache miss only)
+      - name: Provision the zenoh-c oracle
+        # The `zenoh-c` test fixture: on a restored entry this only links it into the tree.
         id: zenoh-c-provision
-        if: steps.zenoh-c-cache.outputs.cache-hit != 'true'
         run: bash scripts/install-zenoh-c.sh
 
       - name: Save the zenoh-c oracle (cache miss only)
         if: always() && github.ref == 'refs/heads/main' && !inputs.sha && steps.zenoh-c-cache.outputs.cache-hit != 'true' && steps.zenoh-c-provision.outcome == 'success'
         uses: actions/cache/save@v4
         with:
-          path: |
-            ~/.local/include
-            ~/.local/lib/libzenohc.so
-            ~/zenoh-c-ref
+          path: ~/.cache/watching-zenoh/oracles/fixtures/zenoh-c
           key: ${{ steps.zenoh-c-cache.outputs.cache-primary-key }}
 
       - name: Prerequisites ready
@@ -3309,23 +3366,21 @@ jobs:
           exit 1
 
       - name: Layer C1cd — §5.27 api-compat-c attachment, pico + zenohd
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'interop/C1cd') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'interop/C1cd') }}
         # R311y500. HERE and not beside C1cc, and the placement is the whole
         # reason the lane is separate: the leg needs a real zenohd, which ci.yml
         # builds on THIS job only. In the `ci` job it would skip forever, and a
         # skip is green.
         #
-        # WZ_C1CD_REQUIRE=1 because this job provisions all three oracles above.
-        # The leg is the only cross-impl witness `z_sample_attachment`'s PRESENT
+        # Each of its oracles is a test fixture the lane asks for, so an absent one
+        # fails it. The leg is the only cross-impl witness `z_sample_attachment`'s PRESENT
         # arm has: pico's attachment publisher goes through a declared publisher,
         # which needs a router in the path, so the C1cc legs structurally cannot
         # carry it.
-        env:
-          WZ_C1CD_REQUIRE: "1"
         run: bash scripts/run-ci.sh --layer C1cd
 
       - name: Layer Epico — the pico LIBRARY oracles (differential decode + parity)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'interop/Epico') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'interop/Epico') }}
         # R311y628 (§1.1g) — the legs whose counterparty is `libzenohpico.so`
         # itself rather than a pico process on a socket, and the first place in
         # this tree where the INPUT is generated rather than imagined: the whole
@@ -3340,12 +3395,12 @@ jobs:
         #
         # Its first leg builds the two forms of wz's own pico library (the one
         # library, and the core with the doors' library beside it) and holds them
-        # to the same messages on the wire, with WZ_PICO_FORMS_REQUIRE armed by
-        # the lane (docs/capi-pico-additional-library.md).
+        # to the same messages on the wire; the forms are the `pico-forms` test
+        # fixture (docs/capi-pico-additional-library.md).
         run: bash scripts/run-ci.sh --layer Epico
 
       - name: Layer Ewire — the analyzer, on bytes a real zenoh-pico wrote
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'interop/Ewire') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'interop/Ewire') }}
         # R311y759 — until this lane, every one of the analyzer's 649 witnesses
         # graded the dissector against bytes wz itself synthesised: no .pcap
         # existed in the tree, no capture was `include_bytes!`d, and no lane fed
@@ -3358,7 +3413,7 @@ jobs:
         run: bash scripts/run-ci.sh --layer Ewire
 
       - name: Layer Ero — Layer Ewire and its oracle build in a read-only checkout
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'interop/Ero') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'interop/Ero') }}
         # A consumer mounts this checkout read-only and points WZ_ARTIFACT_ROOT
         # outside it (scripts/lib/artifact-root.sh). The lane mounts the checkout
         # read-only with sudo's mount namespace, builds the pico oracle and runs
@@ -3369,7 +3424,7 @@ jobs:
         run: bash scripts/run-ci.sh --layer Ero
 
       - name: Layer E2 — facade-subset e2e vs zenoh-pico CLIs
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'interop/E2') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'interop/E2') }}
         # The six wz-e2e-* SUBSET binaries: each pins an explicit atom list and
         # interoperates with a real pico CLI, which is what makes their proofs
         # TIGHTLY bounded (a full wz-ap-demo carries ~130 atoms and can prove far
@@ -3381,11 +3436,11 @@ jobs:
       # transit-push). The low-pass leg added this round makes six. A count in a
       # label has no gate, so it is a citation to re-read, not to increment.
       - name: Layer E6 — peer mesh (incl. 8 zenoh-pico interop legs)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'interop/E6') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'interop/E6') }}
         run: bash scripts/run-ci.sh --layer E6
 
       - name: Layer E6b — adminspace introspection over the peer mesh
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'interop/E6b') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'interop/E6b') }}
         # wz<->wz today. Wired here because it is the PREREQUISITE for the
         # adminspace cross-impl cluster: zenoh-pico HAS Z_FEATURE_ADMIN_SPACE, so
         # a pico z_get can witness wz's adminspace — but only from a demo built
@@ -3395,7 +3450,7 @@ jobs:
         run: bash scripts/run-ci.sh --layer E6b
 
       - name: Layer E6e — adminspace plugins registry (wz<->wz + vs zenoh-pico)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'interop/E6e') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'interop/E6e') }}
         # R311y271 wired this lane here for the reason E6b's note above predicted:
         # its pico z_get proof of `adminspace-plugins-handlers` would otherwise be
         # LOCAL-ONLY. Layer A4 reports "proven by tests hosted CI actually runs" as a
@@ -3406,7 +3461,7 @@ jobs:
         run: bash scripts/run-ci.sh --layer E6e
 
       - name: Layer E6f — adminspace metrics leg vs zenoh-pico
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'interop/E6f') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'interop/E6f') }}
         # R311y275 wired this lane here for the reason E6b/E6e's notes give: its pico
         # z_get proof of `adminspace-metrics` would otherwise be LOCAL-ONLY, moving
         # A4's all-lanes count but not the executed count that gates merges. Its own
@@ -3415,7 +3470,7 @@ jobs:
         run: bash scripts/run-ci.sh --layer E6f
 
       - name: Layer E6g — adminspace read-gate deny vs zenoh-pico
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'interop/E6g') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'interop/E6g') }}
         # R311y276 — same rationale as E6e/E6f: the pico witness of the
         # `adminspace-read` GET-deny gate would otherwise be LOCAL-ONLY. Its own demo
         # binary (built WITH adminspace-read, run --no-admin-read) is distinct from
@@ -3423,7 +3478,7 @@ jobs:
         run: bash scripts/run-ci.sh --layer E6g
 
       - name: Layer E6h — adminspace config-hotreload storage lifecycle vs zenoh-pico
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'interop/E6h') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'interop/E6h') }}
         # R311y277 — the config-diff-driven storage lifecycle (adminspace-config-hotreload)
         # ACTIVATED as a wire E2E: pico z_put storage-add -> wz RuntimeStorageManager
         # add_storage -> pico z_get sees storage_manager Started (Loaded before), z_put
@@ -3435,7 +3490,7 @@ jobs:
         run: bash scripts/run-ci.sh --layer E6h
 
       - name: Layer E6i — storage-host adminspace read-gate deny vs zenoh-pico
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'interop/E6i') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'interop/E6i') }}
         # R311y812 — the third sibling of E6g (peer) and E7g (router-hat), closing the
         # `adminspace-read` residual that named --storage-host as the last shipping
         # run-mode hardcoding read:true. It needs its OWN binary and cannot share
@@ -3446,7 +3501,7 @@ jobs:
         run: bash scripts/run-ci.sh --layer E6i
 
       - name: Layer E6j — the admin read permit is re-read per GET, on ONE session
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'interop/E6j') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'interop/E6j') }}
         # R2745 (open-debt item 665). E6i above is a PER-CONNECTION witness and cannot
         # be more: a stock pico z_get is one-shot, so each of its GETs arrives on its
         # own connection and a host resolving the permit once per connection would
@@ -3458,7 +3513,7 @@ jobs:
         run: bash scripts/run-ci.sh --layer E6j
 
       - name: Layer E7 — router-hat mesh (wz<->wz) + router adminspace vs zenoh-pico
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'interop/E7') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'interop/E7') }}
         # R311y273 added the pico router-adminspace witness to this lane and wired the
         # lane here so it EXECUTES in hosted CI — same reason as E6e above: a proof only
         # local-to-pre-push moves A4's all-lanes count but not the executed count that
@@ -3475,7 +3530,7 @@ jobs:
       # They sit beside E7 because they are the same router-hat family. Both
       # measured green locally before wiring.
       - name: Layer E7b — router-connect-reconcile (feature ON + OFF arms)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'interop/E7b') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'interop/E7b') }}
         run: bash scripts/run-ci.sh --layer E7b
 
       # R2394 — E7b2 landed in scripts/run-ci.sh with R2393 and was never wired
@@ -3487,11 +3542,11 @@ jobs:
       # binary, since E7b's feature set compiles the write path out and would
       # pass vacuously.
       - name: Layer E7b2 — router-connect-reconcile over the wire
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'interop/E7b2') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'interop/E7b2') }}
         run: bash scripts/run-ci.sh --layer E7b2
 
       - name: Layer E7c — adminspace-router-linkstate cross-node e2e
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'interop/E7c') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'interop/E7c') }}
         run: bash scripts/run-ci.sh --layer E7c
 
       # R311y781. Wired here in the SAME commit that adds the lane, for the reason
@@ -3501,15 +3556,15 @@ jobs:
       # the lane itself skips when z_get is absent, and WZ_PICO_REQUIRE escalates
       # that skip to a failure here.
       - name: Layer E7g — adminspace-read GET gate on the router tier (pico z_get)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'interop/E7g') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'interop/E7g') }}
         run: bash scripts/run-ci.sh --layer E7g
 
       - name: Layer E8 — router-hat data plane vs a zenoh-pico subscriber
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'interop/E8') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'interop/E8') }}
         run: bash scripts/run-ci.sh --layer E8
 
       - name: Layer E8t — router-hat time-hlc forward stamp vs a zenoh-pico subscriber
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'interop/E8t') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'interop/E8t') }}
         # R311y450. Wired here in the SAME commit that adds the lane, for the reason
         # E6e/E7 above record: a proof that runs only in the local pre-push full sweep
         # moves A4's all-lanes count but NOT the executed count that gates merges, and
@@ -3521,7 +3576,7 @@ jobs:
         run: bash scripts/run-ci.sh --layer E8t
 
       - name: Layer E9 — the preset-ap-full COMPOSITION + QUERY PLANE vs real zenoh-pico
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'interop/E9') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'interop/E9') }}
         # R311y480. Wired here in the SAME commit that adds the lane, for the reason
         # E6e/E7/E8t above record: a proof that runs only in the local sweep moves
         # A4's all-lanes count but NOT the executed count that gates merges.
@@ -3543,7 +3598,7 @@ jobs:
         run: bash scripts/run-ci.sh --layer E9
 
       - name: Layer E10 — who sends a session Close at teardown (measurement)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'interop/E10') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'interop/E10') }}
         # R311y487. Wired in the SAME commit that adds the lane, for the reason every
         # sibling above records: a proof that runs only in the local sweep moves A4's
         # all-lanes count but NOT the executed count that gates merges. A MEASUREMENT
@@ -3559,7 +3614,7 @@ jobs:
         run: bash scripts/run-ci.sh --layer E10
 
       - name: Layer E11 — AP-full advanced pub/sub against a real zenoh-pico
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'interop/E11') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'interop/E11') }}
         # R311y488. Wired in the SAME commit that adds the lane, same reason as E10.
         #
         # The FIRST zenoh-pico witness the `ext-pubsub-*` plane has ever had, in both
@@ -3579,7 +3634,7 @@ jobs:
         run: bash scripts/run-ci.sh --layer E11
 
       - name: Layer E12 — AP-full adminspace plane against a real zenoh-pico
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'interop/E12') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'interop/E12') }}
         # R311y489. Wired in the SAME commit that adds the lane, same reason as E10/E11.
         #
         # The adminspace plane COMPOSED. Every §5.23 atom already had a pico witness
@@ -3601,7 +3656,7 @@ jobs:
         run: bash scripts/run-ci.sh --layer E12
 
       - name: Layer E13 — AP-full storage plane against a real zenoh-pico
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'interop/E13') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'interop/E13') }}
         # R311y496. Wired in the SAME commit that adds the lane, and into THIS job
         # because this is the one that provisions the pico CLI — the R311y495 rule,
         # learned from C1bp SKIP-passing for two rounds in a job that does not.
@@ -3620,7 +3675,7 @@ jobs:
         run: bash scripts/run-ci.sh --layer E13
 
       - name: Layer E13c — storage plane on the cooperative engine against a real zenoh-pico
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'interop/E13c') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'interop/E13c') }}
         # E13's legs 1 to 4 on `--coop-engine --storage-host`, the storage manager a plugin
         # of the node. Its own demo build (engine-coop + storage-backend-filesystem): the
         # AP-full binary turns on wz/api-compat-rust, so its zenoh crate runs the tokio
@@ -3628,7 +3683,7 @@ jobs:
         run: bash scripts/run-ci.sh --layer E13c
 
       - name: Layer E14 — §5.24 dynamic storage volume against a real zenoh-pico
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'interop/E14') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'interop/E14') }}
         # R311y497. Wired in the SAME commit that adds the lane, and into THIS job
         # because this is the one that provisions the pico CLI — the R311y495 rule.
         # The atom's unit + ABI + wire legs are Layer C1bv, in a job that needs no
@@ -3654,7 +3709,7 @@ jobs:
         run: bash scripts/run-ci.sh --layer E14
 
       - name: Layer E15 — §5.21 router-connect-reconcile federation to a real zenoh-pico
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'interop/E15') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'interop/E15') }}
         # R311y499. Wired in the SAME commit that adds the lane, and into THIS job
         # because this is the one that provisions the pico CLI — the R311y495 rule.
         #
@@ -3678,7 +3733,7 @@ jobs:
         run: bash scripts/run-ci.sh --layer E15
 
       - name: Layer E16 — the filesystem backend against upstream's, one directory
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'interop/E16') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'interop/E16') }}
         # R2804 — `storage-backend-filesystem`'s cross-implementation witness.
         # `oracles/fs-backend` links zenoh-backend-filesystem 1.10.2 and drives
         # upstream's own Storage impl over the directory wz's backend reads and
@@ -3689,7 +3744,7 @@ jobs:
         run: bash scripts/run-ci.sh --layer E16
 
       - name: Layer E17 — the stats registry's document against upstream's registry
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'interop/E17') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'interop/E17') }}
         # R2821 — the metrics document wz writes under `transport-stats` is the
         # one upstream's `zenoh-stats` registry writes. `oracles/zenoh-stats-golden`
         # drives the REAL registry through fixed events; leg 1 requires the
@@ -3698,7 +3753,7 @@ jobs:
         run: bash scripts/run-ci.sh --layer E17
 
       - name: Layer E18 — the zenoh family's crates against upstream's
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'interop/E18') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'interop/E18') }}
         # R3483 (open-debt item 910). A Rust user replaces zenoh by one `[patch.crates-io]`
         # entry per crate of the family, so each crate wz carries has upstream's package
         # name. Three standalone workspaces under `conformance/`: the same input to
@@ -3713,7 +3768,7 @@ jobs:
         run: bash scripts/run-ci.sh --layer E18
 
       - name: Layer C1bp — §5.22 dynamic plugin loading, end to end
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'interop/C1bp') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'interop/C1bp') }}
         # R311y495 — MOVED here from `validate + verify + test`, where R311y492
         # first wired it and where it SKIP-passed on its very first hosted run:
         # that job does not provision the zenoh-pico CLI, so the lane built the
@@ -3935,7 +3990,7 @@ jobs:
           key: ${{ steps.zenohd-stats-cache.outputs.cache-primary-key }}
 
       - name: Layer Z — zenohd (zenoh-full) interop
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'interop/Z') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'interop/Z') }}
         # The ONLY proofs against the canonical Rust implementation. Until this
         # step existed they ran on exactly one machine.
         #
@@ -3945,18 +4000,14 @@ jobs:
         # plugin with it — so a SKIP would be a provisioning regression wearing a
         # green badge, and it would lie twice: Layer A4 reads "this lane is in
         # ci.yml" as evidence its proofs EXECUTED. Same rule as WZ_QZ_REQUIRE.
-        #
-        # WZ_ZENOHD_SHM_REQUIRE=1 for the same reason, about the shared-memory
-        # oracle the steps above now provision: `shm_oracle_or_refusal` in
-        # wz-integration-tests turns its absence into a panic at the one door
-        # every SHM leg goes through, instead of a `return` that prints `ok`.
+        # The shared-memory oracle is the `zenohd-shm` fixture, which every SHM
+        # leg asks for, so its absence fails the leg rather than printing `ok`.
         env:
           WZ_Z_REQUIRE: "1"
-          WZ_ZENOHD_SHM_REQUIRE: "1"
         run: bash scripts/run-ci.sh --layer Z
 
       - name: Layer E5z — router QueryTarget e2e vs real zenoh queryables
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'interop/E5z') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'interop/E5z') }}
         # R311y841 — the wz `--router` must HONOUR a query's QueryTarget, not
         # relay it: `BestMatching` (the wire default a plain z_get sends) asks
         # the single nearest COMPLETE queryable, `AllComplete` filters, `All`
@@ -3970,7 +4021,7 @@ jobs:
         run: bash scripts/run-ci.sh --layer E5z
 
       - name: Layer Ewirez — the analyzer, on bytes a real zenohd wrote
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'interop/Ewirez') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'interop/Ewirez') }}
         # R311y760 (carry N65) — the sibling of Layer Ewire against the OTHER
         # reference implementation. Ewire closed the self-authored-fixture hole
         # for zenoh-pico and explicitly not for stock zenoh: the roles swap, so
@@ -4000,16 +4051,14 @@ jobs:
         #
         # Wired HERE because this job is what builds and guarantees zenohd; the
         # same `WZ_Z_REQUIRE` reasoning applies, and the lane's own prereq check
-        # turns an absent binary into a FAIL under it. WZ_ZENOHD_SHM_REQUIRE=1
-        # arms the SHM establishment witness the same way: this job provisions
-        # the shared-memory oracle it dials (the steps before Layer Z).
+        # turns an absent binary into a FAIL under it. The SHM establishment
+        # witness asks for the shared-memory oracle it dials (`zenohd-shm`).
         env:
           WZ_Z_REQUIRE: "1"
-          WZ_ZENOHD_SHM_REQUIRE: "1"
         run: bash scripts/run-ci.sh --layer Ewirez
 
       - name: Layer M — multicast loopback + wz<->pico multicast interop (R311y421)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'interop/M') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'interop/M') }}
         # WHY THIS LANE MOVED FROM OPT-IN TO HOSTED. Layer A4 reports three atoms
         # sitting in the headline `proven` with NO hosted witness of any kind; for
         # router-multicast-faces and transport-multicast (and codec-join's `full`
@@ -4085,10 +4134,8 @@ jobs:
     # a run artifact interop publishes mid-job, since the cache entry it used to
     # save at its end was evicted before this job, queued behind it, restored.
     needs: [plan, interop]
-    if: ${{ contains(fromJSON(needs.plan.outputs.jobs), 'cross-mcu') && (!cancelled() && (github.event_name == 'workflow_dispatch' && inputs.night)) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'cross-mcu')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
     steps:
-      # The runner is this job's alone, so every pool of the tools takes each of its CPUs
-      # (WZ_JOBS, scripts/lib/jobs.py; unset, a pool starts one). macOS has no nproc.
       - name: Give the tools' pools the runner's CPUs
         shell: bash
         run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
@@ -4190,11 +4237,11 @@ jobs:
           exit 1
 
       - name: Layer G — per-triple no_std cross-compile
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'cross-mcu/G') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'cross-mcu/G') }}
         run: bash scripts/run-ci.sh --layer G
 
       - name: Layer C2m — the mcu-qemu deploy crate under clippy
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'cross-mcu/C2m') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'cross-mcu/C2m') }}
         # R3416 — Layer C2's deploy arm, split out: it SKIPped on every run in
         # the jobs that ran C2, none of which installs `arm-none-eabi-gcc`, so
         # the firmware Layer Q boots was linted by nothing. This job provisions
@@ -4202,7 +4249,7 @@ jobs:
         run: bash scripts/run-ci.sh --layer C2m
 
       - name: Layer Q — QEMU mps2/microbit e2e + footprint gate
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'cross-mcu/Q') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'cross-mcu/Q') }}
         # R311y274 — WZ_Q_REQUIRE=1: this runner PROVISIONS the ARM cross-toolchain
         # + embedded targets, so any footprint SKIP here (target absent, binary not
         # built, size/strings tool missing) is a provisioning regression, not a
@@ -4243,7 +4290,7 @@ jobs:
         run: tar -xf "$RUNNER_TEMP/zenohd-oracle.tar"
 
       - name: Layer Qa — a stock zenohd reconfigures a wz MCU under QEMU
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'cross-mcu/Qa') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'cross-mcu/Qa') }}
         # WZ_QA_REQUIRE=1 for the reason every provisioned lane arms its flag: this
         # job provides QEMU, the ARM toolchain and (above) zenohd, so a missing one
         # is a regression, not a SKIP. The pin gate first: a restored oracle is
@@ -4279,7 +4326,7 @@ jobs:
   zephyr-mcu:
     name: Zephyr cooperative profile boot (Layer Qz)
     needs: plan
-    if: ${{ contains(fromJSON(needs.plan.outputs.jobs), 'zephyr-mcu') && (github.event_name == 'workflow_dispatch' && inputs.night) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'zephyr-mcu')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 60
     env:
@@ -4288,8 +4335,6 @@ jobs:
       ZEPHYR_REF: daad7c59b8ebd8db8d08c2749802ac74f971eb2a
       ZEPHYR_SDK_VERSION: "1.0.1"
     steps:
-      # The runner is this job's alone, so every pool of the tools takes each of its CPUs
-      # (WZ_JOBS, scripts/lib/jobs.py; unset, a pool starts one). macOS has no nproc.
       - name: Give the tools' pools the runner's CPUs
         shell: bash
         run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
@@ -4544,7 +4589,7 @@ jobs:
           exit 1
 
       - name: Layer Qz — Zephyr west build + QEMU boot e2e
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'zephyr-mcu/Qz') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'zephyr-mcu/Qz') }}
         # The lane sources ~/zephyrproject/.venv itself for the west build; the
         # explicit activate here also puts west on PATH for the pre-build gate.
         # WZ_QZ_REQUIRE=1 makes a prerequisite SKIP FATAL on THIS dedicated job
@@ -4558,7 +4603,7 @@ jobs:
           bash scripts/run-ci.sh --layer Qz
 
       - name: Layer Qzb — every BUILT board of the Zephyr table builds
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'zephyr-mcu/Qzb') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'zephyr-mcu/Qzb') }}
         # R3082. The rows of deploy/zephyr-boards.json graded BUILT or HARDWARE,
         # each `west build`t for its own board. Nothing boots: a board with no
         # emulator can only be built, and that is exactly what BUILT claims.
@@ -4571,7 +4616,7 @@ jobs:
           bash scripts/run-ci.sh --layer Qzb
 
       - name: Layer Qzk — the client images build under the gates they are held to
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'zephyr-mcu/Qzk') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'zephyr-mcu/Qzk') }}
         # The kit lane's build step for each client image: the board's own limits (an arena
         # outgrown fails the build), the stack chain and bound, and the text. Then the ceiling
         # under zenoh-pico (docs/upstream-parity.md D8): each image the committed matrix pairs
@@ -4615,15 +4660,13 @@ jobs:
     # not take down the Zephyr build with it; the download step then fails, which
     # is the truth (there is no oracle) rather than a stale restore.
     needs: [plan, interop]
-    if: ${{ contains(fromJSON(needs.plan.outputs.jobs), 'zephyr-admin') && (!cancelled() && (github.event_name == 'workflow_dispatch' && inputs.night)) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'zephyr-admin')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
     env:
       # The same pair `zephyr-mcu` pins (see its comment); Layer U requires the
       # two literals to agree.
       ZEPHYR_REF: daad7c59b8ebd8db8d08c2749802ac74f971eb2a
       ZEPHYR_SDK_VERSION: "1.0.1"
     steps:
-      # The runner is this job's alone, so every pool of the tools takes each of its CPUs
-      # (WZ_JOBS, scripts/lib/jobs.py; unset, a pool starts one). macOS has no nproc.
       - name: Give the tools' pools the runner's CPUs
         shell: bash
         run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
@@ -4760,7 +4803,7 @@ jobs:
           exit 1
 
       - name: Layer Qza — a stock zenohd reconfigures the Zephyr admin node
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'zephyr-admin/Qza') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'zephyr-admin/Qza') }}
         # Both flags: WZ_QZ_REQUIRE for the Zephyr toolchain and QEMU, WZ_QA_REQUIRE
         # for zenohd and its REST plugin. This job provisions all of them, so a
         # missing one is a regression, not a SKIP. The pin gate first: a restored
@@ -4775,7 +4818,7 @@ jobs:
           bash scripts/run-ci.sh --layer Qza
 
       - name: Layer Qzp — the pico C ABI's MCU image builds and a cell of it boots
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'zephyr-admin/Qzp') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'zephyr-admin/Qzp') }}
         # The matrix's arm-W images (deploy/zephyr-mcu-speed over deploy/zephyr-capi-pico/rust) in
         # both threading arms, built by scripts/mcu-speed.sh --images-only, and the single-threaded
         # one booted under QEMU against the zenohd this job unpacked: a client session and a
@@ -4824,7 +4867,7 @@ jobs:
   feature-gates:
     name: feature-gate NEG lanes (subsets no other job composes)
     needs: plan
-    if: ${{ contains(fromJSON(needs.plan.outputs.jobs), 'feature-gates') && (github.event_name == 'workflow_dispatch' && inputs.night) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'feature-gates')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
     runs-on: ubuntu-22.04
     # Its OWN runner, deliberately NOT the `ci` job. R311y415 — the COST half
     # of this rationale had gone stale and is corrected here. It used to read
@@ -4915,8 +4958,6 @@ jobs:
     # that script states and R2165 quoted.
     timeout-minutes: 45
     steps:
-      # The runner is this job's alone, so every pool of the tools takes each of its CPUs
-      # (WZ_JOBS, scripts/lib/jobs.py; unset, a pool starts one). macOS has no nproc.
       - name: Give the tools' pools the runner's CPUs
         shell: bash
         run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
@@ -5034,7 +5075,7 @@ jobs:
           exit 1
 
       - name: Layer C1bj — Push loopback metadata gates (R311y308)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'feature-gates/C1bj') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'feature-gates/C1bj') }}
         run: bash scripts/run-ci.sh --layer C1bj
 
       # Hosted R311y318 — the QUERY twin of C1bj, for the reason stated above
@@ -5046,7 +5087,7 @@ jobs:
       # query-get WITHOUT the three atoms, which no other hosted lane does:
       # Layer C1's `--workspace` unifies them ON and cfg's all three NEGs out.
       - name: Layer C1bk — Query pub-field gates (R311y317)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'feature-gates/C1bk') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'feature-gates/C1bk') }}
         run: bash scripts/run-ci.sh --layer C1bk
 
       # (R2778 — C1j, the BEHAVIOURAL half of the runtime-crate subset guard,
@@ -5096,7 +5137,7 @@ jobs:
       # composed by no other hosted lane — Layer C1's --workspace unifies features ON,
       # never this routing-accept-gated multi-client unixpipe accept subset.
       - name: Layer C1al — unixpipe FIFO e2e + mesh accept + bind-pin (R311y410)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'feature-gates/C1al') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'feature-gates/C1al') }}
         run: bash scripts/run-ci.sh --layer C1al
 
       # Hosted R311y413 — the remaining never-hosted transport lanes, the same "a
@@ -5121,39 +5162,39 @@ jobs:
       # No zenohd/pico/vsock-module provisioning; all pure cargo on ubuntu-22.04
       # (quinn/ring, rustls/tls, openpty, tokio-vsock all build with clang+perl).
       - name: Layer C1aa — unixsock link e2e (R311y413)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'feature-gates/C1aa') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'feature-gates/C1aa') }}
         run: bash scripts/run-ci.sh --layer C1aa
       - name: Layer C1u — tls link e2e + reconnect + mTLS (R311y413)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'feature-gates/C1u') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'feature-gates/C1u') }}
         run: bash scripts/run-ci.sh --layer C1u
       - name: Layer C1v — ws link e2e + reconnect (R311y413)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'feature-gates/C1v') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'feature-gates/C1v') }}
         run: bash scripts/run-ci.sh --layer C1v
       - name: Layer C1ac — quic link e2e (R311y413)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'feature-gates/C1ac') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'feature-gates/C1ac') }}
         run: bash scripts/run-ci.sh --layer C1ac
       - name: Layer C1aj — quic-datagram link e2e (R311y413)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'feature-gates/C1aj') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'feature-gates/C1aj') }}
         run: bash scripts/run-ci.sh --layer C1aj
       # R2798 — reliable UDP (`udp/...?rel=1`), the QUIC stream link under a
       # plaintext session. Pure cargo on loopback, like C1ac beside it.
       - name: Layer C1ci — reliable udp plaintext QUIC on the wire (R2798)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'feature-gates/C1ci') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'feature-gates/C1ci') }}
         run: bash scripts/run-ci.sh --layer C1ci
       - name: Layer C1ab — vsock backend compile + clippy (R311y413)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'feature-gates/C1ab') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'feature-gates/C1ab') }}
         run: bash scripts/run-ci.sh --layer C1ab
       # (Layer C1t, the serial link e2e, runs in `feature-gates-peel-3` now: see that job.)
       # (R2778 — C1bl, the demo-router half of this pair, runs in
       # `feature-gates-peel` now; C1bm, the pico half, stays.)
       - name: Layer C1bm — pico unixpipe/quic --listen admit (R311y413)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'feature-gates/C1bm') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'feature-gates/C1bm') }}
         run: bash scripts/run-ci.sh --layer C1bm
       # wz-capi-pico's default build is the cooperative engine, which Layer C1's workspace graph
       # cannot hold beside the tokio runtime (the nostd_workspace_members gate derives it out): its tests
       # and clippy run here, on the default build and on the tokio engine's until phase P5.
       - name: Layer C1pc — wz-capi-pico on each engine
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'feature-gates/C1pc') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'feature-gates/C1pc') }}
         run: bash scripts/run-ci.sh --layer C1pc
 
       # R311y454 — Layer C1bd (`locator-iface`, the `#iface=` HONOR) belongs in this
@@ -5218,29 +5259,29 @@ jobs:
       # a dropped `--features` that makes the run select ZERO tests, and a
       # narrowed feature set that changes the count.
       - name: Layer C1ap — ext-pubsub serde codec (R311y425)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'feature-gates/C1ap') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'feature-gates/C1ap') }}
         run: bash scripts/run-ci.sh --layer C1ap
       - name: Layer C1aq — ext-pubsub advanced publisher (R311y425)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'feature-gates/C1aq') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'feature-gates/C1aq') }}
         run: bash scripts/run-ci.sh --layer C1aq
       - name: Layer C1ar — ext-pubsub advanced subscriber (R311y425)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'feature-gates/C1ar') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'feature-gates/C1ar') }}
         run: bash scripts/run-ci.sh --layer C1ar
       - name: Layer C1at — ext-pubsub advanced recovery (R311y425)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'feature-gates/C1at') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'feature-gates/C1at') }}
         run: bash scripts/run-ci.sh --layer C1at
       - name: Layer C1au — ext-pubsub sample-miss detection (R311y425)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'feature-gates/C1au') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'feature-gates/C1au') }}
         run: bash scripts/run-ci.sh --layer C1au
       - name: Layer C1av — ext-pubsub advanced history (R311y425)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'feature-gates/C1av') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'feature-gates/C1av') }}
         run: bash scripts/run-ci.sh --layer C1av
       # (Layer C1ah, the time-hlc timestamp source, runs in `feature-gates-peel-3` now.)
       - name: Layer C1ai — liveliness effective-history gating (R311y425)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'feature-gates/C1ai') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'feature-gates/C1ai') }}
         run: bash scripts/run-ci.sh --layer C1ai
       - name: Layer C1o — keyexpr wildcard gating (R311y425)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'feature-gates/C1o') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'feature-gates/C1o') }}
         run: bash scripts/run-ci.sh --layer C1o
 
       # R311y426 — the STORAGE group, the second of the three R311y425 named as
@@ -5258,7 +5299,7 @@ jobs:
       # (R2778 — C1z, the storage driver, runs in `feature-gates-peel` now;
       # C1bg stays.)
       - name: Layer C1bg — filesystem storage backend + manager restart (R311y426)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'feature-gates/C1bg') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'feature-gates/C1bg') }}
         run: bash scripts/run-ci.sh --layer C1bg
 
       # R311y427 — the ROUTING and ADMINSPACE groups, and they are here rather
@@ -5308,19 +5349,19 @@ jobs:
       # (C1aw, C1k, C1bq, C1br and C1bs run in `feature-gates-peel-3` now.)
 
       - name: Layer C1as — reply source-info (R311y581 wiring)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'feature-gates/C1as') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'feature-gates/C1as') }}
         run: bash scripts/run-ci.sh --layer C1as
 
       - name: Layer C1az — rest-sse-subscribe (R311y581 wiring)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'feature-gates/C1az') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'feature-gates/C1az') }}
         run: bash scripts/run-ci.sh --layer C1az
 
       - name: Layer C1be — query-value (R311y581 wiring)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'feature-gates/C1be') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'feature-gates/C1be') }}
         run: bash scripts/run-ci.sh --layer C1be
 
       - name: Layer C1bh — storage host dir (R311y581 wiring)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'feature-gates/C1bh') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'feature-gates/C1bh') }}
         run: bash scripts/run-ci.sh --layer C1bh
 
       # (Layers C2, C4, C4b and C1i, the four R3414 peeled from the `ci` job,
@@ -5406,12 +5447,10 @@ jobs:
   feature-gates-peel:
     name: feature-gate NEG lanes, the four heaviest (peeled for budget)
     needs: plan
-    if: ${{ contains(fromJSON(needs.plan.outputs.jobs), 'feature-gates-peel') && (github.event_name == 'workflow_dispatch' && inputs.night) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'feature-gates-peel')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     steps:
-      # The runner is this job's alone, so every pool of the tools takes each of its CPUs
-      # (WZ_JOBS, scripts/lib/jobs.py; unset, a pool starts one). macOS has no nproc.
       - name: Give the tools' pools the runner's CPUs
         shell: bash
         run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
@@ -5496,13 +5535,13 @@ jobs:
       # original cost note — "the 30-minute budget absorbs it with room" — was
       # about a job of three ~24s lanes and is not restated.)
       - name: Layer C1j — runtime-tokio subset BEHAVIOUR (R311y330/y331 NEGs)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'feature-gates-peel/C1j') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'feature-gates-peel/C1j') }}
         run: bash scripts/run-ci.sh --layer C1j
       - name: Layer C1z — storage driver (backend/history/aligner) (R311y426)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'feature-gates-peel/C1z') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'feature-gates-peel/C1z') }}
         run: bash scripts/run-ci.sh --layer C1z
       - name: Layer C1bl — demo-router unixpipe/quic --listen admit (R311y413)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'feature-gates-peel/C1bl') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'feature-gates-peel/C1bl') }}
         run: bash scripts/run-ci.sh --layer C1bl
       # (Layers C1bi, C1ah, C1bd and C1t run in `feature-gates-peel-3` now: see that job.)
 
@@ -5534,14 +5573,12 @@ jobs:
   # x1.8: near 1890s of 2700 (70%), the parents near 74% and 69%. One job of 45
   # minutes, not two of 30: ci.yml is near its size ceiling.
   feature-gates-peel-3:
-    name: feature-gate NEG lanes, arena, uring, capture, group, scouting, QoS, clock, interface and serial (peeled for budget)
+    name: feature-gate NEG lanes, arena, uring, capture, group, scouting, QoS, clock, iface, serial (peeled)
     needs: plan
-    if: ${{ contains(fromJSON(needs.plan.outputs.jobs), 'feature-gates-peel-3') && (github.event_name == 'workflow_dispatch' && inputs.night) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'feature-gates-peel-3')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 45
     steps:
-      # The runner is this job's alone, so every pool of the tools takes each of its CPUs
-      # (WZ_JOBS, scripts/lib/jobs.py; unset, a pool starts one). macOS has no nproc.
       - name: Give the tools' pools the runner's CPUs
         shell: bash
         run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
@@ -5599,11 +5636,11 @@ jobs:
           exit 1
 
       - name: Layer C1aw — ext-pubsub group membership (R311y425)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'feature-gates-peel-3/C1aw') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'feature-gates-peel-3/C1aw') }}
         run: bash scripts/run-ci.sh --layer C1aw
 
       - name: Layer C1k — scouting-static (R311y425)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'feature-gates-peel-3/C1k') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'feature-gates-peel-3/C1k') }}
         run: bash scripts/run-ci.sh --layer C1k
 
       # R311y589 — runtime-zero-copy stopped being an empty flag and became the
@@ -5612,7 +5649,7 @@ jobs:
       # that swapping the arena changes only where the bytes land, and one arm
       # cannot state that.
       - name: Layer C1bq — runtime-zero-copy arena, both arms (R311y589)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'feature-gates-peel-3/C1bq') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'feature-gates-peel-3/C1bq') }}
         run: bash scripts/run-ci.sh --layer C1bq
 
       # R311y589 — the ARMING FLAG the runtime-tokio-uring inventory entry
@@ -5620,7 +5657,7 @@ jobs:
       # so a SKIP is honest locally and a FAIL here: a green SKIP on hosted is
       # the R311y265 masked-skip burn.
       - name: Layer C1br — runtime-tokio-uring fixed buffers (R311y589)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'feature-gates-peel-3/C1br') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'feature-gates-peel-3/C1br') }}
         env:
           WZ_URING_REQUIRE: "1"
         run: bash scripts/run-ci.sh --layer C1br
@@ -5629,25 +5666,25 @@ jobs:
       # and hard-fails anywhere; the socket half needs CAP_NET_RAW and is armed
       # here so a green SKIP cannot stand in for it on hosted.
       - name: Layer C1bs — live-capture AF_PACKET tap (R311y594)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'feature-gates-peel-3/C1bs') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'feature-gates-peel-3/C1bs') }}
         env:
           WZ_LIVECAP_REQUIRE: "1"
         run: bash scripts/run-ci.sh --layer C1bs
 
       - name: Layer C1bi — pubsub-qos merged gate (R311y307)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'feature-gates-peel-3/C1bi') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'feature-gates-peel-3/C1bi') }}
         run: bash scripts/run-ci.sh --layer C1bi
 
       - name: Layer C1ah — time-hlc timestamp source (R311y425)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'feature-gates-peel-3/C1ah') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'feature-gates-peel-3/C1ah') }}
         run: bash scripts/run-ci.sh --layer C1ah
 
       - name: "Layer C1bd — locator-iface #iface= honor (R311y454)"
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'feature-gates-peel-3/C1bd') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'feature-gates-peel-3/C1bd') }}
         run: bash scripts/run-ci.sh --layer C1bd
 
       - name: Layer C1t — serial (PTY) link e2e (R311y413)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'feature-gates-peel-3/C1t') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'feature-gates-peel-3/C1t') }}
         run: bash scripts/run-ci.sh --layer C1t
 
       - name: Disk headroom after the lanes (measurement, not a gate)
@@ -5660,6 +5697,11 @@ jobs:
         if: always()
         run: bash scripts/lib/job-budget-margin.sh "$RUNNER_TEMP/wz_job_start" 2700 90 20 '${{ job.status }}'
 
+      - name: Keep the run-ci logs of a failed lane
+        if: failure()
+        uses: ./.github/actions/keep-run-ci-logs
+        with:
+          name: run-ci-logs-${{ github.job }}-${{ strategy.job-index }}
 
   # ─────────────────────────────────────────────────────────────────
   # The SECOND feature-gates peel. Run 41667795029 put `feature-gates` at 2471s
@@ -5687,12 +5729,10 @@ jobs:
   feature-gates-peel-2:
     name: feature-gate NEG lanes, workspace sets and C ABI legs (peeled for budget)
     needs: plan
-    if: ${{ contains(fromJSON(needs.plan.outputs.jobs), 'feature-gates-peel-2') && (github.event_name != 'workflow_dispatch' || !inputs.night) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'feature-gates-peel-2')) && (github.event_name != 'workflow_dispatch' || !inputs.night) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     steps:
-      # The runner is this job's alone, so every pool of the tools takes each of its CPUs
-      # (WZ_JOBS, scripts/lib/jobs.py; unset, a pool starts one). macOS has no nproc.
       - name: Give the tools' pools the runner's CPUs
         shell: bash
         run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
@@ -5768,11 +5808,11 @@ jobs:
       # 97% on a cold cache (see its `Budget margin` step). C2's deploy arm SKIPs
       # here exactly as it did there (no `arm-none-eabi-gcc` in either job).
       - name: Layer C2 — cargo clippy --deny warnings
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'feature-gates-peel-2/C2') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'feature-gates-peel-2/C2') }}
         run: bash scripts/run-ci.sh --layer C2
 
       - name: Layer C4 — wz facade preset composability matrix
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'feature-gates-peel-2/C4') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'feature-gates-peel-2/C4') }}
         # R311eb — cargo-builds the wz facade under all 7 named presets
         # (mcu-minimal/-extended, ap-client/-router/-full, zenoh-cpp,
         # cortex-m4-default) so a preset feature-list drift or incoherent
@@ -5783,7 +5823,7 @@ jobs:
         run: bash scripts/run-ci.sh --layer C4
 
       - name: Layer C4b — wz facade arbitrary-incomplete-subset matrix
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'feature-gates-peel-2/C4b') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'feature-gates-peel-2/C4b') }}
         # R311ek — cargo-builds the wz facade under deliberately-incomplete
         # coherent consumer subsets (pubsub-only / queryable-only /
         # zget-reply-only / declare-observer). The named-preset C4 lane
@@ -5795,7 +5835,7 @@ jobs:
         run: bash scripts/run-ci.sh --layer C4b
 
       - name: Layer C1i — scouting-active glue unit tests
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'feature-gates-peel-2/C1i') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'feature-gates-peel-2/C1i') }}
         # R311ep — scouting-active is off by default, so Layer C1's
         # `cargo test --workspace` never builds the scouting glue. This
         # lane builds + runs the deterministic scouting unit tests
@@ -5812,7 +5852,7 @@ jobs:
       # C). Probed: renaming the export breaks the link while all six Rust
       # tests still pass, which is the class this leg exists for.
       - name: Layer C1bo — dissection C ABI from real C (R311y587)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'feature-gates-peel-2/C1bo') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'feature-gates-peel-2/C1bo') }}
         run: bash scripts/run-ci.sh --layer C1bo
 
       # R2441 (open-debt item 693) — the REPLAY C ABI, beside C1bo for the same
@@ -5825,7 +5865,7 @@ jobs:
       # from the header reds the vocabulary gate while every Rust test still
       # passes, which is the class this leg exists for.
       - name: Layer C1cj — replay C ABI from real C (R2441)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'feature-gates-peel-2/C1cj') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'feature-gates-peel-2/C1cj') }}
         run: bash scripts/run-ci.sh --layer C1cj
 
       - name: Disk headroom after the lanes (measurement, not a gate)
@@ -5877,12 +5917,10 @@ jobs:
   routing-adminspace:
     name: routing + adminspace lanes (the subsystem feature-gates could not hold)
     needs: plan
-    if: ${{ contains(fromJSON(needs.plan.outputs.jobs), 'routing-adminspace') && (github.event_name == 'workflow_dispatch' && inputs.night) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'routing-adminspace')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 45
     steps:
-      # The runner is this job's alone, so every pool of the tools takes each of its CPUs
-      # (WZ_JOBS, scripts/lib/jobs.py; unset, a pool starts one). macOS has no nproc.
       - name: Give the tools' pools the runner's CPUs
         shell: bash
         run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
@@ -6000,19 +6038,19 @@ jobs:
           exit 1
 
       - name: Layer C1w — routing-accept multi-peer accept + quic/datagram mesh pins
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'routing-adminspace/C1w') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'routing-adminspace/C1w') }}
         run: bash scripts/run-ci.sh --layer C1w
       - name: Layer C1y — routing-peer + access-* + extauth
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'routing-adminspace/C1y') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'routing-adminspace/C1y') }}
         run: bash scripts/run-ci.sh --layer C1y
       - name: Layer C1x — routing-routes route cache
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'routing-adminspace/C1x') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'routing-adminspace/C1x') }}
         run: bash scripts/run-ci.sh --layer C1x
       - name: Layer C1ax — routing-namespace
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'routing-adminspace/C1ax') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'routing-adminspace/C1ax') }}
         run: bash scripts/run-ci.sh --layer C1ax
       - name: Layer C1ay — router-hat forward tables
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'routing-adminspace/C1ay') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'routing-adminspace/C1ay') }}
         run: bash scripts/run-ci.sh --layer C1ay
       # Layers C1am, C1an and C1ao (the adminspace half) are `adminspace-lanes`
       # below: this job read 2466s of its 2700s (91%, past the 90% alarm) on run
@@ -6053,12 +6091,10 @@ jobs:
   adminspace-lanes:
     name: adminspace lanes (handlers, no-default-features, config mutate)
     needs: plan
-    if: ${{ contains(fromJSON(needs.plan.outputs.jobs), 'adminspace-lanes') && (github.event_name == 'workflow_dispatch' && inputs.night) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'adminspace-lanes')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     steps:
-      # The runner is this job's alone, so every pool of the tools takes each of its CPUs
-      # (WZ_JOBS, scripts/lib/jobs.py; unset, a pool starts one). macOS has no nproc.
       - name: Give the tools' pools the runner's CPUs
         shell: bash
         run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
@@ -6117,13 +6153,13 @@ jobs:
           exit 1
 
       - name: Layer C1am — adminspace handlers
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'adminspace-lanes/C1am') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'adminspace-lanes/C1am') }}
         run: bash scripts/run-ci.sh --layer C1am
       - name: Layer C1an — adminspace no-default-features
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'adminspace-lanes/C1an') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'adminspace-lanes/C1an') }}
         run: bash scripts/run-ci.sh --layer C1an
       - name: Layer C1ao — config-mutate-runtime + admin json
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'adminspace-lanes/C1ao') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'adminspace-lanes/C1ao') }}
         run: bash scripts/run-ci.sh --layer C1ao
 
       - name: Budget margin — this job may not approach its timeout in silence
@@ -6142,7 +6178,7 @@ jobs:
   transport-modes:
     name: transport-MODE lanes (the §5.1 mode axis)
     needs: plan
-    if: ${{ contains(fromJSON(needs.plan.outputs.jobs), 'transport-modes') && (github.event_name == 'workflow_dispatch' && inputs.night) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'transport-modes')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
     runs-on: ubuntu-22.04
     # Its OWN runner, for the reason the feature-gates job states above: every
     # lane below is a DISTINCT off-default feature set, hence a distinct set of
@@ -6234,8 +6270,6 @@ jobs:
     # C1ba (med 39s / p90 178s), C1bb, C1bc, C1l.
     timeout-minutes: 45
     steps:
-      # The runner is this job's alone, so every pool of the tools takes each of its CPUs
-      # (WZ_JOBS, scripts/lib/jobs.py; unset, a pool starts one). macOS has no nproc.
       - name: Give the tools' pools the runner's CPUs
         shell: bash
         run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
@@ -6373,65 +6407,65 @@ jobs:
           exit 1
 
       - name: Layer C1ad — transport-lowlatency ext + lean tx/rx + e2e (R311y414)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'transport-modes/C1ad') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'transport-modes/C1ad') }}
         run: bash scripts/run-ci.sh --layer C1ad
       - name: Layer C1ae — transport-compression lz4 wrap + ext 0x6 + e2e (R311y414)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'transport-modes/C1ae') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'transport-modes/C1ae') }}
         run: bash scripts/run-ci.sh --layer C1ae
       - name: Layer C1af — transport-shm provider + live swap + e2e (R311y414)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'transport-modes/C1af') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'transport-modes/C1af') }}
         run: bash scripts/run-ci.sh --layer C1af
       - name: Layer C1ak — transport-stats per-session counters (R311y414)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'transport-modes/C1ak') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'transport-modes/C1ak') }}
         run: bash scripts/run-ci.sh --layer C1ak
       - name: Layer C1l — transport-fragmentation / reassembly subsystem (R311y414)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'transport-modes/C1l') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'transport-modes/C1l') }}
         run: bash scripts/run-ci.sh --layer C1l
 
       # C1ag is the 3-way COMPOSITION (lowlatency + compression + shm on one
       # session) that no single-mode lane can prove.
       - name: Layer C1ag — transport-advanced 3-way composition (R311y414)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'transport-modes/C1ag') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'transport-modes/C1ag') }}
         run: bash scripts/run-ci.sh --layer C1ag
 
       # ─── multicast: session FSM, runtime glue, and the multicast-ONLY
       # Session surface (a crate that exists because `transport-unicast` must
       # stay out of the feature unification) ───────────────────────────────
       - name: Layer C1p — multicast session FSM + dispatcher (R311y414)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'transport-modes/C1p') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'transport-modes/C1p') }}
         run: bash scripts/run-ci.sh --layer C1p
       - name: Layer C1q — multicast transport drive loop (R311y414)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'transport-modes/C1q') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'transport-modes/C1q') }}
         run: bash scripts/run-ci.sh --layer C1q
       - name: Layer C1s — multicast-only Session surface, isolated crate (R311y414)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'transport-modes/C1s') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'transport-modes/C1s') }}
         run: bash scripts/run-ci.sh --layer C1s
       - name: Layer C1r — MCU multicast e2e, isolated crate (R311y414)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'transport-modes/C1r') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'transport-modes/C1r') }}
         run: bash scripts/run-ci.sh --layer C1r
       - name: Layer C4e — transport-axis (multicast WITHOUT unicast) build+clippy (R311y414)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'transport-modes/C4e') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'transport-modes/C4e') }}
         run: bash scripts/run-ci.sh --layer C4e
 
       # ─── qos + multilink, including their cross-mode compositions ────────
       - name: Layer C1bb — transport-qos ext_qos wire + per-priority SN conduits (R311y414)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'transport-modes/C1bb') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'transport-modes/C1bb') }}
         run: bash scripts/run-ci.sh --layer C1bb
       - name: Layer C1bc — multicast per-priority QoS conduit activation (R311y414)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'transport-modes/C1bc') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'transport-modes/C1bc') }}
         run: bash scripts/run-ci.sh --layer C1bc
       - name: Layer C1ba — transport-multilink N-link aggregation (R311y414)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'transport-modes/C1ba') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'transport-modes/C1ba') }}
         run: bash scripts/run-ci.sh --layer C1ba
 
       # The two DEMO-BINARY mode lanes: everything above drives libraries, these
       # two drive a real `wz-ap-demo --peer` process pair over loopback. wz<->wz
       # only (no pico/zenohd prereq, so no SKIP path can quietly green them).
       - name: Layer E6c — multilink aggregation from the demo binary (R311y414)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'transport-modes/E6c') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'transport-modes/E6c') }}
         run: bash scripts/run-ci.sh --layer E6c
       - name: Layer E6d — prioritized publish over aggregated multilink (R311y414)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'transport-modes/E6d') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'transport-modes/E6d') }}
         run: bash scripts/run-ci.sh --layer E6d
 
       - name: Keep the run-ci logs of a failed lane
@@ -6443,7 +6477,7 @@ jobs:
   isolated-crates:
     name: isolated-crate lanes (what --workspace unification cannot express)
     needs: plan
-    if: ${{ contains(fromJSON(needs.plan.outputs.jobs), 'isolated-crates') && (github.event_name == 'workflow_dispatch' && inputs.night) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'isolated-crates')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
     runs-on: ubuntu-22.04
     # Its OWN runner, for the reason the two sibling genre jobs state: every
     # lane here is a DISTINCT feature set and so a distinct set of
@@ -6498,8 +6532,6 @@ jobs:
     # so: the budget is sized for the genre's growth, not for these three.
     timeout-minutes: 30
     steps:
-      # The runner is this job's alone, so every pool of the tools takes each of its CPUs
-      # (WZ_JOBS, scripts/lib/jobs.py; unset, a pool starts one). macOS has no nproc.
       - name: Give the tools' pools the runner's CPUs
         shell: bash
         run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
@@ -6634,22 +6666,22 @@ jobs:
           exit 1
 
       - name: Layer C3 — per-package isolated --all-targets clippy (R311y419)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'isolated-crates/C3') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'isolated-crates/C3') }}
         run: bash scripts/run-ci.sh --layer C3
 
       - name: Layer C1m — wz-session-lwip isolated test + clippy (R311y419)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'isolated-crates/C1m') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'isolated-crates/C1m') }}
         run: bash scripts/run-ci.sh --layer C1m
 
       - name: Layer C1n — wz-mcu-session-acceptor isolated e2e + clippy (R311y419)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'isolated-crates/C1n') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'isolated-crates/C1n') }}
         run: bash scripts/run-ci.sh --layer C1n
 
       # R2948 — every member C1 excludes for no_std, tested isolated. The
       # population is the `nostd_workspace_members` gate's, so wz-runtime-zephyr's
       # host tests (excluded since R2940, laneless) run here.
       - name: Layer C1ns — no_std-forcing members, isolated (R2948)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'isolated-crates/C1ns') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'isolated-crates/C1ns') }}
         run: bash scripts/run-ci.sh --layer C1ns
 
       - name: Keep the run-ci logs of a failed lane
@@ -6684,12 +6716,10 @@ jobs:
   tokio-matrices:
     name: wz-runtime-tokio feature matrices (Layers C4c, C4d)
     needs: plan
-    if: ${{ contains(fromJSON(needs.plan.outputs.jobs), 'tokio-matrices') && (github.event_name == 'workflow_dispatch' && inputs.night) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'tokio-matrices')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     steps:
-      # The runner is this job's alone, so every pool of the tools takes each of its CPUs
-      # (WZ_JOBS, scripts/lib/jobs.py; unset, a pool starts one). macOS has no nproc.
       - name: Give the tools' pools the runner's CPUs
         shell: bash
         run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
@@ -6774,11 +6804,11 @@ jobs:
       # coherent consumer-plane subsets, which `--workspace` unification can
       # only ever evaluate as their union.
       - name: Layer C4c — wz-runtime-tokio subset BUILD matrix (R311y420)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'tokio-matrices/C4c') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'tokio-matrices/C4c') }}
         run: bash scripts/run-ci.sh --layer C4c
 
       - name: Layer C4d — wz-runtime-tokio subset CLIPPY matrix (R311y420)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'tokio-matrices/C4d') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'tokio-matrices/C4d') }}
         run: bash scripts/run-ci.sh --layer C4d
 
       - name: Keep the run-ci logs of a failed lane
@@ -6815,7 +6845,7 @@ jobs:
   allfeat-clippy:
     name: every member at its largest feature sets, clippy (Layer C1bf, shard ${{ matrix.shard }}/6)
     needs: plan
-    if: ${{ contains(fromJSON(needs.plan.outputs.jobs), 'allfeat-clippy') && (github.event_name == 'workflow_dispatch' && inputs.night) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'allfeat-clippy')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 16
     strategy:
@@ -6826,8 +6856,6 @@ jobs:
       WZ_ALLFEAT_SHARDS: "6"
       WZ_ALLFEAT_SHARD: ${{ matrix.shard }}
     steps:
-      # The runner is this job's alone, so every pool of the tools takes each of its CPUs
-      # (WZ_JOBS, scripts/lib/jobs.py; unset, a pool starts one). macOS has no nproc.
       - name: Give the tools' pools the runner's CPUs
         shell: bash
         run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
@@ -6920,7 +6948,7 @@ jobs:
           exit 1
 
       - name: Layer C1bf — every member clippied at its largest feature sets (this shard)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), format('allfeat-clippy/C1bf/{0}', matrix.shard)) }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), format('allfeat-clippy/C1bf/{0}', matrix.shard)) }}
         run: bash scripts/run-ci.sh --layer C1bf
 
       - name: Budget margin — this job's own clock
@@ -6946,12 +6974,10 @@ jobs:
   analyzer-crates:
     name: analyzer-crate lanes (capture, command line, decryptor, replay)
     needs: plan
-    if: ${{ contains(fromJSON(needs.plan.outputs.jobs), 'analyzer-crates') && (github.event_name == 'workflow_dispatch' && inputs.night) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'analyzer-crates')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     steps:
-      # The runner is this job's alone, so every pool of the tools takes each of its CPUs
-      # (WZ_JOBS, scripts/lib/jobs.py; unset, a pool starts one). macOS has no nproc.
       - name: Give the tools' pools the runner's CPUs
         shell: bash
         run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
@@ -7041,7 +7067,7 @@ jobs:
       # than a count, so a `#[cfg]` that quietly drops one reds it (falsified
       # by gating a test behind `reassembly`: red, named).
       - name: Layer C1bt — wz-capture --no-default-features (R311y612)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'analyzer-crates/C1bt') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'analyzer-crates/C1bt') }}
         run: bash scripts/run-ci.sh --layer C1bt
 
       # R311y665 (§1.2a) — the analyzer's COMMAND LINE, which had no lane at
@@ -7052,7 +7078,7 @@ jobs:
       # stops being compiled reds instead of leaving. Falsified by renaming one:
       # red, named.
       - name: Layer C1bw — the wz-analyze command line (R311y665)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'analyzer-crates/C1bw') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'analyzer-crates/C1bw') }}
         run: bash scripts/run-ci.sh --layer C1bw
 
       # R311y668 — and the decryptor's own lane. MEASURED when the reason set
@@ -7063,7 +7089,7 @@ jobs:
       # summary line, and the differential silently becomes wz agreeing with
       # itself. Builds the crate isolated and pins the SET of oracle test names.
       - name: Layer C1bx — the TLS decryptor vs rustls (R311y668)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'analyzer-crates/C1bx') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'analyzer-crates/C1bx') }}
         run: bash scripts/run-ci.sh --layer C1bx
       # Layer C1bz is not here: it documents every workspace member and read 1,380 s of this
       # job's 1,800 s alone, so it runs in `analyzer-docs` below (R4359).
@@ -7075,7 +7101,7 @@ jobs:
       # this workspace that can put packets on a network, so an ungated one is
       # the worst candidate for coverage nobody runs.
       - name: Layer C1by — the replay engine (R311y700)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'analyzer-crates/C1by') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'analyzer-crates/C1by') }}
         run: bash scripts/run-ci.sh --layer C1by
 
       - name: Keep the run-ci logs of a failed lane
@@ -7100,7 +7126,7 @@ jobs:
   analyzer-docs:
     name: analyzer-crate docs (Layer C1bz, shard ${{ matrix.shard }}/3)
     needs: plan
-    if: ${{ contains(fromJSON(needs.plan.outputs.jobs), 'analyzer-docs') && (github.event_name == 'workflow_dispatch' && inputs.night) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'analyzer-docs')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     strategy:
@@ -7111,8 +7137,6 @@ jobs:
       WZ_C1BZ_SHARDS: "3"
       WZ_C1BZ_SHARD: ${{ matrix.shard }}
     steps:
-      # The runner is this job's alone, so every pool of the tools takes each of its CPUs
-      # (WZ_JOBS, scripts/lib/jobs.py; unset, a pool starts one). macOS has no nproc.
       - name: Give the tools' pools the runner's CPUs
         shell: bash
         run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
@@ -7186,7 +7210,7 @@ jobs:
           exit 1
 
       - name: Layer C1bz — the analyzer crates' docs resolve (R311y710)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), format('analyzer-docs/C1bz/{0}', matrix.shard)) }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), format('analyzer-docs/C1bz/{0}', matrix.shard)) }}
         run: bash scripts/run-ci.sh --layer C1bz
 
       - name: Keep the run-ci logs of a failed lane
@@ -7216,8 +7240,6 @@ jobs:
       checks: read
       contents: read
     steps:
-      # The runner is this job's alone, so every pool of the tools takes each of its CPUs
-      # (WZ_JOBS, scripts/lib/jobs.py; unset, a pool starts one). macOS has no nproc.
       - name: Give the tools' pools the runner's CPUs
         shell: bash
         run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
@@ -7230,6 +7252,7 @@ jobs:
           filter: tree:0
           sparse-checkout: |
             scripts/lib/hosted_ranges.py
+            scripts/lib/lane_verdicts.py
           sparse-checkout-cone-mode: false
 
       - name: Name the commits this run judges
@@ -7268,8 +7291,32 @@ jobs:
             gh api --paginate "repos/$REPO/actions/runs/$id/jobs?per_page=100" \
               --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "cancelled") | "\(.id)\t\(.conclusion)\t\(.name)"' \
               > "$RUNNER_TEMP/nightly-red.txt"
+            # A job the night's plan meant to run and that judged nothing (skipped, or red after a
+            # job whose artifacts it reads did not pass) is no red of the jobs API, and is named
+            # apart: no verdict came from it (lane_verdicts.py --unjudged, as jobs-judged.yml reads
+            # every run). Exit 1 is the reading's own finding; any other is a reading that failed.
+            unread=0
+            python3 scripts/lib/lane_verdicts.py --unjudged --run "$id" --repo "$REPO" \
+              > "$RUNNER_TEMP/nightly-unjudged.txt" || unread=$?
+            if [ "$unread" -gt 1 ]; then
+              echo "nightly-verdict: the jobs $wf run $id meant to run could not be read (exit $unread)" \
+                | tee -a "$GITHUB_STEP_SUMMARY"
+            fi
+            unjudged=0
+            while IFS= read -r line; do
+              case "$line" in
+                unjudged*|"no verdict"*)
+                  unjudged=$((unjudged + 1))
+                  line="nightly $line, $wf run $id (${sha:0:10})"
+                  echo "$line" | tee -a "$GITHUB_STEP_SUMMARY"
+                  echo "::error title=nightly job unjudged::$line"
+                  ;;
+              esac
+            done < "$RUNNER_TEMP/nightly-unjudged.txt"
             if [ ! -s "$RUNNER_TEMP/nightly-red.txt" ]; then
-              echo "nightly-verdict: $wf run $id (${sha:0:10}) is green" | tee -a "$GITHUB_STEP_SUMMARY"
+              if [ "$unjudged" = 0 ] && [ "$unread" -le 1 ]; then
+                echo "nightly-verdict: $wf run $id (${sha:0:10}) is green" | tee -a "$GITHUB_STEP_SUMMARY"
+              fi
               continue
             fi
             while IFS=$'\t' read -r job_id conclusion job; do

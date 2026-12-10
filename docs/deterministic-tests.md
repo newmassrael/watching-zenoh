@@ -469,11 +469,21 @@ the system layer's.
 
 - the wall clock: `Instant::now`, `SystemTime`, `thread::sleep`, `PosixClock`;
 - the host's sockets: `UdpSocket`, `TcpListener`, `TcpStream`, `PosixLinks`, `host_links(`,
-  `PosixTcpDial`, and the host stand-in `Router::start`;
-- threads of its own: `thread::spawn`, `thread::Builder`, `thread::scope` (a thread the subject
-  starts itself, such as `start_read_task`, is the subject's and not the test's);
+  `PosixTcpDial`, the host stand-in `Router::start`, and the host's Unix sockets and raw
+  sockets (`UnixStream`, `UnixListener`, `UnixDatagram`, `socket2::`), and the shared test
+  support's port pickers and binders (`free_port`, `refusing_port`, `bind_unautoselected`),
+  each of which binds a host socket and hands back a port that is free only until another process
+  takes it;
+- threads of its own: `thread::spawn`, `thread::Builder`, `thread::scope`, and a runtime's
+  workers or blocking pool (`spawn_blocking`, `new_multi_thread`, `worker_threads`); a thread
+  the subject starts itself, such as `start_read_task`, is the subject's and not the test's. A
+  runtime's timers are not read: a paused clock (`start_paused`) is virtual time, and the text
+  cannot tell it from a running one, nor read the `flavor` a literal names;
 - the host's randomness: `PosixEntropy`, `rand::`, `OsRng`, `getrandom`;
-- processes: `Command::new`.
+- processes: `Command::new`;
+- state every test of the process shares: `env::set_var`, `env::remove_var`,
+  `set_current_dir`, `static mut`. libtest runs a binary's tests on threads of one process, so
+  a write there is read by whichever test the schedule puts after it.
 
 **System layer**: a module that needs one of those (real I/O, the host's scheduler, another
 implementation of the protocol) is declared, with the reason, in the gate's table. Within it:
@@ -498,7 +508,7 @@ text read with no build:
   are derived, not listed: every crate with a tracked manifest below `crates/` that declares a
   `[package]`, and a file belongs to the deepest of them whose directory holds it. Each file is
   read with its comments and the bodies of its literals blanked by the language's lexer
-  (`wz_corpus::strip`). In a crate of `INLINE_CRATES` (`wz-session-core`), each
+  (`wz_corpus::strip`). In every covered crate, each
   outermost inline module of a product file that a `cfg` naming `test` compiles only into a
   test build is a module too, named by the file's path and its inline modules
   (`src/held_tick.rs::tests`); it reaches what its own text names, its file's product items
@@ -526,8 +536,8 @@ text read with no build:
   the unit layer.
 - **Table**: `docs/deterministic-tests/system-layer.tsv`, a header and one row per system-layer
   module: path, kind (`pending`: owed a move to the simulated world; `system`: the host is its
-  subject), the sources it reaches (`clock`, `socket`, `thread`, `random`, `process`), the
-  reason.
+  subject), the sources it reaches (`clock`, `socket`, `thread`, `random`, `process`,
+  `global`), the reason.
 - **Findings**: a module that reaches a source and has no row; a row for a path that is not a
   tracked test module of a covered crate, or a second row; a kind, a source list or a reason that
   does not read; a row that declares a source its module no longer reaches (the row is stale:
@@ -550,14 +560,20 @@ text read with no build:
   six rows took `thread`, and each of the
   twelve inline test modules of `wz-session-core` that reach a source took a `system` row
   naming the cross-thread subject or the host clock it measures (184 such modules across every
-  crate, 172 outside it, wait for their crates to join).
+  crate, 172 outside it, wait for their crates to join). On 2026-12-10 the inline test modules of
+  every crate joined, with the `global` source and a runtime's workers and the Unix and raw
+  sockets: 267 modules took a row (265 `pending`, each reason naming the seam it is owed a
+  move to; the two of `wz-integration-tests` `system`), and 80 rows took a source they reach.
+  Later that day the shared test support's port pickers joined `socket`: 22 modules took a row
+  and 100 rows took `socket`.
 - **Census**: `--rows` prints to stdout, and writes nothing, a row for each module of the tree
   that reaches a source and has no row, in the table's form; the table is changed by a commit
   that adds what it printed.
-- **Wiring**, beside the census coverage gate: the pre-push list (`.githooks/pre-push`, after
-  `"logic_census_coverage_gate.py --check"`), and in Layer C0 of `scripts/run-ci.sh` the two legs
-  `deterministic_test_layer_gate.selftest` and `deterministic_test_layer_gate`, the second
-  `--after` the first.
+- **Wiring**: pre-push gate 1g (`.githooks/pre-push`), on the commit a landing puts on main, so a
+  table the code has left is refused before it lands; and in Layer C0 of `scripts/run-ci.sh` the
+  two legs `deterministic_test_layer_gate.selftest` and `deterministic_test_layer_gate`, the
+  second `--after` the first. Layer C0 alone ran it until 2026-12-10, after the landing, and a
+  change of the needles landed a table with 62 stale sources that no landing was refused for.
 - **Selftest**: a fixture tree whose modules each hold one way to reach a source: a needle named
   directly, an item imported from the test root, an item of the root that names another, a type
   whose impl block names one, `super::super` from an inline module, a path in code; and, held
@@ -574,15 +590,21 @@ text read with no build:
   puts it and reaches what it takes, the CONTROLs (an item that reaches nothing, a root that
   only declares) reach nothing, and the census gives the interoperation suites kind `system`,
   another crate `pending`, and no row to a module with one or that reaches nothing. A product
-  file of an inline crate holds an inline test module, one behind `cfg(all(test, ..))` and a
+  file of a covered crate holds an inline test module, one behind `cfg(all(test, ..))` and a
   visibility, one inside a plain module, and as CONTROLs a `cfg(not(test))` module, a plain one
   and one in a comment: the three test modules alone are found, each reaches what it names and
-  no product item's needle, and the same file in another crate gives none.
+  no product item's needle; an inline test module of another crate reaches what it names, and
+  as a CONTROL a test file holds no inline test module of its own. Each source's needles are
+  held one case each (an environment write, a working directory, a mutable static, a blocking
+  pool, a runtime's workers, a Unix socket pair, a raw socket, each of the three port pickers),
+  beside CONTROLs that reach
+  nothing: an environment read, a child's environment (`process` alone), a static that is not
+  `mut`, a runtime of the current thread.
 
 What the gate does not see, by its construction: a source reached through a macro, a re-export,
 an impl block in another file than its type, or a product item; a module an `include!` brings or
 a `path` a `cfg_attr` gives is not walked; an inline `#[cfg(test)] mod tests` inside a product
-file of a crate outside `INLINE_CRATES` is outside the population (section 2); and a `cfg` is
+file is in the population in every covered crate; and a `cfg` is
 not read, so a source under a `cfg` no lane builds still counts.
 
 ## 6. Migration order

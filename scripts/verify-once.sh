@@ -5,13 +5,15 @@
 # R3353 (no register item) -- verify a change ONCE, in the build fleet, and keep each
 # lane's verdict in the clone's author receipt store under the digest of what it read.
 #
-#   bash scripts/verify-once.sh              on demand (tier presubmit): the compile
+#   bash scripts/verify-once.sh              (tier presubmit): the compile
 #                                            shapes of the lanes to run, then those lanes:
 #                                            the presubmit lanes whose digest the branch moved
 #                                            from its merge base with origin/main and that
 #                                            have no pass at that digest here
 #   bash scripts/verify-once.sh --only-red   only the lanes whose latest verdict at their
-#                                            current digest is a failure
+#                                            current digest is a failure, or that this line of
+#                                            history judged at other inputs and that have no
+#                                            verdict at their current digest (a repaired lane)
 #   bash scripts/verify-once.sh --all --reason '<why>'
 #                                            every lane; refused without a reason when the
 #                                            store already judged their inputs
@@ -30,11 +32,17 @@
 #                                            (scripts/preflight-shapes.sh --lanes); tier
 #                                            presubmit always does, and runs no lane while
 #                                            one fails
+#   --keep-going                             when a shape fails, run the lanes none of whose
+#                                            shapes this run saw fail (exit 1 still)
+#   --narrow                                 run of each lane's guarded legs only the tests the
+#                                            branch moves (gate_ledger.py narrowings), and write
+#                                            no receipt: such a run does not stand for the lane,
+#                                            which stays to run whole; with --plan, print them
 #
 # It is not a landing step (owner decision 2026-12-05): a landing is judged by the hooks'
 # publication, pin and SSOT gates alone, and hosted CI runs every lane on each push to main,
-# a red there paid as a round of its own. This runs a lane on demand: a red's repair before
-# it lands, or a verdict an author wants first. The tiers are
+# a red there a round with an owner, and no lane runs before scripts/land.sh. This runs
+# again a red lane that run named, on its repair (--only-red). The tiers are
 # docs/design/two-tier-verification.md's, and a lane's tier is its entry in
 # scripts/lib/lanes.toml.
 # The lane set, each lane's class and its digest D(L, t) are scripts/lib/lane_digest.py's;
@@ -72,10 +80,12 @@ plan_only=0
 check_only=0
 summary_only=0
 preflight=0
+keep_going=0
+narrow=0
 tier="presubmit"
 
 usage() {
-    sed -n '5,32p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '5,40p' "$0" | sed 's/^# \{0,1\}//'
 }
 set_mode() {
     if [[ "$mode" != "changed" ]]; then
@@ -120,6 +130,14 @@ while [[ $# -gt 0 ]]; do
         preflight=1
         shift
         ;;
+    --keep-going)
+        keep_going=1
+        shift
+        ;;
+    --narrow)
+        narrow=1
+        shift
+        ;;
     --tier)
         [[ $# -ge 2 && ( "$2" == presubmit || "$2" == postsubmit ) ]] \
             || { echo "verify-once: --tier is presubmit or postsubmit" >&2; exit 2; }
@@ -148,6 +166,10 @@ if [[ -n "$reason" && "$mode" != "all" ]]; then
 fi
 if [[ ($check_only -eq 1 || $summary_only -eq 1) && "$mode" != "changed" ]]; then
     echo "verify-once: --check and --summary read the lanes the branch moved; no other mode" >&2
+    exit 2
+fi
+if [[ $narrow -eq 1 && ("$mode" != "changed" || $check_only -eq 1 || $summary_only -eq 1) ]]; then
+    echo "verify-once: --narrow narrows the lanes the branch moved, run or planned; no other mode" >&2
     exit 2
 fi
 if [[ $summary_only -eq 1 ]]; then
@@ -225,6 +247,11 @@ if [[ $plan_only -eq 1 && -s "$work/ids" ]]; then
     python3 -I scripts/lib/unit_times.py plan --set ci --tier "$tier" --ids "$(cat "$work/ids")" \
         || echo "verify-once: the expected time could not be read (above)" >&2
     lap "expected time"
+    if [[ $narrow -eq 1 ]]; then
+        python3 -I "$ledger" narrowings --base "$base" --head "$head" --ids "$(cat "$work/ids")" \
+            || echo "verify-once: the tests the branch moves could not be read (above)" >&2
+        lap "narrowings"
+    fi
     if [[ $preflight -eq 1 ]]; then
         bash scripts/preflight-shapes.sh --plan --lanes "$(cat "$work/ids")" \
             || echo "verify-once: the compile shapes could not be planned (above)" >&2
@@ -238,6 +265,11 @@ if [[ $plan_only -eq 1 || $check_only -eq 1 ]]; then
     echo "verify-once: lanes are still to run (above); run \`bash scripts/verify-once.sh\`" >&2
     exit 1
 fi
+# What runs below is a red main carries, run again on its repair, and the landings behind it
+# wait on it, so each bx call from here waits in the fleet's fair queue as landing work (bx RFC
+# 0046, 4), the shapes' call too, which inherits it. A plan or a check, above, runs no bx and is
+# charged nothing.
+export BX_CLASS=land
 
 bx_bin="$(command -v bx || true)"
 if [[ -z "$bx_bin" && -x "$HOME/.local/bin/bx" ]]; then
@@ -256,17 +288,38 @@ ids="$(cat "$work/ids")"
 
 # The shapes compile in minutes and the lanes take hours: a compile or clippy error the shapes
 # find is the lanes' first red, given before any lane runs. Only the lanes about to run are read.
+held_rc=0
 if [[ $preflight -eq 1 ]]; then
     preflight_rc=0
-    bash scripts/preflight-shapes.sh --lanes "$ids" || preflight_rc=$?
+    bash scripts/preflight-shapes.sh --lanes "$ids" --held-out "$work/held" || preflight_rc=$?
     case "$preflight_rc" in
     0) ;;
     3)
         echo "verify-once: a build shape was not measured (above); the lanes build it themselves" >&2
         ;;
     1)
-        echo "verify-once: a build shape of the lanes failed (above); no lane runs until it compiles" >&2
-        exit 1
+        if [[ $keep_going -eq 0 ]]; then
+            echo "verify-once: a build shape of the lanes failed (above); no lane runs until it" >&2
+            echo "             compiles (--keep-going runs the lanes it holds no shape of)" >&2
+            exit 1
+        fi
+        # The lanes a failed shape holds would fail on it; the others are judged now, so the
+        # repair re-runs only what it moves (docs/design/verify-incremental.md, 6).
+        held="$(cat "$work/held" 2>/dev/null || true)"
+        if [[ -z "$held" ]]; then
+            echo "verify-once: a shape failed and no held lane was read (above); no lane runs" >&2
+            exit 1
+        fi
+        ids="$(python3 -I "$ledger" without --ids "$ids" --held "$held")" || {
+            echo "verify-once: the lanes the failed shapes hold could not be left out (above)" >&2
+            exit 2
+        }
+        held_rc=1
+        echo "verify-once: --keep-going: held $held; running the others" >&2
+        if [[ -z "$ids" ]]; then
+            echo "verify-once: every lane to run is held by a failed shape (above)" >&2
+            exit 1
+        fi
         ;;
     *)
         echo "verify-once: the build shapes could not be run (exit $preflight_rc, above): a refused" >&2
@@ -281,12 +334,24 @@ started="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 started_s=$SECONDS
 echo "verify-once: running ${ids//,/ } in one \`bx --checks ci\` call"
 bx_rc=0
+units_args=(units --head "$head" --ids "$ids")
+if [[ $narrow -eq 1 ]]; then
+    units_args+=(--narrow-base "$base")
+fi
 # `--show-passing`: a passing lane's output is where its layers print the tests they ran
 # (`test-sets ran:`) and the timings they took (`test-sets timed:`), judged and pended below.
 "$bx_bin" --checks ci --show-passing --results "$work/results.jsonl" -- \
-    python3 -I "$ledger" units --head "$head" --ids "$ids" 2>&1 | tee "$work/bx.out" || bx_rc=$?
+    python3 -I "$ledger" "${units_args[@]}" 2>&1 | tee "$work/bx.out" || bx_rc=$?
 echo "verify-once: bx --checks ended $bx_rc after $(( (SECONDS - started_s + 59) / 60 )) min of lanes" \
     "($(( (SECONDS + 59) / 60 )) min in all, tier $tier); recording what it measured"
+
+# A narrowed run ran some tests of each lane: no receipt, no test record and no pending file
+# stands on it (docs/design/test-fixtures.md, "Receipts"); the lanes stay to run whole.
+if [[ $narrow -eq 1 ]]; then
+    echo "verify-once: a narrowed run writes no receipt; the lanes it ran stay to run whole"
+    [[ $bx_rc -eq 0 ]] || exit 1
+    exit 0
+fi
 
 # A passing lane whose output bx kept only part of, so that the tests it ran cannot all be read,
 # is refused: its pass is written as no verdict (`gate_ledger.py record --unjudged`), since a
@@ -343,6 +408,10 @@ if [[ -s "$work/flaky" ]]; then
     exit 1
 fi
 if [[ $pend_rc -ne 0 ]]; then
+    exit 1
+fi
+if [[ $held_rc -ne 0 ]]; then
+    echo "verify-once: the lanes that ran passed; $held wait for a failed shape (above)" >&2
     exit 1
 fi
 echo "verify-once: every lane the branch moved has a pass at its digest or is quarantined (above)"

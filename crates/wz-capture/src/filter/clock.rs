@@ -8,11 +8,11 @@
 //! # `time`
 //!
 //! * A DATE AND A CLOCK TIME, ISO 8601: `2026-11-23T12:04:00`, with `T` (or
-//!   `t`, or a space inside quotes) between them, the seconds and up to three
+//!   `t`, or a space inside quotes) between them, the seconds and up to nine
 //!   digits of a fraction optional, and an offset optional: `Z`, `+09:00`,
 //!   `+0900`, `+09`. A date alone is its midnight. The text fixes the instant.
-//! * A CLOCK TIME with no date: `12:04`, `12:04:00`, `12:04:00.250`, the hour
-//!   in one digit or two, with an offset optional. Its day is the day the
+//! * A CLOCK TIME with no date: `12:04`, `12:04:00`, `12:04:00.250`,
+//!   `12:04:00.000250`, the hour in one digit or two, with an offset optional. Its day is the day the
 //!   capture began, as a clock at the offset reads the capture's first instant
 //!   (`anchor`): `time > 12:04` over a capture that began at 12:04:30 is every
 //!   row after 12:04 of that day. One day and not the nearest one, so a reader
@@ -26,9 +26,13 @@
 //!   A zone that changes its clock is a POSIX TZ rule in brackets after the
 //!   time (`filter::tz` reads it).
 //!
-//! The comparison is in milliseconds, as `time` always compared, so a fraction
-//! of more than three digits names an instant the field cannot compare and is
-//! refused rather than rounded.
+//! A literal names the UNIT of its last digit, not a point: a millisecond for
+//! a time written to the millisecond or coarser (and for a date alone), a
+//! microsecond for six places of a second, a nanosecond for nine
+//! ([`WrittenInstant`]). The comparison with a packet's stamp is exact
+//! (`crate::capture_time`), and the dissection keeps an instant to the
+//! nanosecond, so a fraction of more than nine digits names an instant no
+//! packet can be compared with and is refused rather than rounded.
 //!
 //! # The intervals
 //!
@@ -42,20 +46,56 @@ use alloc::string::String;
 /// Milliseconds in a day.
 const DAY_MS: u64 = 86_400_000;
 
+/// Nanoseconds in a millisecond.
+pub(super) const NANOS_PER_MILLI: u64 = 1_000_000;
+
+/// The most places of a second a literal is read to: the nanosecond, which
+/// is as finely as the dissection keeps an instant.
+const MAX_FRACTION_DIGITS: u32 = 9;
+
 /// The largest offset from UTC a literal or the binder writes, in minutes
 /// either way: 23:59, the most an ISO 8601 offset spells.
 const MAX_OFFSET_MINUTES: u32 = 23 * 60 + 59;
 
+/// AN INSTANT AS A LITERAL WRITES IT: `ns` nanoseconds since the Unix epoch,
+/// and the unit its last digit names, in nanoseconds: the stretch
+/// `[ns, ns + unit_ns)` the literal stands for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct WrittenInstant {
+    /// The start of the stretch.
+    pub(crate) ns: u128,
+    /// Its length: a power of ten from a nanosecond to a millisecond.
+    pub(crate) unit_ns: u64,
+}
+
+impl WrittenInstant {
+    /// A whole number of milliseconds since the Unix epoch, as an integer
+    /// value of `time` writes it.
+    pub(crate) fn of_millis(ms: u64) -> Self {
+        Self {
+            ns: u128::from(ms) * u128::from(NANOS_PER_MILLI),
+            unit_ns: NANOS_PER_MILLI,
+        }
+    }
+
+    /// The millisecond the stretch begins in.
+    pub(crate) fn millis(self) -> Option<u64> {
+        u64::try_from(self.ns / u128::from(NANOS_PER_MILLI)).ok()
+    }
+}
+
 /// A `time` value that is not a bare integer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum TimeLiteral {
-    /// A date, with or without a clock time: the instant, in milliseconds
-    /// since the Unix epoch. `zoned` says whether the text carried an offset.
-    Instant { ms: u64, zoned: bool },
-    /// A clock time with no date: milliseconds after the midnight of the clock
-    /// that runs `offset_ms` ahead of UTC, and whether the text said so.
+    /// A date, with or without a clock time: the instant. `zoned` says
+    /// whether the text carried an offset.
+    Instant { at: WrittenInstant, zoned: bool },
+    /// A clock time with no date: nanoseconds after the midnight of the clock
+    /// that runs `offset_ms` ahead of UTC, the unit of its last digit, and
+    /// whether the text said so.
     Clock {
-        of_day_ms: u64,
+        of_day_ns: u64,
+        unit_ns: u64,
         offset_ms: i64,
         zoned: bool,
     },
@@ -72,27 +112,33 @@ pub(super) fn time_literal(text: &str) -> Option<TimeLiteral> {
     if bytes.len() >= 10 && bytes[..4].iter().all(u8::is_ascii_digit) && bytes[4] == b'-' {
         let days = date(&text[..10])?;
         let rest = &text[10..];
-        let (of_day, offset) = match rest.as_bytes().first() {
-            None => (0, None),
+        let ((of_day_ns, unit_ns), offset) = match rest.as_bytes().first() {
+            None => ((0, NANOS_PER_MILLI), None),
             Some(b'T' | b't' | b' ') => {
                 let (clock_text, offset) = zoned(&rest[1..])?;
                 (clock(clock_text)?, offset)
             }
             Some(_) => match zoned(rest)? {
-                ("", offset) => (0, offset),
+                ("", offset) => ((0, NANOS_PER_MILLI), offset),
                 _ => return None,
             },
         };
-        let local = days.checked_mul(DAY_MS)?.checked_add(of_day)?;
-        let utc = i128::from(local) - i128::from(offset.unwrap_or(0));
+        let day_ns = i128::from(DAY_MS) * i128::from(NANOS_PER_MILLI);
+        let local = i128::from(days) * day_ns + i128::from(of_day_ns);
+        let utc = local - i128::from(offset.unwrap_or(0)) * i128::from(NANOS_PER_MILLI);
         return Some(TimeLiteral::Instant {
-            ms: u64::try_from(utc).ok()?,
+            at: WrittenInstant {
+                ns: u128::try_from(utc).ok()?,
+                unit_ns,
+            },
             zoned: offset.is_some(),
         });
     }
     let (clock_text, offset) = zoned(text)?;
+    let (of_day_ns, unit_ns) = clock(clock_text)?;
     Some(TimeLiteral::Clock {
-        of_day_ms: clock(clock_text)?,
+        of_day_ns,
+        unit_ns,
         offset_ms: offset.unwrap_or(0),
         zoned: offset.is_some(),
     })
@@ -220,9 +266,10 @@ fn days_from_civil(year: u64, month: u64, day: u64) -> u64 {
     era * 146_097 + day_of_era - 719_468
 }
 
-/// A clock time, `H:MM`, `HH:MM`, `HH:MM:SS` or `HH:MM:SS.f` with one to three
-/// digits of a fraction, as milliseconds after midnight.
-fn clock(text: &str) -> Option<u64> {
+/// A clock time, `H:MM`, `HH:MM`, `HH:MM:SS` or `HH:MM:SS.f` with one to nine
+/// digits of a fraction, as nanoseconds after midnight, and the unit of its
+/// last digit in nanoseconds: a millisecond for three digits or fewer.
+fn clock(text: &str) -> Option<(u64, u64)> {
     let mut parts = text.splitn(3, ':');
     let hour = parts.next()?;
     let minute = fixed(parts.next()?, 2)?;
@@ -230,26 +277,29 @@ fn clock(text: &str) -> Option<u64> {
         return None;
     }
     let hour = u64::try_from(digits(hour)?).ok()?;
-    let (second, millis) = match parts.next() {
-        None => (0, 0),
+    let (second, nanos, unit_ns) = match parts.next() {
+        None => (0, 0, NANOS_PER_MILLI),
         Some(seconds) => {
             let (whole, fraction) = seconds.split_once('.').unwrap_or((seconds, ""));
-            let millis = match fraction.len() {
+            let places = u32::try_from(fraction.len()).ok()?;
+            let (nanos, unit_ns) = match places {
                 0 if seconds.contains('.') => return None,
-                0 => 0,
-                1..=3 => {
-                    let scale = 10u64.pow(3 - fraction.len() as u32);
-                    u64::try_from(digits(fraction)?).ok()? * scale
+                0 => (0, NANOS_PER_MILLI),
+                1..=MAX_FRACTION_DIGITS => {
+                    let scale = 10u64.pow(MAX_FRACTION_DIGITS - places);
+                    let nanos = u64::try_from(digits(fraction)?).ok()? * scale;
+                    (nanos, scale.min(NANOS_PER_MILLI))
                 }
                 _ => return None,
             };
-            (fixed(whole, 2)?, millis)
+            (fixed(whole, 2)?, nanos, unit_ns)
         }
     };
     if hour > 23 || minute > 59 || second > 59 {
         return None;
     }
-    Some(((hour * 60 + minute) * 60 + second) * 1_000 + millis)
+    let seconds = (hour * 60 + minute) * 60 + second;
+    Some((seconds * 1_000 * NANOS_PER_MILLI + nanos, unit_ns))
 }
 
 /// `text` split into the clock before its offset and the offset in
@@ -293,19 +343,35 @@ mod tests {
     /// 2026-11-23T00:00:00Z, in milliseconds since the epoch.
     const DAY_2026_11_23: u64 = 1_795_392_000_000;
 
+    /// The instant `ms` milliseconds since the epoch, written to the
+    /// millisecond.
+    fn at_ms(ms: u64) -> WrittenInstant {
+        WrittenInstant::of_millis(ms)
+    }
+
+    /// A clock time `of_day_ms` after midnight, written to the millisecond.
+    fn clock_ms(of_day_ms: u64, offset_ms: i64, zoned: bool) -> TimeLiteral {
+        TimeLiteral::Clock {
+            of_day_ns: of_day_ms * NANOS_PER_MILLI,
+            unit_ns: NANOS_PER_MILLI,
+            offset_ms,
+            zoned,
+        }
+    }
+
     #[test]
     fn a_date_is_its_utc_midnight_and_the_epoch_is_zero() {
         assert_eq!(
             time_literal("1970-01-01"),
             Some(TimeLiteral::Instant {
-                ms: 0,
+                at: at_ms(0),
                 zoned: false
             })
         );
         assert_eq!(
             time_literal("2026-11-23"),
             Some(TimeLiteral::Instant {
-                ms: DAY_2026_11_23,
+                at: at_ms(DAY_2026_11_23),
                 zoned: false
             })
         );
@@ -314,6 +380,8 @@ mod tests {
         assert_eq!(time_literal("2026-02-29"), None);
         assert_eq!(time_literal("1969-12-31"), None);
         assert_eq!(time_literal("2026-13-01"), None);
+        // A date past the nanosecond u64 is still a date.
+        assert!(time_literal("9999-12-31").is_some());
     }
 
     #[test]
@@ -330,7 +398,7 @@ mod tests {
             assert_eq!(
                 time_literal(text),
                 Some(TimeLiteral::Instant {
-                    ms: utc,
+                    at: at_ms(utc),
                     zoned: true
                 }),
                 "{text}"
@@ -339,51 +407,83 @@ mod tests {
         assert_eq!(
             time_literal("2026-11-23T03:04:00.25"),
             Some(TimeLiteral::Instant {
-                ms: utc + 250,
+                at: at_ms(utc + 250),
                 zoned: false
             })
         );
         assert_eq!(
             time_literal("2026-11-23-05:30"),
             Some(TimeLiteral::Instant {
-                ms: DAY_2026_11_23 + 5 * HOUR + 30 * 60_000,
+                at: at_ms(DAY_2026_11_23 + 5 * HOUR + 30 * 60_000),
                 zoned: true
             })
         );
         assert_eq!(
             time_literal("2026-11-23+09:00"),
             Some(TimeLiteral::Instant {
-                ms: DAY_2026_11_23 - 9 * HOUR,
+                at: at_ms(DAY_2026_11_23 - 9 * HOUR),
                 zoned: true
             })
         );
+    }
+
+    /// A fraction past the millisecond is read to its last digit, and that
+    /// digit's place is the unit the literal names; three places or fewer name
+    /// a millisecond, as they always did.
+    #[test]
+    fn a_fraction_is_read_to_the_nanosecond_and_names_the_unit_of_its_last_digit() {
+        let at_ns = |ms: u64, ns: u128| u128::from(ms) * u128::from(NANOS_PER_MILLI) + ns;
+        let utc = DAY_2026_11_23 + 3 * HOUR + 4 * 60_000;
+        for (text, ns, unit_ns) in [
+            ("2026-11-23T03:04:00.000250Z", at_ns(utc, 250_000), 1_000),
+            ("2026-11-23T03:04:00.000000250Z", at_ns(utc, 250), 1),
+            ("2026-11-23T03:04:00.0002500Z", at_ns(utc, 250_000), 100),
+            (
+                "2026-11-23T03:04:00.2Z",
+                at_ns(utc + 200, 0),
+                NANOS_PER_MILLI,
+            ),
+        ] {
+            assert_eq!(
+                time_literal(text),
+                Some(TimeLiteral::Instant {
+                    at: WrittenInstant { ns, unit_ns },
+                    zoned: true
+                }),
+                "{text}"
+            );
+        }
+        assert_eq!(
+            time_literal("12:04:00.000000001"),
+            Some(TimeLiteral::Clock {
+                of_day_ns: (12 * HOUR + 4 * 60_000) * NANOS_PER_MILLI + 1,
+                unit_ns: 1,
+                offset_ms: 0,
+                zoned: false
+            })
+        );
+        // A tenth place is finer than the nanosecond a packet is kept to.
+        assert_eq!(time_literal("12:04:00.0000000001"), None);
+        assert_eq!(time_literal("2026-11-23T03:04:00.0000000001Z"), None);
     }
 
     #[test]
     fn a_clock_time_is_milliseconds_after_midnight_at_its_offset() {
         assert_eq!(
             time_literal("12:04:00"),
-            Some(TimeLiteral::Clock {
-                of_day_ms: 12 * HOUR + 4 * 60_000,
-                offset_ms: 0,
-                zoned: false
-            })
+            Some(clock_ms(12 * HOUR + 4 * 60_000, 0, false))
         );
         assert_eq!(
             time_literal("12:04:00.250"),
-            Some(TimeLiteral::Clock {
-                of_day_ms: 12 * HOUR + 4 * 60_000 + 250,
-                offset_ms: 0,
-                zoned: false
-            })
+            Some(clock_ms(12 * HOUR + 4 * 60_000 + 250, 0, false))
         );
         assert_eq!(
             time_literal("9:05-05:30"),
-            Some(TimeLiteral::Clock {
-                of_day_ms: 9 * HOUR + 5 * 60_000,
-                offset_ms: -(5 * 3_600_000 + 30 * 60_000),
-                zoned: true
-            })
+            Some(clock_ms(
+                9 * HOUR + 5 * 60_000,
+                -(5 * 3_600_000 + 30 * 60_000),
+                true
+            ))
         );
     }
 
@@ -395,8 +495,8 @@ mod tests {
             "12:04:60",
             "12:4",
             "123:04",
-            "12:04:00.2500",
             "12:04:00.",
+            "12:04:00.25x",
             "12:04+24:00",
             "12:04+9",
             "12:04Q",

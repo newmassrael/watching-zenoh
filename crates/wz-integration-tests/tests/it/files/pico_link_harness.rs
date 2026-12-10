@@ -34,8 +34,8 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use wz_integration_tests::common::{
-    compile_pico_program, compile_pico_source, project_root, zenoh_pico_include_dirs,
-    zenoh_pico_library_dir, ChildGuard, PicoHeaderArm,
+    compile_pico_program, compile_pico_source, zenoh_pico_include_dirs, zenoh_pico_library_dir,
+    ChildGuard, PicoHeaderArm,
 };
 
 /// The probe, one source for both libraries. `argv`: `pub|sub <mode> listen|connect <endpoint>
@@ -1111,7 +1111,7 @@ impl Probes {
         let mut includes = arm.include_dirs().to_vec();
         let mut defines = Vec::new();
         if publish_retry {
-            includes.push(project_root().join("crates/wz-capi-core/include"));
+            includes.push(wz_codegen_build::data_dir("crates/wz-capi-core/include"));
             defines.push("ZEXT_FEATURE_PUBLISH_RETRY=1");
         }
         let wz = compile_pico_program(

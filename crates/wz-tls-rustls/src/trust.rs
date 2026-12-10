@@ -18,8 +18,10 @@ use rustls::server::{ParsedCertificate, VerifierBuilderError, WebPkiClientVerifi
 use rustls::sign::CertifiedKey;
 use rustls::time_provider::TimeProvider;
 use rustls::RootCertStore;
-use wz_runtime_coop::tls_stream::Zid;
-use wz_session_core::credential_identity::zid_from_spki_der;
+use wz_session_core::credential_identity::{zid_from_spki_der, CREDENTIAL_ZID_BYTES};
+
+/// The zid a peer's key names, the one the stream's (`tls_stream::Zid`) is.
+type Zid = [u8; CREDENTIAL_ZID_BYTES];
 
 use crate::RustlsError;
 
@@ -159,12 +161,12 @@ impl Identity {
     }
 
     /// The chain, for a config that presents it.
-    pub(crate) fn chain(&self) -> Vec<CertificateDer<'static>> {
+    pub fn chain(&self) -> Vec<CertificateDer<'static>> {
         self.chain.clone()
     }
 
     /// The key, for a config that proves it.
-    pub(crate) fn key(&self) -> PrivateKeyDer<'static> {
+    pub fn key(&self) -> PrivateKeyDer<'static> {
         self.key.clone_key()
     }
 }
@@ -227,12 +229,12 @@ impl Roots {
     }
 
     /// The authorities a server's chain reaches.
-    pub(crate) fn servers(&self) -> Arc<RootCertStore> {
+    pub fn servers(&self) -> Arc<RootCertStore> {
         Arc::clone(&self.servers)
     }
 
     /// The verifier of a client's chain: `None` when the config named no roots of its own.
-    pub(crate) fn clients(&self) -> Option<Arc<dyn ClientCertVerifier>> {
+    pub fn clients(&self) -> Option<Arc<dyn ClientCertVerifier>> {
         self.clients.clone()
     }
 }

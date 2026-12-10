@@ -23,6 +23,9 @@ Interface (stable; the modules above and the receipt store of stage M2 call it):
       .paths()                 every path, sorted
     WorkTree(root)             the same reading surface over the checkout: the index's paths, the
                                files' bytes on disk; a gate run in a checkout judges what is there
+    MemoryTree(files, gitlinks)
+                               the same reading surface over files held in memory, every id the one
+                               git gives that content; a selftest's tree with no repository behind it
     glob_regex(pattern)        `**/` any number of whole segments, `**` anything, `*` and `?`
                                inside one segment, every other character itself
     git(root, *args, env=)     git run with the caller's repository-locating variables removed,
@@ -45,13 +48,14 @@ from __future__ import annotations
 
 import bisect
 import contextlib
+import hashlib
 import os
 import re
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from typing import Iterator, NamedTuple
+from typing import Callable, Iterable, Iterator, NamedTuple
 
 # The variables git reads to find a repository, an index or an object store. A hook sets several.
 _LOCATING = (
@@ -191,20 +195,190 @@ def glob_regex(pattern: str) -> re.Pattern[str]:
     return re.compile("".join(out))
 
 
+# -- what a reading asks of a tree's paths ------------------------------------------------------
+#
+# A reading of a tree (a lane's analysis) depends on the content of the files it reads and on
+# what it asks of the paths: whether one is there, which are below a directory, which a glob
+# matches. The second is its existence dependency: a path added or removed moves the reading only
+# where it changes an answer the reading got. Each question is a probe, recorded while a reading
+# runs (`recording`) by the tree's own readers, so a reader that asks the table records what it
+# asked without saying so; `moved` tells whether another tree answers any of them otherwise.
+#
+#   ("at", path)        whether `path` is an entry
+#   ("dir", path)       whether `path` is a directory: whether an entry is below it
+#   ("under", dir)      the entries below `dir`
+#   ("glob", pattern)   the entries `pattern` matches (`glob_regex`)
+#   ("match", regex)    the entries the regular expression matches whole (`.` any character)
+#   ("links",)          the gitlinks
+#   ("all",)            every entry
+
+ALL = ("all",)
+LINKS = ("links",)
+#: The probes of the readings running in this process, innermost last; None where a reading
+#: states its probes itself (`unrecorded`).
+_RECORDING: list[set[tuple] | None] = []
+
+
+def probe(*probes: tuple) -> None:
+    """Records that the running reading asked `probes` of a tree."""
+    if _RECORDING and _RECORDING[-1] is not None:
+        _RECORDING[-1].update(probes)
+
+
+@contextlib.contextmanager
+def recording() -> Iterator[set[tuple]]:
+    """A scope whose readings of trees are recorded into the set it yields; what they asked is
+    asked by the reading around it too."""
+    got: set[tuple] = set()
+    _RECORDING.append(got)
+    try:
+        yield got
+    finally:
+        _RECORDING.pop()
+        probe(*got)
+
+
+@contextlib.contextmanager
+def unrecorded() -> Iterator[None]:
+    """A scope whose reads of a table are not probes: a reading that scans every path for what it
+    then states it asked (`probe`), or a name for a cache that is no answer at all."""
+    _RECORDING.append(None)
+    try:
+        yield
+    finally:
+        _RECORDING.pop()
+
+
+def kept(cache: dict, key: object, make: Callable[[], object]) -> object:
+    """`cache[key]`, made by `make` the first time: a cache of a reading of a tree keeps what the
+    reading asked beside its value and asks it again for every reading that takes the value."""
+    if key in cache:
+        value, asked = cache[key]
+        probe(*asked)
+        return value
+    with recording() as got:
+        value = make()
+    cache[key] = (value, frozenset(got))
+    return value
+
+
+class Entries(dict):
+    """A tree's table, {path: Entry}: a dict whose lookups and walks are probes (`probe`). A
+    lookup asks whether its path is there; a walk asks every path."""
+
+    __slots__ = ()
+
+    def __contains__(self, path: object) -> bool:
+        probe(("at", path))
+        return dict.__contains__(self, path)
+
+    def get(self, path, default=None):  # type: ignore[override]
+        probe(("at", path))
+        return dict.get(self, path, default)
+
+    def __getitem__(self, path: str) -> Entry:
+        probe(("at", path))
+        return dict.__getitem__(self, path)
+
+    def __iter__(self) -> Iterator[str]:
+        probe(ALL)
+        return dict.__iter__(self)
+
+    def __len__(self) -> int:
+        probe(ALL)
+        return dict.__len__(self)
+
+    def keys(self):  # type: ignore[override]
+        probe(ALL)
+        return dict.keys(self)
+
+    def items(self):  # type: ignore[override]
+        probe(ALL)
+        return dict.items(self)
+
+    def values(self):  # type: ignore[override]
+        probe(ALL)
+        return dict.values(self)
+
+
+class Dirs(frozenset):
+    """Every directory that holds a path of a tree: a set whose membership is a probe ("dir")."""
+
+    __slots__ = ()
+
+    def __contains__(self, path: object) -> bool:
+        probe(("dir", path))
+        return frozenset.__contains__(self, path)
+
+    def __iter__(self) -> Iterator[str]:
+        probe(ALL)
+        return frozenset.__iter__(self)
+
+
+def moved(probes: Iterable[tuple], then: "_Tree", now: "_Tree", shifted: Iterable[str]) -> bool:
+    """Whether a reading that asked `probes` of tree `then` gets another answer to any of them from
+    tree `now`, where `shifted` are the paths one of them has and the other has not (what a path
+    both have holds is the caller's to compare)."""
+    shifted = sorted(set(shifted))
+    if not shifted:
+        return False
+    asked = probes if isinstance(probes, (set, frozenset)) else set(probes)
+    if ALL in asked:
+        return True
+    if LINKS in asked and any(p in dict.keys(then.entries) and dict.__getitem__(then.entries, p).kind == "commit"
+                              or p in dict.keys(now.entries) and dict.__getitem__(now.entries, p).kind == "commit"
+                              for p in shifted):
+        return True
+    patterns = [glob_regex(p[1]) for p in asked if p[0] == "glob"] + [re.compile(p[1], re.S) for p in asked if p[0] == "match"]
+    for path in shifted:
+        if ("at", path) in asked or any(rx.fullmatch(path) for rx in patterns):
+            return True
+        parts = path.split("/")
+        for i in range(1, len(parts)):
+            above = "/".join(parts[:i])
+            if ("under", above) in asked:
+                return True
+            if ("dir", above) in asked and then.holds_dir(above) != now.holds_dir(above):
+                return True
+    return False
+
+
+
 class _Tree:
     """What GitTree and WorkTree share: the path table and the readers over it. The table is read
     once and never changes, so the sorted paths and the gitlinks are taken from it once."""
 
     root: Path
-    entries: dict[str, Entry]
+    _entries: Entries
     _paths: list[str] | None = None
     _links: dict[str, str] | None = None
 
-    def paths(self) -> list[str]:
-        """Every path of the table, sorted."""
+    @property
+    def entries(self) -> Entries:
+        """{path: Entry}, its lookups and walks probes (`Entries`)."""
+        return self._entries
+
+    @entries.setter
+    def entries(self, table: dict[str, Entry]) -> None:
+        self._entries = table if isinstance(table, Entries) else Entries(table)
+        self._paths = self._links = None
+
+    def _sorted(self) -> list[str]:
         if self._paths is None:
-            self._paths = sorted(self.entries)
+            self._paths = sorted(dict.keys(self._entries))
         return self._paths
+
+    def paths(self) -> list[str]:
+        """Every path of the table, sorted (a probe of every path)."""
+        probe(ALL)
+        return self._sorted()
+
+    def holds_dir(self, directory: str) -> bool:
+        """Whether an entry is below `directory`; no probe (`moved` asks it of two trees)."""
+        paths = self._sorted()
+        prefix = directory.rstrip("/") + "/"
+        at = bisect.bisect_left(paths, prefix)
+        return at < len(paths) and paths[at].startswith(prefix)
 
     def read(self, path: str) -> bytes | None:
         raise NotImplementedError
@@ -215,13 +389,16 @@ class _Tree:
 
     def glob(self, pattern: str) -> list[str]:
         rx = glob_regex(pattern)
-        return [p for p in self.paths() if rx.fullmatch(p)]
+        probe(("glob", pattern))
+        return [p for p in self._sorted() if rx.fullmatch(p)]
 
     def under(self, directory: str) -> list[str]:
         """Every path below `directory` ("" is the root), sorted."""
-        paths = self.paths()
-        if not directory:
+        paths = self._sorted()
+        if not directory.rstrip("/"):
+            probe(ALL)
             return list(paths)
+        probe(("under", directory.rstrip("/")))
         prefix = directory.rstrip("/") + "/"
         # The paths that start with `prefix` are one run of the sorted table, from where it
         # would be inserted.
@@ -234,14 +411,15 @@ class _Tree:
 
     def gitlinks(self) -> dict[str, str]:
         """{path: commit} of every submodule gitlink."""
+        probe(LINKS)
         if self._links is None:
-            self._links = {p: e.oid for p, e in self.entries.items() if e.kind == "commit"}
+            self._links = {p: e.oid for p, e in dict.items(self._entries) if e.kind == "commit"}
         return dict(self._links)
 
 
-def _ls(raw: bytes) -> dict[str, Entry]:
+def _ls(raw: bytes) -> Entries:
     """`ls-tree -r -z` / `ls-files -s -z` records as entries (both print mode, a word, the oid)."""
-    out: dict[str, Entry] = {}
+    out = Entries()
     for record in raw.split(b"\0"):
         if not record:
             continue
@@ -345,6 +523,47 @@ class WorkTree(_Tree):
             return None
 
 
+def _object_id(kind: bytes, data: bytes) -> str:
+    """The id git gives an object of `kind` holding `data`."""
+    return hashlib.sha1(kind + b" " + str(len(data)).encode() + b"\0" + data).hexdigest()
+
+
+def _tree_id(entries: dict[str, Entry]) -> str:
+    """The id git gives the tree of `entries`: one tree object per directory, its entries sorted
+    by name, a directory's as its name and a slash."""
+    below: dict[str, dict[str, Entry]] = {}
+    items: list[tuple[str, str, str, str]] = []
+    for path, entry in dict.items(entries):
+        head, sep, rest = path.partition("/")
+        if sep:
+            below.setdefault(head, {})[rest] = entry
+        else:
+            items.append((path, entry.mode, path, entry.oid))
+    items += [(name + "/", "40000", name, _tree_id(inner)) for name, inner in below.items()]
+    body = b"".join(f"{mode} {name}".encode("utf-8", "surrogateescape") + b"\0" + bytes.fromhex(oid)
+                    for _, mode, name, oid in sorted(items))
+    return _object_id(b"tree", body)
+
+
+class MemoryTree(_Tree):
+    """A commit's tree held in memory: the reading surface of a GitTree over the files and gitlinks
+    a caller names, each blob and the tree named by the id git gives that content, so a reader
+    keys it as it keys a commit of those files. There is no repository behind it and no commit:
+    `commit` is its tree id, which two trees of the same content share. A selftest hands it to a
+    reader in place of a Fixture it would commit into."""
+
+    def __init__(self, files: dict[str, str], gitlinks: dict[str, str] | None = None) -> None:
+        self._blobs = {path: text.encode("utf-8") for path, text in files.items()}
+        self.entries = {path: Entry("100644", "blob", _object_id(b"blob", data)) for path, data in self._blobs.items()}
+        self.entries.update((path, Entry("160000", "commit", oid)) for path, oid in (gitlinks or {}).items())
+        self.tree = _tree_id(self.entries)
+        self.commit = self.tree
+
+    def read(self, path: str) -> bytes | None:
+        entry = self.entries.get(path)
+        return self._blobs[path] if entry is not None and entry.kind == "blob" else None
+
+
 class Fixture:
     """A repository in a temporary directory. `commit(files, gitlinks)` makes the next commit: a
     file or gitlink given None is removed, any other is written; the commit id is returned."""
@@ -420,6 +639,43 @@ def selftest() -> int:
     expect("under reads the one run of its directory in the sorted table",
            table.under("a") == ["a/b", "a/c/d"] and table.under("a/") == ["a/b", "a/c/d"]
            and table.under("") == sorted(table.entries) and table.under("z") == [], table.under("a"))
+    with recording() as asked:
+        _ = "a/b" in table.entries, table.entries.get("z"), table.under("a/c"), table.glob("a*/*")
+        with unrecorded():
+            _ = sorted(table.entries)
+        with recording() as inner:
+            table.gitlinks()
+    # Red if a lookup, a listing, a glob or the gitlinks is not a probe of the reading that asks
+    # it, a scope that states its probes records the walk it makes, or an inner reading's probes
+    # are not the outer one's too.
+    expect("each question a reading asks of a table is recorded once, in it and around it",
+           asked == {("at", "a/b"), ("at", "z"), ("under", "a/c"), ("glob", "a*/*"), LINKS} and inner == {LINKS},
+           asked)
+    cache: dict = {}
+    first_value = kept(cache, "k", lambda: table.entries.get("a"))
+    with recording() as again:
+        second_value = kept(cache, "k", lambda: None)
+    # Red if a cached reading's probes are not asked again by a reading that takes its value.
+    expect("a kept reading asks again what making it asked", first_value == second_value
+           and again == {("at", "a")}, (again, second_value))
+    with recording() as walked:
+        _ = list(table.entries), table.paths(), table.under("")
+    expect("a walk of every path probes every path", walked == {ALL}, walked)
+    later = _Tree()
+    later.entries = {**dict(dict.items(table.entries)), "a/c/e": Entry("100644", "blob", "1" * 40),
+                     "n/new": Entry("100644", "blob", "2" * 40), "v/link": Entry("160000", "commit", "3" * 40)}
+    gone = _Tree()
+    gone.entries = {p: e for p, e in dict.items(table.entries) if p != "a/c/d"}
+    stays = [("at", "a/b"), ("under", "a/b"), ("dir", "a"), ("dir", "a/c"), ("glob", "x/*")]
+    # Red if a probe whose answer a shifted path does not change reads as moved, or one whose
+    # answer it changes (the path asked, a listing or a glob it is in, a directory it makes or
+    # empties, the gitlinks, every path) reads as unmoved.
+    expect("a shifted path moves exactly the probes whose answers it changes",
+           not moved(stays, table, later, ["a/c/e", "n/new"])
+           and all(moved([p], table, later, ["a/c/e", "n/new", "v/link"]) for p in
+                   (("at", "n/new"), ("under", "a/c"), ("dir", "n"), ("glob", "n/*"), ("match", r"n/.*"), LINKS, ALL))
+           and moved([("dir", "a/c")], table, gone, ["a/c/d"]) and not moved([("dir", "a")], table, gone, ["a/c/d"])
+           and not moved([ALL], table, table, []))
     # A hook's GIT_DIR must not reach the fixture's git (red if `clean_env` keeps it).
     saved = os.environ.get("GIT_DIR")
     os.environ["GIT_DIR"] = "/nonexistent/wz-git-tree-selftest"
@@ -434,6 +690,12 @@ def selftest() -> int:
             expect("a gitlink is an entry of kind commit", t1.entries["vendor/sub"] == Entry("160000", "commit", "1" * 40), t1.entries.get("vendor/sub"))
             expect("a gitlink has no blob to read", t1.read("vendor/sub") is None)
             expect("glob reads the table", t1.glob("a/**") == ["a/one.txt"], t1.glob("a/**"))
+            held = MemoryTree({"a/one.txt": "1\n", "b.txt": "b\n"}, {"vendor/sub": "1" * 40})
+            # Red if a tree held in memory names a blob, a gitlink or the tree otherwise than git:
+            # a reader keying it would key another tree than the commit of the same files.
+            expect("a tree held in memory has the entries and the tree id git gives the same files",
+                   held.entries == t1.entries and held.tree == t1.tree and held.text("a/one.txt") == "1\n"
+                   and held.read("vendor/sub") is None, (held.entries, held.tree, t1.tree))
             (fx.root / "a" / "one.txt").write_text("dirty\n", encoding="utf-8")
             wt = WorkTree(fx.root)
             # Red if WorkTree reads the index's blob instead of the file on disk.
@@ -496,4 +758,8 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import tool_memory
+
+    tool_memory.hold(__file__)
     sys.exit(main(sys.argv[1:]))

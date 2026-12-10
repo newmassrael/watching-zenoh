@@ -269,11 +269,11 @@ fn the_permits_hold_the_programs_running_at_once_to_their_count() {
 
 /// Every test of `files/` opens with its program's permit, so none runs past the share: a test
 /// that holds none would run beside as many programs as libtest runs at once, and find a pool
-/// empty by how they fall. Turned red by a test of `files/` whose first line is not
-/// `PERMIT_LINE`.
+/// empty by how they fall. Turned red by a test of `files/` whose first statement is not
+/// `PERMIT_LINE`; a `use` declaration before it is an item and runs nothing.
 #[test]
 fn every_test_of_the_files_opens_with_its_programs_permit() {
-    let files = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/it/files");
+    let files = wz_codegen_build::data_dir("crates/wz-capi-pico/tests/it/files");
     let mut tests = 0usize;
     let mut without = Vec::new();
     for entry in std::fs::read_dir(&files).expect("the files of the executable") {
@@ -288,11 +288,27 @@ fn every_test_of_the_files_opens_with_its_programs_permit() {
                 continue;
             }
             tests += 1;
-            let first = lines[at + 1..]
+            let mut body = lines[at + 1..]
                 .iter()
                 .skip_while(|line| !line.starts_with("fn "))
-                .nth(1)
+                .skip(1)
                 .copied();
+            let first = loop {
+                match body.next() {
+                    Some("") => {}
+                    // An item, which may span lines up to its `;`.
+                    Some(line) if line.starts_with("use ") => {
+                        let mut end = line;
+                        while !end.ends_with(';') {
+                            match body.next() {
+                                Some(next) => end = next,
+                                None => break,
+                            }
+                        }
+                    }
+                    other => break other,
+                }
+            };
             if first != Some(PERMIT_LINE) {
                 without.push(format!("{}:{}", path.display(), at + 1));
             }

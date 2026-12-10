@@ -159,25 +159,24 @@ pub(super) type GetColumn = wz_session_core::get_legs::OwedLegs<
 #[cfg(not(feature = "query"))]
 pub(super) type GetColumn = wz_session_core::get_legs::OwedLegs<0, 0>;
 
-/// The place of face `face`'s legs in a get's column: its place in the face table, or
-/// [`LOCAL_PLACE`] for the session itself; `None` for a face the table does not hold,
-/// which is asked nothing. Owing a leg is not a write of the face's peer tables
+/// The place of face `face`'s legs in a get's column: its place in the face table, read at the
+/// place `face` names, or [`LOCAL_PLACE`] for the session itself; `None` for a face the table does
+/// not hold there, which is asked nothing. Owing a leg is not a write of the face's peer tables
 /// (`MatchingRead::written`): a leg is the session's own ask, which no answer read off the peers'
 /// declarations depends on, so it owes neither the session's bookkeeping, nor a read of the
 /// matching listeners, nor a move of what a plan stands on; its deadline owes the bookkeeping by
 /// time instead (`Ledger::owe_leg_due`).
 #[cfg(feature = "query")]
-pub(super) fn leg_place(faces: &dyn FaceSets, face: FaceId) -> Option<usize> {
+pub(super) fn leg_place(faces: &dyn FaceSets, face: HeldFace) -> Option<usize> {
     #[cfg(any(feature = "local-queryable", wz_own_snapshot))]
-    if face == LOCAL_FACE {
+    if face.id() == LOCAL_FACE {
         return Some(LOCAL_PLACE);
     }
     #[cfg(feature = "router")]
-    if face == ROUTER_FACE {
+    if face.id() == ROUTER_FACE {
         return Some(ROUTER_PLACE);
     }
-    let held = faces.held(face);
-    faces.set(held).map(|_| held.at())
+    faces.set(face).map(|_| face.at())
 }
 
 /// The state's gets' part (`SessionParts::Gets`): how the replies of the session's own queryables
@@ -527,6 +526,9 @@ pub(super) type FaceRow = wz_session_core::face_row::FaceRow<crate::FacePolicy, 
 #[cfg(feature = "transport-shm")]
 pub(crate) struct ShmStamp {
     pub(crate) negotiated: bool,
+    /// The protocols the peer's reader resolves, `None` while no list is known: what a put counts
+    /// the faces it sends a descriptor to by (`Session::plan_shm_uses`).
+    pub(crate) protocols: Option<alloc::sync::Arc<[u32]>>,
     pub(crate) handoff: Option<Option<alloc::sync::Arc<dyn wz_session_core::extshm::ShmHandoff>>>,
 }
 
@@ -536,6 +538,7 @@ impl ShmStamp {
     /// whatever an earlier link of the face had.
     pub(crate) const UNNEGOTIATED: Self = Self {
         negotiated: false,
+        protocols: None,
         handoff: Some(None),
     };
 
@@ -544,6 +547,7 @@ impl ShmStamp {
     #[cfg(feature = "group")]
     pub(crate) const UNHANDED: Self = Self {
         negotiated: true,
+        protocols: None,
         handoff: Some(None),
     };
 
@@ -552,9 +556,11 @@ impl ShmStamp {
     pub(crate) fn stamp(self, set: &mut FaceRow) {
         let Self {
             negotiated,
+            protocols,
             handoff,
         } = self;
         set.peer.subscribers_mut().set_shm_negotiated(negotiated);
+        set.peer.subscribers_mut().set_shm_peer_protocols(protocols);
         set.peer.queries.set_shm_negotiated(negotiated);
         #[cfg(feature = "query")]
         set.replies.set_shm_negotiated(negotiated);
@@ -585,6 +591,21 @@ pub(super) fn read_shm_with(
     set.peer
         .queries
         .set_shm_resolver_shared(alloc::sync::Arc::clone(reader));
+}
+
+/// Let go of what each table of `set` that reads a payload holds of the session's shared memory:
+/// the reader [`read_shm_with`] installed and the handoff a [`ShmStamp`] wrote, which a row
+/// released where it lies keeps otherwise, as its tables are not dropped.
+#[cfg(all(
+    feature = "transport-shm",
+    wz_face_spans,
+    any(feature = "listen", feature = "group")
+))]
+fn let_go_shm(set: &mut FaceRow) {
+    set.peer.subscribers_mut().let_go_shm();
+    #[cfg(feature = "query")]
+    set.replies.let_go_shm();
+    set.peer.queries.let_go_shm();
 }
 
 /// A face's row as its place of the face table holds it ([`FacePlace`]): the row itself, its set
@@ -632,8 +653,9 @@ impl Drop for RowHold {
 ///
 /// Where faces beside the dial role's come and go and the arena lends the rows' tables (the lent
 /// form with `listen` or `group`), the row's peer is given back (`FaceRow::give_back`), which is
-/// its tables' whole release (`PeerTables::forget_peer`), their rows lying in the place's span for
-/// the next face's row, so no drop glue of the peer's tables is compiled, and its life is dropped.
+/// its tables' whole release (`PeerTables::forget_peer`) with what they hold of the session's shared
+/// memory ([`let_go_shm`]), their rows lying in the place's span for the next face's row, so no drop
+/// glue of the peer's tables is compiled, and its life is dropped.
 /// Otherwise the row is dropped: where the tables take their memory on use its drop gives each
 /// table's allocation back, and a build of the dial role's face alone gives no row back while it
 /// runs.
@@ -645,6 +667,8 @@ impl Drop for RowHold {
 unsafe fn let_go_set(row: &mut RowHold) {
     #[cfg(all(wz_face_spans, any(feature = "listen", feature = "group")))]
     {
+        #[cfg(feature = "transport-shm")]
+        let_go_shm(row);
         row.give_back();
         // SAFETY: the caller's contract: the life, whole, is not read again.
         unsafe { ptr::drop_in_place(&mut row.life) };
@@ -1525,7 +1549,7 @@ impl<Abi: EngineCallbacks> ControlParts<'_, Abi> {
             }
         }
         #[cfg(feature = "query")]
-        if let Some(at) = leg_place(&*self.faces, id) {
+        if let Some(at) = leg_place(&*self.faces, self.faces.held(id)) {
             self.app.tables.lose_face_legs(at);
         }
         #[cfg(feature = "liveliness")]
@@ -2154,7 +2178,8 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
     /// FUTURE half is kept where `keeps` says (a client's face of a session that asks its faces,
     /// `EngineHalf::asks_faces`), and a CURRENT one is answered from the session's tables through
     /// `sink` as one burst (`replay::answer_link`), nothing staged. A face the face table no longer
-    /// holds answers nothing.
+    /// holds answers nothing. What is left of an answer its link had no room for, kept for the
+    /// face's read to go on with once it has room (`Self::resume_link_answer`).
     #[cfg(feature = "interest-answer")]
     pub(super) fn answer_link_interest<S: ResponseSink + DeclareReplySink>(
         &mut self,
@@ -2162,10 +2187,8 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
         record: &InPlaceRecord<'_, '_>,
         sink: &S,
         keeps: bool,
-    ) {
-        let Some(interest) = record.interest() else {
-            return;
-        };
+    ) -> Option<super::replay::OwedAnswer> {
+        let interest = record.interest()?;
         let SessionState {
             faces,
             app,
@@ -2174,26 +2197,90 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
             matching,
             ..
         } = &mut *self.state;
-        let Some(set) = face_set(
+        let set = face_set(
             #[cfg(all(test, feature = "std"))]
             &mut delivery.counts,
             matching,
             faces,
             face,
             false,
-        ) else {
-            return;
-        };
+        )?;
         let link = super::link_sets::face_link(set);
         let burst = sink.begin_burst();
+        let mut owed = None;
         set.peer.subscribers_mut().take_link_interest(
             &mut app.tables,
             interest,
             record.sender(),
             keeps,
-            &mut |tables, asked| super::replay::answer_link(tables, asked, link, sink),
+            &mut |tables, asked| {
+                let (told_kept, stopped) = super::replay::answer_link(
+                    tables,
+                    asked,
+                    super::replay::AnswerProgress::start(tables),
+                    link,
+                    sink,
+                );
+                // A key the session composed fits the buffer it is kept in.
+                owed = stopped.and_then(|progress| super::replay::OwedAnswer::of(asked, progress));
+                told_kept
+            },
         );
         sink.end_burst(burst);
+        owed
+    }
+
+    /// Go on with `owed`, the answer to a linked peer's Interest of face `face` that stopped where
+    /// its link had no room (`Self::answer_link_interest`), from where it stopped, through `sink`
+    /// as one burst: the rows from there the tables held when the Interest was read and hold
+    /// still, then its end. Where the aggregated subscribers are declared by the Interest's kept row's id now, the
+    /// row holds them as told, as a whole answer leaves it. What is left where the link had no room
+    /// again; nothing for a face the face table no longer holds.
+    #[cfg(feature = "interest-answer")]
+    pub(super) fn resume_link_answer<S: ResponseSink + DeclareReplySink>(
+        &mut self,
+        face: HeldFace,
+        owed: super::replay::OwedAnswer,
+        sink: &S,
+    ) -> Option<super::replay::OwedAnswer> {
+        let SessionState {
+            faces,
+            app,
+            #[cfg(all(test, feature = "std"))]
+            delivery,
+            matching,
+            ..
+        } = &mut *self.state;
+        let set = face_set(
+            #[cfg(all(test, feature = "std"))]
+            &mut delivery.counts,
+            matching,
+            faces,
+            face,
+            false,
+        )?;
+        let link = super::link_sets::face_link(set);
+        let burst = sink.begin_burst();
+        let asked = owed.asked();
+        let id = asked.id;
+        // What the kept row holds of the aggregated subscribers now decides whether the end tells
+        // them: a subscriber declared meanwhile told them by the row's id, and one gone meanwhile
+        // may have left none for them to stand for.
+        let progress = match set
+            .peer
+            .subscribers_mut()
+            .link_interest_untold(&app.tables, id)
+        {
+            Some(tell) => owed.progress().aggregated_subscribers(tell),
+            None => owed.progress(),
+        };
+        let (told_kept, stopped) =
+            super::replay::answer_link(&app.tables, &asked, progress, link, sink);
+        sink.end_burst(burst);
+        if told_kept {
+            set.peer.subscribers_mut().hold_link_interest_told(id);
+        }
+        stopped.map(|progress| owed.went(progress))
     }
 
     /// Ask the session's own queryables `query`, a get of the session's own aimed at `target`:
@@ -2321,6 +2408,43 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
         } = face.peer.views_mut();
         let spaces = subscribers.into_shared().mapping_spaces_over(own);
         queries.pin_request_in_place(record, spaces, room, finals)
+    }
+
+    /// The key the Request of face `face` that `record` lends names, read over the aliases of the
+    /// face's peer and the session's own under one lookup of the face, as its dispatch reads it
+    /// (`Self::pin_request`): what a Request the reader keeps for its dispatch later is kept under
+    /// (`parked`), so no declaration the peer makes or lets go of meanwhile names it another way.
+    /// `None` for a record that is no Request, a key that does not resolve or is past the bound,
+    /// and a face the face table no longer holds: those the dispatch answers as they come.
+    #[cfg(feature = "queryable")]
+    pub(super) fn request_key<'k, 'f: 'k>(
+        &'k mut self,
+        face: HeldFace,
+        record: &InPlaceRecord<'_, 'f>,
+        room: &'k mut wz_session_core::wireexpr_resolve::KeyexprBuf,
+    ) -> Option<&'k str> {
+        let request = record.request()?;
+        let looked = face_set(
+            #[cfg(all(test, feature = "std"))]
+            &mut self.state.delivery.counts,
+            &self.state.matching,
+            &mut self.state.faces,
+            face,
+            false,
+        )?;
+        let own = wz_session_core::pubsub::LocalSubscribers::own_space(&self.state.app.tables);
+        let spaces = looked
+            .peer
+            .subscribers()
+            .mapping_spaces_over(own)
+            .from_sender(record.sender());
+        wz_session_core::wireexpr_resolve::resolve_wireexpr_viewed(
+            &request.keyexpr.body,
+            spaces,
+            room,
+        )
+        .ok()
+        .flatten()
     }
 
     /// The key the record of face `face` whose facts are `facts` names, read over the aliases of
@@ -4407,7 +4531,9 @@ mod tests {
             is_qos: false,
             is_multicast: false,
             is_shm: false,
-            links: alloc::vec![LinkSnapshot::unicast("tcp/a:1", "tcp/b:2", None, 512)],
+            links: wz_session_core::face::FaceLinks::one(LinkSnapshot::unicast(
+                "tcp/a:1", "tcp/b:2", None, 512,
+            )),
             closed_whole: false,
         };
         let (row, _) = FaceLinkRow::of_snapshot(&face, 0).expect("the face's one link");

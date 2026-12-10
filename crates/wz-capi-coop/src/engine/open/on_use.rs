@@ -26,6 +26,21 @@ impl FormBeside {
     }
 }
 
+/// The layout of the block an open takes for its session's image, its head alone: the tables
+/// take their memory at their first row, so the region's arena (`_reserved`) is no part of it, as
+/// [`lend_session`] takes it (`crate::image::take`).
+pub(in crate::engine) const fn image_block_layout<
+    L: CoopLinks + 'static,
+    C: ClockSource + Clone + 'static,
+    Abi: EngineCallbacks,
+>(
+    _reserved: usize,
+) -> Option<core::alloc::Layout> {
+    Some(core::alloc::Layout::new::<
+        crate::image::ImageHead<StateLayout<FaceRec<C, L, Abi>, Abi>, Session<L, C, Abi>>,
+    >())
+}
+
 /// Count the session opened with `config` from `from` by its plan (`OpenFrom::plan`), then take
 /// its image of `memory`: the session's own state, which holds the places of its values and the
 /// budget its keys are counted against, and the place of its engine. Each table of the session is
@@ -56,6 +71,8 @@ pub(in crate::engine) fn lend_session<
     #[cfg(any(feature = "runtime-plan", test))]
     let mut laid_out = core::mem::MaybeUninit::uninit();
     let plan = from.plan(
+        #[cfg(any(feature = "runtime-plan", test))]
+        crate::arena::PlanShape::of(config).over::<L>(),
         #[cfg(any(feature = "runtime-plan", test))]
         config,
         #[cfg(any(feature = "runtime-plan", test))]
@@ -106,9 +123,9 @@ pub(in crate::engine) fn lend_session<
     // The ABI's value takes a place of its own, as the handle's does, held by the value until its
     // drop has run.
     let abi_value = AbiValue::owned(OwnHandle::taken(plan.abi_value_bytes())?);
-    // The ring is laid out in no row: its bytes are taken at the caches' first use.
+    // The caches' table is laid out in no row: its chunks are taken at the caches' first use.
     #[cfg(feature = "advanced-cache")]
-    let cache = CacheRing::counted(plan.session().cache_bytes());
+    let cache = SessionCacheTable::counted(plan.session().cache_bytes());
     // The lookup's sockets lie in a place of their own taken here.
     #[cfg(feature = "lookup-walk")]
     let lookup = look_up(config, OwnHandle::taken(plan.lookup_bytes())?)?;

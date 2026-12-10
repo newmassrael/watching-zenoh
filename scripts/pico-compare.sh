@@ -39,6 +39,10 @@
 #                                             subprofile's legs for the zenoh-c family: count_sub and paced_pub built
 #                                             against zenoh-c's default build and against wz-capi-c for its preset,
 #                                             the two libraries `parity c` builds (subprofile-c below)
+#   scripts/pico-compare.sh subprofile-c-engines [size] [count] [rate]
+#                                             subprofile's legs for the engine pair: count_sub and paced_pub built
+#                                             against wz-capi-c on the tokio engine and on the cooperative engine,
+#                                             the two libraries `parity c-engines` builds (subprofile-c-engines below)
 #   scripts/pico-compare.sh opprofile [ops] [size]
 #                                             what ONE OPERATION costs in instructions, for each library, under
 #                                             callgrind at two counts so that start and end cancel: put, get with the
@@ -107,7 +111,7 @@
 #   scripts/pico-compare.sh run-text
 #                                             the list of the code a run of the perf matrix executes, by which the
 #                                             library without `std` lays that code out ahead of the rest of its
-#                                             text (docs/win-budget/rss.md section 5.4): the arms built as `perf`
+#                                             text (docs/size/win-budget/rss.md section 5.4): the arms built as `perf`
 #                                             builds them, every tcp, udp and multicast cell run once and short
 #                                             with each probe under callgrind (perf_matrix.py run --trace-text),
 #                                             and the functions each library executed read from the profiles
@@ -170,19 +174,21 @@ cd "$root" || exit 2
 
 wz_env="${PICO_CMP_WZ_ENV:-}"
 
-# THE CPUS EACH SIDE OF A PAIR RUNS ON. A variable that names them is used as given; an unset one takes its side
-# from this host's topology (perf_matrix.py pin-sides), so a host of another shape than the one the fixed layout
-# was measured on is pinned to CPUs it has instead of every cell failing in taskset. A host with too few cores is
-# refused here, before anything is built or run, and the CPUs chosen are printed and carried into each record.
+# THE CPUS EACH SIDE OF A PAIR RUNS ON, by the one rule of scripts/host-bench/cpu_layout.py (plan pair). A variable
+# that names them is held to them once checked (online, runnable, off the system's core, no CPU or physical core
+# shared with the other side); an unset one takes its side from this host's topology. A host the plan does not fit
+# is refused here, before anything is built or run, and the layout is printed and carried into each record.txt
+# (`layout=`, the record as JSON), so a reading states the CPUs it ran on.
 client_cpus=""
 server_cpus=""
+layout_json=""
 pin_sides() {
-    local client_var="$1" server_var="$2" words how
-    words="$(python3 -I "$root/scripts/host-bench/perf_matrix.py" pin-sides "$client_var=${!client_var:-}" \
-        "$server_var=${!server_var:-}")" \
-        || { echo "pico-compare: NOT-MEASURED, no pinning on this host (perf_matrix.py pin-sides said why above)"; exit 2; }
-    read -r client_cpus server_cpus how <<<"$words"
-    echo "pico-compare: pinning $client_var=$client_cpus $server_var=$server_cpus ($how)"
+    local client_role="$1" client_var="$2" server_role="$3" server_var="$4" out how harness
+    out="$(python3 -I "$root/scripts/host-bench/cpu_layout.py" pair "$client_role:$client_var=${!client_var:-}" \
+        "$server_role:$server_var=${!server_var:-}")" \
+        || { echo "pico-compare: NOT-MEASURED, no layout on this host (cpu_layout.py said why above)"; exit 2; }
+    { read -r client_cpus server_cpus harness; read -r how; read -r layout_json; } <<<"$out"
+    echo "pico-compare: pinning $client_var=$client_cpus $server_var=$server_cpus, harness $harness ($how)"
 }
 ping_cpus=""
 pong_cpus=""
@@ -190,17 +196,17 @@ pub_cpus=""
 sub_cpus=""
 case "${1:-}" in
     rtt)
-        pin_sides PICO_CMP_PING_CPUS PICO_CMP_PONG_CPUS
+        pin_sides ping PICO_CMP_PING_CPUS pong PICO_CMP_PONG_CPUS
         ping_cpus="$client_cpus"
         pong_cpus="$server_cpus"
         ;;
-    thr | nodrop | nodrop-c | profile | tids | subprofile | subprofile-c | opprofile)
-        pin_sides PICO_CMP_PUB_CPUS PICO_CMP_SUB_CPUS
+    thr | nodrop | nodrop-c | profile | tids | subprofile | subprofile-c | subprofile-c-engines | opprofile)
+        pin_sides pub PICO_CMP_PUB_CPUS sub PICO_CMP_SUB_CPUS
         pub_cpus="$client_cpus"
         sub_cpus="$server_cpus"
         ;;
     parity | perf | run-text)
-        pin_sides PICO_CMP_CLIENT_CPUS PICO_CMP_SERVER_CPUS
+        pin_sides client PICO_CMP_CLIENT_CPUS server PICO_CMP_SERVER_CPUS
         ;;
 esac
 
@@ -216,7 +222,7 @@ pico_lib="$WZ_ARTIFACTS/target/zenoh-pico-build/lib"
 wz_profile=ship
 wz_lib="$WZ_ARTIFACTS/crates/target/$wz_profile"
 # The pico C library is a crate of its own, wz-capi-pico-lib (wz-capi-pico is the ABI's rlib). It has no `std`
-# (docs/win-budget/std-heap.md, S1) and is built as that library ships: the `capi-nostd` profile and its
+# (docs/size/win-budget/std-heap.md, S1) and is built as that library ships: the `capi-nostd` profile and its
 # configuration, for the host's own target, in a directory of its own. pico_form sets the words and the directory
 # of that build.
 wz_pico_args=()
@@ -503,16 +509,15 @@ build_get_relay() {
 # build_zenoh_c_family: the zenoh-c counterpart of the pico family, for `nodrop-c`. Variant P is the zenoh-c
 # release (its headers and libzenohc.so at the pinned version), variant W the wz library that stands in for it
 # (wz-capi-c built for the features of that release's zenoh_configure.h, the way Layer C1cc builds it). The
-# release is install-zenoh-c.sh's, at that installer's own default prefix: it is the published archive's arm,
-# which Layer C1cc already reads there, and a second install of one arm elsewhere is what
+# release is install-zenoh-c.sh's, the `zenoh-c` fixture unless the caller names its own: the published
+# archive's arm, which Layer C1cc already reads there, and a second install of one arm elsewhere is what
 # scripts/lib/zenoh_c_oracle_arms.py refuses. The benches are the same source (scripts/host-bench, BENCH_ZENOHC)
 # built against each, into $out/bin-c under the names the search program looks for.
 build_zenoh_c_family() {
-    local prefix="${WZ_ZENOH_C_PREFIX:-$HOME/.local}"
-    local ref="${WZ_ZENOH_C_REF:-$HOME/zenoh-c-ref}"
+    local prefix="${WZ_ZENOH_C_PREFIX:-$WZ_ARTIFACTS/target/zenoh-c}"
     local wz_c_lib="$wz_lib" args bench variant lib libname
     mkdir -p "$out/bin-c"
-    WZ_ZENOH_C_PREFIX="$prefix" WZ_ZENOH_C_REF="$ref" bash scripts/install-zenoh-c.sh >"$out/build-zenoh-c.log" 2>&1 \
+    bash scripts/install-zenoh-c.sh >"$out/build-zenoh-c.log" 2>&1 \
         || { echo "pico-compare: NOT-MEASURED, the zenoh-c release did not install (see $out/build-zenoh-c.log)"; exit 2; }
     bash scripts/provision-kconfiglib.sh >"$out/build-kconfiglib.log" 2>&1 \
         || { echo "pico-compare: NOT-MEASURED, kconfiglib did not install (see $out/build-kconfiglib.log)"; exit 2; }
@@ -538,8 +543,8 @@ build_zenoh_c_family() {
 }
 
 case "${1:-}" in
-    parity | perf | run-text | batch | fanin | subprofile-c)
-        # each builds its own arms (parity, perf, run-text, batch, fanin and subprofile-c below)
+    parity | perf | run-text | batch | fanin | subprofile-c | subprofile-c-engines)
+        # each builds its own arms (parity, perf, run-text, batch, fanin, subprofile-c and subprofile-c-engines below)
         ;;
     nodrop-c)
         bench_build zenoh-c build_zenoh_c_family
@@ -784,6 +789,7 @@ rtt_tool() {
         echo "tool=$tool events=$rtt_events"
         echo "size=8 base=$base count=$count warmup_ms=0 transport=tcp mode=peer"
         echo "ping_cpus=$ping_cpus pong_cpus=$pong_cpus wz_env=${wz_env:-none} wz_engine=$wz_engine"
+        echo "layout=$layout_json"
     } >"$run/record.txt"
     echo "round trip under $tool, 8 B, n=$base and n=$count round trips, no warm-up; ping on $ping_cpus, pong on $pong_cpus; wz env: ${wz_env:-none}; wz engine: $wz_engine" \
         | tee -a "$run/report.txt"
@@ -965,7 +971,7 @@ tids() {
 # PICO_CMP_TRANSPORT (subprofile, opprofile): tcp, the default, where the receiving side listens on
 # tcp/127.0.0.1:<port> and the sending side connects to it, or multicast, where both listen on the group
 # udp/224.0.0.224:<port>#iface=lo as the multicast cells of the performance matrix do (perf_matrix.py
-# endpoint_args), so the counts are of the group's send and receive paths (docs/win-budget/ir-multicast.md).
+# endpoint_args), so the counts are of the group's send and receive paths (docs/size/win-budget/ir-multicast.md).
 # The window and the idle run are the same on either.
 bench_transport="${PICO_CMP_TRANSPORT:-tcp}"
 
@@ -1774,6 +1780,7 @@ subprofile() {
         echo "callgraph=${PICO_CMP_SUBPROF_CALLGRAPH:-dwarf} events=$SUBPROF_EVENTS"
         echo "separate_threads=$(subprofile_separate && echo 1 || echo 0) callback=${PICO_CMP_SUBPROF_CALLBACK:-on_sample*}"
         echo "sub_cpus=$sub_cpus pub_cpus=$pub_cpus wz_env=${wz_env:-none} wz_engine=$wz_engine"
+        echo "layout=$layout_json"
     } >"$run/record.txt"
     echo "subscriber profile over $bench_transport, $size B, n=$base and n=$count over the seconds n=$count takes at $rate msg/s (callgrind $cg_rate, in a window with an idle run); subscriber on $sub_cpus, publisher on $pub_cpus; wz env: ${wz_env:-none}; wz engine: $wz_engine" \
         | tee -a "$run/report.txt"
@@ -1828,7 +1835,7 @@ subprofile() {
 # paced_pub (scripts/host-bench, BENCH_ZENOHC) against the original, zenoh-c's default build from its pinned source,
 # and against wz-capi-c for configs/zenoh-c_defconfig in the arm of the original's headers, both built by
 # parity_build_c as `parity c` builds its arms.
-# So the zenoh-c preset's Ir per received message (docs/win-budget/std-heap.md 3.2) is read of the same two
+# So the zenoh-c preset's Ir per received message (docs/size/win-budget/std-heap.md 3.2) is read of the same two
 # libraries whose text, heap peak and resident set `parity c` reads. PICO_CMP_STDLIB and PICO_CMP_ENGINE do not
 # apply: the preset states its library. Its callgrind runs keep each thread apart (--separate-threads=yes) and the
 # verdict is the receiving threads' instructions per received message, those that called count_sub's callback
@@ -1857,6 +1864,46 @@ subprofile_c() {
     subprofile "$@"
 }
 
+# ── subprofile-c-engines: the instructions a received message costs, on each engine of the zenoh-c ABI ──────
+#
+# subprofile-c-engines [size] [count] [rate]: subprofile's legs and reading, run on the engine pair `parity c-engines`
+# builds: count_sub and paced_pub (scripts/host-bench, BENCH_ZENOHC) against wz-capi-c on the tokio engine (arm P) and
+# on the cooperative engine (arm W), each with the capabilities parity_engine_words names. So a cell of an engine
+# swap (deploy/engine_swap_perf.json) that the cooperative engine loses is read down to the functions each engine
+# spends a received message in, by the receiving threads as subprofile-c reads them: both arms read on several
+# threads a process. Left under target/pico-compare/subprofile-runs/host-<time>/ with its record naming the family.
+# subprofile_c_engines_build <dir>: the engine pair built afresh into <dir> as `parity c-engines` builds it, and the
+# two programs subprofile runs built against each arm. They are built here and not with the pair, so a program the
+# pair's run does not use cannot fail that run's build.
+subprofile_c_engines_build() {
+    local dir="$1" prefix="$WZ_ARTIFACTS/target/zenoh-c-nounstable" example variant
+    rm -rf "$dir"
+    mkdir -p "$dir/bin" "$dir/lib-P" "$dir/lib-W"
+    bash scripts/provision-kconfiglib.sh >"$dir/build-kconfiglib.log" 2>&1 \
+        || parity_fail "kconfiglib did not install (see $dir/build-kconfiglib.log)"
+    parity_build_c_engines "$dir"
+    for example in paced_pub count_sub; do
+        for variant in P W; do
+            cc -std=gnu11 -O2 -DBENCH_ZENOHC "$root/scripts/host-bench/$example.c" -I"$prefix/include" \
+                -o "$dir/bin/${example}_$variant" -L"$dir/lib-$variant" -lwz_capi_c "-Wl,-rpath,$dir/lib-$variant" -lpthread \
+                2>"$dir/build-${example}_$variant.log" \
+                || parity_fail "$example against $variant did not build (see $dir/build-${example}_$variant.log)"
+        done
+    done
+}
+
+subprofile_c_engines() {
+    local dir="$out/subprofile-c-engines"
+    bench_build_locked subprofile_c_engines_build "$dir"
+    subprofile_bin="$dir/bin"
+    subprofile_family="c-engines: P $PARITY_REFERENCE, W $PARITY_IMAGE"
+    wz_engine="wz-capi-c on each engine (P engine-tokio, W os-host)"
+    # Judged by the receiving threads: the tokio arm reads each face on a thread of its own, the cooperative arm on
+    # the pool's owners beside its seat and lease threads.
+    subprofile_by_thread=1
+    subprofile "$@"
+}
+
 # ── opprofile: what one operation costs, in instructions ───────────────────────────────────────────────────
 #
 # opprofile [ops] [size]: scripts/host-bench/op_probe.c of each library does one operation [count] times spread
@@ -1865,12 +1912,14 @@ subprofile_c() {
 # what the larger run executed past the smaller one, over the operations it did past the smaller, is what one
 # operation costs. The operations (op_probe.c states each): put (the publisher's), get (the querier's wait for the
 # final notification included) with the queryable that answers it counted in the same runs, declare-sub,
-# declare-pub and declare-qbl (each with its undeclare), open (a session opened and closed) and none, the paced loop
-# alone, whose cost every other operation carries and which the summary takes off the op role ("net"). The peer of
-# every operation but get is count_sub of the same library, listening and not counted. [ops] is a comma list (all
-# of them), [size] the payload of a put and of a reply (8). The counts: PICO_CMP_OPPROF_BASE and
-# PICO_CMP_OPPROF_COUNT (2000 and 12000), PICO_CMP_OPPROF_GET_BASE and _GET_COUNT (200 and 1200),
-# PICO_CMP_OPPROF_OPEN_BASE and _OPEN_COUNT (20 and 120). Each run's span begins at one instant every counted
+# declare-pub and declare-qbl (each with its undeclare), declare-recv (a declaration the session is told, with its
+# undeclaration; THE DECLARATIONS below), open (a session opened and closed) and none, the paced loop alone, whose
+# cost every other paced operation carries and which the summary takes off the op role ("net"; declare-recv runs no
+# loop, so its net is its line). The peer of every operation but get is count_sub of the same library, listening and
+# not counted. [ops] is a comma list (all of them), [size] the payload of a put and of a reply (8). The counts:
+# PICO_CMP_OPPROF_BASE and PICO_CMP_OPPROF_COUNT (2000 and 12000), PICO_CMP_OPPROF_GET_BASE and _GET_COUNT (200 and
+# 1200), PICO_CMP_OPPROF_OPEN_BASE and _OPEN_COUNT (20 and 120), PICO_CMP_OPPROF_DECL_BASE and _DECL_COUNT (16 and
+# 80). Each run's span begins at one instant every counted
 # process is given (-a -, scripts/host-bench/bench_window.h) once each has said it is ready, an event and not a
 # time: the instant is written to their standard input then, so a slow start of a process under valgrind delays
 # the run and cannot make it miss its instant (opprofile_trial). The peer is ready once its entity is declared,
@@ -1906,6 +1955,19 @@ subprofile_c() {
 # hold every answer to one write is NOT-MEASURED) and the querier's socket reads per get (1 through the relay), the
 # turns the line was made of, apart from its instructions. The queryable's sends and its count are unchanged.
 #
+# THE DECLARATIONS. What a session does with a declaration it is told is a cost apart from the operations that
+# make one, and it was mixed into the open: a peer that declared a subscriber told each opened session of it, and
+# whether the session read that before it closed was how the host scheduled the two processes, so the open's line
+# moved by thousands of instructions between runs of one tree. The two are measured apart, each with the other held
+# out. The open's peer declares nothing (count_sub -N 0), so its line is the open alone. declare-recv's peer
+# (count_sub -N 0 -D COUNT) declares COUNT subscribers at the run's instant, each undeclared at once (so no table
+# holds more than one), and then one on KEY/done, which the operation's publisher on that key waits for: the session
+# has then read the whole burst, on one link in order (op_probe.c); its line is one declaration and its
+# undeclaration. Both record the declarations each run received, by the calls of the functions the arm reads one
+# with (opprofile_declare_fns), and a run whose count is not the cell's is NOT-MEASURED: none in either run of the
+# open, two for each declare-recv operation past the smaller run (op_stages.py declares). Left as declares.tsv and in
+# report.txt.
+#
 # THE STAGES. An operation that has rows in scripts/host-bench/op_stages.tsv (the get) has its op role's line cut
 # into stages beside it (opprofile_stages), from the same two callgrind files of each arm: every function's own
 # instructions go to the stage its row names, a shared body's to the stages of its callers, so the stages of an arm
@@ -1920,7 +1982,7 @@ subprofile_c() {
 # thread started in; then each thread's top functions, and the stages of each thread and of all of them as one
 # where the operation has stages. Left as threads-<op>-<arm>.tsv and in report.txt.
 
-OPPROF_OPS=put,get,declare-sub,declare-pub,declare-qbl,open,none
+OPPROF_OPS=put,get,declare-sub,declare-pub,declare-qbl,declare-recv,open,none
 
 # The operations opprofile measures over multicast (PICO_CMP_TRANSPORT): the put the multicast cells of the
 # performance matrix carry, and the paced loop its net is taken from; [ops] unset there means these.
@@ -1984,11 +2046,60 @@ opprofile_thread_turn() {
     esac
 }
 
+# opprofile_declare_fns <variant>: the counter of the declarations one arm's session received (THE DECLARATIONS),
+# as op_stages.py declares takes it: --add and --less, each with the shell pattern over callgrind's names of a
+# function whose calls are added or taken off. zenoh-pico's are the handlers its read hands a subscriber, queryable
+# or token declaration and their undeclarations to, each in another file than its caller, so no inlining folds them
+# away; wz reads every Declare in one out-of-line function, a Final too, so the Final's own reader is taken off.
+# PICO_CMP_OPPROF_DECLARES_ADD_<P|W> and _LESS_<P|W> name others, each a list of patterns split by |.
+opprofile_declare_fns() {
+    local add less pattern list=()
+    case "$1" in
+        P) add="${PICO_CMP_OPPROF_DECLARES_ADD_P:-_z_interest_process_declares|_z_interest_process_undeclares}"
+           less="${PICO_CMP_OPPROF_DECLARES_LESS_P:-}" ;;
+        *) add="${PICO_CMP_OPPROF_DECLARES_ADD_W:-*::network_message::read_declare}"
+           less="${PICO_CMP_OPPROF_DECLARES_LESS_W:-<wz_codecs::decl_final::DeclFinalView>::read_with::<*>}" ;;
+    esac
+    IFS='|' read -r -a list <<<"$add"
+    for pattern in ${list[@]+"${list[@]}"}; do
+        [ -n "$pattern" ] && printf '%s\n%s\n' --add "$pattern"
+    done
+    list=()
+    [ -z "$less" ] || IFS='|' read -r -a list <<<"$less"
+    for pattern in ${list[@]+"${list[@]}"}; do
+        [ -n "$pattern" ] && printf '%s\n%s\n' --less "$pattern"
+    done
+    return 0
+}
+
+# opprofile_declares <op> <variant> <base> <count> <run>: the declarations the op role's two runs of one arm
+# received, judged against the ones the cell made (THE DECLARATIONS): none in either run of the open, whose peer
+# declares nothing, and two for each declare-recv operation past the smaller run, a subscriber and its
+# undeclaration. Appends to <run>/declares.tsv; returns 2 when they are not the cell's or the read was refused,
+# and the cell is not measured.
+opprofile_declares() {
+    local op="$1" variant="$2" base="$3" count="$4" run="$5" rc=0 counter=() expect=(--per-op 0 --fixed 0)
+    local thread=()
+    [ "$op" = declare-recv ] && expect=(--per-op 2)
+    opprofile_separate && thread=(--thread all)
+    mapfile -t counter < <(opprofile_declare_fns "$variant")
+    python3 -I "$root/scripts/host-bench/op_stages.py" declares --run "$run" --op "$op" --arm "$variant" \
+        --base "$base" --count "$count" "${expect[@]}" ${counter[@]+"${counter[@]}"} ${thread[@]+"${thread[@]}"} \
+        --tsv "$run/declares.tsv" 2>&1 || rc=$?
+    case "$rc" in
+        0) return 0 ;;
+        1) echo "  op=$op arm=$variant: NOT-MEASURED, its runs did not receive the declarations the cell made" ;;
+        *) echo "  op=$op arm=$variant: NOT-MEASURED, op_stages.py declares exit $rc (2: refused)" ;;
+    esac
+    return 2
+}
+
 # opprofile_counts <op>: the smaller and the larger count of <op>.
 opprofile_counts() {
     case "$1" in
         get) echo "${PICO_CMP_OPPROF_GET_BASE:-200} ${PICO_CMP_OPPROF_GET_COUNT:-1200}" ;;
         open) echo "${PICO_CMP_OPPROF_OPEN_BASE:-20} ${PICO_CMP_OPPROF_OPEN_COUNT:-120}" ;;
+        declare-recv) echo "${PICO_CMP_OPPROF_DECL_BASE:-16} ${PICO_CMP_OPPROF_DECL_COUNT:-80}" ;;
         *) echo "${PICO_CMP_OPPROF_BASE:-2000} ${PICO_CMP_OPPROF_COUNT:-12000}" ;;
     esac
 }
@@ -1998,11 +2109,14 @@ opprofile_counts() {
 # window around the span, for get; count_sub, not counted, for the others. The run starts on readiness
 # (bench_launch_ready), not by a time set in advance that a slow host can outrun:
 #   * the peer listens on a port of bench_port and says it is ready once its entity is declared (the queryable,
-#     or count_sub's subscriber); for get the relay then listens on a port the system gives it (opprofile_relay);
+#     or count_sub's subscriber; for open and declare-recv it declares none, and for declare-recv its key
+#     expression, THE DECLARATIONS above); for get the relay then listens on a port the system gives it
+#     (opprofile_relay);
 #   * op_probe, connected to the relay for get and to the peer for the others, says it is ready once its session
-#     knows the peer's entity: a get's querier, a put's publisher or, for the others but open, a publisher
-#     declared for the purpose finds it by its matching status (op_probe.c), and on a group count_sub says it
-#     heard op_probe's session (bench_heard);
+#     knows the peer's entity: a get's querier, a put's publisher or, for the others but open and declare-recv, a
+#     publisher declared for the purpose finds it by its matching status (op_probe.c); declare-recv once its
+#     publisher on KEY/done waits with nothing matched; and on a group count_sub says it heard op_probe's session
+#     (bench_heard);
 #   * then the start instant is taken <guard> ms plus PICO_CMP_OPPROF_START_MS (2000) from then and written to
 #     both processes' standard input (bench_gate), so that the peer's window, which opens <guard> ms before the
 #     instant, opens after every process was ready.
@@ -2017,8 +2131,12 @@ opprofile_trial() {
     local op="$1" variant="$2" count="$3" size="$4" seconds="$5" guard="$6" stem="$7"
     local ready="${PICO_CMP_OPPROF_READY_S:-60}" start_ms="${PICO_CMP_OPPROF_START_MS:-2000}"
     local tries="${PICO_CMP_OPPROF_TRIES:-3}" try port peer probe start life why said peer_gate probe_gate
-    local send_end=() threads=()
+    local send_end=() threads=() peer_args=()
     opprofile_separate && threads=(--separate-threads=yes)
+    case "$op" in
+        open) peer_args=(-N 0) ;;
+        declare-recv) peer_args=(-N 0 -D "$count") ;;
+    esac
     # What a process of the run may live at most, the readiness bounds included: a bound for timeout(1) only.
     life=$((2 * ready + seconds + (start_ms + 3 * guard) / 1000 + 150))
     for try in $(seq 1 "$tries"); do
@@ -2038,7 +2156,7 @@ opprofile_trial() {
         else
             # count_sub is not counted; its window around the span is two stores.
             compose "$variant" "$sub_cpus" timeout "$life" "$out/bin/count_sub_$variant" -m peer "${LISTEN_END[@]}" \
-                -a - -t "$seconds" -g "$guard"
+                ${peer_args[@]+"${peer_args[@]}"} -a - -t "$seconds" -g "$guard"
             bench_launch_ready "the peer on ${LISTEN_END[1]}" "$stem.peer" "$ready" || why="$BENCH_WHY"
         fi
         peer="$BENCH_PID"
@@ -2312,6 +2430,9 @@ opprofile_arm() {
         opprofile_relay_ok "$variant" "$lo" "$base" "$done_lo" || return 2
         opprofile_relay_ok "$variant" "$hi" "$count" "$done_hi" || return 2
     fi
+    if [ "$op" = open ] || [ "$op" = declare-recv ]; then
+        opprofile_declares "$op" "$variant" "$base" "$count" "$run" || return 2
+    fi
     opprofile_role "$op" "$variant" "$lo" "$hi" $((done_hi - done_lo)) "$base" "$count" "$run" || status=2
     if [ "$op" = get ]; then
         opprofile_reads "$variant" "$lo" "$hi" "$base" "$count" $((done_hi - done_lo))
@@ -2323,7 +2444,7 @@ opprofile_arm() {
 # opprofile_stages <op> <base> <count> <run>: the op role's line of each arm cut into the stages of
 # scripts/host-bench/op_stages.tsv, read from the same callgrind files (op_stages.py), into report.txt and
 # <run>/stages-<op>.tsv. An operation with no row in the table has no stages. A stage is a reading aid beside the
-# line and not its verdict (docs/win-budget/ir-send-query.md D5), so a read the reader refuses, or leaves with
+# line and not its verdict (docs/size/win-budget/ir-send-query.md D5), so a read the reader refuses, or leaves with
 # functions no row names, is reported and changes no exit status.
 opprofile_stages() {
     local op="$1" base="$2" count="$3" run="$4" table="$root/scripts/host-bench/op_stages.tsv" rc thread
@@ -2355,7 +2476,8 @@ opprofile_stages() {
 }
 
 # opprofile_summary <per-op.tsv>: each operation's instructions for P and W, W over P, and net: for the op role
-# its figure less the paced loop's (op=none, of the same arm), for the peer role the larger run past the idle run.
+# its figure less the paced loop's (op=none, of the same arm), or the figure itself for an operation that runs no
+# loop (declare-recv), for the peer role the larger run past the idle run.
 opprofile_summary() {
     python3 -I - "$1" <<'PY'
 import sys
@@ -2365,6 +2487,8 @@ for line in open(sys.argv[1], encoding="utf-8"):
     op, arm, role, per, net = line.rstrip("\n").split("\t")
     rows[(op, role, arm)] = (float(per), None if net == "-" else float(net))
 loop = {arm: rows[("none", "op", arm)][0] if ("none", "op", arm) in rows else None for arm in "PW"}
+# The operations op_probe does without the paced loop, so nothing of the loop's is in their figure.
+UNPACED = {"declare-recv"}
 
 
 def show(value, width):
@@ -2375,8 +2499,8 @@ def ratio(a, b, width):
     return f"{b / a:>{width}.2f}" if a and b is not None else f"{'-':>{width}}"
 
 
-print("  summary, Ir per operation (net: the op role less the paced loop, op=none, of the same arm; the peer role")
-print("  the larger run past the idle run of the same window):")
+print("  summary, Ir per operation (net: the op role less the paced loop, op=none, of the same arm, declare-recv")
+print("  running none; the peer role the larger run past the idle run of the same window):")
 print(f"    {'operation':<16} {'role':<5} {'P':>12} {'W':>12} {'W/P':>7} {'P net':>12} {'W net':>12} {'W/P net':>8}")
 for op, role in sorted({(op, role) for op, role, _ in rows}):
     if op == "none":
@@ -2385,7 +2509,9 @@ for op, role in sorted({(op, role) for op, role, _ in rows}):
     for arm in "PW":
         value, over_idle = rows.get((op, role, arm), (None, None))
         per[arm] = value
-        if role == "op":
+        if role == "op" and op in UNPACED:
+            net[arm] = value
+        elif role == "op":
             net[arm] = value - loop[arm] if value is not None and loop[arm] is not None else None
         else:
             net[arm] = over_idle
@@ -2448,7 +2574,9 @@ opprofile() {
         for op in "${list[@]}"; do
             echo "counts $op=$(opprofile_counts "$op")"
         done
+        echo "declares_P=$(opprofile_declare_fns P | paste -sd ' ') declares_W=$(opprofile_declare_fns W | paste -sd ' ')"
         echo "op_cpus=$pub_cpus peer_cpus=$sub_cpus wz_env=${wz_env:-none}"
+        echo "layout=$layout_json"
         echo "pico_lib=$pico_lib"
         echo "wz=$wz_engine"
     } >"$run/record.txt"
@@ -2604,11 +2732,11 @@ $built"
 # original's headers.
 #
 # parity_c_cargo_words <preset words> <zenoh_configure.h>: the cargo words of wz-capi-c for programs compiled against
-# that header: the preset's (parity_preset_args zenoh-c) and the arm the header's layout switches select
-# (wz_config.py --drop-in-features c, the rule Layer C1cc builds its oracle's library by). The defconfig states
-# capabilities, and an arm is none: without it the library is the unstable arm, whose option structs are larger
-# than the ones a program of the default header allocates, so z_publisher_options_default writes past the
-# program's struct. Refuses, saying why, a header absent or one the rule cannot read.
+# that header: the preset's (parity_preset_args zenoh-c), the arm the header's layout switches select and the
+# capabilities its switches carry (the unstable arm's advanced doors), by wz_config.py --drop-in-features c, the
+# rule Layer C1cc builds its oracle's library by. The defconfig states capabilities, and an arm is none: without
+# it the library is the unstable arm, whose option structs are larger than the ones a program of the default
+# header allocates, so z_publisher_options_default writes past the program's struct. Refuses, saying why, a header absent or one the rule cannot read.
 parity_c_cargo_words() {
     local arm
     [ -f "$2" ] || { echo "no $2 to read the programs' layout arm from"; return 1; }
@@ -2622,7 +2750,7 @@ parity_c_cargo_words() {
 parity_zenoh_c_original() {
     local dir="$1" prefix="$2" ref="$3"
     if [ ! -f "$ref/examples/z_ping.c" ]; then
-        WZ_ZENOH_C_REF="$ref" bash scripts/install-zenoh-c.sh >"$dir/build-zenoh-c-source.log" 2>&1 \
+        bash scripts/install-zenoh-c.sh >"$dir/build-zenoh-c-source.log" 2>&1 \
             || parity_fail "the zenoh-c source did not install (see $dir/build-zenoh-c-source.log)"
     fi
     WZ_ZENOH_C_REF="$ref" bash scripts/install-zenoh-c-arm.sh nounstable "$prefix" >"$dir/build-zenoh-c.log" 2>&1 \
@@ -2630,7 +2758,7 @@ parity_zenoh_c_original() {
 }
 
 parity_build_c() {
-    local dir="$1" prefix="$WZ_ARTIFACTS/target/zenoh-c-nounstable" ref="${WZ_ZENOH_C_REF:-$HOME/zenoh-c-ref}"
+    local dir="$1" prefix="$WZ_ARTIFACTS/target/zenoh-c-nounstable" ref="${WZ_ZENOH_C_REF:-$WZ_ARTIFACTS/target/zenoh-c-ref}"
     local args env_lines example variant name
     local -a build_env=()
     parity_zenoh_c_original "$dir" "$prefix" "$ref"
@@ -2673,12 +2801,16 @@ wz_build_env=${build_env[*]}"
 }
 
 # parity_engine_words <engine> <header>: the cargo words of a wz-capi-c build on <engine> (engine-tokio or os-host)
-# with the peer role and the answer to a peer's Interest, and the layout arm of <header>, which the programs are
-# compiled against (parity_c_cargo_words). The answer is the one capability of the default beside the role a pair
-# needs: a publisher that connects after its subscriber declared learns of it only from the answer to its Interest,
-# and a peer without it is told of no subscriber to put to.
+# with the peer role, the answer to a peer's Interest and the reads of several faces at once, and the layout arm of
+# <header>, which the programs are compiled against (parity_c_cargo_words). The answer is the capability of the
+# default a pair needs beside the role: a publisher that connects after its subscriber declared learns of it only
+# from the answer to its Interest, and a peer without it is told of no subscriber to put to. The reads are how
+# zenoh-c reads its links, each on a task of its own, and the default carries them (`concurrent-reads`): the tokio
+# engine reads each face on a thread of its own whatever is named, the cooperative engine only with that
+# capability, so an arm W without it reads every face on one thread and the fan-in cells weigh one reader against
+# as many as there are publishers.
 parity_engine_words() {
-    parity_c_cargo_words "--no-default-features --features $1,peer,interest-answer" "$2"
+    parity_c_cargo_words "--no-default-features --features $1,peer,interest-answer,concurrent-reads" "$2"
 }
 
 # The engine pair: wz-capi-c on the tokio engine (arm P) and on the cooperative engine (arm W), each its own build
@@ -2686,7 +2818,7 @@ parity_engine_words() {
 # limits or policies: both build at the same constants. The programs are compiled from zenoh-c's own examples and
 # headers, as `parity c` compiles them.
 parity_build_c_engines() {
-    local dir="$1" prefix="$WZ_ARTIFACTS/target/zenoh-c-nounstable" ref="${WZ_ZENOH_C_REF:-$HOME/zenoh-c-ref}"
+    local dir="$1" prefix="$WZ_ARTIFACTS/target/zenoh-c-nounstable" ref="${WZ_ZENOH_C_REF:-$WZ_ARTIFACTS/target/zenoh-c-ref}"
     local engine variant words example notes=""
     parity_zenoh_c_original "$dir" "$prefix" "$ref"
     for variant in P W; do
@@ -2845,6 +2977,7 @@ parity() {
         echo "boots=$boots of each image, alternating; sizes=$sizes"
         echo "steps=${steps:-all} fan_in=${fan:-none}"
         echo "client_cpus=$client_cpus server_cpus=$server_cpus"
+        echo "layout=$layout_json"
         echo "reference=$PARITY_REFERENCE image=$PARITY_IMAGE"
         echo "$PARITY_NOTES"
         echo "parity_exit=$rc"
@@ -3106,7 +3239,7 @@ perf_matrix() {
 }
 
 # perf_run_text: the list of the code a run of the perf matrix executes, which the library without `std` is linked
-# by (docs/win-budget/rss.md section 5.4, cell R6). The arms are built as `perf` builds them (perf_build); every
+# by (docs/size/win-budget/rss.md section 5.4, cell R6). The arms are built as `perf` builds them (perf_build); every
 # cell of the tcp, udp and multicast transports, at every size and with batching off and on, runs once and short
 # with each probe under callgrind (perf_matrix.py run --trace-text: the figures are the tracer's and nothing judges
 # them); then the functions each library executed are read from the profiles (perf_matrix.py run-text), arm P's
@@ -3499,13 +3632,13 @@ time.sleep(30)' "$port" &
         "$(parity_c_cargo_words "--no-default-features --features peer" "$dir/zenoh_configure.h")" \
         "--no-default-features --features peer --features wz-capi-c/zenoh-c-no-unstable-api"
     printf '%s\n' '#define Z_FEATURE_UNSTABLE_API' >"$dir/zenoh_configure.h"
-    selftest_check "parity_c_cargo_words: a header of the unstable arm leaves the preset's words as they are" \
+    selftest_check "parity_c_cargo_words: a header of the unstable arm adds no arm, only the advanced doors it carries" \
         "$(parity_c_cargo_words "--no-default-features --features peer" "$dir/zenoh_configure.h")" \
-        "--no-default-features --features peer"
+        "--no-default-features --features peer --features wz-capi-c/advanced"
     printf '%s\n' '#define Z_FEATURE_TRANSPORT_TCP' >"$dir/zenoh_configure.h"
-    selftest_check "parity_engine_words: an arm of the engine pair is its engine and the peer role, with the header's arm" \
+    selftest_check "parity_engine_words: an arm of the engine pair is its engine, the peer role and the concurrent reads, with the header's arm" \
         "$(parity_engine_words os-host "$dir/zenoh_configure.h")" \
-        "--no-default-features --features os-host,peer,interest-answer --features wz-capi-c/zenoh-c-no-unstable-api"
+        "--no-default-features --features os-host,peer,interest-answer,concurrent-reads --features wz-capi-c/zenoh-c-no-unstable-api"
     held="$(parity_c_cargo_words "--no-default-features" "$dir/absent.h")"
     held="$held rc=$?"
     selftest_check "parity_c_cargo_words: a header absent is refused" "$held" \
@@ -3562,6 +3695,7 @@ case "$mode" in
     profile) profile "$@" ;;
     subprofile) subprofile "$@" ;;
     subprofile-c) subprofile_c "$@" ;;
+    subprofile-c-engines) subprofile_c_engines "$@" ;;
     opprofile) opprofile "$@" ;;
     parity) parity "$@" ;;
     perf) perf_matrix "$@" ;;
@@ -3570,7 +3704,7 @@ case "$mode" in
     fanin) fanin "$@" ;;
     selftest) selftest ;;
     *)
-        echo "usage: $0 rtt [reps] | thr [reps] [sizes...] | nodrop [reps] [sizes,comma,separated] | nodrop-c [reps] [sizes] | profile [size] [rate] | subprofile [size] [count] [rate] | subprofile-c [size] [count] [rate] | opprofile [ops,comma,separated] [size] | parity <pico|c|rust|c-engines> [boots] [sizes] | perf [reps] [sizes,comma,separated] | run-text | batch [sizes,comma,separated] [count] | fanin [rounds] [publishers] [size] [hz] [seconds] [block|drop] [pairs] | selftest" >&2
+        echo "usage: $0 rtt [reps] | thr [reps] [sizes...] | nodrop [reps] [sizes,comma,separated] | nodrop-c [reps] [sizes] | profile [size] [rate] | subprofile [size] [count] [rate] | subprofile-c [size] [count] [rate] | subprofile-c-engines [size] [count] [rate] | opprofile [ops,comma,separated] [size] | parity <pico|c|rust|c-engines> [boots] [sizes] | perf [reps] [sizes,comma,separated] | run-text | batch [sizes,comma,separated] [count] | fanin [rounds] [publishers] [size] [hz] [seconds] [block|drop] [pairs] | selftest" >&2
         exit 2
         ;;
 esac

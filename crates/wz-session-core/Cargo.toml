@@ -325,6 +325,12 @@ publish-statements = []
 # cooperative engine's `get-to-peer`.
 addressed-gets = []
 
+# `link-report`: a get's options may carry the caller's report of what became of each of its
+# sends, link by link (`link_report::LinkReport`), which the engine notes an entry in for each
+# face or group a send was decided for. Off by default, as upstream reports no link apart; named
+# by the cooperative engine's `link-report`.
+link-report = []
+
 # `face-departures`: a face's departure is held for the session's watchers of its faces until it is
 # told, and its place with it. The dial role's lost link waits in `Departing` until its owner says
 # the departure is told (`link_life::LinkIo::departure`). Without it no departure is held, as in a
@@ -343,6 +349,18 @@ face-departures = []
 # default, so a build whose ABI does not read it keeps no flag and notes nothing: every departure
 # there is told as a lost link's.
 transport-closed-whole = ["face-departures"]
+
+# `close-scope-link`: every Close this session writes names its link alone (`FLAG_T_CLOSE_S`
+# clear), the session's last link's as well, as zenoh's transport writes each Close
+# (`io/zenoh-transport/src/unicast/universal/transport.rs` @
+# `async fn close(&self, reason: u8) -> ZResult<()> {`, whose Close is `session: false`; no Close
+# of zenoh's transport sets the flag); the peer then deletes the link and with its last the
+# transport, and tells the link's going. Off, a link that is the whole of an established session
+# closes the session (the flag set), as zenoh-pico's transport does: its close passes
+# `link_only = false` (`src/transport/transport.c` @ `_z_transport_close(_z_transport_t *zt`),
+# which sets the flag (`src/protocol/definitions/transport.c` @ `if (link_only == false) {`). The
+# zenoh-c ABI turns it on; the zenoh-pico ABI keeps it off.
+close-scope-link = ["codec-close"]
 
 # The Put and Del bodies of a Request, which zenoh-pico's decoder takes and zenoh 1.10.1's does not
 # (its `RequestBody` has the Query alone): the arms of `wz-codecs/request-put-del` and the code that
@@ -1852,6 +1870,12 @@ held-slab = ["alloc", "dep:wz-platform"]
 # cooperative engine runs its jobs in its own turn and holds none.
 held-tick = ["alloc", "dep:wz-platform"]
 
+# A byte string that goes on along a chain of fixed chunks past its first slice
+# (`byte_run::RunRef::chained`): what an advanced publisher's cache, which keeps a sample in a chain of fixed chunks, answers a
+# get out of. `wz-ext-pubsub` turns it on wherever it builds that cache; a build without it lends
+# every byte string in one slice, and its readers read one slice.
+advanced-cache = []
+
 # R311y22b — no [build-dependencies]: the statechart codegen moved to the
 # committed out/wz-session-core/*_sm.rs via the `xtask` codegen SSOT, so its
 # build script (build.rs, which states the cfgs its features decide) generates
@@ -2024,6 +2048,8 @@ wz-keyexpr-match = { path = "../wz-keyexpr-match", default-features = false, fea
 # path-dep boundary keeps zero test-only code in the production
 # artifact regardless of workspace-level Cargo feature unification.
 wz-session-core-test-support = { path = "../wz-session-core-test-support" }
+# The files of the checkout the tests read at run time, each named by its tree path.
+wz-codegen-build = { path = "../wz-codegen-build" }
 # R311fu — owned->wire `TestWire` projection SSOT for the request/
 # response builder byte-compare tests (request_build / response_build /
 # query). This crate's `codec-request` / `codec-response` features

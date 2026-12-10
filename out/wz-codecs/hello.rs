@@ -6,15 +6,16 @@
 
 use sce_forge_runtime::codec::{CodecError, SceCursor, SceReader, SceSink};
 // RFC §synth-5-B: `VecSink` and the heap-backed `encode_to_vec` facade
-// are gated on the `alloc` feature (see
+// exist where the runtime is built with its `alloc` feature (see
 // `backends/rust/forge-runtime/src/codec.rs`). MCU / `no_std` consumers see
-// only the sink-based primary `encode` + `SliceSink` paths.
-#[cfg(feature = "alloc")]
-extern crate alloc;
-#[cfg(feature = "alloc")]
-use alloc::vec::Vec;
-#[cfg(feature = "alloc")]
-use sce_forge_runtime::codec::VecSink;
+// only the sink-based primary `encode` + `SliceSink` paths. The runtime's
+// `with_alloc!` reads that choice where the runtime is built, so this unit
+// names no feature of the crate that includes it (docs/adr/0053, amendment
+// of 2026-12-07).
+sce_forge_runtime::with_alloc! {
+    use sce_forge_runtime::__private::Vec;
+    use sce_forge_runtime::codec::VecSink;
+}
 
 use sce_forge_runtime::codec::{Bounded, ListView};
 use super::locator::LocatorView;
@@ -160,6 +161,8 @@ impl<S: HelloStorage> Default for HelloIn<S> {
 
 // `Hello` is not a table of its value's layout (docs/adr/0180, D1):
 // its caller hands it flag inputs, which no table reads, so every build reads and writes it by its printed body.
+
+// `Hello` by the size model (docs/adr/0203): printed: no table states it, since its caller hands it flag inputs, which no table reads.
 
 #[allow(dead_code)]
 impl<S: HelloStorage> HelloIn<S> {
@@ -313,23 +316,25 @@ impl<S: HelloStorage> HelloIn<S> {
         HelloWire::encode_form(self, w)
     }
 
-    /// Heap-backed convenience facade. It reserves nothing, since the
-    /// largest frame passes `u32` (docs/adr/0077 §7), and delegates to
-    /// `encode` over a
-    /// `VecSink`, and returns the freshly-encoded bytes: the encode refuses
-    /// no value and the vector cannot run out of room. Callers targeting
-    /// zero-alloc hot paths should call `encode` directly against a
-    /// caller-owned sink.
-    ///
-    /// Gated on the `alloc` feature — `VecSink` lives behind the
-    /// same gate (see `backends/rust/forge-runtime/src/codec.rs`). MCU /
-    /// `no_std` builds without `alloc` only see the sink-based
-    /// primary `encode`.
-    #[cfg(feature = "alloc")]
-    pub fn encode_to_vec(&self) -> Vec<u8> where S: HelloWrite {
-        let mut _sce_v: Vec<u8> = Vec::new();
-        let Ok(()) = self.encode(&mut VecSink::new(&mut _sce_v));
-        _sce_v
+    sce_forge_runtime::with_alloc! {
+        /// Heap-backed convenience facade. It reserves nothing, since the
+        /// codec has no largest frame or one past `u32` (docs/adr/0077 §7), and
+        /// delegates to `encode` over a
+        /// `VecSink`, and returns the freshly-encoded bytes: the encode refuses
+        /// no value and the vector cannot run out of room. Callers targeting
+        /// zero-alloc hot paths should call `encode` directly against a
+        /// caller-owned sink.
+        ///
+        /// Present exactly where `sce-forge-runtime` is built with its `alloc`
+        /// feature, as `VecSink` is: the runtime's `with_alloc!` reads that
+        /// choice, so the crate that includes this unit declares nothing for it
+        /// (docs/adr/0053, amendment of 2026-12-07). `no_std` builds without
+        /// `alloc` see only the sink-based primary `encode`.
+        pub fn encode_to_vec(&self) -> Vec<u8> where S: HelloWrite {
+            let mut _sce_v: Vec<u8> = Vec::new();
+            let Ok(()) = self.encode(&mut VecSink::new(&mut _sce_v));
+            _sce_v
+        }
     }
 }
 
@@ -351,7 +356,7 @@ pub trait HelloForm: ::sce_forge_runtime::__private::Form {
     /// The `zid` field.
     fn zid(&self) -> ::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::ByteRun, 16, 1>;
     /// The `locators` field.
-    fn locators(&self) -> Option<::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::locator::LocatorForm> + Clone, { usize::MAX }>>;
+    fn locators(&self) -> Option<::sce_forge_runtime::codec::BoundedIter<impl ExactSizeIterator<Item = impl super::locator::LocatorForm> + Clone, { usize::MAX }>>;
 
     /// Write the value into `w` by the form the build gives the codec: its
     /// printed body, or its table. A parent writes a value it holds
@@ -369,7 +374,7 @@ impl<T: HelloForm + ?Sized> HelloForm for &T {
     fn zid(&self) -> ::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::ByteRun, 16, 1> {
         (**self).zid()
     }
-    fn locators(&self) -> Option<::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::locator::LocatorForm> + Clone, { usize::MAX }>> {
+    fn locators(&self) -> Option<::sce_forge_runtime::codec::BoundedIter<impl ExactSizeIterator<Item = impl super::locator::LocatorForm> + Clone, { usize::MAX }>> {
         (**self).locators()
     }
     #[inline]
@@ -427,7 +432,7 @@ impl<'a> HelloForm for HelloParts<'a> {
     fn zid(&self) -> ::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::ByteRun, 16, 1> {
         self.zid
     }
-    fn locators(&self) -> Option<::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::locator::LocatorForm> + Clone, { usize::MAX }>> {
+    fn locators(&self) -> Option<::sce_forge_runtime::codec::BoundedIter<impl ExactSizeIterator<Item = impl super::locator::LocatorForm> + Clone, { usize::MAX }>> {
         self.locators.as_option().map(|_l| _l.iter())
     }
     #[inline]
@@ -470,7 +475,7 @@ impl<S: HelloWrite> HelloForm for HelloOwned<S> {
     fn zid(&self) -> ::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::ByteRun, 16, 1> {
         self.zid.as_bytes()
     }
-    fn locators(&self) -> Option<::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::locator::LocatorForm> + Clone, { usize::MAX }>> {
+    fn locators(&self) -> Option<::sce_forge_runtime::codec::BoundedIter<impl ExactSizeIterator<Item = impl super::locator::LocatorForm> + Clone, { usize::MAX }>> {
         self.locators.as_option().map(|_l| _l.list_iter())
     }
     #[inline]
@@ -491,7 +496,7 @@ impl<'a> HelloForm for HelloView<'a> {
     fn zid(&self) -> ::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::ByteRun, 16, 1> {
         self.zid
     }
-    fn locators(&self) -> Option<::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::locator::LocatorForm> + Clone, { usize::MAX }>> {
+    fn locators(&self) -> Option<::sce_forge_runtime::codec::BoundedIter<impl ExactSizeIterator<Item = impl super::locator::LocatorForm> + Clone, { usize::MAX }>> {
         self.locators.as_option().map(|_l| _l.iter())
     }
     #[inline]
@@ -538,9 +543,7 @@ impl HelloWire {
         let _c_cbyte: u8 = (src.cbyte() & !0xF0) | (_v_cbyte_zid_len_m1 << 4);
         ::sce_forge_runtime::cold::put_u8(w, src.version())?;
         ::sce_forge_runtime::cold::put_u8(w, _c_cbyte)?;
-        for _s in ::sce_forge_runtime::codec::ByteRun::slices(src.zid().inner()) {
-            ::sce_forge_runtime::cold::put_slice(w, _s)?;
-        }
+        ::sce_forge_runtime::cold::put_run(w, src.zid().inner())?;
         if (l & 0x1) != 0 {
             ::sce_forge_runtime::cold::put_vle(w, _d_num_locators, 64)?;
         }
@@ -552,13 +555,30 @@ impl HelloWire {
         Ok(())
     }
 
-    /// The bytes [`Self::write_printed`] writes for `src`, counted with
-    /// nothing written.
-    #[doc(hidden)]
-    pub fn count_printed<S: HelloForm + ?Sized>(src: &S) -> usize {
-        let mut _c = ::sce_forge_runtime::codec::CountSink::new();
-        let Ok(()) = Self::write_printed(src, &mut _c);
-        _c.len()
+    /// The bytes [`Self::encode_form`] writes for `src`, found without
+    /// writing them: the sum of the widths of its fields, each codec it
+    /// holds by its own `size_of` (docs/adr/0200).
+    #[allow(unused_variables, unused_assignments)]
+    pub fn size_of<S: HelloForm + ?Sized>(src: &S) -> usize {
+        let mut _n: usize = 0;
+        let l: u8 = u8::from(HelloForm::locators(src).is_some());
+        let _k_locators: usize = src.locators().map_or(0, |_l| _l.len());
+        let _n_d_cbyte_zid_len_m1_0: usize = src.zid().len() - 1;
+        let _f_d_num_locators: Option<usize> = if src.locators().is_some() { Some(_k_locators) } else { None };
+        let _d_num_locators: u64 = ::sce_forge_runtime::codec::widen_usize(_f_d_num_locators.unwrap_or(0));
+        let _v_cbyte_zid_len_m1: u8 = _n_d_cbyte_zid_len_m1_0 as u8;
+        let _c_cbyte: u8 = (src.cbyte() & !0xF0) | (_v_cbyte_zid_len_m1 << 4);
+        _n += 2;
+        _n += src.zid().len();
+        if (l & 0x1) != 0 {
+            _n += ::sce_forge_runtime::codec::vle_width(_d_num_locators, 64);
+        }
+        if let Some(_v) = src.locators() {
+            for _e in _v {
+                _n += super::locator::LocatorWire::size_of(&_e);
+            }
+        }
+        _n
     }
 }
 
@@ -567,6 +587,11 @@ impl<S: HelloForm + ?Sized> ::sce_forge_runtime::codec::SourceWrite<S> for Hello
 
     fn write<K: SceSink>(src: &S, w: &mut K) -> Result<(), K::Error> where CodecError: From<K::Error> {
         <S as HelloForm>::write_form(src, w)
+    }
+
+    #[inline]
+    fn size(src: &S) -> Result<usize, Self::Error<::core::convert::Infallible>> {
+        Ok(Self::size_of(src))
     }
 }
 
@@ -626,6 +651,34 @@ pub trait HelloHook<'f>: super::locator::LocatorHook<'f> {
         }
         None
     }
+
+    /// The set of rules the `ChainHook` of the type of `entry` judges the entries
+    /// of the chain `site` by (docs/adr/0199, D1); `None` for an entry of a type no
+    /// chain the read reaches holds.
+    #[doc(hidden)]
+    fn table_admission(
+        &self,
+        entry: &'static ::sce_forge_runtime::table::TableKey,
+        site: ::sce_forge_runtime::codec::ChainSite,
+    ) -> Option<&'static ::sce_forge_runtime::codec::AdmissionSet> {
+        if let Some(set) = <Self as super::locator::LocatorHook<'f>>::table_admission(self, entry, site) {
+            return Some(set);
+        }
+        None
+    }
+
+    /// Hand `refused`, the entry of the chain `site` its admission refused, to the
+    /// `ChainHook` of the type of `entry` (docs/adr/0199, D5); false for an entry of
+    /// a type no chain the read reaches holds.
+    #[doc(hidden)]
+    fn table_refused(
+        &mut self,
+        entry: &'static ::sce_forge_runtime::table::TableKey,
+        site: ::sce_forge_runtime::codec::ChainSite,
+        refused: ::sce_forge_runtime::codec::RefusedEntry,
+    ) -> bool {
+        <Self as super::locator::LocatorHook<'f>>::table_refused(self, entry, site, refused)
+    }
 }
 
 impl<'f, H: ?Sized> HelloHook<'f> for H where H: super::locator::LocatorHook<'f> {}
@@ -649,6 +702,24 @@ impl<'f, H: ?Sized + HelloHook<'f>> ::sce_forge_runtime::table::TableHook<'f> fo
         entry: ::sce_forge_runtime::table::ShownEntry<'_, 'f>,
     ) -> Result<(), ::sce_forge_runtime::codec::EntryRefused> {
         <H as HelloHook<'f>>::show_table_entry(self.0, site, bytes, entry).unwrap_or(Ok(()))
+    }
+
+    fn admission(
+        &self,
+        entry: &'static ::sce_forge_runtime::table::TableKey,
+        site: ::sce_forge_runtime::codec::ChainSite,
+    ) -> &'static ::sce_forge_runtime::codec::AdmissionSet {
+        <H as HelloHook<'f>>::table_admission(self.0, entry, site)
+            .unwrap_or(&::sce_forge_runtime::codec::AdmissionSet::DOCUMENT)
+    }
+
+    fn refused(
+        &mut self,
+        entry: &'static ::sce_forge_runtime::table::TableKey,
+        site: ::sce_forge_runtime::codec::ChainSite,
+        refused: ::sce_forge_runtime::codec::RefusedEntry,
+    ) {
+        <H as HelloHook<'f>>::table_refused(self.0, entry, site, refused);
     }
 }
 
@@ -881,13 +952,14 @@ impl<'a> HelloView<'a> {
         HelloWire::encode_form(self, w)
     }
 
-    /// Heap-backed convenience facade over [`Self::encode`], which refuses no
-    /// value (docs/adr/0065).
-    #[cfg(feature = "alloc")]
-    pub fn encode_to_vec(&self) -> Vec<u8> {
-        let mut _sce_v: Vec<u8> = Vec::new();
-        let Ok(()) = self.encode(&mut VecSink::new(&mut _sce_v));
-        _sce_v
+    sce_forge_runtime::with_alloc! {
+        /// Heap-backed convenience facade over [`Self::encode`], which refuses no
+        /// value (docs/adr/0065).
+        pub fn encode_to_vec(&self) -> Vec<u8> {
+            let mut _sce_v: Vec<u8> = Vec::new();
+            let Ok(()) = self.encode(&mut VecSink::new(&mut _sce_v));
+            _sce_v
+        }
     }
 
     pub fn whatami(&self) -> u8 {

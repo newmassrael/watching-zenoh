@@ -267,6 +267,9 @@ zenohd_names_the_pin() {
 #      clone is made once per machine, so the opt-in bought nothing but the divergence.
 # Source B (crates.io) is taken only when asked, with ZENOHD_FORCE_CRATES_IO=1: it yields no
 # plugin cdylib and no examples, so a lane fed by it SKIPs legs that a source tree runs.
+# Each tree it may take is outside this repository: zenohd_names_the_pin holds it to a checkout
+# whose git describe names the upstream tag, which no directory of this repository does.
+# lane-digest: outside ZH candidate candidates c -- the source is a checkout of the upstream tag
 ZH=""
 if [[ "${ZENOHD_FORCE_CRATES_IO:-0}" -ne 1 ]]; then
     if [[ -n "${ZENOHD_SRC:-}" ]]; then
@@ -288,13 +291,13 @@ if [[ "${ZENOHD_FORCE_CRATES_IO:-0}" -ne 1 ]]; then
         for c in "$HOME"/.cargo/git/checkouts/zenoh-*/*/zenohd/Cargo.toml; do
             [[ -f "$c" ]] && candidates+=("$(cd "$(dirname "$c")/.." && pwd)")
         done
-        for tree in ${candidates[@]+"${candidates[@]}"}; do
-            if zenohd_names_the_pin "$tree"; then
-                ZH="$tree"
+        for candidate in ${candidates[@]+"${candidates[@]}"}; do
+            if zenohd_names_the_pin "$candidate"; then
+                ZH="$candidate"
                 break
             fi
-            echo "build-zenohd: $tree cannot name the pin (git describe says" \
-                 "'$(git -C "$tree" describe --always --dirty=-modified 2>/dev/null || echo '?')'," \
+            echo "build-zenohd: $candidate cannot name the pin (git describe says" \
+                 "'$(git -C "$candidate" describe --always --dirty=-modified 2>/dev/null || echo '?')'," \
                  "pin is $ZENOHD_VERSION); not used" >&2
         done
         if [[ -z "$ZH" ]]; then

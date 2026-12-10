@@ -883,7 +883,7 @@ pub(crate) fn answer_queryable_interest<R: QueryableRows, S: DeclareReplySink + 
                 None => (queryable.id, queryable.complete),
             });
         } else {
-            sink.send_declare_queryable_reply(
+            let _ = sink.send_declare_queryable_reply(
                 queryable.id,
                 queryable.pattern,
                 queryable.complete,
@@ -894,10 +894,11 @@ pub(crate) fn answer_queryable_interest<R: QueryableRows, S: DeclareReplySink + 
         false
     });
     if let Some((queryable_id, complete)) = merged {
-        sink.send_declare_queryable_reply(queryable_id, interest_key, complete, interest_id);
+        let _ =
+            sink.send_declare_queryable_reply(queryable_id, interest_key, complete, interest_id);
         declared = declared.saturating_add(1);
     }
-    sink.send_declare_final_reply(interest_id);
+    let _ = sink.send_declare_final_reply(interest_id);
     declared
 }
 
@@ -1011,8 +1012,6 @@ impl<C, P: Storage, I> LocalQueryables for QueryableRegistry<C, P, I> {
 
 /// A table lent exclusively is asked as the table: what a set of tables that hands its own
 /// queryables out as a reference (`QueryTables::queries_mut`) lends.
-///
-/// [`QueryTables::queries_mut`]: crate::slot_observer::QueryTables::queries_mut
 impl<L: LocalQueryables> LocalQueryables for &mut L {
     type Sink = L::Sink;
     type RowId = L::RowId;
@@ -1247,11 +1246,11 @@ impl QueryReply {
                 },
                 encoding: encoding.map(|e| EncodingHint {
                     packed_id: e.packed_id,
-                    schema: e.schema.map(<[u8]>::to_vec),
+                    schema: e.schema.map(|schema| schema.to_vec()),
                 }),
                 timestamp: timestamp.and_then(|ts| TimestampHint::new(ts.time, ts.zid)),
                 responder,
-                attachment: attachment.map(<[u8]>::to_vec),
+                attachment: attachment.map(|attachment| attachment.to_vec()),
                 source_info: source_info.cloned(),
                 qos: parts.qos,
                 #[cfg(feature = "pubsub-ts-stack")]
@@ -2337,7 +2336,7 @@ impl QueryPeer {
                     Ok(Some(key)) => Some(key),
                     Ok(None) => return,
                     Err(crate::wireexpr_resolve::KeyexprPastBound) => {
-                        answers.send_declare_final_reply(interest.interest_id);
+                        let _ = answers.send_declare_final_reply(interest.interest_id);
                         return;
                     }
                 }
@@ -2424,6 +2423,13 @@ impl QueryPeer {
         self.shm.set_handoff(handoff);
     }
 
+    /// transport-shm -- let go of the resolver and the handoff the session installed, with the
+    /// face whose tables are released where they lie (`ShmReceiveState::let_go`).
+    #[cfg(feature = "transport-shm")]
+    pub fn let_go_shm(&mut self) {
+        self.shm.let_go();
+    }
+
     /// transport-shm -- queries dropped because a slice of their value did not
     /// resolve.
     #[cfg(feature = "transport-shm")]
@@ -2463,6 +2469,8 @@ impl<C, P: Storage, I> QueryableRegistry<C, P, I> {
 // path lends ([`IterationEvent::InPlace`]).
 #[cfg(all(feature = "codec-request", feature = "storage-profile"))]
 mod in_place;
+#[cfg(all(feature = "codec-request", feature = "storage-profile"))]
+pub use in_place::request_final;
 
 // A peer's query handed to the queryables it reaches one at a time, each with no lock held.
 #[cfg(all(feature = "codec-request", feature = "storage-profile"))]
@@ -7484,12 +7492,36 @@ mod tests {
         struct Unread;
         impl crate::response_sink::DeclareReplySink for Unread {
             #[cfg(feature = "liveliness-token")]
-            fn send_declare_token_reply(&self, _token_id: u64, _keyexpr: &str, _interest_id: u64) {}
-            fn send_declare_final_reply(&self, _interest_id: u64) {}
+            fn send_declare_token_reply(
+                &self,
+                _token_id: u64,
+                _keyexpr: &str,
+                _interest_id: u64,
+            ) -> crate::response_sink::ReplySent {
+                Ok(())
+            }
+            fn send_declare_final_reply(
+                &self,
+                _interest_id: u64,
+            ) -> crate::response_sink::ReplySent {
+                Ok(())
+            }
             #[cfg(feature = "declare-subscriber")]
-            fn send_declare_subscriber_reply(&self, _id: u64, _keyexpr: &str, _interest_id: u64) {}
+            fn send_declare_subscriber_reply(
+                &self,
+                _id: u64,
+                _keyexpr: &str,
+                _interest_id: u64,
+            ) -> crate::response_sink::ReplySent {
+                Ok(())
+            }
             #[cfg(all(feature = "declare-subscriber", feature = "declare-undeclare"))]
-            fn send_undeclare_subscriber_reply(&self, _subscriber_id: u64) {}
+            fn send_undeclare_subscriber_reply(
+                &self,
+                _subscriber_id: u64,
+            ) -> crate::response_sink::ReplySent {
+                Ok(())
+            }
         }
         let near = FaceLink::of(LinkSlot::new(1));
         let far = FaceLink::of(LinkSlot::new(2));

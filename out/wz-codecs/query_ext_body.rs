@@ -6,15 +6,16 @@
 
 use sce_forge_runtime::codec::{CodecError, SceCursor, SceReader, SceSink};
 // RFC §synth-5-B: `VecSink` and the heap-backed `encode_to_vec` facade
-// are gated on the `alloc` feature (see
+// exist where the runtime is built with its `alloc` feature (see
 // `backends/rust/forge-runtime/src/codec.rs`). MCU / `no_std` consumers see
-// only the sink-based primary `encode` + `SliceSink` paths.
-#[cfg(feature = "alloc")]
-extern crate alloc;
-#[cfg(feature = "alloc")]
-use alloc::vec::Vec;
-#[cfg(feature = "alloc")]
-use sce_forge_runtime::codec::VecSink;
+// only the sink-based primary `encode` + `SliceSink` paths. The runtime's
+// `with_alloc!` reads that choice where the runtime is built, so this unit
+// names no feature of the crate that includes it (docs/adr/0053, amendment
+// of 2026-12-07).
+sce_forge_runtime::with_alloc! {
+    use sce_forge_runtime::__private::Vec;
+    use sce_forge_runtime::codec::VecSink;
+}
 
 use super::ext_unit::ExtUnit;
 use super::ext_zint::ExtZint;
@@ -214,6 +215,75 @@ impl<S: QueryExtBodyStorage> Default for QueryExtBodyVariantIn<S> {
 }
 
 #[allow(dead_code)]
+impl<S: QueryExtBodyStated> QueryExtBodyIn<S> {
+    /// The body of the arm of the tag 0x0.
+    const LAYOUT_ARM_0: ::sce_forge_runtime::table::ArmBody = ::sce_forge_runtime::table::ArmBody::Built(::sce_forge_runtime::table::BuiltArm { discriminant: 0, at: ::core::mem::align_of::<QueryExtBodyVariantIn<S>>(), table: <super::ext_unit::ExtUnit as ::sce_forge_runtime::table::TableType>::TABLE, inputs: &[] });
+
+    /// The body of the arm of the tag 0x1.
+    const LAYOUT_ARM_1: ::sce_forge_runtime::table::ArmBody = ::sce_forge_runtime::table::ArmBody::Built(::sce_forge_runtime::table::BuiltArm { discriminant: 1, at: ::core::mem::align_of::<QueryExtBodyVariantIn<S>>(), table: <super::ext_zint::ExtZint as ::sce_forge_runtime::table::TableType>::TABLE, inputs: &[] });
+
+    /// The body of the arm of the tag 0x2.
+    const LAYOUT_ARM_2: ::sce_forge_runtime::table::ArmBody = ::sce_forge_runtime::table::ArmBody::Built(::sce_forge_runtime::table::BuiltArm { discriminant: 2, at: ::core::mem::align_of::<QueryExtBodyVariantIn<S>>(), table: <super::ext_zbuf::ExtZbufOwned<S> as ::sce_forge_runtime::table::TableType>::TABLE, inputs: &[] });
+
+    /// The body of the default arm.
+    const LAYOUT_ARM_DEFAULT: ::sce_forge_runtime::table::ArmBody = ::sce_forge_runtime::table::ArmBody::Built(::sce_forge_runtime::table::BuiltArm { discriminant: 3, at: ::core::mem::align_of::<QueryExtBodyVariantIn<S>>() + ::core::mem::size_of::<QueryExtBodyUnknownTag>().next_multiple_of(::core::mem::align_of::<super::ext_unit::ExtUnit>()), table: <super::ext_unit::ExtUnit as ::sce_forge_runtime::table::TableType>::TABLE, inputs: &[] });
+
+    /// The known arms of the variant, by ascending tag.
+    const LAYOUT_ARM_ROWS: &'static [::sce_forge_runtime::table::ArmRow] = &[::sce_forge_runtime::table::ArmRow { tag: 0, body: Self::LAYOUT_ARM_0 }, ::sce_forge_runtime::table::ArmRow { tag: 1, body: Self::LAYOUT_ARM_1 }, ::sce_forge_runtime::table::ArmRow { tag: 2, body: Self::LAYOUT_ARM_2 }];
+
+    /// The arms of the variant as rows (docs/adr/0180, D4): the enum's
+    /// layout, its known arms, what a tag none of them names is read as and
+    /// the arm a value made by default holds.
+    const LAYOUT_ARMS: &'static ::sce_forge_runtime::table::VariantRows = &::sce_forge_runtime::table::VariantRows::new(
+        ::core::mem::size_of::<QueryExtBodyVariantIn<S>>(),
+        ::core::mem::align_of::<QueryExtBodyVariantIn<S>>(),
+        Self::LAYOUT_ARM_ROWS,
+        ::sce_forge_runtime::table::Otherwise::Kept { tag_at: ::core::mem::align_of::<QueryExtBodyVariantIn<S>>(), tag_bytes: ::core::mem::size_of::<QueryExtBodyUnknownTag>() as u8, body: Self::LAYOUT_ARM_DEFAULT },
+        Some(0),
+    );
+
+    /// The rows of the value's table, one per field in wire order
+    /// (docs/adr/0180, D3).
+    const LAYOUT_ROWS: &'static [::sce_forge_runtime::table::CodecRow] = &[
+        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, body), ::sce_forge_runtime::table::Form::Variant { tag: ::sce_forge_runtime::table::Bits { from: ::sce_forge_runtime::table::Source::Input(0), shift: 0, mask: 0xff }, arms: Self::LAYOUT_ARMS }),
+    ];
+}
+
+impl<S: QueryExtBodyStated> ::sce_forge_runtime::__private::Sealed for QueryExtBodyIn<S> {}
+
+// SAFETY: each row's offset is its field's own (`offset_of!`), the place of
+// each field has the type its row's form writes, which the calls below name,
+// and every field is a row, which the destructure below names; the size and
+// the alignment are the type's own, which `CodecTable::new` and `LAID_OUT`
+// hold the table to.
+unsafe impl<S: QueryExtBodyStated> ::sce_forge_runtime::table::TableType for QueryExtBodyIn<S> {
+    const TABLE: &'static ::sce_forge_runtime::table::CodecTable = {
+        ::sce_forge_runtime::table::place_is::<Self, QueryExtBodyVariantIn<S>>(|v| &v.body);
+        let _: fn(&Self) = |v| {
+            let Self { body: _ } = v;
+        };
+        &::sce_forge_runtime::table::CodecTable::new(
+            ::sce_forge_runtime::table::TableKey {
+                document: 0,
+                codec: "query_ext_body",
+                form: ::sce_forge_runtime::table::TableForm::Owned { profile: <S as ::sce_forge_runtime::table::StatedProfile>::NAME },
+            },
+            ::core::mem::size_of::<Self>(),
+            ::core::mem::align_of::<Self>(),
+            Self::LAYOUT_ROWS,
+        )
+    };
+}
+
+// SAFETY: every place the table writes as lent is a byte string or a text of
+// the profile `S`, here and in each codec the value holds, and `S` takes a
+// frame of `'f` (`LendsFor<'f>`).
+unsafe impl<'f, S: QueryExtBodyStated + ::sce_forge_runtime::table::LendsFor<'f>> ::sce_forge_runtime::table::TableLayout<'f> for QueryExtBodyIn<S> {}
+
+
+// `QueryExtBody` by the size model (docs/adr/0203): printed: owned 964 B as a table, 144 B printed; view 952 B as a table, 144 B printed; parts 940 B as a table, 72 B printed; its owned table is no smaller than its printed body.
+
+#[allow(dead_code)]
 impl<S: QueryExtBodyStorage> QueryExtBodyIn<S> {
     /// Construct an instance with every field at its own type's
     /// [`Default`]. Generated procedure_l2 code stores codec instances
@@ -337,23 +407,25 @@ impl<S: QueryExtBodyStorage> QueryExtBodyIn<S> {
         QueryExtBodyWire::encode_form(self, w)
     }
 
-    /// Heap-backed convenience facade. It reserves nothing, since the
-    /// largest frame passes `u32` (docs/adr/0077 §7), and delegates to
-    /// `encode` over a
-    /// `VecSink`, and returns the freshly-encoded bytes: the encode refuses
-    /// no value and the vector cannot run out of room. Callers targeting
-    /// zero-alloc hot paths should call `encode` directly against a
-    /// caller-owned sink.
-    ///
-    /// Gated on the `alloc` feature — `VecSink` lives behind the
-    /// same gate (see `backends/rust/forge-runtime/src/codec.rs`). MCU /
-    /// `no_std` builds without `alloc` only see the sink-based
-    /// primary `encode`.
-    #[cfg(feature = "alloc")]
-    pub fn encode_to_vec(&self) -> Vec<u8> where S: QueryExtBodyWrite {
-        let mut _sce_v: Vec<u8> = Vec::new();
-        let Ok(()) = self.encode(&mut VecSink::new(&mut _sce_v));
-        _sce_v
+    sce_forge_runtime::with_alloc! {
+        /// Heap-backed convenience facade. It reserves nothing, since the
+        /// codec has no largest frame or one past `u32` (docs/adr/0077 §7), and
+        /// delegates to `encode` over a
+        /// `VecSink`, and returns the freshly-encoded bytes: the encode refuses
+        /// no value and the vector cannot run out of room. Callers targeting
+        /// zero-alloc hot paths should call `encode` directly against a
+        /// caller-owned sink.
+        ///
+        /// Present exactly where `sce-forge-runtime` is built with its `alloc`
+        /// feature, as `VecSink` is: the runtime's `with_alloc!` reads that
+        /// choice, so the crate that includes this unit declares nothing for it
+        /// (docs/adr/0053, amendment of 2026-12-07). `no_std` builds without
+        /// `alloc` see only the sink-based primary `encode`.
+        pub fn encode_to_vec(&self) -> Vec<u8> where S: QueryExtBodyWrite {
+            let mut _sce_v: Vec<u8> = Vec::new();
+            let Ok(()) = self.encode(&mut VecSink::new(&mut _sce_v));
+            _sce_v
+        }
     }
 }
 
@@ -613,13 +685,19 @@ impl QueryExtBodyWire {
         Ok(())
     }
 
-    /// The bytes [`Self::write_printed`] writes for `src`, counted with
-    /// nothing written.
-    #[doc(hidden)]
-    pub fn count_printed<S: QueryExtBodyForm + ?Sized>(src: &S) -> usize {
-        let mut _c = ::sce_forge_runtime::codec::CountSink::new();
-        let Ok(()) = Self::write_printed(src, &mut _c);
-        _c.len()
+    /// The bytes [`Self::encode_form`] writes for `src`, found without
+    /// writing them: the sum of the widths of its fields, each codec it
+    /// holds by its own `size_of` (docs/adr/0200).
+    #[allow(unused_variables, unused_assignments)]
+    pub fn size_of<S: QueryExtBodyForm + ?Sized>(src: &S) -> usize {
+        let mut _n: usize = 0;
+        _n += match src.body() {
+            QueryExtBodyVariantForm::CodecZenohExtUnit(_b) => super::ext_unit::ExtUnitWire::size_of(_b),
+            QueryExtBodyVariantForm::CodecZenohExtZint(_b) => super::ext_zint::ExtZintWire::size_of(_b),
+            QueryExtBodyVariantForm::CodecZenohExtZbuf(_b) => super::ext_zbuf::ExtZbufWire::size_of(_b),
+            QueryExtBodyVariantForm::Default { body: _b, .. } => super::ext_unit::ExtUnitWire::size_of(_b),
+        };
+        _n
     }
 
     /// Encode the fields `src` holds beside the arm and `body`, the body of
@@ -640,12 +718,15 @@ impl QueryExtBodyWire {
     }
 
     /// The bytes [`Self::write_codec_zenoh_ext_unit`] writes for `src` and `body`,
-    /// counted with nothing written.
+    /// found without writing them: the sum of their widths
+    /// (docs/adr/0200).
+    #[allow(unused_variables, unused_assignments)]
     #[doc(hidden)]
     pub fn count_codec_zenoh_ext_unit(src: &QueryExtBodyEnvelopeParts, body: &super::ext_unit::ExtUnitParts) -> usize {
-        let mut _c = ::sce_forge_runtime::codec::CountSink::new();
-        let Ok(()) = Self::write_codec_zenoh_ext_unit(src, body, &mut _c);
-        _c.len()
+        let _ = src;
+        let mut _n: usize = 0;
+        _n += super::ext_unit::ExtUnitWire::size_of(body);
+        _n
     }
 
     /// Encode the fields `src` holds beside the arm and `body`, the body of
@@ -666,12 +747,15 @@ impl QueryExtBodyWire {
     }
 
     /// The bytes [`Self::write_codec_zenoh_ext_zint`] writes for `src` and `body`,
-    /// counted with nothing written.
+    /// found without writing them: the sum of their widths
+    /// (docs/adr/0200).
+    #[allow(unused_variables, unused_assignments)]
     #[doc(hidden)]
     pub fn count_codec_zenoh_ext_zint(src: &QueryExtBodyEnvelopeParts, body: &super::ext_zint::ExtZintParts) -> usize {
-        let mut _c = ::sce_forge_runtime::codec::CountSink::new();
-        let Ok(()) = Self::write_codec_zenoh_ext_zint(src, body, &mut _c);
-        _c.len()
+        let _ = src;
+        let mut _n: usize = 0;
+        _n += super::ext_zint::ExtZintWire::size_of(body);
+        _n
     }
 
     /// Encode the fields `src` holds beside the arm and `body`, the body of
@@ -692,12 +776,15 @@ impl QueryExtBodyWire {
     }
 
     /// The bytes [`Self::write_codec_zenoh_ext_zbuf`] writes for `src` and `body`,
-    /// counted with nothing written.
+    /// found without writing them: the sum of their widths
+    /// (docs/adr/0200).
+    #[allow(unused_variables, unused_assignments)]
     #[doc(hidden)]
     pub fn count_codec_zenoh_ext_zbuf(src: &QueryExtBodyEnvelopeParts, body: &super::ext_zbuf::ExtZbufParts<'_>) -> usize {
-        let mut _c = ::sce_forge_runtime::codec::CountSink::new();
-        let Ok(()) = Self::write_codec_zenoh_ext_zbuf(src, body, &mut _c);
-        _c.len()
+        let _ = src;
+        let mut _n: usize = 0;
+        _n += super::ext_zbuf::ExtZbufWire::size_of(body);
+        _n
     }
 
     /// Encode the fields `src` holds beside the arm and `body`, the body of
@@ -719,12 +806,16 @@ impl QueryExtBodyWire {
     }
 
     /// The bytes [`Self::write_default`] writes for `src` and `body`,
-    /// counted with nothing written.
+    /// found without writing them: the sum of their widths
+    /// (docs/adr/0200).
+    #[allow(unused_variables, unused_assignments)]
     #[doc(hidden)]
     pub fn count_default(src: &QueryExtBodyEnvelopeParts, tag: QueryExtBodyUnknownTag, body: &super::ext_unit::ExtUnitParts) -> usize {
-        let mut _c = ::sce_forge_runtime::codec::CountSink::new();
-        let Ok(()) = Self::write_default(src, tag, body, &mut _c);
-        _c.len()
+        let _ = src;
+        let _ = tag;
+        let mut _n: usize = 0;
+        _n += super::ext_unit::ExtUnitWire::size_of(body);
+        _n
     }
 }
 
@@ -733,6 +824,11 @@ impl<S: QueryExtBodyForm + ?Sized> ::sce_forge_runtime::codec::SourceWrite<S> fo
 
     fn write<K: SceSink>(src: &S, w: &mut K) -> Result<(), K::Error> where CodecError: From<K::Error> {
         <S as QueryExtBodyForm>::write_form(src, w)
+    }
+
+    #[inline]
+    fn size(src: &S) -> Result<usize, Self::Error<::core::convert::Infallible>> {
+        Ok(Self::size_of(src))
     }
 }
 
@@ -756,6 +852,69 @@ impl QueryExtBodyWire {
         Ok(sink.position())
     }
 }
+
+
+#[allow(dead_code)]
+impl<'a> QueryExtBodyParts<'a> {
+    /// The body of the arm of the tag 0x0.
+    const LAYOUT_ARM_0: ::sce_forge_runtime::table::ArmBody = ::sce_forge_runtime::table::ArmBody::Built(::sce_forge_runtime::table::BuiltArm { discriminant: 0, at: ::core::mem::align_of::<QueryExtBodyPartsBody<'a>>(), table: <super::ext_unit::ExtUnitParts as ::sce_forge_runtime::table::TableType>::TABLE, inputs: &[] });
+
+    /// The body of the arm of the tag 0x1.
+    const LAYOUT_ARM_1: ::sce_forge_runtime::table::ArmBody = ::sce_forge_runtime::table::ArmBody::Built(::sce_forge_runtime::table::BuiltArm { discriminant: 1, at: ::core::mem::align_of::<QueryExtBodyPartsBody<'a>>(), table: <super::ext_zint::ExtZintParts as ::sce_forge_runtime::table::TableType>::TABLE, inputs: &[] });
+
+    /// The body of the arm of the tag 0x2.
+    const LAYOUT_ARM_2: ::sce_forge_runtime::table::ArmBody = ::sce_forge_runtime::table::ArmBody::Built(::sce_forge_runtime::table::BuiltArm { discriminant: 2, at: ::core::mem::align_of::<QueryExtBodyPartsBody<'a>>(), table: <super::ext_zbuf::ExtZbufParts<'a> as ::sce_forge_runtime::table::TableType>::TABLE, inputs: &[] });
+
+    /// The body of the default arm.
+    const LAYOUT_ARM_DEFAULT: ::sce_forge_runtime::table::ArmBody = ::sce_forge_runtime::table::ArmBody::Built(::sce_forge_runtime::table::BuiltArm { discriminant: 3, at: ::core::mem::align_of::<QueryExtBodyPartsBody<'a>>() + ::core::mem::size_of::<QueryExtBodyUnknownTag>().next_multiple_of(::core::mem::align_of::<super::ext_unit::ExtUnitParts>()), table: <super::ext_unit::ExtUnitParts as ::sce_forge_runtime::table::TableType>::TABLE, inputs: &[] });
+
+    /// The known arms of the variant, by ascending tag.
+    const LAYOUT_ARM_ROWS: &'static [::sce_forge_runtime::table::ArmRow] = &[::sce_forge_runtime::table::ArmRow { tag: 0, body: Self::LAYOUT_ARM_0 }, ::sce_forge_runtime::table::ArmRow { tag: 1, body: Self::LAYOUT_ARM_1 }, ::sce_forge_runtime::table::ArmRow { tag: 2, body: Self::LAYOUT_ARM_2 }];
+
+    /// The arms of the variant as rows (docs/adr/0180, D4): the enum's
+    /// layout, its known arms, what a tag none of them names is read as and
+    /// the arm a value made by default holds.
+    const LAYOUT_ARMS: &'static ::sce_forge_runtime::table::VariantRows = &::sce_forge_runtime::table::VariantRows::new(
+        ::core::mem::size_of::<QueryExtBodyPartsBody<'a>>(),
+        ::core::mem::align_of::<QueryExtBodyPartsBody<'a>>(),
+        Self::LAYOUT_ARM_ROWS,
+        ::sce_forge_runtime::table::Otherwise::Kept { tag_at: ::core::mem::align_of::<QueryExtBodyPartsBody<'a>>(), tag_bytes: ::core::mem::size_of::<QueryExtBodyUnknownTag>() as u8, body: Self::LAYOUT_ARM_DEFAULT },
+        Some(0),
+    );
+
+    /// The rows of the value's table, one per field in wire order
+    /// (docs/adr/0180, D3).
+    const LAYOUT_ROWS: &'static [::sce_forge_runtime::table::CodecRow] = &[
+        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, body), ::sce_forge_runtime::table::Form::Variant { tag: ::sce_forge_runtime::table::Bits { from: ::sce_forge_runtime::table::Source::Input(0), shift: 0, mask: 0xff }, arms: Self::LAYOUT_ARMS }),
+    ];
+}
+
+impl<'a> ::sce_forge_runtime::__private::Sealed for QueryExtBodyParts<'a> {}
+
+// SAFETY: each row's offset is its field's own (`offset_of!`), the place of
+// each field has the type its row's form writes, which the calls below name,
+// and every field is a row, which the destructure below names; the size and
+// the alignment are the type's own, which `CodecTable::new` and `LAID_OUT`
+// hold the table to.
+unsafe impl<'a> ::sce_forge_runtime::table::TableType for QueryExtBodyParts<'a> {
+    const TABLE: &'static ::sce_forge_runtime::table::CodecTable = {
+        ::sce_forge_runtime::table::place_is::<Self, QueryExtBodyPartsBody<'a>>(|v| &v.body);
+        let _: fn(&Self) = |v| {
+            let Self { body: _ } = v;
+        };
+        &::sce_forge_runtime::table::CodecTable::new(
+            ::sce_forge_runtime::table::TableKey {
+                document: 0,
+                codec: "query_ext_body",
+                form: ::sce_forge_runtime::table::TableForm::Parts,
+            },
+            ::core::mem::size_of::<Self>(),
+            ::core::mem::align_of::<Self>(),
+            Self::LAYOUT_ROWS,
+        )
+    };
+}
+
 
 
 // ── View (ADR 0049) ──────────────────────────────────────────────────
@@ -804,6 +963,42 @@ pub trait QueryExtBodyHook<'f>: super::ext_unit::ExtUnitHook<'f> + super::ext_zi
         }
         None
     }
+
+    /// The set of rules the `ChainHook` of the type of `entry` judges the entries
+    /// of the chain `site` by (docs/adr/0199, D1); `None` for an entry of a type no
+    /// chain the read reaches holds.
+    #[doc(hidden)]
+    fn table_admission(
+        &self,
+        entry: &'static ::sce_forge_runtime::table::TableKey,
+        site: ::sce_forge_runtime::codec::ChainSite,
+    ) -> Option<&'static ::sce_forge_runtime::codec::AdmissionSet> {
+        if let Some(set) = <Self as super::ext_unit::ExtUnitHook<'f>>::table_admission(self, entry, site) {
+            return Some(set);
+        }
+        if let Some(set) = <Self as super::ext_zint::ExtZintHook<'f>>::table_admission(self, entry, site) {
+            return Some(set);
+        }
+        if let Some(set) = <Self as super::ext_zbuf::ExtZbufHook<'f>>::table_admission(self, entry, site) {
+            return Some(set);
+        }
+        None
+    }
+
+    /// Hand `refused`, the entry of the chain `site` its admission refused, to the
+    /// `ChainHook` of the type of `entry` (docs/adr/0199, D5); false for an entry of
+    /// a type no chain the read reaches holds.
+    #[doc(hidden)]
+    fn table_refused(
+        &mut self,
+        entry: &'static ::sce_forge_runtime::table::TableKey,
+        site: ::sce_forge_runtime::codec::ChainSite,
+        refused: ::sce_forge_runtime::codec::RefusedEntry,
+    ) -> bool {
+        <Self as super::ext_unit::ExtUnitHook<'f>>::table_refused(self, entry, site, refused)
+            || <Self as super::ext_zint::ExtZintHook<'f>>::table_refused(self, entry, site, refused)
+            || <Self as super::ext_zbuf::ExtZbufHook<'f>>::table_refused(self, entry, site, refused)
+    }
 }
 
 impl<'f, H: ?Sized> QueryExtBodyHook<'f> for H where H: super::ext_unit::ExtUnitHook<'f> + super::ext_zint::ExtZintHook<'f> + super::ext_zbuf::ExtZbufHook<'f> {}
@@ -827,6 +1022,24 @@ impl<'f, H: ?Sized + QueryExtBodyHook<'f>> ::sce_forge_runtime::table::TableHook
         entry: ::sce_forge_runtime::table::ShownEntry<'_, 'f>,
     ) -> Result<(), ::sce_forge_runtime::codec::EntryRefused> {
         <H as QueryExtBodyHook<'f>>::show_table_entry(self.0, site, bytes, entry).unwrap_or(Ok(()))
+    }
+
+    fn admission(
+        &self,
+        entry: &'static ::sce_forge_runtime::table::TableKey,
+        site: ::sce_forge_runtime::codec::ChainSite,
+    ) -> &'static ::sce_forge_runtime::codec::AdmissionSet {
+        <H as QueryExtBodyHook<'f>>::table_admission(self.0, entry, site)
+            .unwrap_or(&::sce_forge_runtime::codec::AdmissionSet::DOCUMENT)
+    }
+
+    fn refused(
+        &mut self,
+        entry: &'static ::sce_forge_runtime::table::TableKey,
+        site: ::sce_forge_runtime::codec::ChainSite,
+        refused: ::sce_forge_runtime::codec::RefusedEntry,
+    ) {
+        <H as QueryExtBodyHook<'f>>::table_refused(self.0, entry, site, refused);
     }
 }
 
@@ -1011,15 +1224,83 @@ impl<'a> QueryExtBodyView<'a> {
         QueryExtBodyWire::encode_form(self, w)
     }
 
-    /// Heap-backed convenience facade over [`Self::encode`], which refuses no
-    /// value (docs/adr/0065).
-    #[cfg(feature = "alloc")]
-    pub fn encode_to_vec(&self) -> Vec<u8> {
-        let mut _sce_v: Vec<u8> = Vec::new();
-        let Ok(()) = self.encode(&mut VecSink::new(&mut _sce_v));
-        _sce_v
+    sce_forge_runtime::with_alloc! {
+        /// Heap-backed convenience facade over [`Self::encode`], which refuses no
+        /// value (docs/adr/0065).
+        pub fn encode_to_vec(&self) -> Vec<u8> {
+            let mut _sce_v: Vec<u8> = Vec::new();
+            let Ok(()) = self.encode(&mut VecSink::new(&mut _sce_v));
+            _sce_v
+        }
     }
 }
+
+#[allow(dead_code)]
+impl<'a> QueryExtBodyView<'a> {
+    /// The body of the arm of the tag 0x0.
+    const LAYOUT_ARM_0: ::sce_forge_runtime::table::ArmBody = ::sce_forge_runtime::table::ArmBody::Built(::sce_forge_runtime::table::BuiltArm { discriminant: 0, at: ::core::mem::align_of::<QueryExtBodyViewVariant<'a>>(), table: <super::ext_unit::ExtUnitView as ::sce_forge_runtime::table::TableType>::TABLE, inputs: &[] });
+
+    /// The body of the arm of the tag 0x1.
+    const LAYOUT_ARM_1: ::sce_forge_runtime::table::ArmBody = ::sce_forge_runtime::table::ArmBody::Built(::sce_forge_runtime::table::BuiltArm { discriminant: 1, at: ::core::mem::align_of::<QueryExtBodyViewVariant<'a>>(), table: <super::ext_zint::ExtZintView as ::sce_forge_runtime::table::TableType>::TABLE, inputs: &[] });
+
+    /// The body of the arm of the tag 0x2.
+    const LAYOUT_ARM_2: ::sce_forge_runtime::table::ArmBody = ::sce_forge_runtime::table::ArmBody::Built(::sce_forge_runtime::table::BuiltArm { discriminant: 2, at: ::core::mem::align_of::<QueryExtBodyViewVariant<'a>>(), table: <super::ext_zbuf::ExtZbufView<'a> as ::sce_forge_runtime::table::TableType>::TABLE, inputs: &[] });
+
+    /// The body of the default arm.
+    const LAYOUT_ARM_DEFAULT: ::sce_forge_runtime::table::ArmBody = ::sce_forge_runtime::table::ArmBody::Built(::sce_forge_runtime::table::BuiltArm { discriminant: 3, at: ::core::mem::align_of::<QueryExtBodyViewVariant<'a>>() + ::core::mem::size_of::<QueryExtBodyUnknownTag>().next_multiple_of(::core::mem::align_of::<super::ext_unit::ExtUnitView>()), table: <super::ext_unit::ExtUnitView as ::sce_forge_runtime::table::TableType>::TABLE, inputs: &[] });
+
+    /// The known arms of the variant, by ascending tag.
+    const LAYOUT_ARM_ROWS: &'static [::sce_forge_runtime::table::ArmRow] = &[::sce_forge_runtime::table::ArmRow { tag: 0, body: Self::LAYOUT_ARM_0 }, ::sce_forge_runtime::table::ArmRow { tag: 1, body: Self::LAYOUT_ARM_1 }, ::sce_forge_runtime::table::ArmRow { tag: 2, body: Self::LAYOUT_ARM_2 }];
+
+    /// The arms of the variant as rows (docs/adr/0180, D4): the enum's
+    /// layout, its known arms, what a tag none of them names is read as and
+    /// the arm a value made by default holds.
+    const LAYOUT_ARMS: &'static ::sce_forge_runtime::table::VariantRows = &::sce_forge_runtime::table::VariantRows::new(
+        ::core::mem::size_of::<QueryExtBodyViewVariant<'a>>(),
+        ::core::mem::align_of::<QueryExtBodyViewVariant<'a>>(),
+        Self::LAYOUT_ARM_ROWS,
+        ::sce_forge_runtime::table::Otherwise::Kept { tag_at: ::core::mem::align_of::<QueryExtBodyViewVariant<'a>>(), tag_bytes: ::core::mem::size_of::<QueryExtBodyUnknownTag>() as u8, body: Self::LAYOUT_ARM_DEFAULT },
+        Some(0),
+    );
+
+    /// The rows of the value's table, one per field in wire order
+    /// (docs/adr/0180, D3).
+    const LAYOUT_ROWS: &'static [::sce_forge_runtime::table::CodecRow] = &[
+        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, body), ::sce_forge_runtime::table::Form::Variant { tag: ::sce_forge_runtime::table::Bits { from: ::sce_forge_runtime::table::Source::Input(0), shift: 0, mask: 0xff }, arms: Self::LAYOUT_ARMS }),
+    ];
+}
+
+impl<'a> ::sce_forge_runtime::__private::Sealed for QueryExtBodyView<'a> {}
+
+// SAFETY: each row's offset is its field's own (`offset_of!`), the place of
+// each field has the type its row's form writes, which the calls below name,
+// and every field is a row, which the destructure below names; the size and
+// the alignment are the type's own, which `CodecTable::new` and `LAID_OUT`
+// hold the table to.
+unsafe impl<'a> ::sce_forge_runtime::table::TableType for QueryExtBodyView<'a> {
+    const TABLE: &'static ::sce_forge_runtime::table::CodecTable = {
+        ::sce_forge_runtime::table::place_is::<Self, QueryExtBodyViewVariant<'a>>(|v| &v.body);
+        let _: fn(&Self) = |v| {
+            let Self { body: _ } = v;
+        };
+        &::sce_forge_runtime::table::CodecTable::new(
+            ::sce_forge_runtime::table::TableKey {
+                document: 0,
+                codec: "query_ext_body",
+                form: ::sce_forge_runtime::table::TableForm::View,
+            },
+            ::core::mem::size_of::<Self>(),
+            ::core::mem::align_of::<Self>(),
+            Self::LAYOUT_ROWS,
+        )
+    };
+}
+
+// SAFETY: every place the table writes as lent is a byte string, a text or a
+// list of the view, here and in each view it holds, which borrows the frame of
+// `'a`, the view's own lifetime.
+unsafe impl<'a> ::sce_forge_runtime::table::TableLayout<'a> for QueryExtBodyView<'a> {}
+
 
 // ── Owned projection (storage-parameterised native form) ─────────────
 // `QueryExtBody<'a>` above is a zero-copy view borrowing the decode

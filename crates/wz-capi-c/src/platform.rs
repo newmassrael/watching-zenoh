@@ -19,13 +19,19 @@
 //! monotonic base, with `t_base` unused) is an internal choice, while the size
 //! and the by-value return are the ABI.
 //!
-//! The base is a `OnceLock<Instant>` rather than `SystemTime`: upstream calls
-//! this the "monotonic clock", and a wall clock stepping backwards would make a
-//! throughput benchmark print a negative interval as a huge unsigned one.
+//! The reading is the host's monotonic clock rather than its wall clock: upstream
+//! calls this the "monotonic clock", and a wall clock stepping backwards would make
+//! a throughput benchmark print a negative interval as a huge unsigned one.
+//!
+//! ## The host's own calls, not `std`'s
+//!
+//! The clocks and the sleeps are `wz-host-sync`'s, the host layer the pico ABI's
+//! platform doors read too: a failed read of a clock answers `None` or a
+//! saturated value there, where `std`'s `SystemTime`, `Instant` and
+//! `thread::sleep` each end a failed system call in a panic, so a door over them
+//! could panic though nothing the caller passed was wrong.
 
 use std::ffi::c_char;
-use std::sync::OnceLock;
-use std::time::Instant;
 
 use crate::ffi::{guard_val, guarded};
 use crate::result::{ZResult, Z_OK};
@@ -34,8 +40,8 @@ use crate::result::{ZResult, Z_OK};
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct z_clock_t {
-    /// Nanoseconds since this process's monotonic base. See the module note for
-    /// why the encoding is wz's to pick.
+    /// Nanoseconds on the host's monotonic clock. See the module note for why the
+    /// encoding is wz's to pick.
     pub t: u64,
     /// Upstream's platform slot. Unused here, and always null.
     pub t_base: *const std::ffi::c_void,
@@ -46,15 +52,9 @@ const _: () = {
     assert!(std::mem::align_of::<z_clock_t>() == 8);
 };
 
-/// The process-global monotonic base every `z_clock_t` is measured from.
-static CLOCK_BASE: OnceLock<Instant> = OnceLock::new();
-
-/// Nanoseconds since the base, installing it on first use.
+/// Nanoseconds on the host's monotonic clock, which never steps back.
 fn monotonic_nanos() -> u64 {
-    let base = CLOCK_BASE.get_or_init(Instant::now);
-    // `as u64` truncates after ~584 years of uptime, which is not a case this
-    // needs to handle; `Instant` is monotonic so the value never goes backwards.
-    base.elapsed().as_nanos() as u64
+    wz_host_sync::monotonic_ns()
 }
 
 /// The current monotonic time point (zenoh-c `z_clock_now`).
@@ -122,8 +122,8 @@ pub unsafe extern "C" fn z_clock_elapsed_s(time: *const z_clock_t) -> u64 {
 
 /// Sleep for `time` seconds (zenoh-c `z_sleep_s`).
 ///
-/// Upstream returns a `z_result_t`; on a std host the sleep does not fail, so
-/// this is always `Z_OK`.
+/// Upstream returns a `z_result_t`; the host's sleep sleeps again what an
+/// interruption left, so it does not fail and this is always `Z_OK`.
 ///
 /// # Safety
 /// No pointers are dereferenced. `unsafe` for signature parity with the rest of
@@ -132,7 +132,7 @@ pub unsafe extern "C" fn z_clock_elapsed_s(time: *const z_clock_t) -> u64 {
 #[no_mangle]
 pub extern "C" fn z_sleep_s(time: usize) -> ZResult {
     guarded(|| {
-        std::thread::sleep(std::time::Duration::from_secs(time as u64));
+        wz_host_sync::sleep_us((time as u64).saturating_mul(1_000_000));
         Z_OK
     })
 }
@@ -164,12 +164,47 @@ const _: () = {
     assert!(std::mem::align_of::<z_time_t>() == 8);
 };
 
-/// Microseconds since the Unix epoch, or 0 if the clock is before it.
+/// Microseconds since the Unix epoch on the host's wall clock, or 0 if the clock
+/// is before it.
 fn epoch_micros() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_micros().min(u128::from(u64::MAX)) as u64)
-        .unwrap_or(0)
+    wz_host_sync::wall_clock().map_or(0, |(secs, nanos)| {
+        secs.saturating_mul(1_000_000)
+            .saturating_add(u64::from(nanos / 1_000))
+    })
+}
+
+/// The longest rendering of [`epoch_micros`]: the fourteen digits of the seconds
+/// `u64::MAX` microseconds hold, the point and six digits of microseconds.
+const EPOCH_TEXT_MAX: usize = 14 + 1 + 6;
+
+/// `micros` as `<seconds>.<microseconds>`, the microseconds at six digits, in
+/// the tail of the array from the index returned. Written from the last byte back
+/// through the array's own iterator, so no index is checked and no memory is
+/// taken: the rendering a door writes into its caller's buffer cannot fail.
+fn render_epoch_micros(micros: u64) -> ([u8; EPOCH_TEXT_MAX], usize) {
+    let mut text = [0u8; EPOCH_TEXT_MAX];
+    let mut fraction = micros % 1_000_000;
+    let mut seconds = micros / 1_000_000;
+    let mut written = 0usize;
+    let mut slots = text.iter_mut().rev();
+    for slot in slots.by_ref().take(6) {
+        *slot = b'0' + (fraction % 10) as u8;
+        fraction /= 10;
+        written += 1;
+    }
+    if let Some(slot) = slots.next() {
+        *slot = b'.';
+        written += 1;
+    }
+    for slot in slots {
+        *slot = b'0' + (seconds % 10) as u8;
+        seconds /= 10;
+        written += 1;
+        if seconds == 0 {
+            break;
+        }
+    }
+    (text, EPOCH_TEXT_MAX - written)
 }
 
 /// The current wall-clock instant (zenoh-c `z_time_now`).
@@ -234,9 +269,8 @@ pub unsafe extern "C" fn z_time_now_as_str(buf: *const c_char, len: usize) -> *c
         if buf.is_null() || len == 0 {
             return buf;
         }
-        let micros = epoch_micros();
-        let rendered = format!("{}.{:06}", micros / 1_000_000, micros % 1_000_000);
-        let bytes = rendered.as_bytes();
+        let (text, start) = render_epoch_micros(epoch_micros());
+        let bytes = text.get(start..).unwrap_or_default();
         // One byte of the caller's buffer is reserved for the terminator.
         let n = bytes.len().min(len - 1);
         // SAFETY: the caller's contract — `len` writable bytes, and `n < len`.
@@ -252,7 +286,7 @@ pub unsafe extern "C" fn z_time_now_as_str(buf: *const c_char, len: usize) -> *c
 #[no_mangle]
 pub extern "C" fn z_sleep_us(time: usize) -> ZResult {
     guarded(|| {
-        std::thread::sleep(std::time::Duration::from_micros(time as u64));
+        wz_host_sync::sleep_us(time as u64);
         Z_OK
     })
 }
@@ -273,27 +307,22 @@ pub unsafe extern "C" fn z_random_fill(buf: *mut std::ffi::c_void, len: usize) {
     });
 }
 
-/// The random source behind the whole family.
-///
-/// `getrandom(2)` through `/dev/urandom`, with a per-thread counter-based
-/// fallback if that is unavailable. The fallback is NOT cryptographic and does
-/// not claim to be: upstream's own `z_random_*` is documented as a convenience
-/// for example programs (nonces, jittered sleeps), and this crate's security
-/// surface (`extauth`, TLS) does not route through it.
+/// The random source behind the whole family: the host's generator
+/// (`wz_host_sync::random_fill`: `getrandom(2)` on Linux, `ProcessPrng` on
+/// Windows), the one the session's own entropy draws from, with a counter-based
+/// fallback if the host gives none. The fallback is NOT cryptographic and does not
+/// claim to be: upstream's own `z_random_*` is documented as a convenience for
+/// example programs (nonces, jittered sleeps), and this crate's security surface
+/// (`extauth`, TLS) does not route through it.
 fn fill_random(out: &mut [u8]) {
-    use std::io::Read;
-    if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
-        if f.read_exact(out).is_ok() {
-            return;
-        }
+    if wz_host_sync::random_fill(out) {
+        return;
     }
-    // Fallback: splitmix64 seeded from the wall clock and this thread's id.
-    use std::collections::hash_map::DefaultHasher;
-    use std::hash::{Hash, Hasher};
-    let mut hasher = DefaultHasher::new();
-    epoch_micros().hash(&mut hasher);
-    std::thread::current().id().hash(&mut hasher);
-    let mut state = hasher.finish();
+    // Fallback: splitmix64 seeded from both clocks, this thread and where `out` lies.
+    let mut state = wz_host_sync::monotonic_ns()
+        ^ epoch_micros().rotate_left(32)
+        ^ (wz_host_sync::current_thread() as u64).rotate_left(16)
+        ^ out.as_ptr() as usize as u64;
     for chunk in out.chunks_mut(8) {
         state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
         let mut z = state;
@@ -391,5 +420,83 @@ mod tests {
         };
         // SAFETY: `future` is a live local.
         assert_eq!(unsafe { z_clock_elapsed_ms(&future) }, 0);
+    }
+
+    /// The rendering `z_time_now_as_str` writes: whole seconds, a point and the
+    /// microseconds at six digits, the largest reading filling the array exactly.
+    /// A rendering that dropped the fraction's leading zeros, or an array one byte
+    /// short of `u64::MAX`'s rendering, fails here.
+    #[test]
+    fn an_epoch_reading_renders_as_seconds_and_six_digits_of_microseconds() {
+        let rendered = |micros: u64| {
+            let (text, start) = render_epoch_micros(micros);
+            String::from_utf8(text[start..].to_vec()).expect("ASCII digits")
+        };
+        assert_eq!(rendered(1_234_567_890_123_456), "1234567890.123456");
+        assert_eq!(rendered(0), "0.000000");
+        assert_eq!(rendered(5), "0.000005");
+        assert_eq!(rendered(7_000_000), "7.000000");
+        assert_eq!(rendered(u64::MAX), "18446744073709.551615");
+        assert_eq!(render_epoch_micros(u64::MAX).1, 0, "the largest fills it");
+    }
+
+    /// `z_time_now_as_str` writes the host's wall clock into the caller's buffer
+    /// and terminates it, cut to the buffer when it is short.
+    #[test]
+    fn time_now_as_str_writes_the_wall_clock_terminated() {
+        let (before, _) = wz_host_sync::wall_clock().expect("a host clock after 1970");
+        let mut buf = [0x7f as c_char; 64];
+        // SAFETY: a live local of the length passed, written through its mutable pointer.
+        let out = unsafe { z_time_now_as_str(buf.as_mut_ptr().cast_const(), buf.len()) };
+        assert_eq!(out, buf.as_ptr(), "the caller's buffer is returned");
+        // SAFETY: terminated by the door.
+        let text = unsafe { std::ffi::CStr::from_ptr(buf.as_ptr()) }
+            .to_str()
+            .expect("ASCII");
+        let (seconds, micros) = text.split_once('.').expect("a point");
+        assert_eq!(micros.len(), 6, "six digits of microseconds in {text}");
+        let seconds: u64 = seconds.parse().expect("whole seconds");
+        assert!(
+            (before..=before + 5).contains(&seconds),
+            "{seconds} is the wall clock's {before}"
+        );
+
+        let mut short = [0x7f as c_char; 4];
+        // SAFETY: a live local of the length passed, written through its mutable pointer.
+        unsafe { z_time_now_as_str(short.as_mut_ptr().cast_const(), short.len()) };
+        // SAFETY: terminated by the door.
+        let cut = unsafe { std::ffi::CStr::from_ptr(short.as_ptr()) }.to_bytes();
+        assert_eq!(
+            cut.len(),
+            3,
+            "cut to the buffer and terminated in its last byte"
+        );
+        assert!(
+            cut.iter().all(u8::is_ascii_digit),
+            "the leading digits: {cut:?}"
+        );
+    }
+
+    /// The random family fills what it is asked from the host's generator: a long
+    /// fill to its last byte and no further, and two draws that differ. A fill that
+    /// stopped at the generator's first call, or wrote past `len`, fails here.
+    #[test]
+    fn the_random_family_fills_exactly_what_it_is_asked() {
+        let mut buf = [0u8; 1024];
+        // SAFETY: a live local, 1000 of its bytes passed.
+        unsafe { z_random_fill(buf.as_mut_ptr().cast(), 1000) };
+        assert!(buf[992..1000].iter().any(|&b| b != 0), "the tail is filled");
+        assert_eq!(buf[1000..], [0u8; 24], "nothing past the length is written");
+        assert_ne!(z_random_u64(), z_random_u64(), "two draws differ");
+    }
+
+    /// The sleeps sleep at least what they are asked, on the clock the doors read.
+    #[test]
+    fn the_sleeps_last_at_least_what_they_ask() {
+        let start = z_clock_now();
+        assert_eq!(z_sleep_us(20_000), Z_OK);
+        // SAFETY: `start` is a live local.
+        assert!(unsafe { z_clock_elapsed_ms(&start) } >= 20);
+        assert_eq!(z_sleep_s(0), Z_OK);
     }
 }

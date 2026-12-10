@@ -564,7 +564,7 @@ impl<Handler> AdvancedSubscriber<Handler> {
             host.engine(),
             key_expr.as_str(),
             options,
-            move |delivery: Delivery<'_>| match reader.sample_of(&delivery.view()) {
+            move |delivery: Delivery<'_>| match delivery.with_view(|view| reader.sample_of(view)) {
                 Ok(sample) => callback.call(sample),
                 Err(error) => tracing::error!("a sample could not be delivered: {error}"),
             },

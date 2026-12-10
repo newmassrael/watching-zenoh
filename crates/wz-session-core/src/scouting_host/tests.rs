@@ -194,6 +194,35 @@ fn a_hellos_unknown_mandatory_extension_is_the_presets_to_refuse() {
     );
 }
 
+/// A table laid in place over memory that held other bytes is an empty one, as `new` makes it:
+/// no Hello held or refused, zenoh-pico's rules, and a Hello staged and committed is its first.
+/// Turned red by a table laid in place that keeps any of the bytes it was laid over.
+#[test]
+fn a_table_laid_in_place_is_an_empty_one() {
+    use self::hello_table::HelloTable;
+    use self::window::HelloRecord;
+
+    let mut place = alloc::boxed::Box::new(core::mem::MaybeUninit::<HelloTable>::uninit());
+    // SAFETY: the box holds the bytes of one table, aligned for it; the fill stands for what the
+    // host's memory held before, and `empty_in` writes the table over it.
+    let table = unsafe {
+        place
+            .as_mut_ptr()
+            .cast::<u8>()
+            .write_bytes(0xA5, core::mem::size_of::<HelloTable>());
+        HelloTable::empty_in(core::ptr::NonNull::from(&mut *place).cast());
+        place.assume_init_mut()
+    };
+    assert_eq!((table.len(), table.refused()), (0, 0));
+    assert!(table.is_empty() && table.first().is_none());
+    assert_eq!(table.chains(), ScoutingExtRule::Refuse);
+    assert_eq!(table.chain_rules(), crate::ext_admit::ChainRules::Pico);
+    assert!(table.stage(&hello_with_ext(0x05), false));
+    table.commit();
+    assert_eq!(table.len(), 1, "a Hello taken is the table's first");
+    assert!(table.first().is_some());
+}
+
 /// The heap list's read of a Hello follows the build's preset, and a table's the rule its host
 /// asked for, zenoh-pico's until it asks: a Hello carrying an unknown mandatory extension is a
 /// scouted Hello exactly when the build's rule reads past it and a table's exactly when the

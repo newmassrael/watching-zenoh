@@ -245,4 +245,7 @@ def main() -> None:
 
 
 if __name__ == "__main__":
+    import tool_memory
+
+    tool_memory.hold(__file__)
     main()

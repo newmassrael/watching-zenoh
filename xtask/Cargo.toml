@@ -18,7 +18,7 @@
 name = "xtask"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.85"
+rust-version = "1.95"
 license = "LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial"
 authors = ["newmassrael"]
 description = "watching-zenoh codegen SSOT: regenerate the committed out/** Rust from the SCXML sources (R311y22)."

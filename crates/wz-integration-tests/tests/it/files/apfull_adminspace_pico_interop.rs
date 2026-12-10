@@ -53,10 +53,11 @@
 //!   `-introspection-handlers` (the per-entity `subscriber/demo/data` leg carrying
 //!   the zenoh `Sources` body), `-metrics` (the OpenMetrics `zenoh_build` gauge),
 //!   `-plugins-handlers` (the `plugins/storage_manager` record at `state=Loaded`).
-//!   All four from one process — the assertion y270 could not make. Three are in
-//!   pico's reply set; the metrics document outgrew pico's reassembly bound when
-//!   it began carrying the node registry, so that leg is read from the same
-//!   running host by the wz probe, and the test asserts the size that forces it.
+//!   All four from one process — the assertion y270 could not make. All four are
+//!   in pico's reply set. The metrics leg reaches pico gzipped, as upstream sends
+//!   it, and pico's CLI prints a payload only up to its first NUL, so pico shows
+//!   that leg's key and gzip header while the wz probe reads the document itself
+//!   from the same running host with `compression=false`.
 //! - **`apfull_adminspace_read_gate_denies_every_leg_to_a_real_pico_z_get`** —
 //!   `adminspace-read`. The SAME binary, `--no-admin-read`: pico receives only the
 //!   terminating Final. This is what keeps leg 1 from being a "gates are ignored"
@@ -125,9 +126,11 @@ const PICO_FRAG_MAX_SIZE: usize = 4096;
 /// One `wz-e2e-admin-probe` GET of `selector` against the host at `addr`,
 /// returned as the reply's body lines.
 ///
-/// Used for the ONE leg pico cannot decode here — see the metrics block of
-/// `apfull_adminspace_plane_decoded_by_a_real_pico_z_get`. The probe is a wz
-/// session, so it carries no reassembly bound below the document's size.
+/// Used for the ONE leg whose document pico cannot print here — see the metrics
+/// block of `apfull_adminspace_plane_decoded_by_a_real_pico_z_get`. The probe is a
+/// wz session, so it carries no reassembly bound below the document's size, and
+/// it logs a body that is not text by its length alone, so `selector` must ask
+/// for the document uncompressed.
 fn probe_body(addr: &str, selector: &str) -> Vec<String> {
     let stderr = tempfile::tempfile().expect("tempfile for probe stderr");
     let writer = stderr.try_clone().expect("dup probe stderr handle");
@@ -437,9 +440,9 @@ fn apfull_adminspace_plane_decoded_by_a_real_pico_z_get() {
         let h = read_captured(&mut host_log);
         panic!("pico z_get never saw the terminating Final within 15s\n--- z_get ---\n{c}\n--- host ---\n{h}")
     });
-    // The metrics leg, from the SAME host process, before it is stopped: see
-    // the metrics block below for why this one leg has a wz decoder.
-    let metrics_lines = probe_body(&addr, &format!("{root}/metrics"));
+    // The metrics document, from the SAME host process, before it is stopped:
+    // see the metrics block below for why this one leg also has a wz decoder.
+    let metrics_lines = probe_body(&addr, &format!("{root}/metrics?compression=false"));
     let _ = host.child_mut().kill();
     let _ = host.child_mut().wait_bounded();
 
@@ -523,34 +526,37 @@ fn apfull_adminspace_plane_decoded_by_a_real_pico_z_get() {
     // `info` family whose sample is `zenoh_build_info` carrying local_id and
     // local_whatami too, and closes the document with `# EOF`.
     //
-    // THE DECODER FOR THIS ONE LEG IS WZ, NOT PICO, and the reason is measured
-    // below rather than asserted. Since R2844 an AP-full peer serves its NODE
+    // TWO DECODERS, one per half of the leg. An AP-full peer serves its NODE
     // stats registry here, which upstream serves too
-    // (`zenoh/src/net/runtime/adminspace.rs` @ `.encode_metrics(`), and that
-    // document is larger than pico reassembles. Upstream gzips the body; wz does
-    // not compress, by the owner's decision on open-debt item 677. pico's `z_get`
-    // sends no selector parameters, so it cannot narrow the document either. So
-    // pico's decode of the composed GET carries every leg EXCEPT this one, and
-    // the leg is read from the same host process, still running, by the probe.
-    // `wz_peer_serves_its_node_stats_registry.rs` made the same move for its own
-    // witness in R2844; this file was the second reader of the leg and kept pico.
+    // (`zenoh/src/net/runtime/adminspace.rs` @ `.encode_metrics(`), and gzips it
+    // unless the GET states `compression=false`
+    // (`zenoh/src/net/runtime/adminspace.rs` @ `if query.parameters().get("compression") != Some("false") {`).
+    // An AP-full build carries the zenoh facade (`api-compat-rust`), whose
+    // `metrics-gzip` is on, so this host compresses as upstream does.
     //
-    // The size assertion is what keeps the substitution honest: if the document
-    // ever fits pico again, this reds and the leg goes back to the foreign
-    // decoder.
+    // pico's `z_get` sends no selector parameters, so it receives the gzip
+    // stream, well inside its reassembly bound, and decodes the reply. Its CLI
+    // prints the payload with `%.*s` (`vendor/zenoh-pico/examples/unix/c11/z_get.c`
+    // @ `printf(">> Received %s ('%.*s': '%.*s')\n"`), which stops at the first
+    // NUL, so what pico shows is the leg's key and the gzip header's first three
+    // bytes (RFC 1952: ID1 0x1f, ID2 0x8b, CM 8), 0x8b read back as U+FFFD by the
+    // lossy capture. That is the foreign half: the leg reached pico, compressed.
+    let metrics_key = format!("{root}/metrics");
+    assert!(
+        out.contains(&format!("('{metrics_key}': ")),
+        "pico decoded no metrics leg; the gzipped document must fit its \
+         {PICO_FRAG_MAX_SIZE}-byte reassembly bound\n--- z_get ---\n{out}"
+    );
+    let pico_metrics = reply_body(&out, &metrics_key, "in the composed GET");
+    assert!(
+        pico_metrics.starts_with("'\u{1f}\u{fffd}\u{8}"),
+        "pico's metrics payload is a gzip stream, as upstream sends a GET that \
+         states no `compression`\n  got: {pico_metrics:?}"
+    );
+    // The document half is read from the same host, still running, by the wz
+    // probe asking `compression=false`; that a gzipped reply inflates to the
+    // same document is the unit test `metrics_reply_is_gzipped_and_its_encoding_says_so`.
     let metrics = metrics_lines.join("\n");
-    assert!(
-        metrics.len() > PICO_FRAG_MAX_SIZE,
-        "the metrics document fits pico's reassembly bound ({} <= {PICO_FRAG_MAX_SIZE} \
-         bytes), so pico must decode it again: move this leg back to \
-         `reply_body(&out, ..)`\n  got: {metrics}",
-        metrics.len()
-    );
-    assert!(
-        !out.contains(&format!("('{root}/metrics': ")),
-        "pico decoded a metrics body larger than its reassembly bound, which \
-         contradicts the size above; re-measure before trusting either\n--- z_get ---\n{out}"
-    );
     assert!(
         metrics.contains("zenoh_build_info{local_id="),
         "the metrics leg carries the pin's OpenMetrics `zenoh_build_info` sample — \

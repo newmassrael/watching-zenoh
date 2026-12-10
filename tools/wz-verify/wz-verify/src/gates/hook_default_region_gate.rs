@@ -107,10 +107,10 @@ const REQUIRED: &[Required] = &[
         needles: &["scripts/lib/red_lanes.py --judge"],
         seconds: "0.39 (origin/main~5..origin/main, no row on main; a row adds lane_digest's \
                   digest of that unit at both ends)",
-        why: "a unit red on main is a row of deploy/red-lanes.json, and a landing that moves it \
-              would land on a red no run has judged since; this refuses a landing to main that \
-              moves a red unit with no commit whose Repays trailer names the unit, or that claims a \
-              repay of a unit that is not red",
+        why: "a unit red on main is a row of deploy/red-lanes.json, and a landing that moves a \
+              red test case lands on a red no run has judged since; this refuses a landing to \
+              main that moves a red test case with no commit whose Repays trailer names it, or \
+              that claims a repay of a unit that is not red or that it does not move",
         judges: true,
     },
     Required {
@@ -146,11 +146,12 @@ const REQUIRED: &[Required] = &[
     Required {
         needles: &["scripts/lib/gate_provenance_lint.py --landed"],
         seconds: "0.13 for git's reads of the 330 gates of main (ls-tree and one cat-file \
-                  --batch, 2026-12-07); the header reads after them were not timed",
+                  --batch, 2026-12-07); the header reads and the read of the landings table \
+                  after them were not timed",
         why: "a gate written before its landing cites R<landing>, since the round's number is \
-              the store's on the candidate, and the landing's filing writes the number there; \
-              this refuses a commit for main that still holds one, a gate whose landing filed \
-              no round",
+              the store's on the candidate, and the landing's filing writes it as the gate's \
+              row of deploy/gate-landings.toml; this refuses a commit for main that holds one \
+              with no row, a gate whose landing filed no round",
         judges: true,
     },
     Required {
@@ -172,6 +173,20 @@ const REQUIRED: &[Required] = &[
               names such a lane, ran only on hosted CI after the landing; pre-commit judges a \
               commit that stages the plan's inputs, and a landing's merge runs no commit hook; \
               this refuses a push whose tip carries a plan the planner refuses",
+        judges: true,
+    },
+    Required {
+        needles: &["scripts/wz-verify.sh", "deterministic_test_layer_gate"],
+        seconds: "not timed in the hook; its --check over this repository took 37 to 44 s in \
+                  the test profile (2026-12-10, a loaded build host of the fleet), and the \
+                  release binary the hook runs is cargo's incremental build, cold once per \
+                  change of tools/wz-verify",
+        why: "a unit test reaches no wall clock, host socket, thread of its own, host entropy, \
+              process or shared state unless its row of the system-layer table declares it, and \
+              the table is held to the code; Layer C0 alone read it, after the landing, and a \
+              change of the gate's needles landed a table with 62 stale sources that no landing \
+              was refused for; this refuses a landing to main whose test modules are outside \
+              the layer their table says",
         judges: true,
     },
     Required {
@@ -1003,7 +1018,7 @@ mod tests {
         );
         assert_eq!(
             lines[1 + REQUIRED.len() + DEFERRED.len()],
-            "hook-default-region: OK -- 10 check(s) run on every push through .githooks/pre-push, \
+            "hook-default-region: OK -- 11 check(s) run on every push through .githooks/pre-push, \
              10 deferral(s) are still deferred, 12 check(s) left to hosted lanes run there"
         );
         let refused = check(

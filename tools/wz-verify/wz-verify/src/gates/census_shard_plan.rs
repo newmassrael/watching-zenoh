@@ -11,8 +11,8 @@
 //!
 //! The port of `scripts/lib/census_shard_plan.py`, whose docstring states why the split is by
 //! cost and what the weights may decide. It computes a plan from a table and the member list on
-//! stdin and runs nothing; with no argument it refuses, as the script does, so that is the gate's
-//! check. With `--units` it deals the census's units (`<unit> <crate> <key>...` lines, as
+//! stdin and runs nothing; with no argument it refuses, as the script does, so its check is its
+//! selftest, the run `scripts/run-ci.sh` makes of it over the tree. With `--units` it deals the census's units (`<unit> <crate> <key>...` lines, as
 //! `nondefault-tests-gate.sh` lists them) in place of whole members: a unit weighs the sum of its
 //! keys' rows, and a key with no row takes its crate's row over the crate's number of keys.
 //!
@@ -32,7 +32,7 @@ use wz_corpus::argparse::{Arg, Args, Cli};
 use wz_corpus::{py, Corpus};
 
 #[cfg(test)]
-use crate::gate::LaneRun;
+use crate::gate::{lane_file, LaneRun};
 use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
 use crate::text::py_str_list;
 
@@ -47,7 +47,11 @@ pub const READS: Reads = Reads {
         "scripts/lib/c1cs_case_weights.tsv",
     ],
     env: &[],
-    outside: &["the location of the tree", "the standard input"],
+    outside: &[
+        "the location of the tree",
+        "the standard input",
+        "the weights file --weights names",
+    ],
 };
 
 const WEIGHTS: &str = "scripts/lib/c1cn_census_weights.tsv";
@@ -605,11 +609,13 @@ impl Gate for CensusShardPlan {
     }
 
     fn check_args(&self) -> &'static [&'static str] {
-        &[]
+        &["--selftest"]
     }
 
+    /// A plan is computed from a table and a member list a lane hands it, and a run with neither
+    /// refuses; the one mode that reads the tree alone is the selftest.
     fn check(&self, cx: &Context) -> Report {
-        self.main(cx, &[])
+        self.selftest(cx)
     }
 
     fn selftest(&self, cx: &Context) -> Report {
@@ -634,16 +640,26 @@ impl Gate for CensusShardPlan {
     }
 
     /// The census's deal, as `nondefault-tests-gate.sh` pipes it the units it listed, whole and
-    /// narrowed to some members.
+    /// narrowed to some members, over the weights it wrote (the measured times before the
+    /// committed table's rows).
     #[cfg(test)]
-    fn lane_runs(&self, _scratch: &std::path::Path) -> Vec<LaneRun> {
+    fn lane_runs(&self, scratch: &std::path::Path) -> Vec<LaneRun> {
         let units = b"wz-session-core:population wz-session-core wz-session-core:population\n";
+        let weights = lane_file(scratch, "census.weights", "wz-session-core 30\n");
         [&["--units"][..], &["--units", "--narrowed"]]
             .into_iter()
             .map(|flags| LaneRun {
                 argv: flags
                     .iter()
-                    .chain(&["--shards", "2", "--shard", "1"])
+                    .copied()
+                    .chain([
+                        "--weights",
+                        weights.as_str(),
+                        "--shards",
+                        "2",
+                        "--shard",
+                        "1",
+                    ])
                     .map(|arg| arg.to_string())
                     .collect(),
                 stdin: units.to_vec(),

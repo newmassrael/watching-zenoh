@@ -48,7 +48,7 @@ impl<const WORDS: usize, const GROUPS: usize> Default for OwedLegs<WORDS, GROUPS
 }
 
 /// The word of place `at` and its bit there.
-fn owed_bit(at: usize) -> Option<(usize, u64)> {
+pub(crate) fn owed_bit(at: usize) -> Option<(usize, u64)> {
     let word = at.checked_shr(u64::BITS.trailing_zeros())?;
     let shift = u32::try_from(at & (u64::BITS as usize).wrapping_sub(1)).ok()?;
     Some((word, 1u64.checked_shl(shift)?))
@@ -84,7 +84,7 @@ impl<const WORDS: usize, const GROUPS: usize> OwedLegs<WORDS, GROUPS> {
 }
 
 /// Set the bit of place `at` in `owed`: whether it was clear and has a word there.
-fn set_bit(owed: &mut [u64], at: usize) -> bool {
+pub(crate) fn set_bit(owed: &mut [u64], at: usize) -> bool {
     match owed_bit(at).and_then(|(word, bit)| Some((owed.get_mut(word)?, bit))) {
         Some((word, bit)) if *word & bit == 0 => {
             *word |= bit;
@@ -95,7 +95,7 @@ fn set_bit(owed: &mut [u64], at: usize) -> bool {
 }
 
 /// The first place from `from` on whose bit `owed` sets, `None` past its words.
-fn first_bit_from(owed: &[u64], from: usize) -> Option<usize> {
+pub(crate) fn first_bit_from(owed: &[u64], from: usize) -> Option<usize> {
     let (mut word, bit) = owed_bit(from)?;
     // The bits of the first word from `from`'s on, every bit of each word after it.
     let mut from_bit = !bit.wrapping_sub(1);
@@ -113,7 +113,7 @@ fn first_bit_from(owed: &[u64], from: usize) -> Option<usize> {
 }
 
 /// Clear the bit of place `at` in `owed`: whether it was set.
-fn clear_bit(owed: &mut [u64], at: usize) -> bool {
+pub(crate) fn clear_bit(owed: &mut [u64], at: usize) -> bool {
     match owed_bit(at).and_then(|(word, bit)| Some((owed.get_mut(word)?, bit))) {
         Some((word, bit)) if *word & bit != 0 => {
             *word &= !bit;

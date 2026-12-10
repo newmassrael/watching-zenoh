@@ -441,7 +441,6 @@ wz-session-core	wz-session-core/src/session_actions.rs	1	error: unresolved link 
 wz-session-core	wz-session-core/src/session_actions.rs	1	error: unresolved link to `check_outbound_keyexpr_pico_safe`: no item named `check_outbound_keyexpr_pico_safe` in scope
 wz-session-core	wz-session-core/src/session_actions.rs	1	error: unresolved link to `crate::drive::check_keepalive_deadline`: no item named `check_keepalive_deadline` in module `drive`
 wz-session-core	wz-session-core/src/session_actions.rs	1	error: unresolved link to `crate::drive::check_requested_close`: no item named `check_requested_close` in module `drive`
-wz-session-core	wz-session-core/src/session_actions.rs	1	error: unresolved link to `crate::drive::dispatch_datagram`: no item named `dispatch_datagram` in module `drive`
 wz-session-core	wz-session-core/src/session_actions.rs	1	error: unresolved link to `crate::drive::keepalive_wake_deadline`: no item named `keepalive_wake_deadline` in module `drive`
 wz-session-core	wz-session-core/src/session_actions.rs	1	error: unresolved link to `crate::extshm::ShmTxHandoff`: no item named `extshm` in module `wz_session_core`
 wz-session-core	wz-session-core/src/session_actions.rs	1	error[E0425]: cannot find type `Box` in this scope: not found in this scope

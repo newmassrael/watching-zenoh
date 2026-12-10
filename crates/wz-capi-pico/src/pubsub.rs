@@ -31,8 +31,15 @@ use alloc::sync::Arc;
 use core::cell::UnsafeCell;
 use core::ffi::{c_int, c_void};
 use core::mem::MaybeUninit;
-use core::sync::atomic::{AtomicU32, AtomicU8, Ordering};
+use core::sync::atomic::{AtomicU32, Ordering};
+// The views' claim is a protocol of atomics alone, which the model checker searches in a build with
+// it (`wz_host_sync::atomic`); `core`'s in every other.
+#[cfg(not(all(feature = "model", feature = "os-host")))]
+use core::sync::atomic::AtomicU8;
+#[cfg(all(feature = "model", feature = "os-host"))]
+use wz_host_sync::atomic::AtomicU8;
 
+use wz_session_core::byte_run::RunRef;
 #[cfg(feature = "liveliness")]
 use wz_session_core::declare::liveliness_sample::LivelinessSample;
 use wz_session_core::locality::Locality;
@@ -49,7 +56,7 @@ use crate::door_links::{DoorLinks, DoorRetry};
 use crate::encoding::OwnedEncoding;
 use crate::ffi::{guarded, CClosure as FfiClosure};
 use crate::keyexpr::{declared_of, keyexpr_str, wire_key_of, DeclaredKeyexpr};
-use crate::option_defaults::{preset, write_defaults, Defaults, Preset};
+use crate::option_defaults::{image, preset, write_defaults, Defaults, Preset};
 use crate::option_fields::{field, field_at, unstable_option_fields};
 use crate::publication::WriteStatements;
 use crate::result::{
@@ -294,7 +301,7 @@ impl SampleMarshal {
     /// copied, converted or allocated, as zenoh-pico hands its callback the sample its receive
     /// decoded (`vendor/zenoh-pico/src/session/subscription.c` @ `_z_sample_steal_data(&sample`).
     /// It holds nothing to let go of and no pointer into itself, so it needs no bind and no drop.
-    /// What is kept past the call is copied when it is kept ([`SampleParts::kept`]).
+    /// What is kept past the call is copied when it is kept ([`SampleParts::write_kept`]).
     ///
     /// # Safety
     /// The marshal is let go before the borrows `sample` holds end, and `sample` outlives it.
@@ -442,6 +449,10 @@ impl SampleMarshal {
             {
                 return true;
             }
+            // A thread of the model checker's run gives way here to the one that writes the view.
+            #[cfg(all(feature = "model", feature = "os-host"))]
+            wz_host_sync::spin_loop();
+            #[cfg(not(all(feature = "model", feature = "os-host")))]
             core::hint::spin_loop();
         }
     }
@@ -565,9 +576,8 @@ impl SampleParts {
         self.sample.link_peer
     }
 
-    /// [`Self::write_kept`] as a value, for a holder that lays its parts out beside a field of
-    /// its own (a reply's copy) and the tests.
-    #[cfg(any(test, feature = "query"))]
+    /// [`Self::write_kept`] as a value, for the tests.
+    #[cfg(test)]
     pub(crate) fn kept(marshal: &SampleMarshal) -> Result<Self, NoRoom> {
         let mut parts = MaybeUninit::<Self>::uninit();
         // SAFETY: a place of its own for the parts, which `write_kept` writes whole when it answers
@@ -589,10 +599,15 @@ impl SampleParts {
     ///
     /// # Safety
     /// `parts_at` is valid for writes of the parts and aligned for them, and holds nothing to drop.
-    unsafe fn write_kept(parts_at: *mut Self, marshal: &SampleMarshal) -> Result<(), NoRoom> {
+    // Out of line: a kept sample and a kept reply write their parts through this one body.
+    #[inline(never)]
+    pub(crate) unsafe fn write_kept(
+        parts_at: *mut Self,
+        marshal: &SampleMarshal,
+    ) -> Result<(), NoRoom> {
         let sample = marshal.parts();
         let timestamp = marshal.timestamp_parts();
-        let lent: [&[u8]; 5] = [
+        let lent = [
             sample.keyexpr.as_bytes(),
             sample.payload,
             sample.attachment.unwrap_or_default(),
@@ -601,7 +616,8 @@ impl SampleParts {
                 .and_then(|(_, schema)| schema)
                 .unwrap_or_default(),
             timestamp.map_or(&[][..], |(_, zid)| zid),
-        ];
+        ]
+        .map(RunRef::of);
         let mut starts = [core::ptr::null::<u8>(); 5];
         let block = Block::kept_parts(&lent, &mut starts).ok_or(NoRoom)?;
         let [key_at, payload_at, attachment_at, schema_at, zid_at] = starts;
@@ -1270,8 +1286,6 @@ mod session_timestamp_tests {
 /// the advanced plane's in a build with `advanced-node-clock`.
 #[cfg(all(test, feature = "advanced", feature = "advanced-node-clock"))]
 mod one_session_time_tests {
-    use alloc::vec::Vec;
-
     use wz_node_time::node_clock::{NodeHlc, NodeHlcRef, TimestampingEnabled};
     use wz_session_core::epoch::{EpochSource, EpochUnavailable, SinceEpoch};
     use wz_session_core::ntp64::Ntp64;
@@ -1409,47 +1423,56 @@ mod one_session_time_tests {
         assert_eq!(d1, p1 + 1);
     }
 
-    /// Programs and publishers stamping one session from threads of their own are each given
-    /// times no other stamp of the session has, and each thread's own go forward.
+    /// A program and a publisher stamping one session from threads of their own are each given
+    /// times no other stamp of the session has, and each thread's own go forward, in every
+    /// schedule of the two within the model checker's bound. The search must reach more than one
+    /// schedule, or the session's time was not held under a lock the model switches at.
+    #[cfg(feature = "model")]
     #[test]
     fn programs_and_publishers_on_threads_are_given_distinct_increasing_times() {
-        const EACH: usize = 1_000;
-        let node = node_clock();
-        let hlc = node.view();
-        let time = SessionTime::new();
-        let wall = Ntp64::from_unix(CLOCK_SECS, 0).as_word();
-        let mut all = Vec::new();
-        std::thread::scope(|scope| {
-            let mut threads = Vec::new();
-            for _ in 0..4 {
-                let program_time = time.clone();
-                threads.push(scope.spawn(move || {
-                    (0..EACH)
-                        .map(|_| program(Some(wall), &program_time, hlc))
-                        .collect::<Vec<u64>>()
-                }));
-                let sample_time = time.clone();
-                threads.push(scope.spawn(move || {
-                    (0..EACH)
-                        .map(|_| sample(hlc, &sample_time).1)
-                        .collect::<Vec<u64>>()
-                }));
-            }
-            for thread in threads {
-                let mine = thread.join().expect("the stamping thread ends");
+        use alloc::sync::Arc;
+        use alloc::vec::Vec;
+        use wz_platform::sync::Lock;
+        const EACH: usize = 2;
+        let runs = wz_host_sync::model::check_with(wz_host_sync::model::Search::default(), || {
+            let node = Arc::new(node_clock());
+            let time = SessionTime::new();
+            let wall = Ntp64::from_unix(CLOCK_SECS, 0).as_word();
+            let start = |stamp: fn(NodeHlcRef<'_>, &SessionTime, u64) -> u64| {
+                let (node, time) = (Arc::clone(&node), time.clone());
+                let given = Arc::new(Lock::new(Vec::new()));
+                let kept = Arc::clone(&given);
+                let thread = wz_host_sync::spawn_fn(move || {
+                    for _ in 0..EACH {
+                        let stamped = stamp(node.view(), &time, wall);
+                        kept.with(|kept| kept.push(stamped));
+                    }
+                })
+                .expect("a thread of the model");
+                (thread, given)
+            };
+            let threads = [
+                start(|hlc, time, wall| program(Some(wall), time, hlc)),
+                start(|hlc, time, _| sample(hlc, time).1),
+            ];
+            let mut all = Vec::new();
+            for (thread, given) in threads {
+                thread.join();
+                let mine = given.with(core::mem::take);
                 assert!(
                     mine.windows(2).all(|pair| pair[0] < pair[1]),
                     "one thread's stamps go forward"
                 );
                 all.extend(mine);
             }
+            all.sort_unstable();
+            assert!(
+                all.windows(2).all(|pair| pair[0] < pair[1]),
+                "no two stamps of the session are the same time"
+            );
+            assert_eq!(all.len(), 2 * EACH);
         });
-        all.sort_unstable();
-        assert!(
-            all.windows(2).all(|pair| pair[0] < pair[1]),
-            "no two stamps of the session are the same time"
-        );
-        assert_eq!(all.len(), 8 * EACH);
+        assert!(runs > 1, "the search reached one schedule only");
     }
 }
 
@@ -1542,7 +1565,7 @@ pub(crate) const PUBLISHER_PUT_SET: &[Preset] = &[];
 
 /// The defaults [`z_publisher_put_options_default`] writes.
 static PUBLISHER_PUT_DEFAULTS: Defaults =
-    Defaults::of::<z_publisher_put_options_t>(PUBLISHER_PUT_SET);
+    Defaults::of::<z_publisher_put_options_t>(image!(PUBLISHER_PUT_SET));
 
 /// Fill default publisher-put options (pico `z_publisher_put_options_default`).
 #[no_mangle]
@@ -3955,11 +3978,12 @@ macro_rules! default_levels {
 
 /// The defaults [`z_put_options_default`] writes: pico's levels over a null encoding, stamps
 /// and attachment.
-static PUT_DEFAULTS: Defaults = Defaults::of::<z_put_options_t>(&default_levels!(z_put_options_t));
+static PUT_DEFAULTS: Defaults =
+    Defaults::of::<z_put_options_t>(image!(&default_levels!(z_put_options_t)));
 
 /// The defaults [`z_delete_options_default`] writes: pico's levels over null stamps.
 static DELETE_DEFAULTS: Defaults =
-    Defaults::of::<z_delete_options_t>(&default_levels!(z_delete_options_t));
+    Defaults::of::<z_delete_options_t>(image!(&default_levels!(z_delete_options_t)));
 
 /// The defaults [`z_publisher_delete_options_default`] writes: null stamps.
 static PUBLISHER_DELETE_DEFAULTS: Defaults = Defaults::of::<z_publisher_delete_options_t>(&[]);
@@ -4577,7 +4601,7 @@ crate::locality::locality_option_field!(
 pub(crate) const PUBLISHER_SET: &[Preset] = &default_levels!(z_publisher_options_t);
 
 /// The defaults [`z_publisher_options_default`] writes.
-static PUBLISHER_DEFAULTS: Defaults = Defaults::of::<z_publisher_options_t>(PUBLISHER_SET);
+static PUBLISHER_DEFAULTS: Defaults = Defaults::of::<z_publisher_options_t>(image!(PUBLISHER_SET));
 
 /// Default publisher options (pico `z_publisher_options_default`,
 /// `vendor/zenoh-pico/src/api/api.c` @
@@ -6340,50 +6364,67 @@ mod tests {
         assert_eq!(marshal.written(), View::Attachment as u8);
     }
 
-    /// Two threads that ask one lent sample for its views at once, as a program may since pico's
-    /// accessors are reads, are answered the same pointers, each view written once and read
-    /// whole. Turned red by a view written by both threads or read before it is written.
+    /// Two threads that ask one marshal for a view at once, as a program may since pico's accessors
+    /// are reads, under every schedule of the model checker up to its bound: the view is written
+    /// once, by the thread that claimed it, and the other reads it whole, the write it published with
+    /// its written bit seen through the claim's `Acquire` however stale a read the memory-order model
+    /// lets the other thread make. The view's write is an atomic of the model's stored `Relaxed`, so
+    /// that a read of it is judged as the view's plain bytes would be. Turned red by a claim whose
+    /// load is `Relaxed` (the stale write read), by a view's written bit set `Relaxed`, or by a
+    /// claim that hands the view to both threads (written twice).
+    #[cfg(all(feature = "model", feature = "os-host"))]
     #[test]
-    fn two_threads_asking_one_sample_for_its_views_are_answered_the_same() {
-        let mut sample =
-            SampleRef::new("demo/threads", b"p", SampleKind::Put, Reliability::Reliable);
-        sample.attachment = Some(&b"att"[..]);
-        sample.encoding = Some((7, Some(&b"utf8"[..])));
-        for _ in 0..64 {
-            // SAFETY: the marshal is let go before `sample`, and the threads end before it.
-            let marshal = unsafe { SampleMarshal::lent(&sample, true) };
-            let at = marshal.as_loaned() as usize;
-            let ask = move || {
-                let loaned = at as *const z_loaned_sample_t;
-                // SAFETY: the marshal at `at` outlives the scope its threads run in.
-                unsafe {
-                    (
-                        z_sample_encoding(loaned) as usize,
-                        z_sample_attachment(loaned) as usize,
-                    )
-                }
-            };
-            let (first, second) = std::thread::scope(|scope| {
-                let one = scope.spawn(ask);
-                let two = scope.spawn(ask);
-                (
-                    one.join().expect("the first asks"),
-                    two.join().expect("the second asks"),
-                )
-            });
-            assert_eq!(first, second, "one view of each, for both");
-            assert!(
-                inside(&marshal, first.0),
-                "the encoding's view is the marshal's"
-            );
-            assert_eq!(
-                marshal.written(),
-                View::Encoding as u8 | View::Attachment as u8
-            );
-            // SAFETY: the view the marshal wrote, live with it.
-            let read = unsafe { bytes_at(first.1 as *const z_loaned_bytes_t) };
-            assert_eq!(read, Some(&b"att"[..]));
+    fn two_threads_asking_one_marshal_for_a_view_write_it_once_and_read_it_whole() {
+        use std::sync::atomic::AtomicUsize;
+        use std::sync::Arc;
+        use wz_host_sync::atomic::AtomicU32 as ModelledWord;
+
+        /// The marshal, the view's write as the model sees it, and how many threads wrote it.
+        struct Asked {
+            marshal: SampleMarshal,
+            view: ModelledWord,
+            writes: AtomicUsize,
         }
+        // SAFETY: the marshal views no sample (`SampleMarshal::unbound`), so its pointers are
+        // never followed; the threads reach its views through the claim alone.
+        unsafe impl Send for Asked {}
+        // SAFETY: as for `Send`.
+        unsafe impl Sync for Asked {}
+
+        fn ask(asked: &Asked) {
+            // SAFETY: the write stands in for the attachment's view, and writes nothing else.
+            let _ = unsafe {
+                asked.marshal.view(View::Attachment, |_| {
+                    asked.writes.fetch_add(1, Ordering::SeqCst);
+                    asked.view.store(7, Ordering::Relaxed);
+                })
+            };
+            assert_eq!(
+                asked.view.load(Ordering::Relaxed),
+                7,
+                "the view read before the write its written bit publishes"
+            );
+        }
+
+        wz_host_sync::model::check(|| {
+            let asked = Arc::new(Asked {
+                marshal: SampleMarshal::unbound(),
+                view: ModelledWord::new(0),
+                writes: AtomicUsize::new(0),
+            });
+            let other = {
+                let asked = Arc::clone(&asked);
+                wz_host_sync::spawn_fn(move || ask(&asked)).expect("a thread of the model")
+            };
+            ask(&asked);
+            other.join();
+            assert_eq!(
+                asked.writes.load(Ordering::SeqCst),
+                1,
+                "a view written twice"
+            );
+            assert_eq!(asked.marshal.written(), View::Attachment as u8);
+        });
     }
 
     /// A sample's payload view is its pico-layout payload field, as zenoh-pico's `z_sample_payload`

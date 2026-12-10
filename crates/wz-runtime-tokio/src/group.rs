@@ -680,7 +680,7 @@ fn issue_member_query<R, T>(
         &keyexpr,
         opts,
         move |reply: &ReplyRef<'_>| {
-            if let Ok(member) = decode_member(reply.payload) {
+            if let Ok(member) = decode_member(&reply.payload.as_cow()) {
                 reply_state.insert_member(member, reply_clock.now_monotonic_ms());
             }
         },

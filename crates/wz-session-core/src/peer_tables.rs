@@ -443,7 +443,7 @@ impl PeerRows {
 
 impl<P: crate::bounded::LaidOut> PeerTables<P> {
     /// The description of tables at `at`: the tables' handle to the key arena, what a plan walks
-    /// to lend a peer its tables ([`FaceRow::lend_set_at`](crate::face_row::FaceRow::lend_set_at)).
+    /// to lend a peer its tables (`FaceRow::lend_set_at`).
     /// The bounds are stated after ([`Self::limit_to`]), zero
     /// bounds refusing everything until then.
     pub const fn places(at: usize) -> RegionLines<PEER_TABLE_LINES> {

@@ -3,7 +3,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 """The stages of one operation of scripts/pico-compare.sh opprofile, read from the callgrind files its
 two counts left: what one operation costs in each stage, on each arm, beside the whole-process line the
-opprofile report gives (docs/win-budget/ir-send-query.md section 1, decision D5: the line is the
+opprofile report gives (docs/size/win-budget/ir-send-query.md section 1, decision D5: the line is the
 verdict, a stage is a reading aid).
 
 THE READ. Every instruction callgrind counted is the exclusive cost of one function, so the exclusive
@@ -40,6 +40,15 @@ instructions per get under a z_get of 3,860). Exclusive costs are additive whate
         messages; every thread's total beside them, and the receiving threads' largest functions
         (--top, 25) by exclusive Ir per message. With --tsv, appends the row arm, receiving Ir per
         message, every thread's Ir per message to FILE.
+    op_stages.py declares --run DIR --op OP --arm P|W --base N --count N --per-op K [--fixed F]
+                          --add PATTERN [--add PATTERN ...] [--less PATTERN ...] [--thread all] [--tsv FILE]
+        the declarations each of the two runs of one arm received: the calls of the functions the --add
+        patterns match less those of the functions the --less patterns match (shell patterns over
+        callgrind's names), judged against the ones the cell made: K for each operation the larger run did
+        past the smaller and, with --fixed, K for each operation of a run plus F in each run. Exit 0 when
+        they are the cell's, 1 when they are not (the run read what the cell did not make, or missed what
+        it made, and its line is not the cell's); with --tsv, appends the row operation, arm, the two
+        counts, per operation, valid or invalid to FILE.
     op_stages.py threads --run DIR --op OP --arm P|W --base N --count N --turn PATTERN [--tsv FILE]
         the line of one arm by thread, from the files of its two runs under --separate-threads=yes:
         each thread's instructions per operation, the calls of the functions PATTERN matches (a shell
@@ -54,7 +63,8 @@ by the functions glibc's start_thread called in it; the program's own thread run
 
 Exit 0 every arm read, its unclassified share at most --unclassified-at-most of its line (0.02);
 1 an arm read with more unclassified than that (the rules miss functions the report names); 2 an input
-refused (a file missing or malformed, no rule for OP, no file of a thread).
+refused (a file missing or malformed, no rule for OP, no file of a thread). declares exits 1 for a cell
+whose runs did not receive the declarations it made.
 """
 
 from __future__ import annotations
@@ -520,6 +530,61 @@ def cmd_threads(args: argparse.Namespace) -> int:
     return 0
 
 
+# -- the declarations a cell received ------------------------------------------------------------
+
+def received(prof: Profile, add: list[str], less: list[str]) -> int:
+    """What a run's counter says it received: the calls of the functions the --add patterns match, less
+    the calls of those the --less patterns match (calls_of)."""
+    return sum(calls_of(prof, pattern) for pattern in add) - sum(calls_of(prof, pattern) for pattern in less)
+
+
+def judge_declarations(lo: int, hi: int, done_lo: int, done_hi: int, per_op: int,
+                       fixed: int | None) -> tuple[bool, str]:
+    """Whether the declarations two runs of a cell received are the ones the cell made: per_op for each
+    operation the larger run did past the smaller, and, with fixed, per_op for each operation of a run
+    plus fixed in each run. A run that read more or fewer than that read something the cell did not
+    make, or missed what it did, and what it cost is not the cell's."""
+    want = per_op * (done_hi - done_lo)
+    if hi - lo != want:
+        return False, f"the larger run received {hi - lo} past the smaller, not {want} ({per_op} an operation)"
+    if fixed is not None:
+        for which, got, done in (("smaller", lo, done_lo), ("larger", hi, done_hi)):
+            if got != per_op * done + fixed:
+                return False, f"the {which} run received {got}, not {per_op * done + fixed}"
+    return True, "as the cell made them"
+
+
+def cmd_declares(args: argparse.Namespace) -> int:
+    if args.arm not in ("P", "W"):
+        raise Refused(f"--arm {args.arm} is not P or W")
+    if not args.add:
+        raise Refused("no --add pattern: the counter names no function")
+    run = pathlib.Path(args.run)
+    lo_prof, hi_prof = (run_profile(run, args.op, args.arm, n, args.thread) for n in (args.base, args.count))
+    done_lo = done_count(run / f"{args.op}-{args.arm}-{args.base}.op")
+    done_hi = done_count(run / f"{args.op}-{args.arm}-{args.count}.op")
+    if done_hi <= done_lo:
+        raise Refused(f"the run of {args.count} {args.op} operations on arm {args.arm} did not do more than "
+                      f"the run of {args.base}")
+    lo, hi = (received(prof, args.add, args.less) for prof in (lo_prof, hi_prof))
+    valid, why = judge_declarations(lo, hi, done_lo, done_hi, args.per_op, args.fixed)
+    counter = " ".join([f"+{p}" for p in args.add] + [f"-{p}" for p in args.less])
+    expected = f"{args.per_op} an operation" + ("" if args.fixed is None else f", {args.fixed} besides in each run")
+    print(f"  op={args.op} arm={args.arm} role=op: declarations received (calls of {counter}) n={args.base} {lo}, "
+          f"n={args.count} {hi}; per operation {(hi - lo) / (done_hi - done_lo):.2f}, expected {expected}: "
+          + ("valid" if valid else f"INVALID, {why}"))
+    named = any(fnmatch.fnmatchcase(name, pattern) for pattern in args.add
+                for prof in (lo_prof, hi_prof) for name in prof.exclusive)
+    if not named:
+        print(f"  op={args.op} arm={args.arm} role=op: no function of either run matches the counter's --add "
+              "patterns, so it counted nothing; a cell that expects declarations shows whether it names one")
+    if args.tsv:
+        with open(args.tsv, "a", encoding="utf-8") as out:
+            out.write(f"{args.op}\t{args.arm}\t{lo}\t{hi}\t{(hi - lo) / (done_hi - done_lo):.2f}\t"
+                      f"{'valid' if valid else 'invalid'}\n")
+    return 0 if valid else 1
+
+
 # -- the selftest -----------------------------------------------------------------------------------
 
 SELFTEST_RULES = (
@@ -735,6 +800,55 @@ def cmd_selftest() -> int:
         rargs.messages = 0
         refused("received: no message past the smaller run", lambda: cmd_received(rargs))
 
+        # The declarations a cell received: a run whose reader of a Declare is called once for each
+        # declaration and each Final, the Finals' own reader taken off by the counter; 64 operations
+        # past the smaller run, each one declaration and its undeclaration.
+        def declare_text(declares: int, finals: int) -> str:
+            lines = ["events: Ir", f"summary: {1 + declares + 2 * finals}", "fn=(1) main", "0 1"]
+            if declares + finals:
+                read = declares + finals
+                lines += ["cfn=(2) wz_session_core::network_message::read_declare", f"calls={read} 0",
+                          f"0 {read}", "fn=(2)", f"0 {read}"]
+            if finals:
+                lines += ["fn=(1)", "cfn=(3) <wz_codecs::decl_final::DeclFinalView>::read_with::<X>",
+                          f"calls={finals} 0", f"0 {finals}", "fn=(3)", f"0 {finals}"]
+            return "\n".join(lines) + "\n"
+
+        def declare_run(op: str, lo: tuple[int, int, int], hi: tuple[int, int, int]) -> None:
+            for (n, declares, finals), done in ((lo, lo[0]), (hi, hi[0])):
+                (run / f"{op}-W-{n}.callgrind").write_text(declare_text(declares, finals))
+                (run / f"{op}-W-{n}.op").write_text(f"op_probe op={op} done={done} failed=0 late=0 replies=0\n")
+
+        decl_tsv = run / "declares.tsv"
+        dargs = argparse.Namespace(run=str(run), op="declare-recv", arm="W", base=16, count=80, per_op=2,
+                                   fixed=None, add=["*::network_message::read_declare"],
+                                   less=["<wz_codecs::decl_final::DeclFinalView>::read_with::<*>"],
+                                   thread="", tsv=str(decl_tsv))
+        declare_run("declare-recv", (16, 2 * 16 + 2, 1), (80, 2 * 80 + 2, 3))
+        expect("declares: two an operation past the smaller run, the Finals taken off, is valid",
+               cmd_declares(dargs), 0)
+        expect("declares: the tsv row of a valid cell", decl_tsv.read_text().splitlines(),
+               ["declare-recv\tW\t34\t162\t2.00\tvalid"])
+        declare_run("declare-recv", (16, 2 * 16 + 2, 1), (80, 2 * 80 + 1, 1))
+        expect("declares: a larger run that received one declaration fewer is invalid", cmd_declares(dargs), 1)
+        expect("declares: its row says invalid", decl_tsv.read_text().splitlines()[-1].endswith("\tinvalid"), True)
+        declare_run("declare-recv", (16, 2 * 16 + 2, 1), (80, 2 * 80 + 3, 1))
+        expect("declares: one received past what the cell made is invalid", cmd_declares(dargs), 1)
+        oargs = argparse.Namespace(**{**vars(dargs), "op": "open", "base": 20, "count": 120, "per_op": 0, "fixed": 0})
+        declare_run("open", (20, 0, 20), (120, 0, 117))
+        expect("declares: an open whose peer declared nothing, only Finals read, is valid", cmd_declares(oargs), 0)
+        declare_run("open", (20, 0, 20), (120, 3, 120))
+        expect("declares: an open that read three declarations is invalid", cmd_declares(oargs), 1)
+        declare_run("open", (20, 2, 20), (120, 2, 120))
+        expect("declares: the same declarations in both runs of an open, none expected, is invalid",
+               cmd_declares(oargs), 1)
+        expect("declares: the judge alone, a fixed count off in the smaller run",
+               judge_declarations(3, 3, 20, 120, 0, 0)[0], False)
+        oargs.add = []
+        refused("declares: a counter with no --add pattern", lambda: cmd_declares(oargs))
+        oargs.add, oargs.arm = ["read_declare"], "X"
+        refused("declares: an arm that is not P or W", lambda: cmd_declares(oargs))
+
     committed = parse_rules(RULES.read_text(encoding="utf-8"), str(RULES))
     expect("the committed rules read whole and name the get's stages",
            "unclassified" in stage_order(committed, "get") and len(stage_order(committed, "get")) > 2, True)
@@ -751,7 +865,7 @@ def cmd_selftest() -> int:
 def main(argv: list[str]) -> int:
     if argv[1:] == ["--selftest"]:
         return cmd_selftest()
-    if len(argv) < 2 or argv[1] not in ("read", "threads", "received"):
+    if len(argv) < 2 or argv[1] not in ("read", "threads", "received", "declares"):
         print(__doc__, file=sys.stderr)
         return 2
     parser = argparse.ArgumentParser(prog=f"op_stages.py {argv[1]}")
@@ -780,11 +894,20 @@ def main(argv: list[str]) -> int:
         parser.add_argument("--detail", type=int, default=6)
         parser.add_argument("--unclassified-at-most", type=float, default=0.02)
         parser.add_argument("--thread", default="")
+    elif argv[1] == "declares":
+        parser.add_argument("--arm", required=True)
+        parser.add_argument("--per-op", type=int, required=True)
+        parser.add_argument("--fixed", type=int, default=None)
+        parser.add_argument("--add", action="append", default=[])
+        parser.add_argument("--less", action="append", default=[])
+        parser.add_argument("--thread", default="")
     else:
         parser.add_argument("--arm", required=True)
         parser.add_argument("--turn", required=True)
     args = parser.parse_args(argv[2:])
     try:
+        if argv[1] == "declares":
+            return cmd_declares(args)
         return cmd_read(args) if argv[1] == "read" else cmd_threads(args)
     except (Refused, OSError, ValueError, IndexError) as err:
         print(f"op_stages: REFUSED, {err}", file=sys.stderr)

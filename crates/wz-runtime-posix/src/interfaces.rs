@@ -7,7 +7,7 @@
 //! On a POSIX host every question is a visit of one walk, `each_interface`, over the host's
 //! list, read once per question: the visit tests each entry and folds
 //! what it keeps into the caller's own buffer, each answer once, and says when the buffer had no
-//! room for one ([`Kept`]). What a question decides is told on an [`InterfaceTable`] made for it
+//! room for one ([`Kept`]). What a question decides is told on an `InterfaceTable` made for it
 //! (one row per address an interface holds, with its name, index and flags) as well as on the
 //! host's list, since the table's rows are the same walk's input, and the host's answer copies no
 //! row of the list and makes no list of its own. The list is read live each time: an interface that
@@ -758,7 +758,7 @@ fn c_int_of(family: libc::sa_family_t) -> libc::c_int {
 
 /// The first IPv4 address of every interface that can carry multicast, read from the host's list
 /// now and folded into `out`; `None` when it could not be read. See
-/// [`InterfaceTable::multicast_interface_addresses`].
+/// `InterfaceTable::multicast_interface_addresses`.
 #[cfg(unix)]
 pub fn multicast_interface_addresses(out: &mut [MulticastInterface]) -> Option<Kept> {
     multicast_interfaces_in(&each_interface, out)
@@ -805,7 +805,7 @@ fn index_of_name_bytes(name: &[u8]) -> u32 {
 
 /// The interface an unpinned multicast link of the family `v6` names joins and sends on, read from
 /// the host's list now where the system holds it; `Ok(None)` when no interface holds such an
-/// address. See [`InterfaceTable::link_interface`].
+/// address. See `InterfaceTable::link_interface`.
 #[cfg(unix)]
 pub fn link_interface(v6: bool) -> Result<Option<LinkInterface>, IfaceResolveError> {
     link_interface_in(&each_interface, v6)
@@ -813,7 +813,7 @@ pub fn link_interface(v6: bool) -> Result<Option<LinkInterface>, IfaceResolveErr
 
 /// The unicast addresses `keep` takes of the interface named `name`, read from the host's list now
 /// where the system holds it and folded into `out`. See
-/// [`InterfaceTable::unicast_addresses_of_interface`].
+/// `InterfaceTable::unicast_addresses_of_interface`.
 #[cfg(unix)]
 pub fn unicast_addresses_of_interface(
     name: &str,
@@ -837,7 +837,7 @@ pub fn interface_index_of_name(name: &str) -> Result<u32, IfaceResolveError> {
 
 /// The index of every interface that holds `address`, read from the host's list now where the
 /// system holds it, each asked of the system by its name, and folded into `out`. See
-/// [`InterfaceTable::indices_of_address`].
+/// `InterfaceTable::indices_of_address`.
 #[cfg(unix)]
 pub fn interface_indices_of_address(
     address: IpAddr,

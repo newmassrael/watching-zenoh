@@ -6,15 +6,16 @@
 
 use sce_forge_runtime::codec::{CodecError, SceCursor, SceReader, SceSink};
 // RFC §synth-5-B: `VecSink` and the heap-backed `encode_to_vec` facade
-// are gated on the `alloc` feature (see
+// exist where the runtime is built with its `alloc` feature (see
 // `backends/rust/forge-runtime/src/codec.rs`). MCU / `no_std` consumers see
-// only the sink-based primary `encode` + `SliceSink` paths.
-#[cfg(feature = "alloc")]
-extern crate alloc;
-#[cfg(feature = "alloc")]
-use alloc::vec::Vec;
-#[cfg(feature = "alloc")]
-use sce_forge_runtime::codec::VecSink;
+// only the sink-based primary `encode` + `SliceSink` paths. The runtime's
+// `with_alloc!` reads that choice where the runtime is built, so this unit
+// names no feature of the crate that includes it (docs/adr/0053, amendment
+// of 2026-12-07).
+sce_forge_runtime::with_alloc! {
+    use sce_forge_runtime::__private::Vec;
+    use sce_forge_runtime::codec::VecSink;
+}
 
 use super::linkstate_link::LinkstateLink;
 use super::linkstate_weight::LinkstateWeight;
@@ -198,6 +199,8 @@ impl<S: LinkstateStorage> Default for LinkstateIn<S> {
 
 // `Linkstate` is not a table of its value's layout (docs/adr/0180, D1):
 // a gate decides a group of its fields, which no table states, so every build reads and writes it by its printed body.
+
+// `Linkstate` by the size model (docs/adr/0203): printed: no table states it, since a gate decides a group of its fields, which no table states.
 
 #[allow(dead_code)]
 impl<S: LinkstateStorage> LinkstateIn<S> {
@@ -459,23 +462,25 @@ impl<S: LinkstateStorage> LinkstateIn<S> {
         LinkstateWire::encode_form(self, w)
     }
 
-    /// Heap-backed convenience facade. It reserves nothing, since the
-    /// largest frame passes `u32` (docs/adr/0077 §7), and delegates to
-    /// `encode` over a
-    /// `VecSink`, and returns the freshly-encoded bytes: the encode refuses
-    /// no value and the vector cannot run out of room. Callers targeting
-    /// zero-alloc hot paths should call `encode` directly against a
-    /// caller-owned sink.
-    ///
-    /// Gated on the `alloc` feature — `VecSink` lives behind the
-    /// same gate (see `backends/rust/forge-runtime/src/codec.rs`). MCU /
-    /// `no_std` builds without `alloc` only see the sink-based
-    /// primary `encode`.
-    #[cfg(feature = "alloc")]
-    pub fn encode_to_vec(&self) -> Vec<u8> where S: LinkstateWrite {
-        let mut _sce_v: Vec<u8> = Vec::new();
-        let Ok(()) = self.encode(&mut VecSink::new(&mut _sce_v));
-        _sce_v
+    sce_forge_runtime::with_alloc! {
+        /// Heap-backed convenience facade. It reserves nothing, since the
+        /// codec has no largest frame or one past `u32` (docs/adr/0077 §7), and
+        /// delegates to `encode` over a
+        /// `VecSink`, and returns the freshly-encoded bytes: the encode refuses
+        /// no value and the vector cannot run out of room. Callers targeting
+        /// zero-alloc hot paths should call `encode` directly against a
+        /// caller-owned sink.
+        ///
+        /// Present exactly where `sce-forge-runtime` is built with its `alloc`
+        /// feature, as `VecSink` is: the runtime's `with_alloc!` reads that
+        /// choice, so the crate that includes this unit declares nothing for it
+        /// (docs/adr/0053, amendment of 2026-12-07). `no_std` builds without
+        /// `alloc` see only the sink-based primary `encode`.
+        pub fn encode_to_vec(&self) -> Vec<u8> where S: LinkstateWrite {
+            let mut _sce_v: Vec<u8> = Vec::new();
+            let Ok(()) = self.encode(&mut VecSink::new(&mut _sce_v));
+            _sce_v
+        }
     }
 }
 
@@ -544,9 +549,9 @@ pub trait LinkstateForm: ::sce_forge_runtime::__private::Form {
     /// The `whatami` field.
     fn whatami(&self) -> Option<u8>;
     /// The `locators` field.
-    fn locators(&self) -> Option<::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::locator::LocatorForm> + Clone, { usize::MAX }>>;
+    fn locators(&self) -> Option<::sce_forge_runtime::codec::BoundedIter<impl ExactSizeIterator<Item = impl super::locator::LocatorForm> + Clone, { usize::MAX }>>;
     /// The fields `options.H` decides, held together (docs/adr/0065 §6 R4).
-    fn options_h(&self) -> LinkstateOptionsH<::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::linkstate_link::LinkstateLinkForm> + Clone, { usize::MAX }>, ::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::linkstate_weight::LinkstateWeightForm> + Clone, { usize::MAX }>>;
+    fn options_h(&self) -> LinkstateOptionsH<::sce_forge_runtime::codec::BoundedIter<impl ExactSizeIterator<Item = impl super::linkstate_link::LinkstateLinkForm> + Clone, { usize::MAX }>, ::sce_forge_runtime::codec::BoundedIter<impl ExactSizeIterator<Item = impl super::linkstate_weight::LinkstateWeightForm> + Clone, { usize::MAX }>>;
 
     /// [`Self::write_form`] with the flags a parent sets in place of the
     /// ones the value holds.
@@ -577,10 +582,10 @@ impl<T: LinkstateForm + ?Sized> LinkstateForm for &T {
     fn whatami(&self) -> Option<u8> {
         (**self).whatami()
     }
-    fn locators(&self) -> Option<::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::locator::LocatorForm> + Clone, { usize::MAX }>> {
+    fn locators(&self) -> Option<::sce_forge_runtime::codec::BoundedIter<impl ExactSizeIterator<Item = impl super::locator::LocatorForm> + Clone, { usize::MAX }>> {
         (**self).locators()
     }
-    fn options_h(&self) -> LinkstateOptionsH<::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::linkstate_link::LinkstateLinkForm> + Clone, { usize::MAX }>, ::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::linkstate_weight::LinkstateWeightForm> + Clone, { usize::MAX }>> {
+    fn options_h(&self) -> LinkstateOptionsH<::sce_forge_runtime::codec::BoundedIter<impl ExactSizeIterator<Item = impl super::linkstate_link::LinkstateLinkForm> + Clone, { usize::MAX }>, ::sce_forge_runtime::codec::BoundedIter<impl ExactSizeIterator<Item = impl super::linkstate_weight::LinkstateWeightForm> + Clone, { usize::MAX }>> {
         (**self).options_h()
     }
     #[inline]
@@ -645,7 +650,7 @@ pub struct LinkstateParts<'a> {
 impl<'a> ::sce_forge_runtime::__private::Form for LinkstateParts<'a> {}
 
 impl<'a> LinkstateForm for LinkstateParts<'a> {
-    fn options_h(&self) -> LinkstateOptionsH<::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::linkstate_link::LinkstateLinkForm> + Clone, { usize::MAX }>, ::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::linkstate_weight::LinkstateWeightForm> + Clone, { usize::MAX }>> {
+    fn options_h(&self) -> LinkstateOptionsH<::sce_forge_runtime::codec::BoundedIter<impl ExactSizeIterator<Item = impl super::linkstate_link::LinkstateLinkForm> + Clone, { usize::MAX }>, ::sce_forge_runtime::codec::BoundedIter<impl ExactSizeIterator<Item = impl super::linkstate_weight::LinkstateWeightForm> + Clone, { usize::MAX }>> {
         match &self.options_h {
             LinkstateOptionsH::H { links_weights } => LinkstateOptionsH::H { links_weights: ::sce_forge_runtime::codec::Aligned::new(links_weights.first().iter(), links_weights.second().iter()).expect("a walk keeps its list's count") },
             LinkstateOptionsH::NotH { links } => LinkstateOptionsH::NotH { links: links.iter() },
@@ -666,7 +671,7 @@ impl<'a> LinkstateForm for LinkstateParts<'a> {
     fn whatami(&self) -> Option<u8> {
         self.whatami.as_option().copied()
     }
-    fn locators(&self) -> Option<::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::locator::LocatorForm> + Clone, { usize::MAX }>> {
+    fn locators(&self) -> Option<::sce_forge_runtime::codec::BoundedIter<impl ExactSizeIterator<Item = impl super::locator::LocatorForm> + Clone, { usize::MAX }>> {
         self.locators.as_option().map(|_l| _l.iter())
     }
     #[inline]
@@ -703,7 +708,7 @@ impl<'a> LinkstateParts<'a> {
 impl<S: LinkstateWrite> ::sce_forge_runtime::__private::Form for LinkstateOwned<S> {}
 
 impl<S: LinkstateWrite> LinkstateForm for LinkstateOwned<S> {
-    fn options_h(&self) -> LinkstateOptionsH<::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::linkstate_link::LinkstateLinkForm> + Clone, { usize::MAX }>, ::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::linkstate_weight::LinkstateWeightForm> + Clone, { usize::MAX }>> {
+    fn options_h(&self) -> LinkstateOptionsH<::sce_forge_runtime::codec::BoundedIter<impl ExactSizeIterator<Item = impl super::linkstate_link::LinkstateLinkForm> + Clone, { usize::MAX }>, ::sce_forge_runtime::codec::BoundedIter<impl ExactSizeIterator<Item = impl super::linkstate_weight::LinkstateWeightForm> + Clone, { usize::MAX }>> {
         match &self.options_h {
             LinkstateOptionsH::H { links_weights } => LinkstateOptionsH::H { links_weights: ::sce_forge_runtime::codec::Aligned::new(links_weights.first().list_iter(), links_weights.second().list_iter()).expect("a walk keeps its list's count") },
             LinkstateOptionsH::NotH { links } => LinkstateOptionsH::NotH { links: links.list_iter() },
@@ -724,7 +729,7 @@ impl<S: LinkstateWrite> LinkstateForm for LinkstateOwned<S> {
     fn whatami(&self) -> Option<u8> {
         self.whatami.as_option().copied()
     }
-    fn locators(&self) -> Option<::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::locator::LocatorForm> + Clone, { usize::MAX }>> {
+    fn locators(&self) -> Option<::sce_forge_runtime::codec::BoundedIter<impl ExactSizeIterator<Item = impl super::locator::LocatorForm> + Clone, { usize::MAX }>> {
         self.locators.as_option().map(|_l| _l.list_iter())
     }
     #[inline]
@@ -736,7 +741,7 @@ impl<S: LinkstateWrite> LinkstateForm for LinkstateOwned<S> {
 impl<'a> ::sce_forge_runtime::__private::Form for LinkstateView<'a> {}
 
 impl<'a> LinkstateForm for LinkstateView<'a> {
-    fn options_h(&self) -> LinkstateOptionsH<::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::linkstate_link::LinkstateLinkForm> + Clone, { usize::MAX }>, ::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::linkstate_weight::LinkstateWeightForm> + Clone, { usize::MAX }>> {
+    fn options_h(&self) -> LinkstateOptionsH<::sce_forge_runtime::codec::BoundedIter<impl ExactSizeIterator<Item = impl super::linkstate_link::LinkstateLinkForm> + Clone, { usize::MAX }>, ::sce_forge_runtime::codec::BoundedIter<impl ExactSizeIterator<Item = impl super::linkstate_weight::LinkstateWeightForm> + Clone, { usize::MAX }>> {
         match &self.options_h {
             LinkstateOptionsH::H { links_weights } => LinkstateOptionsH::H { links_weights: ::sce_forge_runtime::codec::Aligned::new(links_weights.first().iter(), links_weights.second().iter()).expect("a walk keeps its list's count") },
             LinkstateOptionsH::NotH { links } => LinkstateOptionsH::NotH { links: links.iter() },
@@ -757,7 +762,7 @@ impl<'a> LinkstateForm for LinkstateView<'a> {
     fn whatami(&self) -> Option<u8> {
         self.whatami.as_option().copied()
     }
-    fn locators(&self) -> Option<::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::locator::LocatorForm> + Clone, { usize::MAX }>> {
+    fn locators(&self) -> Option<::sce_forge_runtime::codec::BoundedIter<impl ExactSizeIterator<Item = impl super::locator::LocatorForm> + Clone, { usize::MAX }>> {
         self.locators.as_option().map(|_l| _l.iter())
     }
     #[inline]
@@ -826,9 +831,7 @@ impl LinkstateWire {
             ::sce_forge_runtime::cold::put_vle(w, _d_zid_len, 64)?;
         }
         if let Some(_v) = src.zid() {
-            for _s in ::sce_forge_runtime::codec::ByteRun::slices(_v.inner()) {
-                ::sce_forge_runtime::cold::put_slice(w, _s)?;
-            }
+            ::sce_forge_runtime::cold::put_run(w, _v.inner())?;
         }
         if let Some(_v) = src.whatami() {
             ::sce_forge_runtime::cold::put_u8(w, _v)?;
@@ -855,13 +858,75 @@ impl LinkstateWire {
         Ok(())
     }
 
-    /// The bytes [`Self::write_printed`] writes for `src`, counted with
-    /// nothing written.
-    #[doc(hidden)]
-    pub fn count_printed<S: LinkstateForm + ?Sized>(src: &S) -> usize {
-        let mut _c = ::sce_forge_runtime::codec::CountSink::new();
-        let Ok(()) = Self::write_printed(src, &mut _c);
-        _c.len()
+    /// The bytes [`Self::encode_form`] writes for `src`, found without
+    /// writing them: the sum of the widths of its fields, each codec it
+    /// holds by its own `size_of` (docs/adr/0200).
+    #[inline]
+    pub fn size_of<S: LinkstateForm + ?Sized>(src: &S) -> usize {
+        Self::size_of_in(src, &LinkstateOverrides::default())
+    }
+
+    /// [`Self::size_of`] with the flags a parent sets in place of the
+    /// ones `src` holds, the size of `write_printed_in`.
+    #[allow(unused_variables, unused_assignments)]
+    pub fn size_of_in<S: LinkstateForm + ?Sized>(src: &S, over: &LinkstateOverrides) -> usize {
+        let mut _n: usize = 0;
+        let (_m_links, _m_weights) = match src.options_h() {
+            LinkstateOptionsH::H { links_weights } => { let (links, weights) = links_weights.into_parts(); (Some(links), Some(weights)) }
+            LinkstateOptionsH::NotH { links } => (Some(links), None),
+        };
+        let _k_locators: usize = src.locators().map_or(0, |_l| _l.len());
+        let _k_links: usize = _m_links.clone().map_or(0, |_l| _l.len());
+        let _k_weights: usize = _m_weights.clone().map_or(0, |_l| _l.len());
+        let _p_options_p_0: bool = src.zid().is_some();
+        let _p_options_w_0: bool = src.whatami().is_some();
+        let _p_options_l_0: bool = src.locators().is_some();
+        let _p_options_h_0: bool = _m_weights.clone().is_some();
+        let _n_d_zid_len_0: usize = match src.zid() {
+            Some(_v) => _v.len(),
+            None => 0,
+        };
+        let _f_d_zid_len: Option<usize> = if src.zid().is_some() { Some(_n_d_zid_len_0) } else { None };
+        let _d_zid_len: u64 = ::sce_forge_runtime::codec::widen_usize(_f_d_zid_len.unwrap_or(0));
+        let _f_d_num_locators: Option<usize> = if src.locators().is_some() { Some(_k_locators) } else { None };
+        let _d_num_locators: u64 = ::sce_forge_runtime::codec::widen_usize(_f_d_num_locators.unwrap_or(0));
+        let _d_links_len: u64 = ::sce_forge_runtime::codec::widen_usize(_k_links);
+        let mut _c_options: u8 = (((((((src.options() & !0x1) | u8::from(_p_options_p_0)) & !0x2) | (u8::from(_p_options_w_0) << 1)) & !0x4) | (u8::from(_p_options_l_0) << 2)) & !0x8) | (u8::from(_p_options_h_0) << 3);
+        if let Some(_o) = over.options_g {
+            _c_options = (_c_options & !0x10) | (u8::from(_o) << 4);
+        }
+        _n += 1;
+        _n += ::sce_forge_runtime::codec::vle_width(src.psid(), 64);
+        _n += ::sce_forge_runtime::codec::vle_width(src.sn(), 64);
+        if (_c_options & 0x1) != 0 {
+            _n += ::sce_forge_runtime::codec::vle_width(_d_zid_len, 64);
+        }
+        if let Some(_v) = src.zid() {
+            _n += _v.len();
+        }
+        if let Some(_v) = src.whatami() {
+            _n += 1;
+        }
+        if (_c_options & 0x4) != 0 {
+            _n += ::sce_forge_runtime::codec::vle_width(_d_num_locators, 64);
+        }
+        if let Some(_v) = src.locators() {
+            for _e in _v {
+                _n += super::locator::LocatorWire::size_of(&_e);
+            }
+        }
+        _n += ::sce_forge_runtime::codec::vle_width(_d_links_len, 64);
+        if let Some(_v) = _m_links.clone() {
+            for _e in _v {
+                _n += super::linkstate_link::LinkstateLinkWire::size_of(&_e);
+            }
+        }
+        if let Some(_v) = _m_weights.clone() {
+            for _e in _v {
+                _n += super::linkstate_weight::LinkstateWeightWire::size_of(&_e);
+            }
+        }
+        _n
     }
 }
 
@@ -870,6 +935,11 @@ impl<S: LinkstateForm + ?Sized> ::sce_forge_runtime::codec::SourceWrite<S> for L
 
     fn write<K: SceSink>(src: &S, w: &mut K) -> Result<(), K::Error> where CodecError: From<K::Error> {
         <S as LinkstateForm>::write_form(src, w)
+    }
+
+    #[inline]
+    fn size(src: &S) -> Result<usize, Self::Error<::core::convert::Infallible>> {
+        Ok(Self::size_of(src))
     }
 }
 
@@ -941,6 +1011,42 @@ pub trait LinkstateHook<'f>: super::locator::LocatorHook<'f> + super::linkstate_
         }
         None
     }
+
+    /// The set of rules the `ChainHook` of the type of `entry` judges the entries
+    /// of the chain `site` by (docs/adr/0199, D1); `None` for an entry of a type no
+    /// chain the read reaches holds.
+    #[doc(hidden)]
+    fn table_admission(
+        &self,
+        entry: &'static ::sce_forge_runtime::table::TableKey,
+        site: ::sce_forge_runtime::codec::ChainSite,
+    ) -> Option<&'static ::sce_forge_runtime::codec::AdmissionSet> {
+        if let Some(set) = <Self as super::locator::LocatorHook<'f>>::table_admission(self, entry, site) {
+            return Some(set);
+        }
+        if let Some(set) = <Self as super::linkstate_link::LinkstateLinkHook<'f>>::table_admission(self, entry, site) {
+            return Some(set);
+        }
+        if let Some(set) = <Self as super::linkstate_weight::LinkstateWeightHook<'f>>::table_admission(self, entry, site) {
+            return Some(set);
+        }
+        None
+    }
+
+    /// Hand `refused`, the entry of the chain `site` its admission refused, to the
+    /// `ChainHook` of the type of `entry` (docs/adr/0199, D5); false for an entry of
+    /// a type no chain the read reaches holds.
+    #[doc(hidden)]
+    fn table_refused(
+        &mut self,
+        entry: &'static ::sce_forge_runtime::table::TableKey,
+        site: ::sce_forge_runtime::codec::ChainSite,
+        refused: ::sce_forge_runtime::codec::RefusedEntry,
+    ) -> bool {
+        <Self as super::locator::LocatorHook<'f>>::table_refused(self, entry, site, refused)
+            || <Self as super::linkstate_link::LinkstateLinkHook<'f>>::table_refused(self, entry, site, refused)
+            || <Self as super::linkstate_weight::LinkstateWeightHook<'f>>::table_refused(self, entry, site, refused)
+    }
 }
 
 impl<'f, H: ?Sized> LinkstateHook<'f> for H where H: super::locator::LocatorHook<'f> + super::linkstate_link::LinkstateLinkHook<'f> + super::linkstate_weight::LinkstateWeightHook<'f> {}
@@ -964,6 +1070,24 @@ impl<'f, H: ?Sized + LinkstateHook<'f>> ::sce_forge_runtime::table::TableHook<'f
         entry: ::sce_forge_runtime::table::ShownEntry<'_, 'f>,
     ) -> Result<(), ::sce_forge_runtime::codec::EntryRefused> {
         <H as LinkstateHook<'f>>::show_table_entry(self.0, site, bytes, entry).unwrap_or(Ok(()))
+    }
+
+    fn admission(
+        &self,
+        entry: &'static ::sce_forge_runtime::table::TableKey,
+        site: ::sce_forge_runtime::codec::ChainSite,
+    ) -> &'static ::sce_forge_runtime::codec::AdmissionSet {
+        <H as LinkstateHook<'f>>::table_admission(self.0, entry, site)
+            .unwrap_or(&::sce_forge_runtime::codec::AdmissionSet::DOCUMENT)
+    }
+
+    fn refused(
+        &mut self,
+        entry: &'static ::sce_forge_runtime::table::TableKey,
+        site: ::sce_forge_runtime::codec::ChainSite,
+        refused: ::sce_forge_runtime::codec::RefusedEntry,
+    ) {
+        <H as LinkstateHook<'f>>::table_refused(self.0, entry, site, refused);
     }
 }
 
@@ -1319,13 +1443,14 @@ impl<'a> LinkstateView<'a> {
         LinkstateWire::encode_form(self, w)
     }
 
-    /// Heap-backed convenience facade over [`Self::encode`], which refuses no
-    /// value (docs/adr/0065).
-    #[cfg(feature = "alloc")]
-    pub fn encode_to_vec(&self) -> Vec<u8> {
-        let mut _sce_v: Vec<u8> = Vec::new();
-        let Ok(()) = self.encode(&mut VecSink::new(&mut _sce_v));
-        _sce_v
+    sce_forge_runtime::with_alloc! {
+        /// Heap-backed convenience facade over [`Self::encode`], which refuses no
+        /// value (docs/adr/0065).
+        pub fn encode_to_vec(&self) -> Vec<u8> {
+            let mut _sce_v: Vec<u8> = Vec::new();
+            let Ok(()) = self.encode(&mut VecSink::new(&mut _sce_v));
+            _sce_v
+        }
     }
 
     pub fn p(&self) -> bool {

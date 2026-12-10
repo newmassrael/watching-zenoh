@@ -348,15 +348,12 @@ fn ratio(value: f64, baseline: f64) -> f64 {
     }
 }
 
+// wz-proves: none -- a measurement of how fast each library moves samples, which grades no
+// atom's behaviour
 #[test]
 #[ignore = "binary-dep e2e (zenoh-c oracle + the release cdylib); Layer P runs via --ignored"]
 fn capi_c_throughput_examples_measured_on_libzenohc_and_on_wz() {
-    let (include, ref_libdir, examples) = zenoh_c_oracle().unwrap_or_else(|| {
-        panic!(
-            "the zenoh-c oracle is absent: this measurement has nothing to compare wz with \
-             (Layer P with WZ_P_REQUIRE fails instead of skipping)"
-        )
-    });
+    let (include, ref_libdir, examples) = zenoh_c_oracle();
     let wz_lib = wz_capi_c_release_cdylib();
     let wz_libdir = wz_lib.parent().expect("cdylib has a parent").to_path_buf();
 

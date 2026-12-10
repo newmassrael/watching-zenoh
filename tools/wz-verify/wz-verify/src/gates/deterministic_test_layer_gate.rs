@@ -12,21 +12,22 @@
 //! # The rule
 //!
 //! A unit test module reaches no wall clock, no host socket, no thread of its own, no host
-//! randomness and no process; a module that must is a row of the system layer's table, with its
-//! reason (`docs/deterministic-tests.md`, sections 4 and 5). The population is every test file of a
+//! randomness, no process and no state the tests of its process share; a module that must is a row
+//! of the system layer's table, with its reason (`docs/deterministic-tests.md`, sections 4 and 5). The population is every test file of a
 //! crate with a tracked manifest under `crates/`, read with comments and literal bodies blanked and
 //! placed in the cargo target it is compiled into. A reach from a module not in the table, and a
 //! row for a module that reaches nothing or is gone, are findings.
 //!
-//! A product file of a crate in `INLINE_CRATES` holds test modules of its own: each outermost
+//! A product file of a covered crate holds test modules of its own: each outermost
 //! inline module that a `cfg` naming `test` (and not as `not(test)`) compiles only into a test
 //! build is a module of the population. Its text is the module with the attributes on it, its path
 //! the file's followed by the inline modules that hold it and its own name
 //! (`crates/wz-session-core/src/held_tick.rs::tests`); an inline module inside it is part of its
 //! text. It has no place, so it reaches what its text names: what it takes from its file's product
-//! items is not read, as a product item never is. A crate joins `INLINE_CRATES` with a row for
-//! each of its inline modules that reaches a source. A scoped thread is a thread of the test's
-//! own, so the thread source names `thread::scope` too.
+//! items is not read, as a product item never is. A scoped thread is a thread of the test's own,
+//! so the thread source names `thread::scope` too, and so does a runtime that runs a test on
+//! workers or a blocking pool. A cfg's literal is blanked, so `flavor = "multi_thread"` alone is
+//! not read; the `worker_threads` beside it, or the builder's `new_multi_thread`, is.
 //!
 //! # Differences from the script
 //!
@@ -74,7 +75,7 @@ const SYSTEM_CRATES: [&str; 2] = [
     "crates/wz-integration-tests",
     "crates/wz-host-interop-tests",
 ];
-const CENSUS_REASON: &str = "census 2026-11-28: reached before the crate joined the gate";
+const CENSUS_REASON: &str = "census 2026-12-10: reached before the gate read it";
 
 const HEADER: [&str; 4] = ["path", "kind", "sources", "reason"];
 const KINDS: [&str; 2] = ["pending", "system"];
@@ -101,6 +102,16 @@ const SOURCES: &[(&str, &[&str])] = &[
             r"\bhost_links\b",
             r"\bPosixTcpDial\b",
             r"\bRouter::start",
+            r"\bUnixStream\b",
+            r"\bUnixListener\b",
+            r"\bUnixDatagram\b",
+            r"\bsocket2::",
+            // The shared test support's port pickers and binders: each binds a host socket to
+            // find or hold a port, and a port it hands back is free only until another process
+            // takes it.
+            r"\bfree_port\b",
+            r"\brefusing_port\b",
+            r"\bbind_unautoselected\b",
         ],
     ),
     (
@@ -109,6 +120,9 @@ const SOURCES: &[(&str, &[&str])] = &[
             r"\bthread::spawn\b",
             r"\bthread::Builder\b",
             r"\bthread::scope\b",
+            r"\bspawn_blocking\b",
+            r"\bnew_multi_thread\b",
+            r"\bworker_threads\b",
         ],
     ),
     (
@@ -121,25 +135,38 @@ const SOURCES: &[(&str, &[&str])] = &[
         ],
     ),
     ("process", &[r"\bCommand::new\b"]),
+    // State every test of one process shares: libtest runs a binary's tests on threads of that
+    // process, so a write here is read by whichever test the schedule puts after it.
+    (
+        "global",
+        &[
+            r"\benv::set_var\b",
+            r"\benv::remove_var\b",
+            r"\bset_current_dir\b",
+            // An item's keyword, not a lifetime: `&'static mut T` is a reference to a value of
+            // the test's own (a block it leaked), which no other test reaches.
+            r"(?<!')\bstatic mut\b",
+        ],
+    ),
 ];
 
-/// Each source's needles: the text a match must hold (the pattern without its `\b`s), which
-/// is searched for first, and the pattern.
+/// Each source's needles: the text a match must hold (the pattern without its `\b`s and the
+/// lookbehind that opens it), which is searched for first, and the pattern.
 static NEEDLES: LazyLock<Vec<Vec<(String, Re)>>> = LazyLock::new(|| {
     SOURCES
         .iter()
         .map(|(_, patterns)| {
             patterns
                 .iter()
-                .map(|p| (p.replace(r"\b", ""), Re::new(p, pyre::NONE)))
+                .map(|p| {
+                    let literal = p.replace(r"\b", "").replace("(?<!')", "");
+                    (literal, Re::new(p, pyre::NONE))
+                })
                 .collect()
         })
         .collect()
 });
 
-/// The crates whose product files' inline test modules are modules of the population: a crate is
-/// added with a row for each of its inline modules that reaches a source.
-const INLINE_CRATES: [&str; 1] = ["crates/wz-session-core"];
 /// What joins a product file's path to the inline modules that hold an inline test module.
 const INLINE_SEP: &str = "::";
 
@@ -623,17 +650,13 @@ fn inline_test_modules(text: &str) -> Vec<(Vec<String>, usize, usize)> {
     out
 }
 
-/// The inline test modules of the product files of the covered crates in `INLINE_CRATES`, by
-/// their path: the file's, then each inline module's name, joined by `INLINE_SEP`.
+/// The inline test modules of the product files of the covered crates, by their path: the
+/// file's, then each inline module's name, joined by `INLINE_SEP`.
 fn inline_files<'c>(tree: &Tree<'c>, crates: &[String]) -> Result<Population<'c>, String> {
     let mut out = Population::new();
     for path in &tree.paths {
         let krate = owner(path, crates);
-        if !crates.contains(&krate)
-            || !INLINE_CRATES.contains(&krate.as_str())
-            || !path.ends_with(".rs")
-            || is_test_path(below(path, &krate))
-        {
+        if !crates.contains(&krate) || !path.ends_with(".rs") || is_test_path(below(path, &krate)) {
             continue;
         }
         let source = tree.source(path)?;
@@ -2326,6 +2349,108 @@ fn manifest_cases() -> Vec<Case> {
     ]
 }
 
+/// What each source's needles take in, and what they leave out, read from one text each.
+fn needle_cases() -> Vec<Case> {
+    let of = |text: &str| Py::strs(&source_names(direct(text)));
+    vec![
+        (
+            "a write of the process's environment is state every test of the process shares",
+            of("fn t() {\n    std::env::set_var(\"K\", \"v\");\n}\n"),
+            Py::strs(&["global"]),
+        ),
+        (
+            "a removal from the process's environment is shared state too",
+            of("fn t() {\n    std::env::remove_var(\"K\");\n}\n"),
+            Py::strs(&["global"]),
+        ),
+        (
+            "a move of the process's working directory is shared state",
+            of("fn t(dir: &Path) {\n    std::env::set_current_dir(dir).unwrap();\n}\n"),
+            Py::strs(&["global"]),
+        ),
+        (
+            "a mutable static is shared state",
+            of("static mut SEEN: u32 = 0;\n"),
+            Py::strs(&["global"]),
+        ),
+        (
+            "CONTROL: a reference that lives as long as the program is a lifetime, no static",
+            of("fn t() {\n    let kept: &'static mut [u8] = vec![0u8; 4].leak();\n}\n"),
+            Py::strs::<&str>(&[]),
+        ),
+        (
+            "CONTROL: a read of the environment shares nothing",
+            of("fn t() {\n    let _ = std::env::var(\"K\");\n}\n"),
+            Py::strs::<&str>(&[]),
+        ),
+        (
+            "CONTROL: the environment a child is given is the child's own",
+            of("fn t() {\n    let _ = std::process::Command::new(\"p\").env(\"K\", \"v\");\n}\n"),
+            Py::strs(&["process"]),
+        ),
+        (
+            "CONTROL: a static that is not mutable is no reach",
+            of("static SEEN: u32 = 0;\n"),
+            Py::strs::<&str>(&[]),
+        ),
+        (
+            "the runtime's blocking pool is a thread of the test's own",
+            of("async fn t() {\n    tokio::task::spawn_blocking(|| {}).await.unwrap();\n}\n"),
+            Py::strs(&["thread"]),
+        ),
+        (
+            "a runtime of several workers runs the test on threads of its own",
+            of("fn t() {\n    let _ = tokio::runtime::Builder::new_multi_thread();\n}\n"),
+            Py::strs(&["thread"]),
+        ),
+        (
+            "a test that asks its runtime for workers runs on threads of its own",
+            of("#[tokio::test(flavor = \"multi_thread\", worker_threads = 2)]\nasync fn t() {}\n"),
+            Py::strs(&["thread"]),
+        ),
+        (
+            "CONTROL: a runtime of the test's thread alone is no thread of its own",
+            of("fn t() {\n    let _ = tokio::runtime::Builder::new_current_thread();\n}\n"),
+            Py::strs::<&str>(&[]),
+        ),
+        (
+            "a socket of the host's own domain is a host socket",
+            of("fn t() {\n    let _ = std::os::unix::net::UnixStream::pair();\n}\n"),
+            Py::strs(&["socket"]),
+        ),
+        (
+            "a listener and a datagram end of the host's own domain are host sockets",
+            of("use std::os::unix::net::{UnixDatagram, UnixListener};\n"),
+            Py::strs(&["socket"]),
+        ),
+        (
+            "a socket made through socket2 is a host socket",
+            of("fn t() {\n    let _ = socket2::Socket::new;\n}\n"),
+            Py::strs(&["socket"]),
+        ),
+        (
+            "a port the shared picker hands is one it found by binding a host socket",
+            of("fn t() {\n    let port = wz_host_test_support::free_port();\n}\n"),
+            Py::strs(&["socket"]),
+        ),
+        (
+            "a port held refusing is a host socket held open",
+            of("use wz_host_test_support::refusing_port;\n"),
+            Py::strs(&["socket"]),
+        ),
+        (
+            "a listener bound off the host's own choice of port is a host socket",
+            of("fn t() {\n    let (listener, port) = bind_unautoselected();\n}\n"),
+            Py::strs(&["socket"]),
+        ),
+        (
+            "CONTROL: a port a test names in a locator of the simulated world binds nothing",
+            of("fn t() {\n    let locator = Streams::at(7447);\n}\n"),
+            Py::strs::<&str>(&[]),
+        ),
+    ]
+}
+
 /// Every expectation of the selftest, in its order.
 fn cases() -> Vec<Case> {
     let mut all = reach_cases();
@@ -2336,10 +2461,11 @@ fn cases() -> Vec<Case> {
     all.extend(census_cases());
     all.extend(manifest_cases());
     all.extend(inline_cases());
+    all.extend(needle_cases());
     all
 }
 
-/// A product file of an inline crate: inline modules a test `cfg` makes test modules, one under
+/// A product file of a covered crate: inline modules a test `cfg` makes test modules, one under
 /// `not(test)`, one with no `cfg`, one in a comment and one nested in a module that is not.
 const INLINE_PRODUCT: &str = r#"use std::time::Instant;
 
@@ -2414,14 +2540,17 @@ fn inline_cases() -> Vec<Case> {
     ];
     let inline = inline_files(&tree, &crates).unwrap_or_default();
     let module = |chain: &str| format!("{held}{INLINE_SEP}{chain}");
+    let other = |chain: &str| format!("crates/wz-other/src/held.rs{INLINE_SEP}{chain}");
     let tests_text = inline.get(&module("tests")).copied().unwrap_or("");
-    let reach = reach_of(&inline, &tree, Some(&crates[1..]), &[]).unwrap_or_default();
+    let reach = reach_of(&inline, &tree, Some(&crates[..]), &[]).unwrap_or_default();
     let header = HEADER.join("\t");
     let table = format!(
         "{header}\n{}\tsystem\tthread,process\tits threads are its subject\n{}\tpending\tsocket\t\
-         binds a socket\n",
+         binds a socket\n{}\tsystem\tthread,process\tthe same\n{}\tpending\tsocket\tthe same\n",
         module("tests"),
-        module("gated_tests")
+        module("gated_tests"),
+        other("tests"),
+        other("gated_tests")
     );
     let findings = |text: &str| -> Vec<String> {
         match judge(&inline, text, &tree, None, &[]) {
@@ -2439,13 +2568,30 @@ fn inline_cases() -> Vec<Case> {
     let lost_row = format!("{}` reaches socket and has no row", module("gated_tests"));
     vec![
         (
-            "each outermost inline test module of a product file of an inline crate is a module",
+            "each outermost inline test module of a product file of any covered crate is a module",
             Py::strs(&inline.keys().collect::<Vec<_>>()),
             Py::strs(&[
+                other("gated_tests"),
+                other("outer::tests"),
+                other("tests"),
                 module("gated_tests"),
                 module("outer::tests"),
                 module("tests"),
             ]),
+        ),
+        (
+            "CONTROL: a test file of a crate holds no inline test module of its own",
+            Py::Bool(
+                inline
+                    .keys()
+                    .any(|path| path.starts_with("crates/wz-session-core/src/held_tests.rs")),
+            ),
+            Py::Bool(false),
+        ),
+        (
+            "an inline test module of another crate reaches what it names",
+            sources_of(&reach, &other("tests")),
+            Py::strs(&["thread", "process"]),
         ),
         (
             "an inline test module's text starts at its attributes and blanks its literals",
@@ -2626,6 +2772,11 @@ mod tests {
     #[test]
     fn deterministic_test_layer_reads_inline_test_modules_of_product_files() {
         holds(inline_cases());
+    }
+
+    #[test]
+    fn deterministic_test_layer_reads_each_sources_needles() {
+        holds(needle_cases());
     }
 
     #[test]

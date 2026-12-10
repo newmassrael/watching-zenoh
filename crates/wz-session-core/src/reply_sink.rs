@@ -73,13 +73,14 @@ pub struct ReplyRef<'a> {
     pub held: Option<&'a crate::key_arena::KeyRef>,
     /// Put, Del or Err.
     pub kind: ReplyKind,
-    /// The payload: the value of a Put, the error's bytes of an Err, empty for a Del.
-    pub payload: &'a [u8],
+    /// The payload: the value of a Put, the error's bytes of an Err, empty for a Del. A reply of
+    /// this session's own cache hands it as its chunks hold it, in several slices.
+    pub payload: crate::byte_run::RunRef<'a>,
     /// The encoding of `payload` as its packed id and its schema's bytes: the value's for a Put,
     /// the error's for an Err, none for a Del, whose body carries none on the wire.
-    pub encoding: Option<(u32, Option<&'a [u8]>)>,
+    pub encoding: Option<(u32, Option<crate::byte_run::RunRef<'a>>)>,
     /// The attachment a Put or a Del carried (an Err has no slot for one).
-    pub attachment: Option<&'a [u8]>,
+    pub attachment: Option<crate::byte_run::RunRef<'a>>,
     /// The source a Put or a Del carried, `(zid, eid, sn)`: what an advanced subscriber re-keys a
     /// recovered sample by.
     #[cfg(feature = "storage-profile")]
@@ -132,7 +133,7 @@ impl<'a> ReplyRef<'a> {
             keyexpr,
             held: None,
             kind,
-            payload,
+            payload: crate::byte_run::RunRef::of(payload),
             encoding: None,
             attachment: None,
             #[cfg(feature = "storage-profile")]
@@ -779,12 +780,15 @@ mod tests {
     #[test]
     fn err_reply_view_surfaces_encoding_through_contract() {
         let view = ReplyRef {
-            encoding: Some((4, Some(&b"text/plain"[..]))),
+            encoding: Some((4, Some(crate::byte_run::RunRef::from(b"text/plain")))),
             ..ReplyRef::new(3, "svc/q", ReplyKind::Err, b"boom")
         };
         assert_eq!(view.kind, ReplyKind::Err);
         assert_eq!(view.payload, b"boom");
-        assert_eq!(view.encoding, Some((4, Some(&b"text/plain"[..]))));
+        assert_eq!(
+            view.encoding,
+            Some((4, Some(crate::byte_run::RunRef::from(b"text/plain"))))
+        );
     }
 
     #[cfg(feature = "alloc")]
@@ -837,7 +841,7 @@ mod tests {
             let ended = Arc::clone(seen);
             BoxedReplySink::new(
                 move |reply: &ReplyRef<'_>| {
-                    let payload = String::from_utf8_lossy(reply.payload).into_owned();
+                    let payload = String::from_utf8_lossy(&reply.payload.to_vec()).into_owned();
                     replies.lock().unwrap().push(payload);
                 },
                 move |_rid: crate::wire_id::RequestId| {
@@ -1750,7 +1754,7 @@ mod link_peer_tests {
     fn a_reply_record_carries_the_link_peer_its_engine_states() {
         let base = ReplyRef {
             encoding: Some((3, None)),
-            attachment: Some(b"att"),
+            attachment: Some(crate::byte_run::RunRef::from(b"att")),
             ..ReplyRef::new(7, "a/b", ReplyKind::Put, b"answer")
         };
         assert_eq!(base.link_peer, None, "the tables name no link's peer");
@@ -1761,9 +1765,17 @@ mod link_peer_tests {
         assert_eq!(linked.link_peer, Some(node(3)));
         assert_eq!(
             (linked.rid, linked.keyexpr, linked.kind, linked.payload),
-            (7, "a/b", ReplyKind::Put, &b"answer"[..])
+            (
+                7,
+                "a/b",
+                ReplyKind::Put,
+                crate::byte_run::RunRef::from(b"answer")
+            )
         );
-        assert_eq!(linked.attachment, Some(&b"att"[..]));
+        assert_eq!(
+            linked.attachment,
+            Some(crate::byte_run::RunRef::from(b"att"))
+        );
         assert_eq!(linked.encoding, Some((3, None)));
     }
 

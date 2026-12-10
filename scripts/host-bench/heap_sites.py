@@ -12,9 +12,11 @@ slows the router, so its peak is not the cell's figure: the cell stays heap_peak
 and this says where that kind of peak lies.
 
     heap_sites.py run --bin-dir DIR --run DIR [--arms W,U] [--size 1024] [--seconds 30]
-                      [--router-cpus 12-19] [--server-cpus 8-11] [--client-cpus 4-7] [--top 25]
+                      [--router-cpus CPUS] [--server-cpus CPUS] [--client-cpus CPUS] [--top 25]
         the programs of an earlier ap_matrix.py run (its bin directory), each arm's router under massif
-        idle and under the stream, and the read of each (massif_sites.py); files under DIR
+        idle and under the stream, and the read of each (massif_sites.py); files under DIR, the CPU layout
+        among them (DIR/layout.json). The sides are the roles of the AP matrix's layout (cpu_layout.py, plan
+        routed): a flag that names CPUs holds its side to them once checked, an unset one is derived
 
 Exit 0 read; 2 an input refused (a program missing, a router that did not listen or left no massif
 file, a file massif_sites.py refused).
@@ -42,9 +44,22 @@ def cmd_run(args: argparse.Namespace) -> int:
     import ap_matrix as ap  # noqa: E402  -- the matrix's programs, configuration and arguments
     from parity import Process  # noqa: E402
 
+    import cpu_layout  # noqa: E402
+
+    try:
+        layout = cpu_layout.resolve("routed", {role: getattr(args, key) for role, key in ap.LAYOUT_FLAGS.items()},
+                                    {role: f"--{role}-cpus" for role in ap.LAYOUT_FLAGS})
+    except cpu_layout.Refused as why:
+        raise Refused(f"no layout on this host: {why}") from None
+    for role, key in ap.LAYOUT_FLAGS.items():
+        setattr(args, key, layout.spec(role))
     bins = pathlib.Path(args.bin_dir)
     run = pathlib.Path(args.run)
     run.mkdir(parents=True, exist_ok=True)
+    (run / "layout.json").write_text(json.dumps(layout.record(), indent=1, sort_keys=True) + "\n",
+                                  encoding="utf-8")
+    print(f"  heap sites, layout {layout.said()}")
+    layout.pin_harness()
     status = 0
     for arm in [a for a in args.arms.split(",") if a]:
         router_bin = bins / f"router_{arm}"
@@ -117,9 +132,9 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--arms", default="W,U")
     parser.add_argument("--size", type=int, default=1024)
     parser.add_argument("--seconds", type=int, default=30)
-    parser.add_argument("--router-cpus", default="12-19")
-    parser.add_argument("--server-cpus", default="8-11")
-    parser.add_argument("--client-cpus", default="4-7")
+    parser.add_argument("--router-cpus", default="", help="the router side's CPUs; unset, derived (cpu_layout.py)")
+    parser.add_argument("--server-cpus", default="", help="the server side's CPUs; unset, derived (cpu_layout.py)")
+    parser.add_argument("--client-cpus", default="", help="the client side's CPUs; unset, derived (cpu_layout.py)")
     args = parser.parse_args(argv[2:])
     try:
         return cmd_run(args)

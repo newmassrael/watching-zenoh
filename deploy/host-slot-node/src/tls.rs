@@ -15,9 +15,9 @@
 
 use core::ffi::CStr;
 
+use wz_host_file as file;
 use wz_runtime_coop::ip_stack::IpStack;
 use wz_runtime_coop::ClockSource;
-use wz_runtime_posix::file;
 use wz_runtime_posix::net::PosixUdpSocket;
 use wz_runtime_posix::stream::{PosixTcpDial, PosixTcpListener};
 use wz_runtime_posix::PosixClock;

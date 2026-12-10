@@ -42,7 +42,7 @@ fn a_session_reports_the_face_it_stands_on() {
         assert_eq!(face.links.len(), 1);
         let link = &face.links[0];
         assert_eq!(link.kind, Some(LinkKind::Udp), "the stand-in speaks UDP");
-        assert_eq!(link.dst, format!("udp/{STAND_IN_AT}"));
+        assert_eq!(link.dst.as_str(), format!("udp/{STAND_IN_AT}"));
         assert!(
             link.src.starts_with(&format!("udp/{SESSION_HOST}:")),
             "{}",
@@ -325,8 +325,10 @@ fn departures(engine: &EngineHold<super::sim::SimEngine>) -> Arc<Mutex<Vec<bool>
 /// (`io/zenoh-transport/src/unicast/universal/rx.rs` @
 /// `fn handle_close(&self, link: &Link, _reason: u8, session: bool) -> ZResult<()> {`). Turned red
 /// by a session that takes the peer's Close of the session as a link it lost. Only a build that
-/// tells the two ends apart (`transport-closed-whole`) keeps the fact.
-#[cfg(feature = "transport-closed-whole")]
+/// tells the two ends apart (`transport-closed-whole`) keeps the fact. The stand-in of a build
+/// whose every Close names its link alone (`close-scope-link`) closes no session whole, so that
+/// build holds the link-scoped close instead (the test below).
+#[cfg(all(feature = "transport-closed-whole", not(feature = "close-scope-link")))]
 #[test]
 fn a_face_the_peer_closes_whole_departs_closed_whole() {
     each_seed(|seed| {
@@ -343,6 +345,44 @@ fn a_face_the_peer_closes_whole_departs_closed_whole() {
             !told.lock().unwrap().is_empty()
         });
         assert_eq!(*told.lock().unwrap(), [true]);
+    });
+}
+
+/// A peer that closes its session closes its link to this one with a Close of that link alone, as
+/// zenoh's transport writes each Close (`io/zenoh-transport/src/unicast/universal/transport.rs` @
+/// `async fn close(&self, reason: u8) -> ZResult<()> {`), so the face departs lost with its link
+/// here, which zenoh-c's link doors tell as the link's going. Turned red by a Close that names the
+/// session where the link is the session's last.
+#[cfg(all(
+    feature = "close-scope-link",
+    feature = "transport-closed-whole",
+    feature = "listen"
+))]
+#[test]
+fn a_face_whose_peer_closes_its_session_departs_lost_with_its_link() {
+    use super::transport_mode::{dialler, listener};
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = listener(&sim, super::client_config());
+        let client = dialler(&sim, &listener, &endpoint, super::client_config());
+        let told: Arc<Mutex<Vec<bool>>> = Arc::default();
+        let into = told.clone();
+        wz_capi_port::SessionApi::watch_faces(
+            &*listener,
+            wz_session_core::face::FaceEventSink::of_arc(Arc::new(
+                move |kind: FaceEventKind, face: &FaceSnapshot| {
+                    if kind.of_face() && !kind.is_arrival() {
+                        into.lock().unwrap().push(face.closed_whole);
+                    }
+                },
+            )),
+        )
+        .expect("an open session watches its faces");
+        drop(client);
+        sim.turns_until("the listener to lose the face", || {
+            !told.lock().unwrap().is_empty()
+        });
+        assert_eq!(*told.lock().unwrap(), [false]);
     });
 }
 

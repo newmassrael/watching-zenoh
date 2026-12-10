@@ -74,15 +74,17 @@ driver of `deploy/tokio_exit_ratchet.json` (`docs/agent-reference.md`
   line, no multi-line bullet wraps, no Co-Authored-By / "Generated with Claude
   Code" / emoji.
 - **Push to `main` only with `bash scripts/land.sh`** (owner, 2026-10-27). It
-  submits HEAD to the landing queue (`bx --land`, `[land]` in `bx.toml`) and
-  waits; the queue's one integrator merges it, files its ledger round with the
-  number the store gives it there, judges it with the pre-push hook and pushes.
-  Neither it nor the queue runs a lane (owner, 2026-12-05: local verification
-  and a landing each within five minutes): hosted CI runs every lane on each
-  push to main, and a red there is paid as a round of its own.
-  `bash scripts/verify-once.sh` is the on-demand tool to re-run a lane by
-  digest (`--only-red`, `--plan`), not a landing step. Never chain the whole
-  gate by hand.
+  submits HEAD to the landing queue (`bx --land`, `[land]` in `bx.toml`),
+  prints `LAND_ITEM=<id>` and ends; `bash scripts/land.sh --wait <item>`
+  waits for its end and moves the branch onto `origin/main`. The queue's one
+  integrator merges it, files its ledger round with the number the store
+  gives it there, judges it with the pre-push hook and pushes.
+  No lane runs before `land.sh`, and neither it nor the queue runs one
+  (owner, 2026-12-05: local verification and a landing each within five
+  minutes). Hosted CI judges the lanes on every push to main, and a red there
+  is a round with an owner. `bash scripts/verify-once.sh` is used only to run
+  again a red lane named by that run (`--only-red`); it is no step of a
+  landing. Never chain the whole gate by hand.
   Append-round arguments after `--` (no `--entry-id`) become a round
   descriptor committed under `docs/rounds/pending/` (`scripts/file-round.sh`).
   Pre-push gate 0p refuses a push to main from any clone but the integrator's
@@ -93,16 +95,20 @@ driver of `deploy/tokio_exit_ratchet.json` (`docs/agent-reference.md`
   not a local pass. Before `land.sh` an author checks the crates it touched
   (`cargo check`) and runs the tests it wrote or changed, by name; do not
   repeat a broad sweep because a push is near.
-  The hook has no opt-in sweep: `bash scripts/verify-once.sh` re-runs a lane on
-  demand and `bash scripts/run-ci.sh` is the full local CI.
+  The hook has no opt-in sweep: `bash scripts/verify-once.sh` re-runs a named
+  red lane and `bash scripts/run-ci.sh` is the full local CI.
   Gate list and timings: `docs/agent-reference.md` § Local CI gates.
-- **Verification is batched** (owner, 2026-10-09 and 2026-12-05). A
-  worker on one item verifies only that item: `cargo check` of the crates it
-  touched and the tests it wrote or changed, by name — not clippy, the full
-  gate array, the Layer C0 family or the count-guard oracle, which hosted CI
-  runs on each push to main. Finished work merges into ONE integration branch
-  and lands ONCE. Do not hold work waiting for a hosted run; read its result
-  when it arrives. Never skip a failing gate and never bypass the hooks.
+- **One lane, one item** (owner, 2026-12-10; 2026-12-05 for what a worker
+  runs). A worker on one item verifies only that item: `cargo check` of the
+  crates it touched and the tests it wrote or changed, by name — not clippy,
+  the full gate array, the Layer C0 family or the count-guard oracle, which
+  hosted CI runs on each push to main. Each lane lands as an item of its own
+  with `bash scripts/land.sh`; no branch merges lanes by hand to be judged
+  as one, so the queue returns only the item that broke. The cost the batch
+  of 2026-10-09 shared is shared by the input-keyed receipts: a lane or build
+  shape whose key holds a pass is run by nobody again. Do not hold work
+  waiting for a hosted run; read its result when it arrives. Never skip a
+  failing gate and never bypass the hooks.
 
 ## A change keeps its name
 

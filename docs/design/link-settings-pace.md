@@ -10,18 +10,19 @@ and a read of a link's own) before the code.
 ## 1. What upstream does
 
 - **Batch, lease and keep-alive are one value per node.** `transport/link/tx` holds them
-  (`commons/zenoh-config/src/defaults.rs:257-259`, `lease: 10_000`, `keep_alive: 4`,
-  `batch_size: BatchSize::MAX`), and every link of the node offers them in its InitSyn and
+  (`commons/zenoh-config/src/defaults.rs` @ `lease: 10_000,`, with `keep_alive: 4` and
+  `batch_size: BatchSize::MAX` beside it), and every link of the node offers them in its InitSyn and
   OpenSyn; the batch a link uses is the smaller of the two offers.
 - **A socket's buffers are one value per link.** An endpoint carries them in its config
-  (`commons/zenoh-protocol/src/core/endpoint.rs:558`, `pub fn config(&self) -> Config<'_>`),
-  which the TCP link reads (`io/zenoh-links/zenoh-link-tcp/src/utils.rs:71`,
+  (`commons/zenoh-protocol/src/core/endpoint.rs` @ `pub fn config(&self) -> Config<'_>`),
+  which the TCP link reads (`io/zenoh-links/zenoh-link-tcp/src/utils.rs` @
   `if let Some(size) = config.get(TCP_SO_RCV_BUF) {`), and the node's own
   `transport/link/tcp/so_rcvbuf` is rendered into each endpoint's config where the endpoint
-  states none (`utils.rs:36` and `:41`).
+  states none (`io/zenoh-links/zenoh-link-tcp/src/utils.rs` @ `if let Some(size) = c.so_rcvbuf() {`,
+  and `so_sndbuf` beside it).
 - **A group's beacon interval and member capacity are one value per node**
-  (`commons/zenoh-config/src/defaults.rs:216-217`, `join_interval: Some(2500)`,
-  `max_sessions: Some(1000)`).
+  (`commons/zenoh-config/src/defaults.rs` @ `join_interval: Some(2500),`, with
+  `max_sessions: Some(1000)` beside it).
 - **zenoh-pico** builds all of them in, one value per node.
 
 ## 2. The rule of three layers

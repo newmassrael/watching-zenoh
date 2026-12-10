@@ -159,7 +159,7 @@ impl<R: SessionRuntime, T: TimeSource> MatchingListener<R, T> {
             feature = "declare-interest",
             any(feature = "declare-subscriber", feature = "declare-queryable")
         ))]
-        self.session.actions().send_interest_final(self.interest_id);
+        let _ = self.session.actions().send_interest_final(self.interest_id);
         // Each arm rides its variant's gate (see [`MatchingScope`]); a
         // variant that cannot be constructed has no arm, and with both
         // off this is the zero-arm match on an uninhabited enum.
@@ -456,7 +456,7 @@ impl<R: SessionRuntime, T: TimeSource> Drop for MatchingListenerAnnouncement<R, 
             any(feature = "declare-subscriber", feature = "declare-queryable")
         ))]
         if let Some(session) = self.session.upgrade() {
-            session.actions().send_interest_final(self.interest_id);
+            let _ = session.actions().send_interest_final(self.interest_id);
         }
         #[cfg(not(all(
             feature = "session-matching",

@@ -76,18 +76,19 @@ pub(crate) fn checked_endpoint(endpoint: &str) -> Result<(), crate::result::ZRes
 /// switches compile in and answers any other scheme `_Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN` before
 /// it opens anything (`vendor/zenoh-pico/src/link/link.c` @ `z_result_t _z_open_link(`, whose
 /// last arm is `ret = _Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN;`). The cooperative engine dials and
-/// listens on `tcp/` in every build, as pico's TCP link is in every build of it; `udp/` with
+/// listens on `tcp/` with pico's TCP link (`link-tcp`, `Z_FEATURE_LINK_TCP`); `udp/` with
 /// pico's unicast UDP link (`link-udp`, `Z_FEATURE_LINK_UDP_UNICAST`), `tls/` with its secure
-/// channel (`tls-mbedtls`), `serial/` with the host's ttys (`transport-link-serial`),
+/// channel (`link-tls`, which Mbed TLS or rustls provides), `serial/` with the host's ttys
+/// (`transport-link-serial`),
 /// `unixpipe/`, which pico has no link for, with the host's named FIFOs
 /// (`transport-link-unixpipe`, on Linux, Android and macOS; inert on a host with none), `ws/` with WebSocket links over the host's TCP
 /// (`transport-link-ws`), and `quic/`, which pico has no link for either, with the host's QUIC
 /// connections (`transport-link-quic`). A group is no unicast endpoint and is not judged here.
 fn link_built(scheme: Scheme) -> bool {
     match scheme {
-        Scheme::Tcp => true,
+        Scheme::Tcp => cfg!(feature = "link-tcp"),
         Scheme::Udp => cfg!(feature = "link-udp"),
-        Scheme::Tls => cfg!(any(feature = "tls-mbedtls", feature = "transport-link-tls")),
+        Scheme::Tls => cfg!(feature = "link-tls"),
         Scheme::Serial => cfg!(feature = "transport-link-serial"),
         Scheme::Ws => cfg!(feature = "transport-link-ws"),
         Scheme::Quic => cfg!(feature = "transport-link-quic"),
@@ -135,7 +136,7 @@ fn kept_text<'a>(
     let view = read_endpoint(endpoint);
     // A `tls/` link's config is its TLS material, read with the session's into the session's
     // (`crate::tls_config`), so the engine is handed the locator alone.
-    #[cfg(any(feature = "tls-mbedtls", feature = "transport-link-tls"))]
+    #[cfg(feature = "link-tls")]
     if view.scheme == Scheme::Tls {
         let read = crate::tls_config::LocatorTls::read(endpoint);
         if read.is_malformed() {
@@ -306,7 +307,7 @@ mod tests {
     /// material the open reads apart, and refused as pico refuses it when a pair before the first
     /// unknown key has no `=`. Turned red by a `tls/` endpoint handed over as written, which the
     /// engine refuses for its config.
-    #[cfg(feature = "tls-mbedtls")]
+    #[cfg(feature = "link-tls")]
     #[test]
     fn a_tls_endpoint_is_handed_over_as_its_locator() {
         for (written, expected) in [
@@ -393,6 +394,7 @@ mod tests {
     /// by name, and one it takes is handed as the check read it: the two are one reading. Turned
     /// red by a text handed over in place of a refused endpoint, or by a check that reads the
     /// endpoint apart from the text.
+    #[cfg(feature = "link-tcp")]
     #[test]
     fn a_refused_endpoint_is_handed_over_as_written() {
         let host = "h".repeat(MAX_LOCATOR_LEN);
@@ -403,7 +405,7 @@ mod tests {
         assert_eq!(checked_endpoint(malformed), Err(Z_ERR_CONFIG_INVALID_VALUE));
         assert_eq!(engine_string(malformed), malformed);
         let tls = "tls/127.0.0.1:9000#root_ca_certificate=x";
-        let (tls_checked, tls_handed) = if cfg!(feature = "tls-mbedtls") {
+        let (tls_checked, tls_handed) = if cfg!(feature = "link-tls") {
             (Ok(()), "tls/127.0.0.1:9000")
         } else {
             (Err(Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN), tls)
@@ -425,12 +427,11 @@ mod tests {
                 "{unknown}"
             );
         }
-        for built in ["tcp/127.0.0.1:7447", "no-scheme"] {
-            assert_eq!(checked_endpoint(built), Ok(()), "{built}");
-        }
+        assert_eq!(checked_endpoint("no-scheme"), Ok(()));
         for (endpoint, built) in [
+            ("tcp/127.0.0.1:7447", cfg!(feature = "link-tcp")),
             ("udp/127.0.0.1:7447", cfg!(feature = "link-udp")),
-            ("tls/127.0.0.1:7447", cfg!(feature = "tls-mbedtls")),
+            ("tls/127.0.0.1:7447", cfg!(feature = "link-tls")),
             (
                 "serial//dev/ttyS0#baudrate=9600",
                 cfg!(feature = "transport-link-serial"),
@@ -455,6 +456,7 @@ mod tests {
     /// row, by the door's check and by the engine's reading alike, and refused past the bound a
     /// kept text is held to, as a text the reading writes is. Turned red by a plain text copied
     /// into the row, or one past the bound let through.
+    #[cfg(feature = "link-tcp")]
     #[test]
     fn a_plain_text_is_kept_where_it_lies_up_to_the_bound() {
         let written = "tcp/127.0.0.1:9000";

@@ -14,11 +14,11 @@
 //! that reads the host's interfaces once ([`lay_link`]), in every build of a POSIX host: the plan
 //! holds no heap, so the fixed-memory node opens its group by it as the heap profile does, and
 //! the plan's `#join=` groups are the locator's own row, read where it lies. The heap profile's
-//! [`bind_link`] lays them and makes them non-blocking; a scouting window's are
-//! [`bind_scout_asker`]'s and `bind_scout_group`'s. Each is bound and handed over with the group
+//! `bind_link` lays them and makes them non-blocking; a scouting window's are
+//! `bind_scout_asker`'s and `bind_scout_group`'s. Each is bound and handed over with the group
 //! address its datagrams are written to.
 //!
-//! [`HostGroupTransport`] is the two as the transport of a session's group face in the heap
+//! `HostGroupTransport` is the two as the transport of a session's group face in the heap
 //! profile, which the shared group drive loop runs on: a datagram is taken when one is queued and
 //! never waited for, since the wait is the engine's, which steps its groups at their tick.
 
@@ -69,7 +69,7 @@ pub enum Loopback {
 /// The multicast keys a UDP locator's `#` span carries, and the two link policies, as one value.
 /// `Default` is a locator that states none: no interface pin, no extra groups, the system's hop
 /// limit and loopback, an unpinned link allowed. The traffic class (`#dscp=`) is not here: it marks
-/// the send socket once made ([`mark_traffic_class`]).
+/// the send socket once made (`mark_traffic_class`).
 #[derive(Debug, Default, Clone, Copy)]
 pub struct SocketConfig<'a> {
     /// `#iface=<name-or-address>`: the interface the membership is installed on and egress leaves
@@ -1024,7 +1024,7 @@ fn destinations_of(plan: &Plan<'_>, pinned: bool) -> Destinations {
 /// interface (`vendor/zenoh-pico/src/link/transport/udp/udp_multicast_posix.c` @
 /// `static unsigned int __get_ip_from_iface(`) and joins and sends on its address; a locator that
 /// names none takes the one the host names first, as zenoh's link does. The sockets block, as a
-/// holder that waits in its own calls needs them: [`bind_link`] is the form that does not. Its
+/// holder that waits in its own calls needs them: `bind_link` is the form that does not. Its
 /// joined socket tells nothing of a datagram's destination, which its holder does not read.
 pub fn lay_link<S: MulticastSocket>(
     group: IpAddr,
@@ -2118,6 +2118,8 @@ mod tests {
     use core::ffi::c_int;
     // The tests open concrete sockets, whose datagram methods are the trait's; the code above
     // reaches them through the `MulticastSocket` bound alone.
+    #[cfg(feature = "group-destinations")]
+    use wz_codegen_build::{enter_network, libtest_name, NetworkRun};
     use wz_runtime_coop::udp_link::DatagramSocket;
 
     const GROUP: Ipv4Addr = Ipv4Addr::new(239, 255, 77, 9);
@@ -3533,6 +3535,14 @@ mod tests {
     #[test]
     #[ignore = "environment-dependent: needs a multicast route on this host (Layer M runs it)"]
     fn two_group_links_on_one_port_read_their_own_groups_alone() {
+        if enter_network(
+            "multicast-loopback",
+            &libtest_name!(two_group_links_on_one_port_read_their_own_groups_alone),
+            &[],
+        ) == NetworkRun::RanInChild
+        {
+            return;
+        }
         let iface = test_group_iface();
         let talk = port_cross_talk::<PosixUdpSocket>(
             IpAddr::V4(Ipv4Addr::new(239, 255, 77, 31)),
@@ -3563,6 +3573,14 @@ mod tests {
     #[test]
     #[ignore = "environment-dependent: needs a multicast route on this host (Layer M runs it)"]
     fn two_group_links_on_one_port_read_unjudged_report_the_hosts_crossing() {
+        if enter_network(
+            "multicast-loopback",
+            &libtest_name!(two_group_links_on_one_port_read_unjudged_report_the_hosts_crossing),
+            &[],
+        ) == NetworkRun::RanInChild
+        {
+            return;
+        }
         let iface = test_group_iface();
         let talk = port_cross_talk::<PosixUdpSocket>(
             IpAddr::V4(Ipv4Addr::new(239, 255, 77, 33)),
@@ -3588,6 +3606,14 @@ mod tests {
     #[test]
     #[ignore = "environment-dependent: needs a multicast route on this host (Layer M runs it)"]
     fn a_link_drops_the_datagrams_of_a_group_its_socket_also_joined() {
+        if enter_network(
+            "multicast-loopback",
+            &libtest_name!(a_link_drops_the_datagrams_of_a_group_its_socket_also_joined),
+            &[],
+        ) == NetworkRun::RanInChild
+        {
+            return;
+        }
         let iface = test_group_iface();
         let read = foreign_membership::<PosixUdpSocket>(
             IpAddr::V4(Ipv4Addr::new(239, 255, 77, 36)),
@@ -3615,6 +3641,14 @@ mod tests {
     #[test]
     #[ignore = "environment-dependent: needs a multicast route on this host (Layer M runs it)"]
     fn a_link_unjudged_reads_a_group_its_socket_also_joined() {
+        if enter_network(
+            "multicast-loopback",
+            &libtest_name!(a_link_unjudged_reads_a_group_its_socket_also_joined),
+            &[],
+        ) == NetworkRun::RanInChild
+        {
+            return;
+        }
         let iface = test_group_iface();
         let read = foreign_membership::<PosixUdpSocket>(
             IpAddr::V4(Ipv4Addr::new(239, 255, 77, 38)),

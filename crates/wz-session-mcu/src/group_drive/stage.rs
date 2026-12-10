@@ -23,14 +23,14 @@ use wz_runtime_coop::group_transport::{GroupSend, GroupTransport};
 use wz_session_core::limits::SessionLimits;
 use wz_session_core::link::SessionRuntime;
 use wz_session_core::multicast_params::MulticastParams;
-use wz_session_core::multicast_reply_sink::MulticastReplyEnqueue;
+use wz_session_core::multicast_reply_sink::{Enqueued, MulticastReplyEnqueue};
 use wz_session_core::owned_send::{with_send, OwnedSend};
 use wz_session_core::send_place::{conduit_of, PlaceMessage, PlaceWire};
 use wz_session_core::transport_tx::OutboundMessage;
 use wz_session_core::tx_deadline::PushOutcome;
 
 use super::driver::{try_batch, GroupBatch};
-use super::{GroupDriver, GroupPort, GroupTxCore, GroupTxPace};
+use super::{GroupDriver, GroupPort, GroupTxCore, GroupTxPace, ReplyOffer};
 
 impl<R: SessionRuntime, D: PlaceWire> GroupTxCore<R, D> {
     /// Send `message`, a message of the session lent for the call (its body written by its
@@ -141,10 +141,26 @@ impl<R: SessionRuntime, D: PlaceWire> MulticastReplyEnqueue for GroupTxCore<R, D
     }
 
     // Written from where the reply lies into the frame by the writer of its kind, as a link's
-    // writer writes it: no owned record of it is built, and no copy of it is made on the heap.
+    // writer writes it: no owned record of it is built, and no copy of it is made on the heap. A
+    // reply refused for want of room is counted as dropped; one its writer refuses is the sink's
+    // to answer.
     #[inline(always)]
-    fn enqueue_reply(&self, reply: wz_session_core::multicast_reply_sink::MulticastReply<'_>) {
-        let _ = reply.encoded(|message| self.admit_reply(message));
+    fn enqueue_reply(
+        &self,
+        reply: wz_session_core::multicast_reply_sink::MulticastReply<'_>,
+    ) -> Enqueued {
+        match reply.encoded(|message| self.offer_reply(message)) {
+            Some(ReplyOffer::Taken | ReplyOffer::Denied) => Enqueued::Taken,
+            Some(ReplyOffer::Refused) => {
+                self.counts().count_reply_drop();
+                Enqueued::Taken
+            }
+            Some(ReplyOffer::Unwritten) | None => Enqueued::Unwritable,
+        }
+    }
+
+    fn count_unwritable_reply(&self) {
+        self.counts().count_unwritable_reply();
     }
 }
 
@@ -861,6 +877,84 @@ mod tests {
         assert_eq!(offer(), Some(ReplyOffer::Taken));
         assert_eq!(taken(&wire), ["join", "first"]);
         assert_eq!(stage.dropped(), 1, "the reply taken at its second offer");
+    }
+
+    /// A query's reply whose own bytes its codec refuses (a schema past its `u8` length) leaves the
+    /// socket as the Err in its place, the datagram the Err of the same envelope leaves as, and the
+    /// stage counts it once as a reply not written, not as one dropped for want of room.
+    ///
+    /// Turned red by a stage that answers such a reply as taken, which leaves nothing in its place,
+    /// or that counts it as dropped.
+    #[cfg(feature = "client-core")]
+    #[test]
+    fn a_reply_its_codec_refuses_leaves_as_the_err_in_its_place() {
+        use wz_session_core::byte_run::RunRef;
+        use wz_session_core::multicast_reply_sink::{Enqueued, MulticastReply, MulticastReplySink};
+        use wz_session_core::reply_stage::{
+            EncodingParts, PartsBody, PartsKind, ReplyEncoding, ReplyParts,
+        };
+        use wz_session_core::response_sink::ResponseSink as _;
+        use wz_session_core::sample::QosLevel;
+
+        /// The stage, lent to the sink for the test.
+        struct Lent<'s, D: PlaceWire>(&'s GroupTxCore<Rt, D>);
+
+        impl<D: PlaceWire> MulticastReplyEnqueue for Lent<'_, D> {
+            fn enqueue(&self, send: OwnedSend) {
+                self.0.enqueue(send);
+            }
+
+            fn enqueue_reply(&self, reply: MulticastReply<'_>) -> Enqueued {
+                self.0.enqueue_reply(reply)
+            }
+
+            fn count_unwritable_reply(&self) {
+                self.0.count_unwritable_reply();
+            }
+        }
+
+        let schema = [b's'; 300];
+        let refused = ReplyParts::new(
+            5,
+            "demo/stage",
+            Some((&[1, 2, 3, 4], 5)),
+            QosLevel::DEFAULT,
+            PartsKind::Reply {
+                body: PartsBody::Put(RunRef::of(b"answer")),
+                encoding: Some(ReplyEncoding::of(EncodingParts {
+                    packed_id: (5 << 1) | 1,
+                    schema: Some(&schema),
+                })),
+                timestamp: None,
+                attachment: None,
+                source_info: None,
+            },
+        );
+        let answered = |parts: ReplyParts<'_>| {
+            let wire = wire(8);
+            let placed = joined(&wire, &SessionLimits::defaults());
+            let stage = &placed.core;
+            MulticastReplySink::new(Lent(stage), stage.declare_form(), stage.reply_err_key())
+                .send_reply_parts(parts);
+            let seen = wire.borrow().seen.clone();
+            (seen, stage.counts().unwritable_replies(), stage.dropped())
+        };
+        let (sent, unwritable, dropped) = answered(refused);
+        let err = refused
+            .err_in_place()
+            .expect("an Err stands in a reply's place");
+        let (control, control_unwritable, _) = answered(err);
+        assert_eq!(control.len(), 2, "CONTROL: the JOIN, then the Err");
+        assert_eq!(
+            control_unwritable, 0,
+            "CONTROL: an Err written is not counted"
+        );
+        assert_eq!(sent, control, "the refused reply's place holds its Err");
+        assert_eq!(
+            (unwritable, dropped),
+            (1, 0),
+            "counted once, as not written"
+        );
     }
 
     /// A JOIN the stage's holder beaconed is the stage's first JOIN, so the stage sends none of

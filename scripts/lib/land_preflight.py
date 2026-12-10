@@ -1,0 +1,583 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+# SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+"""R4392 (no register item) -- what the landing queue will say of an item that git alone decides,
+said before the item is submitted. The citation is the round that moved every landing onto the
+queue (`bx --land`), whose integrator merges each item onto main.
+
+## Why before
+
+The integrator merges an item onto main's tip after the items ahead of it (`strategy = "merge"`,
+the queue's prefixes stacked from the front), and the pre-push hook it judges with refuses a merge
+that changes what git merged (gate 0m). An item that conflicts there, or that carries such a
+merge, is returned only when its turn comes, after every item ahead of it. Both are decided by
+the item's commits, main's tip and the commits of the items ahead, which are all in the clone
+before submission: nothing of them has to wait for the integrator.
+
+## What it judges (`preflight`)
+
+  1. main: git's merge of main's tip (the first parent) and the item, made as the integrator
+     makes it -- the merge drivers `[land.merge.<name>]` of bx.toml named for their paths, the
+     configuration every re-merge runs under (`merge_keeps_parents_gate.as_git_merge`); a path git
+     leaves in conflict is named with the commits of main on it the item lacks;
+  2. gate 0m: each merge of the item's range is judged by `merge_keeps_parents_gate.judge`, the
+     judgment of the integrator's pre-push hook;
+  3. the queue: the open items ahead, in the queue's order, are merged one by one onto the tip
+     the ones before them made (an item that conflicts there would be returned, and is left out
+     and named), and the item is merged onto each of those tips; a path that first conflicts on
+     the tip item N made is item N's conflict;
+  4. with `--new-round` (land.sh has a round to write): each round descriptor already in the
+     item's tree (`docs/rounds/pending`) is carried, the same blob at the same path, by an open
+     item of the queue (`uncarried_rounds`). One no open item carries is the round of an item
+     that was returned or never submitted; a new round beside it would file the same work twice,
+     and `land.sh` alone lands it. A branch submitted again while its item is open carries that
+     item's round, which is no refusal (docs/design/land-submit-side.md, 7).
+
+Every object these merges write goes to a directory of this process (`git_tree.scratch_objects`)
+and is gone when the judgment is made. It reads git's objects and nothing else: no lane, build or
+test runs (owner decision 2026-12-05, no lane before a landing), and the integrator's derive
+actions (the round it files, ABI numbers, test records), which write after the merge, are not
+made here, so a conflict in what they write is not seen.
+
+## The seam
+
+`preflight(root, base, head, queue)` is the whole judgment and `Report.lines` its words; reading the
+queue (`bx --land-queue --json`, `read_queue`) and fetching the commits of its items
+(`fetch_items`) are apart from it, so `scripts/land.sh`'s one call is what moves when `bx --land`
+judges the same before it submits.
+
+  python3 scripts/lib/land_preflight.py --check [--bx <path>] [--new-round]   HEAD against
+                                    origin/main and the queue's open items
+  python3 scripts/lib/land_preflight.py --selftest
+
+Exit codes: 0 the queue would take the item as far as git says; 1 it would return it (a conflict
+with main or with an item ahead, or a merge gate 0m refuses), or a new round would file a round
+twice; 2 usage, or git failed.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+from dataclasses import dataclass, field
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from git_tree import Fixture, GitError, git, scratch_objects  # noqa: E402
+from merge_keeps_parents_gate import (  # noqa: E402
+    POLICY,
+    LandMerges,
+    Verdict,
+    as_git_merge,
+    attr_source,
+    checkout_land_merges,
+    judge,
+    merges,
+    refusal_lines,
+    remerge,
+)
+
+EXIT_OK, EXIT_FAIL, EXIT_USAGE = 0, 1, 2
+REPO_ROOT = Path(__file__).resolve().parents[2]
+#: The queue's remote and branch, the ones `scripts/land.sh` fetches and bx.toml's `[land]` names.
+REMOTE, TARGET = "origin", "main"
+BASE = f"{REMOTE}/{TARGET}"
+#: Where the remote holds an item's commit: bx's namespace, and the one a remote that refuses
+#: refs outside refs/heads takes instead.
+ITEM_REFS = ("refs/bx-land/{target}/items/{id}", "refs/heads/bx-land/{target}/items/{id}")
+#: How many commits a conflict names for the other side.
+COMMITS_SHOWN = 6
+#: Where the round descriptors an item carries are (`scripts/lib/round_descriptor.py`).
+ROUNDS_PENDING = "docs/rounds/pending/"
+#: The identity and dates of the trial commits that stack the queue's items: no host's identity,
+#: so a host without one judges too.
+TRIAL_COMMIT_ENV = {
+    "GIT_AUTHOR_NAME": "land preflight",
+    "GIT_AUTHOR_EMAIL": "land-preflight@invalid",
+    "GIT_AUTHOR_DATE": "@0 +0000",
+    "GIT_COMMITTER_NAME": "land preflight",
+    "GIT_COMMITTER_EMAIL": "land-preflight@invalid",
+    "GIT_COMMITTER_DATE": "@0 +0000",
+}
+
+
+@dataclass(frozen=True)
+class Queued:
+    """An open item of the queue: its number, its id (the name of its ref) and its commit."""
+
+    seq: int
+    id: str
+    commit: str
+    branch: str = ""
+
+    def name(self) -> str:
+        return f"item {self.seq} ({self.id}{', ' + self.branch if self.branch else ''})"
+
+
+@dataclass
+class Conflict:
+    """A path git's merge of the item leaves in conflict, and with what."""
+
+    path: str
+    #: None for main's tip, else the item ahead whose tip it first conflicts on
+    item: Queued | None
+    #: "<abbrev> <subject>" of the other side's commits on the path the item lacks, newest first
+    commits: list[str] = field(default_factory=list)
+
+
+@dataclass
+class Report:
+    base: str
+    head: str
+    main: list[Conflict] = field(default_factory=list)
+    #: the verdict of each merge of base..head
+    merges: list[Verdict] = field(default_factory=list)
+    queue: list[Conflict] = field(default_factory=list)
+    #: the items ahead that were merged in order, and what was not judged, and why
+    stacked: list[Queued] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)
+    #: the base already holds the head
+    nothing: bool = False
+    #: the round descriptors of the head no open item carries, judged when a new round is asked
+    rounds: list[str] = field(default_factory=list)
+
+    def refused(self) -> bool:
+        return bool(self.main or self.queue or self.rounds or any(v.findings for v in self.merges))
+
+    def lines(self) -> list[str]:
+        out = [f"land preflight: {self.head[:12]} onto {BASE} {self.base[:12]}"]
+        for c in self.main:
+            out.append(f"  CONFLICT with {BASE} on {c.path}")
+            out += [f"      {BASE} has {line}" for line in c.commits]
+        if self.main:
+            out.append(f"  to land it: git merge {BASE}, resolve only the conflicts and commit the merge; "
+                       "what else the merged tree needs is a commit of its own after it (gate 0m); "
+                       "then land again")
+        for v in self.merges:
+            if v.unjudged:
+                out.append(f"  gate 0m: {v.merge[:12]} not judged: {v.unjudged}")
+            out += [f"  gate 0m: {line}" for line in refusal_lines(v)]
+        if any(v.findings for v in self.merges):
+            out.append(f"  gate 0m refuses the merge(s) above on the integrator's push. {POLICY}")
+        for item in dict.fromkeys(c.item for c in self.queue if c.item is not None):
+            paths = [c for c in self.queue if c.item == item]
+            for c in paths:
+                out.append(f"  CONFLICT with {item.name()} ahead in the queue on {c.path}")
+                out += [f"      it has {line}" for line in c.commits]
+            ref = ITEM_REFS[0].format(target=TARGET, id=item.id)
+            out.append(f"  to land it: after {item.name()} lands, git merge {BASE}, resolve only the "
+                       "conflicts and land again; or now: git fetch origin "
+                       f"{ref} && git merge FETCH_HEAD, resolve only the conflicts, and land with "
+                       f"--land-after {item.id}")
+        for path in self.rounds:
+            out.append(f"  ROUND {path} is in the tree and no open item of the queue carries it")
+        if self.rounds:
+            out.append("  it is the round of an item that was returned or never submitted, and a new round "
+                       "beside it would file the same work twice: land it with `bash scripts/land.sh` "
+                       "alone, or drop its descriptor in a commit first")
+        out += [f"  {note}" for note in self.notes]
+        if not self.refused() and not self.nothing:
+            judged = len([v for v in self.merges if not v.unjudged])
+            out.append(f"  ok: merges onto {BASE} without conflict; {judged} merge(s) of the range kept "
+                       f"their parents (gate 0m); {len(self.stacked)} item(s) ahead in the queue stacked "
+                       "in order, none conflicts with it")
+        return out
+
+
+def _text(root: Path, *args: str) -> str:
+    return git(root, *args).decode("utf-8", "replace")
+
+
+def _is_ancestor(root: Path, a: str, b: str) -> bool:
+    try:
+        git(root, "merge-base", "--is-ancestor", a, b)
+        return True
+    except GitError:
+        return False
+
+
+def _has_commit(root: Path, rev: str) -> bool:
+    try:
+        git(root, "cat-file", "-e", f"{rev}^{{commit}}")
+        return True
+    except GitError:
+        return False
+
+
+def _merge(root: Path, land: LandMerges, p1: str, p2: str) -> tuple[str, set[str]]:
+    """The tree of git's merge of `p1` and `p2` made as the integrator makes it, and the paths it
+    leaves in conflict. Its objects last as long as the caller's `scratch_objects` scope."""
+    with as_git_merge(root, p1, p2, land) as env:
+        attrs = attr_source(env, p1, land)
+        tree, conflicted, _ = remerge(env, attrs, p1, p2)
+    return tree, conflicted
+
+
+def _commits_on(root: Path, path: str, side: str, *lacking: str) -> list[str]:
+    """The commits of `side` on `path` that none of `lacking` holds, newest first."""
+    log = _text(root, "log", f"--max-count={COMMITS_SHOWN}", "--format=%h %s", side,
+                *[f"^{rev}" for rev in lacking], "--", path)
+    return [line for line in log.splitlines() if line.strip()]
+
+
+def preflight(root: Path, base: str, head: str, queue: list[Queued] | None,
+              land: LandMerges | None = None) -> Report:
+    """What the integrator's merge and gate 0m will say of `head` landed onto `base` after the open
+    items `queue` (in the queue's order; None where the queue was not read), with the merge drivers
+    `land` (the checkout's bx.toml's where it is None). GitError where git fails."""
+    base = _text(root, "rev-parse", "--verify", f"{base}^{{commit}}").strip()
+    head = _text(root, "rev-parse", "--verify", f"{head}^{{commit}}").strip()
+    report = Report(base, head)
+    if _is_ancestor(root, head, base):
+        report.nothing = True
+        report.notes.append(f"nothing to land: {BASE} already holds {head[:12]}")
+        return report
+    if land is None:
+        land = checkout_land_merges(root)
+
+    def unclocked() -> float:
+        return 0.0
+
+    report.merges = [judge(root, m, unclocked, land) for m in merges(root, f"{base}..{head}")]
+    with scratch_objects(root):
+        _, conflicted = _merge(root, land, base, head)
+        report.main = [Conflict(p, None, _commits_on(root, p, base, head)) for p in sorted(conflicted)]
+        if report.main:
+            report.notes.append("the queue was not read: the item conflicts with main first")
+            return report
+        if queue is None:
+            report.notes.append("the queue was not read; only main was")
+            return report
+        tip = base
+        seen: set[str] = set()
+        for item in queue:
+            if not _has_commit(root, item.commit):
+                report.notes.append(f"{item.name()} not judged: its commit {item.commit[:12]} is not in "
+                                    "this clone")
+                continue
+            if _is_ancestor(root, item.commit, tip):
+                continue
+            tree, theirs = _merge(root, land, tip, item.commit)
+            if theirs:
+                report.notes.append(f"{item.name()} left out: it conflicts with what lands before it "
+                                    f"({', '.join(sorted(theirs))}), so the queue returns it")
+                continue
+            tip = git(root, "commit-tree", tree, "-p", tip, "-p", item.commit, "-m", f"trial {item.id}",
+                      env=TRIAL_COMMIT_ENV).decode("ascii").strip()
+            report.stacked.append(item)
+            _, conflicted = _merge(root, land, tip, head)
+            for path in sorted(conflicted - seen):
+                report.queue.append(Conflict(path, item, _commits_on(root, path, item.commit, base, head)))
+            seen |= conflicted
+    return report
+
+
+def _blob(root: Path, rev: str, path: str) -> str | None:
+    try:
+        return _text(root, "rev-parse", "--verify", "-q", f"{rev}:{path}").strip()
+    except GitError:
+        return None
+
+
+def uncarried_rounds(root: Path, head: str, queue: list[Queued] | None) -> list[str]:
+    """The round descriptors of `head`'s tree that no open item of `queue` carries as the same
+    blob at the same path; every one of them where the queue was not read (None)."""
+    listed = _text(root, "ls-tree", "-r", "--name-only", head, "--", ROUNDS_PENDING)
+    paths = [p for p in listed.splitlines() if p.endswith(".toml")]
+    out: list[str] = []
+    for path in paths:
+        mine = _blob(root, head, path)
+        carried = queue is not None and any(
+            _has_commit(root, item.commit) and _blob(root, item.commit, path) == mine for item in queue)
+        if not carried:
+            out.append(path)
+    return out
+
+
+def queue_ahead(doc: dict) -> list[Queued]:
+    """The open items of `bx --land-queue --json`'s document, in the queue's order (`order`);
+    ValueError where it does not read so."""
+    order = doc.get("order")
+    items = doc.get("items")
+    if not isinstance(order, list) or not isinstance(items, list):
+        raise ValueError("no order and items")
+    by_seq: dict[int, dict] = {}
+    for item in items:
+        if isinstance(item, dict) and isinstance(item.get("seq"), int):
+            by_seq[item["seq"]] = item
+    out: list[Queued] = []
+    for seq in order:
+        item = by_seq.get(seq)
+        if item is None or not isinstance(item.get("commit"), str) or not isinstance(item.get("id"), str):
+            raise ValueError(f"open item {seq} has no commit and id")
+        if item.get("state", "open") != "open":
+            continue
+        branch = item.get("branch")
+        out.append(Queued(seq, item["id"], item["commit"], branch if isinstance(branch, str) else ""))
+    return out
+
+
+def find_bx() -> str | None:
+    """bx where `scripts/land.sh` finds it: on PATH, else ~/.local/bin/bx."""
+    found = shutil.which("bx")
+    if found:
+        return found
+    home = Path(os.path.expanduser("~/.local/bin/bx"))
+    return str(home) if os.access(home, os.X_OK) else None
+
+
+def read_queue(root: Path, bx: str) -> tuple[list[Queued] | None, str]:
+    """The queue's open items as `bx --land-queue --json` says them, or None and why not."""
+    done = subprocess.run([bx, "--land-queue", "--json"], cwd=root, capture_output=True, check=False)
+    if done.returncode != 0:
+        said = done.stderr.decode("utf-8", "replace").strip().splitlines()
+        return None, f"bx --land-queue --json ended {done.returncode}: {said[-1] if said else 'no word'}"
+    try:
+        return queue_ahead(json.loads(done.stdout)), ""
+    except (ValueError, json.JSONDecodeError) as err:
+        return None, f"bx --land-queue --json does not read as the queue: {err}"
+
+
+def fetch_items(root: Path, items: list[Queued]) -> None:
+    """Fetch the commits of `items` the clone lacks from their refs; one still missing after it is
+    named by `preflight`."""
+    for pattern in ITEM_REFS:
+        missing = [i for i in items if not _has_commit(root, i.commit)]
+        if not missing:
+            return
+        for item in missing:
+            try:
+                git(root, "fetch", "-q", "--no-tags", "--no-write-fetch-head", REMOTE,
+                    pattern.format(target=TARGET, id=item.id))
+            except GitError:
+                continue
+
+
+def run_check(root: Path, bx: str | None, new_round: bool = False) -> int:
+    notes: list[str] = []
+    queue: list[Queued] | None = None
+    if bx is None:
+        notes.append("the queue was not read: no bx on PATH or at ~/.local/bin/bx")
+    else:
+        queue, why = read_queue(root, bx)
+        if queue is None:
+            notes.append(f"the queue was not read: {why}")
+    try:
+        if queue:
+            fetch_items(root, queue)
+        report = preflight(root, BASE, "HEAD", queue)
+        if new_round:
+            report.rounds = uncarried_rounds(root, "HEAD", queue)
+    except GitError as err:
+        print(f"land preflight: {err}", file=sys.stderr)
+        return EXIT_USAGE
+    report.notes += notes
+    stream = sys.stderr if report.refused() else sys.stdout
+    for line in report.lines():
+        print(line, file=stream)
+    return EXIT_FAIL if report.refused() else EXIT_OK
+
+
+def selftest() -> int:
+    failures: list[str] = []
+
+    def expect(name: str, ok: bool, detail: object = "") -> None:
+        print(f"  selftest -- {name}: {'ok' if ok else 'FAIL ' + str(detail)}")
+        if not ok:
+            failures.append(name)
+
+    body = "".join(f"line {n}\n" for n in range(1, 21))
+
+    def edit(text: str, n: int, new: str) -> str:
+        lines = text.splitlines(keepends=True)
+        lines[n - 1] = new + "\n"
+        return "".join(lines)
+
+    with Fixture() as fx:
+        root = fx.root
+
+        def at(rev: str) -> None:
+            git(root, "reset", "-q", "--hard", rev)
+
+        def merge_of(tree_from: str, *parents: str) -> str:
+            args = ["commit-tree", f"{tree_from}^{{tree}}", "-m", "merge"]
+            for p in parents:
+                args += ["-p", p]
+            return git(root, *args, env=TRIAL_COMMIT_ENV).decode().strip()
+
+        def item(seq: int, commit: str) -> Queued:
+            return Queued(seq, f"id{seq}", commit, f"b{seq}")
+
+        start = fx.commit({"a.txt": body, "b.txt": body, "c.txt": body})
+        main = fx.commit({"a.txt": edit(body, 2, "main")})
+
+        # Red when a branch that touches nothing main touched is refused.
+        at(start)
+        clean = fx.commit({"b.txt": edit(body, 2, "clean")})
+        r = preflight(root, main, clean, [], {})
+        expect("a branch whose change main did not touch merges clean",
+               not r.refused() and r.main == [] and r.queue == [], r.lines())
+        expect("CONTROL: its words say what was judged", any(ln.startswith("  ok: ") for ln in r.lines()),
+               r.lines())
+
+        # Red when a conflict with main is not found, or not named with main's commit on the path.
+        at(start)
+        clash = fx.commit({"a.txt": edit(body, 2, "branch")})
+        r = preflight(root, main, clash, [], {})
+        expect("a branch that changes main's line conflicts with main on that path",
+               r.refused() and [(c.path, c.item) for c in r.main] == [("a.txt", None)], r.lines())
+        expect("the conflict names main's commit on the path",
+               bool(r.main) and any(c.startswith(main[:7]) for c in r.main[0].commits), r.lines())
+        expect("its words say merge main, resolve only the conflicts, adapt in a commit of its own",
+               any(f"git merge {BASE}, resolve only the conflicts" in ln and "a commit of its own" in ln
+                   for ln in r.lines()), r.lines())
+
+        # A branch that merged main, resolved the conflict, and changed a line git merged cleanly.
+        # Red when gate 0m's judgment of the range is not made here.
+        resolved = edit(body, 2, "both")
+        at(clash)
+        kept = merge_of(fx.commit({"a.txt": resolved}), clash, main)
+        at(clash)
+        evil = merge_of(fx.commit({"a.txt": edit(resolved, 9, "a fix")}), clash, main)
+        r = preflight(root, main, evil, [], {})
+        expect("a merge that carries a change outside its conflict is refused as gate 0m refuses it",
+               r.refused() and r.main == [] and [f.path for v in r.merges for f in v.findings] == ["a.txt"],
+               r.lines())
+        expect("the refusal says gate 0m and how to merge again",
+               any(ln.startswith("  gate 0m: ") and "git merge" in ln for ln in r.lines()), r.lines())
+        r = preflight(root, main, kept, [], {})
+        expect("CONTROL: the merge that resolves only the conflict passes",
+               not r.refused() and len(r.merges) == 1, r.lines())
+
+        # The queue: item 7 touches c.txt line 5, item 8 b.txt, item 9 conflicts with item 7 itself.
+        # The queue: item 7 changes mine's line of c.txt, item 8 another file's line mine leaves,
+        # item 9 conflicts with item 7 itself, and item 10, on item 7, changes mine's line of b.txt.
+        at(main)
+        i7 = fx.commit({"c.txt": edit(body, 5, "item 7")})
+        i10 = fx.commit({"c.txt": edit(body, 5, "item 10"), "b.txt": edit(body, 3, "item 10")})
+        at(main)
+        i8 = fx.commit({"b.txt": edit(body, 18, "item 8")})
+        at(main)
+        i9 = fx.commit({"c.txt": edit(body, 5, "item 9")})
+        at(main)
+        mine = fx.commit({"c.txt": edit(body, 5, "mine"), "b.txt": edit(body, 3, "mine")})
+        queue = [item(7, i7), item(8, i8), item(9, i9)]
+        # Red when an item's conflict is checked against main alone and not the tip the items
+        # before it made, or when a path already in conflict is named again for a later item.
+        r = preflight(root, main, mine, [*queue, item(10, i10)], {})
+        expect("each path's conflict is the first item ahead whose tip it conflicts on",
+               r.refused() and r.main == [] and [(c.path, c.item.seq if c.item else None) for c in r.queue]
+               == [("c.txt", 7), ("b.txt", 10)], r.lines())
+        expect("it names the item's commit on the path",
+               bool(r.queue) and any(c.startswith(i7[:7]) for c in r.queue[0].commits), r.lines())
+        expect("its words say land after the item, or merge its commit and land with --land-after",
+               any("item 7 (id7, b7)" in ln and "--land-after id7" in ln and "refs/bx-land/main/items/id7" in ln
+                   for ln in r.lines()), r.lines())
+        expect("an item that conflicts with what lands before it is left out and named",
+               [i.seq for i in r.stacked] == [7, 8, 10] and any("item 9" in n and "left out" in n for n in r.notes),
+               (r.stacked, r.notes))
+
+        # A branch that merged item 7's commit and resolved the conflict, as the words advise.
+        at(mine)
+        took = merge_of(fx.commit({"c.txt": edit(body, 5, "mine and item 7"), "b.txt": edit(body, 3, "mine")}),
+                        mine, i7)
+        r = preflight(root, main, took, queue, {})
+        expect("CONTROL: a branch that merged the item ahead and resolved it conflicts with nothing",
+               not r.refused(), r.lines())
+
+        r = preflight(root, main, mine, None, {})
+        expect("an unread queue judges main alone and says so",
+               not r.refused() and any("queue was not read" in n for n in r.notes), r.lines())
+        r = preflight(root, main, mine, [Queued(12, "id12", "0" * 40)], {})
+        expect("an item whose commit the clone lacks is named, not judged",
+               not r.refused() and any("item 12" in n and "not in this clone" in n for n in r.notes), r.notes)
+        r = preflight(root, main, start, queue, {})
+        expect("a commit main already holds is nothing to land",
+               not r.refused() and r.nothing and not any("ok:" in ln for ln in r.lines()), r.lines())
+
+        # A path the queue's merge driver resolves is no conflict, as on the integrator. The driver
+        # takes the item's side; without it the same path conflicts.
+        driver = root / ".git" / "fx-take-theirs.sh"
+        driver.write_text('cp "$3" "$2"\n', encoding="utf-8")
+        land = {"fx-theirs": (("a.txt",), f"sh {driver.as_posix()} %O %A %B")}
+        r = preflight(root, main, clash, [], land)
+        expect("a path the declared merge driver resolves is no conflict", not r.refused(), r.lines())
+        held = git(root, "count-objects").split()[0]
+        r = preflight(root, main, mine, [*queue, item(10, i10)], land)
+        expect("the trial merges leave no object in the clone",
+               git(root, "count-objects").split()[0] == held, git(root, "count-objects"))
+
+        # A new round beside a descriptor already in the tree (judged with --new-round).
+        at(start)
+        r1 = f"{ROUNDS_PENDING}r1.toml"
+        first = fx.commit({r1: "round 1\n", "b.txt": edit(body, 4, "first")})
+        stacked = fx.commit({"b.txt": edit(body, 5, "second")})
+        expect("CONTROL: a tree with no descriptor carries nothing to refuse",
+               uncarried_rounds(root, start, []) == [], uncarried_rounds(root, start, []))
+        # Red when an open item's round in the branch is taken for a returned item's.
+        expect("a descriptor an open item carries is no refusal",
+               uncarried_rounds(root, stacked, [item(20, first)]) == [],
+               uncarried_rounds(root, stacked, [item(20, first)]))
+        expect("a descriptor no open item carries is named", uncarried_rounds(root, stacked, []) == [r1],
+               uncarried_rounds(root, stacked, []))
+        expect("an unread queue carries no descriptor", uncarried_rounds(root, stacked, None) == [r1],
+               uncarried_rounds(root, stacked, None))
+        changed = fx.commit({r1: "round 1, edited\n"})
+        expect("a descriptor the branch changed is not the open item's",
+               uncarried_rounds(root, changed, [item(20, first)]) == [r1],
+               uncarried_rounds(root, changed, [item(20, first)]))
+        expect("an item whose commit the clone lacks carries nothing",
+               uncarried_rounds(root, stacked, [item(21, "0" * 40)]) == [r1],
+               uncarried_rounds(root, stacked, [item(21, "0" * 40)]))
+        held_round = Report(main, stacked, rounds=[r1])
+        expect("a descriptor no open item carries refuses, and says how to land it",
+               held_round.refused() and any("land.sh` alone" in ln for ln in held_round.lines()),
+               held_round.lines())
+
+    doc = {"order": [4, 2], "items": [
+        {"seq": 2, "id": "b", "commit": "c2", "branch": "x", "state": "open"},
+        {"seq": 3, "id": "c", "commit": "c3", "state": "landed"},
+        {"seq": 4, "id": "d", "commit": "c4", "branch": None, "state": "open"},
+    ]}
+    got = queue_ahead(doc)
+    expect("the queue's open items are read in its order",
+           got == [Queued(4, "d", "c4", ""), Queued(2, "b", "c2", "x")], got)
+    for bad in ({"items": []}, {"order": [5], "items": []}):
+        try:
+            queue_ahead(bad)
+            refused = False
+        except ValueError:
+            refused = True
+        expect(f"a queue document without {'order' if 'order' not in bad else 'its item'} is refused", refused)
+
+    print(f"land preflight selftest: {'OK' if not failures else 'FAILED: ' + ', '.join(failures)}")
+    return 1 if failures else 0
+
+
+def main(argv: list[str]) -> int:
+    if argv == ["--selftest"]:
+        return selftest()
+    if argv[:1] == ["--check"]:
+        rest, bx, new_round = argv[1:], find_bx(), False
+        while rest:
+            if rest[0] == "--bx" and len(rest) >= 2:
+                bx, rest = rest[1], rest[2:]
+            elif rest[0] == "--new-round":
+                new_round, rest = True, rest[1:]
+            else:
+                break
+        if not rest:
+            return run_check(Path.cwd(), bx, new_round)
+    print("usage: land_preflight.py --check [--bx <path>] [--new-round] | --selftest", file=sys.stderr)
+    return EXIT_USAGE
+
+
+if __name__ == "__main__":
+    import tool_memory
+
+    tool_memory.hold(__file__)
+    sys.exit(main(sys.argv[1:]))

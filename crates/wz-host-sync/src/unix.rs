@@ -521,6 +521,12 @@ pub(crate) fn sleep_ms(ms: u64) {
     sleep_us(ms.saturating_mul(1_000));
 }
 
+/// `sched_yield`: another thread ready on the processor runs first, where there is one.
+pub(crate) fn yield_now() {
+    // SAFETY: no argument; it cannot fail on Linux, and a refusal elsewhere only means none ran.
+    let _ = unsafe { libc::sched_yield() };
+}
+
 /// The CPUs of the calling thread's affinity mask on Linux and Android, those online elsewhere and
 /// where the mask is not read; `None` where neither is told (`crate::cpus_allowed`).
 pub(crate) fn cpus_allowed() -> Option<usize> {
@@ -639,6 +645,68 @@ pub(crate) fn sleep_us(us: u64) {
     // SAFETY: both are live locals the call reads and writes.
     while unsafe { libc::nanosleep(&ask, &mut left) } != 0 {
         ask = left;
+    }
+}
+
+/// Fill `buf` from the kernel's generator: whether it did. Each call is asked for at most
+/// [`RANDOM_CALL_MAX`] bytes, the most `getrandom(2)` and `getentropy(2)` fill whole and, once the
+/// generator is seeded, without an interruption, so a call that gives none failed and the fill
+/// fails with it rather than spinning on a generator that will not answer.
+pub(crate) fn random_fill(buf: &mut [u8]) -> bool {
+    let mut rest = buf;
+    while !rest.is_empty() {
+        let got = random_bytes(rest);
+        if got == 0 {
+            return false;
+        }
+        rest = core::mem::take(&mut rest)
+            .get_mut(got..)
+            .unwrap_or_default();
+    }
+    true
+}
+
+/// The most bytes one call of the generator is asked for (`random_fill`).
+const RANDOM_CALL_MAX: usize = 256;
+
+/// Fill the front of `rest`, at most [`RANDOM_CALL_MAX`] bytes: how many it gave, none when it
+/// could not. `getrandom(2)` on Linux and Android.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn random_bytes(rest: &mut [u8]) -> usize {
+    let take = rest.len().min(RANDOM_CALL_MAX);
+    // SAFETY: the first `take` bytes of `rest` are live and writable.
+    let got = unsafe { libc::getrandom(rest.as_mut_ptr().cast(), take, 0) };
+    usize::try_from(got).unwrap_or(0).min(take)
+}
+
+/// [`random_bytes`] on Neutrino, whose C library has neither `getrandom` nor `getentropy`: a read
+/// of `/dev/urandom`, the descriptor opened for the read and closed after it, so a random service
+/// that is not running fails the fill.
+#[cfg(target_os = "nto")]
+fn random_bytes(rest: &mut [u8]) -> usize {
+    let take = rest.len().min(RANDOM_CALL_MAX);
+    // SAFETY: the path is a NUL-terminated literal; the descriptor is this call's own.
+    let fd = unsafe { libc::open(c"/dev/urandom".as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC) };
+    if fd < 0 {
+        return 0;
+    }
+    // SAFETY: the first `take` bytes of `rest` are live and writable; `fd` is open.
+    let got = unsafe { libc::read(fd, rest.as_mut_ptr().cast(), take) };
+    // SAFETY: `fd` is this call's own descriptor, closed exactly once.
+    unsafe { libc::close(fd) };
+    usize::try_from(got).unwrap_or(0).min(take)
+}
+
+/// [`random_bytes`] on every other POSIX host: `getentropy(2)`, which fills all it is asked for
+/// or fails.
+#[cfg(not(any(target_os = "linux", target_os = "android", target_os = "nto")))]
+fn random_bytes(rest: &mut [u8]) -> usize {
+    let take = rest.len().min(RANDOM_CALL_MAX);
+    // SAFETY: the first `take` bytes of `rest` are live and writable.
+    if unsafe { libc::getentropy(rest.as_mut_ptr().cast(), take) } == 0 {
+        take
+    } else {
+        0
     }
 }
 

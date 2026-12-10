@@ -6,7 +6,7 @@ body by body against the zenoh-pico build of the same capabilities (`vendor/zeno
 and the steps that take its excess out, largest first. Read from the ledger's `--explain`
 document of main measured on 2026-11-27 (schema 5): the case is 205,921 bytes against 170,500
 (1.21), and four areas lose (sessions, doors, transport, driver). The driver area is 28,932 bytes
-against 16,049 (+12,883, 1.80). `docs/win-budget/size.md` section 3.4 read the same area a day
+against 16,049 (+12,883, 1.80). `docs/size/win-budget/size.md` section 3.4 read the same area a day
 earlier (30,060); its lock design has landed and is kept here.
 
 Bytes are each side's in the area, as the ledger places them: an inlined function's bytes are its
@@ -74,7 +74,7 @@ preset contract: a behaviour visible on the wire is pico's in that preset too.
 
 Of the shape share, three rows are kept on purpose and are not steps: the typed lock taken in line
 at a door (2,586: out of line it cost the receive 3,020 instructions a message against 2,759,
-`docs/win-budget/size.md` section 3.4), the links' cells (302: the no-heap contract of the C
+`docs/size/win-budget/size.md` section 3.4), the links' cells (302: the no-heap contract of the C
 library) and the two receive bodies (stream 991, datagram 691), which are the receive path. The
 work share is four behaviours: the stream link's owed frames (W1), the connect answered on a later
 turn and its walk (W2), the refusal's endpoint text (arch-l0-driver 6b-4) and the socket's wait
@@ -83,7 +83,7 @@ for room both of the first two call.
 ## 3. Steps, by the bytes they take out
 
 Estimates are bytes of the case's driver area. "Receive" is the instruction count a message of
-`docs/win-budget/ir-receive.md` costs (about 3,066 on main, perf matrix arm W): a step that moves
+`docs/size/win-budget/ir-receive.md` costs (about 3,066 on main, perf matrix arm W): a step that moves
 it up is not landed.
 
 | order | step | kind | change | rows (wz B now) | estimate | receive | lane |
@@ -310,7 +310,7 @@ the receive untouched (an open).
 
 S6's rows are four: the stream driver's and the datagram driver's other table entries (508 and 306
 in the reading of section 1), the link handle's forwarding entries (225) and the copying receive
-(246). The third went with `docs/win-budget/size.md` section 9.2, step 1 (`376f24146a`, "Read a
+(246). The third went with `docs/size/win-budget/size.md` section 9.2, step 1 (`376f24146a`, "Read a
 link nothing holds back as its own gate"): the direct read's pump holds the driver's handle, so the
 case links no forwarder of `CellRc<dyn SessionDatagramLink>`, and the case's explain document read
 for this section (main of 2026-11-27, later than section 1's) has none. The others are what that

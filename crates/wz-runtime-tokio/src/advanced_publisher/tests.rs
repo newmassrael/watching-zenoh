@@ -487,7 +487,7 @@ fn published_encoding_and_attachment_survive_recovery() {
                 rec.lock().expect("reply recorder poisoned").push((
                     reply.payload.to_vec(),
                     reply.encoding.map(|(id, _schema)| id),
-                    reply.attachment.map(<[u8]>::to_vec),
+                    reply.attachment.map(|attachment| attachment.to_vec()),
                 ));
             },
             |_rid| {},

@@ -609,7 +609,8 @@ mod tests {
     feature = "app-transport",
     feature = "peer",
     feature = "session-step",
-    feature = "config-drive"
+    feature = "config-drive",
+    feature = "time-base"
 ))]
 mod world_tests {
     use super::*;

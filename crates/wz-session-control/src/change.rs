@@ -418,6 +418,44 @@ impl<T, K> Change<T, K> {
         )
     }
 
+    /// Whether it is the retraction of `made`, a declaration in any form of its texts: of the same
+    /// key expression's mapping id, of the same entity, its kind and id alike, or the end of the
+    /// Interest `made` asks. A declaration not yet told a link and its retraction cancel by it: a
+    /// peer told neither holds what a peer told both does.
+    pub fn retracts<U, V>(&self, made: &Change<U, V>) -> bool {
+        match (self, made) {
+            (Self::KeyexprGone(gone), Change::Keyexpr(id, _)) => gone == id,
+            (
+                Self::EntityGone { kind, id, .. },
+                Change::Entity {
+                    kind: made_kind,
+                    id: made_id,
+                    ..
+                },
+            ) => kind == made_kind && id == made_id,
+            (Self::InterestEnds { id, .. }, made) => made.interest_id() == Some(*id),
+            _ => false,
+        }
+    }
+
+    /// The id of the Interest a declaration asks: a write filter's, of the links or, where it asks
+    /// none of them, of the groups, which the filter asks by the one id; and a liveliness
+    /// subscriber's. `None` for any other change.
+    fn interest_id(&self) -> Option<u64> {
+        match self {
+            #[cfg(not(feature = "group"))]
+            Self::Interest(interest) => Some(u64::from(interest.id)),
+            #[cfg(feature = "group")]
+            Self::Filter { links, groups } => links
+                .as_ref()
+                .map(|interest| u64::from(interest.id))
+                .or_else(|| groups.as_ref().map(|ask| ask.id)),
+            #[cfg(feature = "liveliness")]
+            Self::Ask { id, .. } => Some(u64::from(*id)),
+            _ => None,
+        }
+    }
+
     /// Whether the links are told anything of it: a write filter's ask made of the groups alone,
     /// and the end of one, tell them nothing, and move their replays all the same.
     #[cfg(feature = "group")]

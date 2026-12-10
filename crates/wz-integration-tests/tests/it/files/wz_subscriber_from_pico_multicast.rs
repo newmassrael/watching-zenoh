@@ -9,7 +9,8 @@
 //! The reverse of `wz_publisher_to_pico_multicast_zsub`: together each implementation admits
 //! the other's JOIN and decodes the other's Push over a live multicast socket. Both members bind
 //! the group's port on one host, which wz's group sockets share as pico's do (`SO_REUSEADDR` and
-//! `SO_REUSEPORT`, `vendor/zenoh-pico/src/link/transport/udp/udp_multicast_posix.c`).
+//! `SO_REUSEPORT`, `vendor/zenoh-pico/src/link/transport/udp/udp_multicast_posix.c` @
+//! `SOL_SOCKET, SO_REUSEPORT`).
 //!
 //! ## JOIN admission is observed directly
 //!
@@ -26,6 +27,7 @@
 use std::sync::{Arc, Mutex};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
+use wz_codegen_build::{enter_network, libtest_name, NetworkRun};
 
 use zenoh::config::WhatAmI;
 use zenoh::Wait;
@@ -60,10 +62,17 @@ struct Delivery {
 // wz-proves: codec-push pico->wz
 // wz-proves: pubsub-put pico->wz
 // wz-proves: keyexpr-literal pico->wz
-// wz-proves: transport-link-udp pico->wz
 #[test]
 #[ignore = "binary-dep multicast e2e (zenoh-pico CLI z_pub); Layer M runs via --ignored"]
 fn wz_subscriber_admits_pico_multicast_push() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(wz_subscriber_admits_pico_multicast_push),
+        &[wz_codegen_build::ZENOH_PICO_FIXTURE],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     let locator = group_locator(PORT);
     let wz = group_member(&locator, LEASE_MS);
     let heard: Arc<Mutex<Vec<Delivery>>> = Arc::default();

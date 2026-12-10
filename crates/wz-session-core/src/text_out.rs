@@ -812,6 +812,11 @@ impl<const N: usize> fmt::Write for FixedText<N> {
 
 impl<const N: usize> TextOut for FixedText<N> {}
 
+/// A text held in place takes each piece whole or not at all
+/// ([`crate::bounded::PlacedText::push_str`]): a writer
+/// whose pieces could carry it past its room hands them to a [`FixedText`], which says so.
+impl<const N: usize> TextOut for crate::bounded::PlacedText<N> {}
+
 /// Text written into bytes the caller lends, under [`FixedText`]'s contract: what does not fit is
 /// refused and counted, what is held stays a prefix of the document, and [`Self::finish`] answers
 /// `Ok` only if nothing was refused. One body for every length of buffer, so a writer that writes
@@ -864,6 +869,54 @@ impl fmt::Write for SliceText<'_> {
 }
 
 impl TextOut for SliceText<'_> {}
+
+/// Text on the heap under [`FixedText`]'s contract: a write the heap has no room for is refused
+/// and remembered, the text held stays a prefix of the document, and [`Self::finish`] hands the
+/// text out only if nothing was refused. Each write asks the heap with `try_reserve`
+/// ([`crate::bounded::push_heap_text`]), so a full heap is an answer the caller gives, where a
+/// `String` growing would end the program.
+#[cfg(feature = "alloc")]
+#[derive(Debug, Default)]
+pub struct HeapText {
+    text: alloc::string::String,
+    refused: bool,
+}
+
+#[cfg(feature = "alloc")]
+impl HeapText {
+    /// An empty text, which holds no memory until it is written.
+    pub const fn new() -> Self {
+        Self {
+            text: alloc::string::String::new(),
+            refused: false,
+        }
+    }
+
+    /// The text written, or the refusal of the heap if any write was refused.
+    pub fn finish(self) -> Result<alloc::string::String, crate::bounded::CapacityFull<()>> {
+        if self.refused {
+            return Err(crate::bounded::CapacityFull(()));
+        }
+        Ok(self.text)
+    }
+}
+
+#[cfg(feature = "alloc")]
+impl fmt::Write for HeapText {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        // Past a refusal nothing more is written, so the text held stays a prefix.
+        if self.refused {
+            return Err(fmt::Error);
+        }
+        crate::bounded::push_heap_text(&mut self.text, s).map_err(|_| {
+            self.refused = true;
+            fmt::Error
+        })
+    }
+}
+
+#[cfg(feature = "alloc")]
+impl TextOut for HeapText {}
 
 #[cfg(test)]
 mod tests {

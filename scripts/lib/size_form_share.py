@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
-"""R4994 (no register item) -- how much of a library's text is form: copies of a body or
+"""R<landing> (no register item) -- how much of a library's text is form: copies of a body or
 of a line that one source made more than once, read off one log of
 `size_ledger_gate.py --explain --lines`.
 
@@ -363,4 +363,7 @@ def selftest() -> int:
 
 
 if __name__ == "__main__":
+    import tool_memory
+
+    tool_memory.hold(__file__)
     sys.exit(main(sys.argv[1:]))

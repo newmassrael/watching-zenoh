@@ -41,8 +41,9 @@ use windows_sys::Win32::System::Threading::{CreateEventW, WaitForSingleObject, I
 use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 
 use wz_runtime_coop::serial_link::{SerialDevice, SerialOpen};
-use wz_runtime_coop::session_drive::{SerialLine, SerialLocator, SERIAL_PATH_LEN};
+use wz_runtime_coop::session_drive::{SerialLocator, SERIAL_PATH_LEN};
 use wz_runtime_coop::ClockSource;
+use wz_session_core::locator_grammar::SerialAddress;
 use wz_session_core::transport_refusal::LinkOpenError;
 
 /// The longest a write waits for the driver to take its bytes, in milliseconds: a port whose
@@ -403,9 +404,9 @@ impl SerialOpen for WindowsSerialOpen {
     type Device = WindowsSerialLine;
 
     fn open(&self, at: &SerialLocator) -> Result<WindowsSerialLine, LinkOpenError> {
-        let path = match &at.line {
-            SerialLine::Device(path) => path.as_str(),
-            SerialLine::Pins { .. } => return Err(open_refused(WindowsSerialError::Pins)),
+        let path = match at.address() {
+            SerialAddress::Device(path) => path,
+            SerialAddress::Pins { .. } => return Err(open_refused(WindowsSerialError::Pins)),
         };
         WindowsSerialLine::open(path, at.baudrate, at.options.exclusive).map_err(open_refused)
     }

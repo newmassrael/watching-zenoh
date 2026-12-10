@@ -215,6 +215,18 @@ fn push_counted(
     push_bytes(len, bytes, room, add)
 }
 
+/// A text held whole, or refused, when it is longer than the room, as [`PlacedText::push_str`]
+/// refuses it.
+impl<const N: usize> TryFrom<&str> for PlacedText<N> {
+    type Error = CapacityFull<()>;
+
+    fn try_from(text: &str) -> Result<Self, Self::Error> {
+        let mut held = Self::new();
+        held.push_str(text)?;
+        Ok(held)
+    }
+}
+
 impl<const N: usize> Default for PlacedText<N> {
     #[inline(always)]
     fn default() -> Self {
@@ -253,6 +265,18 @@ impl<const N: usize> PartialEq for PlacedText<N> {
 }
 
 impl<const N: usize> Eq for PlacedText<N> {}
+
+impl<const N: usize> PartialEq<str> for PlacedText<N> {
+    fn eq(&self, other: &str) -> bool {
+        self.as_str() == other
+    }
+}
+
+impl<const N: usize> PartialEq<&str> for PlacedText<N> {
+    fn eq(&self, other: &&str) -> bool {
+        self.as_str() == *other
+    }
+}
 
 impl<const N: usize> fmt::Debug for PlacedText<N> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -298,6 +322,15 @@ impl<const N: usize> TextBacking for PlacedText<N> {
 #[cfg(test)]
 mod tests {
     use super::PlacedText;
+
+    /// A text made from a `str` holds it whole when it fits the room, and is refused when it is
+    /// longer. Turned red by a text cut to the room or a bound read one byte off.
+    #[test]
+    fn a_text_made_from_a_str_is_whole_or_refused() {
+        assert!(PlacedText::<4>::try_from("abcd").is_ok_and(|text| text == "abcd"));
+        assert!(PlacedText::<4>::try_from("abcde").is_err());
+        assert!(PlacedText::<4>::try_from("").is_ok_and(|text| text.is_empty()));
+    }
 
     /// An append past the room is refused whole and leaves the text as it was; one that fills it
     /// exactly is taken.

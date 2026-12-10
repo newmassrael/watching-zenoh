@@ -372,7 +372,7 @@ pub(crate) struct PublisherState {
     /// signature takes a shared borrow, so the mutation has to be interior. It
     /// also makes the attach thread-safe without any argument about which thread
     /// a C program declares from.
-    matching: std::sync::Mutex<Option<crate::matching::MatchingHold>>,
+    matching: wz_host_sync::Mutex<Option<crate::matching::MatchingHold>>,
     /// R311y545 — the declare-time options, resolved ONCE into the wz publish
     /// bundle every put on this publisher starts from.
     ///
@@ -439,10 +439,7 @@ impl PublisherState {
     /// `MatchingHold`'s `Drop` is what undeclares it. The old value is released
     /// OUTSIDE the mutex — a retraction can re-enter the session.
     pub(crate) fn attach_matching(&self, hold: crate::matching::MatchingHold) {
-        let previous = match self.matching.lock() {
-            Ok(mut guard) => guard.replace(hold),
-            Err(poisoned) => poisoned.into_inner().replace(hold),
-        };
+        let previous = self.matching.lock().replace(hold);
         drop(previous);
     }
 
@@ -664,7 +661,7 @@ pub(crate) struct NodePublisher {
     /// publisher's node the subscribers beyond its router: what its matching reads.
     interest: u64,
     /// The background matching listener this publisher declared, if any: retired with it.
-    matching: std::sync::Mutex<Option<crate::matching::MatchingHold>>,
+    matching: wz_host_sync::Mutex<Option<crate::matching::MatchingHold>>,
     /// What the node's session copies a large put into its provider by, as on the registry.
     #[cfg(all(
         feature = "zenoh-c-shared-memory",
@@ -693,10 +690,7 @@ impl NodePublisher {
 
     /// Record a background matching listener, retiring any previous one.
     pub(crate) fn attach_matching(&self, hold: crate::matching::MatchingHold) {
-        let previous = match self.matching.lock() {
-            Ok(mut guard) => guard.replace(hold),
-            Err(poisoned) => poisoned.into_inner().replace(hold),
-        };
+        let previous = self.matching.lock().replace(hold);
         drop(previous);
     }
 }
@@ -892,7 +886,7 @@ pub(crate) unsafe fn declare_publisher_stated(
             let mut boxed = Box::new(PublisherHandle::Node(NodePublisher {
                 node: Arc::clone(node),
                 interest,
-                matching: std::sync::Mutex::new(None),
+                matching: wz_host_sync::Mutex::new(None),
                 #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
                 zid: held.zid(),
                 // SAFETY: the caller's contract for `key_expr`.
@@ -992,7 +986,7 @@ pub(crate) unsafe fn declare_publisher_stated(
             held_declaration: own_declaration,
             interest,
             loaned_keyexpr: z_loaned_keyexpr_t::null_value(),
-            matching: std::sync::Mutex::new(None),
+            matching: wz_host_sync::Mutex::new(None),
             base,
             plain,
             #[cfg(all(

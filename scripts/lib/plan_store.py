@@ -137,7 +137,9 @@ def store(rel: str, env: dict[str, str] | None = None, checkout: pathlib.Path = 
 # not there is made again, to the same value. So a store keeps what was used last up to its limit
 # and lets go of the rest, the least recently used first. A record's modification time is when it
 # was last used: a write sets it and a read moves it (`read_text`); the access time is not read,
-# as a filesystem mounted noatime or relatime does not keep it.
+# as a filesystem mounted noatime or relatime does not keep it. Every age is read against the
+# file system's own time, the modification time it just gave a write or a trim's lock, so the
+# times compared are of one clock, the one that dated the records.
 
 
 def read_text(path: pathlib.Path) -> str:
@@ -157,15 +159,24 @@ def write_text(path: pathlib.Path, text: str) -> None:
     Raises OSError where it cannot keep it; a trim's own failures are not this write's."""
     tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
     try:
-        for again in (False, True):
-            path.parent.mkdir(parents=True, exist_ok=True)
+        # Another process's trim removes a directory it emptied at any point between this
+        # process's making it and writing into it, and between `mkdir` finding it there and
+        # checking that it is one (a FileExistsError despite `exist_ok`). So the directory is
+        # made until the write lands in it: a trim removes only an empty directory, once in a
+        # pass, so each turn that finds it gone follows a trim's removal. What is there and is
+        # no directory is no trim's doing, and is this write's failure.
+        while True:
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True)
+            except FileExistsError:
+                if os.path.lexists(path.parent) and not path.parent.is_dir():
+                    raise
+                continue
             try:
                 tmp.write_text(text, encoding="utf-8")
                 break
             except FileNotFoundError:
-                # A trim removed the directory it had emptied between the two calls.
-                if again:
-                    raise
+                continue
         os.replace(tmp, path)
     except OSError:
         try:
@@ -177,13 +188,16 @@ def write_text(path: pathlib.Path, text: str) -> None:
     root = next((p for p in path.parents if p in _LIMITS), None)
     if root is not None:
         try:
-            _wrote(root, _bytes(os.stat(path)))
+            st = os.stat(path)
+            _wrote(root, _bytes(st), st.st_mtime)
         except OSError:
             pass  # let go by another process's trim already
 
 
-def _wrote(root: pathlib.Path, size: int) -> None:
-    sizes = _SIZES.setdefault(root, [_counted(root), 0])
+def _wrote(root: pathlib.Path, size: int, now: float) -> None:
+    """Counts `size` bytes written to store `root` at `now`, the file system's time of the write,
+    and trims the store past its limit."""
+    sizes = _SIZES.setdefault(root, [_counted(root, now), 0])
     sizes[1] += size
     limit = _LIMITS[root]
     if sizes[0] is None or sizes[0] + sizes[1] > limit:
@@ -199,11 +213,11 @@ def _bytes(st: os.stat_result) -> int:
     return st.st_size if blocks is None else blocks * 512
 
 
-def _counted(root: pathlib.Path) -> int | None:
-    """The size the store's last trim counted, while it is fresh (`COUNT_FRESH`)."""
+def _counted(root: pathlib.Path, now: float) -> int | None:
+    """The size the store's last trim counted, while it is fresh (`COUNT_FRESH`) at `now`."""
     try:
         usage = root / USAGE
-        if time.time() - usage.stat().st_mtime > COUNT_FRESH:
+        if now - usage.stat().st_mtime > COUNT_FRESH:
             return None
         got = int(usage.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -229,7 +243,11 @@ def trim(root: pathlib.Path, limit: int, spare: Iterable[pathlib.Path] | None = 
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except OSError:
                 return None
-        now = time.time()
+        try:
+            os.utime(root / LOCK)
+            now = os.stat(root / LOCK).st_mtime
+        except OSError:
+            return None
         records: list[tuple[int, int, str]] = []
         dirs: list[str] = []
         total = 0
@@ -413,6 +431,45 @@ def _concurrent_selftest(base: pathlib.Path, expect) -> None:
            "concurrent writers left the store past its limits or a temporary file")
 
 
+def _race_selftest(base: pathlib.Path, expect) -> None:
+    """A write keeps its record whatever turns another process's trim takes around its directory,
+    played in this process by a `mkdir` that loses each race once."""
+    target = base / "race" / "d" / "r.json"
+    real = pathlib.Path.mkdir
+    turns = ["made, then let go", "made, then let go", "found, then gone"]
+    # The store's own directory is there, so each `mkdir` of the record's is one turn.
+    target.parent.parent.mkdir(parents=True)
+
+    def raced(self: pathlib.Path, *args, **kwargs) -> None:
+        if self != target.parent or not turns:
+            return real(self, *args, **kwargs)
+        if turns.pop(0) == "found, then gone":
+            raise FileExistsError(17, "File exists", str(self))
+        real(self, *args, **kwargs)
+        self.rmdir()
+
+    pathlib.Path.mkdir = raced  # type: ignore[method-assign]
+    try:
+        write_text(target, "kept")
+    except OSError as e:
+        expect(False, f"a write was lost to a trim around its directory: {e}")
+    finally:
+        pathlib.Path.mkdir = real  # type: ignore[method-assign]
+        _USED.discard(target)
+    # Red if a write gives up after a trim let go of its directory twice, or after `mkdir` lost the
+    # race between finding the directory and checking it.
+    expect(not turns and target.is_file() and target.read_text(encoding="utf-8") == "kept",
+           "a write did not keep its record across a trim's turns around its directory")
+    # Red if a write under a file, which no trim makes, is kept or retried without end.
+    blocked = base / "race" / "file"
+    blocked.write_text("x", encoding="utf-8")
+    try:
+        write_text(blocked / "r.json", "x")
+        expect(False, "a write under a file was kept")
+    except OSError:
+        pass
+
+
 def selftest() -> int:
     failures: list[str] = []
 
@@ -454,6 +511,7 @@ def selftest() -> int:
         except ValueError:
             pass
         _bounded_selftest(base, expect)
+        _race_selftest(base, expect)
         _concurrent_selftest(base, expect)
     for what in failures:
         print(f"plan_store selftest FAIL: {what}", file=sys.stderr)
@@ -464,6 +522,9 @@ def selftest() -> int:
 
 
 if __name__ == "__main__":
+    import tool_memory
+
+    tool_memory.hold(__file__)
     if sys.argv[1:] == ["--selftest"]:
         sys.exit(selftest())
     if len(sys.argv) == 2 and not sys.argv[1].startswith("-"):

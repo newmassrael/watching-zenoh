@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
-"""R4974 (no register item) -- the performance rule of an engine swap: a build's default moves from the tokio engine to the
+"""R<landing> (no register item) -- the performance rule of an engine swap: a build's default moves from the tokio engine to the
 cooperative one only when the cooperative engine wins every cell measured for it.
 
 ## The rule
@@ -935,4 +935,7 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
+    import tool_memory
+
+    tool_memory.hold(__file__)
     sys.exit(main(sys.argv[1:]))

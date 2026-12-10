@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
-"""R5002 (no register item) -- the pins copied from the SCE submodule, each held to its own.
+"""R<landing> (no register item) -- the pins copied from the SCE submodule, each held to its own.
 
     sce_pin_copies.py --check
     sce_pin_copies.py --selftest
@@ -18,7 +18,8 @@ and one its source no longer holds.
   and installed from by `formal_tools.py --store`;
 - `scripts/arm-gnu-toolchain.pins`: the assignments `ARM_GNU_TOOLCHAIN_REV` and
   `ARM_GNU_TOOLCHAIN_SHA256` of SCE's installer of the Arm GNU Toolchain
-  (`vendor/sce/scripts/install_arm_gnu_toolchain.sh`), read by `[tools.arm-gnu-toolchain]`.
+  (`vendor/sce/scripts/install_arm_gnu_toolchain.sh`), read by `[tools.arm-gnu-toolchain]` and
+  installed from by `scripts/install-arm-gnu-toolchain.sh`.
 
 `--check` exits 0 when every copy holds its source's pins, 1 with a line per pin that does not,
 and 2, no verdict, when a source is absent (the submodule not checked out). `--selftest` checks
@@ -210,4 +211,9 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
+    import pathlib
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+    import tool_memory
+
+    tool_memory.hold(__file__)
     sys.exit(main())

@@ -1780,6 +1780,9 @@ impl<'f> ResponseExts<'f> {
 pub struct RequestRead<'f> {
     /// The record as the codec's view: its key, its body and its chains as the bytes they occupy.
     pub(crate) view: wz_codecs::request::RequestView<'f>,
+    /// The bytes the record occupies where its frame lies, as its reader read them: what a reader
+    /// that dispatches the Request later keeps (`lend_kept_request`).
+    pub(crate) wire: &'f [u8],
     /// What the dispatch reads of its chains.
     #[cfg(feature = "storage-profile")]
     pub(crate) exts: RequestExts<'f>,
@@ -2546,9 +2549,65 @@ fn read_request<'f>(
     // Read as its view, where the eager record is over a kilobyte (its extension vectors are
     // inline, sized for their declared maximum), each chain judged as the read shows it and the
     // entries its dispatch reads kept from that one decode.
+    let record = cursor.peek_slice(cursor.remaining()).unwrap_or_default();
     let admission = request_read::read_request_view(rules, cursor, request)
         .map_err(crate::parse_error::InboundParseError::Codec)?;
+    let read = record.len().saturating_sub(cursor.remaining());
+    request.wire = record.get(..read).unwrap_or_default();
     admit_lent(admission)
+}
+
+/// Lend `lend` the Request whose bytes are `wire`, as the walk of its frame lent it
+/// ([`crate::driver_loop::InPlaceRecord::request_wire`] gave the bytes), its key named by the
+/// literal `key`, on the `reliable` channel at `priority`: a Request its reader kept to dispatch
+/// later, read again where its bytes are kept now. The key was resolved as the Request was first
+/// read, so no declaration its peer made or let go of since names it another way; its chains were
+/// judged then too, and are not judged again. `None` for bytes that read as no Request and for a
+/// key past the protocol's bound.
+#[cfg(all(
+    feature = "codec-frame",
+    feature = "codec-request",
+    feature = "session-unicast"
+))]
+pub fn lend_kept_request<'f, R>(
+    wire: &'f [u8],
+    key: &'f str,
+    reliable: bool,
+    priority: crate::qos::Priority,
+    lend: impl FnOnce(&crate::driver_loop::InPlaceRecord<'_, 'f>) -> R,
+) -> Option<R> {
+    use sce_forge_runtime::codec::{Maybe, Text};
+    use wz_codecs::wireexpr::WireexprViewVariant;
+    let mut request = RequestRead::default();
+    let mut cursor = SceCursor::new(wire);
+    request_read::read_request_view(
+        crate::ext_admit::ChainRules::BUILD,
+        &mut cursor,
+        &mut request,
+    )
+    .ok()?;
+    request.wire = wire;
+    let text = Text::try_from(key).ok()?;
+    let len = Maybe::some(key.len() as u64);
+    match &mut request.view.keyexpr.body {
+        WireexprViewVariant::WireexprLocal(arm) => {
+            arm.id = 0;
+            arm.suffix = Maybe::some(text);
+            arm.suffix_len = len;
+        }
+        WireexprViewVariant::WireexprNonlocal(arm) => {
+            arm.id = 0;
+            arm.suffix = Maybe::some(text);
+            arm.suffix_len = len;
+        }
+    }
+    let record = crate::driver_loop::InPlaceRecord::of_frame(
+        crate::driver_loop::RecordView::Request(&request),
+        reliable,
+        0,
+        priority,
+    );
+    Some(lend(&record))
 }
 
 #[cfg(all(
@@ -3889,7 +3948,7 @@ pub fn reply_parts_stats_class(
             body, attachment, ..
         } => {
             #[cfg(feature = "pubsub-attachment")]
-            let attachment = attachment.map_or(0, <[u8]>::len);
+            let attachment = attachment.map_or(0, |attachment| attachment.len());
             #[cfg(not(feature = "pubsub-attachment"))]
             let attachment = {
                 let _ = attachment;

@@ -120,7 +120,6 @@ import threading
 import time
 import zlib
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -477,11 +476,11 @@ def tree_features(crates: Path, pkg: str, no_default: bool, names: tuple[str, ..
 
 
 def tree_resolver(crates: Path, legs: list[Leg], cache: Path | None,
-                  ask: Callable[[Path, str, bool, tuple[str, ...]], list[str]] = tree_features,
-                  workers: int | None = None) -> Resolver:
-    """A resolver over `cargo tree` (`ask`), asked once for each spelling the legs use,
-    `workers` at a time (`wz_jobs.workers` unless given). The shard and the run of one gate
-    invocation share the answers through `cache`."""
+                  ask: Callable[[Path, str, bool, tuple[str, ...]], list[str]],
+                  pool: wz_jobs.PoolOf) -> Resolver:
+    """A resolver over `cargo tree` (`ask`, `tree_features` for a run), asked once for each
+    spelling the legs use, on `pool` (`wz_jobs.thread_pool` for a run). The shard and the run of
+    one gate invocation share the answers through `cache`."""
     def name(pkg: str, no_default: bool, names: tuple[str, ...]) -> str:
         return f"{pkg}\t{int(no_default)}\t{','.join(names)}"
 
@@ -490,9 +489,8 @@ def tree_resolver(crates: Path, legs: list[Leg], cache: Path | None,
         known = json.loads(cache.read_text(encoding="utf-8"))
     wanted = sorted({(leg.pkg, *requested(leg)) for leg in legs})
     missing = [w for w in wanted if name(*w) not in known]
-    width = wz_jobs.workers(len(missing)) if workers is None else workers
-    with ThreadPoolExecutor(max_workers=width) as pool:
-        for w, got in zip(missing, pool.map(lambda w: ask(crates, *w), missing)):
+    with pool(len(missing)) as running:
+        for w, got in zip(missing, running.map(lambda w: ask(crates, *w), missing)):
             known[name(*w)] = got
     if cache is not None and missing:
         cache.write_text(json.dumps(known, sort_keys=True), encoding="utf-8")
@@ -503,7 +501,7 @@ def planned(records: Path, weights_file: Path, build_file: Path, shards: int,
             notes: list[str], cache: Path | None
             ) -> tuple[list[Leg], list[Key], dict[str, int], dict[str, int]]:
     legs = parse_records(records.read_text(encoding="utf-8"))
-    resolve = tree_resolver(HERE.parents[1] / "crates", legs, cache)
+    resolve = tree_resolver(HERE.parents[1] / "crates", legs, cache, tree_features, wz_jobs.thread_pool)
     keys = group(legs, resolve)
     problems = check_plan(legs, keys, resolve)
     if problems:
@@ -662,20 +660,18 @@ def reaches_rocksdb(crates: Path, pkg: str, extra: list[str]) -> bool:
     return "did not match any packages" not in done.stderr
 
 
-def rocksdb_keys(crates: Path, order: list[Key],
-                 reaches: Callable[[Path, str, list[str]], bool] = reaches_rocksdb,
-                 workers: int | None = None) -> list[Key]:
-    """The keys whose build holds `librocksdb-sys` (`reaches`), asked `workers` at a time
-    (`wz_jobs.workers` unless given): a package that cannot reach it with every feature on is not
-    asked again key by key."""
+def rocksdb_keys(crates: Path, order: list[Key], reaches: Callable[[Path, str, list[str]], bool],
+                 pool: wz_jobs.PoolOf) -> list[Key]:
+    """The keys whose build holds `librocksdb-sys` (`reaches`, `reaches_rocksdb` for a run),
+    asked on `pool` (`wz_jobs.thread_pool` for a run): a package that cannot reach it with every
+    feature on is not asked again key by key."""
     pkgs = sorted({k.spelling.pkg for k in order})
-    width = wz_jobs.workers(len(order)) if workers is None else workers
-    with ThreadPoolExecutor(max_workers=width) as pool:
-        can = dict(zip(pkgs, pool.map(lambda p: reaches(crates, p, ["--all-features"]), pkgs)))
+    with pool(len(order)) as running:
+        can = dict(zip(pkgs, running.map(lambda p: reaches(crates, p, ["--all-features"]), pkgs)))
         asked = [k for k in order if can[k.spelling.pkg]]
 
-        holds = list(pool.map(lambda k: reaches(crates, k.spelling.pkg, key_feature_args(k)),
-                              asked))
+        holds = list(running.map(lambda k: reaches(crates, k.spelling.pkg, key_feature_args(k)),
+                                 asked))
     return [k for k, held in zip(asked, holds) if held]
 
 
@@ -1072,7 +1068,7 @@ def drive_keys(repo: Path, target: Path, slots: Path, order: list[Key]) -> int:
               file=sys.stderr)
         return 1
     failed = False
-    engine_keys = rocksdb_keys(repo / "crates", order)
+    engine_keys = rocksdb_keys(repo / "crates", order, reaches_rocksdb, wz_jobs.thread_pool)
     if engine_keys and "ROCKSDB_LIB_DIR" in os.environ:
         print(f"  rocksdb: the engine the environment names, {os.environ['ROCKSDB_LIB_DIR']}",
               flush=True)
@@ -1153,19 +1149,19 @@ def selftest() -> int:
     assert by_first[5].spelling.features == ("z",) and by_first[0].spelling.features == (
         "default", "x", "y")
     assert not check_plan(legs, keys, resolve)
-    # Red if a resolver's answers or the keys found to hold the engine depend on how many cargo
-    # processes are asked at once.
+    # Red if a resolver's answers or the keys found to hold the engine depend on the order the
+    # cargo asks end in (the serial pool runs them last first).
     spellings = sorted({(leg.pkg, *requested(leg)) for leg in legs})
-    answers = [[tree_resolver(Path("."), legs, None, lambda _c, *w: list(resolve(*w)), n)(*w)
-                for w in spellings] for n in (1, 2, 5)]
-    assert answers == [[resolve(*w) for w in spellings]] * 3, answers
+    resolver = tree_resolver(Path("."), legs, None, lambda _c, *w: list(resolve(*w)), wz_jobs.SerialPool)
+    answers = [resolver(*w) for w in spellings]
+    assert answers == [resolve(*w) for w in spellings], answers
 
     def engine(_crates: Path, pkg: str, args: list[str]) -> bool:
         return pkg == "a" and ("--all-features" in args or "y" in ",".join(args).split(","))
 
-    held = [[k.id for k in rocksdb_keys(Path("."), keys, engine, n)] for n in (1, 2, 5)]
-    assert held == [[k.id for k in keys if k.spelling.pkg == "a" and "y" in k.spelling.features]] * 3 \
-        and held[0], held
+    held = [k.id for k in rocksdb_keys(Path("."), keys, engine, wz_jobs.SerialPool)]
+    assert held == [k.id for k in keys if k.spelling.pkg == "a" and "y" in k.spelling.features] \
+        and held, held
     # The plan refuses a leg in no key, a leg on another key's build, and a target not built.
     assert any("in no key" in p for p in check_plan(legs, keys[1:], resolve))
     stray = Key(by_first[2].id, by_first[2].spelling, ("f",), by_first[2].legs)
@@ -1408,4 +1404,7 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
+    import tool_memory
+
+    tool_memory.hold(__file__)
     sys.exit(main(sys.argv[1:]))

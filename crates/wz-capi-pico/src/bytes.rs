@@ -206,9 +206,10 @@ unsafe fn give_back_block(at: NonNull<u8>, bytes: usize) {
 
 /// Lend `use_area` an area of `len` bytes, zeroed, in a block of the payload pools, given back when
 /// it returns: room for a text whose length is known only once it has been counted
-/// (`wz_session_core::text_out::SliceText`), which no frame of the caller's stack is sized for.
-/// `NoRoom` when there is no block that large.
-#[cfg(feature = "admin-space")]
+/// (`wz_session_core::text_out::SliceText`), or for a sample laid whole for a callback that reads
+/// each part in one slice, which no frame of the caller's stack is sized for. `NoRoom` when there
+/// is no block that large.
+#[cfg(any(feature = "admin-space", feature = "advanced"))]
 pub(crate) fn lend_area<R>(len: usize, use_area: impl FnOnce(&mut [u8]) -> R) -> Result<R, NoRoom> {
     Block::lend_room(len, use_area).ok_or(NoRoom)
 }
@@ -256,20 +257,34 @@ impl Block {
 
     /// One block holding each of `parts` copied one after another, the start of each written to
     /// the entry of `starts` at its index: the one copy a value kept past its callback makes of
-    /// what was lent to it, which then reads its parts there. `None` when there is no room for
-    /// all of them.
-    pub(crate) fn kept_parts(parts: &[&[u8]], starts: &mut [*const u8]) -> Option<Self> {
-        let block = Self::copy_of_parts(parts)?;
+    /// what was lent to it, each part one slice or walked across its lender's memory, which then
+    /// reads its parts there. `None` when there is no room for all of them.
+    // Out of line where a reply may be lent walked, which only a cache of the session's own lends:
+    // a kept sample, a kept query and such a reply copy their parts through this one body.
+    #[cfg_attr(feature = "advanced", inline(never))]
+    pub(crate) fn kept_parts(
+        parts: &[wz_session_core::byte_run::RunRef<'_>],
+        starts: &mut [*const u8],
+    ) -> Option<Self> {
+        let room = parts
+            .iter()
+            .try_fold(0usize, |sum, part| sum.checked_add(part.len()))?;
+        let block = Self::with_room(room)?;
         let mut at = 0usize;
         for (part, start) in parts.iter().zip(starts.iter_mut()) {
-            *start = block.contents().wrapping_add(at).cast_const();
-            at = at.saturating_add(part.len());
+            let (place, len) = (block.contents().wrapping_add(at), part.len());
+            *start = place.cast_const();
+            // SAFETY: a new block, of one holder, with room for every part after the ones before,
+            // and nothing else reads or writes its room meanwhile.
+            part.copy_into(unsafe { core::slice::from_raw_parts_mut(place, len) });
+            at = at.saturating_add(len);
         }
         Some(block)
     }
 
     /// One block holding each of `parts` copied one after another; `None` when there is no room
     /// for all of them.
+    #[cfg(feature = "segment-sender")]
     fn copy_of_parts(parts: &[&[u8]]) -> Option<Self> {
         let room = parts
             .iter()
@@ -286,7 +301,7 @@ impl Block {
 
     /// Lend `use_area` the first `len` bytes of a new block, zeroed, the block given back when it
     /// returns.
-    #[cfg(feature = "admin-space")]
+    #[cfg(any(feature = "admin-space", feature = "advanced"))]
     fn lend_room<R>(len: usize, use_area: impl FnOnce(&mut [u8]) -> R) -> Option<R> {
         let block = Self::with_room(len)?;
         // SAFETY: a new block, of one holder, with room for `len` bytes of its own, which are
@@ -2564,7 +2579,10 @@ mod block_tests {
     #[test]
     fn a_part_of_a_block_is_copied_before_it_is_written_or_kept() {
         let like = ByteBuf::copy_of(b"cd").expect("room");
-        let parts: [&[u8]; 2] = [b"ab", b"cd"];
+        let parts = [
+            wz_session_core::byte_run::RunRef::of(b"ab"),
+            wz_session_core::byte_run::RunRef::of(b"cd"),
+        ];
         let mut starts = [core::ptr::null::<u8>(); 2];
         let block = Block::kept_parts(&parts, &mut starts).expect("room");
         // SAFETY: `kept_parts` wrote "cd" at `starts[1]` of `block`.

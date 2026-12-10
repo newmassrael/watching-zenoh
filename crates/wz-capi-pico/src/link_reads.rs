@@ -514,16 +514,19 @@ mod tests {
         feature = "config-limits",
         feature = "matching-links",
         feature = "link-set-reads",
-        feature = "keyexpr-on-links"
+        feature = "keyexpr-on-links",
+        feature = "app-transport",
+        feature = "session-step",
+        feature = "config-drive",
+        feature = "connectivity",
+        feature = "time-base"
     ))]
     mod sessions {
         use core::sync::atomic::AtomicUsize;
 
         use super::*;
         use crate::abi::z_loaned_keyexpr_t;
-        use crate::link_sets::tests::sessions::{
-            close, count_sample, key, listen_locator, open, until,
-        };
+        use crate::link_sets::tests::sessions::{count_sample, key, open, World};
         use crate::link_sets::{
             zext_declare_querier, zext_declare_queryable, zext_declare_subscriber,
             zext_liveliness_declare_subscriber, zext_liveliness_declare_token,
@@ -621,12 +624,12 @@ mod tests {
         /// slot than the one a set names it by (`link_sets::face_link`).
         #[test]
         fn each_link_reads_its_own_match_and_route() {
-            let locator = listen_locator();
+            let world = World::new();
             // SAFETY: every pointer is to a live value of this frame; each owned block starts
             // null and is dropped once below.
             unsafe {
-                let listener = open(Z_CONFIG_LISTEN_KEY, &locator, c"off");
-                let dialler = open(Z_CONFIG_CONNECT_KEY, &locator, c"on");
+                let listener = open(&world, Z_CONFIG_LISTEN_KEY, c"off");
+                let dialler = open(&world, Z_CONFIG_CONNECT_KEY, c"on");
                 let heard = AtomicUsize::new(0);
                 let counter: *mut core::ffi::c_void = core::ptr::from_ref(&heard).cast_mut().cast();
                 let subscribe = |session: &z_owned_session_t, keyexpr: &z_loaned_keyexpr_t| {
@@ -662,10 +665,10 @@ mod tests {
                     publisher_on(&dialler, &key("demo/reads/nobody"), None),
                     publisher_on(&listener, &to_dialler, None),
                 ];
-                until("the listener's subscriber to reach the dialler", || {
+                world.turns_until("the listener's subscriber to reach the dialler", || {
                     publisher_links(&publishers[0]).matching.slots == 1
                 });
-                until("the dialler's subscriber to reach the listener", || {
+                world.turns_until("the dialler's subscriber to reach the listener", || {
                     publisher_links(&publishers[3]).matching.slots == 1 << 1
                 });
                 let on_slot_0 = publisher_links(&publishers[0]);
@@ -690,8 +693,7 @@ mod tests {
                 for subscriber in &mut subscribers {
                     z_subscriber_drop(z_subscriber_move(subscriber));
                 }
-                close(dialler);
-                close(listener);
+                world.end([dialler, listener]);
             }
         }
 
@@ -701,11 +703,11 @@ mod tests {
         /// the other's.
         #[test]
         fn a_querier_reads_the_queryable_its_peer_declared() {
-            let locator = listen_locator();
+            let world = World::new();
             // SAFETY: as above.
             unsafe {
-                let listener = open(Z_CONFIG_LISTEN_KEY, &locator, c"off");
-                let dialler = open(Z_CONFIG_CONNECT_KEY, &locator, c"on");
+                let listener = open(&world, Z_CONFIG_LISTEN_KEY, c"off");
+                let dialler = open(&world, Z_CONFIG_CONNECT_KEY, c"on");
                 let answered = key("demo/reads/answered");
                 let mut closure: z_owned_closure_query_t = core::mem::zeroed();
                 assert_eq!(
@@ -715,7 +717,7 @@ mod tests {
                 let mut queryable: z_owned_queryable_t = core::mem::zeroed();
                 assert_eq!(
                     z_declare_queryable(
-                        z_session_loan(&listener),
+                        z_session_loan(&*listener),
                         &mut queryable,
                         &answered,
                         z_closure_query_move(&mut closure),
@@ -726,7 +728,7 @@ mod tests {
                 let mut querier: z_owned_querier_t = core::mem::zeroed();
                 assert_eq!(
                     z_declare_querier(
-                        z_session_loan(&dialler),
+                        z_session_loan(&*dialler),
                         &mut querier,
                         &answered,
                         core::ptr::null_mut(),
@@ -741,7 +743,7 @@ mod tests {
                     );
                     out
                 };
-                until("the listener's queryable to reach the dialler", || {
+                world.turns_until("the listener's queryable to reach the dialler", || {
                     read().matching.slots == 1
                 });
                 assert_eq!(read().routed.slots, 1, "a get is asked on the dialled link");
@@ -751,8 +753,7 @@ mod tests {
                 z_publisher_drop(z_publisher_move(&mut publisher));
                 z_querier_drop(z_querier_move(&mut querier));
                 z_queryable_drop(z_queryable_move(&mut queryable));
-                close(dialler);
-                close(listener);
+                world.end([dialler, listener]);
             }
         }
 
@@ -821,8 +822,9 @@ mod tests {
             // SAFETY: every pointer is to a live value of this frame; each owned block starts
             // null and is dropped once below.
             unsafe {
-                let session = open(Z_CONFIG_LISTEN_KEY, &listen_locator(), c"on");
-                let zs = z_session_loan(&session);
+                let world = World::new();
+                let session = open(&world, Z_CONFIG_LISTEN_KEY, c"on");
+                let zs = z_session_loan(&*session);
                 let text = key("demo/sets/declared");
                 let slot_1 = zext_link_set_t { slots: 1 << 1 };
                 let only_1 = LinkRestriction::only([1]).expect("one slot");
@@ -933,12 +935,14 @@ mod tests {
                 for owned in [&mut on_set, &mut copy, &mut anywhere, &mut again] {
                     z_keyexpr_drop(z_keyexpr_move(owned));
                 }
-                close(session);
+                world.end([session]);
 
-                let off = open(Z_CONFIG_LISTEN_KEY, &listen_locator(), c"off");
+                let world_off = World::new();
+
+                let off = open(&world_off, Z_CONFIG_LISTEN_KEY, c"off");
                 assert_eq!(
                     zext_declare_keyexpr(
-                        z_session_loan(&off),
+                        z_session_loan(&*off),
                         &mut refused,
                         &text,
                         &zext_keyexpr_options_t::on(slot_1)
@@ -946,7 +950,7 @@ mod tests {
                     crate::result::ZEXT_ERR_POLICY_OFF
                 );
                 assert!(crate::link_sets::tests::sessions::is_null(&refused));
-                close(off);
+                world_off.end([off]);
             }
         }
 
@@ -971,8 +975,9 @@ mod tests {
             // SAFETY: every pointer is to a live value of this frame; each owned block starts
             // null and is dropped once below.
             unsafe {
-                let session = open(Z_CONFIG_LISTEN_KEY, &listen_locator(), c"on");
-                let zs = z_session_loan(&session);
+                let world = World::new();
+                let session = open(&world, Z_CONFIG_LISTEN_KEY, c"on");
+                let zs = z_session_loan(&*session);
                 let on = key("demo/sets/entity");
                 let slot_0 = zext_link_set_t { slots: 1 };
                 let slot_1 = zext_link_set_t { slots: 1 << 1 };
@@ -1104,7 +1109,7 @@ mod tests {
                     assert_eq!(read, expected, "a querier");
                     z_querier_drop(z_querier_move(&mut querier));
                 }
-                close(session);
+                world.end([session]);
             }
         }
 
@@ -1115,12 +1120,13 @@ mod tests {
         fn a_closed_sessions_subscriber_reads_no_set() {
             // SAFETY: as above.
             unsafe {
-                let mut session = open(Z_CONFIG_LISTEN_KEY, &listen_locator(), c"on");
+                let world = World::new();
+                let mut session = open(&world, Z_CONFIG_LISTEN_KEY, c"on");
                 let mut closure = quiet_samples();
                 let mut subscriber: z_owned_subscriber_t = core::mem::zeroed();
                 assert_eq!(
                     zext_declare_subscriber(
-                        z_session_loan(&session),
+                        z_session_loan(&*session),
                         &mut subscriber,
                         &key("demo/sets/closed"),
                         z_closure_sample_move(&mut closure),
@@ -1129,7 +1135,7 @@ mod tests {
                     ),
                     Z_OK
                 );
-                crate::z_close(crate::z_session_loan_mut(&mut session), core::ptr::null());
+                assert_eq!(world.close(&mut session), Z_OK);
                 let mut out = fresh_set();
                 let before = out;
                 assert_eq!(
@@ -1138,7 +1144,7 @@ mod tests {
                 );
                 assert_eq!(out, before);
                 z_subscriber_drop(z_subscriber_move(&mut subscriber));
-                crate::z_session_drop(crate::z_session_move(&mut session));
+                world.end([session]);
             }
         }
 
@@ -1149,9 +1155,10 @@ mod tests {
         fn a_closed_sessions_publisher_is_refused_as_closed() {
             // SAFETY: as above.
             unsafe {
-                let mut session = open(Z_CONFIG_LISTEN_KEY, &listen_locator(), c"on");
+                let world = World::new();
+                let mut session = open(&world, Z_CONFIG_LISTEN_KEY, c"on");
                 let mut publisher = publisher_on(&session, &key("demo/reads/closed"), None);
-                crate::z_close(crate::z_session_loan_mut(&mut session), core::ptr::null());
+                assert_eq!(world.close(&mut session), Z_OK);
                 let mut out = fresh();
                 let before = out;
                 assert_eq!(
@@ -1160,7 +1167,7 @@ mod tests {
                 );
                 assert_eq!(out, before);
                 z_publisher_drop(z_publisher_move(&mut publisher));
-                crate::z_session_drop(crate::z_session_move(&mut session));
+                world.end([session]);
             }
         }
     }

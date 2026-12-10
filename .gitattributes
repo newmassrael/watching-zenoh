@@ -45,6 +45,13 @@ deploy/tokio_exit_ratchet.json merge=wz-ratchet-table
 # from bx.toml.
 deploy/size_ledger.json merge=wz-size-ledger
 
+# The red lanes file is rows, one red unit a row: the red sheriff's items open and close the rows of
+# hosted reds and another item names a row's owner, so the two meet there as a text conflict though no
+# row conflicts. The driver merges it row by row and refuses a field both sides changed differently
+# (scripts/lib/red_lanes.py, "--merge"); a clone that has not registered it falls back to git's text
+# merge, and the landing queue installs its own from bx.toml.
+deploy/red-lanes.json merge=wz-red-lanes
+
 # The legs of the non-default tests gate and the census's off-axis rows are row tables, one fact a
 # line under a key, and two branches that each add a leg, a token, a feature or a note meet in them
 # as a text conflict though no row conflicts. The driver merges them key by key, keeps the notes
@@ -60,10 +67,11 @@ deploy/test-sets/removed.toml merge=wz-row-table
 # file scripts/lib/wz_config.py generates of deploy/wz-config.toml. Two branches that each add a
 # dependency or a capability meet in it as a text conflict though their inputs merge, and a text
 # merge that succeeds can still keep what the merged inputs no longer ask for. The driver merges a
-# lock by its packages and has cargo resolve the merged tree from that lock, offline, and has the
-# merged tree's generator write a generated file; what it cannot derive it leaves to git's text
-# merge or refuses. A clone registers it once (scripts/lib/derived_merge.py, "The driver"); one that
-# has not falls back to git's text merge, and the landing queue installs its own from bx.toml.
+# lock by its packages and has cargo resolve the merged tree from that lock, offline, from only the
+# crates the merge's copies of the lock pin, and has the merged tree's generator write a generated
+# file; what it cannot derive it leaves to git's text merge or refuses. A clone registers it once
+# (scripts/lib/derived_merge.py, "The driver"); one that has not falls back to git's text merge,
+# and the landing queue installs its own from bx.toml.
 # derived_merge.py --check holds these lines to the files the tree derives.
 Cargo.lock merge=wz-derived
 configs/zenoh-c_defconfig merge=wz-derived

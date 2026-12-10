@@ -2117,7 +2117,7 @@ static int check_follow_door(void) {
             rc = wz_dissect_live_row_facts_since_flagged(NULL, NULL, 0, "", 0, 0, 0, NULL, 0,
                                                          &flagged_needed);
             CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG, "null handle flagged rc=%d", rc);
-            /* (ABI 70) Numbered keys: the document at row-facts revision 39,
+            /* (ABI 70) Numbered keys: the document at row-facts revision 40,
              * named in text, whose last member is the key table. */
             rc = wz_dissect_live_row_facts_since_flagged(
                 h, NULL, 0, "", 0, 0,
@@ -2128,12 +2128,12 @@ static int check_follow_door(void) {
                   flagged_needed);
             {
                 static const unsigned char revision[] = {0x68, 'r', 'e', 'v', 'i', 's',
-                                                         'i',  'o', 'n', 0x18, 39};
+                                                         'i',  'o', 'n', 0x18, 40};
                 static const unsigned char table[] = {0x64, 'k', 'e', 'y', 's'};
-                int at_39 = 0, keyed = 0;
+                int at_40 = 0, keyed = 0;
                 for (size_t i = 0; i + sizeof revision <= flagged_needed; i++) {
                     if (memcmp(flagged + i, revision, sizeof revision) == 0) {
-                        at_39 = 1;
+                        at_40 = 1;
                         break;
                     }
                 }
@@ -2143,7 +2143,7 @@ static int check_follow_door(void) {
                         break;
                     }
                 }
-                CHECK(at_39 && keyed, "numbered keys: revision 39 %d, a key table %d", at_39,
+                CHECK(at_40 && keyed, "numbered keys: revision 40 %d, a key table %d", at_40,
                       keyed);
             }
         }
@@ -4312,11 +4312,12 @@ int main(void) {
      * joining, nor revision 11, `row` joining, nor revision 12, the dates,
      * clock times and units of `time` and the intervals, and `zids` and
      * `session`, joining, nor revision 13, a zone rule after a time, nor
-     * revision 14, `iface` and `iface.all` joining.
+     * revision 14, `iface` and `iface.all` joining, nor revision 15, `time`
+     * read to the nanosecond and `iface` read of the row's packet.
      * (Not quoted here: its double star followed by a slash would open a
      * nested comment, which -Werror=comment refuses.) */
     CHECK(strcmp(verdict,
-                 "{\"document\":{\"name\":\"selector_diagnose\",\"revision\":14},"
+                 "{\"document\":{\"name\":\"selector_diagnose\",\"revision\":15},"
                  "\"ok\":true,\"tokens\":["
                  "{\"start\":0,\"end\":3,\"kind\":\"word\",\"role\":\"field\"},"
                  "{\"start\":4,\"end\":6,\"kind\":\"operator\",\"role\":\"operator\"},"
@@ -5051,8 +5052,11 @@ int main(void) {
      * out the heads a consumer holds. A key arrives; nothing retires.
      * 98: a TCP retransmission gains the kind `probe`, `since_sent_ns`
      * and `dsack`, and each direction `dsacked`. Keys and a word
-     * arrive; nothing retires. */
-    revisioned[2].revision = 98;
+     * arrive; nothing retires.
+     * 99: a row's `first_byte` gains `section` and `interface_id`, the
+     * capture interface its packet was read off. A key arrives; nothing
+     * retires. */
+    revisioned[2].revision = 99;
     revisioned[2].doc = NULL;
     rc = wz_dissect_pcap_fields(pcap, sizeof pcap, 0, &revisioned[2].doc);
     CHECK(rc == WZ_DISSECT_OK, "fields rc=%d", rc);
@@ -5064,8 +5068,10 @@ int main(void) {
      * `shapes` under it: which keys arrive beside each word, or `null` when the
      * word decides none.
      * 5 when it gained `payload_formats`: the names of the payload formats this
-     * build decodes without a declared layout. An addition; nothing retires. */
-    revisioned[3].revision = 5;
+     * build decodes without a declared layout. An addition; nothing retires.
+     * 6 when the function list took the key `functions`, its old key carrying
+     * the same rows once more as it retires. */
+    revisioned[3].revision = 6;
     revisioned[3].doc = NULL;
     rc = wz_dissect_readable_surfaces(&revisioned[3].doc);
     CHECK(rc == WZ_DISSECT_OK, "surfaces rc=%d", rc);
@@ -5399,8 +5405,10 @@ int main(void) {
      * 9: an omitted queryable_info is shown as its default, with the path
      * `from_default`; no key moves.
      * 10: `iface` and `iface.all`, the capture interfaces, join the fixed
-     * fields; no key moves. */
-    revisioned[19].revision = 10;
+     * fields; no key moves.
+     * 11: `time` reads a fraction to nine places and `iface` the interface
+     * of the row's packet; no key moves. */
+    revisioned[19].revision = 11;
     revisioned[19].doc = NULL;
     rc = wz_dissect_selector_fields(&revisioned[19].doc);
     CHECK(rc == WZ_DISSECT_OK, "selector_fields document rc=%d", rc);

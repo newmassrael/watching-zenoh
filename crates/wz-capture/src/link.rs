@@ -1664,9 +1664,10 @@ pub struct IpFacts {
     /// The outermost 802.1Q tag's VLAN id on an Ethernet frame, `None` for an
     /// untagged frame or another link.
     pub vlan: Option<u16>,
-    /// The capture interface the packet was read off (a pcapng interface id;
-    /// 0 for a classic pcap), set by the dissection.
-    pub interface: Option<u32>,
+    /// The capture interface the packet was read off (a pcapng section and
+    /// interface id; id 0 of its section for a classic pcap) and the
+    /// resolution of its clock, set by the dissection.
+    pub interface: Option<crate::ip_facts::PacketInterface>,
     /// The datagram was reassembled from IP fragments.
     pub reassembled: bool,
 }
@@ -2532,12 +2533,12 @@ fn strip_udp(
 /// property and avoids having to zero and restore the field.
 fn ones_complement(bytes: &[u8], seed: u32) -> u16 {
     let mut sum = seed;
-    let mut chunks = bytes.chunks_exact(2);
-    for c in &mut chunks {
-        sum += u32::from(u16::from_be_bytes([c[0], c[1]]));
+    let (pairs, rest) = bytes.as_chunks::<2>();
+    for pair in pairs {
+        sum += u32::from(u16::from_be_bytes(*pair));
     }
     // An odd trailing byte is padded on the RIGHT with zero.
-    if let [last] = chunks.remainder() {
+    if let [last] = rest {
         sum += u32::from(u16::from_be_bytes([*last, 0]));
     }
     !fold_carries(sum)
@@ -2608,8 +2609,8 @@ fn transport_checksum(
     // Pseudo-header: the addresses, the protocol, and the transport length.
     let mut seed: u32 = 0;
     for addr in [src.addr(), dst.addr()] {
-        for c in addr.chunks_exact(2) {
-            seed += u32::from(u16::from_be_bytes([c[0], c[1]]));
+        for pair in addr.as_chunks::<2>().0 {
+            seed += u32::from(u16::from_be_bytes(*pair));
         }
     }
     let len = body.len() as u32;

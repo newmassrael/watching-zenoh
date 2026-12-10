@@ -3899,6 +3899,7 @@ dependencies = [
  "heapless",
  "log",
  "serde_json",
+ "wz-codegen-build",
  "wz-runtime-core",
  "wz-session-core",
  "wz-storage",
@@ -3929,6 +3930,7 @@ dependencies = [
  "wz",
  "wz-abi-stamp",
  "wz-ap-demo-app",
+ "wz-codegen-build",
  "wz-runtime-tokio-test-support",
  "wz-storage-volumes",
  "wz-workload",
@@ -3994,6 +3996,7 @@ dependencies = [
  "wz-codegen-build",
  "wz-conformance-build",
  "wz-ext-pubsub",
+ "wz-host-file",
  "wz-host-net",
  "wz-host-sync",
  "wz-host-test-support",
@@ -4023,6 +4026,7 @@ dependencies = [
  "wz-auth",
  "wz-capi-port",
  "wz-codecs",
+ "wz-codegen-build",
  "wz-ext-pubsub",
  "wz-host-net",
  "wz-host-sync",
@@ -4113,6 +4117,7 @@ dependencies = [
  "wz-app-frame",
  "wz-cdylib-build",
  "wz-cdylib-runtime",
+ "wz-codegen-build",
  "wz-host-sync",
  "wz-session-core",
 ]
@@ -4150,6 +4155,7 @@ dependencies = [
  "wz-app-frame",
  "wz-app-schema",
  "wz-codecs",
+ "wz-codegen-build",
  "wz-packet-fixtures",
  "wz-session-core",
  "wz-session-wire-fixtures",
@@ -4158,6 +4164,9 @@ dependencies = [
 [[package]]
 name = "wz-cdylib-build"
 version = "0.1.0"
+dependencies = [
+ "wz-codegen-build",
+]
 
 [[package]]
 name = "wz-cdylib-runtime"
@@ -4174,6 +4183,7 @@ version = "0.1.0"
 dependencies = [
  "sce-forge-runtime",
  "sce-portable-bytes",
+ "wz-codegen-build",
 ]
 
 [[package]]
@@ -4214,6 +4224,7 @@ dependencies = [
  "serde",
  "sha2",
  "toml",
+ "wz-codegen-build",
 ]
 
 [[package]]
@@ -4360,6 +4371,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "wz-host-file"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "wz-session-core",
+]
+
+[[package]]
 name = "wz-host-interop-tests"
 version = "0.1.0"
 dependencies = [
@@ -4463,7 +4482,7 @@ version = "0.1.0"
 dependencies = [
  "heapless",
  "lwip-sys",
- "sce-portable-bytes",
+ "sce-forge-runtime",
  "wz-link-lwip",
  "wz-runtime-core",
 ]
@@ -4688,7 +4707,7 @@ dependencies = [
  "critical-section",
  "portable-atomic",
  "portable-atomic-util",
- "sce-portable-bytes",
+ "sce-forge-runtime",
  "wz-auth",
  "wz-heap",
  "wz-host-sync",
@@ -4717,6 +4736,7 @@ dependencies = [
  "critical-section",
  "libc",
  "windows-sys 0.61.2",
+ "wz-codegen-build",
  "wz-dgram-dest",
  "wz-host-sync",
  "wz-runtime-coop",
@@ -4853,6 +4873,7 @@ dependencies = [
  "sha3",
  "wz-codecs",
  "wz-codecs-test-support",
+ "wz-codegen-build",
  "wz-command-seal",
  "wz-heap",
  "wz-keyexpr-match",

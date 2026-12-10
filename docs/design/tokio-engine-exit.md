@@ -1036,7 +1036,8 @@ cooperative engine (`wz_config.py --default-on-engine c coop`). What still waits
   moves with the default.
 - The engine pair's cells (`deploy/engine_swap_perf.json`, swap `zenoh-c-client-peer`) are read by
   `scripts/pico-compare.sh parity c-engines` (arm P `engine-tokio`, arm W `os-host`, each with
-  `peer` and `interest-answer`), before the case move of T6.
+  `peer`, `interest-answer` and `concurrent-reads`, zenoh-c's reads of its links each on a task of
+  its own, which the cooperative engine makes only with that capability), before the case move of T6.
 
 ### 3.7 T9, the REST bridge, the storage host and configuration hot reload
 
@@ -1543,7 +1544,7 @@ The steps the exit waits on:
 ### 5.2 Windows
 
 - **The host layer waits on a session's I/O completion port** (`crates/wz-runtime-posix/src/windows/posted.rs`,
-  `docs/win-budget/win-io-structure.md` step W5). Each socket a session's waits hold is associated
+  `docs/size/win-budget/win-io-structure.md` step W5). Each socket a session's waits hold is associated
   with the port once and keeps one overlapped operation standing: a receive into its link's buffer,
   a listener's `AcceptEx`, or a receive of no bytes behind a read made in the call. The wait is one
   dequeue whatever the count of faces, with no 64-socket set, and the wake is a posted packet, as the

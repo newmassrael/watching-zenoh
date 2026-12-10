@@ -307,12 +307,15 @@ pub(crate) async fn query_task<T>(
 /// error's encoding and payload.
 fn reply_body_text(reply: &ReplyRef<'_>) -> String {
     match reply.kind {
-        ReplyKind::Put => format!("Put payload={:?}", String::from_utf8_lossy(reply.payload)),
+        ReplyKind::Put => format!(
+            "Put payload={:?}",
+            String::from_utf8_lossy(&reply.payload.as_cow())
+        ),
         ReplyKind::Del => "Del".to_string(),
         ReplyKind::Err => format!(
             "Err encoding={:?} payload={:?}",
             reply.encoding,
-            String::from_utf8_lossy(reply.payload),
+            String::from_utf8_lossy(&reply.payload.as_cow()),
         ),
     }
 }

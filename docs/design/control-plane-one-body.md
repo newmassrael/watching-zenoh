@@ -17,12 +17,12 @@ section 8 holds the decisions taken on it.
   object, per link event or per timer: the open plan and assembly, the replay of declarations to a
   face that comes up (`engine/replay.rs`), the declarations and interests that arrive, scouting,
   the admin space's answers, and the close. The two planes are told apart by measurement
-  (section 2), not by guess, as section 7 of `docs/win-budget/text.md` requires.
+  (section 2), not by guess, as section 7 of `docs/size/win-budget/text.md` requires.
 - **Not a size level.** In `capi-nostd`, `ship` and `capi-small` (`lto = "fat"`,
   `codegen-units = 1`, `crates/Cargo.toml`), the whole library is one LLVM module, optimised at
   the root's level. Cell M1 read this on 2026-11-26: code moved into a crate built at
   `opt-level = "s"` read -1,899 bytes where it left and +1,875 where it arrived
-  (`docs/win-budget/text.md`, section 1 and section 9, O1). So the crate this lane makes buys no
+  (`docs/size/win-budget/text.md`, section 1 and section 9, O1). So the crate this lane makes buys no
   size level in any shipped library. A per-crate level is honoured only in a profile without fat
   LTO (`release`, `lto = "thin"`), which ships nothing; cell CP-M2 reads it there before anyone
   relies on it. The crate is for ownership, and for making "one body" a property the dependency
@@ -30,7 +30,7 @@ section 8 holds the decisions taken on it.
 - **Not PGO.** Profile-guided optimisation binds the build to a training input, costs
   reproducibility, and would hide the structural problem this lane removes. It is not part of the
   lane.
-- **The form is P5's.** `docs/win-budget/text.md` P5 already states the rule for cold planes: no
+- **The form is P5's.** `docs/size/win-budget/text.md` P5 already states the rule for cold planes: no
   type parameter, one call site, out of line, no new adapter. This lane applies P5 to the whole
   control plane at once, and gives the boundary its types.
 
@@ -63,7 +63,7 @@ So about 145 K of the control plane's code is generic code of other crates, comp
 engine is instantiated. Fat LTO makes that location irrelevant to its size. What it decides is the
 form: a generic body may be inlined into every caller and specialised to the link and clock types,
 and it is copied into every build that instantiates the engine with other types. That copying is
-the cost this lane removes. Section 1 of `docs/win-budget/text.md` measured 30% of the sessions
+the cost this lane removes. Section 1 of `docs/size/win-budget/text.md` measured 30% of the sessions
 area as inlined copies; cell CP-M1 reads the same figure for the control set before CP-6.
 
 ## 3. The boundary
@@ -269,7 +269,7 @@ Each step lands alone and is judged by section 6's criteria.
 | CP-0 | cells CP-M1 (the inlined copies inside the control set, from the image's DWARF) and CP-M2 (a crate's level under `release`) read and written here | none | nothing; decides CP-4's and section 5's estimates |
 | CP-1 | one form for a replayed change: `Told` (what the plan keeps, its texts as spans of the plan) and `Delta` (what a face is sent, its texts borrowed) become one enum over the form of its texts, and `told_of` and `Told::delta` one map over its text fields, so each kind's fields are written once; the enum is generic over the text's form alone, never over `L`, `C` or `Abi`, and lives in the crate this step makes | none | the second walk over the kinds |
 | CP-5 | the replay as plane functions, `Abi` left in the rows (3.6), in parts that land apart: (a) `ControlMsg` and `write_control`, the link-state list and the keep-alive messages beside a change; (b) the clock out, `redeclare` taking `now_ms` from its shell; (c) the transfer's walk over the places as a plane value the shell steps; (d) the walk of the faces, a face's step decided by the plane from its `FaceUp`, and `Replays<L, C, Abi>`'s methods split into plane functions over the tables and a face's facts and shells that walk and send | CP-1 | the replay's `L` and `C` |
-| T-ROWS | text.md S2 (`docs/c-abi-migration/size-steps.md` SS-10): a row written in its slot and read where it lies; opened by this lane | none | the rows moved by value through every caller |
+| T-ROWS | text.md S2 (`docs/size/steps/size-steps.md` SS-10): a row written in its slot and read where it lies; opened by this lane | none | the rows moved by value through every caller |
 | CP-4 | not needed: every shipped image instantiates one `Abi`, so the rows keep their callbacks and the engine stays generic over the ABI's form (3.6) | - | - |
 | U-ABI | rejected: one callback set for every ABI and the `Abi` parameter deleted would move pico's object layer below the port for 0 B an image (3.6) | - | - |
 | CP-6 | control in (section 3.7): `ControlParts` and one `#[cold]` `control_in` for the Declare, Interest, ResponseFinal and OAM arms and the events with no record, an Interest's answer a walk the shell steps; `Abi` left in the rows as in CP-5 | CP-5 | the control arms of the generic receive |

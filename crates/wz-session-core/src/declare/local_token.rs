@@ -311,11 +311,11 @@ pub fn answer_to(
     let mut written = 0usize;
     held.each_token(face, &mut |token_id, keyexpr| {
         if token_matches(keyexpr, pattern) {
-            answers.send_declare_token_reply(token_id, keyexpr, interest_id);
+            let _ = answers.send_declare_token_reply(token_id, keyexpr, interest_id);
             written = written.saturating_add(1);
         }
     });
-    answers.send_declare_final_reply(interest_id);
+    let _ = answers.send_declare_final_reply(interest_id);
     written
 }
 
@@ -417,7 +417,7 @@ fn answer_view<PS: Storage, OS: Storage>(
             // Unresolvable mapping id — drop silently.
             Ok(None) => return,
             Err(crate::wireexpr_resolve::KeyexprPastBound) => {
-                answers.send_declare_final_reply(interest.interest_id);
+                let _ = answers.send_declare_final_reply(interest.interest_id);
                 return;
             }
         },
@@ -974,7 +974,7 @@ mod tests {
 
         let mut reg = LocalTokenRegistry::new();
         for id in 0..caps::MAX_LOCAL_TOKENS as u64 {
-            let mut keyexpr: BoundedString<16> = BoundedString::new();
+            let mut keyexpr: BoundedString<16> = BoundedString::default();
             core::fmt::Write::write_fmt(&mut keyexpr, format_args!("t/{id}")).unwrap();
             assert_eq!(reg.register(id, keyexpr.as_str()), Ok(true));
         }

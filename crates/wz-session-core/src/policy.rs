@@ -732,6 +732,14 @@ mod tests {
         );
         assert_eq!(original_default("reply-err-key", Original::Zenoh), None);
         assert_eq!(original_default("reply-err-key", Original::ZenohC), None);
+        // zenoh-pico's accept task closes a connection it has no room for unread; zenoh writes a
+        // Close that says why, and zenoh-c's listener is zenoh's.
+        assert_eq!(
+            original_default("link-refusal", Original::ZenohPico),
+            Some("fin")
+        );
+        assert_eq!(original_default("link-refusal", Original::Zenoh), None);
+        assert_eq!(original_default("link-refusal", Original::ZenohC), None);
         assert_eq!(
             original_default("no-such-policy", Original::ZenohPico),
             None
@@ -843,6 +851,9 @@ mod tests {
             build
                 .select_reply_err_key(own_or_build(original, ReplyErrKey::STATED))
                 .expect("inside the domain");
+            build
+                .select_link_refusal(own_or_build(original, LinkRefusal::STATED))
+                .expect("inside the domain");
             assert_eq!(
                 opened,
                 build,
@@ -875,6 +886,7 @@ mod tests {
                     "held-replies-at-deadline",
                     "redeclared-key-announce",
                     "reply-err-key",
+                    "link-refusal",
                 ]
                 .contains(policy),
                 "{policy} of {}: an original's value this test does not expect",
@@ -940,6 +952,13 @@ mod tests {
                 assert_eq!(
                     SessionPolicy::of_original(pico).reply_err_key(),
                     ReplyErrKey::Empty
+                );
+            }
+            if !LinkRefusal::STATED && !LinkRefusal::own_allowance_stated(pico) {
+                assert!(LinkRefusal::DOMAIN.contains(LinkRefusal::Fin));
+                assert_eq!(
+                    SessionPolicy::of_original(pico).link_refusal(),
+                    LinkRefusal::Fin
                 );
             }
         }

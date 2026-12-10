@@ -219,7 +219,7 @@ impl PushDeadline {
         Self { sender, ..self }
     }
 
-    /// The sender that comes back for the message ([`Self::of_sender`]), zero for none.
+    /// The sender that comes back for the message (`Self::of_sender`), zero for none.
     pub fn sender(&self) -> u64 {
         #[cfg(feature = "alloc")]
         {
@@ -232,15 +232,15 @@ impl PushDeadline {
     }
 
     /// Whether a chain of the message whose fragment past its first finds no room is kept for its
-    /// sender rather than cut: a message of a sender that may not wait now ([`Self::probe`]) and
-    /// comes back for it ([`Self::of_sender`]), droppable or not. Upstream's queue waits for
+    /// sender rather than cut: a message of a sender that may not wait now (`Self::probe`) and
+    /// comes back for it (`Self::of_sender`), droppable or not. Upstream's queue waits for
     /// each fragment's batch within the message's deadline whichever its congestion control
     /// (`io/zenoh-transport/src/common/pipeline.rs` @ `// adopt deadline for the next fragment`),
     /// and zenoh-pico writes the whole chain under its transmit lock, blocking on the socket
     /// (`vendor/zenoh-pico/src/transport/common/tx.c` @ `_Z_RETURN_IF_ERR(_z_link_send_wbuf(`):
     /// neither cuts a chain the moment its link is full. The sender's wait for room is its
     /// message's ([`Self::drop_wait_us`] for a droppable one), and the chain is cut once that
-    /// is spent ([`Self::spent`]).
+    /// is spent (`Self::spent`).
     pub fn keeps_chain(&self) -> bool {
         self.sender() != 0 && self.is_probe()
     }
@@ -361,7 +361,7 @@ impl PushDeadline {
     }
 
     /// Whether this is the deadline of a blocking message whose sender spent its whole wait before
-    /// it sent ([`Self::spent`]): one that waited at least as long as a chain kept for another
+    /// it sent (`Self::spent`): one that waited at least as long as a chain kept for another
     /// sender of the place may wait ([`Self::keeps_chain`]) once it met that chain.
     pub fn waited_out(&self) -> bool {
         #[cfg(feature = "alloc")]
@@ -425,7 +425,7 @@ impl PushDeadline {
     /// A blocking message has no cap to spend, so upstream leaves its deadline where it is. Under
     /// the `tx-no-progress-deadline` policy a fragment out is progress, and starts the window
     /// again; the total wait is not touched, so the message is still bounded by it. A probe stays
-    /// one to the end of its chain ([`Self::probe`]).
+    /// one to the end of its chain (`Self::probe`).
     pub fn next_fragment(&mut self) {
         if !self.droppable {
             self.progressed();

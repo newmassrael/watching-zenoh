@@ -1,7 +1,7 @@
 # The sessions remainder: what the coop cases carry over zenoh-pico, by body and by step
 
 Status: design, 2026-12-08, on the coordinator's reading of main at `dda08e6d88` (size ledger
-`--explain`, the four cases of `size-closure-ledger.md` section 5). Size lane. Nothing here was
+`--explain`, the four cases of `docs/size/readings/size-closure-ledger.md` section 5). Size lane. Nothing here was
 built or measured by this note: every byte is a body of that reading, and every range an estimate.
 
 ## 1. The reading, by job
@@ -135,7 +135,7 @@ What no step names, and its largest owners:
 | peer | 74,801 | 21,784 | `capi_coop::engine` 5,359, `session_core::slot_map` 2,522, `session_core::row_pool` 1,785, `capi_coop::engine::direct` 1,757, `session_core::scouting_host::window` 1,562 |
 | api-nostd | 195,263 | 63,687 | `capi_coop::engine` 13,715, `capi_coop::engine::direct` 7,798, `session_core::slot_map` 3,953, `session_core::face` 2,988, `session_core::row_pool` 2,737 |
 
-So the remainder of `size-closure-ledger.md` 5.5, which subtracted only S1g, S3, T7 and T9, is not
+So the remainder of `docs/size/readings/size-closure-ledger.md` 5.5, which subtracted only S1g, S3, T7 and T9, is not
 unowned work: 85 % of the client's sessions (59,072 of 69,385 B) and 75 % of the api twin's lie in
 bodies a written step names. Three things keep it from coming back:
 
@@ -149,7 +149,7 @@ bodies a written step names. Three things keep it from coming back:
    layers themselves are what costs: A1's line reading of `declare_row` found 3,697 of its 8,401 B
    (44 %) to be the order taken apart and made again between them.
 3. **Order.** LK2-U S5 (the send place over the link's ring, 6,825 B named on the client) waits on
-   T9; T9 itself returns 0 B (`size-closure-ledger.md` 5.4).
+   T9; T9 itself returns 0 B (`docs/size/readings/size-closure-ledger.md` 5.4).
 
 ## 4. The structure that takes it
 
@@ -364,6 +364,21 @@ The structure that takes them, in steps that each land at a net decrease or at n
 
 Not P5's: `open_links` and `place_link_session` (A5, S1), and the tokio factory (T7).
 
+**P5-3b read again on the client (2026-12-10).** P5-3a is built (`c4ad2c6eb6`: the region's
+lend and the on-use count are a body each). On the client's line reading at `20c11d7f0e`
+`lend_session` is 2,835 B. About 1,250 B of it is the lend: the transport's, the state's and the
+places' `lent_from` (`arena.rs`, about 400 B), the lender's typed faces inlined (`bounded.rs`
+`TableLender::table`, `byte_cells_of`, `counted_cells_of`, about 300 B), the cell table's
+record read back (`byte_cells.rs` `at_record`, about 180 B), a copy of the entity rows
+handed by value (`ArenaPlan::entities`, 123 B) and the refusal of a place lent no buffer
+(`claimed_place`, 112 B). The lender's own bodies (`lend_stride` 187, `cells_record` 200,
+`zeroed_span` 101) are shared with the lends after the plan's tables (the peers' pools, the face
+sets, the group members) and stay. A table made at its place still lays its record and is still
+made of its rows, so what P5-3b takes on the client is the refusal's path and the bump's calls:
+-200 to -400 B, under 4e's -600 to -1,000. It changes the plan's contract that the arena is the
+sum of its rows' spans in any order a layer lends them (`ArenaPlan`): every table's offset is
+then the plan's, and a layer lends in the plan's order alone.
+
 ### 4f. P2 and P1 as landed, and L3 E1's rest under one ruling (2026-12-09)
 
 Read on main after both landed, before the bytes of either were read.
@@ -454,6 +469,127 @@ of the growable policies keeps itself (`OwnSlots`) grow by their row type's push
 through the row's size and the `None` writer, as `add_free_span_slot` does for the lent ones, so
 one body serves every row type. Estimate: on use -700 to -750 B; 0 in the other three cases, which
 lend their rows. Read on the four cases at the landing; it lands at a net decrease of every one.
+
+**P8 read against the slot map as built (2026-12-10).** P8a is built (`72f35e6606`: the on-use
+columns grow by their rows' size and writer, one body), and the take of a slot, the insert's slot
+and the walk's step are one body each for every row type (`d5dda9fd15`, `8c54c61f58`,
+`53203a4d23`, `a4fc4a85a9`). The table core is now what P8 names: `find_row`, `next_row`,
+`SpanCols::place`, `find` and `next`, `add_free_span_slot`, `take_span_slot` and the
+`RawSlots` bodies take no row type, and the pooled rows' core (`row_pool.rs` `RawRows`:
+`step`, `find`, `find_id`, `detach`, `retain`, `clear`) takes none either. On the client's
+line reading at `2333f1fd17` the slot map's lines come to 2,674 B in more than fifteen bodies,
+and none of them is a second copy of the core: they are the typed faces at each call (a lend's
+columns and core, about 60 B at each of eight calls; a walk's call and its row's `Some`, about
+60 B at each of eight; a lookup's call of the shared find), and the move of a row into its slot
+(`Vacant::insert`, 171 B in `declare_row`, a row built before its slot is taken). The first
+is the price of the call a shared body is reached by; the second is the declaration's, which
+builds its row before it takes the slot (P1, `EntityAsk` admitted in place). So P8 holds no
+client bytes of its own past what is built; its rest is the face table's walks, about 300 B on the
+client and 1,274 B on the peer, and the pooled tables' faces on the peer (2,691 B in 25 bodies),
+read when the peer's sessions are taken.
+
+**P4 read against the resolver as built (2026-12-10).** What 4b left to take is built: every
+wire form resolves through one body (`7b45a2e3b4`, `resolve_parts` inlined into its forms'
+doors and `resolve_rows` out of line, the one body the three named bodies were), over the own
+table's rows rather than its policies (`234013b8b2`, `d86c451920`), and a declaration is found
+by id in one body per key (`b89e4a150c`). On the client at `2333f1fd17` the resolver's lines
+are 1,050 B in nine bodies, `resolve_rows` 400 of them; the rest are its doors' calls. So P4
+holds no step past what is built.
+
+**P1r, P1's growth repaid: an unbuilt kind refused once, the row's callback made in one
+match (2026-12-10).** Read on the client's lines at `20c11d7f0e`, and on `ec247bdbcb^`
+(5,283 B): the client's port states queryables and liveliness, which the client's engine
+keeps no row of, so the refusal of a kind the build does not keep is live code twice, once in
+`declare_on` before the lock (`entity_table(kind).is_none()`) and once under it in
+`declare_row`, where the order's callback is made into the parts of a row by kind
+(`ListenerAsk::try_make`, each maker answering a `Result`), the refused order kept to be let
+go of after the lock (`unbuilt`) and the key step's hold given back; the tables then match the
+kind again to make the row of the parts (`declare_listener_on`'s maker). On the client's lines
+the arm that takes the made ask and the refusal under the lock are about 150 B (`engine.rs`
+@ `Ok(ask) => ask,` 101 B, the hold given back 12 B, the `unbuilt` drop 40 B), beside the
+makers' moves. The structure that takes it: `declare_on` narrows the port's order once, by
+type, to the kinds this build keeps (`built_ask`: a kind the build keeps no row of names
+`Infallible`, so its arm is no code under the lock and its order is let go of before the
+session is taken), and under the lock the program's callback is made into the row's in one
+match where the tables write the row, the key carried beside it (`ListenerAsk::carrying`) and
+handed back with a refusal; the parts (`RowParts`) and the second refusal are gone.
+
+P1's +644 read to the line (client, `1254e6cc66^` 4,827 B against `1254e6cc66` 5,471 B, which
+4f left to read): `engine.rs` +304, of it the hold given back in the refusal under the lock
+155 B (`if let Some(own) = &stepped.own {`) and the arm that makes the ask 88 B; the session
+core +203 (the tables' declaration of the made ask); `row_callback.rs` +151 (`try_make` and
+`into_listener`); the slot map -24. `ec247bdbcb` then took `into_listener` and the row's
+write into the tables (`row_callback.rs` 151 -> 15, the session core -371) and added the parts'
+step and the drop of each refused value after the lock (`engine.rs` +445, net +65). What P1r
+takes is the engine's share of both: the second refusal with its hold, and the parts.
+
+P1r's bytes, read by `scripts/size-verdict.sh --base 1afeb1c8b5 --head ae78dd62fd`: client
+212,893 -> 212,775 (-118: `declare_row` -176, `declare_entity` +58, the narrowing of the order
+inlined there where the table check was), api twin 599,675 -> 598,298 (-1,377: `declare_row`
+-1,343, the parts' drop glue -223, `declare_entity` +188), `pico-default` 485,283 -> 484,683
+(-600: `declare_row` -456, `declare_entity` -145). The client's share is under the estimate,
+the api twin's far over it: there the parts were a value of every kind, each kind's drop and
+move inlined under the lock.
+
+**The refused ask folded into its order (2026-12-10).** After P1r three values a refused
+declaration hands back were let go of after the lock, each of its own type and each with its drop
+inlined: the order the key step refused (`unmade`), the callback and key the tables refused
+(`unwritten`), and a row taken back (`refused`). The tables now hand back a refused listener's ask
+whole (`declare_listener_on` answers `Refused<ListenerAsk<C>>`), the key carried in the ask from
+the order's narrowing on (`built_ask`), and the declaration puts it back into the order it was
+taken from, so the order and the refused ask are one value let go of once. Read by
+`scripts/size-verdict.sh --base be7caf3a57 --head 794b3ae193`: client -110 (`declare_entity`
+-101, `declare_row` -9), api twin -311 (`declare_row` -290, `declare_entity` -21),
+`pico-default` -123 (`declare_row`), over the estimate of -40 to -80: the key carried in the ask
+from the narrowing on also took the separate move of the key into the order in `declare_entity`. Estimate:
+client -150 to -300, api twin about 0 (its engine keeps every kind the port states, so neither
+refusal is code there and only the parts' step goes). Built on `sessionsback-p8-1210`.
+
+The 171 B of `Vacant::insert` in `declare_row` that P1b names below is the write filter's row
+(`put_filter` is inlined into `declare_row`); an entity's row is written by
+`write_listener`, out of line, and its insert is the 46 B in that body.
+
+**P1b withdrawn, read on the machine code (2026-12-10).** The client's `declare_row` at
+`200d58a73c` (5,133 B, disassembled by its address range) writes the write filter's row field by
+field through the slot's pointer once the slot is taken (`take_span_slot`) and the row numbered
+(`number_and_hold`): about thirty stores, the zeroed columns among them, and no copy of a row
+built in the frame. The few values read off the stack there are fields computed before the take
+(the key, the schema, the Interest's name), not a row moved. So the 171 B are the row's write
+itself, and writing it "in its slot" takes nothing: the compiler already does.
+
+**P1b, a declaration's row built in its slot (after P5).** `declare_row` builds the entity's
+row in its own frame and then takes the slot and moves the row in (`Vacant::insert`): on the
+client at `2333f1fd17` the move is 171 B of `declare_row` and 46 B of another declaration's
+body (`slot_map.rs` @ `place.write(Some(row));`). Taking the slot first and writing each of
+the row's fields where it lies leaves no row in the frame and no move. This is the declaration's
+share of `docs/size/steps/size-steps.md` SS-10 (J11, a row written in its slot and read where it
+lies), whose slot take is built (`d5dda9fd15`, `53203a4d23`); what is left is the declaration's
+write. Estimate: client -100 to -250. Taken after P5-3b.
+
+**U1, a listener's row read once as it is undeclared (2026-12-10).** The client's undeclaration
+at `bdeb1a7968` is not one body: `undeclare_retracted` 1,318, `SessionTables::undeclare_row` 651
+(`undeclare_listener` inlined), `read_matching` 311, the engine's `undeclare_row_as` 303 and
+`take_entity` 88. `undeclare_listener` found the row's slot four or five times: for the filter a
+matching listener is counted on, for whether a reader apart from the tables was told the row, for
+the table and quota its retraction is owed under, in `undeclare_retracted` to read the row, and
+once more where the row stood refused, to tell it again; each find is the slot map's lookup
+inlined (`slot_map.rs` 1742, 2275, 2277, 1766). Now `undeclare_retracted` takes a `before` read
+of the row in its one look, before the row is retired, and hands it back with the answer whether
+or not the row went (`ListenerGoing`: the filter, the table, the quota, and the row's place where
+it was told, which a refused row is told again from). Same behaviour, same order: the reader is
+told before the row is retired. Estimate: client -150 to -300. Built on `sessionsback-u1-1210`.
+
+Read by `scripts/size-verdict.sh --base 2077422432 --head f84427586e`: client -359, `pico-default`
+-50, api twin +38. In every image `undeclare_retracted` now lies inlined in its one caller,
+`SessionTables::undeclare_row` (client -1,318 / +1,143, `pico-default` -1,507 / +1,457, api twin
+-1,611 / +1,649); the client's further -184 is `declare_row` and `declare_filtered`. The api twin's
+lines, base against head (2,542 B against 2,580): the finds the step removes went (`subscriber`'s
+`get_in` -39, the slot map's `at` and `lend` -68, the call and its lend -18), and the answer's
+making shrank (-67); but the one find left, inlined with the rest, grew where the slot
+lend is read for it (`slot_map.rs` `SlotsMut::read` and `lend`, +286) and the row's retire took
+its loop inline (`row_callback.rs` `retire`, +61). That growth is the merged body's code
+layout, not a read the step added: the api twin's undeclaration reads the row once where it read
+it five times, so its +38 stands, and the step is kept for the client, whose ratchet it serves.
 
 ## 6. What this note does not claim
 

@@ -351,9 +351,9 @@ pub trait FaceWire: FaceSession {
     /// buffer back.
     fn waits_for_buffer(&self) -> bool;
 
-    /// Whether the read of the link stopped until the link has room for what its reader owes its
-    /// peer: its input is left where it lies, and it is waited on for its room alone. The provided
-    /// form is a link whose read never stops so.
+    /// Whether the link's reader owes its peer answers the link had no room for: it is waited on for
+    /// its room as well as its input, its read going on meanwhile. The provided form is a link
+    /// whose reader never owes so.
     fn waits_for_room(&self) -> bool {
         false
     }
@@ -426,7 +426,10 @@ pub enum WireLook {
     HoldsInput,
     /// Its stack holds input it cannot read until another link gives a receive buffer back.
     WaitsForBuffer,
-    /// Its read stopped until it has room for what its reader owes: waited on for its room alone.
+    /// Its reader stopped reading it until the link has room for what the reader owes it: waited
+    /// on for its room alone, its input left in the stream ([`ReadFacts::reads_stopped`]).
+    StoppedForRoom,
+    /// Its reader owes answers it had no room for: waited on for its room as well as its input.
     WaitsForRoom,
     /// It owes its stack the rest of a frame: waited on for its room as well as its input.
     OwesWrite,
@@ -1064,12 +1067,20 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
     }
 
     /// Wake the watcher where a sender asked, as a holder of the place lets go: read after the
-    /// holder's fence, the ask taken once, the waker woken with its lock let go of.
-    #[inline]
+    /// holder's fence. Only the look at the word is inline, as [`Self::carry_next`]'s is.
+    #[inline(always)]
     fn tell_asked(&self) {
-        if self.next.get() & NEXT_ROOM == 0 {
-            return;
+        if self.next.get() & NEXT_ROOM != 0 {
+            self.wake_asked();
         }
+    }
+
+    /// The ask [`Self::tell_asked`] found: taken once, the waker woken with its lock let go of.
+    /// Out of line and cold: every let go of a site looks at the word, and only a sender whose
+    /// try found the place held asks, so the take of the waker is one body, not one in each lend.
+    #[cold]
+    #[inline(never)]
+    fn wake_asked(&self) {
         if self.next.clear(NEXT_ROOM) & NEXT_ROOM == 0 {
             return;
         }
@@ -1258,9 +1269,12 @@ pub struct ReadFacts {
     /// Whether the link's stack holds input it cannot read until another link gives a receive
     /// buffer back ([`FaceWire::waits_for_buffer`]).
     pub waits_for_buffer: bool,
-    /// Whether the read of the link stopped until it has room for what its reader owes
-    /// ([`FaceWire::waits_for_room`]).
+    /// Whether the link's reader owes answers it had no room for ([`FaceWire::waits_for_room`]).
     pub waits_for_room: bool,
+    /// Whether the link's reader stopped reading it until it has room for what the reader owes
+    /// it: the Requests it read past those answers fill what the reader keeps of them, and what
+    /// follows stays in the stream, so the link is waited on for its room alone.
+    pub reads_stopped: bool,
     /// The Close the link's session staged ([`FaceSession::close_reason`]), as the session's word
     /// of it (`CloseReason::word_of`), zero for none: carried on as the word, and read as a reason
     /// only where it is read ([`Self::close_reason`]).
@@ -1276,6 +1290,8 @@ const READ_HOLDS_INPUT: u32 = 1 << 1;
 const READ_WAITS_FOR_BUFFER: u32 = 1 << 2;
 /// The bit of a read's word that is its link's wait for room ([`ReadFacts::waits_for_room`]).
 const READ_WAITS_FOR_ROOM: u32 = 1 << 3;
+/// The bit of a read's word that is its link's read stopped ([`ReadFacts::reads_stopped`]).
+const READ_STOPPED: u32 = 1 << 4;
 /// Where a read's word holds its link's Close: the session's word of it, in the byte here.
 const READ_CLOSE_SHIFT: u32 = 8;
 /// The byte of a read's word its link's Close is held in.
@@ -1295,6 +1311,7 @@ impl ReadFacts {
             holds_input: link.holds_input(),
             waits_for_buffer: waits_for_buffer(link),
             waits_for_room: false,
+            reads_stopped: false,
             close_word,
         }
     }
@@ -1331,6 +1348,9 @@ impl ReadFacts {
         if self.waits_for_room {
             word |= READ_WAITS_FOR_ROOM;
         }
+        if self.reads_stopped {
+            word |= READ_STOPPED;
+        }
         // The session's words of its reasons fit the byte; one that did not would read as none.
         word |= u32::try_from(self.close_word & READ_CLOSE_MASK).unwrap_or(0) << READ_CLOSE_SHIFT;
         word
@@ -1343,6 +1363,7 @@ impl ReadFacts {
             holds_input: word & READ_HOLDS_INPUT != 0,
             waits_for_buffer: word & READ_WAITS_FOR_BUFFER != 0,
             waits_for_room: word & READ_WAITS_FOR_ROOM != 0,
+            reads_stopped: word & READ_STOPPED != 0,
             close_word: u64::from(word >> READ_CLOSE_SHIFT) & READ_CLOSE_MASK,
         }
     }
@@ -1441,8 +1462,8 @@ impl SiteFacts {
         }
         let len = self.node_len.load(Ordering::Relaxed) as usize;
         let mut bytes = [0u8; ZID_MAX];
-        for (word, chunk) in self.node_bytes.iter().zip(bytes.chunks_exact_mut(4)) {
-            chunk.copy_from_slice(&word.load(Ordering::Relaxed).to_ne_bytes());
+        for (word, chunk) in self.node_bytes.iter().zip(bytes.as_chunks_mut::<4>().0) {
+            *chunk = word.load(Ordering::Relaxed).to_ne_bytes();
         }
         // Orders the reads of the words before the second read of the count: a word written by a
         // change begun after the first read is seen only with that change's count.
@@ -1471,11 +1492,8 @@ impl SiteFacts {
         let same = self
             .node_bytes
             .iter()
-            .zip(want.chunks_exact(4))
-            .all(|(word, chunk)| {
-                <[u8; 4]>::try_from(chunk)
-                    .is_ok_and(|four| word.load(Ordering::Relaxed) == u32::from_ne_bytes(four))
-            });
+            .zip(want.as_chunks::<4>().0)
+            .all(|(word, four)| word.load(Ordering::Relaxed) == u32::from_ne_bytes(*four));
         // As in `Self::node`: the words read before the count is read again.
         fence(Ordering::Acquire);
         same && self.node_seq.load(Ordering::Relaxed) == seq
@@ -1595,10 +1613,8 @@ impl SiteFacts {
         // Orders the odd count before the words: a reader that sees a word of this write sees
         // the count moved, and reads none.
         fence(Ordering::Release);
-        for (word, chunk) in self.node_bytes.iter().zip(bytes.chunks_exact(4)) {
-            if let Ok(four) = <[u8; 4]>::try_from(chunk) {
-                word.store(u32::from_ne_bytes(four), Ordering::Relaxed);
-            }
+        for (word, four) in self.node_bytes.iter().zip(bytes.as_chunks::<4>().0) {
+            word.store(u32::from_ne_bytes(*four), Ordering::Relaxed);
         }
         self.node_len.store(len as u32, Ordering::Relaxed);
         self.node_seq.store(seq.wrapping_add(2), Ordering::Release);
@@ -2022,6 +2038,8 @@ impl<R: SiteRow> FaceWire for SiteWire<'_, R> {
             WireLook::HoldsInput
         } else if facts.waits_for_buffer {
             WireLook::WaitsForBuffer
+        } else if facts.reads_stopped {
+            WireLook::StoppedForRoom
         } else if facts.waits_for_room {
             WireLook::WaitsForRoom
         } else if self.owes_write() {
@@ -2293,6 +2311,10 @@ impl<P: Storage> EndpointTexts<P> {
 /// dial after the open, its text held by the dial alone. None allocates. A build without
 /// `listen` takes no port and dials no face beside the dial role's, so its endpoint is a row
 /// alone: every dial, link and refusal that carries one moves a word, not a text.
+// A path's text is held in place up to MAX_LOCATOR_LEN, with a heap or without one, so the
+// variants that name a path are as large as the bound; a value of this type is a step's, on the
+// stack, never a table's row, and boxing the large ones would take the heap a fixed build has not.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DialEndpoint {
     /// The endpoint to dial in this row of the session's texts.
@@ -2692,6 +2714,10 @@ enum PortState {
 
 /// What a link taken off a port came to ([`LinkSupervisor::accept_at`]).
 #[cfg(feature = "listen")]
+// A path's text is held in place up to MAX_LOCATOR_LEN, with a heap or without one, so the
+// variants that name a path are as large as the bound; a value of this type is a step's, on the
+// stack, never a table's row, and boxing the large ones would take the heap a fixed build has not.
+#[allow(clippy::large_enum_variant)]
 pub enum Accepted<P: SharedPump<N>, N: CountKind = OneTask> {
     /// A connection, with the endpoint its port is stated for and the port's row in the list the
     /// session listens on.
@@ -2871,7 +2897,8 @@ impl IdleWait {
 /// What a publish that waits for an outbound slot waits on ([`LinkSupervisor::owing_waits`]), in
 /// the publishing thread's own frame: publishes on several threads may wait at once, each with
 /// nothing of the session held, so none shares a buffer of the session's, and none takes one of
-/// the heap. The wait is for the first of them, and the write that follows looks at every link,
+/// the heap. The wait is for the first of them where other threads send and a look is a tick, for
+/// room on any of them where none does, and the write that follows looks at every link,
 /// so the room is the faces a session holds (`MAX_FACES` and the dial role's), each link's ring
 /// its own.
 pub type OwingWaits = BoundedVec<
@@ -2891,8 +2918,46 @@ pub type OwingWaits = BoundedVec<
 /// handed the table.
 pub trait FacePlaces<F: FaceRecord<N>, N: CountKind = OneTask> {
     /// Whether the table holds faces beside the dial role's. One that does not holds that face
-    /// alone, so every face it is asked of is read in that role (`LinkSupervisor::read_face`).
+    /// alone; what differs by it is said by the provided methods below, each known when compiled.
     const TAKES: bool;
+
+    /// The role the face at place `at` is read in: the dial role's at the first place and at
+    /// every place of a table that takes no face beside it, taken at the others. A build that
+    /// opens no port reads every face in the dial role's (`LinkSupervisor::read_face`).
+    #[inline(always)]
+    fn role_at(at: usize) -> LinkRole {
+        if cfg!(feature = "listen") && Self::TAKES && at != 0 {
+            LinkRole::Taken
+        } else {
+            LinkRole::Dial
+        }
+    }
+
+    /// A role read out of line, as the table knows it when compiled: a table of the dial role's
+    /// face alone holds no other role.
+    #[inline(always)]
+    fn known_role(role: LinkRole) -> LinkRole {
+        if Self::TAKES {
+            role
+        } else {
+            LinkRole::Dial
+        }
+    }
+
+    /// Whether another face of the table can hold the node a face reached: never in a table of
+    /// the dial role's face alone.
+    #[inline(always)]
+    fn shares_nodes() -> bool {
+        Self::TAKES
+    }
+
+    /// Whether ending the faces tells each peer apart and drains the closes side by side
+    /// (`LinkSupervisor::end_faces`): never in a table of one face, whose link's own end tells
+    /// its peer and drains the close, nor where the peers are not to be told.
+    #[inline(always)]
+    fn closes_side_by_side(tells_peers: bool) -> bool {
+        Self::TAKES && tells_peers
+    }
 
     /// The stack's dial each place's row of the dials holds while the face at it dials
     /// ([`SessionLinks::Dial`]).
@@ -3776,7 +3841,7 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
 
     /// Have every port the session listens on, and each it listens on from now on, wake `waker`
     /// when work of its own moves where no wait on the port finds it
-    /// ([`LinkListener::wake_on_progress`]), and so each link the stack dials from now on
+    /// (`LinkListener::wake_on_progress`), and so each link the stack dials from now on
     /// (`SessionLinks::wake_on_progress`). The session's wake is what its owner gives, before
     /// it dials: a wait that finds it gathers the session's wait anew, which asks each port how
     /// it stands and reads each link's stack.
@@ -4253,15 +4318,7 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
         dialled: &mut Option<DialEndpoint>,
         texts: &EndpointTexts<Q>,
     ) -> FaceRead {
-        // A session that takes no face besides its dial has the dial role alone.
-        #[cfg(feature = "listen")]
-        let role = if at == 0 || !P::TAKES {
-            LinkRole::Dial
-        } else {
-            LinkRole::Taken
-        };
-        #[cfg(not(feature = "listen"))]
-        let role = LinkRole::Dial;
+        let role = P::role_at(at);
         // The faces apart from the links, so that a refused dial can begin its next address on
         // the links while its face is held.
         self.moved();
@@ -4371,7 +4428,7 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
         read: LinkRead,
     ) -> LinkInput {
         let LinkRead { input, over } = read;
-        if !P::TAKES {
+        if !P::shares_nodes() {
             return input;
         }
         let own = faces.face(at).and_then(|face| face.link().wire());
@@ -4546,11 +4603,7 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
         input: LinkInput,
         over: bool,
     ) -> LinkInput {
-        let role = if at == 0 || !P::TAKES {
-            LinkRole::Dial
-        } else {
-            LinkRole::Taken
-        };
+        let role = P::role_at(at);
         self.read_node(faces, at, id, role, phase, LinkRead { input, over })
     }
 
@@ -4692,11 +4745,9 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
                     // Its input waits in the stack until another link gives a receive buffer
                     // back, which that link's own input wakes the read for.
                     WireLook::WaitsForBuffer => {}
-                    // Its read waits for room, not for the input it leaves where it lies.
-                    WireLook::WaitsForRoom => match wire.room_wait() {
-                        Some(on) => look_again |= !put_wait(&mut waits, LinkWait::room(on)),
-                        None => own_loop = true,
-                    },
+                    // A link that owes its stack a write, or its reader answers it had no room
+                    // for, is waited on for its room as well as its input: its read goes on, so
+                    // its peer's stream drains and the peer finds room for what it owes in turn.
                     look => match wire.input_wait() {
                         Some(on) => {
                             // A link whose stack has a timer of its own is stepped when it falls
@@ -4714,10 +4765,15 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
                                 dial_left_ms =
                                     Some(dial_left_ms.map_or(left_ms, |held| held.min(left_ms)));
                             }
-                            let wait = if look == WireLook::OwesWrite {
-                                LinkWait::input_or_room(on)
-                            } else {
-                                LinkWait::input(on)
+                            // A link whose reader stopped reading it is woken by its room alone:
+                            // the input it holds stays unread until the room lets the reader
+                            // send what it owes, and a wait on that input would end at once.
+                            let wait = match look {
+                                WireLook::StoppedForRoom => LinkWait::room(on),
+                                WireLook::OwesWrite | WireLook::WaitsForRoom => {
+                                    LinkWait::input_or_room(on)
+                                }
+                                _ => LinkWait::input(on),
                             };
                             look_again |= !put_wait(&mut waits, wait);
                         }
@@ -4933,8 +4989,10 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
     /// (`io/zenoh-transport/src/unicast/universal/transport.rs` @
     /// `p.push_transport_message(msg, Priority::Background);`), and the links are drained side by
     /// side (`Self::drain_closes`), so the end waits for its slowest link and not for the sum of
-    /// them. Each face's life is closed, which lets go of what it held; the dial role's face
-    /// stays, with no link and no redial; the others go.
+    /// them. A table of one face has no link beside its own to drain: its link's own end tells
+    /// its peer and drains the close on the link's stream ([`FaceSession::end`]), the one path a
+    /// close takes there. Each face's life is closed, which lets go of what it held; the dial
+    /// role's face stays, with no link and no redial; the others go.
     pub fn end_faces<P: FacePlaces<F, N, Dial = L::Dial>, W: LinkWaits>(
         &mut self,
         faces: &mut P,
@@ -4960,13 +5018,13 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
             if let Some(life) = face.life_mut(face_row) {
                 let _ = life.input(LinkInput::Close, 0);
             }
-            if tells_peers {
+            if P::closes_side_by_side(tells_peers) {
                 if let Some(wire) = face.link().wire() {
                     wire.tell_close();
                 }
             }
         }
-        if tells_peers {
+        if P::closes_side_by_side(tells_peers) {
             Self::drain_closes(faces, drain);
         }
         for (_, place) in faces.placed_mut() {
@@ -7753,6 +7811,68 @@ mod tests {
         );
     }
 
+    /// A table of one face ends its link by the link's own end, which tells the peer and drains
+    /// the close on the link's stream: the link is told nothing apart and no turn of a drain beside
+    /// other links is taken, so its close has one path. The CONTROL is the same link in a table
+    /// that takes faces, told apart and drained beside the others. Turned red by an end that drains
+    /// a table of one face side by side (the tell, the drain's turn that ends the link).
+    #[test]
+    fn a_table_of_one_face_ends_its_link_by_the_links_own_end() {
+        let link = DrainWire::new(3_000, Some(WaitOn::Socket(3)));
+        let seen = link.seen();
+        let dial = DrainFace {
+            id: 100,
+            link: Link::Placed(link),
+            life: idle_life(),
+        };
+        let mut faces: Supervised<Net, DrainFace> =
+            Supervised::new(Net, dial, 1, 2).expect("the heap holds two waits");
+        assert!(faces.takes_faces(), "CONTROL: a table that takes faces");
+        let ticks = RoomTicks::default();
+        let clock = alloc::sync::Arc::clone(&ticks.clock_us);
+        faces.end_faces_draining(CloseDrain {
+            waits: &ticks,
+            now_us: &mut || clock.load(Ordering::SeqCst),
+            sleep_ms: &mut |_| panic!("the link names its room"),
+        });
+        assert_eq!(seen.told.get(), 1, "CONTROL: told apart");
+        assert_eq!(
+            seen.ended_at_us.get(),
+            Some(3_000),
+            "CONTROL: drained beside the others"
+        );
+        assert_eq!(seen.ended.get(), 1, "CONTROL: ended once");
+
+        let link = DrainWire::new(3_000, Some(WaitOn::Socket(3)));
+        let seen = link.seen();
+        let dial = DrainFace {
+            id: 100,
+            link: Link::Placed(link),
+            life: idle_life(),
+        };
+        let mut faces: Supervised<Net, DrainFace, 1> =
+            Supervised::new(Net, dial, 1, 2).expect("the heap holds two waits");
+        assert!(
+            !faces.takes_faces(),
+            "a table of the dial role's face alone"
+        );
+        let ticks = RoomTicks::default();
+        faces.end_faces_draining(CloseDrain {
+            waits: &ticks,
+            now_us: &mut || 0,
+            sleep_ms: &mut |_| panic!("no drain sleeps"),
+        });
+        assert_eq!(
+            seen.told.get(),
+            0,
+            "told nothing apart: its own end tells it"
+        );
+        assert_eq!(seen.ended_at_us.get(), None, "no turn of a drain beside it");
+        assert_eq!(ticks.waits.load(Ordering::SeqCst), 0, "no wait of a drain");
+        assert_eq!(seen.ended.get(), 1, "ended once, by its own end");
+        assert_eq!(seen.aborted.get(), 1, "let go of once");
+    }
+
     /// The faces owe a write while a face's link owes its stack the rest of a frame, and not once
     /// the link there owes nothing. The CONTROL is the dial role's link before, which owes nothing.
     /// Turned red by a write owed read off anything but the faces' links.
@@ -8462,6 +8582,7 @@ mod tests {
             holds_input: true,
             waits_for_buffer: false,
             waits_for_room: false,
+            reads_stopped: false,
             close_word: CloseReason::word_of(Some(CloseReason::Expired)),
         });
         site.facts().tell_node(&node, false);
@@ -8573,7 +8694,17 @@ mod tests {
         assert_eq!(
             at.look(),
             WireLook::WaitsForRoom,
-            "a read stopped for room ahead of an owed write"
+            "a reader owing answers ahead of an owed write"
+        );
+        facts.tell(ReadFacts {
+            waits_for_room: true,
+            reads_stopped: true,
+            ..ReadFacts::default()
+        });
+        assert_eq!(
+            at.look(),
+            WireLook::StoppedForRoom,
+            "a read stopped for room ahead of a reader owing answers"
         );
         facts.tell(ReadFacts {
             waits_for_buffer: true,
@@ -8607,12 +8738,13 @@ mod tests {
         for close_word in 0..=8u64 {
             let reason = CloseReason::of_word(close_word);
             assert_eq!(reason.is_some(), close_word != 0, "word {close_word}");
-            for bits in 0..16u32 {
+            for bits in 0..32u32 {
                 let told = ReadFacts {
                     established: bits & 1 != 0,
                     holds_input: bits & 2 != 0,
                     waits_for_buffer: bits & 4 != 0,
                     waits_for_room: bits & 8 != 0,
+                    reads_stopped: bits & 16 != 0,
                     close_word,
                 };
                 facts.tell(told);
@@ -8642,6 +8774,7 @@ mod tests {
             holds_input: true,
             waits_for_buffer: true,
             waits_for_room: true,
+            reads_stopped: true,
             close_word: CloseReason::word_of(Some(CloseReason::Generic)),
         };
         assert_eq!(
@@ -11375,6 +11508,49 @@ mod tests {
                     assert_eq!(ms, 10);
                 }
                 _ => panic!("a wait on the link and the group"),
+            }
+        }
+    }
+
+    /// A link whose reader owes it answers it had no room for is waited on for its input as well
+    /// as its room: its read goes on while it owes, so input it is sent wakes its owner as room
+    /// does. One whose reader stopped reading it, the Requests it read past what it owes filling
+    /// what the reader keeps, is waited on for its room alone: its input stays unread, and a wait
+    /// on it would end at once. CONTROL: the same link owing nothing is waited on for its input
+    /// alone. Turned red by a link that owes waited on for its room alone, under which two sessions
+    /// that each owe the other a few answers wait for the room only the other's read makes, or by a
+    /// stopped link waited on for the input it leaves unread.
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn a_link_owed_answers_is_waited_on_for_its_input_and_its_room() {
+        let on = WaitOn::Socket(3);
+        for (owed, stopped, waited) in [
+            (false, false, LinkWait::input(on)),
+            (true, false, LinkWait::input_or_room(on)),
+            (true, true, LinkWait::room(on)),
+        ] {
+            let (aborted, ended) = (Rc::new(Cell::new(0)), Ended::default());
+            let end = Rc::new(HeldEnd::default());
+            let row = site_face_row(Some(held_parts(&aborted, &ended)), &end);
+            // SAFETY: the row is never let go of, so it outlives every read of the link.
+            let link = Link::Placed(unsafe { PlacedLink::new(row, Some(on), Some(on)) });
+            let face = SiteFace {
+                id: 100,
+                link,
+                life: idle_life(),
+            };
+            let mut faces: Supervised<Net, SiteFace> =
+                Supervised::new(Net, face, 1, 2).expect("the heap holds two waits");
+            row.site.facts().tell(ReadFacts {
+                waits_for_room: owed,
+                reads_stopped: stopped,
+                ..ReadFacts::default()
+            });
+            match faces.idle_wait(&(), 10, &mut || 0u64, [], None) {
+                IdleWait::Input { on: asked, .. } => {
+                    assert_eq!(asked, [waited], "owed {owed}, stopped {stopped}");
+                }
+                _ => panic!("a wait on the link (owed {owed}, stopped {stopped})"),
             }
         }
     }

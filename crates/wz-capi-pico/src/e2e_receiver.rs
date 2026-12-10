@@ -232,10 +232,11 @@ unsafe fn sender_keying(_options: &zext_e2e_receiver_options_t) -> Result<Keying
 }
 
 /// The defaults [`zext_e2e_receiver_options_default`] writes.
-static RECEIVER_DEFAULTS: Defaults = Defaults::sized::<zext_e2e_receiver_options_t>(&[
-    preset!(zext_e2e_receiver_options_t, streams: usize = 1),
-    preset!(zext_e2e_receiver_options_t, keying: zext_e2e_keying_t = ZEXT_E2E_KEYING_INDEXED),
-]);
+static RECEIVER_DEFAULTS: Defaults =
+    Defaults::sized::<zext_e2e_receiver_options_t>(crate::option_defaults::image!(&[
+        preset!(zext_e2e_receiver_options_t, streams: usize = 1),
+        preset!(zext_e2e_receiver_options_t, keying: zext_e2e_keying_t = ZEXT_E2E_KEYING_INDEXED),
+    ]));
 
 /// Fill in the default receiver options: one stream named by the caller, the profile's gap.
 ///

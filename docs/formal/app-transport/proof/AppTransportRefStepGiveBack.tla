@@ -1,8 +1,12 @@
 ---- MODULE AppTransportRefStepGiveBack ----
 (***************************************************************************)
 (* GiveBack keeps RefInv and leaves the promise's mapped state as it was.   *)
+(* Each SMT obligation is bounded by a deterministic z3 rlimit budget,     *)
+(* USE SMTT("r10") below (30,000,000), never by a wall-clock timeout.      *)
 (***************************************************************************)
 EXTENDS AppTransportProofBase
+
+USE SMTT("r10")
 
 THEOREM RefInvStepGiveBack == ASSUME IndInv, RefInv, NEW w \in Writers, GiveBack(w) PROVE RefInv'
 <1> USE Assumptions DEF PartsIn, IndInv, IndRest, TypeOK

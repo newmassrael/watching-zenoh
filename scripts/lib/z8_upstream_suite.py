@@ -1718,8 +1718,33 @@ def selftest_parts() -> None:
     assert fleet_parts()[-1] == EXAMPLES_PART and len(fleet_parts()) == FLEET_SHARDS + 1
 
 
+def selftest_argv() -> None:
+    # Red when a form the lane writes (run-ci.sh, layer_z8_upstream_suite: an option between the
+    # command and its names) is refused or loses its names.
+    def read(argv: list[str]) -> argparse.Namespace:
+        try:
+            return read_argv(argv)[1]
+        except SystemExit as exc:
+            raise AssertionError(f"{argv!r} was refused") from exc
+
+    args = read(["part-rows", "--part", "shard-0-of-6", "acl", "zenoh-ext.lib"])
+    assert (args.command, args.part, args.names, args.examples) == (
+        "part-rows", "shard-0-of-6", ["acl", "zenoh-ext.lib"], False), args
+    args = read(["part-rows", "--part", "examples", "--examples", "s1", "s2"])
+    assert (args.command, args.part, args.names, args.examples) == ("part-rows", "examples", ["s1", "s2"], True), args
+    args = read(["part-rows", "--part", "shard-1-of-6"])
+    assert (args.command, args.names) == ("part-rows", []), args
+    args = read(["measure", "acl", "qos"])
+    assert (args.command, args.names) == ("measure", ["acl", "qos"]), args
+    args = read(["examples", "--arm", "wz", "--engine", "coop"])
+    assert (args.command, args.arm, args.engine, args.names) == ("examples", "wz", "coop", []), args
+    args = read(["--selftest"])
+    assert args.selftest and args.command is None, args
+
+
 def selftest() -> int:
     selftest_parts()
+    selftest_argv()
     # A name with spaces and parentheses: the fields are read after the last `)`.
     stat = "4242 (wz-capi (r) x) S 17 4242 4242 0 -1 4194560 10 0 0 0 7 5 0 0 20 0 3 0 99 0 0"
     assert stat_fields(stat) == ("S", 17, 12), stat_fields(stat)
@@ -2078,7 +2103,7 @@ def selftest_examples_bridge() -> None:
     assert report_cell("a\tb\nc", 3) == "a b", report_cell("a\tb\nc", 3)
 
 
-def main() -> int:
+def read_argv(argv: list[str] | None = None) -> tuple[argparse.ArgumentParser, argparse.Namespace]:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("command", nargs="?",
                     choices=("generate", "measure", "examples", "examples-run", "parts", "part-rows"))
@@ -2091,7 +2116,13 @@ def main() -> int:
                     help="examples, arm wz: the features of wz-capi-core, comma separated (the preset's)")
     ap.add_argument("--engine", choices=("tokio", "coop"), default="tokio",
                     help="examples, arm wz: the family on its default engine, or on the cooperative one")
-    args = ap.parse_args()
+    # Intermixed: the lane writes an option between the command and its names, and `parse_args`
+    # binds both positionals at the first one, leaving the names after the option unrecognized.
+    return ap, ap.parse_intermixed_args(argv)
+
+
+def main() -> int:
+    ap, args = read_argv()
     if args.selftest:
         return selftest()
     if not args.command:
@@ -2146,4 +2177,7 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    import tool_memory
+
+    tool_memory.hold(__file__)
     sys.exit(main())

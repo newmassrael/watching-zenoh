@@ -189,6 +189,18 @@ fn check_link_deadlines<R: SessionRuntime, T: TimeSource, F: EventSink + ?Sized>
             None => {}
         }
     }
+    // A KeepAlive owed since its link had no room is tried at each turn, not woken for: a wake at
+    // once would spin on a link whose room has not come back.
+    #[cfg(feature = "transport-keepalive")]
+    if actions.send_owed_keep_alive() {
+        on_event.event(IterationEvent::KeepAlive(
+            crate::lease::KeepAliveCheckOutcome::Emitted,
+        ));
+    }
+    // So is a retraction owed since its link had no room
+    // (`SessionLinkActions::send_owed_retractions`); one still without room stays owed.
+    #[cfg(feature = "session-reconnect")]
+    let _ = actions.send_owed_retractions();
     if judged {
         0
     } else {

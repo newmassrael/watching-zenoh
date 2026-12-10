@@ -60,7 +60,7 @@ use wz_session_core::sample::{
 
 use crate::prelude::*;
 #[cfg(any(test, feature = "cache-heap"))]
-use crate::sync::{lock_or_panic, Mutex};
+use crate::sync::Mutex;
 use crate::time_range::{self, contains_ntp64, ntp64_to_system_time, TimeRange, WallTime};
 
 /// One sample retained in the cache ring for recovery / history replies.
@@ -304,18 +304,16 @@ impl Default for CacheConfig {
     }
 }
 
-/// What the lock of a cache's heap panics with when a panic of its holder poisoned it.
-#[cfg(any(test, feature = "cache-heap"))]
-const HEAP_POISONED: &str = "advanced cache heap mutex poisoned";
-
+pub(crate) mod chunks;
 mod lent;
-pub(crate) mod ring;
 
+use chunks::{CacheTable, ChunkQueue, Reserved};
 pub use lent::{lent_span_bytes, LentCache, Overflow};
-use ring::{RecordRing, Room, Stamps};
+use wz_session_core::byte_run::RunRef;
+use wz_session_core::reply_stage::ReplyEncoding;
 
-/// A sample as a put hands it to its cache, borrowed where the put holds it: a session's ring
-/// copies it into a record of its own length ([`CacheBytes`]), a cache on the heap into a
+/// A sample as a put hands it to its cache, borrowed where the put holds it: a cache in chunks
+/// copies it into the chain it was admitted to ([`CacheRows`]), a cache on the heap into a
 /// [`CachedSample`]. The stamps a put takes only once the sample is known to fit go to
 /// [`CacheStore::retain`] beside it.
 pub struct SampleBody<'a> {
@@ -365,67 +363,30 @@ impl SampleBody<'_> {
     }
 }
 
-impl CachedSample {
-    /// The sample's parts as a put hands them to a cache, read where this sample holds them.
-    fn body(&self) -> SampleBody<'_> {
-        SampleBody {
-            keyexpr: &self.keyexpr,
-            payload: &self.payload,
-            kind: self.kind,
-            encoding: self.encoding.as_ref().map(EncodingHint::view),
-            attachment: self.attachment.as_deref(),
-            #[cfg(feature = "transport-shm")]
-            shared: self.shared.clone(),
-        }
+/// The room a cache admitted a put's sample to ([`CacheRows::check_room`]): the chain taken for it
+/// in the cache's table, which the put fills once it was sent ([`CacheRows::keep`]) or gives back
+/// when it fails after the admission ([`CacheRows::withdraw`]). A cache on the heap takes none.
+#[derive(Debug, PartialEq, Eq)]
+#[must_use = "an admitted room is kept or withdrawn, or its chunks stay taken"]
+pub struct CacheRoom(Option<Reserved>);
+
+impl CacheRoom {
+    /// The room of a cache that takes nothing as it admits a sample.
+    pub const fn unreserved() -> Self {
+        Self(None)
     }
 }
 
-/// The bytes of a session's ring of cached samples (`ADVANCED_CACHE_BYTES`), which every cache of
-/// the session keeps its records in: memory the session reserved at its open, zeroed then, and
-/// lent to one caller at a time under a lock of its own.
-pub trait CacheBytes: Send + Sync {
-    /// Call `with` with the ring's bytes, alone. `with` calls into nothing that takes the bytes
-    /// again.
-    fn with_bytes(&self, with: &mut dyn FnMut(&mut [u8]));
-}
-
-/// A cache's records in its session's ring: the ring, the cache's owner id there, and how many
-/// records it keeps at most.
-struct RingCache {
-    bytes: Box<dyn CacheBytes>,
-    owner: u32,
-    max_samples: usize,
-}
-
-impl RingCache {
-    /// Run `with` over the session's ring, which every ring cache was made over
-    /// ([`CacheStore::in_ring`]).
-    fn with_ring(&self, with: &mut dyn FnMut(&mut RecordRing<'_>)) {
-        self.bytes.with_bytes(&mut |span| {
-            if let Some(mut ring) = RecordRing::over(span) {
-                with(&mut ring);
-            }
-        });
-    }
-}
-
-impl Drop for RingCache {
-    /// The cache's records go with it, so their bytes come back to the session's other caches.
-    fn drop(&mut self) {
-        let owner = self.owner;
-        self.with_ring(&mut |ring| ring.forget(owner));
-    }
-}
-
-/// One retained sample as an answer reads it, wherever its cache keeps it.
+/// One retained sample as an answer reads it, wherever its cache keeps it: each of its byte
+/// strings in one slice, or walked across the chunks it lies in.
 struct Held<'a> {
     keyexpr: &'a str,
-    bytes: &'a [u8],
-    source_info: Option<SourceInfo>,
-    timestamp: Option<TimestampHint>,
+    payload: RunRef<'a>,
+    source_info: Option<&'a SourceInfo>,
+    timestamp: Option<&'a TimestampHint>,
     kind: SampleKind,
-    encoding: Option<EncodingRef<'a>>,
-    attachment: Option<&'a [u8]>,
+    encoding: Option<ReplyEncoding<'a>>,
+    attachment: Option<RunRef<'a>>,
     #[cfg(feature = "transport-shm")]
     shared: Option<&'a wz_session_core::extshm::ShmSendHandle>,
 }
@@ -436,12 +397,15 @@ impl<'a> Held<'a> {
     fn of(sample: &'a CachedSample) -> Self {
         Self {
             keyexpr: &sample.keyexpr,
-            bytes: sample.bytes(),
-            source_info: sample.source_info.clone(),
-            timestamp: Some(sample.timestamp.clone()),
+            payload: RunRef::of(sample.bytes()),
+            source_info: sample.source_info.as_ref(),
+            timestamp: Some(&sample.timestamp),
             kind: sample.kind,
-            encoding: sample.encoding.as_ref().map(EncodingHint::view),
-            attachment: sample.attachment.as_deref(),
+            encoding: sample
+                .encoding
+                .as_ref()
+                .map(|encoding| ReplyEncoding::of(encoding.view())),
+            attachment: sample.attachment.as_deref().map(RunRef::of),
             #[cfg(feature = "transport-shm")]
             shared: sample.shared.as_ref(),
         }
@@ -461,15 +425,38 @@ impl HeldSamples for VecDeque<CachedSample> {
     }
 }
 
-/// One cache's records in its session's ring, as an answer walks them under the ring's lock.
-struct OwnedRecords<'r, 'a> {
-    ring: &'r RecordRing<'a>,
-    owner: u32,
+/// One cache's samples in its table, as an answer walks them under the table's lock, every one
+/// on its publisher's key.
+struct QueuedSamples<'t> {
+    table: &'t CacheTable,
+    queue: ChunkQueue,
+    keyexpr: &'t str,
 }
 
-impl HeldSamples for OwnedRecords<'_, '_> {
+impl HeldSamples for QueuedSamples<'_> {
+    // Out of line: an answer's count and its replies walk the queue through this one body.
+    #[inline(never)]
     fn for_each_held(&self, each: &mut dyn FnMut(Held<'_>)) {
-        self.ring.each_of(self.owner, each);
+        self.queue.each(self.table, &mut |kept| {
+            let Some(record) = kept.record() else {
+                return;
+            };
+            let head = &record.head;
+            each(Held {
+                keyexpr: self.keyexpr,
+                payload: record.payload.run(),
+                #[cfg(feature = "transport-shm")]
+                shared: kept.shared(head),
+                source_info: head.source_info.as_ref(),
+                timestamp: head.timestamp.as_ref(),
+                kind: head.kind,
+                encoding: head.encoding.map(|packed_id| ReplyEncoding {
+                    packed_id,
+                    schema: head.schema.map(|_| record.schema.run()),
+                }),
+                attachment: head.attachment.map(|_| record.attachment.run()),
+            });
+        });
     }
 }
 
@@ -480,94 +467,14 @@ struct HeapSamples {
     max_samples: usize,
 }
 
-/// Where a cache keeps its samples, each under one lock: as records of its session's ring, under
-/// the ring's lock ([`CacheBytes`]), whose owner and bound are fixed when the cache is made; or on
-/// the heap, each a [`CachedSample`] of its own, under a lock of the cache's. The heap's form is a
-/// build's whose engine keeps no ring (`cache-heap`).
-enum Samples {
-    /// On the heap.
-    #[cfg(any(test, feature = "cache-heap"))]
-    Heap(Mutex<HeapSamples>),
-    /// In the session's ring.
-    Ring(RingCache),
-    /// In bytes a program lent the cache alone.
-    Lent(LentCache),
-}
-
-impl Samples {
-    /// Call `with` with the samples held, under one take of their lock, so the walks of one answer
-    /// (its count and its replies) read one set of samples.
-    fn with_held(&self, with: &mut dyn FnMut(&dyn HeldSamples)) {
-        match self {
-            #[cfg(any(test, feature = "cache-heap"))]
-            Self::Heap(heap) => {
-                let held = lock_or_panic(heap, HEAP_POISONED);
-                with(&held.samples);
-            }
-            Self::Ring(cache) => {
-                let owner = cache.owner;
-                cache.with_ring(&mut |ring| {
-                    with(&OwnedRecords {
-                        ring: &*ring,
-                        owner,
-                    })
-                });
-            }
-            Self::Lent(cache) => cache.with_held(with),
-        }
-    }
-
-    /// Keep a new sample, and hand back what the heap let go of to make room, to be dropped once
-    /// the lock is let go of. A ring lets go of what its records held as it writes over them, and
-    /// holds nothing that reaches the session.
-    fn keep(
-        &self,
-        body: SampleBody<'_>,
-        source_info: Option<&SourceInfo>,
-        timestamp: &TimestampHint,
-    ) -> Option<CachedSample> {
-        match self {
-            #[cfg(any(test, feature = "cache-heap"))]
-            Self::Heap(heap) => {
-                let mut held = lock_or_panic(heap, HEAP_POISONED);
-                let HeapSamples {
-                    samples,
-                    max_samples,
-                } = &mut *held;
-                let evicted = evict_for_one(samples, *max_samples);
-                samples.push_back(body.to_cached(source_info.cloned(), timestamp.clone()));
-                evicted
-            }
-            Self::Ring(cache) => {
-                let (owner, max_samples) = (cache.owner, cache.max_samples);
-                let sent = Stamps::sent(source_info, timestamp);
-                let mut body = Some(body);
-                cache.with_ring(&mut |ring| {
-                    if let Some(body) = body.take() {
-                        ring.keep(owner, Room::Bounded(max_samples), body, &sent);
-                    }
-                });
-                None
-            }
-            Self::Lent(cache) => {
-                cache.keep(body, source_info, timestamp);
-                None
-            }
-        }
-    }
-
-    /// How many samples the cache holds.
-    fn len(&self) -> usize {
-        match self {
-            #[cfg(any(test, feature = "cache-heap"))]
-            Self::Heap(heap) => lock_or_panic(heap, HEAP_POISONED).samples.len(),
-            Self::Ring(cache) => {
-                let (owner, mut live) = (cache.owner, 0);
-                cache.with_ring(&mut |ring| live = ring.live(owner));
-                live
-            }
-            Self::Lent(cache) => cache.len(),
-        }
+#[cfg(any(test, feature = "cache-heap"))]
+impl HeapSamples {
+    /// Push `sample` as the newest, and hand back what was let go of to make room for it, to be
+    /// dropped once the lock is let go of.
+    fn push(&mut self, sample: CachedSample) -> Option<CachedSample> {
+        let evicted = evict_for_one(&mut self.samples, self.max_samples);
+        self.samples.push_back(sample);
+        evicted
     }
 }
 
@@ -596,89 +503,36 @@ fn evict_for_one(samples: &mut VecDeque<CachedSample>, max_samples: usize) -> Op
 /// Split out of the session-bound cache because the queryable is the one part of a
 /// cache whose declaration depends on WHERE the publisher lives: on a runtime
 /// session it is a plain queryable, and on a C session it is declared on the
-/// session's own key table and announced per peer. The ring and its answer are
+/// session's own key table and announced per peer. The samples and their answer are
 /// the same on both, so they are one type and the host brings only the
 /// declaration (the cache's queryable each host declares on its own session).
 ///
-/// The samples lie on the heap (`CacheStore::new`, in a build with `cache-heap`) or as records of
-/// the session's ring ([`Self::in_ring`]), memory the session reserved at its open and shares among
-/// its caches: a put into the ring takes no memory, and is refused when its record is longer than
-/// the whole ring ([`Self::check_room`]).
+/// The samples lie on the heap, each a [`CachedSample`] of its own, under a lock of the store's:
+/// the store of an engine whose sessions keep no table of cached samples (`cache-heap`). A host
+/// whose sessions keep one keeps each cache as a queue of its own there ([`CacheRows`]), or in
+/// bytes a program lent it ([`LentCache`]), and has no store.
 ///
 /// Cloning shares the samples: the publisher feeds them and the queryable's handler reads them,
-/// and both hold one of these. A cache in the ring keeps nothing under a lock of its own, so a put
-/// and an answer each take the ring's lock alone, as zenoh-pico's cache takes its one mutex; the
-/// publisher's key is the publisher's to hold, beside its cache.
+/// and both hold one of these.
+#[cfg(any(test, feature = "cache-heap"))]
 #[derive(Clone)]
 pub struct CacheStore {
-    samples: Arc<Samples>,
-    /// The bytes of records the session's ring holds, for a cache in one, read without the lock:
-    /// what the ring has room for is fixed at its open.
-    ring_bytes: Option<usize>,
+    samples: Arc<Mutex<HeapSamples>>,
     /// R2596 — copied into the answering handler beside the samples: the reply QoS
     /// is a property of the CACHE, so it is fixed at construction exactly as
     /// the depth is, not read per query.
     replies_config: RepliesConfig,
 }
 
+#[cfg(any(test, feature = "cache-heap"))]
 impl CacheStore {
-    /// An empty cache of `config`'s depth on the heap, for an engine whose sessions keep no ring
-    /// of cached samples (`cache-heap`).
-    #[cfg(any(test, feature = "cache-heap"))]
+    /// An empty cache of `config`'s depth on the heap.
     pub fn new(config: CacheConfig) -> Self {
-        Self::over(
-            Samples::Heap(Mutex::new(HeapSamples {
+        Self {
+            samples: Arc::new(Mutex::new(HeapSamples {
                 samples: VecDeque::new(),
                 max_samples: config.max_samples,
             })),
-            None,
-            config,
-        )
-    }
-
-    /// An empty cache of `config`'s depth (one sample at least, as a depth of none keeps one on
-    /// the heap too) in the session's ring `bytes` lends. `None` when the bytes hold no ring: too
-    /// few for one record, or not laid on a record's alignment.
-    pub fn in_ring(config: CacheConfig, bytes: Box<dyn CacheBytes>) -> Option<Self> {
-        let mut made = None;
-        bytes.with_bytes(&mut |span| {
-            if let Some(mut ring) = RecordRing::over(span) {
-                made = Some((ring.register(), ring.capacity()));
-            }
-        });
-        let (owner, ring_bytes) = made?;
-        Some(Self::over(
-            Samples::Ring(RingCache {
-                bytes,
-                owner,
-                max_samples: config.max_samples.max(1),
-            }),
-            Some(ring_bytes),
-            config,
-        ))
-    }
-
-    /// A store of the samples `cache` keeps in the bytes a program lent it, answering with
-    /// `config`'s QoS. Its owner gives the bytes back after [`Self::let_go`], which a handler
-    /// still holding a clone of the store does not delay.
-    pub fn lent(config: CacheConfig, cache: LentCache) -> Self {
-        Self::over(Samples::Lent(cache), None, config)
-    }
-
-    /// Let the samples of a store in lent bytes go and give the bytes back
-    /// ([`LentCache::let_go`]); nothing for a store on the heap or in the session's ring, whose
-    /// samples go with the last clone.
-    pub fn let_go(&self) {
-        if let Samples::Lent(cache) = &*self.samples {
-            cache.let_go();
-        }
-    }
-
-    /// A store of `samples`, answering with `config`'s QoS.
-    fn over(samples: Samples, ring_bytes: Option<usize>, config: CacheConfig) -> Self {
-        Self {
-            samples: Arc::new(samples),
-            ring_bytes,
             replies_config: config.replies_config,
         }
     }
@@ -688,7 +542,7 @@ impl CacheStore {
     /// replied with the matching samples, timestamp-stamped, oldest-first.
     ///
     /// `now` answers the host's wall clock as an NTP64 word, read once per query: the "now" of
-    /// the `_time` age filter, from the same base the publisher stamps samples with. The ring
+    /// the `_time` age filter, from the same base the publisher stamps samples with. The cache
     /// reads no clock of its own.
     ///
     /// The handler is a `Fn`, called through a shared borrow from any thread, so an engine that
@@ -704,7 +558,7 @@ impl CacheStore {
     /// reads them with its platform's reader, as zenoh-pico does, and links no reader of its own.
     ///
     /// The clock is read before the samples' lock is taken, and the answer replies under that one
-    /// take: a ring's lock is taken before the session's, which each reply takes.
+    /// take.
     pub fn query_handler_reading(
         &self,
         now: impl Fn() -> u64 + Send + Sync + 'static,
@@ -715,7 +569,8 @@ impl CacheStore {
 
     /// [`Self::query_handler`], a query's `_time` range read by `filter`: zenoh's whole grammar
     /// ([`TimeGrammar`]) or zenoh-pico's reading ([`PicoTimeReader`]), as the host's session
-    /// says.
+    /// says. One take of the samples' lock serves the walks of one answer (its count and its
+    /// replies), so they read one set of samples.
     pub fn query_handler_filtering<F: TimeFilter + Send + Sync + 'static>(
         &self,
         now: impl Fn() -> u64 + Send + Sync + 'static,
@@ -725,50 +580,29 @@ impl CacheStore {
         let replies_config = self.replies_config;
         move |view: &QueryRef<'_>, out: &mut dyn ReplyOut| {
             let now_ntp64 = now();
-            samples.with_held(&mut |held| {
-                answer_from_ring(held, view, &mut *out, now_ntp64, replies_config, &filter);
-            });
+            let held = samples.lock_called();
+            answer_from_ring(
+                &held.samples,
+                view,
+                &mut *out,
+                now_ntp64,
+                replies_config,
+                &filter,
+            );
         }
     }
 
-    /// Whether the cache can keep `body`: always on the heap; in the session's ring, when its
-    /// record is no longer than the whole ring (`ADVANCED_CACHE_BYTES`), which room the oldest
-    /// records make for it. A put asks before it takes a time or a sequence number and refuses a
-    /// sample the cache cannot keep, sending nothing: a sample sent and not kept would leave empty
-    /// a recovering subscriber's `get` that upstream's cache answers.
-    ///
-    /// A store in lent bytes answers as its cache does ([`LentCache::check_room`]), and a sample
-    /// it admitted is kept ([`Self::retain`]) or withdrawn ([`Self::withdraw`]) once.
-    pub fn check_room(&self, body: &SampleBody<'_>) -> Result<(), PublishError> {
-        if let Samples::Lent(cache) = &*self.samples {
-            return cache.check_room(body);
-        }
-        self.fits(body)
-    }
-
-    /// Take back what [`Self::check_room`] admitted for `body`, which a put that failed after it
-    /// does not keep; nothing for a store that admits by the record's length alone.
-    pub fn withdraw(&self, body: &SampleBody<'_>) {
-        if let Samples::Lent(cache) = &*self.samples {
-            cache.withdraw(body);
-        }
-    }
-
-    /// Whether `body`'s record is no longer than the session's whole ring, for a store in one.
-    fn fits(&self, body: &SampleBody<'_>) -> Result<(), PublishError> {
-        match self.ring_bytes {
-            Some(ring_bytes)
-                if !ring::record_bytes(body).is_some_and(|bytes| bytes <= ring_bytes) =>
-            {
-                Err(PublishError::ExceedsCacheRoom)
-            }
-            _ => Ok(()),
-        }
+    /// Whether the cache can keep `body`: a cache on the heap always can, taking nothing for it.
+    /// A put asks before it takes a time or a sequence number and refuses a sample the cache
+    /// cannot keep, sending nothing: a sample sent and not kept would leave empty a recovering
+    /// subscriber's `get` that upstream's cache answers.
+    pub fn check_room(&self, body: &SampleBody<'_>) -> Result<CacheRoom, PublishError> {
+        let _ = body;
+        Ok(CacheRoom::unreserved())
     }
 
     /// Keep a sample a put published, with the stamps it went out with, letting the oldest go
-    /// when the cache is full, or, in lent bytes that refuse a new sample, in the room
-    /// [`Self::check_room`] admitted it to. A sample [`Self::check_room`] refuses is not kept.
+    /// when the cache is full.
     ///
     /// What the heap let go of is dropped AFTER the heap's lock is released: what it
     /// [retains](Retained) may re-enter the session as it goes (a key's retraction does), and this
@@ -779,52 +613,20 @@ impl CacheStore {
         source_info: Option<&SourceInfo>,
         timestamp: &TimestampHint,
     ) {
-        if self.fits(&body).is_err() {
-            wz_session_core::diag_warn!(
-                "AdvancedCache{{}} a sample longer than the ring is not kept"
-            );
-            return;
-        }
-        let evicted = self.samples.keep(body, source_info, timestamp);
-        drop(evicted);
+        self.cache_sample(body.to_cached(source_info.cloned(), timestamp.clone()));
     }
 
     /// Push a sample made on the heap into the cache, letting the oldest go when it is full
-    /// (zenoh advanced_cache.rs:368-377); a cache in the ring copies it into a record, as
-    /// [`Self::retain`] does. What was let go of is dropped after the lock is released, as there.
+    /// (zenoh advanced_cache.rs:368-377). What was let go of is dropped after the lock is
+    /// released, as [`Self::retain`] drops it.
     pub fn cache_sample(&self, sample: CachedSample) {
-        // A store is made over a ring or over the heap once, and its samples say which.
-        #[cfg(any(test, feature = "cache-heap"))]
-        {
-            if let Samples::Heap(heap) = &*self.samples {
-                let evicted = {
-                    let mut held = lock_or_panic(heap, HEAP_POISONED);
-                    let HeapSamples {
-                        samples,
-                        max_samples,
-                    } = &mut *held;
-                    let evicted = evict_for_one(samples, *max_samples);
-                    samples.push_back(sample);
-                    evicted
-                };
-                drop(evicted);
-                return;
-            }
-        }
-        // A lent cache keeps only what it admitted, so its count of admitted puts holds.
-        if matches!(&*self.samples, Samples::Lent(_)) && self.check_room(&sample.body()).is_err() {
-            return;
-        }
-        self.retain(
-            sample.body(),
-            sample.source_info.as_ref(),
-            &sample.timestamp,
-        );
+        let evicted = self.samples.lock_called().push(sample);
+        drop(evicted);
     }
 
     /// Number of samples currently retained (test / introspection seam).
     pub fn len(&self) -> usize {
-        self.samples.len()
+        self.samples.lock_called().samples.len()
     }
 
     /// True when the cache holds no samples.
@@ -926,126 +728,124 @@ impl TimeFilter for ChosenTime {
     }
 }
 
-/// A cache's records in its session's ring, as data: the id the ring knows them by, how many it
-/// keeps at most, how many bytes of records the ring holds, and the QoS its answers carry. It holds
-/// no reach of the ring and no count of anything: each call is handed the ring's bytes, so the cache
-/// is data of its publisher's row, which the publisher's put and its queryable's answer read alike,
-/// each under the one take of the ring's lock the caller makes, as zenoh-pico's cache is read under
-/// its one mutex.
+/// A cache's samples in its session's table of cached samples, as data: a queue of its own there
+/// (`ChunkQueue`), what it does with a sample it has no room for, and the QoS its answers carry.
+/// It holds no reach of the table: each call is handed the table, under the one take of its lock
+/// the caller makes, so the cache is data of its publisher's row, which the
+/// publisher's put and its queryable's answer read alike, as zenoh-pico's cache is read under its
+/// one mutex. Its samples are the cache's alone: a put of another cache never lets one go.
 #[derive(Clone, Copy, Debug)]
 pub struct CacheRows {
-    owner: u32,
-    max_samples: usize,
-    ring_bytes: usize,
+    queue: ChunkQueue,
+    overflow: Overflow,
     replies_config: RepliesConfig,
 }
 
 impl CacheRows {
-    /// A cache of `config`'s depth (one sample at least) registered in the ring `span` holds;
-    /// `None` when the bytes hold no ring: too few for one record, or not laid on a record's
-    /// alignment.
-    pub fn register(config: CacheConfig, span: &mut [u8]) -> Option<Self> {
-        Some(Self::registered_in(config, &mut RecordRing::over(span)?))
+    /// A cache of `config`'s depth (one sample at least) declared in `table`, which lets its own
+    /// oldest go for a new sample, as zenoh's cache does; `None` when the table has no chunk free
+    /// for the cache's queue or no chunk that holds a sample's header.
+    pub fn declare(config: CacheConfig, table: &mut CacheTable) -> Option<Self> {
+        Self::declared_in(config, Overflow::EvictOldest, table)
     }
 
-    /// A cache of `config`'s depth (one sample at least) registered in `ring`.
-    fn registered_in(config: CacheConfig, ring: &mut RecordRing<'_>) -> Self {
-        Self {
-            owner: ring.register(),
-            max_samples: config.max_samples.max(1),
-            ring_bytes: ring.capacity(),
+    /// A cache of `config`'s depth declared in `table`, doing `overflow` with a sample it has no
+    /// room for.
+    fn declared_in(
+        config: CacheConfig,
+        overflow: Overflow,
+        table: &mut CacheTable,
+    ) -> Option<Self> {
+        Some(Self {
+            queue: ChunkQueue::declare(table, config.max_samples)?,
+            overflow,
             replies_config: config.replies_config,
-        }
+        })
     }
 
-    /// Whether the cache can keep `body`: when its record is no longer than the whole ring, which
-    /// room the oldest records make for it, as [`CacheStore::check_room`] answers for a store in
-    /// the ring.
-    pub fn check_room(&self, body: &SampleBody<'_>) -> Result<(), PublishError> {
-        if ring::record_bytes(body).is_some_and(|bytes| bytes <= self.ring_bytes) {
-            Ok(())
-        } else {
-            Err(PublishError::ExceedsCacheRoom)
-        }
+    /// Admit `body` to the cache in `table`, asked before its put takes a time or a number: the
+    /// room it will be kept in, taken now, so no other cache's put takes it before it is kept
+    /// (`ChunkQueue::admit`). Refused with [`PublishError::ExceedsCacheRoom`] when the cache
+    /// cannot keep it: the put then sends nothing, as a sample sent and not kept would leave empty a
+    /// recovering subscriber's `get` that upstream's cache answers.
+    pub fn check_room(
+        &self,
+        table: &mut CacheTable,
+        body: &SampleBody<'_>,
+    ) -> Result<CacheRoom, PublishError> {
+        self.queue
+            .admit(table, body, self.overflow)
+            .map(|reserved| CacheRoom(Some(reserved)))
     }
 
-    /// Keep a sample a put published, with the stamps it went out with, in the ring `span` holds,
-    /// letting the cache's oldest go past its depth.
+    /// Keep a sample a put published, with the stamps it went out with, in the room it was
+    /// admitted to in `table`, letting the cache's own oldest go past its depth. A room that
+    /// reserved nothing is taken now, and a sample with no room then is not kept.
+    // Out of line: a cache in the session's table and one in lent bytes keep through this one body.
+    #[inline(never)]
     pub fn keep(
         &self,
-        span: &mut [u8],
+        table: &mut CacheTable,
+        room: CacheRoom,
         body: SampleBody<'_>,
         source_info: Option<&SourceInfo>,
         timestamp: &TimestampHint,
     ) {
-        if let Some(mut ring) = RecordRing::over(span) {
-            let sent = Stamps::sent(source_info, timestamp);
-            self.keep_in(&mut ring, Room::Bounded(self.max_samples), body, &sent);
-        }
+        let reserved = match room.0 {
+            Some(reserved) => reserved,
+            None => match self.queue.admit(table, &body, self.overflow) {
+                Ok(reserved) => reserved,
+                Err(_) => return,
+            },
+        };
+        self.queue
+            .keep(table, reserved, body, source_info, timestamp);
     }
 
-    /// Keep `body` with its stamps as a record of the cache in `ring`, with the room `room`
-    /// lets it take; whether it was kept. The one keep of a cache, wherever its ring lies: the
-    /// session's, or bytes a program lent it alone ([`LentCache`]).
-    // Out of line: a cache in the session's ring and one in lent bytes keep through this one body.
+    /// Give back the room [`Self::check_room`] took for a put that failed after it and keeps
+    /// nothing.
+    // Out of line: a cache in the session's table and one in lent bytes withdraw through this one
+    // body.
     #[inline(never)]
-    fn keep_in(
-        &self,
-        ring: &mut RecordRing<'_>,
-        room: Room,
-        body: SampleBody<'_>,
-        sent: &Stamps<'_>,
-    ) -> bool {
-        ring.keep(self.owner, room, body, sent)
-    }
-
-    /// Answer one query out of the cache's records in the ring `span` holds, as a store's
-    /// handler does ([`CacheStore::query_handler_reading`]): `now_ntp64` is the wall clock's
-    /// reading the `_time` filter resolves against, and `filter` reads a `_time` selector.
-    pub fn answer<F: TimeFilter>(
-        &self,
-        span: &mut [u8],
-        view: &QueryRef<'_>,
-        out: &mut dyn ReplyOut,
-        now_ntp64: u64,
-        filter: &F,
-    ) {
-        if let Some(ring) = RecordRing::over(span) {
-            self.answer_in(&ring, view, out, now_ntp64, filter);
+    pub fn withdraw(&self, table: &mut CacheTable, room: CacheRoom) {
+        if let Some(reserved) = room.0 {
+            self.queue.withdraw(table, reserved);
         }
     }
 
-    /// Answer one query out of the cache's records in `ring`: the one answer of a cache, wherever
-    /// its ring lies ([`Self::keep_in`]).
-    // Out of line: a cache in the session's ring and one in lent bytes answer through this one
+    /// Answer one query out of the cache's samples in `table`, every one on its publisher's key
+    /// `keyexpr`, as a store's handler does ([`CacheStore::query_handler_reading`]):
+    /// `now_ntp64` is the wall clock's reading the `_time` filter resolves against, and `filter`
+    /// reads a `_time` selector.
+    // Out of line: a cache in the session's table and one in lent bytes answer through this one
     // body, one for each `_time` reading.
     #[inline(never)]
-    fn answer_in<F: TimeFilter>(
+    pub fn answer<F: TimeFilter>(
         &self,
-        ring: &RecordRing<'_>,
+        table: &CacheTable,
+        keyexpr: &str,
         view: &QueryRef<'_>,
         out: &mut dyn ReplyOut,
         now_ntp64: u64,
         filter: &F,
     ) {
-        let held = OwnedRecords {
-            ring,
-            owner: self.owner,
+        let held = QueuedSamples {
+            table,
+            queue: self.queue,
+            keyexpr,
         };
         answer_from_ring(&held, view, out, now_ntp64, self.replies_config, filter);
     }
 
-    /// How many samples the cache holds in the ring `span` holds.
-    pub fn live(&self, span: &mut [u8]) -> usize {
-        RecordRing::over(span).map_or(0, |ring| ring.live(self.owner))
+    /// How many samples the cache keeps in `table`.
+    pub fn live(&self, table: &CacheTable) -> usize {
+        self.queue.len(table)
     }
 
-    /// Let the cache's records go from the ring `span` holds, so their bytes come back to the
+    /// Let the cache's samples go from `table` and give its queue back, so their chunks serve the
     /// session's other caches: what the cache's publisher does as it is retracted.
-    pub fn forget(&self, span: &mut [u8]) {
-        if let Some(mut ring) = RecordRing::over(span) {
-            ring.forget(self.owner);
-        }
+    pub fn retract(self, table: &mut CacheTable) {
+        self.queue.retract(table);
     }
 }
 
@@ -1073,14 +873,7 @@ fn answer_from_ring<R: HeldSamples + ?Sized, F: TimeFilter>(
     // rejects, leaves this `None` = unfiltered, which is what upstream does with
     // a range it cannot read.
     let time_range = params.time.and_then(|value| filter.read(value, now_ntp64));
-    let matches = |s: &Held<'_>| {
-        sample_matches_sn(s.source_info.as_ref().map(|si| si.sn), sn_range)
-            && s.timestamp.as_ref().map_or(time_range.is_none(), |ts| {
-                time_range
-                    .as_ref()
-                    .is_none_or(|range| F::contains(range, ts.time))
-            })
-    };
+    let matches = |s: &Held<'_>| held_matches::<F>(s, sn_range, time_range.as_ref());
 
     // `_max`: keep the newest `m` (the ring tail), still replied oldest-first. The ring is walked
     // twice, counting and then replying, so an answer keeps no list of its own.
@@ -1126,8 +919,8 @@ fn answer_from_ring<R: HeldSamples + ?Sized, F: TimeFilter>(
         // `z_query_reply_options_t` each do. Set on the shared `meta` so the
         // Put and Del arms cannot drift.
         let meta = ReplyMeta::new()
-            .with_timestamp(s.timestamp.as_ref())
-            .with_source_info(s.source_info.as_ref())
+            .with_timestamp(s.timestamp)
+            .with_source_info(s.source_info)
             .with_qos(Some(replies_config.qos()));
         // R3063 -- a sample cached as a buffer of shared memory is replied AS the buffer, so a
         // recovering subscriber that can map the segment is sent the descriptor again, as
@@ -1136,10 +929,11 @@ fn answer_from_ring<R: HeldSamples + ?Sized, F: TimeFilter>(
         #[cfg(feature = "transport-shm")]
         let meta = meta.with_shared(s.shared);
         let staged = match s.kind {
-            SampleKind::Put => out.send(AnswerParts::keyed_meta(
+            SampleKind::Put => out.send(AnswerParts::keyed_meta_run(
                 s.keyexpr,
-                s.bytes,
-                meta.with_encoding(s.encoding).with_attachment(s.attachment),
+                s.payload,
+                meta.with_encoding_run(s.encoding)
+                    .with_attachment_run(s.attachment),
             )),
             SampleKind::Del => out.send(AnswerParts::keyed_del_meta(s.keyexpr, meta)),
         };
@@ -1150,6 +944,21 @@ fn answer_from_ring<R: HeldSamples + ?Sized, F: TimeFilter>(
             wz_session_core::diag_warn!("AdvancedCache{{}} Error replying to query: {}", e);
         }
     });
+}
+
+/// Whether `held` lies in a query's `_sn` range and its `_time` range, each `None` for no filter.
+// Out of line: an answer's count and its replies read each sample through this one body, and
+// each closure that calls it is reached through a vtable whose shim would lay the test again.
+#[inline(never)]
+fn held_matches<F: TimeFilter>(
+    held: &Held<'_>,
+    sn_range: Option<(Option<u32>, Option<u32>)>,
+    time_range: Option<&F::Range>,
+) -> bool {
+    sample_matches_sn(held.source_info.map(|si| si.sn), sn_range)
+        && held.timestamp.map_or(time_range.is_none(), |ts| {
+            time_range.is_none_or(|range| F::contains(range, ts.time))
+        })
 }
 
 /// The values of `_sn`, `_max` and `_time` a cache answers by, each the first occurrence of
@@ -1224,36 +1033,6 @@ fn sample_matches_sn(sample_sn: Option<u32>, range: Option<(Option<u32>, Option<
             None => false,
             Some(sn) => lo.is_none_or(|l| sn >= l) && hi.is_none_or(|h| sn <= h),
         },
-    }
-}
-
-/// A ring of cached samples over bytes of the heap for the tests, laid on a record's alignment, and
-/// lent under a lock as a session's are.
-#[cfg(test)]
-pub(crate) mod test_ring {
-    use super::*;
-
-    /// `span` bytes, shared by every cache made over a clone.
-    #[derive(Clone)]
-    pub(crate) struct HeapRing(Arc<std::sync::Mutex<Vec<u64>>>);
-
-    impl HeapRing {
-        /// A ring of `span` bytes, rounded down to words.
-        pub(crate) fn new(span: usize) -> Self {
-            Self(Arc::new(std::sync::Mutex::new(vec![0u64; span / 8])))
-        }
-    }
-
-    impl CacheBytes for HeapRing {
-        fn with_bytes(&self, with: &mut dyn FnMut(&mut [u8])) {
-            let mut words = self.0.lock().unwrap();
-            let len = words.len() * 8;
-            // SAFETY: the words are this ring's, borrowed mutably under its lock for the call, and
-            // any bytes are a valid `u8`.
-            let bytes =
-                unsafe { core::slice::from_raw_parts_mut(words.as_mut_ptr().cast::<u8>(), len) };
-            with(bytes);
-        }
     }
 }
 

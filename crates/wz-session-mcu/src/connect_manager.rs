@@ -1602,14 +1602,13 @@ impl<D: Dialer> ConnectManager<D> {
             t.directory.confirm(zid, locator, source, now_ms, lifetime)
         })?;
         // A build with no room for nodes holds none to start.
-        let Some(name) = NodeName::of(zid) else {
+        let Some(key) = NodeName::of(zid).map(Key::Node) else {
             return Ok(());
         };
         // A node that was opened before anything could be dialled for it waits in `NoLocator`,
         // which only a start leaves: the hint is what it waited for, so it starts again with no
         // second `open` (decision D15). Any other state is a node that is held or being reached,
         // and is left as it is.
-        let key = Key::Node(name);
         if self.rows.iter().any(|row| row.key == key)
             && self.store.get().with(|t| t.planner.state(&key))
                 == Some(PeerConnectionState::NoLocator)
@@ -1789,10 +1788,9 @@ impl<D: Dialer> ConnectManager<D> {
             return Err(NodeRefusal::Unverifiable);
         }
         // A build with no room for nodes has no name for one.
-        let Some(name) = NodeName::of(zid) else {
+        let Some(key) = NodeName::of(zid).map(Key::Node) else {
             return Err(NodeRefusal::NoRoom);
         };
-        let key = Key::Node(name);
         if !self.rows.iter().any(|row| row.key == key) {
             let held = self
                 .rows
@@ -1891,12 +1889,10 @@ impl<D: Dialer> ConnectManager<D> {
     /// A node with no session is unchanged.
     #[cfg(feature = "lifecycle-reset")]
     pub fn reset_node(&mut self, zid: &DirectoryZid, now_ms: u64) {
-        let held = match NodeName::of(*zid) {
-            Some(name) => self
-                .row_mut(&Key::Node(name))
-                .and_then(|row| row.held.take()),
-            None => None,
-        };
+        let held = NodeName::of(*zid)
+            .map(Key::Node)
+            .and_then(|key| self.row_mut(&key))
+            .and_then(|row| row.held.take());
         if let Some(held) = held {
             let (face, up) = (held.face, held.up);
             self.dialer.hang_up(held.session);
@@ -1965,10 +1961,13 @@ impl<D: Dialer> ConnectManager<D> {
             });
         }
         for at in 0..self.rows.len() {
-            let Some(Key::Node(name)) = self.rows.get(at).map(|row| row.key) else {
+            let Some(key) = self.rows.get(at).map(|row| row.key) else {
                 continue;
             };
-            let (key, zid) = (Key::Node(name), *name.zid());
+            let Key::Node(name) = &key else {
+                continue;
+            };
+            let zid = *name.zid();
             if !zids.contains(&zid)
                 || self.store.get().with(|t| t.planner.state(&key))
                     != Some(PeerConnectionState::Passive)

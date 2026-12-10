@@ -203,6 +203,10 @@ std = [
     "wz-runtime-coop/std",
     "wz-runtime-coop/single-context",
     "wz-node-time?/std",
+    # The threads of `std`'s the engine starts beside the pool's (the keep-alive turns, a router's
+    # chain of fragments, a scout's survey), through the host's seam, which a model checker's run
+    # schedules as its own.
+    "wz-host-sync/std-thread",
 ]
 # A read task beside the program's calls (pico's multi-threaded arm): the session is stepped by a
 # thread of its own, so a callback's call may end on one thread while another undeclares its row,
@@ -302,14 +306,15 @@ host-pages = []
 # starts none leaves it out, so the job table, the cut to a read's wait and the run after a step
 # are not in its text (the capability-cost gate measures it).
 ticker = []
-# The ring the advanced publishers' caches keep their samples in (`ADVANCED_CACHE_BYTES`): one
-# span of the session's arena, reserved and zeroed at its open, lent under a lock of its own
-# (`wz_capi_port::CacheBytes`), so a cache's put copies its sample into the session's memory. A
+# The memory the advanced publishers' caches keep their samples in (`ADVANCED_CACHE_BYTES`): one
+# span of the session's arena, reserved and zeroed at its open, which the open lays a table of fixed
+# chunks over, lent under a lock of its own (`wz_capi_port::CacheChunks`), in which each cache keeps
+# a queue of its own, so a cache's put copies its sample into the session's memory. A
 # build with no advanced publisher leaves it out, and its plan has no row for it.
 advanced-cache = []
 # The advanced publishers and subscribers an ABI holds (`MAX_ADVANCED_PUBLISHERS`,
 # `MAX_ADVANCED_SUBSCRIBERS`): a place of the session's arena for each, laid out at its open, and
-# the ring their caches keep their samples in, and the listener rows the session holds for the
+# the memory their caches keep their samples in, and the listener rows the session holds for the
 # subscribers' sample-miss listeners (`wz-capi-port`'s `ext-listeners`), in the engine's place and
 # fixed in number; and an advanced subscriber's machine, held as a column of its row
 # (`wz_capi_port::SessionApi::attach_column`), walked under the session's lock, what it hands on
@@ -573,6 +578,12 @@ publish-target = ["wz-session-core/publish-statements"]
 # then each group whose member table holds it is asked, and that member's replies and Final alone
 # are taken. Without it the engine refuses such a get by name and asks no link.
 get-to-peer = ["query", "wz-session-core/addressed-gets"]
+# `link-report`: a get's options may carry the caller's report of what became of each of its
+# sends, link by link: each face its walk asks is noted by its link's slot and its peer as its leg
+# is decided, and settled once the plan's write came to it; each group by its slot as its leg is
+# written. Without it the engine refuses a report by name and asks no link, as it does in the
+# router role, whose router asks the faces for the session.
+link-report = ["query", "wz-session-core/link-report"]
 # `link-peer`: each sample, query and reply a face's link carried names the node at the link's far
 # end, as its handshake named it (`wz-session-core`'s `link-peer`), read off the face as the
 # message is handed out, in every form (`LINK_PEER_CARRIED`). Without it no message names one and
@@ -956,6 +967,10 @@ link-accessors = [
 # link's going for a transport closed whole. Off, as zenoh-pico's ABI does not tell the two apart:
 # the session keeps no such fact and every departure is a lost link's.
 transport-closed-whole = ["connectivity", "wz-session-core/transport-closed-whole"]
+# Each Close the session writes names its link alone (`wz-session-core`'s `close-scope-link`), as
+# zenoh's transport writes each, so a zenoh peer tells the link's going. Off, as zenoh-pico's
+# transport closes the session on a link that is the whole of it.
+close-scope-link = ["wz-session-core/close-scope-link"]
 # The runtime admin space (`admin_space`), off as upstream's `adminspace/enabled` is: a session
 # whose document enables it answers `@/<zid>/<whatami>/**` with upstream's documents, read off the
 # faces it stands on (`connectivity`), the ports it listens on and the entities the session and its
@@ -1339,7 +1354,7 @@ open-plan = [
 runtime-plan = []
 # The session's tables take their memory from the allocator at each table's first row, and a key at
 # its making, rather than at the open (`wz_session_core::bounded::OnUse`,
-# docs/c-abi-migration/heap-native.md section 11): the registry is made by value, each table counted
+# docs/size/steps/heap-native.md section 11): the registry is made by value, each table counted
 # from the limits the open resolved and holding no row, and the session's keys are counted against a
 # budget of its `KEY_ARENA_BYTES`. The budget and the places of the state's own values (its planes,
 # the cells it lends for a step, the rows of its plain tables) lie in a state of the
@@ -1379,6 +1394,9 @@ stamp-received = ["node-clock", "wz-node-time/codec-push"]
 [dev-dependencies]
 # The serial wire of `tests/host_serial.rs`: two pty pairs whose masters the test pumps.
 libc = "0.2"
+# The network a group test enters for itself (`enter_network`): the host's group tests
+# (`tests::host_group`) need a multicast route, which a network of their own gives them.
+wz-codegen-build = { path = "../wz-codegen-build" }
 # A test build with neither `std` nor `host-sys` links the runtime without a host lock, so the
 # runtime's critical sections need an implementation in the test binary: critical-section's std
 # one, as `wz-runtime-coop`'s and `wz-runtime-posix`'s own tests take. A host build's sections

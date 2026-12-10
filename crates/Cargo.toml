@@ -136,6 +136,9 @@ members = [
     # built from it: the one reading both the tokio runtime and the cooperative host use, so the
     # policy under a multicast socket is written once.
     "wz-host-net",
+    # A hosted OS's files read whole, secrets by the owner-only rule, new files made whole: what
+    # an identity's maker and reader stand on, with no runtime under it.
+    "wz-host-file",
     # Where a datagram was sent, as the host tells it with each one, and which of a group link's
     # datagrams it keeps by that: the one reading both engines' group links read through.
     "wz-dgram-dest",
@@ -456,7 +459,9 @@ members = [
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.83"
+# 1.95: the core atomics' `try_update`, the name the standard library gives the compare-and-swap
+# loop from 1.95; `fetch_update`, the name before it, is deprecated from 1.100.
+rust-version = "1.95"
 license = "LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial"
 authors = ["newmassrael <newmassrael@gmail.com>"]
 repository = "https://github.com/newmassrael/watching-zenoh"

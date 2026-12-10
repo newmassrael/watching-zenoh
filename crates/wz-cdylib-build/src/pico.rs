@@ -257,7 +257,7 @@ mod tests {
     #[test]
     fn the_link_scripts_are_the_abi_crates_scripts() {
         use std::path::Path;
-        let link = Path::new(env!("CARGO_MANIFEST_DIR")).join("../wz-capi-pico/link");
+        let link = wz_codegen_build::data_dir("crates/wz-capi-pico/link");
         let mut kept: Vec<std::ffi::OsString> = std::fs::read_dir(&link)
             .expect("the ABI crate keeps its linker scripts")
             .map(|entry| entry.expect("a readable entry").path())

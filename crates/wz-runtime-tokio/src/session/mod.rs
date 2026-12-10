@@ -3793,6 +3793,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Multicast> {
             let keyexprs = keyexprs.clone();
             let producer = tx.downgrade();
             let declare_form = policy.declare_qos_ext();
+            let err_key = policy.reply_err_key();
             #[cfg(feature = "access-acl-multicast")]
             let reply_gate = reply_gate.clone();
             tx.set_after_join(Arc::new(move || {
@@ -3810,6 +3811,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Multicast> {
                 let sink = wz_session_core::multicast_reply_sink::MulticastReplySink::new(
                     backing,
                     declare_form,
+                    err_key,
                 );
                 // Written by the dispatch that read the member's Interest, sent with the observer let
                 // go: a push onto the group waits for room on its lane
@@ -3830,6 +3832,12 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Multicast> {
                     feature = "codec-response-final"
                 ))]
                 declare_form: policy.declare_qos_ext(),
+                #[cfg(all(
+                    feature = "query-queryable",
+                    feature = "codec-push",
+                    feature = "codec-response-final"
+                ))]
+                reply_err_key: policy.reply_err_key(),
                 #[cfg(feature = "access-acl-multicast")]
                 link: group_link,
                 #[cfg(all(
@@ -4854,7 +4862,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
             if !self.meets_remote_as_peer_hat() {
                 return false;
             }
-            self.actions().send_declare_final_reply(INITIAL_INTEREST_ID);
+            let _ = self.actions().send_declare_final_reply(INITIAL_INTEREST_ID);
             true
         }
         #[cfg(not(any(feature = "liveliness-token", feature = "declare-subscriber")))]
@@ -7753,7 +7761,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         let interest_id = *interest_id;
         table.remove(&key);
         drop(table);
-        self.actions().send_interest_final(interest_id);
+        let _ = self.actions().send_interest_final(interest_id);
     }
 
     /// R244 — aliased-keyexpr counterpart of [`Self::declare_publisher`].
@@ -8819,13 +8827,16 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
             // Id-only unless the declaring ABI asked for the key too — see
             // `QueryableOptions::with_retraction_naming`.
             let names = options.retraction_key().cloned();
-            Ok(Some(Box::new(move || match &names {
-                Some(key) => actions_for_drop.send_undeclare_queryable_naming(
-                    wire_id,
-                    key.mapping_id,
-                    &key.suffix,
-                ),
-                None => actions_for_drop.send_undeclare_queryable(wire_id),
+            Ok(Some(Box::new(move || {
+                // A drop has no caller to answer: a refusal is the link's, as a down link's is.
+                let _ = match &names {
+                    Some(key) => actions_for_drop.send_undeclare_queryable_naming(
+                        wire_id,
+                        key.mapping_id,
+                        &key.suffix,
+                    ),
+                    None => actions_for_drop.send_undeclare_queryable(wire_id),
+                };
             })))
         }
         #[cfg(not(feature = "declare-queryable"))]
@@ -9404,13 +9415,16 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
             // Id-only unless the declaring ABI asked for the key too — see
             // `SubscribeOptions::with_retraction_naming`.
             let names = options.retraction_key().cloned();
-            Ok(Some(Box::new(move || match &names {
-                Some(key) => actions_for_drop.send_undeclare_subscriber_naming(
-                    wire_id,
-                    key.mapping_id,
-                    &key.suffix,
-                ),
-                None => actions_for_drop.send_undeclare_subscriber(wire_id),
+            Ok(Some(Box::new(move || {
+                // A drop has no caller to answer: a refusal is the link's, as a down link's is.
+                let _ = match &names {
+                    Some(key) => actions_for_drop.send_undeclare_subscriber_naming(
+                        wire_id,
+                        key.mapping_id,
+                        &key.suffix,
+                    ),
+                    None => actions_for_drop.send_undeclare_subscriber(wire_id),
+                };
             })))
         }
         #[cfg(not(feature = "declare-subscriber"))]

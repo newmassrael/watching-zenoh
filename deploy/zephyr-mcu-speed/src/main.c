@@ -5,12 +5,13 @@
  * the same source is compiled against zenoh-pico (arm P) and linked to wz's pico C ABI (arm W), and it
  * speaks the protocol of the host matrix's probe (scripts/host-bench/perf_probe.c), which plays the
  * other side on the host: perf/ping and perf/pong carry a sequence number in their first eight bytes,
- * perf/stop ends a pong, and perf/thr carries the throughput samples.
+ * perf/stop ends a pong, perf/thr carries the throughput samples, and perf/end ends a put loop with
+ * the count of its puts.
  *
  * One boot runs one cell. The emulator's command line (semihosting SYS_GET_CMDLINE) names it:
  *
  *   mcu-speed <locator> put <size> <puts> 0 0
- *   mcu-speed <locator> sub <size> <window ms> <warm-up ms> 0     (size up to MAX_SUB_PAYLOAD)
+ *   mcu-speed <locator> sub <size> <window ms> <warm-up ms> <hold>   (size up to MAX_SUB_PAYLOAD)
  *   mcu-speed <locator> rtt <size> <round trips> <warm-up round trips> <timeout ms>
  *
  * The figures are the kernel's: cycles of its cycle counter, the cycles every thread but the idle
@@ -18,6 +19,9 @@
  * workload every thread's stack high-water mark and the kernel heap's peak. The host turns cycles into
  * instructions and time with the emulator's settings, which this program does not know. Nothing is
  * printed while a cell is measured.
+ *
+ * A sub cell whose last argument is 1 first holds every payload block and config the preset holds for
+ * a program at once (run_hold), and holds them over the whole cell.
  */
 
 #include <stdatomic.h>
@@ -42,6 +46,9 @@
 #define KEY_PONG "perf/pong"
 #define KEY_STOP "perf/stop"
 #define KEY_THR "perf/thr"
+#define KEY_END "perf/end"
+#define END_MARKERS 3
+#define END_MARKER_GAP_MS 50
 #define SEQ_BYTES 8
 #define MAX_PAYLOAD 1024
 /* A received sample is only counted and never copied into `buf`, so the sub workload takes sizes past
@@ -55,6 +62,11 @@
 #define FIRST_SAMPLE_WAIT_MS 30000
 /* What the network stack's threads still have to send when a put loop ends is the loop's cost too. */
 #define SETTLE_MS 200
+/* The host stops its publisher when a receiving workload says RESULT or FAIL; the stack's counters
+ * are read this long after, once what was on its way has landed, so they cover the same traffic as
+ * the host's count of the frames it handed the card.
+ */
+#define QUIET_MS 300
 #define CMDLINE_BYTES 192
 #define ARGS 7
 
@@ -137,6 +149,40 @@ static void wait_ms(uint32_t ms)
 	}
 }
 
+static size_t stage_stack_sum;
+
+static void stack_sum_of(const struct k_thread *thread, void *unused)
+{
+	size_t unused_bytes = 0;
+
+	ARG_UNUSED(unused);
+	if (k_thread_stack_space_get(thread, &unused_bytes) == 0) {
+		stage_stack_sum += thread->stack_info.size - unused_bytes;
+	}
+}
+
+/* Where a cell stands before its workload: the stacks' high-water marks and the kernel heap's bytes
+ * held and peak so far, after the open and again once the workload's entities are declared, so the
+ * memory a cell reports at its end is told apart from what the open and the declarations took. Read
+ * before it prints, and never while a span is measured.
+ */
+static void report_stage(const char *stage)
+{
+	struct sys_memory_stats stats = {0};
+	size_t unused_bytes = 0;
+	const struct k_thread *self = k_current_get();
+
+	stage_stack_sum = 0;
+	k_thread_foreach_unlocked(stack_sum_of, NULL);
+	if (k_thread_stack_space_get(self, &unused_bytes) != 0) {
+		unused_bytes = self->stack_info.size;
+	}
+	(void)sys_heap_runtime_stats_get(&_system_heap.heap, &stats);
+	printk("MCU-SPEED STAGE stage=%s main_stack=%u stack_used=%u heap_allocated=%u heap_peak=%u\n", stage,
+	       (unsigned int)(self->stack_info.size - unused_bytes), (unsigned int)stage_stack_sum,
+	       (unsigned int)stats.allocated_bytes, (unsigned int)stats.max_allocated_bytes);
+}
+
 static int open_session(const char *locator)
 {
 	for (int attempt = 0; attempt < OPEN_ATTEMPTS; attempt++) {
@@ -211,6 +257,30 @@ static uint8_t buf[MAX_PAYLOAD];
 
 /* ---- put: the program puts, the host's subscriber counts ---------------------------------------- */
 
+/* The end marker after the counted puts, carrying their count: the probe says how many samples it was
+ * handed before the first marker reached it, and on this one path, in order, that is every put it
+ * will be handed, so the host reads what was delivered off the marker and not off when it stopped
+ * the probe. Sent a few times, apart, since a datagram may be lost; the probe takes the first.
+ */
+static void put_end_markers(uint32_t sent)
+{
+	z_view_keyexpr_t ke;
+	const uint64_t wide = sent;
+
+	if (z_view_keyexpr_from_str(&ke, KEY_END) != Z_OK) {
+		return;
+	}
+	for (int i = 0; i < END_MARKERS; i++) {
+		z_owned_bytes_t payload;
+
+		if (z_bytes_copy_from_buf(&payload, (const uint8_t *)&wide, sizeof(wide)) == Z_OK) {
+			(void)z_put(z_session_loan(&session), z_view_keyexpr_loan(&ke), z_bytes_move(&payload),
+				    NULL);
+		}
+		wait_ms(END_MARKER_GAP_MS);
+	}
+}
+
 static int run_put(uint32_t size, uint32_t count)
 {
 	z_owned_publisher_t pub;
@@ -228,6 +298,7 @@ static int run_put(uint32_t size, uint32_t count)
 	if (z_bytes_copy_from_buf(&payload, buf, size) != Z_OK) {
 		return fail("payload");
 	}
+	report_stage("declared");
 	printk("MCU-SPEED READY workload=put size=%u\n", size);
 
 	uint32_t sent = 0;
@@ -254,6 +325,7 @@ static int run_put(uint32_t size, uint32_t count)
 	       "hz=%u\n",
 	       size, sent, failed, loop, (unsigned long long)busy, (uint32_t)sys_clock_hw_cycles_per_sec());
 	z_bytes_drop(z_bytes_move(&payload));
+	put_end_markers(sent);
 	return 0;
 }
 
@@ -275,13 +347,16 @@ static int run_sub(uint32_t size, uint32_t window_ms, uint32_t warm_ms)
 	if (declare_subscriber(KEY_THR, on_thr) != 0) {
 		return fail("subscriber");
 	}
+	report_stage("declared");
 	printk("MCU-SPEED READY workload=sub size=%u\n", size);
 
 	const int64_t until = k_uptime_get() + FIRST_SAMPLE_WAIT_MS;
 
 	while (atomic_load(&thr_count) == 0U) {
 		if (k_uptime_get() >= until) {
-			return fail("no_sample_arrived");
+			(void)fail("no_sample_arrived");
+			wait_ms(QUIET_MS);
+			return -1;
 		}
 		step();
 	}
@@ -304,7 +379,78 @@ static int run_sub(uint32_t size, uint32_t window_ms, uint32_t warm_ms)
 	       "busy_cycles=%llu hz=%u total=%u\n",
 	       size, n1 - n0, b1 - b0, window, (unsigned long long)busy,
 	       (uint32_t)sys_clock_hw_cycles_per_sec(), n1);
+	wait_ms(QUIET_MS);
 	return 0;
+}
+
+/* ---- hold: the program holds at once what the preset holds for it ------------------------------- */
+
+/* The payload blocks the pico preset holds for a program at once, and a config besides the one the
+ * open took (CONFIG_WZ_LIMIT_HELD_* of arm_w.conf): arm W reserves room for them at its open whatever
+ * the program holds, and zenoh-pico takes from its heap what the program holds, so a cell whose
+ * program holds them all reads the two libraries' RAM under the same promise. Each payload is the
+ * most its block holds past the block's 16-byte head, the largest one the largest message a session
+ * rejoins (CONFIG_WZ_LIMIT_PICO_FRAG_MAX_BYTES).
+ */
+#define HOLD_SMALL 128
+#define HOLD_SMALL_BYTES 48
+#define HOLD_MEDIUM 8
+#define HOLD_MEDIUM_BYTES 1024
+#define HOLD_LARGE 4
+#define HOLD_LARGE_BYTES 4096
+#define HOLD_CONFIGS 1
+
+/* The counts above are the one statement both arms read; only arm W's build states the preset's
+ * held values (arm_w.conf), so only there are they held to them. Arm P sources the same Kconfig of
+ * limits (Kconfig) and so defines every CONFIG_WZ_LIMIT_HELD_* at its default, which is no value of
+ * its own: the symbols' presence does not tell the arms apart, the arm's own definition does.
+ */
+#if MCU_SPEED_ARM_W
+BUILD_ASSERT(HOLD_SMALL == CONFIG_WZ_LIMIT_HELD_SMALL_PAYLOAD_BLOCKS &&
+		     HOLD_MEDIUM == CONFIG_WZ_LIMIT_HELD_MEDIUM_PAYLOAD_BLOCKS &&
+		     HOLD_LARGE == CONFIG_WZ_LIMIT_HELD_LARGE_PAYLOAD_BLOCKS &&
+		     HOLD_CONFIGS < CONFIG_WZ_LIMIT_HELD_CONFIGS &&
+		     HOLD_LARGE_BYTES == CONFIG_WZ_LIMIT_PICO_FRAG_MAX_BYTES,
+	     "the hold cell holds what arm W's build holds for a program");
+#endif
+
+/* In flash: the payloads are copied from it, so the program's RAM does not grow by a copy. */
+static const uint8_t filler[HOLD_LARGE_BYTES] = {1};
+
+static int hold_payloads(z_owned_bytes_t *held, uint32_t *taken, uint32_t count, uint32_t bytes)
+{
+	for (uint32_t i = 0; i < count; i++) {
+		if (z_bytes_copy_from_buf(&held[*taken], filler, bytes) != Z_OK) {
+			return -1;
+		}
+		(*taken)++;
+	}
+	return 0;
+}
+
+static int run_hold(uint32_t size, uint32_t window_ms, uint32_t warm_ms)
+{
+	z_owned_bytes_t held[HOLD_SMALL + HOLD_MEDIUM + HOLD_LARGE];
+	z_owned_config_t config;
+	uint32_t taken = 0;
+	int rc;
+
+	if (hold_payloads(held, &taken, HOLD_SMALL, HOLD_SMALL_BYTES) != 0) {
+		rc = fail("hold_small_payloads");
+	} else if (hold_payloads(held, &taken, HOLD_MEDIUM, HOLD_MEDIUM_BYTES) != 0) {
+		rc = fail("hold_medium_payloads");
+	} else if (hold_payloads(held, &taken, HOLD_LARGE, HOLD_LARGE_BYTES) != 0) {
+		rc = fail("hold_large_payloads");
+	} else if (z_config_default(&config) != Z_OK) {
+		rc = fail("hold_config");
+	} else {
+		rc = run_sub(size, window_ms, warm_ms);
+		z_config_drop(z_config_move(&config));
+	}
+	for (uint32_t i = 0; i < taken; i++) {
+		z_bytes_drop(z_bytes_move(&held[i]));
+	}
+	return rc;
 }
 
 /* ---- rtt: the program pings, the host's pong answers -------------------------------------------- */
@@ -402,6 +548,7 @@ static int run_rtt(uint32_t size, uint32_t count, uint32_t warm, uint32_t timeou
 		return fail("no_subscriber_matched");
 	}
 	memset(buf, 1, size);
+	report_stage("declared");
 	printk("MCU-SPEED READY workload=rtt size=%u\n", size);
 
 	uint32_t seq = 0;
@@ -474,9 +621,10 @@ static void stack_of(const struct k_thread *thread, void *unused)
 	       (unsigned int)thread->stack_info.size);
 }
 
-/* What the network stack took in and dropped over the boot: whether a workload's datagrams reached
- * the UDP layer, so a cell that received nothing tells a link that delivered nothing from a socket
- * that was not read.
+/* What the network stack took in, dropped and sent over the boot: whether a workload's datagrams
+ * reached the UDP layer, so a cell that received nothing tells a link that delivered nothing from a
+ * socket that was not read, and whether a put the library returned success for left the stack. The
+ * host sets them beside its own count of the frames on the emulated wire (mcu_speed.py, layers).
  */
 static void report_network(void)
 {
@@ -487,10 +635,11 @@ static void report_network(void)
 		return;
 	}
 	printk("MCU-SPEED NET bytes_received=%u ipv4_recv=%u ipv4_drop=%u udp_recv=%u udp_drop=%u "
-	       "processing_error=%u\n",
+	       "processing_error=%u ipv4_sent=%u udp_sent=%u\n",
 	       (unsigned int)stats.bytes.received, (unsigned int)stats.ipv4.recv,
 	       (unsigned int)stats.ipv4.drop, (unsigned int)stats.udp.recv,
-	       (unsigned int)stats.udp.drop, (unsigned int)stats.processing_error);
+	       (unsigned int)stats.udp.drop, (unsigned int)stats.processing_error,
+	       (unsigned int)stats.ipv4.sent, (unsigned int)stats.udp.sent);
 }
 
 static void report_memory(void)
@@ -540,13 +689,14 @@ int main(void)
 	if (open_session(argv[1]) != 0) {
 		return fail("open");
 	}
+	report_stage("open");
 
 	int rc;
 
 	if (strcmp(argv[2], "put") == 0) {
 		rc = run_put(size, count);
 	} else if (strcmp(argv[2], "sub") == 0) {
-		rc = run_sub(size, count, warm);
+		rc = timeout_ms != 0U ? run_hold(size, count, warm) : run_sub(size, count, warm);
 	} else if (strcmp(argv[2], "rtt") == 0) {
 		rc = run_rtt(size, count, warm, timeout_ms);
 	} else {

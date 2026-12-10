@@ -156,7 +156,7 @@ impl<Row> PublishedRows<Row> {
             }
             #[cfg(test)]
             self.spins.fetch_add(1, Ordering::Relaxed);
-            core::hint::spin_loop();
+            wz_host_sync::spin_loop();
         }
         let mut gate = self.gate.lock();
         self.asleep.store(true, Ordering::SeqCst);

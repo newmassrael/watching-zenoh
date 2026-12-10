@@ -92,13 +92,26 @@ fn split_seconds(count: c_ulong, unit: Unit) -> (c_ulong, c_ulong) {
 /// as a `struct timespec` it may read. `libc` keeps `CLOCK_MONOTONIC` correct per
 /// platform: it is 1 on Linux and 6 on macOS.
 pub fn clock_now() -> Clock {
-    let mut now = libc::timespec {
-        tv_sec: 0,
-        tv_nsec: 0,
-    };
-    // SAFETY: `now` is a live local the call writes.
-    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut now) };
-    now
+    // Under the model checker a run's time is the run's own, which moves only when every thread of
+    // it waits, so a deadline read here and a timed wait of the run's agree on one clock.
+    #[cfg(feature = "model")]
+    {
+        let ns = wz_host_sync::monotonic_ns();
+        libc::timespec {
+            tv_sec: (ns / 1_000_000_000) as libc::time_t,
+            tv_nsec: (ns % 1_000_000_000) as libc::c_long,
+        }
+    }
+    #[cfg(not(feature = "model"))]
+    {
+        let mut now = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: `now` is a live local the call writes.
+        unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut now) };
+        now
+    }
 }
 
 /// Elapsed time in `unit` between two readings.

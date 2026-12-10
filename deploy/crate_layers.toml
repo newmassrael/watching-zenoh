@@ -1,0 +1,937 @@
+# The layers of the crates/ workspace and the link-time hooks of its programs
+# (scripts/lib/crate_layer_gate.py, docs/design/crate-layers.md). A dependency points down the
+# list of layers; one inside a layer is a peer row. A library states what it needs of its program
+# and the program's last crate fills it, once.
+schema = "wz-crate-layers/1"
+manifest = "crates/Cargo.toml"
+root = ".."
+runtimes = [
+  "tokio",
+  "tokio-util",
+  "async-std",
+  "smol",
+  "mio",
+  "async-io",
+  "async-executor",
+  "futures-executor",
+  "embassy-executor",
+]
+
+[[layer]]
+name = "sys"
+about = "Bindings to a platform's C API or its system calls, and the reading of what a host tells: nothing of wz below them."
+members = [
+  "lwip-sys",
+  "freertos-sys",
+  "zephyr-sys",
+  "zenoh-pico-sys",
+  "wz-host-sync",
+  "wz-dgram-dest",
+  "wz-link-cause",
+]
+runtime_free = true
+
+[[layer]]
+name = "provider"
+about = "What a program's last crate expands or loads to fill its hooks (the allocator, the panic handler, the C runtime of a library without std): named by the program, filling nothing by being a dependency."
+members = ["wz-msvc-runtime", "wz-cdylib-runtime"]
+runtime_free = true
+
+[[layer]]
+name = "foundation"
+about = "Data and rules with no I/O: the wire codecs, the key matcher, the runtime's traits, the ABI stamps and descriptors, the platform port a program fills, and the error type of the zenoh family, which stands on nothing of it."
+members = [
+  "wz-codecs",
+  "wz-keyexpr-match",
+  "wz-runtime-core",
+  "wz-abi-stamp",
+  "wz-heap",
+  "wz-command-seal",
+  "wz-quic",
+  "wz-switchboard-schema",
+  "wz-workload",
+  "wz-tls-pem",
+  "wz-plugin-abi",
+  "wz-volume-abi",
+  "wz-platform",
+  "zenoh-result",
+]
+runtime_free = true
+
+[[layer]]
+name = "core"
+about = "The session core, sans I/O: every engine stands on it and it names none of them."
+members = ["wz-session-core"]
+runtime_free = true
+
+[[layer]]
+name = "service"
+about = "What a node does over the core and still sans I/O: routing, access, admin, storage rules, time, the application frame and its schemas, the capture reader, the engine port."
+members = [
+  "wz-session-control",
+  "wz-app-schema",
+  "wz-app-frame",
+  "wz-node-time",
+  "wz-ext-pubsub",
+  "wz-routing-graph",
+  "wz-access-control",
+  "wz-router-core",
+  "wz-auth",
+  "wz-admin",
+  "wz-storage",
+  "wz-capture",
+  "wz-tls-record",
+  "wz-statechart-bridge",
+  "wz-open-plan",
+  "wz-capi-port",
+]
+runtime_free = true
+
+[[layer]]
+name = "host"
+about = "A hosted OS's services with no runtime: shared memory, network facts, packet sockets, storage volumes."
+members = [
+  "wz-shm-host",
+  "wz-host-net",
+  "wz-host-file",
+  "wz-packet-socket",
+  "wz-storage-filesystem",
+  "wz-storage-volumes",
+]
+runtime_free = true
+
+[[layer]]
+name = "runtime"
+about = "The cooperative runtime: the executor a program steps, whose critical sections the program fills."
+members = ["wz-runtime-coop"]
+runtime_free = true
+
+[[layer]]
+name = "driver"
+about = "What runs over a runtime or a device: the OS ports of the cooperative runtime, the secure channels, the link stacks, the tokio driver of the cooperative engine, the MCU device drivers."
+members = [
+  "wz-runtime-posix",
+  "wz-runtime-zephyr",
+  "wz-runtime-freertos",
+  "wz-tls-rustls",
+  "wz-tls-mbedtls",
+  "wz-link-quic",
+  "wz-link-lwip",
+  "wz-driver-tokio",
+  "wz-eth-mac-lan9118",
+  "wz-eth-mac-cyt4bf",
+  "wz-oa-tc6",
+  "wz-eth-lan865x",
+  "wz-spi-scb",
+  "wz-mcu-clock",
+  "wz-mcu-stack",
+]
+
+[[layer]]
+name = "engine"
+about = "The session engines: the MCU shell and its lwIP binding, the cooperative C ABI engine, the tokio engine and its ABI model."
+members = [
+  "wz-session-mcu",
+  "wz-session-lwip",
+  "wz-capi-coop",
+  "wz-runtime-tokio",
+  "wz-capi-core",
+]
+
+[[layer]]
+name = "preset"
+about = "The upstream zenoh family's crates under their own names, over the engines: a preset of wz."
+members = [
+  "zenoh-collections",
+  "zenoh-buffers",
+  "zenoh-keyexpr",
+  "zenoh-macros",
+  "zenoh-protocol",
+  "zenoh-codec",
+  "zenoh-runtime",
+  "zenoh-core",
+  "zenoh-shm",
+  "zenoh-sync",
+  "zenoh-task",
+  "zenoh-util",
+  "zenoh-config",
+  "zenoh",
+  "zenoh-ext",
+]
+
+[[layer]]
+name = "abi"
+about = "The C ABI libraries over the engines, as libraries: their artifacts are the crates of the artifact layer."
+members = ["wz-capi-c", "wz-capi-pico"]
+
+[[layer]]
+name = "application"
+about = "What composes the stack for a use: the facade crate, the REST bridge, a hosted storage, the analyzer and the replayer, the demo application."
+members = [
+  "wz",
+  "wz-rest",
+  "wz-storage-host",
+  "wz-mesh-client",
+  "wz-analyze",
+  "wz-replay",
+  "wz-ap-demo-app",
+  "wz-switchboard-example",
+]
+
+[[layer]]
+name = "artifact"
+about = "The programs and the shipped libraries: a program's last crate, which alone fills its hooks."
+members = [
+  "wz-capi-pico-lib",
+  "wz-capi-pico-ext",
+  "wz-capi-dissect",
+  "wz-capi-replay",
+  "wz-plugin-example",
+  "wz-volume-example",
+  "wz-ap-demo",
+]
+chooses = true
+
+[[layer]]
+name = "test"
+about = "Test programs and their support: a test is a program, and chooses for itself."
+members = [
+  "wz-codecs-test-support",
+  "wz-session-core-test-support",
+  "wz-runtime-tokio-test-support",
+  "wz-host-test-support",
+  "wz-packet-fixtures",
+  "wz-session-wire-fixtures",
+  "wz-integration-tests",
+  "wz-host-interop-tests",
+  "wz-runtime-tokio-multicast-tests",
+  "wz-mcu-session-acceptor",
+  "wz-mcu-multicast-e2e",
+  "wz-e2e-harness",
+  "wz-e2e-pubsub",
+  "wz-e2e-queryable",
+  "wz-e2e-zget",
+  "wz-e2e-liveliness",
+  "wz-e2e-liveliness-token",
+  "wz-e2e-declare-observer",
+  "wz-e2e-silent-peer",
+  "wz-e2e-admin-probe",
+  "wz-conformance-suite",
+]
+chooses = true
+
+[[layer]]
+name = "tool"
+about = "Build scripts' helpers and generators: run on the host at build time, named only as build-dependencies."
+members = [
+  "wz-cdylib-build",
+  "wz-codegen-build",
+  "wz-conformance-build",
+  "wz-switchboard-codegen",
+]
+build_only = true
+
+# The edges inside a layer, each declared where it is meant.
+
+[[peer]]
+crate = "wz"
+on = ["wz-rest", "wz-storage-host"]
+
+[[peer]]
+crate = "wz-access-control"
+on = ["wz-routing-graph"]
+
+[[peer]]
+crate = "wz-admin"
+on = ["wz-storage"]
+
+[[peer]]
+crate = "wz-app-frame"
+on = ["wz-app-schema"]
+
+[[peer]]
+crate = "wz-capi-coop"
+on = ["wz-session-mcu"]
+
+[[peer]]
+crate = "wz-capi-core"
+on = ["wz-runtime-tokio"]
+
+[[peer]]
+crate = "wz-capture"
+on = ["wz-app-frame", "wz-app-schema"]
+
+[[peer]]
+crate = "wz-cdylib-runtime"
+on = ["wz-msvc-runtime"]
+
+[[peer]]
+crate = "wz-e2e-admin-probe"
+on = ["wz-e2e-harness"]
+
+[[peer]]
+crate = "wz-e2e-declare-observer"
+on = ["wz-e2e-harness"]
+
+[[peer]]
+crate = "wz-e2e-harness"
+on = ["wz-runtime-tokio-test-support"]
+
+[[peer]]
+crate = "wz-e2e-liveliness"
+on = ["wz-e2e-harness"]
+
+[[peer]]
+crate = "wz-e2e-liveliness-token"
+on = ["wz-e2e-harness"]
+
+[[peer]]
+crate = "wz-e2e-pubsub"
+on = ["wz-e2e-harness"]
+
+[[peer]]
+crate = "wz-e2e-queryable"
+on = ["wz-e2e-harness"]
+
+[[peer]]
+crate = "wz-e2e-silent-peer"
+on = ["wz-e2e-harness"]
+
+[[peer]]
+crate = "wz-e2e-zget"
+on = ["wz-e2e-harness"]
+
+[[peer]]
+crate = "wz-eth-lan865x"
+on = ["wz-oa-tc6"]
+
+[[peer]]
+crate = "wz-ext-pubsub"
+on = ["wz-capi-port", "wz-node-time"]
+
+[[peer]]
+crate = "wz-heap"
+on = ["wz-runtime-core"]
+
+[[peer]]
+crate = "wz-host-interop-tests"
+on = ["wz-integration-tests"]
+
+[[peer]]
+crate = "wz-integration-tests"
+on = ["wz-host-test-support", "wz-packet-fixtures"]
+
+[[peer]]
+crate = "wz-link-quic"
+on = ["wz-tls-rustls"]
+
+[[peer]]
+crate = "wz-mcu-session-acceptor"
+on = ["wz-session-wire-fixtures"]
+
+[[peer]]
+crate = "wz-open-plan"
+on = [
+  "wz-access-control",
+  "wz-capi-port",
+  "wz-node-time",
+  "wz-router-core",
+  "wz-routing-graph",
+]
+
+[[peer]]
+crate = "wz-replay"
+on = ["wz", "wz-analyze"]
+
+[[peer]]
+crate = "wz-router-core"
+on = ["wz-access-control", "wz-admin", "wz-node-time", "wz-routing-graph"]
+
+[[peer]]
+crate = "wz-runtime-tokio-test-support"
+on = ["wz-host-test-support"]
+
+[[peer]]
+crate = "wz-session-lwip"
+on = ["wz-session-mcu"]
+
+[[peer]]
+crate = "wz-storage-volumes"
+on = ["wz-storage-filesystem"]
+
+[[peer]]
+crate = "wz-tls-record"
+on = ["wz-capture"]
+
+[[peer]]
+crate = "zenoh"
+on = [
+  "zenoh-buffers",
+  "zenoh-codec",
+  "zenoh-collections",
+  "zenoh-config",
+  "zenoh-core",
+  "zenoh-keyexpr",
+  "zenoh-macros",
+  "zenoh-protocol",
+  "zenoh-runtime",
+  "zenoh-shm",
+  "zenoh-sync",
+  "zenoh-task",
+  "zenoh-util",
+]
+
+[[peer]]
+crate = "zenoh-buffers"
+on = ["zenoh-collections"]
+
+[[peer]]
+crate = "zenoh-codec"
+on = ["zenoh-buffers", "zenoh-protocol", "zenoh-shm"]
+
+[[peer]]
+crate = "zenoh-config"
+on = [
+  "zenoh-core",
+  "zenoh-keyexpr",
+  "zenoh-macros",
+  "zenoh-protocol",
+  "zenoh-util",
+]
+
+[[peer]]
+crate = "zenoh-core"
+on = ["zenoh-runtime"]
+
+[[peer]]
+crate = "zenoh-ext"
+on = ["zenoh", "zenoh-macros"]
+
+[[peer]]
+crate = "zenoh-macros"
+on = ["zenoh-keyexpr"]
+
+[[peer]]
+crate = "zenoh-protocol"
+on = ["zenoh-buffers", "zenoh-keyexpr", "zenoh-macros"]
+
+[[peer]]
+crate = "zenoh-shm"
+on = ["zenoh-buffers", "zenoh-core", "zenoh-macros"]
+
+[[peer]]
+crate = "zenoh-sync"
+on = ["zenoh-buffers", "zenoh-collections", "zenoh-core"]
+
+[[peer]]
+crate = "zenoh-task"
+on = ["zenoh-core", "zenoh-runtime"]
+
+[[peer]]
+crate = "zenoh-util"
+on = ["zenoh-core"]
+
+# The hooks: what a program has exactly one of. A counted hook is one the toolchain does not count
+# itself; rustc refuses a program with no #[global_allocator] or #[panic_handler] that needs one,
+# or with two, so those two are counted by rustc and listed for the rule that a library's own
+# code fills neither.
+
+[[hook]]
+name = "critical-section"
+about = "The critical section of the critical-section crate: a library that takes one leaves its two functions to the program, which a C program's linker finds missing."
+symbols = ["_critical_section_1_0_acquire", "_critical_section_1_0_release"]
+counted = true
+
+[[hook]]
+name = "wz-os"
+about = "The kernel's mutex, condition variable and threads of wz-platform built for an image (neither std nor os-sys): the image's C glue defines them (deploy/zephyr-common/wz_os_zephyr.c under CONFIG_WZ_OS)."
+symbols = [
+  "wz_os_mutex_init",
+  "wz_os_mutex_lock",
+  "wz_os_mutex_try_lock",
+  "wz_os_mutex_unlock",
+  "wz_os_mutex_destroy",
+  "wz_os_condvar_init",
+  "wz_os_condvar_wait",
+  "wz_os_condvar_wait_ms",
+  "wz_os_condvar_notify_one",
+  "wz_os_condvar_notify_all",
+  "wz_os_condvar_destroy",
+  "wz_os_thread_current",
+  "wz_os_thread_spawn",
+  "wz_os_thread_join",
+  "wz_os_thread_is_finished",
+  "wz_os_sleep_ms",
+]
+counted = true
+
+[[hook]]
+name = "wz-pico-board"
+about = "The sleep and random source of the pico C ABI on Zephyr (os-zephyr): the image's C glue defines them (deploy/zephyr-common/wz_pico_os_zephyr.c under CONFIG_WZ_PICO_OS)."
+symbols = ["wz_pico_random_fill", "wz_pico_sleep_ms", "wz_pico_sleep_s", "wz_pico_sleep_us"]
+counted = true
+
+[[hook]]
+name = "global-allocator"
+about = "The program's #[global_allocator]; rustc refuses a program that needs one and has none, or has two."
+symbols = []
+counted = false
+
+[[hook]]
+name = "panic-handler"
+about = "The #[panic_handler] of a program without std; rustc refuses one with none or two."
+symbols = []
+counted = false
+
+[[need]]
+hook = "critical-section"
+crate = "wz-runtime-coop"
+waived_by = ["single-context"]
+why = "src/cs.rs takes critical_section::with unless the program states that one context of execution reaches each runtime's cells: a statement about the whole program."
+
+[[need]]
+hook = "critical-section"
+crate = "wz-platform"
+unless = ["std", "os-sys"]
+why = "Without a host (std or os-sys) the lock of src/sync.rs and the kernel arm of src/os.rs take the critical section."
+
+[[need]]
+hook = "critical-section"
+crate = "wz-mcu-clock"
+why = "The SysTick wrap count is a critical_section::Mutex."
+
+[[need]]
+hook = "critical-section"
+crate = "portable-atomic"
+when = ["critical-section"]
+targets = [
+  "thumbv6m-none-eabi",
+  "thumbv7m-none-eabi",
+  "thumbv7em-none-eabi",
+  "thumbv7em-none-eabihf",
+  "thumbv8m.base-none-eabi",
+  "thumbv8m.main-none-eabi",
+  "riscv32imc-unknown-none-elf",
+  "riscv32imac-unknown-none-elf",
+]
+why = "Its fallback for an atomic the target lacks (64-bit ones on a 32-bit core, every compare-and-swap on one without it) takes the critical section."
+
+[[need]]
+hook = "wz-os"
+crate = "wz-platform"
+unless = ["std", "os-sys"]
+why = "The kernel arm of src/os.rs declares the wz_os_* functions extern."
+
+[[need]]
+hook = "wz-pico-board"
+crate = "wz-capi-pico"
+when = ["os-zephyr"]
+why = "src/os/zephyr.rs declares the wz_pico_* functions extern."
+
+[[provide]]
+hook = ["critical-section"]
+crate = "critical-section"
+feature = "std"
+why = "A std mutex: a hosted program's or a test's."
+
+[[provide]]
+hook = ["critical-section"]
+crate = "cortex-m"
+feature = "critical-section-single-core"
+why = "Interrupts masked on a single-core Cortex-M image."
+
+[[provide]]
+hook = ["critical-section", "wz-os"]
+crate = "wz-platform"
+feature = "image-stand-in"
+test_only = true
+why = "The image's functions for a test built as an image is (src/image_stand_in.rs)."
+
+[[provide]]
+hook = ["critical-section", "panic-handler"]
+macro = "posix_image_no_heap"
+why = "wz-runtime-posix: a POSIX image without std."
+
+[[provide]]
+hook = ["critical-section", "panic-handler"]
+macro = "zephyr_image_no_heap"
+why = "wz-runtime-zephyr: irq_lock as the section, without an allocator."
+
+[[provide]]
+hook = ["critical-section", "panic-handler", "global-allocator"]
+macro = "zephyr_image"
+why = "wz-runtime-zephyr: zephyr_image_no_heap! and the kernel heap."
+
+[[provide]]
+hook = ["global-allocator", "panic-handler"]
+macro = "c_library_runtime"
+why = "wz-cdylib-runtime: what a C library without std links."
+
+# The programs: a package built with its features for a target. A deploy image is a workspace of
+# its own, named by its manifest.
+
+[[form]]
+name = "wz-capi-c"
+package = "wz-capi-c"
+about = "The zenoh-c library of the tokio engine (the default form)."
+
+[[form]]
+name = "wz-capi-c-identity"
+package = "wz-capi-c"
+features = ["identity-make"]
+about = "The tokio form with the identity door, whose certificate read-back named the cooperative runtime."
+
+[[form]]
+name = "wz-capi-c-coop"
+package = "wz-capi-c"
+default_features = false
+features = ["os-host"]
+about = "The zenoh-c library of the cooperative engine."
+
+[[form]]
+name = "wz-capi-c-coop-identity"
+package = "wz-capi-c"
+default_features = false
+features = ["os-host", "identity-make"]
+about = "The cooperative form with the identity door."
+
+[[form]]
+name = "wz-capi-pico-lib"
+package = "wz-capi-pico-lib"
+about = "The zenoh-pico library of the host."
+
+[[form]]
+name = "wz-capi-pico-ext"
+package = "wz-capi-pico-ext"
+
+[[form]]
+name = "wz-capi-dissect"
+package = "wz-capi-dissect"
+
+[[form]]
+name = "wz-capi-replay"
+package = "wz-capi-replay"
+
+[[form]]
+name = "wz-plugin-example"
+package = "wz-plugin-example"
+
+[[form]]
+name = "wz-volume-example"
+package = "wz-volume-example"
+
+[[form]]
+name = "wz-ap-demo"
+package = "wz-ap-demo"
+
+[[form]]
+name = "wz-analyze"
+package = "wz-analyze"
+
+[[form]]
+name = "wz-replay"
+package = "wz-replay"
+
+[[form]]
+name = "wz-e2e-pubsub"
+package = "wz-e2e-pubsub"
+
+[[form]]
+name = "wz-e2e-queryable"
+package = "wz-e2e-queryable"
+
+[[form]]
+name = "wz-e2e-zget"
+package = "wz-e2e-zget"
+
+[[form]]
+name = "wz-e2e-liveliness"
+package = "wz-e2e-liveliness"
+
+[[form]]
+name = "wz-e2e-liveliness-token"
+package = "wz-e2e-liveliness-token"
+
+[[form]]
+name = "wz-e2e-declare-observer"
+package = "wz-e2e-declare-observer"
+
+[[form]]
+name = "wz-e2e-silent-peer"
+package = "wz-e2e-silent-peer"
+
+[[form]]
+name = "wz-e2e-admin-probe"
+package = "wz-e2e-admin-probe"
+
+[[form]]
+name = "mcu-qemu-demo"
+package = "mcu-qemu-demo"
+manifest = "deploy/mcu-qemu-demo/Cargo.toml"
+target = "thumbv7m-none-eabi"
+
+[[form]]
+name = "mcu-freertos-demo"
+package = "mcu-freertos-demo"
+manifest = "deploy/mcu-freertos-demo/Cargo.toml"
+target = "thumbv7m-none-eabi"
+
+[[form]]
+name = "mcu-link-noalloc-probe"
+package = "mcu-link-noalloc-probe"
+manifest = "deploy/mcu-link-noalloc-probe/Cargo.toml"
+target = "thumbv7m-none-eabi"
+
+[[form]]
+name = "mcu-noheap-probe"
+package = "mcu-noheap-probe"
+manifest = "deploy/mcu-noheap-probe/Cargo.toml"
+target = "thumbv7m-none-eabi"
+
+[[form]]
+name = "mcu-session-acceptor"
+package = "mcu-session-acceptor"
+manifest = "deploy/mcu-session-acceptor/Cargo.toml"
+target = "thumbv7m-none-eabi"
+
+[[form]]
+name = "mcu-multicast-e2e"
+package = "mcu-multicast-e2e"
+manifest = "deploy/mcu-multicast-e2e/Cargo.toml"
+target = "thumbv7m-none-eabi"
+
+[[form]]
+name = "mcu-admin-node"
+package = "mcu-admin-node"
+manifest = "deploy/mcu-admin-node/Cargo.toml"
+target = "thumbv7m-none-eabi"
+
+[[form]]
+name = "mcu-session-acceptor-fixed"
+package = "mcu-session-acceptor"
+manifest = "deploy/mcu-session-acceptor/Cargo.toml"
+default_features = false
+features = ["fixed-memory"]
+target = "thumbv7m-none-eabi"
+
+[[form]]
+name = "mcu-multicast-e2e-fixed"
+package = "mcu-multicast-e2e"
+manifest = "deploy/mcu-multicast-e2e/Cargo.toml"
+default_features = false
+features = ["fixed-memory"]
+target = "thumbv7m-none-eabi"
+
+[[form]]
+name = "mcu-admin-node-fixed"
+package = "mcu-admin-node"
+manifest = "deploy/mcu-admin-node/Cargo.toml"
+default_features = false
+features = ["fixed-memory"]
+target = "thumbv7m-none-eabi"
+
+[[form]]
+name = "host-slot-node"
+package = "host-slot-node"
+manifest = "deploy/host-slot-node/Cargo.toml"
+target = "x86_64-unknown-linux-gnu"
+
+[[form]]
+name = "zephyr-admin-loopback"
+package = "wz-zephyr-admin-loopback"
+manifest = "deploy/zephyr-admin-loopback/rust/Cargo.toml"
+target = "thumbv7em-none-eabihf"
+
+[[form]]
+name = "zephyr-admin-node"
+package = "wz-zephyr-admin-node"
+manifest = "deploy/zephyr-admin-node/rust/Cargo.toml"
+target = "thumbv7em-none-eabihf"
+
+[[form]]
+name = "zephyr-app"
+package = "wz-zephyr-app"
+manifest = "deploy/zephyr-app/rust/Cargo.toml"
+target = "thumbv7em-none-eabihf"
+
+[[form]]
+name = "zephyr-pico-compare"
+package = "wz-zephyr-pico-compare"
+manifest = "deploy/zephyr-pico-compare/rust/Cargo.toml"
+target = "thumbv7em-none-eabihf"
+
+[[form]]
+name = "zephyr-tls-loopback"
+package = "wz-zephyr-tls-loopback"
+manifest = "deploy/zephyr-tls-loopback/rust/Cargo.toml"
+target = "thumbv7em-none-eabihf"
+
+[[form]]
+name = "zephyr-capi-pico"
+package = "wz-zephyr-capi-pico"
+manifest = "deploy/zephyr-capi-pico/rust/Cargo.toml"
+target = "thumbv7em-none-eabihf"
+outside = ["wz-os", "wz-pico-board"]
+
+# The findings not yet repaid, each with the item that repays it (docs/design/crate-layers.md,
+# section 4). A row whose finding is gone fails as STALE, so the list only falls.
+
+[[accepted]]
+rule = "CHOSEN-BELOW"
+subject = "wz-capi-coop -> default"
+why = "D1 (docs/design/crate-layers.md): the section policy of the cooperative runtime is a crate feature (single-context), so the crate that states one context of execution states it for every runtime of the program. Repaid when the policy is a type of each runtime (LockKind gains the section, chosen by the owner of the runtime) and the feature is gone."
+
+[[accepted]]
+rule = "CHOSEN-BELOW"
+subject = "wz-capi-pico -> default"
+why = "D1 (docs/design/crate-layers.md): the section policy of the cooperative runtime is a crate feature (single-context), so the crate that states one context of execution states it for every runtime of the program. Repaid when the policy is a type of each runtime (LockKind gains the section, chosen by the owner of the runtime) and the feature is gone."
+
+[[accepted]]
+rule = "CHOSEN-BELOW"
+subject = "wz-mesh-client -> zenoh/engine-coop"
+why = "D1 (docs/design/crate-layers.md): the section policy of the cooperative runtime is a crate feature (single-context), so the crate that states one context of execution states it for every runtime of the program. Repaid when the policy is a type of each runtime (LockKind gains the section, chosen by the owner of the runtime) and the feature is gone."
+
+[[accepted]]
+rule = "RUNTIME"
+subject = "wz-runtime-coop reaches tokio"
+why = "D2: the shared-memory host layer stands on the zenoh family's segment crates (zenoh-shm, zenoh-core), which link tokio through zenoh-runtime; with shared memory on, the cooperative runtime links tokio. Repaid by a segment layer below the engines that names no runtime."
+
+[[accepted]]
+rule = "RUNTIME"
+subject = "wz-shm-host reaches tokio"
+why = "D2: the shared-memory host layer stands on the zenoh family's segment crates (zenoh-shm, zenoh-core), which link tokio through zenoh-runtime; with shared memory on, the cooperative runtime links tokio. Repaid by a segment layer below the engines that names no runtime."
+
+[[accepted]]
+rule = "UPWARD"
+subject = "wz-shm-host -> zenoh-core"
+why = "D2: the shared-memory host layer stands on the zenoh family's segment crates (zenoh-shm, zenoh-core), which link tokio through zenoh-runtime; with shared memory on, the cooperative runtime links tokio. Repaid by a segment layer below the engines that names no runtime."
+
+[[accepted]]
+rule = "UPWARD"
+subject = "wz-shm-host -> zenoh-shm"
+why = "D2: the shared-memory host layer stands on the zenoh family's segment crates (zenoh-shm, zenoh-core), which link tokio through zenoh-runtime; with shared memory on, the cooperative runtime links tokio. Repaid by a segment layer below the engines that names no runtime."
+
+[[accepted]]
+rule = "EXCLUSIVE"
+subject = "wz-capi-c: app-transport | engine-tokio"
+why = "Paid by the tokio exit: the engine-tokio selection and what it refuses leave with the tokio engine."
+
+[[accepted]]
+rule = "EXCLUSIVE"
+subject = "wz-capi-c: config-drive | engine-tokio"
+why = "Paid by the tokio exit: the engine-tokio selection and what it refuses leave with the tokio engine."
+
+[[accepted]]
+rule = "EXCLUSIVE"
+subject = "wz-capi-c: engine-tokio | os-host"
+why = "Paid by the tokio exit: the engine-tokio selection and what it refuses leave with the tokio engine."
+
+[[accepted]]
+rule = "EXCLUSIVE"
+subject = "wz-capi-c: engine-tokio | reassembly-router"
+why = "Paid by the tokio exit: the engine-tokio selection and what it refuses leave with the tokio engine."
+
+[[accepted]]
+rule = "EXCLUSIVE"
+subject = "wz-capi-c: engine-tokio | session-step"
+why = "Paid by the tokio exit: the engine-tokio selection and what it refuses leave with the tokio engine."
+
+[[accepted]]
+rule = "EXCLUSIVE"
+subject = "wz-capi-c: os-host | transport_serial"
+why = "D3: the cooperative engine of the zenoh-c library has no serial or unixpipe link, so the selection refuses them. Repaid when the engine carries the link and the feature only adds."
+
+[[accepted]]
+rule = "EXCLUSIVE"
+subject = "wz-capi-c: os-host | transport_unixpipe"
+why = "D3: the cooperative engine of the zenoh-c library has no serial or unixpipe link, so the selection refuses them. Repaid when the engine carries the link and the feature only adds."
+
+[[accepted]]
+rule = "EXCLUSIVE"
+subject = "wz-capi-pico: multi-thread | single-thread"
+why = "D4: the pico library carries its program's selections (the host or Zephyr, the threads arm of its header, the TLS backend) as features, and what a platform cannot carry as a refusal. Repaid when the platform is a port the artifact fills and a capability absent on it is refused by the build key at the artifact."
+
+[[accepted]]
+rule = "EXCLUSIVE"
+subject = "wz-capi-pico: os-host | os-zephyr"
+why = "D4: the pico library carries its program's selections (the host or Zephyr, the threads arm of its header, the TLS backend) as features, and what a platform cannot carry as a refusal. Repaid when the platform is a port the artifact fills and a capability absent on it is refused by the build key at the artifact."
+
+[[accepted]]
+rule = "EXCLUSIVE"
+subject = "wz-capi-pico: os-host | raweth-transport"
+why = "D4: the pico library carries its program's selections (the host or Zephyr, the threads arm of its header, the TLS backend) as features, and what a platform cannot carry as a refusal. Repaid when the platform is a port the artifact fills and a capability absent on it is refused by the build key at the artifact."
+
+[[accepted]]
+rule = "EXCLUSIVE"
+subject = "wz-capi-pico: os-host | transport-link-quic"
+why = "D4: the pico library carries its program's selections (the host or Zephyr, the threads arm of its header, the TLS backend) as features, and what a platform cannot carry as a refusal. Repaid when the platform is a port the artifact fills and a capability absent on it is refused by the build key at the artifact."
+
+[[accepted]]
+rule = "EXCLUSIVE"
+subject = "wz-capi-pico: os-zephyr | scout"
+why = "D4: the pico library carries its program's selections (the host or Zephyr, the threads arm of its header, the TLS backend) as features, and what a platform cannot carry as a refusal. Repaid when the platform is a port the artifact fills and a capability absent on it is refused by the build key at the artifact."
+
+[[accepted]]
+rule = "EXCLUSIVE"
+subject = "wz-capi-pico: os-zephyr | transport-link-quic"
+why = "D4: the pico library carries its program's selections (the host or Zephyr, the threads arm of its header, the TLS backend) as features, and what a platform cannot carry as a refusal. Repaid when the platform is a port the artifact fills and a capability absent on it is refused by the build key at the artifact."
+
+[[accepted]]
+rule = "EXCLUSIVE"
+subject = "wz-capi-pico: os-zephyr | transport-link-serial"
+why = "D4: the pico library carries its program's selections (the host or Zephyr, the threads arm of its header, the TLS backend) as features, and what a platform cannot carry as a refusal. Repaid when the platform is a port the artifact fills and a capability absent on it is refused by the build key at the artifact."
+
+[[accepted]]
+rule = "EXCLUSIVE"
+subject = "wz-capi-pico: os-zephyr | transport-link-tls"
+why = "D4: the pico library carries its program's selections (the host or Zephyr, the threads arm of its header, the TLS backend) as features, and what a platform cannot carry as a refusal. Repaid when the platform is a port the artifact fills and a capability absent on it is refused by the build key at the artifact."
+
+[[accepted]]
+rule = "EXCLUSIVE"
+subject = "wz-capi-pico: os-zephyr | transport-link-unixpipe"
+why = "D4: the pico library carries its program's selections (the host or Zephyr, the threads arm of its header, the TLS backend) as features, and what a platform cannot carry as a refusal. Repaid when the platform is a port the artifact fills and a capability absent on it is refused by the build key at the artifact."
+
+[[accepted]]
+rule = "EXCLUSIVE"
+subject = "wz-capi-pico: os-zephyr | transport-link-ws"
+why = "D4: the pico library carries its program's selections (the host or Zephyr, the threads arm of its header, the TLS backend) as features, and what a platform cannot carry as a refusal. Repaid when the platform is a port the artifact fills and a capability absent on it is refused by the build key at the artifact."
+
+[[accepted]]
+rule = "EXCLUSIVE"
+subject = "wz-capi-pico: tls-mbedtls | transport-link-tls"
+why = "D4: the pico library carries its program's selections (the host or Zephyr, the threads arm of its header, the TLS backend) as features, and what a platform cannot carry as a refusal. Repaid when the platform is a port the artifact fills and a capability absent on it is refused by the build key at the artifact."
+
+[[accepted]]
+rule = "EXCLUSIVE"
+subject = "wz-tls-mbedtls: alloc | session-slot"
+why = "D5: the mbedTLS channel's two memory forms (heap and session slot) are two selections of one crate. Repaid when the slot form is a type the caller chooses and the heap form only adds."
+
+[[accepted]]
+rule = "EXCLUSIVE"
+subject = "wz: api-compat-c | api-compat-pico"
+why = "D6: the facade selects the program's platform and C ABI preset by features. Repaid when the facade only re-exports and the artifact names the platform crate and the preset."
+
+[[accepted]]
+rule = "EXCLUSIVE"
+subject = "wz: platform-freertos | platform-zephyr"
+why = "D6: the facade selects the program's platform and C ABI preset by features. Repaid when the facade only re-exports and the artifact names the platform crate and the preset."
+
+[[accepted]]
+rule = "EXCLUSIVE"
+subject = "wz: platform-freertos | platform-zephyr-fixed"
+why = "D6: the facade selects the program's platform and C ABI preset by features. Repaid when the facade only re-exports and the artifact names the platform crate and the preset."
+
+[[accepted]]
+rule = "EXCLUSIVE"
+subject = "wz: platform-freertos | runtime-tokio"
+why = "Paid by the tokio exit: the engine-tokio selection and what it refuses leave with the tokio engine."
+
+[[accepted]]
+rule = "EXCLUSIVE"
+subject = "wz: platform-zephyr | runtime-tokio"
+why = "Paid by the tokio exit: the engine-tokio selection and what it refuses leave with the tokio engine."
+
+[[accepted]]
+rule = "EXCLUSIVE"
+subject = "wz: platform-zephyr-fixed | runtime-tokio"
+why = "Paid by the tokio exit: the engine-tokio selection and what it refuses leave with the tokio engine."

@@ -89,7 +89,7 @@ extern "C" {
  *
  * Use the revision to EXPLAIN an absence, not to predict a presence: on
  * a failed lookup, report the number so the message reads "library
- * reports revision 1; that function arrives at 2" instead of a bare
+ * reports revision R; that function arrives at R+1" instead of a bare
  * missing symbol. Resolve wz_capi_c_abi_version itself before calling
  * it on that path -- a library old enough to lack a function may
  * predate the version function as well, and a probe that crashes while
@@ -144,6 +144,11 @@ const char *wz_capi_c_layout_name(size_t index);
  * document is doing — ASK wz_capi_c_config_disposition. Use the list
  * when you want the set wz NAMES, for instance to diff two builds'
  * surfaces; use the predicate when you have a key and want the answer.
+ *
+ * In builds with the `config-surface` feature, which is OFF by default
+ * (zenoh-c has no such functions; a program hands its document to
+ * z_open): the tools that classify a document or compare two builds
+ * read a build with it on.
  * ------------------------------------------------------------------ */
 
 /* How many config keys THIS LIBRARY honours when reading a stock zenoh
@@ -156,7 +161,8 @@ const char *wz_capi_c_layout_name(size_t index);
  * socket buffers of a link on the tokio engine, an interest's wait and
  * the plugins on the cooperative one. For such a key
  * wz_capi_c_config_disposition answers
- * WZ_CAPI_C_CONFIG_DECLARED_UNHONOURED. Since revision 15. */
+ * WZ_CAPI_C_CONFIG_DECLARED_UNHONOURED. Since revision
+ * @abi-revision(config-not-in-build). */
 size_t wz_capi_c_config_honoured_count(void);
 
 /* The name of honoured key `index`, or NULL past the end. Walk it until
@@ -273,8 +279,9 @@ z_result_t wz_capi_c_config_validate(const z_loaned_config_t *config,
 z_result_t wz_capi_c_config_validate_for_build(const z_loaned_config_t *config,
                                                z_owned_string_t *out_defects);
 
-/* What an open of this config would ask of the operating system (revision 7),
- * as ONE JSON object with the keys of the target-build manifest
+/* What an open of this config would ask of the operating system
+ * (revision @abi-revision(config-device-requires)), as ONE JSON object with
+ * the keys of the target-build manifest
  * (docs/target-build-contract.md T9):
  *
  *     {"requires": [...], "may_require": [...] or null, "unknown": [...]}
@@ -340,7 +347,7 @@ z_result_t wz_capi_c_config_validate_topology_with_external(
     z_owned_string_t *out_defects);
 
 /* ------------------------------------------------------------------ *
- * The config verdict as ROWS. Revision 4.
+ * The config verdict as ROWS. Revision @abi-revision(config-verdict-rows).
  *
  * The verdict functions above answer in lines,
  * `<VariantName>: <message>`, and a line is for a person. A caller that attaches each
@@ -382,7 +389,8 @@ z_result_t wz_capi_c_config_validate_topology_with_external(
  * refusal is named as a defect is: OutOfRange, UnknownMode,
  * NestConflict and the rest of the reader's own for a config; NoConfig,
  * NoExternal, ExternalNotUtf8, NameNotUtf8 (Z_EPARSE) and NameEmpty
- * (Z_EINVAL) for an argument.
+ * (Z_EINVAL) for an argument; NoRoom (Z_EINVAL) when the heap had no
+ * room to read the config.
  *
  * MEMORY. The verdict is yours and is freed by
  * wz_capi_c_config_verdict_drop. It is written on EVERY path that can
@@ -471,7 +479,8 @@ bool wz_capi_c_internal_config_verdict_check(
     const wz_capi_c_owned_config_verdict_t *this_);
 
 /* ------------------------------------------------------------------ *
- * What a config's access control decides (revision 20).
+ * What a config's access control decides
+ * (revision @abi-revision(config-acl-verdicts)).
  *
  * In builds with `config-verdict` and `interceptors`, both ON by
  * default. A build without either exports no such function.
@@ -538,7 +547,7 @@ bool wz_capi_c_internal_config_verdict_check(
  *   document      the document's name and revision, the envelope every
  *                 document of the dissect library opens with: a key renamed
  *                 or removed moves the revision, so read by name and check
- *                 it. Revision 1 is the shape described here.
+ *                 it. "revision":1 is the shape described here.
  *   zenoh_layout  the zenoh release whose config layout the questions were
  *                 put to, as a version string.
  *
@@ -624,7 +633,8 @@ size_t wz_capi_c_config_zenoh_link_scheme_count(void);
 const char *wz_capi_c_config_zenoh_link_scheme(size_t index);
 
 /* ------------------------------------------------------------------ *
- * The sending side of an end-to-end protected message (revision 5).
+ * The sending side of an end-to-end protected message
+ * (revision @abi-revision(e2e-sender)).
  * Present in a build with the `e2e-sender` feature, which is off by
  * default: it is wz's own surface, with no upstream zenoh-c
  * counterpart to be a drop-in for.
@@ -729,7 +739,8 @@ bool wz_capi_c_internal_e2e_sender_check(
     const wz_capi_c_owned_e2e_sender_t *this_);
 
 /* ------------------------------------------------------------------ *
- * The sender of a declared segment profile (revision 14).
+ * The sender of a declared segment profile
+ * (revision @abi-revision(segment-sender)).
  *
  * In builds with the `segment-sender` feature, which is OFF by default
  * (zenoh-c has no such functions): a participant that sends to a
@@ -860,7 +871,7 @@ bool wz_capi_c_internal_segment_sender_check(
     const wz_capi_c_owned_segment_sender_t *this_);
 
 /* ------------------------------------------------------------------ *
- * What one message may weigh (revision 6).
+ * What one message may weigh (revision @abi-revision(message-size-limit)).
  *
  * A z_put, z_delete, z_publisher_put or z_publisher_delete whose message
  * is larger than this session sends is refused BEFORE anything leaves,
@@ -888,8 +899,8 @@ z_result_t wz_capi_c_session_max_message_bytes(const z_loaned_session_t *session
 
 /* ------------------------------------------------------------------ *
  * Group membership: zenoh-ext's Group / Member / GroupEvent. Revision
- * 3. Present only where Z_FEATURE_UNSTABLE_API is, as every ze_
- * function is: upstream marks zenoh-ext's group unstable; and only in a
+ * @abi-revision(group-membership). Present only where
+ * Z_FEATURE_UNSTABLE_API is, as every ze_ function is: upstream marks zenoh-ext's group unstable; and only in a
  * build with the `group` feature, which is off by default, as zenoh-c
  * has no group surface.
  *
@@ -1104,7 +1115,7 @@ bool wz_capi_c_internal_group_check(const wz_capi_c_owned_group_t *this_);
 #endif /* Z_FEATURE_UNSTABLE_API */
 
 /* ------------------------------------------------------------------ *
- * The observation plane (revision 8).
+ * The observation plane (revision @abi-revision(observation-plane)).
  *
  * Four instruments zenoh-c has not, each a feature of the library that
  * is OFF in a build made as the reference is: a library built without
@@ -1149,8 +1160,9 @@ bool wz_capi_c_internal_group_check(const wz_capi_c_owned_group_t *this_);
  * which carries a time, refuses its put (Z_EGENERIC) and its delete
  * (Z_EINVAL) until then. `z_timestamp_new` is a program reading the
  * clock and is answered whatever the clock's standing: the policy is the
- * stamper's, and upstream's clock always gives a time. Since revision 16;
- * before it `z_timestamp_new` read the system clock.
+ * stamper's, and upstream's clock always gives a time. Since revision
+ * @abi-revision(node-clock-timestamp); before it `z_timestamp_new` read the
+ * system clock.
  *
  * The registry is the process's instruments', which the program's first
  * config opens, its places as many as the runtime limits stated before it
@@ -1308,7 +1320,8 @@ uint8_t wz_capi_c_supervision_state(uint8_t checkpoint);
 /* The library hands the source this struct with struct_size set to its
  * bytes, every field zeroed, and the source writes no byte past
  * struct_size: a field is only ever added at the end, so a source
- * compiled before it leaves it unanswered. Since revision 21. */
+ * compiled before it leaves it unanswered. Since revision
+ * @abi-revision(resource-reading-size). */
 typedef struct wz_capi_c_resource_reading_t {
     size_t struct_size;
     uint8_t available; /* WZ_CAPI_C_SNAPSHOT_HAS_*: which of the readings below the source answers */
@@ -1354,8 +1367,9 @@ z_result_t wz_capi_c_snapshot_read(uint8_t *out, size_t capacity, size_t *length
  * Present in every build. */
 const char *wz_capi_c_conformance_digest(void);
 
-/* A NODE'S LIFECYCLE VERBS FROM A CLIENT (revision 10): the key a verb is
- * asked by, and the answer read back. In builds with the `lifecycle-doors`
+/* A NODE'S LIFECYCLE VERBS FROM A CLIENT (revision
+ * @abi-revision(lifecycle-doors)): the key a verb is asked by, and the answer
+ * read back. In builds with the `lifecycle-doors`
  * feature, which is OFF by default (zenoh-c has no such functions): a client that
  * asks a node's verbs builds the library with it on. Both are pure calls over the caller's
  * memory, with no session and no allocation, and both are the library's one
@@ -1457,8 +1471,8 @@ typedef struct wz_capi_c_lifecycle_read_t {
 z_result_t wz_capi_c_lifecycle_read(const uint8_t *bytes, size_t len,
                                     wz_capi_c_lifecycle_read_t *out);
 
-/* THE IDENTITY A CLIENT PRESENTS (revision 11): a P-256 key and a
- * certificate self-signed over it, made on this computer by the contract of a
+/* THE IDENTITY A CLIENT PRESENTS (revision @abi-revision(identity-make)): a
+ * P-256 key and a certificate self-signed over it, made on this computer by the contract of a
  * declared node's `--make-identity`, and the zid the key names. A pure call
  * over two paths: no session, no runtime. Call it once, before the first
  * session over TLS:
@@ -1504,8 +1518,9 @@ z_result_t wz_capi_c_identity_make(const char *certificate,
                                    wz_capi_c_identity_t *out);
 
 /* ------------------------------------------------------------------ *
- * THE STATEMENTS OF A CALL BEYOND THE ZENOH-C OPTIONS (revision 12), in
- * builds with the `switch-doors` feature, which is OFF by default.
+ * THE STATEMENTS OF A CALL BEYOND THE ZENOH-C OPTIONS (revision
+ * @abi-revision(switch-doors)), in builds with the `switch-doors` feature,
+ * which is OFF by default.
  *
  * Four things a call can state that zenoh-c has no field for:
  *
@@ -1623,8 +1638,8 @@ z_result_t wz_capi_c_declare_queryable_ext(
     const z_loaned_keyexpr_t *key_expr, z_moved_closure_query_t *callback,
     z_queryable_options_t *options, const wz_capi_c_entity_ext_t *ext);
 
-/* Revision 13: z_liveliness_declare_token and
- * z_liveliness_declare_subscriber limited to the links `ext` names (NULL
+/* Revision @abi-revision(liveliness-entity-links):
+ * z_liveliness_declare_token and z_liveliness_declare_subscriber limited to the links `ext` names (NULL
  * for no limit), as an entity above is. A token is announced to the nodes
  * behind those links only, and a multicast group, which no slot names, is
  * not told of it; a liveliness subscriber on the session itself hears it
@@ -1641,8 +1656,8 @@ z_result_t wz_capi_c_liveliness_declare_subscriber_ext(
     const wz_capi_c_entity_ext_t *ext);
 
 /* ------------------------------------------------------------------ *
- * Revision 17: A SUBSCRIBER WHOSE CALLBACK RUNS OFF THE RECEIVE PATH
- * (the `rx-callback-offload` capability, off by default).
+ * Revision @abi-revision(rx-callback-offload): A SUBSCRIBER WHOSE CALLBACK
+ * RUNS OFF THE RECEIVE PATH (the `rx-callback-offload` capability, off by default).
  *
  * wz_capi_c_declare_subscriber_offloaded is z_declare_subscriber with
  * one more argument. Every place a sample of the subscription arrives
@@ -1718,8 +1733,8 @@ z_result_t wz_capi_c_declare_subscriber_offloaded(
 z_result_t wz_capi_c_subscriber_offload_stats(
     const z_loaned_subscriber_t *subscriber, wz_capi_c_offload_stats_t *out);
 
-/* Revision 18: z_liveliness_get limited to the links `ext` names (NULL
- * for no limit), in a build with `liveliness-get` as well. The snapshot
+/* Revision @abi-revision(liveliness-get-links): z_liveliness_get limited to
+ * the links `ext` names (NULL for no limit), in a build with `liveliness-get` as well. The snapshot
  * is asked of the nodes behind those links only, and a multicast group,
  * which no slot names, is not asked; the session's own tokens are behind
  * no link and answer it whatever the restriction says. */
@@ -1730,7 +1745,7 @@ z_result_t wz_capi_c_liveliness_get_ext(const z_loaned_session_t *session,
                                         const wz_capi_c_entity_ext_t *ext);
 
 /* ------------------------------------------------------------------ *
- * Revision 19: A TIME BASE THE PROGRAM SUPPLIES.
+ * Revision @abi-revision(time-base): A TIME BASE THE PROGRAM SUPPLIES.
  *
  * In builds with the `time-base` feature, which is OFF by default
  * (zenoh-c has no such functions).
@@ -1810,8 +1825,8 @@ bool wz_capi_c_internal_time_base_check(
     const wz_capi_c_owned_time_base_t *this_);
 
 /* ------------------------------------------------------------------ *
- * Revision 27: A TRANSPORT THE PROGRAM SUPPLIES, THE APPLICATION'S
- * DRIVE AND ITS STEP.
+ * Revision @abi-revision(capi-c-program-transport-drive-step):
+ * A TRANSPORT THE PROGRAM SUPPLIES, THE APPLICATION'S DRIVE AND ITS STEP.
  *
  * In builds with the `app-transport`, `config-drive` and `session-step`
  * features, each OFF by default (zenoh-c has no such functions), on the

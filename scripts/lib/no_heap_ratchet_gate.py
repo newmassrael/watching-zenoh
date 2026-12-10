@@ -103,7 +103,7 @@ and 0 only when every row was judged and held.
                          is one arm
     --release-form=ARGS  fail when the cargo arguments a release profile resolved to (the first
                          line of `wz_config.py --resolve-build`) name the on-use form, before the
-                         lane builds it (docs/c-abi-migration/heap-native.md, 9.2); given with
+                         lane builds it (docs/size/steps/heap-native.md, 9.2); given with
                          `=`, since the arguments begin with `--`
 
 `--table PATH` reads another table than the committed one.
@@ -1058,4 +1058,8 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import tool_memory
+
+    tool_memory.hold(__file__)
     sys.exit(main())

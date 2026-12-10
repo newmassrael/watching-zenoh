@@ -652,6 +652,11 @@ pub struct LinkTx<R: SessionRuntime> {
     /// and rule a group's transmit state keeps too ([`crate::transmitted`]).
     #[cfg(feature = "transport-keepalive")]
     pub transmitted: crate::transmitted::Transmitted<AtomicBool>,
+    /// Whether a KeepAlive is owed: its tick ended while the link had no room for it, and it is
+    /// sent at the link's next turn unless the line spoke first
+    /// (`SessionLinkActions::send_owed_keep_alive`).
+    #[cfg(feature = "transport-keepalive")]
+    pub keep_alive_owed: R::Flag,
     /// Whether this link's batches leave compressed and are read so: settled where the link is
     /// established, from the capability its session negotiated, and withdrawn by a reopen
     /// (`SessionLinkActions::compresses_batches`). The link's and not
@@ -765,6 +770,8 @@ impl<R: SessionRuntime> LinkTx<R> {
             writer_only: <R::Flag as crate::runtime_cell::FlagCell>::new(false),
             #[cfg(feature = "transport-keepalive")]
             transmitted: crate::transmitted::Transmitted::default(),
+            #[cfg(feature = "transport-keepalive")]
+            keep_alive_owed: <R::Flag as crate::runtime_cell::FlagCell>::new(false),
             #[cfg(feature = "transport-compression")]
             compresses: <R::Flag as crate::runtime_cell::FlagCell>::new(false),
             #[cfg(feature = "transport-stats")]
@@ -797,7 +804,7 @@ impl<R: SessionRuntime> LinkTx<R> {
     /// link did not write among them), the one message of a chain of fragments once any of them
     /// was lost, and a message dropped for want of room before it entered a frame. Unlike
     /// [`Self::lost_frames`] it starts again at zero where a reconnect places the next link in
-    /// this half's place ([`Self::begin_life`]).
+    /// this half's place (`Self::begin_life`).
     #[cfg(feature = "link-loss-count")]
     pub fn messages_lost_this_life(&self) -> u64 {
         crate::runtime_cell::WordCell::load(
@@ -1092,11 +1099,20 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
     /// with ONLY codec-close / transport-keepalive has no `select_link` caller and
     /// must not carry the dead seam — the same cfg-skew class run-ci caught for
     /// `send_wire`). It names `Reliability` (codec-union-gated import), so a
-    /// `transport-multilink`-only build with no data-send codec omits it too.
+    /// `transport-multilink`-only build with no data-send codec omits it too. An
+    /// establishment codec reaches it through `send_wire` alone, so only where
+    /// `send_wire` takes one: with a role that sends it and the byte door.
     #[cfg(all(
         feature = "transport-multilink",
         feature = "session-unicast",
-        any(feature = "codec-init-body", feature = "codec-open-body", wz_data_send)
+        any(
+            all(
+                not(feature = "tx-lend-only"),
+                any(feature = "codec-init-body", feature = "codec-open-body"),
+                any(feature = "session-unicast-open", feature = "session-unicast-accept")
+            ),
+            wz_data_send
+        )
     ))]
     fn select_link(
         &self,
@@ -1259,12 +1275,13 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
     /// own timer; a link-only close targets that link), so neither takes the link a conduit
     /// routes to, and neither takes a conduit's lock: a sender may hold one while it waits for
     /// room, and the KeepAlive is what the peer's lease judges. A caller that drains the open
-    /// batches first drains them through their places (`TxRoute::drain_conduits`).
+    /// batches first drains them through their places (`TxRoute::drain_conduits`). Whether the
+    /// link took it.
     #[cfg(all(
         feature = "session-unicast",
         any(feature = "transport-keepalive", feature = "codec-close")
     ))]
-    pub(crate) fn send_unframed(&self, bytes: &[u8], message: Unframed) {
+    pub(crate) fn send_unframed(&self, bytes: &[u8], message: Unframed) -> bool {
         let (reliability, priority, hand) = match message {
             #[cfg(feature = "transport-keepalive")]
             Unframed::KeepAlive(class) => (class, crate::qos::Priority::Control, Handover::Urgent),
@@ -1282,7 +1299,8 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             ),
         };
         self.tx
-            .emit_on_link(self.own, bytes, None, reliability, priority, hand);
+            .emit_on_link(self.own, bytes, None, reliability, priority, hand)
+            == Some(true)
     }
 
     /// R2923 — run `f` on the link a `(reliability, priority)` conduit's frames

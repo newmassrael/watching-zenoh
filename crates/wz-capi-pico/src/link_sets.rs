@@ -829,81 +829,72 @@ pub(crate) mod tests {
         }
     }
 
-    /// The doors over sessions of the cooperative engine, opened from configs that state the
-    /// session's `entity-link-restriction` and the entities the tests hold.
-    #[cfg(all(feature = "peer", feature = "config-policy", feature = "config-limits"))]
+    /// The doors over sessions of the cooperative engine in the simulated world, each stating its
+    /// `entity-link-restriction` and room for the entities the tests hold.
+    #[cfg(all(
+        feature = "peer",
+        feature = "config-policy",
+        feature = "config-limits",
+        feature = "app-transport",
+        feature = "session-step",
+        feature = "config-drive",
+        feature = "connectivity",
+        feature = "time-base"
+    ))]
     pub(crate) mod sessions {
         use core::ffi::{c_void, CStr};
         use core::sync::atomic::{AtomicUsize, Ordering};
-        use std::ffi::CString;
-        use std::time::{Duration, Instant};
+        use std::sync::Arc;
 
         use super::super::*;
         use crate::abi::z_loaned_keyexpr_t;
         use crate::config_policy::zext_config_set_policy;
         use crate::pubsub::z_owned_publisher_t;
         use crate::{
-            z_bytes_copy_from_str, z_bytes_move, z_close, z_closure_query, z_closure_query_move,
+            z_bytes_copy_from_str, z_bytes_move, z_closure_query, z_closure_query_move,
             z_closure_reply, z_closure_reply_move, z_closure_sample, z_closure_sample_move,
-            z_config_default, z_config_loan_mut, z_config_move, z_declare_subscriber, z_open,
-            z_owned_bytes_t, z_owned_closure_query_t, z_owned_closure_reply_t,
-            z_owned_closure_sample_t, z_owned_config_t, z_owned_session_t, z_publisher_drop,
-            z_publisher_loan, z_publisher_move, z_publisher_put, z_put, z_session_drop,
-            z_session_loan, z_session_loan_mut, z_session_move, z_subscriber_drop,
+            z_declare_subscriber, z_loaned_config_t, z_owned_bytes_t, z_owned_closure_query_t,
+            z_owned_closure_reply_t, z_owned_closure_sample_t, z_publisher_drop, z_publisher_loan,
+            z_publisher_move, z_publisher_put, z_put, z_session_loan, z_subscriber_drop,
             z_subscriber_move, zp_config_insert, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY,
         };
 
-        /// A session opened from a config that names `locator` under `key`, its
-        /// `entity-link-restriction` stated `value`, which the test build's domain holds both
-        /// values of, and room for the entities a test holds at once: four subscribers, four
-        /// publishers and the keys they declare, past the one subscriber a session of this
-        /// ABI opens with (`[limit.pico_open]` of `MAX_SUBSCRIPTIONS`).
-        pub(crate) unsafe fn open(key: u8, locator: &str, value: &CStr) -> z_owned_session_t {
-            let mut config = config_for(key, locator, value);
-            let mut session: z_owned_session_t = core::mem::zeroed();
-            assert_eq!(
-                z_open(&mut session, z_config_move(&mut config), core::ptr::null()),
-                Z_OK
-            );
-            session
+        pub(crate) use crate::sim_world::{Node, World};
+
+        /// A session of `world`, listening when `key` is `Z_CONFIG_LISTEN_KEY` and dialling the
+        /// listener otherwise, its `entity-link-restriction` stated `value`, which the test
+        /// build's domain holds both values of, and room for the entities a test holds at once
+        /// ([`state`]).
+        pub(crate) fn open(world: &Arc<World>, key: u8, value: &'static CStr) -> Node {
+            // SAFETY: the world hands the statement the config of its next open, loaned.
+            world.configure_next_open(move |config| unsafe { state(config, value) });
+            if key == Z_CONFIG_LISTEN_KEY {
+                world.listening()
+            } else {
+                world.dialling()
+            }
         }
 
-        /// The config [`open`] opens a session from.
-        pub(crate) unsafe fn config_for(key: u8, locator: &str, value: &CStr) -> z_owned_config_t {
-            let locator = CString::new(locator).expect("a locator");
-            let mut config: z_owned_config_t = core::mem::zeroed();
-            assert_eq!(z_config_default(&mut config), Z_OK);
-            assert_eq!(
-                zp_config_insert(z_config_loan_mut(&mut config), key, locator.as_ptr()),
-                Z_OK
-            );
+        /// State in `config` an `entity-link-restriction` of `value` and room for four
+        /// subscribers, four publishers and the keys they declare, past the one subscriber a session
+        /// of this ABI opens with (`[limit.pico_open]` of `MAX_SUBSCRIPTIONS`).
+        ///
+        /// # Safety
+        /// `config` is a loaned config of this library, held mutably.
+        pub(crate) unsafe fn state(config: *mut z_loaned_config_t, value: &CStr) {
             assert_eq!(
                 zp_config_insert(
-                    z_config_loan_mut(&mut config),
+                    config,
                     crate::config_limits::ZEXT_CONFIG_LIMITS_KEY,
                     c"MAX_SUBSCRIPTIONS=4,MAX_PUBLISHERS=4,MAX_DECLARED_KEYEXPRS=8".as_ptr(),
                 ),
                 Z_OK
             );
             assert_eq!(
-                zext_config_set_policy(
-                    z_config_loan_mut(&mut config),
-                    c"entity-link-restriction".as_ptr(),
-                    value.as_ptr(),
-                ),
+                zext_config_set_policy(config, c"entity-link-restriction".as_ptr(), value.as_ptr()),
                 Z_OK,
                 "the test build's domain of entity-link-restriction holds {value:?}"
             );
-            config
-        }
-
-        pub(crate) unsafe fn close(mut session: z_owned_session_t) {
-            z_close(z_session_loan_mut(&mut session), core::ptr::null());
-            z_session_drop(z_session_move(&mut session));
-        }
-
-        pub(crate) fn listen_locator() -> String {
-            format!("tcp/127.0.0.1:{}", wz_host_test_support::free_port())
         }
 
         pub(crate) unsafe extern "C" fn count_drop(context: *mut c_void) {
@@ -943,8 +934,9 @@ pub(crate) mod tests {
         fn every_door_refuses_a_set_while_the_policy_is_off() {
             // SAFETY: every pointer is to a live value of this frame; each owned block starts null.
             unsafe {
-                let session = open(Z_CONFIG_LISTEN_KEY, &listen_locator(), c"off");
-                let zs = z_session_loan(&session);
+                let world = World::new();
+                let session = open(&world, Z_CONFIG_LISTEN_KEY, c"off");
+                let zs = z_session_loan(&*session);
                 let one = zext_link_set_t { slots: 1 };
                 let key = key("demo/links/off");
                 let drops = AtomicUsize::new(0);
@@ -1133,16 +1125,7 @@ pub(crate) mod tests {
                 assert!(!is_null(&subscriber));
                 z_subscriber_drop(z_subscriber_move(&mut subscriber));
                 assert_eq!(drops.load(Ordering::SeqCst), 6);
-                close(session);
-            }
-        }
-
-        /// Wait until `done`, for at most five seconds, each session stepped by its read task.
-        pub(crate) fn until(what: &str, done: impl Fn() -> bool) {
-            let deadline = Instant::now() + Duration::from_secs(5);
-            while !done() {
-                assert!(Instant::now() < deadline, "timed out waiting for {what}");
-                std::thread::sleep(Duration::from_millis(10));
+                world.end([session]);
             }
         }
 
@@ -1157,12 +1140,12 @@ pub(crate) mod tests {
         /// (`limit_write_filter_links`) or a put that does not read it (`link_sets::of_put`).
         #[test]
         fn a_set_on_the_dialled_slot_reaches_the_peer_and_one_on_another_slot_does_not() {
-            let locator = listen_locator();
+            let world = World::new();
             // SAFETY: every pointer is to a live value of this frame; each owned block starts
             // null and is dropped once below.
             unsafe {
-                let listener = open(Z_CONFIG_LISTEN_KEY, &locator, c"off");
-                let dialler = open(Z_CONFIG_CONNECT_KEY, &locator, c"on");
+                let listener = open(&world, Z_CONFIG_LISTEN_KEY, c"off");
+                let dialler = open(&world, Z_CONFIG_CONNECT_KEY, c"on");
                 let (dialled, other) = (AtomicUsize::new(0), AtomicUsize::new(0));
                 let (to_dialled, to_other) = (AtomicUsize::new(0), AtomicUsize::new(0));
                 let counter = |count: &AtomicUsize| -> *mut c_void {
@@ -1203,37 +1186,37 @@ pub(crate) mod tests {
                 let heard = key("demo/links/heard");
                 let mut subscribers = [
                     subscribe(
-                        z_session_loan(&dialler),
+                        z_session_loan(&*dialler),
                         &heard,
                         counter(&dialled),
                         Some(&slot_0),
                     ),
                     subscribe(
-                        z_session_loan(&dialler),
+                        z_session_loan(&*dialler),
                         &heard,
                         counter(&other),
                         Some(&slot_1),
                     ),
                     subscribe(
-                        z_session_loan(&listener),
+                        z_session_loan(&*listener),
                         &key("demo/links/to-dialled"),
                         counter(&to_dialled),
                         None,
                     ),
                     subscribe(
-                        z_session_loan(&listener),
+                        z_session_loan(&*listener),
                         &key("demo/links/to-other"),
                         counter(&to_other),
                         None,
                     ),
                 ];
-                until(
+                world.turns_until(
                     "the listener's put to reach the subscriber on slot 0",
                     || {
                         let mut payload: z_owned_bytes_t = core::mem::zeroed();
                         assert_eq!(z_bytes_copy_from_str(&mut payload, c"x".as_ptr()), Z_OK);
                         let _ = z_put(
-                            z_session_loan(&listener),
+                            z_session_loan(&*listener),
                             &heard,
                             z_bytes_move(&mut payload),
                             core::ptr::null(),
@@ -1246,7 +1229,7 @@ pub(crate) mod tests {
                     0,
                     "slot 1 names no link of it"
                 );
-                until("the put on slot 0 to reach the listener", || {
+                world.turns_until("the put on slot 0 to reach the listener", || {
                     for (target, links) in [
                         ("demo/links/to-other", &slot_1),
                         ("demo/links/to-dialled", &slot_0),
@@ -1256,7 +1239,7 @@ pub(crate) mod tests {
                         // A put whose set names no link of the session reaches nobody, whatever
                         // it answers; the one on slot 0 is sent.
                         let sent = crate::publication::zext_put(
-                            z_session_loan(&dialler),
+                            z_session_loan(&*dialler),
                             &key(target),
                             z_bytes_move(&mut payload),
                             core::ptr::null(),
@@ -1282,13 +1265,13 @@ pub(crate) mod tests {
                 let (from_dialled, from_other) = (AtomicUsize::new(0), AtomicUsize::new(0));
                 let mut listening = [
                     subscribe(
-                        z_session_loan(&listener),
+                        z_session_loan(&*listener),
                         &key("demo/links/pub-dialled"),
                         counter(&from_dialled),
                         None,
                     ),
                     subscribe(
-                        z_session_loan(&listener),
+                        z_session_loan(&*listener),
                         &key("demo/links/pub-other"),
                         counter(&from_other),
                         None,
@@ -1298,7 +1281,7 @@ pub(crate) mod tests {
                     let mut publisher: z_owned_publisher_t = core::mem::zeroed();
                     assert_eq!(
                         crate::publication::zext_declare_publisher(
-                            z_session_loan(&dialler),
+                            z_session_loan(&*dialler),
                             &mut publisher,
                             &key(target),
                             core::ptr::null(),
@@ -1315,7 +1298,7 @@ pub(crate) mod tests {
                     publish_on("demo/links/pub-other", &slot_1),
                     publish_on("demo/links/pub-dialled", &slot_0),
                 ];
-                until("the publisher on slot 0 to reach the listener", || {
+                world.turns_until("the publisher on slot 0 to reach the listener", || {
                     for publisher in &publishers {
                         let mut payload: z_owned_bytes_t = core::mem::zeroed();
                         assert_eq!(z_bytes_copy_from_str(&mut payload, c"x".as_ptr()), Z_OK);
@@ -1343,8 +1326,7 @@ pub(crate) mod tests {
                 for subscriber in &mut subscribers {
                     z_subscriber_drop(z_subscriber_move(subscriber));
                 }
-                close(dialler);
-                close(listener);
+                world.end([dialler, listener]);
             }
         }
 
@@ -1384,31 +1366,27 @@ pub(crate) mod tests {
         #[cfg(all(feature = "get-options", feature = "interest-answer"))]
         #[test]
         fn a_liveliness_get_on_a_set_asks_the_links_of_the_set_alone() {
-            let locator = listen_locator();
+            let world = World::new();
             // SAFETY: every pointer is to a live value of this frame; each snapshot's context
             // outlives its get, which ended before the context goes.
             unsafe {
-                let mut config = config_for(Z_CONFIG_LISTEN_KEY, &locator, c"off");
-                assert_eq!(
-                    zext_config_set_policy(
-                        z_config_loan_mut(&mut config),
-                        c"interest-answer".as_ptr(),
-                        c"on".as_ptr(),
-                    ),
-                    Z_OK,
-                    "the listener answers a peer's Interest"
-                );
-                let mut listener: z_owned_session_t = core::mem::zeroed();
-                assert_eq!(
-                    z_open(&mut listener, z_config_move(&mut config), core::ptr::null()),
-                    Z_OK
-                );
-                let dialler = open(Z_CONFIG_CONNECT_KEY, &locator, c"on");
+                // The statement runs within this block: the config of the world's next open, loaned
+                // mutably.
+                world.configure_next_open(|config| {
+                    state(config, c"off");
+                    assert_eq!(
+                        zext_config_set_policy(config, c"interest-answer".as_ptr(), c"on".as_ptr()),
+                        Z_OK,
+                        "the listener answers a peer's Interest"
+                    );
+                });
+                let listener = world.listening();
+                let dialler = open(&world, Z_CONFIG_CONNECT_KEY, c"on");
                 let alive = key("demo/links/alive");
                 let mut token: crate::liveliness::z_owned_liveliness_token_t = core::mem::zeroed();
                 assert_eq!(
                     crate::liveliness::z_liveliness_declare_token(
-                        z_session_loan(&listener),
+                        z_session_loan(&*listener),
                         &mut token,
                         &alive,
                         core::ptr::null(),
@@ -1437,7 +1415,7 @@ pub(crate) mod tests {
                     options.timeout_ms = 2_000;
                     assert_eq!(
                         crate::get_end::zext_liveliness_get(
-                            z_session_loan(&dialler),
+                            z_session_loan(&*dialler),
                             &alive,
                             z_closure_reply_move(&mut closure),
                             &mut options,
@@ -1448,12 +1426,12 @@ pub(crate) mod tests {
                         ),
                         Z_OK
                     );
-                    until("the snapshot to end", || {
+                    world.turns_until("the snapshot to end", || {
                         seen.ended.load(Ordering::SeqCst) > 0
                     });
                     seen.tokens.load(Ordering::SeqCst)
                 };
-                until("a snapshot on slot 0 to hear the listener's token", || {
+                world.turns_until("a snapshot on slot 0 to hear the listener's token", || {
                     snapshot(1) > 0
                 });
                 assert_eq!(snapshot(1 << 1), 0, "slot 1 names no link of the dialler");
@@ -1464,8 +1442,7 @@ pub(crate) mod tests {
                 crate::liveliness::z_liveliness_undeclare_token(
                     crate::liveliness::z_liveliness_token_move(&mut token),
                 );
-                close(dialler);
-                close(listener);
+                world.end([dialler, listener]);
             }
         }
     }

@@ -4,6 +4,9 @@ Status: design, 2026-12-05, branch `preflight-1204`. Owner ruling of 2026-12-05:
 the most long-term correct textbook structure". The presubmit tier is this branch's; the
 postsubmit tier is another worker's (`scripts/postsubmit.sh`): section 3 fixes its interface,
 and section 10 says how it is built against it. The bx changes it needs are asked in `two-tier-verification.bx-request.md`.
+Section 11 (owner, 2026-12-05) withdraws the presubmit tier as a landing step: no lane runs before
+`scripts/land.sh`, hosted CI judges the lanes on every push to main, and `verify-once.sh` runs
+again only a red lane that run named. Where sections 1 to 9 say otherwise, section 11 holds.
 
 ## 1. The defect, measured
 
@@ -62,7 +65,8 @@ expiry. Once it has failed or flaked at a digest, a later plan prints it `quaran
 not run it again at the same inputs. On the day after its expiry the entry holds nothing, and the
 lane gates again.
 
-`bash scripts/verify-once.sh` runs this tier by default (`--tier presubmit`; `--tier postsubmit`
+`bash scripts/verify-once.sh` plans this tier by default, on demand and never before a landing
+(section 11) (`--tier presubmit`; `--tier postsubmit`
 runs both tiers' lanes, and their shapes first only with `--preflight`). Target: 10 minutes
 of wall time. The target is measured (`--plan` prints the expected time, section 6, and a run
 prints what it took) and is not a gate: a landing is never refused for being slow.
@@ -181,7 +185,8 @@ bx has no command that prints these estimates; reading its timings file is readi
 2. The culprit is the first landing after the last main commit with a pass of L whose merge moved
    D(L): the receipts of L by digest along main's first parents name it, and a bisect over those
    landings settles a lane whose digest moved more than once.
-3. The red is paid as a round of its own, as a hosted red is (`CLAUDE.local.md`): diagnose from
+3. The red is paid as a round of its own, as a hosted red is (`CLAUDE.local.md`; its life from the
+   run that saw it to the run that saw it go is docs/design/red-lifecycle.md): diagnose from
    the receipt's log, attribute to the culprit's Change-Id, fix, and land the fix through
    presubmit like any item, its ledger entry naming the lane and the culprit.
 4. Until the fix lands, presubmit runs of other branches that move L do not inherit a pass of L
@@ -204,7 +209,7 @@ declaring its inputs is what moves it back.
    declared from the rule, and the cross-checks of section 4.
 3. `gate_ledger.py plan --tier`: the presubmit selection of section 5, a moved lane of the other
    tier printed as `postsubmit` and not run.
-4. `verify-once.sh --tier presubmit` as the landing default: the compile shapes, then the lanes;
+4. `verify-once.sh --tier presubmit` as its default, no landing step (section 11): the compile shapes, then the lanes;
    `--plan` with the expected time of section 6, read by `unit_times.py`, and its `tiers`
    report of section 4.
 5. `two-tier-verification.bx-request.md`: a command that prints bx's estimates, timings rows

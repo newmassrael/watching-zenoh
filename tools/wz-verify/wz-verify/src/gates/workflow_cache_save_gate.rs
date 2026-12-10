@@ -770,6 +770,11 @@ pub fn pushes_main(doc: &Y) -> bool {
     push.get("tags").is_none() && push.get("tags-ignore").is_none()
 }
 
+/// The one `cancel-in-progress` other than `false` rule 4 takes: false on every push and dispatch,
+/// so a run of main is never cut, and true on a pull request, whose run judges a head its next
+/// push replaces (docs/design/commit-verdicts.md, 1).
+pub const CANCEL_PULL_REQUESTS: &str = "${{ github.event_name == 'pull_request' }}";
+
 /// Rule 4: `(failures, workflows a push to main starts)`.
 pub fn concurrency_check(docs: &Docs) -> (Vec<String>, usize) {
     let mut failures = Vec::new();
@@ -791,10 +796,10 @@ pub fn concurrency_check(docs: &Docs) -> (Vec<String>, usize) {
             ));
         } else {
             let cancel = get(group, "cancel-in-progress");
-            if !matches!(cancel, Y::Bool(false)) {
+            if !matches!(cancel, Y::Bool(false)) && !is_str(cancel, CANCEL_PULL_REQUESTS) {
                 failures.push(format!(
-                    "{path}: `cancel-in-progress` is {}, not false: a landing would cancel the \
-                     run in flight and main would keep no graded commit",
+                    "{path}: `cancel-in-progress` is {}, not false nor {CANCEL_PULL_REQUESTS}: a \
+                     landing would cancel the run in flight and main would keep no graded commit",
                     repr(cancel)
                 ));
             }
@@ -1425,6 +1430,22 @@ fn concurrency_cases() -> Vec<Case> {
             ),
             Some("not false"),
         ),
+        (
+            "cancelling a pull request's run alone",
+            w(
+                MAIN_PUSH,
+                Some("{group: '${{ github.workflow }}-${{ github.ref }}', cancel-in-progress: \"${{ github.event_name == 'pull_request' }}\"}"),
+            ),
+            None,
+        ),
+        (
+            "cancelling on a push too",
+            w(
+                MAIN_PUSH,
+                Some("{group: '${{ github.workflow }}-${{ github.ref }}', cancel-in-progress: \"${{ github.event_name != 'pull_request' }}\"}"),
+            ),
+            Some("not false"),
+        ),
         ("no concurrency group", w(MAIN_PUSH, None), Some("no concurrency group")),
         (
             "a group not keyed by ref",
@@ -1642,7 +1663,7 @@ mod tests {
         assert_eq!(bad, 0, "{}", lines.join("\n"));
         assert_eq!(
             lines.last().map(String::as_str),
-            Some("  51/51 arm(s) behaved as claimed")
+            Some("  53/53 arm(s) behaved as claimed")
         );
         assert_eq!(lines[0], "  ok   combined cache: expected COMBINED");
         assert_eq!(lines[4], "  ok   save by reference pairs: expected clean");

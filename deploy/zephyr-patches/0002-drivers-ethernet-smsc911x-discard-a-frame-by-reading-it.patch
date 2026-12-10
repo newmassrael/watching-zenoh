@@ -1,0 +1,118 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: newmassrael <newmassrael@gmail.com>
+Date: Thu, 10 Dec 2026 05:06:05 +0900
+Subject: [PATCH 2/2] drivers: ethernet: smsc911x: discard a frame by reading
+ it
+
+A frame the driver could not take, for want of a packet or of room in
+it, was dropped with an RX_FFWD fast-forward. The datasheet (p.43) allows
+a fast-forward only over four or more DWORDs of the frame and asks for
+the rest to be read out; the driver fast-forwarded whatever was left,
+one DWORD of the FCS among them.
+
+QEMU's model of the card (hw/net/lan9118.c, 8.2.2) also leaves the FIFO's
+count and the frame's remaining length as they were when it fast-forwards,
+so after the second fast-forward every frame is read from the wrong DWORD
+and the Ethernet layer drops all of them: a guest that ran out of RX
+packets once in a burst received nothing more.
+
+Read every DWORD of every frame, keeping the frame's bytes only when a
+packet takes them. The FIFO is then always left at the next frame's first
+DWORD, on the card as in the model, and the fast-forward and its wait go.
+
+Applies-to: daad7c59b8ebd8db8d08c2749802ac74f971eb2a
+Upstream: not fixed on main at 584f5160ebfc (2026-12-09)
+---
+ drivers/ethernet/eth_smsc911x.c | 40 +++++++++------------------------
+ 1 file changed, 10 insertions(+), 30 deletions(-)
+
+diff --git a/drivers/ethernet/eth_smsc911x.c b/drivers/ethernet/eth_smsc911x.c
+index c782750..96f43d5 100644
+--- a/drivers/ethernet/eth_smsc911x.c
++++ b/drivers/ethernet/eth_smsc911x.c
+@@ -515,50 +515,36 @@ static const struct ethernet_api api_funcs = {
+ #endif
+ };
+ 
+-static void smsc_discard_pkt(void)
+-{
+-	/* TODO: */
+-	/* Datasheet p.43: */
+-	/* When performing a fast-forward, there must be at least 4 DWORDs
+-	 * of data in the RX data FIFO for the packet being discarded. For
+-	 * less than 4 DWORDs do not use RX_FFWD. In this case data must be
+-	 * read from the RX data FIFO and discarded using standard PIO read
+-	 * operations.
+-	 */
+-	SMSC9220->RX_DP_CTRL = RX_DP_CTRL_RX_FFWD;
+-}
+-
+-static inline void smsc_wait_discard_pkt(void)
+-{
+-	while ((SMSC9220->RX_DP_CTRL & RX_DP_CTRL_RX_FFWD) != 0) {
+-	}
+-}
+-
+ /* Read a frame of frame_len bytes out of the RX data FIFO, words DWORDs in
+  * all: the frame's bytes go to pkt and the FCS after them, with the padding
+  * of the last DWORD, is read and dropped, so pkt needs room for the frame
+- * alone.
++ * alone. Every DWORD is read whatever happens to the frame, so the FIFO is
++ * left at the next frame's first: a frame without a packet (pkt NULL) or
++ * one the packet cannot take is discarded by reading it, as the datasheet
++ * (p.43) requires of a frame of fewer than four DWORDs, rather than by an
++ * RX_FFWD fast-forward.
+  */
+ static int smsc_read_rx_fifo(struct net_pkt *pkt, uint32_t frame_len,
+ 			     uint32_t words)
+ {
+ 	uint32_t buf32;
++	int ret = 0;
+ 
+ 	while (words > 0U) {
+ 		buf32 = SMSC9220->RX_DATA_PORT;
+ 		words--;
+ 
+-		if (frame_len > 0U) {
++		if (pkt != NULL && ret == 0 && frame_len > 0U) {
+ 			uint32_t len = MIN(frame_len, sizeof(buf32));
+ 
+ 			if (net_pkt_write(pkt, &buf32, len)) {
+-				return -1;
++				ret = -1;
+ 			}
+ 			frame_len -= len;
+ 		}
+ 	}
+ 
+-	return 0;
++	return ret;
+ }
+ 
+ static struct net_pkt *smsc_recv_pkt(const struct device *dev,
+@@ -576,12 +562,11 @@ static struct net_pkt *smsc_recv_pkt(const struct device *dev,
+ 					   NET_AF_UNSPEC, 0, K_NO_WAIT);
+ 	if (!pkt) {
+ 		LOG_ERR("Failed to obtain RX buffer");
+-		smsc_discard_pkt();
++		(void)smsc_read_rx_fifo(NULL, 0U, words);
+ 		return NULL;
+ 	}
+ 
+ 	if (smsc_read_rx_fifo(pkt, frame_len, words) < 0) {
+-		smsc_discard_pkt();
+ 		net_pkt_unref(pkt);
+ 		return NULL;
+ 	}
+@@ -621,11 +606,6 @@ static void eth_smsc911x_isr(const struct device *dev)
+ 
+ 		int_status &= ~BIT(SMSC9220_INTERRUPT_RXSTATUS_FIFO_LEVEL);
+ 
+-		/* Make sure that any previously started discard op is
+-		 * finished.
+-		 */
+-		smsc_wait_discard_pkt();
+-
+ 		rx_stat = SMSC9220->RX_STAT_PORT;
+ 		pkt_size = BFIELD(rx_stat, RX_STAT_PORT_PKT_LEN);
+ 		LOG_DBG("pkt sz: %u", pkt_size);
