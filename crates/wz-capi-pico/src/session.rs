@@ -4410,7 +4410,7 @@ mod preset_region_tests {
     #[test]
     #[ignore = "a measurement printed for reading, not a check"]
     fn the_arena_one_pending_get_takes_measured() {
-        use super::{Engine, HostLinks, SessionPlace, PRESET_SHAPES};
+        use super::{Engine, HostLinks, PRESET_SHAPES};
         use wz_session_core::caps;
         use wz_session_core::limit_binding::LimitValue;
         use wz_session_core::limits::SESSION_LIMITS;

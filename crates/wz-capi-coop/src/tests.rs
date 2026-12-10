@@ -5253,7 +5253,17 @@ impl Drop for WritesItsDrop {
 
 /// The places of an ABI with no row, which write their drop to [`PLACE_DROPS`].
 #[cfg(feature = "connectivity")]
-struct OrderedPlaces(WritesItsDrop);
+struct OrderedPlaces;
+
+#[cfg(feature = "connectivity")]
+impl Drop for OrderedPlaces {
+    fn drop(&mut self) {
+        PLACE_DROPS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push("places");
+    }
+}
 
 #[cfg(feature = "connectivity")]
 impl wz_capi_port::AbiPlaces for OrderedPlaces {
@@ -5263,11 +5273,11 @@ impl wz_capi_port::AbiPlaces for OrderedPlaces {
         _: &mut wz_session_core::bounded::TableLender<'_>,
         _: &wz_capi_port::KindRows,
     ) -> Self {
-        Self(WritesItsDrop("places"))
+        Self
     }
 
     fn counted(_: &wz_capi_port::KindRows) -> Self {
-        Self(WritesItsDrop("places"))
+        Self
     }
 }
 
