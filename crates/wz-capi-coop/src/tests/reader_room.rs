@@ -724,92 +724,150 @@ fn a_peers_interest_read_on_a_full_link_is_answered_whole_once_it_has_room() {
     });
 }
 
+/// The aggregate Interest of [`aggregate_stopped_for_room`], on the key [`AGGREGATED`].
+#[cfg(all(feature = "listen", feature = "interest-answer"))]
+const AGGREGATE: u64 = 52;
+/// The key the aggregate Interest asks, under which its declaration is told.
+#[cfg(all(feature = "listen", feature = "interest-answer"))]
+const AGGREGATED: &str = "demo/agg/**";
+
+/// A session holding one subscriber the AGGREGATE Interest [`AGGREGATE`] of a client meets, whose
+/// answer stopped for room: the link is full of what a plain FUTURE Interest of the client asks
+/// before the aggregate one is read. Room is given back and nothing more is stepped. The CONTROL
+/// is the answer's Final, not told while the link had no room. The stand-in, the session and the
+/// subscriber's row.
+#[cfg(all(feature = "listen", feature = "interest-answer"))]
+fn aggregate_stopped_for_room(
+    sim: &Sim,
+    seed: u64,
+) -> (
+    super::sim::StandIn,
+    EngineHold<IpEngine>,
+    wz_capi_port::EntityRow,
+) {
+    use wz_session_core::interest_build::InterestKinds;
+    use wz_session_core::session_actions::InterestAsk;
+    /// The plain FUTURE Interest whose subscribers fill the link.
+    const FILLING: u64 = 51;
+    /// Subscribers on long keys the plain Interest asks for: past one batch of the build.
+    const FILL: usize = 12;
+    let peer = sim.tcp_stand_in_announcing(
+        STAND_IN_AT,
+        ROUTER_ZID,
+        wz_session_core::WhatAmI::Client,
+        CatchAll::None,
+    );
+    let config = CoopConfig {
+        whatami: wz_session_core::WhatAmI::Peer,
+        zid: config_zid(0xc3),
+        tx_queue: queue(true),
+        endpoints: vec![format!("tcp/{STAND_IN_AT}")],
+        ..sim.config()
+    };
+    let mut policy = crate::engine::resolve_policy(&config);
+    policy
+        .select_interest_answer(wz_session_core::policy::InterestAnswer::On)
+        .expect("a build carrying interest-answer admits it on");
+    let session = sim
+        .open_ip_keyed(
+            super::sim::SESSION_HOST,
+            config,
+            policy,
+            crate::OpenKeyIds::none(),
+        )
+        .expect("the session opens");
+    let met = silent_subscriber(&session, "demo/agg/a");
+    sim.rest(&session);
+    let ask = |aggregate: bool| InterestAsk {
+        kinds: InterestKinds::SUBSCRIBERS,
+        current: aggregate,
+        future: true,
+        aggregate,
+    };
+    peer.send(Command::Ask(FILLING, ask(false), "demo/fill/**"));
+    sim.rest(&session);
+    sim.withhold_room(STAND_IN_AT);
+    let long = "k".repeat(200);
+    for n in 0..FILL {
+        let _ = silent_subscriber(&session, &format!("demo/fill/{n:02}/{long}"));
+    }
+    peer.send(Command::Ask(AGGREGATE, ask(true), AGGREGATED));
+    let mut steps = 0;
+    sim.steps_until(&session, 0, "steps with the link taking no bytes", || {
+        steps += 1;
+        steps > 20
+    });
+    assert!(
+        !aggregate_ended(&peer),
+        "CONTROL: the aggregate's answer stopped for room (seed {seed:#x})"
+    );
+    sim.give_room(STAND_IN_AT);
+    (peer, session, met)
+}
+
+/// Whether `peer` was told the Final of [`AGGREGATE`].
+#[cfg(all(feature = "listen", feature = "interest-answer"))]
+fn aggregate_ended(peer: &super::sim::StandIn) -> bool {
+    peer.seen(|seen| seen.interest_finals.contains(&AGGREGATE))
+}
+
+/// How many times `peer` was told the declaration of [`AGGREGATED`].
+#[cfg(all(feature = "listen", feature = "interest-answer"))]
+fn aggregates_told(peer: &super::sim::StandIn) -> usize {
+    peer.seen(|seen| {
+        seen.subscribers_told
+            .iter()
+            .filter(|(_, _, key)| key.as_deref() == Some(AGGREGATED))
+            .count()
+    })
+}
+
 /// An AGGREGATE Interest whose answer stopped for room is told its declaration once, when a
 /// subscriber it meets is declared before the answer goes on: the declaration tells the
 /// aggregate by the Interest's kept row, and the answer, going on, does not tell it again; it
-/// ends with the Interest's `DeclareFinal`. The link is full of what a plain Interest asks before
-/// the aggregate one is read. CONTROL: the answer stopped (no Final while the link had no room).
-/// Turned red by an answer that goes on telling what the row holds as told already.
+/// ends with the Interest's `DeclareFinal`. Turned red by an answer that goes on telling what the
+/// kept row holds as told already (`resume_link_answer` reading no row).
 #[cfg(all(feature = "listen", feature = "interest-answer"))]
 #[test]
 fn an_aggregate_told_while_its_answer_waits_for_room_is_told_once() {
-    use wz_session_core::interest_build::InterestKinds;
-    use wz_session_core::session_actions::InterestAsk;
-    /// The plain FUTURE Interest whose subscribers fill the link, and the aggregate one.
-    const FILLING: u64 = 51;
-    const AGGREGATE: u64 = 52;
-    /// Subscribers on long keys the plain Interest asks for: past one batch of the build.
-    const FILL: usize = 12;
-    const ASKED: &str = "demo/agg/**";
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let peer = sim.tcp_stand_in_announcing(
-            STAND_IN_AT,
-            ROUTER_ZID,
-            wz_session_core::WhatAmI::Client,
-            CatchAll::None,
-        );
-        let config = CoopConfig {
-            whatami: wz_session_core::WhatAmI::Peer,
-            zid: config_zid(0xc3),
-            tx_queue: queue(true),
-            endpoints: vec![format!("tcp/{STAND_IN_AT}")],
-            ..sim.config()
-        };
-        let mut policy = crate::engine::resolve_policy(&config);
-        policy
-            .select_interest_answer(wz_session_core::policy::InterestAnswer::On)
-            .expect("a build carrying interest-answer admits it on");
-        let session = sim
-            .open_ip_keyed(
-                super::sim::SESSION_HOST,
-                config,
-                policy,
-                crate::OpenKeyIds::none(),
-            )
-            .expect("the session opens");
-        let _met = silent_subscriber(&session, "demo/agg/a");
-        sim.rest(&session);
-        let ask = |aggregate: bool| InterestAsk {
-            kinds: InterestKinds::SUBSCRIBERS,
-            current: aggregate,
-            future: true,
-            aggregate,
-        };
-        peer.send(Command::Ask(FILLING, ask(false), "demo/fill/**"));
-        sim.rest(&session);
-        sim.withhold_room(STAND_IN_AT);
-        let long = "k".repeat(200);
-        for n in 0..FILL {
-            let _ = silent_subscriber(&session, &format!("demo/fill/{n:02}/{long}"));
-        }
-        peer.send(Command::Ask(AGGREGATE, ask(true), ASKED));
-        let mut steps = 0;
-        sim.steps_until(&session, 0, "steps with the link taking no bytes", || {
-            steps += 1;
-            steps > 20
-        });
-        let aggregates = || {
-            peer.seen(|seen| {
-                seen.subscribers_told
-                    .iter()
-                    .filter(|(_, _, key)| key.as_deref() == Some(ASKED))
-                    .count()
-            })
-        };
-        let ended = || peer.seen(|seen| seen.interest_finals.contains(&AGGREGATE));
-        assert!(
-            !ended(),
-            "CONTROL: the aggregate's answer stopped for room (seed {seed:#x})"
-        );
-        sim.give_room(STAND_IN_AT);
+        let (peer, session, _met) = aggregate_stopped_for_room(&sim, seed);
         let _late = silent_subscriber(&session, "demo/agg/b");
         sim.rest(&session);
-        assert!(ended(), "the answer ends with its Final (seed {seed:#x})");
+        assert!(
+            aggregate_ended(&peer),
+            "the answer ends with its Final (seed {seed:#x})"
+        );
         assert_eq!(
-            aggregates(),
+            aggregates_told(&peer),
             1,
             "the aggregate is told once, by the declaration or by the answer (seed {seed:#x})"
+        );
+        assert!(!SessionDrive::is_closed(&*session), "the session is kept");
+    });
+}
+
+/// An AGGREGATE Interest whose answer stopped for room, the one subscriber it met gone before the
+/// answer goes on, is answered by its `DeclareFinal` alone: no declaration stands for a
+/// subscriber the peer would never be told the retraction of. Turned red by an answer that goes
+/// on telling the aggregate off what it met before it stopped.
+#[cfg(all(feature = "listen", feature = "interest-answer"))]
+#[test]
+fn an_aggregate_whose_subscribers_went_while_its_answer_waits_is_not_told() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (peer, session, met) = aggregate_stopped_for_room(&sim, seed);
+        let _ = session.undeclare_entity(met);
+        sim.rest(&session);
+        assert!(
+            aggregate_ended(&peer),
+            "the answer ends with its Final (seed {seed:#x})"
+        );
+        assert_eq!(
+            aggregates_told(&peer),
+            0,
+            "no aggregate stands for a subscriber gone (seed {seed:#x})"
         );
         assert!(!SessionDrive::is_closed(&*session), "the session is kept");
     });
