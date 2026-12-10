@@ -531,6 +531,13 @@ pub fn parse_shell(text: &str) -> R<ShellDefs> {
     Ok(ShellDefs { funcs, top })
 }
 
+/// `defined_name`: the function a text is the definition of, as [`parse_shell`] cuts one; None
+/// for other code.
+pub fn defined_name(text: &str) -> Option<String> {
+    let m = header_re().match_(text)?;
+    Some(m.get(1).or(m.get(2)).unwrap_or("").to_string())
+}
+
 /// The lines of a shell or python text that are not whole-line comments, a continuation joined
 /// first as the shell joins it.
 pub fn executed(text: &str) -> String {

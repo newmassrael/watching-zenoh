@@ -156,8 +156,26 @@ names a function when it spells the function's name anywhere (`spelled`), an arg
 helper an edit moves moves exactly the lanes whose texts reach it, and a name handed to the
 function that runs it is read as the call it becomes.
 `parse_shell` reads the script as bash tokenizes it (quotes, `$(...)`, `${...}`, heredoc bodies and
-comments are units), so no brace in a string or a heredoc ends a function. A script it sources is a
-file input like any other.
+comments are units), so no brace in a string or a heredoc ends a function.
+
+## A sourced library
+
+A script a shell text sources (`source x.sh`, `. x.sh`) runs in the shell that sources it: its top
+runs there and its functions join that shell's function table (`_Space`), the dispatch script's for
+a text of it, and a program's own for a script run as one. So a library is read as the dispatch
+script is: a lane's key holds its top and the functions the texts of that shell name, transitively,
+and the library is listed with "defs:" and the digest of those (`_key_libraries`), not its blob. A
+library function no lane reaches moves no lane, and its cargo calls are none of a lane's builds.
+A text that may call a function by a name it does not spell (`computed_calls`), and in a program a
+command whose first word is an expansion, which runs what its caller hands it, reach every function
+of the table. A library this reader cannot split, or one a text also runs as a program, is read
+whole.
+
+A definition's cargo call that a positional parameter decides (`-p "$1"`) is read as each call of the
+function runs it, once every text of its shell is read: the words each call gives
+(`call_words`) put in place of the parameters they bind (`given_texts`). A function named other
+than as the first word of a command, called with a word that is not one literal word, or that moves
+its parameters (`shift`, `set --`, `getopts`) leaves the call unresolved, as it was.
 
 A script the reader cannot split is no key of any lane: bash cannot run it either, so every lane of
 that tree fails before it judges anything, and reading it whole would only make every lane opaque
@@ -234,7 +252,8 @@ lane that runs another lane (`run-ci.sh --layer`); unless its entry declares the
 build is bounded by the tree, every package of its workspaces and every submodule, and an argv list
 whose words do not say what it builds is read as building all of that (`_every_package`). A `-p "$x"` whose `x` is the variable of a `for`
 over literal words names those words, and so does one whose `x` the text binds only to literal
-words (`x=wz-a`); a word of a script's argv list that is a name its module binds once to a
+words (`x=wz-a`), and so does a `-p "$1"` of a function each call of which gives that parameter a
+literal word (see "A sourced library"); a word of a script's argv list that is a name its module binds once to a
 string (`PACKAGE = "wz-a"`) is that string. A cargo call that reads the package graph and
 builds nothing (`cargo metadata`, `cargo tree`, `cargo vendor`, from the shell or from a
 script's argv list) is not opaque: it
@@ -359,6 +378,18 @@ _GLUED = re.compile(r"(?<![\w:.-])([A-Za-z_][\w:.-]*)[\"']?(?=\$[{(A-Za-z_0-9@*#
 _HEADER = re.compile(r"function[ \t]+([A-Za-z_][\w:.-]*)(?:[ \t]*\([ \t]*\))?|([A-Za-z_][\w:.-]*)[ \t]*\([ \t]*\)")
 #: A word that assigns (`x=`, `x+=`, `x[i]=`); one that ends at the `=` and meets a `(` starts an array.
 _ASSIGNMENT = re.compile(r"[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=")
+#: Where a command starts on a line: its start, an operator or a reserved word that leads one.
+_COMMAND_LEAD = r"(?:^|[;&|({!]|\b(?:then|do|else|elif|if|while|until)\b)[ \t]*"
+#: A command that sources a file into the shell that runs it (`source x`, `. x`), to its end.
+_SOURCES = re.compile(_COMMAND_LEAD + r"(?:source|\.)[ \t]+[^\n;&|)]+", re.M)
+#: A command whose first word is an expansion: it runs what its caller hands it, a function too.
+_EXPANDED_COMMAND = re.compile(_COMMAND_LEAD + r"\"?\$", re.M)
+#: A positional parameter a function is given, `$1` or `${1}`.
+_POSITIONAL = re.compile(r"\$(?:([1-9])|\{([1-9])\})")
+#: What gives a function's positional parameters other values than its call's words.
+_REPOSITIONS = re.compile(r"(?<![\w-])(?:shift|getopts)(?![\w-])|(?<![\w-])set[ \t]+--")
+#: A word a call gives that is one literal word.
+_LITERAL = re.compile(r"[A-Za-z0-9_.+-]+")
 #: The reserved word each closing word closes.
 _CLOSES = {"fi": "if", "done": "do", "esac": "case"}
 #: Reserved words after which a command starts.
@@ -736,6 +767,63 @@ def computed_calls(text: str, funcs: dict[str, str]) -> list[str]:
         if any(name.startswith(m.group(1)) for name in funcs):
             found.append(m.group(0))
     return found
+
+
+_LIBRARIES: dict[str, ShellDefs | None] = {}
+
+
+def library(text: str) -> ShellDefs | None:
+    """A sourced shell text's definitions (`parse_shell`), None for one that does not split: that one
+    is read whole (see "A sourced library")."""
+    if text not in _LIBRARIES:
+        try:
+            _LIBRARIES[text] = parse_shell(text)
+        except ShellParseError:
+            _LIBRARIES[text] = None
+    return _LIBRARIES[text]
+
+
+def defined_name(text: str) -> str | None:
+    """The function a text is the definition of, as `parse_shell` cuts one; None for other code."""
+    m = _HEADER.match(text)
+    return (m.group(1) or m.group(2)) if m else None
+
+
+def call_words(texts: Iterable[str], name: str) -> list[list[str]] | None:
+    """The words each call of function `name` in `texts` gives it, quotes taken off; None where a
+    text names it other than as the first word of a command whose words this reader splits (a name
+    handed to another command, which may call it with any words). Its own definition is no call."""
+    pattern = re.compile(rf"(?<![\w:.-]){re.escape(name)}(?![\w:.-])")
+    command = re.compile(_COMMAND_LEAD + r"$")
+    sites: list[list[str]] = []
+    for text in texts:
+        for line in executed(text).splitlines():
+            for m in pattern.finditer(line):
+                after = line[m.end():]
+                if re.match(r"[ \t]*\([ \t]*\)", after) or re.search(r"(?:^|[ \t])function[ \t]+$", line[:m.start()]):
+                    continue
+                if not command.search(line[:m.start()]):
+                    return None
+                words = _shell_words(re.match(r"[^;&|)<>]*", after).group(0))
+                if words is None:
+                    return None
+                sites.append(words)
+    return sites
+
+
+def given_texts(text: str, sites: list[list[str]] | None) -> list[str]:
+    """A function's definition as each call in `sites` runs it: each positional parameter the call
+    gives a literal word replaced by that word (`call_words`). The definition as written where no
+    call is known, or where it moves its parameters (`shift`, `set --`, `getopts`)."""
+    if not sites or _REPOSITIONS.search(executed(text)):
+        return [text]
+
+    def given(words: list[str]) -> str:
+        def word(m: re.Match[str]) -> str:
+            k = int(m.group(1) or m.group(2))
+            return words[k - 1] if k <= len(words) and _LITERAL.fullmatch(words[k - 1]) else m.group(0)
+        return _POSITIONAL.sub(word, text)
+    return sorted({given(words) for words in sites})
 
 
 # -- what a text names ---------------------------------------------------------------------------
@@ -4011,6 +4099,33 @@ class _Reach:
         # The names each module imported and not run has been read for; an importer that uses
         # another reads it again.
         self.names_read: dict[tuple[str, bool], frozenset[str]] = {}
+        #: each shell's function table, by the path of the script it runs (`_Space`)
+        self.spaces: dict[str, _Space] = {}
+        #: each library a shell sources and splits: what of it a shell reached, its functions' names
+        #: and "" for its top; it is keyed by those (`_key_libraries`)
+        self.libraries: dict[str, set[str]] = {}
+
+
+class _Space:
+    """One shell's function table (see "A sourced library"): the definitions of the script it runs
+    and of each library a text it reads sources, which of them the texts it read reach by name, and
+    those texts, which hold every call of a function that runs."""
+
+    def __init__(self, program: bool) -> None:
+        #: whether a caller runs the script as a program, which may hand it a function's name to run
+        #: as a word its texts do not spell (`_EXPANDED_COMMAND`)
+        self.program = program
+        #: each function by name: the (path, definition) of each text that defines it
+        self.defs: dict[str, list[tuple[str, str]]] = {}
+        self.reached: set[str] = set()
+        self.spelled: set[str] = set()
+        self.libraries: set[str] = set()
+        self.texts: list[str] = []
+        #: whether a text may call a function by a name it does not spell: every one is reached
+        self.everything = False
+        #: the definitions whose cargo calls are read with the words their calls give
+        #: (`given_texts`), once every text that may call them is read: (name, text)
+        self.positional: list[tuple[str, str]] = []
 
 
 #: The fields of a node that hold a block of statements (or of handlers, or of cases).
@@ -4148,6 +4263,18 @@ def _narrow_scripts(tree, r: _Reach) -> None:
             r.scripts[path] = view
 
 
+def _key_libraries(tree, r: _Reach) -> None:
+    """Each library of `r.libraries` keyed by what its shells reached of it: "defs:" and SHA-256 over
+    the digest of its top and of each function reached, as `spec.runci` keys the dispatch script; one
+    a text also runs as a program is read whole and keeps its blob."""
+    for path, names in sorted(r.libraries.items()):
+        parsed = library(tree.text(path) or "")
+        if parsed is None or (path, False) in r.modes_read:
+            continue
+        r.scripts[path] = "defs:" + _sha(_canon({"top": _sha(parsed.top),
+                                                  "defs": [[n, _sha(parsed.funcs[n])] for n in sorted(names - {""})]}))
+
+
 def _reach_gate(tree, gate: str, r: _Reach, reading: tuple[str, str], selftest: bool = False) -> None:
     """Into `r`, what a run of `gate` that `reading` of a text makes (`_Reach.named_by`) reads as
     its port declares it (`gate_reads`, of the selftest alone where `selftest`): the port, the
@@ -4179,8 +4306,9 @@ def _reach_gate(tree, gate: str, r: _Reach, reading: tuple[str, str], selftest: 
 
 #: One reading of a text by `_walk`: (the text, the directory of its file, its kind for
 #: `names_in`, its path, the runs its call sites make (`call_modes`) or None for every mode, the names its
-#: importers use when it is imported and not run, the text whose reading queued this one or "").
-_Reading = tuple[str, str, str, str, "frozenset[frozenset[str]] | None", "frozenset[str] | None", str]
+#: importers use when it is imported and not run, the text whose reading queued this one or "", and
+#: for a shell text the path of the script whose shell runs it (`_Space`), "" for its own).
+_Reading = tuple[str, str, str, str, "frozenset[frozenset[str]] | None", "frozenset[str] | None", str, str]
 
 
 def _walk(ctx: Ctx, queue: list[_Reading], r: _Reach) -> None:
@@ -4189,9 +4317,10 @@ def _walk(ctx: Ctx, queue: list[_Reading], r: _Reach) -> None:
     tree = ctx.tree
     gitlinks = tree.gitlinks()
     while queue:
-        text, base, kind, where, modes, used, parent = queue.pop()
+        text, base, kind, where, modes, used, parent, shell = queue.pop()
         reading = (where, parent)
         body = executed(text)
+        sourced: set[str] = set()
         if kind == "python":
             refs = python_runs_refs(text, modes, used)
             if refs is None:
@@ -4231,6 +4360,13 @@ def _walk(ctx: Ctx, queue: list[_Reading], r: _Reach) -> None:
                 r.unresolved.append("it runs another lane of run-ci.sh")
             if _SPAWNS_CARGO.search(body):
                 r.unresolved.append("a text it runs spawns cargo from an argv list")
+            shell = shell or where
+            space = r.spaces.setdefault(shell, _Space(program=True))
+            name = defined_name(text)
+            # A definition's call that a positional parameter decides is read with its calls' words.
+            given = name is not None and bool(_POSITIONAL.search(body))
+            if given:
+                space.positional.append((name, text))
             for call in cargo_calls(text):
                 if call.sub in CARGO_READS:
                     r.reads_graph = True
@@ -4242,6 +4378,8 @@ def _walk(ctx: Ctx, queue: list[_Reading], r: _Reach) -> None:
                     r.formats = True
                     r.format_by.add(reading)
                     continue
+                if given and why:
+                    continue
                 for root, key in got:
                     r.build(root, key, call.ask())
                 for link in call_links:
@@ -4250,6 +4388,8 @@ def _walk(ctx: Ctx, queue: list[_Reading], r: _Reach) -> None:
                     r.unresolved.append(why)
             for gate, words in _GATE_RUN.findall(body + "\n"):
                 _reach_gate(tree, gate, r, reading, _selftest_alone(words.split()))
+            sourced = {p for m in _SOURCES.finditer(body)
+                       for p in names_in(m.group(0), base, tree, ctx.dirs, "shell").scripts if not p.endswith(".py")}
         named = names_in(text, base, tree, ctx.dirs, kind, modes, used)
         for link in named.links:
             r.links[link] = gitlinks[link]
@@ -4265,6 +4405,9 @@ def _walk(ctx: Ctx, queue: list[_Reading], r: _Reach) -> None:
                 # Another lane of it run whole, or the script read by a command of a shell text.
                 r.whole.append(f"a text of {where} names it (another lane run whole, or the script read)")
                 r.runs_runci = True
+                continue
+            if path in sourced:
+                # Read into the shell that sources it, as the functions it reaches (`_read_in_shell`).
                 continue
             data = tree.read(path) or b""
             script = data.decode("utf-8", "replace")
@@ -4283,7 +4426,7 @@ def _walk(ctx: Ctx, queue: list[_Reading], r: _Reach) -> None:
             r.scripts[path] = tree.entries[path].oid
             if sub != "code":
                 r.via.setdefault(path, where)
-            queue.append((script, posixpath.dirname(path), sub, path, mode, None, where))
+            queue.append((script, posixpath.dirname(path), sub, path, mode, None, where, ""))
         for path, names in sorted(named.imported.items(), key=lambda item: item[0]):
             # A module the planner's code imports is code too: it names no input either.
             sub = "code" if kind == "code" else "python"
@@ -4299,7 +4442,69 @@ def _walk(ctx: Ctx, queue: list[_Reading], r: _Reach) -> None:
             if sub != "code":
                 r.via.setdefault(path, where)
             queue.append(((tree.read(path) or b"").decode("utf-8", "replace"), posixpath.dirname(path),
-                          sub, path, None, names, where))
+                          sub, path, None, names, where, ""))
+        if kind == "shell":
+            _read_in_shell(ctx, r, shell, text, where, sourced, queue)
+    for space in r.spaces.values():
+        for name, text in space.positional:
+            _given_calls(ctx, r, space, name, text)
+        space.positional.clear()
+
+
+def _read_in_shell(ctx: Ctx, r: _Reach, shell: str, text: str, where: str, sourced: set[str],
+                   queue: list[_Reading]) -> None:
+    """Into the function table of `shell` (`_Space`), a text its shell runs: the libraries it
+    sources, whose top runs here and whose functions join the table, and every function of the table
+    the texts read so far name, queued to be read in turn."""
+    tree = ctx.tree
+    space = r.spaces[shell]
+    space.texts.append(text)
+    space.spelled |= spelled(text)
+    if computed_calls(text, dict.fromkeys(space.defs, "")) or (space.program and _EXPANDED_COMMAND.search(executed(text))):
+        space.everything = True
+    for path in sorted(sourced - space.libraries):
+        space.libraries.add(path)
+        r.scripts.setdefault(path, tree.entries[path].oid)
+        r.via.setdefault(path, where)
+        lib_text = tree.text(path) or ""
+        parsed = library(lib_text)
+        if parsed is None:
+            # A library this reader cannot split is read whole, as the shell runs it.
+            r.modes_read[(path, False)] = None
+            r.scripts[path] = tree.entries[path].oid
+            queue.append((lib_text, posixpath.dirname(path), "shell", path, None, None, where, shell))
+            continue
+        r.libraries.setdefault(path, set()).add("")
+        for name, definition in parsed.funcs.items():
+            space.defs.setdefault(name, []).append((path, definition))
+        queue.append((parsed.top, posixpath.dirname(path), "shell", path, None, None, where, shell))
+    names = set(space.defs) if space.everything else space.spelled & set(space.defs)
+    for name in sorted(names - space.reached):
+        space.reached.add(name)
+        for path, definition in space.defs[name]:
+            if path in r.libraries:
+                r.libraries[path].add(name)
+            queue.append((definition, posixpath.dirname(path), "shell", path, None, None, where, shell))
+
+
+def _given_calls(ctx: Ctx, r: _Reach, space: _Space, name: str, text: str) -> None:
+    """The cargo calls of definition `text` of `name` that a positional parameter decides, read as
+    each call of it in the texts its shell read runs them (`given_texts`); a call that leaves one
+    unread is unresolved, as the definition alone would be."""
+    gitlinks = ctx.tree.gitlinks()
+    for given in given_texts(text, call_words(space.texts, name)):
+        for call in cargo_calls(given):
+            if call.sub in CARGO_READS:
+                continue
+            got, call_links, why = _resolve_call(ctx, call)
+            if why and call.sub in CARGO_FORMATS:
+                continue
+            for root, key in got:
+                r.build(root, key, call.ask())
+            for link in call_links:
+                r.links[link] = gitlinks[link]
+            if why:
+                r.unresolved.append(why)
 
 
 def _analyse(ctx: Ctx, lane: str, part: str | None = None) -> Analysis:
@@ -4330,23 +4535,21 @@ def _analyse(ctx: Ctx, lane: str, part: str | None = None) -> Analysis:
         for where, text in reached:
             for construct in computed_calls(text, funcs):
                 whole.append(f"{where} may call a function by a name it does not spell ({construct})")
-    runci: dict
-    if whole:
-        runci = {"unit": "file"}
-        texts = [ctx.text]
-    else:
-        runci = {"unit": "definitions", "top": _sha(ctx.preamble),
-                 "defs": [[n, _sha(funcs[n])] for n in functions]}
-        texts = [ctx.preamble] + [funcs[n] for n in functions]
+    texts = [ctx.text] if whole else [ctx.preamble] + [funcs[n] for n in functions]
     tree = ctx.tree
     gitlinks = tree.gitlinks()
     opaque: list[str] = []
     r = _Reach(whole)
+    # The script's shell: its functions, and those of each library a text it runs sources.
+    dispatch = r.spaces[RUNCI] = _Space(program=False)
+    dispatch.defs = {n: [(RUNCI, t)] for n, t in funcs.items()}
+    dispatch.reached = set(funcs) if whole else set(functions)
+    unit_file = bool(whole)
     # (text, the directory of its file, its kind for `names_in`, its path, the options its call
     # sites pass or None for every mode, the names its importers use when it is imported and not
     # run); the dispatch script is in scripts/ and runs from the root, so a name in it is tried
     # against both.
-    queue: list[_Reading] = [(text, "scripts", "shell", RUNCI, None, None, "") for text in texts]
+    queue: list[_Reading] = [(text, "scripts", "shell", RUNCI, None, None, "", RUNCI) for text in texts]
     # Every unit runs through the planner; a tree without one (a selftest's) has nothing to add.
     for path in ([PLANNER] if PLANNER in tree.entries else []) + ([entry.legs] if entry.legs else []):
         if path not in tree.entries:
@@ -4361,9 +4564,21 @@ def _analyse(ctx: Ctx, lane: str, part: str | None = None) -> Analysis:
         mode = (call_modes(" ".join(runci_plan.unit(lane, runci_plan.Asks(), part)["argv"]), path,
                            py_options(text)) if kind == "code" else None)
         r.modes_read[(path, kind == "code")] = mode
-        queue.append((text, posixpath.dirname(path), kind, path, mode, None, ""))
+        queue.append((text, posixpath.dirname(path), kind, path, mode, None, "", ""))
     _walk(ctx, queue, r)
+    if not unit_file and dispatch.everything:
+        whole.append("a library it sources may call a function by a name it does not spell")
+        unit_file = True
+    runci: dict
+    if unit_file:
+        runci = {"unit": "file"}
+    else:
+        # A function of the script a library's function names runs too.
+        functions = sorted(n for n in dispatch.reached if n in funcs)
+        runci = {"unit": "definitions", "top": _sha(ctx.preamble),
+                 "defs": [[n, _sha(funcs[n])] for n in functions]}
     _narrow_scripts(tree, r)
+    _key_libraries(tree, r)
     scripts, files, links, named_dirs, builds = r.scripts, r.files, r.links, r.named_dirs, r.builds
     unresolved, reads_graph = r.unresolved, r.reads_graph
     for d in named_dirs:
@@ -5067,7 +5282,7 @@ def program_record(root: Path, rev: str, path: str, argv: list[str], *, cwd: str
         if r.gates[gate] is not None:
             UNKEYED[refused] = r.gates[gate]
             return None
-        _walk(ctx, [(text, posixpath.dirname(path), "shell", path, None, None, "")], r)
+        _walk(ctx, [(text, posixpath.dirname(path), "shell", path, None, None, "", "")], r)
         # What the wrapper builds is the binary the gate runs in: its sources are read by the run.
         for space, keys in sorted(r.builds.items()):
             built, space_links, _ = lane_graph.inputs(tree, ctx.spaces[space], keys, r.asks.get(space))
@@ -5080,8 +5295,9 @@ def program_record(root: Path, rev: str, path: str, argv: list[str], *, cwd: str
     else:
         mode = call_modes(" ".join(argv), path, py_options(text))
         r.modes_read[(path, False)] = mode
-        _walk(ctx, [(text, posixpath.dirname(path), "python", path, mode, None, "")], r)
+        _walk(ctx, [(text, posixpath.dirname(path), "python", path, mode, None, "", "")], r)
         _narrow_scripts(tree, r)
+    _key_libraries(tree, r)
     if r.unresolved or r.builds or r.runs_runci or r.environ:
         built = sorted({k for keys in r.builds.values() for k in keys})
         UNKEYED[refused] = "; ".join(
@@ -7451,6 +7667,72 @@ def selftest() -> int:
         text = _origin(analyse(fctx, "F"), "rustfmt.toml", lambda: set())
         # Red if explain cannot say why a formatter's lane reads a file.
         expect("explain says a formatter reads the file", text.startswith("read by cargo fmt"), text)
+    # A library a script sources at its top holds definitions as the script does: a lane reads the
+    # library's top and the functions it reaches, and a positional argument its call gives is a word.
+    src_lib = ("#!/usr/bin/env bash\n# the builds a lane may run\nBUILDS_READY=1\n"
+               'b_package() {\n    (cd crates && cargo build -p "$1" --quiet)\n}\n'
+               "b_core() {\n    (cd crates && cargo build -p core --quiet)\n}\n"
+               "b_tool() {\n    cargo build --manifest-path tool/Cargo.toml --quiet\n}\n")
+    src_runci = _RUNCI_FIXTURE.replace("overall=0\n", "overall=0\nsource scripts/lib/builds.sh\n", 1).replace(
+        "run_layer C layer_c_app", (
+            "layer_s_sourced() {\n    b_core || return 1\n    b_package leaf || return 1\n}\n"
+            'layer_v_variable() {\n    local which\n    read -r which\n    b_package "$which" || return 1\n}\n'
+            "run_layer S layer_s_sourced || overall=1\n"
+            "run_layer V layer_v_variable || overall=1\n"
+            "run_layer C layer_c_app"))
+    src_decl = _DECL_FIXTURE + "".join(f'\n[[lane]]\nid = "{i}"\nfn = "{f}"\nclass = "D"\n'
+                                       for i, f in (("S", "layer_s_sourced"), ("V", "layer_v_variable")))
+    src_ci = _CI_FIXTURE + "".join(f"      - run: bash scripts/run-ci.sh --layer {i}\n" for i in "SV")
+    with Fixture() as fxs:
+        srevs = [fxs.commit({**FIXTURE, RUNCI: src_runci, lane_decl.DECL_PATH: src_decl, WORKFLOWS[0]: src_ci,
+                             "scripts/lib/builds.sh": src_lib}, lane_graph.FIXTURE_LINKS)]
+
+        def smoved(change: dict[str, str], lanes: str) -> str:
+            srevs.append(fxs.commit(change))
+            return "".join(lane for lane in lanes if digest(fxs.root, srevs[-2], lane, env_reader=reader)
+                           != digest(fxs.root, srevs[-1], lane, env_reader=reader))
+
+        crec = record(fxs.root, srevs[0], "C", env_reader=reader)
+        # Red if a sourced library is read whole: its build of a positional package would make every
+        # lane of the script opaque, those that call none of its functions too.
+        expect("a lane that calls no function of a sourced library is not opaque for it", crec["opaque"] == [],
+               crec["opaque"])
+        cfiles = {row[0] for row in crec["inputs"]["files"]}
+        expect("a lane builds nothing a sourced library's unreached function builds",
+               "tool/src/main.rs" not in cfiles, sorted(cfiles))
+        srec = record(fxs.root, srevs[0], "S", env_reader=reader)
+        sfiles = {row[0] for row in srec["inputs"]["files"]}
+        # Red if the positional argument of the call is not read as the package the function builds.
+        expect("a library function called with a literal word builds that package", srec["opaque"] == [] and
+               {"crates/leaf/src/lib.rs", "crates/core/src/lib.rs"} <= sfiles and "tool/src/main.rs" not in sfiles,
+               (srec["opaque"], sorted(sfiles)))
+        definition = 'b() {\n    cargo build -p "$1" --target-dir "${2}"\n}'
+        sites = call_words(['b leaf "$dir" || return 1\nif ! b core; then x; fi', definition], "b")
+        # Red if a call's words are not read, a literal word is not put in place of its parameter or
+        # a computed one is, a name handed to another command is read as a call with known words, or
+        # a definition that moves its parameters is read with its calls' words.
+        expect("a call gives its words to the positional parameters",
+               sites == [["leaf", "$dir"], ["core"]]
+               and given_texts(definition, sites) == [definition.replace('"$1"', '"core"'),
+                                                      definition.replace('"$1"', '"leaf"')]
+               and call_words(["retry b leaf"], "b") is None
+               and given_texts("b() {\n    shift\n    cargo build -p \"$1\"\n}", [["leaf", "core"]])
+               == ["b() {\n    shift\n    cargo build -p \"$1\"\n}"], (sites, given_texts(definition, sites)))
+        vrec = record(fxs.root, srevs[0], "V", env_reader=reader)
+        # Red if a positional argument no call site spells as a word is taken as resolved.
+        expect("a library function called with a variable leaves its lane opaque",
+               any("through a variable" in why for why in vrec["opaque"]), vrec["opaque"])
+        unreached = src_lib.replace("tool/Cargo.toml --quiet", "tool/Cargo.toml --quiet --locked")
+        # Red if a library is keyed by its blob: an edit to a function no lane reaches moves them all.
+        expect("an edit to a library function no lane reaches moves no lane",
+               smoved({"scripts/lib/builds.sh": unreached}, "CS") == "", srevs[-2:])
+        reached = unreached.replace("-p core --quiet", "-p core --quiet --locked")
+        expect("an edit to a library function a lane reaches moves that lane alone",
+               smoved({"scripts/lib/builds.sh": reached}, "CS") == "S")
+        top = reached.replace("BUILDS_READY=1", "BUILDS_READY=2")
+        # Red if the library's top, which runs where it is sourced, is left out of a lane's key.
+        expect("an edit to a library's top moves every lane of the script that sources it",
+               smoved({"scripts/lib/builds.sh": top}, "CS") == "CS")
     print(f"lane_digest selftest: {cases} cases pass")
     return 0
 

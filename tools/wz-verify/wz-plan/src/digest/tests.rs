@@ -2778,3 +2778,140 @@ fn digest_a_formatter_in_a_workspace_not_seen_reads_the_sources_and_no_document(
         "rustfmt's configuration moves the formatter's lane"
     );
 }
+
+#[test]
+fn digest_a_sourced_library_is_read_as_the_functions_a_lane_reaches() {
+    let reading = |_: Option<&str>| {
+        [
+            ("rustc", "rustc 1.0.0 (fixture)"),
+            ("cargo", "cargo 1.0.0"),
+            ("cc", "cc"),
+            ("python", "Python 3"),
+            ("machine", "m1"),
+        ]
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect::<Machine>()
+    };
+    let reader: EnvReader = &reading;
+    let lib = "#!/usr/bin/env bash\n# the builds a lane may run\nBUILDS_READY=1\nb_package() {\n    (cd crates && cargo build -p \"$1\" --quiet)\n}\nb_core() {\n    (cd crates && cargo build -p core --quiet)\n}\nb_tool() {\n    cargo build --manifest-path tool/Cargo.toml --quiet\n}\n";
+    let runci = RUNCI_FIXTURE
+        .replacen("overall=0\n", "overall=0\nsource scripts/lib/builds.sh\n", 1)
+        .replace(
+            "run_layer C layer_c_app",
+            "layer_s_sourced() {\n    b_core || return 1\n    b_package leaf || return 1\n}\nlayer_v_variable() {\n    local which\n    read -r which\n    b_package \"$which\" || return 1\n}\nrun_layer S layer_s_sourced || overall=1\nrun_layer V layer_v_variable || overall=1\nrun_layer C layer_c_app",
+        );
+    let decl = DECL_FIXTURE.to_string()
+        + "\n[[lane]]\nid = \"S\"\nfn = \"layer_s_sourced\"\nclass = \"D\"\n"
+        + "\n[[lane]]\nid = \"V\"\nfn = \"layer_v_variable\"\nclass = \"D\"\n";
+    let ci = CI_FIXTURE.to_string()
+        + "      - run: bash scripts/run-ci.sh --layer S\n"
+        + "      - run: bash scripts/run-ci.sh --layer V\n";
+    let mut files = fixture();
+    for (path, text) in [
+        (RUNCI, runci.as_str()),
+        (lane_decl::DECL_PATH, decl.as_str()),
+        (WORKFLOW, ci.as_str()),
+    ] {
+        files
+            .iter_mut()
+            .find(|(p, _)| p == path)
+            .expect("a fixture file")
+            .1 = text.to_string();
+    }
+    files.push(("scripts/lib/builds.sh".into(), lib.into()));
+    let first_files: Vec<(&str, Option<&str>)> = files
+        .iter()
+        .map(|(p, t)| (p.as_str(), Some(t.as_str())))
+        .collect();
+    let links: Vec<(&str, Option<&str>)> = LINKS.iter().map(|(p, c)| (*p, Some(*c))).collect();
+    let fx = Fixture::new();
+    let first = fx.commit(&first_files, &links);
+    let mut dg = Digester::new(fx.root());
+    let mut h = History {
+        fx,
+        revs: vec![first.clone()],
+    };
+    let opaque_of = |rec: &J| match rec.get("opaque") {
+        Some(J::List(v)) => v
+            .iter()
+            .map(|w| py::py_str(Some(w)))
+            .collect::<Vec<String>>(),
+        _ => vec!["no opaque list".into()],
+    };
+    let crec = dg
+        .record(&first, "C", Some(reader), None)
+        .expect("a record");
+    // Red if a sourced library is read whole: its build of a positional package would make every
+    // lane of the script opaque, those that call none of its functions too.
+    assert!(
+        opaque_of(&crec).is_empty(),
+        "a lane that calls no function of a sourced library is not opaque for it: {:?}",
+        opaque_of(&crec)
+    );
+    assert!(
+        !files_of(&crec).iter().any(|p| p == "tool/src/main.rs"),
+        "a lane builds nothing a sourced library's unreached function builds"
+    );
+    let srec = dg
+        .record(&first, "S", Some(reader), None)
+        .expect("a record");
+    let sfiles = files_of(&srec);
+    // Red if the positional argument of the call is not read as the package the function builds.
+    assert!(
+        opaque_of(&srec).is_empty()
+            && ["crates/leaf/src/lib.rs", "crates/core/src/lib.rs"]
+                .iter()
+                .all(|p| sfiles.iter().any(|f| f == p))
+            && !sfiles.iter().any(|p| p == "tool/src/main.rs"),
+        "a library function called with a literal word builds that package: {:?} {sfiles:?}",
+        opaque_of(&srec)
+    );
+    let vrec = dg
+        .record(&first, "V", Some(reader), None)
+        .expect("a record");
+    // Red if a positional argument no call site spells as a word is taken as resolved.
+    assert!(
+        opaque_of(&vrec)
+            .iter()
+            .any(|why| why.contains("through a variable")),
+        "a library function called with a variable leaves its lane opaque: {:?}",
+        opaque_of(&vrec)
+    );
+    let mut moved = |dg: &mut Digester, text: &str| -> String {
+        let pair = h.step(&[("scripts/lib/builds.sh", Some(text))], &[]);
+        ["C", "S"]
+            .into_iter()
+            .filter(|lane| {
+                dg.digest(&pair.0, lane, Some(reader), None)
+                    .expect("a digest")
+                    != dg
+                        .digest(&pair.1, lane, Some(reader), None)
+                        .expect("a digest")
+            })
+            .collect()
+    };
+    let unreached = lib.replace(
+        "tool/Cargo.toml --quiet",
+        "tool/Cargo.toml --quiet --locked",
+    );
+    // Red if a library is keyed by its blob: an edit to a function no lane reaches moves them all.
+    assert_eq!(
+        moved(&mut dg, &unreached),
+        "",
+        "an edit to a library function no lane reaches moves no lane"
+    );
+    let reached = unreached.replace("-p core --quiet", "-p core --quiet --locked");
+    assert_eq!(
+        moved(&mut dg, &reached),
+        "S",
+        "an edit to a library function a lane reaches moves that lane alone"
+    );
+    let top = reached.replace("BUILDS_READY=1", "BUILDS_READY=2");
+    // Red if the library's top, which runs where it is sourced, is left out of a lane's key.
+    assert_eq!(
+        moved(&mut dg, &top),
+        "CS",
+        "an edit to a library's top moves every lane of the script that sources it"
+    );
+}
