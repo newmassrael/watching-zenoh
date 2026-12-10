@@ -2077,6 +2077,20 @@ implies = []
 help = "This build's footprint of each zenoh-c type it lays out, with the type's name, read out of the library by a tool in another language (wz_capi_c_layout, wz_capi_c_layout_name, wz-own doors)."
 
 [[capability]]
+id = "config-surface"
+kconfig = "WZ_CAP_CONFIG_SURFACE"
+# Off by default: zenoh-c has no such doors, its program hands its document to z_open, and the
+# doors' copy of the key list and their walks cost the client library about 4 KB of code (nm,
+# capic-client-coop). The tools that classify a config document or compare two builds' surfaces
+# read a build that turns it on (Layer C1ch's and C1cc's plane).
+default = "off"
+os_needs = []
+upstream_off = ["zenoh", "zenoh-c"]
+abis = ["core", "c"]
+implies = []
+help = "Which keys of a stock zenoh config this build honours, and what it does with one asked by name, read out of the library by a tool in another language (wz_capi_c_config_honoured, wz_capi_c_config_honoured_count, wz_capi_c_config_disposition, wz-own doors)."
+
+[[capability]]
 id = "segment-sender"
 kconfig = "WZ_CAP_SEGMENT_SENDER"
 # Off by default: neither zenoh-c nor zenoh-pico has such doors, and they link the piece writer of
