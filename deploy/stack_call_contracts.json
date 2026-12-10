@@ -30,7 +30,6 @@
     "own-mapping": {"zephyr-client-fixed": 1, "zephyr-client-heap": 1, "zephyr-client-fixed-batching": 1, "zephyr-client-fixed-get": 1, "zephyr-admin-fixed-tls": 1, "zephyr-client-fixed-tls": 1},
     "wireexpr-suffix-tail-append": {"zephyr-client-fixed": 0, "zephyr-client-heap": 0, "zephyr-client-fixed-batching": 0, "zephyr-client-fixed-get": 0, "zephyr-admin-fixed-tls": 1, "zephyr-client-fixed-tls": 0},
     "answer-reply": {"zephyr-client-fixed": 0, "zephyr-client-heap": 0, "zephyr-client-fixed-batching": 0, "zephyr-client-fixed-get": 0, "zephyr-client-fixed-tls": 0},
-    "byte-cells": {"zephyr-client-fixed": 2, "zephyr-client-heap": 2, "zephyr-client-fixed-batching": 2, "zephyr-client-fixed-get": 2, "zephyr-admin-fixed-tls": 2, "zephyr-client-fixed-tls": 2},
     "fmt-builders": {"zephyr-client-fixed": 0, "zephyr-client-heap": 0, "zephyr-client-fixed-batching": 0, "zephyr-client-fixed-get": 6},
     "app-main": {"zephyr-client-fixed": 0, "zephyr-client-heap": 0, "zephyr-client-fixed-batching": 0, "zephyr-client-fixed-get": 0, "zephyr-admin-fixed-tls": 4},
     "zsock-sendto": {"zephyr-client-fixed": 1, "zephyr-client-heap": 1, "zephyr-client-fixed-batching": 1, "zephyr-client-fixed-get": 1, "zephyr-admin-fixed-tls": 1, "zephyr-client-fixed-tls": 1},
@@ -195,6 +194,12 @@
       "why": "the release function a slot's claim set"
     },
     {
+      "id": "socket-drop",
+      "where": {"file": "wz-runtime-coop/src/erased_socket.rs", "anchor": "unsafe { drop(self.place_mut()) }"},
+      "callees": "^wz_runtime_coop::erased_socket::drop_socket$",
+      "why": "the drop of a link's socket (`ErasedSocket::drop`) through the drop its holder kept when it held the socket (`ErasedSocket::by`): the first field of the table of the socket's type (`SocketOps`), or that type's drop alone where the place names the type for the holder's flow (`OneSocket`), each `drop_socket` of a socket type and nothing else. A call through a register since the holder was made (d52e985435); since ff844ae29d every other call of a holder whose place names its type reads a constant table and is direct, so in the images over such a place this is the holder's one call through a register, inlined where a slot's release drops its link (`release_cell`)"
+    },
+    {
       "id": "waker",
       "where": {"file": "wake.rs"},
       "callees": "WAKER",
@@ -350,10 +355,22 @@
       "why": "the queryable's answer reads the query's key and replies with a document or the latest value. It is handed the query and the session's responder as their own types (`impl QuerySinkOf<V, O> for Answer`), so the six images make none of these calls through a register (pins 0); a call through a register that appears in this file is read against these callees"
     },
     {
-      "id": "byte-cells",
-      "where": {"file": "udp_link.rs"},
-      "callees": "ByteCells as .*ByteSource>::claim$",
-      "why": "the byte cells of the link"
+      "id": "datagram-receive-of-kind",
+      "where": {"file": "wz-runtime-coop/src/udp_link.rs", "anchor": "(self.recv)(self, f)"},
+      "callees": "^<wz_runtime_coop::udp_link::DatagramFlow>::recv_(lent|copied)$",
+      "why": "the receive a datagram link was made with for its socket's type (`DatagramFlow::recv`, a function pointer since 9148374efc): `recv_lent` over a socket that lends each datagram where it queued it, `recv_copied` over any other. This call and the two of the session's read below were claimed by the file rule byte-cells, written for the slot dial's two claims of byte cells, which left this file for ip_stack.rs at 42b8509b39 (rules ip-claim-rx and ip-claim-tx): its pin held the receive's calls under the callees of a claim, so the bound did not follow the session's receive under the link"
+    },
+    {
+      "id": "datagram-receive-copied-read",
+      "where": {"file": "wz-runtime-coop/src/udp_link.rs", "anchor": "f(datagram_of(bytes, len))"},
+      "callees": "^<wz_runtime_coop::session_drive::LinkSession>::take_input::\\{closure#0\\}$",
+      "why": "the session's read of the datagram a copying receive lends (`DatagramFlow::recv_copied`, its `f`, a `dyn FnMut`): in a slot build the one caller of a link's receive is the session's input turn (`LinkSession::take_input`), which hands its closure"
+    },
+    {
+      "id": "datagram-receive-lent-read",
+      "where": {"file": "wz-runtime-coop/src/udp_link.rs", "anchor": "f(datagram);"},
+      "callees": "^<wz_runtime_coop::session_drive::LinkSession>::take_input::\\{closure#0\\}$",
+      "why": "the session's read of the datagram a lending receive lends where its socket queued it (`DatagramFlow::recv_lent`, its `f`), the closure of rule datagram-receive-copied-read"
     },
     {
       "id": "txbuf-append-byte-sink",
@@ -1027,6 +1044,12 @@
       "where": {"file": "wz-session-core/src/reply_pass.rs", "anchor": "self.sink.send_response_final(rid, qos)"},
       "callees": "response_sink::ResponseSink>::send_response_final$",
       "why": "the `Final` a dispatch owes, written into its sink (`FinalsAtOnce::owe_final`, a `dyn ResponseSink`)"
+    },
+    {
+      "id": "reply-pass-parts",
+      "where": {"file": "wz-session-core/src/slot_observer.rs", "anchor": "replies.send_reply_parts(parts)"},
+      "callees": "response_sink::ResponseSink>::send_reply_parts$",
+      "why": "a reply its queryable made, written into the dispatch's sink (the closure `queries_of_record` hands its `ReplyPass`, over a `dyn ResponseSink`, written at f74bef3f55), inlined into `ReplyPass::stage_reply`"
     },
     {
       "id": "reply-burst-end",
