@@ -104,7 +104,7 @@ impl LinkSnapshot {
     /// The link of `row`, `None` for the row of a face alone: what a watcher of snapshots told
     /// through rows builds a face's links from. What a row does not hold reads as not known (a
     /// unicast link's NICs, the name on the peer's certificate, the band and the class the
-    /// handshake negotiated), a group member's link is on no NIC ([`group_member_interfaces`]), and a group's locator is the endpoint it was joined by without its metadata
+    /// handshake negotiated), a group member's link is on no NIC (`group_member_interfaces`), and a group's locator is the endpoint it was joined by without its metadata
     /// and config, as the group is labelled where it is joined. Its texts are read from `texts`.
     pub fn of_row<T: RowTexts + ?Sized>(row: &FaceLinkRow, texts: &T) -> Option<Self> {
         if row.links == 0 {

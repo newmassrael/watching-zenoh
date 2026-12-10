@@ -28,7 +28,7 @@
 //! - undeclaring either retracts its token.
 //!
 //! A deadlock in either path shows as the peer never hearing the token, which is
-//! why every wait below has a budget and a message naming what it waited for.
+//! why every wait below is bounded in turns and names what it waited for.
 //!
 //! ## What keeps the assertions non-vacuous
 //!
@@ -36,17 +36,25 @@
 //! two subscribers are compared against each other as well as against their own
 //! handles: a token that named the face's own plain subscription id would agree
 //! with neither.
+//!
+//! The sessions are sessions of the simulated world (`crate::world`) over streams of the
+//! program's transport (`crate::streams`): every wait is a count of turns, so the outcome is the
+//! same on every host.
 
+// The sessions are driven by the program on its own time over the program's transport.
 #![cfg(all(
     feature = "peer",
     feature = "advanced",
     feature = "liveliness",
-    feature = "multi-thread"
+    feature = "app-transport",
+    feature = "time-base",
+    feature = "session-step",
+    feature = "config-drive"
 ))]
 
+use std::cell::{Cell, RefCell};
 use std::ffi::{c_void, CString};
-use std::sync::{mpsc, Mutex};
-use std::time::{Duration, Instant};
+use std::sync::{mpsc, Arc, Mutex};
 
 use wz_capi_pico::config_limits::ZEXT_CONFIG_LIMITS_KEY;
 use wz_capi_pico::liveliness::{
@@ -62,17 +70,17 @@ use wz_capi_pico::advanced::{
     ze_undeclare_advanced_subscriber,
 };
 use wz_capi_pico::{
-    z_close, z_closure_sample, z_closure_sample_move, z_config_default, z_config_loan_mut,
-    z_config_move, z_keyexpr_as_view_string, z_loaned_sample_t, z_open, z_owned_closure_sample_t,
-    z_owned_config_t, z_owned_session_t, z_owned_subscriber_t, z_sample_keyexpr, z_sample_kind,
-    z_session_drop, z_session_loan, z_session_loan_mut, z_session_move, z_string_data,
-    z_string_len, z_subscriber_move, z_undeclare_subscriber, z_view_keyexpr_from_str,
-    z_view_keyexpr_loan, z_view_keyexpr_t, z_view_string_loan, z_view_string_t,
-    ze_advanced_subscriber_id, zp_config_insert, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_OK,
-    Z_SAMPLE_KIND_DELETE, Z_SAMPLE_KIND_PUT,
+    z_closure_sample, z_closure_sample_move, z_config_default, z_config_loan_mut,
+    z_keyexpr_as_view_string, z_loaned_sample_t, z_owned_closure_sample_t, z_owned_config_t,
+    z_owned_session_t, z_owned_subscriber_t, z_sample_keyexpr, z_sample_kind, z_session_loan,
+    z_string_data, z_string_len, z_subscriber_move, z_undeclare_subscriber,
+    z_view_keyexpr_from_str, z_view_keyexpr_loan, z_view_keyexpr_t, z_view_string_loan,
+    z_view_string_t, ze_advanced_subscriber_id, zp_config_insert, Z_OK, Z_SAMPLE_KIND_DELETE,
+    Z_SAMPLE_KIND_PUT,
 };
 
-use wz_host_test_support::free_port;
+use crate::streams::Streams;
+use crate::world::{Node, World};
 
 const PREFIX: &str = "demo/forms";
 const PLAIN: &str = "demo/forms/plain";
@@ -108,47 +116,41 @@ unsafe extern "C" fn on_heard(sample: *const z_loaned_sample_t, ctx: *mut c_void
     let _ = heard.lock().unwrap().send((z_sample_kind(sample), text));
 }
 
-/// The peer: a session that dials the listener on `port`, asks for the tokens under [`PREFIX`] —
-/// the plain ones and the detection ones (current ones too, so a token declared before it arrived
-/// is told to it) — and reports what it hears to `heard`. Returned open, with its two liveliness
-/// subscribers, for the caller to let go of.
+/// A config at its defaults, with `limits` past the rows a session opens with.
+unsafe fn config_with_limits(limits: &std::ffi::CStr) -> z_owned_config_t {
+    let mut cfg: z_owned_config_t = std::mem::zeroed();
+    assert_eq!(z_config_default(&mut cfg), Z_OK);
+    assert_eq!(
+        zp_config_insert(
+            z_config_loan_mut(&mut cfg),
+            ZEXT_CONFIG_LIMITS_KEY,
+            limits.as_ptr()
+        ),
+        Z_OK
+    );
+    cfg
+}
+
+/// The peer: a session of `world` that dials the listener, asks for the tokens under
+/// [`PREFIX`] — the plain ones and the detection ones (current ones too, so a token declared
+/// before it arrived is told to it) — and reports what it hears to `heard`. Returned open, its
+/// link up, with its two liveliness subscribers, for the caller to let go of.
 ///
 /// # Safety
 /// `heard` must outlive the returned subscribers.
 unsafe fn open_peer(
-    port: u16,
+    world: &World,
+    streams: &Arc<Streams>,
     heard: &Mutex<mpsc::Sender<Heard>>,
-) -> (z_owned_session_t, [z_owned_subscriber_t; 2]) {
-    let connect = CString::new(format!("tcp/127.0.0.1:{port}")).unwrap();
-    let mut session: Option<z_owned_session_t> = None;
-    for _ in 0..250 {
-        let mut cfg: z_owned_config_t = std::mem::zeroed();
-        assert_eq!(z_config_default(&mut cfg), Z_OK);
-        assert_eq!(
-            zp_config_insert(
-                z_config_loan_mut(&mut cfg),
-                Z_CONFIG_CONNECT_KEY,
-                connect.as_ptr()
-            ),
-            Z_OK
-        );
-        // Two liveliness subscribers, past the one a session opens with.
-        assert_eq!(
-            zp_config_insert(
-                z_config_loan_mut(&mut cfg),
-                ZEXT_CONFIG_LIMITS_KEY,
-                c"MAX_LIVELINESS_SUBSCRIPTIONS=2".as_ptr()
-            ),
-            Z_OK
-        );
-        let mut opened: z_owned_session_t = std::mem::zeroed();
-        if z_open(&mut opened, z_config_move(&mut cfg), std::ptr::null()) == Z_OK {
-            session = Some(opened);
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    let session = session.expect("the peer never opened");
+) -> (Node, [z_owned_subscriber_t; 2]) {
+    // Two liveliness subscribers, past the one a session opens with.
+    let session = streams.open_dialling(
+        world,
+        &mut config_with_limits(c"MAX_LIVELINESS_SUBSCRIPTIONS=2"),
+    );
+    world.until("the peer's link to come up", || {
+        world.faces_up(&session) > 0
+    });
     // Two subscriptions, because a `**` never matches a verbatim chunk (one that opens with
     // `@`): the detection tokens are under `@adv/sub`, and a pattern that does not spell it out
     // cannot see them.
@@ -169,7 +171,7 @@ unsafe fn open_peer(
         let mut subscriber: z_owned_subscriber_t = std::mem::zeroed();
         assert_eq!(
             z_liveliness_declare_subscriber(
-                z_session_loan(&session),
+                z_session_loan(&*session),
                 &mut subscriber,
                 z_view_keyexpr_loan(&ke),
                 z_closure_sample_move(&mut closure),
@@ -183,38 +185,19 @@ unsafe fn open_peer(
     (session, subscribers)
 }
 
+/// The listening session of `world`.
+///
 /// # Safety
-/// The returned session must be closed and dropped by the caller.
-unsafe fn open_c_listener(port: u16) -> z_owned_session_t {
-    let listen = CString::new(format!("tcp/127.0.0.1:{port}")).unwrap();
-    let mut cfg: z_owned_config_t = std::mem::zeroed();
-    assert_eq!(z_config_default(&mut cfg), Z_OK);
-    assert_eq!(
-        zp_config_insert(
-            z_config_loan_mut(&mut cfg),
-            Z_CONFIG_LISTEN_KEY,
-            listen.as_ptr()
-        ),
-        Z_OK
-    );
+/// The returned session must be closed by the caller.
+unsafe fn open_c_listener(world: &World, streams: &Arc<Streams>) -> Node {
     // The listener holds two liveliness tokens (the witness and the subscriber's detection
     // token) and up to three subscriptions (the filler's, and the subscriber's live and
     // heartbeat ones), past what a session opens with; its one application half refuses a row
     // past the limits the session was opened with.
-    assert_eq!(
-        zp_config_insert(
-            z_config_loan_mut(&mut cfg),
-            ZEXT_CONFIG_LIMITS_KEY,
-            c"MAX_LOCAL_TOKENS=2,MAX_SUBSCRIPTIONS=3".as_ptr()
-        ),
-        Z_OK
-    );
-    let mut zs: z_owned_session_t = std::mem::zeroed();
-    assert_eq!(
-        z_open(&mut zs, z_config_move(&mut cfg), std::ptr::null()),
-        Z_OK
-    );
-    zs
+    streams.open_listening(
+        world,
+        &mut config_with_limits(c"MAX_LOCAL_TOKENS=2,MAX_SUBSCRIPTIONS=3"),
+    )
 }
 
 /// Declare an advanced subscriber on `key` with every option that makes pico
@@ -289,27 +272,41 @@ unsafe fn declare_quiet(zs: &z_owned_session_t, key: &str) -> ze_owned_advanced_
     subscriber
 }
 
-/// Wait for the peer to hear something `matches`, keeping everything it hears
-/// for the failure message. `None` when the budget runs out.
-fn hear(
-    rx: &mpsc::Receiver<Heard>,
-    log: &mut Vec<Heard>,
-    budget: Duration,
-    matches: impl Fn(&Heard) -> bool,
-) -> Option<Heard> {
-    let deadline = Instant::now() + budget;
-    while let Some(left) = deadline.checked_duration_since(Instant::now()) {
-        match rx.recv_timeout(left) {
-            Ok(heard) => {
-                log.push(heard.clone());
-                if matches(&heard) {
-                    return Some(heard);
-                }
-            }
-            Err(_) => return None,
+/// What the peer has heard, in the order it heard it, and how far the test has read.
+struct Ear {
+    rx: mpsc::Receiver<Heard>,
+    log: RefCell<Vec<Heard>>,
+    read: Cell<usize>,
+}
+
+impl Ear {
+    fn new(rx: mpsc::Receiver<Heard>) -> Self {
+        Self {
+            rx,
+            log: RefCell::new(Vec::new()),
+            read: Cell::new(0),
         }
     }
-    None
+
+    /// Turn `world` until the peer has heard, past what was read, something `matches`, and
+    /// give it.
+    fn hear(&self, world: &World, what: &str, matches: impl Fn(&Heard) -> bool) -> Heard {
+        let found = Cell::new(None);
+        world.until(what, || {
+            let mut log = self.log.borrow_mut();
+            log.extend(self.rx.try_iter());
+            let at = (self.read.get()..log.len()).find(|&at| matches(&log[at]));
+            found.set(at);
+            at.is_some()
+        });
+        let at = found.get().expect("found");
+        self.read.set(at + 1);
+        self.log.borrow()[at].clone()
+    }
+
+    fn show(&self) -> String {
+        format!("{:?}", self.log.borrow())
+    }
 }
 
 /// The `<eid>` of a detection token's key under `base`, when it is one:
@@ -332,8 +329,9 @@ fn scenario(declare_before_dial: bool) {
     } else {
         (LIVE, "live declaration on a face that is already up")
     };
-    let port = free_port();
-    let mut session = unsafe { open_c_listener(port) };
+    let world = World::new();
+    let streams = Streams::new();
+    let session = unsafe { open_c_listener(&world, &streams) };
 
     // THE HARNESS'S OWN WITNESS: an ordinary token, declared before the peer
     // arrives, is told to it. Without this the silence of a failing replay below
@@ -349,7 +347,7 @@ fn scenario(declare_before_dial: bool) {
         );
         assert_eq!(
             z_liveliness_declare_token(
-                z_session_loan(&session),
+                z_session_loan(&*session),
                 &mut plain_token,
                 z_view_keyexpr_loan(&plain_ke),
                 std::ptr::null(),
@@ -370,47 +368,31 @@ fn scenario(declare_before_dial: bool) {
     let (heard_tx, heard_rx) = mpsc::channel::<Heard>();
     let heard_tx = Box::new(Mutex::new(heard_tx));
     // SAFETY: `heard_tx` outlives the peer's subscribers, undeclared below before it drops.
-    let (mut peer, mut peer_subscribers) = unsafe { open_peer(port, &heard_tx) };
+    let (peer, mut peer_subscribers) = unsafe { open_peer(&world, &streams, &heard_tx) };
+    let ear = Ear::new(heard_rx);
 
-    let mut log: Vec<Heard> = Vec::new();
-    let show = |log: &Vec<Heard>| format!("{log:?}");
-
-    assert!(
-        hear(
-            &heard_rx,
-            &mut log,
-            Duration::from_secs(10),
-            |(kind, key)| { *kind == Z_SAMPLE_KIND_PUT && key == PLAIN }
-        )
-        .is_some(),
-        "the peer was never told of an ordinary token declared before it arrived, so \
-         this harness cannot hear a current token and the replay below would be silent \
-         whatever the subscriber did. heard: {}",
-        show(&log)
+    // Unheard, this harness cannot hear a current token, and the replay below would be silent
+    // whatever the subscriber did.
+    ear.hear(
+        &world,
+        "the peer told of an ordinary token declared before it arrived",
+        |(kind, key)| *kind == Z_SAMPLE_KIND_PUT && key == PLAIN,
     );
 
     let (mut subscriber, eid) = before.unwrap_or_else(|| unsafe { declare_full(&session, key) });
 
     // THE ARRIVAL. The detection token is told to the peer.
-    let token = hear(
-        &heard_rx,
-        &mut log,
-        Duration::from_secs(10),
+    let token = ear.hear(
+        &world,
+        &format!("the subscriber announced to the peer by its {arrival}"),
         |(kind, heard)| *kind == Z_SAMPLE_KIND_PUT && detection_eid(key, heard).is_some(),
-    )
-    .unwrap_or_else(|| {
-        panic!(
-            "the subscriber was never announced to the peer by its {arrival}: no detection \
-             token reached it. heard: {}",
-            show(&log)
-        )
-    });
+    );
     assert_eq!(
         detection_eid(key, &token.1),
         Some(eid),
         "the token names an identity other than the one the subscriber's handle reports \
          ({arrival}), so one subscriber is two things to two observers: {}",
-        show(&log)
+        ear.show()
     );
 
     // Its retraction reaches the peer.
@@ -420,16 +402,10 @@ fn scenario(declare_before_dial: bool) {
             Z_OK
         );
     }
-    assert!(
-        hear(
-            &heard_rx,
-            &mut log,
-            Duration::from_secs(10),
-            |(kind, heard)| { *kind == Z_SAMPLE_KIND_DELETE && *heard == token.1 }
-        )
-        .is_some(),
-        "undeclaring the subscriber did not retract its token ({arrival}). heard: {}",
-        show(&log)
+    ear.hear(
+        &world,
+        &format!("the subscriber's token retracted by its undeclaration ({arrival})"),
+        |(kind, heard)| *kind == Z_SAMPLE_KIND_DELETE && *heard == token.1,
     );
 
     let mut filler = filler;
@@ -439,15 +415,13 @@ fn scenario(declare_before_dial: bool) {
         for subscriber in &mut peer_subscribers {
             z_undeclare_subscriber(z_subscriber_move(subscriber));
         }
-        z_close(z_session_loan_mut(&mut peer), std::ptr::null());
-        z_session_drop(z_session_move(&mut peer));
+        world.close(peer);
         drop(heard_tx);
         assert_eq!(
             ze_undeclare_advanced_subscriber(ze_advanced_subscriber_move(&mut filler)),
             Z_OK
         );
-        z_close(z_session_loan_mut(&mut session), std::ptr::null());
-        z_session_drop(z_session_move(&mut session));
+        world.close(session);
     }
 }
 

@@ -24,8 +24,9 @@ use wz_capi_pico::time_base::{
     zext_time_base_t,
 };
 use wz_capi_pico::{
-    z_close, z_config_loan_mut, z_config_move, z_open, z_owned_config_t, z_owned_session_t,
-    z_session_drop, z_session_loan, z_session_loan_mut, z_session_move, ZResult, Z_OK,
+    z_close, z_config_loan_mut, z_config_move, z_open, z_open_options_t, z_owned_config_t,
+    z_owned_session_t, z_session_drop, z_session_loan, z_session_loan_mut, z_session_move, ZResult,
+    Z_OK,
 };
 
 /// The program's time a turn moves on: a step of a program's cycle.
@@ -54,6 +55,14 @@ impl core::ops::Deref for Node {
 
     fn deref(&self) -> &z_owned_session_t {
         &self.0
+    }
+}
+
+/// For the doors that take the session mutably, such as `zp_start_admin_space`; the handle stays
+/// at its place.
+impl core::ops::DerefMut for Node {
+    fn deref_mut(&mut self) -> &mut z_owned_session_t {
+        &mut self.0
     }
 }
 
@@ -91,6 +100,20 @@ impl World {
     /// # Safety
     /// `config` is an owned config, which the open consumes.
     pub(crate) unsafe fn open(&self, config: &mut z_owned_config_t) -> Result<Node, ZResult> {
+        // SAFETY: as the caller promises.
+        unsafe { self.open_with_options(config, core::ptr::null()) }
+    }
+
+    /// [`Self::open`] with the open's `options`, as a program that sets one opens.
+    ///
+    /// # Safety
+    /// `config` is an owned config, which the open consumes; `options` is null or options
+    /// valid for the call.
+    pub(crate) unsafe fn open_with_options(
+        &self,
+        config: &mut z_owned_config_t,
+        options: *const z_open_options_t,
+    ) -> Result<Node, ZResult> {
         // SAFETY: as the caller promises; the time base is the world's own, live.
         unsafe {
             let loaned = z_config_loan_mut(config);
@@ -100,7 +123,7 @@ impl World {
                 Z_OK
             );
             let mut node = Node(Box::new(core::mem::zeroed()));
-            match z_open(&mut *node.0, z_config_move(config), core::ptr::null()) {
+            match z_open(&mut *node.0, z_config_move(config), options) {
                 Z_OK => {
                     self.stepped.borrow_mut().push(node.key());
                     Ok(node)

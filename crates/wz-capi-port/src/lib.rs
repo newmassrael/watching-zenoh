@@ -1182,7 +1182,7 @@ impl LivelinessSink {
     }
 
     /// Hand `sample` to the callback of the leg `leg` names, minted the first time it is named,
-    /// for a callback made per leg ([`Self::per_leg`]): an engine that tells the subscription a
+    /// for a callback made per leg (`Self::per_leg`): an engine that tells the subscription a
     /// token of each face through a leg of that face's keeps two faces' tokens under one id apart.
     /// Any other callback is called as [`Self::call`] calls it.
     pub fn call_through(&self, leg: u64, sample: LivelinessSample<'_>) {

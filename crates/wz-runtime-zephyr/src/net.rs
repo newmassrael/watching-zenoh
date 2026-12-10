@@ -712,7 +712,7 @@ impl ZephyrUdpSocket {
 
     /// Wait up to the socket's receive timeout for a datagram and take it into `buf` in the same
     /// call: `Ok(None)` when the timeout ran out, else what it took, told cut where it was longer
-    /// than `buf` ([`read_outcome`]). One pass through the
+    /// than `buf` (`read_outcome`). One pass through the
     /// stack where [`Self::wait_readable`] and [`Self::try_recv`] make two, which is what
     /// zenoh-pico's read does. Only for a socket whose [`Self::times_out`] is true: without the
     /// timeout the read would block for ever.

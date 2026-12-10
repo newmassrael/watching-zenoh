@@ -79,8 +79,10 @@ release = false                 # optional: the current major has shipped (secti
 - A translation of what a revision says is no part of a record: a manual of the library is its
   package maker's, made from the reference facts `capi_manual.py --export` writes, where each
   revision's words carry the hash a translation of them is keyed by.
-- A header comment that says when a door arrived writes the token `@abi-revision` where the
-  number goes ("Since revision @abi-revision."); the filer replaces it (section 4.3). Code never
+- A header comment that says when a door arrived names the record that brought it where the
+  number goes ("Since revision @abi-revision(<record>)."), and keeps it: the register's row that
+  lists the record is the revision, and the copy a package ships has the number written in
+  (`scripts/lib/capi_headers.py`; docs/design/derived-values-in-derived-files.md). Code never
   names a revision or an id as a literal; it names the constant.
 
 ## 4. Who assigns, and when
@@ -129,9 +131,7 @@ All the pending records of one candidate are one landing and make one revision:
 1. the register: one `[[revision]]` row (revision, major, the summaries of the records, their
    names) and one `[[capability]]` row per added id, the retire marks, the released majors;
 2. the generated files (section 5), from the register;
-3. every `@abi-revision` token in the files the action declares as outputs
-   (`.h` and `.rs` files under `crates/wz-capi-core/include/` and `crates/wz-capi-pico/src/`),
-   replaced by the revision;
+3. no source: a token names its record, whose revision is the register's row (section 3);
 4. the baselines: `capi_abi_baseline_gate.py --write`, with the records' break reasons as
    `--reason`, judged against the tip's baselines (section 6.2);
 5. deletes the pending records.
@@ -167,7 +167,7 @@ what a lane edits, and a number there would be a number a lane writes.
 
 ### 6.1 On the lane, and in its verification
 
-A lane writes its change, its pending record and its `@abi-revision` tokens, and nothing else of
+A lane writes its change, its pending record and its `@abi-revision(<record>)` tokens, and nothing else of
 the ABI's numbers: it never runs `generate`, and never writes a generated file, a baseline or the
 register. Those are written at landing alone, which is the point of the design.
 
@@ -190,12 +190,12 @@ serialises the filings: each candidate is filed on the tip, which holds every fi
 Main is at revision 19, last id 109. Lane A adds capability `a`, lane B adds `b`, both from 19.
 
 1. A lands first: no conflict; the filer gives revision 20, `a` = 110, writes the generated
-   files and the baselines, replaces A's tokens with 20.
+   files and the baselines; A's tokens name A's record, which the register's revision 20 lists.
 2. B is merged onto the tip: its pending record, doors, catalog entry and Cargo feature merge as
    text; the generated files and baselines are the tip's, which B never touched. The filer gives
    revision 21, `b` = 111, writes the generated files, writes the baselines judged against A's
-   (the additions are B's doors and `ZEXT_CAP_B`, the revision raised from 20 to 21), replaces B's
-   tokens with 21.
+   (the additions are B's doors and `ZEXT_CAP_B`, the revision raised from 20 to 21); B's tokens
+   name B's record, which revision 21 lists.
 3. Had B landed first, B would hold 20 and 110 and A 21 and 111. No hand renumbering in either
    order.
 
@@ -215,8 +215,10 @@ verification to minutes):
    retired id never returns;
 4. **catalog**: the pico capabilities of `deploy/wz-config.toml` are exactly the ids of the
    register that are not retired, less the `retires` of the pending records, plus their `adds`;
-5. **tokens**: an `@abi-revision` token is present only where a pending record is; a tree with no
-   pending record holds none;
+5. **tokens**: each `@abi-revision(<record>)` token names a record a revision of the family lists,
+   a correction that names a revision filed before the register kept records, or a pending record
+   of the family that does; a token that names no record is refused, and no note states a
+   revision by its number;
 6. **main holds no pending record**: pre-push gate 1b (`abi_register.py --landed <sha>:`)
    refuses a push to `main` whose commit holds a file under `docs/abi/pending/`.
 
@@ -297,7 +299,7 @@ numbers main holds today, and from the second on only the filer writes them.
   lands would then be judged against the lane's base and not against the tip it lands on, and a
   merge of facts no compiler read is the hand edit this design removes.
 - **One landing is one revision**, whatever the number of records it carries.
-- **A lane never runs `generate`.** It writes its pending record and its `@abi-revision`
+- **A lane never runs `generate`.** It writes its pending record and its `@abi-revision(<record>)`
   tokens only; the generated files and baselines are written at landing. The verification of a
   lane runs `generate` and `--check` (section 6.1).
 

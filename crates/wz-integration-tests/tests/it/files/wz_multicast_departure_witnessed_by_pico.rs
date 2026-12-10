@@ -166,7 +166,6 @@ fn departed(pico: &mut PicoProgram, zid: &str, budget: Duration, how: &str) -> S
 // wz-proves: transport-multicast wz->pico
 // wz-proves: codec-join wz->pico
 // wz-proves: codec-close wz->pico
-// wz-proves: transport-link-udp wz->pico
 #[test]
 #[ignore = "binary-dep multicast e2e (zenoh-pico CLI z_info); Layer M runs via --ignored"]
 fn pico_witnesses_a_wz_multicast_departure() {

@@ -43,7 +43,7 @@
 //! Each preset's bytes are its contract, so the session's `declare-qos-ext` policy
 //! ([`DeclareQosExt`]) picks the form: `stamped`, zenoh's, writes the ext on every
 //! Declare; `implied`, zenoh-pico's, writes none. wz takes a Declare's own send class
-//! from its chain ([`read_declare_qos`]), so the policy is read on both sides: a
+//! from its chain (`read_declare_qos`), so the policy is read on both sides: a
 //! Declare without the ext reads as [`QOS_DECLARE`] under `implied`, which keeps the
 //! session's own Declares at Control and blocking as zenoh-pico keeps its, and as
 //! `QosLevel::DEFAULT` under `stamped`, as zenoh's decoder leaves it.

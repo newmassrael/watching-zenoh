@@ -61,7 +61,6 @@ struct Delivery {
 // wz-proves: codec-push pico->wz
 // wz-proves: pubsub-put pico->wz
 // wz-proves: keyexpr-literal pico->wz
-// wz-proves: transport-link-udp pico->wz
 #[test]
 #[ignore = "binary-dep multicast e2e (zenoh-pico CLI z_pub); Layer M runs via --ignored"]
 fn wz_subscriber_admits_pico_multicast_push() {
