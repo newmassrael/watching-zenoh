@@ -4317,6 +4317,35 @@ mod chain_cut_without_a_stop_fragment {
         );
     }
 
+    /// A budget that pays for a chain's first fragment alone ends the chain at its second, with
+    /// its stop fragment on the number that one would have had, written in the slot the second
+    /// was lent and in no other, and the next frame takes the number after it. Turned red by a
+    /// second fragment that leaves unpaid, a cut that owes no stop (one frame held after it), or a
+    /// stop that asks the link for a slot past the one its fragment was lent (a third grant).
+    #[cfg(feature = "tx-fragment-credit")]
+    #[test]
+    fn a_budget_spent_within_a_chain_ends_it_with_its_stop_fragment() {
+        let link = CuttingLink::new(usize::MAX, usize::MAX);
+        let actions = session_crediting(&link, true);
+        let long = chain_len(&actions);
+        actions.set_fragment_tx_budget(1);
+        assert_eq!(
+            put(&actions, long),
+            Some(Err(SendWireError::FragmentTxBudgetExhausted))
+        );
+        assert_eq!(link.held(), 2, "the first fragment and the stop left");
+        assert_eq!(
+            link.grants.load(Ordering::SeqCst),
+            2,
+            "the first fragment's slot, and the second's, which the stop left in"
+        );
+        assert_eq!(put(&actions, 1), Some(Ok(())));
+        let sent = link.sent.lock().expect("the sends");
+        assert_eq!(sent.len(), 3);
+        // The second byte of a frame or a fragment is its SN while it is below 128.
+        assert_eq!((sent[0][1], sent[1][1], sent[2][1]), (0, 1, 2));
+    }
+
     /// A chain whose link lends no slot for its second fragment ends there: the put is refused
     /// for want of a slot, nothing follows the first fragment, and the number the second fragment
     /// took is not taken, so the next frame carries it. Turned red by a chain that mints a
