@@ -33,7 +33,7 @@ use wz::runtime_zephyr::net::{await_board_ip, ZephyrNetError, ZephyrUdpSocket};
 use wz::runtime_zephyr::stream::{ZephyrTcpDial, ZephyrTcpListener, ZephyrTcpSocket};
 use wz::runtime_zephyr::{ZephyrClock, ZephyrEntropy};
 use wz_runtime_coop::ip_stack::{IpStack, IpTlsAcceptor};
-use wz_runtime_coop::session_drive::{pump_task_cell_bytes, SlotStack};
+use wz_runtime_coop::session_drive::{pump_task_cell_bytes, NoAccept, SlotStack};
 use wz_runtime_coop::stream_link::{StreamDial, StreamSocket};
 use wz_runtime_coop::{ClockSource, CoopLocalSet};
 use wz_session_core::byte_cells::ByteCells;
@@ -65,13 +65,14 @@ use wz_session_mcu::admin_fixed::{
 use wz_session_mcu::admin_host::{host_connect_writes_fixed, ConnectControl};
 use wz_session_mcu::app_layer::{GetRequest, NoReplies, SessionEvents, SlotDispatch};
 use wz_session_mcu::connect_manager::{Commanders, StaticEndpoints, StoreNode};
+use wz_session_mcu::run_arena::run_bytes_needed;
 use wz_session_mcu::slot_admin::AcceptingAdminNode;
 use wz_session_mcu::slot_client::{DocumentSinks, Listening};
 use wz_session_mcu::slot_dial::{EventsOf, SessionFactory};
 use wz_session_mcu::slot_host::SessionHost;
 use wz_session_mcu::slot_node::{
-    ClientNode, Declared, Entities, NoPlane, NodeApp, NodeHandle, NodeIdentity, NodeLoop, NodePort,
-    NodeStorage, SessionLayer, SIGNING_KEY_BYTES,
+    run_arena_bytes, ClientNode, Declared, Entities, NoPlane, NodeApp, NodeHandle, NodeIdentity,
+    NodeLoop, NodePort, NodeStorage, SessionLayer, SIGNING_KEY_BYTES,
 };
 use wz_tls_mbedtls::channel::{start_on_platform_arena, IdentitySlot};
 use wz_tls_mbedtls::stream::{
@@ -125,11 +126,24 @@ const CLIENT_TASK_BYTES: usize = pump_task_cell_bytes::<
 const TIMERS: usize = 4;
 const RX: usize = BATCH as usize + 64;
 const TX: usize = BATCH as usize;
-/// The bytes of the arenas the nodes' loops are built in. A witness has no budget row to hold them
-/// to, so they are given room: the client's loop checks its number when it is compiled (a build
-/// that outgrows it stops), and the admin node's is checked when it is built at start.
-const CLIENT_RUN: usize = 4096;
-const SERVER_RUN: usize = 16384;
+/// The bytes of the arena the client's loop is built in: its host, factory and node, as the compiler
+/// lays them out for the client's types.
+const CLIENT_RUN: usize =
+    run_arena_bytes::<Clock, ClientStack, ZephyrEntropy, AskLayer, NoAccept, SESSIONS, 0>();
+/// The bytes of the arena the admin node is built in: the host, the factory and the node it puts
+/// there at start, by their sizes, so that a part that grows is a number that follows and not a
+/// start that fails.
+const SERVER_RUN: usize = run_bytes_needed(&[
+    (
+        core::mem::size_of::<SessionHost<Clock, Stack, ZephyrEntropy, SESSIONS, SESSIONS>>(),
+        core::mem::align_of::<SessionHost<Clock, Stack, ZephyrEntropy, SESSIONS, SESSIONS>>(),
+    ),
+    (
+        core::mem::size_of::<RefCell<ServerFactory>>(),
+        core::mem::align_of::<RefCell<ServerFactory>>(),
+    ),
+    (core::mem::size_of::<Node>(), core::mem::align_of::<Node>()),
+]);
 
 /// The stack of both nodes: Zephyr's sockets, with `tls/` dialled and listened on through the
 /// secure channel over Zephyr's TCP.

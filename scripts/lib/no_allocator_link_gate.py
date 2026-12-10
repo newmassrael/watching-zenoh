@@ -209,11 +209,10 @@ ZEPHYR_BUILD_VALUES: tuple[tuple[str, str], ...] = (
 # The limits the fixed client's overlays state (`overlays/t2g_client.conf` and
 # `overlays/t2g_client_fixed.conf`), which `west` hands cargo as `WZ_LIMIT_*` and the crates size
 # their tables by. The census builds the client with them, because a build with the crates' own
-# defaults is a larger node than any image of it: the run arena that holds the node's host, factory
-# and node (`fixed_client::RUN`) is asserted when the node's code is generated, and the defaults
-# made that assertion fail for the plain client (it was 832 bytes and the stand-in node needed
-# more than 2,432), where the board's own build, with these, fits the 832. A stand-in that is not
-# the image's numbers measures something else, and says so only by failing.
+# defaults is a larger node than any image of it: its tables, and the run arena that holds the
+# node's host, factory and node (`fixed_client::RUN`, derived from the types those limits size),
+# follow the limits, so a stand-in that is not the image's numbers builds and links clean and
+# measures another node's memory, with nothing to say so.
 FIXED_CLIENT_LIMITS: tuple[tuple[str, str], ...] = (
     ("WZ_LIMIT_MAX_KEYEXPR_BYTES", "64"),
     ("WZ_LIMIT_MAX_LOCATOR_LEN", "32"),

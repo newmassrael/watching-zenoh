@@ -38,7 +38,7 @@ use wz::runtime_zephyr::net::await_board_ip;
 use wz::runtime_zephyr::net::{board_zid_fixed, ZephyrStack};
 use wz::runtime_zephyr::stack::StackWatch;
 use wz::runtime_zephyr::{ZephyrClock, ZephyrEntropy};
-use wz_runtime_coop::session_drive::{pump_task_cell_bytes, SlotStack};
+use wz_runtime_coop::session_drive::{pump_task_cell_bytes, NoAccept, SlotStack};
 use wz_runtime_coop::{CoopRuntime, CoopTime};
 #[cfg(feature = "tls")]
 use wz_session_core::byte_cells::ByteCells;
@@ -52,8 +52,8 @@ use wz_session_mcu::slot_node::Answering;
 use wz_session_mcu::slot_node::NoPlane;
 use wz_session_mcu::slot_node::SessionLayer;
 use wz_session_mcu::slot_node::{
-    ClientNode, Declared, Document, Entities, NodeIdentity, NodeLoop, NodePort, NodeStorage,
-    SIGNING_KEY_BYTES,
+    run_arena_bytes, ClientNode, Declared, Document, Entities, NodeIdentity, NodeLoop, NodePort,
+    NodeStorage, SIGNING_KEY_BYTES,
 };
 #[cfg(feature = "tls")]
 use wz_tls_mbedtls::stream::RING_CELL_BYTES;
@@ -102,26 +102,12 @@ const RX: usize = BATCH_SIZE as usize + RX_SLACK;
 /// is the budget the driver states as its link's frame bound.
 const TX: usize = BATCH_SIZE as usize;
 /// The bytes of the arena the loop's own state is built in (the host, the factory and the node of
-/// the session it dials): 552 for the client that only answers, from the sizes of those three on
-/// the kit, and the 248 bytes of what the connect manager's planner asked for in the call it runs
-/// (`ConnectManager::actions`, a field since it was a local of a frame on the stack of the thread
-/// that ticks it); the loop checks the number when it is compiled, and a build that grows past it
-/// stops. The numbers are the node's under the limits the image states (`overlays/t2g_client.conf`
-/// and `overlays/t2g_client_fixed.conf`: one endpoint to connect, no pending query, no
-/// subscription), which `west` hands cargo as `WZ_LIMIT_*`; a build with the crates' own larger
-/// defaults is a larger node, and needs more than 2,432 bytes where the image needs 832. The
-/// no-allocator gate's census builds this image with these limits for that reason
-/// (`FIXED_CLIENT_LIMITS` in `scripts/lib/no_allocator_link_gate.py`). The assertion is evaluated
-/// when the node's code is generated, so `cargo check` does not see it and `cargo build` does. A
-/// node that asks keeps its pending queries in the layer the factory holds, so it is given more.
-/// The client over the secure channel holds the channel in its stack, which the node and the host
-/// each carry; it is a verify image with no budget row, and is given room.
-#[cfg(not(any(feature = "get", feature = "tls")))]
-const RUN: usize = 832;
-#[cfg(all(feature = "get", not(feature = "tls")))]
-const RUN: usize = 960;
-#[cfg(feature = "tls")]
-const RUN: usize = 1792;
+/// the session it dials), as the compiler lays the three out for this image's types and the limits
+/// `west` hands cargo as `WZ_LIMIT_*`: a node that asks keeps its pending queries in the layer the
+/// factory holds, and the client over the secure channel holds the channel in its stack, so each form
+/// is given what its own types take, and a part that grows is a number that follows.
+const RUN: usize =
+    run_arena_bytes::<Clock, Stack, ZephyrEntropy, AskLayer, NoAccept, SESSIONS, 0>();
 /// The queryables the node declares: its status and its config.
 const DOCS: usize = 2;
 /// How long the node waits for the board to have an address: a DHCP lease on a slow link takes
