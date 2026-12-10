@@ -206,7 +206,7 @@ impl LockFamily for StdLocks {
     }
 
     fn with<T, R>(lock: &std::sync::Mutex<T>, f: impl FnOnce(&mut T) -> R) -> R {
-        let _held = Held::take(core::ptr::from_ref(lock).addr());
+        let _held = Held::take(core::ptr::from_ref(lock) as usize);
         f(&mut lock.lock().unwrap())
     }
 }
