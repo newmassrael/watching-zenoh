@@ -2172,6 +2172,9 @@ _PURE_METHODS = frozenset({
     "translate", "swapcase", "group", "groups", "groupdict", "start", "end", "span", "fullmatch",
     "search", "findall", "finditer", "sub", "subn", "copy", "keys", "values", "items", "get", "pop",
     "__str__", "__fspath__", "__repr__"})
+#: The endings of the names of the builtin exceptions, which keep what they are given as their
+#: arguments: an exception is raised and said, its arguments read by nothing.
+_EXCEPTION_ENDINGS = ("Error", "Exception", "Exit", "Warning")
 #: Methods that keep what they are given in the container they are called on.
 _KEEPS = frozenset({"append", "add", "extend", "insert", "update", "appendleft", "setdefault", "extendleft"})
 #: Decorators that hand what the function they decorate returns to its callers alone.
@@ -2399,8 +2402,7 @@ class _Reads:
             if key in self.imported:
                 mod, name = self.imported[key]
                 return self._module_call(mod, name, slot, call)
-            if key not in self.bound and (func.id in _PURE_BUILTINS
-                                          or func.id.endswith(("Error", "Exception", "Exit", "Warning"))):
+            if key not in self.bound and (func.id in _PURE_BUILTINS or func.id.endswith(_EXCEPTION_ENDINGS)):
                 return [call]
             return [_READ]
         if isinstance(func, ast.Attribute):
@@ -2432,6 +2434,25 @@ class _Reads:
             return [_READ]
         return [call, ("call", mod.split(".")[0], name, slot)]
 
+    def _exception(self, d: ast.ClassDef, seen: frozenset[int]) -> bool:
+        """Whether class `d` keeps what it is given only as an exception's arguments: it defines
+        no `__init__`, and each base is a builtin exception (`_EXCEPTION_ENDINGS`, a name the
+        text does not bind) or a class of the text that is so."""
+        if id(d) in seen or not d.bases or d.keywords or any(
+                isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef)) and s.name == "__init__" for s in d.body):
+            return False
+        for base in d.bases:
+            if not isinstance(base, ast.Name):
+                return False
+            key = (id(self.flow.resolve(base, base.id)), base.id)
+            if key in self.defs:
+                if not all(isinstance(c, ast.ClassDef) and self._exception(c, seen | {id(d)})
+                           for c in self.defs[key]):
+                    return False
+            elif key in self.bound or not base.id.endswith(_EXCEPTION_ENDINGS):
+                return False
+        return True
+
     def _parameter(self, d: ast.AST, slot: int | str | None) -> list:
         """The loads of the parameter of definition `d` a value given at `slot` binds; a read
         where no parameter is that slot's or the value is spread."""
@@ -2439,8 +2460,9 @@ class _Reads:
             init = [s for s in d.body if isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef))
                     and s.name == "__init__"]
             if not init:
-                # A class without its own __init__ keeps what it is given (a dataclass, a tuple).
-                return [_READ]
+                # A class without its own __init__ keeps what it is given (a dataclass, a tuple),
+                # but an exception of the text's own keeps it only as its arguments.
+                return [] if self._exception(d, frozenset()) else [_READ]
             return self._parameter(init[0], slot + 1 if isinstance(slot, int) else slot)
         if slot is None or not isinstance(d, (ast.FunctionDef, ast.AsyncFunctionDef)):
             return [_READ]
@@ -8760,7 +8782,7 @@ def selftest() -> int:
     fl_ci = _CI_FIXTURE + "      - run: bash scripts/run-ci.sh --layer Fv\n"
     fl_files = {
         **FIXTURE, RUNCI: fl_runci, lane_decl.DECL_PATH: fl_decl, WORKFLOWS[0]: fl_ci,
-        "deploy/b.json": "{}\n", "deploy/records/r.txt": "a record\n",
+        "deploy/b.json": "{}\n", "deploy/records/r.txt": "a record\n", "deploy/row.json": "{}\n",
         "scripts/lib/flow.py": (
             'import re\nimport recs\nfrom recs import TABLE, load, show\n\n'
             'RECORDS = "deploy/records"\nPATTERN = re.compile(r"deploy/records/\\w+\\.txt")\n\n\n'
@@ -8768,7 +8790,10 @@ def selftest() -> int:
             'def check(path):\n    if path.startswith(RECORDS) or PATTERN.match(path):\n        return True\n'
             '    say("deploy/records/r.txt")\n    return False\n\n\n'
             'check("x")\nprint(open("deploy/b.json").read())\nshow("deploy/table.json")\nload("docs/other.md")\n'
-            'if TABLE == "x":\n    print(open(recs.OPENED).read())\n'),
+            'if TABLE == "x":\n    print(open(recs.OPENED).read())\n\n\n'
+            'class Bad(Exception):\n    pass\n\n\nclass Worse(Bad):\n    pass\n\n\n'
+            'if TABLE == "y":\n    raise Worse(f"no {RECORDS!r}", "deploy/records/r.txt")\n\n\n'
+            'class Row:\n    pass\n\n\nROWS = [Row("deploy/row.json")]\n'),
         "scripts/lib/recs.py": (
             'TABLE = "docs/notes/a.md"\nOPENED = "tool/src/main.rs"\n\n\n'
             'def show(p):\n    print(p)\n\n\ndef load(p):\n    return open(p).read()\n'),
@@ -8784,13 +8809,15 @@ def selftest() -> int:
         frev = fxf.commit(fl_files, lane_graph.FIXTURE_LINKS)
         ffiles = {row[0] for row in record(fxf.root, frev, "Fv", env_reader=reader)["inputs"]["files"]}
         # Red if a path whose value reaches no read (`_Reads`) is read: a record kept under
-        # deploy/records would move a lane that only compares a path with it.
-        expect("a path compared, matched or printed names nothing the lane reads",
+        # deploy/records would move a lane that only compares a path with it, or raises an
+        # exception of its own class that says it.
+        expect("a path compared, matched, printed or raised names nothing the lane reads",
                not {"deploy/records/r.txt", "deploy/table.json", "docs/notes/a.md"} & ffiles, sorted(ffiles))
-        # Red if a path opened, given to another module's function that opens it, or a name of
-        # another module the code opens is left out (`_resolve_reads`).
-        expect("a path opened, here or by the function of another module it is given, is read",
-               {"deploy/b.json", "docs/other.md", "tool/src/main.rs"} <= ffiles, sorted(ffiles))
+        # Red if a path opened, given to another module's function that opens it, a name of
+        # another module the code opens, or one a class of the text keeps is left out
+        # (`_resolve_reads`, `_Reads._exception`).
+        expect("a path opened, here or by the function of another module it is given, or kept, is read",
+               {"deploy/b.json", "docs/other.md", "tool/src/main.rs", "deploy/row.json"} <= ffiles, sorted(ffiles))
     print(f"lane_digest selftest: {cases} cases pass")
     return 0
 

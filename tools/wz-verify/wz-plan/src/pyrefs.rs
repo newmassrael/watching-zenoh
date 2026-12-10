@@ -896,6 +896,9 @@ const PURE_METHODS: [&str; 72] = [
     "__fspath__",
     "__repr__",
 ];
+/// `_EXCEPTION_ENDINGS`: the endings of the names of the builtin exceptions, which keep what they
+/// are given as their arguments: an exception is raised and said, its arguments read by nothing.
+const EXCEPTION_ENDINGS: [&str; 4] = ["Error", "Exception", "Exit", "Warning"];
 /// `_KEEPS`: methods that keep what they are given in the container they are called on.
 const KEEPS: [&str; 8] = [
     "append",
@@ -1346,9 +1349,7 @@ impl<'a> Reads<'a> {
                 }
                 if !self.bound.contains(&key)
                     && (PURE_BUILTINS.contains(&id.as_str())
-                        || ["Error", "Exception", "Exit", "Warning"]
-                            .iter()
-                            .any(|s| id.ends_with(s)))
+                        || EXCEPTION_ENDINGS.iter().any(|s| id.ends_with(s)))
                 {
                     return vec![Next::Node(call)];
                 }
@@ -1413,6 +1414,45 @@ impl<'a> Reads<'a> {
         }
     }
 
+    /// `_Reads._exception`: whether class `d` keeps what it is given only as an exception's
+    /// arguments: it defines no `__init__`, and each base is a builtin exception (a name the text
+    /// does not bind, [`EXCEPTION_ENDINGS`]) or a class of the text that is so.
+    fn exception(&self, d: Id, seen: &mut HashSet<Id>) -> bool {
+        let t = self.t;
+        let K::ClassDef {
+            bases,
+            keywords,
+            body,
+            ..
+        } = t.kind(d)
+        else {
+            return false;
+        };
+        let own_init = body
+            .iter()
+            .any(|&s| matches!(t.kind(s), K::FunctionDef { name, .. } if name == "__init__"));
+        if seen.contains(&d) || bases.is_empty() || !keywords.is_empty() || own_init {
+            return false;
+        }
+        seen.insert(d);
+        let ok = bases.iter().all(|&base| {
+            let K::Name { id, .. } = t.kind(base) else {
+                return false;
+            };
+            let key = (self.flow.resolve(base, id), id.clone());
+            match self.defs.get(&key) {
+                Some(defs) => defs.iter().all(|&c| {
+                    matches!(t.kind(c), K::ClassDef { .. }) && self.exception(c, &mut seen.clone())
+                }),
+                None => {
+                    !self.bound.contains(&key) && EXCEPTION_ENDINGS.iter().any(|s| id.ends_with(s))
+                }
+            }
+        });
+        seen.remove(&d);
+        ok
+    }
+
     /// `_Reads._parameter`: the loads of the parameter of definition `d` a value given at
     /// `slot` binds; a read where no parameter is that slot's or the value is spread.
     fn parameter(&self, d: Id, slot: Option<Slot>) -> Vec<Next> {
@@ -1422,9 +1462,14 @@ impl<'a> Reads<'a> {
                 .iter()
                 .copied()
                 .find(|&s| matches!(t.kind(s), K::FunctionDef { name, .. } if name == "__init__"));
-            // A class without its own __init__ keeps what it is given (a dataclass, a tuple).
+            // A class without its own __init__ keeps what it is given (a dataclass, a tuple),
+            // but an exception of the text's own keeps it only as its arguments.
             let Some(init) = init else {
-                return vec![Next::Read];
+                return if self.exception(d, &mut HashSet::new()) {
+                    vec![]
+                } else {
+                    vec![Next::Read]
+                };
             };
             let slot = slot.map(|s| match s {
                 Slot::Pos(i) => Slot::Pos(i + 1),

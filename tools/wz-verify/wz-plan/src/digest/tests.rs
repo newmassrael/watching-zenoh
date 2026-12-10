@@ -3329,6 +3329,7 @@ fn digest_a_python_path_is_read_only_where_its_value_is_read() {
     for (path, text) in [
         ("deploy/b.json", "{}\n"),
         ("deploy/records/r.txt", "a record\n"),
+        ("deploy/row.json", "{}\n"),
         (
             "scripts/lib/flow.py",
             concat!(
@@ -3338,7 +3339,10 @@ fn digest_a_python_path_is_read_only_where_its_value_is_read() {
                 "def check(path):\n    if path.startswith(RECORDS) or PATTERN.match(path):\n        return True\n",
                 "    say(\"deploy/records/r.txt\")\n    return False\n\n\n",
                 "check(\"x\")\nprint(open(\"deploy/b.json\").read())\nshow(\"deploy/table.json\")\n",
-                "load(\"docs/other.md\")\nif TABLE == \"x\":\n    print(open(recs.OPENED).read())\n",
+                "load(\"docs/other.md\")\nif TABLE == \"x\":\n    print(open(recs.OPENED).read())\n\n\n",
+                "class Bad(Exception):\n    pass\n\n\nclass Worse(Bad):\n    pass\n\n\n",
+                "if TABLE == \"y\":\n    raise Worse(f\"no {RECORDS!r}\", \"deploy/records/r.txt\")\n\n\n",
+                "class Row:\n    pass\n\n\nROWS = [Row(\"deploy/row.json\")]\n",
             ),
         ),
         (
@@ -3365,15 +3369,19 @@ fn digest_a_python_path_is_read_only_where_its_value_is_read() {
     let got = files_of(&rec);
     let has = |p: &str| got.iter().any(|f| f == p);
     // Red if a path whose value reaches no read is read: a record kept under deploy/records
-    // would move a lane that only compares a path with it.
+    // would move a lane that only compares a path with it, or raises an exception of its own
+    // class that says it.
     assert!(
         !has("deploy/records/r.txt") && !has("deploy/table.json") && !has("docs/notes/a.md"),
-        "a path compared, matched or printed names nothing the lane reads: {got:?}"
+        "a path compared, matched, printed or raised names nothing the lane reads: {got:?}"
     );
-    // Red if a path opened, given to another module's function that opens it, or a name of
-    // another module the code opens is left out.
+    // Red if a path opened, given to another module's function that opens it, a name of another
+    // module the code opens, or one a class of the text keeps is left out.
     assert!(
-        has("deploy/b.json") && has("docs/other.md") && has("tool/src/main.rs"),
-        "a path opened, here or by the function of another module it is given, is read: {got:?}"
+        has("deploy/b.json")
+            && has("docs/other.md")
+            && has("tool/src/main.rs")
+            && has("deploy/row.json"),
+        "a path opened, here or by the function of another module it is given, or kept, is read: {got:?}"
     );
 }
