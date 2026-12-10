@@ -20,7 +20,8 @@
 # pending ABI record on main), 1c (the landing's Rust sources are formatted), 1d (no gate
 # header waiting for its round on main), 1e (no caller left of a module the push removes),
 # 1f (the fleet's planner reads the plan the push lands), 1g (each test module the
-# landing carries is in the layer its table says) and 2 (SSOT):
+# landing carries is in the layer its table says), 1h (the pico ABI crate's `pinning-lock`
+# names every feature of the crate) and 2 (SSOT):
 # owner decision 2026-12-05, local verification and a landing each within
 # five minutes and every other check on hosted CI, run on each push to main,
 # a red there paid as a round of its own. The hook has no opt-in sweep: a
@@ -620,6 +621,22 @@ if [[ $pushes_main -eq 1 ]]; then
     fi
 fi
 
+# ─── gate 1h — a pinning repository's lock reaches every feature ───
+# grades: pushed-range
+# A repository that pins wz builds its own pico C library over wz-capi-pico, and every one of those
+# builds is refused while the crate's `pinning-lock` misses a feature of the crate. No build of wz's
+# own reads that list. pre-commit Check 14 refuses the commit that leaves a feature out, and a
+# landing's merge, which runs no commit hook, is where a list one branch edited meets a feature
+# another added. Read from the commit being pushed to main, not from the checkout.
+if [[ $pushes_main -eq 1 ]]; then
+    sha="$main_sha"
+    if ! python3 -I -B scripts/lib/capi_library_build.py --check "${sha}:"; then
+        echo "pre-push: [gate 1h] the pico ABI crate's pinning-lock misses a feature (above)." >&2
+        echo "          Hold the list in crates/wz-capi-pico/Cargo.toml to its features." >&2
+        _prepush_refuse
+    fi
+fi
+
 # ─── gate 2 — SSOT integrity (validate-workspace, seconds) ──────────
 # grades: worktree
 # Fast and load-bearing: catches a bypassed typed-mutate primitive (raw
@@ -652,7 +669,7 @@ if ! python3 -I scripts/lib/validate_once.py; then
 fi
 
 # ─── the end of a push's checks ────────────────────────────────────
-# Gates 1c, 1d, 1e, 1f, 1g and 2 record their refusals (item 742); they are settled here, before the exit 0
+# Gates 1c, 1d, 1e, 1f, 1g, 1h and 2 record their refusals (item 742); they are settled here, before the exit 0
 # below could let one through.
 _prepush_settle
 echo "pre-push: publication, pin and SSOT checks passed; hosted CI judges the rest."

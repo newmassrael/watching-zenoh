@@ -4726,6 +4726,7 @@ layer_c0_test_discipline() {
     # builds the fixture and wz's own library and compares them.
     _runci_leg shipped_names.selftest -- python3 scripts/lib/shipped_names.py --selftest
     _runci_leg capi_library_build.selftest -- python3 scripts/lib/capi_library_build.py --selftest
+    _runci_leg capi_library_build.check --after capi_library_build.selftest -- python3 scripts/lib/capi_library_build.py --check
     _runci_leg pinned_library_gate.selftest -- python3 scripts/lib/pinned_library_gate.py --selftest
     _runci_leg pinned_library_gate.lint --after pinned_library_gate.selftest -- python3 scripts/lib/pinned_library_gate.py --lint
     # The runner of zenoh-pico's own programs on a built library (the Platform workflow's

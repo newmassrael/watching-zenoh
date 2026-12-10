@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Give pinning-lock the model feature the pinned library needs, and judge every declared library build before a commit and before a landing.
+'''
+changes = '''
+- fix(capi-pico): Name model in the list a pinning lock reaches.
+- feat(capi): Check the pinning lock's list on its own.
+- feat(hooks): Refuse a pinning lock that misses a feature.
+'''
+verification = '''
+- capi_library_build --selftest 26/26, 16 static gates and the wz-verify hook tests pass; removing model makes --check refuse. The two new hook legs were not run to a refusal.
+'''
+carry = '''
+- examples/pinned-library still names rust 1.97.0.
+'''
