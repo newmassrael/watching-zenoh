@@ -446,6 +446,18 @@ estimate = [250, 450]
 measured = ["pico-client-coop-nostd=-909"]
 
 [[step]]
+id = "site-W1"
+title = "the take of a face site's waker in one body, its look inline"
+design = "docs/size/steps/face-site-lends.md"
+section = "2"
+status = "branch"
+branch = "sessionsback-faces-1210"
+families = ["links"]
+cases = ["pico-client-coop-nostd"]
+owner = "sessionsback"
+estimate = [150, 350]
+
+[[step]]
 id = "rem-P8"
 title = "the table core's growth and walks one body per job, generic over no row type"
 design = "docs/design/sessions-remainder.md"
@@ -1480,6 +1492,10 @@ about = "a link's close by one path, and the read turn's wait"
 [[document]]
 path = "docs/size/steps/codec-parity.md"
 about = "Codec parity: the codec job at zenoh-pico's bytes"
+
+[[document]]
+path = "docs/size/steps/face-site-lends.md"
+about = "the key's naming and the site's lends read by line, and the waker's take in one body"
 
 [[document]]
 path = "docs/size/steps/fixed-socket-calls.md"
