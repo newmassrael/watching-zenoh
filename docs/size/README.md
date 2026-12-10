@@ -330,9 +330,10 @@ Over zenoh-pico in its losing cells: 132,707 B. The steps still to land that nam
 | census-A1p: each port kept at its row of one table | branch `sizestruct-b1a-base` | peers | pico-peer-coop, pico-api-coop-nostd | - | pico-peer-coop=-192, pico-api-coop-nostd=-41 | [readings/work-census-sessions-driver.md 2](readings/work-census-sessions-driver.md) | size |
 | close-D1: a table of one face closes its link by the link's own end | branch `sessionsback-clean-1210` | peers, open-close | pico-client-coop-nostd | 250 to 450 | pico-client-coop-nostd=-909 | [steps/close-drain.md 3](steps/close-drain.md) | sessionsback |
 | drv-F1: a socket read as its one type where the place names one | branch `sessionsback-1210` | links | pico-client-coop-nostd, pico-client-coop-nostd-on-use, pico-peer-coop | 600 to 1,500 | - | [steps/fixed-socket-calls.md 2](steps/fixed-socket-calls.md) | sessionsback |
-| heap-H4: the lookup's place (RAM) | branch `mcumem-h4-1209` |  | * | - | - | [steps/mcu-heap-over-pico.md 4](steps/mcu-heap-over-pico.md) | mcumem |
-| heap-H5: the chain pool by its claimants (RAM) | branch `mcumem-h5-1209` |  | * | - | - | [steps/mcu-heap-over-pico.md 4](steps/mcu-heap-over-pico.md) | mcumem |
-| heap-P1: the region and the image in static storage laid out by the build (RAM) | branch `mcuheap-1210` |  | * | - | - | [steps/mcu-heap-over-pico.md 4](steps/mcu-heap-over-pico.md) | mcuheap |
+| heap-H4: the lookup's place (RAM) | branch `mcuram-1210` |  | * | - | - | [steps/mcu-heap-over-pico.md 4](steps/mcu-heap-over-pico.md) | mcuram |
+| heap-H5: the chain pool by its claimants (RAM) | branch `mcuram-1210` |  | * | - | - | [steps/mcu-heap-over-pico.md 4](steps/mcu-heap-over-pico.md) | mcuram |
+| heap-P1: the region and the image in static storage laid out by the build (RAM) | branch `mcuram-1210` |  | * | - | - | [steps/mcu-heap-over-pico.md 4](steps/mcu-heap-over-pico.md) | mcuram |
+| heap-T1: a link's transmit slot apart from its receive buffer, a datagram's at its MTU (RAM) | branch `mcuram-t1-1210` |  | * | - | - | [steps/mcu-heap-over-pico.md 4](steps/mcu-heap-over-pico.md) | mcuram |
 | rem-P1r: an unbuilt kind refused once, by type, and the row's callback made in one match | branch `sessionsback-p8-1210` | declare | pico-client-coop-nostd, pico-api-coop-nostd | 150 to 300 | pico-client-coop-nostd=-118, pico-api-coop-nostd=-1377 | [docs/design/sessions-remainder.md 5](../design/sessions-remainder.md) | sessionsback |
 | rem-U1: a listener's row read once as it is undeclared | branch `sessionsback-u1-1210` | declare | pico-client-coop-nostd, pico-api-coop-nostd | 150 to 300 | pico-client-coop-nostd=-359, pico-api-coop-nostd=+38 | [docs/design/sessions-remainder.md 5](../design/sessions-remainder.md) | sessionsback |
 | rem-fold: a refused ask handed back whole into its order, one value let go after the lock | branch `sessionsback-fold-1210` | declare | pico-client-coop-nostd, pico-api-coop-nostd | 40 to 80 | pico-client-coop-nostd=-110, pico-api-coop-nostd=-311 | [docs/design/sessions-remainder.md 5](../design/sessions-remainder.md) | sessionsback |
@@ -383,9 +384,8 @@ Over zenoh-pico in its losing cells: 132,707 B. The steps still to land that nam
 | get-G1b: a get's seven columns one record of each leg's outcome | not-started | query | pico-api-coop-nostd | 400 to 900 | - | [steps/get-one-life.md 7](steps/get-one-life.md) | size |
 | get-G2: settle_leg the one write of a leg's column | not-started | query | pico-api-coop-nostd | 150 to 350 | - | [steps/get-one-life.md 7](steps/get-one-life.md) | size |
 | get-G3: the one end walk: expiry, hand-out and retirement | not-started | query | pico-api-coop-nostd | 200 to 600 | - | [steps/get-one-life.md 7](steps/get-one-life.md) | size |
-| heap-T1: a datagram link's transmit slot at its MTU (RAM) | not-started |  | * | - | - | [steps/mcu-heap-over-pico.md 4](steps/mcu-heap-over-pico.md) | mcumem |
-| heap-T2: the image's rest row by row, each row derived (RAM) | not-started |  | * | - | - | [steps/mcu-heap-over-pico.md 4](steps/mcu-heap-over-pico.md) | mcumem |
-| img-S12: build policy: opt-level "s" on cold crates, both sides measured at it | not-started |  | * | - | - | [readings/whole-image-2026-12-02.md 6](readings/whole-image-2026-12-02.md) | size |
+| heap-T2: the image's rest row by row, each row derived (RAM) | not-started |  | * | - | - | [steps/mcu-heap-over-pico.md 4](steps/mcu-heap-over-pico.md) | mcuram |
+| img-S12: build policy: opt-level "s" on cold crates, both sides measured at it | not-started |  | * | - | - | [readings/whole-image-2026-12-02.md 6](readings/whole-image-2026-12-02.md) | mcuram |
 | irb-R1: one unit for the driver's waits, the one conversion at the call that waits | not-started | tasks, read-turn, platform | * | 0 to 1,682 | - | [readings/inlined-runtime-bytes.md 4](readings/inlined-runtime-bytes.md) | size |
 | irb-R2: a refusal crosses a layer as the code the door answers | not-started | open-close, declare, residue | * | 0 to 3,815 | - | [readings/inlined-runtime-bytes.md 4](readings/inlined-runtime-bytes.md) | size |
 | ltx-S5: the session's contract named for the ring, the slot lend deleted | not-started | publish-tx, links | * | - | - | [docs/design/link-tx-ring.md 4](../design/link-tx-ring.md) | ltx |
@@ -397,7 +397,7 @@ Over zenoh-pico in its losing cells: 132,707 B. The steps still to land that nam
 | rem-P6: the tell and the replay one walk over the face rows | not-started | interest-replay, declare | * | 800 to 1,200 | - | [docs/design/sessions-remainder.md 4b](../design/sessions-remainder.md) | u-lane |
 | rem-P7: one read turn: the session's own work due rows of the tasks job | not-started | read-turn, tasks | * | 1,500 to 2,500 | - | [docs/design/sessions-remainder.md 4b](../design/sessions-remainder.md) | sessionsback |
 | rem-P8: the table core's growth and walks one body per job, generic over no row type | not-started | peers, residue, rest | * | 300 to 800 | - | [docs/design/sessions-remainder.md 5](../design/sessions-remainder.md) | sessionsback |
-| sieve-W: the sieve's work in the zenoh-pico preset: a switch, or the owner's acceptance (no design yet) | not-started | sieve | * | - | - | [steps/handshake-sieve.md 2](steps/handshake-sieve.md) | size |
+| sieve-W: the sieve a capability of its own, off in the zenoh-pico preset | not-started | sieve | * | - | - | [steps/handshake-sieve.md 2](steps/handshake-sieve.md) | mcuram |
 | AX-1: the session's turn bodies carry every plane's arm | folded into rem-P7 | read-turn | pico-api-coop-nostd | - | - | [readings/api-twin-over-peer.md 4.1](readings/api-twin-over-peer.md) | size |
 | AX-3: the multicast plane, read and owned | folded into D2-left | multicast | pico-api-coop-nostd | - | - | [readings/api-twin-over-peer.md 4.3](readings/api-twin-over-peer.md) | size |
 | AX-4: one write path for every form of a put | folded into S3-1a, rem-P3 | publish-tx | pico-api-coop-nostd | - | - | [readings/api-twin-over-peer.md 4.4](readings/api-twin-over-peer.md) | size |
@@ -454,6 +454,7 @@ Over zenoh-pico in its losing cells: 132,707 B. The steps still to land that nam
 | [steps/handshake-sieve.md](steps/handshake-sieve.md) | The handshake sieve: a cell zenoh-pico counts no body for | - |
 | [steps/heap-native.md](steps/heap-native.md) | Migration lane heap-native: the storage policy is the storage shape | - |
 | [steps/mcu-heap-over-pico.md](steps/mcu-heap-over-pico.md) | MCU heap over zenoh-pico: what each arm holds, and the structure for each term | - |
+| [steps/one-session-config.md](steps/one-session-config.md) | cfg-L1: one session config the runtime holds, each link borrowing it | - |
 | [steps/panic-report-parts.md](steps/panic-report-parts.md) | a panic's report written as its parts, with no buffer and no formatting state | - |
 | [steps/peer-proportion.md](steps/peer-proportion.md) | The peer step in proportion: what it adds over the client, by owner, and the structure that brings it to zenoh-pico's order (peer-proportion) | - |
 | [steps/peer-rows.md](steps/peer-rows.md) | Faces as rows of one transport: one body for every face, the state as data (peer-rows) | - |

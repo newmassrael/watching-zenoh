@@ -6762,6 +6762,252 @@
       "carry_forward_bullets": [
         "LocatorText stays a String outside session-slot builds; seven stack-only enums carry allow(large_enum_variant). Image sizes (nostd, pdef, api and the MCU images) are measured after landing."
       ]
+    },
+    "Round 5118": {
+      "decision_summary": "- A gitlink the clone has no repository for is read from a per-user cache of its URL: the reader fetches that one commit (depth 1, blobs on read) from the address .gitmodules gives, keeps it under the user's cache and never writes the clone. A package clone that fills only some submodules is enough for a derivation; a fetch that fails is an unjudged result with its reason.",
+      "changes_bullets": [
+        "122ab3788d fix(gitlinks): read a gitlink the clone lacks from a cache of its URL"
+      ],
+      "verification_bullets": [
+        "gitlinks --selftest 9 cases including the red fixture (fails on the old code as the package session saw); dll_lanes and lane_verdicts --selftest rc 0; 16 static gates; a real fetch of vendor/freertos-kernel by sha in 7.4 s; merge_keeps_parents_gate rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The package's dll pick is re-run once this lands."
+      ]
+    },
+    "Round 5119": {
+      "decision_summary": "- The shared port pickers (free_port, refusing_port, bind_unautoselected) are read as host sockets, so a test that takes one is a row of the layer table; and pre-push holds the table to the code on landing (gate 1g), so a stale table cannot reach main again.",
+      "changes_bullets": [
+        "947cba2e94 feat(wz-verify): read the shared port pickers as host sockets (22 new rows, 100 rows gain socket)",
+        "3a46d291a2 build(hooks): hold the test layer table to the code on landing"
+      ],
+      "verification_bullets": [
+        "deterministic_test_layer_gate --check rc 0; bash -n .githooks/pre-push rc 0; by bx: deterministic_test_layer units 13, the repository run 0 findings, hook_default_region 13, hook tests 4, clippy wz-verify -D warnings; 14 static gates; merge_keeps_parents_gate rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The gate takes 37 to 44 s on a loaded host; its first landing with a changed tools/wz-verify builds cold on the integrator. discard_site_lint is red on main at wz-capture ip_facts.rs:203 (owned next, lane flakezero)."
+      ]
+    },
+    "Round 5120": {
+      "decision_summary": "- A single-threaded sender waits for room on every link it owes at once, not on the first owing link for the whole window, so a second face that reads wakes it before the window ends. The threads path is unchanged. The simulation gives room by its clock and the wait ends there. The droppable-put-beside-the-wait test needs a second thread, so it is a threads-only test.\n- A plan's write tells a face what it owes only past the same room rule as a leg (passes_over), so a blocked blocking publish keeps the room it waits for; two retraction tests read the owed rule of every form.",
+      "changes_bullets": [
+        "0427ed4e69 test(capi-coop): a blocking chain's second face wakes a single-threaded wait (red first)",
+        "0bb5f360ed fix(capi-coop): wait for the room of every owing link without threads",
+        "447c322273 test(capi-coop): a plan and a blocking publish share a full link",
+        "de35930acb fix(capi-coop): write a plan's owed past the room rule of a leg"
+      ],
+      "verification_bullets": [
+        "By bx: tests::tx_expiry, tests::congestion and engine::room_wait pass in STL 11, STD 11, LEG 12, SL 16, PL 17, OL 16, GSL 16; the three default-form congestion tests fail as on main d998c03151 (pre-existing, owned next); clippy -D warnings in seven coop forms and wz-runtime-coop default; 14 static gates; merge_keeps_parents_gate rc 0.",
+        "By bx on de35930acb: default congestion and tx_expiry 38 passed, listen stalled_link 23, one-lock stalled_link 20, send_lock/one_lock/replay/owed_placement/reader_room/decl_watch 19; clippy -D warnings default, listen, one-lock and no-default send_lock rc 0; static gates 14 pass."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The default-form congestion red (three tests) is next on lane neg3; the no-threads coop leg C1bnl never ran since these tests came in (its nightly table check fails), and presubmit has no no-threads listen coop form.",
+        "The congestion module runs in no presubmit leg; neg3 adds the default-form stalled_link leg to presubmit."
+      ]
+    },
+    "Round 5121": {
+      "decision_summary": "- A serial line holds its path in one slot with a pin pair beside it, read through the grammar's borrowing address; no enum variant carries a 270-byte locator text, so the reduced-feature clippy form builds with no allow.",
+      "changes_bullets": [
+        "fe51409fa1 refactor(runtime-coop): Hold a serial line's path in one slot",
+        "b6822347b6 refactor(runtime-posix): Open a serial line by its grammar address"
+      ],
+      "verification_bullets": [
+        "By bx on b6822347b6: clippy -D warnings of wz-integration-tests --no-default-features --all-targets (the red C1cf form), wz-runtime-coop default and serial, wz-runtime-posix serial, all rc 0; wz-runtime-coop --features serial serial tests 26 passed; static gates 16 pass."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The windows serial.rs is not compiled on Linux; the hosted Windows lane judges it."
+      ]
+    },
+    "Round 5122": {
+      "decision_summary": "- The lane digest reads what a script really runs and opens, not the words it names (reads-1210: a for over a literal array is each call with its manifest, a python path counts only where its value is read, globs, computed words, cargo install, declared outside checkouts), merged with main's wz_test_args target keys; the merge carries only its conflict resolution and the next commit carries a call's targets on each manifest it builds. C2 and C1bs have no opaque call left.",
+      "changes_bullets": [
+        "57ee39973c through 9844d33c3a (reads-1210, lane verifyinc)",
+        "74d28c959b merge with origin/main 66025eb6bf (conflict resolution only)",
+        "5f2f0d029a fix(wz-plan): carry a call's targets on each manifest it builds"
+      ],
+      "verification_bullets": [
+        "By bx on the identical tree 986432c5eb: wz-plan calls, digest and lane_graph tests ran=51 passed; clippy wz-plan --all-targets -D warnings rc 0; lane_digest --selftest 396 and lane_graph --selftest 105; merge_keeps_parents_gate rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "lane_digest --check across all lanes and the records guard with the new reader are read after landing (lane testenv)."
+      ]
+    },
+    "Round 5123": {
+      "decision_summary": "Register the cfg-L1 design note as a document of the size register, so the register gate holds main again.",
+      "changes_bullets": [
+        "deploy/size_register.toml: a [[document]] row for docs/size/steps/one-session-config.md, the design f6fe8f36d2 filed for step cfg-L1 without its row.",
+        "docs/size/README.md: rendered from the register."
+      ],
+      "verification_bullets": [
+        "size_register_gate.py --check: size-register: ok (rc 0); it failed on origin/main ed7a747a8c with the missing row."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "sz-codec, sz-dleft, sz-link and mcuram branches carry their own copy of this row; each drops it on its next rebase onto main."
+      ]
+    },
+    "Round 5124": {
+      "decision_summary": "A placed gitlink is fetched whole in one fetch per commit, so placing a submodule tree no longer sends a fetch per missing blob (a derive --pick ran 44 minutes on it).",
+      "changes_bullets": [
+        "fix(gitlinks): Fetch a placed gitlink whole, one fetch per commit."
+      ],
+      "verification_bullets": [
+        "Agent: gitlinks.py --selftest rc 0 (11 cases; the four fetch-count cases red first: 4/3/3 fetches before, 1/1/0 after); python_floor_lint and gate_provenance_lint rc 0. Hosted CI judges after landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The derive becomes hermetic and content-addressed next (docs/design/derive-content-addressed.md, lane gitlinkfix)."
+      ]
+    },
+    "Round 5125": {
+      "decision_summary": "Repay two hosted reds of the night run: the discard-site lint and the 32-bit pico test build.",
+      "changes_bullets": [
+        "fix(capi-pico): Load a group peer's Join once for the files that take it.",
+        "fix(wz-verify): Register the interface stretches a release lets go."
+      ],
+      "verification_bullets": [
+        "Agent: discard_site_lint --check rc 0; C1p32 test build of wz-capi-pico through bx; prose_feature_gate and facade_forward_gate rc 0. Hosted CI judges the lanes after landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None beyond the hosted run of this landing."
+      ]
+    },
+    "Round 5126": {
+      "decision_summary": "Repay C1bnl reds of wz-session-core and zenoh: tests that read a build-dependent size or admin bytes, a get that waited on a lane lock, and a leg pointed at moved test modules.",
+      "changes_bullets": [
+        "test(session-core): Hold the received Push at its table runtime size.",
+        "test(legs): Point the link-peer leg at the views' test modules.",
+        "test(zenoh): Wait out a link test's get to its deadline.",
+        "test(zenoh): State the admin bytes a build's features decide."
+      ],
+      "verification_bullets": [
+        "Agent: the named tests through bx, ran counted; clippy of the touched crates; static gates one at a time. Hosted C1bnl judges after landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None beyond the hosted run of this landing."
+      ]
+    },
+    "Round 5127": {
+      "decision_summary": "Repay the C1 workspace red: the network entry import in the multicast host group tests carries the group-destinations gate its users carry.",
+      "changes_bullets": [
+        "fix(runtime-posix): Import the network entry where its tests are built."
+      ],
+      "verification_bullets": [
+        "Agent: bx clippy -p wz-runtime-posix --all-targets -D warnings with host-multicast (the red form) and with group-destinations, exit 0; 17 static gates rc 0. Hosted C1 judges after landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Attributed to 0f6d09035a of lane testenv; no use was lost."
+      ]
+    },
+    "Round 5128": {
+      "decision_summary": "MCU RAM, reserve at open with zero heap: first steps of the mcuram lane, with the register row it owns.",
+      "changes_bullets": [
+        "fix(capi-pico): Judge a tls/ endpoint by the link-tls switch alone.",
+        "docs(size): Plan T1, T2, S12 and the sieve step under lane mcuram.",
+        "feat(wz-capi-coop): Hold a datagram session's slots at the UDP MTU.",
+        "feat(wz-runtime-coop): Size a heap link's slots apart from its buffer.",
+        "test(wz-capi-coop): Print the speed client's arena under arm W's limits.",
+        "build(mcu-speed): Hold the one session the measured program opens.",
+        "docs(design): Put the put cell's allocation trace behind P1.",
+        "feat(session-core): Compose keys in a fixed buffer on fixed storage.",
+        "fix(pico): Size the session blocks without a panic or an index.",
+        "fix(coop): Find a static block's index without bare arithmetic.",
+        "test(coop): Reopen over the static block in a world of its own.",
+        "feat(pico): Hold an image's sessions and pools in static storage.",
+        "feat(coop): Lay a session's image out in static storage blocks.",
+        "refactor(pinned): Hand a projected Push from a frame of its own.",
+        "refactor(pull): Read each kind of record in a frame of its own.",
+        "docs(design): Read the reader's chain frame by frame for S2.",
+        "test(arena): Claim chains for the groups a plan makes rows for.",
+        "docs(design): Record H4 kept and size the chain pool by its claimants.",
+        "docs(config): Say the chain pool is lent up to what its links hold.",
+        "refactor(arena): Size the chain pool by what its claimants hold.",
+        "refactor(arena): Lay the lookup's place only for a shape that looks up.",
+        "refactor(wz-capi-coop): Keep a lookup's buffers in its place.",
+        "test(wz-capi-coop): Hold a lookup's record and buffer to its place.",
+        "docs(design): Settle which heap terms of arm W are already derived.",
+        "docs(design): Lay out where arm W's MCU heap, stack and work go.",
+        "fix(mcu-speed): Refuse a traced window over frames the guest dropped.",
+        "test(mcu-speed): Hold a traced cell to a network that took every frame.",
+        "feat(mcu-speed): Report the stacks and heap after the open.",
+        "feat(mcu-speed): Read where a cell's instructions and heap go."
+      ],
+      "verification_bullets": [
+        "Agent: the named tests and clippy of the touched crates through bx; size_register_gate --check rc 0 after the main merge. Hosted CI judges after landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "T1b (link-tcp capability, SessionLinks::STREAMS) is in progress on the same branch."
+      ]
+    },
+    "Round 5129": {
+      "decision_summary": "A Rust module is read as private when nothing in it reaches past its own tests, the first step to running only the tests a change moves (design in docs/design/test-fixtures.md section E).",
+      "changes_bullets": [
+        "feat(plan): Read whether a Rust module reaches past its own tests.",
+        "docs(verify): Design the tests of a module as the unit under a part.",
+        "docs(verify): State how a call's test files and dev links narrow it.",
+        "feat(plan): Key a build that links no dev-dependency without them."
+      ],
+      "verification_bullets": [
+        "Agent: lane_graph selftest 127 ok; lane_digest selftest 412 ok; bx wz-plan rust_items and lane_graph tests ran=15 passed; clippy wz-plan -D warnings clean; six static gates and prose_feature_gate rc 0. Hosted CI judges after landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Step 2 returns module-path filters for each moved leg part (lane testenv)."
+      ]
+    },
+    "Round 5130": {
+      "decision_summary": "The guide says land.sh submits and ends and land.sh --wait waits, as the submit and wait split does; the owner approved the wording on 2026-12-10.",
+      "changes_bullets": [
+        "docs(claude): Say that land.sh submits and land.sh --wait waits.",
+        "feat(land): Submit an item and end; wait for it as a request of its own.",
+        "docs(land): Design submitting and waiting as two requests.",
+        "feat(wz-verify): Keep the gates binary in a host store by its content.",
+        "feat(land): Judge on the submit side only what the item decides.",
+        "feat(land): Time each step land.sh runs on the submitting machine.",
+        "docs(land): Design the submit side of a landing as cheap and local."
+      ],
+      "verification_bullets": [
+        "Text of CLAUDE.md only; the commit hooks passed. Hosted CI judges after landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None beyond the hosted run of this landing."
+      ]
     }
   },
   "inventory_entries": {

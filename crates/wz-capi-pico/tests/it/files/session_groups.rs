@@ -28,7 +28,7 @@ use std::ffi::{c_char, c_void, CStr};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use super::app_transport_doors::{members, pico_join};
+use crate::group_peers::{members, pico_join};
 use crate::program_transports::ProgramTransports;
 use crate::world::{Node, World};
 use wz_capi_pico::app_transport::{

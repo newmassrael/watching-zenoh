@@ -114,6 +114,26 @@ pub enum StagingError {
     ChainCapExceeded,
 }
 
+/// What claims chain buffers of a session's one pool, and the most it holds claimed at once: an
+/// engine that reserves the pool when its session opens sums this over the claimants the session
+/// holds, so the pool lays out no buffer no claimant can take. A claimant that hands a message it
+/// rejoined in the chain's own buffer counts that buffer once: the sink it hands to gives the buffer
+/// back when its walk ends (`EventSink::end_rejoined`'s default, which no sink overrides).
+pub trait ChainClaims {
+    /// The most chain buffers held claimed at once, `None` where that grows with what the claimant
+    /// is told (a member table that adds rows), whose pool is the one the session states.
+    const AT_ONCE: Option<usize>;
+}
+
+/// The larger of two claimants' counts ([`ChainClaims::AT_ONCE`]), `None` where either grows: what
+/// a stage that holds one of the two, chosen at its session's open, claims at most.
+pub const fn larger_claims(one: Option<usize>, other: Option<usize>) -> Option<usize> {
+    match (one, other) {
+        (Some(one), Some(other)) => Some(if one > other { one } else { other }),
+        _ => None,
+    }
+}
+
 /// The arena a reassembly Router stages its chains into.
 ///
 /// `SLOTS` and `CAP` are the Router's own dims, restated here so an

@@ -992,7 +992,9 @@ config WZ_LIMIT_REASSEMBLY_CHAINS
 	  whose buffer it cannot allocate, a first fragment of either reliability
 	  that finds none free closes the session. The default holds a chain of each
 	  reliability and the message the last of them rejoined; 0 rejoins no
-	  fragmented message.
+	  fragmented message. The engine lends no more than its links and groups can
+	  hold at once: a link that rejoins in its own buffers holds one for each
+	  reliability, so a session of one such link is lent two.
 
 config WZ_LIMIT_SESSION_MAX_PEER_KEYEXPR_ALIASES
 	int "SESSION_MAX_PEER_KEYEXPR_ALIASES"

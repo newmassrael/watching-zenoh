@@ -19,7 +19,8 @@
 # the router of), 1 (schema and tool pin), 1b (no
 # pending ABI record on main), 1c (the landing's Rust sources are formatted), 1d (no gate
 # header waiting for its round on main), 1e (no caller left of a module the push removes),
-# 1f (the fleet's planner reads the plan the push lands) and 2 (SSOT):
+# 1f (the fleet's planner reads the plan the push lands), 1g (each test module the
+# landing carries is in the layer its table says) and 2 (SSOT):
 # owner decision 2026-12-05, local verification and a landing each within
 # five minutes and every other check on hosted CI, run on each push to main,
 # a red there paid as a round of its own. The hook has no opt-in sweep: a
@@ -595,6 +596,30 @@ for sha in "${push_shas[@]}"; do
     fi
 done
 
+# ─── gate 1g — each test module is in the layer its table says ─────
+# grades: worktree
+# A unit test reaches no wall clock, host socket, thread of its own, host entropy, process or
+# shared state unless its row of docs/deterministic-tests/system-layer.tsv declares it with a
+# reason (docs/deterministic-tests.md section 5). The table is held to the code, and a change of
+# the code or of the gate's needles moves it: until 2026-12-10 only Layer C0 read it, after the
+# landing, and a needle change landed a table with 62 stale sources that no landing was refused
+# for. The gate reads the checkout's crates and the table, their untracked files too, so it is read
+# only when those are the commit for main's, as the integrator's clean checkout of the candidate is.
+if [[ $pushes_main -eq 1 ]]; then
+    if [[ "$(git rev-parse HEAD)" != "$main_sha" ]] \
+        || [[ -n "$(git status --porcelain --untracked-files=normal --ignore-submodules=all \
+            -- crates docs/deterministic-tests)" ]]; then
+        echo "pre-push: [gate 1g] the checkout is not the commit for main ($main_sha), clean;" >&2
+        echo "          its test modules were NOT read against their table." >&2
+        _prepush_refuse
+    elif ! bash scripts/wz-verify.sh deterministic_test_layer_gate --check; then
+        echo "pre-push: [gate 1g] a test module is outside the layer its table says (above)." >&2
+        echo "          Move it to the simulated world, or hold its row to the code:" >&2
+        echo "          bash scripts/wz-verify.sh deterministic_test_layer_gate --rows" >&2
+        _prepush_refuse
+    fi
+fi
+
 # ─── gate 2 — SSOT integrity (validate-workspace, seconds) ──────────
 # grades: worktree
 # Fast and load-bearing: catches a bypassed typed-mutate primitive (raw
@@ -627,7 +652,7 @@ if ! python3 -I scripts/lib/validate_once.py; then
 fi
 
 # ─── the end of a push's checks ────────────────────────────────────
-# Gates 1c, 1d, 1e, 1f and 2 record their refusals (item 742); they are settled here, before the exit 0
+# Gates 1c, 1d, 1e, 1f, 1g and 2 record their refusals (item 742); they are settled here, before the exit 0
 # below could let one through.
 _prepush_settle
 echo "pre-push: publication, pin and SSOT checks passed; hosted CI judges the rest."

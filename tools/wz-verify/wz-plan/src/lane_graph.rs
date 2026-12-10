@@ -1145,13 +1145,16 @@ pub fn feature_model(text: &str, workspace_text: &str) -> Option<FeatureModel> {
 }
 
 /// `Ask`: what a build asks of a package it names: its features (None for every one), whether
-/// with the default set, and the targets of the package it compiles ([`TARGET_KINDS`] and
-/// `<table>:<name>`; None for every one).
+/// with the default set, the targets of the package it compiles ([`TARGET_KINDS`] and
+/// `<table>:<name>`; None for every one), and whether it compiles one that links the package's
+/// dev-dependencies (a test or bench build of any target, a test, example or bench target): a
+/// build that does not compiles neither those dependencies nor the package's test-only code.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Ask {
     pub features: Option<BTreeSet<String>>,
     pub default: bool,
     pub targets: Option<BTreeSet<String>>,
+    pub dev: bool,
 }
 
 /// `EVERY_FEATURE`: what a call this reader does not read the features of asks.
@@ -1160,6 +1163,7 @@ pub fn every_feature() -> Ask {
         features: None,
         default: true,
         targets: None,
+        dev: true,
     }
 }
 
@@ -1177,6 +1181,7 @@ pub fn merge_asks(a: &Ask, b: &Ask) -> Ask {
         features,
         default: a.default || b.default,
         targets,
+        dev: a.dev || b.dev,
     }
 }
 
@@ -1290,7 +1295,8 @@ impl Asked {
 }
 
 /// `feature_closure`: the packages a build of `asks` (key -> what is asked of it) compiles,
-/// never more than [`closure`] of its keys.
+/// never more than [`closure`] of its keys. A key's dev-dependencies are built only when its ask
+/// compiles a target that links them ([`Ask::dev`]).
 pub fn feature_closure(
     tree: &Corpus,
     ws: &Workspace,
@@ -1314,7 +1320,7 @@ pub fn feature_closure(
         );
     }
     while let Some(key) = s.work.pop() {
-        let root = asks.contains_key(&key);
+        let root = asks.get(&key).is_some_and(|a| a.dev);
         let followed: BTreeSet<String> = if root {
             ws.edges[&key].clone()
         } else {
@@ -1970,8 +1976,10 @@ pub fn untargeted(
 /// its test-only items (`rust_items`). A file a kept file may name (a string literal, a `mod`)
 /// stays, and a package that is a root in any workspace is read whole but for the targets no
 /// build of it compiles (`asks`, each root key's [`Ask`]; a key without one compiles every
-/// target, [`untargeted`]); one outside the closure and below one of it is read whole. (the paths
-/// left out, {path: what it is listed with}).
+/// target, [`untargeted`]), and one whose every build compiles no target that links its
+/// dev-dependencies ([`Ask::dev`]) is read as a dependency is, since none compiles its test-only
+/// code; one outside the closure and below one of it is read whole. (the paths left out, {path:
+/// what it is listed with}).
 pub fn test_free(
     tree: &Corpus,
     spaces: &IndexMap<String, Workspace>,
@@ -1990,8 +1998,10 @@ pub fn test_free(
     }
     for (root, keys) in builds {
         let ws = &spaces[root];
+        let held = asks.get(root);
         for k in closure(ws, keys) {
-            let l = if keys.contains(&k) { 2 } else { 1 };
+            let tested = keys.contains(&k) && held.and_then(|h| h.get(&k)).is_none_or(|a| a.dev);
+            let l = if tested { 2 } else { 1 };
             for d in &ws.packages[&k].dirs {
                 let e = level.entry(d.clone()).or_insert(0);
                 *e = (*e).max(l);
@@ -2498,6 +2508,7 @@ mod tests {
             features: features.map(|f| f.iter().map(|s| s.to_string()).collect()),
             default: true,
             targets: None,
+            dev: true,
         }
     }
 
@@ -2564,6 +2575,90 @@ mod tests {
         assert_eq!(got, names_of(bws, &closure(bws, &top_set)));
     }
 
+    /// Red if a build that compiles no target linking dev-dependencies still builds them or reads
+    /// its package's test-only code, or a test build stops (`Ask::dev` in [`feature_closure`],
+    /// [`test_free`] and [`merge_asks`]).
+    #[test]
+    fn a_build_that_links_no_dev_dependency_reads_none_of_the_test_build() {
+        let fx = Fixture::new();
+        let rev = commit_fixture(&fx);
+        let tree = Corpus::commit(fx.root(), &rev).unwrap();
+        let spaces = read(&tree).unwrap().good;
+        let ws = &spaces["crates"];
+        let app = ws.find("app")[0].clone();
+        let lib_ask = |targets: &[&str], dev: bool| Ask {
+            features: Some(BTreeSet::new()),
+            default: true,
+            targets: Some(targets.iter().map(|s| s.to_string()).collect()),
+            dev,
+        };
+        let plain = lib_ask(&["lib", "bins"], false);
+        let tested = lib_ask(&["lib"], true);
+        let built = |a: &Ask| -> Vec<String> {
+            let asks: BTreeMap<String, Ask> = [(app.clone(), a.clone())].into_iter().collect();
+            names_of(ws, &feature_closure(&tree, ws, &asks).unwrap())
+        };
+        let plain_built = built(&plain);
+        assert!(
+            !plain_built.contains(&"support".to_string())
+                && plain_built.contains(&"core".to_string()),
+            "{plain_built:?}"
+        );
+        assert!(built(&tested).contains(&"support".to_string()));
+        assert!(merge_asks(&plain, &tested).dev && !merge_asks(&plain, &plain).dev);
+
+        let unit = Fixture::new();
+        let files: Vec<(&str, Option<&str>)> = vec![
+            ("u/Cargo.toml", Some("[workspace]\nmembers = [\"uu\"]\n")),
+            (
+                "u/Cargo.lock",
+                Some("version = 3\n\n[[package]]\nname = \"uu\"\nversion = \"0.1.0\"\n"),
+            ),
+            (
+                "u/uu/Cargo.toml",
+                Some("[package]\nname = \"uu\"\nversion = \"0.1.0\"\n"),
+            ),
+            (
+                "u/uu/src/lib.rs",
+                Some("pub fn f() {}\n#[cfg(test)]\nmod tests;\n"),
+            ),
+            ("u/uu/src/tests.rs", Some("#[test]\nfn t() {}\n")),
+            ("u/uu/tests/a.rs", Some("#[test]\nfn a() {}\n")),
+        ];
+        let urev = unit.commit(&files, &[]);
+        let utree = Corpus::commit(unit.root(), &urev).unwrap();
+        let uspaces = read(&utree).unwrap().good;
+        let uws = &uspaces["u"];
+        let ukey = uws.find("uu")[0].clone();
+        let ukeys: BTreeSet<String> = [ukey.clone()].into_iter().collect();
+        let all: BTreeMap<String, Ask> = [(ukey.clone(), ask_of(Some(&[])))].into_iter().collect();
+        let (upaths, _, _) = inputs(&utree, uws, &ukeys, Some(&all)).unwrap();
+        let builds: IndexMap<String, BTreeSet<String>> =
+            [("u".to_string(), ukeys.clone())].into_iter().collect();
+        let read_with = |a: Ask| {
+            let held: BTreeMap<String, BTreeMap<String, Ask>> =
+                [("u".to_string(), [(ukey.clone(), a)].into_iter().collect())]
+                    .into_iter()
+                    .collect();
+            let mut scans = Scans::new();
+            test_free(&utree, &uspaces, &builds, &upaths, &held, &mut scans).unwrap()
+        };
+        let (plain_out, plain_views) = read_with(plain.clone());
+        assert!(
+            plain_out.contains("u/uu/src/tests.rs")
+                && plain_out.contains("u/uu/tests/a.rs")
+                && plain_views
+                    .get("u/uu/src/lib.rs")
+                    .is_some_and(|v| v.starts_with(TEST_FREE)),
+            "{plain_out:?} {plain_views:?}"
+        );
+        let (test_out, test_views) = read_with(merge_asks(&plain, &tested));
+        assert!(
+            !test_out.contains("u/uu/src/tests.rs") && !test_views.contains_key("u/uu/src/lib.rs"),
+            "{test_out:?} {test_views:?}"
+        );
+    }
+
     /// Red if a package a lane builds itself is read for targets no build of it compiles, or loses
     /// a module or a declared file a compiled target reads (`untargeted`).
     #[test]
@@ -2623,6 +2718,7 @@ mod tests {
                     features: Some(BTreeSet::new()),
                     default: true,
                     targets: targets.map(|t| t.iter().map(|s| s.to_string()).collect()),
+                    dev: true,
                 };
                 merged = Some(match merged {
                     None => a,

@@ -58,8 +58,8 @@
 #
 # Nothing in the landing queue yet: bx's `[land]` declares no step after a landing (bx RFC 0024,
 # 4.11), and an integrator's clone does not share this clone's receipt store. It is idempotent per
-# tip, so the main session runs it after each `scripts/land.sh` that landed, and a run with
-# nothing new says so and runs nothing.
+# tip, so the main session runs it after each landing (`scripts/land.sh --wait <item>` says
+# when one landed), and a run with nothing new says so and runs nothing.
 #
 # Exit codes: 0 every lane passed at the tip; 1 a lane is red or was not measured, or (--plan)
 # lanes are still to judge; 2 usage, a checkout this cannot use, no bx, or a plan that could not

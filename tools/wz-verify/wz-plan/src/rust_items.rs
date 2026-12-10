@@ -60,6 +60,9 @@ pub struct RustScan {
     pub data: Vec<String>,
     /// those outside the test-only items
     pub kept_data: Vec<String>,
+    /// whether nothing the text declares reaches past its module and its descendants
+    /// ([`private_module`]): a change of it moves only what that module's tests compile
+    pub private: bool,
 }
 
 /// After the opening quote at `pos`: the end of the string (after its closing quote), or none
@@ -181,10 +184,10 @@ fn push_string<'t>(text: &'t str, out: &mut Vec<Tok<'t>>, start: usize, body: us
     end.unwrap_or(n)
 }
 
-/// The tokens this module reads: punctuation, string literals, and the identifiers `KEEP` names,
-/// a `mod` with the name after it, and a name a `!` follows. Comments, character literals,
-/// lifetimes and every other identifier are passed over.
-fn tokens(text: &str) -> Vec<Tok<'_>> {
+/// The tokens this module reads: punctuation, string literals, and the identifiers `KEEP` names
+/// (every identifier when `all`), a `mod` with the name after it, and a name a `!` follows.
+/// Comments, character literals, lifetimes and every other identifier are passed over.
+fn tokens(text: &str, all: bool) -> Vec<Tok<'_>> {
     let bytes = text.as_bytes();
     let n = bytes.len();
     let mut out = vec![];
@@ -249,7 +252,8 @@ fn tokens(text: &str) -> Vec<Tok<'_>> {
                     });
                     pos = e;
                 }
-            } else if KEEP.contains(&word) || bytes.get(skip_space(bytes, j)) == Some(&b'!') {
+            } else if all || KEEP.contains(&word) || bytes.get(skip_space(bytes, j)) == Some(&b'!')
+            {
                 out.push(Tok {
                     kind: Kind::Ident,
                     value: word,
@@ -398,7 +402,7 @@ fn test_item(toks: &[Tok], i: usize) -> Option<(usize, usize, Option<TestMod>)> 
 
 /// The text without its test-only items (none when it has none), and what [`RustScan`] lists.
 fn scan_parts(text: &str) -> (Option<String>, RustScan) {
-    let toks = tokens(text);
+    let toks = tokens(text, false);
     let mut gone = vec![false; toks.len()];
     let mut spans: Vec<(usize, usize)> = vec![];
     let mut scan = RustScan::default();
@@ -469,6 +473,119 @@ fn scan_parts(text: &str) -> (Option<String>, RustScan) {
     (Some(kept), scan)
 }
 
+/// `_REACHING_WORDS`: words whose item reaches past its module whatever its place: a visible
+/// item, an implementation (method resolution and trait coherence read every one of the crate),
+/// an exported macro or one a `mod` carries out of its module, an external crate or block, an
+/// assembly item.
+const REACHING_WORDS: [&str; 6] = [
+    "pub",
+    "impl",
+    "macro_export",
+    "macro_use",
+    "extern",
+    "global_asm",
+];
+
+/// `_LOCAL_ATTRIBUTES`: the attributes whose item stays in its module. Any other (a proc-macro
+/// attribute, `no_mangle`, `export_name`, `used`, `cfg_attr`, which may carry any) may reach past
+/// it.
+const LOCAL_ATTRIBUTES: [&str; 16] = [
+    "test",
+    "ignore",
+    "should_panic",
+    "cfg",
+    "allow",
+    "warn",
+    "deny",
+    "forbid",
+    "expect",
+    "doc",
+    "inline",
+    "cold",
+    "track_caller",
+    "must_use",
+    "path",
+    "derive",
+];
+
+/// `_STD_DERIVES`: the derives of the standard library, each implementing its trait for the type
+/// it marks alone.
+const STD_DERIVES: [&str; 9] = [
+    "Debug",
+    "Clone",
+    "Copy",
+    "PartialEq",
+    "Eq",
+    "PartialOrd",
+    "Ord",
+    "Hash",
+    "Default",
+];
+
+/// `_private_module`: whether nothing a Rust module's text declares reaches past the module and
+/// its descendants, by Rust's privacy rule: no word of [`REACHING_WORDS`], every attribute one of
+/// [`LOCAL_ATTRIBUTES`] (a `derive` of [`STD_DERIVES`] only), and no macro invoked where an item
+/// stands (at the top of the text or of an inline `mod`), whose expansion may declare anything; a
+/// `macro_rules!` definition reaches only the text after it and the module's children.
+pub fn private_module(text: &str) -> bool {
+    let toks = tokens(text, true);
+    // Per open bracket: whether it is an inline module's body.
+    let mut stack: Vec<bool> = vec![];
+    for (i, t) in toks.iter().enumerate() {
+        if t.kind == Kind::Ident && REACHING_WORDS.contains(&t.value) {
+            return false;
+        }
+        if t.opens() {
+            stack.push(
+                t.value == "{"
+                    && i >= 2
+                    && toks[i - 1].kind == Kind::Ident
+                    && toks[i - 2].is(Kind::Ident, "mod"),
+            );
+        } else if t.closes() {
+            stack.pop();
+        } else if t.is(Kind::Punct, "#") {
+            let at = if toks.get(i + 1).is_some_and(|n| n.is(Kind::Punct, "!")) {
+                i + 2
+            } else {
+                i + 1
+            };
+            if toks.get(at).is_some_and(|n| n.is(Kind::Punct, "[")) {
+                let inner = match matching(&toks, at) {
+                    Some(close) => &toks[at + 1..close],
+                    None => &toks[at + 1..],
+                };
+                let name = inner
+                    .iter()
+                    .take_while(|w| w.kind == Kind::Ident)
+                    .map(|w| w.value)
+                    .collect::<Vec<_>>()
+                    .join("::");
+                if !LOCAL_ATTRIBUTES.contains(&name.as_str()) {
+                    return false;
+                }
+                if name == "derive"
+                    && !inner
+                        .iter()
+                        .skip(1)
+                        .filter(|w| w.kind == Kind::Ident)
+                        .all(|w| STD_DERIVES.contains(&w.value))
+                {
+                    return false;
+                }
+            }
+        } else if t.is(Kind::Punct, "!")
+            && i >= 1
+            && toks[i - 1].kind == Kind::Ident
+            && stack.iter().all(|m| *m)
+            && toks[i - 1].value != "macro_rules"
+        {
+            return false;
+        }
+    }
+    true
+}
+
 /// The text without its test-only items; none when it has none.
 pub fn without_test_items(text: &str) -> Option<String> {
     scan_parts(text).0
@@ -478,6 +595,7 @@ pub fn without_test_items(text: &str) -> Option<String> {
 pub fn rust_scan(text: &str) -> RustScan {
     let (kept, mut scan) = scan_parts(text);
     scan.free = kept.map(|k| crate::digest::hex(&Sha256::digest(k.as_bytes())));
+    scan.private = private_module(text);
     scan
 }
 
