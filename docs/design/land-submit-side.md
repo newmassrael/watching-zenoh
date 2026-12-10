@@ -107,9 +107,13 @@ that landing are the comparison.
   bx request (`[land] stamp`) serves it equally when the stamp runs the filing, with its gates, in
   the integrator's own worktree.
 - The descriptor's own commit (step 5) pays `validate_once`'s miss because its key is the whole
-  checkout. Two ways remove that cost, each with an owner other than this lane: key
-  `validate_once` by what the validator reads (the configuration, the store, the files under the
-  scan paths of `[plugins.set_equality_validator]` and the names of the `.rs` files outside them;
-  a file under docs/rounds/pending is none of these), or carry the descriptor with the submission
-  instead of in a commit of the branch, which is a change of `bx --land`. Until one lands, the
-  step's time is in the records of section 6.
+  checkout (13 s on this workstation for this design's own commits). Two ways remove that cost,
+  each with an owner other than this lane: key `validate_once` by what the validator reads, which
+  is wider than its scan paths (its exclusion check reads files of any language across the tree,
+  4007 of them on this tree) and so has to be learned from mnemosyne's walk or traced, not
+  listed by hand; or carry the descriptor with the submission instead of in a commit of the
+  branch, which is a change of `bx --land`. Until one lands, the step's time is in the records of
+  section 6.
+- docs/design/bx-claim-flow-tracing.md gives land.sh's steps spans of a trace. The records of
+  section 6 are the measure asked for now, in a file a session reads with one command; when the
+  spans land, a step's line and its span name the same boundaries.

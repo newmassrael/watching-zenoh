@@ -32,9 +32,13 @@
 #      (`scripts/lib/land_preflight.py --check`; its words name the paths, the other side's
 #      commits on them and how to land the item);
 #   3. when append-round arguments follow `--`, writes them as a round descriptor
-#      (`docs/rounds/pending/`, `round_descriptor.py write`), checks it the way the
-#      append would (`file-round.sh --check`) and commits it; an item the queue
-#      returns keeps that commit, and `bash scripts/land.sh` alone lands it again;
+#      (`docs/rounds/pending/`, `round_descriptor.py write`, which refuses what the
+#      descriptor alone decides: its keys, empty prose, an impact id holding a comma or
+#      white space) and commits it; an item the queue returns keeps that commit, and
+#      `bash scripts/land.sh` alone lands it again. What the round is judged by against a
+#      store, a tree or the pinned upstream (its impact ids naming sections, its citations,
+#      its prose's shape) is judged once, where it is filed: the integrator's derive runs
+#      `file-round.sh` on the candidate, and returns the item with the gate's words;
 #   4. submits HEAD with `bx --land` (never before the items `--land-after` names) and waits for
 #      its end;
 #   5. once it landed, moves the branch onto `origin/main`, which holds the
@@ -50,7 +54,11 @@
 # and the queue and judge a tree the queue has not merged yet
 # (docs/rfc/0001-a-lane-lands-alone-and-a-verdict-is-keyed-by-what-it-read.md, 7).
 # Step 2 is no lane: it reads git's objects for seconds, the merges the integrator will make and
-# the judgment of gate 0m, and builds, tests and derives nothing.
+# the judgment of gate 0m, and builds, tests and derives nothing. Nothing here reads the store,
+# builds a tool or reads the upstream checkout: those judge the candidate, which only the
+# integrator holds, and a judgment of the author's tree here would be the same judgment made
+# twice, once of the wrong tree (docs/design/land-submit-side.md). `file-round.sh --check` is
+# the whole dry run of a round for an author who wants one first, run where bx places it.
 #
 # Each step it runs is timed and kept as one line of `wz-land-steps.jsonl` in the clone's common
 # git directory, which `scripts/lib/land_flow_stats.py submit` reads: what a landing costs the
@@ -193,15 +201,6 @@ if [[ ${#ledger_args[@]} -gt 0 ]]; then
     step_end descriptor "$step_rc"
     if [[ $step_rc -ne 0 ]]; then
         echo "land: the ledger arguments are not a round (the line above says why)" >&2
-        exit 1
-    fi
-    step_rc=0
-    step_begin
-    bash scripts/file-round.sh --check "$descriptor" || step_rc=$?
-    step_end descriptor-check "$step_rc"
-    if [[ $step_rc -ne 0 ]]; then
-        rm -f -- "$descriptor"
-        echo "land: the round would be refused when it is filed (the output above says why)" >&2
         exit 1
     fi
     git add -- "$descriptor"

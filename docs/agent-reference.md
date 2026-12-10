@@ -88,8 +88,10 @@ every landing"); bx installs `[land.merge.size-ledger]` the same way.
   this repository's pre-push hook and pushes. Once it landed, `land.sh` moves
   the branch onto `origin/main`. Append-round arguments after `--` (without
   `--entry-id`) are written as a descriptor under `docs/rounds/pending/`
-  (`round_descriptor.py write`), checked with `file-round.sh --check` and
-  committed into the item; a returned item keeps that commit, and
+  (`round_descriptor.py write`, which judges only what the descriptor alone
+  decides) and committed into the item; its impact ids, citations and prose
+  shape are judged once, by the integrator's `file-round` on the candidate
+  (docs/design/land-submit-side.md); a returned item keeps that commit, and
   `bash scripts/land.sh` alone submits it again. Before it submits, `land.sh`
   says what the queue would return the item for that git alone decides
   (`scripts/lib/land_preflight.py --check`): a conflict with `origin/main`,

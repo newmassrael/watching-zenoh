@@ -303,7 +303,7 @@ as they are. The trace is the change HEAD carries beyond `origin/main` (section 
 | `scripts/land.sh`, whole | `wz.land` | after the dirty-tree refusal to every exit (a trap of EXIT, its status) | the calling session (`CLAUDE_CODE_SESSION_ID`), else this machine | the tree |
 | land.sh, `git fetch -q origin main` (before the preflight) | `wz.land.fetch` | the fetch | `remote:origin` | status |
 | land.sh, `land_preflight.py --check` | `wz.land.preflight` | the preflight's process | this machine | its exit: 0 submit, 1 refused, else not judged |
-| land.sh, the round descriptor (write, `file-round.sh --check`, its commit) | `wz.land.round` | from the descriptor's name to its commit | this machine | only when ledger arguments are given |
+| land.sh, the round descriptor (write, its commit) | `wz.land.round` | from the descriptor's name to its commit | this machine | only when ledger arguments are given |
 | land.sh, `bx --land <sha>` | `land.wait` (bx's own) | the call | `bx:land` | keyed by the submitted commit, so the queue's item is its child; before it, aliases `wt:<worktree>` and `commit:<sha>` to the change |
 | land.sh, `git fetch` and the move onto `origin/main` | `wz.land.rebase` | the fetch to the reset or rebase | this machine | error when the rebase conflicted |
 | `scripts/verify-once.sh`, each lane it runs | `wz.lane` | its `bx --checks` call | (the set's own spans are bx's) | the lane, its digest, a kept receipt as cache=hit |
