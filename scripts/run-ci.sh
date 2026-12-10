@@ -12856,6 +12856,73 @@ layer_c1cf_reduced_features() {
     _runci_legs_close
 }
 
+# ─── Layer C1ef — every member compiles with EACH FEATURE alone ──
+#
+# The largest sets (C1bf) turn every feature on and the reduced ones (C1cf, C1bzr) turn the
+# default or one feature off, so no lane compiled a member with one capability over its default
+# set: a feature that reads an item another one gates compiled in every set a lane built and failed
+# in the first program that asked for it alone (`config-e2e` read a row `e2e-sender-demux` gates).
+# `scripts/lib/each_feature.py` reads the members, their features and the forms a build of each
+# takes from the manifests and the sources, and folds the features that compile the same code.
+#
+# A part (`runci_plan.py` CRATE_PARTED, `<crate>`) checks one member's forms; its key reads the
+# member's closure, so a change checks the members it reaches. Run whole, it checks every member
+# (`WZ_C1EF_SHARD` of `WZ_C1EF_SHARDS` takes every N-th).
+_c1ef_member() {
+    local pkg="$1" args folded log fail=0 count=0 started=$SECONDS
+    local -a words
+    log="$(mktemp)" || return 1
+    while IFS=$'\t' read -r args folded; do
+        [[ -n "$args" ]] || continue
+        count=$((count + 1))
+        read -r -a words <<<"$args"
+        if ! cargo check --manifest-path crates/Cargo.toml -p "$pkg" "${words[@]}" --quiet >"$log" 2>&1; then
+            echo "  C1ef FAIL: $pkg does not compile with $args${folded:+ (and $folded, which compile the same)}" >&2
+            wz_build_evidence "$log" 20 >&2
+            fail=1
+        fi
+    done < <(python3 scripts/lib/each_feature.py forms "$pkg" || echo "")
+    rm -f "$log"
+    if ((count == 0)); then
+        echo "  C1ef FAIL: $pkg has no form to check; each_feature.py forms listed none" >&2
+        return 1
+    fi
+    echo "  C1ef cost: $pkg, $count form(s), $((SECONDS - started))s"
+    return "$fail"
+}
+
+_c1ef_sweep() {
+    local shards="${WZ_C1EF_SHARDS:-1}" shard="${WZ_C1EF_SHARD:-0}" pkg position=0 fail=0 members
+    if ! [[ "$shards" =~ ^[1-9][0-9]*$ && "$shard" =~ ^(0|[1-9][0-9]*)$ ]] || ((shard >= shards)); then
+        echo "  C1ef FAIL: shard '$shard' of '$shards' is not a shard of the lane" >&2
+        return 1
+    fi
+    members="$(python3 scripts/lib/each_feature.py parts)" || return 1
+    [[ -n "$members" ]] || { echo "  C1ef FAIL: each_feature.py parts listed no member" >&2; return 1; }
+    while read -r pkg; do
+        position=$((position + 1))
+        (((position - 1) % shards == shard)) || continue
+        _c1ef_member "$pkg" || fail=1
+    done <<<"$members"
+    return "$fail"
+}
+
+layer_c1ef_each_feature() {
+    local part="${WZ_C1EF_PART:-}"
+    if [[ -n "$part" ]]; then
+        if [[ "$part" == *.* || "${WZ_C1EF_SHARDS:-1}" != 1 ]]; then
+            echo "  C1ef FAIL: WZ_C1EF_PART=$part is no <crate>, or comes with a shard" >&2
+            return 1
+        fi
+        _c1ef_member "$part"
+        return
+    fi
+    _runci_legs_open C1ef || return 1
+    _runci_leg each_feature.selftest -- python3 scripts/lib/each_feature.py --selftest
+    _runci_leg each-feature --after each_feature.selftest -- _c1ef_sweep
+    _runci_legs_close
+}
+
 # ─── Layer C1cs — what a capability COSTS in the C ABI binaries ──────
 #
 # R3397. The pico and zenoh-c libraries are composed from capability features, and the claim
@@ -22307,6 +22374,13 @@ PY
     _runci_leg datagram-link-lost-at-a-failed-write -- _runci_guarded_test "M datagram link lost at a failed write" \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --test-threads=1
+    # The network every lane test runs in and the door out of it (docs/design/test-fixtures.md,
+    # "Network fixtures"): the base stack reaches no group and lists the loopback alone, and a
+    # door's fresh stack loops a group back. The file's `netns` token keeps Layer E's sweep off it.
+    wz_test_args wz-integration-tests network_isolation_netns
+    _runci_leg network-isolation -- _runci_guarded_test "M network isolation" \
+        cargo test -p wz-integration-tests \
+        "${WZ_TEST_ARGS[@]}" -- --ignored
     # R311y193 — router-multicast-faces S4: a wz `--router-hat` egresses a routed,
     # re-literalized Put over the data-plane multicast group to a foreign pico
     # `z_sub -m peer` (the LAST slice, the atom's first cross-impl egress proof).
@@ -29935,6 +30009,7 @@ run_layer C1cb layer_c1cb_cargo_test_init_ack_admission || overall=1
 run_layer C1cg layer_c1cg_cargo_test_runtime_partition || overall=1
 run_layer C1ch layer_c1ch_capi_c_config_surface || overall=1
 run_layer C1cf layer_c1cf_reduced_features || overall=1
+run_layer C1ef layer_c1ef_each_feature || overall=1
 run_layer C1cs layer_c1cs_capability_cost || overall=1
 run_layer C1tw layer_c1tw_twin_jobs || overall=1
 run_layer C1pl layer_c1pl_pinned_library || overall=1

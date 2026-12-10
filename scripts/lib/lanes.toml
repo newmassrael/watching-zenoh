@@ -833,6 +833,21 @@ cadence = "change"
 packages = ["crates:*"]
 
 [[lane]]
+id = "C1ef"
+fn = "layer_c1ef_each_feature"
+class = "D"
+# Its parts (`<crate>`, runci_plan.py CRATE_PARTED) check one member's forms, and a part's key reads the
+# member's closure, so the fleet checks the members a change reaches; a member never measured is
+# postsubmit until a part's time is. The night's job (nightly.yml `each-feature`) starts at sixteen
+# shards of 360 minutes with no measurement behind them; it moves to the dynamic bins Layer C1bnl's
+# parts bring (by measured part time) once they land, which is a carry of this lane's landing.
+tier = "postsubmit"
+cadence = "nightly"
+cadence_reason = "3,402 builds of 71 members before forms fold, 19 to 57 CPU-hours by the measured 20 to 60 s of a check; the fleet judges it by parts, no hosted job holds it"
+# each_feature.py checks the members of crates/ that declare a feature, one feature at a time.
+packages = ["crates:*"]
+
+[[lane]]
 id = "C1cs"
 fn = "layer_c1cs_capability_cost"
 class = "D"

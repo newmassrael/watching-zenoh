@@ -176,6 +176,44 @@ fn keepalives(from: usize, n: usize) -> Vec<u8> {
 
 /// The datagram flows of a field document: from its `datagram_flows` key to
 /// the `capture_reread` key the document writes after them.
+/// `doc` with every row's first byte in a packet from `first` on read off section `section`:
+/// what a document of the capture read as one container says of the packets a later container,
+/// or a later file of a joined capture, holds, each read off the section it opens. The control is
+/// `doc` itself, which a test holds to differ from this, so the rows past the cut are there.
+pub(super) fn read_off_section_from(doc: &str, first: u64, section: u64) -> String {
+    const AT: &str = "\"first_byte\":{\"packet\":";
+    const SECTION: &str = "\"section\":";
+    let mut out = String::with_capacity(doc.len());
+    let mut rest = doc;
+    while let Some(at) = rest.find(AT) {
+        let (head, tail) = rest.split_at(at + AT.len());
+        out.push_str(head);
+        let digits = tail.bytes().take_while(u8::is_ascii_digit).count();
+        let packet: u64 = tail[..digits]
+            .parse()
+            .expect("a first byte's packet number");
+        let map_end = tail.find('}').expect("a first byte's map closes");
+        let Some(key) = tail[..map_end].find(SECTION) else {
+            rest = tail;
+            continue;
+        };
+        let value_at = key + SECTION.len();
+        let value_len = tail[value_at..]
+            .bytes()
+            .take_while(u8::is_ascii_digit)
+            .count();
+        out.push_str(&tail[..value_at]);
+        if packet >= first && value_len > 0 {
+            out.push_str(&section.to_string());
+        } else {
+            out.push_str(&tail[value_at..value_at + value_len]);
+        }
+        rest = &tail[value_at + value_len..];
+    }
+    out.push_str(rest);
+    out
+}
+
 fn datagram_flows_of(doc: &str) -> &str {
     let from = doc.find("\"datagram_flows\":").expect("datagram flows");
     let to = doc.find("\"capture_reread\":").expect("the reread verdict");
@@ -290,10 +328,16 @@ fn a_moved_handle_rereads_the_container_it_follows_and_may_be_lent_it() {
         datagrams.contains("\"messages\":[{"),
         "the second container's datagram keep-alives are rows: {doc}"
     );
+    // The second container opens a section of its own, which its packets are read off.
+    let whole = datagram_flows_of(&whole_doc);
+    let expected = read_off_section_from(whole, 4, 1);
+    assert_ne!(
+        expected, whole,
+        "CONTROL: the rows past the cut name their section"
+    );
     assert_eq!(
-        datagrams,
-        datagram_flows_of(&whole_doc),
-        "the datagram rows, packet numbers and frame offsets included"
+        datagrams, expected,
+        "the datagram rows, packet numbers, frame offsets and sections included"
     );
     assert_eq!(
         follow_lent(two, &second),

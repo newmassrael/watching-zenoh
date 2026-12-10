@@ -316,7 +316,10 @@ mod tests {
         }
     }
 
-    crate::ip_link::places_behind_tables!(NoLinks, SockStream<TestSocket>);
+    crate::ip_link::places_behind_tables!(
+        NoLinks,
+        crate::erased_socket::OneStream<SockStream<TestSocket>>
+    );
 
     fn vsock(cid: u32, port: u32) -> Locator {
         Locator::Vsock(VsockLocator { cid, port })

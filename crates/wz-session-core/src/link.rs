@@ -2560,12 +2560,11 @@ pub trait SessionRuntime: Runtime + Sized {
     /// ([`BoxedLinkDriver::wait_for_room`] with a wait), as a queue that blocks its sender up to
     /// the message's deadline does. A profile whose links answer at once, the wait being made by
     /// the session's owner with nothing of the session held, says `false`: a send that names no
-    /// way of its own is then asked once, as
-    /// [`RoomAsk::Tries`](crate::session_actions::RoomAsk::Tries) asks, and a message that finds
-    /// no room is handed back to its caller unsent, for the owner to keep or to wait for. A
-    /// congestion is settled only as the expiry of a wait some sender made: the link's own, or
-    /// the owner's, which it names by
-    /// [`RoomAsk::Spent`](crate::session_actions::RoomAsk::Spent).
+    /// way of its own is then asked once, as `RoomAsk::Tries` asks (`crate::session_actions`,
+    /// a heap profile's alone, so named and not linked), and a message that finds no room is
+    /// handed back to its caller unsent, for the owner to keep or to wait for. A congestion is
+    /// settled only as the expiry of a wait some sender made: the link's own, or the owner's,
+    /// which it names by `RoomAsk::Spent`.
     const LINKS_WAIT_FOR_ROOM: bool = true;
 }
 
