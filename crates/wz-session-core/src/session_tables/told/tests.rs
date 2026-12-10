@@ -281,6 +281,69 @@ fn a_face_that_comes_up_again_is_owed_what_stands_and_no_retraction() {
     );
 }
 
+/// A face forgotten lets go of the slots of the rows it alone was told, and of no other: a row
+/// that went while told to two faces keeps its slot, and its retraction owed to the other face,
+/// until that face is forgotten too. The CONTROL is the slot kept once the row went. Turned red by a
+/// forget that lets go of a slot another face still holds, or that leaves one no face holds.
+#[test]
+fn a_forgotten_face_lets_go_of_only_the_slots_no_other_face_holds() {
+    let mut tables: Tables = of_build();
+    let gone = subscribe(&mut tables, "demo/gone");
+    subscribe(&mut tables, "demo/stays");
+    tell_all(&mut tables, 0);
+    tell_all(&mut tables, 1);
+    retract(&mut tables, &gone);
+    assert_eq!(
+        tables.slots_of(DeclaredTable::Subscribers).len(),
+        2,
+        "CONTROL: the slot is kept"
+    );
+    tables.forget_told(0);
+    assert!(
+        tables.owed_retraction(sub_row(&gone)).is_some(),
+        "face 1 is owed the retraction still"
+    );
+    assert_eq!(
+        tables.slots_of(DeclaredTable::Subscribers).len(),
+        2,
+        "face 1 holds the slot"
+    );
+    tables.forget_told(1);
+    assert!(tables.owed_retraction(sub_row(&gone)).is_none());
+    assert_eq!(
+        tables.slots_of(DeclaredTable::Subscribers).len(),
+        1,
+        "no face holds the slot"
+    );
+}
+
+/// A row told again after a forget is a row a later forget finds: each write of its told set marks
+/// it as named or not, so a forget, which walks the rows told to some face, lets go of its slot.
+/// The CONTROL is the slot kept once the row went. Turned red by a tell that leaves its row
+/// unmarked after a forget took it out: the slot would stay kept.
+#[test]
+fn a_row_told_again_after_a_forget_is_let_go_by_the_next_forget() {
+    let mut tables: Tables = of_build();
+    let sub = subscribe(&mut tables, "demo/again");
+    tell_all(&mut tables, 0);
+    tables.forget_told(0);
+    tables.tell_again(sub_row(&sub));
+    tell_all(&mut tables, 0);
+    retract(&mut tables, &sub);
+    assert_eq!(
+        tables.slots_of(DeclaredTable::Subscribers).len(),
+        1,
+        "CONTROL: the slot is kept"
+    );
+    tables.forget_told(0);
+    assert!(tables.owed_retraction(sub_row(&sub)).is_none());
+    assert_eq!(
+        tables.slots_of(DeclaredTable::Subscribers).len(),
+        0,
+        "the slot is let go of"
+    );
+}
+
 /// Every retraction owed is held, however many, and owed in the order the rows went: each held by
 /// the slot of its row, which no row takes while a face is owed it, so a table whose slots wait on
 /// retractions refuses the next row as a full table does, and takes it once the retractions were
