@@ -732,6 +732,7 @@ pub fn cargo_calls(text: &str) -> Vec<Call> {
                         unresolved: why,
                         features: None,
                         default: true,
+                        targets: None,
                         outside: false,
                     });
                 }
@@ -826,6 +827,7 @@ pub fn cargo_calls(text: &str) -> Vec<Call> {
                         .into_iter()
                         .collect()
                 });
+            let targets = targets_of(m.g(1), m.g(2), held.as_deref());
             let cwd_raw = cds.last().cloned().or_else(|| last_cd_raw.clone());
             let outside = !declared.is_empty()
                 && (manifest_raw
@@ -847,6 +849,7 @@ pub fn cargo_calls(text: &str) -> Vec<Call> {
                     unresolved: bad.clone(),
                     features: features.clone(),
                     default,
+                    targets: targets.clone(),
                     outside,
                 });
             }
