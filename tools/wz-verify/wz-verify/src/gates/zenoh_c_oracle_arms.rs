@@ -489,7 +489,7 @@ mod tests {
         assert!(!ok);
         assert!(lines[2].starts_with(
             "oracle-arms FAIL: 2 DISTINCT oracle prefixes carry the same arm `unstable-shm` -- \
-             target/zenoh-c-shm, ~/.local."
+             target/zenoh-c, target/zenoh-c-shm."
         ));
     }
 
