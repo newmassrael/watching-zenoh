@@ -4087,7 +4087,7 @@ fn legs_table(tokens: &[&str]) -> String {
 /// another leg's rows (a form's own change would run every leg), stops reading its own (a form
 /// changed would land unjudged), reads another package than its leg's closure, or reads of that
 /// closure what its leg's build does not compile: an optional dependency its features leave off,
-/// a dependency's tests.
+/// a dependency's tests, a module they gate off.
 #[test]
 fn digest_a_leg_part_reads_its_rows_and_its_forms_build() {
     let machine: Machine = [
@@ -4197,6 +4197,20 @@ fn digest_a_leg_part_reads_its_rows_and_its_forms_build() {
         &[("crates/leaf/src/lib.rs", Some("pub fn g() { 7; }\n"))],
         &[],
     );
+    let (main, late) = ("crates/app/src/main.rs", "crates/app/src/late.rs");
+    let gated = fx.commit(
+        &[
+            (
+                main,
+                Some("#[cfg(feature = \"x\")]\nmod late;\nfn main() {}\n"),
+            ),
+            (late, Some("// 1\n")),
+        ],
+        &[],
+    );
+    let gated_again = fx.commit(&[(late, Some("// 2\n"))], &[]);
+    let opened = fx.commit(&[(main, Some("mod late;\nfn main() {}\n"))], &[]);
+    let open_again = fx.commit(&[(late, Some("// 3\n"))], &[]);
     let units: Vec<String> = std::iter::once("C1bnl".to_string())
         .chain(
             ["core:*:0", "core:m:::1", "app:*:2", "app:*:3"]
@@ -4245,6 +4259,16 @@ fn digest_a_leg_part_reads_its_rows_and_its_forms_build() {
         moved(&declared, &leaf_again),
         vec![0, 1, 2, 3, 4],
         "a file a leg's test declares it reads moves that leg, whatever package holds it"
+    );
+    assert_eq!(
+        moved(&gated, &gated_again),
+        vec![0, 3],
+        "a module a feature gates moves the legs whose form may turn that feature on"
+    );
+    assert_eq!(
+        (moved(&gated_again, &opened), moved(&opened, &open_again)),
+        (vec![0, 3, 4], vec![0, 3, 4]),
+        "and, gated no more, every leg of its package"
     );
     let mut dg = Digester::new(fx.root());
     let core_leg = row_table::leg_part("core:*:0");

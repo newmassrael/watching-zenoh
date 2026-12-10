@@ -12,7 +12,7 @@ use std::sync::OnceLock;
 use indexmap::IndexMap;
 
 use crate::error::Error;
-use crate::rust_items::{rust_scan, string_end, RustScan};
+use crate::rust_items::{rust_scan, string_end, Needs, RustScan};
 use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{glob_regex, Corpus};
@@ -1326,6 +1326,31 @@ fn model_of(
     Ok(model)
 }
 
+/// `_features_on`: every feature of a package a build that asks these of it may turn on, a
+/// dependency's name among them where it may be the feature that dependency implies.
+fn features_on(m: &FeatureModel, asked: &BTreeSet<String>, default: bool) -> BTreeSet<String> {
+    let mut on: BTreeSet<String> = BTreeSet::new();
+    let mut stack: Vec<String> = asked.iter().cloned().collect();
+    if default {
+        stack.push("default".into());
+    }
+    while let Some(f) = stack.pop() {
+        if on.contains(&f) {
+            continue;
+        }
+        stack.extend(m.features.get(&f).into_iter().flatten().cloned());
+        if let Some((dep, _)) = f.split_once('/') {
+            stack.push(dep.trim_end_matches('?').to_string());
+        }
+        on.insert(f);
+    }
+    on
+}
+
+/// What [`feature_sets`] gives: {package: every feature of it the build may turn on; none for one
+/// asked for every feature, or whose features this reader does not read}.
+pub type FeatureSets = BTreeMap<String, Option<BTreeSet<String>>>;
+
 /// `feature_closure`: the packages a build of `asks` (key -> what is asked of it) compiles,
 /// never more than [`closure`] of its keys. A key's dev-dependencies are built only when its ask
 /// compiles a target that links them ([`Ask::dev`]).
@@ -1334,6 +1359,15 @@ pub fn feature_closure(
     ws: &Workspace,
     asks: &BTreeMap<String, Ask>,
 ) -> Result<BTreeSet<String>, Error> {
+    Ok(feature_sets(tree, ws, asks)?.into_keys().collect())
+}
+
+/// `feature_sets`: the [`FeatureSets`] of the packages [`feature_closure`] names.
+pub fn feature_sets(
+    tree: &Corpus,
+    ws: &Workspace,
+    asks: &BTreeMap<String, Ask>,
+) -> Result<FeatureSets, Error> {
     let root_manifest = if ws.root.is_empty() {
         "Cargo.toml".to_string()
     } else {
@@ -1415,7 +1449,21 @@ pub fn feature_closure(
     }
     let keys: BTreeSet<String> = asks.keys().cloned().collect();
     let lock = closure(ws, &keys);
-    Ok(s.feats.into_keys().filter(|k| lock.contains(k)).collect())
+    let mut sets = FeatureSets::new();
+    for (key, asked) in &s.feats {
+        if !lock.contains(key) {
+            continue;
+        }
+        let set = models
+            .get(key)
+            .and_then(|m| m.as_deref())
+            .filter(|m| {
+                !s.every.contains(key) && enabled(m, asked, s.default[key], false).is_some()
+            })
+            .map(|m| features_on(m, asked, s.default[key]));
+        sets.insert(key.clone(), set);
+    }
+    Ok(sets)
 }
 
 /// What every cargo call of the workspace reads besides packages: the root's manifest, the
@@ -2285,6 +2333,177 @@ pub fn test_free(
     Ok((dropped, views))
 }
 
+/// The package directories of a tree's workspaces, as [`owner`] reads them.
+fn package_level(spaces: &IndexMap<String, Workspace>) -> HashMap<String, u8> {
+    spaces
+        .values()
+        .flat_map(|ws| ws.packages.values())
+        .flat_map(|p| p.dirs.iter().map(|d| (d.clone(), 0)))
+        .collect()
+}
+
+/// `package_sources`: {package: the Rust sources of `paths` it holds, a package below it apart}
+/// of the local packages `keys` of the workspace `root`.
+pub fn package_sources<'k>(
+    spaces: &IndexMap<String, Workspace>,
+    root: &str,
+    keys: impl Iterator<Item = &'k String>,
+    paths: &BTreeSet<String>,
+) -> BTreeMap<String, Vec<String>> {
+    let level = package_level(spaces);
+    let mut by_dir: HashMap<&str, &String> = HashMap::new();
+    for k in keys {
+        let p = &spaces[root].packages[k];
+        if p.source.is_empty() && p.dirs.len() == 1 {
+            by_dir.insert(p.dirs[0].as_str(), k);
+        }
+    }
+    let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for path in paths.iter().filter(|p| p.ends_with(".rs")) {
+        let held = owner(path, &level);
+        if let Some(key) = held.and_then(|d| by_dir.get(d.as_str())) {
+            out.entry((*key).clone()).or_default().push(path.clone());
+        }
+    }
+    out
+}
+
+/// `cfg_features`: the features a `cfg` of a module of one of these sources asks for.
+pub fn cfg_features(
+    tree: &Corpus,
+    files: &[String],
+    scans: &mut Scans,
+) -> Result<BTreeSet<String>, Error> {
+    let mut out = BTreeSet::new();
+    for p in files {
+        let scan = scan_of(tree, p, scans)?;
+        out.extend(scan.own_cfg.iter().flatten().cloned());
+        for (_, needs) in &scan.mod_cfgs {
+            out.extend(needs.iter().flatten().cloned());
+        }
+    }
+    Ok(out)
+}
+
+fn needs_met(needs: &Needs, features: &BTreeSet<String>) -> bool {
+    needs
+        .iter()
+        .any(|alt| alt.iter().all(|f| features.contains(f)))
+}
+
+/// `gated_off`: of `files`, the Rust sources of one package a build reads, those it does not
+/// compile when its features are among `features`, but the ones in `named`. A module under a
+/// `cfg` those features do not meet is not compiled, so a change to its file moves nothing of
+/// the build, and a file that opens with such a `#![cfg]` is compiled to nothing but that line.
+/// A file a kept source loads by another `mod` is kept. A `mod` a macro's expansion alone
+/// spells is not seen, so this is a selection, not a proof.
+pub fn gated_off(
+    tree: &Corpus,
+    files: &[String],
+    features: &BTreeSet<String>,
+    named: &BTreeSet<String>,
+    scans: &mut Scans,
+) -> Result<BTreeSet<String>, Error> {
+    let held: HashSet<&str> = files.iter().map(String::as_str).collect();
+    let mut read: HashMap<&str, Rc<RustScan>> = HashMap::new();
+    for p in files {
+        read.insert(p, scan_of(tree, p, scans)?);
+    }
+    let closed: HashSet<&str> = files
+        .iter()
+        .map(String::as_str)
+        .filter(|p| !needs_met(&read[p].own_cfg, features))
+        .collect();
+    let mut off: BTreeSet<String> = closed.iter().map(|p| p.to_string()).collect();
+    let bases = |p: &str| {
+        let stem = p.strip_suffix(".rs").unwrap_or(p).to_string();
+        [py::dirname(p), stem]
+    };
+    for p in files {
+        for (name, needs) in &read[p.as_str()].mod_cfgs {
+            if needs_met(needs, features) {
+                continue;
+            }
+            // Beside the source or in the directory named after it: where its file is found. In
+            // both, or in neither, nothing says which it loads.
+            let mut stems: Vec<String> = bases(p).iter().map(|b| join(b, name)).collect();
+            stems.retain(|s| {
+                held.contains(format!("{s}.rs").as_str())
+                    || held.contains(format!("{s}/mod.rs").as_str())
+            });
+            if let [stem] = stems.as_slice() {
+                let (file, below) = (format!("{stem}.rs"), format!("{stem}/"));
+                off.extend(
+                    files
+                        .iter()
+                        .filter(|q| **q == file || q.starts_with(&below))
+                        .cloned(),
+                );
+            }
+        }
+    }
+    off.retain(|p| !named.contains(p));
+    let mut work: Vec<String> = files
+        .iter()
+        .filter(|p| !off.contains(*p))
+        .cloned()
+        .collect();
+    while let Some(p) = work.pop() {
+        for (name, needs) in &read[p.as_str()].mod_cfgs {
+            if !needs_met(needs, features) {
+                continue;
+            }
+            for base in bases(&p) {
+                let stem = join(&base, name);
+                for q in [format!("{stem}.rs"), format!("{stem}/mod.rs")] {
+                    if !closed.contains(q.as_str()) && off.remove(&q) {
+                        work.push(q);
+                    }
+                }
+            }
+        }
+    }
+    Ok(off)
+}
+
+/// `named_sources`: the Rust sources the Rust sources `paths` of a build name: each a string
+/// literal's path ends at, and each below a run-time read one declares (`views` as in
+/// [`named_reach`]).
+pub fn named_sources(
+    tree: &Corpus,
+    spaces: &IndexMap<String, Workspace>,
+    paths: &BTreeSet<String>,
+    views: &BTreeMap<String, String>,
+    scans: &mut Scans,
+) -> Result<BTreeSet<String>, Error> {
+    let level = package_level(spaces);
+    let entries = tree.entries();
+    let mut found: HashSet<String> = HashSet::new();
+    let mut out: BTreeSet<String> = BTreeSet::new();
+    for path in paths.iter().filter(|p| p.ends_with(".rs")) {
+        let scan = scan_of(tree, path, scans)?;
+        let pkg = owner(path, &level).unwrap_or_else(|| py::dirname(path));
+        let (strings, data) = if views.contains_key(path) {
+            (&scan.kept_strings, &scan.kept_data)
+        } else {
+            (&scan.strings, &scan.data)
+        };
+        for s in strings.iter().filter(|s| s.ends_with(".rs")) {
+            string_places(path, &pkg, s, &mut found);
+        }
+        for place in data.iter().filter_map(|s| norm(s)) {
+            if entries.contains_key(&place) {
+                out.insert(place);
+            } else {
+                out.extend(tree.under(&place));
+            }
+        }
+    }
+    out.extend(found.into_iter().filter(|p| entries.contains_key(p)));
+    out.retain(|p| p.ends_with(".rs"));
+    Ok(out)
+}
+
 /// The places [`places`] gives a file of a tree, by its blob, its path, its owner and whether it is
 /// read narrowed: many lanes read the same sources.
 pub type PlaceCache = HashMap<(String, String, Option<String>, bool), Rc<Vec<String>>>;
@@ -2766,6 +2985,24 @@ mod tests {
             ["deep", "imp", "mid", "top", "weak"]
         );
         assert!(built(Some(&["nope"])).contains(&"never".to_string()));
+        let turned_on = |features: Option<&[&str]>| -> BTreeMap<String, Option<BTreeSet<String>>> {
+            feature_sets(&tree, ws, &asks_of(features))
+                .unwrap()
+                .into_iter()
+                .map(|(k, on)| (ws.packages[&k].name.clone(), on))
+                .collect()
+        };
+        // Red if a feature the build turns on is missed (a module it compiles would be left out
+        // of its key), or a package whose features are not read is said to have none.
+        let weak = turned_on(Some(&["mid/v"]));
+        let top_on = weak["top"].as_ref().unwrap();
+        assert!(
+            top_on.contains("default") && top_on.contains("mid/v"),
+            "{weak:?}"
+        );
+        assert!(weak["mid"].as_ref().unwrap().contains("v"), "{weak:?}");
+        assert_eq!(turned_on(None)["top"], None);
+        assert_eq!(turned_on(Some(&["nope"]))["top"], None);
         let model =
             feature_model(fixture::FEATURE_FILES[2].1, fixture::FEATURE_FILES[0].1).unwrap();
         let deep = model.deps.iter().find(|d| d.name == "deep").unwrap();
@@ -2794,6 +3031,75 @@ mod tests {
         );
         // Red if a manifest this reader cannot read narrows its package's build.
         assert_eq!(got, names_of(bws, &closure(bws, &top_set)));
+    }
+
+    /// Red if a module the features do not turn on, or one below it, is kept; or one they turn on,
+    /// one another source loads (kept.rs), one found in two places (twice.rs), or one a source
+    /// names (said.rs), is left out.
+    #[test]
+    fn a_source_a_features_cfg_gates_is_left_out_where_no_build_turns_it_on() {
+        let fx = Fixture::new();
+        let files = [
+            (
+                "g/src/lib.rs",
+                "#[cfg(feature = \"x\")]\nmod a;\nmod b;\n#[cfg(feature = \"x\")]\nmod twice;\n\
+                 #[cfg(feature = \"x\")]\nmod kept;\n#[cfg(feature = \"x\")]\nmod said;\n",
+            ),
+            ("g/src/a.rs", "mod inner;\n"),
+            ("g/src/a/inner.rs", ""),
+            (
+                "g/src/b.rs",
+                "#[cfg(feature = \"y\")]\nmod deep;\n#[cfg(feature = \"x\")]\nmod only;\n",
+            ),
+            ("g/src/b/deep.rs", ""),
+            ("g/src/b/only.rs", ""),
+            ("g/src/twice.rs", ""),
+            ("g/src/lib/twice.rs", ""),
+            ("g/src/kept.rs", ""),
+            ("g/src/said.rs", ""),
+            ("g/src/again.rs", "mod kept;\n"),
+            (
+                "g/tests/it.rs",
+                "#![cfg(all(feature = \"x\", feature = \"y\"))]\n",
+            ),
+        ];
+        let committed: Vec<(&str, Option<&str>)> =
+            files.iter().map(|(p, t)| (*p, Some(*t))).collect();
+        let rev = fx.commit(&committed, &[]);
+        let tree = Corpus::commit(fx.root(), &rev).unwrap();
+        let mut paths: Vec<String> = files.iter().map(|(p, _)| p.to_string()).collect();
+        paths.sort();
+        let set =
+            |names: &[&str]| -> BTreeSet<String> { names.iter().map(|n| n.to_string()).collect() };
+        let named = set(&["g/src/said.rs"]);
+        let cases: [(&[&str], &[&str]); 4] = [
+            (
+                &[],
+                &[
+                    "g/src/a.rs",
+                    "g/src/a/inner.rs",
+                    "g/src/b/deep.rs",
+                    "g/src/b/only.rs",
+                    "g/tests/it.rs",
+                ],
+            ),
+            (&["x"], &["g/src/b/deep.rs", "g/tests/it.rs"]),
+            (
+                &["y"],
+                &[
+                    "g/src/a.rs",
+                    "g/src/a/inner.rs",
+                    "g/src/b/only.rs",
+                    "g/tests/it.rs",
+                ],
+            ),
+            (&["x", "y"], &[]),
+        ];
+        let mut scans = Scans::new();
+        for (features, want) in cases {
+            let off = gated_off(&tree, &paths, &set(features), &named, &mut scans).unwrap();
+            assert_eq!(off, set(want), "{features:?}");
+        }
     }
 
     /// Red if a build that compiles no target linking dev-dependencies still builds them or reads
