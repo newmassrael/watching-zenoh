@@ -367,8 +367,8 @@ pub mod common {
         path
     }
 
-    /// The variable a package fixture's recipe reads its features from (`scripts/lib/wz-builds.sh`,
-    /// `wz_fixture_features`).
+    /// The variable a package fixture's recipe reads its features from
+    /// (`scripts/build-wz-fixture.sh`, `wz_fixture_features`).
     pub const PACKAGE_FEATURES_VAR: &str = "WZ_FIXTURE_FEATURES";
 
     /// Locate the freshly-built `wz-ap-demo` binary. Cargo emits it at
