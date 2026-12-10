@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Check a key expression's canonical form in one walk.
+'''
+changes = '''
+- docs(size): Design the key expression steps and file them.
+- test(session-core): Hold every key writer to one read of each byte.
+- refactor(session-core): Judge and write a key's form in one pass.
+- build(bx): Place the regeneration only where libxml2 is installed.
+'''
+verification = '''
+- The canonical-form tests passed on the same bytes of keyexpr_canon.rs; the crate's test build on main is repaired by another queued item.
+'''
+carry = '''
+- kx-M1 follows once its footprint is recorded.
+'''
