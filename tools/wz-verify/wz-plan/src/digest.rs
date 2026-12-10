@@ -1125,6 +1125,8 @@ pub struct Digester {
     /// what each set of builds reads, by the commit and the builds
     built: HashMap<BuildsKey, Rc<Built>>,
     scans: lane_graph::Scans,
+    /// what each source and manifest may name, for [`lane_graph::named_reach`]
+    places: lane_graph::PlaceCache,
     /// `UNKEYED`: why each program `program_record` gave no key has none, by (path, argv, cwd).
     pub unkeyed: HashMap<(String, Vec<String>, String), String>,
 }
@@ -1146,6 +1148,7 @@ impl Digester {
             decoded: HashMap::new(),
             built: HashMap::new(),
             scans: HashMap::new(),
+            places: HashMap::new(),
             unkeyed: HashMap::new(),
             spent: Spent::default(),
         }
@@ -1698,12 +1701,27 @@ impl Digester {
             .filter(|(p, _)| !files.contains(*p))
             .map(|(p, v)| (p.clone(), v.clone()))
             .collect();
-        files.extend(
-            got.files
-                .iter()
-                .filter(|p| !got.dropped.contains(*p))
-                .cloned(),
-        );
+        let closure: BTreeSet<String> = got
+            .files
+            .iter()
+            .filter(|p| !got.dropped.contains(*p))
+            .cloned()
+            .collect();
+        // What the closure names outside its packages (an `include!` of a generated source, a
+        // build script a manifest names) is read as the build reads it.
+        let since = Instant::now();
+        let (named, named_links) = lane_graph::named_reach(
+            tree,
+            &b.spaces,
+            &closure,
+            &views,
+            &mut self.scans,
+            &mut self.places,
+        )?;
+        self.spent.add("analyse: named reach", since);
+        links.extend(named_links);
+        files.extend(closure);
+        files.extend(named);
         // What nothing but the graph reads is listed by its being there.
         for path in present {
             if !files.contains(&path) {

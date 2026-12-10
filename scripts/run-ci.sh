@@ -3584,6 +3584,9 @@ layer_c0_test_discipline() {
     # scripts/preflight-shapes.sh). Its selftest reads a dispatch script of its own and spawns
     # nothing; its plan runs cargo metadata and the lanes' planners, so no leg here makes one.
     _runci_leg preflight_shapes.selftest -- python3 scripts/lib/preflight_shapes.py --selftest
+    # The program each of those shapes runs, kept apart so that its blob, and not the reader's, is
+    # in a shape's key (docs/design/verify-incremental.md, 4). Its selftest spawns nothing.
+    _runci_leg shape_runner.selftest -- python3 scripts/lib/shape_runner.py --selftest
     # The landing queue's merge of the atomic store (bx.toml, [land.merge.atomic-store]) runs only
     # on the integrator, when an item's store meets the tip's, so a fault in it would first show
     # as an item refused or merged wrongly there. Its selftest drives each merge rule on stores it
