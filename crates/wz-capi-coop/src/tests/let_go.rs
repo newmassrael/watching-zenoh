@@ -6,7 +6,7 @@
 //! it, and both where it moved, counted through the engine's test seam
 //! (`Session::let_goes_written`).
 
-use wz_capi_port::{FilterPlane, SessionDrive, WireKey};
+use wz_capi_port::{FilterPlane, WireKey};
 use wz_session_core::declare_form::InterestAsk;
 use wz_session_core::locality::Locality;
 
@@ -54,50 +54,55 @@ fn a_let_go_that_skips_a_publish_it_was_asked_for_is_caught() {
 
 /// A peer's declaration on a key no write filter of the session meets moves nothing the filters'
 /// verdicts or their listeners are read off, so the faces' tables are not marked written for it
-/// and the let-go after it publishes nothing again; one on the filter's key is. The CONTROL is
-/// that second declaration, which opens the filter and is the one write counted. Turned red by a
+/// and the let-go after it publishes nothing again; one on a filter's key is. The CONTROL is the
+/// declaration on the second filter's key, which opens it and is the one write counted. Each wait
+/// is for what the session read, never for a time: the router reads both filters' Interests
+/// before it is told to declare, so its answers lie ahead of every declaration on the link, and
+/// the first filter opening is the barrier past which the engine has read them. Turned red by a
 /// Declare's dispatch that marks the tables written whatever the record moved
 /// (`Dispatch::dispatch_declare_record` handing the face out as written).
 #[test]
 fn a_peers_declaration_on_a_key_no_filter_meets_marks_nothing_written() {
-    const KEY: &str = "demo/let-go/filtered";
+    const FIRST: &str = "demo/let-go/first";
+    const SECOND: &str = "demo/let-go/second";
     let router = Router::start(CatchAll::None);
     let engine = open(&router);
-    let filter = engine
-        .declare_write_filter(
-            FilterPlane::Subscribers,
-            KEY,
-            &WireKey::literal(),
-            Some(InterestAsk {
-                mapping_id: 0,
-                suffix: Some(KEY),
-                aggregate: false,
-            }),
-            Locality::Remote,
-            None,
-        )
-        .expect("a session with ids left declares")
-        .id;
-    // The router's answer to the filter's Interest is read before the count is taken.
-    let settled = std::time::Instant::now() + std::time::Duration::from_millis(300);
-    while std::time::Instant::now() < settled {
-        let _ = SessionDrive::read(&*engine, false);
-    }
-    assert!(
-        engine.write_filter_active(filter),
-        "no peer subscribed to the filter's key yet"
-    );
-    let before = engine.faces_written();
-    router.send(Command::DeclareSubscriber(1, "demo/let-go/elsewhere"));
-    router.send(Command::DeclareSubscriber(2, KEY));
+    let filter = |key: &'static str| {
+        engine
+            .declare_write_filter(
+                FilterPlane::Subscribers,
+                key,
+                &WireKey::literal(),
+                Some(InterestAsk {
+                    mapping_id: 0,
+                    suffix: Some(key),
+                    aggregate: false,
+                }),
+                Locality::Remote,
+                None,
+            )
+            .expect("a session with ids left declares")
+            .id
+    };
+    let (first, second) = (filter(FIRST), filter(SECOND));
     until(
         &engine,
-        "the router's subscriber to open the filter",
-        || !engine.write_filter_active(filter),
+        "the router to read both filters' Interests",
+        || router.seen(|s| s.interests) >= 2,
     );
+    router.send(Command::DeclareSubscriber(1, FIRST));
+    until(&engine, "the first filter to open", || {
+        !engine.write_filter_active(first)
+    });
+    let before = engine.faces_written();
+    router.send(Command::DeclareSubscriber(2, "demo/let-go/elsewhere"));
+    router.send(Command::DeclareSubscriber(3, SECOND));
+    until(&engine, "the second filter to open", || {
+        !engine.write_filter_active(second)
+    });
     assert_eq!(
         engine.faces_written() - before,
         1,
-        "the declaration on the filter's key alone marks the faces' tables written"
+        "the declaration on the second filter's key alone marks the faces' tables written"
     );
 }
