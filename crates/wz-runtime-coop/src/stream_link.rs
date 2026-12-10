@@ -3354,9 +3354,10 @@ mod tests {
     /// The place of the tests' links: each stream they hold one in, as a composer states it.
     #[cfg(feature = "posted-reads")]
     type Tested = crate::erased_socket::OneOf<Pipe, Posting>;
-    /// See the form with posted reads, which has a posting stream beside the pipe.
+    /// See the form with posted reads, which has a posting stream beside the pipe: here the pipes
+    /// that wait for room and that try their writes, two types, read through their tables.
     #[cfg(not(feature = "posted-reads"))]
-    type Tested = Pipe;
+    type Tested = crate::erased_socket::OneOf<Pipe, Pipe<true>>;
 
     /// The link the tests make, over the streams of [`Tested`].
     type StreamFlow = super::StreamFlow<Tested>;
