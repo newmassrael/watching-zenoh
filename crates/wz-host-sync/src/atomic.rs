@@ -181,8 +181,8 @@ mod modelled {
         }
     }
 
-    /// The ordering of the load of a read-modify-write that fails, as `core`'s `fetch_update`
-    /// derives it from the ordering of the whole.
+    /// The ordering of the load of a read-modify-write that fails, as `core`'s swap
+    /// and arithmetic derive it from the ordering of the whole.
     fn failure_of(order: Ordering) -> Ordering {
         match order {
             Ordering::Release => Ordering::Relaxed,
@@ -365,8 +365,8 @@ mod modelled {
                     }
                 }
 
-                /// As `core`'s `fetch_update`.
-                pub fn fetch_update(
+                /// As `core`'s `try_update`.
+                pub fn try_update(
                     &self,
                     set_order: Ordering,
                     fetch_order: Ordering,
