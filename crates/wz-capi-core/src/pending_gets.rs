@@ -88,7 +88,7 @@ impl PendingGets {
             return Some(PendingPlace(None));
         };
         self.held
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |held| {
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |held| {
                 (held < most).then_some(held + 1)
             })
             .ok()?;

@@ -457,6 +457,20 @@ alone_on_starve = "retry"
 alone_starve_backoff = "15m"
 alone_starve_cycles = 4
 
+# What a received message costs on each engine of the zenoh-c ABI (`subprofile-c-engines`): the subscriber's legs of
+# `pico-subprofile` run on the engine pair `parity c-engines` builds, so a cell of an engine swap the cooperative
+# engine loses (deploy/engine_swap_perf.json) is read by the functions each engine spends a message in.
+[commands.subprofile-c-engines]
+run = "bash scripts/pico-compare.sh subprofile-c-engines 8 12000 10000"
+alone = true
+tolerates = ["measure"]
+capabilities = ["quiet-measurement"]
+alone_uncovered = { wait_s = 900 }
+alone_quiet_within = "15m"
+alone_on_starve = "retry"
+alone_starve_backoff = "15m"
+alone_starve_cycles = 4
+
 # What one operation costs in instructions (`opprofile`: put, get with its queryable, declare and undeclare,
 # open and close, the paced loop), and the host side of the parity matrix for each family
 # (docs/upstream-parity.md section 5b, 24 boots of each arm). callgrind counts instructions and is not disturbed
@@ -816,12 +830,11 @@ outputs = ["deploy/test-sets/*.txt", "deploy/test-sets/times/*.txt", "deploy/tes
 when = ["deploy/test-sets/pending/*.txt", "deploy/test-sets/pending/gone/*.txt",
         "deploy/test-sets/pending/times/*.txt"]
 
-# THE SHERIFF OF HOSTED REDS (docs/design/red-lifecycle.md 5): on every candidate it reads main's
-# hosted runs and opens the row of a unit red at its newest verdict, and closes the row of one a run
-# saw go, in deploy/red-lanes.json. Its reading is of the runs, not of the tree, so it has no `when`
-# and no `cache`: it runs on every candidate. A reading that fails (no `gh` credential on the
-# slot, the API down) changes no row, writes why in the file's `sheriff` note and exits 0, so it
-# holds no landing.
+# THE SHERIFF OF HOSTED REDS (docs/design/red-lifecycle.md 5) reads main's hosted runs, which no key
+# of the tree names, so it is no derivation of the landing: `[land] derive` no longer names it. It
+# stays declared for one landing more, because the integrator takes the derive list from main and
+# runs it against the candidate's declaration: an item that took the list entry and the action out
+# together would be refused by the list it removes. The next item removes the action.
 [actions.red-sheriff]
 run = "python3 -I scripts/lib/red_life.py --sheriff --apply"
 inputs = [
@@ -949,7 +962,7 @@ shared = [".debug", ".local/mn", "wz-kit-lane", ".cache/watching-zenoh/oracles/s
 [land]
 remote         = "origin"
 ref            = "main"
-derive         = ["abi-file", "file-round", "test-sets", "red-sheriff", "size-view"]
+derive         = ["abi-file", "file-round", "test-sets", "size-view"]
 derived        = "commit"
 derive_message = "docs: File the landed item's round, ABI numbers and test records"
 strategy       = "merge"

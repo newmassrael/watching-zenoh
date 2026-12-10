@@ -2084,7 +2084,7 @@ jobs:
   each-feature:
     name: each feature alone (Layer C1ef, shard ${{ matrix.shard }}/16)
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'each-feature')) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'each-feature')) && !inputs.change }}
     runs-on: ubuntu-22.04
     timeout-minutes: 360
     strategy:

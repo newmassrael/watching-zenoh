@@ -34,7 +34,7 @@ pub const LEASE_EXPIRE_FACTOR: u64 = 3;
 /// 59-62 / 293), so the pico-default 10000ms lease rides the wire as
 /// `T=1 + VLE 10`. Returns `(lease_in_seconds, wire_value)`.
 pub const fn lease_to_wire(lease_ms: u64) -> (bool, u64) {
-    if lease_ms % 1000 == 0 {
+    if lease_ms.is_multiple_of(1000) {
         (true, lease_ms / 1000)
     } else {
         (false, lease_ms)

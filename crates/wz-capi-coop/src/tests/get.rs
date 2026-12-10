@@ -422,6 +422,26 @@ fn a_get_of_one_peer_holds_the_session_once_for_its_links() {
     });
 }
 
+/// A get's walk of the faces finds the link of the face it chose at the place it found the face in,
+/// and finds none there under an id that place does not hold, so a face that left its place
+/// between the choice and the send is asked nothing. The CONTROL is the get's one leg and its end.
+/// Turned red by a read of the place that does not compare the face's id (`FaceWires::up_wire`).
+#[test]
+fn a_gets_walk_finds_a_faces_link_at_its_place_under_its_id_alone() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (_router, engine) = opened(&sim, sim.config(), Command::Answer("demo/g/**", b"r"));
+        assert_eq!(
+            engine.up_wires_by_place(),
+            vec![(true, false)],
+            "the router's face: its link under its id, none under another"
+        );
+        let (issued, leg) = ask(&engine, "demo/g/a", &remote_get(), None);
+        assert_eq!(issued, Ok(1), "CONTROL: one leg, the link's peer");
+        sim.reads_until(&engine, "CONTROL: the get to end", || ended(&leg));
+    });
+}
+
 /// A get its Final ends is handed out in one take of the session where it held nothing back, and in
 /// two where it held its reply to its end: the hold that retires it finds that no other get is
 /// ended, and the walk ends there. The CONTROL is each get's end. Turned red by a walk of the ended
@@ -1129,6 +1149,42 @@ fn cancel_gets_of_ends_that_owners_gets_and_no_other() {
             [3],
             "its own owner's walk ends it"
         );
+    });
+}
+
+/// A cancellation ends each get it picks in a take of the session of its own and finds the next get
+/// in that same take: a token's one get in one take, and an owner's two gets in two, with no take
+/// after the last only to find no get left. The CONTROL is each get's end. Turned red by a walk of
+/// the gets to end that takes the session once more after the last (`Session::retire_gets_by`).
+#[test]
+fn a_cancellation_takes_the_session_once_for_each_get_it_ends() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (_router, engine) = opened(&sim, sim.config(), Command::Silence);
+        let takes = || engine.takes.core.load(Ordering::SeqCst);
+        let token = CancellationToken::new().expect("a token place is free");
+        let (issued, leg) = ask(&engine, "demo/g/a", &remote_get(), under(&token));
+        assert_eq!(issued, Ok(1));
+        let before = takes();
+        token.cancel();
+        assert!(ended(&leg), "CONTROL: the token's get ended");
+        assert_eq!(takes() - before, 1, "one take for the token's one get");
+        let owner: &'static Owner = Box::leak(Box::default());
+        for (key, tag) in [("demo/g/b", 1), ("demo/g/c", 2)] {
+            assert_eq!(ask_of(&engine, key, owner, tag), Ok(1));
+        }
+        let before = takes();
+        wz_capi_port::SessionApi::cancel_gets_of(
+            &*engine,
+            wz_capi_port::GetsOwner::of_place(owner),
+            true,
+        );
+        assert_eq!(
+            owner.ended.lock().unwrap().len(),
+            2,
+            "CONTROL: both of the owner's gets ended"
+        );
+        assert_eq!(takes() - before, 2, "one take for each of the owner's gets");
     });
 }
 
@@ -1971,8 +2027,8 @@ pub(super) fn ask_told<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>
 /// The cooperative engine tells a get's callback how the get ended, once, before its drop: its
 /// Final, its deadline, its token's cancel and the session's close each name their own end. The
 /// CONTROL is each get before its end, told nothing. Turned red by the delivery retiring an
-/// ended get without noting its end (`hand_out_ended_gets`), or a cancellation or a close noting
-/// none or the other's (`cancel_get_in`, `cancel_next_get`).
+/// ended get without noting its end, or a cancellation or a close noting none or the other's
+/// (`Session::retire_gets_by`, `cancel_get_in`).
 #[test]
 fn a_get_is_told_how_it_ended_before_its_callback_is_dropped() {
     each_seed(|seed| {

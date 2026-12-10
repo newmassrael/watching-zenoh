@@ -348,6 +348,8 @@ fn ratio(value: f64, baseline: f64) -> f64 {
     }
 }
 
+// wz-proves: none -- a measurement of how fast each library moves samples, which grades no
+// atom's behaviour
 #[test]
 #[ignore = "binary-dep e2e (zenoh-c oracle + the release cdylib); Layer P runs via --ignored"]
 fn capi_c_throughput_examples_measured_on_libzenohc_and_on_wz() {

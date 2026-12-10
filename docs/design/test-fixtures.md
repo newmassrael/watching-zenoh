@@ -508,11 +508,43 @@ for the part. A test the listing gains since that run has no receipt, so the par
 3. The filters in the unit's argv and `WZ_<LANE>_PART_TESTS` in `_runci_guarded_test` and
    `test_legs`. `verify-once.sh --plan` shows them. A leg that already passes libtest a filter
    of its own runs the tests both select, not either.
-4. Test-case receipts in `gate_ledger` and the second pass form.
+4. Each form leg of the non-default table a unit of its own (below, "A form leg is a unit").
+5. Test-case receipts in `gate_ledger` and the second pass form.
 
-Until step 4 lands, a narrowed run is a speed-up only: its pass is not recorded as the part's.
-Steps 1 and 2 touch `lane_graph`, `lane_digest` and `wz-plan`. Steps 3 and 4 touch
+Step 3 as built: `gate_ledger.py units --narrow-base` appends `--tests <filter>` to a moved unit's
+argv, and `narrowings` prints them; `runci_plan.py --layer L --tests ...` hands them to the lane
+as `WZ_<LANE>_PART_TESTS` (`runci_plan.tests_key`), dropping one the caller's environment held.
+`_runci_guarded_test` reads that key of the layer it runs in. `test_legs.py --narrow` keeps, of
+what the leg's own listing selects, the tests of its package and of a target a filter names whose
+path the filter's prefix starts. A leg's own filter already narrowed that listing, so the result is
+the tests both select. The leg then runs them by name with `--exact` in its own form, its own
+filters dropped (libtest ORs filters, so keeping them would run the whole filter again). Its
+verdict reads the narrowed listing. A leg that lists none of them prints a SKIP. A leg whose package
+is not one word of its command runs whole. A narrowed leg leaves no names for the layer's record.
+`verify-once.sh --narrow` runs the moved lanes so and writes no receipt; `--plan --narrow` prints
+the filters.
+
+Until step 5 lands, a narrowed run is a speed-up only: its pass is not recorded as the part's.
+Steps 1 and 2 touch `lane_graph`, `lane_digest` and `wz-plan`. Steps 3 and 5 touch
 `runci_plan`, `test_legs`, `guarded-test.sh`, `verify-once.sh` and `gate_ledger`.
+
+**A form leg is a unit.** A leg of the non-default table (`scripts/lib/nondefault_test_legs.toml`,
+Layer C1bnl) builds its package in one feature form and runs its tests there. The lane is one unit
+today, so a change that moves any form's input moves the whole lane, and the change tier cannot
+afford it: the lane runs at night. The night reds of that lane that the red-verification lane
+collected were all of one kind: a fix that moved the input of one form, whose leg runs only at
+night (a group build alone, one thread with shared key ids, tables on use, the open plan,
+on-use with listen, the app transport's listen without value locks, a build without default
+features or threads, the read-team plan, a query without the send lock). Choosing legs by hand
+into the change tier answers one red and misses the next. The structure is the one this design
+already has for parts: each leg is a part of the lane (`INPUT_PARTED`, as `C1bz` parts by
+member), its digest the inputs of that leg alone: the cargo closure of its package under its
+feature set (`lane_graph.feature_closure`), the sources its filter's tests are in, and the table
+row itself. The change tier runs a leg whose digest the change moved; the night run sweeps every
+leg, moved or not. What a leg costs is paid once per input set: a leg whose inputs did not move has
+its pass at its digest from an earlier run, by the per-lane landing ruling of 2026-12-10. The red
+test of this step is a change that moves the input of one form only (a source under that form's
+feature, or its row) and selects that leg, and no other leg of the lane, in the change tier.
 
 ### How it fits the current pieces
 

@@ -129,7 +129,10 @@ each load, store and read-modify-write is a switch point and is judged by a memo
 (at the least, SeqCst as one total order and Acquire/Release as happens-before, a load allowed to
 read any store not hidden by one it happens after). Code whose protocol is atomic takes its
 atomics from there, and its tests run under `check` like every other boundary test. Until then
-such a test stays a pending row, owed this step, never a system row.
+such a test stays a pending row, owed this step, never a system row. The types and the model are
+in place (`crates/wz-host-sync/src/atomic.rs`, "Atomics" in `model.rs`): the crate's other
+synchronisations join every thread's clock at each of their points, more order than the program
+has, so no read the model lets happen is one the hardware could not make.
 
 A model build reads pico's monotonic clock from the run (`crates/wz-capi-pico/src/os/unix.rs` and
 `os/windows.rs`, `clock_now`), so a deadline the C ABI computes and a timed wait of the run agree
@@ -249,7 +252,7 @@ is, with a table of the same form for what remains.
 | F0 | this document | landed |
 | F1 | the layer gate over every crate and shared state; 267 rows taken by census, each pending row naming its seam; three pico C ABI peer tests moved to the simulated world through a shared world helper (`tests/support/program_streams.rs`: a listening and a dialling session), so the other host-loopback pending rows of that crate can follow | landed |
 | F2 | retire pending rows crate by crate, the most-reached seams first: the pico and C ABI peer tests onto the program's world, the cooperative engine's remaining stand-in tests onto its simulation, the cross-thread units under wz-host-sync's model checker. In order: the pico rows (host primitives made system rows; the reply channel's waits and the session's time under the model; the session wait loops onto the world), then wz-session-core, wz-runtime-coop, wz-capi-coop and wz-capi-c; wz-runtime-tokio's rows leave with that engine | in progress |
-| F2a | atomics in the model checker (3.2): wz-host-sync's atomic types, a switch point and a memory-order model in `model`, taken by the atomic protocols under test (the pico sample marshal's views first) | after the pico wait loops |
+| F2a | atomics in the model checker (3.2): wz-host-sync's atomic types (`atomic.rs`), a switch point and a memory-order model in `model` held by the C11 litmus tests (`tests/model_atomics.rs`), taken by the atomic protocols under test: the pico sample marshal's views first, its two-thread test searched under `check` in place of 64 raced runs | first step done; the other protocols of atomics alone follow as their rows come up |
 | F3 | a seed injected into every simulated world; the nightly Rust determinism lane (5.2). First step: `WZ_SIM_SEEDS` in the cooperative engine's simulation and Layer C1det; the rest is listed at the end of 5.2 | first step done |
 | F4 | repeated runs at one digest feeding the flaky standing (5.3) | with F3 |
 | F5 | the system-layer rules gate (5.4), on top of the test environment lane's network fixtures | after that lane's multicast gate |
