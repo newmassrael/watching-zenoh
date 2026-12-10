@@ -82,7 +82,8 @@ every landing"); bx installs `[land.merge.size-ledger]` the same way.
   filed ledger round N used to lose the hook's minute to another push that
   filed N, then be refused by origin after its hook passed. `main` therefore
   has one writer, the bx landing queue (`bx --land`, bx RFC 0024; `[land]` in
-  `bx.toml`). `land.sh` submits HEAD as `refs/bx-land/main/items/<id>`,
+  `bx.toml`). `land.sh --commit <sha>` submits that commit, which must be the
+  folder's HEAD, as `refs/bx-land/main/items/<id>`,
   prints `LAND_ITEM=<id>` and ends without waiting, so a session keeps more
   than one item open; one integrator, a systemd user unit
   `bx-land@<key>.service` over its own clone, merges it onto `main`, files
@@ -97,14 +98,17 @@ every landing"); bx installs `[land.merge.size-ledger]` the same way.
   decides) and committed into the item; its impact ids, citations and prose
   shape are judged once, by the integrator's `file-round` on the candidate
   (docs/design/land-submit-side.md); a returned item keeps that commit, and
-  `bash scripts/land.sh` alone submits it again. Before it submits, `land.sh`
+  `bash scripts/land.sh --commit <sha>` with no round submits it again. Before it submits, `land.sh`
   says what the queue would return the item for that git alone decides
   (`scripts/lib/land_preflight.py --check`): a conflict with `origin/main`,
   made as the integrator merges, with `bx.toml`'s merge drivers; a merge of the
   item that pre-push gate 0m refuses; and a conflict with an open item ahead of
   it, the items stacked in the queue's order. It names the paths, the other
   side's commits on them and how to land, and submits nothing (exit 1). It
-  reads git's objects for seconds and is no lane. `--land-after <item>` passes
+  reads git's objects for seconds and is no lane. It refuses too an item that
+  changes nothing, round descriptors aside, that main and the open items do not
+  hold already, and names the items that hold it; a round of the ledger alone
+  says `--ledger-only` (docs/design/land-submit-side.md, 8). `--land-after <item>` passes
   that item to `bx --land`, for a branch that merged an open item's commit to
   resolve its conflict with it. `--status` shows the queue
   (`bx --land-queue`). Exit codes, submitting: 0 submitted, 1 a step
