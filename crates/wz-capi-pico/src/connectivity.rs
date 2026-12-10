@@ -1611,27 +1611,20 @@ pub(crate) struct Connectivity {
 }
 
 impl Connectivity {
-    /// A session's hub with no listener, kept by `engine` for its life
-    /// (`wz_capi_port::SessionApi::keep_abi_value`), with its locks made where it lies: one holder and no
-    /// count, every reach of it borrowing it through an engine it holds, and of each plane as many
-    /// listeners as `limits`, the session's, state. `None` when the engine keeps no such value, or
-    /// keeps one already.
+    /// A session's hub with no listener, kept in its place among this ABI's places in `engine`'s
+    /// session (`crate::session_places`) for the session's life, with its locks made where it
+    /// lies: one holder and no count, every reach of it borrowing it through an engine it holds,
+    /// and of each plane as many listeners as `limits`, the session's, state. `None` when the
+    /// session keeps no place for it, or keeps one already. The hub is made with no lock held, and
+    /// kept once whole.
     pub(crate) fn keep_in<'e>(
         engine: &'e crate::session::EngineHold,
         limits: &SessionLimits,
     ) -> Option<&'e Self> {
-        // SAFETY: the hub is made whole at the place below before this returns, and `drop_hub`
-        // drops it where it lies.
-        let place = unsafe {
-            wz_capi_port::SessionApi::keep_abi_value(
-                crate::session::EngineHold::as_ref(engine),
-                core::alloc::Layout::new::<Self>(),
-                drop_hub,
-            )
-        }?
-        .cast::<Self>();
-        // SAFETY: the place is the engine's, valid and aligned for one hub, holding none, never
-        // moved while the engine stands.
+        let session = crate::session::EngineHold::as_ref(engine);
+        let place = session.with_places((), crate::session_places::PicoPlaces::claim_hub)?;
+        // SAFETY: the place is the session's, valid and aligned for one hub, holding none, never
+        // moved while the session's places stand, which drop the hub once it is kept.
         unsafe { Self::init_at(place, limits) };
         #[cfg(feature = "link-accessors")]
         // SAFETY: the hub's place, as above; the field is written once, before the hub is read.
@@ -1639,7 +1632,9 @@ impl Connectivity {
             addr_of_mut!((*place.as_ptr()).engine)
                 .write(crate::session::EngineHold::downgrade(engine));
         }
-        // SAFETY: made just above; it stands while the engine `engine` holds does.
+        session.with_places(place, crate::session_places::PicoPlaces::keep_hub);
+        // SAFETY: made just above; it stands while the session's places do, so while the engine
+        // `engine` holds does.
         Some(unsafe { place.as_ref() })
     }
 
@@ -1666,12 +1661,14 @@ impl Connectivity {
         // The storage of the rows' listeners holds none until a row is taken (`Self::admit`).
     }
 
-    /// The hub `engine` keeps for this ABI ([`Self::keep_in`]), borrowed while it is held.
+    /// The hub `engine`'s session keeps for this ABI ([`Self::keep_in`]), borrowed while it is
+    /// held.
     pub(crate) fn of(engine: &crate::session::EngineHold) -> Option<&Self> {
-        let at = wz_capi_port::SessionApi::abi_value(crate::session::EngineHold::as_ref(engine))?;
-        // SAFETY: the one value this ABI keeps in its sessions' engines is their hub (`keep_in`),
-        // which stands while the engine `engine` holds does.
-        Some(unsafe { at.cast::<Self>().as_ref() })
+        let at = crate::session::EngineHold::as_ref(engine)
+            .with_places((), crate::session_places::PicoPlaces::hub)?;
+        // SAFETY: the hub the session's places keep (`keep_in`) stands while they do, so while
+        // the engine `engine` holds does.
+        Some(unsafe { at.as_ref() })
     }
 
     /// The listener of `plane` owed change `change` of the first row from `at` on that holds
@@ -1940,15 +1937,6 @@ impl Drop for Connectivity {
 unsafe fn end_listener(kept: *mut Listener) {
     // SAFETY: the caller's.
     unsafe { core::ptr::drop_in_place(kept) };
-}
-
-/// The hub an engine kept ([`Connectivity::keep_in`]) dropped where it lies, as the engine goes.
-///
-/// # Safety
-/// `place` holds a hub `keep_in` made, dropped once, here, which nothing reaches after.
-unsafe fn drop_hub(place: NonNull<u8>) {
-    // SAFETY: the caller's.
-    unsafe { core::ptr::drop_in_place(place.cast::<Connectivity>().as_ptr()) };
 }
 
 // ===========================================================================

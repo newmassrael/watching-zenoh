@@ -59,7 +59,8 @@ use wz_session_core::query::QueryResponder;
 use wz_session_core::query_sink::{QueryRef, ReplyError, ReplyOut};
 use wz_session_core::reply_acceptance::ReplyKeyExpr;
 use wz_session_core::reply_stage::{ReplyParts, StagesReplies};
-use wz_session_core::row_callback::RowCallback;
+#[cfg(any(feature = "router", feature = "local-queryable"))]
+use wz_session_core::row_callback::ListenerKind;
 
 use crate::calls::CoopCalls;
 
@@ -76,7 +77,7 @@ pub(super) mod answering;
 /// ended once the query was handed to the callback, or dropped unhanded, with no lock held; an
 /// undeclared row is let go of by whoever ends its last call.
 pub(crate) type QueryableRow<Abi> =
-    super::LatchedRow<<Abi as wz_session_core::callbacks::AbiCallbacks>::Queryable, QueryableShown>;
+    super::RowRecord<<Abi as wz_session_core::callbacks::AbiCallbacks>::Queryable, QueryableShown>;
 
 /// What a queryable's callback is shown beside each query: the id the session's tables numbered
 /// the queryable by, told to the row before it is written (`RowCallback::numbered`), which the
@@ -94,25 +95,16 @@ impl super::RowShown for QueryableShown {
     }
 }
 
-impl<Q: QueryableCallback> super::LatchedRow<Q, QueryableShown> {
-    /// Hand `query` to the callback with `row`, which it answers and keeps the query by, and the
-    /// queryable's id, unless the queryable was undeclared since the call was begun: the one place
-    /// a query is handed to a queryable's callback.
-    fn ask(&self, query: &QueryRef<'_>, row: QueryRow) {
-        if self.latch.retired() {
-            return;
-        }
-        self.sink.ask(query, row, self.shown.0);
-    }
-}
+/// A call begun on a row of the one table of entities: where the row lies.
+type EntityCall<Abi> = wz_session_core::row_callback::RowCall<super::EntityLatched<Abi>>;
 
 /// A call of a queryable's callback the session began under its lock as a query arrived: where its
 /// row lies, and nothing else, since the row whose last call it ends is found by its latch. Neither
 /// copied nor dropped unended: each is ended once ([`Self::end`]), or its row would keep its slot
 /// for good.
 #[must_use = "a call is ended, or its row is never let go of"]
-pub(crate) struct QueryableCall<Q> {
-    call: super::RowCall<Q, QueryableShown>,
+pub(crate) struct QueryableCall<Abi: EngineCallbacks> {
+    call: EntityCall<Abi>,
 }
 
 // SAFETY: a call reaches its row through a shared borrow alone, and of the row it reads only what
@@ -120,43 +112,49 @@ pub(crate) struct QueryableCall<Q> {
 // call (`crate::form::CoopForm`): its latch, and its callback, which is `Send + Sync` and called
 // through a shared borrow. The row lies in the session's arena, which
 // the tables never move a row in, until its last call ended.
-unsafe impl<Q: QueryableCallback> Send for QueryableCall<Q> {}
+unsafe impl<Abi: EngineCallbacks> Send for QueryableCall<Abi> {}
 
-impl<Q: QueryableCallback> QueryableCall<Q> {
-    /// A call begun on `row`'s latch, under the session's lock as a query arrives: `None` past the
-    /// most calls the latch counts, which hands the row nothing.
-    pub(super) fn begin(row: &super::LatchedRow<Q, QueryableShown>) -> Option<Self> {
-        RowCallback::begin(row).map(|call| Self { call })
+impl<Abi: EngineCallbacks> QueryableCall<Abi> {
+    /// A call begun on `row`'s latch, under the session's lock as a query arrives: `None` for a
+    /// row of another kind, and past the most calls the latch counts, which hands the row nothing.
+    #[cfg(any(feature = "router", feature = "local-queryable"))]
+    pub(super) fn begin(row: &super::EntityLatched<Abi>) -> Option<Self> {
+        row.begin_of(ListenerKind::Queries)
+            .map(|call| Self { call })
     }
 
     /// The call a pin of the one table of entities began on a queryable's row, as the pin holds
-    /// it beside the calls of the other kinds (`ListenerCall::Queries`).
-    pub(super) fn of(call: super::RowCall<Q, QueryableShown>) -> Self {
+    /// it beside the calls of the other kinds.
+    pub(super) fn of(call: EntityCall<Abi>) -> Self {
         Self { call }
     }
 
     /// The call as a pin of the one table of entities holds it, beside the calls of the other
     /// kinds: [`Self::of`] takes it back.
-    pub(super) fn into_row_call(self) -> super::RowCall<Q, QueryableShown> {
+    pub(super) fn into_row_call(self) -> EntityCall<Abi> {
         self.call
-    }
-
-    /// The row, where it lies.
-    fn row(&self) -> &super::LatchedRow<Q, QueryableShown> {
-        // SAFETY: the row lies where the call began until its last call ended, and this one has
-        // not.
-        unsafe { self.call.0.as_ref() }
     }
 
     /// Whether the queryable was undeclared since the call was begun: its callback is handed
     /// nothing more.
     pub(super) fn retired(&self) -> bool {
-        self.row().latch.retired()
+        // SAFETY: the row lies where the call began until its last call ended, and this one has
+        // not.
+        unsafe { self.call.row() }.retired()
     }
 
-    /// Hand `query` to the queryable's callback with `row`, its name.
+    /// Hand `query` to the callback with `row`, which it answers and keeps the query by, and the
+    /// queryable's id, unless the queryable was undeclared since the call was begun: the one place
+    /// a query is handed to a queryable's callback.
     pub(super) fn ask(&self, query: &QueryRef<'_>, row: QueryRow) {
-        self.row().ask(query, row);
+        if self.retired() {
+            return;
+        }
+        // SAFETY: as `Self::retired`'s; nothing writes a row's sink or its id after it is
+        // declared.
+        if let Some(queryable) = unsafe { self.call.row() }.queries() {
+            queryable.sink.ask(query, row, queryable.shown.0);
+        }
     }
 
     /// End the call: what its ender does of the row, the last call of an undeclared queryable
@@ -165,7 +163,7 @@ impl<Q: QueryableCallback> QueryableCall<Q> {
         // SAFETY: the row lies where the call began (the tables never move a row) and keeps its
         // slot until its last call ended, which this one is not yet; a call ends with no lock held
         // (`Latch::ENDS_HELD` is asserted false where the rows are chosen).
-        unsafe { self.call.finish() }
+        unsafe { super::finish(self.call) }
     }
 }
 
@@ -246,7 +244,7 @@ pub(super) type Asked<Abi> = wz_session_core::query_plane::Asked<CoopCalls<Abi>>
 // `Asked` holds while it stays so.
 #[cfg(feature = "local-queryable")]
 const _: () = assert!(
-    core::mem::size_of::<QueryableCall<wz_capi_port::QueryableSink>>()
+    core::mem::size_of::<QueryableCall<wz_capi_port::PortCallbacks>>()
         <= core::mem::size_of::<usize>()
 );
 

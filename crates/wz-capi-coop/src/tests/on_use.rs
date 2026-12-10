@@ -200,7 +200,12 @@ fn an_on_use_session_makes_no_room_place_its_faces_do_not_hold() {
 /// by any table of the plan laid out on use.
 #[test]
 fn an_on_use_plan_lays_out_no_place_for_the_rooms_or_the_runtime() {
-    use crate::arena::{ArenaPart, ArenaPlan, HeldPlaces, PlanShape};
+    use crate::arena::{ArenaPart, ArenaPlan, PlanShape};
+    // The ABI's own tables, which take each place of their own on use.
+    const PLACES: [wz_capi_port::PlaceRow; 1] =
+        [wz_capi_port::PlaceRow::session(core::alloc::Layout::new::<
+            u64,
+        >())];
     let mut plan = ArenaPlan::planned(
         PlanShape::dial_only(1, 1024, &wz_session_core::policy::SessionPolicy::defaults()),
         &SessionLimits::BUILD,
@@ -209,7 +214,7 @@ fn an_on_use_plan_lays_out_no_place_for_the_rooms_or_the_runtime() {
     crate::engine::lay_out_open(
         &mut plan,
         &crate::engine::OpenHolds {
-            held: &HeldPlaces::NONE,
+            places: &PLACES,
             #[cfg(feature = "lookup-walk")]
             lookup: None,
         },

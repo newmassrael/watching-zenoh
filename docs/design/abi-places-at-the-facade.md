@@ -17,7 +17,7 @@ The fact register (`deploy/fact_owners.json`) files seven rows under step 6a:
 
 | module | fact | sites | step of this note |
 |---|---|---|---|
-| `wz-capi-coop::arena` | abi-places | `HeldPlaces.entities`, `EntityPlaces.cells`, `EntityPlaces.kinds`, `PlaceTables.handle`, `PlaceTables.abi_value`, `PlaceTables.lookup` | 6a-1; `PlaceTables.lookup` re-filed to 6b (section 3.5) |
+| `wz-capi-coop::arena` | abi-places | `HeldPlaces.entities`, `EntityPlaces.cells`, `EntityPlaces.kinds`, `PlaceTables.handle`, `PlaceTables.abi_value`, `PlaceTables.lookup` | 6a-1, all six paid there (section 3.5) |
 | `wz-capi-coop::arena` | link-records | `TransportTables.cells` | 6a-2 |
 | `wz-runtime-coop::link_region` | link-records | `RxBytes::Pool.pool` | 6a-2 |
 | `wz-runtime-coop::link_storage` | link-records | `LinkTables.rx`, `LinkTables.tx` | 6a-2 |
@@ -185,10 +185,10 @@ pico crate, which section 3 L4 sends to L0), and the engine's dial walk alone op
 them. Its place is an L0 row: laid by the driver from the layout of the `LookupPort` the walk is
 given (`look_up.rs` @ `pub port: &'static LookupPort,`), held with the walk the face lifecycle
 owns (step 6b). The path that does the work owns the row, so the row moves once, with the walk,
-in 6b (ruling Q1). 6a-1 leaves it as it is: the plan's lookup term, the lookup part of
-`PlaceTables` and the layout the pico ABI states for it stay, the one part of today's place
-value left after 6a-1, and the register's `PlaceTables.lookup` site is re-filed to 6b in the
-commit that pays the other five.
+in 6b (ruling Q1). 6a-1 leaves its row as it is: the plan's lookup term and the layout the pico ABI states for it
+stay (`HeldPlaces` but its lookup layout goes). With `PlaceTables` gone, the open lends the
+lookup's table as a value of its own (`PlaceRows::lookup_from`) and claims it at once, so no
+field keeps rows of it and the register's `PlaceTables.lookup` site is paid with the other five.
 
 ### 3.6 The advanced caches' memory
 
@@ -291,9 +291,8 @@ imports of `EntityKind`, so it may land before m2b2; whichever lands second take
 - **6a-1b.** The pico ABI's places type over its two object tables, its handle and its hub value;
   its object slots and hub call `with_places`. The engine's `EntityPlaces`, `PlaceTables`,
   `HeldPlaces` (but the lookup's layout), `AbiValue`, `handle_place` and the port's
-  `PlaceLender`, `EntityPlace`, `keeps_place` go. The abi-places row's five other sites paid and
-  `REPAY_CEILING` lowered by five in the same commit; its `PlaceTables.lookup` site re-filed to
-  6b there.
+  `PlaceLender`, `EntityPlace`, `keeps_place` go. The abi-places row's six sites paid and
+  `REPAY_CEILING` lowered by six in the same commit, the lookup's among them (section 3.5).
 - **6a-1d.** After m2b2: the advanced caches' chunk table becomes a kind of the pico ABI's
   places, the port's chunk trait absorbed, the register's replay row paid (section 3.6).
 - **6a-2, 6a-3** as section 5, each with its note.
