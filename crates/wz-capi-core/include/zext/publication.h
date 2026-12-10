@@ -183,10 +183,16 @@ zext_internal_segment_sender_check(const zext_owned_segment_sender_t *this_);
 /* zenoh-pico's two predicates of a locality, which its library keeps to
  * itself: whether locality admits the session's own traffic, and whether it
  * admits the traffic of other sessions. A value zenoh-pico does not name
- * admits both, as its predicates' default arms do. */
+ * admits both, as its predicates' default arms do.
+ *
+ * zext_locality_is_valid: whether locality is one of the three values
+ * zenoh-pico names (Z_LOCALITY_ANY, Z_LOCALITY_SESSION_LOCAL,
+ * Z_LOCALITY_REMOTE), which the two predicates cannot tell from an unnamed
+ * value. Since revision @abi-revision(locality-is-valid). */
 #if defined(ZEXT_FEATURE_LOCALITY_CHECK) && ZEXT_FEATURE_LOCALITY_CHECK == 1
 ZEXT_API bool ZEXT_CALL zext_locality_allows_local(z_locality_t locality);
 ZEXT_API bool ZEXT_CALL zext_locality_allows_remote(z_locality_t locality);
+ZEXT_API bool ZEXT_CALL zext_locality_is_valid(z_locality_t locality);
 #endif
 
 /* ---- An encoding's parts (encoding-parts) -------------------------------- */

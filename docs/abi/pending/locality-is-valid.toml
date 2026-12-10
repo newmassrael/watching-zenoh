@@ -1,0 +1,7 @@
+summary = '''
+zext_locality_is_valid, in the locality-check capability beside zenoh-pico's two predicates:
+whether a z_locality_t is one of the three values zenoh-pico names, which the predicates read as
+admitting both and so cannot tell from Z_LOCALITY_ANY. A door added, nothing changed.
+'''
+change = "addition"
+adds = []

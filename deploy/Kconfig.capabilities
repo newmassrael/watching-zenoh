@@ -473,7 +473,7 @@ config WZ_CAP_LOCALITY_CHECK
 	default n
 	select WZ_CAP_UNSTABLE_API
 	help
-	  zenoh-pico's two predicates of a locality, exported (zext_locality_allows_local, zext_locality_allows_remote, wz-own doors).
+	  zenoh-pico's two predicates of a locality, exported, and whether a value is one it names (zext_locality_allows_local, zext_locality_allows_remote, zext_locality_is_valid, wz-own doors).
 	  Exported by: pico.
 
 config WZ_CAP_ENCODING_PARTS

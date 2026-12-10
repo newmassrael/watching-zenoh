@@ -1293,8 +1293,9 @@ scout-storage = []
 # its own feature and off by default (`deploy/wz-config.toml`), so a build that names nothing links
 # none of them (`docs/design/zext-publication-options.md`).
 # `locality-check`: `zext_locality_allows_local` and `zext_locality_allows_remote`, zenoh-pico's two
-# predicates of a locality, which its library keeps to itself. They read no session, so they select
-# no engine.
+# predicates of a locality, which its library keeps to itself, and `zext_locality_is_valid`, which
+# tells the three values zenoh-pico names from any other. They read no session, so they select no
+# engine.
 locality-check = ["unstable-api"]
 # `encoding-parts`: `zext_encoding_get_parts`, an encoding read as its id, its text and its schema
 # where they lie, with no heap. It reads no session, so it selects no engine.
