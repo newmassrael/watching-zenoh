@@ -651,6 +651,11 @@ unpacked tree of the reader's commit, and is refused with no `commit_verdict.py`
 - A job of `ci.yml` that runs no lane step (the Windows DLL packages, a hosted-only job) is no
   lane of the derivation: its inputs are the whole tree, and its verdict is the package's own.
 - Only `ci.yml` is read: the lanes of `nightly.yml`, `mutation.yml` and `platform.yml` are not.
+- A text the reader cannot read the mode of is read whole: an older tree whose guarded-test helper
+  ran `test_legs.py` through an interpreter named by a variable (`"$_wz_gt_python" -I ...`) has
+  every lane that runs a guarded test read that module's selftest, whose cargo lists build every
+  package, so (a) holds for each of them there (146 DLL lanes at such a tree, 76 at one whose
+  helper names `python3`). The reader's key of those lanes holds the same over-count.
 - The running reader reads an older tree's data: a definition the reader no longer reads as that
   tree wrote it (a profile, a declaration field it now requires) refuses the derivation there, with
   the reason, and is not guessed.
@@ -685,5 +690,11 @@ picker reads:
   and in `unjudged` when it is `unjudged`, with the reader's `why` (`cancelled`, `skipped`,
   `not run`, `in progress`, `no job`, `no run`) and its `owed_by` where the reader gives one. A
   DLL lane no unit of `at` runs is unjudged `not owed`. Not judged is never red.
+- A line is `comparable` only when every DLL lane is judged; otherwise `"comparable": false,
+  "because": "unjudged N"`, and its reds are not counted against another commit's. With `--ask` it
+  asks the dispatcher (`night_dispatch.ask`) for the candidate's runs that judge what it has not,
+  unless an ask newer than its runs waits, and names the ask in `asked`.
+- `--pick PINNED CANDIDATE...` answers the pin: the first candidate given that is comparable and
+  holds fewer reds than the pinned commit, itself comparable; else none, with why.
 - Exit 0 answered; 4 the runs could not be read; 2 a usage error, or a definition that cannot be
   derived at `REV` (the reason on stderr). On 4 or 2 the SHA it names and those after it have no line.
