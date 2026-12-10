@@ -20,6 +20,15 @@
 //! context bounding (Musuvathi and Qadeer, PLDI 2007), whose bound of two reached the faults of
 //! threads its authors found in practice.
 //!
+//! Where the bounded search is too wide to run whole, a search may also sample schedules of any
+//! depth by the randomized scheduler of PCT (Burckhardt, Kothari, Musuvathi and Nagarakatte, "A
+//! randomized scheduler with probabilistic guarantees of finding bugs", ASPLOS 2010): each thread
+//! is given a random priority and the highest that could go on runs, and at `depth - 1` decisions
+//! drawn at random the thread that reaches one drops below every other, so a fault that needs
+//! `depth` orderings of steps to be taken is met by each run with a probability its paper bounds
+//! from below ([`Sampled`]). The draws are a seeded generator's, so the runs a seed makes are the
+//! same on every host and a failure names the seed and the run that reproduce it.
+//!
 //! Every wait of a thread of a run is the model's (this crate's waits on a word, its sleeps and its
 //! joins), and so is its clock: the clock moves only when every thread of the run sleeps, and then to
 //! the earliest deadline one of them sleeps to, waking each thread that sleeps to it. A timed wait
@@ -85,6 +94,8 @@ pub struct Search {
     pub runs: usize,
     /// How long of the host's time a thread may run between two points before its run fails.
     pub stuck: Duration,
+    /// The schedules sampled once the bounded search has ended, if any.
+    pub sampled: Option<Sampled>,
 }
 
 impl Default for Search {
@@ -93,7 +104,90 @@ impl Default for Search {
             preemptions: PREEMPTIONS,
             runs: RUNS,
             stuck: STUCK,
+            sampled: None,
         }
+    }
+}
+
+/// Schedules drawn by PCT's priorities: `runs` runs, the n-th from the generator seeded with
+/// `seed` and n, each with `depth - 1` changes of priority. A fault that `depth` orderings of
+/// steps bring about is met by each run with a probability of at least `1 / (t * k^(depth - 1))`
+/// for `t` threads and `k` decisions in a run, whatever the program; in practice far more often.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Sampled {
+    /// What the generator of every run is seeded from.
+    pub seed: u64,
+    /// How many runs are drawn.
+    pub runs: usize,
+    /// How many orderings a fault met with the bound above may need: at least one.
+    pub depth: usize,
+}
+
+/// The step of SplitMix64 (Steele, Lea and Flood, OOPSLA 2014): the next draw of `state`.
+fn split_mix(state: &mut u64) -> u64 {
+    *state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    let mut z = *state;
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^ (z >> 31)
+}
+
+/// The priorities of one run of PCT: every thread's, the highest that could go on chosen at each
+/// decision.
+struct Priorities {
+    state: u64,
+    depth: u64,
+    /// Each thread's by its place: at least `depth` until it drops.
+    of: Vec<u64>,
+    /// The decisions, by their index in the run, at which the thread that reached them drops: the
+    /// i-th listed to the priority i + 1, below every priority a thread is given.
+    changes: Vec<usize>,
+}
+
+impl Priorities {
+    /// The priorities of a run seeded with `seed`, its changes drawn among `decisions` decisions.
+    fn new(seed: u64, depth: usize, decisions: usize) -> Self {
+        let mut priorities = Self {
+            state: seed,
+            depth: u64::try_from(depth.max(1)).unwrap_or(u64::MAX),
+            of: Vec::new(),
+            changes: Vec::new(),
+        };
+        let span = u64::try_from(decisions.max(1)).unwrap_or(u64::MAX);
+        for _ in 1..depth {
+            let at = split_mix(&mut priorities.state) % span;
+            priorities
+                .changes
+                .push(usize::try_from(at).unwrap_or(usize::MAX));
+        }
+        priorities
+    }
+
+    /// A priority for a thread that starts: drawn above every one a change gives.
+    fn add(&mut self) {
+        let drawn = split_mix(&mut self.state) >> 24;
+        self.of.push(self.depth.saturating_add(drawn));
+    }
+
+    /// The option to run at the run's decision `at`, which `reaching` reached.
+    fn pick(&mut self, options: &[usize], at: usize, reaching: usize) -> usize {
+        for (index, change) in self.changes.iter().enumerate() {
+            if *change == at {
+                if let Some(priority) = self.of.get_mut(reaching) {
+                    *priority = u64::try_from(index + 1).unwrap_or(0);
+                }
+            }
+        }
+        options
+            .iter()
+            .enumerate()
+            .max_by_key(|(_, place)| {
+                (
+                    self.of.get(**place).copied().unwrap_or(0),
+                    core::cmp::Reverse(**place),
+                )
+            })
+            .map_or(0, |(option, _)| option)
     }
 }
 
@@ -157,14 +251,21 @@ struct Run {
     /// The choice to make at each decision, with the threads the run it comes from could choose
     /// from there, which this run must offer too.
     replay: Vec<(usize, Vec<usize>)>,
+    /// Where the run is one of PCT's: the choice at each decision, in place of the replay.
+    priorities: Option<Priorities>,
     decisions: Vec<Decision>,
     outcome: Option<Outcome>,
 }
 
 impl Run {
-    fn new(id: u64, replay: Vec<(usize, Vec<usize>)>) -> Self {
+    fn new(id: u64, replay: Vec<(usize, Vec<usize>)>, priorities: Option<Priorities>) -> Self {
+        let mut priorities = priorities;
+        if let Some(priorities) = priorities.as_mut() {
+            priorities.add();
+        }
         Self {
             id,
+            priorities,
             threads: std::vec![Status::Ready],
             current: 0,
             now_ns: START_NS,
@@ -175,6 +276,15 @@ impl Run {
             decisions: Vec::new(),
             outcome: None,
         }
+    }
+
+    /// A thread that starts, ready: its place.
+    fn add_thread(&mut self) -> usize {
+        self.threads.push(Status::Ready);
+        if let Some(priorities) = self.priorities.as_mut() {
+            priorities.add();
+        }
+        self.threads.len() - 1
     }
 
     fn fail(&mut self, failure: String) {
@@ -303,9 +413,15 @@ impl Run {
             0
         } else {
             let at = self.decisions.len();
-            let chosen = match self.replay.get(at) {
-                Some((chosen, offered)) if *offered == options => *chosen,
-                Some((_, offered)) => {
+            let reaching = self.current;
+            let drawn = self
+                .priorities
+                .as_mut()
+                .map(|priorities| priorities.pick(&options, at, reaching));
+            let chosen = match (drawn, self.replay.get(at)) {
+                (Some(chosen), _) => chosen,
+                (None, Some((chosen, offered))) if *offered == options => *chosen,
+                (None, Some((_, offered))) => {
                     let failure = format!(
                         "the scenario is not deterministic: at its choice {at} of thread a run \
                          could run threads {options:?} where the run it replays could run \
@@ -315,7 +431,7 @@ impl Run {
                     self.fail(failure);
                     return None;
                 }
-                None => 0,
+                (None, None) => 0,
             };
             self.decisions.push(Decision {
                 options: options.clone(),
@@ -552,8 +668,7 @@ unsafe fn spawn_in_run(me: Member, arg: *mut c_void) -> Option<(usize, usize)> {
     let place = {
         let mut guard = lock();
         let run = run_of(&mut guard, me)?;
-        run.threads.push(Status::Ready);
-        run.threads.len() - 1
+        run.add_thread()
     };
     let arg = Arg(arg);
     let started = start(Member { run: me.run, place }, None, move || {
@@ -588,8 +703,7 @@ pub(crate) fn spawn_named<F: FnOnce() + Send + 'static>(
         let Some(run) = run_of(&mut guard, me) else {
             return Err(body);
         };
-        run.threads.push(Status::Ready);
-        run.threads.len() - 1
+        run.add_thread()
     };
     let Some(handle) = start(Member { run: me.run, place }, Some(name.to_string()), body) else {
         if let Some(status) = run_of(&mut lock(), me).and_then(|run| run.threads.get_mut(place)) {
@@ -630,10 +744,11 @@ pub(crate) fn place_ended(place: usize) -> bool {
 fn execute(
     scenario: &Arc<dyn Fn() + Sync + Send>,
     replay: Vec<(usize, Vec<usize>)>,
+    priorities: Option<Priorities>,
     stuck: Duration,
 ) -> (Vec<Decision>, Result<(), String>) {
     let id = NEXT_RUN.fetch_add(1, Ordering::Relaxed);
-    *lock() = Some(Run::new(id, replay));
+    *lock() = Some(Run::new(id, replay, priorities));
     let body = Arc::clone(scenario);
     let first = Member { run: id, place: 0 };
     if start(first, None, move || body()).is_none() {
@@ -729,29 +844,58 @@ pub fn check(scenario: impl Fn() + Sync + Send + 'static) {
     let _runs = check_with(Search::default(), scenario);
 }
 
-/// [`check`] within `search`: how many runs the search made, the first one apart.
+/// [`check`] within `search`: how many runs the search made, the first one apart, the sampled
+/// ones counted.
 pub fn check_with(search: Search, scenario: impl Fn() + Sync + Send + 'static) -> usize {
     let _one = SEARCHES.lock().unwrap_or_else(PoisonError::into_inner);
     let scenario: Arc<dyn Fn() + Sync + Send> = Arc::new(scenario);
-    if let (_, Err(failure)) = execute(&scenario, Vec::new(), search.stuck) {
+    if let (_, Err(failure)) = execute(&scenario, Vec::new(), None, search.stuck) {
         panic!("{failure} (the first run, which makes what the process makes once)");
     }
     let mut replay = Vec::new();
+    let mut searched = None;
+    let mut span = 0;
     for run in 1..=search.runs {
-        let (decisions, outcome) = execute(&scenario, replay, search.stuck);
+        let (decisions, outcome) = execute(&scenario, replay, None, search.stuck);
         if let Err(failure) = outcome {
             panic!("{failure} (run {run} of the search, {})", shown(&decisions));
         }
+        span = span.max(decisions.len());
         match next_schedule(&decisions, search.preemptions) {
             Some(next) => replay = next,
-            None => return run,
+            None => {
+                searched = Some(run);
+                break;
+            }
         }
     }
-    panic!(
-        "the search did not end within {} runs: the scenario has more schedules than its search \
-         may make, so it has fewer threads or steps to give, or a search that says how many",
-        search.runs
-    );
+    let Some(searched) = searched else {
+        panic!(
+            "the search did not end within {} runs: the scenario has more schedules than its \
+             search may make, so it has fewer threads or steps to give, or a search that says \
+             how many",
+            search.runs
+        );
+    };
+    let Some(sampled) = search.sampled else {
+        return searched;
+    };
+    for drawn in 0..sampled.runs {
+        let mut state = sampled.seed ^ u64::try_from(drawn).unwrap_or(u64::MAX);
+        let seed = split_mix(&mut state);
+        let priorities = Priorities::new(seed, sampled.depth, span);
+        let (decisions, outcome) = execute(&scenario, Vec::new(), Some(priorities), search.stuck);
+        if let Err(failure) = outcome {
+            panic!(
+                "{failure} (sampled run {drawn} of the seed {:#x} at depth {}, {})",
+                sampled.seed,
+                sampled.depth,
+                shown(&decisions)
+            );
+        }
+        span = span.max(decisions.len());
+    }
+    searched + sampled.runs
 }
 
 /// A point where the checker may run another thread, for a test's own step between two reads or

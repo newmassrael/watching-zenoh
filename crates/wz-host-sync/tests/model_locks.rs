@@ -338,4 +338,95 @@ mod models {
         }
         setter.join();
     }
+
+    /// Two threads that each add one in two steps with no lock, as above, and the count read.
+    fn lost_increment() {
+        let count = Arc::new(AtomicU32::new(0));
+        let other = {
+            let count = Arc::clone(&count);
+            spawn_fn(move || add_apart(&count)).expect("a thread of the model")
+        };
+        add_apart(&count);
+        other.join();
+        assert_eq!(count.load(Ordering::Relaxed), 2, "an increment was lost");
+    }
+
+    /// CONTROL of the one below: with no preemption the search runs only the schedules that switch
+    /// where a thread waits or ends, and none of them takes the two steps of one add apart.
+    #[test]
+    fn the_lost_increment_needs_a_preemption_the_search_without_one_does_not_make() {
+        let search = model::Search {
+            preemptions: 0,
+            ..model::Search::default()
+        };
+        model::check_with(search, lost_increment);
+    }
+
+    /// Runs sampled by PCT's priorities meet the lost increment the search without a preemption
+    /// misses: a change of priority between the two steps of the first add runs the other add
+    /// whole between them.
+    #[test]
+    #[should_panic(expected = "sampled run")]
+    fn sampled_runs_meet_the_lost_increment_the_search_without_a_preemption_misses() {
+        let search = model::Search {
+            preemptions: 0,
+            sampled: Some(model::Sampled {
+                seed: 0x5eed,
+                runs: 64,
+                depth: 2,
+            }),
+            ..model::Search::default()
+        };
+        model::check_with(search, lost_increment);
+    }
+
+    /// The runs a seed draws are the same each time it draws them, and are not all one schedule:
+    /// the orders in which two threads write, read at the end of every run of two searches.
+    #[test]
+    fn the_runs_a_seed_draws_are_the_same_each_time_and_differ_among_themselves() {
+        let draw = || {
+            let log = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let kept = Arc::clone(&log);
+            let search = model::Search {
+                preemptions: 0,
+                sampled: Some(model::Sampled {
+                    seed: 7,
+                    runs: 16,
+                    depth: 3,
+                }),
+                ..model::Search::default()
+            };
+            model::check_with(search, move || {
+                let order = Arc::new(Mutex::new(Vec::new()));
+                let other = {
+                    let order = Arc::clone(&order);
+                    spawn_fn(move || {
+                        for _ in 0..3 {
+                            order.lock().push(1_u8);
+                            model::switch_point();
+                        }
+                    })
+                    .expect("a thread of the model")
+                };
+                for _ in 0..3 {
+                    order.lock().push(0_u8);
+                    model::switch_point();
+                }
+                other.join();
+                let seen = order.lock().clone();
+                kept.lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(seen);
+            });
+            let drawn = log
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone();
+            drawn
+        };
+        let first = draw();
+        assert_eq!(first, draw(), "one seed drew other runs the second time");
+        let orders: std::collections::BTreeSet<&Vec<u8>> = first.iter().collect();
+        assert!(orders.len() > 1, "the sampled runs ran one schedule only");
+    }
 }
