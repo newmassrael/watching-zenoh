@@ -3602,6 +3602,10 @@ pub fn check_keepalive_deadline<R: SessionRuntime, T: TimeSource>(
         .map_or(crate::lease::KeepAliveCheckOutcome::Inactive, |deadlines| {
             judge_keepalive(actions, now_ms, deadlines)
         });
+    // A retraction owed since its link had no room is tried at each turn as well
+    // (`SessionLinkActions::send_owed_retractions`); one still without room stays owed.
+    #[cfg(feature = "session-reconnect")]
+    let _ = actions.send_owed_retractions();
     // A KeepAlive owed since its link had no room is tried at each turn, not woken for.
     if actions.send_owed_keep_alive() {
         crate::lease::KeepAliveCheckOutcome::Emitted

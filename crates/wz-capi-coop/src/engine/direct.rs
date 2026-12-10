@@ -2406,6 +2406,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Ses
         wz_session_core::due_word::hold_own(&self.word.0, (self.due_of)(core));
     }
 
+    /// Whether the word holds what a hold that lets `core` go would write now
+    /// ([`Self::leave`]): what a let-go that writes nothing must leave, which the tests check.
+    #[cfg(all(test, feature = "std"))]
+    pub(super) fn holds_left_by(&self, core: &EngineState<L, C, Abi>) -> bool {
+        use core::sync::atomic::Ordering;
+        use wz_session_core::runtime_cell::WordCell;
+        let left = <LinkWord as WordCell>::new(0);
+        wz_session_core::due_word::hold_own(&left, (self.due_of)(core));
+        WordCell::load(&left, Ordering::Relaxed) == WordCell::load(&self.word.0, Ordering::Acquire)
+    }
+
     /// When a wait is to end for the session's own due, in the links' milliseconds
     /// (`wz_session_core::due_word::wait_due_ms`): `0` at once, `NO_DUE` never.
     #[inline]
@@ -12482,6 +12493,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.until_room(
             0,
             &SendWait::of(false),
+            None,
             |spent, again, no_room| self.write_legs(slot, own, PlanPass { spent, again }, no_room),
             |()| (),
         );
@@ -13510,6 +13522,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.until_room(
             0,
             &wait,
+            None,
             |spent, again, no_room| {
                 let first_pass = again.is_none();
                 let mut send = |tx: LinkTxOf<'_, C, L>| -> Result<usize, FanoutError> {

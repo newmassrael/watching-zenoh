@@ -50,7 +50,7 @@ use crate::door_links::{DoorLinks, DoorRetry};
 use crate::encoding::OwnedEncoding;
 use crate::ffi::{guarded, CClosure as FfiClosure};
 use crate::keyexpr::{declared_of, keyexpr_str, wire_key_of, DeclaredKeyexpr};
-use crate::option_defaults::{preset, write_defaults, Defaults, Preset};
+use crate::option_defaults::{image, preset, write_defaults, Defaults, Preset};
 use crate::option_fields::{field, field_at, unstable_option_fields};
 use crate::publication::WriteStatements;
 use crate::result::{
@@ -1555,7 +1555,7 @@ pub(crate) const PUBLISHER_PUT_SET: &[Preset] = &[];
 
 /// The defaults [`z_publisher_put_options_default`] writes.
 static PUBLISHER_PUT_DEFAULTS: Defaults =
-    Defaults::of::<z_publisher_put_options_t>(PUBLISHER_PUT_SET);
+    Defaults::of::<z_publisher_put_options_t>(image!(PUBLISHER_PUT_SET));
 
 /// Fill default publisher-put options (pico `z_publisher_put_options_default`).
 #[no_mangle]
@@ -3968,11 +3968,12 @@ macro_rules! default_levels {
 
 /// The defaults [`z_put_options_default`] writes: pico's levels over a null encoding, stamps
 /// and attachment.
-static PUT_DEFAULTS: Defaults = Defaults::of::<z_put_options_t>(&default_levels!(z_put_options_t));
+static PUT_DEFAULTS: Defaults =
+    Defaults::of::<z_put_options_t>(image!(&default_levels!(z_put_options_t)));
 
 /// The defaults [`z_delete_options_default`] writes: pico's levels over null stamps.
 static DELETE_DEFAULTS: Defaults =
-    Defaults::of::<z_delete_options_t>(&default_levels!(z_delete_options_t));
+    Defaults::of::<z_delete_options_t>(image!(&default_levels!(z_delete_options_t)));
 
 /// The defaults [`z_publisher_delete_options_default`] writes: null stamps.
 static PUBLISHER_DELETE_DEFAULTS: Defaults = Defaults::of::<z_publisher_delete_options_t>(&[]);
@@ -4590,7 +4591,7 @@ crate::locality::locality_option_field!(
 pub(crate) const PUBLISHER_SET: &[Preset] = &default_levels!(z_publisher_options_t);
 
 /// The defaults [`z_publisher_options_default`] writes.
-static PUBLISHER_DEFAULTS: Defaults = Defaults::of::<z_publisher_options_t>(PUBLISHER_SET);
+static PUBLISHER_DEFAULTS: Defaults = Defaults::of::<z_publisher_options_t>(image!(PUBLISHER_SET));
 
 /// Default publisher options (pico `z_publisher_options_default`,
 /// `vendor/zenoh-pico/src/api/api.c` @

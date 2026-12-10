@@ -532,6 +532,9 @@ struct Seen {
     ))]
     undeclared_tokens: Vec<u64>,
     pushes: usize,
+    /// The sequence number of the frame each Push the router was sent came in, in the order they
+    /// arrived (`tests::udp_loss` reads the numbers a lost datagram leaves missing).
+    push_sns: Vec<u64>,
     /// The key each subscriber declaration names whole on the wire, in the order they arrived
     /// (`tests::namespace` reads what a namespace put the keys under, `tests::aggregation` what
     /// an aggregate declared).
@@ -1196,6 +1199,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                     }
                     if let Some(push) = record.push() {
                         seen.pushes += 1;
+                        seen.push_sns.push(record.sn());
                         let (id, rest, _sender) =
                             wz_session_core::wireexpr_resolve::id_suffix_and_space_viewed(
                                 &push.keyexpr.body,
@@ -6878,6 +6882,9 @@ mod send_lock;
     not(any(feature = "listen", feature = "group", feature = "connectivity"))
 ))]
 mod owed_placement;
+// What a hold's let-go writes, counted through the engine's test seam.
+#[cfg(feature = "std")]
+mod let_go;
 mod plain_put;
 mod program_clock;
 #[cfg(feature = "queryable")]
@@ -6927,6 +6934,10 @@ mod transmit_hold;
 mod tx_pool;
 // A stream link that owes its stream what it did not take: the stall the tests make.
 mod tx_expiry;
+// What a datagram link loses is what its receiver's socket had no room for, read from the host's
+// count of that socket's drops.
+#[cfg(target_os = "linux")]
+mod udp_loss;
 // A send of the session's reader that waits for no room, where a blocking one waits for it with
 // nothing held.
 mod reader_room;

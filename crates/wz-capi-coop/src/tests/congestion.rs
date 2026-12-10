@@ -652,6 +652,68 @@ fn a_faces_line_serves_its_generations_in_turn() {
     assert!(!rooms.behind(0, None), "and none is passed over there");
 }
 
+/// A send asks the lines of the faces with no read of the table of rooms where no send stands in
+/// any line, and reads the table where one does. No send waits: a send in no line is behind none
+/// and no face is waited on, with the table not read; a send waits on the first face (the
+/// CONTROL): it is behind there and on no other, the table read for each answer. Once the last
+/// send in a line leaves it, by its end, its face's going or the session's end, the answers are
+/// again behind none, and the table is not read for them. Turned red by a question that takes the
+/// table's lock where no send stands in a line, or a summary of the lines left standing past the
+/// last send's leaving.
+#[cfg(wz_behind_waiters)]
+#[test]
+fn a_send_reads_no_table_where_no_send_stands_in_a_line() {
+    let answers = Answers::default();
+    let rooms = rooms(&answers);
+    rooms.hold(0, answers.face(10, false));
+    rooms.hold(1, answers.face(20, false));
+    assert!(
+        !rooms.behind(0, None) && !rooms.behind(1, None),
+        "no send waits on either face"
+    );
+    #[cfg(any(wz_one_lock, wz_send_lock))]
+    assert!(rooms.waited().is_empty(), "and no face is waited on");
+    assert_eq!(rooms.table_reads(), 0, "the table is not read for it");
+    let waiting = rooms.waiting_on(&only(0));
+    assert!(
+        rooms.behind(0, None),
+        "CONTROL: a send waits on the first face"
+    );
+    assert!(!rooms.behind(1, None), "and on no other");
+    assert_eq!(
+        rooms.table_reads(),
+        2,
+        "CONTROL: the table is read for each"
+    );
+    drop(waiting);
+    let reads = rooms.table_reads();
+    assert!(!rooms.behind(0, None), "the send's end ends its wait");
+    let gone = rooms.waiting_on(&only(1));
+    rooms.forget(1);
+    assert!(
+        !rooms.behind(1, None),
+        "the face's going ends the wait on it"
+    );
+    let ended = rooms.waiting_on(&only(0));
+    rooms.forget_all();
+    assert!(!rooms.behind(0, None), "the session's end ends every wait");
+    #[cfg(any(wz_one_lock, wz_send_lock))]
+    assert!(rooms.waited().is_empty(), "and no face is waited on");
+    assert_eq!(
+        rooms.table_reads(),
+        reads,
+        "no answer after the last send left a line read the table"
+    );
+    drop(gone);
+    drop(ended);
+    assert!(!rooms.behind(0, None) && !rooms.behind(1, None));
+    assert_eq!(
+        rooms.table_reads(),
+        reads,
+        "nor after the waits that outlived their faces"
+    );
+}
+
 /// The lines of a session's faces end with them: a face's place let go of (its link lost, or the
 /// session closed) holds none of the counts of the sends that waited on it, a send's end counts
 /// nothing out of the line of a face that took the place since, and a send that comes after is

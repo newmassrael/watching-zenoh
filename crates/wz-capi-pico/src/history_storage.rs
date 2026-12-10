@@ -264,9 +264,11 @@ unsafe fn size_into(out: *mut usize, size: Option<usize>) -> ZResult {
 
 /// The defaults [`zext_advanced_publisher_options_default`] writes.
 static ADVANCED_PUBLISHER_DEFAULTS: crate::option_defaults::Defaults =
-    crate::option_defaults::Defaults::sized::<zext_advanced_publisher_options_t>(&[
-        crate::option_defaults::preset!(zext_advanced_publisher_options_t, storage.overflow: zext_history_overflow_t = ZEXT_HISTORY_EVICT_OLDEST),
-    ]);
+    crate::option_defaults::Defaults::sized::<zext_advanced_publisher_options_t>(
+        crate::option_defaults::image!(&[
+            crate::option_defaults::preset!(zext_advanced_publisher_options_t, storage.overflow: zext_history_overflow_t = ZEXT_HISTORY_EVICT_OLDEST),
+        ]),
+    );
 
 /// Fill `options` with no lent bytes, no further than its `struct_size`, which is kept; nothing
 /// for a null one or a `struct_size` short of the struct.
@@ -283,9 +285,11 @@ pub unsafe extern "C" fn zext_advanced_publisher_options_default(
 
 /// The defaults [`zext_advanced_subscriber_options_default`] writes.
 static ADVANCED_SUBSCRIBER_DEFAULTS: crate::option_defaults::Defaults =
-    crate::option_defaults::Defaults::sized::<zext_advanced_subscriber_options_t>(&[
-        crate::option_defaults::preset!(zext_advanced_subscriber_options_t, storage.overflow: zext_history_overflow_t = ZEXT_HISTORY_EVICT_OLDEST),
-    ]);
+    crate::option_defaults::Defaults::sized::<zext_advanced_subscriber_options_t>(
+        crate::option_defaults::image!(&[
+            crate::option_defaults::preset!(zext_advanced_subscriber_options_t, storage.overflow: zext_history_overflow_t = ZEXT_HISTORY_EVICT_OLDEST),
+        ]),
+    );
 
 /// Fill `options` with no lent bytes, as [`zext_advanced_publisher_options_default`] does.
 ///

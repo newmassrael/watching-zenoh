@@ -166,8 +166,9 @@ const _: () = {
 
 /// The defaults [`z_querier_options_default`] writes: a get's shape at pico's defaults, as
 /// [`z_get_options_default`](crate::get::z_get_options_default) writes it, the encoding null.
-pub(crate) static QUERIER_DEFAULTS: Defaults =
-    Defaults::of::<z_querier_options_t>(&crate::get::shape_defaults!(z_querier_options_t));
+pub(crate) static QUERIER_DEFAULTS: Defaults = Defaults::of::<z_querier_options_t>(
+    crate::option_defaults::image!(&crate::get::shape_defaults!(z_querier_options_t)),
+);
 
 /// Default querier options (pico `z_querier_options_default`,
 /// `src/api/api.c`). Mirrors `z_get_options_default` field for field — the two

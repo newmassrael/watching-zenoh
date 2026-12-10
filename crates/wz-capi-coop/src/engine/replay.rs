@@ -2421,6 +2421,18 @@ pub(super) struct AnswerProgress {
 
 #[cfg(feature = "interest-answer")]
 impl AnswerProgress {
+    /// The same progress, its end to tell the aggregated subscribers where `tell`, and not to
+    /// tell them otherwise: what the Interest's kept row says of them as the answer goes on
+    /// (`link_interest_untold`), which outweighs what the answer met before it stopped.
+    pub(super) fn aggregated_subscribers(mut self, tell: bool) -> Self {
+        if tell {
+            self.met.subscribers = true;
+        } else {
+            self.met.told |= TOLD_SUBSCRIBERS;
+        }
+        self
+    }
+
     /// An answer not begun.
     pub(super) const START: Self = Self {
         from: 0,

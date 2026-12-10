@@ -1193,13 +1193,14 @@ crate::locality::locality_option_field!(
 
 /// The defaults [`z_queryable_options_default`] writes: not complete, and with
 /// `locality-options-query` an `allowed_origin` of `Z_LOCALITY_ANY`.
-static QUERYABLE_DEFAULTS: Defaults = Defaults::of::<z_queryable_options_t>(&[
-    #[cfg(feature = "locality-options-query")]
-    preset!(
-        z_queryable_options_t,
-        allowed_origin: crate::locality::z_locality_t = crate::locality::Z_LOCALITY_ANY
-    ),
-]);
+static QUERYABLE_DEFAULTS: Defaults =
+    Defaults::of::<z_queryable_options_t>(crate::option_defaults::image!(&[
+        #[cfg(feature = "locality-options-query")]
+        preset!(
+            z_queryable_options_t,
+            allowed_origin: crate::locality::z_locality_t = crate::locality::Z_LOCALITY_ANY
+        ),
+    ]));
 
 /// Fill default queryable options (pico `z_queryable_options_default`):
 /// `complete = false`, the incomplete default, and with `locality-options-query` an
@@ -1309,13 +1310,14 @@ static REPLY_SEND: SendFacts = SendFacts {
 /// (`vendor/zenoh-pico/src/api/api.c` @
 /// `void z_query_reply_options_default(z_query_reply_options_t *options) {`), the rest null and
 /// `false`.
-static REPLY_DEFAULTS: Defaults = Defaults::of::<z_query_reply_options_t>(&[
-    preset!(z_query_reply_options_t, priority: z_priority_t = crate::qos::Z_PRIORITY_DEFAULT),
-    preset!(
-        z_query_reply_options_t,
-        congestion_control: z_congestion_control_t = crate::qos::Z_CONGESTION_CONTROL_BLOCK
-    ),
-]);
+static REPLY_DEFAULTS: Defaults =
+    Defaults::of::<z_query_reply_options_t>(crate::option_defaults::image!(&[
+        preset!(z_query_reply_options_t, priority: z_priority_t = crate::qos::Z_PRIORITY_DEFAULT),
+        preset!(
+            z_query_reply_options_t,
+            congestion_control: z_congestion_control_t = crate::qos::Z_CONGESTION_CONTROL_BLOCK
+        ),
+    ]));
 
 /// Fill default reply options (pico `z_query_reply_options_default`).
 #[no_mangle]
@@ -1374,13 +1376,15 @@ static REPLY_DEL_SEND: SendFacts = SendFacts {
 
 /// The defaults [`z_query_reply_del_options_default`] writes: the levels pico writes and ignores,
 /// as a Put reply's, the rest null and `false`.
-static REPLY_DEL_DEFAULTS: Defaults = Defaults::of::<z_query_reply_del_options_t>(&[
-    preset!(z_query_reply_del_options_t, priority: z_priority_t = crate::qos::Z_PRIORITY_DEFAULT),
-    preset!(
-        z_query_reply_del_options_t,
-        congestion_control: z_congestion_control_t = crate::qos::Z_CONGESTION_CONTROL_BLOCK
-    ),
-]);
+static REPLY_DEL_DEFAULTS: Defaults = Defaults::of::<z_query_reply_del_options_t>(
+    crate::option_defaults::image!(&[
+        preset!(z_query_reply_del_options_t, priority: z_priority_t = crate::qos::Z_PRIORITY_DEFAULT),
+        preset!(
+            z_query_reply_del_options_t,
+            congestion_control: z_congestion_control_t = crate::qos::Z_CONGESTION_CONTROL_BLOCK
+        ),
+    ]),
+);
 
 /// Fill default del-reply options (pico `z_query_reply_del_options_default`).
 #[no_mangle]

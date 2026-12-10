@@ -6542,6 +6542,159 @@
       "carry_forward_bullets": [
         "The hosted plan fails since 12-09 11:45Z (cargo cannot load crates/Cargo.toml without submodules); its fix follows on this lane."
       ]
+    },
+    "Round 5105": {
+      "decision_summary": "- A retraction refused for room on a reconnecting session is owed, not lost: the declaration cache keeps a told entry until its retraction's send is accepted, sends owed retractions in order before any newer declaration, retracts the same entry only once, and drops what it owes when the link is gone or a replay begins.",
+      "changes_bullets": [
+        "9eced4db84 test: a retraction refused for room reaches the peer before the next declaration (red first)",
+        "3554597c1a fix(session-core): owe a retraction refused for room",
+        "003a8645ca refactor: clippy indexing_slicing"
+      ],
+      "verification_bullets": [
+        "By bx: wz-session-core --lib retraction in the reconnect form 34 passed (6 new); clippy -D warnings of session-core in four forms and runtime-tokio default rc 0; check runtime-tokio --tests rc 0; 14 static gates; merge_keeps_parents_gate rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The tokio integration test namespace_reconnect_e2e was not run; hosted CI judges it."
+      ]
+    },
+    "Round 5106": {
+      "decision_summary": "- The pico mock world runs on its own time base: every session opens on the world's clock and an idle turn moves time to the earliest session deadline, so link_sets, token_state, link_reads, link_table, key_set and advanced session tests no longer wait on a host loopback and a wall clock; the tick conversion is crate-private again, which repays the public-surface census red its last landing made.",
+      "changes_bullets": [
+        "9f72235fae test(capi-pico): the mock world runs on its own time base; 16 session tests moved into it",
+        "eb96f1e0e6 fix(capi-pico): ticks_of_nanos is pub(crate)"
+      ],
+      "verification_bullets": [
+        "By bx: wide form sessions:: 17, world 12, connectivity+advanced+link_table 25 passed; clippy -D warnings pico in three forms rc 0; 14 static gates; feature_public_surface_census --check rc 0; nondefault_legs --selftest rc 0; merge_keeps_parents_gate rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The deterministic-test gate does not read wz_host_test_support's free_port, refusing_port and bind_unautoselected as socket needles, so host socket tests through them are outside its table (lane flakezero)."
+      ]
+    },
+    "Round 5107": {
+      "decision_summary": "- A commit's plan reads its submodules: one gitlinks module places each submodule at the commit's gitlink for every reader (the plan's checkout and the DLL lanes), the four plan jobs check submodules out one commit deep, and a plan that was not made now fails its job instead of passing in silence, which hid a day of failed plans (since 12-09 11:45Z) and left every run's units unjudged.",
+      "changes_bullets": [
+        "7925717957 fix(ci): read a commit's submodules for the plan, and fail unplanned"
+      ],
+      "verification_bullets": [
+        "Selftests red first: lane_verdicts 93/93, gitlinks 8, dll_lanes 52; lane_verdicts --check, dll_lanes --check, lanes_gate --check, night_dispatch --check rc 0; bash -n run-ci.sh rc 0; 16 static gates; merge_keeps_parents_gate rc 0. Locally cargo_loads at fea15852 now loads."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The plan job's time with the submodule checkout is measured by its first hosted run (timeout 8 minutes)."
+      ]
+    },
+    "Round 5108": {
+      "decision_summary": "- A bare put is sent without the session lock as a prepared put (the host-CPU lane), merged with only its conflict resolutions; the send-lock write gets no first pass of its own, the loss test reads its buffer off its own socket, the Windows cells point at the size budget's new place, and the merge with main keeps the shared-memory planning beside the prepared put.",
+      "changes_bullets": [
+        "449800d910 merge hostcpu-1209 (conflict resolutions only)",
+        "bfe3542b35 fix(capi-coop): no first pass for the send-lock own write",
+        "40437f4a0d fix(capi-coop): the loss test reads SO_RCVBUF of its own socket",
+        "02b1a70fc7 docs(design): Windows cells point at docs/size/win-budget",
+        "2df0250973 merge origin/main e443c4a74d (engine.rs, both sides kept)"
+      ],
+      "verification_bullets": [
+        "By bx on 2df0250973: capi-coop shared_memory 8 and 9, group 3, default 23, send-lock form 27; clippy -D warnings capi-coop two forms; merge_keeps_parents_gate rc 0; perf_matrix --selftest rc 0. feature_public_surface_census is red on main itself (pico model), repaid by item 1468."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The prepared put's Ir per put against the base (opprofile put,none 8) is measured after landing."
+      ]
+    },
+    "Round 5109": {
+      "decision_summary": "- The op-cost lane lands with only its conflict resolutions in its merges: main's first hold that owes every leg of a get is kept, main's loop goes back into the get loop, and lay_words is generic; the lane's measured instruction-cost steps come with it.",
+      "changes_bullets": [
+        "c6513176f5 merge opcost-1209 (conflict resolutions only)",
+        "7a6e80c18e fix: main's loop back in the get loop",
+        "00f9afa831 refactor: lay_words generic, its test rewritten",
+        "62d52d2721 merge hostcpu-land2 (no conflicts)"
+      ],
+      "verification_bullets": [
+        "By bx: session-core default 22 and whole-frames 49; capi-coop default 25, send-lock+query 31, get query 43 and query+group 44, shared_memory 9; capi-pico 4; runtime-coop check; clippy on 6 crate/form pairs; merge_keeps_parents_gate rc 0; perf_matrix --selftest rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "opcost step 10 (a prepared put keeps its face's place) overlaps S3-1; steps 8 and 11 are held for size; steps 12 to 18 are not done. The op profile against hostcpu is measured after landing."
+      ]
+    },
+    "Round 5110": {
+      "decision_summary": "- An aggregate whose interest answer waits for room is told once: the resumed answer reads the kept row's ledger first, skips a row already announced, and tells an aggregate only if a subscriber still meets it, so a subscriber that left while the answer waited leaves no declaration that can never be retracted.",
+      "changes_bullets": [
+        "60b813f3f0 test: an aggregate told while its answer waits for room is told once (red first)",
+        "69465fae9b test: an aggregate whose subscribers went while its answer waits is not told",
+        "9fe176889c fix(capi-coop): a resumed answer reads the kept row's ledger"
+      ],
+      "verification_bullets": [
+        "By bx: aggregate_ and interest_read_on_a_full_link in sl 4, stl 5, pl 5, ol 5 passed; clippy -D warnings capi-coop in seven forms and session-core in two; 13 static gates. feature_public_surface_census red is main's own (pico model), repaid by item 1468."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A non-aggregate current answer resumed after a stall may tell a subscriber declared in between twice (future declaration and answer); paid next on the same seam (lane neg3)."
+      ]
+    },
+    "Round 5111": {
+      "decision_summary": "- An undeclaration reads its row once: undeclare_retracted takes the filter, table, quota and told place in its one lookup and hands them back with the answer, so one undeclaration no longer looks the same row up four or five times; the step is recorded on the size register with its measured bytes and the api twin's line attribution.",
+      "changes_bullets": [
+        "7d6f00856a refactor(session-core): read the listener row once per undeclaration",
+        "39ed15788d refactor: name UndeclaredRead",
+        "f6fe8f36d2 docs(size): U1 reading, rem-U1 and cfg-L1 rows, one-session-config step",
+        "f84427586e docs(size): render README",
+        "ed16c58a3c docs(size): rem-U1 measured, api attribution",
+        "e72396c172 docs(size): render README"
+      ],
+      "verification_bullets": [
+        "By bx: check wz-session-core --all-targets rc 0; --lib undeclar 22 and rows_told 3 passed; clippy -p wz-session-core --all-targets -D warnings rc 0; 14 static gates. size-verdict 2077422432..f84427586e: client -359, pdef -50, api +38 (inlined body, attributed by line)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The api twin's +38 is carried to the next step (undeclare as one body without a row type, branch sessionsback-u2-1210). No test covers the refused path that tells the row again."
+      ]
+    },
+    "Round 5112": {
+      "decision_summary": "- The pico publication, publish-retry, publisher-settings and kept-query session tests run in the mock world on its own time base instead of a host loopback and wall-clock waits: a stream relay is judged by the bytes its program transport carried once the world rests, and a kept query's get waits on world time.",
+      "changes_bullets": [
+        "2dd929575a test(capi-pico): publication, publish_retry and publisher_settings session tests in the world",
+        "2ebba38f07 test(capi-pico): kept_query tests in the world; World::let_go"
+      ],
+      "verification_bullets": [
+        "By bx: retry and settings 6, publication 3, kept_query 4 and world 12 passed; clippy -D warnings pico in three forms rc 0; 14 static gates; merge_keeps_parents_gate rc 0; feature_public_surface_census --check rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The C1bnl census judges which non-default legs now carry the moved tests (hosted CI). 14 pico pending rows remain: pubsub (waits on atomics in the model), scout and multicast (the world needs datagrams), and the tests/ integration files."
+      ]
+    },
+    "Round 5113": {
+      "decision_summary": "- A run-ci leg that names its test file through wz_test_args keys only the test target holding that file instead of the package's whole test set: lane_digest reads what the argument array can hold, and lane_graph maps testfile:<name> to its target, in the script and in the Rust port alike.",
+      "changes_bullets": [
+        "916e1dca64 feat(lanes): key a leg on the test target its wz_test_args names"
+      ],
+      "verification_bullets": [
+        "Red first: lane_digest selftest 343 (array reading 7 cases, held 3), lane_graph selftest 105, lane_graph --check OK; bx wz-plan named tests 9 passed; clippy wz-plan -D warnings; 14 static gates. lane_digest --check has three FAILs that are main's own (C2 and C1bs opaque calls, a test record moving a selftest); they are paid next on lane testenv."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Narrowing by dev-dependency closure (E2 step 2) follows."
+      ]
     }
   },
   "inventory_entries": {

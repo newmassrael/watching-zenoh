@@ -1171,8 +1171,11 @@ impl<P: PlacedSockets, C: CellFlag> DatagramFlow<P, C> {
 // of line on the heap profile, so the body's tag test calls it and copies none of it in.
 impl<P: PlacedSockets, C: CellFlag> DatagramFlow<P, C> {
     // The bytes are copied into a slot the link lends and sent as one, so the socket's send has
-    // one caller. UDP is unreliable; the session's reliable channel recovers a drop. The heap
-    // profile's link sends through its own type's slot entries instead (`LinkBody::send_blocking`).
+    // one caller. UDP is unreliable, and a datagram its receiver's socket has no room for is lost:
+    // the reliable channel numbers its frames and retransmits none, as upstream's does not
+    // (`io/zenoh-transport/src/common/seq_num.rs` @ `once reliability is implemented`), so the
+    // receiver reads the drop as numbers missing. The heap profile's link sends through its own
+    // type's slot entries instead (`LinkBody::send_blocking`).
     #[cfg(any(test, not(all(feature = "alloc", not(feature = "session-slot")))))]
     pub(crate) fn send_blocking(&self, bytes: &[u8], reliability: Reliability) -> LinkSendOutcome {
         crate::link_storage::send_copied(self, bytes, reliability, Priority::DEFAULT)

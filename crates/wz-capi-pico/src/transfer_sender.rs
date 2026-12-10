@@ -266,9 +266,11 @@ unsafe fn send_reporting(
 }
 
 /// The defaults [`zext_transfer_sender_options_default`] writes.
-static SENDER_DEFAULTS: Defaults = Defaults::sized::<zext_transfer_sender_options_t>(&[
-    preset!(zext_transfer_sender_options_t, rollover: zext_transfer_rollover_t = ZEXT_TRANSFER_ROLLOVER_REFUSE),
-]);
+static SENDER_DEFAULTS: Defaults = Defaults::sized::<zext_transfer_sender_options_t>(
+    crate::option_defaults::image!(&[
+        preset!(zext_transfer_sender_options_t, rollover: zext_transfer_rollover_t = ZEXT_TRANSFER_ROLLOVER_REFUSE),
+    ]),
+);
 
 /// Fill in the default options: the first number 0, on stream 0, refusing after the largest.
 ///
