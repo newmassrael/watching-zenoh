@@ -364,6 +364,21 @@ The structure that takes them, in steps that each land at a net decrease or at n
 
 Not P5's: `open_links` and `place_link_session` (A5, S1), and the tokio factory (T7).
 
+**P5-3b read again on the client (2026-12-10).** P5-3a is built (`c4ad2c6eb6`: the region's
+lend and the on-use count are a body each). On the client's line reading at `20c11d7f0e`
+`lend_session` is 2,835 B. About 1,250 B of it is the lend: the transport's, the state's and the
+places' `lent_from` (`arena.rs`, about 400 B), the lender's typed faces inlined (`bounded.rs`
+`TableLender::table`, `byte_cells_of`, `counted_cells_of`, about 300 B), the cell table's
+record read back (`byte_cells.rs` `at_record`, about 180 B), a copy of the entity rows
+handed by value (`ArenaPlan::entities`, 123 B) and the refusal of a place lent no buffer
+(`claimed_place`, 112 B). The lender's own bodies (`lend_stride` 187, `cells_record` 200,
+`zeroed_span` 101) are shared with the lends after the plan's tables (the peers' pools, the face
+sets, the group members) and stay. A table made at its place still lays its record and is still
+made of its rows, so what P5-3b takes on the client is the refusal's path and the bump's calls:
+-200 to -400 B, under 4e's -600 to -1,000. It changes the plan's contract that the arena is the
+sum of its rows' spans in any order a layer lends them (`ArenaPlan`): every table's offset is
+then the plan's, and a layer lends in the plan's order alone.
+
 ### 4f. P2 and P1 as landed, and L3 E1's rest under one ruling (2026-12-09)
 
 Read on main after both landed, before the bytes of either were read.
