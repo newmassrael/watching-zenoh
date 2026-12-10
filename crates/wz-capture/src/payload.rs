@@ -1570,7 +1570,7 @@ impl PayloadCensus {
                 crate::agg::source_timestamp(message),
             )
             .unwrap_or(None),
-            observed_at_ms: frame.observed_at_ms,
+            observed_at_ns: frame.observed_at_ns,
             elapsed_ms: crate::agg::elapsed_since(self.capture_origin_ms, frame.observed_at_ms),
             // R311y636 (§1.1v) — as in `agg`: this plane inspects one payload
             // and correlates nothing, so an outcome term over it is undecidable

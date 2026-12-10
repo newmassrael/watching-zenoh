@@ -1525,7 +1525,7 @@ impl SegmentCopies {
         let d = usize::from(!seg.from_low);
         let len = u32::try_from(seg.payload.len()).unwrap_or(u32::MAX);
         let fingerprint = fingerprint(seg);
-        let interface = seg.ip.interface.unwrap_or(NO_INTERFACE);
+        let interface = seg.ip.interface.map_or(NO_INTERFACE, |i| i.id);
         if self.read_off[d].note(interface) {
             self.dropped[d] += core::mem::take(&mut self.unowed[d]);
         }
@@ -2166,7 +2166,11 @@ mod tests {
 
     /// `seg` as read off capture interface `interface`.
     fn on(interface: u32, mut s: Segment<'static>) -> Segment<'static> {
-        s.ip.interface = Some(interface);
+        s.ip.interface = Some(crate::ip_facts::PacketInterface {
+            section: 0,
+            id: interface,
+            resolution: crate::capture_time::TsResolution::MICROS,
+        });
         s
     }
 
