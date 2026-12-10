@@ -5998,6 +5998,21 @@
       "carry_forward_bullets": [
         "A commit with unjudged units is not compared by reds alone (lane dllverdict)."
       ]
+    },
+    "Round 5073": {
+      "decision_summary": "- A DLL candidate is compared by reds only when none of its units is unjudged; an incomparable candidate asks for the run that would judge it.",
+      "changes_bullets": [
+        "8ae37970e5 dll_lanes: comparable, --ask and --pick"
+      ],
+      "verification_bullets": [
+        "--selftest 35 (comparable stub red first), --check rc 0 (76 of 171 lanes, 160 s), 16 static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The pin's 146 lanes are an over-read of a variable interpreter in guarded-test.sh (lane verifyinc)."
+      ]
     }
   },
   "inventory_entries": {
