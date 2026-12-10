@@ -14,7 +14,8 @@
 //!
 //! With `locality-check` the two predicates zenoh-pico keeps inside its library are doors of
 //! `zext.h` (`zext_locality_allows_local`, `zext_locality_allows_remote`), read by the same
-//! mapping its option fields are read by.
+//! mapping its option fields are read by, beside a third that tells a value zenoh-pico names from
+//! one it does not (`zext_locality_is_valid`), which the two read as admitting both.
 
 #[cfg(any(
     feature = "local-subscriber",
@@ -110,6 +111,18 @@ pub extern "C" fn zext_locality_allows_remote(locality: z_locality_t) -> bool {
     locality_from_pico(locality).allows_remote()
 }
 
+/// Whether `locality` is one of the three values zenoh-pico names. The two predicates above read
+/// any other as admitting both directions, so a value taken from outside the program cannot be told
+/// apart from `Z_LOCALITY_ANY` by them; this tells it.
+#[cfg(feature = "locality-check")]
+#[no_mangle]
+pub extern "C" fn zext_locality_is_valid(locality: z_locality_t) -> bool {
+    matches!(
+        locality,
+        Z_LOCALITY_ANY | Z_LOCALITY_SESSION_LOCAL | Z_LOCALITY_REMOTE
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -143,6 +156,21 @@ mod tests {
         ] {
             assert_eq!(zext_locality_allows_local(locality), local, "{locality}");
             assert_eq!(zext_locality_allows_remote(locality), remote, "{locality}");
+        }
+    }
+
+    /// The three values zenoh-pico names are valid and every other is not, though the predicates
+    /// read those others as `Z_LOCALITY_ANY`. Turned red by a door that answers through
+    /// `locality_from_pico`, which folds an unnamed value into `Any`.
+    #[cfg(feature = "locality-check")]
+    #[test]
+    fn only_the_three_named_localities_are_valid() {
+        for named in [Z_LOCALITY_ANY, Z_LOCALITY_SESSION_LOCAL, Z_LOCALITY_REMOTE] {
+            assert!(zext_locality_is_valid(named), "{named}");
+        }
+        for unnamed in [3, 7, -1, z_locality_t::MAX, z_locality_t::MIN] {
+            assert!(!zext_locality_is_valid(unnamed), "{unnamed}");
+            assert!(zext_locality_allows_local(unnamed) && zext_locality_allows_remote(unnamed));
         }
     }
 }

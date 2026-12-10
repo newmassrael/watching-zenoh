@@ -1609,7 +1609,8 @@ help = "How many callbacks the library did not run, none in every build as no ma
 
 # zenoh-pico's two predicates of a locality (whether it admits the session's own traffic, and the
 # traffic of others), which its library keeps in an internal header, exported as doors
-# (zext_locality_allows_local, zext_locality_allows_remote). Off by default: no build had them, and
+# (zext_locality_allows_local, zext_locality_allows_remote), and whether a value is a locality
+# zenoh-pico names at all (zext_locality_is_valid). Off by default: no build had them, and
 # zenoh-pico exports none (docs/design/zext-publication-options.md, section 4).
 [[capability]]
 id = "locality-check"
@@ -1619,7 +1620,7 @@ os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = ["unstable-api"]
-help = "zenoh-pico's two predicates of a locality, exported (zext_locality_allows_local, zext_locality_allows_remote, wz-own doors)."
+help = "zenoh-pico's two predicates of a locality, exported, and whether a value is one it names (zext_locality_allows_local, zext_locality_allows_remote, zext_locality_is_valid, wz-own doors)."
 
 # An encoding read as its id, the id's text and its schema where they lie
 # (zext_encoding_get_parts), for a program without a heap, which zenoh-pico's z_encoding_to_string
