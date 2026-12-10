@@ -351,7 +351,10 @@ def hold(script: str, argv: list[str] | None = None) -> int:
         _trace(budget.name, int(sites))
     _prctl()
     state = {"over": False, "parent": owner}
-    _HELD.update(budget=budget, owner=owner, limit_mb=mb, watched=_start_watcher(owner, mb, budget.name))
+    _HELD.update(budget=budget, owner=owner, limit_mb=mb)
+    if not (sites.isdigit() and int(sites)):
+        # A traced run holds its traces too: what ends it is the measuring run's cap.
+        _HELD["watched"] = _start_watcher(owner, mb, budget.name)
 
     def stop(signum: int, _frame: object) -> None:
         # Once: the watcher goes on telling it, which from here on interrupts nothing.
@@ -398,18 +401,19 @@ def hold(script: str, argv: list[str] | None = None) -> int:
 
 def _trace(name: str, most: int) -> None:
     """Trace what this process allocates from here on, and write the `most` lines that hold most of
-    it at its exit or on SIGUSR1, which ends it."""
+    it at its exit or on SIGUSR1, which ends it. A fork of it writes its own on SIGUSR1."""
     import tracemalloc  # noqa: PLC0415 -- a tracer no other run loads
 
     me = os.getpid()
     tracemalloc.start()
 
     def sites() -> None:
-        if os.getpid() != me or not tracemalloc.is_tracing():
+        if not tracemalloc.is_tracing():
             return
         stats = tracemalloc.take_snapshot().statistics("lineno")
         tracemalloc.stop()
-        os.write(2, (f"{name}: {sum(s.size for s in stats) >> 20} MB traced, held most by:\n" + "".join(
+        who = name if os.getpid() == me else f"{name}, a fork"
+        os.write(2, (f"{who}: {sum(s.size for s in stats) >> 20} MB traced, held most by:\n" + "".join(
             f"  {s.size >> 10:8d} KB {s.count:9d} blocks  {s.traceback}\n" for s in stats[:most])).encode())
 
     def asked(_signum: int, _frame: object) -> None:
@@ -417,7 +421,7 @@ def _trace(name: str, most: int) -> None:
         os._exit(OVER_BUDGET)
 
     signal.signal(signal.SIGUSR1, asked)
-    atexit.register(sites)
+    atexit.register(lambda: sites() if os.getpid() == me else None)
 
 
 def _start_watcher(owner: int, mb: int, name: str) -> int:
