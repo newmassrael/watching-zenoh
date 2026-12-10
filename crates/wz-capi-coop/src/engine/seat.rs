@@ -297,7 +297,7 @@ impl<T> ReaderSeat<T> {
             if let Some(seated) = seated {
                 return seated;
             }
-            core::hint::spin_loop();
+            wz_host_sync::spin_loop();
         }
     }
 }

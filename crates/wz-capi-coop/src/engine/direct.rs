@@ -12839,7 +12839,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 Lend::Held => {}
             }
             match self.behind_held_place(at) {
-                Behind::TryAgain => core::hint::spin_loop(),
+                Behind::TryAgain => wz_host_sync::spin_loop(),
                 Behind::WaitForSession => return Self::wait_leg(face, at, reached, leg),
                 Behind::Dropped { told, .. } => return Some(self.dropped_on_face(told)),
             }
@@ -12937,7 +12937,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     Lend::Held => {}
                 }
                 match self.behind_held_place(at) {
-                    Behind::TryAgain => core::hint::spin_loop(),
+                    Behind::TryAgain => wz_host_sync::spin_loop(),
                     Behind::WaitForSession => break,
                     Behind::Dropped { told, .. } => return Some(self.dropped_on_face(told)),
                 }
@@ -13312,7 +13312,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         }
                         // The dial role's face is at the first place.
                         match self.behind_held_place(0) {
-                            Behind::TryAgain => core::hint::spin_loop(),
+                            Behind::TryAgain => wz_host_sync::spin_loop(),
                             Behind::WaitForSession => break,
                             Behind::Dropped { told, .. } => {
                                 return dropped.take().map_or(Ok(0), |dropped| dropped(told));
