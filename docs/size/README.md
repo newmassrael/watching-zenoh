@@ -11,7 +11,7 @@ Read at `f4a5cf0e13` on 2026-12-10, zenoh-pico `6a881c21dad1`.
 
 The image: wz 579,008 B against zenoh-pico 302,040 B (1.92); at 1.0 wz is 302,040 B, 276,968 B less.
 
-Over zenoh-pico in its losing cells: 335,743 B. The steps still to land that name this case estimate 36,860 to 61,487 B.
+Over zenoh-pico in its losing cells: 335,743 B. The steps still to land that name this case estimate 34,560 to 58,787 B.
 
 | area | family | kind | wz | pico | ratio | over | steps |
 |---|---|---|---:|---:|---:|---:|---|
@@ -94,11 +94,11 @@ Read at `f4a5cf0e13` on 2026-12-10, zenoh-pico `6a881c21dad1`.
 
 The image: wz 206,611 B against zenoh-pico 172,021 B (1.20); at 1.0 wz is 172,021 B, 34,590 B less.
 
-Over zenoh-pico in its losing cells: 91,698 B. The steps still to land that name this case estimate 16,930 to 31,067 B.
+Over zenoh-pico in its losing cells: 91,698 B. The steps still to land that name this case estimate 14,730 to 28,617 B.
 
 | area | family | kind | wz | pico | ratio | over | steps |
 |---|---|---|---:|---:|---:|---:|---|
-| sessions | declare | PM | 22,166 | 4,763 | 4.65 | 17,403 | rem-P1 (landed), rem-P4 (not-started), rem-P6 (not-started), S2-0 (branch), S2-1 (not-started), S2-3 (not-started), irb-R2 (not-started), D3-left (not-started), D4-left (not-started), D9-left (not-started), img-S4 (folded) |
+| sessions | declare | PM | 22,166 | 4,763 | 4.65 | 17,403 | rem-P1 (landed), rem-P4 (not-started), rem-P1b (not-started), rem-P6 (not-started), S2-0 (branch), S2-1 (not-started), S2-3 (not-started), irb-R2 (not-started), D3-left (not-started), D4-left (not-started), D9-left (not-started), img-S4 (folded) |
 | sessions | publish-tx | P | 16,331 | 518 | 31.53 | 15,813 | rem-P2 (landed), rem-P3 (not-started), S3-1 (folded), S3-2 (not-started), S3-1a (not-started), S3-1b (not-started), S3-1c (not-started), edge-LK2 (folded), ltx-S5 (not-started), e2d-T2-5 (not-started) |
 | doors | doors | PM | 32,831 | 19,034 | 1.72 | 13,797 | edge-DR3 (not-started), edge-DR4 (not-started), edge-DK1 (not-started), edge-DS1 (not-started), D3-left (not-started), img-S3 (folded) |
 | sessions | open-close | PM | 8,704 | 2,374 | 3.67 | 6,330 | rem-P5 (not-started), close-D1 (branch), B1a (branch), edge-LK1 (not-started), irb-R2 (not-started), D5-left (not-started), img-S5 (folded) |
@@ -135,11 +135,11 @@ Over zenoh-pico in its losing cells: 91,698 B. The steps still to land that name
 | sessions | multicast | W | 164 | 0 | - | 164 | D2-left (not-started), img-S2 (folded) |
 | driver | query | P | 212 | 112 | 1.89 | 100 | D3-left (not-started), D9-left (not-started) |
 | driver | interest-replay | P | 91 | 0 | - | 91 | rem-P6 (not-started), S2-0 (branch), S2-2 (not-started), D4-left (not-started), img-S4 (folded) |
-| driver | declare | PM | 81 | 0 | - | 81 | rem-P1 (landed), rem-P4 (not-started), rem-P6 (not-started), S2-0 (branch), S2-1 (not-started), S2-3 (not-started), irb-R2 (not-started), D3-left (not-started), D4-left (not-started), D9-left (not-started), img-S4 (folded) |
+| driver | declare | PM | 81 | 0 | - | 81 | rem-P1 (landed), rem-P4 (not-started), rem-P1b (not-started), rem-P6 (not-started), S2-0 (branch), S2-1 (not-started), S2-3 (not-started), irb-R2 (not-started), D3-left (not-started), D4-left (not-started), D9-left (not-started), img-S4 (folded) |
 | driver | payload | P | 21 | 0 | - | 21 | D3-left (not-started) |
 | transport | residue | P | 21 | 0 | - | 21 | rem-P8 (not-started), irb-R2 (not-started), D8-left (not-started), img-S7 (folded), img-S11 (folded) |
 | driver | matching | P | 8 | 0 | - | 8 | D4-left (not-started), D9-left (not-started) |
-| transport | declare | PM | 7 | 0 | - | 7 | rem-P1 (landed), rem-P4 (not-started), rem-P6 (not-started), S2-0 (branch), S2-1 (not-started), S2-3 (not-started), irb-R2 (not-started), D3-left (not-started), D4-left (not-started), D9-left (not-started), img-S4 (folded) |
+| transport | declare | PM | 7 | 0 | - | 7 | rem-P1 (landed), rem-P4 (not-started), rem-P1b (not-started), rem-P6 (not-started), S2-0 (branch), S2-1 (not-started), S2-3 (not-started), irb-R2 (not-started), D3-left (not-started), D4-left (not-started), D9-left (not-started), img-S4 (folded) |
 | driver | lease | P | 234 | 232 | 1.01 | 2 | S1-4 (not-started) |
 | driver | tasks | P | 0 | 15 | 0.00 | -15 | rem-P7 (not-started), irb-R1 (not-started), D6-left (not-started) |
 | sessions | platform | P | 74 | 92 | 0.80 | -18 | drv-F2 (withdrawn), irb-R1 (not-started), D6-left (not-started), img-S6 (folded) |
@@ -167,7 +167,7 @@ Read at `f4a5cf0e13` on 2026-12-10, zenoh-pico `6a881c21dad1`.
 
 The image: wz 211,323 B against zenoh-pico 172,021 B (1.23); at 1.0 wz is 172,021 B, 39,302 B less.
 
-Over zenoh-pico in its losing cells: 98,226 B. The steps still to land that name this case estimate 16,680 to 30,617 B.
+Over zenoh-pico in its losing cells: 98,226 B. The steps still to land that name this case estimate 14,380 to 27,917 B.
 
 | area | family | kind | wz | pico | ratio | over | steps |
 |---|---|---|---:|---:|---:|---:|---|
@@ -240,7 +240,7 @@ Read at `f4a5cf0e13` on 2026-12-10, zenoh-pico `6a881c21dad1`.
 
 The image: wz 260,364 B against zenoh-pico 180,663 B (1.44); at 1.0 wz is 180,663 B, 79,701 B less.
 
-Over zenoh-pico in its losing cells: 132,707 B. The steps still to land that name this case estimate 18,580 to 35,877 B.
+Over zenoh-pico in its losing cells: 132,707 B. The steps still to land that name this case estimate 16,280 to 33,177 B.
 
 | area | family | kind | wz | pico | ratio | over | steps |
 |---|---|---|---:|---:|---:|---:|---|
@@ -387,12 +387,13 @@ Over zenoh-pico in its losing cells: 132,707 B. The steps still to land that nam
 | ltx-S5: the session's contract named for the ring, the slot lend deleted | not-started | publish-tx, links | * | - | - | [docs/design/link-tx-ring.md 4](../design/link-tx-ring.md) | ltx |
 | pp-F2: the held operations as one hold and the operation in its caller | not-started | peers, publish-tx | pico-peer-coop | - | - | [steps/peer-proportion.md 5](steps/peer-proportion.md) | size |
 | pp-F5: the read of many faces | not-started | read-turn | pico-peer-coop | 0 to 3,000 | - | [steps/peer-proportion.md 5](steps/peer-proportion.md) | size |
+| rem-P1b: a declaration's row built in its slot, not moved into it | not-started | declare | pico-client-coop-nostd | 100 to 250 | - | [docs/design/sessions-remainder.md 5](../design/sessions-remainder.md) | sessionsback |
 | rem-P3: the send place the link's ring: one record of the open batch | not-started | publish-tx, links | * | 2,000 to 3,000 | - | [docs/design/sessions-remainder.md 4](../design/sessions-remainder.md) | u-lane |
-| rem-P4: one table of declared keys with an id column and one resolve body | not-started | declare | * | 2,500 to 3,500 | - | [docs/design/sessions-remainder.md 4b](../design/sessions-remainder.md) | u-lane |
-| rem-P5: the open a plan of the build, the close a Close per face, one endpoint form | not-started | open-close, text | * | 3,000 to 4,500 | - | [docs/design/sessions-remainder.md 4e](../design/sessions-remainder.md) | u-lane |
+| rem-P4: one table of declared keys with an id column and one resolve body | not-started | declare | * | 200 to 800 | - | [docs/design/sessions-remainder.md 4b](../design/sessions-remainder.md) | sessionsback |
+| rem-P5: the open a plan of the build, the close a Close per face, one endpoint form | not-started | open-close, text | * | 3,000 to 4,500 | - | [docs/design/sessions-remainder.md 4e](../design/sessions-remainder.md) | sessionsback |
 | rem-P6: the tell and the replay one walk over the face rows | not-started | interest-replay, declare | * | 800 to 1,200 | - | [docs/design/sessions-remainder.md 4b](../design/sessions-remainder.md) | u-lane |
 | rem-P7: one read turn: the session's own work due rows of the tasks job | not-started | read-turn, tasks | * | 1,500 to 2,500 | - | [docs/design/sessions-remainder.md 4b](../design/sessions-remainder.md) | sessionsback |
-| rem-P8: the table core's growth and walks one body per job, generic over no row type | not-started | peers, residue, rest | * | 300 to 800 | - | [docs/design/sessions-remainder.md 4](../design/sessions-remainder.md) | u-lane |
+| rem-P8: the table core's growth and walks one body per job, generic over no row type | not-started | peers, residue, rest | * | 300 to 800 | - | [docs/design/sessions-remainder.md 5](../design/sessions-remainder.md) | sessionsback |
 | sieve-W: the sieve's work in the zenoh-pico preset: a switch, or the owner's acceptance (no design yet) | not-started | sieve | * | - | - | [steps/handshake-sieve.md 2](steps/handshake-sieve.md) | size |
 | AX-1: the session's turn bodies carry every plane's arm | folded into rem-P7 | read-turn | pico-api-coop-nostd | - | - | [readings/api-twin-over-peer.md 4.1](readings/api-twin-over-peer.md) | size |
 | AX-3: the multicast plane, read and owned | folded into D2-left | multicast | pico-api-coop-nostd | - | - | [readings/api-twin-over-peer.md 4.3](readings/api-twin-over-peer.md) | size |
