@@ -5495,6 +5495,21 @@
       "carry_forward_bullets": [
         "Four atoms gate only tokio engine code; the coop implementation needs the same feature gate so coop legs can witness them (tokio exit)."
       ]
+    },
+    "Round 5043": {
+      "decision_summary": "- A derived value lives in a derived file: gate landings in deploy/gate-landings.toml, ABI since-marks as a record name resolved at header staging.",
+      "changes_bullets": [
+        "c24e165bc9..8f9757bdf8 the gate-landings table, symbolic since-marks with one staging function, and derive outputs classified by how they are written"
+      ],
+      "verification_bullets": [
+        "derive_outputs_gate, gate_provenance_lint, abi_register, capi_headers, capi_manual and pico_windows_package selftests pass; merge gate passes over the range."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "54 numbered since-marks have no register record yet; corrections are to name one each so the numbered list reaches zero (lane fileroundout)."
+      ]
     }
   },
   "inventory_entries": {

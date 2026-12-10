@@ -9,6 +9,7 @@
 "api_trace_check.py" = "4980"
 "bash-floor.sh" = "4988"
 "capi_c_engine_symbol_gate.py" = "4975"
+"capi_headers.py" = "5043"
 "capi_manual.py" = "4979"
 "config_reader_source.py" = "4974"
 "crate_layer_gate.py" = "5019"
