@@ -117,6 +117,20 @@ Two tools, chosen by what the test is about:
   turns a schedule-dependent bug into a deterministic red; a stress test on the host scheduler
   cannot.
 
+The checker the tree uses is wz-host-sync's own (`model`), because the code under test reaches
+the host only through that crate: every lock, wait, park, clock read and thread start of a model
+run is a point where it may switch threads, the run's clock moves only when every thread waits,
+and the search is preemption-bounded (CHESS, Musuvathi and Qadeer, PLDI 2007) followed by PCT runs
+from a fixed seed. Its one gap is atomics: a protocol built on `core::sync::atomic` alone (a view
+claimed once by a compare-and-swap, a word read under Acquire) runs one thread at a time with no
+switch inside it, so no interleaving of it is explored. The structure closes that gap as loom
+does: wz-host-sync gives the atomic types, plain `core` atomics in every build but `model`, where
+each load, store and read-modify-write is a switch point and is judged by a memory-order model
+(at the least, SeqCst as one total order and Acquire/Release as happens-before, a load allowed to
+read any store not hidden by one it happens after). Code whose protocol is atomic takes its
+atomics from there, and its tests run under `check` like every other boundary test. Until then
+such a test stays a pending row, owed this step, never a system row.
+
 ### 3.3 Network: no host socket in the unit layer, an isolated network in the system layer
 
 - Unit layer: the links are the simulated world's (the program's transport `zext_transport_*`,
@@ -220,7 +234,8 @@ is, with a table of the same form for what remains.
 |---|---|---|
 | F0 | this document | landed |
 | F1 | the layer gate over every crate and shared state; 267 rows taken by census, each pending row naming its seam; three pico C ABI peer tests moved to the simulated world through a shared world helper (`tests/support/program_streams.rs`: a listening and a dialling session), so the other host-loopback pending rows of that crate can follow | landed |
-| F2 | retire pending rows crate by crate, the most-reached seams first: the pico and C ABI peer tests onto the program's world, the cooperative engine's remaining stand-in tests onto its simulation; `loom` for the cross-thread units (the session tables first) | next |
+| F2 | retire pending rows crate by crate, the most-reached seams first: the pico and C ABI peer tests onto the program's world, the cooperative engine's remaining stand-in tests onto its simulation, the cross-thread units under wz-host-sync's model checker. In order: the pico rows (host primitives made system rows; the reply channel's waits and the session's time under the model; the session wait loops onto the world), then wz-session-core, wz-runtime-coop, wz-capi-coop and wz-capi-c; wz-runtime-tokio's rows leave with that engine | in progress |
+| F2a | atomics in the model checker (3.2): wz-host-sync's atomic types, a switch point and a memory-order model in `model`, taken by the atomic protocols under test (the pico sample marshal's views first) | after the pico wait loops |
 | F3 | a seed injected into every simulated world; the nightly Rust determinism lane (5.2). First step: `WZ_SIM_SEEDS` in the cooperative engine's simulation and Layer C1det; the rest is listed at the end of 5.2 | first step done |
 | F4 | repeated runs at one digest feeding the flaky standing (5.3) | with F3 |
 | F5 | the system-layer rules gate (5.4), on top of the test environment lane's network fixtures | after that lane's multicast gate |
