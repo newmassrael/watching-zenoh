@@ -150,6 +150,13 @@ commits: its caches by commit and by text are unbounded, and a run over many com
 every one; bounding them by commit is the next step, each one a pure function of its full key
 (commit or blob) so that an evicted entry is made again the same.
 
+### Where a tool holds it
+
+`tool_memory.py --measure --sites N -- SCRIPT ARGS` runs the tool with its allocations traced
+and writes the N source lines that hold most of them, when it ends or when the measurement's cap
+stops it (it is asked with SIGUSR1 and given time to write them first). A tool past its budget is
+fixed at those lines, not given more.
+
 ## How a budget is set
 
 A `--selftest` budget is its measured peak with room for the interpreter's variance; a
