@@ -2428,9 +2428,13 @@
 # (`snapshot_admin_space`, which also needs the admin space and the query).
 "wz-capi-pico:*:a05ceba3" = "wz-capi-pico|hook||"
 "wz-capi-pico:*:a05ceba3 admin-space" = ""
+"wz-capi-pico:*:a05ceba3 app-transport" = ""
+"wz-capi-pico:*:a05ceba3 config-drive" = ""
 "wz-capi-pico:*:a05ceba3 peer" = ""
 "wz-capi-pico:*:a05ceba3 query" = ""
 "wz-capi-pico:*:a05ceba3 resource-snapshot" = ""
+"wz-capi-pico:*:a05ceba3 session-step" = ""
+"wz-capi-pico:*:a05ceba3 time-base" = ""
 
 # The declaration listener driven from C (`zext_declare_declaration_listener`): the unit tests
 # of the module and the target that watches a peer's subscriber, queryable and token come and
