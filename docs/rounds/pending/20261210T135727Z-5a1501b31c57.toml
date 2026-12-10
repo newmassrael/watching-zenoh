@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Register the cfg-L1 design note as a document of the size register, so the register gate holds main again.
+'''
+changes = '''
+- deploy/size_register.toml: a [[document]] row for docs/size/steps/one-session-config.md, the design f6fe8f36d2 filed for step cfg-L1 without its row.
+- docs/size/README.md: rendered from the register.
+'''
+verification = '''
+- size_register_gate.py --check: size-register: ok (rc 0); it failed on origin/main ed7a747a8c with the missing row.
+'''
+carry = '''
+- sz-codec, sz-dleft, sz-link and mcuram branches carry their own copy of this row; each drops it on its next rebase onto main.
+'''
