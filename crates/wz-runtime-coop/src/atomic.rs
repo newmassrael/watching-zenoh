@@ -158,6 +158,12 @@ pub(crate) use core::sync::atomic::AtomicPtr;
 #[cfg(not(target_has_atomic = "8"))]
 pub(crate) use portable_atomic::AtomicPtr;
 
+// What the read of a face tells its other holders (`crate::faces`), and a counter of a session
+// several threads drive (`crate::sync::HeldByThreads`): of some forms of the features alone.
+#[allow(unused_imports)]
+#[cfg(target_has_atomic = "32")]
+pub(crate) use core::sync::atomic::{fence, AtomicU32};
+
 // AtomicU64 is currently only referenced by the test ClockSource in
 // runtime_impl.rs; flagging unused imports is a workspace lint
 // (`-D warnings`), so the alias carries an allow attribute. Future

@@ -31,6 +31,8 @@
 //! socket's own method, which the compiler inlines, and no table of the type is made. The calls
 //! mean the same in both forms; only how they are reached differs.
 
+#[cfg(target_has_atomic = "8")]
+use crate::atomic::AtomicBool;
 use core::any::TypeId;
 use core::cell::{Cell, UnsafeCell};
 use core::ffi::c_int;
@@ -39,8 +41,6 @@ use core::mem::MaybeUninit;
 #[cfg(feature = "link-interfaces")]
 use core::net::IpAddr;
 use core::net::SocketAddr;
-#[cfg(target_has_atomic = "8")]
-use core::sync::atomic::AtomicBool;
 
 use wz_session_core::byte_cells::CellFlag;
 use wz_session_core::credential_identity::CREDENTIAL_ZID_BYTES;

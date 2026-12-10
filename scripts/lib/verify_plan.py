@@ -160,10 +160,10 @@ UNITS: tuple[Unit, ...] = (
          ("--features", "session-unicast,alloc,session-unicast-accept"), lanes=MIRI,
          filters=("link_region::", "erased_socket::")),
     Unit("host-os", "wz-platform", "args", (), lanes=MIRI, filters=("os::",)),
-    # A value of its own lock in the form of threads: a try on a value another thread holds is
-    # refused, and the guard's hand-back across threads is read by the interpreter.
+    # A value of its own lock in the form of threads: two threads write it, one trying it first,
+    # and the guard's hand-back across threads is read by the interpreter.
     Unit("held-by-threads", "wz-runtime-coop", "args", ("--features", "alloc,session-unicast,std"),
-         lanes=MIRI, filters=("sync::held_by_threads_tests::",)),
+         lanes=MIRI, filters=("sync::held_by_threads_interpreted::",)),
     # The host's lock word: a release that finds a sleeper counted hands the lock over instead of
     # freeing it, and only a thread back from its sleep takes a handed word. Read by the
     # interpreter on the tests that sleep, wake and hand over across threads.

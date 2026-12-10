@@ -972,35 +972,43 @@ pub(crate) mod tests {
         );
     }
 
-    /// Tables whose flags are atomics lend a link storage that moves with the link to another
-    /// thread, and what is given back there is claimed again. Turned red by a link's storage
-    /// that is of a table of cells whatever the flags of the session's tables are.
-    #[cfg(target_has_atomic = "8")]
-    #[test]
-    fn tables_of_atomic_flags_lend_storage_that_moves_to_another_thread() {
-        use core::sync::atomic::AtomicBool;
-        fn moves<T: Send>(_: &T) {}
-        let bytes = Arena::counted_cells_bytes(16, 1)
-            .and_then(|rx| Arena::byte_cells_bytes(16, 1).map(|tx| rx + tx))
-            .expect("a test's tables fit the address space");
-        let mut arena = arena_of(bytes);
-        let rx = arena
-            .lend_counted_cells_of::<AtomicBool>(16, 1)
-            .expect("the receive table");
-        let tx = arena
-            .lend_byte_cells_of::<AtomicBool>(16, 1)
-            .expect("the outbound table");
-        let tables = LinkTables::new(rx, tx, 8);
-        let (rx, tx) = tables.claim().expect("the link's storage");
-        moves(&rx);
-        moves(&tx);
-        assert!(tables.claim().is_none(), "the one link's storage is out");
-        std::thread::scope(|scope| {
-            scope.spawn(move || drop((rx, tx)));
-        });
-        assert!(
-            tables.claim().is_some(),
-            "the storage given back on the other thread is claimed again"
-        );
+    /// Storage given back on another thread, on the model checker's.
+    #[cfg(feature = "model")]
+    mod searches {
+        use super::*;
+        use wz_host_sync::model::{check, scope};
+
+        /// Tables whose flags are atomics lend a link storage that moves with the link to another
+        /// thread, and what is given back there is claimed again. Turned red by a link's storage
+        /// that is of a table of cells whatever the flags of the session's tables are.
+        #[test]
+        fn tables_of_atomic_flags_lend_storage_that_moves_to_another_thread() {
+            check(|| {
+                use crate::atomic::AtomicBool;
+                fn moves<T: Send>(_: &T) {}
+                let bytes = Arena::counted_cells_bytes(16, 1)
+                    .and_then(|rx| Arena::byte_cells_bytes(16, 1).map(|tx| rx + tx))
+                    .expect("a test's tables fit the address space");
+                let mut arena = arena_of(bytes);
+                let rx = arena
+                    .lend_counted_cells_of::<AtomicBool>(16, 1)
+                    .expect("the receive table");
+                let tx = arena
+                    .lend_byte_cells_of::<AtomicBool>(16, 1)
+                    .expect("the outbound table");
+                let tables = LinkTables::new(rx, tx, 8);
+                let (rx, tx) = tables.claim().expect("the link's storage");
+                moves(&rx);
+                moves(&tx);
+                assert!(tables.claim().is_none(), "the one link's storage is out");
+                scope(|threads| {
+                    threads.spawn(move || drop((rx, tx)));
+                });
+                assert!(
+                    tables.claim().is_some(),
+                    "the storage given back on the other thread is claimed again"
+                );
+            });
+        }
     }
 }

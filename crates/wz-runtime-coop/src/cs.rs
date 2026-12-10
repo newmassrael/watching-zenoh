@@ -43,9 +43,58 @@ pub fn with<R>(f: impl FnOnce(CriticalSection<'_>) -> R) -> R {
         // a zero-sized proof, so it is made here and carries no state to restore.
         f(unsafe { CriticalSection::new() })
     }
-    #[cfg(not(feature = "single-context"))]
+    #[cfg(all(not(feature = "single-context"), not(feature = "model")))]
     {
         critical_section::with(f)
+    }
+    #[cfg(all(not(feature = "single-context"), feature = "model"))]
+    {
+        modelled::with(f)
+    }
+}
+
+/// The section of a build with the model checker: the one a program links on a host is a lock the
+/// checker does not see, so a thread of a run that waited for it would hang the run. This is that
+/// lock, one for the process and taken again by the thread inside it, over the host's lock the
+/// checker searches.
+#[cfg(all(feature = "model", not(feature = "single-context")))]
+mod modelled {
+    extern crate std;
+
+    use core::cell::Cell;
+
+    use super::CriticalSection;
+
+    static SECTION: wz_host_sync::RawLock = wz_host_sync::RawLock::new();
+
+    std::thread_local! {
+        /// How many sections the calling thread is inside.
+        static INSIDE: Cell<u32> = const { Cell::new(0) };
+    }
+
+    /// Leaves the section as it drops, by an unwind too.
+    struct Leave;
+
+    impl Drop for Leave {
+        fn drop(&mut self) {
+            let left = INSIDE.get().saturating_sub(1);
+            INSIDE.set(left);
+            if left == 0 {
+                // SAFETY: the section is taken by this thread, which is leaving the outermost.
+                unsafe { SECTION.unlock() };
+            }
+        }
+    }
+
+    pub(super) fn with<R>(f: impl FnOnce(CriticalSection<'_>) -> R) -> R {
+        if INSIDE.get() == 0 {
+            SECTION.lock();
+        }
+        INSIDE.set(INSIDE.get().saturating_add(1));
+        let _leave = Leave;
+        // SAFETY: the one lock of the process is held until `_leave` drops, and a thread inside it
+        // takes it again by count alone.
+        f(unsafe { CriticalSection::new() })
     }
 }
 
@@ -80,37 +129,34 @@ mod single_context_tests {
         });
     }
 
-    /// A section takes no lock of the process on a host: a section is entered and left on one
-    /// thread while another thread is inside one. Turned red by a `single-context` build whose
-    /// sections take the program's `critical-section` implementation, where the second would wait
-    /// for the first, which waits for it.
-    #[test]
-    fn a_section_is_entered_while_another_thread_is_inside_one() {
-        extern crate std;
+    /// The sections of two threads at once, every schedule of them run by the model checker.
+    #[cfg(feature = "model")]
+    mod searches {
+        use super::*;
+        use wz_host_sync::model::{check, scope};
+        use wz_host_sync::Parker;
 
-        let (inside_tx, inside_rx) = std::sync::mpsc::channel::<()>();
-        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
-        let holder = std::thread::spawn(move || {
-            with(|_| {
-                inside_tx.send(()).expect("the test is listening");
-                // Bounded, so a section that waited reads as a wrong answer and not as a test
-                // that never ends.
-                let _ = release_rx.recv_timeout(std::time::Duration::from_secs(3));
+        /// A section takes no lock of the process on a host: a section is entered and left on one
+        /// thread while another thread is inside one. Turned red by a `single-context` build
+        /// whose sections take a lock of the process, where the second would wait for the first,
+        /// which waits for it.
+        #[test]
+        fn a_section_is_entered_while_another_thread_is_inside_one() {
+            check(|| {
+                let (inside, release) = (Parker::new(), Parker::new());
+                scope(|threads| {
+                    threads.spawn(|| {
+                        with(|_| {
+                            inside.unpark();
+                            release.park();
+                        });
+                    });
+                    inside.park();
+                    let entered = threads.spawn(|| with(|_| 7)).join();
+                    release.unpark();
+                    assert_eq!(entered, 7);
+                });
             });
-        });
-        inside_rx.recv().expect("the holder is inside its section");
-        let (done_tx, done_rx) = std::sync::mpsc::channel::<u32>();
-        let entering = std::thread::spawn(move || {
-            let _ = done_tx.send(with(|_| 7));
-        });
-        let entered = done_rx.recv_timeout(std::time::Duration::from_secs(2));
-        let _ = release_tx.send(());
-        holder.join().expect("the holder ran");
-        entering.join().expect("the second section ran");
-        assert_eq!(
-            entered.ok(),
-            Some(7),
-            "a section waited for another thread's"
-        );
+        }
     }
 }

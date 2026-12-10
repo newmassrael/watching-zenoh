@@ -143,9 +143,9 @@ use wait_turns as wait;
 /// variable are the host's (`wz-host-sync`), with `std` or without, which take no memory either.
 #[cfg(any(unix, windows))]
 mod wait_parked {
+    use crate::atomic::{AtomicBool, Ordering};
     use alloc::sync::Arc;
     use alloc::task::Wake;
-    use core::sync::atomic::{AtomicBool, Ordering};
     use core::task::{Context, Waker};
     use core::time::Duration;
 
@@ -2402,11 +2402,19 @@ mod tests {
     use wz_session_core::app_link_table::{AppLinkTable, ProgramEvent, ProgramOpen, ProgramSend};
     use wz_session_core::app_transport::{AppPort, LockedCall, TableLock};
 
-    struct HostLock(Mutex<AppLinkTable>);
+    /// The table's lock, the host's: what the program's thread and a waiting one take it in turn
+    /// by, which a test of the two under the model checker is searched over.
+    struct HostLock(wz_host_sync::Mutex<AppLinkTable>);
+
+    impl HostLock {
+        fn new() -> Self {
+            Self(wz_host_sync::Mutex::new(AppLinkTable::new()))
+        }
+    }
 
     impl TableLock for HostLock {
         fn lock_with(&self, f: &mut dyn FnMut(&mut AppLinkTable) -> LockedCall) -> LockedCall {
-            f(&mut self.0.lock().unwrap())
+            f(&mut self.0.lock())
         }
     }
 
@@ -2461,7 +2469,7 @@ mod tests {
     fn transport() -> (Arc<Script>, Arc<AppTransport>) {
         let script = Arc::new(Script::default());
         let transport = Arc::new(AppTransport::new(
-            Box::new(HostLock(Mutex::new(AppLinkTable::new()))),
+            Box::new(HostLock::new()),
             Box::new(Port(Arc::clone(&script))),
         ));
         (script, transport)
@@ -2683,49 +2691,6 @@ mod tests {
             "no room for a whole frame more"
         );
         assert!(!waits.wait_room(outside, 0), "nor from outside");
-    }
-
-    /// A write past the room the link's bound leaves takes what fits and no more, and the link
-    /// lives: what is held is the stream's send buffer, and the writer waits for room as over a
-    /// socket. `write_all` then writes every byte in order once the program is writable again. Turned red
-    /// by a write that fails past the bound, which ended a session over the program's transport
-    /// whenever its peer read more slowly than it sent.
-    #[test]
-    fn a_write_past_the_bound_takes_what_fits_and_the_rest_waits_for_room() {
-        let (script, transport) = transport();
-        *script.answers.lock().unwrap() = vec![ProgramSend::WouldBlock];
-        let stream = AppStreamDial {
-            transport: session(&transport, 4),
-            waits: AppWaits::new(Arc::clone(&transport)),
-            open_bound: None,
-        }
-        .dial(PEER)
-        .unwrap();
-        let handle = stream.held.handle;
-        assert_eq!(
-            stream.write(b"abcdef"),
-            Ok(4),
-            "the bound's room, not a failure"
-        );
-        assert_eq!(held(&transport, handle), b"abcd");
-        assert_eq!(
-            stream.write(b"ef"),
-            Ok(0),
-            "no room behind a full remainder"
-        );
-        assert_eq!(
-            transport.with(|table| table.state(handle)),
-            Some(wz_session_core::app_link::AppLinkState::Blocked),
-            "the link lives, blocked"
-        );
-        let written = std::thread::scope(|scope| {
-            let writer = scope.spawn(|| stream.write_all(b"efgh"));
-            transport.event(handle, ProgramEvent::Writable).unwrap();
-            writer.join().expect("the writer")
-        });
-        assert_eq!(written, Ok(()));
-        assert_eq!(script.sent.lock().unwrap().as_slice(), b"abcdefgh");
-        assert!(!transport.with(|table| table.holds_remainder(handle)));
     }
 
     #[test]
@@ -3156,68 +3121,6 @@ mod tests {
         );
     }
 
-    /// A group's wait for input, made from outside the group's loop through the box the links
-    /// hand the group out in: it is waited out while nothing is queued, returns once the program
-    /// hands in a datagram from another thread, and returns at once while one is queued and once
-    /// the group was left. A group that was left gives no wait.
-    #[cfg(any(unix, windows))]
-    #[test]
-    fn a_groups_wait_for_input_returns_when_the_program_hands_in_a_datagram() {
-        use std::time::{Duration, Instant};
-        let (_script, transport) = transport();
-        let waits = AppWaits::new(Arc::clone(&transport));
-        let joined = AppGroupTransport::join(
-            &session(&transport, 64),
-            &waits,
-            "udp/239.7.7.7:7447#iface=lan7",
-        )
-        .expect("joined");
-        let handle = joined.held.as_ref().unwrap().handle;
-        let mut group: Box<dyn GroupTransport> = Box::new(joined);
-        let ready = [LinkWait::input(
-            group.input_wait().expect("a wait from outside the loop"),
-        )];
-        let started = Instant::now();
-        waits.wait(&ready, 50_000);
-        assert!(
-            started.elapsed() >= Duration::from_millis(40),
-            "nothing queued: the wait is waited out"
-        );
-
-        let handing = {
-            let transport = Arc::clone(&transport);
-            std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_millis(100));
-                transport
-                    .received(handle, b"member", Some("udp/198.51.100.20:7447"))
-                    .unwrap();
-            })
-        };
-        let started = Instant::now();
-        waits.wait(&ready, 10_000_000);
-        let waited = started.elapsed();
-        handing.join().expect("the program's thread");
-        assert!(
-            waited < Duration::from_secs(5),
-            "woken by the datagram, not the end of the wait: {waited:?}"
-        );
-        let started = Instant::now();
-        waits.wait(&ready, 10_000_000);
-        assert!(
-            started.elapsed() < Duration::from_secs(5),
-            "a datagram is queued"
-        );
-
-        group.close();
-        assert!(group.input_wait().is_none(), "a group left gives no wait");
-        let started = Instant::now();
-        waits.wait(&ready, 10_000_000);
-        assert!(
-            started.elapsed() < Duration::from_secs(5),
-            "a wait made after the leave answers at once"
-        );
-    }
-
     #[test]
     fn the_links_open_a_stream_and_a_datagram_link_and_refuse_tls() {
         let (_script, transport) = transport();
@@ -3264,7 +3167,7 @@ mod tests {
     fn deferred() -> (Arc<Script>, Arc<AppTransport>) {
         let script = Arc::new(Script::default());
         let transport = Arc::new(AppTransport::new(
-            Box::new(HostLock(Mutex::new(AppLinkTable::new()))),
+            Box::new(HostLock::new()),
             Box::new(Deferred(Arc::clone(&script))),
         ));
         (script, transport)
@@ -3737,7 +3640,7 @@ mod tests {
     #[derive(Default)]
     struct Until {
         passed: std::sync::atomic::AtomicBool,
-        waker: Mutex<Option<core::task::Waker>>,
+        waker: wz_host_sync::Mutex<Option<core::task::Waker>>,
         arms: std::sync::atomic::AtomicUsize,
         armed_ms: std::sync::atomic::AtomicU64,
         disarms: std::sync::atomic::AtomicUsize,
@@ -3748,7 +3651,8 @@ mod tests {
         /// The test's clock passes the sleep, and whoever waits on it is woken.
         fn pass(&self) {
             self.passed.store(true, std::sync::atomic::Ordering::SeqCst);
-            if let Some(waker) = self.waker.lock().unwrap().take() {
+            let waker = self.waker.lock().take();
+            if let Some(waker) = waker {
                 waker.wake();
             }
         }
@@ -3766,7 +3670,7 @@ mod tests {
             if passed() {
                 return core::task::Poll::Ready(());
             }
-            *self.waker.lock().unwrap() = Some(cx.waker().clone());
+            *self.waker.lock() = Some(cx.waker().clone());
             if passed() {
                 core::task::Poll::Ready(())
             } else {
@@ -3777,98 +3681,7 @@ mod tests {
         fn disarm(&self) {
             self.disarms
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            *self.waker.lock().unwrap() = None;
-        }
-    }
-
-    /// An open bounded by the session's clock is given up when that clock passes the bound, long
-    /// before the wall clock's ten seconds; while it has not, the open is still waiting.
-    #[cfg(any(unix, windows))]
-    #[test]
-    fn an_open_bounded_on_the_sessions_clock_is_given_up_when_that_clock_passes() {
-        let transport = Arc::new(AppTransport::new(
-            Box::new(HostLock(Mutex::new(AppLinkTable::new()))),
-            Box::new(Unanswered),
-        ));
-        let until = Arc::new(Until::default());
-        let bound = Arc::clone(&until) as OpenBound;
-        let opening = std::thread::spawn(move || {
-            let started = std::time::Instant::now();
-            let opened = AppDatagramSocket::dial_bounded(
-                &session(&transport, 64),
-                &AppWaits::new(Arc::clone(&transport)),
-                PEER,
-                Some(&bound),
-            );
-            (opened.is_err(), started.elapsed())
-        });
-        std::thread::sleep(std::time::Duration::from_millis(200));
-        assert!(
-            !opening.is_finished(),
-            "the open ended while the session's clock stood still"
-        );
-        until.pass();
-        let (refused, took) = opening.join().expect("the opening thread");
-        assert!(refused, "an open the program never reported up is refused");
-        assert!(
-            took < std::time::Duration::from_secs(5),
-            "the open waited out the wall clock's bound, not the session clock's ({took:?})"
-        );
-    }
-
-    /// A group's join and a datagram listen of links bounded on the session's clock wait on that
-    /// clock as a dial does: still waiting while it stands still, given up once it passes the
-    /// bound, long before the wall clock's ten seconds.
-    #[cfg(any(unix, windows))]
-    #[test]
-    fn a_group_join_and_a_datagram_listen_are_bounded_on_the_sessions_clock() {
-        for listen in [false, true] {
-            let transport = Arc::new(AppTransport::new(
-                Box::new(HostLock(Mutex::new(AppLinkTable::new()))),
-                Box::new(Unanswered),
-            ));
-            let until = Arc::new(Until::default());
-            let bound = Arc::clone(&until) as OpenBound;
-            // The links stay on the thread that opens them, as a session's links stay behind its
-            // engine's lock: the buffers a session lends them are not `Send`. The clock is moved
-            // from another thread, as a program's time base moves it.
-            let links = AppLinks::new(session(&transport, 64)).with_open_bound(bound);
-            let ended = Arc::new(std::sync::atomic::AtomicBool::new(false));
-            let clock = {
-                let (until, ended) = (Arc::clone(&until), Arc::clone(&ended));
-                std::thread::spawn(move || {
-                    std::thread::sleep(std::time::Duration::from_millis(200));
-                    let ended_early = ended.load(std::sync::atomic::Ordering::SeqCst);
-                    until.pass();
-                    ended_early
-                })
-            };
-            let started = std::time::Instant::now();
-            let refused = if listen {
-                links.open_listener(Locator::udp(PEER)).is_err()
-            } else {
-                links
-                    .open_group(
-                        "udp/239.7.7.7:7447#iface=lan7",
-                        &group_of("udp/239.7.7.7:7447#iface=lan7"),
-                        crate::group_transport::GroupOptions::default(),
-                    )
-                    .is_err()
-            };
-            let took = started.elapsed();
-            ended.store(true, std::sync::atomic::Ordering::SeqCst);
-            assert!(
-                !clock.join().expect("the clock's thread"),
-                "listen={listen}: the open ended while the session's clock stood still"
-            );
-            assert!(
-                refused,
-                "listen={listen}: an open never reported up is refused"
-            );
-            assert!(
-                took < std::time::Duration::from_secs(5),
-                "listen={listen}: the open waited out the wall clock's bound ({took:?})"
-            );
+            *self.waker.lock() = None;
         }
     }
 
@@ -3882,7 +3695,7 @@ mod tests {
     fn every_bounded_open_arms_the_one_sleep_of_its_links_and_lets_it_go() {
         const ROUNDS: usize = 3;
         let transport = Arc::new(AppTransport::new(
-            Box::new(HostLock(Mutex::new(AppLinkTable::new()))),
+            Box::new(HostLock::new()),
             Box::new(Unanswered),
         ));
         let until = Arc::new(Until::default());
@@ -3912,580 +3725,6 @@ mod tests {
             "each open let it go once it ended"
         );
         assert_eq!(until.armed_ms.load(ordering), OPEN_WAIT_MS);
-    }
-
-    /// One wake of a link's waits ends every wait on the link, its read's and a publisher's for
-    /// room alike: the waits share the one wake the link was opened with, and the waker the table
-    /// holds is that wake's, whichever wait handed it over.
-    #[cfg(any(unix, windows))]
-    #[test]
-    fn one_wake_of_a_link_ends_every_wait_on_it() {
-        use core::task::Waker;
-        use std::sync::atomic::{AtomicBool, Ordering};
-
-        let waits = wait::Waits::new();
-        let ready = AtomicBool::new(false);
-        let held: Mutex<Option<Waker>> = Mutex::new(None);
-        let started = std::time::Instant::now();
-        std::thread::scope(|scope| {
-            let wait_on_link = || {
-                waits.wait_while(10_000, |waker| {
-                    if let Some(waker) = waker {
-                        *held.lock().unwrap() = Some(waker.clone());
-                    }
-                    !ready.load(Ordering::SeqCst)
-                });
-            };
-            // The read's wait and a publisher's wait for room, on two threads.
-            let read = scope.spawn(wait_on_link);
-            let room = scope.spawn(wait_on_link);
-            std::thread::sleep(std::time::Duration::from_millis(100));
-            ready.store(true, Ordering::SeqCst);
-            let waker = held
-                .lock()
-                .unwrap()
-                .take()
-                .expect("a wait handed its waker over");
-            waker.wake();
-            read.join().expect("the read's wait ran");
-            room.join().expect("the wait for room ran");
-        });
-        assert!(
-            started.elapsed() < std::time::Duration::from_secs(5),
-            "a wait on the link outlived the wake ({:?})",
-            started.elapsed()
-        );
-    }
-
-    /// The owner's wait on a stream link: waited out while nothing is queued, ended by bytes the
-    /// program hands in from another thread, at once while bytes are queued, and at once while the
-    /// link holds bytes for a program that said it is writable again, which the step after the
-    /// wait offers; while the program would block the wait is for its word that the link is
-    /// writable.
-    #[cfg(any(unix, windows))]
-    #[test]
-    fn a_streams_wait_for_its_owner_ends_on_input_and_on_bytes_owed_to_the_program() {
-        use std::time::{Duration, Instant};
-        let (script, transport) = transport();
-        let waits = AppWaits::new(Arc::clone(&transport));
-        let stream = AppStreamDial {
-            transport: session(&transport, 64),
-            waits: waits.clone(),
-            open_bound: None,
-        }
-        .dial(PEER)
-        .expect("the program answers up");
-        let handle = stream.held.handle;
-        let ready = [LinkWait::input(
-            stream.input_wait().expect("a wait for the owner"),
-        )];
-        let started = Instant::now();
-        waits.wait(&ready, 50_000);
-        assert!(
-            started.elapsed() >= Duration::from_millis(40),
-            "nothing queued: the wait is waited out"
-        );
-
-        let handing = {
-            let transport = Arc::clone(&transport);
-            std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_millis(100));
-                transport.received(handle, b"in", None).unwrap();
-            })
-        };
-        let started = Instant::now();
-        waits.wait(&ready, 10_000_000);
-        let waited = started.elapsed();
-        handing.join().expect("the program's thread");
-        assert!(
-            waited < Duration::from_secs(5),
-            "woken by the bytes, not the end of the wait: {waited:?}"
-        );
-        let started = Instant::now();
-        waits.wait(&ready, 10_000_000);
-        assert!(
-            started.elapsed() < Duration::from_secs(5),
-            "bytes are queued"
-        );
-        let mut buf = [0u8; 8];
-        assert_eq!(stream.try_read(&mut buf), Ok(Some(2)));
-
-        // The program takes two bytes of six and then would block: the rest is held, and the wait
-        // is waited out until it says writable, then ends on the bytes owed to it, and the next
-        // offer leaves the rest.
-        *script.answers.lock().unwrap() = vec![ProgramSend::Wrote(2), ProgramSend::WouldBlock];
-        assert_eq!(stream.write(b"abcdef"), Ok(6), "held, not failed");
-        assert_eq!(held(&transport, handle), b"cdef");
-        let started = Instant::now();
-        waits.wait(&ready, 50_000);
-        assert!(
-            started.elapsed() >= Duration::from_millis(40),
-            "a program that would block is waited on"
-        );
-        transport.event(handle, ProgramEvent::Writable).unwrap();
-        let started = Instant::now();
-        waits.wait(&ready, 10_000_000);
-        assert!(
-            started.elapsed() < Duration::from_secs(5),
-            "writable: the rest is offered"
-        );
-        assert_eq!(stream.try_read(&mut buf), Ok(None));
-        assert_eq!(script.sent.lock().unwrap().as_slice(), b"abcdef");
-    }
-
-    /// The owner's wait on a listener ends when the program accepts a stream on it, and on a
-    /// datagram link when the program hands in a datagram.
-    #[cfg(any(unix, windows))]
-    #[test]
-    fn a_listeners_wait_ends_on_an_accept_and_a_datagram_links_on_a_datagram() {
-        use std::time::{Duration, Instant};
-        let (_script, transport) = transport();
-        let links = AppLinks::new(session(&transport, 64)).waited_by_owner();
-        let waits = links.waits();
-        let listener = links.open_listener(Locator::tcp(PEER)).expect("listening");
-        let listening = transport.with(|table| {
-            (1..=8)
-                .find(|handle| table.kind(*handle) == Some(AppLinkKind::StreamListen))
-                .expect("the listener's link")
-        });
-        let ready = [LinkWait::input(
-            listener.input_wait().expect("a wait for the owner"),
-        )];
-        let started = Instant::now();
-        waits.wait(&ready, 50_000);
-        assert!(
-            started.elapsed() >= Duration::from_millis(40),
-            "nothing accepted: the wait is waited out"
-        );
-        let accepting = {
-            let transport = Arc::clone(&transport);
-            std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_millis(100));
-                transport
-                    .accepted(listening, "tcp/198.51.100.3:50000")
-                    .unwrap();
-            })
-        };
-        let started = Instant::now();
-        waits.wait(&ready, 10_000_000);
-        let waited = started.elapsed();
-        accepting.join().expect("the program's thread");
-        assert!(
-            waited < Duration::from_secs(5),
-            "woken by the accept, not the end of the wait: {waited:?}"
-        );
-        assert!(matches!(listener.accept(), Ok(Some(_))));
-
-        let socket = AppDatagramSocket::dial(&session(&transport, 64), &waits, PEER).unwrap();
-        let handle = socket.held.handle;
-        let ready = [LinkWait::input(
-            socket.input_wait().expect("a wait for the owner"),
-        )];
-        let handing = {
-            let transport = Arc::clone(&transport);
-            std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_millis(100));
-                transport
-                    .received(handle, b"d", Some("udp/198.51.100.3:50000"))
-                    .unwrap();
-            })
-        };
-        let started = Instant::now();
-        waits.wait(&ready, 10_000_000);
-        let waited = started.elapsed();
-        handing.join().expect("the program's thread");
-        assert!(
-            waited < Duration::from_secs(5),
-            "woken by the datagram, not the end of the wait: {waited:?}"
-        );
-    }
-
-    /// One wait over two links of a transport ends on the input of the second: every link shares
-    /// the transport's one wake, so the waker the table keeps for the second link reaches the
-    /// waiter. Turned red by a wake made per link, or by a wait that keeps a waker for its first
-    /// entry alone.
-    #[cfg(any(unix, windows))]
-    #[test]
-    fn a_wait_over_two_links_ends_on_the_second_ones_input() {
-        use std::time::{Duration, Instant};
-        let (_script, transport) = transport();
-        let waits = AppWaits::new(Arc::clone(&transport));
-        let first = AppDatagramSocket::dial(&session(&transport, 64), &waits, PEER).unwrap();
-        let second = AppDatagramSocket::dial(&session(&transport, 64), &waits, PEER).unwrap();
-        let on = [
-            LinkWait::input(first.input_wait().expect("a wait for the owner")),
-            LinkWait::input(second.input_wait().expect("a wait for the owner")),
-        ];
-        let started = Instant::now();
-        waits.wait(&on, 50_000);
-        assert!(
-            started.elapsed() >= Duration::from_millis(40),
-            "nothing queued on either: the wait is waited out"
-        );
-        let handle = second.held.handle;
-        let handing = {
-            let transport = Arc::clone(&transport);
-            std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_millis(100));
-                transport
-                    .received(handle, b"d", Some("udp/198.51.100.3:50000"))
-                    .unwrap();
-            })
-        };
-        let started = Instant::now();
-        waits.wait(&on, 10_000_000);
-        let waited = started.elapsed();
-        handing.join().expect("the program's thread");
-        assert!(
-            waited < Duration::from_secs(5),
-            "woken by the second link's datagram: {waited:?}"
-        );
-    }
-
-    /// A link closed during the wait still gets the right verdict: the wait on it ends when the
-    /// link goes, a wait on its handle after that answers at once (a handle is never reused, so it
-    /// names no other link), and the read that follows, which is the verdict the session's step
-    /// makes under its lock, finds the link ended. Turned red by a wait that keeps waiting on a
-    /// link that has gone, or by a stale handle that is waited on as a live one.
-    #[cfg(any(unix, windows))]
-    #[test]
-    fn a_link_closed_during_the_wait_still_gets_the_right_verdict() {
-        use std::time::{Duration, Instant};
-        let (_script, transport) = transport();
-        let waits = AppWaits::new(Arc::clone(&transport));
-        let socket = AppDatagramSocket::dial(&session(&transport, 64), &waits, PEER).unwrap();
-        let on = [LinkWait::input(
-            socket.input_wait().expect("a wait for the owner"),
-        )];
-        let handle = socket.held.handle;
-        let closing = {
-            let transport = Arc::clone(&transport);
-            std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_millis(100));
-                transport.release(handle);
-            })
-        };
-        let started = Instant::now();
-        waits.wait(&on, 10_000_000);
-        let waited = started.elapsed();
-        closing.join().expect("the closing thread");
-        assert!(
-            waited < Duration::from_secs(5),
-            "woken by the link's end, not the end of the wait: {waited:?}"
-        );
-        let started = Instant::now();
-        waits.wait(&on, 10_000_000);
-        assert!(
-            started.elapsed() < Duration::from_secs(5),
-            "a wait on a link that has gone answers at once"
-        );
-        assert!(
-            waits.wait_room(on[0].on, 10_000_000),
-            "and so does a wait for its room: the send that follows reports"
-        );
-        let mut buf = [0u8; 8];
-        assert_eq!(socket.try_recv(&mut buf), Err(AppLinkError::Closed));
-    }
-
-    /// The transport's wake ends a wait over its links once its waker is woken from another
-    /// thread, though no link has anything, and also when it was woken before the wait began; the
-    /// wait that finds it takes it. Before that, the wait sleeps its time. Turned red by a wait
-    /// that sleeps past the wake, loses one that came first, or leaves it woken.
-    #[cfg(any(unix, windows))]
-    #[test]
-    fn the_transports_wake_ends_the_wait_beside_its_links() {
-        use std::time::{Duration, Instant};
-        let (_script, transport) = transport();
-        let waits = AppWaits::new(Arc::clone(&transport));
-        let socket = AppDatagramSocket::dial(&session(&transport, 64), &waits, PEER).unwrap();
-        let wake = waits.wake().expect("a host's transport makes a wake");
-        let set = [
-            LinkWait::input(socket.input_wait().expect("a wait for the owner")),
-            LinkWait::input(wake.on),
-        ];
-        let started = Instant::now();
-        waits.wait(&set, 50_000);
-        assert!(
-            started.elapsed() >= Duration::from_millis(40),
-            "CONTROL: nothing woke it"
-        );
-        let waker = wake.waker.clone();
-        let waking = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(100));
-            waker.wake();
-        });
-        let started = Instant::now();
-        waits.wait(&set, 10_000_000);
-        let waited = started.elapsed();
-        waking.join().expect("the waking thread");
-        assert!(
-            waited < Duration::from_secs(5),
-            "the wake ended the wait: {waited:?}"
-        );
-        let started = Instant::now();
-        waits.wait(&set, 50_000);
-        assert!(
-            started.elapsed() >= Duration::from_millis(40),
-            "the wait that found the wake took it"
-        );
-        wake.waker.wake_by_ref();
-        let started = Instant::now();
-        waits.wait(&set, 10_000_000);
-        assert!(
-            started.elapsed() < Duration::from_secs(5),
-            "a wake that came before the wait began ends it"
-        );
-    }
-
-    /// A wake of another stack's that a test parks on: the system's of a session over both stacks,
-    /// which a wait naming it waits on until it is woken or the time is up, and which the wait
-    /// that finds it woken takes.
-    #[cfg(feature = "link-settings")]
-    struct ParkedWake {
-        woken: Mutex<bool>,
-        changed: std::sync::Condvar,
-    }
-
-    #[cfg(feature = "link-settings")]
-    impl alloc::task::Wake for ParkedWake {
-        fn wake(self: Arc<Self>) {
-            self.wake_by_ref();
-        }
-
-        fn wake_by_ref(self: &Arc<Self>) {
-            *self.woken.lock().unwrap() = true;
-            self.changed.notify_all();
-        }
-    }
-
-    /// The system's waits beside the transport's: no socket of their own, and the wake above.
-    #[cfg(feature = "link-settings")]
-    #[derive(Clone)]
-    struct Parked(Arc<ParkedWake>);
-
-    #[cfg(feature = "link-settings")]
-    const PARKED: WaitOn = WaitOn::Wake(41);
-
-    #[cfg(feature = "link-settings")]
-    impl LinkWaits for Parked {
-        type Wake = StackWake;
-
-        fn wait(&self, on: &[LinkWait], timeout_us: u64) {
-            if !on.contains(&LinkWait::input(PARKED)) {
-                return;
-            }
-            let woken = self.0.woken.lock().unwrap();
-            let (mut woken, _) = self
-                .0
-                .changed
-                .wait_timeout_while(
-                    woken,
-                    std::time::Duration::from_micros(timeout_us),
-                    |woken| !*woken,
-                )
-                .unwrap();
-            *woken = false;
-        }
-
-        fn wait_room(&self, _on: WaitOn, _timeout_us: u64) -> bool {
-            true
-        }
-
-        fn wake(&self) -> Option<StackWake> {
-            Some(StackWake {
-                on: PARKED,
-                waker: core::task::Waker::from(Arc::clone(&self.0)),
-            })
-        }
-    }
-
-    /// One wait over the links of both stacks parks on the system's wake, which the program's
-    /// datagram wakes through the transport's own wake; a link of the program's that still holds
-    /// its datagram is found without a park; and the system's wake ends the wait as well. Before
-    /// anything comes, the wait sleeps its time. Turned red by a transport whose wake does not
-    /// wake the one beside it (`wake_beside`), by a wait over both that parks on the system's
-    /// entries alone, or by one that parks while a link of the program's has input.
-    #[cfg(feature = "link-settings")]
-    #[test]
-    fn one_wait_over_both_stacks_ends_for_either_stack() {
-        use crate::either_links::BothWaits;
-        use std::time::{Duration, Instant};
-        let (_script, transport) = transport();
-        let waits = AppWaits::new(Arc::clone(&transport));
-        let socket = AppDatagramSocket::dial(&session(&transport, 64), &waits, PEER).unwrap();
-        let system = Parked(Arc::new(ParkedWake {
-            woken: Mutex::new(false),
-            changed: std::sync::Condvar::new(),
-        }));
-        let both = BothWaits::new(system, waits.clone());
-        let program = LinkWait::input(socket.input_wait().expect("a wait for the owner"));
-        let mut set = [LinkWait::input(WaitOn::Socket(7)), program];
-        let started = Instant::now();
-        both.wait(&set, 50_000);
-        assert!(
-            started.elapsed() >= Duration::from_millis(40),
-            "CONTROL: nothing came for either stack"
-        );
-        let handle = socket.held.handle;
-        let handing = {
-            let transport = Arc::clone(&transport);
-            std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_millis(100));
-                transport
-                    .received(handle, b"d", Some("udp/198.51.100.3:50000"))
-                    .unwrap();
-            })
-        };
-        let started = Instant::now();
-        both.wait(&set, 10_000_000);
-        let waited = started.elapsed();
-        handing.join().expect("the program's thread");
-        assert!(
-            waited < Duration::from_secs(5),
-            "the program's datagram woke the system's wake: {waited:?}"
-        );
-        let started = Instant::now();
-        let found = both.wait_ready(&mut set, 10_000_000);
-        assert!(
-            started.elapsed() < Duration::from_secs(5),
-            "a link of the program's with input is found without a park"
-        );
-        assert!(found >= 1);
-        assert_eq!(set[0], program, "found first");
-        let mut buf = [0u8; 8];
-        assert!(matches!(socket.try_recv(&mut buf), Ok(Some(_))));
-        let waker = both.wake().expect("the system's wake").waker;
-        let waking = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(100));
-            waker.wake();
-        });
-        let started = Instant::now();
-        both.wait(&set, 10_000_000);
-        let waited = started.elapsed();
-        waking.join().expect("the waking thread");
-        assert!(
-            waited < Duration::from_secs(5),
-            "the system's wake ended the wait: {waited:?}"
-        );
-    }
-
-    /// A handle of another stack's is not this transport's to wait on: the wait ends within a
-    /// look, not at its timeout. Turned red by a wait that sleeps its whole timeout on a handle
-    /// it cannot name.
-    #[cfg(any(unix, windows))]
-    #[test]
-    fn a_wait_on_a_handle_of_another_stack_is_a_look() {
-        use std::time::{Duration, Instant};
-        let (_script, transport) = transport();
-        let waits = AppWaits::new(Arc::clone(&transport));
-        let started = Instant::now();
-        waits.wait(&[LinkWait::input(WaitOn::Socket(3))], 10_000_000);
-        assert!(started.elapsed() < Duration::from_secs(5));
-    }
-
-    /// An event object a socket of another stack sets is not this transport's either: the wait
-    /// ends within a look. Turned red by a `foreign` that names sockets alone, which would sleep
-    /// the whole timeout on an event.
-    #[cfg(any(unix, windows))]
-    #[test]
-    fn a_wait_on_an_event_of_another_stack_is_a_look() {
-        use std::time::{Duration, Instant};
-        let (_script, transport) = transport();
-        let waits = AppWaits::new(Arc::clone(&transport));
-        let started = Instant::now();
-        waits.wait(&[LinkWait::input(WaitOn::Event(3))], 10_000_000);
-        assert!(started.elapsed() < Duration::from_secs(5));
-    }
-
-    /// Links opened to be waited on by their owner give the owner a wait for each link and do not
-    /// wait in the link's loop: the thread that steps the session never sleeps there with the
-    /// session held, and a hundred turns of the loop take no tick each. That holds of a dialled
-    /// stream and datagram link, of a stream a listener accepted and of a begun dial once the
-    /// program reports it up. The CONTROL is the same links of links not opened so: no wait for the
-    /// owner, and each turn of a stream's loop waits its tick for input.
-    #[cfg(any(unix, windows))]
-    #[test]
-    fn links_waited_by_their_owner_give_a_wait_and_do_not_wait_in_their_loop() {
-        use crate::ip_stack::OwnedHeapLink;
-        use crate::session_drive::SessionDatagramLink;
-        use std::time::{Duration, Instant};
-
-        /// The links a session over `transport` holds: two dialled, one accepted, one begun.
-        fn opened(
-            transport: &Arc<AppTransport>,
-            links: &AppLinks<OneTask>,
-        ) -> Vec<OpenedLink<OwnedHeapLink>> {
-            let mut opened = vec![
-                links.open_initiator(Locator::tcp(PEER)).expect("a stream"),
-                links
-                    .open_initiator(Locator::udp(PEER))
-                    .expect("a datagram link"),
-            ];
-            let listener = links.open_listener(Locator::tcp(PEER)).expect("listening");
-            let listening = transport.with(|table| {
-                (1..=16)
-                    .find(|handle| table.kind(*handle) == Some(AppLinkKind::StreamListen))
-                    .expect("the listener's link")
-            });
-            transport
-                .accepted(listening, "tcp/198.51.100.3:50000")
-                .unwrap();
-            opened.push(
-                listener
-                    .accept()
-                    .expect("the listener stands")
-                    .expect("the accepted stream is a link"),
-            );
-            let mut begun = links
-                .begin_initiator(Locator::tcp(PEER))
-                .expect("the program is asked");
-            opened.push(
-                begun
-                    .poll()
-                    .expect("the program answered up at once")
-                    .expect("the link is up"),
-            );
-            opened
-        }
-
-        let (_script, own_transport) = transport();
-        let own_loop = AppLinks::new(session(&own_transport, 64));
-        for (at, link) in opened(&own_transport, &own_loop).iter().enumerate() {
-            assert!(
-                link.pump().input_wait().is_none(),
-                "CONTROL: link {at} gives its owner no wait"
-            );
-        }
-        let stream = own_loop
-            .open_initiator(Locator::tcp(PEER))
-            .expect("a stream");
-        let started = Instant::now();
-        for _ in 0..20 {
-            stream.pump().service();
-        }
-        assert!(
-            started.elapsed() >= Duration::from_millis(20),
-            "CONTROL: each turn waits its tick in the loop ({:?})",
-            started.elapsed()
-        );
-
-        let (_script, transport) = transport();
-        let owner = AppLinks::new(session(&transport, 64)).waited_by_owner();
-        for (at, link) in opened(&transport, &owner).iter().enumerate() {
-            assert!(
-                link.pump().input_wait().is_some(),
-                "link {at} gives its owner a wait"
-            );
-            let started = Instant::now();
-            for _ in 0..100 {
-                link.pump().service();
-            }
-            assert!(
-                started.elapsed() < Duration::from_millis(50),
-                "link {at}: a turn of the loop waited ({:?} for 100)",
-                started.elapsed()
-            );
-        }
     }
 
     /// The links open each link held by its session's sink, the one owner, and read by its pump
@@ -4541,7 +3780,7 @@ mod tests {
         let script = Arc::new(Script::default());
         let transport = Arc::new(
             AppTransport::new(
-                Box::new(HostLock(Mutex::new(AppLinkTable::new()))),
+                Box::new(HostLock::new()),
                 Box::new(Port(Arc::clone(&script))),
             )
             .with_thread_reader(this_thread),
@@ -4558,79 +3797,6 @@ mod tests {
         }
         .dial(PEER)
         .expect("the program answers up")
-    }
-
-    /// On a transport bound to the test's thread, a write made on another thread calls the program
-    /// not at all and leaves the link open, its bytes held; the drive thread's next read offers
-    /// them, in order behind nothing. The CONTROL is the same write on the drive thread, which the
-    /// program takes at once. Turned red by a send made off the drive thread, and by a link marked
-    /// blocked by a send that never asked the program.
-    #[test]
-    fn a_write_off_the_drive_thread_is_held_and_leaves_at_the_drive_threads_next_read() {
-        let (script, transport) = bindable();
-        let stream = dialled(&transport);
-        let word = transport.bind_drive().expect("the test's thread binds");
-        assert_eq!(stream.write(b"ab"), Ok(2));
-        assert_eq!(
-            script.sent.lock().unwrap().as_slice(),
-            b"ab",
-            "CONTROL: the drive thread's write is taken at once"
-        );
-        let written = std::thread::scope(|scope| {
-            scope
-                .spawn(|| stream.write(b"cde"))
-                .join()
-                .expect("the other thread")
-        });
-        assert_eq!(written, Ok(3), "held, not failed");
-        assert_eq!(
-            script.sent.lock().unwrap().as_slice(),
-            b"ab",
-            "the program was not called off the drive thread"
-        );
-        assert_eq!(held(&transport, stream.held.handle), b"cde");
-        assert_eq!(
-            transport.with(|table| table.state(stream.held.handle)),
-            Some(wz_session_core::app_link::AppLinkState::Open),
-            "the link is not marked blocked"
-        );
-        let mut buf = [0u8; 8];
-        assert_eq!(stream.try_read(&mut buf), Ok(None), "nothing to read");
-        assert_eq!(script.sent.lock().unwrap().as_slice(), b"abcde");
-        assert!(held(&transport, stream.held.handle).is_empty());
-        transport.release_drive(word);
-    }
-
-    /// On a transport bound to the test's thread, a datagram sent on another thread is not sent and
-    /// is counted; the drive thread's is sent. Turned red by a datagram dropped with no count, and
-    /// by one sent off the drive thread.
-    #[test]
-    fn a_datagram_off_the_drive_thread_is_counted_not_sent() {
-        let (script, transport) = bindable();
-        let socket = AppDatagramSocket::dial(
-            &session(&transport, 64),
-            &AppWaits::new(Arc::clone(&transport)),
-            PEER,
-        )
-        .expect("the program answers up");
-        let word = transport.bind_drive().expect("the test's thread binds");
-        let sent = std::thread::scope(|scope| {
-            scope
-                .spawn(|| socket.send_to(PEER, b"x"))
-                .join()
-                .expect("the other thread")
-        });
-        assert_eq!(sent, Err(AppLinkError::WouldBlock));
-        assert!(script.sent.lock().unwrap().is_empty());
-        assert_eq!(transport.take_sends_not_made(), 1);
-        assert_eq!(socket.send_to(PEER, b"y"), Ok(()));
-        assert_eq!(script.sent.lock().unwrap().as_slice(), b"y");
-        assert_eq!(
-            transport.take_sends_not_made(),
-            0,
-            "CONTROL: the drive thread's datagram is not counted"
-        );
-        transport.release_drive(word);
     }
 
     /// On a transport bound to a drive thread nothing waits for the program, whose events come on
@@ -4752,7 +3918,7 @@ mod tests {
         let script = Arc::new(Script::default());
         let transport = Arc::new(
             AppTransport::new(
-                Box::new(HostLock(Mutex::new(AppLinkTable::new()))),
+                Box::new(HostLock::new()),
                 Box::new(Deferred(Arc::clone(&script))),
             )
             .with_thread_reader(this_thread),
@@ -4945,5 +4111,808 @@ mod tests {
             assert_eq!(group.open(), open, "after {report:?}");
         }
         transport.release_drive(word);
+    }
+
+    /// The transport's waits and a thread beside the one that drives it, every schedule of them run
+    /// by the model checker, on its clock.
+    #[cfg(feature = "model")]
+    mod searches {
+        use super::*;
+        use crate::atomic::{AtomicBool, Ordering};
+        use wz_host_sync::model::{check, now_ns, scope};
+
+        /// How long `f` takes on the run's clock, which moves only when no thread can run.
+        fn spent_ms(f: impl FnOnce()) -> u64 {
+            let from = now_ns();
+            f();
+            now_ns().saturating_sub(from) / 1_000_000
+        }
+
+        /// A write past the room the link's bound leaves takes what fits and no more, and the link
+        /// lives: what is held is the stream's send buffer, and the writer waits for room as over a
+        /// socket. `write_all` then writes every byte in order once the program is writable again. Turned red
+        /// by a write that fails past the bound, which ended a session over the program's transport
+        /// whenever its peer read more slowly than it sent.
+        #[test]
+        fn a_write_past_the_bound_takes_what_fits_and_the_rest_waits_for_room() {
+            check(|| {
+                let (script, transport) = transport();
+                *script.answers.lock().unwrap() = vec![ProgramSend::WouldBlock];
+                let stream = AppStreamDial {
+                    transport: session(&transport, 4),
+                    waits: AppWaits::new(Arc::clone(&transport)),
+                    open_bound: None,
+                }
+                .dial(PEER)
+                .unwrap();
+                let handle = stream.held.handle;
+                assert_eq!(
+                    stream.write(b"abcdef"),
+                    Ok(4),
+                    "the bound's room, not a failure"
+                );
+                assert_eq!(held(&transport, handle), b"abcd");
+                assert_eq!(
+                    stream.write(b"ef"),
+                    Ok(0),
+                    "no room behind a full remainder"
+                );
+                assert_eq!(
+                    transport.with(|table| table.state(handle)),
+                    Some(wz_session_core::app_link::AppLinkState::Blocked),
+                    "the link lives, blocked"
+                );
+                let written = scope(|threads| {
+                    let writer = threads.spawn(|| stream.write_all(b"efgh"));
+                    transport.event(handle, ProgramEvent::Writable).unwrap();
+                    writer.join()
+                });
+                assert_eq!(written, Ok(()));
+                assert_eq!(script.sent.lock().unwrap().as_slice(), b"abcdefgh");
+                assert!(!transport.with(|table| table.holds_remainder(handle)));
+            });
+        }
+
+        /// A group's wait for input, made from outside the group's loop through the box the links
+        /// hand the group out in: it is waited out while nothing is queued, returns once the program
+        /// hands in a datagram from another thread, and returns at once while one is queued and once
+        /// the group was left. A group that was left gives no wait.
+        #[test]
+        fn a_groups_wait_for_input_returns_when_the_program_hands_in_a_datagram() {
+            check(|| {
+                let (_script, transport) = transport();
+                let waits = AppWaits::new(Arc::clone(&transport));
+                let joined = AppGroupTransport::join(
+                    &session(&transport, 64),
+                    &waits,
+                    "udp/239.7.7.7:7447#iface=lan7",
+                )
+                .expect("joined");
+                let handle = joined.held.as_ref().unwrap().handle;
+                let mut group: Box<dyn GroupTransport> = Box::new(joined);
+                let ready = [LinkWait::input(
+                    group.input_wait().expect("a wait from outside the loop"),
+                )];
+                assert_eq!(
+                    spent_ms(|| waits.wait(&ready, 50_000)),
+                    50,
+                    "nothing queued: the wait is waited out"
+                );
+
+                scope(|threads| {
+                    threads.spawn(|| {
+                        transport
+                            .received(handle, b"member", Some("udp/198.51.100.20:7447"))
+                            .unwrap();
+                    });
+                    assert_eq!(
+                        spent_ms(|| waits.wait(&ready, 10_000_000)),
+                        0,
+                        "woken by the datagram, not the end of the wait"
+                    );
+                });
+                assert_eq!(
+                    spent_ms(|| waits.wait(&ready, 10_000_000)),
+                    0,
+                    "a datagram is queued"
+                );
+
+                group.close();
+                assert!(group.input_wait().is_none(), "a group left gives no wait");
+                assert_eq!(
+                    spent_ms(|| waits.wait(&ready, 10_000_000)),
+                    0,
+                    "a wait made after the leave answers at once"
+                );
+            });
+        }
+
+        /// An open bounded by the session's clock is given up when that clock passes the bound, long
+        /// before the host's clock reaches the bound's length; while it has not, the open is still
+        /// waiting, in every schedule of the two. Turned red by an open bounded on the host's clock,
+        /// or one that ends while the session's stands still.
+        #[test]
+        fn an_open_bounded_on_the_sessions_clock_is_given_up_when_that_clock_passes() {
+            check(|| {
+                let transport = Arc::new(AppTransport::new(
+                    Box::new(HostLock::new()),
+                    Box::new(Unanswered),
+                ));
+                let until = Arc::new(Until::default());
+                let bound = Arc::clone(&until) as OpenBound;
+                let ended = AtomicBool::new(false);
+                scope(|threads| {
+                    let opening = threads.spawn(|| {
+                        let mut refused = false;
+                        let took = spent_ms(|| {
+                            refused = AppDatagramSocket::dial_bounded(
+                                &session(&transport, 64),
+                                &AppWaits::new(Arc::clone(&transport)),
+                                PEER,
+                                Some(&bound),
+                            )
+                            .is_err();
+                        });
+                        ended.store(true, Ordering::SeqCst);
+                        (refused, took)
+                    });
+                    assert!(
+                        !ended.load(Ordering::SeqCst),
+                        "the open ended while the session's clock stood still"
+                    );
+                    until.pass();
+                    let (refused, took) = opening.join();
+                    assert!(refused, "an open the program never reported up is refused");
+                    assert!(
+                        took < OPEN_WAIT_MS,
+                        "the open waited out the host clock's bound, not the session clock's ({took} ms)"
+                    );
+                });
+            });
+        }
+
+        /// A group's join and a datagram listen of links bounded on the session's clock wait on that
+        /// clock as a dial does: still waiting while it stands still, given up once it passes the
+        /// bound, long before the host's clock reaches the bound's length.
+        #[test]
+        fn a_group_join_and_a_datagram_listen_are_bounded_on_the_sessions_clock() {
+            for listen in [false, true] {
+                check(move || {
+                    let transport = Arc::new(AppTransport::new(
+                        Box::new(HostLock::new()),
+                        Box::new(Unanswered),
+                    ));
+                    let until = Arc::new(Until::default());
+                    let bound = Arc::clone(&until) as OpenBound;
+                    // The links stay on the thread that opens them, as a session's links stay behind
+                    // its engine's lock: the buffers a session lends them are not `Send`. The clock is
+                    // moved from another thread, as a program's time base moves it.
+                    let links = AppLinks::new(session(&transport, 64)).with_open_bound(bound);
+                    let ended = AtomicBool::new(false);
+                    scope(|threads| {
+                        let clock = threads.spawn(|| {
+                            let ended_early = ended.load(Ordering::SeqCst);
+                            until.pass();
+                            ended_early
+                        });
+                        let mut refused = false;
+                        let took = spent_ms(|| {
+                            refused = if listen {
+                                links.open_listener(Locator::udp(PEER)).is_err()
+                            } else {
+                                links
+                                    .open_group(
+                                        "udp/239.7.7.7:7447#iface=lan7",
+                                        &group_of("udp/239.7.7.7:7447#iface=lan7"),
+                                        crate::group_transport::GroupOptions::default(),
+                                    )
+                                    .is_err()
+                            };
+                        });
+                        ended.store(true, Ordering::SeqCst);
+                        assert!(
+                            !clock.join(),
+                            "listen={listen}: the open ended while the session's clock stood still"
+                        );
+                        assert!(
+                            refused,
+                            "listen={listen}: an open never reported up is refused"
+                        );
+                        assert!(
+                            took < OPEN_WAIT_MS,
+                            "listen={listen}: the open waited out the host clock's bound ({took} ms)"
+                        );
+                    });
+                });
+            }
+        }
+
+        /// One wake of a link's waits ends every wait on the link, its read's and a publisher's for
+        /// room alike: the waits share the one wake the link was opened with, and the waker the table
+        /// holds is that wake's, whichever wait handed it over.
+        #[test]
+        fn one_wake_of_a_link_ends_every_wait_on_it() {
+            check(|| {
+                use core::task::Waker;
+
+                let waits = wait::Waits::new();
+                let ready = AtomicBool::new(false);
+                let held: wz_host_sync::Mutex<Option<Waker>> = wz_host_sync::Mutex::new(None);
+                let waited = spent_ms(|| {
+                    scope(|threads| {
+                        let wait_on_link = || {
+                            waits.wait_while(10_000, |waker| {
+                                if let Some(waker) = waker {
+                                    *held.lock() = Some(waker.clone());
+                                }
+                                !ready.load(Ordering::SeqCst)
+                            });
+                        };
+                        // The read's wait and a publisher's wait for room, on two threads.
+                        threads.spawn(wait_on_link);
+                        threads.spawn(wait_on_link);
+                        ready.store(true, Ordering::SeqCst);
+                        let waker = held.lock().take();
+                        if let Some(waker) = waker {
+                            waker.wake();
+                        }
+                    });
+                });
+                assert_eq!(waited, 0, "a wait on the link outlived the wake");
+            });
+        }
+
+        /// The owner's wait on a stream link: waited out while nothing is queued, ended by bytes the
+        /// program hands in from another thread, at once while bytes are queued, and at once while the
+        /// link holds bytes for a program that said it is writable again, which the step after the
+        /// wait offers; while the program would block the wait is for its word that the link is
+        /// writable.
+        #[test]
+        fn a_streams_wait_for_its_owner_ends_on_input_and_on_bytes_owed_to_the_program() {
+            check(|| {
+                let (script, transport) = transport();
+                let waits = AppWaits::new(Arc::clone(&transport));
+                let stream = AppStreamDial {
+                    transport: session(&transport, 64),
+                    waits: waits.clone(),
+                    open_bound: None,
+                }
+                .dial(PEER)
+                .expect("the program answers up");
+                let handle = stream.held.handle;
+                let ready = [LinkWait::input(
+                    stream.input_wait().expect("a wait for the owner"),
+                )];
+                assert_eq!(
+                    spent_ms(|| waits.wait(&ready, 50_000)),
+                    50,
+                    "nothing queued: the wait is waited out"
+                );
+
+                scope(|threads| {
+                    threads.spawn(|| {
+                        transport.received(handle, b"in", None).unwrap();
+                    });
+                    assert_eq!(
+                        spent_ms(|| waits.wait(&ready, 10_000_000)),
+                        0,
+                        "woken by the bytes, not the end of the wait"
+                    );
+                });
+                assert_eq!(
+                    spent_ms(|| waits.wait(&ready, 10_000_000)),
+                    0,
+                    "bytes are queued"
+                );
+                let mut buf = [0u8; 8];
+                assert_eq!(stream.try_read(&mut buf), Ok(Some(2)));
+
+                // The program takes two bytes of six and then would block: the rest is held, and the wait
+                // is waited out until it says writable, then ends on the bytes owed to it, and the next
+                // offer leaves the rest.
+                *script.answers.lock().unwrap() =
+                    vec![ProgramSend::Wrote(2), ProgramSend::WouldBlock];
+                assert_eq!(stream.write(b"abcdef"), Ok(6), "held, not failed");
+                assert_eq!(held(&transport, handle), b"cdef");
+                assert_eq!(
+                    spent_ms(|| waits.wait(&ready, 50_000)),
+                    50,
+                    "a program that would block is waited on"
+                );
+                transport.event(handle, ProgramEvent::Writable).unwrap();
+                assert_eq!(
+                    spent_ms(|| waits.wait(&ready, 10_000_000)),
+                    0,
+                    "writable: the rest is offered"
+                );
+                assert_eq!(stream.try_read(&mut buf), Ok(None));
+                assert_eq!(script.sent.lock().unwrap().as_slice(), b"abcdef");
+            });
+        }
+
+        /// The owner's wait on a listener ends when the program accepts a stream on it, and on a
+        /// datagram link when the program hands in a datagram.
+        #[test]
+        fn a_listeners_wait_ends_on_an_accept_and_a_datagram_links_on_a_datagram() {
+            check(|| {
+                let (_script, transport) = transport();
+                let links = AppLinks::new(session(&transport, 64)).waited_by_owner();
+                let waits = links.waits();
+                let listener = links.open_listener(Locator::tcp(PEER)).expect("listening");
+                let listening = transport.with(|table| {
+                    (1..=8)
+                        .find(|handle| table.kind(*handle) == Some(AppLinkKind::StreamListen))
+                        .expect("the listener's link")
+                });
+                let ready = [LinkWait::input(
+                    listener.input_wait().expect("a wait for the owner"),
+                )];
+                assert_eq!(
+                    spent_ms(|| waits.wait(&ready, 50_000)),
+                    50,
+                    "nothing accepted: the wait is waited out"
+                );
+                scope(|threads| {
+                    threads.spawn(|| {
+                        transport
+                            .accepted(listening, "tcp/198.51.100.3:50000")
+                            .unwrap();
+                    });
+                    assert_eq!(
+                        spent_ms(|| waits.wait(&ready, 10_000_000)),
+                        0,
+                        "woken by the accept, not the end of the wait"
+                    );
+                });
+                assert!(matches!(listener.accept(), Ok(Some(_))));
+
+                let socket =
+                    AppDatagramSocket::dial(&session(&transport, 64), &waits, PEER).unwrap();
+                let handle = socket.held.handle;
+                let ready = [LinkWait::input(
+                    socket.input_wait().expect("a wait for the owner"),
+                )];
+                scope(|threads| {
+                    threads.spawn(|| {
+                        transport
+                            .received(handle, b"d", Some("udp/198.51.100.3:50000"))
+                            .unwrap();
+                    });
+                    assert_eq!(
+                        spent_ms(|| waits.wait(&ready, 10_000_000)),
+                        0,
+                        "woken by the datagram, not the end of the wait"
+                    );
+                });
+            });
+        }
+
+        /// One wait over two links of a transport ends on the input of the second: every link shares
+        /// the transport's one wake, so the waker the table keeps for the second link reaches the
+        /// waiter. Turned red by a wake made per link, or by a wait that keeps a waker for its first
+        /// entry alone.
+        #[test]
+        fn a_wait_over_two_links_ends_on_the_second_ones_input() {
+            check(|| {
+                let (_script, transport) = transport();
+                let waits = AppWaits::new(Arc::clone(&transport));
+                let first =
+                    AppDatagramSocket::dial(&session(&transport, 64), &waits, PEER).unwrap();
+                let second =
+                    AppDatagramSocket::dial(&session(&transport, 64), &waits, PEER).unwrap();
+                let on = [
+                    LinkWait::input(first.input_wait().expect("a wait for the owner")),
+                    LinkWait::input(second.input_wait().expect("a wait for the owner")),
+                ];
+                assert_eq!(
+                    spent_ms(|| waits.wait(&on, 50_000)),
+                    50,
+                    "nothing queued on either: the wait is waited out"
+                );
+                let handle = second.held.handle;
+                scope(|threads| {
+                    threads.spawn(|| {
+                        transport
+                            .received(handle, b"d", Some("udp/198.51.100.3:50000"))
+                            .unwrap();
+                    });
+                    assert_eq!(
+                        spent_ms(|| waits.wait(&on, 10_000_000)),
+                        0,
+                        "woken by the second link's datagram"
+                    );
+                });
+            });
+        }
+
+        /// A link closed during the wait still gets the right verdict: the wait on it ends when the
+        /// link goes, a wait on its handle after that answers at once (a handle is never reused, so it
+        /// names no other link), and the read that follows, which is the verdict the session's step
+        /// makes under its lock, finds the link ended. Turned red by a wait that keeps waiting on a
+        /// link that has gone, or by a stale handle that is waited on as a live one.
+        #[test]
+        fn a_link_closed_during_the_wait_still_gets_the_right_verdict() {
+            check(|| {
+                let (_script, transport) = transport();
+                let waits = AppWaits::new(Arc::clone(&transport));
+                let socket =
+                    AppDatagramSocket::dial(&session(&transport, 64), &waits, PEER).unwrap();
+                let on = [LinkWait::input(
+                    socket.input_wait().expect("a wait for the owner"),
+                )];
+                let handle = socket.held.handle;
+                scope(|threads| {
+                    threads.spawn(|| {
+                        transport.release(handle);
+                    });
+                    assert_eq!(
+                        spent_ms(|| waits.wait(&on, 10_000_000)),
+                        0,
+                        "woken by the link's end, not the end of the wait"
+                    );
+                });
+                assert_eq!(
+                    spent_ms(|| waits.wait(&on, 10_000_000)),
+                    0,
+                    "a wait on a link that has gone answers at once"
+                );
+                assert!(
+                    waits.wait_room(on[0].on, 10_000_000),
+                    "and so does a wait for its room: the send that follows reports"
+                );
+                let mut buf = [0u8; 8];
+                assert_eq!(socket.try_recv(&mut buf), Err(AppLinkError::Closed));
+            });
+        }
+
+        /// The transport's wake ends a wait over its links once its waker is woken from another
+        /// thread, though no link has anything, and also when it was woken before the wait began; the
+        /// wait that finds it takes it. Before that, the wait sleeps its time. Turned red by a wait
+        /// that sleeps past the wake, loses one that came first, or leaves it woken.
+        #[test]
+        fn the_transports_wake_ends_the_wait_beside_its_links() {
+            check(|| {
+                let (_script, transport) = transport();
+                let waits = AppWaits::new(Arc::clone(&transport));
+                let socket =
+                    AppDatagramSocket::dial(&session(&transport, 64), &waits, PEER).unwrap();
+                let wake = waits.wake().expect("a host's transport makes a wake");
+                let set = [
+                    LinkWait::input(socket.input_wait().expect("a wait for the owner")),
+                    LinkWait::input(wake.on),
+                ];
+                assert_eq!(
+                    spent_ms(|| waits.wait(&set, 50_000)),
+                    50,
+                    "CONTROL: nothing woke it"
+                );
+                let waker = wake.waker.clone();
+                scope(|threads| {
+                    threads.spawn(move || waker.wake());
+                    assert_eq!(
+                        spent_ms(|| waits.wait(&set, 10_000_000)),
+                        0,
+                        "the wake ended the wait"
+                    );
+                });
+                assert_eq!(
+                    spent_ms(|| waits.wait(&set, 50_000)),
+                    50,
+                    "the wait that found the wake took it"
+                );
+                wake.waker.wake_by_ref();
+                assert_eq!(
+                    spent_ms(|| waits.wait(&set, 10_000_000)),
+                    0,
+                    "a wake that came before the wait began ends it"
+                );
+            });
+        }
+
+        /// A wake of another stack's that a test parks on: the system's of a session over both stacks,
+        /// which a wait naming it waits on until it is woken or the time is up, and which the wait
+        /// that finds it woken takes.
+        #[cfg(feature = "link-settings")]
+        struct ParkedWake {
+            woken: wz_host_sync::Mutex<bool>,
+            changed: wz_host_sync::Condvar,
+        }
+
+        #[cfg(feature = "link-settings")]
+        impl alloc::task::Wake for ParkedWake {
+            fn wake(self: Arc<Self>) {
+                self.wake_by_ref();
+            }
+
+            fn wake_by_ref(self: &Arc<Self>) {
+                *self.woken.lock() = true;
+                self.changed.notify_all();
+            }
+        }
+
+        /// The system's waits beside the transport's: no socket of their own, and the wake above.
+        #[cfg(feature = "link-settings")]
+        #[derive(Clone)]
+        struct Parked(Arc<ParkedWake>);
+
+        #[cfg(feature = "link-settings")]
+        const PARKED: WaitOn = WaitOn::Wake(41);
+
+        #[cfg(feature = "link-settings")]
+        impl LinkWaits for Parked {
+            type Wake = StackWake;
+
+            fn wait(&self, on: &[LinkWait], timeout_us: u64) {
+                if !on.contains(&LinkWait::input(PARKED)) {
+                    return;
+                }
+                let (mut woken, _) = self.0.changed.wait_timeout_while(
+                    self.0.woken.lock(),
+                    core::time::Duration::from_micros(timeout_us),
+                    |woken| !*woken,
+                );
+                *woken = false;
+            }
+
+            fn wait_room(&self, _on: WaitOn, _timeout_us: u64) -> bool {
+                true
+            }
+
+            fn wake(&self) -> Option<StackWake> {
+                Some(StackWake {
+                    on: PARKED,
+                    waker: core::task::Waker::from(Arc::clone(&self.0)),
+                })
+            }
+        }
+
+        /// One wait over the links of both stacks parks on the system's wake, which the program's
+        /// datagram wakes through the transport's own wake; a link of the program's that still holds
+        /// its datagram is found without a park; and the system's wake ends the wait as well. Before
+        /// anything comes, the wait sleeps its time. Turned red by a transport whose wake does not
+        /// wake the one beside it (`wake_beside`), by a wait over both that parks on the system's
+        /// entries alone, or by one that parks while a link of the program's has input.
+        #[cfg(feature = "link-settings")]
+        #[test]
+        fn one_wait_over_both_stacks_ends_for_either_stack() {
+            check(|| {
+                use crate::either_links::BothWaits;
+                let (_script, transport) = transport();
+                let waits = AppWaits::new(Arc::clone(&transport));
+                let socket =
+                    AppDatagramSocket::dial(&session(&transport, 64), &waits, PEER).unwrap();
+                let system = Parked(Arc::new(ParkedWake {
+                    woken: wz_host_sync::Mutex::new(false),
+                    changed: wz_host_sync::Condvar::new(),
+                }));
+                let both = BothWaits::new(system, waits.clone());
+                let program = LinkWait::input(socket.input_wait().expect("a wait for the owner"));
+                let mut set = [LinkWait::input(WaitOn::Socket(7)), program];
+                assert_eq!(
+                    spent_ms(|| both.wait(&set, 50_000)),
+                    50,
+                    "CONTROL: nothing came for either stack"
+                );
+                let handle = socket.held.handle;
+                scope(|threads| {
+                    threads.spawn(|| {
+                        transport
+                            .received(handle, b"d", Some("udp/198.51.100.3:50000"))
+                            .unwrap();
+                    });
+                    assert_eq!(
+                        spent_ms(|| both.wait(&set, 10_000_000)),
+                        0,
+                        "the program's datagram woke the system's wake"
+                    );
+                });
+                let mut found = 0;
+                assert_eq!(
+                    spent_ms(|| found = both.wait_ready(&mut set, 10_000_000)),
+                    0,
+                    "a link of the program's with input is found without a park"
+                );
+                assert!(found >= 1);
+                assert_eq!(set[0], program, "found first");
+                let mut buf = [0u8; 8];
+                assert!(matches!(socket.try_recv(&mut buf), Ok(Some(_))));
+                let waker = both.wake().expect("the system's wake").waker;
+                scope(|threads| {
+                    threads.spawn(move || waker.wake());
+                    assert_eq!(
+                        spent_ms(|| both.wait(&set, 10_000_000)),
+                        0,
+                        "the system's wake ended the wait"
+                    );
+                });
+            });
+        }
+
+        /// A handle of another stack's is not this transport's to wait on: the wait ends within a
+        /// look, not at its timeout. Turned red by a wait that sleeps its whole timeout on a handle
+        /// it cannot name.
+        #[test]
+        fn a_wait_on_a_handle_of_another_stack_is_a_look() {
+            check(|| {
+                let (_script, transport) = transport();
+                let waits = AppWaits::new(Arc::clone(&transport));
+                assert_eq!(
+                    spent_ms(|| waits.wait(&[LinkWait::input(WaitOn::Socket(3))], 10_000_000)),
+                    1,
+                    "a look is a millisecond"
+                );
+            });
+        }
+
+        /// An event object a socket of another stack sets is not this transport's either: the wait
+        /// ends within a look. Turned red by a `foreign` that names sockets alone, which would sleep
+        /// the whole timeout on an event.
+        #[test]
+        fn a_wait_on_an_event_of_another_stack_is_a_look() {
+            check(|| {
+                let (_script, transport) = transport();
+                let waits = AppWaits::new(Arc::clone(&transport));
+                assert_eq!(
+                    spent_ms(|| waits.wait(&[LinkWait::input(WaitOn::Event(3))], 10_000_000)),
+                    1,
+                    "a look is a millisecond"
+                );
+            });
+        }
+
+        /// Links opened to be waited on by their owner give the owner a wait for each link and do not
+        /// wait in the link's loop: the thread that steps the session never sleeps there with the
+        /// session held, and a hundred turns of the loop take no tick each. That holds of a dialled
+        /// stream and datagram link, of a stream a listener accepted and of a begun dial once the
+        /// program reports it up. The CONTROL is the same links of links not opened so: no wait for the
+        /// owner, and each turn of a stream's loop waits its tick for input.
+        #[test]
+        fn links_waited_by_their_owner_give_a_wait_and_do_not_wait_in_their_loop() {
+            check(|| {
+                use crate::ip_stack::OwnedHeapLink;
+                use crate::session_drive::SessionDatagramLink;
+
+                /// The links a session over `transport` holds: two dialled, one accepted, one begun.
+                fn opened(
+                    transport: &Arc<AppTransport>,
+                    links: &AppLinks<OneTask>,
+                ) -> Vec<OpenedLink<OwnedHeapLink>> {
+                    let mut opened = vec![
+                        links.open_initiator(Locator::tcp(PEER)).expect("a stream"),
+                        links
+                            .open_initiator(Locator::udp(PEER))
+                            .expect("a datagram link"),
+                    ];
+                    let listener = links.open_listener(Locator::tcp(PEER)).expect("listening");
+                    let listening = transport.with(|table| {
+                        (1..=16)
+                            .find(|handle| table.kind(*handle) == Some(AppLinkKind::StreamListen))
+                            .expect("the listener's link")
+                    });
+                    transport
+                        .accepted(listening, "tcp/198.51.100.3:50000")
+                        .unwrap();
+                    opened.push(
+                        listener
+                            .accept()
+                            .expect("the listener stands")
+                            .expect("the accepted stream is a link"),
+                    );
+                    let mut begun = links
+                        .begin_initiator(Locator::tcp(PEER))
+                        .expect("the program is asked");
+                    opened.push(
+                        begun
+                            .poll()
+                            .expect("the program answered up at once")
+                            .expect("the link is up"),
+                    );
+                    opened
+                }
+
+                let (_script, own_transport) = transport();
+                let own_loop = AppLinks::new(session(&own_transport, 64));
+                for (at, link) in opened(&own_transport, &own_loop).iter().enumerate() {
+                    assert!(
+                        link.pump().input_wait().is_none(),
+                        "CONTROL: link {at} gives its owner no wait"
+                    );
+                }
+                let stream = own_loop
+                    .open_initiator(Locator::tcp(PEER))
+                    .expect("a stream");
+                let ticks = spent_ms(|| {
+                    for _ in 0..20 {
+                        stream.pump().service();
+                    }
+                });
+                assert!(
+                    ticks >= 20,
+                    "CONTROL: each turn waits its tick in the loop ({ticks} ms)"
+                );
+
+                let (_script, transport) = transport();
+                let owner = AppLinks::new(session(&transport, 64)).waited_by_owner();
+                for (at, link) in opened(&transport, &owner).iter().enumerate() {
+                    assert!(
+                        link.pump().input_wait().is_some(),
+                        "link {at} gives its owner a wait"
+                    );
+                    let waited = spent_ms(|| {
+                        for _ in 0..100 {
+                            link.pump().service();
+                        }
+                    });
+                    assert_eq!(waited, 0, "link {at}: a turn of the loop waited");
+                }
+            });
+        }
+
+        /// On a transport bound to the test's thread, a write made on another thread calls the program
+        /// not at all and leaves the link open, its bytes held; the drive thread's next read offers
+        /// them, in order behind nothing. The CONTROL is the same write on the drive thread, which the
+        /// program takes at once. Turned red by a send made off the drive thread, and by a link marked
+        /// blocked by a send that never asked the program.
+        #[test]
+        fn a_write_off_the_drive_thread_is_held_and_leaves_at_the_drive_threads_next_read() {
+            check(|| {
+                let (script, transport) = bindable();
+                let stream = dialled(&transport);
+                let word = transport.bind_drive().expect("the test's thread binds");
+                assert_eq!(stream.write(b"ab"), Ok(2));
+                assert_eq!(
+                    script.sent.lock().unwrap().as_slice(),
+                    b"ab",
+                    "CONTROL: the drive thread's write is taken at once"
+                );
+                let written = scope(|threads| threads.spawn(|| stream.write(b"cde")).join());
+                assert_eq!(written, Ok(3), "held, not failed");
+                assert_eq!(
+                    script.sent.lock().unwrap().as_slice(),
+                    b"ab",
+                    "the program was not called off the drive thread"
+                );
+                assert_eq!(held(&transport, stream.held.handle), b"cde");
+                assert_eq!(
+                    transport.with(|table| table.state(stream.held.handle)),
+                    Some(wz_session_core::app_link::AppLinkState::Open),
+                    "the link is not marked blocked"
+                );
+                let mut buf = [0u8; 8];
+                assert_eq!(stream.try_read(&mut buf), Ok(None), "nothing to read");
+                assert_eq!(script.sent.lock().unwrap().as_slice(), b"abcde");
+                assert!(held(&transport, stream.held.handle).is_empty());
+                transport.release_drive(word);
+            });
+        }
+
+        /// On a transport bound to the test's thread, a datagram sent on another thread is not sent and
+        /// is counted; the drive thread's is sent. Turned red by a datagram dropped with no count, and
+        /// by one sent off the drive thread.
+        #[test]
+        fn a_datagram_off_the_drive_thread_is_counted_not_sent() {
+            check(|| {
+                let (script, transport) = bindable();
+                let socket = AppDatagramSocket::dial(
+                    &session(&transport, 64),
+                    &AppWaits::new(Arc::clone(&transport)),
+                    PEER,
+                )
+                .expect("the program answers up");
+                let word = transport.bind_drive().expect("the test's thread binds");
+                let sent = scope(|threads| threads.spawn(|| socket.send_to(PEER, b"x")).join());
+                assert_eq!(sent, Err(AppLinkError::WouldBlock));
+                assert!(script.sent.lock().unwrap().is_empty());
+                assert_eq!(transport.take_sends_not_made(), 1);
+                assert_eq!(socket.send_to(PEER, b"y"), Ok(()));
+                assert_eq!(script.sent.lock().unwrap().as_slice(), b"y");
+                assert_eq!(
+                    transport.take_sends_not_made(),
+                    0,
+                    "CONTROL: the drive thread's datagram is not counted"
+                );
+                transport.release_drive(word);
+            });
+        }
     }
 }
