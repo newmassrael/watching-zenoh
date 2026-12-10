@@ -1166,6 +1166,7 @@ families = ["residue", "rest"]
 cases = ["*"]
 owner = "sized-1210"
 estimate = [0, 5383]
+measured = ["pico-api-coop-nostd=-635", "pico-client-coop-nostd=+0"]
 
 [[step]]
 id = "D9-left"
