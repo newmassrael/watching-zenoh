@@ -38,7 +38,7 @@ use crate::result::{
 /// stream.
 fn slot_limit() -> usize {
     if cfg!(feature = "e2e-sender-demux") {
-        wz_session_core::process_limits::snapshot::take().e2e_sender_slots
+        wz_session_core::process_limits::snapshot::take().e2e_sender_slots()
     } else {
         0
     }
