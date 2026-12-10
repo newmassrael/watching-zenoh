@@ -64,6 +64,8 @@ extern crate std;
 
 use core::cell::Cell;
 use core::ffi::c_void;
+#[cfg(feature = "std-thread")]
+use core::marker::PhantomData;
 use core::panic::AssertUnwindSafe;
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use core::time::Duration;
@@ -1392,6 +1394,149 @@ pub fn simulate(scenario: impl FnOnce() + Send + 'static) {
          it is a scenario for the search of `check`",
         decisions.len()
     );
+}
+
+/// Threads of the calling thread's run that borrow from it, each started in `body` and ended
+/// before this returns ([`Scope::spawn`]), as `std::thread::scope`'s are: a wait the host makes for
+/// a thread is one the model does not see, so a scenario that shares what it borrowed starts its
+/// threads here. Fails on a thread of no run.
+///
+/// A panic of `body` fails the run, as any thread's does, and the calling thread then waits for
+/// good and never unwinds past what its threads borrow.
+#[cfg(feature = "std-thread")]
+pub fn scope<'env, T>(body: impl for<'scope> FnOnce(&'scope Scope<'scope, 'env>) -> T) -> T {
+    let Some(me) = member() else {
+        panic!("a scope of threads of a model's run was opened on a thread of none");
+    };
+    let scope = Scope {
+        me,
+        places: Mutex::new(Vec::new()),
+        scope: PhantomData,
+        env: PhantomData,
+    };
+    match std::panic::catch_unwind(AssertUnwindSafe(|| body(&scope))) {
+        Ok(value) => {
+            // One at a time and with no guard kept: a thread waited for may start another.
+            while let Some(place) = scope.take_place() {
+                join_or_wait_for_good(place);
+            }
+            value
+        }
+        Err(payload) => {
+            panicked(me, payload);
+            wait_for_good()
+        }
+    }
+}
+
+/// The scope of a run's threads that borrow from the thread that opened it ([`scope`]).
+#[cfg(feature = "std-thread")]
+pub struct Scope<'scope, 'env: 'scope> {
+    me: Member,
+    /// The places of the threads started, which the scope waits for as it ends.
+    places: Mutex<Vec<usize>>,
+    /// Invariant in both, as `std::thread::Scope` is: neither may be shortened to let a thread
+    /// keep a borrow the scope does not outlive.
+    scope: PhantomData<&'scope mut &'scope ()>,
+    env: PhantomData<&'env mut &'env ()>,
+}
+
+/// A thread of a [`Scope`], which the scope waits for whether or not it is joined.
+#[cfg(feature = "std-thread")]
+pub struct ScopedThread<'scope, T> {
+    place: usize,
+    value: Arc<Mutex<Option<T>>>,
+    scope: PhantomData<&'scope ()>,
+}
+
+#[cfg(feature = "std-thread")]
+impl<'scope, 'env> Scope<'scope, 'env> {
+    /// The place of a thread started and not yet waited for.
+    fn take_place(&self) -> Option<usize> {
+        self.places
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .pop()
+    }
+
+    /// Run `body` on a thread of the run, and let it run first if the schedule says so. A panic
+    /// of `body` fails the run.
+    pub fn spawn<T: Send + 'scope>(
+        &'scope self,
+        body: impl FnOnce() -> T + Send + 'scope,
+    ) -> ScopedThread<'scope, T> {
+        let place = run_of(&mut lock(), self.me).map(Run::add_thread);
+        let Some(place) = place else {
+            wait_for_good();
+        };
+        let value = Arc::new(Mutex::new(None));
+        let made = Arc::clone(&value);
+        let body: Box<dyn FnOnce() + Send + 'scope> = Box::new(move || {
+            let answer = body();
+            *made.lock().unwrap_or_else(PoisonError::into_inner) = Some(answer);
+        });
+        // SAFETY: the body is run and dropped before its thread's place ends (`start`), and what
+        // it borrows outlives that: `scope` returns only once every place it started has ended,
+        // and waits for good where the run failed, so the frames borrowed from are never left.
+        let body: Box<dyn FnOnce() + Send + 'static> = unsafe { core::mem::transmute(body) };
+        let me = Member {
+            run: self.me.run,
+            place,
+        };
+        if start(me, None, body).is_none() {
+            panic!("the host gave the scope no thread");
+        }
+        self.places
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(place);
+        point();
+        ScopedThread {
+            place,
+            value,
+            scope: PhantomData,
+        }
+    }
+}
+
+#[cfg(feature = "std-thread")]
+impl<T> ScopedThread<'_, T> {
+    /// Wait until the thread has ended: what its body made.
+    pub fn join(self) -> T {
+        join_or_wait_for_good(self.place);
+        let value = self
+            .value
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        match value {
+            Some(value) => value,
+            None => wait_for_good(),
+        }
+    }
+}
+
+/// Wait until the thread of the calling thread's run at `place` has ended; for good where the run
+/// is over before it has.
+#[cfg(feature = "std-thread")]
+fn join_or_wait_for_good(place: usize) {
+    join_place(place);
+    let ended = member().is_some_and(|me| {
+        run_of(&mut lock(), me)
+            .is_some_and(|run| matches!(run.threads.get(place), Some(Status::Ended)))
+    });
+    if !ended {
+        wait_for_good();
+    }
+}
+
+/// What a thread of a run that failed does: nothing more, its frames kept for the threads that
+/// borrow from them.
+#[cfg(feature = "std-thread")]
+fn wait_for_good() -> ! {
+    loop {
+        std::thread::park();
+    }
 }
 
 /// A point where the checker may run another thread, for a test's own step between two reads or
