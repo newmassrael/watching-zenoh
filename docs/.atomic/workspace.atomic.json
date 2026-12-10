@@ -5301,6 +5301,21 @@
       "carry_forward_bullets": [
         "In-place fills (gate header R numbers, ABI revision tokens) still make scripts/lib and the token directories derive outputs; they move to files of their own."
       ]
+    },
+    "Round 5031": {
+      "decision_summary": "- The measurement commands tolerate the measure taint, so only they are placed on a measurement machine (pc5, owner 12-10).",
+      "changes_bullets": [
+        "e37cbe8569 build(bx): Let the measurement commands onto a measurement machine"
+      ],
+      "verification_bullets": [
+        "bx release 6ab0f14f reads tolerates (RFC 0100); the registry marks pc5 after this lands."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
