@@ -33,11 +33,11 @@ pub fn serde_leb128_value(bytes: &[u8]) -> Result<serde_leb128_read::SerdeLeb128
             }
         }
         let low: u64 = (b & 127) as u64;
-        value = value | u64::checked_shl(low, sce_forge_runtime::algorithm::mul::<u32>(7, i)?).unwrap_or(0);
+        value = value | sce_forge_runtime::algorithm::proven::shl::<u64, _>(low, sce_forge_runtime::algorithm::proven::mul::<u32>(7, i));
         if b & 128 == 0 {
-            length = sce_forge_runtime::algorithm::add::<u32>(i, 1)?;
+            length = sce_forge_runtime::algorithm::proven::add::<u32>(i, 1);
         }
-        i = sce_forge_runtime::algorithm::add::<u32>(i, 1)?;
+        i = sce_forge_runtime::algorithm::proven::add::<u32>(i, 1);
     }
     if !(length != 0) {
         return Err(sce_forge_runtime::algorithm::AlgorithmError::Precondition);

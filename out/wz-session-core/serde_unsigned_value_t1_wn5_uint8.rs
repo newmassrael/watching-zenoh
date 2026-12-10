@@ -25,10 +25,10 @@ pub fn serde_unsigned_value_t1_wn5_uint8(bytes: &[u8]) -> Result<u8, sce_forge_r
     }
     let mut v: u8 = 0;
     let mut k: u32 = 0;
-    while k < sce_forge_runtime::algorithm::div::<u32>(8u32, 8u32)? {
+    while k < sce_forge_runtime::algorithm::proven::div::<u32>(8u32, 8u32) {
         let b: u8 = sce_forge_runtime::algorithm::at(&bytes, k)?;
-        v = v | u8::checked_shl(b, sce_forge_runtime::algorithm::mul::<u32>(8, k)?).unwrap_or(0);
-        k = sce_forge_runtime::algorithm::add::<u32>(k, 1)?;
+        v = v | sce_forge_runtime::algorithm::proven::shl::<u8, _>(b, sce_forge_runtime::algorithm::proven::mul::<u32>(8, k));
+        k = sce_forge_runtime::algorithm::proven::add::<u32>(k, 1);
     }
     return Ok(v);
 }
