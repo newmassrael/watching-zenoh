@@ -322,7 +322,7 @@ fn fill_random(out: &mut [u8]) {
     let mut state = wz_host_sync::monotonic_ns()
         ^ epoch_micros().rotate_left(32)
         ^ (wz_host_sync::current_thread() as u64).rotate_left(16)
-        ^ out.as_ptr().addr() as u64;
+        ^ out.as_ptr() as usize as u64;
     for chunk in out.chunks_mut(8) {
         state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
         let mut z = state;
