@@ -1,0 +1,21 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+- The determinism gate reads every crate, process-global state and
+  multi-thread runtimes; a host-reaching test needs a row or a move.
+- flake-zero.md lays out a suite where flakes cannot arise.
+'''
+changes = '''
+- 9314b56287 docs(design): Lay out a test suite where flakes cannot ar
+- 65dd0d16cb docs(tests): Give every newly read test module its row
+- 4b373165c3 test(pico): Run three peer tests in the simulated world
+- 2c363215fe feat(verify): Read shared state and every crate's inline 
+- 950226bdee test(verify): Hold the test layer gate to every crate and
+'''
+verification = '''
+- deterministic_test_layer_gate --check passes (2687 modules).
+- Gate selftest 13/13; clippy of wz-verify.
+'''
+carry = '''
+- 533 pending rows each name the seam that moves them (F2).
+- Nightly seed-determinism lane (F3).
+'''
