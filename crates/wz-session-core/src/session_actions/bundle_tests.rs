@@ -10075,6 +10075,44 @@ mod room_ask {
         assert_eq!(link.sent().len(), 1, "nothing more left");
         assert!(!actions.congestion_close_ordered(), "and nothing closed");
     }
+
+    /// A retraction its link had no room for is owed and not lost: the next declaration, made once
+    /// the link has room, goes after it, so the peer is told what a link with room all along told
+    /// it. CONTROL: the same three changes on a link with room all along. Turned red by a
+    /// retraction whose entry is dropped before its send is taken (`retract_and_send` removing
+    /// it first), or a declaration sent ahead of a retraction owed.
+    #[cfg(all(
+        feature = "session-reconnect",
+        feature = "declare-subscriber",
+        feature = "declare-undeclare"
+    ))]
+    #[test]
+    fn a_retraction_refused_for_room_reaches_the_peer_before_the_next_declaration() {
+        let control = RoomLink::new(true);
+        let told = session(&control);
+        told.set_room_ask(RoomAsk::Tries);
+        assert_eq!(told.send_declare_subscriber(3, key()), Ok(()));
+        assert_eq!(told.send_undeclare_subscriber(3), Ok(()));
+        assert_eq!(told.send_declare_subscriber(4, key()), Ok(()));
+        assert_eq!(control.sent().len(), 3, "CONTROL: three changes told");
+
+        let link = RoomLink::new(true);
+        let actions = session(&link);
+        actions.set_room_ask(RoomAsk::Tries);
+        assert_eq!(actions.send_declare_subscriber(3, key()), Ok(()));
+        link.room.store(false, Ordering::SeqCst);
+        assert_eq!(
+            actions.send_undeclare_subscriber(3),
+            Err(SendWireError::NoRoom)
+        );
+        link.free();
+        assert_eq!(actions.send_declare_subscriber(4, key()), Ok(()));
+        assert_eq!(
+            link.sent(),
+            control.sent(),
+            "the retraction reached the peer, ahead of the declaration after it"
+        );
+    }
 }
 
 /// A link's own transport messages leave by its own door (`TxRoute::send_unframed`), each on
