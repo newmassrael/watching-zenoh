@@ -17,6 +17,7 @@
 //! end its stream), the session's open returns, and the session does not dial the node again
 //! while that link holds it.
 
+#![cfg(feature = "link-tcp")]
 #![cfg(all(feature = "peer", feature = "multi-thread", feature = "unstable-api"))]
 
 use std::ffi::CString;

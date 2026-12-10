@@ -348,8 +348,10 @@ pub(crate) fn count_panics() {
 // path a message takes allocates, so every allocation a window counts is the library's.
 
 /// The locator the listening session listens on and the dialling session dials. Synthetic.
+#[cfg(feature = "link-tcp")]
 pub(crate) const LISTEN: &CStr = c"tcp/192.0.2.100:7447";
 /// The address the listening program accepts the dial under. Synthetic.
+#[cfg(feature = "link-tcp")]
 pub(crate) const ACCEPTED_REMOTE: &CStr = c"tcp/192.0.2.200:41000";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -561,6 +563,7 @@ impl Pipe {
 
     /// Hand the listening session a link accepted on its listener beside the pair, as a stack
     /// hands it a connection whose peer never speaks; whether the session took it.
+    #[cfg(feature = "link-tcp")]
     pub(crate) fn accept_beside(&self) -> bool {
         let mut accepted: zext_link_t = 0;
         self.through(Side::Listening, |transport| unsafe {
@@ -611,6 +614,7 @@ unsafe fn ctx<'a>(context: *mut c_void) -> &'a SideCtx {
     &*(context as *const SideCtx)
 }
 
+#[cfg(feature = "link-tcp")]
 unsafe extern "C" fn on_open(
     context: *mut c_void,
     link: zext_link_t,
@@ -770,6 +774,7 @@ unsafe extern "C" fn on_drop(context: *mut c_void) {
 }
 
 /// A transport of `side` over the pipe, owned at a stable address.
+#[cfg(feature = "link-tcp")]
 pub(crate) fn make_transport(pipe: &Arc<Pipe>, side: Side) -> *mut zext_owned_transport_t {
     let context = Box::into_raw(Box::new(SideCtx {
         pipe: Arc::clone(pipe),
@@ -892,6 +897,7 @@ pub(crate) unsafe fn view(key: &CStr) -> z_view_keyexpr_t {
 }
 
 /// A config with `key` set to the pipe's locator, carrying `transport`.
+#[cfg(feature = "link-tcp")]
 pub(crate) unsafe fn config_over(
     key: u8,
     transport: *mut zext_owned_transport_t,
@@ -915,6 +921,7 @@ pub(crate) type Shape = unsafe fn(&mut z_owned_config_t);
 /// A config given nothing besides the pipe.
 pub(crate) unsafe fn unshaped(_config: &mut z_owned_config_t) {}
 
+#[cfg(feature = "link-tcp")]
 pub(crate) unsafe fn open_over(
     key: u8,
     transport: *mut zext_owned_transport_t,
@@ -923,6 +930,7 @@ pub(crate) unsafe fn open_over(
 }
 
 /// A session over the pipe whose config `shape` was handed first.
+#[cfg(feature = "link-tcp")]
 pub(crate) unsafe fn open_over_shaped(
     key: u8,
     transport: *mut zext_owned_transport_t,
@@ -1117,22 +1125,26 @@ impl Pair {
     /// The listening session and its entities, and the dialling session when `dial`: its
     /// route to the listener made (a put heard) and a get answered, so what a later call does is
     /// the call's own work and not the first exchange of a route.
+    #[cfg(feature = "link-tcp")]
     pub(crate) unsafe fn open(dial: bool) -> Self {
         Self::open_shaped(dial, unshaped)
     }
 
     /// As `open`, each session's config handed `shape` before it opens.
+    #[cfg(feature = "link-tcp")]
     pub(crate) unsafe fn open_shaped(dial: bool, shape: Shape) -> Self {
         Self::open_prepared(dial, shape, |_| {})
     }
 
     /// The listening session alone, its config handed `shape`, over a pipe that refuses its
     /// listen (`Pipe::refuse_listens`) from before it opens.
+    #[cfg(feature = "link-tcp")]
     pub(crate) unsafe fn open_refusing_listens(shape: Shape) -> Self {
         Self::open_prepared(false, shape, |pipe| pipe.refuse_listens(true))
     }
 
     /// As `open_shaped`, the pipe handed `prepare` before either session opens.
+    #[cfg(feature = "link-tcp")]
     unsafe fn open_prepared(dial: bool, shape: Shape, prepare: impl FnOnce(&Pipe)) -> Self {
         let (pipe, teller) = Pipe::start();
         prepare(&pipe);

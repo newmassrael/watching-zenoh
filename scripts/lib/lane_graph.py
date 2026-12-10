@@ -74,8 +74,11 @@ directory is the tracked manifest of that name the workspace's members, its path
                                                    their test-only items (`rust_scan`); and of a
                                                    package built itself, the tests, benches and
                                                    examples no build of it names (`untargeted`)
+    gated_off(tree, files, features, named) -> paths
+                                                   of a package's sources, those a `cfg` of a
+                                                   feature a build does not turn on keeps out of it
     rust_scan(text) -> RustScan                    a Rust source's test-only items, `mod`
-                                                   declarations and string literals
+                                                   declarations, their `cfg`s and string literals
     scan_of(tree, path) -> RustScan                `rust_scan` of a commit's blob, made once and
                                                    kept in the store
     scan_known(tree, path) -> bool                 whether `scan_of` would read it, not make it
@@ -786,9 +789,11 @@ def _flag(value, default: bool) -> bool:
     return value
 
 
+@functools.lru_cache(maxsize=None)
 def feature_model(text: str, workspace_text: str) -> FeatureModel | None:
     """The features and dependencies of a package's manifest, the workspace's `[workspace.
-    dependencies]` filled in; None for a manifest this reader does not read."""
+    dependencies]` filled in; None for a manifest this reader does not read. A text is read once:
+    each leg of Layer C1bnl asks the manifests of its package's closure (`feature_closure`)."""
     try:
         doc = read_toml(text)
         inherited = (read_toml(workspace_text).get("workspace") or {}).get("dependencies") or {}
@@ -907,10 +912,32 @@ def _enabled(m: FeatureModel, asked: set[str], default: bool, every: bool) -> di
     return out
 
 
+def _features_on(m: FeatureModel, asked: set[str], default: bool) -> frozenset[str]:
+    """Every feature of a package a build that asks these of it may turn on, a dependency's name
+    among them where it may be the feature that dependency implies."""
+    on: set[str] = set()
+    stack = [*asked, "default"] if default else list(asked)
+    while stack:
+        f = stack.pop()
+        if f in on:
+            continue
+        on.add(f)
+        stack.extend(m.features.get(f, ()))
+        if "/" in f:
+            stack.append(f.split("/", 1)[0].rstrip("?"))
+    return frozenset(on)
+
+
 def feature_closure(tree, ws: Workspace, asks: dict[str, Ask]) -> set[str]:
     """The packages a build of `asks` (key -> what is asked of it) compiles (see the section above),
     never more than `closure` of its keys. A key's dev-dependencies are built only when its ask
     compiles a target that links them (`Ask.dev`)."""
+    return set(feature_sets(tree, ws, asks))
+
+
+def feature_sets(tree, ws: Workspace, asks: dict[str, Ask]) -> dict[str, frozenset[str] | None]:
+    """{package: every feature of it the build may turn on} of the packages `feature_closure`
+    names; None for a package asked for every one, or whose features this reader does not read."""
     root_manifest = f"{ws.root}/Cargo.toml" if ws.root else "Cargo.toml"
     workspace_text = tree.text(root_manifest) or ""
     models: dict[str, FeatureModel | None] = {}
@@ -970,7 +997,12 @@ def feature_closure(tree, ws: Workspace, asks: dict[str, Ask]) -> set[str]:
         # A lock edge no dependency of the manifest names is read as built, whole.
         for t in sorted(followed - named):
             ask(t, (), True, True)
-    return set(feats) & closure(ws, asks)
+    sets: dict[str, frozenset[str] | None] = {}
+    for key in set(feats) & closure(ws, asks):
+        m = model(key)
+        read = m is not None and key not in every and _enabled(m, feats[key], default[key], False) is not None
+        sets[key] = _features_on(m, feats[key], default[key]) if read else None
+    return sets
 
 
 def workspace_files(tree, ws: Workspace) -> list[str]:
@@ -1108,6 +1140,11 @@ TEST_DIRS = ("tests", "benches", "examples")
 TEST_FREE = "sha256-without-test-items:"
 
 
+#: What a `cfg` asks of a package's features: sets of them, one of which must be on whole. `((),)`
+#: asks nothing.
+Needs = tuple[tuple[str, ...], ...]
+
+
 class RustScan(NamedTuple):
     """What one Rust source holds for a build that is not its package's test build."""
 
@@ -1131,6 +1168,10 @@ class RustScan(NamedTuple):
     private: bool = False
     #: whether every module the text loads is found where its name says (`_plain_mods`)
     plain_mods: bool = False
+    #: what the `#![cfg]` of the text asks of its package's features (`_module_cfgs`)
+    own_cfg: Needs = ((),)
+    #: (name, what its `#[cfg]` asks) of each `mod name;`, in order
+    mod_cfgs: tuple[tuple[str, Needs], ...] = ()
 
 
 #: The tokens `rust_scan` reads: punctuation, string literals (plain, prefixed and raw), the
@@ -1470,6 +1511,97 @@ def _plain_mods(text: str) -> bool:
     return True
 
 
+#: A `cfg` that comes to more sets of features than this is read as asking nothing.
+_NEEDS_MOST = 64
+
+
+def _all_needs(parts: list[Needs]) -> Needs:
+    """What every one of `parts` asks together."""
+    out: set[tuple[str, ...]] = {()}
+    for part in parts:
+        out = {tuple(sorted({*a, *b})) for a in out for b in part}
+        if len(out) > _NEEDS_MOST:
+            return ((),)
+    return tuple(sorted(out))
+
+
+def _cfg_needs(pred: list[Token]) -> Needs:
+    """What a `cfg` predicate asks of the features: `feature = ".."`, and `all` and `any` of what
+    this reads. Any other predicate (`not`, `test`, a target's) asks nothing, since it holds in
+    some build whatever the features."""
+    if len(pred) == 2 and _is(pred[0], "i", "feature") and pred[1][0] == "s":
+        return ((pred[1][1],),)
+    if len(pred) < 3 or pred[0][0] != "i" or pred[0][1] not in ("all", "any") or not _is(pred[1], "p", "("):
+        return ((),)
+    last = len(pred) - 1
+    if _closing(pred, 1) != last:
+        return ((),)
+    parts: list[Needs] = []
+    depth, start = 0, 2
+    for j in range(2, last + 1):
+        kind, value = pred[j][0], pred[j][1]
+        if j == last or (depth == 0 and kind == "p" and value == ","):
+            if j > start:
+                parts.append(_cfg_needs(pred[start:j]))
+            start = j + 1
+        elif kind == "p" and value in _OPENS:
+            depth += 1
+        elif kind == "p" and value in _CLOSES:
+            depth -= 1
+    if pred[0][1] == "all":
+        return _all_needs(parts)
+    return tuple(sorted({alt for part in parts for alt in part}))
+
+
+def _module_cfgs(text: str) -> tuple[Needs, tuple[tuple[str, Needs], ...]]:
+    """(what the `#![cfg]`s at the top of a Rust text ask of its package's features, the name of
+    each `mod name;` and what the `#[cfg]`s on it ask). A `mod` inside a bracket (an inline
+    module's, a macro's) asks nothing here, and neither does one with a `#[path]`, whose file its
+    name does not say."""
+    toks = _rust_tokens(text, _RUST_ALL_MARK)
+    own: list[Needs] = []
+    mods: list[tuple[str, Needs]] = []
+    depth = 0
+    i = 0
+    while i < len(toks):
+        kind, value = toks[i][0], toks[i][1]
+        if kind == "p" and value in _OPENS:
+            depth += 1
+        elif kind == "p" and value in _CLOSES:
+            depth -= 1
+        elif kind == "p" and value == "#":
+            asked: list[Needs] = []
+            placed = False
+            j = i
+            while j < len(toks) and _is(toks[j], "p", "#"):
+                inner = j + 1 < len(toks) and _is(toks[j + 1], "p", "!")
+                at = j + 2 if inner else j + 1
+                close = _closing(toks, at) if at < len(toks) and _is(toks[at], "p", "[") else None
+                if close is None:
+                    break
+                if (_is(toks[at + 1], "i", "cfg") and at + 2 < close and _is(toks[at + 2], "p", "(")
+                        and _closing(toks, at + 2) == close - 1):
+                    needs = _cfg_needs(toks[at + 3:close - 1])
+                    if not inner:
+                        asked.append(needs)
+                    elif depth == 0:
+                        own.append(needs)
+                placed = placed or _is(toks[at + 1], "i", "path")
+                j = close + 1
+            end = next((k for k in range(j, min(j + 12, len(toks))) if _is(toks[k], "p", ";")), None)
+            name = _mod_decl(toks[j:end + 1]) if end is not None else None
+            if name is not None:
+                mods.append((name, _all_needs(asked) if depth == 0 and not placed else ((),)))
+                j = end + 1
+            i = max(j, i + 1)
+            continue
+        elif (kind == "i" and value == "mod" and i + 2 < len(toks) and toks[i + 1][0] == "i"
+              and _is(toks[i + 2], "p", ";")):
+            mods.append((toks[i + 1][1], ((),)))
+        i += 1
+    return _all_needs(own), tuple(mods)
+
+
 def without_test_items(text: str) -> str | None:
     """The Rust text without its test-only items; None when it has none."""
     return _rust_parts(text)[0]
@@ -1478,7 +1610,9 @@ def without_test_items(text: str) -> str | None:
 def rust_scan(text: str) -> RustScan:
     """What a Rust text holds for a build that is not its package's test build."""
     kept, scan = _rust_parts(text)
-    return scan._replace(free=None if kept is None else hashlib.sha256(kept.encode("utf-8")).hexdigest(),
+    own_cfg, mod_cfgs = _module_cfgs(text)
+    return scan._replace(own_cfg=own_cfg, mod_cfgs=mod_cfgs,
+                         free=None if kept is None else hashlib.sha256(kept.encode("utf-8")).hexdigest(),
                          private=_private_module(text), plain_mods=_plain_mods(text))
 
 
@@ -1586,11 +1720,12 @@ def _manifest_strings(text: str) -> list[str]:
 
 #: Scans by blob, of trees that are commits (a checkout's file is not its index blob).
 _SCANS: dict[str, RustScan] = {}
-#: The places of a kept file (`_places`) by its blob and how it is read, before the tree's paths
-#: filter them, and after, by the tree's paths too (`shape`), each with what making it asked of
-#: the tree's paths (`git_tree.kept`).
-_RAW_PLACES: dict[tuple[str, str, str | None, bool], tuple[frozenset[str], frozenset[tuple]]] = {}
-_PLACES: dict[tuple[str, str, str, str | None, bool], tuple[frozenset[str], frozenset[tuple]]] = {}
+#: The places of a kept file the tree has (`_places`) and those that name a file (`_named_files`),
+#: by its blob, how it is read and the tree's paths (`shape`), each with what making it asked of
+#: the tree's paths (`git_tree.kept`). The places the tree has not, a thousand for each it has,
+#: are no more kept than said.
+_PLACES: dict[tuple, tuple[frozenset[str], tuple]] = {}
+_NAMED: dict[tuple, tuple[tuple[tuple[str, str | None], ...], tuple]] = {}
 _DIRS: dict[str, frozenset[str]] = {}
 _SHAPES: dict[str, str] = {}
 
@@ -1605,6 +1740,10 @@ def _scanner_version() -> str:
     return hashlib.sha256(Path(__file__).read_bytes()).hexdigest()[:16]
 
 
+def _needs(stored: list[list[str]]) -> Needs:
+    return tuple(tuple(alt) for alt in stored)
+
+
 def _stored_scan(oid: str) -> RustScan | None:
     if SCAN_STORE is None:
         return None
@@ -1612,7 +1751,8 @@ def _stored_scan(oid: str) -> RustScan | None:
         doc = json.loads(plan_store.read_text(SCAN_STORE / _scanner_version() / oid[:2] / f"{oid}.json"))
         return RustScan(doc["free"], tuple((n, p) for n, p in doc["test_mods"]), tuple(doc["mods"]),
                         tuple(doc["kept_strings"]), tuple(doc["strings"]), tuple(doc["data"]),
-                        tuple(doc["kept_data"]), bool(doc["private"]), bool(doc["plain_mods"]))
+                        tuple(doc["kept_data"]), bool(doc["private"]), bool(doc["plain_mods"]),
+                        _needs(doc["own_cfg"]), tuple((n, _needs(asks)) for n, asks in doc["mod_cfgs"]))
     except (OSError, ValueError, KeyError, TypeError):
         return None
 
@@ -1717,18 +1857,30 @@ def _places(tree, path: str, owner: str | None, narrowed: bool) -> frozenset[str
 
     def make() -> frozenset[str]:
         dirs = tree_dirs(tree)
-        return frozenset(p for p in _named_places(tree, path, owner, narrowed) if p in tree.entries or p in dirs)
+        return frozenset(p for p in _raw_places(tree, path, owner, narrowed) if p in tree.entries or p in dirs)
 
     return git_tree.kept(_PLACES, key, make)
 
 
-def _named_places(tree, path: str, owner: str | None, narrowed: bool) -> frozenset[str]:
-    """`_raw_places` of a file, made once a blob; a place the tree does not hold is kept."""
+def _named_files(tree, path: str, owner: str | None, narrowed: bool, links: tuple[str, ...],
+                 without: frozenset[str] | set[str] = frozenset()) -> tuple[tuple[str, str | None], ...]:
+    """Each place of a file (`_raw_places`) not in `without` that names something of the tree, a
+    tracked path at or below it or a gitlink of `links` it is or is inside of, sorted: (the
+    place, that gitlink or None)."""
+    def make() -> tuple[tuple[str, str | None], ...]:
+        out = []
+        for place in sorted(_raw_places(tree, path, owner, narrowed)):
+            if place in without:
+                continue
+            link = next((g for g in links if place == g or place.startswith(g + "/")), None)
+            if link is not None or place in tree.entries or tree.under(place):
+                out.append((place, link))
+        return tuple(out)
+
     entry = tree.entries.get(path)
-    if entry is None:
-        return frozenset(_raw_places(tree, path, owner, narrowed))
-    raw_key = (entry.oid, path, owner, narrowed)
-    return git_tree.kept(_RAW_PLACES, raw_key, lambda: frozenset(_raw_places(tree, path, owner, narrowed)))
+    if getattr(tree, "commit", None) is None or entry is None or without:
+        return make()
+    return git_tree.kept(_NAMED, (shape(tree), links, entry.oid, path, owner, narrowed), make)
 
 
 def _raw_places(tree, path: str, owner: str | None, narrowed: bool) -> set[str]:
@@ -2026,6 +2178,7 @@ def named_reach(tree, spaces: dict[str, Workspace], paths: set[str], views: dict
     # a path dependency: an edge of the graph the lock holds, not a file the build reads.
     graph_dirs = {"/".join(d.split("/")[:i]) for d in level for i in range(1, d.count("/") + 2)}
     gitlinks = tree.gitlinks()
+    submodules = tuple(gitlinks)
     held = set(paths)
     found: set[str] = set()
     links: dict[str, str] = {}
@@ -2036,11 +2189,11 @@ def named_reach(tree, spaces: dict[str, Workspace], paths: set[str], views: dict
         manifest = posixpath.basename(path) == "Cargo.toml"
         if not (manifest or path.endswith(".rs")):
             continue
-        for place in sorted(_named_places(tree, path, _owner(path, level), manifest or path in views)):
-            if place in followed or (manifest and place in graph_dirs):
+        for place, link in _named_files(tree, path, _owner(path, level), manifest or path in views, submodules,
+                                        graph_dirs if manifest else frozenset()):
+            if place in followed:
                 continue
             followed.add(place)
-            link = next((g for g in gitlinks if place == g or place.startswith(g + "/")), None)
             if link is not None:
                 links[link] = gitlinks[link]
                 continue
@@ -2052,6 +2205,100 @@ def named_reach(tree, spaces: dict[str, Workspace], paths: set[str], views: dict
                     found.add(named)
                     queue.append(named)
     return found, links
+
+
+# -- what a build's features leave out of a package -----------------------------------------------
+#
+# A module under a `cfg` the build's features do not meet is not compiled, so a change to its file
+# moves nothing of that build; and a file that opens with such a `#![cfg]` is compiled to nothing
+# but that line. `gated_off` names those files of one package. It errs to keeping: the features it
+# is given are those a build may turn on (`feature_sets`), never fewer than it does, so a `cfg` is
+# off only where every way to meet it needs a feature no edge of the build asks for; and a file a
+# kept source loads by another `mod`, or that any source names, is kept. A `mod` a macro's
+# expansion alone spells is not seen, so this is a selection, not a proof.
+
+
+def _needs_met(needs: Needs, features: frozenset[str]) -> bool:
+    return any(features.issuperset(alt) for alt in needs)
+
+
+def package_sources(spaces: dict[str, Workspace], root: str, keys, paths) -> dict[str, list[str]]:
+    """{package: the Rust sources of `paths` it holds, a package below it apart} of the local
+    packages `keys` of the workspace `root`."""
+    level = {d: 0 for ws in spaces.values() for p in ws.packages.values() for d in p.dirs}
+    by_dir = {p.dirs[0]: k for k in keys for p in (spaces[root].packages[k],) if not p.source and len(p.dirs) == 1}
+    out: dict[str, list[str]] = {}
+    for path in sorted(paths):
+        key = by_dir.get(_owner(path, level)) if path.endswith(".rs") else None
+        if key is not None:
+            out.setdefault(key, []).append(path)
+    return out
+
+
+def cfg_features(tree, files: list[str]) -> frozenset[str]:
+    """The features a `cfg` of a module of one of these sources asks for."""
+    out: set[str] = set()
+    for p in files:
+        scan = _scan_of(tree, p)
+        for needs in (scan.own_cfg, *(needs for _, needs in scan.mod_cfgs)):
+            out.update(f for alt in needs for f in alt)
+    return frozenset(out)
+
+
+def gated_off(tree, files: list[str], features: frozenset[str], named: set[str] | frozenset[str]) -> set[str]:
+    """Of `files`, the Rust sources of one package a build reads, those it does not compile when
+    its features are among `features` (the section above), but the ones in `named`."""
+    held = set(files)
+    scans = {p: _scan_of(tree, p) for p in files}
+    closed = {p for p in files if not _needs_met(scans[p].own_cfg, features)}
+    off = set(closed)
+    for p in files:
+        for name, needs in scans[p].mod_cfgs:
+            if _needs_met(needs, features):
+                continue
+            # Beside the source or in the directory named after it: where its file is found. In
+            # both, or in neither, nothing says which it loads.
+            stems = [s for s in dict.fromkeys((_join(posixpath.dirname(p), name), f"{p[:-3]}/{name}"))
+                     if f"{s}.rs" in held or f"{s}/mod.rs" in held]
+            if len(stems) == 1:
+                off.update(q for q in files if q == stems[0] + ".rs" or q.startswith(stems[0] + "/"))
+    back = sorted(off & set(named))
+    off.difference_update(back)
+    work = [p for p in files if p not in off]
+    while work:
+        p = work.pop()
+        for name, needs in scans[p].mod_cfgs:
+            if not _needs_met(needs, features):
+                continue
+            for base in (posixpath.dirname(p), p[:-3]):
+                stem = _join(base, name)
+                for q in (f"{stem}.rs", f"{stem}/mod.rs"):
+                    if q in off and q not in closed:
+                        off.discard(q)
+                        work.append(q)
+    return off
+
+
+def named_sources(tree, spaces: dict[str, Workspace], paths, views: dict[str, str]) -> set[str]:
+    """The Rust sources the Rust sources `paths` of a build name: each a string literal's path
+    ends at, and each below a run-time read one declares (`views` as in `named_reach`)."""
+    level = {d: 0 for ws in spaces.values() for p in ws.packages.values() for d in p.dirs}
+    places: set[str] = set()
+    out: set[str] = set()
+    for path in paths:
+        if not path.endswith(".rs"):
+            continue
+        scan = _scan_of(tree, path)
+        owner = _owner(path, level)
+        for s in scan.kept_strings if path in views else scan.strings:
+            if s.endswith(".rs"):
+                _string_places(path, posixpath.dirname(path) if owner is None else owner, s, places)
+        for s in scan.kept_data if path in views else scan.data:
+            c = _norm(s)
+            if c is not None:
+                out.update([c] if c in tree.entries else tree.under(c))
+    out.update(p for p in places if p in tree.entries)
+    return {p for p in out if p.endswith(".rs")}
 
 
 def reads_alike(old, new, path: str, viewed: bool) -> bool:
@@ -2297,6 +2544,17 @@ def selftest() -> int:
            built(frozenset({"mid/w"})) == ["deep", "imp", "mid", "top", "weak"], built(frozenset({"mid/w"})))
     expect("a feature the package does not have builds it with everything",
            "never" in built(frozenset({"nope"})), built(frozenset({"nope"})))
+    def turned_on(features) -> dict[str, frozenset[str] | None]:
+        sets = feature_sets(ftree, fws, {top: Ask(features, True)})
+        return {fws.packages[k].name: on for k, on in sets.items()}
+    # Red if a feature the build turns on is missed (a module it compiles would be left out of
+    # its key), or a package whose features are not read is said to have none.
+    expect("the features a build turns on of a package hold what those turn on",
+           {"default", "mid/v"} <= turned_on(frozenset({"mid/v"}))["top"] and "v" in turned_on(frozenset({"mid/v"}))["mid"],
+           turned_on(frozenset({"mid/v"})))
+    expect("a package asked for every feature has no set", turned_on(None)["top"] is None, turned_on(None))
+    expect("nor has one whose features this reader does not read", turned_on(frozenset({"nope"}))["top"] is None,
+           turned_on(frozenset({"nope"})))
     model = feature_model(FEATURE_FIXTURE["feat/mid/Cargo.toml"], FEATURE_FIXTURE["feat/Cargo.toml"])
     deep_dep = next(d for d in model.deps if d.name == "deep")
     expect("a dependency the workspace declares takes its default-features from there",
@@ -2449,6 +2707,51 @@ def selftest() -> int:
     ]:
         got_plain = rust_scan(text).plain_mods
         expect(f"{text!r} loads its modules where their names say: {want}", got_plain == want, got_plain)
+    # Red if a `cfg` is read as asking for a feature it does not need (a file a build compiles
+    # would be left out of its key), or one it needs is not read.
+    none: Needs = ((),)
+    for text, want in [
+        ('#[cfg(feature = "x")]\nmod a;\nmod b;\n', (none, (("a", (("x",),)), ("b", none)))),
+        ('#![cfg(feature = "x")]\n#![allow(dead_code)]\npub mod a;\n', ((("x",),), (("a", none),))),
+        ('#[cfg(any(feature = "x", all(feature = "y", feature = "z")))]\npub(crate) mod a;\n',
+         (none, (("a", (("x",), ("y", "z"))),))),
+        ('#[cfg(feature = "x")]\n#[cfg(feature = "y")]\nmod a;\n', (none, (("a", (("x", "y"),)),))),
+        ('#[cfg(all(test, feature = "x"))]\nmod a;\n', (none, (("a", (("x",),)),))),
+        ('#[cfg(any(test, feature = "x"))]\nmod a;\n', (none, (("a", ((), ("x",))),))),
+        ('#[cfg(not(feature = "x"))]\nmod a;\n#[cfg(unix)]\nmod b;\n', (none, (("a", none), ("b", none)))),
+        ('#[cfg(target_os = "linux")]\nmod a;\n', (none, (("a", none),))),
+        ('#[cfg(feature = "x")]\n#[path = "y.rs"]\nmod a;\n', (none, (("a", none),))),
+        ('#[cfg(feature = "x")]\nfn f() {}\nmod a;\n', (none, (("a", none),))),
+        ('#[cfg(feature = "x")]\nmod m { mod a; }\n', (none, (("a", none),))),
+        ('mod m { #![cfg(feature = "x")]\n#[cfg(feature = "x")]\nmod a; }\n', (none, (("a", none),))),
+        ('// #[cfg(feature = "x")]\nmod a;\n', (none, (("a", none),))),
+        ('cfg_if! { if #[cfg(feature = "x")] { mod a; } }\n', (none, (("a", none),))),
+        ("#![cfg(any())]\n", ((), ())),
+    ]:
+        scan = rust_scan(text)
+        expect(f"what the cfgs of {text!r} ask", (scan.own_cfg, scan.mod_cfgs) == want, (scan.own_cfg, scan.mod_cfgs))
+    gated_tree = MemoryTree({
+        "g/src/lib.rs": '#[cfg(feature = "x")]\nmod a;\nmod b;\n#[cfg(feature = "x")]\nmod twice;\n'
+                        '#[cfg(feature = "x")]\nmod kept;\n#[cfg(feature = "x")]\nmod said;\n',
+        "g/src/a.rs": "mod inner;\n", "g/src/a/inner.rs": "",
+        "g/src/b.rs": '#[cfg(feature = "y")]\nmod deep;\n#[cfg(feature = "x")]\nmod only;\n',
+        "g/src/b/deep.rs": "", "g/src/b/only.rs": "",
+        "g/src/twice.rs": "", "g/src/lib/twice.rs": "",
+        "g/src/kept.rs": "", "g/src/said.rs": "", "g/src/again.rs": "mod kept;\n",
+        "g/tests/it.rs": '#![cfg(all(feature = "x", feature = "y"))]\n',
+    })
+    gated_files = sorted(gated_tree.entries)
+    # Red if a module the features do not turn on, or one below it, is kept; or one they turn
+    # on, one another source loads (kept.rs), one found in two places, or one a source names, is
+    # left out.
+    for features, want in [
+        (frozenset(), {"g/src/a.rs", "g/src/a/inner.rs", "g/src/b/deep.rs", "g/src/b/only.rs", "g/tests/it.rs"}),
+        (frozenset({"x"}), {"g/src/b/deep.rs", "g/tests/it.rs"}),
+        (frozenset({"y"}), {"g/src/a.rs", "g/src/a/inner.rs", "g/src/b/only.rs", "g/tests/it.rs"}),
+        (frozenset({"x", "y"}), set()),
+    ]:
+        got_off = gated_off(gated_tree, gated_files, features, {"g/src/said.rs"})
+        expect(f"the sources {sorted(features)} leaves out", got_off == want, sorted(got_off))
     modules = MemoryTree({
         "t/it/main.rs": "mod files;\nmod gone;\n",
         "t/it/files.rs": "mod t;\nmod both;\nmod none;\n",

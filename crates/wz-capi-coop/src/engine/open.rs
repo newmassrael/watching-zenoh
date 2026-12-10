@@ -167,6 +167,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     for OpenHold<L, C, Abi>
 {
     fn drop(&mut self) {
+        #[cfg(any(
+            all(wz_one_lock, any(feature = "listen", feature = "group")),
+            feature = "advanced-cache"
+        ))]
         let engine = self.engine_at();
         let core = self.state_at();
         // SAFETY: the hold holds what the lend lent beside the place and each part it wrote at the
@@ -191,15 +195,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             drop_part(addr_of_mut!((*core).gets));
             #[cfg(feature = "queryable")]
             drop_part(addr_of_mut!((*core).plane));
-            drop_part(addr_of_mut!((*engine).handle_place));
-            #[cfg(wz_on_use)]
-            drop_part(addr_of_mut!((*core).holds._handle));
-            drop_part(addr_of_mut!((*core).engine.places));
-            drop_part(addr_of_mut!((*engine).abi_value));
             #[cfg(feature = "lookup-walk")]
             drop_part(addr_of_mut!((*core).engine.lookup));
             #[cfg(feature = "advanced-cache")]
             drop_part(addr_of_mut!((*engine).cache));
+            drop_part(addr_of_mut!((*core).holds.places));
             drop_part(addr_of_mut!((*core).holds._state));
             #[cfg(not(wz_on_use))]
             drop_part(addr_of_mut!((*core).holds.arena));

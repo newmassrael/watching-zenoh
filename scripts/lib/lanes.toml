@@ -1775,6 +1775,8 @@ class = "S"
 tier = "postsubmit"
 cadence = "nightly"
 cadence_reason = "its job, nightly.yml capi-c-arms, reached GitHub's 360 min job limit in the night 48298372495, past the 60 min a change run's job may take"
+# The library it measures is the wz-capi-c-release fixture, which no cargo call of the lane names.
+packages = ["crates:wz-capi-c"]
 reason = "it compares throughput measured in wall-clock time on the host's cores"
 nondet = ["wall-clock", "cores", "scheduler"]
 sample = { runs = 5, passes = 5 }

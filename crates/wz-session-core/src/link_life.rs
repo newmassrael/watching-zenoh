@@ -1606,6 +1606,7 @@ mod state_look_tests {
         type LivelinessSubscriber = ();
         type Matching = ();
         type Reply = ();
+        type Latch = crate::row_callback::NoCalls;
         type QueryablePresence = Absent;
         type LivelinessPresence = Absent;
         type FilterPresence = Absent;

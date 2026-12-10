@@ -34,6 +34,15 @@ Interface (stable; the modules above and the receipt store of stage M2 call it):
     scratch_objects(root)      a scope whose git writes of `root` go to a directory of this process,
                                removed when the scope ends; git reads it before the repository's
                                own objects, so what was written is read inside the scope alone
+    objects_beside(root, dir)  the same scope over `dir`, kept after it: objects made to be read
+                               again (a projection, `derive_inputs.py`) that no ref names
+    Declaration(content, presence)
+                               what a reader reads of a tree: the globs of the paths whose bytes it
+                               reads and of those whose presence alone it reads
+    guarded(tree, declaration, record=False)
+                               a scope in which every reader of the tree `tree` (a tree id) is held
+                               to `declaration`: a read, glob or listing outside it raises
+                               `Undeclared`, or with `record` is kept in the guard's `asked`
     Fixture()                  a throwaway repository a selftest commits trees into, every commit
                                made with FIXTURE_COMMIT_ENV
 
@@ -46,9 +55,13 @@ temporary repository from inside a hook would otherwise write into the repositor
 
 from __future__ import annotations
 
+import array
+import base64
 import bisect
 import contextlib
+import functools
 import hashlib
+import json
 import os
 import re
 import subprocess
@@ -88,6 +101,11 @@ class GitError(RuntimeError):
     """A git command failed; the message carries its arguments, directory and stderr."""
 
 
+class Undeclared(Exception):
+    """A reader of a guarded tree asked for what its declaration does not name (`guarded`). Not a
+    GitError: a reader that takes a failed git read for an absent file must not take this one so."""
+
+
 def clean_env() -> dict[str, str]:
     """The process environment without the repository-locating variables."""
     return {k: v for k, v in os.environ.items() if k not in _LOCATING}
@@ -96,6 +114,8 @@ def clean_env() -> dict[str, str]:
 #: Per repository (its real path), the object directory of the open `scratch_objects` scope and
 #: the repository's own object directory, which the scope reads as an alternate.
 _SCRATCH: dict[str, tuple[str, str]] = {}
+#: The repositories whose open scope is an `objects_beside` one, which a scratch scope nests in.
+_BESIDE: set[str] = set()
 
 
 def _repo_key(root: Path) -> str:
@@ -128,20 +148,54 @@ def scratch_objects(root: Path) -> Iterator[None]:
     repository's own objects and deleted when the scope ends: a commit made only to be read, which
     no ref names, never reaches the repository's object store, where nothing would remove it. An
     object id taken out of the scope names nothing there. A scope inside a scope of the same
-    repository is the outer one."""
+    repository is the outer one; inside an `objects_beside` scope it is a scope of its own, which
+    reads the outer one's objects, so what is made only to be read is not kept there."""
     key = _repo_key(root)
-    if key in _SCRATCH:
+    outer = _SCRATCH.get(key)
+    if outer is not None and key not in _BESIDE:
         yield
         return
-    objects = git(root, "rev-parse", "--path-format=absolute", "--git-path", "objects").decode().strip()
+    if outer is None:
+        reads = git(root, "rev-parse", "--path-format=absolute", "--git-path", "objects").decode().strip()
+    else:
+        reads = os.pathsep.join(outer)
     with tempfile.TemporaryDirectory(prefix="wz-scratch-objects-") as tmp:
         _drop_readers(key)
-        _SCRATCH[key] = (tmp, objects)
+        _SCRATCH[key] = (tmp, reads)
+        _BESIDE.discard(key)
         try:
             yield
         finally:
-            del _SCRATCH[key]
+            if outer is None:
+                del _SCRATCH[key]
+            else:
+                _SCRATCH[key] = outer
+                _BESIDE.add(key)
             _drop_readers(key)
+
+
+@contextlib.contextmanager
+def objects_beside(root: Path, directory: Path, alternates: tuple[Path, ...] = ()) -> Iterator[None]:
+    """A scope like `scratch_objects` whose objects land in `directory`, made when missing and kept
+    after the scope: objects made only to be read (a projection of a commit, `derive_inputs`) that
+    later scopes read again, which no ref of the repository names and its object store never holds.
+    The repository's own objects are read after it, then `alternates`. A scope is not opened inside
+    another of the same repository."""
+    key = _repo_key(root)
+    if key in _SCRATCH:
+        raise ValueError(f"an object scope of {root} is open already")
+    objects = git(root, "rev-parse", "--path-format=absolute", "--git-path", "objects").decode().strip()
+    for sub in ("info", "pack"):
+        (Path(directory) / sub).mkdir(parents=True, exist_ok=True)
+    _drop_readers(key)
+    _SCRATCH[key] = (str(directory), os.pathsep.join([objects, *(str(a) for a in alternates)]))
+    _BESIDE.add(key)
+    try:
+        yield
+    finally:
+        del _SCRATCH[key]
+        _BESIDE.discard(key)
+        _drop_readers(key)
 
 
 def in_scratch(root: Path) -> bool:
@@ -170,6 +224,7 @@ class Entry(NamedTuple):
     oid: str
 
 
+@functools.lru_cache(maxsize=None)
 def glob_regex(pattern: str) -> re.Pattern[str]:
     """The regular expression a declaration glob matches a whole path with."""
     if not pattern or pattern.startswith("/") or "\\" in pattern or "//" in pattern:
@@ -195,6 +250,82 @@ def glob_regex(pattern: str) -> re.Pattern[str]:
     return re.compile("".join(out))
 
 
+_WILD = re.compile(r"[*?]")
+
+
+class Declaration(NamedTuple):
+    """What a reader of a tree reads of it, as globs (`glob_regex`): the paths whose bytes it reads
+    (`content`) and those whose presence alone it reads (`presence`)."""
+
+    content: tuple[str, ...]
+    presence: tuple[str, ...] = ()
+
+    def reads(self, path: str) -> bool:
+        """Whether the bytes of `path` are declared."""
+        return any(glob_regex(g).fullmatch(path) for g in self.content)
+
+    def lists(self, path: str) -> bool:
+        """Whether `path`'s presence is declared (its bytes declared say so too)."""
+        return self.reads(path) or any(glob_regex(g).fullmatch(path) for g in self.presence)
+
+    def covers(self, pattern: str) -> bool:
+        """Whether every path `pattern` can match is declared present, by a sufficient test: the
+        pattern is a declared glob, a path declared, a glob below a declared `<dir>/**`, or ends in
+        the fixed name a declared `**/<name>` names. A pattern this cannot show covered is not."""
+        if not _WILD.search(pattern):
+            return self.lists(pattern)
+        fixed = pattern[:_WILD.search(pattern).start()]
+        for glob in (*self.content, *self.presence):
+            if glob == pattern or glob == "**":
+                return True
+            if glob.endswith("/**") and fixed.startswith(glob[:-2]):
+                return True
+            rest = glob[3:] if glob.startswith("**/") else None
+            if rest and not _WILD.search(rest) and (pattern == rest or pattern.endswith("/" + rest)) \
+                    and not _WILD.search(pattern.rpartition("/")[2]):
+                return True
+        return False
+
+
+class Guard:
+    """What a guarded tree's reader asked outside its declaration (`guarded`): each read, glob and
+    directory listing, by kind. Kept when recording; refused (`Undeclared`) otherwise."""
+
+    def __init__(self, declaration: Declaration, record: bool) -> None:
+        self.declaration = declaration
+        self.record = record
+        self.asked: dict[str, set[str]] = {"read": set(), "glob": set(), "under": set()}
+
+    def ask(self, kind: str, what: str) -> None:
+        d = self.declaration
+        ok = (d.reads(what) if kind == "read" else d.covers(what if kind == "glob" else
+                                                             (what.rstrip("/") + "/**" if what else "**")))
+        if ok:
+            return
+        self.asked[kind].add(what)
+        if not self.record:
+            raise Undeclared(f"{kind} {what!r}: not in the declaration of what this tree's reader reads")
+
+
+#: The guards by the tree id they hold to: every reader of that tree, wherever it was made, asks.
+_GUARDS: dict[str, Guard] = {}
+
+
+@contextlib.contextmanager
+def guarded(tree: str, declaration: Declaration, *, record: bool = False) -> Iterator[Guard]:
+    """A scope in which every reader of the tree `tree` (its id) asks `declaration` before it reads
+    a blob, globs or lists a directory, and is refused what it does not declare (`Undeclared`), or,
+    `record`, has it kept in the guard's `asked`. A path's presence asked of `entries` directly is
+    not asked: the tree a guarded reader is given holds only what is declared."""
+    if tree in _GUARDS:
+        raise ValueError(f"tree {tree} is guarded already")
+    guard = _GUARDS[tree] = Guard(declaration, record)
+    try:
+        yield guard
+    finally:
+        del _GUARDS[tree]
+
+
 # -- what a reading asks of a tree's paths ------------------------------------------------------
 #
 # A reading of a tree (a lane's analysis) depends on the content of the files it reads and on
@@ -211,9 +342,23 @@ def glob_regex(pattern: str) -> re.Pattern[str]:
 #   ("match", regex)    the entries the regular expression matches whole (`.` any character)
 #   ("links",)          the gitlinks
 #   ("all",)            every entry
+#   ("of", name)        what another reading asked, kept under `name` (`gather`)
+#
+# A lane that builds a package asks of every string of its sources whether a path has that name:
+# a million questions, whose answers are no. Kept one by one in each lane's analysis they were 30
+# GB of a plan of every lane, and 95% of its records; so what a reading asked is gathered once,
+# the questions of a path by an 8-byte mark of each, and every analysis that took the reading
+# holds its name. Two paths of one mark can only make a reading again that stands.
 
 ALL = ("all",)
 LINKS = ("links",)
+#: The probes gathered by the mark of their kind and path.
+_PATHED = frozenset({"at", "dir", "under"})
+#: A kept reading that asked no more than this is asked again probe by probe.
+_FEW = 16
+#: Where gathered probes are kept, a file a name, for every process that reads an analysis; None
+#: keeps them in this process (`_ASKED`). The planner's store (`lane_digest`).
+PROBES_STORE: Path | None = None
 #: The probes of the readings running in this process, innermost last; None where a reading
 #: states its probes itself (`unrecorded`).
 _RECORDING: list[set[tuple] | None] = []
@@ -249,16 +394,111 @@ def unrecorded() -> Iterator[None]:
         _RECORDING.pop()
 
 
+class Asked(NamedTuple):
+    """Probes gathered under a name: the marks of those of a path, the others, and the names of
+    what other readings asked."""
+
+    marks: array.array
+    rest: tuple[tuple, ...]
+    of: tuple[str, ...]
+
+
+#: The gathered probes no store keeps, by name, and the names this process saw kept.
+_ASKED: dict[str, Asked] = {}
+_KEPT: set[str] = set()
+
+
+def _mark(kind: str, path: str) -> int:
+    said = f"{kind}\0{path}".encode("utf-8", "surrogateescape")
+    return int.from_bytes(hashlib.blake2b(said, digest_size=8).digest(), "little")
+
+
+def gather(asked: set[tuple]) -> str:
+    """The name of the probes `asked`, kept under it; "" for none."""
+    if not asked:
+        return ""
+    if ALL in asked:
+        # Every path added or removed changes this answer: the others decide nothing.
+        asked = {ALL}
+    made = Asked(array.array("Q", sorted({_mark(*p) for p in asked if p[0] in _PATHED})),
+                 tuple(sorted(p for p in asked if p[0] not in _PATHED and p[0] != "of")),
+                 tuple(sorted(p[1] for p in asked if p[0] == "of")))
+    doc = json.dumps({"marks": base64.b64encode(made.marks.tobytes()).decode(), "rest": made.rest, "of": made.of})
+    name = hashlib.sha256(doc.encode()).hexdigest()[:32]
+    if name in _KEPT or name in _ASKED:
+        return name
+    if PROBES_STORE is None:
+        _ASKED[name] = made
+        return name
+    path = _asked_file(name)
+    try:
+        try:
+            os.utime(path)
+        except FileNotFoundError:
+            _store().write_text(path, doc)
+        _KEPT.add(name)
+    except OSError:
+        _ASKED[name] = made
+    return name
+
+
+def _store():
+    """The reader and writer of the files of `PROBES_STORE`, which only the planner keeps."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import plan_store
+
+    return plan_store
+
+
+def _asked_file(name: str) -> Path:
+    assert PROBES_STORE is not None
+    return PROBES_STORE / name[:2] / f"{name}.json"
+
+
+def gathered(name: str) -> Asked | None:
+    """The probes gathered under `name`; None when nothing keeps them any more."""
+    if name in _ASKED:
+        return _ASKED[name]
+    if PROBES_STORE is None:
+        return None
+    try:
+        doc = json.loads(_store().read_text(_asked_file(name)))
+        marks = array.array("Q")
+        marks.frombytes(base64.b64decode(doc["marks"]))
+        return Asked(marks, tuple(tuple(p) for p in doc["rest"]), tuple(doc["of"]))
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def asks(name: str, question: tuple) -> bool:
+    """Whether the probes gathered under `name` ask `question`."""
+    got = gathered(name) if name else None
+    if got is None:
+        return False
+    return (question in got.rest or question[0] in _PATHED and _mark(*question) in got.marks
+            or any(asks(other, question) for other in got.of))
+
+
 def kept(cache: dict, key: object, make: Callable[[], object]) -> object:
     """`cache[key]`, made by `make` the first time: a cache of a reading of a tree keeps what the
-    reading asked beside its value and asks it again for every reading that takes the value."""
+    reading asked beside its value, gathered (`gather`), and asks it again for every reading that
+    takes the value."""
     if key in cache:
         value, asked = cache[key]
         probe(*asked)
         return value
-    with recording() as got:
+    got: set[tuple] = set()
+    _RECORDING.append(got)
+    try:
         value = make()
-    cache[key] = (value, frozenset(got))
+    except BaseException:
+        _RECORDING.pop()
+        probe(*got)
+        raise
+    _RECORDING.pop()
+    asked = tuple(got) if len(got) <= _FEW else (("of", gather(got)),)
+    cache[key] = (value, asked)
+    probe(*asked)
     return value
 
 
@@ -315,32 +555,53 @@ class Dirs(frozenset):
         return frozenset.__iter__(self)
 
 
+class Shift:
+    """The questions tree `now` answers otherwise than tree `then`, where `shifted` are the paths
+    one of them has and the other has not (what a path both have holds is the caller's to
+    compare)."""
+
+    def __init__(self, then: "_Tree", now: "_Tree", shifted: Iterable[str]) -> None:
+        self.paths = sorted(set(shifted))
+        self.links = any(entry is not None and entry.kind == "commit" for tree in (then, now)
+                         for entry in (dict.get(tree.entries, p) for p in self.paths))
+        self.answers: set[tuple] = {("at", p) for p in self.paths}
+        for above in {p[:i] for p in self.paths for i, c in enumerate(p) if c == "/"}:
+            self.answers.add(("under", above))
+            if then.holds_dir(above) != now.holds_dir(above):
+                self.answers.add(("dir", above))
+        self._marks = frozenset(_mark(*p) for p in self.answers)
+        self._gathered: dict[str, bool] = {"": False}
+
+    def moves(self, probes: Iterable[tuple]) -> bool:
+        """Whether a reading that asked `probes` gets another answer to any of them."""
+        return bool(self.paths) and any(self._moves(p) for p in probes)
+
+    def _moves(self, asked: tuple) -> bool:
+        kind = asked[0]
+        if kind in _PATHED:
+            return asked in self.answers
+        if kind == "of":
+            return self.moves_gathered(asked[1])
+        if kind in ("glob", "match"):
+            rx = glob_regex(asked[1]) if kind == "glob" else re.compile(asked[1], re.S)
+            return any(rx.fullmatch(p) for p in self.paths)
+        return asked == ALL or self.links
+
+    def moves_gathered(self, name: str) -> bool:
+        """`moves` of the probes gathered under `name`; true of a name nothing keeps any more."""
+        if not self.paths:
+            return False
+        if name not in self._gathered:
+            got = gathered(name)
+            self._gathered[name] = (got is None or not self._marks.isdisjoint(got.marks) or self.moves(got.rest)
+                                    or any(self.moves_gathered(other) for other in got.of))
+        return self._gathered[name]
+
+
 def moved(probes: Iterable[tuple], then: "_Tree", now: "_Tree", shifted: Iterable[str]) -> bool:
     """Whether a reading that asked `probes` of tree `then` gets another answer to any of them from
-    tree `now`, where `shifted` are the paths one of them has and the other has not (what a path
-    both have holds is the caller's to compare)."""
-    shifted = sorted(set(shifted))
-    if not shifted:
-        return False
-    asked = probes if isinstance(probes, (set, frozenset)) else set(probes)
-    if ALL in asked:
-        return True
-    if LINKS in asked and any(p in dict.keys(then.entries) and dict.__getitem__(then.entries, p).kind == "commit"
-                              or p in dict.keys(now.entries) and dict.__getitem__(now.entries, p).kind == "commit"
-                              for p in shifted):
-        return True
-    patterns = [glob_regex(p[1]) for p in asked if p[0] == "glob"] + [re.compile(p[1], re.S) for p in asked if p[0] == "match"]
-    for path in shifted:
-        if ("at", path) in asked or any(rx.fullmatch(path) for rx in patterns):
-            return True
-        parts = path.split("/")
-        for i in range(1, len(parts)):
-            above = "/".join(parts[:i])
-            if ("under", above) in asked:
-                return True
-            if ("dir", above) in asked and then.holds_dir(above) != now.holds_dir(above):
-                return True
-    return False
+    tree `now` (`Shift`)."""
+    return Shift(then, now, shifted).moves(probes)
 
 
 
@@ -350,8 +611,20 @@ class _Tree:
 
     root: Path
     _entries: Entries
+    tree: str | None = None
     _paths: list[str] | None = None
     _links: dict[str, str] | None = None
+
+    def _asked(self, kind: str, what: str) -> None:
+        guard = _GUARDS.get(self.tree) if self.tree is not None and _GUARDS else None
+        if guard is None:
+            return
+        # A guard's own lookup is no question of the reading's (`probe`).
+        entry = dict.get(self._entries, what) if kind == "read" else None
+        # A gitlink holds no blob, and a symbolic link's target is kept by every projection.
+        if entry is not None and entry.mode in ("160000", "120000"):
+            return
+        guard.ask(kind, what)
 
     @property
     def entries(self) -> Entries:
@@ -388,12 +661,14 @@ class _Tree:
         return None if raw is None else raw.decode("utf-8", "replace")
 
     def glob(self, pattern: str) -> list[str]:
+        self._asked("glob", pattern)
         rx = glob_regex(pattern)
         probe(("glob", pattern))
         return [p for p in self._sorted() if rx.fullmatch(p)]
 
     def under(self, directory: str) -> list[str]:
         """Every path below `directory` ("" is the root), sorted."""
+        self._asked("under", directory)
         paths = self._sorted()
         if not directory.rstrip("/"):
             probe(ALL)
@@ -444,27 +719,55 @@ class GitTree(_Tree):
         self.entries = _ls(git(self.root, "ls-tree", "-r", "-z", "--full-tree", self.commit))
 
     def read(self, path: str) -> bytes | None:
+        self._asked("read", path)
         entry = self.entries.get(path)
         if entry is None or entry.kind != "blob":
             return None
-        if entry.oid not in _BLOBS:
-            _BLOBS[entry.oid] = _cat_file(self.root).read(entry.oid)
-        return _BLOBS[entry.oid]
+        oid = entry.oid
+        return _BLOBS.take(oid, lambda: _cat_file(self.root).read(oid))
 
     def text(self, path: str) -> str | None:
+        self._asked("read", path)
         entry = self.entries.get(path)
         if entry is None or entry.kind != "blob":
             return None
-        if entry.oid not in _TEXTS:
-            _TEXTS[entry.oid] = (self.read(path) or b"").decode("utf-8", "replace")
-        return _TEXTS[entry.oid]
+        oid = entry.oid
+        return _TEXTS.take(oid, lambda: (_BLOBS.get(oid) or _cat_file(self.root).read(oid)).decode("utf-8", "replace"))
+
+
+class Bounded(dict):
+    """A cache that holds what was taken last, up to `most` by `weigh` of a key and its value, and
+    always the last one taken."""
+
+    def __init__(self, most: int, weigh: Callable[[object, object], int] = lambda _key, value: len(value)) -> None:
+        super().__init__()
+        self.most = most
+        self.weigh = weigh
+        self.held = 0
+
+    def take(self, key, make: Callable[[], object]):
+        """The value of `key`, made by `make` when it is not held."""
+        if key in self:
+            # The table is ordered by insertion: taken again, it is the last to be let go.
+            value = self[key] = self.pop(key)
+            return value
+        value = self[key] = make()
+        self.held += self.weigh(key, value)
+        while self.held > self.most and len(self) > 1:
+            first = next(iter(self))
+            self.held -= self.weigh(first, self.pop(first))
+        return value
+
+    def clear(self) -> None:
+        super().clear()
+        self.held = 0
 
 
 #: Blobs by object id. An id names its content, so two trees, or two repositories, that hold one
 #: id hold the same bytes, and one read serves both.
-_BLOBS: dict[str, bytes] = {}
-#: Their texts, decoded once: a reader that keys its own work by a text finds the same string.
-_TEXTS: dict[str, str] = {}
+_BLOBS = Bounded(16 << 20)
+#: Their texts: a reader that keys its own work by a text finds the same string while it is held.
+_TEXTS = Bounded(32 << 20)
 
 
 class _CatFile:
@@ -560,6 +863,7 @@ class MemoryTree(_Tree):
         self.commit = self.tree
 
     def read(self, path: str) -> bytes | None:
+        self._asked("read", path)
         entry = self.entries.get(path)
         return self._blobs[path] if entry is not None and entry.kind == "blob" else None
 
@@ -661,6 +965,63 @@ def selftest() -> int:
     with recording() as walked:
         _ = list(table.entries), table.paths(), table.under("")
     expect("a walk of every path probes every path", walked == {ALL}, walked)
+    few = Bounded(10)
+    taken = [few.take(k, lambda k=k: k * 4) for k in ("a", "b", "a", "c")]
+    # Red if a cache holds more than its most, lets go of what was taken last, or loses count.
+    expect("a bounded cache lets go of what was taken longest ago", taken == ["aaaa", "bbbb", "aaaa", "cccc"]
+           and list(few) == ["a", "c"] and few.held == 8, (list(few), few.held))
+    few.take("d", lambda: "d" * 40)
+    few.take("e", lambda: "e")
+    expect("a value larger than the cache is held alone, until another is taken", list(few) == ["e"] and few.held == 1,
+           list(few))
+    # A reading of many names of no path, as a Rust source's strings are, taken by two readings.
+    many: dict = {}
+
+    def names() -> int:
+        return sum(p in table.entries for p in (f"crates/x/no such file {i}" for i in range(5000)))
+
+    with recording() as first_took:
+        kept(many, "src", names)
+    with recording() as then_took:
+        kept(many, "src", lambda: None)
+    one = gather(first_took)
+    # Red if a reading holds the questions of the readings it took (5000 of them each) and not
+    # their name, or what it asked is lost in the name.
+    expect("a reading holds one name for what a kept reading asked", len(first_took) == 1 and first_took == then_took
+           and asks(one, ("at", "crates/x/no such file 4999")) and not asks(one, ("at", "crates/x/no such file")),
+           len(first_took))
+    expect("questions are kept in 8 bytes each", len(gathered(next(iter(first_took))[1]).marks) == 5000)
+    came = _Tree()
+    came.entries = {**dict(dict.items(table.entries)), "crates/x/no such file 7": Entry("100644", "blob", "4" * 40)}
+    other_came = _Tree()
+    other_came.entries = {**dict(dict.items(table.entries)), "crates/x/new": Entry("100644", "blob", "4" * 40)}
+    # Red if a path a gathered reading asked for does not move it, or another path does.
+    expect("a gathered reading is moved by a path it asked for, and by no other",
+           Shift(table, came, ["crates/x/no such file 7"]).moves_gathered(one)
+           and not Shift(table, other_came, ["crates/x/new"]).moves_gathered(one)
+           and not Shift(table, other_came, ["crates/x/new"]).moves_gathered("")
+           and Shift(table, other_came, ["crates/x/new"]).moves_gathered("0" * 32))
+    every = gather({ALL, ("at", "a"), ("of", one)})
+    expect("a reading that asked for every path keeps that question alone",
+           (len(gathered(every).marks), gathered(every).rest, gathered(every).of) == (0, (ALL,), ()), gathered(every))
+    with tempfile.TemporaryDirectory(prefix="wz-probes-") as tmp:
+        global PROBES_STORE
+        held = PROBES_STORE, dict(_ASKED), set(_KEPT)
+        try:
+            PROBES_STORE = Path(tmp)
+            _ASKED.clear()
+            _KEPT.clear()
+            stored = gather({("at", "a/b"), ("glob", "a*/*"), LINKS, ("of", every)})
+            # Red if what the store keeps is kept in the process too, or is not read back as made.
+            expect("a store keeps what was gathered for every process", not _ASKED
+                   and asks(stored, ("at", "a/b")) and gathered(stored).rest == (("glob", "a*/*"), LINKS)
+                   and gathered(stored).of == (every,) and gathered("f" * 32) is None, gathered(stored))
+        finally:
+            PROBES_STORE = held[0]
+            _ASKED.clear()
+            _ASKED.update(held[1])
+            _KEPT.clear()
+            _KEPT.update(held[2])
     later = _Tree()
     later.entries = {**dict(dict.items(table.entries)), "a/c/e": Entry("100644", "blob", "1" * 40),
                      "n/new": Entry("100644", "blob", "2" * 40), "v/link": Entry("160000", "commit", "3" * 40)}
@@ -746,6 +1107,59 @@ def selftest() -> int:
             os.environ.pop("GIT_DIR", None)
         else:
             os.environ["GIT_DIR"] = saved
+    # A guarded tree: a reader is refused what its declaration does not name, and a recording
+    # guard keeps it instead. Red if a read, a glob or a listing outside the declaration passes, if
+    # a declared one is refused, or if the guard outlives its scope.
+    decl = Declaration(("crates/**", "**/Cargo.toml", "lanes.toml"), ("docs/*.md",))
+    covered = [decl.covers(p) for p in ("crates/a/*.rs", "vendor/**/Cargo.toml", "docs/*.md", "lanes.toml",
+                                         "docs/**", "vendor/**/Cargo.*", "**")]
+    expect("a declaration covers a pattern only where every path it matches is declared",
+           covered == [True, True, True, True, False, False, False], covered)
+    expect("presence alone does not declare the bytes", decl.lists("docs/a.md") and not decl.reads("docs/a.md"))
+    held = MemoryTree({"crates/a/x.rs": "x\n", "docs/a.md": "a\n", "Cargo.toml": "[workspace]\n"})
+    refused = []
+    with guarded(held.tree, decl):
+        ok = (held.text("crates/a/x.rs"), held.read("Cargo.toml"), held.glob("crates/**"), held.under("crates"))
+        for ask in (lambda: held.read("docs/a.md"), lambda: held.glob("docs/**"), lambda: held.under(""),
+                    lambda: held.text("README.md")):
+            try:
+                ask()
+                refused.append(False)
+            except Undeclared:
+                refused.append(True)
+    expect("a guarded reader reads what it declares and is refused the rest",
+           ok == ("x\n", b"[workspace]\n", ["crates/a/x.rs"], ["crates/a/x.rs"]) and refused == [True] * 4,
+           (ok, refused))
+    with guarded(held.tree, Declaration(()), record=True) as guard:
+        answers = (held.text("docs/a.md"), held.glob("crates/*"), held.under("docs"))
+    expect("a recording guard keeps what was asked outside the declaration and refuses nothing",
+           answers[0] == "a\n" and guard.asked == {"read": {"docs/a.md"}, "glob": {"crates/*"}, "under": {"docs"}},
+           guard.asked)
+    expect("a tree is unguarded after its scope", held.read("docs/a.md") == b"a\n" and not _GUARDS)
+
+    # Red if a kept scope writes into the repository, loses its objects when it ends, or keeps what
+    # a scratch scope inside it made.
+    with Fixture() as fx, tempfile.TemporaryDirectory(prefix="wz-git-tree-beside-") as side:
+        fx.commit({"a.txt": "a\n"})
+
+        def stored(oid: str) -> bool:
+            return (Path(side) / oid[:2] / oid[2:]).exists()
+
+        def put(data: bytes) -> str:
+            return subprocess.run(["git", "-C", str(fx.root), "hash-object", "-w", "--stdin"], input=data,
+                                  env=repo_env(fx.root), capture_output=True, check=True).stdout.decode().strip()
+
+        with objects_beside(fx.root, Path(side)):
+            kept_oid = put(b"kept\n")
+            with scratch_objects(fx.root):
+                passing = put(b"passing\n")
+                seen = (git(fx.root, "cat-file", "-p", kept_oid), stored(passing))
+            back = git(fx.root, "cat-file", "-p", kept_oid)
+        in_repo = subprocess.run(["git", "-C", str(fx.root), "cat-file", "-e", kept_oid], env=clean_env(),
+                                 capture_output=True, check=False).returncode == 0
+        expect("a kept scope keeps its objects beside the repository, and a scratch scope inside it apart",
+               seen == (b"kept\n", False) and back == b"kept\n" and stored(kept_oid) and not stored(passing)
+               and not in_repo and not _SCRATCH and not _BESIDE, (seen, stored(kept_oid), in_repo))
     print(f"git_tree selftest: {cases} cases pass")
     return 0
 

@@ -20,17 +20,7 @@ use wz_session_core::session_tables::{
 struct Quiet;
 
 impl RowCallback for Quiet {
-    type Call = core::convert::Infallible;
-    const READS_ROW_IN_PLACE: bool = false;
-    fn begin(&self) -> Option<core::convert::Infallible> {
-        None
-    }
-    unsafe fn end(call: core::convert::Infallible) -> bool {
-        match call {}
-    }
-    fn retire(&self) -> bool {
-        true
-    }
+    const CALLED: bool = false;
 }
 
 /// Tables that keep what each face was told: subscribers alone.
@@ -42,6 +32,7 @@ impl RowCallbacks for Kept {
     type LivelinessSubscriber = Quiet;
     type Matching = Quiet;
     type Reply = Quiet;
+    type Latch = wz_session_core::row_callback::NoCalls;
     type QueryablePresence = Absent;
     type LivelinessPresence = Absent;
     type FilterPresence = Present;

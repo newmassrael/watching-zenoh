@@ -25,7 +25,7 @@ use super::frame_offer::{FrameOffers, RowKey};
 use wz_session_core::deferred_fire::DeferredFireQueue;
 use wz_session_core::link::{RxBytes, SessionRuntime};
 use wz_session_core::reliability::Reliability;
-use wz_session_core::row_callback::{ArcCallback, RowCallback, Shared};
+use wz_session_core::row_callback::{ArcCallback, Shared};
 use wz_session_core::sample::QosLevel;
 use wz_session_core::sink::{FrameSink, PlainSample, SampleRef};
 
@@ -38,11 +38,11 @@ pub(super) type SharedSampleCallback = ArcCallback<SharedSampleFn>;
 
 /// A call begun on a shared callback's latch, ended when it is dropped, made or not: a span that
 /// unwinds ends its calls unmade, so the latch never counts a call nobody will end.
-struct Begun(core::mem::ManuallyDrop<<SharedSampleCallback as RowCallback>::Call>);
+struct Begun(core::mem::ManuallyDrop<std::sync::Arc<Shared<SharedSampleFn>>>);
 
 impl Begun {
     /// A call begun by `begin`, or `None` once its subscriber is undeclared.
-    fn of(begin: Option<<SharedSampleCallback as RowCallback>::Call>) -> Option<Self> {
+    fn of(begin: Option<std::sync::Arc<Shared<SharedSampleFn>>>) -> Option<Self> {
         begin.map(|call| Self(core::mem::ManuallyDrop::new(call)))
     }
 
@@ -61,9 +61,9 @@ impl Drop for Begun {
     fn drop(&mut self) {
         // SAFETY: the call is taken out once, here, and the field is not read after.
         let call = unsafe { core::mem::ManuallyDrop::take(&mut self.0) };
-        // SAFETY: an `ArcCallback`'s call holds its closure and its latch itself
-        // (`READS_ROW_IN_PLACE` is false), so ending it reads no row.
-        unsafe { <SharedSampleCallback as RowCallback>::end(call) };
+        // The call holds the closure and its latch itself, so ending it reads no row; whoever
+        // retired the closure lets it go with its last handle.
+        SharedSampleCallback::end(call);
     }
 }
 

@@ -946,6 +946,7 @@ mod tests {
     /// undeclaration that leaves the closure held, or a refusal that keeps the closure.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn a_watchs_handle_holds_its_engine_and_its_row() {
         use crate::session::{
             listening_on_loopback, z_session_drop, z_session_loan, z_session_move,

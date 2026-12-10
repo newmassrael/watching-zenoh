@@ -134,9 +134,13 @@ history="$(git rev-parse --path-format=absolute --git-common-dir)/wz-preflight-h
 
 # The lanes verify-once would run: those the branch moved with no pass at their digest.
 if [[ "$select" == changed ]]; then
+    # Into FETCH_HEAD alone: a remote-tracking ref is every worktree's, and two fetches race.
     if [[ "$base" == origin/* ]]; then
-        git fetch -q origin "${base#origin/}" 2>/dev/null \
-            || echo "preflight-shapes: could not fetch $base; it is judged as it is here" >&2
+        if git fetch -q --refmap= origin "${base#origin/}" 2>/dev/null; then
+            base="$(git rev-parse --verify 'FETCH_HEAD^{commit}')"
+        else
+            echo "preflight-shapes: could not fetch $base; it is judged as it is here" >&2
+        fi
     fi
     ledger_rc=0
     python3 -I scripts/lib/gate_ledger.py plan --mode changed --tier presubmit --base "$base" \

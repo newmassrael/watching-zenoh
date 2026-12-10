@@ -113,7 +113,10 @@ pub(crate) static TOKEN_FACTS: crate::door::EntityFacts = crate::door::EntityFac
 /// that keeps the token's row itself, on the links of `links` (the composite's set, `Any` for
 /// none). Answers the row, which its owner retracts on the session's engine. `existing` is the
 /// caller's own key when it is already a declaration, which is shared rather than declared again.
-#[cfg(any(feature = "advanced", all(test, feature = "peer")))]
+#[cfg(any(
+    feature = "advanced",
+    all(test, feature = "peer", feature = "link-tcp")
+))]
 pub(crate) fn declare_token(
     session: crate::write_filter::PicoSession<'_>,
     keyexpr: &str,
@@ -755,6 +758,7 @@ mod tests {
     /// take over (a count of three).
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn a_tokens_door_declares_its_whole_key_and_its_record_holds_it_once() {
         use crate::session::{
             engine_held, listening_on_loopback, session_handle, z_session_drop, z_session_loan,
@@ -814,6 +818,7 @@ mod tests {
     /// that holds anything but the handle.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn a_tokens_block_holds_its_row_and_its_undeclaration_retracts_it_once() {
         use crate::entity_handle::entity_of;
         use crate::session::{

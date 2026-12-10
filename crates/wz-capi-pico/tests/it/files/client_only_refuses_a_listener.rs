@@ -7,6 +7,7 @@
 //!
 //! The file compiles to nothing in a build that has `peer`: there the same configs open, and
 //! `listen_and_connect` and `listener_multipeer` read what they do.
+#![cfg(feature = "link-tcp")]
 #![cfg(not(feature = "peer"))]
 
 use std::ffi::CString;

@@ -61,6 +61,10 @@ impl AbiCallbacks for PicoCallbacks {
     type DeclWatch = core::convert::Infallible;
 }
 
+impl wz_capi_port::EngineCallbacks for PicoCallbacks {
+    type Places = crate::session_places::PicoPlaces;
+}
+
 /// A subscriber's callback as the engine's row holds it. A C program's closure is the one form of
 /// a build without `advanced`; the advanced subscriber's host makes a Rust function's and a side
 /// subscription walked through its subscriber's column beside it

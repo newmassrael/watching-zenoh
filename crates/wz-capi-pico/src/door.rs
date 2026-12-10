@@ -846,6 +846,7 @@ mod tests {
     /// declare the key anew, a count of one).
     #[cfg(all(feature = "peer", feature = "liveliness"))]
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn one_body_declares_each_kind_with_its_own_facts() {
         use crate::liveliness::z_liveliness_declare_subscriber;
         use crate::pubsub::{
@@ -1027,6 +1028,7 @@ mod tests {
     /// token's row to its own facts.
     #[cfg(all(feature = "peer", feature = "liveliness", feature = "queryable"))]
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn each_kind_lends_its_key_by_its_own_facts() {
         use crate::liveliness::{
             z_liveliness_declare_subscriber, z_liveliness_declare_token, z_liveliness_token_move,

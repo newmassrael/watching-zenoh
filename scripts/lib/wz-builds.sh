@@ -330,6 +330,13 @@ wz_build_capi_c_default() {
     wz_library_leaves_nothing "$1/debug/libwz_capi_c.so"
 }
 
+# wz_build_capi_c_release <target dir>: the default features in the release profile, the form a
+# claim of speed is read from: the zenoh-c it is measured against is an optimised build.
+wz_build_capi_c_release() {
+    (cd crates && cargo build -p wz-capi-c --release --target-dir "$1" --quiet) || return 1
+    wz_library_leaves_nothing "$1/release/libwz_capi_c.so"
+}
+
 # wz_build_capi_c_lifecycle <target dir>: the default with the two doors a lifecycle client calls,
 # both off by default.
 wz_build_capi_c_lifecycle() {

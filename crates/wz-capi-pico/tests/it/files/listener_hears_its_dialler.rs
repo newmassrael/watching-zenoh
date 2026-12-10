@@ -9,6 +9,7 @@
 //! a count of turns, so the outcome is the same on every host.
 
 // The two sessions are driven by the program on its own time over the program's transport.
+#![cfg(feature = "link-tcp")]
 #![cfg(all(
     feature = "peer",
     feature = "advanced",

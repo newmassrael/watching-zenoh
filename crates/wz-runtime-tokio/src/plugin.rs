@@ -705,24 +705,18 @@ impl PluginRegistry {
     }
 }
 
+/// The example plugin's library, the test fixture of that name. Nothing links it, so what it is
+/// built from is in no dep-info: its sources and its build script's are declared beside it.
+#[cfg(test)]
+pub(crate) fn example_plugin() -> PathBuf {
+    wz_codegen_build::data_dir("crates/wz-plugin-example");
+    wz_codegen_build::data_dir("crates/wz-cdylib-build");
+    wz_codegen_build::ensure_fixture("wz-plugin-example")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// The example plugin's `.so`, built by the lane that runs these tests (it
-    /// is a workspace member and a `dev-dependency` of nothing, so Layer C1bp
-    /// builds it explicitly), or `None` with a LOUD note.
-    ///
-    /// A silent early return is a green test that proved nothing, so the absence
-    /// goes through [`crate::built_fixture::built_or_skip`]: a skip where nobody
-    /// owes the library, a FAILURE where Layer C1bp does (it sets
-    /// `WZ_EXAMPLE_CDYLIB_REQUIRE` beside the build). Open-debt item 776.
-    fn require_example() -> Option<PathBuf> {
-        crate::built_fixture::built_or_skip(
-            crate::built_fixture::cdylib("wz_plugin_example"),
-            "run `cargo build -p wz-plugin-example` (Layer C1bp does)",
-        )
-    }
 
     #[test]
     fn a_plugin_searched_for_and_not_found_stays_declared_with_why() {
@@ -775,9 +769,7 @@ mod tests {
 
     #[test]
     fn the_real_example_loads_starts_and_stops() {
-        let Some(so) = require_example() else {
-            return;
-        };
+        let so = example_plugin();
         let mut plugin = DynamicPlugin::load(&so).expect("the example plugin loads");
         assert_eq!(plugin.id(), "wz_example");
         assert_eq!(plugin.state(), AdminPluginState::Loaded);
@@ -811,9 +803,7 @@ mod tests {
     /// zenoh node, which is what made this an upstream-parity residual.
     ///
     /// ⚠ NO EXAMPLE LIBRARY IS NEEDED, deliberately: the subject is the FAILURE
-    /// path, so a path that cannot open is the fixture. That also keeps this
-    /// test running in builds where `require_example()` would bail, which is
-    /// where a witness for this residual is most likely to be wanted.
+    /// path, so a path that cannot open is the fixture.
     #[test]
     fn a_declared_plugin_that_fails_to_load_stays_visible_as_declared() {
         let mut reg = PluginRegistry::new();
@@ -856,9 +846,7 @@ mod tests {
 
     #[test]
     fn a_refusing_start_leaves_it_loaded() {
-        let Some(so) = require_example() else {
-            return;
-        };
+        let so = example_plugin();
         let mut plugin = DynamicPlugin::load(&so).expect("loads");
         let err = plugin
             .start(Some(r#"{"refuse": true}"#))
@@ -875,9 +863,7 @@ mod tests {
 
     #[test]
     fn the_admin_record_carries_the_real_path_not_the_static_marker() {
-        let Some(so) = require_example() else {
-            return;
-        };
+        let so = example_plugin();
         let plugin = DynamicPlugin::load(&so).expect("loads");
         let rec = plugin.admin_record();
         assert_eq!(rec.id, "wz_example");
@@ -911,9 +897,7 @@ mod tests {
     /// the symmetric-fixture trap.
     #[test]
     fn a_declared_load_reports_the_librarys_id_not_the_declared_key() {
-        let Some(so) = require_example() else {
-            return;
-        };
+        let so = example_plugin();
         let mut reg = PluginRegistry::new();
         let declared = "libwz_plugin_example";
         reg.declare(declared, &so).expect("declare under the stem");
@@ -945,9 +929,7 @@ mod tests {
 
     #[test]
     fn the_registry_rejects_a_duplicate_id_rather_than_replacing() {
-        let Some(so) = require_example() else {
-            return;
-        };
+        let so = example_plugin();
         let mut reg = PluginRegistry::new();
         assert!(reg.is_empty());
         let id = reg.load(&so).expect("first load").to_string();

@@ -61,6 +61,8 @@ jobs:
         with:
           sparse-checkout: |
             scripts/lib/lane_verdicts.py
+            scripts/lib/tool_budgets.toml
+            scripts/lib/tool_memory.py
           sparse-checkout-cone-mode: false
 
       - name: Name the jobs the run meant to run that judged nothing

@@ -93,7 +93,7 @@ jobs:
           # submodule, and another commit's gitlink is fetched as deep (scripts/lib/gitlinks.py).
           submodules: true
       - name: Fetch the commit this run judges
-        run: git cat-file -e "$WZ_JUDGED_SHA^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$WZ_JUDGED_SHA"
+        run: git cat-file -e "$WZ_JUDGED_SHA^{commit}" 2>/dev/null || git fetch --refmap= --no-tags --depth=1 origin "$WZ_JUDGED_SHA"
 
       - name: Restore the manifest of hosted passes
         uses: actions/cache/restore@v4

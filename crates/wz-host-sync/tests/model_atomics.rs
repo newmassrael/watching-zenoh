@@ -18,7 +18,7 @@ mod models {
     use std::sync::atomic::AtomicBool as Seen;
     use std::sync::Arc;
 
-    use wz_host_sync::atomic::{AtomicU32, Ordering};
+    use wz_host_sync::atomic::{fence, AtomicU32, Ordering};
     use wz_host_sync::model::check;
     use wz_host_sync::spawn_fn;
 
@@ -208,6 +208,50 @@ mod models {
             writer.join();
             bumper.join();
         });
+    }
+
+    /// Message passing through fences: the flag stored and loaded `Relaxed`, a release fence before
+    /// its store, and, where `acquire_fence`, an acquire fence after its load. Whether the search
+    /// reaches the stale read.
+    fn fenced_message_passing(acquire_fence: bool) {
+        check(move || {
+            let shared = Arc::new((AtomicU32::new(0), AtomicU32::new(0)));
+            let writer = {
+                let shared = Arc::clone(&shared);
+                spawn_fn(move || {
+                    shared.0.store(42, Ordering::Relaxed);
+                    fence(Ordering::Release);
+                    shared.1.store(1, Ordering::Relaxed);
+                })
+                .expect("a thread of the model")
+            };
+            if shared.1.load(Ordering::Relaxed) == 1 {
+                if acquire_fence {
+                    fence(Ordering::Acquire);
+                }
+                assert_eq!(
+                    shared.0.load(Ordering::Relaxed),
+                    42,
+                    "a stale read past a release fence"
+                );
+            }
+            writer.join();
+        });
+    }
+
+    /// A release fence alone publishes nothing to a reader with no acquire: the stale read is
+    /// reached.
+    #[test]
+    #[should_panic(expected = "a stale read past a release fence")]
+    fn a_release_fence_without_an_acquire_publishes_nothing() {
+        fenced_message_passing(false);
+    }
+
+    /// CONTROL of the one above: the release fence and the acquire fence after the flag's load
+    /// publish the data in every run.
+    #[test]
+    fn a_release_fence_and_an_acquire_fence_publish_the_data_in_every_run() {
+        fenced_message_passing(true);
     }
 
     /// On a thread of no run each access is `core`'s.

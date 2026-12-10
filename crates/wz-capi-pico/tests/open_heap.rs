@@ -21,6 +21,7 @@
 //! file is an executable of its own, and its one test is `#[ignore]`d: a MEASUREMENT, it asserts
 //! only that each step answers `Z_OK`.
 
+#![cfg(feature = "link-tcp")]
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::ffi::CString;
 use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};

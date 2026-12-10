@@ -238,6 +238,23 @@ fn strlen_counts_to_the_first_zero_at_every_alignment() {
     }
 }
 
+#[test]
+fn wcslen_counts_to_the_first_zero_unit_at_every_alignment() {
+    for len in (0..=100).chain([255, 256, 4095, 5000]) {
+        for off in 0..16 {
+            // A unit with one zero byte, either one, is not the zero unit.
+            let mut buf = vec![0x0100u16; off + len + 1 + 16];
+            for unit in buf.iter_mut().skip(1).step_by(2) {
+                *unit = 0x0001;
+            }
+            buf[off + len] = 0;
+            // SAFETY: a zero unit ends the string within `buf`.
+            let have = unsafe { mem::wcslen(buf.as_ptr().add(off)) };
+            assert_eq!(have, len, "length {len} at +{off}");
+        }
+    }
+}
+
 /// The values a division helper splits on: the halves of the word, the signs, and their neighbours.
 #[cfg(target_arch = "x86")]
 const EDGES: [u64; 20] = [
@@ -591,6 +608,8 @@ mod labels {
         fn label_memcmp(a: *const u8, b: *const u8, n: usize) -> i32;
         #[link_name = "wzrt_strlen"]
         fn label_strlen(s: *const u8) -> usize;
+        #[link_name = "wzrt_wcslen"]
+        fn label_wcslen(s: *const u16) -> usize;
         #[link_name = "wzrt_fmod"]
         fn label_fmod(x: f64, y: f64) -> f64;
         #[link_name = "wzrt___CxxFrameHandler3"]
@@ -631,6 +650,8 @@ mod labels {
             assert!(dst.iter().all(|&b| b == 0x7C));
             let text = b"seventeen bytes!!\0";
             assert_eq!(label_strlen(text.as_ptr()), 17);
+            let wide = [0x100u16, 1, 0x100, 0, 7];
+            assert_eq!(label_wcslen(wide.as_ptr()), 3);
         }
     }
 

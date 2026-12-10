@@ -17,6 +17,7 @@
 //! entries, and the loader enters this `malloc` while that runtime starts, before the shadow
 //! memory the instrumented count reads is mapped.
 
+#![cfg(feature = "link-tcp")]
 #![cfg(all(target_os = "linux", target_env = "gnu", not(wz_sanitized)))]
 
 use std::backtrace::Backtrace;
@@ -149,7 +150,7 @@ pub unsafe extern "C" fn posix_memalign(
     alignment: usize,
     size: usize,
 ) -> c_int {
-    if !alignment.is_power_of_two() || alignment % std::mem::size_of::<usize>() != 0 {
+    if !alignment.is_power_of_two() || !alignment.is_multiple_of(std::mem::size_of::<usize>()) {
         return libc::EINVAL;
     }
     counted(size);

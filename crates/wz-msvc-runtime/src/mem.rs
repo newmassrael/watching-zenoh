@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The memory functions: `memcpy`, `memmove`, `memset`, `memcmp` and `strlen`, in SSE2 and, where
-//! the processor and the system state have it, AVX2, chosen once at run time (`cpuid`, `xgetbv`).
+//! The memory functions: `memcpy`, `memmove`, `memset`, `memcmp`, `strlen` and `wcslen`, in SSE2
+//! and, where the processor and the system state have it, AVX2, chosen once at run time (`cpuid`,
+//! `xgetbv`).
 //!
 //! Up to 128 bytes every load comes before every store, so a short copy is right for any overlap
 //! and takes no branch on it. Past that a copy stores to an aligned destination; past a size the
@@ -674,6 +675,27 @@ pub unsafe extern "C" fn strlen(s: *const u8) -> usize {
         let m = _mm_movemask_epi8(_mm_cmpeq_epi8(_mm_load_si128(p.cast()), z)) as u32;
         if m != 0 {
             return (p as usize - s as usize) + m.trailing_zeros() as usize;
+        }
+    }
+}
+
+/// The C runtime's `wcslen`: the 16-bit units before the zero one. Its reads are `strlen`'s.
+///
+/// # Safety
+/// `s` is aligned to 2 and points at a string ended by a zero unit.
+pub unsafe extern "C" fn wcslen(s: *const u16) -> usize {
+    let off = s as usize & 15;
+    let mut p = s.byte_sub(off);
+    let z = _mm_setzero_si128();
+    let m = (_mm_movemask_epi8(_mm_cmpeq_epi16(_mm_load_si128(p.cast()), z)) as u32) >> off;
+    if m != 0 {
+        return m.trailing_zeros() as usize / 2;
+    }
+    loop {
+        p = p.byte_add(16);
+        let m = _mm_movemask_epi8(_mm_cmpeq_epi16(_mm_load_si128(p.cast()), z)) as u32;
+        if m != 0 {
+            return (p as usize - s as usize + m.trailing_zeros() as usize) / 2;
         }
     }
 }

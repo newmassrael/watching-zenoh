@@ -51,20 +51,13 @@ use crate::arena::HandedTable;
 #[cfg(feature = "runtime-plan")]
 use crate::arena::OpenPlan;
 use crate::arena::{
-    ArenaMemory, ArenaPlan, ArenaRefused, ArenaRegion, DroppedOn, EntityPlace, EntityPlaces,
-    HandlePlace, HeldPlaces, OpenRegion, OpenRegions, OpenStorage, PlanFrom, PlanShape, RegionSet,
-    ShapeRegion, TransportTables,
+    ArenaMemory, ArenaPlan, ArenaRefused, ArenaRegion, DroppedOn, HeldPlaces, OpenRegion,
+    OpenRegions, OpenStorage, PlanFrom, PlanShape, RegionSet, ShapeRegion, TransportTables,
 };
-use wz_session_core::session_tables::EntityKind;
 // The arena an open reserves and the tables its lender lends the state: none where the tables
 // take their memory on use.
 #[cfg(not(wz_on_use))]
 use crate::arena::{SessionArena, SessionRows};
-// The places the arena lends the ABI: none where each is an allocation of its own.
-#[cfg(wz_on_use)]
-use crate::arena::OwnHandle;
-#[cfg(not(wz_on_use))]
-use crate::arena::{ClaimedPlaces, PlaceTables};
 use crate::form::{CoopForm, Latch};
 use crate::form::{LinkCount, LockForm, SessionLock, SharedCount, StateLock};
 use crate::image::{ImageState, Taken};
@@ -103,7 +96,7 @@ use wz_session_core::reassembly_dispatch::OnePeer;
 use wz_session_core::reply_acceptance::ReplyKeyDialect;
 use wz_session_core::round::RowReleases;
 use wz_session_core::row_callback::{
-    EntityCallback, Finish, Listener, ListenerKind, RowCallback, RowLatch, ThreadForm,
+    EntityCallback, Finish, Latched, Listener, ListenerKind, RowCallback, ThreadForm,
 };
 use wz_session_core::session_state::{MatchingRead, SessionParts};
 use wz_session_core::session_tables::{
@@ -125,13 +118,13 @@ use wz_session_core::transport_mode::{TransportMode, UnsupportedCapability};
 use wz_session_core::wire_dialect::WireDialect;
 
 use wz_capi_port::EntityRow;
+use wz_capi_port::{AbiPlaces, EngineCallbacks, PlaceRow, PortSample, MOST_PLACE_ROWS};
 use wz_capi_port::{
     BatchStep, CalledFromReadTask, DeclareRefusal, Declared, EngineDeliveries, FanoutError,
     FilterId, FilterPlane, FilteredPut, FilteredWrite, HoldRefused, KeyAnchor, KeyHold, KeyView,
-    LinkKey, MatchId, PeerIdentity, PlaceLender, ReadTaskStartRefused, SessionApi, SessionClosed,
-    SessionDrive, StepRefused, TransmitHoldRefused, WireKey,
+    LinkKey, MatchId, PeerIdentity, ReadTaskStartRefused, SessionApi, SessionClosed, SessionDrive,
+    StepRefused, TransmitHoldRefused, WireKey,
 };
-use wz_capi_port::{EngineCallbacks, PortSample};
 use wz_capi_port::{HeldKey, KeyAsk, KeyNotHeld, SessionKeys};
 use wz_platform::os::{self, Mutex, MutexGuard};
 #[cfg(feature = "threads")]
@@ -560,7 +553,7 @@ use wz_session_core::query_options::DEFAULT_QUERY_TIMEOUT_MS;
 #[cfg(feature = "liveliness")]
 mod liveliness;
 #[cfg(feature = "liveliness")]
-pub(crate) use liveliness::{LivelinessCall, LivelinessRow};
+pub(crate) use liveliness::LivelinessRow;
 #[cfg(feature = "liveliness")]
 use {
     registry::HistoryCursor,
@@ -2005,83 +1998,6 @@ impl OpenKeyIds {
     }
 }
 
-/// The ABI's one value the engine keeps for its life ([`wz_capi_port::SessionApi::keep_abi_value`]): the place
-/// the open's plan laid out for it, and the drop the ABI handed with it when it kept it, run once
-/// as the engine goes, after its fields before this one, the session's state among them, whose
-/// watchers of the faces may borrow the value. One holder and no count.
-struct AbiValue {
-    place: Option<HandlePlace>,
-    /// The allocation of the place where the tables take their memory on use, given back after the
-    /// value's drop has run.
-    #[cfg(wz_on_use)]
-    _block: Option<OwnHandle>,
-    /// The value's drop, once the ABI kept one.
-    drop: wz_platform::sync::Lock<Option<AbiValueDrop>>,
-}
-
-/// The drop of the value an ABI keeps in the engine's place for it ([`AbiValue`]).
-type AbiValueDrop = unsafe fn(NonNull<u8>);
-
-impl AbiValue {
-    /// The value's place in the session's arena, none kept yet.
-    #[cfg(not(wz_on_use))]
-    fn at(place: Option<HandlePlace>) -> Self {
-        Self {
-            place,
-            drop: wz_platform::sync::Lock::new(None),
-        }
-    }
-
-    /// The value's place in an allocation of its own, none kept yet.
-    #[cfg(wz_on_use)]
-    fn owned(block: Option<OwnHandle>) -> Self {
-        Self {
-            place: block.as_ref().map(OwnHandle::place),
-            _block: block,
-            drop: wz_platform::sync::Lock::new(None),
-        }
-    }
-
-    /// Keep a value of `layout` dropped by `drop`: its place, once, and none for a value the place
-    /// is too small or too little aligned for.
-    fn keep(
-        &self,
-        layout: core::alloc::Layout,
-        drop: unsafe fn(NonNull<u8>),
-    ) -> Option<NonNull<u8>> {
-        let place = self.place?;
-        if layout.size() > place.bytes() || layout.align() > wz_session_core::bounded::ARENA_ALIGN {
-            return None;
-        }
-        self.drop.with(|kept| {
-            if kept.is_some() {
-                return None;
-            }
-            *kept = Some(drop);
-            Some(place.as_ptr())
-        })
-    }
-
-    /// Where the value kept lies, none before it was kept.
-    fn kept(&self) -> Option<NonNull<u8>> {
-        let place = self.place?;
-        self.drop
-            .with(|kept| kept.is_some())
-            .then(|| place.as_ptr())
-    }
-}
-
-impl Drop for AbiValue {
-    fn drop(&mut self) {
-        let (Some(place), Some(drop)) = (self.place, self.drop.with(Option::take)) else {
-            return;
-        };
-        // SAFETY: the ABI wrote a value at the place when it kept it (`keep_abi_value`'s
-        // contract), and this drop is its one: nothing reaches the value once the engine goes.
-        unsafe { drop(place.as_ptr()) };
-    }
-}
-
 /// The zid the session opened with `config` announces: the configured one, or one drawn from
 /// `entropy`, or one derived from the node's own address the config states, the endpoints it
 /// listens on (`endpoints`) and `entropy`, as `policy` says. Out of line and generic over
@@ -2543,13 +2459,6 @@ pub struct Session<
     /// The bytes the open reserved for the session's arena ([`Self::arena_bytes`]).
     #[cfg(not(wz_on_use))]
     arena_bytes: usize,
-    /// The place the arena lent the ABI's handle of the session, when the open was asked for one
-    /// ([`CoopDrive::handle_place`]).
-    handle_place: Option<HandlePlace>,
-    /// The ABI's one value the engine keeps for its life ([`wz_capi_port::SessionApi::keep_abi_value`]),
-    /// after `core`, so its drop runs after the session's state, the watchers of its faces among
-    /// it, has gone.
-    abi_value: AbiValue,
     /// The table the session's advanced publishers' caches keep their samples in, under a lock of
     /// its own, which nothing that holds the session's lock takes ([`wz_capi_port::CacheChunks`]).
     #[cfg(feature = "advanced-cache")]
@@ -5878,6 +5787,8 @@ impl<Abi: EngineCallbacks> RowCallbacks for CoopRows<Abi> {
     type Reply = ReplyRow<Abi>;
     #[cfg(not(feature = "query"))]
     type Reply = ();
+    // Every row's calls are counted on the latch of the engine's thread form.
+    type Latch = Latch;
     // A session that answers no query keeps no table of queryables.
     #[cfg(feature = "queryable")]
     type QueryablePresence = wz_session_core::session_tables::Present;
@@ -5914,7 +5825,7 @@ impl<Abi: EngineCallbacks> RowCallbacks for CoopRows<Abi> {
 /// found under the session's lock and owed in the row; the delivery after the lock begins a call
 /// of the callback while none runs (`PinReach::Verdict`), and the last call of a
 /// row undeclared meanwhile lets it go (`Session::entity_call_ended`).
-pub(crate) type ListenerRow<M> = LatchedRow<M, (), ()>;
+pub(crate) type ListenerRow<M> = RowRecord<M, (), ()>;
 
 /// What the tables answer a matching listener's declaration: the row and the Interest it opened,
 /// or the refusal, which hands its callback back.
@@ -6254,6 +6165,10 @@ fn plane_of(plane: FilterPlane) -> Plane {
 /// (`AppHold`), read through [`tables`].
 pub(crate) type CoopTables<Abi> = SessionTables<CoopRows<Abi>, RowPolicy>;
 
+/// The row of a reply a get held back, lent out of the session's tables for its call.
+#[cfg(feature = "query")]
+type HeldLentReply = wz_session_core::reply_hold::HeldLent<RowPolicy>;
+
 /// A set of the faces of the engine's face table, as the session's tables keep what each face was
 /// told: a bit for each place.
 type ToldFaces = wz_session_core::session_tables::told::FaceBits<{ crate::arena::FACE_SLOT_WORDS }>;
@@ -6277,6 +6192,18 @@ type CoopSubscriber<Abi> = wz_session_core::session_tables::Subscriber<CoopRows<
 #[cfg(feature = "query")]
 pub(crate) type CoopGet<Abi> =
     wz_session_core::session_tables::PendingGet<CoopRows<Abi>, RowPolicy>;
+
+/// A get's row of the session's tables as a mark of its retirement reads it: its record, beside
+/// the latch its calls are counted on, which a canceller that waits joins.
+#[cfg(feature = "query")]
+pub(crate) type GetLatched<Abi> = wz_session_core::session_tables::ReplyCallback<CoopRows<Abi>>;
+
+/// The record a get's row of the session's tables kept, the row let go of: what is dropped with
+/// no lock held.
+#[cfg(feature = "query")]
+fn get_callback<Abi: EngineCallbacks>(row: CoopGet<Abi>) -> ReplyRow<Abi> {
+    row.into_callback().into_callback()
+}
 
 /// What the session's lock reads off a record the read lends and hands on past that lock, for as
 /// long as the record is lent ([`past_the_lock`]): a peer's query to the queryables it reaches, a
@@ -6320,7 +6247,7 @@ unsafe fn past_the_lock<'r, T: HeldPast<'r>, R: ?Sized>(value: T, _record: &'r R
 }
 
 /// The latch an undeclaration said it waits on, before the row was retired, read where the row lies
-/// until that undeclaration lets the row go ([`RowCallback::join`]).
+/// until that undeclaration lets the row go ([`Latched::join`]).
 #[cfg(feature = "threads")]
 #[derive(Clone, Copy)]
 struct Joined(NonNull<wz_session_core::row_callback::CallLatch>);
@@ -6340,7 +6267,7 @@ impl Joined {
 #[derive(Clone, Copy)]
 enum Joined {}
 
-/// The latch a join answered ([`RowCallback::join`]), kept as the undeclaration waits on it.
+/// The latch a join answered ([`Latched::join`]), kept as the undeclaration waits on it.
 #[inline(always)]
 fn join_latch(latch: Option<&wz_session_core::row_callback::CallLatch>) -> Option<Joined> {
     #[cfg(feature = "threads")]
@@ -6417,13 +6344,13 @@ fn cancel_get_in<Rec: 'static, Abi: EngineCallbacks, Eng, Held>(
     joins: bool,
 ) -> Option<(Removal<ReplyRow<Abi>>, Option<Joined>)> {
     let mut joined = None;
-    let retired = tables_mut(&mut hand.state.app).cancel_get(get, |row: &ReplyRow<Abi>| {
+    let retired = tables_mut(&mut hand.state.app).cancel_get(get, |row: &GetLatched<Abi>| {
         if joins {
             joined = join_latch(row.join());
         }
         row.cancel_as(wz_capi_port::GetOutcome::Cancelled);
     })?;
-    Some((retired.map(CoopGet::<Abi>::into_callback), joined))
+    Some((retired.map(get_callback::<Abi>), joined))
 }
 
 /// The session's one table set, read where the application's half keeps it: the application's
@@ -6447,8 +6374,20 @@ fn column_row<Abi: EngineCallbacks>(
     tables: &CoopTables<Abi>,
     row: EntityRow,
 ) -> Option<&SubscriberRow<Abi>> {
+    column_entity(tables, row)?.samples()
+}
+
+/// The subscriber's row of the one table of entities `row` names, as a call is begun on it;
+/// `None` for a row that stands no more or is no subscriber's.
+#[cfg(feature = "advanced")]
+fn column_entity<Abi: EngineCallbacks>(
+    tables: &CoopTables<Abi>,
+    row: EntityRow,
+) -> Option<&EntityLatched<Abi>> {
     let handle = DeclaredRow::from_bits(row.bits())?.handle::<kind::Subscriber>()?;
-    tables.subscriber(handle)?.callback().samples()
+    let entity = tables.subscriber(handle)?.callback();
+    entity.samples()?;
+    Some(entity)
 }
 
 /// One more hold of the column that lies at `owner`, where a get's own callback is called
@@ -7268,10 +7207,6 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
     /// The periodic jobs the program started on the session ([`wz_capi_port::Tickers::start_ticker`]).
     #[cfg(feature = "ticker")]
     tickers: Tickers,
-    /// The places the ABI keeps its objects of the session's entities in, lent from the arena at
-    /// the open ([`HeldPlaces`]), or each taken of the allocator as it is claimed where the tables
-    /// take their memory on use, and to the ABI under this lock ([`PlaceLender::claim_place`]).
-    places: EntityPlaces,
     /// What the Routers of the faces past the dial role's stage their chains as: a face's read slot
     /// is made at its place's first face or its group's join (`direct`'s `make_face_row`), its
     /// Router over this, as the open made the dial role's. Where a link's fragments rejoin in the
@@ -7325,10 +7260,11 @@ type StateDispatch<'a, L, C, Abi> =
 /// (`SessionParts::Holds`), each in the order declared, laid out as declared (`repr(C)`).
 #[repr(C)]
 struct StateHolds<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> {
-    /// The allocation of the place of the ABI's handle where the tables take their memory on use:
-    /// it stands while the engine does, as the arena's place does. Held for its drop alone.
-    #[cfg(wz_on_use)]
-    _handle: Option<OwnHandle>,
+    /// The tables of the ABI's own (`EngineCallbacks::Places`), lent from the arena at the open, or
+    /// counted where the tables take their memory on use, and reached by the ABI under the
+    /// session's lock alone (`Session::with_places`). After every part of the session's state,
+    /// whose watchers may borrow what the ABI keeps there, and before the arena they are lent from.
+    places: Abi::Places,
     /// The admission the session's links ask while their handshakes run, which each link's lease
     /// and the transport reach by handles that count nothing: after the transport, the state and
     /// the tasks, which hold every lease, and before the arena it lies in. Held for its owner's
@@ -8113,7 +8049,7 @@ fn sleep_ms(ms: u32) {
 /// is handed (`A`): a subscriber's ([`SubscriberRow`]), a queryable's, a liveliness subscriber's,
 /// a get's. What it keeps of the ABI's key (`K`) is a [`KeyAnchor`] for a declared entity and
 /// nothing for a get, which the program names by no key of its own.
-pub(crate) struct LatchedRow<S, A = (), K = KeyAnchor> {
+pub(crate) struct RowRecord<S, A = (), K = KeyAnchor> {
     /// What the ABI's key kept alive (an object of the ABI's), let go of with the row, with no
     /// lock of the session held: the declarations the key and the retraction name are the tables'
     /// row's to hold.
@@ -8126,8 +8062,6 @@ pub(crate) struct LatchedRow<S, A = (), K = KeyAnchor> {
     /// (`get::GetShown`); nothing for the other kinds. A field of the row and not of the
     /// callback's, so the row is laid out as one record.
     shown: A,
-    /// How many calls of the callback run, and whether the entity was undeclared.
-    latch: Latch,
 }
 
 /// What a queryable's or a liveliness subscriber's callback is shown, made with no state of its
@@ -8144,7 +8078,7 @@ impl PlainShown for () {}
 pub(crate) type LivelinessShown = ();
 
 #[cfg(any(feature = "queryable", feature = "liveliness"))]
-impl<S, A: PlainShown> LatchedRow<S, A> {
+impl<S, A: PlainShown> RowRecord<S, A> {
     /// An entity keeping `anchor`, calling `sink`: a queryable's or a liveliness subscriber's.
     #[cfg(any(feature = "queryable", feature = "liveliness"))]
     pub(crate) fn new(anchor: KeyAnchor, sink: S) -> Self {
@@ -8152,7 +8086,6 @@ impl<S, A: PlainShown> LatchedRow<S, A> {
             _anchor: anchor,
             sink,
             shown: A::default(),
-            latch: Latch::new(),
         }
     }
 }
@@ -8167,9 +8100,9 @@ type SubscriberShown = bool;
 
 /// One of the session's own subscribers: its callback, and what the callback is shown.
 pub(crate) type SubscriberRow<Abi> =
-    LatchedRow<<Abi as wz_session_core::callbacks::AbiCallbacks>::Sample, SubscriberShown>;
+    RowRecord<<Abi as wz_session_core::callbacks::AbiCallbacks>::Sample, SubscriberShown>;
 
-impl<S: PortSample> LatchedRow<S, SubscriberShown> {
+impl<S: PortSample> RowRecord<S, SubscriberShown> {
     /// A subscriber keeping `anchor`, handing what it hears to `sink`, the timestamp shown when
     /// `expose`.
     // Out of line: measured smaller apart from the declaration that builds the row.
@@ -8183,7 +8116,6 @@ impl<S: PortSample> LatchedRow<S, SubscriberShown> {
             _anchor: anchor,
             sink,
             shown,
-            latch: Latch::new(),
         }
     }
 
@@ -8201,9 +8133,11 @@ impl<S: PortSample> LatchedRow<S, SubscriberShown> {
 
     /// Hand `sample` to the callback: the one place a sample is handed to a subscriber's
     /// callback. The sample is lent as it lies to every subscriber; the sink leaves out a timestamp
-    /// its callback is not to see. Whether a call begun before an undeclaration still hands it is
-    /// the call's to say (`SubscriberCall`).
-    fn hand(&self, sample: &SampleRef<'_>) {
+    /// its callback is not to see. A call begun before an undeclaration still hands it, as
+    /// zenoh-pico calls each subscription of the list it took under its lock
+    /// (`vendor/zenoh-pico/src/session/subscription.c` @ `_z_trigger_subscriptions_impl`): the
+    /// count of rows a delivery reached is the count of callbacks it called (`pinned`).
+    pub(crate) fn hand(&self, sample: &SampleRef<'_>) {
         // A row whose callbacks share a machine is handed its samples by the machine's walk alone
         // (`Session::walk_turn`), never by its callback.
         #[cfg(feature = "advanced")]
@@ -8228,11 +8162,15 @@ const _: () = assert!(
     "a call of a subscriber's callback ends with no lock held"
 );
 
-/// A call of an entity's callback, begun on its row's latch: where the row lies.
-pub(crate) struct RowCall<S, A = (), K = KeyAnchor>(NonNull<LatchedRow<S, A, K>>);
+/// The row of the one table of entities a call of one of the session's own entities is begun on:
+/// the entity's record, its kind the variant, beside the latch its calls are counted on. Named
+/// where a call is begun on one row the caller names (a column's walk, a queryable's call, a Push
+/// handed apart); the pins of a record begin theirs through the tables.
+#[cfg(any(feature = "advanced", feature = "queryable", wz_pushes_apart))]
+pub(crate) type EntityLatched<Abi> =
+    wz_session_core::session_tables::SubscriberCallback<CoopRows<Abi>>;
 
-/// How the end of a call left its row ([`RowCall::finish`]), for its ender to act on with no lock
-/// held.
+/// How the end of a call left its row ([`finish`]), for its ender to act on with no lock held.
 #[must_use = "the last call of a retired row lets it go or wakes the undeclaration that waits"]
 pub(crate) enum CallEnd {
     /// The row stands, or another call of it still runs.
@@ -8245,22 +8183,22 @@ pub(crate) enum CallEnd {
     Joined,
 }
 
-impl<S, A, K> RowCall<S, A, K> {
-    /// End the call, as its row's latch tells the end ([`Finish`]).
-    ///
-    /// # Safety
-    ///
-    /// The row lies where the call began (the tables never move a row) and keeps its slot until
-    /// its last call ended, which this one is not yet; a call ends with no lock held.
-    #[inline]
-    unsafe fn finish(self) -> CallEnd {
-        // SAFETY: the caller's.
-        match unsafe { self.0.as_ref() }.latch.finish() {
-            Finish::Running => CallEnd::Running,
-            // The row is retired and keeps its slot until its ender gives it back by this place.
-            Finish::Last => CallEnd::LetGo(self.0.cast()),
-            Finish::Joined => CallEnd::Joined,
-        }
+/// End `call`, as its row's latch tells the end ([`Finish`]): the one end of every kind's call
+/// and of a get's.
+///
+/// # Safety
+///
+/// The row lies where the call began (the tables never move a row) and keeps its slot until its
+/// last call ended, which this one is not yet; a call ends with no lock held.
+#[inline]
+unsafe fn finish<Cb>(call: wz_session_core::row_callback::RowCall<Latched<Cb, Latch>>) -> CallEnd {
+    let at = call.place();
+    // SAFETY: the caller's.
+    match unsafe { call.finish() } {
+        Finish::Running => CallEnd::Running,
+        // The row is retired and keeps its slot until its ender gives it back by this place.
+        Finish::Last => CallEnd::LetGo(at),
+        Finish::Joined => CallEnd::Joined,
     }
 }
 
@@ -8271,18 +8209,7 @@ impl<M: MatchingCallback> ListenerRow<M> {
             _anchor: (),
             sink,
             shown: (),
-            latch: Latch::new(),
         }
-    }
-}
-
-impl<M: MatchingCallback> RowCall<M, (), ()> {
-    /// Tell the listener's callback `matching`; its caller ends the call, by the one end every
-    /// kind's call shares in the hand-out.
-    fn tell(&self, matching: bool) {
-        // SAFETY: the row lies where the call began until its last call ended, and this one has
-        // not; nothing writes a row's sink after it is declared.
-        MatchingCallback::tell(&unsafe { self.0.as_ref() }.sink, matching);
     }
 }
 
@@ -8305,93 +8232,19 @@ impl RowShown for () {}
 #[cfg(not(feature = "advanced"))]
 impl RowShown for bool {}
 
-impl<S, A: RowShown, K> RowCallback for LatchedRow<S, A, K> {
-    type Call = RowCall<S, A, K>;
-
-    const READS_ROW_IN_PLACE: bool = true;
-
-    #[inline]
-    fn begin(&self) -> Option<RowCall<S, A, K>> {
-        self.latch.begin().then(|| RowCall(NonNull::from(self)))
-    }
+// Every kind's record is called where its row lies; what it is shown is told as the row is
+// retired and numbered. The latch is the row's (`Latched`).
+impl<S, A: RowShown, K> RowCallback for RowRecord<S, A, K> {
+    const CALLED: bool = true;
 
     #[inline]
-    unsafe fn end(call: RowCall<S, A, K>) -> bool {
-        // SAFETY: the caller's: the row has not moved since the call began and is still in its
-        // table, which keeps it until its last call ended.
-        unsafe { call.0.as_ref() }.latch.end()
-    }
-
-    #[inline]
-    fn retire(&self) -> bool {
+    fn retiring(&self) {
         self.shown.retired();
-        self.latch.retire()
-    }
-
-    #[inline]
-    fn join(&self) -> Option<&wz_session_core::row_callback::CallLatch> {
-        RowLatch::join(&self.latch)
-    }
-
-    #[inline]
-    fn running(&self) -> bool {
-        RowLatch::running(&self.latch)
     }
 
     #[inline]
     fn numbered(&mut self, id: wz_session_core::wire_id::EntityId) {
         self.shown.numbered(id);
-    }
-}
-
-/// A call of a subscriber's callback the session began under its lock and a delivery makes after
-/// it: where its row lies, and nothing else, since the row whose last call it ends is found by
-/// where it lies and not by a handle. Neither copied nor dropped unended: each is ended once
-/// ([`Self::end`]), or its row would keep its slot for good.
-#[must_use = "a call is ended, or its row is never let go of"]
-pub(crate) struct SubscriberCall<S> {
-    call: RowCall<S, SubscriberShown>,
-}
-
-impl<S: PortSample> SubscriberCall<S> {
-    /// `call`, begun on a subscriber's row.
-    pub(crate) fn new(call: RowCall<S, SubscriberShown>) -> Self {
-        Self { call }
-    }
-
-    /// Hand `sample` to the row's callback, whether or not the subscriber was undeclared since the
-    /// call was begun: a call pinned in the one hold of the session that read or put the sample,
-    /// beside every row that hold found, each of which is handed it as zenoh-pico calls each
-    /// subscription of the list it took under its lock
-    /// (`vendor/zenoh-pico/src/session/subscription.c` @ `_z_trigger_subscriptions_impl`). So a row
-    /// an earlier callback of the same sample undeclared is still handed it, and the count of rows
-    /// a delivery reached is the count of callbacks it called. The read that hands each record out
-    /// pins its rows in the hold that reads the record (`pinned`), and a put its own subscribers'
-    /// in the hold of its leg to them (`Session::publish_to_subscribers`).
-    #[inline]
-    pub(crate) fn hand_pinned(&self, sample: &SampleRef<'_>) {
-        // SAFETY: the row lies where the call began until its last call ended, and this one has
-        // not; nothing writes a row's sink or its timestamp choice after it is declared.
-        unsafe { self.call.0.as_ref() }.hand(sample);
-    }
-
-    /// The row the call was begun on, which stands until the call ends: a pinned call of a row
-    /// whose callbacks share a machine is walked through the row's column, not handed the sample.
-    #[cfg(feature = "advanced")]
-    pub(crate) fn row(&self) -> &LatchedRow<S, SubscriberShown> {
-        // SAFETY: the row lies where the call began until its last call ended, and this one has
-        // not.
-        unsafe { self.call.0.as_ref() }
-    }
-
-    /// End the call: what its ender does of the row, the last call of an undeclared subscriber
-    /// letting it go or waking its undeclaration ([`CallEnd`]).
-    #[inline]
-    pub(crate) fn end(self) -> CallEnd {
-        // SAFETY: the row lies where the call began (the tables never move a row, asserted above)
-        // and keeps its slot until its last call ended, which this one is not yet; a call ends with
-        // no lock held (asserted above).
-        unsafe { self.call.finish() }
     }
 }
 
@@ -8446,8 +8299,13 @@ impl<Abi: EngineCallbacks>
         // (`queries`), so only the session's own get is asked here, which hands the calls its
         // queryables begin its own view; a build whose own gets ask none of them asks none.
         #[cfg(feature = "local-queryable")]
-        cx.plane
-            .arrive_own(|| QueryableCall::begin(row.row()), query);
+        if let Some(place) = row.place() {
+            // SAFETY: the tables of this engine hand in place the rows of their one table of
+            // entities, each an `EntityLatched` of theirs.
+            let entity = unsafe { place.row::<EntityLatched<Abi>>() };
+            cx.plane
+                .arrive_own(|| QueryableCall::<Abi>::begin(entity), query);
+        }
         #[cfg(not(feature = "local-queryable"))]
         let _ = (cx, row, query);
     }
@@ -9588,7 +9446,7 @@ pub(crate) fn link_cells<L: CoopLinks>(links: &L) -> usize {
 
 /// What an open lays out after the rows its limits size ([`lay_out_open`]), which the session's
 /// config does not count: what its links and its runtime are made of, and the places the ABI holds.
-pub(crate) struct OpenHolds<'h> {
+pub(crate) struct OpenHolds {
     /// The bytes of each link's driver's cell, where the arena holds them: a session whose tables
     /// take their memory on use makes each link's parts on the heap, and its plan lays out no cell.
     #[cfg(not(wz_on_use))]
@@ -9597,8 +9455,8 @@ pub(crate) struct OpenHolds<'h> {
     /// memory on use holds them in an allocation of their own, and its plan lays out no place.
     #[cfg(not(wz_on_use))]
     pub(crate) rooms: usize,
-    /// The ABI's places.
-    pub(crate) held: &'h HeldPlaces,
+    /// The rows of the ABI's own places ([`AbiPlaces::ROWS`]).
+    pub(crate) places: &'static [PlaceRow],
     /// The place of the sockets of the session's lookup, where its dial role's walk looks its node
     /// up (`DialFrom::LookedUp`): the config's own where the open lays its plan out from it, the
     /// ABI's held one where a region's shape looks up, laid after the ABI's places; none for a
@@ -9639,7 +9497,7 @@ enum OpenFrom<'h> {
     /// A region whose admission of the config the open asked as it chose it.
     Region(&'h ShapeRegion),
     #[cfg(any(feature = "runtime-plan", test))]
-    Config(OpenHolds<'h>),
+    Config(OpenHolds),
 }
 
 impl OpenFrom<'_> {
@@ -9680,7 +9538,7 @@ fn as_link_admission<C: ClockSource + 'static>(
 /// none of them.
 pub(crate) const fn lay_out_open<const ROWS: usize>(
     plan: &mut ArenaPlan<ROWS>,
-    holds: &OpenHolds<'_>,
+    holds: &OpenHolds,
 ) -> Result<(), ArenaRefused> {
     #[cfg(not(wz_on_use))]
     plan.lay_cells(holds.cells);
@@ -9688,7 +9546,7 @@ pub(crate) const fn lay_out_open<const ROWS: usize>(
     // own (`state_places::RoomsPlace`) and take no place of the arena.
     #[cfg(not(wz_on_use))]
     plan.lay_rooms(holds.rooms);
-    if let Err(refused) = plan.lay_held(holds.held) {
+    if let Err(refused) = plan.lay_places(holds.places) {
         return Err(refused);
     }
     #[cfg(feature = "lookup-walk")]
@@ -10512,20 +10370,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     #[cfg(any(feature = "listen", feature = "group"))]
     fn holds_else(&self, without: Without) -> bool {
+        // Each holding is read in the order it was, the ones a feature takes out a bool or a
+        // closure of its own build, so the function has one shape in every feature combination
+        // and a later holding is read only when the earlier ones hold nothing.
         #[cfg(feature = "listen")]
-        if self.engine.transport.listens() {
-            return true;
-        }
-        let dial_stands = without != Without::Dial
-            && self.engine.transport.endpoints.dials() > 0
-            && self.faces.get(0).is_some_and(|place| {
-                place.row.life.phase() != wz_session_core::link_life::LinkPhase::Closed
-            });
-        if dial_stands {
-            return true;
-        }
+        let listens = self.engine.transport.listens();
+        #[cfg(not(feature = "listen"))]
+        let listens = false;
         #[cfg(feature = "group")]
-        {
+        let a_group_stands = || {
             let besides = match without {
                 Without::Listen(at) => at,
                 Without::Dial => None,
@@ -10534,11 +10387,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .groups
                 .placed()
                 .any(|(at, group)| Some(at) != besides && group.stands())
-        }
+        };
         #[cfg(not(feature = "group"))]
-        {
-            false
-        }
+        let a_group_stands = || false;
+        listens
+            || (without != Without::Dial
+                && self.engine.transport.endpoints.dials() > 0
+                && self.faces.get(0).is_some_and(|place| {
+                    place.row.life.phase() != wz_session_core::link_life::LinkPhase::Closed
+                }))
+            || a_group_stands()
     }
 }
 
@@ -10750,16 +10608,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
     for EngineState<L, C, Abi>
 {
     fn filters_left_unasked(&self) -> bool {
+        // One body per build, so the build without groups reads `false` and not a guard
+        // compiled out ahead of it.
         #[cfg(feature = "group")]
-        if self
-            .engine
-            .groups
-            .joins()
-            .any(|group| !group.declarations().asks_for_filters())
         {
-            return true;
+            self.engine
+                .groups
+                .joins()
+                .any(|group| !group.declarations().asks_for_filters())
         }
-        false
+        #[cfg(not(feature = "group"))]
+        {
+            false
+        }
     }
 
     #[cfg(feature = "group")]
@@ -13722,7 +13583,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             key_ids,
             OpenStorage {
                 memory,
-                plan: PlanFrom::config(&HeldPlaces::NONE),
+                plan: PlanFrom::config(),
             },
         )
     }
@@ -13732,7 +13593,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// those `held` names for the ABI, every one a size of a type of the engine or a constant of
     /// the ABI. A `const fn`, so a build that states its region as a constant has it laid out when
     /// it is compiled; refused as an open over a config refuses those places
-    /// ([`ArenaPlan::holding`]).
+    /// ([`ArenaPlan::holding_places`]).
     pub const fn open_region(
         rows: ArenaRegion,
         held: HeldPlaces,
@@ -13756,9 +13617,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return Err(ArenaRefused::TooLarge);
         };
         #[cfg(not(wz_on_use))]
-        let holds = Self::open_holds(driver, &held, runtime);
+        let holds = Self::open_holds(driver, runtime);
         #[cfg(wz_on_use)]
-        let holds = Self::open_holds(&held);
+        let holds = Self::open_holds();
+        #[cfg(not(feature = "lookup-walk"))]
+        let _ = held;
         // The place of the lookup's sockets, where the shape's dial role's walk looks its node up.
         #[cfg(feature = "lookup-walk")]
         let holds = OpenHolds {
@@ -13822,21 +13685,29 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         OpenRegions::laid(limits, regions)
     }
 
+    /// The rows of the ABI's own places ([`AbiPlaces::ROWS`]): an ABI that states more than a
+    /// session's plan has room for ([`MOST_PLACE_ROWS`]) builds no engine.
+    const PLACE_ROWS: &'static [PlaceRow] = {
+        assert!(
+            <Abi::Places as AbiPlaces>::ROWS.len() <= MOST_PLACE_ROWS,
+            "an ABI's places state more rows than a session's plan has room for"
+        );
+        <Abi::Places as AbiPlaces>::ROWS
+    };
+
     /// What an open of this engine lays out after the rows its limits size (`lay_out_open`): the
-    /// cells of its links, a driver's `driver` bytes, its faces' rooms, the ABI's places `held`,
-    /// the runtime's span of `runtime` bytes where the arena holds it and its planes': the
+    /// cells of its links, a driver's `driver` bytes, its faces' rooms, the ABI's places, the runtime's span of `runtime` bytes where the arena holds it and its planes': the
     /// engine's own place lies in the session's image (`crate::image`).
     pub(crate) const fn open_holds(
         #[cfg(not(wz_on_use))] driver: usize,
-        held: &HeldPlaces,
         #[cfg(not(wz_on_use))] runtime: usize,
-    ) -> OpenHolds<'_> {
+    ) -> OpenHolds {
         OpenHolds {
             #[cfg(not(wz_on_use))]
             cells: driver,
             #[cfg(not(wz_on_use))]
             rooms: link_rooms_bytes::<L>(),
-            held,
+            places: Self::PLACE_ROWS,
             #[cfg(not(wz_on_use))]
             runtime,
             #[cfg(all(feature = "link-admission", not(wz_on_use)))]
@@ -13865,24 +13736,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// The plan of an open laid out from its config ([`OpenFrom::Config`]): after the rows its
     /// limits size, the cells of `links`, the span the runtime's `tables` are placed in and the
-    /// ABI's places `held` names ([`Self::open_holds`]).
+    /// ABI's places ([`Self::open_holds`]).
     #[cfg(any(feature = "runtime-plan", test))]
     fn from_config<'h>(
         #[cfg(not(wz_on_use))] links: &L,
-        held: &'h HeldPlaces,
         #[cfg(feature = "lookup-walk")] lookup: Option<core::alloc::Layout>,
         #[cfg(not(wz_on_use))] tables: RuntimeTables,
     ) -> Result<OpenFrom<'h>, OpenError> {
         #[cfg(not(wz_on_use))]
         let holds = Self::open_holds(
             links.link_cell_bytes(),
-            held,
             tables.placed_bytes::<C>().ok_or(ArenaRefused::TooLarge)?,
         );
         #[cfg(wz_on_use)]
-        let holds = Self::open_holds(held);
+        let holds = Self::open_holds();
         // The place of the sockets of a session that looks its node up, as its config's port
-        // states it, where the ABI's places hold none.
+        // states it.
         #[cfg(feature = "lookup-walk")]
         let holds = OpenHolds { lookup, ..holds };
         Ok(OpenFrom::Config(holds))
@@ -13902,11 +13771,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// ends what it began as a dropped session does (`end_links`): the ports it bound are let
     /// go of and a group it joined is told it leaves.
     ///
-    /// The arena also holds the places `storage.plan` names for the ABI, lent after every table
-    /// ([`ArenaPlan::holding`]): a place for the ABI's own handle of the session
-    /// ([`CoopDrive::handle_place`]) and places for its objects of the session's entities
-    /// ([`PlaceLender::claim_place`]). They are reserved with the session, and an open whose arena cannot
-    /// hold them opens nothing.
+    /// The arena also holds the tables the ABI keeps of its own (`EngineCallbacks::Places`), lent
+    /// after every table ([`ArenaPlan::holding_places`]) and reached through [`Self::with_places`]
+    /// alone. They are reserved with the session, and an open whose arena cannot hold them opens
+    /// nothing.
     pub fn open_made_in<S: RegionSet + ?Sized>(
         links: L,
         clock: C,
@@ -14142,10 +14010,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 &links,
             ),
             #[cfg(any(feature = "runtime-plan", test))]
-            PlanFrom::Config(held) => Self::from_config(
+            PlanFrom::Config => Self::from_config(
                 #[cfg(not(wz_on_use))]
                 &links,
-                held,
                 #[cfg(feature = "lookup-walk")]
                 config.look_ask().map(|ask| ask.port.layout()),
                 #[cfg(not(wz_on_use))]
@@ -14760,7 +14627,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             group_places_made: _,
                         #[cfg(feature = "ticker")]
                             tickers: _,
-                        places: _,
                         face_chains: _,
                         #[cfg(feature = "gossip")]
                             gossip: _,
@@ -14789,8 +14655,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 gets: _,
                 holds:
                     StateHolds {
-                        #[cfg(wz_on_use)]
-                            _handle: _,
+                        places: _,
                         #[cfg(feature = "link-admission")]
                             _admission: _,
                         _state: _,
@@ -15256,8 +15121,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     published: _,
                 #[cfg(not(wz_on_use))]
                     arena_bytes: _,
-                handle_place: _,
-                abi_value: _,
                 #[cfg(feature = "advanced-cache")]
                     cache: _,
                 #[cfg(feature = "advanced")]
@@ -15356,13 +15219,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.lock().0.engine.transport.admission
     }
 
-    /// How many places of `kind` the ABI holds now, and how many the session's arena lends at
-    /// most. Compiled where its reader is: the places are the advanced entities'.
-    #[cfg(all(test, feature = "std", feature = "advanced"))]
-    pub(crate) fn place_counts(&self, kind: EntityKind) -> (usize, usize) {
-        self.lock().0.engine.places.counts(kind)
-    }
-
     /// Note the site of each take of the session's lock from here (`on`), or no more, keeping
     /// what was noted: what the listener's measurement of its fan-in reads (`listen_host`).
     #[cfg(all(
@@ -15403,7 +15259,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Run `f` while this thread holds the session's lock, as a drop made under it would: what
     /// the test of a take made again on the holding thread runs, which a debug build has alone.
-    #[cfg(all(test, feature = "std", debug_assertions, feature = "advanced"))]
+    #[cfg(all(test, feature = "std", debug_assertions))]
     pub(crate) fn under_the_lock<R>(&self, f: impl FnOnce() -> R) -> R {
         let _held = self.lock();
         f()
@@ -16570,7 +16426,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             &mut |_, _, delta| {
                 let send = replay::TriedSend::new(delta);
                 let took = SendTo::<C, SinkOf<L>>::send_to(&send, actions);
-                send.answer(took)
+                replay::OwedSend {
+                    took: send.answer(took),
+                    // A write that finds the link's writer gone closes its sends.
+                    ended: !took && !actions.sends_open(),
+                }
             },
             whole,
         );
@@ -17181,12 +17041,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// on the Final is let go. A queryable undeclared since lets go of the hold all the same. The
     /// caller ends the call.
     #[cfg(feature = "queryable")]
-    fn run_queryable(
-        &self,
-        call: &QueryableCall<Abi::Queryable>,
-        query: &QueryRef<'_>,
-        generation: u64,
-    ) {
+    fn run_queryable(&self, call: &QueryableCall<Abi>, query: &QueryRef<'_>, generation: u64) {
         // The record of the answer lies in this frame for the call, so every reply the callback
         // makes by its row is built from it and joins one turn.
         let raised = !call.retired() && {
@@ -20002,6 +19857,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The get the walk ends next, found in the hold before; none before the first hold, where
         // the walk finds its first.
         let mut next = None;
+        // The row a reply the walk handed out lies in, given back in the hold after its call: this
+        // walk's own, as another walk may hand the same get's next reply meanwhile.
+        let mut lent: Option<HeldLentReply> = None;
         loop {
             let mut core = match ender {
                 GetsEnder::Close => self.lock_called(),
@@ -20016,6 +19874,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if ended_walk {
                 self.takes.ended_walk_holds.fetch_add(1, Ordering::Relaxed);
             }
+            if let Some(lent) = lent.take() {
+                tables_mut(&mut core.0.app).give_held_back(lent);
+            }
             let at_deadline = core.0.engine.policy.held_replies_at_deadline();
             let found = next
                 .take()
@@ -20025,7 +19886,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             };
             if ended_walk && end.hands_held(at_deadline) {
                 match self.hand_held_of(core, handle) {
-                    Ok(()) => {
+                    Ok(handed) => {
+                        lent = Some(handed);
                         next = Some((handle, end));
                         continue;
                     }
@@ -20049,7 +19911,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 tables.timeout_reply_of(handle).and_then(|reply| {
                     tables
                         .begin_reply(handle)
-                        .map(|call| (reply, GetCall::new(call)))
+                        .map(|call| (reply, GetCall::<Abi>::new(call)))
                 })
             } else {
                 None
@@ -20058,7 +19920,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // The row's key is the key arena's, let go of under the session's lock: only its
             // callback leaves it.
             let retired = tables
-                .cancel_get(handle, |row: &ReplyRow<Abi>| {
+                .cancel_get(handle, |row: &GetLatched<Abi>| {
                     if ended_walk {
                         row.end_as(outcome);
                     } else {
@@ -20068,7 +19930,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         row.cancel_as(outcome);
                     }
                 })
-                .map(|removal| removal.map(CoopGet::<Abi>::into_callback));
+                .map(|removal| removal.map(get_callback::<Abi>));
             // A get the hand-out retired left the tables, its timeout's call and its drop still to
             // come with no lock held: owed until both are over, so a cancellation of its owner's
             // gets, or the close, that finds it gone waits for them. A canceller waits for its own.
@@ -20085,9 +19947,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 Some(Removal::Taken(callback)) => drop(callback),
                 // Unjoined, the call that ends last lets the row go.
                 Some(Removal::AfterCalls) => self.let_go_when_joined(joined, |tables| {
-                    tables
-                        .release_get(handle)
-                        .map(CoopGet::<Abi>::into_callback)
+                    tables.release_get(handle).map(get_callback::<Abi>)
                 }),
                 None => {}
             }
@@ -20095,37 +19955,46 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 break;
             }
         }
+        // A session closed while the call ran: its tables stand still, and take the row back.
+        if let Some(lent) = lent {
+            tables_mut(&mut self.lock().0.app).give_held_back(lent);
+        }
     }
 
-    /// Hand the get `handle` names the next reply it held back, under the hold `core` is: the reply
-    /// copied out of the tables into a room of this frame's, its parts and not its row's room, a
-    /// call begun on the get's row, and the call made with the hold let go of. The hold handed
-    /// back where the get holds no more, for the walk to retire the get in it
-    /// (`Self::retire_gets_by`).
-    // Out of line: the room a held reply is copied into lies in a frame of its own, which the walks
-    // a cancellation or the close makes never take.
+    /// Hand the get `handle` names the next reply it held back, under the hold `core` is: the
+    /// reply's row lent out of the tables, a call begun on the get's row, and the call made from
+    /// the lent row with the hold let go of. The row lent, for the walk to give back in its next
+    /// hold; or the hold handed back where the get holds no more, for the walk to retire the get in
+    /// it (`Self::retire_gets_by`).
     #[cfg(feature = "query")]
-    #[inline(never)]
     fn hand_held_of<'a>(
         &'a self,
         mut core: CoreGuard<'a, L, C, Abi>,
         handle: PendingGetHandle,
-    ) -> Result<(), CoreGuard<'a, L, C, Abi>> {
-        let mut room = wz_session_core::reply_hold::HeldReply::room();
-        let tables = tables_mut(&mut core.0.app);
-        if !tables.take_held_into(handle, &mut room) {
-            return Err(core);
+    ) -> Result<HeldLentReply, CoreGuard<'a, L, C, Abi>> {
+        const {
+            assert!(
+                <crate::RowPolicy as wz_session_core::bounded::Storage>::ROWS_STAY_APART,
+                "a held reply is read where it lies with the session's lock let go: its row lies apart from the tables"
+            );
         }
+        let tables = tables_mut(&mut core.0.app);
+        let Some(lent) = tables.lend_held(handle) else {
+            return Err(core);
+        };
         // Owed from its begin to its end: a canceller that finds the get retired after waits for
         // the call (`Self::join_owed`).
         let call = tables
             .begin_reply(handle)
-            .map(|call| (GetCall::new(call), self.deliveries.owe()));
+            .map(|call| (GetCall::<Abi>::new(call), self.deliveries.owe()));
         drop(core);
         if let Some((call, _owed)) = call {
-            self.make_get_call(call, &room.record());
+            // SAFETY: the tables stand, as the row of the get the call runs on does, and keep their
+            // rows apart from themselves (`ROWS_STAY_APART`).
+            let reply = unsafe { lent.reply() };
+            self.make_get_call(call, &reply.record());
         }
-        Ok(())
+        Ok(lent)
     }
 
     /// Make `call`, begun on a get's row under the session's lock, with no lock held, in either
@@ -20133,7 +20002,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// session inside the call hands out nothing itself; the delivery the caller is inside of, or
     /// enters after, does.
     #[cfg(feature = "query")]
-    fn make_get_call(&self, call: GetCall<Abi::Reply>, reply: &ReplyRef<'_>) {
+    fn make_get_call(&self, call: GetCall<Abi>, reply: &ReplyRef<'_>) {
         self.deliveries.within(|_| call.hand(reply));
         self.end_get_call(call);
     }
@@ -20141,7 +20010,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// End `call`, made of a get's row: a get retired while it ran, whose last call it was, is let
     /// go of here, with no lock held, as a Push's walk lets a subscriber's go (`pinned`).
     #[cfg(feature = "query")]
-    fn end_get_call(&self, call: GetCall<Abi::Reply>) {
+    fn end_get_call(&self, call: GetCall<Abi>) {
         self.get_call_ended(call.end());
     }
 
@@ -20159,9 +20028,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(feature = "query")]
     fn get_call_ended(&self, end: CallEnd) {
         self.call_ended(end, |tables, at| {
-            tables
-                .release_get_over(at)
-                .map(CoopGet::<Abi>::into_callback)
+            tables.release_get_over(at).map(get_callback::<Abi>)
         });
     }
 
@@ -22427,31 +22294,36 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.deliveries.within(|_| self.tell_history(handle));
     }
 
-    /// Hand `sample` to the liveliness subscriber `call` was begun on, made where this engine hands
-    /// the call: a side row's is walked through the column of the row its route names, a callback's
-    /// handed to it, through the leg `leg` names where the token came through one, neither once the
-    /// subscriber was undeclared.
+    /// Hand `sample` to the liveliness subscriber `row` is the record of, a call of it begun, made
+    /// where this engine hands the call: a side row's is walked through the column of the row its
+    /// route names, a callback's handed to it, through the leg `leg` names where the token came
+    /// through one, neither once the subscriber was undeclared (`retired`): no call follows a
+    /// liveliness subscriber's undeclaration.
     #[cfg(feature = "liveliness")]
     pub(super) fn tell_token(
         &self,
-        call: &LivelinessCall<Abi::Liveliness>,
+        row: &LivelinessRow<Abi>,
+        retired: bool,
         sample: LivelinessSample<'_>,
         leg: Option<u64>,
     ) {
+        use wz_capi_port::PortLiveliness as _;
+        use wz_session_core::callbacks::LivelinessCallback as _;
+        if retired {
+            return;
+        }
         #[cfg(feature = "advanced")]
-        if let Some(row) = call.route() {
-            if !call.retired() {
-                wz_capi_port::SessionApi::walk_column(
-                    self,
-                    row,
-                    wz_capi_port::column::Entry::Token(&sample),
-                );
-            }
+        if let Some(route) = row.sink.column_route() {
+            wz_capi_port::SessionApi::walk_column(
+                self,
+                route,
+                wz_capi_port::column::Entry::Token(&sample),
+            );
             return;
         }
         match leg {
-            Some(leg) => call.hand_through(leg, sample),
-            None => call.hand(sample),
+            Some(leg) => row.sink.hand_through(leg, sample),
+            None => row.sink.hand(sample),
         }
     }
 }
@@ -22636,7 +22508,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// call it was is let go of here, with no lock held, as a link's query's walk lets it go
     /// (`queries`).
     #[cfg(feature = "local-queryable")]
-    fn end_own_call(&self, call: QueryableCall<Abi::Queryable>) {
+    fn end_own_call(&self, call: QueryableCall<Abi>) {
         self.entity_call_ended(call.end());
     }
 
@@ -24150,31 +24022,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.live().is_some_and(|core| core.0.has_router_peer())
     }
 
-    /// The session's [`SessionApi::place_lender`].
-    pub fn place_lender(&self) -> Option<&dyn PlaceLender> {
-        Some(self)
-    }
-
-    /// The session's [`SessionApi::keep_abi_value`].
-    ///
-    /// # Safety
-    /// A place answered holds a valid value of `layout` before anything can let the engine go,
-    /// since the engine runs `drop` on it at its teardown; `drop` drops that value where it lies,
-    /// and nothing reaches the value once the engine went.
-    // The place the open's plan laid out for the value (`HeldPlaces::with_abi_value`), kept once.
-    pub unsafe fn keep_abi_value(
-        &self,
-        layout: core::alloc::Layout,
-        drop: unsafe fn(NonNull<u8>),
-    ) -> Option<NonNull<u8>> {
-        self.abi_value.keep(layout, drop)
-    }
-
-    /// The session's [`SessionApi::abi_value`].
-    pub fn abi_value(&self) -> Option<NonNull<u8>> {
-        self.abi_value.kept()
-    }
-
     /// The session's [`SessionApi::key_of_loan`].
     ///
     /// # Safety
@@ -24399,20 +24246,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Request that arrives from a peer after the reading is ended by the close as every query
     /// is, since no call of the program's can hold it back.
     fn owes_the_program(&self, core: &EngineState<L, C, Abi>) -> bool {
-        if tables(&core.app)
+        tables(&core.app)
             .next_get(
                 &mut 0,
                 wz_session_core::session_tables::GetPick::Of(&|_| true),
             )
             .is_some()
-        {
-            return true;
-        }
+            || self.holds_a_query()
+    }
+
+    /// Whether the queryable plane holds a query the program has not answered; a build with no
+    /// queryable holds none. The plane's hold is taken only when the gets owe nothing.
+    fn holds_a_query(&self) -> bool {
         #[cfg(feature = "queryable")]
-        if !self.plane.with_holds(|holds| holds.is_empty()) {
-            return true;
+        {
+            !self.plane.with_holds(|holds| holds.is_empty())
         }
-        false
+        #[cfg(not(feature = "queryable"))]
+        {
+            false
+        }
     }
 
     /// The session's [`SessionDrive::start_read_task`]: each thread of the task runs in the tracing
@@ -24813,16 +24666,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let Some(core) = self.live() else {
                 return;
             };
-            column_row(tables(&core.0.app), row)
-                .and_then(RowCallback::begin)
-                .map(SubscriberCall::new)
+            column_entity(tables(&core.0.app), row).and_then(EntityLatched::<Abi>::begin)
         };
         let Some(call) = call else {
             return;
         };
-        self.walk_turn(call.row(), entry);
+        // SAFETY: the row lies where the call began until its last call ended, and this one has
+        // not; only a subscriber's row is begun here (`column_entity`).
+        if let Some(row) = unsafe { call.row() }.samples() {
+            self.walk_turn(row, entry);
+        }
         // A row undeclared while the walk held it is let go of by the call that ends last.
-        self.entity_call_ended(call.end());
+        // SAFETY: as above; the call ends once, with no lock held.
+        self.entity_call_ended(unsafe { finish(call) });
     }
 
     /// The session's [`SessionApi::answer_query`].
@@ -25279,16 +25135,57 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// Closed or not: a place is the session's memory and not its state, and the declaration the
-    /// place is taken for answers a closed session itself, as it would with a place to spare.
-    pub(crate) fn claim_place(&self, kind: EntityKind) -> Option<EntityPlace> {
-        self.lock().0.engine.places.claim(kind)
-    }
-
-    /// Closed or not: the arena the place lies in is the session's until the engine is let go,
-    /// which the ABI's object of the entity holds off.
-    pub(crate) fn give_back_place(&self, place: EntityPlace) -> Result<(), EntityPlace> {
-        self.lock().0.engine.places.give_back(place)
+    /// Run `with` over the tables of the ABI's own (`EngineCallbacks::Places`), handed `arg`,
+    /// under the session's lock, closed or not: the tables are the session's memory and not its
+    /// state, and stand until the engine is let go.
+    ///
+    /// The lock is not reentrant, so no reach of the places may be made on a thread that holds it.
+    /// No C callback runs and no C context is let go of under it (the module doc, D8), so the one
+    /// code that runs under it for the ABI is `with`, and the signature keeps `with` from the
+    /// session: a function pointer captures nothing, and `arg` is `Copy` and `'static`, so it
+    /// borrows no session. A reach made again inside `with` is refused by the compiler, through
+    /// a capture of the session:
+    ///
+    /// ```compile_fail
+    /// use wz_capi_coop::{ClockSource, CoopLinks, Session};
+    /// use wz_capi_port::EngineCallbacks;
+    /// fn again<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>(
+    ///     session: &Session<L, C, Abi>,
+    /// ) {
+    ///     session.with_places((), |_, ()| session.with_places((), |_, ()| ()));
+    /// }
+    /// ```
+    ///
+    /// or through the session handed in beside the places:
+    ///
+    /// ```compile_fail
+    /// use wz_capi_coop::{ClockSource, CoopLinks, Session};
+    /// use wz_capi_port::EngineCallbacks;
+    /// fn again<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>(
+    ///     session: &Session<L, C, Abi>,
+    /// ) {
+    ///     session.with_places(session, |_, again| again.with_places((), |_, ()| ()));
+    /// }
+    /// ```
+    ///
+    /// where a reach of the places alone, handed a value, compiles:
+    ///
+    /// ```
+    /// use wz_capi_coop::{ClockSource, CoopLinks, Session};
+    /// use wz_capi_port::EngineCallbacks;
+    /// fn once<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>(
+    ///     session: &Session<L, C, Abi>,
+    /// ) -> usize {
+    ///     session.with_places(1_usize, |_, one| one + 1)
+    /// }
+    /// ```
+    pub fn with_places<A: Copy + 'static, R>(
+        &self,
+        arg: A,
+        with: fn(&mut Abi::Places, A) -> R,
+    ) -> R {
+        let mut held = self.lock_called();
+        with(&mut held.0.holds.places, arg)
     }
 
     /// Closed or not: the table is the session's memory and not its state, and stands until the
@@ -25827,25 +25724,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         Session::has_router_peer(self)
     }
 
-    #[inline(always)]
-    fn place_lender(&self) -> Option<&dyn PlaceLender> {
-        Session::place_lender(self)
-    }
-
-    #[inline(always)]
-    unsafe fn keep_abi_value(
-        &self,
-        layout: core::alloc::Layout,
-        drop: unsafe fn(NonNull<u8>),
-    ) -> Option<NonNull<u8>> {
-        unsafe { Session::keep_abi_value(self, layout, drop) }
-    }
-
-    #[inline(always)]
-    fn abi_value(&self) -> Option<NonNull<u8>> {
-        Session::abi_value(self)
-    }
-
     #[cfg(feature = "node-clock")]
     #[inline(always)]
     fn node_timestamp(&self) -> Option<wz_session_core::sample::TimestampHint> {
@@ -26036,23 +25914,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(always)]
     fn key_arena(&self) -> Option<&dyn SessionKeys> {
         Session::key_arena(self)
-    }
-}
-
-/// The places the session's arena laid out at its open for the ABI's objects of its entities
-/// ([`HeldPlaces::with_entity`]), one for each row the session keeps of a kind, lent and given
-/// back under the session's lock, as every table of its arena is.
-impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks> PlaceLender
-    for Session<L, C, Abi>
-{
-    #[inline(always)]
-    fn claim_place(&self, kind: EntityKind) -> Option<EntityPlace> {
-        Session::claim_place(self, kind)
-    }
-
-    #[inline(always)]
-    fn give_back_place(&self, place: EntityPlace) -> Result<(), EntityPlace> {
-        Session::give_back_place(self, place)
     }
 }
 
@@ -26287,11 +26148,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// The session `engine` holds as the C handle's drive: one of the engine's holders, so the
     /// open makes nothing more for it.
     pub fn into_drive(engine: EngineHold<Self>) -> CoopDrive<L, C, Abi> {
-        let handle_place = engine.handle_place;
-        CoopDrive {
-            engine,
-            handle_place,
-        }
+        CoopDrive { engine }
     }
 }
 
@@ -26311,7 +26168,6 @@ pub struct CoopDrive<
     Abi: EngineCallbacks = wz_capi_port::PortCallbacks,
 > {
     engine: EngineHold<Session<L, C, Abi>>,
-    handle_place: Option<HandlePlace>,
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
@@ -26333,15 +26189,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self.engine
     }
 
-    /// The place the session's arena lent the ABI's handle (`open_made_in`'s `handle`), `None`
-    /// for a session opened without one. It stands while the engine does.
-    pub fn handle_place(&self) -> Option<HandlePlace> {
-        self.handle_place
-    }
-
     /// The session's own zid, zero-padded to 16 bytes ([`wz_capi_port::SessionApi::zid`]).
     pub fn zid(&self) -> [u8; 16] {
         wz_capi_port::SessionApi::zid(self.engine_ref())
+    }
+
+    /// [`Session::with_places`].
+    pub fn with_places<A: Copy + 'static, R>(
+        &self,
+        arg: A,
+        with: fn(&mut Abi::Places, A) -> R,
+    ) -> R {
+        self.engine_ref().with_places(arg, with)
     }
 
     /// [`SessionDrive::close`].

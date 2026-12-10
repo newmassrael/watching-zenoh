@@ -186,7 +186,7 @@ fn the_faces_and_the_writers_of_the_tables_measured_together() {
         let key = format!("demo/churn/{}", round % 64);
         declarations.time(|| bring(&fwd, writer_face, declare_sub(&key)));
         declarations.time(|| bring(&fwd, writer_face, undeclare_sub(&key)));
-        if round % TRANSITION_EVERY == 0 {
+        if round.is_multiple_of(TRANSITION_EVERY) {
             let id = FaceId(1_000 + round);
             let (actions, _sink) = client(zid(0xF0));
             transitions.time(|| fwd.register(id, &actions));

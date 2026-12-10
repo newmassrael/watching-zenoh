@@ -33,6 +33,7 @@
 use alloc::boxed::Box;
 use core::cell::UnsafeCell;
 use core::ffi::c_void;
+use core::mem::ManuallyDrop;
 use core::ptr::{addr_of_mut, NonNull};
 
 use crate::bounded::PlacedRows;
@@ -66,20 +67,9 @@ const BLOCK: usize = if MAX_SAMPLE_MISS_LISTENERS == 0 {
 /// The function a row's callback is: the event, which the table does not read, and the context.
 pub type ExtCallFn = unsafe extern "C" fn(event: *const c_void, context: *mut c_void);
 
-/// A program's callback as a row holds it: its function, its context and the context's drop, run
-/// once, when the row lets the callback go.
-pub struct ExtListener {
-    call: ExtCallFn,
-    context: *mut c_void,
-    drop: Option<CDrop>,
-}
-
-// SAFETY: made only by `ExtListener::raw`, whose caller states that the function may be called with
-// the context, and the drop run, from any thread.
-unsafe impl Send for ExtListener {}
-// SAFETY: as `Send`: a shared callback hands out its function and its context, which any thread
-// may call with.
-unsafe impl Sync for ExtListener {}
+/// A program's callback as the program hands it to the table: let go of when it is dropped, so one
+/// the table refuses goes with its caller's drop. A row keeps it as a [`HeldListener`].
+pub struct ExtListener(HeldListener);
 
 impl ExtListener {
     /// The callback of `call` over `context`, let go of by `drop(context)`.
@@ -88,13 +78,54 @@ impl ExtListener {
     /// `call` may be called with `context` from any thread, and from several at once, until
     /// `drop(context)` runs, once, on any thread, after the last call.
     pub unsafe fn raw(call: ExtCallFn, context: *mut c_void, drop: Option<CDrop>) -> Self {
-        Self {
+        Self(HeldListener {
             call,
             context,
             drop,
-        }
+        })
     }
 
+    /// The function to call, with [`Self::context`].
+    pub fn function(&self) -> ExtCallFn {
+        self.0.call
+    }
+
+    /// The context the function is called with.
+    pub fn context(&self) -> *mut c_void {
+        self.0.context
+    }
+
+    /// The callback as a row keeps it, which the row lets go of from then on.
+    fn into_held(self) -> HeldListener {
+        let kept = ManuallyDrop::new(self);
+        kept.0
+    }
+}
+
+impl Drop for ExtListener {
+    fn drop(&mut self) {
+        self.0.release();
+    }
+}
+
+/// A program's callback as a row keeps it: its function, its context and the context's drop, as
+/// plain data. A row holds nothing the language drops for it, so the table lets each callback go
+/// where it chooses, once: at the row's retraction, or with the table.
+#[derive(Clone, Copy)]
+pub struct HeldListener {
+    call: ExtCallFn,
+    context: *mut c_void,
+    drop: Option<CDrop>,
+}
+
+// SAFETY: made only by `ExtListener::raw`, whose caller states that the function may be called with
+// the context, and the drop run, from any thread.
+unsafe impl Send for HeldListener {}
+// SAFETY: as `Send`: a shared callback hands out its function and its context, which any thread
+// may call with.
+unsafe impl Sync for HeldListener {}
+
+impl HeldListener {
     /// The function to call, with [`Self::context`].
     pub fn function(&self) -> ExtCallFn {
         self.call
@@ -104,13 +135,13 @@ impl ExtListener {
     pub fn context(&self) -> *mut c_void {
         self.context
     }
-}
 
-impl Drop for ExtListener {
-    fn drop(&mut self) {
-        if let Some(drop) = self.drop.take() {
-            // SAFETY: `Self::raw`'s contract: this is the one drop, after the last call, as a call
-            // borrows the callback and the row lets it go only once no call is counted.
+    /// Run the callback's drop. A callback is released by one holder, once: the
+    /// [`ExtListener`] the table never took, or the table that took it out of its row.
+    fn release(self) {
+        if let Some(drop) = self.drop {
+            // SAFETY: `ExtListener::raw`'s contract: this is the one drop, after the last call, as
+            // a call borrows the callback and the row lets it go only once no call is counted.
             unsafe { drop(self.context) };
         }
     }
@@ -203,7 +234,20 @@ impl RowState {
 /// the lock alone.
 struct Row {
     state: UnsafeCell<RowState>,
-    listener: UnsafeCell<Option<ExtListener>>,
+    listener: UnsafeCell<Option<HeldListener>>,
+}
+
+// A row is plain data, so no table of rows carries a drop for them: its callbacks are let go of by
+// `release_rows`.
+const _: () = assert!(!core::mem::needs_drop::<Row>());
+
+/// Let go of the callbacks `rows` still hold, each once, and leave the rows without them.
+fn release_rows(rows: &mut [Row]) {
+    for row in rows {
+        if let Some(held) = row.listener.get_mut().take() {
+            held.release();
+        }
+    }
 }
 
 impl Row {
@@ -228,7 +272,7 @@ struct Book {
     /// its own, so a walk that reads a row by its address keeps reading it while blocks are added,
     /// the last added first and each holding the one added before it, so adding one moves none and
     /// grows no list.
-    blocks: Option<Box<Block>>,
+    blocks: Blocks,
     /// How many blocks were added.
     added: usize,
     /// The retractions waiting for a running call, which a test reads to know one is held there.
@@ -236,15 +280,31 @@ struct Book {
     waiting: usize,
 }
 
-/// A block of rows past the table's own, and the block added before it.
+/// The blocks a growing table added, the last added first, each holding the one added before it.
+struct Blocks(Option<Box<Block>>);
+
+impl Drop for Blocks {
+    // Out of line: every end of a table reaches this one body. The blocks go one at a time, so a
+    // long chain takes no frame each, and each lets go of the callbacks its rows still hold.
+    #[inline(never)]
+    fn drop(&mut self) {
+        let mut next = self.0.take();
+        while let Some(mut block) = next {
+            release_rows(&mut block.rows);
+            next = block.older.0.take();
+        }
+    }
+}
+
+/// A block of rows past the table's own, and the blocks added before it.
 struct Block {
     rows: Box<[Row]>,
-    older: Option<Box<Block>>,
+    older: Blocks,
 }
 
 impl Block {
     /// A block of `count` free rows, added before `older`: one allocation of exactly its rows.
-    fn vacant(count: usize, older: Option<Box<Block>>) -> Box<Self> {
+    fn vacant(count: usize, older: Blocks) -> Box<Self> {
         let mut rows = Box::<[Row]>::new_uninit_slice(count);
         for row in rows.iter_mut() {
             row.write(Row::vacant());
@@ -252,16 +312,6 @@ impl Block {
         // SAFETY: every row of the slice was written just above.
         let rows = unsafe { rows.assume_init() };
         Box::new(Self { rows, older })
-    }
-}
-
-impl Drop for Block {
-    fn drop(&mut self) {
-        // The blocks before this one go a block at a time, so a long chain takes no frame each.
-        let mut older = self.older.take();
-        while let Some(mut block) = older {
-            older = block.older.take();
-        }
     }
 }
 
@@ -308,7 +358,7 @@ impl ExtListenerRows {
                     next_seq: 1,
                     block: BLOCK,
                     grows,
-                    blocks: None,
+                    blocks: Blocks(None),
                     added: 0,
                     #[cfg(all(test, feature = "ext-listeners-reentrant"))]
                     waiting: 0,
@@ -343,17 +393,18 @@ impl ExtListenerRows {
     fn walk<'t>(&'t self, book: &'t Book) -> impl Iterator<Item = (usize, &'t Row)> + 't {
         let first_past = self.rows.len();
         let block = book.block;
-        let blocks =
-            core::iter::successors(book.blocks.as_deref(), |chained| chained.older.as_deref())
-                .zip((0..book.added).rev())
-                .flat_map(move |(chained, number)| {
-                    let start = first_past.saturating_add(number.saturating_mul(block));
-                    chained
-                        .rows
-                        .iter()
-                        .enumerate()
-                        .map(move |(offset, row)| (start.saturating_add(offset), row))
-                });
+        let blocks = core::iter::successors(book.blocks.0.as_deref(), |chained| {
+            chained.older.0.as_deref()
+        })
+        .zip((0..book.added).rev())
+        .flat_map(move |(chained, number)| {
+            let start = first_past.saturating_add(number.saturating_mul(block));
+            chained
+                .rows
+                .iter()
+                .enumerate()
+                .map(move |(offset, row)| (start.saturating_add(offset), row))
+        });
         self.rows.iter().enumerate().chain(blocks)
     }
 
@@ -368,9 +419,9 @@ impl ExtListenerRows {
             .added
             .checked_sub(past.checked_div(book.block)?)?
             .checked_sub(1)?;
-        let mut block = book.blocks.as_deref()?;
+        let mut block = book.blocks.0.as_deref()?;
         for _ in 0..back {
-            block = block.older.as_deref()?;
+            block = block.older.0.as_deref()?;
         }
         block
             .rows
@@ -417,12 +468,12 @@ impl ExtListenerRows {
             Some(found) => found,
             None if book.grows => {
                 let index = self.len(&book);
-                let older = book.blocks.take();
+                let older = Blocks(book.blocks.0.take());
                 let chained = Block::vacant(book.block, older);
                 // The table's next index lies in the block added, at its first row, which stays
                 // where it is as the block's box moves into the chain.
                 let first = chained.rows.first().map(core::ptr::from_ref);
-                book.blocks = Some(chained);
+                book.blocks.0 = Some(chained);
                 book.added = book.added.saturating_add(1);
                 let Some(row) = first else {
                     return Err(listener);
@@ -440,7 +491,7 @@ impl ExtListenerRows {
         // lock.
         let taken = unsafe {
             let taken = (*(*row).state.get()).taken.wrapping_add(1);
-            *(*row).listener.get() = Some(listener);
+            *(*row).listener.get() = Some(listener.into_held());
             *(*row).state.get() = RowState {
                 seq,
                 taken,
@@ -528,7 +579,9 @@ impl ExtListenerRows {
             let listener = unsafe { (*(*at).listener.get()).take() };
             drop(book);
             // The callback's drop runs unlocked, as it may reach the session.
-            drop(listener);
+            if let Some(held) = listener {
+                held.release();
+            }
             self.vacate(at, seq);
             return;
         }
@@ -563,13 +616,15 @@ impl ExtListenerRows {
         };
         drop(book);
         // The callback's drop runs unlocked, as it may reach the session.
-        drop(listener);
+        if let Some(held) = listener {
+            held.release();
+        }
     }
 
     /// Call `call` with each row of `owner`, in the order they were declared: with the lock released
     /// during each call in a reentrant table (`each_unlocked`), else with it held across the walk
     /// (`each_locked`).
-    pub fn each(&self, owner: usize, call: &mut dyn FnMut(&ExtListener)) {
+    pub fn each(&self, owner: usize, call: &mut dyn FnMut(&HeldListener)) {
         #[cfg(feature = "ext-listeners-reentrant")]
         if self.reentrant {
             self.each_unlocked(owner, call);
@@ -584,7 +639,7 @@ impl ExtListenerRows {
     #[cfg(feature = "ext-listeners-reentrant")]
     // Out of line: each event an owner's listeners are told of inlined the walk of its rows.
     #[inline(never)]
-    fn each_unlocked(&self, owner: usize, call: &mut dyn FnMut(&ExtListener)) {
+    fn each_unlocked(&self, owner: usize, call: &mut dyn FnMut(&HeldListener)) {
         let end = self.book.lock().next_seq;
         let mut from = 1u64;
         loop {
@@ -623,7 +678,7 @@ impl ExtListenerRows {
     /// counted, so a retraction frees its row at once.
     // Out of line, as the walk that lets go of the lock between calls is.
     #[inline(never)]
-    fn each_locked(&self, owner: usize, call: &mut dyn FnMut(&ExtListener)) {
+    fn each_locked(&self, owner: usize, call: &mut dyn FnMut(&HeldListener)) {
         let book = self.book.lock();
         let mut from = 1u64;
         loop {
@@ -663,7 +718,9 @@ impl ExtListenerRows {
         // SAFETY: the row is leaving and this was the last call reading it.
         let listener = unsafe { (*(*at).listener.get()).take() };
         drop(book);
-        drop(listener);
+        if let Some(held) = listener {
+            held.release();
+        }
         self.vacate(at, seq);
     }
 
@@ -754,6 +811,16 @@ impl ExtListenerRows {
             .map(|(_, row)| unsafe { *row.state.get() })
             .filter(|state| state.seq != 0 && state.owner == owner && !state.is_leaving())
             .count()
+    }
+}
+
+impl Drop for ExtListenerRows {
+    // Out of line, as `Blocks`' drop is: a session's end reaches the table's one body. Nothing else
+    // holds the table now, so its rows are read with no lock; the blocks go first, then its own rows.
+    #[inline(never)]
+    fn drop(&mut self) {
+        drop(Blocks(self.book.get_mut().blocks.0.take()));
+        release_rows(&mut self.rows);
     }
 }
 
