@@ -112,13 +112,23 @@ impl World {
 
     /// Close `node`'s session and let it go; the turns step it no more.
     pub(crate) fn close(&self, mut node: Node) {
+        self.close_keeping(&mut node);
+        Self::release(node);
+    }
+
+    /// Close `node`'s session and step it no more, keeping its handle for what a program asks
+    /// of a closed session; [`Self::release`] lets it go.
+    pub(crate) fn close_keeping(&self, node: &mut Node) {
         let key = node.key();
         self.stepped.borrow_mut().retain(|&at| at != key);
-        // SAFETY: a session of the world's, on its drive thread, closed and dropped once.
-        unsafe {
-            z_close(z_session_loan_mut(&mut *node.0), core::ptr::null());
-            z_session_drop(z_session_move(&mut *node.0));
-        }
+        // SAFETY: a session of the world's, on its drive thread, closed once.
+        unsafe { z_close(z_session_loan_mut(&mut *node.0), core::ptr::null()) };
+    }
+
+    /// Let go of `node`, a session [`Self::close_keeping`] closed.
+    pub(crate) fn release(mut node: Node) {
+        // SAFETY: a session of the world's, closed, dropped once.
+        unsafe { z_session_drop(z_session_move(&mut *node.0)) };
     }
 
     /// One turn: each session stepped once with nothing waited for, then the program's time moved
