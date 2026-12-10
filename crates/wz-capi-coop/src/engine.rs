@@ -20756,7 +20756,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         }
                         #[cfg(all(feature = "link-report", not(feature = "interceptors")))]
                         let gated = false;
-                        // Final where the build writes no plan; settled at the write where it does.
+                        // Final where the build writes in the hold; settled at the write where it
+                        // writes after it.
                         #[cfg(feature = "link-report")]
                         if let (Some(reported), Some((link, node, _))) = (reported.as_mut(), named)
                         {
@@ -20951,7 +20952,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let none_answered = true;
         // Each leg of the plan settled in the report as its write came to it: refused by its
         // link's egress gate, taken, passed over with its link gone, or refused by its link.
-        #[cfg(all(feature = "link-report", wz_plans))]
+        #[cfg(all(feature = "link-report", any(wz_plans, wz_send_lock)))]
         if let Some(reported) = &reported {
             let link_ended = send.ended.get();
             let mut from = 0;
