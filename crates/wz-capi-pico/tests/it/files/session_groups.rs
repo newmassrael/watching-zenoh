@@ -234,6 +234,7 @@ fn let_go(net: &Arc<Net>) {
 /// joins only the key's group, hands the program one link for both, builds the row's join of the
 /// session's profile alone, or judges a datagram by another group than its link's.
 #[test]
+#[cfg(feature = "link-udp")]
 fn two_groups_ride_two_links_each_judged_by_its_own_row() {
     let _program = crate::programs::admit();
     let net = Arc::new(Net::default());
@@ -284,6 +285,7 @@ fn two_groups_ride_two_links_each_judged_by_its_own_row() {
 /// the key's group, which caps none, admits two. Turned red by an open that drops the row's member
 /// cap on the way to the engine, or applies it to every group of the session.
 #[test]
+#[cfg(feature = "link-udp")]
 fn a_row_of_one_member_turns_the_second_peer_away() {
     let _program = crate::programs::admit();
     let net = Arc::new(Net::default());

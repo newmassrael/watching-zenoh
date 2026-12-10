@@ -56,6 +56,7 @@ jump_label!("memmove", crate::mem::memmove);
 jump_label!("memset", crate::mem::memset);
 jump_label!("memcmp", crate::mem::memcmp);
 jump_label!("strlen", crate::mem::strlen);
+jump_label!("wcslen", crate::mem::wcslen);
 jump_label!("strchr", crate::string::strchr);
 jump_label!("strstr", crate::string::strstr);
 jump_label!("fmod", crate::math::fmod);

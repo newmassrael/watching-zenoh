@@ -7244,7 +7244,7 @@ jobs:
         shell: bash
         run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
       - name: Checkout the range reader and main's first parents
-        # Commits and the one script: the range is counted from the history, nothing is built.
+        # Commits and the readers alone: the range is counted from the history, nothing is built.
         uses: actions/checkout@v4
         with:
           ref: ${{ inputs.sha }}
@@ -7253,6 +7253,8 @@ jobs:
           sparse-checkout: |
             scripts/lib/hosted_ranges.py
             scripts/lib/lane_verdicts.py
+            scripts/lib/tool_budgets.toml
+            scripts/lib/tool_memory.py
           sparse-checkout-cone-mode: false
 
       - name: Name the commits this run judges

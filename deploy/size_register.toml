@@ -1,6 +1,7 @@
 # The size register: the one source of the size work of the C libraries against zenoh-pico.
 # Read, checked and rendered by scripts/lib/size_register_gate.py, whose module doc says what each
-# table is; its view is docs/size/README.md, written by `size_register_gate.py --render`.
+# table is; its view is docs/size/README.md, which the landing writes again on every landing
+# (bx.toml `[actions.size-view]`): commit this file, never the view.
 # The cases and the areas are deploy/size_ledger.json's; the ceilings stay there.
 
 # ---- families: a body goes to the first whose pattern finds its name (generic arguments off) ----
@@ -409,7 +410,8 @@ id = "rem-P5"
 title = "the open a plan of the build, the close a Close per face, one endpoint form"
 design = "docs/design/sessions-remainder.md"
 section = "4e"
-status = "not-started"
+status = "branch"
+branch = "sessionsback-p5-1210"
 families = ["open-close", "text"]
 cases = ["*"]
 owner = "sessionsback"
@@ -454,6 +456,51 @@ estimate = [40, 80]
 measured = ["pico-client-coop-nostd=-110", "pico-api-coop-nostd=-311"]
 
 [[step]]
+id = "abi-6a-1"
+title = "the ABI's places the facade's own tables, none of them the engine's"
+design = "docs/design/abi-places-at-the-facade.md"
+section = "8"
+status = "branch"
+branch = "sessionsback-6a1-1210"
+families = ["open-close", "declare"]
+cases = ["*"]
+owner = "sessionsback"
+
+[[step]]
+id = "abi-6a-1d"
+title = "the advanced caches' memory lent by the layer that keeps it"
+design = "docs/design/abi-places-at-the-facade.md"
+section = "3.6"
+status = "not-started"
+families = ["open-close", "advanced"]
+cases = ["*"]
+owner = "sessionsback"
+after = ["abi-6a-1"]
+
+[[step]]
+id = "abi-6a-2"
+title = "the links' records lent by the transport's own layer"
+design = "docs/design/abi-places-at-the-facade.md"
+section = "5"
+status = "not-started"
+families = ["open-close", "links"]
+cases = ["*"]
+owner = "sessionsback"
+after = ["abi-6a-1d"]
+
+[[step]]
+id = "rem-P5b"
+title = "each table of the open lent once, over the facade's one lender"
+design = "docs/design/sessions-remainder.md"
+section = "4e"
+status = "not-started"
+families = ["open-close"]
+cases = ["*"]
+owner = "sessionsback"
+estimate = [200, 400]
+after = ["abi-6a-2"]
+
+[[step]]
 id = "rem-U1"
 title = "a listener's row read once as it is undeclared"
 design = "docs/design/sessions-remainder.md"
@@ -465,6 +512,19 @@ cases = ["pico-client-coop-nostd", "pico-api-coop-nostd"]
 owner = "sessionsback"
 estimate = [150, 300]
 measured = ["pico-client-coop-nostd=-359", "pico-api-coop-nostd=+38"]
+
+[[step]]
+id = "rem-U2"
+title = "a row's calls counted on one latch the row keeps, its kind a value"
+design = "docs/size/steps/row-latch.md"
+section = "2"
+status = "branch"
+branch = "sessionsback-u2-1210"
+families = ["declare", "inbound"]
+cases = ["*"]
+owner = "sessionsback"
+estimate = [600, 1200]
+after = ["rem-U1"]
 
 [[step]]
 id = "cfg-L1"
@@ -723,11 +783,12 @@ owner = "size"
 id = "S1-4"
 title = "one bound of the dues: the engine's bounds over the core's due words the core's alone"
 design = "docs/size/steps/s1-link-life-owner.md"
-section = "3"
+section = "7"
 status = "not-started"
 families = ["lease"]
 cases = ["*"]
-owner = "size"
+owner = "sz-dleft-1210"
+estimate = [300, 600]
 
 [[step]]
 id = "S2-0"
@@ -930,7 +991,8 @@ id = "edge-LK3"
 title = "the stream carriage's read"
 design = "docs/size/steps/stream-read.md"
 section = "4"
-status = "not-started"
+status = "branch"
+branch = "sessionsback-lk3-1210"
 families = ["links", "read-turn"]
 cases = ["*"]
 owner = "sessionsback"
@@ -1073,53 +1135,61 @@ after = ["rem-P7"]
 id = "irb-R1"
 title = "one unit for the driver's waits, the one conversion at the call that waits"
 design = "docs/size/readings/inlined-runtime-bytes.md"
-section = "4"
+section = "6"
 status = "not-started"
 families = ["tasks", "read-turn", "platform"]
 cases = ["*"]
-owner = "size"
+owner = "sz-dleft-1210"
 estimate = [0, 1682]
+after = ["S1-4"]
 
 [[step]]
 id = "irb-R2"
 title = "a refusal crosses a layer as the code the door answers"
 design = "docs/size/readings/inlined-runtime-bytes.md"
-section = "4"
+section = "6"
 status = "not-started"
 families = ["open-close", "declare", "residue"]
 cases = ["*"]
-owner = "size"
+owner = "sz-dleft-1210"
 estimate = [0, 3815]
+after = ["irb-R1"]
 
 [[step]]
 id = "D1-left"
 title = "the receive: one reader a session, one dispatch: the steps its design's state still leaves"
 design = "docs/design/receive-one-reader.md"
-section = "8"
+section = "8.9"
 status = "not-started"
 families = ["read-turn", "inbound", "transport"]
 cases = ["*"]
-owner = "d1"
+owner = "sized-1210"
+estimate = [2300, 6500]
+after = ["S1-4"]
 
 [[step]]
 id = "D2-left"
 title = "multicast the session's one transport: the steps its design's state still leaves"
 design = "docs/design/d2-multicast-one-transport.md"
-section = "8"
+section = "8.3"
 status = "not-started"
 families = ["multicast"]
 cases = ["*"]
-owner = "d2"
+owner = "sized-1210"
+estimate = [3000, 7000]
+after = ["D5-left"]
 
 [[step]]
 id = "D3-left"
 title = "the engine, port and door layers folded into one call path: the steps its design's state still leaves"
 design = "docs/design/d3-one-call-path.md"
-section = "11.3"
+section = "11.12"
 status = "not-started"
 families = ["doors", "query", "declare", "liveliness", "payload", "admin"]
 cases = ["*"]
-owner = "d3"
+owner = "sized-1210"
+estimate = [0, 269]
+after = ["D1-left"]
 
 [[step]]
 id = "D4-left"
@@ -1135,41 +1205,49 @@ owner = "perfdecl"
 id = "D5-left"
 title = "the open a layout the build writes: the steps its design's state still leaves"
 design = "docs/design/d5-build-time-open.md"
-section = "5"
+section = "9"
 status = "not-started"
 families = ["open-close", "heap"]
 cases = ["*"]
-owner = "d5"
+owner = "sized-1210"
+estimate = [300, 3000]
+after = ["rem-P5"]
 
 [[step]]
 id = "D6-left"
 title = "one raw lock and one session monitor: the steps its design's state still leaves"
 design = "docs/design/d6-one-lock.md"
-section = "8"
+section = "13"
 status = "not-started"
 families = ["platform", "tasks"]
 cases = ["*"]
-owner = "d6"
+owner = "sized-1210"
+estimate = [200, 800]
+after = ["irb-R1"]
 
 [[step]]
 id = "D8-left"
 title = "the language's residue: bounds, cells, drops, panics: the steps its design's state still leaves"
 design = "docs/design/d8-rust-residue.md"
-section = "4"
-status = "not-started"
+section = "7"
+status = "branch"
+branch = "sized-1210"
 families = ["residue", "rest"]
 cases = ["*"]
-owner = "d8"
+owner = "sized-1210"
+estimate = [0, 5383]
+measured = ["pico-api-coop-nostd=-635", "pico-client-coop-nostd=+0"]
 
 [[step]]
 id = "D9-left"
 title = "the entities one relation, the kind a column: the steps its design's state still leaves"
 design = "docs/design/d9-entity-relation.md"
-section = "9.2"
-status = "not-started"
+section = "10.5"
+status = "withdrawn"
+reason = "every step of the relation was refused by its own reading (10.2); 10.4's first item went in by another path, the one pin over the entity table (PinReach), and its second stands on D9.1, which 10.2 refused (10.5)"
 families = ["declare", "query", "matching"]
 cases = ["*"]
-owner = "d9"
+owner = "sized-1210"
 
 [[step]]
 id = "D7-G2"
@@ -1625,6 +1703,10 @@ about = "The peer step in proportion: what it adds over the client, by owner, an
 [[document]]
 path = "docs/size/steps/peer-rows.md"
 about = "Faces as rows of one transport: one body for every face, the state as data (peer-rows)"
+
+[[document]]
+path = "docs/size/steps/row-latch.md"
+about = "a row's calls counted on one latch the row keeps, its kind a value"
 
 [[document]]
 path = "docs/size/steps/s1-link-life-owner.md"

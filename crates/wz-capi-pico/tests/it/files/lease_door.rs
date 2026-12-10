@@ -13,6 +13,7 @@
 //! about itself. The OpenSyn's layout is zenoh's: a header byte `|Z|T|A| OPEN`, then the lease, in
 //! seconds where `T` is set and in milliseconds where it is not, and the initial sequence number.
 
+#![cfg(feature = "link-tcp")]
 #![cfg(all(feature = "config-document", feature = "peer"))]
 
 use std::ffi::CString;

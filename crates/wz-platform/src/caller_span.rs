@@ -79,23 +79,17 @@ impl CallerSpan {
 mod tests {
     extern crate std;
 
-    use std::sync::Arc;
-    use std::task::{Context, Poll, Wake, Waker};
+    use std::task::{Context, Poll, Waker};
 
     use super::*;
 
-    /// A waker that wakes nothing: the futures polled here are ready on their first poll.
-    struct Unwoken;
-
-    impl Wake for Unwoken {
-        fn wake(self: Arc<Self>) {}
-    }
-
-    /// `future` polled once, on the calling thread.
+    /// `future` polled once, on the calling thread, with a waker that wakes nothing: the futures
+    /// polled here are ready on their first poll.
     fn poll_once<F: Future>(future: F) -> Poll<F::Output> {
-        let waker = Waker::from(Arc::new(Unwoken));
         let mut future = core::pin::pin!(future);
-        future.as_mut().poll(&mut Context::from_waker(&waker))
+        future
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
     }
 
     /// The two crossings carry the span taken before them: a task polled after the span was left

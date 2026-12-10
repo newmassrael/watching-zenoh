@@ -764,7 +764,7 @@ impl Net {
         *state.addressed.entry(to).or_default() += 1;
         let (lost, ahead) = match state.disorder.as_mut() {
             Some(draws) => (
-                splitmix(draws) % LOSS_IN == 0,
+                splitmix(draws).is_multiple_of(LOSS_IN),
                 splitmix(draws) % (MOST_OVERTAKEN + 1),
             ),
             None => (false, 0),
@@ -2129,7 +2129,7 @@ impl Sim {
         let policy = crate::engine::resolve_policy(&config);
         let storage = crate::arena::OpenStorage {
             memory: &crate::arena::AllocatorMemory,
-            plan: crate::arena::PlanFrom::config(&crate::arena::HeldPlaces::NONE),
+            plan: crate::arena::PlanFrom::config(),
         };
         let engine = (move || config)
             .open_with(|input| {
@@ -3720,7 +3720,7 @@ fn a_world_that_spends_idle_waits_moves_its_clock_by_their_bound() {
     }
     let spent = clock.now_us() - start;
     assert!(
-        spent >= 50_000 && spent % 50_000 == 0,
+        spent >= 50_000 && spent.is_multiple_of(50_000),
         "the waits spent whole bounds: {spent} us"
     );
     let unbounded = clock.now_us();

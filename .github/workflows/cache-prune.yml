@@ -71,6 +71,8 @@ jobs:
           sparse-checkout: |
             .github/cache-classes.json
             scripts/lib/cache_prune.py
+            scripts/lib/tool_budgets.toml
+            scripts/lib/tool_memory.py
           sparse-checkout-cone-mode: false
 
       - name: Prune

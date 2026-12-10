@@ -834,7 +834,7 @@ impl DeclaredKeyexpr {
 
     /// How this key goes on `shared`'s wire ([`Covering::wire`]): what [`wire_key_of`] names
     /// for its loan.
-    #[cfg(all(test, feature = "peer"))]
+    #[cfg(all(test, feature = "peer", feature = "link-tcp"))]
     pub(crate) fn wire(&self, shared: &Engine) -> WireKey {
         Covering::kept(self).map_or_else(WireKey::literal, |covering| {
             covering.wire(self.literal().len(), shared, RowLinks::ANY)
@@ -850,7 +850,7 @@ impl DeclaredKeyexpr {
     /// pico `_z_declared_keyexpr_declare`: a key whose declaration covers ALL
     /// of it on `shared`, sharing the caller's when it already does: [`Self::declare_on`] for no
     /// set, which the tests declare by.
-    #[cfg(all(test, feature = "peer"))]
+    #[cfg(all(test, feature = "peer", feature = "link-tcp"))]
     pub(crate) fn declare(
         shared: &crate::session::EngineHold,
         literal: &str,
@@ -3330,6 +3330,7 @@ mod key_text_tests {
 // tables take their memory on use (`tables-on-use`) the session keeps no arena, and the store the
 // tests fill is its declarations' (`Place`), bounded by the session's key budget and its table.
 #[cfg(all(test, feature = "peer"))]
+#[cfg(feature = "link-tcp")]
 mod arena_key_tests {
     use super::*;
     use crate::session::{

@@ -815,6 +815,48 @@ what the row asks, so the step closes with no code.
   the slot observer's drains are reached from `wz-runtime-tokio` and session-core's own tests
   alone: they go with the tokio engine's path, P5's, not with this lane.
 
+### 8.9 What is left, read on main `66025eb6bf` (lane sz-dleft-1210, 2026-12-10)
+
+Read by the source at that commit, not by a build; the cells are the register's
+(`docs/size/README.md`, read at `f4a5cf0e13`).
+
+| step | on main | evidence |
+|---|---|---|
+| D1.2, D1.12 | in | `8f001280bc`; 8.6 |
+| D1.4 | in (D1.4a), the rest folded into D1.5 | `f7329dd798` |
+| D1.5 | in (c1 to c4) | 8.1, 8.4 |
+| D1.3 | in: no owed list or hand-out pass is left; a callback that steps its session leaves its calls to the delivery it is inside of (`Deliveries::within`) | `engine/deliveries.rs` |
+| D1.6 | in (D1.6a, D1.6b) | 8.7 |
+| D1.7 | in: the open waits in its own body, `open_wait` gone | `bbb8ccf710` |
+| D1.9 | closed with no code | 8.8 |
+| D1.10 | in: the `reassembly-router` switch, off in the zenoh-pico preset | `c031403b30`, `cedeb9f228` |
+| D1.11 | in for the Push, the query and the verdict (`pin_and_call`, `call_pinned` over `Walk`); the liveliness history keeps its own loop | `54ff885f90`, `17abee41fc`; `engine.rs` `fn hand_history` |
+
+**What the cells still hold, and why.** The read-turn cells (sessions 21,038 B and driver 11,794 B
+in the api twin against zenoh-pico's 3 and 953) and the inbound cells (sessions 15,739 against 3,143,
+transport 3,720 against 0) are, after the steps above, three structures zenoh-pico does not have:
+
+1. The face's walk and its record reader are generic over the face's kind and the sink (`FaceRx`,
+   `EventSink`): each sink a build names compiles its own walk, inlined into the reader's pass.
+   zenoh-pico reads a batch in one function a message kind (8.3's last paragraph but one).
+2. The reader's pass keeps three bounds of the dues (the rows' entries, the rows' link due words and
+   the session's own due word, each walked or read apart): step S1-4 of
+   `docs/size/steps/s1-link-life-owner.md`, which this lane holds too.
+3. The liveliness history is handed by its own loop under `Deliveries::within`
+   (`tell_history`), beside the one hand-out every other source goes through.
+
+**The lane's steps.**
+
+| step | change | deletes | test, red when | estimate (api) |
+|---|---|---|---|---|
+| D1-L1 | the liveliness history handed through the one hand-out: a `Walk` arm for a token the history owes, pinned and called as a live token is | `hand_history`'s and `tell_history`'s own loop | a subscriber declared with history is handed the known tokens and then a live one through the one hand-out, in that order (red when the history is handed by a loop of its own: the hand-out's count of pinned calls stays short of the tokens handed) | 300 to 1,500 (`hand_history` read 2,248 B at c3a, 8.3 G4; an upper bound) |
+| D1-L2 | one non-generic walk of a face's batch: the walk hands a record view to the dispatch's match, and the sink is a value the walk is handed, not a type parameter of it | the walk's copies per sink | the record tests of `tests/direct_receive.rs` restated over the one walk; the capability-cost gate holds one body of the walk by name | 2,000 to 5,000 (G6 with G5's arms, 8.3; an upper bound read again before code) |
+
+Order: S1-4 first (it changes the waits D1-L2's pass calls), then D1-L1, then D1-L2. The
+read turn's own rows (`session_turn`, `pump`) are the sessions lane's step rem-P7
+(`docs/design/sessions-remainder.md` 4b): D1-L2 does not write them, and is read again on the tree
+rem-P7 leaves.
+
 ## 9. Documents it amends, and why
 
 Brought in line at D1.8: each section named below opens with a note of what this design replaced

@@ -16,12 +16,12 @@ use core::time::Duration;
 use crate::advanced_contract::AdvancedContract;
 
 #[cfg(feature = "advanced-recovery")]
-#[cfg(feature = "advanced-recovery")]
 use super::HashSet;
 #[cfg(feature = "advanced-recovery")]
 use crate::prelude::*;
 #[cfg(feature = "advanced-recovery")]
 use crate::sync::Mutex;
+#[cfg(feature = "advanced-recovery")]
 use wz_host_sync::CalledGuard;
 #[cfg(feature = "advanced-recovery")]
 use wz_session_core::byte_run::RunRef;

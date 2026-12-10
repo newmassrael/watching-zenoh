@@ -50,8 +50,7 @@ libloading = { version = "0.8", optional = true }
 [dev-dependencies]
 # The directories a loaded volume's tests hand it.
 tempfile = "3"
-# `built_fixture` reads the example cdylibs where the artifact root rule puts the workspace's
-# products, through the rule's one Rust reading.
+# The test fixtures (the example volume and the example plugin).
 wz-codegen-build = { path = "../wz-codegen-build" }
 
 [lints]

@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The place a session's handle lies in. On the cooperative engine it is a span of the session's
-//! own arena, which the open reserves with the rest of the session
-//! (`wz_capi_coop::arena::HandlePlace`), so the handle takes no memory of its own and an open whose
-//! arena cannot hold it opens nothing; on the tokio engine it is the session's object slot.
+//! The place a session's handle lies in: one of the ABI's places in the session
+//! (`crate::session_places`), lent of its arena, which the open reserves with the rest of the
+//! session, or taken with the session where its tables take their memory on use, so the handle
+//! takes no memory of its own and an open with no room for it opens nothing.
 //!
 //! Beside the handle lies what stays in the place after the handle is let go of (the count of the
 //! closures the session answers for, which a closure let go of after the handle still tells), and

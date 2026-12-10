@@ -4142,7 +4142,7 @@ mod tests {
     impl InlineWrite for FakeLink {
         fn try_write(&self, buf: &[u8]) -> std::io::Result<usize> {
             let call = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
-            if self.block_every != 0 && call % self.block_every == 0 {
+            if self.block_every != 0 && call.is_multiple_of(self.block_every) {
                 return Err(std::io::ErrorKind::WouldBlock.into());
             }
             let take = buf.len().min(self.chunk);
@@ -5068,7 +5068,9 @@ mod tests {
             "every frame arrived once"
         );
         let mut next = [0u32; SENDERS as usize];
-        for frame in bytes.chunks_exact(FRAME) {
+        let (frames, cut) = bytes.as_chunks::<FRAME>();
+        assert!(cut.is_empty(), "a frame cut short: {cut:?}");
+        for frame in frames {
             let sender = frame[0] as usize;
             assert!(
                 sender < SENDERS as usize,

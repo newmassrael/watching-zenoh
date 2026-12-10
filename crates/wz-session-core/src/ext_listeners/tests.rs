@@ -503,8 +503,8 @@ fn without_the_count_a_retraction_frees_its_row_at_once() {
 ///
 /// # Control
 ///
-/// A chain whose blocks before the last are taken out of the drop (`Block`'s drop forgetting
-/// what `older` held) counts no drop for their rows.
+/// A chain whose blocks before the last are taken out of the drop (`Blocks`' drop forgetting
+/// what a block's `older` held) counts no drop for their rows.
 #[test]
 fn a_growing_tables_drop_lets_the_rows_of_every_block_go() {
     let rows = table(true);
@@ -539,7 +539,7 @@ fn a_growing_tables_drop_lets_the_rows_of_every_block_go() {
 ///
 /// # Control
 ///
-/// A row's callback left out of the table's drop (a `ManuallyDrop` in the row) counts no drop.
+/// A table whose drop leaves its own rows out (`release_rows` not called on them) counts no drop.
 #[test]
 fn the_table_drops_the_rows_left_in_it() {
     let rows = table(true);
@@ -554,6 +554,52 @@ fn the_table_drops_the_rows_left_in_it() {
     drop(rows);
     assert_eq!(a_counts.drops.load(Ordering::SeqCst), 1);
     assert_eq!(b_counts.drops.load(Ordering::SeqCst), 1);
+}
+
+/// A row's callback is let go of once, at its retraction: the table's end does not let it go
+/// again, in a row of the table's own or of a block.
+///
+/// # Control
+///
+/// A retraction that leaves the callback in its row (no `take` in `leave`) counts a second drop at
+/// the table's end.
+#[test]
+fn a_retracted_rows_callback_is_let_go_of_once_and_not_again_at_the_tables_end() {
+    let rows = table(true);
+    rows.book.lock().block = 1;
+    for owner in 0..EXT_LISTENER_ROWS {
+        let (listener, _) = counted();
+        assert!(rows.insert(owner, listener, 1).is_ok());
+    }
+    let (own, own_counts) = counted();
+    let (past, past_counts) = counted();
+    let owner = EXT_LISTENER_ROWS;
+    let Ok(past_row) = rows.insert(owner, past, 2) else {
+        panic!("a row of a new block");
+    };
+    retract_owner(&rows, 0);
+    let Ok(own_row) = rows.insert(owner, own, 2) else {
+        panic!("the table's own row the retraction freed");
+    };
+    assert!(
+        own_row.index() < EXT_LISTENER_ROWS,
+        "CONTROL: a row of the table's own"
+    );
+    assert!(
+        past_row.index() >= EXT_LISTENER_ROWS,
+        "CONTROL: a row of a block"
+    );
+    retract(&rows, own_row);
+    retract(&rows, past_row);
+    assert_eq!(own_counts.drops.load(Ordering::SeqCst), 1);
+    assert_eq!(past_counts.drops.load(Ordering::SeqCst), 1);
+    drop(rows);
+    assert_eq!(
+        own_counts.drops.load(Ordering::SeqCst),
+        1,
+        "the table's own row"
+    );
+    assert_eq!(past_counts.drops.load(Ordering::SeqCst), 1, "a block's row");
 }
 
 /// A table grown by blocks of one row, its own rows held, and `count` rows of `owner` declared

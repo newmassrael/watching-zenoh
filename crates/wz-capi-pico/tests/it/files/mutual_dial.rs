@@ -26,6 +26,7 @@
 //! side, naming the other node, however the two links went.
 
 // Two sessions that each listen and each dial the other: one transport apiece, whichever engine.
+#![cfg(feature = "link-tcp")]
 #![cfg(all(feature = "peer", feature = "connectivity"))]
 
 use std::ffi::{CStr, CString};

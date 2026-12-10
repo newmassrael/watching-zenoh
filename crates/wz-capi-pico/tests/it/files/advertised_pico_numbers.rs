@@ -14,12 +14,18 @@
 //! batch size as two little-endian bytes. pico sets `S` whenever its numbers differ from the
 //! protocol defaults, and so must this.
 
+#[cfg(feature = "link-tcp")]
 use std::ffi::CString;
+#[cfg(feature = "link-tcp")]
 use std::io::Read;
+#[cfg(feature = "link-tcp")]
 use std::net::TcpListener;
+#[cfg(feature = "link-tcp")]
 use std::sync::mpsc::channel;
+#[cfg(feature = "link-tcp")]
 use std::time::Duration;
 
+#[cfg(feature = "link-tcp")]
 use wz_capi_pico::{
     z_config_default, z_config_loan_mut, z_config_move, z_open, z_owned_config_t,
     z_owned_session_t, z_session_drop, z_session_move, zp_config_insert, Z_CONFIG_CONNECT_KEY,
@@ -28,19 +34,25 @@ use wz_capi_pico::{
 use wz_session_core::caps::PICO_UNICAST_BATCH_BYTES;
 
 /// zenoh's INIT message id, the low five bits of the header.
+#[cfg(feature = "link-tcp")]
 const MID_INIT: u8 = 0x01;
 /// The header's `A` flag: an InitAck, not an InitSyn.
+#[cfg(feature = "link-tcp")]
 const FLAG_ACK: u8 = 0x20;
 /// The header's `S` flag: the resolutions and the batch size follow the zid.
+#[cfg(feature = "link-tcp")]
 const FLAG_SIZE: u8 = 0x40;
 /// The batch size an InitSyn without `S` stands for: zenoh's protocol default.
+#[cfg(feature = "link-tcp")]
 const PROTOCOL_DEFAULT_BATCH: u16 = 65535;
 /// The resolutions an InitSyn without `S` stands for: 32 bits for both, `0x02 | (0x02 << 2)`.
+#[cfg(feature = "link-tcp")]
 const PROTOCOL_DEFAULT_RESOLUTIONS: u8 = 0x0A;
 
 /// What the first InitSyn on `stream` advertises: the frame after the stream link's two-byte
 /// length. The batch size, and the byte of the two resolutions (`|x|x|x|x|RID|FSN|`, zenoh's
 /// default `0x0A` when `S` is clear) that follows the zid.
+#[cfg(feature = "link-tcp")]
 fn advertised_numbers(stream: &mut std::net::TcpStream) -> (u16, u8) {
     let mut len = [0u8; 2];
     stream.read_exact(&mut len).expect("the frame's length");
@@ -79,6 +91,7 @@ fn a_build_that_states_no_number_states_picos_default() {
 }
 
 #[test]
+#[cfg(feature = "link-tcp")]
 fn the_init_syn_advertises_the_numbers_the_build_states() {
     let _program = crate::programs::admit();
     let listener = TcpListener::bind("127.0.0.1:0").expect("a listener");

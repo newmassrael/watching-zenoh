@@ -69,7 +69,8 @@ every landing"); bx installs `[land.merge.size-ledger]` the same way.
   main's one writer (0p), the schema pin (1), no pending ABI record on main (1b),
   no gate header waiting for its landing's round on main (1d), each test module of the commit
   for main in the layer `docs/deterministic-tests/system-layer.tsv` says (1g, owner 2026-12-10:
-  the table is held to the code before a landing, not after it) and the SSOT (2) (owner, 2026-12-05: local verification and a landing each
+  the table is held to the code before a landing, not after it), the pico ABI crate's
+  `pinning-lock` naming every feature of the crate (1h) and the SSOT (2) (owner, 2026-12-05: local verification and a landing each
   within five minutes, every other check on hosted CI on each push to main; the
   opt-in extended sweep that ran the rest locally was deleted). The owner's
   2026-09-23 instruction supersedes the accumulated local-sweep requirements:

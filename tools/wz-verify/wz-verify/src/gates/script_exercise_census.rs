@@ -112,6 +112,11 @@ const DECLARED: &[(&str, &str, &str)] = &[
         "run by hand, or through bx on a quiet host, as step H0 of docs/c-abi-migration/query-heap.md (3.2) when the router's heap peak is read by site",
     ),
     (
+        "scripts/build-wz-fixture.sh",
+        "the recipe of the test fixtures that are builds of this tree's own programs (store `cargo`) (scripts/lib/fixtures.toml), which `fixtures.py ensure` runs when a test enters the fixture; no lane line names it, the test that asks for the fixture does",
+        "runs whenever a test that enters one of its fixtures runs in its lane",
+    ),
+    (
         "scripts/install-mnemosyne-mcp.sh",
         "installs the store's MCP server for agent sessions; no lane speaks MCP",
         "run by hand when the store tool pin moves (CLAUDE.md, the stale MCP server)",
@@ -162,6 +167,11 @@ const DECLARED: &[(&str, &str, &str)] = &[
         "run through bx when the table of docs/link-policy-effects.md is measured",
     ),
     (
+        "scripts/pico-additional-forms.sh",
+        "the recipe of the `pico-forms` test fixture, the pico C ABI library in its two forms (scripts/lib/fixtures.toml), which `fixtures.py ensure` runs when a test enters the fixture; no lane line names it, the test that asks for the fixture does",
+        "runs whenever the differential test of the two forms runs in its lane",
+    ),
+    (
         "scripts/pico-compare.sh",
         "the host performance comparison with zenoh-pico; needs idle pinned CPUs on a build host, and the tools it runs (perf_matrix.py, nodrop.py, parity.py, batch_control.py, fanin.py) are reached by a Layer C0 selftest leg",
         "run through bx on the performance host (docs/pico-perf-matrix.md)",
@@ -195,6 +205,11 @@ const DECLARED: &[(&str, &str, &str)] = &[
         "scripts/round-runner.sh",
         "drives one debt round per agent session on the operator's machine",
         "run by hand by the operator",
+    ),
+    (
+        "scripts/size-explain.sh",
+        "explains the bytes of size cases down to the source lines a pattern names, an instrument whose judgement is size_ledger_gate.py's, a Layer C0 leg",
+        "run by hand through bx when a size case's bytes are read by line",
     ),
     (
         "scripts/size-verdict.sh",
