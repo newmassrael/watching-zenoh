@@ -356,6 +356,40 @@ from the test's directory) and a `data` argument that is not a literal. A produc
 is read through `ensure_fixture` (its key is the fixture's), and a scratch directory a test
 makes for itself is no read of the tree.
 
+Built so far:
+
+- **The resolver.** `crates/wz-codegen-build/src/data.rs`: `data` and `data_dir` take a
+  `&'static str`, refuse a path that is not written from the tree's root (`..`, `.`, a leading
+  `/`) and fail the test when the checkout holds no such file or directory.
+- **The gate.** `wz-verify runtime_read_gate` (`tools/wz-verify/wz-verify/src/gates/`). It reads
+  every `.rs` file under `crates/` and `deploy/` but build scripts and the resolver's own crate,
+  and refuses `env!("CARGO_MANIFEST_DIR")` outside an `include!` family macro or a `concat!` of
+  literals, `var("CARGO_MANIFEST_DIR")`, `checkout_root()`, an `fs` open of a relative literal,
+  and a `data` call whose argument is not one literal naming a file (a directory for `data_dir`)
+  of the tree; a path inside a submodule is held by its gitlink. At its commit it found 31 sites;
+  the commits after it move each to a declaration.
+- **The reader.** `lane_graph.py` and `wz-plan`'s `rust_items` list the literal of each
+  `data("..")` and `data_dir("..")` call (not a method of the same name), and `named_reach`
+  follows it from the tree's root, so a lane's key holds the file a declaration names; a
+  dependency's test-only declaration counts only where its tests are built.
+
+Declared wider than read, which is safe and costs only reruns:
+
+- A test that asks cargo about the workspace's graph (`cargo tree`, a package built by
+  `wz_package.py`) declares `data_dir("crates")`: the graph is read from every member's manifest
+  and the lock. A declaration of the graph alone would narrow it.
+- The protocol facts of `deploy/wz-config.toml` name files across the crates, and their test
+  declares `crates` whole.
+
+Not yet held:
+
+- A declared script (`scripts/lib/wz_node.py`) is keyed as a file, not with the modules it
+  imports; the key's reader is to follow its import closure as `lane_digest` does for a lane's
+  own scripts.
+- Python and shell tests under `scripts/` read the tree through their own roots; the gate reads
+  Rust only.
+- The gate joins Layer C0 once the migration has landed and its run over the tree is green.
+
 ### How it fits the current pieces
 
 - **lane_digest.py.** A lane whose spec runs `cargo test` with a name filter (the `wz_test_args`
