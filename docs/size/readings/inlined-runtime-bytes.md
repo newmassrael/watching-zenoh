@@ -149,6 +149,13 @@ State: R1a is on branch `sz-dleft-1210`. `LinkWaits::wait`, `wait_ready` and `Id
 microseconds; POSIX, Zephyr and Windows convert once in their wait (`session_drive::wait_ms`,
 rounded up), and so do the engine's sleep (`sleep_us`) and the program's driven wait. Its red test
 is `faces::tests::a_reads_sleep_ends_at_the_faces_time_to_the_microsecond`: a backoff 3,500 us
-away slept `3` ms before. The engine's own bounds (`Timing::idle_wait`, `Dues`, `wait_until`,
-`group_receive_ms`, `wake_beside`) still compute milliseconds. Each converts to microseconds
-once, where it hands them to the faces; those are R1b's.
+away slept `3` ms before. R1b's first part is on the branch too: the engine's own bounds
+(`Timing::idle_wait`, `Dues`, `wait_until`, `group_receive_us`, `wake_beside`, `left_us`)
+and the direct read's (`read_direct`, the kept set, the driven wait) carry microseconds. A
+program's step bound converts once where the step enters (`step_bound_us`); what goes back to
+the program (`StepReport::next_due_ms`, the driven wait) converts once on the way out. The three
+`div_ceil(1000)` of `Timing::dues` are gone. Its red test is
+`tests::get::a_reads_wait_ends_at_a_gets_deadline_to_the_microsecond`: a read 300 us off a
+millisecond waited `51000` us for a get due in `50700` (form `query,queryable`). R1b's
+second part is still to do: the session's own due word (`SessionDue`, milliseconds, in
+`wz-session-core`'s `due_word`), S1-4b.
