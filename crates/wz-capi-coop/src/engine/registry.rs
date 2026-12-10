@@ -2173,16 +2173,14 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
             matching,
             ..
         } = &mut *self.state;
-        let Some(set) = face_set(
+        let set = face_set(
             #[cfg(all(test, feature = "std"))]
             &mut delivery.counts,
             matching,
             faces,
             face,
             false,
-        ) else {
-            return None;
-        };
+        )?;
         let link = super::link_sets::face_link(set);
         let burst = sink.begin_burst();
         let mut owed = None;
