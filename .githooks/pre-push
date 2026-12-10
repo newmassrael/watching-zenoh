@@ -388,12 +388,14 @@ done
 
 # ─── gate 0t — a landing that moves a unit red on main repays it ─────
 # grades: pushed-range
-# A unit the postsubmit tier confirmed red on main is a row of deploy/red-lanes.json in
-# main's tree. While it stands, main takes no landing that moves that unit's digest unless
-# a commit of the landing says it repays it (`Repays: <unit>`, COMMIT_FORMAT.md 3a), and
-# no landing that claims to repay a unit that is not red: a red lane closes the queue to
-# the changes that reach it and to no other (`red_lanes.py`, "--judge"). Read on the
-# range main moves by, against main's rows at its tip.
+# A unit red on main (hosted CI's, or the postsubmit tier's) is a row of deploy/red-lanes.json
+# in main's tree. Main takes no landing that claims to repay a unit that is not red, or one
+# it does not move (`Repays: <unit>`, COMMIT_FORMAT.md 3a), and while a test case's row
+# stands, no landing that moves that test's key unless a commit of it says it repays it: a
+# red test closes the queue to the changes that reach it and to no other; a lane's, a
+# part's or a job's row closes nothing (`red_lanes.py`, "--judge";
+# docs/design/red-lifecycle.md 5). Read on the range main moves by, against main's rows at
+# its tip.
 if [[ $pushes_main -eq 1 ]]; then
     if [[ -z "$main_base" || "$main_base" == "$zero_sha" ]]; then
         echo "pre-push: [gate 0t] main has no tip on origin to judge the landing on;" >&2

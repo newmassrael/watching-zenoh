@@ -68,9 +68,11 @@ Change-Id: I<40 hex digits>
   replaces: `Supersedes: <that commit's Change-Id>`.
 - A commit that repays a unit red on main (a row of `deploy/red-lanes.json`)
   says so with `Repays: <unit>` in the same paragraph, one line per unit
-  (`C1co`, or a part, `C1cs:shard-0-of-2`). Main takes no landing that moves
-  a red unit without one, and none that names a unit that is not red
-  (pre-push gate 0t, `scripts/lib/red_lanes.py --judge`).
+  (`C1co`, a part `C1cs:shard-0-of-2`, a hosted job `job:pico-dll-windows`,
+  or a test case `<unit>/<package>/<target>/<test name>`). Main takes no
+  landing that names a unit that is not red, or one it does not move, and
+  none that moves a red test case without naming it (pre-push gate 0t,
+  `scripts/lib/red_lanes.py --judge`, docs/design/red-lifecycle.md 5-6).
 - A commit that moves a job ceiling of `deploy/size_ledger.json` up says why
   in the same paragraph: `Size-Move: <case> <from> -> <to> <bytes>` (bytes
   moved between two jobs or families of the case, the one lowered by at

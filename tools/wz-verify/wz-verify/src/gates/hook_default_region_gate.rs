@@ -107,10 +107,10 @@ const REQUIRED: &[Required] = &[
         needles: &["scripts/lib/red_lanes.py --judge"],
         seconds: "0.39 (origin/main~5..origin/main, no row on main; a row adds lane_digest's \
                   digest of that unit at both ends)",
-        why: "a unit red on main is a row of deploy/red-lanes.json, and a landing that moves it \
-              would land on a red no run has judged since; this refuses a landing to main that \
-              moves a red unit with no commit whose Repays trailer names the unit, or that claims a \
-              repay of a unit that is not red",
+        why: "a unit red on main is a row of deploy/red-lanes.json, and a landing that moves a \
+              red test case lands on a red no run has judged since; this refuses a landing to \
+              main that moves a red test case with no commit whose Repays trailer names it, or \
+              that claims a repay of a unit that is not red or that it does not move",
         judges: true,
     },
     Required {

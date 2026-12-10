@@ -9,14 +9,17 @@ postsubmit tier lives in the operator's notes, which have no store id.
 
 ## What a row is
 
-The postsubmit tier judges each tip of main in the fleet (`scripts/postsubmit.sh`). A unit it
-confirmed red there (two failures at one digest, `postsubmit.py`, "Flakes") is a row here, written
-by the one clone that runs that tier for main (`git config wz.postsubmit-sheriff true`) and landed
-like any change. While the row stands, the landing judge refuses an item that moves the unit
-unless the item says it repays it (pre-push gate 0t): a red lane closes the queue to the changes
-that reach it, and to no other. The row goes when the tier observes the unit pass at a later tip,
-and only then: a repay's claim does not reopen it, a green verdict does. A flaky or quarantined
-unit is no row (`deploy/quarantine.json`).
+A unit red on main is a row here: one hosted CI judged red (`source: hosted`, written by the
+landing queue's derive action `red-sheriff`, `scripts/lib/red_life.py --sheriff`), or one the
+fleet's postsubmit tier confirmed red (two failures at one digest, `postsubmit.py`, "Flakes"),
+written by the clone that runs that tier for main (`git config wz.postsubmit-sheriff true`). Its
+life, from the run that saw it to the run that saw it go, is docs/design/red-lifecycle.md. While
+the row stands, a landing may say it repays the unit (`Repays: <unit>`); a row of a test case also
+closes the queue to an item that moves the unit and does not say so (pre-push gate 0t, MOVES). A
+row of a lane, a part or a hosted job closes nothing: such a unit is moved by most landings, so
+holding them would close the whole queue (red-lifecycle.md 5). The row goes when a run observes the
+unit pass at a later commit, and only then: a repay's claim does not reopen it, a green verdict
+does. A flaky or quarantined unit is no row (`deploy/quarantine.json`).
 
 The file is tracked, so what is closed is a function of main's tree: the judge reads it from the
 tree it merged, every session reads it from its own checkout, and its history is the record of
@@ -28,8 +31,10 @@ each closing and reopening.
       "about": "...",
       "rows": [
         {
-          "lane":    "C1co",          a unit postsubmit judges: a lane of scripts/lib/lanes.toml,
-                                      or one part of one ("C1cs:shard-0-of-2")
+          "lane":    "C1co",          the unit: a lane of scripts/lib/lanes.toml, a part of one
+                                      ("C1cs:shard-0-of-2"), a hosted job that runs no lane step
+                                      ("job:pico-dll-windows"), or a test case
+                                      ("<unit>/<package>/<target>/<test name>", `TEST_CASE`)
           "digest":  "<64 hex>",      D(L, tip), the digest it failed at
           "tip":     "<40 hex>",      the first tip of main it failed at: the landing the
                                       culprit search named, else the tip judged red
@@ -37,16 +42,29 @@ each closing and reopening.
                                       while the search has named none
           "since":   "YYYY-MM-DD",    the day the row was written
           "note":    "..."            optional
+          "owner":   "..."            optional: who repays it (a lane, a session)
+          "source":  "hosted"         optional: "hosted" or "postsubmit", who judged it red
+          "evidence": {               optional: where it was seen red first
+            "run": 123, "job": "...", "unit": "<hosted unit id>", "line": "<first failing line>"
+          }
         }
-      ]
+      ],
+      "sheriff": {                    optional, only while the hosted runs cannot be read
+        "unread": "...", "since": "YYYY-MM-DD"
+      }
     }
 
 ## --judge BASE..HEAD (pre-push gate 0t)
 
 A landing is HEAD on main's tip BASE, judged on main's rows at BASE. Each is a refusal:
 
-  MOVES      a unit with a row whose digest the landing moves (`lane_digest.told`, else the two
-             digests), when no commit of BASE..HEAD carries `Repays: <unit>` (COMMIT_FORMAT.md 3a)
+  MOVES      a test case with a row whose key the landing moves, when no commit of BASE..HEAD
+             carries `Repays: <unit>` (COMMIT_FORMAT.md 3a); a row of a lane, a part or a job
+             holds no landing
+  UNMOVED    a `Repays: <unit>` of a red unit the landing does not move (`lane_digest.told`, else
+             the two digests; a job unit by any change; every unit by a change of a workflow): it
+             cannot change the unit's verdict, and the next run would judge it at the key it failed
+             at (red-lifecycle.md 6); a move that cannot be told refuses nothing
   STALE      a `Repays: <unit>` of a unit with no row: it is not red on main, so the claim repays
              nothing and would stand as one on main's record
   UNKNOWN    a `Repays: <unit>` whose lane is not one of scripts/lib/lanes.toml at HEAD
@@ -61,6 +79,8 @@ the ledger is an input of the size lanes, and a red row of one of them would hol
   FIELD      a row missing a field, with one of the wrong shape, or with a field this file does
              not know
   LANE       a row whose lane is not one of scripts/lib/lanes.toml
+  JOB        a row of a hosted job that no hosted workflow defines as a job unit, or that two
+             of them define
   DUPLICATE  two rows of one unit
 
 ## Interface
@@ -101,7 +121,18 @@ ABOUT = ("The units the postsubmit tier confirmed red on main, each closing the 
          "sheriff's clone; held by scripts/lib/red_lanes.py --check (Layer C0); read by pre-push "
          "gate 0t from the merged tree.")
 REQUIRED = ("lane", "digest", "tip", "culprit", "since")
-OPTIONAL = ("note",)
+OPTIONAL = ("note", "owner", "source", "evidence")
+SOURCES = ("hosted", "postsubmit")
+EVIDENCE = {"run": int, "job": str, "unit": str, "line": str}
+#: The prefix of a hosted job unit's id: a job that runs no lane step (lane_verdicts.py, "Units").
+JOB = "job"
+#: A test case: `<unit>/<package>/<target>/<test name>`, the unit that runs it (a lane, or a part of
+#: one), the cargo package, the target (`lib`, or `bin:`, `test:`, `example:`, `bench:` and its
+#: name) and the name libtest prints (docs/design/test-fixtures.md E, docs/design/red-lifecycle.md
+#: 10). A unit name has no `/`, so an id is a test case when it has one. Only its row closes the
+#: queue (MOVES).
+TEST_CASE = re.compile(r"^(?P<unit>[A-Za-z0-9_.-]+(?::[A-Za-z0-9_.-]+)?)/[A-Za-z0-9_.-]+/"
+                       r"(?:lib|(?:bin|test|example|bench):[A-Za-z0-9_.-]+)/\S+$")
 
 EXIT_OK, EXIT_FAIL, EXIT_USAGE = 0, 1, 2
 
@@ -110,11 +141,26 @@ COMMIT = re.compile(r"^[0-9a-f]{40}$")
 CHANGE_ID = re.compile(r"^I[0-9a-f]{40}$")
 DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 UNIT = re.compile(r"^[A-Za-z0-9_.-]+(:[A-Za-z0-9_.-]+)?$")
-#: The trailer by which a commit says it repays a red unit (COMMIT_FORMAT.md 3a).
-REPAYS = re.compile(r"^Repays: ([A-Za-z0-9_.-]+(?::[A-Za-z0-9_.-]+)?)$")
+#: The workflow files a hosted unit is moved by, whatever it reads (its job's definition is in K).
+WORKFLOWS = ".github/workflows/"
+#: The trailer by which a commit says it repays a red unit (COMMIT_FORMAT.md 3a): a unit, or a
+#: test case of one (`TEST_CASE`).
+REPAYS = re.compile(r"^Repays: ([A-Za-z0-9_.-]+(?::[A-Za-z0-9_.-]+)?(?:/\S+)?)$")
 
 
-def check_row(i: int, row, lane_ids: set[str]) -> list[str]:
+def is_test_case(unit: str) -> bool:
+    """Whether a row's unit is a test case: a unit name has no `/` (`TEST_CASE`)."""
+    return "/" in unit
+
+
+def lane_of(unit: str) -> str:
+    """The lane a unit belongs to: a part's, a test case's unit's; `JOB` for a hosted job."""
+    return unit.split("/", 1)[0].split(":", 1)[0]
+
+
+def check_row(i: int, row, lane_ids: set[str], job_ids: dict[str, list[str]] | None = None) -> list[str]:
+    """The problems of one row; `job_ids` maps each hosted job unit's id to the workflows that
+    define it (None: a job row is not checked against the workflows)."""
     if not isinstance(row, dict):
         return [f"FIELD row #{i + 1}: not an object"]
     tag = f"row #{i + 1} ({row.get('lane')})"
@@ -122,10 +168,27 @@ def check_row(i: int, row, lane_ids: set[str]) -> list[str]:
     out += [f"FIELD {tag}: `{key}` is not a field this file knows"
             for key in row if key not in REQUIRED and key not in OPTIONAL]
     lane = row.get("lane")
-    if not isinstance(lane, str) or not UNIT.match(lane):
-        out.append(f"FIELD {tag}: `lane` is a unit id, a lane or `lane:part`")
-    elif lane.split(":", 1)[0] not in lane_ids:
-        out.append(f"LANE {tag}: {lane.split(':', 1)[0]} is not a lane of {lane_decl.DECL_PATH}")
+    if not isinstance(lane, str) or not (TEST_CASE.match(lane) if is_test_case(lane) else UNIT.match(lane)):
+        out.append(f"FIELD {tag}: `lane` is a unit id: a lane, `lane:part`, `job:<job>` or a test case "
+                   f"`<unit>/<package>/<target>/<test name>`")
+    elif lane_of(lane) == JOB and not is_test_case(lane):
+        job = lane.split(":", 1)[1] if ":" in lane else ""
+        defined = (job_ids or {}).get(job, [])
+        if job_ids is not None and len(defined) != 1:
+            out.append(f"JOB {tag}: {job or '(none)'} is "
+                       + (f"a job unit of {len(defined)} workflows ({', '.join(defined)})" if defined
+                          else "no job unit of a hosted workflow"))
+    elif lane_of(lane) not in lane_ids:
+        out.append(f"LANE {tag}: {lane_of(lane)} is not a lane of {lane_decl.DECL_PATH}")
+    if "owner" in row and not (isinstance(row["owner"], str) and row["owner"].strip()):
+        out.append(f"FIELD {tag}: `owner` is empty")
+    if "source" in row and row["source"] not in SOURCES:
+        out.append(f"FIELD {tag}: `source` is one of {', '.join(SOURCES)}")
+    if "evidence" in row:
+        seen = row["evidence"]
+        if not isinstance(seen, dict) or not {"run", "job"} <= set(seen) or not set(seen) <= set(EVIDENCE) \
+                or any(type(seen[k]) is not EVIDENCE[k] for k in seen):
+            out.append(f"FIELD {tag}: `evidence` is {{run (a number), job, and optionally unit, line}}")
     shapes = (("digest", DIGEST, "64 hex digits"), ("tip", COMMIT, "a commit id, 40 hex digits"),
               ("since", DATE, "an ISO date"))
     for key, shape, what in shapes:
@@ -139,13 +202,19 @@ def check_row(i: int, row, lane_ids: set[str]) -> list[str]:
     return out
 
 
-def check(doc, lane_ids: set[str]) -> list[str]:
+def check(doc, lane_ids: set[str], job_ids: dict[str, list[str]] | None = None) -> list[str]:
     if not isinstance(doc, dict) or not isinstance(doc.get("rows"), list):
         return [f"FIELD {RED_LANES}: an object with a `rows` list"]
-    problems = [f"FIELD {RED_LANES}: `{k}` is not a field this file knows" for k in doc if k not in ("about", "rows")]
+    problems = [f"FIELD {RED_LANES}: `{k}` is not a field this file knows" for k in doc
+                if k not in ("about", "rows", "sheriff")]
+    note = doc.get("sheriff")
+    if "sheriff" in doc and not (isinstance(note, dict) and set(note) == {"unread", "since"}
+                                 and isinstance(note["unread"], str) and note["unread"].strip()
+                                 and isinstance(note["since"], str) and DATE.match(note["since"])):
+        problems.append(f"FIELD {RED_LANES}: `sheriff` is {{unread (why), since (an ISO date)}}")
     seen: dict[str, int] = {}
     for i, row in enumerate(doc["rows"]):
-        problems += check_row(i, row, lane_ids)
+        problems += check_row(i, row, lane_ids, job_ids)
         if isinstance(row, dict) and isinstance(row.get("lane"), str):
             if row["lane"] in seen:
                 problems.append(f"DUPLICATE row #{i + 1}: the unit of row #{seen[row['lane']] + 1}")
@@ -170,19 +239,43 @@ def row_of(rows: list[dict], unit_id: str) -> dict | None:
     return next((r for r in rows if r.get("lane") == unit_id), None)
 
 
-def _text(rows: list[dict]) -> str:
-    return json.dumps({"about": ABOUT, "rows": sorted(rows, key=lambda r: str(r.get("lane")))},
-                      indent=2) + "\n"
+def sheriff_of(text: str | None) -> dict | None:
+    """The sheriff's note of the file (why the hosted runs could not be read, since when), or None."""
+    try:
+        doc = json.loads(text) if text else {}
+    except ValueError:
+        return None
+    note = doc.get("sheriff") if isinstance(doc, dict) else None
+    return dict(note) if isinstance(note, dict) else None
+
+
+def _text(rows: list[dict], note: dict | None = None) -> str:
+    doc: dict = {"about": ABOUT, "rows": sorted(rows, key=lambda r: str(r.get("lane")))}
+    if note:
+        doc["sheriff"] = note
+    return json.dumps(doc, indent=2) + "\n"
+
+
+def with_sheriff(text: str | None, unread: str | None, day: str) -> str:
+    """The file with the sheriff's note: `unread` why the hosted runs could not be read today
+    (`day`), keeping the day an earlier note began; None removes the note (a reading succeeded).
+    ValueError when the file does not read."""
+    rows, problems = load(text)
+    if problems:
+        raise ValueError("; ".join(problems))
+    held = sheriff_of(text)
+    note = {"unread": unread, "since": (held or {}).get("since") or day} if unread else None
+    return _text(rows, note)
 
 
 def closed(text: str | None, row: dict) -> str:
     """The file `text` (None: no file) with `row` as its unit's row, replacing one it had.
     ValueError when the file does not read, or the row is not one this file holds."""
     rows, problems = load(text)
-    problems += check_row(0, row, {str(row.get("lane")).split(":", 1)[0]})
+    problems += check_row(0, row, {lane_of(str(row.get("lane")))})
     if problems:
         raise ValueError("; ".join(problems))
-    return _text([r for r in rows if r.get("lane") != row["lane"]] + [dict(row)])
+    return _text([r for r in rows if r.get("lane") != row["lane"]] + [dict(row)], sheriff_of(text))
 
 
 def opened(text: str | None, unit_id: str) -> str:
@@ -191,7 +284,7 @@ def opened(text: str | None, unit_id: str) -> str:
     rows, problems = load(text)
     if problems:
         raise ValueError("; ".join(problems))
-    return _text([r for r in rows if r.get("lane") != unit_id])
+    return _text([r for r in rows if r.get("lane") != unit_id], sheriff_of(text))
 
 
 def repays_of(message: str) -> list[str]:
@@ -216,15 +309,26 @@ def judge(rows: list[dict], changed: list[str], messages: list[str], lane_ids: s
         for unit in repays_of(message):
             said.setdefault(unit, message.strip().splitlines()[0])
     out: list[str] = []
+    workflow_moved = any(p.startswith(WORKFLOWS) for p in changed)
     for unit, subject in said.items():
-        if unit.split(":", 1)[0] not in lane_ids:
+        if lane_of(unit) != JOB and lane_of(unit) not in lane_ids:
             out.append(f"UNKNOWN `Repays: {unit}` ({subject}) names no lane of {lane_decl.DECL_PATH}")
         elif row_of(rows, unit) is None:
             out.append(f"STALE `Repays: {unit}` ({subject}): {unit} has no row in {RED_LANES}, so it is not "
                        f"red on main and the claim repays nothing; take the trailer out of the message")
+        elif not workflow_moved and not (lane_of(unit) == JOB and not is_test_case(unit) and changed):
+            try:
+                unmoved = not moved(unit)
+            except ValueError:
+                unmoved = False
+            if unmoved:
+                out.append(f"UNMOVED `Repays: {unit}` ({subject}): the landing moves nothing {unit} reads, so "
+                           f"the next run judges it at the inputs it failed at, and a pass there would be a "
+                           f"retry, not a repair (docs/design/red-lifecycle.md 6); repair what it reads, or "
+                           f"take the trailer out")
     for row in rows:
         unit = str(row.get("lane"))
-        if unit in said:
+        if unit in said or not is_test_case(unit):
             continue
         try:
             if not moved(unit):
@@ -234,9 +338,8 @@ def judge(rows: list[dict], changed: list[str], messages: list[str], lane_ids: s
             how = f"may move it (whether it does could not be told: {err})"
         out.append(f"MOVES {unit} is red on main since {row.get('since')} (at tip {str(row.get('tip'))[:12]}, "
                    f"culprit Change-Id {row.get('culprit') or 'not named yet'}) and this landing {how} with no "
-                   f"commit that says it repays it. Fix the unit and end the fixing commit's message with the "
-                   f"trailer `Repays: {unit}` (COMMIT_FORMAT.md 3a); the files of its round come from "
-                   f"`python3 scripts/lib/postsubmit.py culprit --lane {unit} --tip {row.get('tip')}`")
+                   f"commit that says it repays it. Fix the test and end the fixing commit's message with the "
+                   f"trailer `Repays: {unit}` (COMMIT_FORMAT.md 3a)")
     return out
 
 
@@ -303,6 +406,18 @@ def run_judge(spec: str) -> int:
     return EXIT_FAIL if refusals else EXIT_OK
 
 
+def hosted_jobs(root: Path) -> dict[str, list[str]]:
+    """Each hosted job unit's job id (a job that runs no lane step, `lane_verdicts.units`) with the
+    workflows that define it."""
+    import lane_verdicts  # noqa: PLC0415 -- the workflows are read only to check a job row
+
+    out: dict[str, list[str]] = {}
+    for workflow, doc in sorted(lane_verdicts.load_docs(root).items()):
+        for job in sorted({u.job for u in lane_verdicts.units(workflow, doc) if not u.lane}):
+            out.setdefault(job, []).append(workflow)
+    return out
+
+
 def run_check() -> int:
     path = ROOT / RED_LANES
     if not path.is_file():
@@ -317,7 +432,7 @@ def run_check() -> int:
     if not lane_ids:
         print(f"red lanes gate FAIL: {lane_decl.DECL_PATH} names no lane", file=sys.stderr)
         return EXIT_FAIL
-    problems = check(doc, lane_ids)
+    problems = check(doc, lane_ids, hosted_jobs(ROOT))
     if problems:
         print(f"red lanes gate FAIL: {len(problems)} problem(s)", file=sys.stderr)
         for p in problems:
@@ -353,7 +468,46 @@ def selftest() -> int:
                      ("lane", "C1 cs")):
         expect(f"a malformed {key} is refused", kinds(dict(good, **{key: bad})) == ["FIELD"], kinds(dict(good, **{key: bad})))
     expect("a missing field is refused", kinds({k: v for k, v in good.items() if k != "tip"}) == ["FIELD"])
-    expect("an unknown field is refused", kinds(dict(good, owner="x")) == ["FIELD"])
+    expect("an unknown field is refused", kinds(dict(good, keeper="x")) == ["FIELD"])
+    seen = {"run": 48530782076, "job": "validate (Layers A + C0)", "unit": "validate/A4", "line": "[A4-3] x"}
+    hosted = dict(good, owner="reds-1210", source="hosted", evidence=seen)
+    # Red when a hosted row's owner, source or evidence is not read, or a malformed one is.
+    expect("a hosted row with its owner, source and evidence holds", kinds(hosted) == [], check({"rows": [hosted]}, lanes))
+    for key, bad in (("owner", ""), ("source", "night"), ("evidence", {"run": "48530782076", "job": "j"}),
+                     ("evidence", {"run": 1, "job": "j", "colour": "red"}), ("evidence", {"job": "j"})):
+        expect(f"a malformed {key} is refused", kinds(dict(hosted, **{key: bad})) == ["FIELD"],
+               kinds(dict(hosted, **{key: bad})))
+    jobs = {"pico-dll-windows": ["platform.yml"], "twice": ["ci.yml", "nightly.yml"]}
+
+    def job_kinds(unit: str) -> list[str]:
+        return sorted({p.split(" ", 1)[0] for p in check({"rows": [dict(good, lane=unit)]}, lanes, jobs)})
+
+    # Red when a hosted job's row is refused, or one no workflow (or two) defines is let through.
+    expect("a row of a hosted job unit holds", job_kinds("job:pico-dll-windows") == [], job_kinds("job:pico-dll-windows"))
+    expect("a row of a job no workflow defines, or two do, is refused",
+           job_kinds("job:gone") == ["JOB"] and job_kinds("job:twice") == ["JOB"],
+           (job_kinds("job:gone"), job_kinds("job:twice")))
+    case = "Z8/wz-session-core/lib/retry::tests::backoff_doubles"
+    # Red when a test case's row is not read as one, or one of an undeclared lane is let through.
+    expect("a row of a test case holds, and a test case is told by its '/'",
+           job_kinds(case) == [] and job_kinds("C1cs:leaf-file/leaf/test:it/files::t::t0") == []
+           and is_test_case(case) and not is_test_case("C1cs:shard-0-of-2") and not is_test_case("job:x"),
+           job_kinds(case))
+    expect("a test case of an undeclared lane, or of a malformed target, is refused",
+           job_kinds("Q9/p/lib/t") == ["LANE"] and job_kinds("Z8/p/lob/t") == ["FIELD"],
+           (job_kinds("Q9/p/lib/t"), job_kinds("Z8/p/lob/t")))
+    # Red when the sheriff's note is lost by a write, or a malformed one is let through.
+    noted = with_sheriff(closed(None, good), "gh: HTTP 401", "2026-12-10")
+    expect("the sheriff's note is kept by every write and removed by a reading",
+           sheriff_of(closed(noted, dict(good, lane="Z8"))) == {"unread": "gh: HTTP 401", "since": "2026-12-10"}
+           and sheriff_of(opened(noted, "Z8")) is not None
+           and sheriff_of(with_sheriff(noted, None, "2026-12-11")) is None
+           and check(json.loads(noted), lanes) == [], noted)
+    expect("an unread note keeps the day it began",
+           sheriff_of(with_sheriff(noted, "gh: HTTP 502", "2026-12-12")) == {"unread": "gh: HTTP 502",
+                                                                            "since": "2026-12-10"})
+    expect("a malformed sheriff note is refused",
+           [p.split(" ", 1)[0] for p in check({"rows": [], "sheriff": {"unread": ""}}, lanes)] == ["FIELD"])
     expect("two rows of one unit are refused", "DUPLICATE" in " ".join(check({"rows": [good, good]}, lanes)))
 
     # Red when a row written is not read back as written, or one removed stays.
@@ -380,12 +534,14 @@ def selftest() -> int:
     rows, problems = load("{")
     expect("a file that is not JSON says so", rows == [] and problems != [])
 
-    trailer = "fix(ci): Repair it\n\n- a bullet\n\nRepays: C1cs:shard-0-of-2\nChange-Id: I" + "c" * 40 + "\n"
-    expect("a repay is read from the trailer paragraph alone",
-           repays_of(trailer) == ["C1cs:shard-0-of-2"]
+    trailer = ("fix(ci): Repair it\n\n- a bullet\n\nRepays: C1cs:shard-0-of-2\nRepays: " + case + "\nChange-Id: I"
+               + "c" * 40 + "\n")
+    expect("a repay is read from the trailer paragraph alone, a test case's too",
+           repays_of(trailer) == ["C1cs:shard-0-of-2", case]
            and repays_of("fix: x\n\n- Repays: Z8\n") == [] and repays_of("Repays: Z8\n") == [],
            repays_of(trailer))
-    red = [dict(good, lane="Z8")]
+    red = [dict(good, lane=case)]
+    lane_red = [dict(good, lane="Z8")]
 
     def kinds_of(rows: list[dict], changed: list[str], messages: list[str], moves: set[str],
                  lowers: bool = False) -> list[str]:
@@ -396,34 +552,49 @@ def selftest() -> int:
         return [p.split(" ", 1)[0] for p in judge(rows, changed, messages, lanes, moved, lowers)]
 
     item = ["feat(x): y\n\n- z\n"]
-    repaying = ["feat(x): y\n\n- z\n\nRepays: Z8\n"]
-    # Red when a landing that moves a red unit passes without a repay, or one that does not move
-    # it, or repays it, or changes the red file alone, is held.
-    expect("no row holds nothing", kinds_of([], ["a.rs"], item, {"Z8"}) == [])
-    expect("a landing that does not move a red unit passes", kinds_of(red, ["a.rs"], item, set()) == [])
-    expect("a landing that moves a red unit and repays it passes", kinds_of(red, ["a.rs"], repaying, {"Z8"}) == [])
-    expect("a landing that moves a red unit and does not repay it is refused",
-           kinds_of(red, ["a.rs"], item, {"Z8"}) == ["MOVES"])
-    expect("a landing whose move cannot be told is refused", kinds_of([good], ["a.rs"], item, set()) == ["MOVES"]
-           and kinds_of([dict(good, lane="C1cs")], ["a.rs"], item, set()) == ["MOVES"])
+    repaying = [f"feat(x): y\n\n- z\n\nRepays: {case}\n"]
+    # Red when a landing that moves a red test case passes without a repay, or one that does not
+    # move it, or repays it, or changes the red file alone, is held.
+    expect("no row holds nothing", kinds_of([], ["a.rs"], item, {case}) == [])
+    expect("a landing that does not move a red test case passes", kinds_of(red, ["a.rs"], item, set()) == [])
+    expect("a landing that moves a red test case and repays it passes",
+           kinds_of(red, ["a.rs"], repaying, {case}) == [])
+    expect("a landing that moves a red test case and does not repay it is refused",
+           kinds_of(red, ["a.rs"], item, {case}) == ["MOVES"])
+    expect("a landing whose move of a red test case cannot be told is refused",
+           kinds_of([dict(good, lane="C1cs:p/x/lib/t")], ["a.rs"], item, set()) == ["MOVES"])
+    # Red when a lane's, a part's or a job's row holds a landing that moves it (red-lifecycle.md 5).
+    expect("a row of a lane, a part or a job holds no landing that moves it",
+           kinds_of(lane_red, ["a.rs"], item, {"Z8"}) == [] and kinds_of([good], ["a.rs"], item, set()) == []
+           and kinds_of([dict(good, lane="job:w")], ["a.rs"], item, {"job:w"}) == [])
     expect("a repay of a unit that is not red is a stale claim", kinds_of([], ["a.rs"], repaying, set()) == ["STALE"])
     expect("a repay of a lane that is not declared is refused",
-           kinds_of(red, ["a.rs"], ["fix: y\n\n- z\n\nRepays: Q9\n"], {"Z8"}) == ["UNKNOWN", "MOVES"])
+           kinds_of(red, ["a.rs"], ["fix: y\n\n- z\n\nRepays: Q9\n"], {case}) == ["UNKNOWN", "MOVES"])
     expect("a landing that changes the red file alone is not held",
-           kinds_of(red, [RED_LANES], item + ["fix: y\n\n- z\n\nRepays: Q9\n"], {"Z8"}) == [])
+           kinds_of(red, [RED_LANES], item + ["fix: y\n\n- z\n\nRepays: Q9\n"], {case}) == [])
+    lane_repay = ["fix(x): y\n\n- z\n\nRepays: Z8\n"]
+    # Red when a repay that moves nothing of its unit lands, or one that moves it is held.
+    expect("a repay of a red unit the landing does not move is refused",
+           kinds_of(lane_red, ["a.rs"], lane_repay, set()) == ["UNMOVED"]
+           and kinds_of(red, ["a.rs"], repaying, set()) == ["UNMOVED"])
+    expect("a repay of a red unit the landing moves lands, and so does one whose move cannot be told",
+           kinds_of(lane_red, ["a.rs"], lane_repay, {"Z8"}) == []
+           and kinds_of([good], ["a.rs"], ["fix: y\n\n- z\n\nRepays: C1cs:shard-0-of-2\n"], set()) == [])
+    expect("a change of a workflow moves every hosted unit, and any change moves a job unit",
+           kinds_of(lane_red, [WORKFLOWS + "ci.yml"], lane_repay, set()) == []
+           and kinds_of([dict(good, lane="job:w")], ["a.rs"], ["fix: y\n\n- z\n\nRepays: job:w\n"], set()) == [])
     # Red when the sheriff's lowering of the size ledger is held by a red unit it moves, or a
     # landing that changes the ledger otherwise, or beside other files, is let through.
     expect("a landing that only lowers the size ledger's ceilings, with the red rows or alone, is not held",
            kinds_of(red, [RED_LANES, SIZE_LEDGER], item, {"Z8"}, lowers=True) == []
            and kinds_of(red, [SIZE_LEDGER], item, {"Z8"}, lowers=True) == [])
     expect("a landing that changes the size ledger otherwise, or other files beside it, is judged",
-           kinds_of(red, [SIZE_LEDGER], item, {"Z8"}) == ["MOVES"]
-           and kinds_of(red, [SIZE_LEDGER, "a.rs"], item, {"Z8"}, lowers=True) == ["MOVES"])
+           kinds_of(red, [SIZE_LEDGER], item, {case}) == ["MOVES"]
+           and kinds_of(red, [SIZE_LEDGER, "a.rs"], item, {case}, lowers=True) == ["MOVES"])
     text_refused = judge(red, ["a.rs"], item, lanes, lambda unit: True)
-    expect("a refusal names the unit, its culprit and the repay command",
-           len(text_refused) == 1 and "Z8" in text_refused[0] and good["culprit"] in text_refused[0]
-           and "Repays: Z8" in text_refused[0] and f"postsubmit.py culprit --lane Z8 --tip {good['tip']}" in text_refused[0],
-           text_refused)
+    expect("a refusal names the unit, its culprit and the trailer that repays it",
+           len(text_refused) == 1 and case in text_refused[0] and good["culprit"] in text_refused[0]
+           and f"Repays: {case}" in text_refused[0], text_refused)
 
     with tempfile.TemporaryDirectory() as scratch:
         repo = Path(scratch)
@@ -446,10 +617,10 @@ def selftest() -> int:
         plain = commit({"a.rs": "2\n"}, item[0])
         paid = commit({"a.rs": "3\n"}, repaying[0])
         git("checkout", "-q", "--detach", base)
-        reopened = commit({RED_LANES: opened(closed(None, red[0]), "Z8")}, "chore: reopen Z8")
+        reopened = commit({RED_LANES: opened(closed(None, red[0]), case)}, "chore: reopen the test case")
 
         def ranged(head: str) -> list[str]:
-            return [p.split(" ", 1)[0] for p in judge_range(repo, base, head, lambda unit: unit == "Z8")]
+            return [p.split(" ", 1)[0] for p in judge_range(repo, base, head, lambda unit: unit == case)]
 
         # Red when the range is not read from git as `judge` reads it: main's rows at the base, the
         # trailers of every commit of the range, and the paths it changes.
