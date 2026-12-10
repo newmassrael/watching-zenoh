@@ -4675,6 +4675,12 @@ struct PutOn<'a> {
     /// The buffer the payload lies in, which each link whose peer reads it is sent the descriptor
     /// of.
     shm: InShm<'a>,
+    /// Whether the leg to the session's own subscribers is left to the put's caller, which hands
+    /// them its buffer of shared memory once the links are done with it
+    /// (`Session::publish_shm_on_wire_all`): `Some` of what `Session::put_on_links` sets when the
+    /// leg is owed, `None` for a put whose own leg is its sender's.
+    #[cfg(all(feature = "transport-shm", feature = "local-subscriber"))]
+    own: Option<&'a core::cell::Cell<bool>>,
 }
 
 impl<'a> PutOn<'a> {
@@ -9352,6 +9358,17 @@ fn leg_outcome(result: Result<(), SendWireError>) -> Result<usize, FanoutError> 
         Err(PublishError::Expired) => Err(FanoutError::Expired),
         Err(_) => Err(FanoutError::ExceedsCapacity),
     }
+}
+
+/// Whether the legs of a put whose take read `reached` go to the face at place `at`, whose link
+/// is up where `up` says so: what the count of a given-up buffer's receivers reads each face by
+/// (`Session::plan_shm_uses`), as the legs themselves read it (`Session::on_face_legs`).
+#[cfg(all(wz_face_places, feature = "transport-shm"))]
+fn leg_goes_to(reached: &DroppedOn, at: usize, up: impl FnOnce() -> bool) -> bool {
+    // A set that names its places was read off the faces found up (`Session::faces_reached`); one
+    // that stands for every face sends a leg to each face whose link is up, so that face's link is
+    // asked, and only then.
+    reached.contains(at) && (!reached.is_every() || up())
 }
 
 /// The bytes of each link's driver's cell a session lays out: the one part of a link a cell
@@ -17051,6 +17068,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "local-subscriber")]
         let sent = match put.by {
             PutBy::Options(opts) if opts.target_peer().is_none() => {
+                // A caller that hands its buffer over once the links are done with it is told the
+                // leg is owed: the buffer is lent to this call alone.
+                #[cfg(feature = "transport-shm")]
+                if let Some(owed) = put.own {
+                    owed.set(true);
+                    return FilteredPut::Sent(Ok(sent));
+                }
                 match self.publish_to_subscribers(keyexpr, put.payload, opts, put.shm) {
                     Ok(more) => sent.saturating_add(more),
                     Err(error) => return FilteredPut::Sent(Err(error)),
@@ -17834,6 +17858,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let Some(group_put) = group_put else {
                 return (Some(Answer::Through(keyexpr)), Ok(0));
             };
+            #[cfg(feature = "transport-shm")]
+            self.plan_shm_uses(&core.0, put, keyexpr, kind, None, Some(groups_to));
             drop(core);
             return (
                 Some(Answer::Through(keyexpr)),
@@ -17874,6 +17900,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
         };
         let reached = self.faces_reached(&core.0, reach);
+        // The groups' rows are sent a leg here only where groups lie beside the links, and then
+        // only a put named on its key (`group_put`, below).
+        #[cfg(all(feature = "transport-shm", feature = "group"))]
+        let group_legs = if cfg!(feature = "multicast-beside-unicast")
+            && self.joins_groups
+            && group_put.is_some()
+        {
+            Some(groups_to)
+        } else {
+            None
+        };
+        #[cfg(feature = "transport-shm")]
+        self.plan_shm_uses(
+            &core.0,
+            put,
+            keyexpr,
+            kind,
+            Some(&reached),
+            #[cfg(feature = "group")]
+            group_legs,
+        );
         if plans {
             Self::keep_plan(&core.0, put, leg.named, deciding);
         }
@@ -17932,6 +17979,89 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // failure would.
         let sent = groups.and(self.legs_unheld(&leg, &reached, drops));
         (Some(Answer::Through(keyexpr)), sent)
+    }
+
+    /// Tell a buffer of shared memory the put sends how many references its legs take, under the
+    /// take that decided the put (`Self::put_on_faces`): one for each face its legs go to
+    /// (`faces`, `None` for a put sent to its groups alone, read by [`leg_goes_to`]) whose leg
+    /// sends the descriptor, one for each group its group legs go to (`groups`) whose leg sends
+    /// it, and one for the session's own subscribers when one of them matches the put's key now. A face sent the bytes is not counted: its stamp says so by the
+    /// rule its leg chooses by, so no reference is planned that no receiver is handed, and the last
+    /// receiver holds the buffer alone however the faces are made up. A count no leg exceeds, so a
+    /// buffer its owner gave up hands the owner's reference on to the last receiver with every
+    /// other reference already taken (`ShmSendBuffer::plan_receivers`). A put the router speaks
+    /// for plans nothing: its legs take references as they go.
+    #[cfg(all(wz_face_places, feature = "transport-shm"))]
+    fn plan_shm_uses(
+        &self,
+        core: &EngineState<L, C, Abi>,
+        put: &PutOn<'_>,
+        keyexpr: &str,
+        kind: SampleKind,
+        faces: Option<&DroppedOn>,
+        #[cfg(feature = "group")] groups: Option<Option<filter_scope::GroupPlaces>>,
+    ) {
+        let Some(buffer) = put.shm else {
+            return;
+        };
+        #[cfg(feature = "router")]
+        if self.router().is_some() {
+            return;
+        }
+        // A deletion is sent as no descriptor on any leg (`LinkLeg::shm_push`).
+        if kind != SampleKind::Put {
+            return;
+        }
+        let protocol = buffer.protocol();
+        // Each face the put reached whose tables say its link's leg sends the descriptor: the
+        // stamp of the link's session (`registry::ShmStamp`), read by the rule that leg reads it
+        // by (`wz_session_core::extshm::admits_protocol`).
+        let to_faces = faces.map_or(0, |faces| {
+            core.faces
+                .placed()
+                .filter(|(at, place)| {
+                    leg_goes_to(faces, *at, || place.face.up_wire(place.row).is_some())
+                        && place.row.peer.subscribers().shm_admits(protocol)
+                })
+                .count()
+        });
+        // Each group the put's group legs reach whose row says its leg sends the descriptor: a
+        // group of shared memory, stamped as one (`registry::ShmStamp::UNHANDED`) from the same
+        // record its send reads (`EngineState::group_shm`), by the same rule as a face.
+        #[cfg(feature = "group")]
+        let to_groups = groups.map_or(0, |reached| {
+            core.engine
+                .groups
+                .joins()
+                .filter(|group| {
+                    reached.is_none_or(|reached| reached.contains(group.at()))
+                        && core
+                            .faces
+                            .get(group.at())
+                            .is_some_and(|place| place.row.peer.subscribers().shm_admits(protocol))
+                })
+                .count()
+        });
+        #[cfg(not(feature = "group"))]
+        let to_groups = 0;
+        // The session's own subscribers are handed one view, taken once for them all
+        // (`Self::publish_handed_to_subscribers`).
+        #[cfg(feature = "local-subscriber")]
+        let to_own = usize::from(match put.by {
+            PutBy::Options(opts) => {
+                self.local_subscribers
+                    && opts.allowed_destination.allows_local()
+                    && opts.target_peer().is_none()
+                    && tables(&core.app).own_sample_reaches_any(keyexpr)
+            }
+            PutBy::Plain { .. } => false,
+        });
+        #[cfg(not(feature = "local-subscriber"))]
+        let to_own = {
+            let _ = keyexpr;
+            0
+        };
+        buffer.plan_receivers(to_faces.saturating_add(to_groups).saturating_add(to_own));
     }
 
     /// The faces' legs of a put whose take read `reached` (`Self::put_on_faces`), dropped
@@ -23156,6 +23286,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             payload,
             by: PutBy::Options(opts),
             shm: InShm::default(),
+            #[cfg(all(feature = "transport-shm", feature = "local-subscriber"))]
+            own: None,
         }) {
             FilteredPut::Sent(sent) => sent,
             // A publish no publisher made has no filter to hold it back, and is no plain put.
@@ -23180,6 +23312,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 rides: wz_capi_port::BareWrite::of_plain(params),
             },
             shm: InShm::default(),
+            #[cfg(all(feature = "transport-shm", feature = "local-subscriber"))]
+            own: None,
         })
     }
 
@@ -23205,6 +23339,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             payload,
             by,
             shm: InShm::default(),
+            #[cfg(all(feature = "transport-shm", feature = "local-subscriber"))]
+            own: None,
         })
     }
 
@@ -23819,15 +23955,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         payload: wz_session_core::extshm::ShmSendHandle,
         opts: &PublishOptions,
     ) -> Result<usize, FanoutError> {
-        match self.put_on_links(&PutOn {
+        // The leg to the session's own subscribers is this caller's: they are handed the buffer
+        // once the links are done with the put's handle of it, which is then given up first.
+        #[cfg(feature = "local-subscriber")]
+        let owed = core::cell::Cell::new(false);
+        let sent = match self.put_on_links(&PutOn {
             named: PutNamed::Given { keyexpr, wire },
             payload: payload.bytes(),
             by: PutBy::Options(opts),
             shm: Some(&payload),
+            #[cfg(feature = "local-subscriber")]
+            own: Some(&owed),
         }) {
-            FilteredPut::Sent(sent) => sent,
-            FilteredPut::Suppressed | FilteredPut::NotPlain => Ok(0),
+            FilteredPut::Sent(sent) => sent?,
+            FilteredPut::Suppressed | FilteredPut::NotPlain => return Ok(0),
+        };
+        #[cfg(feature = "local-subscriber")]
+        if owed.get() {
+            let more = self.publish_handed_to_subscribers(keyexpr, payload, opts)?;
+            return Ok(sent.saturating_add(more));
         }
+        Ok(sent)
     }
 
     /// The session's [`SessionApi::get_through_filter`].
@@ -26415,5 +26563,51 @@ mod session_monitor_tests {
         drop(held);
         waiter.join().expect("the waiter ran");
         assert_eq!(*monitor.lock.lock(), ["teller", "waiter"]);
+    }
+}
+
+#[cfg(all(test, wz_face_places, feature = "transport-shm"))]
+mod leg_goes_to_tests {
+    //! Which faces the legs of a put go to, as the count of a given-up buffer's receivers reads
+    //! them.
+    use super::leg_goes_to;
+    use crate::arena::DroppedOn;
+
+    /// A set that names a place it has no word for stands for every face, and the legs of a put
+    /// whose take read one go to each face whose link is up: a face whose link is not is sent no
+    /// leg, so the count of the faces sent a buffer's descriptor passes it over and the last
+    /// receiver holds the buffer alone. A set that names its places sends legs to those alone,
+    /// whose links were read up as the set was read. The CONTROL is a face of every set whose
+    /// link is up. Turned red by a rule that reads only whether the set holds the place (a face
+    /// of no link counted under a set of every face, a reference no leg takes until the put
+    /// returns).
+    #[test]
+    fn a_set_of_every_face_sends_no_leg_to_a_face_whose_link_is_down() {
+        let mut every = DroppedOn::none(0);
+        every.insert(usize::MAX);
+        assert!(
+            every.is_every(),
+            "a place past the words stands for every face"
+        );
+        assert!(
+            !leg_goes_to(&every, 3, || false),
+            "a face whose link is down"
+        );
+        assert!(
+            leg_goes_to(&every, 3, || true),
+            "CONTROL: a face whose link is up"
+        );
+        let mut named = DroppedOn::none(0);
+        named.insert(3);
+        assert!(
+            leg_goes_to(&named, 3, || panic!(
+                "a named place's link was read up by its set"
+            )),
+            "a place the set names"
+        );
+        assert!(
+            !leg_goes_to(&named, 4, || true),
+            "a place the set does not name"
+        );
     }
 }

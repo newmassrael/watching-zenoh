@@ -261,6 +261,7 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> RecordActions for &LinkActio
     fn shm_stamp(&self) -> Option<super::registry::ShmStamp> {
         Some(super::registry::ShmStamp {
             negotiated: self.is_shm(),
+            protocols: self.shm_peer_protocols(),
             handoff: self
                 .shm_take_handoff_update()
                 .map(|update| update.map(alloc::sync::Arc::from)),

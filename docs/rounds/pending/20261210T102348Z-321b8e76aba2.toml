@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+- The red-C1cc lane lands as its own 22 commits taken by cherry-pick (Change-Ids kept): shared-memory references corrected and the close scope modelled, then the session core machines regenerated for the close-scope-link feature its manifest names.
+'''
+changes = '''
+- f537a5e8e8..8a3e0bab32 cherry-picked onto 14ae303194 (22 commits)
+- 321b8e76ab build(sce): regenerate the session core machines for close-scope-link
+'''
+verification = '''
+- By bx on the same tree (b9f785dde8): session-core extshm 36 and close-scope 1; shm-host shm_buffer 14; capi-coop shared_memory 8, leg/local 2, faces 1, host_app 1; capi-c coop_engine 2; zenoh-shm check rc 0; clippy -D warnings of the five crates rc 0; 16 static gates rc 0; merge_keeps_parents_gate rc 0.
+'''
+carry = '''
+- Clippy of capi-coop and session-core in their transport-shm and close-scope-link forms was not run.
+'''

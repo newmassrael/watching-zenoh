@@ -269,9 +269,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The record lends the put's own key, payload and options: nothing is copied for a
         // subscriber that does not keep the sample.
         #[cfg(feature = "transport-shm")]
-        let view = shm
-            .filter(|_| opts.kind == wz_session_core::sample_kind::SampleKind::Put)
-            .and_then(wz_session_core::extshm::ShmSendHandle::receiver_view);
+        let shm = shm.filter(|_| opts.kind == wz_session_core::sample_kind::SampleKind::Put);
+        // A buffer whose put planned no reference for the session's own subscribers had none
+        // matching when the put was decided: one declared since is not handed it.
+        #[cfg(feature = "transport-shm")]
+        if shm.is_some_and(wz_session_core::extshm::ShmSendHandle::planned_out) {
+            return Ok(0);
+        }
+        #[cfg(feature = "transport-shm")]
+        let view = shm.and_then(wz_session_core::extshm::ShmSendHandle::receiver_view);
         #[cfg(feature = "transport-shm")]
         let sample = match &view {
             Some(view) => opts.loopback_record_shared(keyexpr, view),
@@ -282,6 +288,44 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let _ = shm;
             opts.loopback_record(keyexpr, payload)
         };
+        let mut fan = PinnedFanOut::local(keyexpr);
+        Ok(self.pin_and_call(held, Walk::Sample(&sample, &mut fan), false))
+    }
+
+    /// [`Self::publish_to_subscribers`] of a put whose caller hands its buffer of shared memory over
+    /// once the links are done with it: the view the subscribers are handed is made before the
+    /// put's handle is given back, which is before any of them is called, so the view is the
+    /// buffer's one holder unless its owner kept another, as upstream hands the last of its own
+    /// subscribers the put's own payload (`zenoh/src/api/session.rs` @
+    /// `if let Some((cb, key_expr)) = last {`). A buffer that gives no view is handed its bytes.
+    #[cfg(all(feature = "local-subscriber", feature = "transport-shm"))]
+    pub(super) fn publish_handed_to_subscribers(
+        &self,
+        keyexpr: &str,
+        payload: wz_session_core::extshm::ShmSendHandle,
+        opts: &PublishOptions,
+    ) -> Result<usize, FanoutError> {
+        if !self.local_subscribers || !opts.allowed_destination.allows_local() {
+            return Ok(0);
+        }
+        let view = if opts.kind == wz_session_core::sample_kind::SampleKind::Put {
+            // A put that planned no reference for them had no subscriber of the session matching
+            // when it was decided (`Session::plan_shm_uses`): one declared since is not handed it.
+            if payload.planned_out() {
+                return Ok(0);
+            }
+            payload.receiver_view()
+        } else {
+            None
+        };
+        let Some(view) = view else {
+            return self.publish_to_subscribers(keyexpr, payload.bytes(), opts, None);
+        };
+        drop(payload);
+        let Some(held) = self.live() else {
+            return Ok(0);
+        };
+        let sample = opts.loopback_record_shared(keyexpr, &view);
         let mut fan = PinnedFanOut::local(keyexpr);
         Ok(self.pin_and_call(held, Walk::Sample(&sample, &mut fan), false))
     }
