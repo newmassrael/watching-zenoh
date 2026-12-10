@@ -105,14 +105,14 @@ _runci_guarded_leg() {
         rm -rf "$work"
         return 1
     fi
-    if ! (cd "$_wz_gt_root/crates" && export CARGO_TERM_COLOR=never && "${list_argv[@]}") \
+    if ! (cd "$_wz_gt_root/crates" && CARGO_TERM_COLOR=never "${list_argv[@]}") \
         >"$work/list" 2>&1; then
         cat "$work/list" >&2
         echo "  ${label} FAIL: '$*' could not list its tests"
         rm -rf "$work"
         return 1
     fi
-    (cd "$_wz_gt_root/crates" && export CARGO_TERM_COLOR=never && "${run_argv[@]}") 2>&1 |
+    (cd "$_wz_gt_root/crates" && CARGO_TERM_COLOR=never "${run_argv[@]}") 2>&1 |
         tee /dev/stderr >"$work/run" || rc=$?
     python3 -I "$_wz_gt_root/scripts/lib/test_legs.py" --verdict --list "$work/list" \
         --run "$work/run" --rc "$rc" --label "$label" --layer "$layer" --sets "$sets" \

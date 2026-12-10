@@ -100,10 +100,32 @@ fn publish_rows<'r, Key: KeyBacking + 'r>(
     rows: impl IntoIterator<Item = FilterRow<'r, Key>>,
     mut write: impl FnMut(WriteFilterHandle, &WriteFilterRow<Key>) -> u32,
 ) {
-    let mut rows = rows.into_iter().peekable();
+    lay_words(
+        words,
+        rows,
+        |(filter, _)| filter.place(),
+        |(filter, row)| write(filter, row),
+    );
+}
+
+/// [`publish_rows`] over any rows, each at the place `place` reads of it.
+// The row the pass waits for is an `Option` of the walk's own, which only the walk fills: a
+// look-ahead adaptor's `next_if` asserts its slot is empty after the rows' iterator ran, which the
+// compiler cannot prove, and the assertion's panic stayed in every hold's release.
+fn lay_words<R>(
+    words: &[AtomicU32; FILTER_ROWS],
+    rows: impl IntoIterator<Item = R>,
+    place: impl Fn(&R) -> usize,
+    mut write: impl FnMut(R) -> u32,
+) {
+    let mut rows = rows.into_iter();
+    let mut next = rows.next();
     for (at, word) in words.iter().enumerate() {
-        let value = match rows.next_if(|(filter, _)| filter.place() == at) {
-            Some((filter, row)) => write(filter, row),
+        let value = match next.take_if(|row| place(row) == at) {
+            Some(row) => {
+                next = rows.next();
+                write(row)
+            }
             None => 0,
         };
         word.store(value, Ordering::Release);
@@ -350,5 +372,48 @@ mod ways {
             };
             assert_eq!(way_word(&reserved), None);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Each row's word is stored at the row's place and every other place is cleared, a row past
+    /// the table is written nowhere, and `write` makes the word of each placed row once. Turned red
+    /// by a walk that leaves a place no row stands at as it was, writes a row at another row's
+    /// place, or makes a word for a row it does not store.
+    #[test]
+    fn each_rows_word_is_laid_at_its_place_and_every_other_place_cleared() {
+        let words: [AtomicU32; FILTER_ROWS] = [const { AtomicU32::new(7) }; FILTER_ROWS];
+        let last = FILTER_ROWS - 1;
+        let rows = [(0, 10)]
+            .into_iter()
+            .chain((last > 0).then_some((last, 30)))
+            .chain([(FILTER_ROWS, 40)]);
+        let mut made = 0;
+        lay_words(
+            &words,
+            rows,
+            |&(place, _)| place,
+            |(_, value)| {
+                made += 1;
+                value
+            },
+        );
+        for (at, word) in words.iter().enumerate() {
+            let word = word.load(Ordering::Acquire);
+            let want = match at {
+                0 => 10,
+                at if at == last => 30,
+                _ => 0,
+            };
+            assert_eq!(word, want, "the word at place {at}");
+        }
+        assert_eq!(
+            made,
+            if last > 0 { 2 } else { 1 },
+            "a word made for each placed row"
+        );
     }
 }

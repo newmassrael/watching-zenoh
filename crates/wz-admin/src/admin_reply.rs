@@ -319,12 +319,14 @@ mod tests {
             let (Some(keyexpr), Some(payload)) = (parts.key, parts.body.bytes()) else {
                 return Ok(());
             };
-            let encoding = parts.encoding.expect("an admin reply is typed").to_hint();
+            let encoding = parts.encoding.expect("an admin reply is typed");
             self.replies.push((
                 String::from(keyexpr),
                 String::from_utf8(payload.to_vec()).expect("an admin reply is text"),
                 encoding.packed_id,
-                encoding.schema_text().map(String::from),
+                encoding
+                    .schema
+                    .and_then(|schema| String::from_utf8(schema.to_vec()).ok()),
             ));
             Ok(())
         }

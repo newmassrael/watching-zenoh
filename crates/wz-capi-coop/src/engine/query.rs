@@ -313,10 +313,23 @@ fn leaked_holds(rows: usize) -> PlaneHolds {
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     Session<L, C, Abi>
 {
-    /// How many arrivals at a queryable were refused for want of a row to hold their Final.
+    /// How many arrivals at a queryable were refused for want of a row to hold their Final, or
+    /// of room among the Requests the reader keeps for a link it owes answers (`parked`).
     #[cfg(all(test, feature = "std"))]
     pub(crate) fn queries_refused(&self) -> u64 {
-        self.plane.refused()
+        self.plane.refused().saturating_add(self.requests_refused())
+    }
+
+    /// How many Requests were refused for want of room among those the reader keeps.
+    #[cfg(all(test, feature = "std", wz_finals_kept))]
+    fn requests_refused(&self) -> u64 {
+        self.requests_kept.refused()
+    }
+
+    /// A build that keeps no Request refuses none for want of room among them.
+    #[cfg(all(test, feature = "std", not(wz_finals_kept)))]
+    fn requests_refused(&self) -> u64 {
+        0
     }
 
     /// How many replies and Finals were dropped for a place that holds another session than their

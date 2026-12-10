@@ -632,10 +632,10 @@ impl QueryMarshal {
     /// What a copy kept past the dispatch copies of this query: the bytes it reads that no row of
     /// the engine lends (its key, its parameters, its payload, its attachment and its encoding's
     /// schema), copied once into one block, as a kept sample's are
-    /// ([`crate::pubsub::SampleParts::kept`]). Made before the hold is taken, so that no room for
+    /// ([`crate::pubsub::SampleParts::write_kept`]). Made before the hold is taken, so that no room for
     /// them holds nothing open; refused as zenoh-pico refuses a copy it cannot allocate.
     fn escaped_parts(&self) -> Result<EscapedParts, crate::bytes::NoRoom> {
-        let lent: [&[u8]; 5] = [
+        let lent = [
             self.key_text().as_bytes(),
             self.parameter_bytes(),
             self.payload.as_slice(),
@@ -644,7 +644,8 @@ impl QueryMarshal {
                 .as_ref()
                 .and_then(|encoding| encoding.view().schema)
                 .unwrap_or_default(),
-        ];
+        ]
+        .map(wz_session_core::byte_run::RunRef::of);
         let mut starts = [core::ptr::null::<u8>(); 5];
         let block =
             crate::bytes::Block::kept_parts(&lent, &mut starts).ok_or(crate::bytes::NoRoom)?;
@@ -1905,8 +1906,8 @@ pub unsafe extern "C" fn z_query_attachment(
 /// reply goes to the query's responder as it is asked for (see the module doc).
 ///
 /// Inside the callback, on the thread that reads the session's links, a reply its link has no
-/// room for is held for that link, and the read of the link stops until it left, the query's
-/// Final after it. The session holds at most `MAX_PENDING_REPLIES` such replies, together the
+/// room for is held for that link, the query's Final after it, and the queries the link sends
+/// until it left are read and kept, each handed once the link owes nothing. The session holds at most `MAX_PENDING_REPLIES` such replies, together the
 /// bytes of one reply of `MAX_REPLY_PAYLOAD_BYTES`: one past them is not sent and is answered
 /// `_Z_ERR_TRANSPORT_TX_FAILED`. To answer more than that from the reader's context, keep the
 /// query (`z_query_clone`) and reply outside the callback, where a reply waits for its link's room.
@@ -2911,7 +2912,8 @@ mod tests {
                 } else {
                     "del"
                 };
-                self.seen.push((arm, parts.attachment.map(<[u8]>::to_vec)));
+                self.seen
+                    .push((arm, parts.attachment.map(|attachment| attachment.to_vec())));
             }
             Ok(())
         }

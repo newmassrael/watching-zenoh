@@ -1247,11 +1247,11 @@ impl QueryReply {
                 },
                 encoding: encoding.map(|e| EncodingHint {
                     packed_id: e.packed_id,
-                    schema: e.schema.map(<[u8]>::to_vec),
+                    schema: e.schema.map(|schema| schema.to_vec()),
                 }),
                 timestamp: timestamp.and_then(|ts| TimestampHint::new(ts.time, ts.zid)),
                 responder,
-                attachment: attachment.map(<[u8]>::to_vec),
+                attachment: attachment.map(|attachment| attachment.to_vec()),
                 source_info: source_info.cloned(),
                 qos: parts.qos,
                 #[cfg(feature = "pubsub-ts-stack")]
@@ -2463,6 +2463,8 @@ impl<C, P: Storage, I> QueryableRegistry<C, P, I> {
 // path lends ([`IterationEvent::InPlace`]).
 #[cfg(all(feature = "codec-request", feature = "storage-profile"))]
 mod in_place;
+#[cfg(all(feature = "codec-request", feature = "storage-profile"))]
+pub use in_place::request_final;
 
 // A peer's query handed to the queryables it reaches one at a time, each with no lock held.
 #[cfg(all(feature = "codec-request", feature = "storage-profile"))]

@@ -54,7 +54,12 @@ already judged here, and nothing that admits a candidate to main reads them.
              is written only from what a verification run printed, so that leg
              has never been verified (`unrecorded_at`), and this run writes it.
   only-red   the lanes whose latest measured receipt at their current digest is a
-             failure.
+             failure, and the lanes with no verdict at their current digest that this
+             line of history judged at other inputs (`line_verdict`: a receipt whose
+             commit is the head or an ancestor of it). A repair moves the digest of what
+             it repairs, so reading the current digest alone would drop the repaired lane
+             and call the plan green; a later commit moves the digest of a lane it passed.
+             A lane this line never judged is the changed plan's.
   all        every lane of G(tip); refused when this store already holds a verdict
              at any of their digests, unless a reason is given, which every
              receipt of the run keeps.
@@ -82,6 +87,13 @@ declares no tier, and a presubmit lane that is opaque (its inputs are the whole
 tree, so every change would select it): the declaration is broken, and the checks
 that hold it say so (`runci_plan.py --check`, `lane_digest.py --check`).
 `postsubmit`, or no tier, runs every tier, as the postsubmit runner on main does.
+
+## Build shapes (docs/design/verify-incremental.md)
+
+The compile shapes `scripts/preflight-shapes.sh` runs before the lanes keep their verdicts in the
+same store, under `shapes/<d[0:2]>/<d>/` by S(s, t) (`lane_digest.build_record`), with the same
+publication, soundness and standing rules (`shape_receipts`, `write_shape_receipt`); a shape
+receipt names `"unit": "shape"` where a lane's names its `lane_id`.
 
 ## Quarantine (RFC 0001, 8.3; `deploy/quarantine.json`, `quarantine_gate.py`)
 
@@ -114,7 +126,13 @@ Usage:
         --results results.jsonl --ids C1nh,C1co --started T
     python3 scripts/lib/gate_ledger.py summary --base origin/main --head HEAD
     python3 scripts/lib/gate_ledger.py plan-time --head H --mode changed [--tier T] <step>=<seconds>...
+    python3 scripts/lib/gate_ledger.py without --ids C1h:1,A5 --held C1h
     python3 scripts/lib/gate_ledger.py --selftest
+
+`without` prints the ids whose lane is not held: the lanes `verify-once.sh --keep-going` runs while
+a failed shape holds the others. `verify-once.sh` runs its bx calls as landing work
+(`BX_CLASS=land`, bx RFC 0046, 4) and its plan as none; the selftest holds that against the script's
+text (`land_class_problems`).
 """
 
 from __future__ import annotations
@@ -135,6 +153,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from typing import Callable
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -484,7 +503,15 @@ def receipts(root: Path, lane_id: str, digest: str) -> list[dict]:
     """The sound receipts of one lane at one digest, oldest first. One whose bytes do
     not hash to its name, or that names another lane or digest, is reported and left
     out: it answers no question this key asks."""
-    here = digest_dir(root, lane_id, digest)
+    return _sound_receipts(digest_dir(root, lane_id, digest), digest, "lane_id", lane_id)
+
+
+def _sound_receipts(here: Path, digest: str, field: str, owner: str,
+                    kin: Callable[[object], bool] | None = None) -> list[dict]:
+    """The receipts of one key's directory whose bytes hash to their name and that name the key's
+    digest and owner (`field` of the record equal to `owner`), oldest first. A sound record whose
+    `field` `kin` accepts is another owner's that shares the directory (another part of a parted
+    lane) and is left out without a word."""
     if not here.is_dir():
         return []
     out = []
@@ -498,15 +525,109 @@ def receipts(root: Path, lane_id: str, digest: str) -> list[dict]:
             isinstance(record, dict)
             and hashlib.sha256(data).hexdigest() == path.stem
             and record.get("digest") == digest
-            and record.get("lane_id") == lane_id
+            and record.get(field) == owner
         )
         if not sound:
-            print(f"gate-ledger: ignored receipt {path}: its bytes, digest or lane are not its key",
+            if (kin is not None and isinstance(record, dict) and hashlib.sha256(data).hexdigest() == path.stem
+                    and record.get("digest") == digest and kin(record.get(field))):
+                continue
+            print(f"gate-ledger: ignored receipt {path}: its bytes, digest or owner are not its key",
                   file=sys.stderr)
             continue
         out.append(record)
     out.sort(key=lambda r: (int(r.get("recorded_ns") or 0), str(r.get("ended"))))
     return out
+
+
+#: Where the store keeps the receipts of build shapes, by S(s, t) (`lane_digest.build_record`;
+#: docs/design/verify-incremental.md, 5); no lane is named so.
+SHAPES_DIR = "shapes"
+
+
+def shape_dir(root: Path, digest: str) -> Path:
+    return store_root(root) / SHAPES_DIR / digest[:2] / digest
+
+
+def shape_receipts(root: Path, digest: str) -> list[dict]:
+    """The sound receipts of the build shapes keyed `digest`, oldest first (`receipts`'s rules)."""
+    return _sound_receipts(shape_dir(root, digest), digest, "unit", "shape")
+
+
+def write_shape_receipt(root: Path, record: dict) -> Path:
+    data = encode(record)
+    path = shape_dir(root, record["digest"]) / (hashlib.sha256(data).hexdigest() + ".json")
+    publish(path, data)
+    return path
+
+
+def is_ancestor(root: Path, commit: str, head: str) -> bool:
+    """Whether `commit` is `head` or one of its ancestors; False for a commit this clone lacks."""
+    return _is_ancestor(str(Path(root).resolve()), commit, head)
+
+
+@functools.lru_cache(maxsize=None)
+def _is_ancestor(root: str, commit: str, head: str) -> bool:
+    # A plan asks it of each commit a lane's receipts name, against one head: the answer of two
+    # commits never changes.
+    run = subprocess.run(["git", "-C", root, "merge-base", "--is-ancestor", commit, head],
+                         capture_output=True, text=True, env=git_env())
+    return run.returncode == 0
+
+
+def line_verdict(root: Path, lane_id: str, head: str) -> dict | None:
+    """The newest measured receipt of the lane, at any digest, judged on `head` or an ancestor of
+    it: what this line of history last said of the lane ("The plans", only-red)."""
+    lane, _ = split_id(lane_id)
+    here = store_root(root) / safe(lane)
+    if not here.is_dir():
+        return None
+    found: list[dict] = []
+    for directory in sorted(p for p in here.glob("*/*") if p.is_dir()):
+        found += [r for r in _sound_receipts(directory, directory.name, "lane_id", lane_id,
+                                             kin=lambda other: isinstance(other, str) and split_id(other)[0] == lane)
+                  if r.get("verdict") in ("pass", "fail") and isinstance(r.get("commit"), str)]
+    found.sort(key=lambda r: (int(r.get("recorded_ns") or 0), str(r.get("ended"))))
+    for rec in reversed(found):
+        if is_ancestor(root, rec["commit"], head):
+            return rec
+    return None
+
+
+#: The class `scripts/verify-once.sh` runs bx as: it runs again a red lane main carries, on its
+#: repair, and the landings behind that red wait on it, so it waits in the fleet's fair queue as
+#: landing work (bx RFC 0046, 4), not as a person's. It is no step of a landing.
+LAND_CLASS_LINE = "export BX_CLASS=land"
+_PLAN_EXIT = re.compile(r"^if \[\[ \$plan_only -eq 1 \|\| \$check_only -eq 1 \]\]; then$")
+_BX_CALL = re.compile(r'^\s*(?:\S+=\S*\s+)*(?:"\$bx_bin"|bash scripts/preflight-shapes\.sh(?! --plan))\s')
+
+
+def ids_without(ids: list[str], held: list[str]) -> list[str]:
+    """The lane ids of `ids` whose lane is not one of `held` (a part, `C1h:2`, by its lane), in order:
+    what `verify-once.sh --keep-going` runs while a shape holds those lanes."""
+    out = set(held)
+    return [i for i in ids if split_id(i)[0] not in out]
+
+
+def land_class_problems(text: str) -> list[str]:
+    """What keeps `verify-once.sh`'s text (`text`) from running its bx calls, and only them, as
+    landing work: the class is exported once, after the branch where a plan or a check exits (a
+    person reading a plan charges the fleet nothing), before the first bx call (the shapes' call
+    inherits it), and no line sets another."""
+    lines = text.splitlines()
+    sets = [i for i, line in enumerate(lines) if "BX_CLASS" in line]
+    at = [i for i in sets if lines[i].strip() == LAND_CLASS_LINE]
+    problems: list[str] = []
+    if len(at) != 1:
+        problems.append(f"`{LAND_CLASS_LINE}` is on {len(at)} lines, not one")
+    problems += [f"line {i + 1} sets another class: {lines[i].strip()}" for i in sets if i not in at]
+    if len(at) != 1:
+        return problems
+    plan = next((i for i, line in enumerate(lines) if _PLAN_EXIT.match(line)), None)
+    if plan is None or plan > at[0]:
+        problems.append("the class is set before the branch where a plan or a check exits")
+    problems += [f"line {i + 1} runs bx before the class is set: {line.strip()}"
+                 for i, line in enumerate(lines[:at[0]]) if _BX_CALL.match(line)]
+    return problems
 
 
 def latest_verdict(root: Path, lane_id: str, digest: str) -> dict | None:
@@ -559,7 +680,7 @@ def now() -> str:
 class Row:
     def __init__(self, lane: dict, state: str, digest: str = "", last: dict | None = None,
                  quarantine: dict | None = None, stands: str | None = None,
-                 unrecorded: list[str] | None = None) -> None:
+                 unrecorded: list[str] | None = None, line: dict | None = None) -> None:
         self.lane = lane
         self.id = lane["id"]
         # run | inherited | unchanged | deferred | postsubmit | flaky | quarantined
@@ -572,6 +693,9 @@ class Row:
         self.stands = stands
         # the labels of the lane's legs its layer's test record holds no row of (`unrecorded_at`)
         self.unrecorded = unrecorded or []
+        # of an only-red row with no verdict at its digest, what this line last said of the lane at
+        # other inputs (`line_verdict`)
+        self.line = line
 
 
 class Plan:
@@ -670,15 +794,23 @@ def make_plan(root: Path, provider, mode: str, base: str, head: str,
             rows.append(Row(lane, "unchanged"))
             continue
         digest = provider.digest(head_sha, lane_id)
+        moved_from: dict | None = None
         measured = [r for r in receipts(root, lane_id, digest) if r.get("verdict") in ("pass", "fail")]
         last = measured[-1] if measured else None
         stands = standing(verdicts_of(measured))
         if mode == "all":
             state = "run"
         elif mode == "only-red":
-            if stands not in ("fail", "flaky"):
+            if stands is None:
+                # No verdict at these inputs: red when this line judged the lane at other inputs,
+                # since a repair moves the digest of what it repairs (and a later commit that of a
+                # lane it passed). A lane this line never judged is the changed plan's.
+                moved_from = line_verdict(root, lane_id, head_sha)
+                if moved_from is None:
+                    continue
+            elif stands not in ("fail", "flaky"):
                 continue
-            state = "run" if stands == "fail" else "flaky"
+            state = "flaky" if stands == "flaky" else "run"
         elif told is False or (told is None and lane_id in base_lanes
                                and provider.digest(base_sha, lane_id, decls_from=head_sha) == digest):
             state = "unchanged"
@@ -701,7 +833,8 @@ def make_plan(root: Path, provider, mode: str, base: str, head: str,
         # again would observe the same inputs, so it is printed and not run.
         if entry is not None and (state == "flaky" or (mode == "changed" and stands == "fail")):
             state = "quarantined"
-        rows.append(Row(lane, state, digest, last, entry, stands, unrun if state == "run" else None))
+        rows.append(Row(lane, state, digest, last, entry, stands, unrun if state == "run" else None,
+                        line=moved_from))
     refused = mode == "all" and not reason and any(
         receipts(root, r.id, r.digest) for r in rows if r.state == "run"
     )
@@ -731,6 +864,9 @@ def describe(row: Row) -> str:
     if row.unrecorded:
         why = (f"no test record of its leg(s) {', '.join(row.unrecorded)} ({TEST_SETS}); "
                f"this run writes it")
+    elif row.line is not None:
+        why = (f"no verdict at digest {row.digest[:12]}; this line judged it {row.line.get('verdict')} on "
+               f"{str(row.line.get('commit'))[:12]} at digest {str(row.line.get('digest'))[:12]}")
     elif last is None:
         why = f"no verdict at digest {row.digest[:12]}"
     elif last.get("verdict") == "pass":
@@ -1318,6 +1454,126 @@ def selftest() -> int:
         expect("a tree the lane module cannot read is a LedgerError",
                "run-ci.sh" in unreadable, unreadable)
 
+    with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as scratch:
+        root = Path(tmp)
+
+        def sh2(*args: str) -> str:
+            return git(root, "-c", "user.name=t", "-c", "user.email=t@t", "-c",
+                       "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", *args)
+
+        def commit2(path: str, text: str) -> str:
+            (root / path).write_text(text, encoding="utf-8")
+            sh2("add", "-A")
+            sh2("commit", "-q", "-m", path)
+            return resolve(root, "HEAD")
+
+        git(root, "init", "-q", "-b", "main")
+        for name in ("r.txt", "n.txt", "s.txt", "p.txt"):
+            (root / name).write_text("0\n", encoding="utf-8")
+        sh2("add", "-A")
+        sh2("commit", "-q", "-m", "base")
+        line_base = resolve(root, "HEAD")
+        red_lanes_ = FakeDigest(root, {"R": ("D", "r.txt"), "N": ("D", "n.txt"), "S": ("D", "s.txt"),
+                                       "P": ("D", "p.txt")})
+
+        def judge2(head: str, results: list[tuple[str, object]]) -> int:
+            path = Path(scratch) / f"results-{next(_SEQ)}.jsonl"
+            path.write_text("".join(json.dumps({"name": n, "exit": e}) + "\n" for n, e in results),
+                            encoding="utf-8")
+            return quiet(lambda: record(root, red_lanes_, "changed", head, path, [n for n, _ in results], None,
+                                        now()))
+
+        commit2("r.txt", "1\n")
+        commit2("p.txt", "1\n")
+        judged = resolve(root, "HEAD")
+        judge2(judged, [("R", 1), ("P", 0)])
+        sh2("checkout", "-q", "-b", "side", line_base)
+        side = commit2("s.txt", "1\n")
+        judge2(side, [("S", 1)])
+        sh2("checkout", "-q", "main")
+        sh2("merge", "-q", "--no-ff", "--no-edit", "side")
+        commit2("r.txt", "2\n")
+        repaired = commit2("p.txt", "2\n")
+        got = {r.id: r.state for r in make_plan(root, red_lanes_, "only-red", line_base, repaired).rows}
+        # Red when --only-red reads the current digest alone: the repair moved R's digest, R would
+        # drop out, and the plan would say every red lane passes with R never judged again.
+        expect("--only-red follows a red lane the repair moved to its new digest", got.get("R") == "run", str(got))
+        # Red when a lane the line judged and a later commit moved is left out: its pass was at
+        # inputs the branch no longer has.
+        expect("--only-red runs a lane judged on the line whose digest moved since", got.get("P") == "run", str(got))
+        # Red when a lane never judged on the line is called red, or a fail of a merged side branch
+        # judged before the merge is not on the line.
+        expect("--only-red leaves out a lane never judged; a merged side's fail is on the line",
+               "N" not in got and got.get("S") == "run", str(got))
+        said = describe(next(r for r in make_plan(root, red_lanes_, "only-red", line_base, repaired).rows
+                             if r.id == "R"))
+        expect("--only-red names the verdict and commit a lane was last judged on at other inputs",
+               f"judged it fail on {judged[:12]}" in said, said)
+        judge2(repaired, [("R", 0), ("P", 0)])
+        got = {r.id: r.state for r in make_plan(root, red_lanes_, "only-red", line_base, repaired).rows}
+        expect("a pass at the new digest clears it; a fail at unmoved inputs stands", got == {"S": "run"}, str(got))
+        sh2("checkout", "-q", "-b", "other", line_base)
+        other = commit2("n.txt", "1\n")
+        judge2(other, [("N", 1)])
+        sh2("checkout", "-q", "main")
+        got = {r.id: r.state for r in make_plan(root, red_lanes_, "only-red", line_base, repaired).rows}
+        # Red when a fail on a branch the head does not contain is read as this line's.
+        expect("a fail on another line is not this line's", "N" not in got, str(got))
+        write_receipt(root, {"schema": SCHEMA, "lane_id": "Q:1", "digest": "cd" * 32, "verdict": "fail",
+                             "commit": repaired, "recorded_ns": recorded_ns()})
+        said_err = io.StringIO()
+        with contextlib.redirect_stderr(said_err):
+            other_part, own_part = line_verdict(root, "Q:2", repaired), line_verdict(root, "Q:1", repaired)
+        # Red when a part of a parted lane takes another part's verdict, or reads it as a broken
+        # receipt: the parts share their lane's directory.
+        expect("a part's line verdict is its own, and a sibling part's receipt is no warning",
+               other_part is None and own_part is not None and own_part["lane_id"] == "Q:1"
+               and said_err.getvalue() == "", str((other_part, said_err.getvalue())))
+
+        # The store of build shapes (docs/design/verify-incremental.md, 5).
+        shape_digest = "ab" * 32
+        expect("a key with no shape receipt holds none", shape_receipts(root, shape_digest) == [])
+        rec = {"schema": SCHEMA, "unit": "shape", "name": "check:x:00000000", "digest": shape_digest,
+               "verdict": "fail", "exit": 101, "commit": repaired, "recorded_ns": recorded_ns()}
+        write_shape_receipt(root, rec)
+        write_shape_receipt(root, {**rec, "verdict": "pass", "exit": 0, "recorded_ns": recorded_ns()})
+        held = shape_receipts(root, shape_digest)
+        # Red when a shape's receipt is filed under a lane's directory, or read back out of order.
+        expect("a shape's receipts are kept by its key, oldest first",
+               [r["verdict"] for r in held] == ["fail", "pass"]
+               and (store_root(root) / SHAPES_DIR / shape_digest[:2] / shape_digest).is_dir(), str(held))
+        expect("a shape key that passed and failed is flaky", standing(verdicts_of(held)) == "flaky")
+        stray = shape_dir(root, "cd" * 32) / "bad.json"
+        stray.parent.mkdir(parents=True, exist_ok=True)
+        stray.write_bytes(encode({**rec, "digest": "cd" * 32}))
+        # Red when a receipt whose bytes are not its name is read.
+        expect("a shape receipt whose bytes are not its name is ignored",
+               quiet(lambda: shape_receipts(root, "cd" * 32)) == [])
+    # Red when a part of a held lane runs, or a lane a held name only begins with is dropped.
+    expect("--keep-going leaves out every part of a held lane and nothing else",
+           ids_without(["C1h:1", "C1h:2", "C1hx", "A5"], ["C1h", "Z9"]) == ["C1hx", "A5"],
+           str(ids_without(["C1h:1", "C1h:2", "C1hx", "A5"], ["C1h", "Z9"])))
+    # The class verify-once's bx calls wait in the fleet's queue as (bx RFC 0046, 4).
+    plan_exit = ("if [[ $plan_only -eq 1 || $check_only -eq 1 ]]; then\n    exit 1\nfi\n")
+    good = plan_exit + "export BX_CLASS=land\nbash scripts/preflight-shapes.sh --lanes \"$ids\"\n\"$bx_bin\" --checks ci\n"
+    expect("a run that sets the land class after the plan's exit and before bx is sound",
+           land_class_problems(good) == [], str(land_class_problems(good)))
+    # Red when a run's bx call waits as interactive work: no class is set.
+    expect("a run that sets no class is refused",
+           land_class_problems(plan_exit + "\"$bx_bin\" --checks ci\n") != [])
+    # Red when a plan a person only reads is charged as landing work.
+    expect("a class set before the plan's exit is refused",
+           land_class_problems("export BX_CLASS=land\n" + plan_exit + "\"$bx_bin\" --checks ci\n") != [])
+    # Red when the shapes compile before the class is set, or a later line sets another class.
+    expect("a bx call before the class is set is refused",
+           land_class_problems(plan_exit + "bash scripts/preflight-shapes.sh --lanes x\nexport BX_CLASS=land\n") != [])
+    expect("a second class is refused",
+           land_class_problems(good + "BX_CLASS=interactive \"$bx_bin\" --checks ci\n") != [])
+    said = land_class_problems((REPO_ROOT / "scripts/verify-once.sh").read_text(encoding="utf-8"))
+    expect("scripts/verify-once.sh runs its bx calls as landing work, and its plan as none", said == [], str(said))
+    shapes_text = (REPO_ROOT / "scripts/preflight-shapes.sh").read_text(encoding="utf-8")
+    # Red when the shapes' call sets a class of its own and does not take verify-once's.
+    expect("scripts/preflight-shapes.sh takes its caller's class", "BX_CLASS" not in shapes_text)
     print(f"gate-ledger selftest: {'OK' if not failures else 'FAILED: ' + ', '.join(failures)}")
     return 1 if failures else 0
 
@@ -1366,6 +1622,9 @@ def main() -> int:
     p.add_argument("--log", type=Path, help="the run's log: kept in the store, named by every receipt")
     p.add_argument("--unjudged", type=Path,
                    help="lines '<lane id>\\t<why>': passes whose tests were not judged, written unmeasured")
+    p = sub.add_parser("without")
+    p.add_argument("--ids", required=True, help="the lane ids, comma-separated")
+    p.add_argument("--held", required=True, help="the lanes to leave out, comma-separated")
     p = sub.add_parser("plan-time")
     p.add_argument("--head", required=True)
     p.add_argument("--mode", choices=MODES, required=True)
@@ -1400,6 +1659,10 @@ def main() -> int:
             if args.flaky_out:
                 Path(args.flaky_out).write_text(",".join(plan.flaky()), encoding="utf-8")
             return 1 if plan.to_run() else (4 if plan.flaky() else 0)
+        if args.cmd == "without":
+            print(",".join(ids_without([i for i in args.ids.split(",") if i],
+                                       [h for h in args.held.split(",") if h])))
+            return 0
         if args.cmd == "plan-time":
             try:
                 steps = plan_steps(args.steps)

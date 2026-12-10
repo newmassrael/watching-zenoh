@@ -316,7 +316,8 @@ AP-5 by what M2 reads. AP-6 to AP-9 follow U1's landing; AP-10 follows M3 and AP
 
 ## 4. The measurement batch
 
-Run on the next integration branch, after its build and before its push, in one sitting on one host. No
+Run on main once the lanes it measures have landed (no integration branch is made, owner
+2026-12-10), in one sitting on one host. No
 host is pinned to a lane: choose it at that moment. The CPU sets are disjoint whole cores the chosen host
 has idle (the defaults, 4-7, 8-11 and 12-19, assume a host of at least 20 logical CPUs). `<run>` is one
 UTC time stamp used by every command.

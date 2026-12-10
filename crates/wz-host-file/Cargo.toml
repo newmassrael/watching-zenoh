@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+# SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# wz-host-file -- a file of a hosted OS read whole into a buffer the caller owns, a secret read
+# only when its owner alone may read it, and a new file made whole or not at all.
+#
+# It lives apart from the POSIX port of the cooperative runtime because reading a file asks
+# nothing of a runtime: a library that reads an identity's files stands on this crate and links no
+# executor, and so nothing an executor asks its program to define (docs/design/crate-layers.md,
+# the host layer of deploy/crate_layers.toml).
+
+[package]
+name = "wz-host-file"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "A hosted OS's files read whole into a caller's buffer, secrets by the owner-only rule, new files made whole, with no runtime."
+publish = false
+
+[dependencies]
+# The words a refusal is said in: the identity contract's, shared with the C library's identity
+# door and a declared node's maker.
+wz-session-core = { path = "../wz-session-core", default-features = false, features = ["no_std"] }
+# The host's own calls (`open`, `read`, `fstat`, `fsync`).
+libc = { version = "0.2", default-features = false }
+
+[lints]
+workspace = true

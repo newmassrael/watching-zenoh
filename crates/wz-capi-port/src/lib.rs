@@ -127,7 +127,7 @@ pub use engine::{
     EngineHolder, FilterLinks, FilterWords, GetAsk, GetOf, IdentifiedLoan, KeyHolds, LoanOwner,
     RedeclareRefusal, Retraction, SessionApi, Tickers, TokenState,
 };
-pub use entity_place::{keeps_place, CacheBytes, EntityPlace, PlaceLender};
+pub use entity_place::{keeps_place, CacheChunks, EntityPlace, PlaceLender};
 pub use link_facts::{LinkFacts, LinkRole, SessionLinkCounts};
 pub use peers::{
     each_group_member, each_known_node, each_peer, KnownNode, PeerIdentity, PeerLists,
@@ -1480,6 +1480,10 @@ pub enum StatementNotHonoured {
     /// The one node a query (policy `targeted-query`), a publish or a publisher (policy
     /// `targeted-publication`) is addressed to.
     TargetPeer,
+    /// A report of what became of each send of a query, link by link: an engine that cannot tell
+    /// one link's send from another's would leave it empty, which reads as a query that reached
+    /// no link.
+    LinkReport,
 }
 
 impl StatementNotHonoured {
@@ -1505,6 +1509,8 @@ impl StatementNotHonoured {
             Err(Self::Links)
         } else if opts.target_peer.is_some() {
             Err(Self::TargetPeer)
+        } else if opts.states_link_report() {
+            Err(Self::LinkReport)
         } else {
             Ok(())
         }
@@ -1536,6 +1542,7 @@ impl core::fmt::Display for StatementNotHonoured {
                 "this engine does not address a query, a publish or a publisher to one node \
                  (policy targeted-query or targeted-publication)"
             }
+            Self::LinkReport => "this engine does not report a query's sends link by link",
         })
     }
 }

@@ -4581,8 +4581,18 @@ impl<F: RowCallbacks, P: Storage> SubscriberPlace<'_, F, P> {
         self,
         callback: SubscriberCallback<F>,
     ) -> Result<DeclaredEntity, Refused<SubscriberCallback<F>>> {
+        self.put_made(callback, |callback| callback)
+    }
+
+    /// [`Self::put_entity`] of the callback `make` makes of `carried`, made only once the row is
+    /// numbered, for the row's one write; refused, `carried` is handed back as it was.
+    fn put_made<X>(
+        self,
+        carried: X,
+        make: impl FnOnce(X) -> SubscriberCallback<F>,
+    ) -> Result<DeclaredEntity, Refused<X>> {
         let table = DeclaredTable::of_listener(self.facts.kind);
-        let declared = self.put_listener(callback, |callback| callback)?;
+        let declared = self.put_listener(carried, make)?;
         Ok(DeclaredEntity {
             row: DeclaredRow {
                 table,
@@ -5482,6 +5492,26 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 .put_entity(callback)
                 .map_err(|refused| refused.taking(TakenRow::of_listener)),
             Err(why) => Err(Refused::new(why, TakenRow::of_listener(callback))),
+        }
+    }
+
+    /// [`Self::declare_entity_on`] of an entity whose row's callback `make` makes of what `ask`
+    /// holds, once the row is admitted and numbered, in the one write of the row: a callback that
+    /// is a large value of its engine's is never carried through the declaration, and a refusal
+    /// hands back what `ask` held, nothing made.
+    pub fn declare_listener_on<C>(
+        &mut self,
+        key: &str,
+        form: KeyForm,
+        ask: ListenerAsk<C>,
+        make: impl FnOnce(C) -> SubscriberCallback<F>,
+        links: RowLinks,
+    ) -> Result<DeclaredEntity, Refused<C>> {
+        let ListenerAsk { facts, callback } = ask;
+        let facts = RowFacts { links, ..facts };
+        match self.admit_listener(key, form, facts) {
+            Ok(place) => place.put_made(callback, make),
+            Err(why) => Err(Refused::new(why, callback)),
         }
     }
 

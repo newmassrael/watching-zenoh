@@ -470,7 +470,7 @@ pub mod internal {
     /// The levels a test has each link's Init announce
     /// ([`Config::state_handshake_offer`](crate::Config::state_handshake_offer)) and the axes a
     /// link's handshake settled ([`Session::negotiated_axes`](crate::Session::negotiated_axes)).
-    #[cfg(all(feature = "engine-coop", not(feature = "engine-tokio")))]
+    #[cfg(feature = "engine-coop")]
     pub use wz_session_core::handshake_axes::{
         HandshakeOffer, HandshakeOfferRefused, InitSizes, NegotiatedAxes,
     };
