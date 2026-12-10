@@ -455,6 +455,24 @@ through the row's size and the `None` writer, as `add_free_span_slot` does for t
 one body serves every row type. Estimate: on use -700 to -750 B; 0 in the other three cases, which
 lend their rows. Read on the four cases at the landing; it lands at a net decrease of every one.
 
+**P8 read against the slot map as built (2026-12-10).** P8a is built (`72f35e6606`: the on-use
+columns grow by their rows' size and writer, one body), and the take of a slot, the insert's slot
+and the walk's step are one body each for every row type (`d5dda9fd15`, `8c54c61f58`,
+`53203a4d23`, `a4fc4a85a9`). The table core is now what P8 names: `find_row`, `next_row`,
+`SpanCols::place`, `find` and `next`, `add_free_span_slot`, `take_span_slot` and the
+`RawSlots` bodies take no row type, and the pooled rows' core (`row_pool.rs` `RawRows`:
+`step`, `find`, `find_id`, `detach`, `retain`, `clear`) takes none either. On the client's
+line reading at `2333f1fd17` the slot map's lines come to 2,674 B in more than fifteen bodies,
+and none of them is a second copy of the core: they are the typed faces at each call (a lend's
+columns and core, about 60 B at each of eight calls; a walk's call and its row's `Some`, about
+60 B at each of eight; a lookup's call of the shared find), and the move of a row into its slot
+(`Vacant::insert`, 171 B in `declare_row`, a row built before its slot is taken). The first
+is the price of the call a shared body is reached by; the second is the declaration's, which
+builds its row before it takes the slot (P1, `EntityAsk` admitted in place). So P8 holds no
+client bytes of its own past what is built; its rest is the face table's walks, about 300 B on the
+client and 1,274 B on the peer, and the pooled tables' faces on the peer (2,691 B in 25 bodies),
+read when the peer's sessions are taken.
+
 ## 6. What this note does not claim
 
 No range here is a reading. Section 1's split by name is approximate by a few hundred bytes a
