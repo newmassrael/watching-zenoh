@@ -1084,6 +1084,82 @@ fn a_kept_query_answered_once_its_link_has_room_sends_every_reply() {
     });
 }
 
+/// In a form that writes no plan, a query its callback keeps, answered from outside the read while
+/// the session's link to the router takes no bytes, has its replies kept as the reader's are: each
+/// kept reply answered `Ok`, the one past them refused to the program and counted, and the link
+/// stays up; once the link takes bytes again every reply answered `Ok` reaches the router, the
+/// Final after them. CONTROL: each reply before the refused one is answered `Ok`. Turned red by a
+/// writer of that form that sends its reply as one that may wait (`Session::send_reply`), whose
+/// refusal for want of room nobody reads: the reply is answered `Ok` and never sent. A form that
+/// writes plans waits for room with nothing held instead, which a test that steps the session
+/// from the thread that waits cannot give it.
+#[cfg(not(wz_plans))]
+#[test]
+fn a_reply_made_outside_the_read_while_its_link_has_no_room_is_kept_where_no_plan_is_written() {
+    /// More replies than a link's batch and the replies held take together.
+    const REPLIES_AT_MOST: usize = 1000;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
+        let engine = sim.open_ip(CoopConfig {
+            zid: config_zid(0xf8),
+            endpoints: vec![format!("tcp/{STAND_IN_AT}")],
+            ..sim.config()
+        });
+        let kept: Arc<Mutex<Option<QueryRow>>> = Arc::default();
+        let slot = kept.clone();
+        declare(&engine, "demo/out/**", move |engine, _query, row| {
+            *slot.lock().unwrap() = engine.keep_query(row).expect("room to keep the query");
+        });
+        sim.steps_until(&engine, 0, "the router to see the queryable", || {
+            router.seen(|s| s.declares) >= 1
+        });
+        sim.rest(&engine);
+        router.send(Command::Query(8, "demo/out/a"));
+        sim.steps_until(&engine, 0, "the callback to keep the query", || {
+            kept.lock().unwrap().is_some()
+        });
+        sim.rest(&engine);
+        sim.withhold_room(STAND_IN_AT);
+        let held = kept.lock().unwrap().take().expect("the kept query");
+        let mut made = Vec::new();
+        for _ in 0..REPLIES_AT_MOST {
+            let answer = engine.reply_query(
+                held,
+                "demo/out/a",
+                &AnswerParts::keyed("demo/out/a", &[0x5a_u8; 512][..]).into(),
+            );
+            let refused = answer.is_err();
+            made.push(answer);
+            if refused {
+                break;
+            }
+        }
+        let (last, sent) = made.split_last().expect("a reply was made");
+        assert_eq!(
+            *last,
+            Err(ReplyError::NoRoom),
+            "a reply past those kept is refused to the program"
+        );
+        assert!(
+            sent.iter().all(Result::is_ok),
+            "CONTROL: each reply before it is taken or kept"
+        );
+        assert_eq!(engine.replies_unheld(), 1, "the refused reply is counted");
+        assert_eq!(engine.faces_up(), 1, "the link stays up");
+        engine.release_query(held);
+        sim.give_room(STAND_IN_AT);
+        sim.rest(&engine);
+        let mut heard = vec!["reply"; sent.len()];
+        heard.push("final");
+        assert_eq!(
+            router.seen(|s| s.answers.clone()),
+            heard,
+            "every reply answered `Ok` reaches the router, the Final after them"
+        );
+    });
+}
+
 /// A link that takes no bytes for longer than the session's wait for room has what the reader
 /// owes it settled by the session's expiry policy: the first query's reply is the one frame the
 /// stream link keeps of what its stream did not take, its Final finds no room and is left in its
