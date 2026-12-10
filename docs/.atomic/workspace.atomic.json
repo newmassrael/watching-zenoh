@@ -7682,6 +7682,26 @@
       "carry_forward_bullets": [
         "--all-features --all-targets tests of wz-capi-coop do not build (wz-session-core heap-tables-refused), and script_exercise_census and round_fed_gate_reach follow (lane reds)."
       ]
+    },
+    "Round 5164": {
+      "decision_summary": "Take the red sheriff out of the landing derivation: a derive is a function of its declared inputs, so the sheriff lands its rows as an item of its own, run from a user timer.",
+      "changes_bullets": [
+        "refactor(ci): Take the red sheriff out of the landing's derivation.",
+        "feat(ci): Land the red sheriff's rows as an item of its own.",
+        "feat(ci): Run the red sheriff from a systemd user timer.",
+        "docs(ci): Say the red sheriff lands its rows as an item of its own.",
+        "fix(ci): Land no red sheriff item for a reworded unread note.",
+        "fix(ci): Refuse an action that runs keyless in another's chain."
+      ],
+      "verification_bullets": [
+        "Agent: the lane's selftests and bash -n pass; the queue judges the item."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Installing the timer on a machine follows."
+      ]
     }
   },
   "inventory_entries": {
