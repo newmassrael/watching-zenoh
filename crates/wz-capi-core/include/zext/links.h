@@ -287,7 +287,7 @@ zext_config_set_entity_links(z_loaned_config_t *config,
  * and where every conduit of a group starts. carrier names the stack the link
  * rides.
  *
- * Since revision 45, the pace of the link, each 0 for the
+ * Since revision @abi-revision(bzg2-1209), the pace of the link, each 0 for the
  * session's: batch_size is the batch the link's InitSyn or InitAck, or the
  * group's Join, offers, at most the session's (a group's: its own);
  * lease_ms the lease its OpenSyn or OpenAck, or the Join, advertises;
