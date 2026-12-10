@@ -550,6 +550,11 @@ take reads another hello's locators or a refused clone writes a handle); (b) `z_
 `z_hello_take_from_loaned` rows of `element_copy_into` over the hello's facts and `keep`, the hand
 written null and handle writes deleted. Estimate -100 / -250 (twin, peer).
 
+Measured (89e2803e5d against 66025eb6bf): pico-api-coop-nostd -14, pico-default -14,
+pico-client-coop-nostd 0. The copy body left the door, but as one out-of-line body of its own
+(`keep_hello`, 497 B) against the door's 507: the door's own copy was already the only copy, so
+routing it through the shared row saves the door's null and handle writes alone.
+
 ### 8.4 DS1, the kept sample
 
 Already in the code: a kept sample is one object (`KeptSample`: its marshal over its parts) whose

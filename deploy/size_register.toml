@@ -969,6 +969,7 @@ families = ["scouting"]
 cases = ["pico-api-coop-nostd", "pico-peer-coop"]
 owner = "sz-edge"
 estimate = [100, 250]
+measured = ["pico-api-coop-nostd=-14"]
 
 [[step]]
 id = "edge-SW2"
@@ -1021,7 +1022,8 @@ id = "edge-AV2"
 title = "a miss listener a row of the place"
 design = "docs/design/edge-parity-2.md"
 section = "8.10"
-status = "not-started"
+status = "branch"
+branch = "sz-edge-1210"
 families = ["advanced", "doors"]
 cases = ["pico-api-coop-nostd"]
 owner = "sz-edge"
