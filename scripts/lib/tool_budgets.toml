@@ -1200,8 +1200,10 @@ where = "local"
 mem_mb = 128
 where = "local"
 
+# Its build runs cmake's compilers, which the budget counts: four of them held 712 MB in the first
+# seconds of a hosted build and passed 512. The build's jobs are fitted to this figure.
 [tool."rocksdb_engine.py"]
-mem_mb = 512
+mem_mb = 6144
 where = "local"
 
 [tool."round_descriptor.py"]

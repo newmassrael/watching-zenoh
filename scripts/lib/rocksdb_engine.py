@@ -33,9 +33,13 @@ import tempfile
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from artifact_root import artifact  # noqa: E402  (a sibling: where products are)
 import jobs as wz_jobs  # noqa: E402  (a sibling: the one count of every pool's workers)
+import tool_memory  # noqa: E402  (a sibling: what a held tool may still take)
 
 ROOT = Path(__file__).resolve().parents[2]
 CODECS = ("SNAPPY", "LZ4", "ZLIB", "ZSTD", "BZ2")
+#: What one of the build's compilers is given room for, in MB: the build starts no more of them than
+#: the tool's memory budget (`tool_memory.hold`) has room for.
+COMPILER_MB = 1024
 
 
 def run(*args: str, **kwargs):
@@ -189,7 +193,8 @@ def build(out: Path, expected: dict, jobs: int) -> None:
             "-DWITH_LIBURING=OFF", "-DWITH_TESTS=OFF", "-DWITH_TOOLS=OFF",
             "-DWITH_CORE_TOOLS=OFF", "-DWITH_BENCHMARK_TOOLS=OFF",
             "-DFAIL_ON_WARNINGS=OFF", *[f"-DWITH_{c}=ON" for c in CODECS])
-        run("cmake", "--build", str(obj), "--target", "rocksdb-shared", "--parallel", str(jobs))
+        run("cmake", "--build", str(obj), "--target", "rocksdb-shared", "--parallel",
+            str(tool_memory.pool_size(jobs, COMPILER_MB)))
         (stage / "lib").mkdir(parents=True)
         shutil.copytree(src / "include", stage / "include")
         for library in obj.glob("librocksdb.so*"):
@@ -245,7 +250,5 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    import tool_memory
-
     tool_memory.hold(__file__)
     main()

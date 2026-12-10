@@ -3097,6 +3097,9 @@ layer_c0_test_discipline() {
     # a violation. The fixture holds the shapes the line-oriented reader this
     # replaced would have got wrong, and asserts that reader still misses them.
     _runci_leg crossimpl_corpus.selftest -- bash scripts/wz-verify.sh crossimpl_corpus --selftest
+    # The feature closure Layer A4-5 holds a claimed atom to: the forms a test states of the demo
+    # it drives, read from samples and from this tree's lane lines. Asks cargo nothing.
+    _runci_leg feature_closure.selftest -- python3 scripts/lib/feature_closure.py --selftest
     # R2585 — the binary-dep, skip-token NAMING and skip-token OWNERSHIP arms,
     # which lived HERE as a bash loop and a Python heredoc until this round. The
     # push hook's gate 2z ran a population DERIVED from `scripts/lib` modules,
@@ -4117,6 +4120,10 @@ layer_c0_test_discipline() {
     # that writes its row (docs/design/red-lifecycle.md): its states, its rows and where a repay
     # landed, on fixtures and a fixture repository.
     _runci_leg red_life.selftest --after red_lanes.selftest -- python3 scripts/lib/red_life.py --selftest
+    # The DLL lanes of a commit, derived from the shipped DLL's crate closure by the commit's own
+    # definition, and what its runs judged of them (docs/design/capi-library-shipping.md section
+    # 8): its derivation and its reading, on fixtures and fixture repositories.
+    _runci_leg dll_lanes.selftest -- python3 scripts/lib/dll_lanes.py --selftest
     # Pre-push gate 0w: the router pin moves in two landings, declare then move, and the move waits
     # for main to save the declared router. The selftest judges fixture landings and declarations;
     # the check holds the tree's declaration and the action's two cache keys to the module. A text
