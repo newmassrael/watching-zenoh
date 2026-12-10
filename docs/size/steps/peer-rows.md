@@ -5,15 +5,15 @@ that is right for the longest time, textbook, final. Nothing here was built or m
 note. Every byte figure is either **read** (named reports, each said where) or an **estimate**
 (said so, with its basis); every instruction count is a reading of the code, not a run. It extends
 `docs/c-abi-architecture.md` (P2, P3, P10, section 8) and the lanes beside it
-(`docs/c-abi-migration/arch-mono.md`, `feat-mcast.md`, `feat-query.md`, `feat-adv.md`,
-`heap-native.md`, and `peer-proportion.md` on its branch `peer-prop`), and changes none of them;
+(`docs/c-abi-migration/arch-mono.md`, `docs/c-abi-migration/feat-mcast.md`, `docs/c-abi-migration/feat-query.md`, `docs/c-abi-migration/feat-adv.md`,
+`docs/size/steps/heap-native.md`, and `docs/size/steps/peer-proportion.md` on its branch `peer-prop`), and changes none of them;
 section 9 drafts the words the architecture would change.
 
 Readings:
 
 | what | source | how read |
 |---|---|---|
-| bytes by owner and by body, the three cases | the size ledger's explain reports (`size_ledger_gate.py --explain`, the JSON under a build tree's `crates/target/size-ledger/`) of `pico-client-coop-nostd`, `pico-peer-coop` and `pico-api-coop-nostd`, the run `peer-proportion.md` section 1 reads (its step +124,333 is this run's peer case less its client case) | each case's `owners` and `symbols`, bodies keyed by name with the generic arguments of inner types removed, client against peer against api |
+| bytes by owner and by body, the three cases | the size ledger's explain reports (`size_ledger_gate.py --explain`, the JSON under a build tree's `crates/target/size-ledger/`) of `pico-client-coop-nostd`, `pico-peer-coop` and `pico-api-coop-nostd`, the run `docs/size/steps/peer-proportion.md` section 1 reads (its step +124,333 is this run's peer case less its client case) | each case's `owners` and `symbols`, bodies keyed by name with the generic arguments of inner types removed, client against peer against api |
 | the case totals | the same run | client 199,515 against zenoh-pico 170,500 (1.170); peer 323,848 against 179,142 (1.808); api 851,677 against 280,287 (3.039); api sessions 298,866 against 55,128, driver 142,872 against 26,087 |
 | the steps one feature at a time | the per-feature report of `pico-api-coop-nostd` from an earlier tree of the same day (`--per-feature`), whose peer step read +100,584 where the run above reads +90,861 (scout apart) | each step's `wz_added` and `pico_added` summed over areas; used for proportion, never subtracted from the run above |
 
@@ -89,17 +89,17 @@ as zenoh-pico's multicast peers are
 ### 2.2 What code a face multiplies, and by what
 
 Bytes are the bodies of the run in the readings table above, client / peer / api; a body the case lacks
-is 0. A body's bytes and an owner's are different readings (`peer-proportion.md` section 1), so the
+is 0. A body's bytes and an owner's are different readings (`docs/size/steps/peer-proportion.md` section 1), so the
 rows are not summed across kinds.
 
 | multiplies by | bodies, client / peer / api (read) | what each is |
 |---|---|---|
 | the number of faces | none | a face is a row of data; every body is compiled once a type |
 | **a form for one face beside a form for many** | `link_turn` 4,656 / 0 / 0 against `face_turn` 0 / 4,842 / 6,950; `fragment_in_place` over `OnePeer` 3,146 / 0 / 0 against over `ManyPeers` 0 / 3,967 / 3,581; `announce_on` over `OneFace` 144 / 0 / 0 against over `ManyFaces` 0 / 737 / 768; `read_direct` 352 / 4,160 / 0; `put_on_links` 3,023 / 5,209 / 1,738; `place_link_session` 2,980 / 4,593 / 5,061; `open_links` 983 / 3,091 / 6,228; `drive_link` 1,429 / 2,798 / 14,560; `wait_on_faces` 0 / 1,947 / 0 (the client's is inlined in `link_turn`) | the same work for a table of one face and for a table of many, compiled from other types (`crates/wz-runtime-coop/src/faces.rs` @ `pub struct OneFace<F, D> {` beside `pub struct ManyFaces<F, D> {`; `crates/wz-runtime-coop/src/reassembly_rx.rs` @ `pub type SessionPeers = OnePeer;` beside `pub type SessionPeers = ManyPeers;`), with the walks, the accepts and the forms mixed in one body |
-| **a face composed as a session** | `RegistryOf<ManyHolders>::new` 0 / 4,925 / 4,920; `lend_session` 4,290 / 5,968 / 7,885; `assemble` 4,107 / 5,843 / 6,499; `ArenaPlan::lay_out` 0 / 2,284 / 3,050; `lend_set` 0 / 1,286 / 2,244; `DirectFaces::taken_in` 0 / 859 / 926; `FaceTables::give_back` 0 / 547 / 821; `PeerTables::init_in` 0 / 451 / 610 and `keep_rows_in` 0 / 537 / 631; `hold_table` 0 / 523 / 523; `pool_rows` 0 / 616 / 616; `RegistryOf::add_face` 0 / 321 / 1,133; `entity_rows` 0 / 311 / 745; `ArenaPlan::put_entities` 0 / 466 / 749 | each face's set of tables, its index, its link session and its Router lent and assembled on their own; part of it is the storage axis's (the plan and the lend, which the on-use preset removes: `heap-native.md` section 10.2), part the composition's |
-| **a family of faces beside the unicast faces** | `Core::join_group` 0 / 0 / 18,325; `TellGroups` `announce_to_groups` 2,229 and `retract_from_groups` 1,715; `publish_to_groups_on` 1,388, `put_plain_groups_leg` 1,169; `read_groups` 3,182, `step_groups` 1,698; `GroupTxStage` `push_deferred` 6,326, `take_front` 4,499 and its smaller bodies; `GroupPump::step` 5,909 | the group's own opening, telling, publishing, reading and transmit stage, beside the unicast faces' (`feat-mcast.md` rows D and E read them at 42,320 and 53,885 bytes by symbol) |
-| **an operation** | `HeldOperation as UnderHeldFaces` `run` 0 / 8,750 / 22,902 | each operation run with every face's send place held is a copy of its own (`arch-mono.md` section 2.1: 22 operations, each compiled once, inside its wrapper) |
-| **a sink, a crate** | `WireWrite` `write_wire`, 3,535 / 3,535 / 11,663 | each is a message's encoder (the work); the counting copies and the copies compiled in two crates are not (`arch-mono.md` sections 3.2 and 3.3) |
+| **a face composed as a session** | `RegistryOf<ManyHolders>::new` 0 / 4,925 / 4,920; `lend_session` 4,290 / 5,968 / 7,885; `assemble` 4,107 / 5,843 / 6,499; `ArenaPlan::lay_out` 0 / 2,284 / 3,050; `lend_set` 0 / 1,286 / 2,244; `DirectFaces::taken_in` 0 / 859 / 926; `FaceTables::give_back` 0 / 547 / 821; `PeerTables::init_in` 0 / 451 / 610 and `keep_rows_in` 0 / 537 / 631; `hold_table` 0 / 523 / 523; `pool_rows` 0 / 616 / 616; `RegistryOf::add_face` 0 / 321 / 1,133; `entity_rows` 0 / 311 / 745; `ArenaPlan::put_entities` 0 / 466 / 749 | each face's set of tables, its index, its link session and its Router lent and assembled on their own; part of it is the storage axis's (the plan and the lend, which the on-use preset removes: `docs/size/steps/heap-native.md` section 10.2), part the composition's |
+| **a family of faces beside the unicast faces** | `Core::join_group` 0 / 0 / 18,325; `TellGroups` `announce_to_groups` 2,229 and `retract_from_groups` 1,715; `publish_to_groups_on` 1,388, `put_plain_groups_leg` 1,169; `read_groups` 3,182, `step_groups` 1,698; `GroupTxStage` `push_deferred` 6,326, `take_front` 4,499 and its smaller bodies; `GroupPump::step` 5,909 | the group's own opening, telling, publishing, reading and transmit stage, beside the unicast faces' (`docs/c-abi-migration/feat-mcast.md` rows D and E read them at 42,320 and 53,885 bytes by symbol) |
+| **an operation** | `HeldOperation as UnderHeldFaces` `run` 0 / 8,750 / 22,902 | each operation run with every face's send place held is a copy of its own (`docs/c-abi-migration/arch-mono.md` section 2.1: 22 operations, each compiled once, inside its wrapper) |
+| **a sink, a crate** | `WireWrite` `write_wire`, 3,535 / 3,535 / 11,663 | each is a message's encoder (the work); the counting copies and the copies compiled in two crates are not (`docs/c-abi-migration/arch-mono.md` sections 3.2 and 3.3) |
 
 The one-face forms are not a defect of their own: they made the client case what it is (1.170).
 The step counts the general form against them because the client build compiles none of it, and
@@ -186,7 +186,7 @@ The sources it is taken from:
 ### 5.1 The face table and its row
 
 The transport (L2) holds one table of faces, laid once (P3: the region of the release form, or
-taken at the first row under the on-use preset, `heap-native.md` section 9), never moved, bounded by
+taken at the first row under the on-use preset, `docs/size/steps/heap-native.md` section 9), never moved, bounded by
 the session's limit of faces, as `ManyFaces` is made for that limit today. Row 0 is the dial
 role's. A client build (no `listen`, no `group`) is the table of one row; its bound is a constant,
 so a walk of it is a constant walk and a row's address a constant, as `DirectSlot::at` answers 0
@@ -235,7 +235,7 @@ is a field; its code is one body a lock form.
 zenoh-pico's choice, one lock for the list and one for the transmit, is not taken: it would make a
 read of one face wait for a send on another, which section 8.2 and the capability
 `face-send-places` rule out for wz's behaviour. Under the zenoh-pico preset, where that capability
-is off (`peer-proportion.md` section 4, W6), the send place is the transport's one, as zenoh-pico's;
+is off (`docs/size/steps/peer-proportion.md` section 4, W6), the send place is the transport's one, as zenoh-pico's;
 the read slots stay per row, which costs a word a row and no code.
 
 ### 5.4 What a face's peer declared: relations with the face as a column
@@ -291,7 +291,7 @@ other turn holds them. It is an SCE change, reviewed by an SCE session, then a p
   8.14.3's D10 reads it. There is no `read_groups` beside the faces' read.
 - **A publish** is a route to a set of rows and, for each, a write through its send place; the
   row's link kind (a stream, a datagram to a group) is the link enum's arm (the driver lane's
-  `docs/win-budget/size.md` section 9), not a second publish path.
+  `docs/size/win-budget/size.md` section 9), not a second publish path.
 - **A declaration, its undeclaration and a new face's replay** are one walk of the table: no
   `TellGroups` beside the faces' telling.
 - **An operation that sends to several rows** takes a guard over the set of their send places,
@@ -311,12 +311,12 @@ of this note measures it, and no step here changes it.
 | family | parameter | stays a type? | why |
 |---|---|---|---|
 | `write_wire` | the message's encoder | yes | each is a message's bytes: the work |
-| the counting copy of an encoder | the sink (counting, writing) | no: one encoder over a sink reached through its table of functions (`arch-mono.md` M5) | the parameter does not change the bytes |
-| an instance compiled in two crates | the crate | no: compiled in its owner (`arch-mono.md` M4) | a build artefact |
+| the counting copy of an encoder | the sink (counting, writing) | no: one encoder over a sink reached through its table of functions (`docs/c-abi-migration/arch-mono.md` M5) | the parameter does not change the bytes |
+| an instance compiled in two crates | the crate | no: compiled in its owner (`docs/c-abi-migration/arch-mono.md` M4) | a build artefact |
 | `HeldOperation` `run` | the operation | no: the operation runs in its caller under a guard (R6) | the wrapper's lines are the hold, which is the same for each |
 | `OneFace` / `ManyFaces`, `OneHolder` / `ManyHolders`, `link_turn` / `face_turn` | how many faces | no: one table, its bound a limit (R2, R3) | a count |
 | `OnePeer` / `ManyPeers` | whether a Router is shared | no: a row's Router is its own in every direct build (R1) | a fact of the form, chosen once |
-| the region / lent / on-use tables | the storage | once a build: the storage axis (`heap-native.md`) | a preset, not a face's |
+| the region / lent / on-use tables | the storage | once a build: the storage axis (`docs/size/steps/heap-native.md`) | a preset, not a face's |
 | the link kinds | what a read reads | yes, as one enum's arms | each reads other bytes |
 | a session machine (unicast, multicast) | the machine | yes | each is a protocol |
 
@@ -340,7 +340,7 @@ in; section 9 rewords it so.
 
 Each lands on its own, builds alone in every feature combination it touches, changes no behaviour,
 and comes with a test that turns red if it is undone. Bytes are estimates with their basis, client /
-peer / api; "peer" is the like-for-like case of `peer-proportion.md` (the zenoh-pico preset) unless
+peer / api; "peer" is the like-for-like case of `docs/size/steps/peer-proportion.md` (the zenoh-pico preset) unless
 said. Receive Ir is the perf matrix's reading of a delivered message (about 3,066 on
 `pico-client-coop-nostd`): no step adds work per message, and the client's row is reached by a
 constant.
@@ -349,17 +349,17 @@ constant.
 |---|---|---|---|---|---|
 | R1 | the Router's peers chosen by the fact, as F1 chose the runtime's form: a row's Router holds that row's chains alone in every direct build (`not(wz_round)`), so `SessionPeers` is `OnePeer` there; `ManyPeers` stays the round form's, whose session shares one Router among its links | 0 / -800 to -1,500 / -500 to -1,200 | `fragment_in_place` over `ManyPeers` 3,967 (peer) and 3,581 (api) against over `OnePeer` 3,146, and the peer key's lines inlined elsewhere | none, with the abort of a dropped frame's chain kept a call (section 7.2): the receive body is compiled once a Router type, and only a fragment or a dropped frame runs its Router's arms; a fragment compares no peer key | a constant assertion beside the type that a direct build's `SessionPeers` is not keyed (red if the choice returns to `listen`); the per-row quota held to the row's slots, as the client's form asserts today; the fragment tests over two faces (each face's chains rejoined, neither ending the other's) |
 | R2 | one face table: the dial role's face its row 0 (`DirectFaces`'s field and table one table), one `FacePlaces` form bounded by the build's limit, one turn body (`link_turn` and `face_turn`), one `announce_on` | +300 to +1,200 / -500 to -1,500 / -500 to -1,500 | the client's `link_turn` 4,656 against `face_turn` 4,842, `announce_on` 144 against 737, less what folds for a bound of 1; the peer's two initialisations (`taken_in` 859 and the dial's) and the dial-or-table choice at each row access | client: none (the bound is the constant 1, the row's address a constant); peer and api: none | `a_client_reads_its_one_face_through_a_table_of_one_row` (the face table's bound is 1 in a client build, its read turns row 0, `Takes::face_turns` one a read); the cost gate FORBIDS `link_turn` and `OneFace` in every case |
-| R3 | what the peers declared as relations with the face as a column, the holders a bit mask over the face table; the registry's sets, `ManyHolders`, `OneHolder`, the per-face table builders and the give-back go | -500 to +500 / -3,000 to -6,000 / -5,000 to -10,000 | `RegistryOf<ManyHolders>::new` 4,925, `add_face` 321 (api 1,133), `give_back` 547 (821), `PeerTables::init_in` and `keep_rows_in` 988 (1,241), `hold_table` 523, `entity_rows` 311 (745), `declares` 507 (1,362); counted beyond the share the on-use preset takes (`peer-proportion.md` section 4), not with it | none: a received sample is matched against the session's own subscribers, not the faces'; a put's filter reads one relation by key where it read a table per face | `a_face_that_goes_takes_its_rows_and_only_its_rows_from_every_relation` (red if a row of its own stays or another face's goes); `the_holders_of_a_declaration_are_the_faces_that_declared_it` |
+| R3 | what the peers declared as relations with the face as a column, the holders a bit mask over the face table; the registry's sets, `ManyHolders`, `OneHolder`, the per-face table builders and the give-back go | -500 to +500 / -3,000 to -6,000 / -5,000 to -10,000 | `RegistryOf<ManyHolders>::new` 4,925, `add_face` 321 (api 1,133), `give_back` 547 (821), `PeerTables::init_in` and `keep_rows_in` 988 (1,241), `hold_table` 523, `entity_rows` 311 (745), `declares` 507 (1,362); counted beyond the share the on-use preset takes (`docs/size/steps/peer-proportion.md` section 4), not with it | none: a received sample is matched against the session's own subscribers, not the faces'; a put's filter reads one relation by key where it read a table per face | `a_face_that_goes_takes_its_rows_and_only_its_rows_from_every_relation` (red if a row of its own stays or another face's goes); `the_holders_of_a_declaration_are_the_faces_that_declared_it` |
 | R4 | the link's session as the row's fields: kernel and link state by value (the session slot's shape) for every face, the machine built in the row, the binding reaching the row through a `PlacedRef`; `place_link_session` and `start_wire` one constructor in place | -500 to -1,500 / -1,500 to -3,500 / -2,000 to -4,000 | `place_link_session` 2,980 / 4,593 / 5,061, the handles' counts and drops, the per-face share of `lend_session` (4,290 / 5,968 / 7,885) | none, or fewer: a record's sequence number and gate are read through a field rather than through a handle | the handshake, lease and close tests over several faces (`crates/wz-capi-coop/src/tests/listen.rs`); the cost gate FORBIDS the kernel handle's drop in the pico cases |
-| R5 | a group a row of the face table, kind `group`: one walk for telling, retracting, publishing and reading; `join_group` and `seat_group` the row's constructor; the group's send through the row's send place. It is the frame `feat-mcast.md`'s F3 to F7 land in, and is counted beyond them | 0 / 0 / -4,000 to -8,000 beyond `feat-mcast.md` | `TellGroups` 3,944, `publish_to_groups_on` and `put_plain_groups_leg` 2,557, `read_groups`, `step_groups` and `step_group` (`feat-mcast.md` row D), each a second path beside the faces' | none: a group's datagram is read by the row's pump as D10 reads it | `a_declaration_reaches_faces_and_groups_by_one_walk` (one walk counted); `a_put_reaches_a_face_and_a_group_in_one_pass`; section 8.10's "a group's member is read and delivered with no unicast face open" |
-| R6 | the held set as data (`peer-proportion.md`'s F2 read this way): a guard over a bit mask of rows' send places taken in table order, the operation in its caller; `HeldOperation`, its per-operation `run` and the held chain go; `feat-mcast.md`'s F6 is inside it | 0 / 0 (W6 off; -2,100 to -2,900 in the release form) / -4,500 to -6,000 | `peer-proportion.md` section 5, F2 | none: an operation is a declaration, a query or a reply, never the read | `direct::held_operation_tests` rewritten over the guard; the engine's declaration tests over faces; the cost gate FORBIDS `HeldOperation` |
-| R7 | sinks and crates as data: `arch-mono.md`'s M3 to M5 (a counted message counted by the encoder that writes it, an instance compiled in its owner, the wait of an undeclaration over one enum of rows) | 0 / 0 to -500 / -5,000 to -9,000 | `arch-mono.md` section 5, read on `pico-default`; the api twin's 11,663 bytes of `write_wire` to be read by body before it is promised | none on the read or the put | `arch-mono.md` section 5's tests |
-| R8 | the walks of rows for the driving: the read of many rows (`peer-proportion.md`'s F5, section 8.14's Q5) and the lease and keep-alive dues read by one walk, as zenoh-pico's tasks walk their list | counted in `peer-proportion.md` F5 | | as Q5 | section 8.14.7's tests |
+| R5 | a group a row of the face table, kind `group`: one walk for telling, retracting, publishing and reading; `join_group` and `seat_group` the row's constructor; the group's send through the row's send place. It is the frame `docs/c-abi-migration/feat-mcast.md`'s F3 to F7 land in, and is counted beyond them | 0 / 0 / -4,000 to -8,000 beyond `docs/c-abi-migration/feat-mcast.md` | `TellGroups` 3,944, `publish_to_groups_on` and `put_plain_groups_leg` 2,557, `read_groups`, `step_groups` and `step_group` (`docs/c-abi-migration/feat-mcast.md` row D), each a second path beside the faces' | none: a group's datagram is read by the row's pump as D10 reads it | `a_declaration_reaches_faces_and_groups_by_one_walk` (one walk counted); `a_put_reaches_a_face_and_a_group_in_one_pass`; section 8.10's "a group's member is read and delivered with no unicast face open" |
+| R6 | the held set as data (`docs/size/steps/peer-proportion.md`'s F2 read this way): a guard over a bit mask of rows' send places taken in table order, the operation in its caller; `HeldOperation`, its per-operation `run` and the held chain go; `docs/c-abi-migration/feat-mcast.md`'s F6 is inside it | 0 / 0 (W6 off; -2,100 to -2,900 in the release form) / -4,500 to -6,000 | `docs/size/steps/peer-proportion.md` section 5, F2 | none: an operation is a declaration, a query or a reply, never the read | `direct::held_operation_tests` rewritten over the guard; the engine's declaration tests over faces; the cost gate FORBIDS `HeldOperation` |
+| R7 | sinks and crates as data: `docs/c-abi-migration/arch-mono.md`'s M3 to M5 (a counted message counted by the encoder that writes it, an instance compiled in its owner, the wait of an undeclaration over one enum of rows) | 0 / 0 to -500 / -5,000 to -9,000 | `docs/c-abi-migration/arch-mono.md` section 5, read on `pico-default`; the api twin's 11,663 bytes of `write_wire` to be read by body before it is promised | none on the read or the put | `docs/c-abi-migration/arch-mono.md` section 5's tests |
+| R8 | the walks of rows for the driving: the read of many rows (`docs/size/steps/peer-proportion.md`'s F5, section 8.14's Q5) and the lease and keep-alive dues read by one walk, as zenoh-pico's tasks walk their list | counted in `docs/size/steps/peer-proportion.md` F5 | | as Q5 | section 8.14.7's tests |
 
 Order: R1a, the abort of a dropped frame's chain kept a call, then R1 (section 7.1: R1a makes the
 premise R1 rests on true in every build; section 7.2: the call keeps R1's change out of the body
 every message runs); R2 and R4 next, as R3 and R5 write into the table they make; R6 with
-`peer-proportion.md`'s F2; R5 after `feat-mcast.md`'s F4, which makes the group face R5 puts in
+`docs/size/steps/peer-proportion.md`'s F2; R5 after `docs/c-abi-migration/feat-mcast.md`'s F4, which makes the group face R5 puts in
 the table; S1 whenever SCE lands it, after R4.
 
 ### 7.1 R1's premises, read in the code, and the step before it
@@ -933,16 +933,16 @@ keeps its place (`KeptSend::by`, a mark no two holds alive share), written by th
 place alone. A hold that reads its own mark keeps the place; one that reads another's does not, so
 an operation never reaches a place another operation took after this one passed the row with no
 link (the rows are taken in one order, so the two never wait on each other, as before). It is
-`peer-proportion.md` F2's form ("the held face found by a mark in the face"), and the same column R3
+`docs/size/steps/peer-proportion.md` F2's form ("the held face found by a mark in the face"), and the same column R3
 writes for the declarations a face's peer made.
 
-**`feat-mcast.md` F6 is inside it.** F6 counted the group's leg inlined into each of the copies of
+**`docs/c-abi-migration/feat-mcast.md` F6 is inside it.** F6 counted the group's leg inlined into each of the copies of
 `HeldOperation::run`. Those copies are gone: each operation's closure is compiled once, in its
 caller, with whatever leg it takes, so there is no copy of a wrapper for the leg to be inlined
 into. Whether an operation's group leg is worth a call of its own is then a question of the
 operation's own body, read in the explain report after this step, not a wrapper's.
 
-**Expected** (estimates, `peer-proportion.md` F2's basis). The zenoh-pico preset's peer case
+**Expected** (estimates, `docs/size/steps/peer-proportion.md` F2's basis). The zenoh-pico preset's peer case
 (`face-send-places` off, `wz_one_send_place`): 0, as nothing of this form is compiled there.
 `pico-api-coop-nostd` (`threads`): the 21 copies of `run` (22,902 B) leave and their closures
 come into their callers, -4,500 to -6,000, less the hold's own bodies (`hold_faces`, the two drops,
@@ -973,7 +973,7 @@ counted in `pico-peer-coop`), whose selftest holds every crate to defining none 
 ### 7.10 R8 landed for the faces: the read of many rows by one run
 
 **What changed** (`crates/wz-capi-coop/src/engine/direct.rs`, `crates/wz-runtime-coop/src/faces.rs`;
-`docs/c-abi-architecture.md` section 8.14's Q5 for the faces, `peer-proportion.md` F5's walk).
+`docs/c-abi-architecture.md` section 8.14's Q5 for the faces, `docs/size/steps/peer-proportion.md` F5's walk).
 The quiet read of the read task (`CoopEngine::read_quiet`) read one face, entered only where every
 other face rested. It now reads every face a read turns that does not rest, each found quiet by its
 own look, in one run: the kept set of its waits holds each face's link in the table's order, then
@@ -996,7 +996,7 @@ waited on it would hold no slot for it to step under. R5 makes a group a row of 
 group until then.
 
 **Expected.** Bytes: about even (one body grows by the walk of the run's faces, the other loses
-its single-face form; `peer-proportion.md` F5's "at most -3,000" is the whole of F5, the measured
+its single-face form; `docs/size/steps/peer-proportion.md` F5's "at most -3,000" is the whole of F5, the measured
 attribution of `read_faces`, `wait_on_faces` and `face_turn`, which this step does not claim).
 Instructions: a listener of several faces reads each batch in the run, not through a whole turn
 (section 8.14.1: the looks, 1,110, and most of the wait's 782 and the read's 554, which the run
@@ -1109,7 +1109,7 @@ over by its `rests` as a listener's group rows already were (section 7.8).
   premise does not hold yet: a group is written on through its own stage in the session's state
   (`GroupFace` in `TransportState::groups`), under the session's lock, not through a row's send
   place, and its messages are framed by the group's writer, not the links'. Both move with
-  `feat-mcast.md`'s F7 (the group's send through the links' writer, lane group-link-writer's T3),
+  `docs/c-abi-migration/feat-mcast.md`'s F7 (the group's send through the links' writer, lane group-link-writer's T3),
   after which a group row's send place is the place its leg is written through and the walk's
   arm is the link kind's (section 5.6). Until then R6's `Held::Groups` leg stands.
 
@@ -1371,18 +1371,18 @@ The `peer` step, scout apart, on the zenoh-pico preset's form, at the mid of eac
 | reading | wz step, B | zenoh-pico step, B | times |
 |---|---:|---:|---:|
 | today | 90,861 | 3,792 | 24.0 |
-| after `peer-proportion.md`'s steps | 56,811 | 3,792 | 15.0 |
+| after `docs/size/steps/peer-proportion.md`'s steps | 56,811 | 3,792 | 15.0 |
 | after R1 to R4 (step -8,900: R1 1,150, R2 1,750 with the client's growth, R3 4,500, R4 1,500 net of the client's own) | 47,911 | 3,792 | **12.6** (11.6 to 13.6) |
-| the same column: the accepting handshake and its codecs read in both client cases, as zenoh-pico's client compiles them (about 10,000, `peer-proportion.md` section 6) | 37,911 | 3,792 | **10.0** (9.0 to 11.0) |
+| the same column: the accepting handshake and its codecs read in both client cases, as zenoh-pico's client compiles them (about 10,000, `docs/size/steps/peer-proportion.md` section 6) | 37,911 | 3,792 | **10.0** (9.0 to 11.0) |
 
 ### 8.2 The cases, whole (the verdict)
 
 | case | wz today | zenoh-pico | ratio today | steps counted | wz after, mid | ratio after |
 |---|---:|---:|---:|---|---:|---:|
 | `pico-client-coop-nostd` | 199,515 | 170,500 | 1.170 | R2 +750, R4 -1,000 | 199,265 | **1.169** (1.160 to 1.177) |
-| `pico-peer-coop`, zenoh-pico preset | 323,848 | 179,142 | 1.808 | `peer-proportion.md`'s steps -34,050; R1 to R4 -9,150 | 280,648 | **1.567** (1.512 to 1.622) |
+| `pico-peer-coop`, zenoh-pico preset | 323,848 | 179,142 | 1.808 | `docs/size/steps/peer-proportion.md`'s steps -34,050; R1 to R4 -9,150 | 280,648 | **1.567** (1.512 to 1.622) |
 | `pico-peer-coop`, release behaviours on (W1, W2, W6 on, the plan kept) | 323,848 | 179,142 | 1.808 | F1, F4, F5 -6,150; R1 to R4 -9,150 | 308,548 | **1.722** |
-| `pico-api-coop-nostd` | 851,677 | 280,287 | 3.039 | `peer-proportion.md`'s F3, F4, F6 and R6 -14,750; `feat-mcast.md`'s F2b, F3, F4, F5, F7, F8b -50,250; R1 to R5 and R7 -25,350 | 761,327 | **2.716** (2.620 to 2.812) |
+| `pico-api-coop-nostd` | 851,677 | 280,287 | 3.039 | `docs/size/steps/peer-proportion.md`'s F3, F4, F6 and R6 -14,750; `docs/c-abi-migration/feat-mcast.md`'s F2b, F3, F4, F5, F7, F8b -50,250; R1 to R5 and R7 -25,350 | 761,327 | **2.716** (2.620 to 2.812) |
 
 The client's figure is the one a structural step must not worsen: R2 adds the general turn to it
 and R4 takes the handles out of its own link session; the receive Ir arm on that case is the check
@@ -1394,8 +1394,8 @@ Peer step in the same column after every step, about 37,900 against 3,792:
 
 | item | about, B | kind |
 |---|---:|---|
-| the accept and the walks (the read of several rows, the wait on their links and the port, the lease and keep-alive walks, the add of a row) | 6,000 to 10,000 | **contract**: zenoh-pico's whole step is this work (3,792); the excess is the read of several rows' form, which R8 and `peer-proportion.md`'s F5 measure first |
-| the listener and the links | about 9,000 | **contract** in a larger **form**: the same accept and socket work, the link layer's form lane T-LINK's (`docs/win-budget/size.md` section 9) |
+| the accept and the walks (the read of several rows, the wait on their links and the port, the lease and keep-alive walks, the add of a row) | 6,000 to 10,000 | **contract**: zenoh-pico's whole step is this work (3,792); the excess is the read of several rows' form, which R8 and `docs/size/steps/peer-proportion.md`'s F5 measure first |
+| the listener and the links | about 9,000 | **contract** in a larger **form**: the same accept and socket work, the link layer's form lane T-LINK's (`docs/size/win-budget/size.md` section 9) |
 | what a new face is told | about 4,100 | **contract**: the declarations pushed to a new peer and the `DeclareFinal`; zenoh-pico's body is in its client build (`_z_interest_push_declarations_to_peer`, 86 there), so in the same column it is half counting |
 | the one-face-per-node rule (`LinkSupervisor::read_node` 1,632: the dial role standing by while another face holds its node) | 1,500 to 2,000 | **behaviour** of wz's (zenoh-pico keeps each link a peer of its own); goes with `link-admission` off if the owner rules it part of W2, to be read |
 | the engine's other lines and the language lines inlined in the bodies above | 8,000 to 12,000 | **form**, falling with the bodies they are inlined in; read again after each step |
@@ -1403,18 +1403,18 @@ Peer step in the same column after every step, about 37,900 against 3,792:
 
 Client case, 199,265 against 170,500: **form**, the layers of `docs/c-abi-architecture.md` section
 1 (sessions +33.6 K, doors +20.4 K, transport +12.4 K, driver +10.4 K, against codec -7.3 K, key
-expressions -5.5 K and language -35.0 K), the lanes `base-sessions.md`, `base-doors.md`,
-`base-transport.md` and `base-driver.md`; no contract beyond zenoh-pico's is known in it.
+expressions -5.5 K and language -35.0 K), the lanes `docs/c-abi-migration/base-sessions.md`, `docs/c-abi-migration/base-doors.md`,
+`docs/c-abi-migration/base-transport.md` and `docs/c-abi-migration/base-driver.md`; no contract beyond zenoh-pico's is known in it.
 
 API twin, about 481,000 over zenoh-pico after the steps counted, by the per-feature steps of the
 earlier tree (read there, so proportion only):
 
 | step | wz / zenoh-pico, B | kind, and whose |
 |---|---|---|
-| `query`, `queryable`, `liveliness`, `liveliness-get` | 194,104 / 27,640 | `feat-query.md` pairs each with zenoh-pico's and parts **contract** (its section 4, each item a switch) from **form**; not counted here |
-| `advanced` | 121,520 / 33,748 | `feat-adv.md`: its rows F1 to F11 **form**, the rest **contract** of the advanced planes; its landed steps are in the run above |
+| `query`, `queryable`, `liveliness`, `liveliness-get` | 194,104 / 27,640 | `docs/c-abi-migration/feat-query.md` pairs each with zenoh-pico's and parts **contract** (its section 4, each item a switch) from **form**; not counted here |
+| `advanced` | 121,520 / 33,748 | `docs/c-abi-migration/feat-adv.md`: its rows F1 to F11 **form**, the rest **contract** of the advanced planes; its landed steps are in the run above |
 | `connectivity` | 60,260 / 17,378 | not read by a lane this note read |
-| `multicast-transport` after `feat-mcast.md` and R5 | about 70,000 to 113,000 / 11,244 (the step's 164,568 of the earlier tree, less `feat-mcast.md`'s steps, landed and not, and R5) | `feat-mcast.md` section 4's D1 to D4 **behaviour** (19,000 to 27,500, the owner's switches), the rest "not yet placed" there |
+| `multicast-transport` after `docs/c-abi-migration/feat-mcast.md` and R5 | about 70,000 to 113,000 / 11,244 (the step's 164,568 of the earlier tree, less `docs/c-abi-migration/feat-mcast.md`'s steps, landed and not, and R5) | `docs/c-abi-migration/feat-mcast.md` section 4's D1 to D4 **behaviour** (19,000 to 27,500, the owner's switches), the rest "not yet placed" there |
 | `multi-thread` | 26,613 / 11,135 | the lock per value of section 8.3 is **contract** with `threads` (each row's lock words, data); the host lock's form (`wz_host_sync`) to read |
 | `scout` | 54,024 / 4,850 | as the peer case's scout |
 | the client base of that chain | 209,392 / 170,500 | as the client case |
@@ -1448,14 +1448,14 @@ batch slots and the reassembly chains.") becomes:
 
 and the rest of the paragraph stands.
 
-**`peer-proportion.md`** (on its branch), the last paragraph of section 3 ("Each wz face is a link
+**`docs/size/steps/peer-proportion.md`** (on its branch), the last paragraph of section 3 ("Each wz face is a link
 session of its own ... That is the architecture's contract, not a form") becomes:
 
 > Each wz face keeps its own protocol state, read where it lies (`docs/c-abi-architecture.md`
 > section 8): its machine's state, lease, sequence numbers, reassembly, read slot and send place,
 > and the rows of its peer's declarations. That is the contract. How that state is composed (a
 > session assembled per face from lent sets behind shared handles) is a form, which
-> `docs/c-abi-migration/peer-rows.md` takes to rows (P13).
+> `docs/size/steps/peer-rows.md` takes to rows (P13).
 
 and its section 6 bullet "Each face a session of its own, about 22,000" is read as section 8.3 of
 this note reads it: the contract part (the accept and the walks, what a new face is told) and the
@@ -1470,7 +1470,7 @@ form part (R1 to R4, R8).
   other face's sequence; per row it is two words.
 - **The client compiled with a walk it does not need, to shrink the step.** It moves bytes from
   the step into the client case and removes none; the verdict is the case.
-- **One enum over every operation, matched in one `run`** (`arch-mono.md` section 2.1 rejects it).
+- **One enum over every operation, matched in one `run`** (`docs/c-abi-migration/arch-mono.md` section 2.1 rejects it).
   The operations need no wrapper at all: they run in their callers under a guard (R6).
 - **A read task per row**, blocked in its own receive (section 8.14.8).
 - **The router's form for the cooperative engine**: rows as counted handles on the heap, against

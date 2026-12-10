@@ -3,7 +3,7 @@
 This note reads the text of `pico-client-coop-nostd` (`scripts/lib/size_ledger_gate.py`, the
 cooperative client built without `std`, as every pico library is) against zenoh-pico's build of
 the same capabilities, area by area, and states for each area that loses a design that removes
-bytes rather than moves them. `text.md` holds the earlier per-area budget (S1 to S10, D1 to D8,
+bytes rather than moves them. `docs/size/win-budget/text.md` holds the earlier per-area budget (S1 to S10, D1 to D8,
 X1 to X5, R1 to R5) and its lanes; this note is the reading those lanes are judged against now, and
 what that reading changes in them.
 
@@ -119,7 +119,7 @@ the preset never makes it. Three kinds of such forms are in this build.
   gates in its own commit.
 - **The open's work, generic over nothing but made once per open.** `lend_session` and
   `assemble` are already one body each; their 8,200 bytes are the open's own work against pico's
-  4,800, mostly the per-layer table placements written out one call per table. `text.md` S3's
+  4,800, mostly the per-layer table placements written out one call per table. `docs/size/win-budget/text.md` S3's
   plan (a non-generic `SessionPlan` the engine only places cells from) is that design, lane
   T-OPEN; this reading does not change it, and its gate is this case's sessions row.
 
@@ -188,7 +188,7 @@ the session layer (`_z_declare_subscriber`, `_z_declare_publisher`), which does 
 every door. wz's composed doors (`z_open` with `open_request`, `z_declare_publisher`,
 `declare_subscriber_with`, `z_declare_keyexpr` with `kept_with` and `key_from`) each inline
 the key's canonization, the slot's take, the option's fold and the declaration's build: 10,100
-bytes against pico's 1,300 for the same doors. The design is `text.md` D1 completed: each door
+bytes against pico's 1,300 for the same doors. The design is `docs/size/win-budget/text.md` D1 completed: each door
 reads its arguments into one value (`DeclareRequest { kind, key, callback, options }`, an
 `OpenRequest`) and calls one `#[inline(never)]` body below the exports, which canonizes the key
 once (in the engine's key step, not in each door) and owns the slot's take and its refusal. What
@@ -261,7 +261,7 @@ one place, and none touches the put or the receive.
   `PutCarried::fold`) are the hot path: each is one body, its options fold once, and a put's key
   is judged by the proof mark its constructor set, so a request there would add a call per put.
   The open is S-OPEN's and T-OPEN's. Bytes and serialization (D3), the object families (D2), the
-  encodings (D4), the configuration (D5) and the platform exports (D6) are `text.md` section 10.3's
+  encodings (D4), the configuration (D5) and the platform exports (D6) are `docs/size/win-budget/text.md` section 10.3's
   rows; the doors row reaches pico only with those, and the two parts above remove the declaring
   work's share, about 1.8 KB of the 23.6 KB.
 
@@ -274,7 +274,7 @@ put or a receive. The receive's 3,078 instructions a message are not touched by 
 The send side is 10,700 bytes against pico's 3,500 because a message is written through
 `open_frame_lent` over a `dyn Fn`, a sizing pass and a writing pass, and a write per message kind;
 pico writes every message through one `_z_transport_tx_send_n_msg_inner` into one batch. The
-design is `text.md` X1: one `TxBatch` with one `write_n_msg` (open a frame for the message's
+design is `docs/size/win-budget/text.md` X1: one `TxBatch` with one `write_n_msg` (open a frame for the message's
 reliability when none is open, write in place, on no room flush once and retry, a message larger
 than a batch to one cold fragment body). The second share is the session's machine: 8,200 bytes of
 SCE runtime against pico's 2,300 of hand-written handshake. Its design is SCE's (X3: the runtime's
@@ -376,7 +376,7 @@ step the body `PeerSpace<wz_session_core::bounded::Region>::literal` and the `ha
 lines in language. A step whose area does not move by its expectation is reverted, as tdecl-13 was.
 The driver's steps of section 3.4 are read on the driver row, the `wz_host_sync` and
 `wz_runtime_coop::kept` owner lines, and the bodies `wz_capi_pico::handlers::push` and
-`matching::declare_on_filter`; their check of the receive is `ir-receive.md`'s count of
+`matching::declare_on_filter`; their check of the receive is `docs/size/win-budget/ir-receive.md`'s count of
 instructions a message, which the count's step should not move and the lock's moved down.
 
 
@@ -387,7 +387,7 @@ transport area is 30,814 against pico's 13,951. Bytes are each side's in the are
 
 ### 6.1 X1: the one writer is there; what the send side still holds
 
-`text.md` X1's `TxBatch` landed as `SessionLinkActions::write_n_msg`: one body opens the frame for
+`docs/size/win-budget/text.md` X1's `TxBatch` landed as `SessionLinkActions::write_n_msg`: one body opens the frame for
 the message's reliability, joins the conduit's open frame or sends it once and opens the next,
 mints the SN where the slot is written and gives it back where the frame does not leave
 (`crates/wz-session-core/src/session_actions.rs` @ `fn write_n_msg(`). Fragments and control
@@ -461,8 +461,8 @@ call: transport about -900 to -1,400 (`drive::dispatch_copied`, `dispatch_contro
 
 ### 6.4 Proposal for SCE: the runtime's share, in three items
 
-Graded by text plus rodata (`text.md` O4), on this case's transport area and on the same image's
-callgrind of one handshake and one fragmented message (cell M9 of `text.md`).
+Graded by text plus rodata (`docs/size/win-budget/text.md` O4), on this case's transport area and on the same image's
+callgrind of one handshake and one fragmented message (cell M9 of `docs/size/win-budget/text.md`).
 
 1. **`Engine::process_event` (and `lend_event`, `initialize`) out of line in the runtime.** Each
    is `pub fn` with no inline attribute, so a host that calls it from N places carries N copies of
@@ -489,7 +489,7 @@ callgrind of one handshake and one fragmented message (cell M9 of `text.md`).
    text for about 60 of rodata; per transition a few instructions fewer (no set to sort).
 
 Together with 6.3 the transport area moves by about -1,800 to -2,700. The gap to pico that remains
-is the receive's (`drive` 4,657, `reassembly_dispatch` 2,111, `transport_timers` 786: `text.md`
+is the receive's (`drive` 4,657, `reassembly_dispatch` 2,111, `transport_timers` 786: `docs/size/win-budget/text.md`
 X2, X4, X5) and the send's admission jobs of section 6.1.
 
 ## 7. The step landed with the doors' design: a lent place carries its lender from the take
@@ -521,7 +521,7 @@ bytes; each is set beside the zenoh-pico functions that do the same job, by thei
 report. A row is **work** where wz does something pico's build does not (a cut is a decision about
 what the preset does), **shape** where the job is the same and the bytes are how it is written
 (a design can remove them), and **hot** where the body is on the receive or the put, whose
-instructions a message are under pico's (3,078 against 4,049, `ir-receive.md`), so a change is
+instructions a message are under pico's (3,078 against 4,049, `docs/size/win-budget/ir-receive.md`), so a change is
 judged on both readings and no call step is added.
 
 ### 8.1 The twenty bodies
@@ -621,13 +621,13 @@ or token to its interests' processing whatever its features (`vendor/zenoh-pico/
 
 ## 9. Driver: a link's calls over the build's closed set of links
 
-Read from the RSS lane's reading of this preset's relocated data (`rss.md`, section 5.3, R3.1) and
+Read from the RSS lane's reading of this preset's relocated data (`docs/size/win-budget/rss.md`, section 5.3, R3.1) and
 from the code: `BoxedLinkDriver` holds 112 slots of the library's tables and
 `SessionDatagramLink` 75, one table for each type a link of the build is unsized from. The stack
 of this preset is `IpLinks<PosixUdpSocket, PosixTcpDial>`, whose links are of two types known
 when the library is compiled (`UdpDriver` and the TCP stream's `StreamDriver`): a closed set, held
 behind `dyn` as if it were open. zenoh-pico's link is one record of function pointers
-(`text.md` R1), one indirect call a datagram.
+(`docs/size/win-budget/text.md` R1), one indirect call a datagram.
 
 ### 9.1 What a call on the link costs now: two tables, not one
 
@@ -676,7 +676,7 @@ of dispatch, never adding one.
    on the clock today, are keyed on the stack. The faces' waits keep `dyn` (`input_wait`,
    `waits_for_buffer` are asked per wait, not per message), so one table of the enum stays.
 
-`text.md` R1 (lane T-LINK) folds the three link traits into one record of a socket's operations:
+`docs/size/win-budget/text.md` R1 (lane T-LINK) folds the three link traits into one record of a socket's operations:
 the form for a set the build does not close (a program's own links, `app-transport`), whose one
 indirect call a datagram is what zenoh-pico pays. The closed set is the case where the build knows
 better than a table, and the two compose: the enum is the record of the closed set. The driver
@@ -696,7 +696,7 @@ function, so the step does not touch it twice.
 
 ### 9.3 The relocated names (RSS R3.2 and R3.3): spans, not ends
 
-`rss.md` section 5.3.2 took back the limits' ids and the encodings' names as offsets into one
+`docs/size/win-budget/rss.md` section 5.3.2 took back the limits' ids and the encodings' names as offsets into one
 string: each grew the size ledger's text (+113 and +264) because the readers walked a list of
 `u16` ends to find a name, a loop where a slice of `&str` was one load. The form that keeps the
 read as it is: each name a span, `(start: u16, len: u8)`, into one string, three bytes beside each
@@ -707,14 +707,14 @@ it is, comparing lengths first. Expected: the encodings' names -848 of relocated
 160 of `.rodata` and text 0 to +40; the limits' table -5,040 relocated, its rows in `.rodata`,
 which the generator writes (`wz_config.py --emit rust-limit-snapshots`), so that change is the
 generator's owner's. Neither moves this case's text, which is this note's grade, so neither lands
-with this section; their reading is `rss.md`'s pages.
+with this section; their reading is `docs/size/win-budget/rss.md`'s pages.
 
 ### 9.4 Measuring step 1
 
 On the case's explain report: the driver and transport rows; the symbols of
 `<CellRc<dyn SessionDatagramLink, _> as SessionDatagramLink>` (gone where nothing else
 unsizes such a handle) and `TransportState::build_wire`'s lines in the engine's link placing
-(`CoopEngine::place_link_session`). On the receive: `ir-receive.md`'s count of instructions a
+(`CoopEngine::place_link_session`). On the receive: `docs/size/win-budget/ir-receive.md`'s count of instructions a
 message, which falls by the forwarder's share of each call on the link. The test is
 `wz-capi-coop`'s `tests::arena::a_link_nothing_holds_back_takes_no_cell_of_the_gates`.
 
@@ -897,7 +897,7 @@ report, so a body inlined across two owners is counted where its owner is.
 | timers (`transport_timers` 786; `keepalive_deadlines`, `due_ms`, `service_due` are counted in the receive row by their owners) | 786 | `unicast/lease.c` 626 | +160 | 10.4 |
 | pico's manager, peer and transport files, which wz holds in sessions and driver | 0 | about 3,700 | -3,700 | none |
 
-Two of the levers `text.md` X1 named are already the code: the one frame writer (section 6.1)
+Two of the levers `docs/size/win-budget/text.md` X1 named are already the code: the one frame writer (section 6.1)
 and the fragment chain as one cold body (`emit_fragment_chain` is `#[cold]`, the lent entry
 `emit_fragments_encoded` only measures and hands over, and `send_fragment` is the one write of a
 fragment and of the stop marker). What is left of the send is the dispatch's admission jobs and
@@ -943,14 +943,14 @@ What wz holds so that a change of the runtime's turn needs no wz change but the 
   transition of more than one target, selection by rows, every `<final>` at the top level and no
   eventless transition. The link and slot machines and the session machine are of it in every
   build: the acceptor's OpenAck is the effect of the OpenSyn's own transition into Established
-  (`docs/c-abi-migration/peer-proportion.md` F4), not the entry of a state left by an eventless
+  (`docs/size/steps/peer-proportion.md` F4), not the entry of a state left by an eventless
   step, and the test asserts the runtime's own `DocumentTables::reactive_class` beside its own
   reading;
 - every one of the three declares an internal queue the generator proves empty
   (`INTERNAL_QUEUE_BOUND = Some(0)`), and none has an `<invoke>`, a `<finalize>` or an
   autoforward.
 
-The requests, for an SCE session, graded by text plus rodata (`text.md` O4) on this case's
+The requests, for an SCE session, graded by text plus rodata (`docs/size/win-budget/text.md` O4) on this case's
 transport row and by the callgrind of one handshake and one fragmented message (cell M9):
 
 1. **A reactive turn.** For a policy whose tables are of the class above, whose internal queue is
@@ -984,7 +984,7 @@ reassembly Router inlined) is `#[cold]`, and `read_control_in_place` (2,034) is 
 lever is what they do, not their form: before a design, cell M13 reads the inlined attribution of
 both bodies (which of `decide_admitted`'s arms, the extension readers and the Router's ingest
 hold the bytes) against pico's `_z_unicast_handle_fragment_inner` 825 and
-`_z_unicast_handshake_open` 873. `text.md` X4's one deadline table stays the timers' design, with
+`_z_unicast_handshake_open` 873. `docs/size/win-budget/text.md` X4's one deadline table stays the timers' design, with
 rule 4 of its section 7: `keepalive_deadlines` runs at every turn, so its form changes only if
 its instructions fall.
 
@@ -1011,7 +1011,7 @@ holds in this case before one is asked for.
 
 ## 11. S1's own key: the record takes over the door's hold (F4 of the L4 facade)
 
-S1 as `text.md` wrote it (one non-generic `declare` and `undeclare` over every kind) is not
+S1 as `docs/size/win-budget/text.md` wrote it (one non-generic `declare` and `undeclare` over every kind) is not
 taken up again here: section 1 and section 3.1.1 hold why (each kind's body has one instance in this
 preset, and the one untyped body read +1,539 in sessions). What S1 keeps of its work in this preset
 is the per-call work of a declaration, and the first part of it the lane takes is the entity's own

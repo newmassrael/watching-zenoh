@@ -285,7 +285,7 @@ pub trait StreamSocket: Sized {
 
     /// Whether a read of this stream by its link is posted into the buffer it is given and
     /// completes there after the call returns, as a socket on a completion port does
-    /// (docs/win-budget/win-io-structure.md section 4.1), in place of a read of what is queued:
+    /// (docs/size/win-budget/win-io-structure.md section 4.1), in place of a read of what is queued:
     /// the link then reads through [`Self::read_posted`], keeps its buffer where it is while a read
     /// is posted ([`Self::posted_read`]), and takes a completed read as input it holds. The
     /// provided answer is no; a build whose streams all answer so leaves out the `posted-reads`

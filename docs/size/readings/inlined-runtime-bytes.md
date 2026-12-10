@@ -107,4 +107,4 @@ line, and is read only by measuring it.
 - LK3 and the E-lane's T2-3 and T2-4, read at the same commit: `StreamFlow::receive`'s 2,663 B lie
   at no line above 90 B and are the pooled buffer, the handshake sieve, the ws link and the forms of
   the receive buffer, work zenoh-pico does not do; `LinkSupervisor`'s 4,785 B are its methods
-  inlined into 30 bodies, which moving the layer does not remove (`e2-one-read-turn.md` section 2.2).
+  inlined into 30 bodies, which moving the layer does not remove (`docs/design/e2-one-read-turn.md` section 2.2).

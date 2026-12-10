@@ -66,13 +66,13 @@ places bytes and does not yet name the code each step removes.
 
 | step | the structure | estimate (peer) |
 |---|---|---:|
-| S1 | one driver of a face's life: the runtime's supervisor of faces drives the dial walk, the accept, the dues and the lookup, and the C ABI engine asks it, rather than the engine stepping its own copy of the life over the supervisor's | -300 to -600, S1-4 alone (read before code: `s1-link-life-owner.md` sections 2.3, 5 and 6) |
+| S1 | one driver of a face's life: the runtime's supervisor of faces drives the dial walk, the accept, the dues and the lookup, and the C ABI engine asks it, rather than the engine stepping its own copy of the life over the supervisor's | -300 to -600, S1-4 alone (read before code: `docs/size/steps/s1-link-life-owner.md` sections 2.3, 5 and 6) |
 | S2 | one writer of the declaration tables: the core's tables are the declarations, and the engine's `Declarations` and registry become the C ABI's view of them | -4,000 to -7,000 |
 | S3 | one walk of the links for a put: the decision, the placing and the send in one pass over the session's links, as `_z_send_n_msg` is | -3,000 to -5,000 |
 
 - S1's first estimate took the gap of the jobs whole, the receive and the send in it; read by
-  part (`s1-link-life-owner.md`), the life's own structural gap is smaller than S2's and S3's.
-- B1b2 (one stepped scout, `b1-read-turn.md` section 8) puts the lookup's sockets behind a port
+  part (`docs/size/steps/s1-link-life-owner.md`), the life's own structural gap is smaller than S2's and S3's.
+- B1b2 (one stepped scout, `docs/size/steps/b1-read-turn.md` section 8) puts the lookup's sockets behind a port
   table of the engine. S1's reading keeps the lookup in the engine (the life has one owner
   already, the core's face table), so B1b2 went ahead of S1 as the driver `z_scout` shares.
 - The receive, the decode and the handshake are not in the session job (the `unicast` and
@@ -81,5 +81,5 @@ places bytes and does not yet name the code each step removes.
 
 ## 4. Next
 
-1. S1's reading and steps: `s1-link-life-owner.md`.
-2. S2 and S3 read by part, with the other lanes' functions mapped: `s2-s3-declare-and-put.md`.
+1. S1's reading and steps: `docs/size/steps/s1-link-life-owner.md`.
+2. S2 and S3 read by part, with the other lanes' functions mapped: `docs/size/steps/s2-s3-declare-and-put.md`.

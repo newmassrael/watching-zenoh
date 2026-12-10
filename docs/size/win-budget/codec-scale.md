@@ -168,14 +168,14 @@ the places where the time it saves is spent:
 
 ## 5. The boundary of the receive Ir
 
-The receive window (`docs/win-budget/ir-receive.md`) reads 4,836.7 instructions a received put on
+The receive window (`docs/size/win-budget/ir-receive.md`) reads 4,836.7 instructions a received put on
 wz against 4,042.4 on zenoh-pico (1.20), and no step here may raise it. The rule that holds it: the
 table walker reads no codec a received data message is read through. Those are the hot roots
 `xtask/src/main.rs` names (`HOT_DECODE_CODECS`: the transport frame header, the frame and the push)
 and every codec their bodies read by ADR 0140's sites (the put, the del, the extension entry and its
 unit, ZInt and ZBuf bodies, the timestamp, the encoding, the wire expression); the query plane's
 per-reply reads (the response, the reply, the request, the query) are held hot too, since the get's
-row of `docs/win-budget/ir-send-query.md` is per operation and reads one reply each. Every other
+row of `docs/size/win-budget/ir-send-query.md` is per operation and reads one reply each. Every other
 codec is read once per entity, session or link event: a declaration, an interest, an OAM, the
 handshake, a join, a close, a keep-alive, a scout and its hello, a response final.
 

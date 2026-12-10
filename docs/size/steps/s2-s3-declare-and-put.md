@@ -1,13 +1,13 @@
 # S2 and S3: one writer of the declarations, one walk of a put
 
-The two larger steps of `session-job-closure.md` read by part, the way `s1-link-life-owner.md`
+The two larger steps of `docs/size/readings/session-job-closure.md` read by part, the way `docs/size/steps/s1-link-life-owner.md`
 read S1, with the functions other lanes change in the same files mapped, so each step is ordered
 after the lane it meets.
 
 ## 1. Method
 
 - Peer image (`pico-peer-coop`), `size_ledger_gate.py --explain pico-peer-coop --lines .` at
-  b8e1c846cb, measured on the build fleet: the log `s1-link-life-owner.md` read.
+  b8e1c846cb, measured on the build fleet: the log `docs/size/steps/s1-link-life-owner.md` read.
 - Both sides: the bytes of lines in the `session`, `unicast` and `tasks` jobs, each line given
   to the function that defines it (zenoh-pico's by the function around the line in its source at
   the pinned release), so every inlined copy is counted where its source is.
@@ -25,9 +25,9 @@ after the lane it meets.
 
 (e: the C ABI engine; c: the session core; port: `wz-capi-port`.)
 
-- The receive is within 12% of zenoh-pico's: the gap `session-job-closure.md` gave "S3 with the
+- The receive is within 12% of zenoh-pico's: the gap `docs/size/readings/session-job-closure.md` gave "S3 with the
   receive" is the send's. No step is planned for the receive.
-- Features only wz has, read from `session-job-closure.md`'s table: write-filter plans and
+- Features only wz has, read from `docs/size/readings/session-job-closure.md`'s table: write-filter plans and
   verdicts and the key announce and retire policies, about 2,100 B of the declarations; lent
   pushes and encoding hints, about 1,100 B of the put.
 
@@ -119,7 +119,7 @@ transport (`TxRoute::write` 263, `LinkWire::frame_room` 158, `lend_slot` 126, th
 | S3-2 | one keeper of a frame's room per link: the send place, the transport's route and the link's place keep one record of the open frame | `PlaceState::chain_from`, `push_within`, `resume_chain`, `TxRoute::write`, `LinkWire::frame_room`, `lend_slot`, `LentStaging` | -1,000 to -2,000 | opcost (`send_place.rs` `push_within`, `push_whole`, `link_place.rs` `send_whole`, `tx_ring.rs`) |
 
 S3-1 at the level of code (the function signatures, the bodies it changes and its tests):
-`s3-1-one-put-record.md`.
+`docs/size/steps/s3-1-one-put-record.md`.
 
 Tests that read it: wz-session-core `send_place`, `transport_tx`, `session_actions`
 (`bundle_tests`); wz-capi-coop `declared_put`, `congestion`, `group_congested`, `tx_pool`,
@@ -130,5 +130,5 @@ upstream API tests on wz, the put's speed rows of the MCU matrix.
 
 Every S2 and S3 step meets a lane in flight, function by function (section 3.3 and 4.2), so none
 starts before that lane lands; S2-0 is the nr-tests lane's own. The S1 steps that meet no lane
-(`s1-link-life-owner.md` section 4) go first, then S2-1 to S2-3 and S3-1 to S3-2 as their lanes
+(`docs/size/steps/s1-link-life-owner.md` section 4) go first, then S2-1 to S2-3 and S3-1 to S3-2 as their lanes
 land.

@@ -3,7 +3,7 @@
 Status: design, lane "heap" of the win budget (owner, 2026-11-26: "design all of it"). Nothing in
 this file is built yet. It covers the heap a pico C ABI program holds through wz in the shipped
 form (no_std, no heap after open, `configs/zenoh-pico_defconfig`); the std-and-heap form's own
-heap is `docs/win-budget/std-heap.md`, and the read path that removes the round is
+heap is `docs/size/win-budget/std-heap.md`, and the read path that removes the round is
 `docs/c-abi-architecture.md` section 8, on which several rows below depend.
 
 ## 1. What is measured
@@ -148,7 +148,7 @@ levers close it, both owner decisions:
 
 - **D4**: the preset's default batch is 1,024 (wz states it in its InitSyn; the batch both sides
   use is the smaller one, so a pico peer follows). rx + tx drop by 2,048: z_sub 11.4 KB, z_put
-  11.4 KB. Larger messages take more batches, a cost the Ir lane (`docs/win-budget/ir-receive.md`)
+  11.4 KB. Larger messages take more batches, a cost the Ir lane (`docs/size/win-budget/ir-receive.md`)
   must weigh.
 - **D5**: `REASSEMBLY_CHAINS` defaults to 0, a fragmented message then refused and counted as pico
   refuses one whose buffer it cannot allocate (rx.c, `_Z_ERR_SYSTEM_OUT_OF_MEMORY`). z_put drops by
@@ -300,7 +300,7 @@ comes from the brk heap, where a reused chunk is zeroed by `calloc` and so writt
   Its open Ir and resident pages: measure, harness f5f8ce646 (cell M8).
 
 Text pages are resident when executed, so resident memory also follows the text lane
-(`docs/win-budget/text.md`). On a microcontroller with no paging, resident is reserved: heap and
+(`docs/size/win-budget/text.md`). On a microcontroller with no paging, resident is reserved: heap and
 static are what count there, and section 5's targets are the bound. Cell M8 reads both arms'
 `/proc/<pid>/smaps_rollup` (anonymous and file resident) at the same point of each run.
 
@@ -357,11 +357,11 @@ delivery rows and the 7,568 B `LinkSupervisor` allocation by itself.
   more is refused), or a later open may add a pool segment of its own that lives as long as its
   session (then a held sample of that session cannot outlive it).
 - **D7** (decided 2026-11-26 under the owner's delegation): no crate is a size boundary
-  (`text.md` O1). The code that sizes and lays out the arena from the configuration's counts is one
-  non-generic body over `ArenaLayout`'s numbers (`text.md` P5, S3), which is also what P6's counts
+  (`docs/size/win-budget/text.md` O1). The code that sizes and lays out the arena from the configuration's counts is one
+  non-generic body over `ArenaLayout`'s numbers (`docs/size/win-budget/text.md` P5, S3), which is also what P6's counts
   at open need: no row type carries a capacity, and no layout function a type parameter.
 - **D8** (decided 2026-11-26 under the owner's delegation): a get's ResponseFinal waits in its
-  face's `TxBatch` until the read stage ends (`ir-send-query.md` D6). It reserves no row: the
+  face's `TxBatch` until the read stage ends (`docs/size/win-budget/ir-send-query.md` D6). It reserves no row: the
   batch is the link transmit slot of section 5.1, and between writes it holds no lock, so another
   writer (a put from the application's thread) appends to it or flushes it under the same short
   hold of the send place; no second slot is reserved for the wait.

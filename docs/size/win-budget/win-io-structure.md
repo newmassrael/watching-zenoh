@@ -6,8 +6,8 @@ tree does not hold and a trace confirms (**P**), a reading an earlier lane made 
 with the note it is in), or a cell to measure (**M**, with the method of section 6). It extends
 `docs/c-abi-migration/win-perf.md` (the steps S1 to S6 and R1 to R4, the price of a Winsock call),
 `docs/c-abi-migration/win-p99.md` (the tail, the send left out of the session's lock),
-`docs/win-budget/ir-multicast.md` section 7.12 (the group's own datagrams and the send under the
-lock) and `docs/win-budget/ir-receive.md` (the instructions of a receive on Linux); it changes
+`docs/size/win-budget/ir-multicast.md` section 7.12 (the group's own datagrams and the send under the
+lock) and `docs/size/win-budget/ir-receive.md` (the instructions of a receive on Linux); it changes
 none of them. The resident set rows are `win-perf.md`'s R1 to R4 and are not repeated here.
 
 W5's host half is written (2026-12-07, `crates/wz-runtime-posix/src/windows/posted.rs`): the port
@@ -84,7 +84,7 @@ value locks, so the cfg `wz_face_places`: `crates/wz-capi-coop/build.rs`), on `d
   `recvfrom` bounded by `SO_RCVTIMEO` (S2, `read_awaited`). In the preset it never is: with `threads` and
   `query` the read waits on the session's wake beside its links (`Core::wake`, set by a get asked
   from another thread), so it waits on two or more inputs and steps the group with `GROUP_READS_PER_MOVE` (16), whose reads go on until a receive
-  finds nothing (`ir-multicast.md` section 7.12). Each receive resets the socket's event first.
+  finds nothing (`docs/size/win-budget/ir-multicast.md` section 7.12). Each receive resets the socket's event first.
   A datagram the member's own send socket sent is dropped in the receive half
   (`HostGroupReceive::receive`, `sent_by_own`), inside the group's step, under the session's lock:
   Windows has no kernel filter for it (`MulticastSocket::drop_sent_by` is Linux's).
@@ -158,7 +158,7 @@ What the table says:
 1. **tcp is level in entries (4 against 4).** The tcp losses are the pong's and the subscriber's
    user time and the extra kernel time of the event model's reset and wait (M1 attributes them); a
    structure that takes one entry from each wake and one from each round trip is needed to win
-   rather than tie, and the user half is the engine's (step W7 and `ir-receive.md`).
+   rather than tie, and the user half is the engine's (step W7 and `docs/size/win-budget/ir-receive.md`).
 2. **The group is where wz pays most: 5 entries a datagram against 2, and 8 a put against 3**, with
    one lock transfer a put. Three causes: the event model's reset before each read; the group's step
    reading until a receive finds nothing; the own datagram reaching the session's lock.
@@ -297,7 +297,7 @@ poll before the read.
 | multicast pong, a round trip | 4 | dequeue 1, `sendto` 1, post in place with the own answer 1, post 1 = **4** | 0, from +7 |
 
 The group's cells come to zenoh-pico's entries and lose the lock transfer; they then win only by
-what the engine's work a datagram wins (`ir-multicast.md`: W 4,808 against P 3,532 Ir on Linux, the
+what the engine's work a datagram wins (`docs/size/win-budget/ir-multicast.md`: W 4,808 against P 3,532 Ir on Linux, the
 work that has to fall for the group's CPU rows, which this document does not design). The stream
 cells come to one entry fewer than zenoh-pico's a round trip.
 
@@ -522,15 +522,15 @@ been measured.
 ## 5. Steps
 
 Each step is one commit (W2, W4 and W5 may be two each), builds alone and keeps every test. "Ir"
-is the Linux receive's instruction count a message (`ir-receive.md` subprofile, the multicast arm of
-`ir-multicast.md`): a step whose files Linux compiles must not raise it, and Windows-only files
+is the Linux receive's instruction count a message (`docs/size/win-budget/ir-receive.md` subprofile, the multicast arm of
+`docs/size/win-budget/ir-multicast.md`): a step whose files Linux compiles must not raise it, and Windows-only files
 move it by nothing. Entries are kernel entries a message from section 2.3, at the cells named.
 
 | step | what | files | entries a message | Ir on Linux | owner |
 |---|---|---|---|---|---|
 | **W0a** | the runner counts: `perf_matrix.ps1 -Mode count` traces one cell an arm with the kernel's system-call events and the AFD provider, and writes each process's NT services and Winsock operations with the cell's `received=`, `sent=`, `answered=` to `counts.jsonl`; `perf_matrix.py windows-counts` divides them a message; every run records the effective timer resolution and the power plan | `scripts/host-bench/windows/perf_matrix.ps1`, `scripts/host-bench/perf_matrix.py` | none (a reading) | none | this lane |
 | **W0b** | the x86 leg: `windows-plan` plans an `i686-pc-windows-msvc` package as the platform `windows-x86` with a table of its own, `deploy/pico_perf_ceiling_windows_x86.json` (every row null); the runner builds arm P with CMake's `-A Win32` and the probe with the x86 compiler | `scripts/host-bench/perf_matrix.py` (`PLATFORMS`, `FOREIGN_LIMITS`, `windows_plan`), `scripts/host-bench/windows/perf_matrix.ps1`, the new table | none | none | this lane |
-| **W1** | the own datagram before the session: a group row's input the wait found is read once in the row's read slot (`GroupReceive::read_ready`, `HostGroupReceive::read_once`, the R1 and R2 of `ir-multicast.md` 7.12); an own datagram costs that receive and no take, a member's is stepped alone with no receive past it | `crates/wz-runtime-coop/src/group_transport.rs`, `crates/wz-runtime-posix/src/multicast.rs`, the read pass in `crates/wz-capi-coop/src/engine/direct.rs` | multicast pub: the transfer goes (2 entries and 2 switches a put), own datagram 5 to 2 (no would-block read, no reset past it); sub: 5 to 3 | none a member's datagram (Linux's kernel drops the own ones); the size of its earlier forms, +565 to +1,076 B on the api twin, is paid inside the step | the receive half here; the engine half is U1's pump (5.1) |
+| **W1** | the own datagram before the session: a group row's input the wait found is read once in the row's read slot (`GroupReceive::read_ready`, `HostGroupReceive::read_once`, the R1 and R2 of `docs/size/win-budget/ir-multicast.md` 7.12); an own datagram costs that receive and no take, a member's is stepped alone with no receive past it | `crates/wz-runtime-coop/src/group_transport.rs`, `crates/wz-runtime-posix/src/multicast.rs`, the read pass in `crates/wz-capi-coop/src/engine/direct.rs` | multicast pub: the transfer goes (2 entries and 2 switches a put), own datagram 5 to 2 (no would-block read, no reset past it); sub: 5 to 3 | none a member's datagram (Linux's kernel drops the own ones); the size of its earlier forms, +565 to +1,076 B on the api twin, is paid inside the step | the receive half here; the engine half is U1's pump (5.1) |
 | **W2** | the completion port as a host type, unwired: create, associate with the skips (the IFS check), post a wake, dequeue many | `crates/wz-runtime-posix/src/windows/completion.rs` (new), `windows/mod.rs` (the module line) | none yet | none | this lane |
 | **W3** | a group's datagram written through the group row's own send place, not under the session's lock | as U4 (b) lays it: each leg written from the operation's plan under its face's own send lock, the session's lock let go | multicast pub: no lock held across `sendto` | U4's | **U4 (b)** (`docs/design/u1-one-session-core.md` section 3.8.1): no code here |
 | **W4** | the completion seam: a stack whose sockets complete into the link's buffer says so (`LinkWaits`), and a stream link takes completed bytes as a read of that length, a datagram link and a group a completed datagram as the stash a receive that waited keeps; a completion in place is held input (`input_held`) | `crates/wz-runtime-coop/src/session_drive.rs`, `stream_link.rs`, `udp_link.rs`, `group_transport.rs` | none yet | none: POSIX names no completion, a constant `false` arm | this lane; the seam is the stack's socket types (`StreamSocket`, `DatagramSocket`, `GroupReceive`), which every link core reads |
@@ -769,6 +769,6 @@ takes the x86 package before as arm B the same way, and `windows-plan` refuses o
 - The prices (1.0 to 1.6 us an entry) are `win-perf.md`'s derivation from the multicast rows, not a
   reading of an entry; M1 with B0 replaces them.
 - Equal entries are not equal time: what decides each row is B0 and each step's S-n, and the group's CPU rows need the
-  engine's work a datagram to fall as well (`ir-multicast.md`), which this design does not touch.
+  engine's work a datagram to fall as well (`docs/size/win-budget/ir-multicast.md`), which this design does not touch.
 - Whether a host's providers allow the completion-in-place skip, and whether the group's adapter
   coalesces datagrams, are read on pc3-win, not assumed.

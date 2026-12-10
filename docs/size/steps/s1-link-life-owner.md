@@ -1,6 +1,6 @@
 # S1: one owner of a face's life
 
-What the session job's closure reading (`session-job-closure.md`) named S1 is read here part by
+What the session job's closure reading (`docs/size/readings/session-job-closure.md`) named S1 is read here part by
 part: which layer holds the state of each part of a face's life, which layer steps it, and what
 each costs beside zenoh-pico. The reading corrects the size S1 was given there.
 
@@ -75,7 +75,7 @@ excess, and not S1's.
 
 ### 2.3 Correction of the size given to S1
 
-`session-job-closure.md` gave S1 -8,000 to -15,000 B from the gap of the jobs whole (wz 53,659
+`docs/size/readings/session-job-closure.md` gave S1 -8,000 to -15,000 B from the gap of the jobs whole (wz 53,659
 against 22,200). That gap holds the receive and the send too: wz's other lines of the `unicast`
 and `tasks` jobs (`session_actions.rs` 7,333, `drive.rs` 3,560, `transport_tx*` 2,275,
 `driver_loop.rs` 865, the fragments' 734 and the rest) are 18,858 B against zenoh-pico's
@@ -132,12 +132,12 @@ by the function each line is of, before writing S1-1:
 
 S1-1 moves the reads into the core's look as one call of the face's I/O: the reads are the same
 code in another body, so what it can remove is the reaches it makes once rather than again, at
-most the 251 B, against a call it adds; `b1-read-turn.md` section 7 measured that such a move
+most the 251 B, against a call it adds; `docs/size/steps/b1-read-turn.md` section 7 measured that such a move
 alone grows the image. S1-2 folds `StateLook` into `carry`, a body the image holds once (418 B).
 Neither is a structure that removes a copy, so neither is done as a step of its own: their
 estimates in section 3 are withdrawn, and S1's estimate is what S1-3 and S1-4 remove (section 6
 withdraws S1-3 too).
-The look's largest part is the lookup's stepping, which is `b1-read-turn.md` section 8's (a
+The look's largest part is the lookup's stepping, which is `docs/size/steps/b1-read-turn.md` section 8's (a
 stepped scout), not S1's.
 
 ## 6. Before code: what S1-3 would remove
@@ -157,7 +157,7 @@ The loss (`lose`) and the read's end of a closed session (`read_ends`) already m
 both end the link through `DirectFace::drop_link`, which is out of line for that reason, and the
 pump's drop under it is held once. S1-3 would move `read_ends`' walk over the faces into the
 life's `lose`, the same calls in another body: it removes no copy, and section 7 of
-`b1-read-turn.md` measured that such a move grows the image. S1-3 is withdrawn.
+`docs/size/steps/b1-read-turn.md` measured that such a move grows the image. S1-3 is withdrawn.
 
 What the row holds over zenoh-pico's is the session's end, and it is a capability, not a copy:
 `drain_closes` drains the Close of every link side by side, each held to its own stack's wait

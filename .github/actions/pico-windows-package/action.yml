@@ -24,7 +24,7 @@
 # preset has no udp/ listener (docs/pico-perf-matrix.md sections 1 and 6). Composite steps take no
 # `timeout-minutes`, so the caller's job timeout bounds the build.
 #
-# The DLL is the C library without `std` (docs/win-budget/std-heap.md, S1), over the system's own
+# The DLL is the C library without `std` (docs/size/win-budget/std-heap.md, S1), over the system's own
 # calls (`os-host`), the only form it has and the one a release ships (owner, 2026-11-23,
 # docs/c-abi-engine-and-memory.md E7). The sizes the Platform lane reads from a package (the size
 # gate's client, and the release DLL under zenoh-pico built as the same build) are its job's own

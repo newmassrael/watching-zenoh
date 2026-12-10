@@ -128,7 +128,7 @@ What the deletion of `ENGINE_ROWS` touches that a deployer or a program sees:
   stated at its default" of each of the three ABIs (lines 8, 79, 131), the case "ENGINE_ROWS one
   above its default" (line 197) and the random cases that state it are derived again, so the
   conformance digest every build reports changes.
-- Documents: `docs/zenoh-logic-as-sce-kinds/S7.md` row 139, `docs/win-budget/heap.md` (lines
+- Documents: `docs/zenoh-logic-as-sce-kinds/S7.md` row 139, `docs/size/win-budget/heap.md` (lines
   242 and 539, the handle's row and generation).
 - `HELD_SESSIONS` keeps its name; its meaning widens from the pools' room to the sessions open at
   once, so its help, `crates/wz-capi-core/include/zext.h:2127` (the RESERVING paragraph),

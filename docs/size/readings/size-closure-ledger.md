@@ -18,7 +18,7 @@ Areas over their ratchet: sessions 50,359 -> 51,796 (+1,437), transport 20,289 -
 
 | job | over | owner bodies (bytes now, change) | cause | lane, commits | class | when it comes back |
 |---|---:|---|---|---|---|---|
-| session | +1,253 | `link_facts` 733 (new; 695 of it in `CoopEngine::place_link_session`); `face_read::walk` 286 (new); `capi_coop::engine` +287, `session_tables` +161, `arena` +148, `wireexpr_resolve` +87; against `registry` -439, `direct` -217, `region` -95 | the link's facts copied at placement (K4a); the read's turn split while both forms stand: `face_turn` 1,077 -> 3,653, `life_turn` 1,061, `carry_look` 535, `LinkRx::serve` 877 (new) against `pump_turn` -2,936, `hand_lent_push` -2,148 (now `hand_push` 2,359) | U1 K4a `7df5cd5d51`, `3baa8916c6`; S1d `1051427537`, S1f-1 `bed495856d`, S1g `77b53cada1`, `1a14496735`, `34666f8b35` | (a), with one (b) inside it (section 3, B1) | S1g's remaining commit deletes `face_turn`, `life_turn`, `DirectFaces`, `DirectSlot`; S3 deletes `CoopEngine` and `Core` (u1-one-session-core.md 5.7, 5) |
+| session | +1,253 | `link_facts` 733 (new; 695 of it in `CoopEngine::place_link_session`); `face_read::walk` 286 (new); `capi_coop::engine` +287, `session_tables` +161, `arena` +148, `wireexpr_resolve` +87; against `registry` -439, `direct` -217, `region` -95 | the link's facts copied at placement (K4a); the read's turn split while both forms stand: `face_turn` 1,077 -> 3,653, `life_turn` 1,061, `carry_look` 535, `LinkRx::serve` 877 (new) against `pump_turn` -2,936, `hand_lent_push` -2,148 (now `hand_push` 2,359) | U1 K4a `7df5cd5d51`, `3baa8916c6`; S1d `1051427537`, S1f-1 `bed495856d`, S1g `77b53cada1`, `1a14496735`, `34666f8b35` | (a), with one (b) inside it (section 3, B1) | S1g's remaining commit deletes `face_turn`, `life_turn`, `DirectFaces`, `DirectSlot`; S3 deletes `CoopEngine` and `Core` (docs/design/u1-one-session-core.md 5.7, 5) |
 | unicast | +1,243 | `session_actions` 5,296 (+1,003; 1,193 of it in `place_link_session`, 482 before); `session_core::link` 400 (new; 326 in `place_link_session`); `unicast_link` +131; `chain_staging` +100; `session_timeouts` +60 | the placement writes the link's half in place with its facts and its intents (K4b), resolves its place (K4c, K4e) and places the actions in the face row (S1e); the driver's defaults the facts read (`link.rs`); the link machine compiled by the SCE pin, its effects inlined into `process_event` (+398) where `sce_effect_*` and `sce_enter_5` were bodies (-679) | U1 K4b `a9b798cf36`, K4c `56f25258b2`, K4e `b8940155a2`, S1e `61edeaedc2`; SCE pin `08a844299f` | (a) and (m): the machine's bytes moved from the machines job (5,163 -> 760) | S1e's rest and S1g (the link session one column of the face row, `place_link_session`'s slot half gone); the `link.rs` share with B1 |
 | links | +339 | `link_ends` of `StreamDriver` 68, `UdpDriver` 62, `IpLink` 21 (new); `runtime_impl` +186 (`RuntimeTables::runtime` 66 -> 199); `link_storage` +109; `executor` +80 | the ends the placement copies (B1); the runtime's values written where they stay (H6b); the link held in its row by generation | U1 K4a; heap-parity H6b `53f10826ec`; U3 TL1a `9a5e2f5a92` | (b) for the 151 B of ends, (a) for the rest | B1's fix; H14 (tasks named by slot, `RuntimeInner`, `TaskStore`, `SetOwner` in the region) |
 | doors | +691 | `wz_capi_pico` (crate root) 1,160 in 60 bodies (new), of which `__rust_dealloc` 70 inlined calls 649 B; `os::no_std_host` 1,036 -> 185 | the host allocator's methods made one body each, so each site keeps the shim's call, whose lines named `lib.rs` (the macro) and so a door's family, `other` +566 | edge-parity Y1 `3a8aebcf76` | (m), fixed: `605f344e7d` | at once: the shim's lines are `os/no_std_host.rs`'s, the system job's, as before Y1 |
@@ -146,7 +146,7 @@ byte into or out of sessions, so no part of this growth is (m).
 | 192, `1832ca3af9` | 60,298 | +2,081 | `face_turn` 3,081 -> `row_turn` 3,644, `pump` 2,794 (new), `hand_lent_push_held` 2,246 against `DirectSink::hand_push` -2,231 | the read's turn onto rows, the gate table with what places links (`a25f5c9dc5`) | (a): S1g's step; its rest returned at 256 |
 | 256, `9a5d58cd8d` | 58,729 | -1,569 | `slot_map` -934, `key_arena` -841 | | (a) returned |
 | 300, `72b8a0ad0c` | 61,322 | +2,593 | `capi_coop::engine` +1,346, `endpoint` 997 (new) | one endpoint reader (`fda02bde7f`), a link's Interest in its own arm (`ee9eca88b5`) | (a) |
-| 306, `32c836d01b` | 68,645 | +7,323 | `slot_map` +3,757, `session_tables` +2,276, `image` 455 (new), `lend_session` 3,603 -> 3,091 | D5.2, rows at fixed offsets behind one handle (`002c82aa54`, `76c4638e75`, `db2eb46481`, `110b6feac9`, `3072d8db54`) | (b): `d5-2-rows-at-fixed-offsets.md` section 5 accepts the step only on a net decrease of every build of the size matrix, estimated -0.6 to -1.5 KB on the client; it landed at +7,323. Repaid at its owner by D5.3 and the slot map's shared find (`a1848b8bea`, `a7b7fe4fbf`, `f4739414de`, `2e10da956f`): `slot_map` 10,783 at point 375 is 5,873 now, under point 0's 6,071; `session_tables` 12,411 -> 10,426 |
+| 306, `32c836d01b` | 68,645 | +7,323 | `slot_map` +3,757, `session_tables` +2,276, `image` 455 (new), `lend_session` 3,603 -> 3,091 | D5.2, rows at fixed offsets behind one handle (`002c82aa54`, `76c4638e75`, `db2eb46481`, `110b6feac9`, `3072d8db54`) | (b): `docs/design/d5-2-rows-at-fixed-offsets.md` section 5 accepts the step only on a net decrease of every build of the size matrix, estimated -0.6 to -1.5 KB on the client; it landed at +7,323. Repaid at its owner by D5.3 and the slot map's shared find (`a1848b8bea`, `a7b7fe4fbf`, `f4739414de`, `2e10da956f`): `slot_map` 10,783 at point 375 is 5,873 now, under point 0's 6,071; `session_tables` 12,411 -> 10,426 |
 | 312, `9a7fdf3507` | 69,425 | +780 | `endpoint` +514 | | (a) |
 | 344, `91f2812b88` | 69,176 | -249 | | | |
 | 375, `612f1c7e1f` | 74,857 | +5,681 | `put_legs::{closure}` 3,430 (new), `put_on_links` +2,204, `send_on_links` +1,394, `room_wait` 294 (new) | a blocking send waits for its room by one function, unheld, in every form (`bbb7971172`, `45975019b5`, `aea7744ffa`, `42e3ec8c97`); the transmit probe on in every build (`b6d4248780`) | (a): correctness of the blocking send and a build decision, with no later step that names these bytes (5.5); `put_legs`'s closure is 2,349 now |
@@ -173,7 +173,7 @@ the first-parent points 0 18,299, 144 19,864, 192 20,312, 256 27,008, 337 27,588
 
 | points | change | owner bodies (change) | cause, commits | class |
 |---|---:|---|---|---|
-| 192 -> 256 | +6,696 | `erased_socket` +1,760, `faces` +1,535, `link_region` +948, `udp_link` +572, `link_body` +543 against `ip_link` -567 | U3, one closed set of concrete link types (merge `3fa3119cf4`) | (a): U3's C1 and C2 (`u3-closed-link-set.md` section 4) are estimated at -1,000 to -1,900 |
+| 192 -> 256 | +6,696 | `erased_socket` +1,760, `faces` +1,535, `link_region` +948, `udp_link` +572, `link_body` +543 against `ip_link` -567 | U3, one closed set of concrete link types (merge `3fa3119cf4`) | (a): U3's C1 and C2 (`docs/design/u3-closed-link-set.md` section 4) are estimated at -1,000 to -1,900 |
 | 337 -> 375 | +2,348 | `stream_link` +1,020, `faces` +446, `link_region` +313, `erased_socket` +130 | a stream owes what it does not take, in every build (`90e4ab3e0c`), and the blocking send's room (5.2, point 375) | (a) |
 | 375 -> 450 | -2,096 | | the one-body steps | (a) returned |
 | 508 -> 857 | -2,356 | `no_std_host` -2,091, `wz_cdylib_runtime` +1,743 (`reported_at` 1,055), `host_sync::raw` -1,223, `stream_link` -487, `ip_stack` -365 | the no-std runtime moved to its crate (`505669978b`), a panic's report written with no `core::fmt` (`829d5c4186`) | (m) for the move; (a) for the report, against language, which fell 17,953 -> 8,920 |
@@ -189,20 +189,20 @@ the first-parent points 0 18,299, 144 19,864, 192 20,312, 256 27,008, 337 27,588
 | `api-coop-nostd` | 0 | 0 to 13,669 | 0 to 3,325 | 552 | 0 to 14,694 | 0 |
 
 - S1g returns 0: `face_turn`, `life_turn`, `DirectFaces` and `DirectSlot` have no body on
-  main (u1-one-session-core.md 5.7, 5.13).
-- S3 is D3-8's (d3-one-call-path.md 6, 11.11). The upper end is every body of `Core` and
+  main (docs/design/u1-one-session-core.md 5.7, 5.13).
+- S3 is D3-8's (docs/design/d3-one-call-path.md 6, 11.11). The upper end is every body of `Core` and
   `CoreLock` and of the engine's `SessionApi` and `Tickers` impls on main, by area; the lower
   end is 0, since merging `Core` into the engine (S3b) moves its bodies to another name, and
   `SessionDrive` and most `SessionApi` forwards are inlined and have none. The api-one-body-per-job
   note judges S3 by bytes (A5, A7): only a body that is gone counts.
 - T7 (`wz-capi-core`) and T9 (`wz-runtime-tokio`) return 0: neither owns a byte in any of the
-  four cases (tokio-engine-exit.md 3; T2e took both crates out of the pico build).
+  four cases (docs/design/tokio-engine-exit.md 3; T2e took both crates out of the pico build).
 
 ### 5.5 What no design step returns
 
 Each area over its reading, less what S3 can return in it (its upper end, then 0). "No design
 step" here means none of the four steps of 5.4; most of the sessions bodies are named by a step of
-another note, which `sessions-remainder.md` maps body by body:
+another note, which `docs/design/sessions-remainder.md` maps body by body:
 
 | case | area | over the reading | bound to S3 (at most) | bound to no step |
 |---|---|---:|---:|---:|
@@ -307,7 +307,7 @@ one reader of each document, not two of one. What could come back, as estimates,
 
 | step | deletes | est. B |
 |---|---|---:|
-| the profile handed in its compiled form, read by no JSON5 reader (`e2e-compiled-profile.md`) | the run-time reader | -30,000 to -40,000 per door row; in the release only where it does not keep the JSON door, the owner's |
+| the profile handed in its compiled form, read by no JSON5 reader (`docs/design/e2e-compiled-profile.md`) | the run-time reader | -30,000 to -40,000 per door row; in the release only where it does not keep the JSON door, the owner's |
 | the frame's own bodies read by line (`logical_value` 6,199, `resolve` 5,987, `zext_e2e_receiver_judge` 5,178, `StreamSender::with_profile` 5,583) | not known before the reading | not estimated |
 
 What grew between the two runs is the e2e commits of 2026-12-07 named above and the refusals said

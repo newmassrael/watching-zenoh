@@ -1675,7 +1675,7 @@ Nothing was built. The tests that hold the two resolutions are main's and the la
 
 Integration k (`05e2911339`, landed on main as `b5a09705b1`) was merged into the lane, not
 rebased. Its peer-rows lane had already stepped a group's dispatcher and stage in the group's own
-place in the engine (`feat-mcast.md` F4, T6 above; `peer-rows.md` 7.11 to 7.13: the group's row
+place in the engine (`feat-mcast.md` F4, T6 above; `docs/size/steps/peer-rows.md` 7.11 to 7.13: the group's row
 in the face table, made at its join, stepped in the read's walk, its seat owed to that row), while
 this lane had made the group's stage one constructor over the transmit walk (`GroupTxStage::joined`),
 split the transport's halves, folded the join's cells into one value (`GroupShared`) and counted

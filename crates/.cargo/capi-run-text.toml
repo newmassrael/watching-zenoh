@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 #
 # The library without `std` on Linux with the code a traced run executed laid out together ahead of
-# the rest of its text (`wz-capi-pico/link/run-text.ld`, docs/win-budget/rss.md section 5.4). Named
+# the rest of its text (`wz-capi-pico/link/run-text.ld`, docs/size/win-budget/rss.md section 5.4). Named
 # on the command line after the configuration that discards the unwind tables, which names GNU ld,
 # with the host's own target, from `crates/`:
 #

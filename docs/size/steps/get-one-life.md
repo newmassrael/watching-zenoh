@@ -1,19 +1,19 @@
 # One get life: its legs owed at once, one end walk
 
 Status: design, 2026-12-10, read at `a65c97f3d8` (the twin reading R3 of
-`api-twin-over-peer.md` section 4.5). Documentation only; no code changes with it. It is the
+`docs/size/readings/api-twin-over-peer.md` section 4.5). Documentation only; no code changes with it. It is the
 code-level design of that section's largest structural excess, *the get's life in several
-holders* (+20,388 B), in the shape of `s3-1-one-put-record.md`: what each image holds, the target,
+holders* (+20,388 B), in the shape of `docs/size/steps/s3-1-one-put-record.md`: what each image holds, the target,
 the steps, their tests and their order. Every step is measured on its own against one base and
 reverted if the image does not shrink. No budget or ratchet moves.
 
 ## 0. Owners and what they left
 
-- **A4** (`api-one-body-per-job.md` @ `| A4 | the get one row with its legs, one reply admit |`)
+- **A4** (`docs/design/api-one-body-per-job.md` @ `| A4 | the get one row with its legs, one reply admit |`)
   was carried by U6. **U6-1 to U6-5, U6-3b and U6-2b are all done** on main
-  (`u456-advanced-group-kinds.md` section 4.1, @ `| U6-1 | -3,000 to -5,000 | U1 K2, P1 | done (4.1) |`),
+  (`docs/design/u456-advanced-group-kinds.md` section 4.1, @ `| U6-1 | -3,000 to -5,000 | U1 K2, P1 | done (4.1) |`),
   and none of them waits on SCE.
-- **H3** (`api-one-body-per-job.md` @ `| H3 | a get's end handed out by the get row in one body (U6-4) |`):
+- **H3** (`docs/design/api-one-body-per-job.md` @ `| H3 | a get's end handed out by the get row in one body (U6-4) |`):
   its first step (`GetsEnder::One`) is done, at -333 B on the twin. Its second step, folding the
   answered and timed-out walk into the same walk (`GetsEnder::Ended`), is held at an estimated
   -100 B. Step G3 below takes that second step in with the expiry walk.
@@ -172,7 +172,7 @@ The three steps together are estimated at -4,400 to -8,200 B of the 20,643 B.
 **What this leaves:**
 - The reply-in excess (3,776 B) stays with its owners:
   - by ruling, the held replies remain one pool (U6-2);
-  - the door's copies (`marshal_reply`, `keep_copy`) are `d3-one-call-path.md` 2.5's;
+  - the door's copies (`marshal_reply`, `keep_copy`) are `docs/design/d3-one-call-path.md` 2.5's;
   - the Response's read inside `DirectSink::response` is AX-2b's.
 - The issue's door half (`get_family`, 3,590 B against zenoh-pico's `z_get`) is U2 G1's.
 

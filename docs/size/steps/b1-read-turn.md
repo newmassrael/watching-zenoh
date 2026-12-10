@@ -1,7 +1,7 @@
 # B1: the read turn, read against zenoh-pico's read task
 
 Status: design, 2026-12-09, on `sizestruct-a1` `b8e1c846cb`. Size lane, family B1 of
-`docs/design/work-census-sessions-driver.md` (section 3), the largest excess of the peer case.
+`docs/size/readings/work-census-sessions-driver.md` (section 3), the largest excess of the peer case.
 
 ## 1. Measurement basis
 

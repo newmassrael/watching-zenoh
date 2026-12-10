@@ -47,7 +47,7 @@ branched from (`568c90f500`).
 
 - The size case `pico-client-coop-nostd` (`os-host,link-udp`, profile `capi-nostd`) links an
   allocator, so `wz_session_core::bounded::Profile` is `Heap` (`crates/wz-session-core/src/bounded.rs:802-803`;
-  `session-row.md` section 5 read it with `cargo tree -e features -i wz-session-core`).
+  `docs/size/steps/session-row.md` section 5 read it with `cargo tree -e features -i wz-session-core`).
 - Its session's tables are not of the `Heap` policy. The cooperative engine names its tables'
   policy apart from `Profile`: `RowPolicy` is `Region`, or `Lent` with `runtime-plan`
   (`crates/wz-capi-coop/src/lib.rs:133-137`). Every table, key and row of the session lies in the
@@ -73,18 +73,18 @@ total 205,921 against zenoh-pico's 170,500; an owner's bytes are its lines where
 inlined. Bodies: `nm -S --size-sort` of the case's library from a lane build of the same day
 (`shipped/pico-client-coop-nostd/libwz_capi_pico.so`, `.text` 213,451); a body's size differs
 from the explain document's reading by build (`lend_session` 4,290 here, 3,351 in
-`base-sessions.md`).
+`docs/c-abi-migration/base-sessions.md`).
 
 | group | owners (explain, lines) | bodies (nm) | exists because | in a heap form |
 |-------|-------------------------|-------------|----------------|----------------|
-| A. the open's lay-out | `wz_capi_coop::arena` 1,662, `::region` 372, `::lodging` 228, `::engine::lend_session` 254, `wz_session_core::placed` 224, `::step_lend` 102; of `bounded`'s lines, those in `lend_session` 789, `registry::let_go` 535, `assemble` 505, `Arena::cell_spans` 225, `TableLender::lend_stride` 121, `drop_row::<FaceTables>` 160; `engine.rs`'s lines in `lend_session` 1,143 (`base-sessions.md` 3.1). About 6,300 read; the share of `assemble`'s 3,055 `engine.rs` lines that places the region is not read | `assemble` 4,598, `lend_session` 4,290, `registry::let_go` 559, `drop_row::<FaceTables>` 324, `SessionArena::kept_span` 269, `Arena::cell_spans` 233, `TableLender::lend_stride` 142, `TableLender::cell_spans` 103, `HostPages::reserve` 76, `lent_under` 53 | one reservation at open, planned and lent to every table | goes |
+| A. the open's lay-out | `wz_capi_coop::arena` 1,662, `::region` 372, `::lodging` 228, `::engine::lend_session` 254, `wz_session_core::placed` 224, `::step_lend` 102; of `bounded`'s lines, those in `lend_session` 789, `registry::let_go` 535, `assemble` 505, `Arena::cell_spans` 225, `TableLender::lend_stride` 121, `drop_row::<FaceTables>` 160; `engine.rs`'s lines in `lend_session` 1,143 (`docs/c-abi-migration/base-sessions.md` 3.1). About 6,300 read; the share of `assemble`'s 3,055 `engine.rs` lines that places the region is not read | `assemble` 4,598, `lend_session` 4,290, `registry::let_go` 559, `drop_row::<FaceTables>` 324, `SessionArena::kept_span` 269, `Arena::cell_spans` 233, `TableLender::lend_stride` 142, `TableLender::cell_spans` 103, `HostPages::reserve` 76, `lent_under` 53 | one reservation at open, planned and lent to every table | goes |
 | B. keys | `wz_session_core::key_arena` 3,201 | `SessionKeys::key` 636 (the engine's), `KeySpace::key` 437 (first fit, bump, split), `KeyRef::drop` 289 (the count and the merge walk), `lent_key` 273, `LentKeys::key` 91 | a key made after open cannot take memory, so it takes a block of a budget reserved at open | the allocator holds the text; the count of holders and the budget stay |
-| C. entity tables | `wz_session_core::slot_map` 6,040 | `RawSlots::take` 226, `Core::unpin` 156, `add_free_lent_slot` 141, `Core::nth_live` 126, `RawSlots::remove` 98, `Core::take_free` 95 | the generational slot map is every policy's (`docs/c-abi-architecture.md` P10, P11; W4 of `base-sessions.md`); only `add_free_lent_slot` and the lent columns are the open's | the core stays; the column changes |
+| C. entity tables | `wz_session_core::slot_map` 6,040 | `RawSlots::take` 226, `Core::unpin` 156, `add_free_lent_slot` 141, `Core::nth_live` 126, `RawSlots::remove` 98, `Core::take_free` 95 | the generational slot map is every policy's (`docs/c-abi-architecture.md` P10, P11; W4 of `docs/c-abi-migration/base-sessions.md`); only `add_free_lent_slot` and the lent columns are the open's | the core stays; the column changes |
 | D. the tables' algorithms | `session_tables` 7,304, `id_map` 725, `row_pool` 107, `held_list` 124 | | written once over `P: Storage` | stays |
 | E. sequences | the rest of `bounded`'s lines, 3,932: `LentSeq`'s operations inlined into the table bodies (`declare_write_filter` 168, `undeclare_write_filter_quietly` 159, `replay::told` 133, ...) and `BoundedString`'s text (`z_encoding_to_string` 203, `check_outbound_keyexpr_pico_safe` 178, `push_str` 130, `EndpointTexts::write` 100) | | a lent sequence is a span the open lent; a text is every policy's | the sequence's shape changes; the text stays |
 | F. link memory and counted cells | `wz_runtime_coop::kept` 1,521, `::link_cells` 1,522, `::link_storage` 1,506, `wz_session_core::byte_cells` 531 | `Shared::<CoopEngine>::last_placed` 999, `head_in` 132, `heap_head` 60, `place_head` 43, `copied_send` 188 | a link's cell and buffers are claimed from the arena's tables; `heap_head` is the heap arm, compiled beside the lent one (`crates/wz-runtime-coop/src/link_cells.rs:345`, `:388`) | the heap arm alone |
 | G. the doors' pools and places | `wz_capi_pico::process_pool` 1,998, `::object_slot` 1,097, `::session_place` 145, `wz_capi_port::lodge` 65, and of `bytes` the block bodies | `give_back` 408, `lay_stage` 378, `take_slot` 206, `Pools::counted` 160, `Reserved::stage` 99, `Lender::lend_into` 234, `Lender::give_back` 164, `retire_lent` 131, `Block::with_room` 538, `Block::drop` 65 | an object a program makes after open takes a slot of a pool reserved at its first need | objects from the allocator; payload blocks by Ir (3.7) |
-| H. engine rows | `wz_capi_coop::engine::reach` 446 | | | `session-row.md` R1 |
+| H. engine rows | `wz_capi_coop::engine::reach` 446 | | | `docs/size/steps/session-row.md` R1 |
 
 ### 1.3 zenoh-pico's same tables (1.10.2, the submodule's `6a881c21da`)
 
@@ -101,7 +101,7 @@ from the explain document's reading by build (`lend_session` 4,290 here, 3,351 i
 
 Its collections in the case's reading: `collections/list.c` 2,525, `vec.c` 1,867, `string.c` 1,899,
 `hashmap.c` 1,614 with its template 2,811, `intmap.h` 1,201, `refcount.c` 773. A lookup by id walks
-a list; a stale handle is not refused (W4 of `base-sessions.md`).
+a list; a stale handle is not refused (W4 of `docs/c-abi-migration/base-sessions.md`).
 
 ## 2. The target
 
@@ -129,7 +129,7 @@ type (3.3, 3.4).
 The cooperative engine's `RowPolicy` becomes the resolution of those facts and not of
 `runtime-plan` alone: with `tables-on-use` (the `on-use` value of the `table-memory` axis,
 section 9), `OnUse`; otherwise `Region` or `Lent` as today. The moment the memory is taken is
-an axis of its own, apart from `Profile`, as `session-row.md` section 2 keeps where an engine row
+an axis of its own, apart from `Profile`, as `docs/size/steps/session-row.md` section 2 keeps where an engine row
 comes from apart from where a session lays its tables. N1 states it as a fact of every policy,
 `Storage::TAKEN` (`Taken::AtBuild`, `AtOpen`, `AtFirstUse`, `AsItGrows`), and the engine holds
 its `RowPolicy` to the moment it lays its tables out at by a compile-time assertion
@@ -198,7 +198,7 @@ table, and a row a call reads in place is let go of by the call's end, as on `Le
   allocation and drop: **-3,500 to -5,500**.
 - Receive Ir: none of it is on the receive.
 - Stack: the open's deepest chain loses most of `lend_session`'s frame (6,272 B) and part of
-  `assemble`'s (8,464 B) (`base-rss.md` section 3, main thread's stack).
+  `assemble`'s (8,464 B) (`docs/c-abi-migration/base-rss.md` section 3, main thread's stack).
 
 ### 3.2 Keys (group B)
 
@@ -273,7 +273,7 @@ table, and a row a call reads in place is let go of by the call's end, as on `Le
 
 ### 3.8 Engine rows (group H)
 
-`session-row.md` R1 takes an engine row of the heap at open on the `Heap` profile and keeps it for
+`docs/size/steps/session-row.md` R1 takes an engine row of the heap at open on the `Heap` profile and keeps it for
 the next open; R2 deletes the seat, R4 makes the kernel's token places follow the policy. They are
 this lane's principle applied to the one table whose source the profile alone decides: an `OnUse`
 session takes its row at its open, as every policy's does.
@@ -311,18 +311,18 @@ N3c to N4 together (N3 of the first reading, split by where the code lies): **ab
 or 35,421 (the explain document's 205,921): between a quarter and two fifths of it, the largest
 single lever read so far, and not the whole. The largest unknown is how much of `assemble`'s 4,598 bytes the
 region's placement is; `objdump -d -l --inlines` on the case reads it before N3 is written, as
-`base-sessions.md` 3.1 asks of the open.
+`docs/c-abi-migration/base-sessions.md` 3.1 asks of the open.
 
 ## 5. Resident memory
 
-| part, a pubsub pair (KiB) | today (`base-rss.md` R0) | D12 kept, the heap lanes' targets (`docs/win-budget/heap.md` 5.8) | `OnUse` (estimate) | zenoh-pico |
+| part, a pubsub pair (KiB) | today (`docs/c-abi-migration/base-rss.md` R0) | D12 kept, the heap lanes' targets (`docs/size/win-budget/heap.md` 5.8) | `OnUse` (estimate) | zenoh-pico |
 |---|---:|---:|---:|---:|
 | session arena (anonymous) | 160 | about 17 | 0 | 0 |
 | what the sessions hold, on the brk heap | | | +12 to +24 (the state, the rows of the tables used, two batch buffers a link, the keys, the allocator's headers) | its session, two 2,048 B buffers a transport, a sample and a cache entry a message |
 | the read thread's own malloc arena | 0 | 0 | +8 to +16, where the read thread allocates (a peer's key, a first fragment's buffer) | 12 |
 | main thread's stack | 76 | 76 | about 56 to 64 (the open's frames, 3.1) | 48 |
 
-The arena's 160 KiB is reachable inside D12: the heap lanes and `base-rss.md` L3 bring it to about
+The arena's 160 KiB is reachable inside D12: the heap lanes and `docs/c-abi-migration/base-rss.md` L3 bring it to about
 17 KiB with the contract kept. `OnUse`'s gain over that is within a few kilobytes either way, and
 the read thread's allocations can cost more than they save: memory is not a reason for `OnUse`;
 code is.
@@ -359,7 +359,7 @@ Inside D12, each table could take its rows from the allocator at the open instea
 planned arena. It replaces one reservation and its lender with one allocation per table and a
 refusal arm for each, while the counts the plan resolves stay; the region already took the
 planning out of the registry's lay-out. Expected -500 to +500 bytes, the same resident memory as
-`base-rss.md` L3: not a lever.
+`docs/c-abi-migration/base-rss.md` L3: not a lever.
 
 ## 7. What the landed steps test, and what turns each red
 
@@ -692,7 +692,7 @@ pinned, each dropped once. Red if `Chunked`'s drop skips a written row or drops 
 - The decision: on `OnUse` the tokens of the faces that went are a relation whose rows are
   tokens keyed by face and id (`FaceToken`, `OwedTokens`,
   `crates/wz-session-core/src/declare/liveliness_subscriber.rs`), not a table of whole
-  `PeerTokens` tables. It is the relational form `peer-rows.md` section 5.4 and step R3 give every
+  `PeerTokens` tables. It is the relational form `docs/size/steps/peer-rows.md` section 5.4 and step R3 give every
   peer declaration (the holding and the owing face a column over the face table), and it keeps no
   table of tables. R3 generalises it: the row is `(face, id, key)`, and a face's own token table
   becomes the rows of the same relation whose face holds them, owing being a face column that
@@ -817,7 +817,7 @@ pinned, each dropped once. Red if `Chunked`'s drop skips a written row or drops 
   of `tables-on-use` whose filter, `on_use`, its path names. One was not:
   `engine::state_places::tests::an_own_vacant_allocation_holds_nothing_until_it_is_filled` (3a),
   now `an_on_use_vacant_allocation_holds_nothing_until_it_is_filled` (`c4105747a2`; its record
-  in `sz-open.md` renamed with it). The new tests carry `on_use` in their names, and the
+  in `docs/c-abi-migration/sz-open.md` renamed with it). The new tests carry `on_use` in their names, and the
   admission's test, compiled with `link-admission` alone, has a leg of its own
   (`link-admission,tables-on-use|on_use`). The public surface census
   (`feature_public_surface_census.py`) reads `#[cfg(feature = ...)]` sites on public items in the
@@ -1231,7 +1231,7 @@ pinned, each dropped once. Red if `Chunked`'s drop skips a written row or drops 
   share as `N` does. `SessionLinks::lend_port_rows(rows, slots)` became `lend_ports(N::Ports)`;
   links given nothing open no `udp/` port (`IpLinks::open_listener`, asked before the socket is
   bound). `udp-port-lent-only`, its feature set `heap-lent-ports` and its gate leg went: the lent
-  form's instances are the D12 build's alone, as the selector made them (S1 of `feat-peer.md`),
+  form's instances are the D12 build's alone, as the selector made them (S1 of `docs/c-abi-migration/feat-peer.md`),
   and the heap's the on-use build's.
 - The heap form answers a refusal as a value: `PortRows::take` makes both tables' room before it
   writes either, so a peer is never taken without its first datagram; `OwnRx::keep` reserves
@@ -2257,7 +2257,7 @@ Nothing of N1, N2, N3a, N3b or N3c's first two steps was built or run by this la
   finding.
 - For N3b to N4, on each step: the size ledger's explain document of
   `pico-client-coop-nostd-on-use` against `pico-client-coop-nostd` (section 10, `--per-feature`),
-  the perf matrix's arm W receive Ir (about 3,066) and put Ir in the on-use form, `base-rss.md` M1
+  the perf matrix's arm W receive Ir (about 3,066) and put Ir in the on-use form, `docs/c-abi-migration/base-rss.md` M1
   on the pubsub pair (the anonymous, `[heap]` and `[stack]` rows of section 5), and C1nh's two
   readings: the release form's, unchanged at 0, and the on-use form's against its own table
   (section 9.2).
@@ -2379,7 +2379,7 @@ unless a feature brings `wz-capi-coop/runtime-plan` (`peer`, `multicast-transpor
 | `pico-peer-coop` | `os-host,link-udp,peer` | cooperative | `Lent` | at open (D12) |
 | `pico-peer` | `PICO_BASE,peer` | cooperative | `Lent` | at open (D12) |
 | `pico-default` | the crate's defaults (`peer`, `multicast-transport`, `config-policy`, ...) | cooperative | `Lent` | at open (D12) |
-| `pico-api-coop-nostd` | the `host-peer` profile's (the peer role, zenoh-pico's multicast transport, the advanced plane, the unstable API, connectivity; none of wz's own behaviours since D-API-1, `api-size.md` section 4.1) | cooperative | `Lent` | at open (D12) |
+| `pico-api-coop-nostd` | the `host-peer` profile's (the peer role, zenoh-pico's multicast transport, the advanced plane, the unstable API, connectivity; none of wz's own behaviours since D-API-1, `docs/c-abi-migration/api-size.md` section 4.1) | cooperative | `Lent` | at open (D12) |
 | `capic-client` to `capic-default-lean` | `wz-capi-c`'s lists and defaults | tokio | `Heap` | as it grows, each limit bound at open (`binding_heap = "open"`) |
 
 Every pico case is the D12 form, and so is every case of the size ledger (C1cs:
@@ -2561,7 +2561,7 @@ planes, each with what a refusal reaches (read at the step's own commits):
 | `RoundRows`, records and callbacks | the first write of a record, in each of the five offers | `Round::take_rows` is `false`: `refuse_unplaced` counts it (`unplaced`, and `dropped` or `held_over`) and ends its call | yes, added; before, a debug build stopped and a release build lost the record uncounted |
 | `RoundRows`, callbacks | a later call joining a record | the rows were taken by the record's first write; past the count, `refuse` and the call settled | yes |
 | `RoundRows`, keys | `Table::place_key` | `None`: counted unplaced | yes |
-| the engine's pending legs (`Rows<PendingGet>`) | none: the table is gone (`arch-l3-rows.md` H7a), a leg being its entry in its face's table alone | nothing to refuse | yes; the window it left on `OnUse`, a first row asked after the Request went out, went with it |
+| the engine's pending legs (`Rows<PendingGet>`) | none: the table is gone (`docs/c-abi-migration/arch-l3-rows.md` H7a), a leg being its entry in its face's table alone | nothing to refuse | yes; the window it left on `OnUse`, a first row asked after the Request went out, went with it |
 | `GetPlane::held` (a `VecDeque`, every policy) | `GetPlane::keep_held`, `push_back` | the infallible push: the allocator's refusal ends the process | **no**: outside this step's tables, an owned reply's path; a debt of its own |
 | `LocalAsking::asked` (`Static`) | `QueryPlane::arrive`, `arrive_own` | no allocator: `arrive` hands a call past the list to the round; `arrive_own` reads the room first under the session's lock | yes |
 | the round's captured calls (`Static`) | `Round::offer_sample_ref` under a capture | no allocator: past the session's subscribers the call is ended uncounted, and a debug build stops | by the table's bound |

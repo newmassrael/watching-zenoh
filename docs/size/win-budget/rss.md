@@ -4,7 +4,7 @@ Status: design, lane "rss" of the win budget. It counts, from the code, the buil
 artifacts, what each process of the host performance matrix (`scripts/host-bench/perf_matrix.py`,
 `docs/pico-perf-matrix.md`) holds resident, for arm W (`libwz_capi_pico`) and arm P (zenoh-pico
 built as the same build), ranks the differences, and names the structure that removes each. The
-heap half is `heap.md` and `std-heap.md`, the code-size half `text.md`; this file reads them
+heap half is `docs/size/win-budget/heap.md` and `docs/size/win-budget/std-heap.md`, the code-size half `docs/size/win-budget/text.md`; this file reads them
 as parts of one figure, the peak resident set.
 
 ## 1. What is measured
@@ -26,7 +26,7 @@ nearly whole, not by the pages its run executes alone.
 
 The probe, libc and the loader are the same in both arms; the library is what differs, and the
 memory it reserves, maps and starts. The absolute VmHWM of either arm is not in the run's summary; the
-parity run of 2026-11-25 read 4,888 KiB for zenoh-pico's pub/sub pair (`std-heap.md` section 1),
+parity run of 2026-11-25 read 4,888 KiB for zenoh-pico's pub/sub pair (`docs/size/win-budget/std-heap.md` section 1),
 about 2,444 KiB a process, and at 1.25 to 1.31 the gap is then about 610 to 760 KiB a process.
 That derivation joins two runs and is an estimate: cell R0 measures it.
 
@@ -82,7 +82,7 @@ link and transport event listeners 20,699; float formatting (`flt2dec`, `float`)
 `sha2` and the digest 13,540. The probe declares a publisher and a subscriber and puts; none of
 these runs in it.
 
-This is not the size gate's case. `text.md` reads the client preset (`pico-client-coop-nostd`,
+This is not the size gate's case. `docs/size/win-budget/text.md` reads the client preset (`pico-client-coop-nostd`,
 235,152 bytes against 170,500, 1.38); the matrix builds the crate's default features (advanced,
 connectivity, liveliness and its get, the multicast transport, peer, query, queryable, scouting,
 the config policy, the conformance digest, the unstable API), 1,140,467 against 297,289: 3.84.
@@ -143,12 +143,12 @@ the conformance digest (section 5.1).
 | library `.rodata` | 64,340 B | where read | section 2 |
 | library RW (relocated, dirty) | 46,496 B RELRO, 10,600 `.data`, 8,992 `.bss` | about 50 to 66 KiB | section 2 |
 | `libgcc_s.so.1` | 187,120 B file, `.text` 142,453 | its headers, hash and dynamic tables, the GOT page, and the window around its initialiser: tens of KiB | section 2 |
-| session arena | 290,304 B reserved for `z_sub`, 185,488 for `z_put` (massif, 2026-11-25, `heap.md` 1); mapped as fresh pages (`wz_host_sync::pages::reserve`), told it is zero (`Arena::over_zeroed`) | the rows the open and the run write | `heap.md` 5 and 7 |
+| session arena | 290,304 B reserved for `z_sub`, 185,488 for `z_put` (massif, 2026-11-25, `docs/size/win-budget/heap.md` 1); mapped as fresh pages (`wz_host_sync::pages::reserve`), told it is zero (`Arena::over_zeroed`) | the rows the open and the run write | `docs/size/win-budget/heap.md` 5 and 7 |
 | process pools | 78,160 B (`Reserved::built`), slots taken by a high-water mark (`Pool::fresh`); payload blocks of `LARGEST_BLOCK` = the larger of `PICO_FRAG_MAX_BYTES`, both batch sizes and `MAX_KEYEXPR_BYTES`, plus the block head | the slots and blocks taken | `process_pool.rs` |
-| face supervisor | 7,568 B (`LinkSupervisor::new`), a second allocation | whole | `heap.md` 5.7 |
+| face supervisor | 7,568 B (`LinkSupervisor::new`), a second allocation | whole | `docs/size/win-budget/heap.md` 5.7 |
 | threads | the caller's, and one read thread (`CoopEngine::start_read_task`, `os::spawn` over `pthread_create` with the default attributes: 8 MiB reserved) | the frames the read writes; the read's bound is proven at a few KiB (stack bound gate) | `wz-host-sync/src/unix.rs` |
 | C library heap | the arena below the mmap threshold, the probe's stdio buffer (4,096 B, both arms) | as written | `no_std_host.rs` (`c_heap`) |
-| per-thread malloc arenas | none: nothing is allocated after the open on any thread (`allocation_faults.rs`) | 0 | `std-heap.md` S4 |
+| per-thread malloc arenas | none: nothing is allocated after the open on any thread (`allocation_faults.rs`) | 0 | `docs/size/win-budget/std-heap.md` S4 |
 
 ## 4. Table P: what an arm P process holds resident, by component
 
@@ -158,21 +158,21 @@ the conformance digest (section 5.1).
 | library symbol tables and headers | 159,688 B: zenoh-pico exports its internals and calls them through the PLT | the parts the loader reads; the bind of every call through `.got.plt` | section 2 |
 | library `.rodata` | 5,648 B | | section 2 |
 | library RW | 12,912 B | about 12 KiB | section 2 |
-| session and transport | `_z_session_t` (`api.c` @ `z_malloc(sizeof(_z_session_t))`), one read and one write buffer of the batch size per transport (`Z_BATCH_UNICAST_SIZE` 2,048, `Z_BATCH_MULTICAST_SIZE` 2,048, `cmake/feature_config.cmake`), a peer per accepted link, a defragmentation buffer of `Z_FRAG_MAX_SIZE` (4,096) only when a first fragment arrives | about 17 KB peak for `z_sub`, 15 KB for `z_put` (`heap.md` 1) | `heap.md` 2 |
-| per message | a sample and the subscription cache's entry, built and freed by the read task each message (`std-heap.md` 1.1) | the chunks they reuse | |
+| session and transport | `_z_session_t` (`api.c` @ `z_malloc(sizeof(_z_session_t))`), one read and one write buffer of the batch size per transport (`Z_BATCH_UNICAST_SIZE` 2,048, `Z_BATCH_MULTICAST_SIZE` 2,048, `cmake/feature_config.cmake`), a peer per accepted link, a defragmentation buffer of `Z_FRAG_MAX_SIZE` (4,096) only when a first fragment arrives | about 17 KB peak for `z_sub`, 15 KB for `z_put` (`docs/size/win-budget/heap.md` 1) | `docs/size/win-budget/heap.md` 2 |
+| per message | a sample and the subscription cache's entry, built and freed by the read task each message (`docs/size/win-budget/std-heap.md` 1.1) | the chunks they reuse | |
 | threads | the caller's, the read task and the lease task (`zp_start_read_task`, `zp_start_lease_task`, default attributes) | two stacks' written frames | `vendor/zenoh-pico/src/system/unix/system.c` @ `pthread_create(task, attr, fun, arg)` |
-| per-thread malloc arenas | the read task allocates, so glibc gives it an arena of its own (64 MiB reserved, written as used) | its top chunk's pages | `std-heap.md` S4 |
+| per-thread malloc arenas | the read task allocates, so glibc gives it an arena of its own (64 MiB reserved, written as used) | its top chunk's pages | `docs/size/win-budget/std-heap.md` S4 |
 
 ## 5. The differences, largest first, and the structure of each
 
 | row | W - P (count) | structure that removes it | files | lane | state |
 |---|---:|---|---|---|---|
-| R1 library text pages | +800,696 B mapped | (a0) both arms built as zenoh-pico's preset (section 2.2), so neither carries a plane pico's default build has not; (a) the text lane's areas (`text.md`), read here on the bench's features, where the gap is 3.84 and not 1.38: the engine (`wz_capi_coop::engine` 166 KB) and the session core (352 KB) carry the doors of every default capability; (b) code a run never calls kept off the pages it does: the doors of the capabilities a program may not use (advanced, liveliness, scouting, connectivity, the conformance digest, about 190 KB by name in section 2.1) laid out together, apart from the open, put and read, so their 64 KiB windows are never faulted (GNU ld already puts `.text.unlikely.*` first; a `#[cold]` door is placed there); (c) float formatting and the digest out of the no_std form | `text.md`; the door modules of `wz-capi-pico`; `wz-capi-pico-lib` link script; (a0) `wz_config.py`, `perf_matrix.py` | text, rss | (a0) **landed in this lane**, R1 read again on it; (b) the layout **landed in this lane** (section 5.4), its list made from a traced run (cell R6); (c): cell R3 first, since which windows a run faults is read, not counted |
+| R1 library text pages | +800,696 B mapped | (a0) both arms built as zenoh-pico's preset (section 2.2), so neither carries a plane pico's default build has not; (a) the text lane's areas (`docs/size/win-budget/text.md`), read here on the bench's features, where the gap is 3.84 and not 1.38: the engine (`wz_capi_coop::engine` 166 KB) and the session core (352 KB) carry the doors of every default capability; (b) code a run never calls kept off the pages it does: the doors of the capabilities a program may not use (advanced, liveliness, scouting, connectivity, the conformance digest, about 190 KB by name in section 2.1) laid out together, apart from the open, put and read, so their 64 KiB windows are never faulted (GNU ld already puts `.text.unlikely.*` first; a `#[cold]` door is placed there); (c) float formatting and the digest out of the no_std form | `docs/size/win-budget/text.md`; the door modules of `wz-capi-pico`; `wz-capi-pico-lib` link script; (a0) `wz_config.py`, `perf_matrix.py` | text, rss | (a0) **landed in this lane**, R1 read again on it; (b) the layout **landed in this lane** (section 5.4), its list made from a traced run (cell R6); (c): cell R3 first, since which windows a run faults is read, not counted |
 | R2 `.rodata` | +58,692 B on the crate default's build; +10,234 B and +8 KiB resident a process on the preset's (section 5.3) | the jump tables of short matches lowered to compares, the encoding constants' states folded into their views, the errno match of the accept as a set; the bytes count only where they cross a page (section 5.3) | `.cargo/capi-nostd.toml`; `wz-capi-pico` `encoding.rs`; `wz-runtime-posix` `stream.rs` | rss, text | designed, section 5.3; measured first |
 | R3 RW, relocated | +53,176 B on the crate default's build; +21,480 B and +20 KiB resident a process on the preset's (section 5.3) | fewer pointers the library holds to itself: the link drivers dispatched over the build's closed set, not through vtables; the limits' and the encodings' names as offsets into one string, so their tables carry no pointer | `wz-runtime-coop`, `wz-capi-coop` (the links); `wz-session-core` `limit_binding.rs` and the generator of `limits_generated.rs`; `wz-codecs` `encoding_ids.rs` | rss, text | designed, section 5.3; measured first |
 | R4 `libgcc_s.so.1` | its mapped pages, W only | define `_Unwind_Resume` in the library as a local symbol that aborts, as `rust_eh_personality` is: the library is `panic = "abort"`, its personality aborts and its unwind tables are discarded, so no landing pad is ever entered and the name is never called; with it defined, the C compiler's as-needed link of `libgcc_s` drops the library, and the size gate refuses the name undefined | `wz-capi-pico/src/lib.rs` (`c_library_runtime!`), `scripts/lib/capability_cost_gate.py` | rss | **landed in this lane** |
-| R5 session arena and pools | rows written by the open | `heap.md` H1 to H7 (counts from the open's config, smaller rows, one pool across faces, dedup, no round), with rss-zero's fresh pages so an empty row is never written | `heap.md` | heap | in the heap lanes |
-| R6 face supervisor | +7,568 B | gone with the link tasks (`heap.md` 5.7) | | heap | in the heap lanes |
+| R5 session arena and pools | rows written by the open | `docs/size/win-budget/heap.md` H1 to H7 (counts from the open's config, smaller rows, one pool across faces, dedup, no round), with rss-zero's fresh pages so an empty row is never written | `docs/size/win-budget/heap.md` | heap | in the heap lanes |
+| R6 face supervisor | +7,568 B | gone with the link tasks (`docs/size/win-budget/heap.md` 5.7) | | heap | in the heap lanes |
 | R7 symbol tables | -104,128 B | none: wz exports only its doors | | | a win |
 | R8 threads and malloc arenas | W holds one thread and no arena fewer | none | | | a win |
 
@@ -629,7 +629,7 @@ less for code built for size, the crates `crates/Cargo.toml` builds at `opt-leve
 ahead of a function depends on what ends before it and may differ by up to 15 bytes at each place the order
 puts a function after one of another alignment, and `.text` after `.text.run` starts at its own alignment. With a section a function
 every call and jump between two functions is a relocation, written as a 32-bit displacement whatever the
-distance, so the instructions a run executes are the same: the receive's Ir (docs/win-budget/ir-receive.md,
+distance, so the instructions a run executes are the same: the receive's Ir (docs/size/win-budget/ir-receive.md,
 the window harness of `scripts/pico-compare.sh subprofile`) reads equal. A difference beyond that padding in
 the size ledger, or any difference in the receive's Ir, is a finding of the layout, not noise.
 

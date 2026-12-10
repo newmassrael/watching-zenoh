@@ -185,7 +185,7 @@ section 4.2 did for the jobs; it is proposed to the coordinator and not done her
    side by side, the bodies merged, one step a commit, each measured against one base.
 3. B4, B6, B7, smaller and local.
 4. B5 with the owner's reading of the no-heap form's cost (M, about 19.5 KB in the peer).
-5. R1 and R2 of `docs/design/inlined-runtime-bytes.md` (at most 1.7 and 3.8 KB), after these.
+5. R1 and R2 of `docs/size/readings/inlined-runtime-bytes.md` (at most 1.7 and 3.8 KB), after these.
 
 ## 6. How the table was made
 

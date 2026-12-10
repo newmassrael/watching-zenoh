@@ -14,7 +14,7 @@ and says so.
 
 It reads beside `docs/c-abi-no-heap-pools.md` section 9, `docs/design/mcu-cells-1209.md` (branch
 `mcumem-s2-1209`: the heap's terms, the coordinator's settlement of 2026-12-09, steps H4 and H5),
-`docs/c-abi-migration/heap-native.md` sections 6 and 9 (the moment a preset takes its memory) and
+`docs/size/steps/heap-native.md` sections 6 and 9 (the moment a preset takes its memory) and
 `docs/design/d5-build-time-open.md` (the session laid out by the build).
 
 ## 1. The rows
@@ -229,9 +229,9 @@ not move as stated. No held ratio is raised.
 | H4, H5 | the lookup's place; the chain pool by its claimants | heap -1,216, -4,096 | `wz-capi-coop` | lane `mcumem-s2-1209` (owns them) |
 | T1 | a datagram link's transmit slot at its MTU, no less than the handshake's room | -598 (est.) | `wz-capi-coop` `arena.rs` (`link_capacity`) | `mcumem` (the arena's rows) |
 | T2 | the image's rest row by row (M1), each row derived | -1,500 to -3,000 (est.) | `wz-capi-coop` | `mcumem` step M1 |
-| T3 | no 64-bit atomic on the image's path | static -2,144 | `wz-capi-coop`, `wz-runtime-coop` | D6 (`d6-one-lock.md`), `mcu-rx-parity.md` R7 |
+| T3 | no 64-bit atomic on the image's path | static -2,144 | `wz-capi-coop`, `wz-runtime-coop` | D6 (`docs/design/d6-one-lock.md`), `docs/design/mcu-rx-parity.md` R7 |
 | T4 | the open's four small blocks in the image | heap -96 to -112 | `wz-capi-coop`, `wz-runtime-coop` | D5 |
-| P1 | the region and the image in static storage laid out by the build (after J1, never before it) | ram 0; heap -64,056, static +64,056 | `wz-capi-pico` (`PRESET_MEMORY` of an image), `wz-capi-coop` | D5 (`d5-build-time-open.md`), U1 R1, `no_allocator_link_gate.py` |
+| P1 | the region and the image in static storage laid out by the build (after J1, never before it) | ram 0; heap -64,056, static +64,056 | `wz-capi-pico` (`PRESET_MEMORY` of an image), `wz-capi-coop` | D5 (`docs/design/d5-build-time-open.md`), U1 R1, `no_allocator_link_gate.py` |
 
 Expected `ram_bytes`, st put 8 B (est., P 28,224): today W 87,424 (3.10); after H4 and H5 82,112
 (2.91); after T1 to T4 76,300 to 77,800 (2.70 to 2.76). The held values (36,516) and the second

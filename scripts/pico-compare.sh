@@ -107,7 +107,7 @@
 #   scripts/pico-compare.sh run-text
 #                                             the list of the code a run of the perf matrix executes, by which the
 #                                             library without `std` lays that code out ahead of the rest of its
-#                                             text (docs/win-budget/rss.md section 5.4): the arms built as `perf`
+#                                             text (docs/size/win-budget/rss.md section 5.4): the arms built as `perf`
 #                                             builds them, every tcp, udp and multicast cell run once and short
 #                                             with each probe under callgrind (perf_matrix.py run --trace-text),
 #                                             and the functions each library executed read from the profiles
@@ -218,7 +218,7 @@ pico_lib="$WZ_ARTIFACTS/target/zenoh-pico-build/lib"
 wz_profile=ship
 wz_lib="$WZ_ARTIFACTS/crates/target/$wz_profile"
 # The pico C library is a crate of its own, wz-capi-pico-lib (wz-capi-pico is the ABI's rlib). It has no `std`
-# (docs/win-budget/std-heap.md, S1) and is built as that library ships: the `capi-nostd` profile and its
+# (docs/size/win-budget/std-heap.md, S1) and is built as that library ships: the `capi-nostd` profile and its
 # configuration, for the host's own target, in a directory of its own. pico_form sets the words and the directory
 # of that build.
 wz_pico_args=()
@@ -968,7 +968,7 @@ tids() {
 # PICO_CMP_TRANSPORT (subprofile, opprofile): tcp, the default, where the receiving side listens on
 # tcp/127.0.0.1:<port> and the sending side connects to it, or multicast, where both listen on the group
 # udp/224.0.0.224:<port>#iface=lo as the multicast cells of the performance matrix do (perf_matrix.py
-# endpoint_args), so the counts are of the group's send and receive paths (docs/win-budget/ir-multicast.md).
+# endpoint_args), so the counts are of the group's send and receive paths (docs/size/win-budget/ir-multicast.md).
 # The window and the idle run are the same on either.
 bench_transport="${PICO_CMP_TRANSPORT:-tcp}"
 
@@ -1832,7 +1832,7 @@ subprofile() {
 # paced_pub (scripts/host-bench, BENCH_ZENOHC) against the original, zenoh-c's default build from its pinned source,
 # and against wz-capi-c for configs/zenoh-c_defconfig in the arm of the original's headers, both built by
 # parity_build_c as `parity c` builds its arms.
-# So the zenoh-c preset's Ir per received message (docs/win-budget/std-heap.md 3.2) is read of the same two
+# So the zenoh-c preset's Ir per received message (docs/size/win-budget/std-heap.md 3.2) is read of the same two
 # libraries whose text, heap peak and resident set `parity c` reads. PICO_CMP_STDLIB and PICO_CMP_ENGINE do not
 # apply: the preset states its library. Its callgrind runs keep each thread apart (--separate-threads=yes) and the
 # verdict is the receiving threads' instructions per received message, those that called count_sub's callback
@@ -2327,7 +2327,7 @@ opprofile_arm() {
 # opprofile_stages <op> <base> <count> <run>: the op role's line of each arm cut into the stages of
 # scripts/host-bench/op_stages.tsv, read from the same callgrind files (op_stages.py), into report.txt and
 # <run>/stages-<op>.tsv. An operation with no row in the table has no stages. A stage is a reading aid beside the
-# line and not its verdict (docs/win-budget/ir-send-query.md D5), so a read the reader refuses, or leaves with
+# line and not its verdict (docs/size/win-budget/ir-send-query.md D5), so a read the reader refuses, or leaves with
 # functions no row names, is reported and changes no exit status.
 opprofile_stages() {
     local op="$1" base="$2" count="$3" run="$4" table="$root/scripts/host-bench/op_stages.tsv" rc thread
@@ -3112,7 +3112,7 @@ perf_matrix() {
 }
 
 # perf_run_text: the list of the code a run of the perf matrix executes, which the library without `std` is linked
-# by (docs/win-budget/rss.md section 5.4, cell R6). The arms are built as `perf` builds them (perf_build); every
+# by (docs/size/win-budget/rss.md section 5.4, cell R6). The arms are built as `perf` builds them (perf_build); every
 # cell of the tcp, udp and multicast transports, at every size and with batching off and on, runs once and short
 # with each probe under callgrind (perf_matrix.py run --trace-text: the figures are the tracer's and nothing judges
 # them); then the functions each library executed are read from the profiles (perf_matrix.py run-text), arm P's

@@ -4,7 +4,7 @@ Status: design, 2026-11-26. Scope: the instructions one received PUT costs a sub
 socket to the return of the application's callback, in the shipped nostd form (the
 `zenoh-pico_defconfig` preset: `os-posix`, `link-udp`, `scout`, `peer`, `multicast-transport`,
 `query`, `queryable`, `liveliness`, `liveliness-get`, `multi-thread`) and in the std and heap form.
-It builds on [c-abi-architecture.md section 8](../c-abi-architecture.md) (every face read where it
+It builds on [c-abi-architecture.md section 8](../../c-abi-architecture.md) (every face read where it
 lies, no round) and designs what section 8 leaves: every stage that remains once the executor's
 pass and the round are gone. Nothing here is implemented; every number marked *to measure* is a
 cell the main session fills.
@@ -477,14 +477,14 @@ round's removal.
 - **D4.** The SCE generator change of section 7 is taken by an SCE session; wz moves its pin when
   it lands.
 - **D5** (decided 2026-11-26 under the owner's delegation). No crate is a size boundary: a cold
-  arm moved out of the read (`text.md` S4's `control_in`, X2's `transport_control`) is one
+  arm moved out of the read (`docs/size/win-budget/text.md` S4's `control_in`, X2's `transport_control`) is one
   non-generic `#[inline(never)]` body over plain references, at the root's level, not a crate at
-  `opt-level = "s"` (`text.md` P5, O1). The hot path of section 2 stays concrete; rule 1 of
-  `text.md` section 7 holds it.
+  `opt-level = "s"` (`docs/size/win-budget/text.md` P5, O1). The hot path of section 2 stays concrete; rule 1 of
+  `docs/size/win-budget/text.md` section 7 holds it.
 - **D6** (decided 2026-11-26 under the owner's delegation). What a read stage writes to a face (a
   get's Response and ResponseFinal, a control message) waits in that face's `TxBatch` and is
   flushed once when the read stage ends; no send window is open while a callback runs
-  (`ir-send-query.md` D6). On a subscriber's read it costs one test of each read face's batch
+  (`docs/size/win-budget/ir-send-query.md` D6). On a subscriber's read it costs one test of each read face's batch
   length; a read that wrote nothing sends nothing. The lane t-tx implements it.
 
 ## 14. Measurement cells

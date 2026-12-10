@@ -2,7 +2,7 @@
 
 `peer` costs wz an order of magnitude more than `Z_FEATURE_UNICAST_PEER` costs zenoh-pico
 (`docs/c-abi-migration/feat-peer.md`, the table at its head: +104,075 against +3,792 on the API
-chain, +158,099 against +8,642 on the peer chain). `feat-peer.md` paired the work and named the
+chain, +158,099 against +8,642 on the peer chain). `docs/c-abi-migration/feat-peer.md` paired the work and named the
 behaviours zenoh-pico lacks; this note reads the same step body by body and owner by owner from the
 explain report, separates what is a behaviour (a switch, off in the zenoh-pico preset) from what is
 the form the code takes (a structural step), states the target in numbers, shows how far the steps
@@ -13,7 +13,7 @@ The owner's rulings this note keeps (2026-11-27, delegated): every behaviour zen
 have is a Kconfig capability, on in a build that names nothing and off in the zenoh-pico preset;
 the release profiles (`host-peer-ext`, `host-peer`) keep wz's behaviours on, and a like-for-like
 comparison is made on the zenoh-pico preset; the storage policy is a preset axis (the release D12,
-the zenoh-pico preset `OnUse`, `heap-native.md` section 9); the receive's instructions a message
+the zenoh-pico preset `OnUse`, `docs/size/steps/heap-native.md` section 9); the receive's instructions a message
 do not grow.
 
 ## 1. Readings
@@ -36,7 +36,7 @@ Two cautions on the figures:
   read apart below (G0, 33,472 B); the `peer` step proper is the rest, **90,861 B**, against
   zenoh-pico's 3,792 (its API chain step, which has no scouting in it: 8,642 less its `scout`
   step's 4,850).
-- The per-feature figures quoted at the head of `feat-peer.md` were read before the `udp/`
+- The per-feature figures quoted at the head of `docs/c-abi-migration/feat-peer.md` were read before the `udp/`
   listener and the answer to a peer's Interest became capabilities of their own (W3, W4) and before
   the lent-only udp port (S1). The case read here has neither (no `UdpPort` and no answering body
   in it), so its 90,861 is today's `peer`. The per-feature report wants a new reading
@@ -56,7 +56,7 @@ are the body view's, so a group's total and its bodies' bytes need not add up.
 | G3 the accepting cookie | 6,181 | `accept_state` +1,234, `accept_cookie` +1,013, `signing_key` +657, `sha2` +1,305, `block_buffer` +489, `hmac` +434, `subtle` +419, `digest` +373 | `decode_accept_cookie` 2,286, `send_init_ack_with_cookie` 1,880, `RegionAcceptState::encode` 1,133, `compute_hmac_sha256_full` 1,108, `NegotiatedExtensions::decode` 742, `sha256::compress256` 648 | an empty cookie (`vendor/zenoh-pico/src/transport/unicast/transport.c` @ `_z_t_msg_make_init_ack(mode, *local_zid, cookie)`) | behaviour: W1 |
 | G4 the admission of crossing links | 1,478 | `link_admission` +1,377 | `rival_says` 751, `LinkRegistry::reserve` 595, `LinkBook::try_with_order` 286 | none: each link a peer of its own (`vendor/zenoh-pico/src/transport/peer.c` @ `z_result_t _z_transport_peer_unicast_add(`) | behaviour: W2 |
 | G5 the accepting handshake and its machine | 8,998 | `session_actions` +2,672, `sce_rust_runtime::engine` +2,098, `transport::state` +930, `credential_identity` +812, `event_queue` +502 | `Turn::run` 664 -> 1,336, `Engine::lend_event` 408, `encode_init_into` 774, `send_open_lent` 496 | the accepting handshake is in zenoh-pico's client build already (`_z_unicast_handshake_listen`, exported): its step counts none of it | work; a counting difference (section 6); the machine's turn is F4 |
-| G6 the listener and the links | 9,747 | `ip_stack` +1,649, `link_storage` +1,595, `capi_pico::os::no_std_host` +1,571 (about 800 of it the scout's host calls), `runtime_posix::net` +1,193, `capi_pico::session` +950 | `IpListener::accept` 591, `PosixTcpListener::accept` 400, `IpLinks::begin_initiator` +653 (owner view), `TxLender::acquire` 394, `poll_on` 350 | `_zp_unicast_accept_task_fn` 552, `_z_new_transport` +270, `_z_open` +314, `_z_add_peers` 380, `_z_add_peers_impl` 286, `_zp_add_peers_task_fn` 466 | mostly the same work; the links' form is lane T-LINK's (`docs/win-budget/size.md` section 9) |
+| G6 the listener and the links | 9,747 | `ip_stack` +1,649, `link_storage` +1,595, `capi_pico::os::no_std_host` +1,571 (about 800 of it the scout's host calls), `runtime_posix::net` +1,193, `capi_pico::session` +950 | `IpListener::accept` 591, `PosixTcpListener::accept` 400, `IpLinks::begin_initiator` +653 (owner view), `TxLender::acquire` 394, `poll_on` 350 | `_zp_unicast_accept_task_fn` 552, `_z_new_transport` +270, `_z_open` +314, `_z_add_peers` 380, `_z_add_peers_impl` 286, `_zp_add_peers_task_fn` 466 | mostly the same work; the links' form is lane T-LINK's (`docs/size/win-budget/size.md` section 9) |
 | G7 the codec runtime | 6,081 | `sce_forge_runtime::codec` +2,148, `::storage` +1,168, `::reader` +1,124, `wz_codecs` +429 | the accepting states' encoders and decoders (in G3's bodies), `UnicastRx::dispatch_datagram` 2,297 -> 2,572 | in its client build | the accepting side's codecs: work, and W1's share |
 | G8 what a new face is told | 4,114 | `session_tables` +924, `engine::replay` +797, `key_arena` +486, `wireexpr_resolve` +426 | `replay::announce_on` 737, `SessionTables::declare_keyexpr_where` 1,291 | `_z_interest_push_declarations_to_peer` (in the client build) | work |
 | G9 the receive of each face | 2,158 | `reassembly_dispatch` +1,156, `drive` +776 | the fragment rejoin's Router per face (`fragment_in_place` 1,277 -> 2,106, owner view) | in its client build | work |
@@ -103,19 +103,19 @@ release profiles. The bytes are the peer case's in the zenoh-pico preset; the re
 
 | | capability (Kconfig) | on: what wz does | off (zenoh-pico preset): what the peer does instead | bytes off, peer case | receive Ir | turns red |
 |---|---|---|---|---:|---|---|
-| W1 | `accept-cookie` (`WZ_CAP_ACCEPT_COOKIE`) | a stateless acceptor: the `InitAck` carries the negotiated state sealed (HMAC-SHA256) and read back from the `OpenSyn` | an empty cookie, the state held by the accepting link's session until its `OpenSyn`, a half-open link bounded by `MAX_ACCEPT_PENDING`, as `feat-peer.md` section 4.1 sets out | -7,000 to -9,000 (G3, and G3's lines in G5 and G7) | none: the handshake only | an `OpenSyn` on a link no `InitAck` state is held for is refused; a build without it holds no `decode_accept_cookie` (the cost gate's FORBIDDEN rule) |
+| W1 | `accept-cookie` (`WZ_CAP_ACCEPT_COOKIE`) | a stateless acceptor: the `InitAck` carries the negotiated state sealed (HMAC-SHA256) and read back from the `OpenSyn` | an empty cookie, the state held by the accepting link's session until its `OpenSyn`, a half-open link bounded by `MAX_ACCEPT_PENDING`, as `docs/c-abi-migration/feat-peer.md` section 4.1 sets out | -7,000 to -9,000 (G3, and G3's lines in G5 and G7) | none: the handshake only | an `OpenSyn` on a link no `InitAck` state is held for is refused; a build without it holds no `decode_accept_cookie` (the cost gate's FORBIDDEN rule) |
 | W2 | `link-admission` (`WZ_CAP_LINK_ADMISSION`) | one link to a remote node when both dial | each link a face of its own | -1,500 to -2,300 (G4) | none: at the handshake | two crossing dials make two faces without it, one with it |
 | W6 | `face-send-places` (`WZ_CAP_FACE_SEND_PLACES`) | each face its own send place: a publish to one face does not wait behind a send on another, a droppable one passes a held face over; an operation holds every face's place (`CoopEngine::live_on_link`) | one send place for every face, as zenoh-pico's one transmit lock: an operation holds that place and the session's lock and runs in its caller (the dial form's `hold_dial`), a publish writes each face under it; `HeldOperation`, `hold_faces_from`, the per-face `try_leg` and `wait_leg` and the held chain (`HeldSend`) are not compiled | -3,000 to -5,000 (the held operations' wrappers 2,100 to 2,900, `hold_faces_from` 341, `fan_out_in` 545, the per-face legs) | none per message: the read's slots are each face's still | a publish to two faces takes one place (`Takes::place_tries`); the cost gate FORBIDS `HeldOperation` in `pico-peer-coop` |
 | W3 | `udp-listen` (landed) | a `udp/` listener | refused by name | 0 here: already out of the case | | as landed |
 | W4 | `interest-answer` (landed) | answers a peer's unicast Interest | answers none | 0 here: already out of the case | | as landed |
 
-**W5 is not a capability.** `feat-peer.md` section 4.1 planned `runtime-plan` as a capability whose
+**W5 is not a capability.** `docs/c-abi-migration/feat-peer.md` section 4.1 planned `runtime-plan` as a capability whose
 off form needed its S3, a listening session laid out in a region the build fixes. The storage ruling
 of 2026-11-27 decides the zenoh-pico preset's form instead: `OnUse`, each table's memory taken at
-its first row, no plan, no region and no lender (`heap-native.md` sections 3.1, 9.1 and 11). A region
+its first row, no plan, no region and no lender (`docs/size/steps/heap-native.md` sections 3.1, 9.1 and 11). A region
 for a listening session would give that preset a form its ruling does not choose, so S3 is withdrawn.
 The plan's bytes leave the like-for-like case when the on-use open covers `runtime-plan`
-(`heap-native.md` section 10.2, the peer twin `pico-peer-coop-on-use`): each face's tables counted
+(`docs/size/steps/heap-native.md` section 10.2, the peer twin `pico-peer-coop-on-use`): each face's tables counted
 at its attach, the registry made by value. Expected on that twin against today's peer case: -12,000
 to -16,000 of G2 (the plan, the lend, `RegistryOf<ManyHolders>::new`, the lent pools); each face's
 tables made at its attach stay. The release keeps D12 and the plan.
@@ -129,11 +129,11 @@ says where a step is larger there.
 | step | what changes | peer case, B | release case `pico-api-coop-nostd`, B | receive Ir, and why | turns red | owner |
 |---|---|---:|---:|---|---|---|
 | **F1 (landed with this note)** | the runtime's task table of a build whose read steps every face itself is no table (`RuntimeForm::Taskless`) whether it dials, listens or reads on a thread: chosen by the fact that no link runs as a task (`not(wz_round)`), not by the feature `listen` or `threads`; a build that joins groups keeps its cells | -2,500 to -2,700: `run_among` 1,209, `claim_among` 540, `drop_among` 341, `settle` 160, `classify` 147, the wakers 67, `TaskCell::write_owned` 53, `RuntimeTables::runtime`'s 240, less the no-cell table's 102 | 0: it joins groups, whose sessions are tasks | none: the direct form runs no pass (`Core::run_tasks` is `wz_round`'s), and the read never calls the executor | `tests::direct_runtime::a_listening_session_whose_read_steps_its_faces_opens_a_runtime_of_no_cell` | this lane |
-| **F4 (landed, section 9.1)** | the accepting session machine of the reactive class: its eventless step from `SentOpenAck` to `Established` made an evented one in its SCXML source, so the reactive turn SCE is asked for (`docs/win-budget/size.md` section 10.3) covers the accepting build too | -1,500 to -2,500 (`Turn::run` 664 -> 1,336, `event_queue` +502, the general turn's other bodies) | -1,500 to -2,500 | per transport event fewer checks, never per sample | `machine_class_tests` with `session-unicast-accept`: the accepting machine of the class | the SCXML source here, the turn SCE's |
+| **F4 (landed, section 9.1)** | the accepting session machine of the reactive class: its eventless step from `SentOpenAck` to `Established` made an evented one in its SCXML source, so the reactive turn SCE is asked for (`docs/size/win-budget/size.md` section 10.3) covers the accepting build too | -1,500 to -2,500 (`Turn::run` 664 -> 1,336, `event_queue` +502, the general turn's other bodies) | -1,500 to -2,500 | per transport event fewer checks, never per sample | `machine_class_tests` with `session-unicast-accept`: the accepting machine of the class | the SCXML source here, the turn SCE's |
 | F5 | the read of many faces: `read_faces`, `wait_on_faces` and `face_turn` hold 10,949 against the client's 5,008 for the same face's turn; the inlined attribution of the three bodies says which part is the walk and which a form | to be measured; at most -3,000 | as the peer case | to be held to none | the read's tests over several faces | this lane, after a measurement cell |
 | F2 | the held operations as one hold and the operation in its caller where every face keeps its send place (W6 on): each face's hold kept by its site and let go of in reverse by one guard's drop, the held face found by a mark in the face rather than by the chain on the stack | 0 in the zenoh-pico preset (W6 off compiles none); today -2,100 to -2,900 (11 copies, 8,745 B: `declare_write_filter` 2,354, `undeclare_subscriber` 1,916, `declare_subscriber_on_wire` 1,126, `face_turn`'s replay 991; eight of them measured at 2,137 B over their client callers) | -4,500 to -6,000 (21 copies, 22,902 B) | none: an operation is a declaration, a query or a reply, never the read; `face_turn`'s replay hold is a turn's, not a message's | `direct::held_operation_tests`, the engine's declaration tests over faces | this lane; the send place's protocol is `wz-runtime-coop`'s `FaceSite` |
 | F3 (in steps: sections 9.3, 9.4) | the plan form's lend by a description walked once (as the region's `place_region` walks `RegionLines`), not each table's constructor inlined into the registry's | 0 on the on-use twin (no plan); today -4,000 to -7,000 (`RegistryOf<ManyHolders>::new` 4,925, `ArenaPlan::lay_out` 2,284, `lend_set` 1,286, `pool_rows` 616) | -4,000 to -7,000 | none: the open only | the arena's plan tests, and a description's lines test as the region's | the arena's owner (D12 form) |
-| **F6 (landed, section 9.2)** | one UDP driver for a dialled socket and a port's peer (`feat-peer.md` S2) | 0 (`udp-listen` off) | -1,500 to -2,500 (`UdpDriver<PortPeer<..>>` 3,699 beside `UdpDriver<PosixUdpSocket>` 1,836) | none: `recv_with` an arm per socket kind | the driver's tests over both sockets | lane T-LINK |
+| **F6 (landed, section 9.2)** | one UDP driver for a dialled socket and a port's peer (`docs/c-abi-migration/feat-peer.md` S2) | 0 (`udp-listen` off) | -1,500 to -2,500 (`UdpDriver<PortPeer<..>>` 3,699 beside `UdpDriver<PosixUdpSocket>` 1,836) | none: `recv_with` an arm per socket kind | the driver's tests over both sockets | lane T-LINK |
 
 No two forms of one thing are compiled side by side in the peer case: the client's region and the
 peer's plan are one each (`capi_coop::region` leaves with `listen`), and the session tables are
@@ -149,7 +149,7 @@ storage, wz's behaviours off), the scout step apart on both sides. Today: 90,861
 | step | kind | B, expected | mid | step after it, B | times zenoh-pico |
 |---|---|---:|---:|---:|---:|
 | today | | | | 90,861 | 24.0 |
-| storage on-use covering `runtime-plan` (`heap-native.md` N3c) | preset axis | 12,000 to 16,000 | 14,000 | 76,861 | 20.3 |
+| storage on-use covering `runtime-plan` (`docs/size/steps/heap-native.md` N3c) | preset axis | 12,000 to 16,000 | 14,000 | 76,861 | 20.3 |
 | W1 `accept-cookie` off | switch | 7,000 to 9,000 | 8,000 | 68,861 | 18.2 |
 | W6 `face-send-places` off | switch | 3,000 to 5,000 | 4,000 | 64,861 | 17.1 |
 | F1 (landed) | form | 2,500 to 2,700 | 2,650 | 62,211 | 16.4 |
@@ -175,7 +175,7 @@ The steps reach about 15 times, not 10: about 18,900 B are left over the target.
   `docs/c-abi-architecture.md`'s P2 and section 8 (every face read where it lies), which a form
   step does not undo.
 - **The listener and the links, about 9,000 (G6 less the scout's host calls): mostly the same work,
-  its excess the link layer's form**, which lane T-LINK owns (`docs/win-budget/size.md` section 9,
+  its excess the link layer's form**, which lane T-LINK owns (`docs/size/win-budget/size.md` section 9,
   the closed set of links; section 3.4, the dial's open as one body).
 - **What a new face is told, the engine's own and the language lines, about 15,000 (G8, G10 less
   W6's share, G11): the same work and the lines inlined in the bodies above**, which fall with them.
@@ -234,7 +234,7 @@ and, where each link runs as a task, `Reserved` for a listener and `ForOne` for 
   `pico-client-coop-nostd` and `pico-api-coop-nostd` unchanged.
 - The perf matrix's receive arm on `pico-client-coop-nostd`: its receive Ir as its last reading.
 - `python3 scripts/lib/size_ledger_gate.py --per-feature pico-api-coop-nostd pico-peer-coop` again,
-  so the head of `feat-peer.md` reads the step without W3, W4 and S1.
+  so the head of `docs/c-abi-migration/feat-peer.md` reads the step without W3, W4 and S1.
 
 ## 9. The steps landed after F1, and where F3 stands
 
@@ -266,7 +266,7 @@ already implied by the crate's own features.
   for a policy whose `REACTIVE_TURN` is `true` (the compiled reactive machine), so that the general
   turn's bodies leave the image by construction rather than by the compiler's constant
   propagation through an out-of-line function, and section 10.3 items 2 and 3 of
-  `docs/win-budget/size.md`. Nothing on the wz side waits on it: the machines' sources are of the
+  `docs/size/win-budget/size.md`. Nothing on the wz side waits on it: the machines' sources are of the
   class and the tests hold them there.
 - Expected: `pico-peer-coop` and `pico-api-coop-nostd` -1,500 to -2,500 in transport where the
   fold happens (`Turn::run` back towards its 664-byte client form, the `event_queue` internal

@@ -148,7 +148,7 @@ steps reach about 18,700 to 19,000 (client) and 80,000 (twin) of driver; zenoh-p
 26,087 lie beyond them, in the group's link and stage (about 17,000 in the twin, the group lane's
 R2 to R4 and this lane's D4 after them), the lock words (D2), and the link stack's form (about 19,000
 against zenoh-pico's 3,900: the stream and the datagram drivers, their storage and cells, step D5,
-`docs/win-budget/text.md` R1, which no lane carries now).
+`docs/size/win-budget/text.md` R1, which no lane carries now).
 
 ## 6. Seams
 

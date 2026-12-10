@@ -138,7 +138,7 @@ library and symbols, from the profile's one feature list (docs/capi-pico-additio
 program links every library of its package; the split package's name says `split` and its manifest
 `form` and `libraries`.
 
-The C library has no `std` form (docs/win-budget/std-heap.md, S1): the DLL is the cooperative
+The C library has no `std` form (docs/size/win-budget/std-heap.md, S1): the DLL is the cooperative
 engine over the system's own calls (`os-host`), built with the `capi-nostd` profile and
 configuration, as a release ships it (owner, 2026-11-23: docs/c-abi-engine-and-memory.md, E7). A
 package carries that build alone and no debug build (owner, 2026-12-08): the DLL links no C runtime
@@ -421,7 +421,7 @@ FORMS = {
     "single": (LIBRARY,),
     "split": (LIBRARY, EXT_LIBRARY),
 }
-# The standard library a package's DLL is built with: none (docs/win-budget/std-heap.md, S1: a C
+# The standard library a package's DLL is built with: none (docs/size/win-budget/std-heap.md, S1: a C
 # library has no `std` form), the cooperative engine over the system's own calls in its place
 # (`ENGINE_FEATURE`). The manifest states it, so a package of a tree that built the library with
 # `std` is told apart and refused.

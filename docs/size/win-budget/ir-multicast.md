@@ -4,7 +4,7 @@ Status: design, 2026-11-26. Scope: what one PUT costs the sender and the receive
 group, from the program's `z_publisher_put` to the group's `sendto` and from the group's
 `recvfrom` to the return of the subscriber's callback, in the shipped nostd form of the pico ABI
 (the `zenoh-pico_defconfig` preset, the coop engine). The unicast stages are designed in
-[ir-receive.md](ir-receive.md) and [ir-send-query.md](ir-send-query.md); none of them names the
+[docs/size/win-budget/ir-receive.md](ir-receive.md) and [docs/size/win-budget/ir-send-query.md](ir-send-query.md); none of them names the
 group's stage (`GroupTxStage`), the group's session step (`MulticastPump::step`) or the group's
 read, which is what this document designs. Every number marked *to measure* is a cell the main
 session fills.
@@ -90,7 +90,7 @@ The rows that reach the receive path's executor turn and system calls (R1, R2, R
 on the round-5a lane's rewrite of `engine/group.rs`, `group_drive.rs` and the engine's read,
 which this lane has merged, with the lock order round-5a settled (a read slot, then a face's
 send place in the order of the faces' table, then the session, then a row's latch;
-[c-abi-architecture.md](../c-abi-architecture.md) section 8.4).
+[c-abi-architecture.md](../../c-abi-architecture.md) section 8.4).
 
 ## 2. The send path
 
@@ -168,7 +168,7 @@ group holds input, up to `GROUP_READS_PER_MOVE` steps (`CoopEngine::step`,
 | R3 | the receive | `recv_with` through `GroupLink`, `Watched` (two `dyn` calls, the round's lending set and cleared around the datagram) and `HostGroupTransport::recv_with`: one `recvfrom` with `MSG_DONTWAIT`, the own-sender check; the read of a burst ends with one more `recvfrom` that answers `EAGAIN` | `engine/group.rs`, `wz-runtime-posix/src/multicast.rs`, `net.rs` |
 | R4 | frame and SN | `dispatch_multicast_inbound_kept`, `walk_kept`, `dispatch_multicast_frame_in_place`: the member by its source (`find_by_src`), the SN gate | `wz-session-core/src/multicast_rx.rs`, `multicast_dispatch.rs` |
 | R5 | records to the session | each record as an `IterationEvent` through `dyn EventSink` and `GatedEvents`, then the face's closures (`answering_asks`, `noting_members`, `dispatch`), `registry.with`, `dispatch_event` | `multicast_rx.rs`, `engine/group.rs`, `engine/registry.rs` |
-| R6 | delivery | the session's delivery to the subscriber, shared with unicast | [ir-receive.md](ir-receive.md) stages 4 to 7 |
+| R6 | delivery | the session's delivery to the subscriber, shared with unicast | [docs/size/win-budget/ir-receive.md](ir-receive.md) stages 4 to 7 |
 
 System calls per received datagram where the receiver keeps up (each burst one datagram long): a
 wait, one `recvfrom` and the `recvfrom` that answers `EAGAIN`, three against pico's one (M3

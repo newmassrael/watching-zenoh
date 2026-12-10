@@ -1,8 +1,8 @@
 # S3-1 at the level of code: one record of a put
 
-What `s2-s3-declare-and-put.md` section 4 calls S3-1 ("one walk of the links for a put"), read
+What `docs/size/steps/s2-s3-declare-and-put.md` section 4 calls S3-1 ("one walk of the links for a put"), read
 function by function in the peer base (b8e1c846, `size_ledger_gate.py --explain pico-peer-coop
---lines`, the same reading as `session-job-closure.md`), written down so that the step starts the
+--lines`, the same reading as `docs/size/readings/session-job-closure.md`), written down so that the step starts the
 day the lanes over the same functions land. Nothing here is built or measured yet.
 
 ## 1. What the peer image holds

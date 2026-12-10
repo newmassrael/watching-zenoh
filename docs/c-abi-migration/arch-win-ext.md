@@ -6,7 +6,7 @@ zenoh-pico built in the same job. This note reads why those rows rose from the h
 2026-11-25 to that of 2026-11-27, what the link and code generation of the DLL still lack, and what
 each extension door costs, and it states the steps that remove bytes, each landable alone. It
 extends `docs/c-abi-architecture.md` (principles P1 to P12, layers L0 to L4, migration section 5),
-`docs/c-abi-size-diet.md` and `docs/win-budget/size.md`; it changes none of them.
+`docs/c-abi-size-diet.md` and `docs/size/win-budget/size.md`; it changes none of them.
 
 ## 1. What of the migration has landed (read from `git log origin/main`)
 

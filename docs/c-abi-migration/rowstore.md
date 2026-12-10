@@ -86,7 +86,7 @@ The brief named two owners that hold no rows:
 
 - `wz_capi_coop::engine::direct` (twin 24,771, client 5,512) is the read of the faces: the read
   task's body (`run_body` 4,022 of it), `drive_link`, `open_links`, `face_turn`,
-  `zext_session_step`. The faces are rows of one table already (`DirectFaces`, `peer-rows.md` R2);
+  `zext_session_step`. The faces are rows of one table already (`DirectFaces`, `docs/size/steps/peer-rows.md` R2);
   the bytes are the walk over them, the receive walk lane's and the group-as-face-rows lane's.
 - `wz_session_core::time_range` (twin 5,769, client 0) is the grammar of the `_time` selector
   parameter (`decimal_digits` 1,789, `parse_edge` 1,601, `add_secs` 655), read by advanced's
@@ -106,7 +106,7 @@ As section 3.0 writes L3, for the rows:
 - **The relations on it.** (a) The session's own entities and gets (`SessionTables`), slot tables
   already. (b) What the peers write by id: a relation per row shape, every face a column (the chain
   that holds its rows), one form whatever the number of faces: a session of one face is the same
-  relation with one face in it (`peer-rows.md` P13). (c) The region form of the same relation for
+  relation with one face in it (`docs/size/steps/peer-rows.md` P13). (c) The region form of the same relation for
   the client, laid in its region, where today the face's tables are `FixedIdMap`s and `heapless`
   sequences inline.
 - **Shared state holds data only.** A relation is rows; what a call changes is the call's (the face

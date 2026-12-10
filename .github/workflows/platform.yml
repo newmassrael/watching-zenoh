@@ -1625,7 +1625,7 @@ jobs:
   # package a release ships is uploaded with its symbols (the PDB of each DLL)
   # whatever those readings say, and a size red can be read function by function from the same run.
   #
-  # Every DLL is the C library without `std` (docs/win-budget/std-heap.md, S1: `os-host` over the
+  # Every DLL is the C library without `std` (docs/size/win-budget/std-heap.md, S1: `os-host` over the
   # system's own calls), the only form it has. The rows `single` are the package a release ships
   # (owner, 2026-11-23, docs/c-abi-engine-and-memory.md E7, and the release workflow's
   # `windows-packages`, which runs the same action on the same rows): the one DLL, the examples and
