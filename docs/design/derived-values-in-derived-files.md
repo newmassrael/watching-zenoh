@@ -68,6 +68,6 @@ which `scripts/lib/derive_outputs_gate.py` holds:
 
 ## The move
 
-- The 32 gate headers the filing had numbered (rounds 4972 to 5030) cite `R<landing>` again,
+- The 31 gate headers the filing had numbered (rounds 4972 to 5030) cite `R<landing>` again,
   and their rounds are their rows.
 - The 32 notes whose revision has a record name it; the 54 whose revision has none are carried.

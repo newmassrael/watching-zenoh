@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
-"""R5030 (no register item) -- a derive action's `outputs` are what its code writes.
+"""R<landing> (no register item) -- a derive action's `outputs` are what its code writes.
 
 THE DEFECT THIS CLOSES. The landing queue's integrator merges an item onto main, and where the
 merge leaves a path unmerged that one of the `[land] derive` actions of bx.toml names among its

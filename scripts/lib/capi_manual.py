@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
-"""R4979 (no register item) -- the reference facts of the pico C ABI library, exported as versioned
+"""R<landing> (no register item) -- the reference facts of the pico C ABI library, exported as versioned
 data, and the renderer and judge of a manual made from them.
 
 ## What this tree gives

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
-"""R5006 (no register item) -- a move of the router pin lands after main saved its router.
+"""R<landing> (no register item) -- a move of the router pin lands after main saved its router.
 
 ## Why
 
