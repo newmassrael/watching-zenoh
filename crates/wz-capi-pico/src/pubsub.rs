@@ -6272,7 +6272,6 @@ mod tests {
         // SAFETY: the marshal is let go before `sample`.
         let marshal = unsafe { SampleMarshal::lent(&sample, true) };
         let kept = SampleParts::kept(&marshal).expect("a share and room for the key");
-        drop(marshal);
         assert_eq!(
             kept.sample.payload.as_ptr(),
             at,
