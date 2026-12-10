@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The plan knows, for a moved test leg, which tests the change can reach: when only private module files under a package tests directory differ, lane_digest narrow returns the package, target and module prefixes, and wz-plan does the same; selection and digests are unchanged.
+'''
+changes = '''
+- refactor(wz-plan): Name the narrowing's filter and target types.
+- feat(wz-plan): Port narrow, plain_mods and module_of to the planner.
+- feat(plan): Narrow a moved unit to the modules a change touches.
+'''
+verification = '''
+- Agent: lane_graph selftest 143 and lane_digest selftest 421 ok, each new rule red first; bx wz-plan named tests ran=10 passed; bx clippy wz-plan --all-targets -D warnings clean; 16 static gates rc 0. Hosted CI judges after landing.
+'''
+carry = '''
+- Step 3 carries the filter to the legs (runci_plan --tests, WZ_<LANE>_PART_TESTS), since a bx planned unit takes no unknown field.
+'''

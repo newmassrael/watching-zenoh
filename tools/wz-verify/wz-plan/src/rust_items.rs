@@ -63,6 +63,8 @@ pub struct RustScan {
     /// whether nothing the text declares reaches past its module and its descendants
     /// ([`private_module`]): a change of it moves only what that module's tests compile
     pub private: bool,
+    /// whether every module the text loads is found where its name says ([`plain_mods`])
+    pub plain_mods: bool,
 }
 
 /// After the opening quote at `pos`: the end of the string (after its closing quote), or none
@@ -586,6 +588,55 @@ pub fn private_module(text: &str) -> bool {
     true
 }
 
+/// `_plain_mods`: whether the modules a Rust text loads are its `mod name;` items at its top,
+/// each found where its name says: no `mod name;` inside a bracket (an inline module's is found
+/// under that module's name), no `#[path]` or `#[macro_use]`, and no macro invoked where an item
+/// stands, whose expansion may declare a module.
+pub fn plain_mods(text: &str) -> bool {
+    let toks = tokens(text, true);
+    // Per open bracket: whether it is an inline module's body.
+    let mut stack: Vec<bool> = vec![];
+    for (i, t) in toks.iter().enumerate() {
+        if t.opens() {
+            stack.push(
+                t.value == "{"
+                    && i >= 2
+                    && toks[i - 1].kind == Kind::Ident
+                    && toks[i - 2].is(Kind::Ident, "mod"),
+            );
+        } else if t.closes() {
+            stack.pop();
+        } else if t.is(Kind::Ident, "mod")
+            && !stack.is_empty()
+            && toks.get(i + 1).is_some_and(|n| n.kind == Kind::Ident)
+            && toks.get(i + 2).is_some_and(|n| n.is(Kind::Punct, ";"))
+        {
+            return false;
+        } else if t.is(Kind::Punct, "#") {
+            let at = if toks.get(i + 1).is_some_and(|n| n.is(Kind::Punct, "!")) {
+                i + 2
+            } else {
+                i + 1
+            };
+            if toks.get(at).is_some_and(|n| n.is(Kind::Punct, "["))
+                && toks.get(at + 1).is_some_and(|n| {
+                    n.kind == Kind::Ident && matches!(n.value, "path" | "macro_use")
+                })
+            {
+                return false;
+            }
+        } else if t.is(Kind::Punct, "!")
+            && i >= 1
+            && toks[i - 1].kind == Kind::Ident
+            && stack.iter().all(|m| *m)
+            && toks[i - 1].value != "macro_rules"
+        {
+            return false;
+        }
+    }
+    true
+}
+
 /// The text without its test-only items; none when it has none.
 pub fn without_test_items(text: &str) -> Option<String> {
     scan_parts(text).0
@@ -596,6 +647,7 @@ pub fn rust_scan(text: &str) -> RustScan {
     let (kept, mut scan) = scan_parts(text);
     scan.free = kept.map(|k| crate::digest::hex(&Sha256::digest(k.as_bytes())));
     scan.private = private_module(text);
+    scan.plain_mods = plain_mods(text);
     scan
 }
 

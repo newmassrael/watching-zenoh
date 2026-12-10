@@ -1129,6 +1129,8 @@ class RustScan(NamedTuple):
     #: whether nothing the text declares reaches past its module and its descendants
     #: (`_private_module`): a change of it moves only what that module's tests compile
     private: bool = False
+    #: whether every module the text loads is found where its name says (`_plain_mods`)
+    plain_mods: bool = False
 
 
 #: The tokens `rust_scan` reads: punctuation, string literals (plain, prefixed and raw), the
@@ -1441,6 +1443,33 @@ def _private_module(text: str) -> bool:
     return True
 
 
+def _plain_mods(text: str) -> bool:
+    """Whether the modules a Rust text loads are its `mod name;` items at its top, each found
+    where its name says: no `mod name;` inside a bracket (an inline module's is found under that
+    module's name), no `#[path]` or `#[macro_use]`, and no macro invoked where an item stands,
+    whose expansion may declare a module."""
+    toks = _rust_tokens(text, _RUST_ALL_MARK)
+    stack: list[bool] = []  # per open bracket: whether it is an inline module's body
+    for i, (kind, value, _s, _e) in enumerate(toks):
+        if kind == "p" and value in _OPENS:
+            stack.append(value == "{" and i >= 2 and toks[i - 1][0] == "i" and _is(toks[i - 2], "i", "mod"))
+        elif kind == "p" and value in _CLOSES:
+            if stack:
+                stack.pop()
+        elif (kind == "i" and value == "mod" and stack and i + 2 < len(toks) and toks[i + 1][0] == "i"
+              and _is(toks[i + 2], "p", ";")):
+            return False
+        elif kind == "p" and value == "#":
+            at = i + 2 if i + 1 < len(toks) and _is(toks[i + 1], "p", "!") else i + 1
+            if (at + 1 < len(toks) and _is(toks[at], "p", "[") and toks[at + 1][0] == "i"
+                    and toks[at + 1][1] in ("path", "macro_use")):
+                return False
+        elif kind == "p" and value == "!" and i >= 1 and toks[i - 1][0] == "i" and all(stack):
+            if toks[i - 1][1] != "macro_rules":
+                return False
+    return True
+
+
 def without_test_items(text: str) -> str | None:
     """The Rust text without its test-only items; None when it has none."""
     return _rust_parts(text)[0]
@@ -1450,7 +1479,7 @@ def rust_scan(text: str) -> RustScan:
     """What a Rust text holds for a build that is not its package's test build."""
     kept, scan = _rust_parts(text)
     return scan._replace(free=None if kept is None else hashlib.sha256(kept.encode("utf-8")).hexdigest(),
-                         private=_private_module(text))
+                         private=_private_module(text), plain_mods=_plain_mods(text))
 
 
 def _join(base: str, rel: str) -> str:
@@ -1583,7 +1612,7 @@ def _stored_scan(oid: str) -> RustScan | None:
         doc = json.loads(plan_store.read_text(SCAN_STORE / _scanner_version() / oid[:2] / f"{oid}.json"))
         return RustScan(doc["free"], tuple((n, p) for n, p in doc["test_mods"]), tuple(doc["mods"]),
                         tuple(doc["kept_strings"]), tuple(doc["strings"]), tuple(doc["data"]),
-                        tuple(doc["kept_data"]), bool(doc["private"]))
+                        tuple(doc["kept_data"]), bool(doc["private"]), bool(doc["plain_mods"]))
     except (OSError, ValueError, KeyError, TypeError):
         return None
 
@@ -1850,6 +1879,53 @@ def untargeted(tree, d: str, files: list[str], targets: frozenset[str]) -> set[s
         else:
             out.update(p for p in files if p.startswith(base))
     return {p for p in out if not _held(p, keep)}
+
+
+def package_targets_of(tree, d: str) -> tuple[dict[str, dict[str, tuple[str, ...]]], set[str]]:
+    """Of the package in `d`: {kind: {name: its places}} of each target kind of `TARGET_TABLES`
+    (`_kind_targets`), and the root of every target, those of the library and the binaries a
+    manifest gives a `path` too."""
+    files = tree.under(d)
+    kinds, shared = package_targets(tree.text(_join(d, "Cargo.toml")) or "")
+    found = {kind: _kind_targets(files, d, kind, auto, declared) for kind, (auto, declared) in kinds.items()}
+    roots = {places[0] for targets in found.values() for places in targets.values() if places}
+    roots.update(p for path in shared for p in _root_places(d, path)[:1])
+    return found, roots
+
+
+_MOD_SEGMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def module_of(tree, root: str, path: str) -> tuple[str, ...] | str | None:
+    """The module names, from the crate root `root` (whose children are beside it) to the Rust
+    source `path`, under which the crate loads it; None when it does not load it, and a reason
+    when this reader cannot tell where it does: a source on the way whose modules are not
+    `plain_mods`, or a module declared and found in two places or none. Each source on the way
+    is plain, so a module it does not declare is one it does not load."""
+    if path == root:
+        return "it is the crate's root"
+    base = posixpath.dirname(root)
+    prefix = base + "/" if base else ""
+    if not path.startswith(prefix) or not path.endswith(".rs"):
+        return None
+    names = path[len(prefix):-3].split("/")
+    if names[-1] == "mod":
+        names.pop()
+    if not names or not all(_MOD_SEGMENT.fullmatch(n) for n in names):
+        return None
+    at = root
+    for k, name in enumerate(names):
+        scan = _scan_of(tree, at)
+        if not scan.plain_mods:
+            return f"{at} may load a module elsewhere than its name says"
+        if name not in scan.mods and (name, None) not in scan.test_mods:
+            return None
+        stem = prefix + "/".join(names[:k + 1])
+        found = [p for p in (stem + ".rs", stem + "/mod.rs") if p in tree.entries]
+        if len(found) != 1:
+            return f"{at} declares module {name}, found in {len(found)} places"
+        at = found[0]
+    return tuple(names) if at == path else None
 
 
 def test_free(tree, spaces: dict[str, Workspace], builds: dict[str, set[str]],
@@ -2359,6 +2435,45 @@ def selftest() -> int:
     ]:
         got_private = rust_scan(text).private
         expect(f"{text!r} is private: {want}", got_private == want, got_private)
+    # Red if a text that may load a module elsewhere than its name says is read as plain (the
+    # module path of a file under it would be read from a place it does not load), or one that
+    # cannot is not.
+    for text, want in [
+        ("mod a;\npub mod b;\n#[cfg(test)]\nmod c;\nmod d { fn f() {} }\nfn g() { m!(); }\n", True),
+        ("macro_rules! m { () => {} }\nmod a;\n", True),
+        ("mod d { mod a; }\n", False),
+        ('#[path = "x.rs"]\nmod a;\n', False),
+        ("#[macro_use]\nmod a;\n", False),
+        ("mods!{ a }\n", False),
+        ('include!("more.rs");\n', False),
+    ]:
+        got_plain = rust_scan(text).plain_mods
+        expect(f"{text!r} loads its modules where their names say: {want}", got_plain == want, got_plain)
+    modules = MemoryTree({
+        "t/it/main.rs": "mod files;\nmod gone;\n",
+        "t/it/files.rs": "mod t;\nmod both;\nmod none;\n",
+        "t/it/files/t.rs": "#[test]\nfn a() {}\n",
+        "t/it/files/u.rs": "#[test]\nfn b() {}\n",
+        "t/it/files/both.rs": "", "t/it/files/both/mod.rs": "",
+        "t/it/other/x.rs": "",
+        "t/one.rs": "mod common;\n", "t/common/mod.rs": "fn c() {}\n",
+        "t/wild.rs": "items!{}\nmod common;\n",
+    })
+    # Red if a module path is read from a file no `mod` on the way loads, or a module found in two
+    # places, or below a text that may load it elsewhere, is read as one place.
+    for root, path, want in [
+        ("t/it/main.rs", "t/it/files/t.rs", ("files", "t")),
+        ("t/it/main.rs", "t/it/files.rs", ("files",)),
+        ("t/it/main.rs", "t/it/files/u.rs", None),
+        ("t/it/main.rs", "t/it/other/x.rs", None),
+        ("t/it/main.rs", "t/it/files/both.rs", "t/it/files.rs declares module both, found in 2 places"),
+        ("t/it/main.rs", "t/it/main.rs", "it is the crate's root"),
+        ("t/one.rs", "t/common/mod.rs", ("common",)),
+        ("t/one.rs", "t/it/files/t.rs", None),
+        ("t/wild.rs", "t/common/mod.rs", "t/wild.rs may load a module elsewhere than its name says"),
+    ]:
+        got_module = module_of(modules, root, path)
+        expect(f"{path} under {root} is module {want}", got_module == want, got_module)
     with tempfile.TemporaryDirectory(prefix="wz-lane-graph-scans-") as store:
         SCAN_STORE = Path(store)
         source = "#[cfg(test)]\nmod unit;\nmod kept;\nconst P: &str = \"data/x.bin\";\n"
