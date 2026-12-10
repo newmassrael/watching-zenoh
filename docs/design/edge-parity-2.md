@@ -602,22 +602,31 @@ made in it; `declare_on`'s and `declare_querier_into`'s bodies deleted. After L3
 engine's call is the relation's insert; this step does not wait on it. Estimate twin -700 / -1,100,
 client -400 / -700.
 
-### 8.7 DK1, the key expressions
+### 8.7 DK1, the key expressions (withdrawn)
 
 Already in the code: the view constructors are one body over `how` flags (`key_from`), the relations
 one (`key_pair`), concat and join one (`key_compose`), and an owned key is six words, no box
-(`DeclaredKeyexpr`). Left: the owned key holds its text in a held key of its own and, when declared,
-a second hold of the session's declaration (`Covering`, `hold_shared`); a clone copies the text
-(`kept_with` 547); a composed key is written twice (`key_compose` then `store_canonized` 938);
-the loan of an owned key resolves its form each call (`lent_of` 871 client). Twin 5,841 B of key
-door bodies, client 6,130, against zenoh-pico's 1,725 owner lines (2,326 whole shells).
+(`DeclaredKeyexpr`).
 
-Stages: (a) red: `a_composed_key_is_held_once_and_lent_from_its_hold` (a concat's view is the held
-bytes and its clone a second hold of them; red if the owned block keeps a text of its own) and
-`a_full_arena_refuses_a_key_with_its_code_and_a_null_key`; (b) the owned key the hold alone: its
-text the hold's bytes, a clone a hold, a composition written once into the hold's place; `kept_with`,
-the text copy of `store_canonized` and the second resolution of `wire_key_of` deleted. Estimate
--1,300 / -1,800 both cases.
+Read again before the first stage, the premises of the plan do not hold:
+
+- A clone does not copy the text. `kept_with` shares the key's block in the session's key arena
+  (`KeyAsk::Share`) for a key of a session; only a key of no session copies its text, which has
+  no arena to share.
+- An owned key holding its text and, when declared, the declaration beside it is the shape of
+  zenoh-pico's own key (`_z_declared_keyexpr_t { _declaration, _inner }`). One hold for both
+  would give the text a second form to read, more code, not less.
+- A composed key written once into its hold needs the session core's key arena to hand out a block
+  to write into, which is the session lane's arena work; what it saves is one copy of the text
+  and a stack buffer of the longest key, not a body.
+
+The door's key bodies in the twin (explain of the size base): `key_from` 638 B,
+`z_declare_keyexpr` 632, `store_canonized` 599, `kept_with` 547, `judge_canon` 403,
+`extended_from` 374, `key_compose` 330, `wire_key_on` 262. The large key bodies are not the
+door's: the session core's canonizer walk (`CanonWalk::next` 2,630 B against zenoh-pico's
+`_z_keyexpr_canonize` 872) and its matching walks (`keyexpr_walk` 1,129, `keyexpr_relation_dp`
+1,046, `relate` 854, `keyexpr_chunk_intersects` 850). They are a step of the lane that owns
+`keyexpr_canon` and `keyexpr_match`, not of this door layer. The step is withdrawn.
 
 ### 8.8 DR2, the reply's half
 
