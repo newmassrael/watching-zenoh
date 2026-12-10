@@ -38,10 +38,14 @@ before submission: nothing of them has to wait for the integrator.
      commit its caller meant), so it is refused and the items that hold it are named. A round of
      the ledger alone says so (`--ledger-only`), and is refused where it changes anything of main
      but round descriptors (docs/design/land-submit-side.md, 8).
+  6. what those of the pre-push hook's gates say that read the item alone and build nothing of it (its
+     Rust sources' format, a module it removes, the fleet's plan it moves, the layer of its test
+     modules, the pinning lock's features): a candidate's refusal holds every item behind it, and
+     these are the gates whose refusal the folder that submits can read now (`TIP_GATES`).
 
 Every object these merges write goes to a directory of this process (`git_tree.scratch_objects`)
-and is gone when the judgment is made. It reads git's objects and nothing else: no lane, build or
-test runs (owner decision 2026-12-05, no lane before a landing), and the integrator's derive
+and is gone when the judgment is made. No lane, build or test runs (owner decision 2026-12-05, no
+lane before a landing), and the integrator's derive
 actions (the round it files, ABI numbers, test records), which write after the merge, are not
 made here, so a conflict in what they write is not seen.
 
@@ -58,14 +62,16 @@ judges the same before it submits.
       its fetch moves no remote-tracking ref) and the queue's open items
   python3 scripts/lib/land_preflight.py --selftest
 
-Exit codes: 0 the queue would take the item as far as git says; 1 it would return it (a conflict
-with main or with an item ahead, or a merge gate 0m refuses), a new round would file a round
+Exit codes: 0 the queue would take the item as far as this says; 1 it would return it (a conflict
+with main or with an item ahead, or a gate of the hook refuses), a new round would file a round
 twice, or the item has nothing of its own (5); 2 usage, git failed, or the queue was not read, so
 what its items hold is not known.
 """
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import os
 import shutil
@@ -110,6 +116,8 @@ ITEM_REFS = ("refs/bx-land/{target}/items/{id}", "refs/heads/bx-land/{target}/it
 COMMITS_SHOWN = 6
 #: How many paths a line of the report names.
 PATHS_SHOWN = 4
+#: How many of its last lines a gate that refuses is told by.
+GATE_LINES_SHOWN = 20
 #: Where the round descriptors an item carries are (`scripts/lib/round_descriptor.py`).
 ROUNDS_PENDING = "docs/rounds/pending/"
 #: The identity and dates of the trial commits that stack the queue's items: no host's identity,
@@ -122,6 +130,42 @@ TRIAL_COMMIT_ENV = {
     "GIT_COMMITTER_EMAIL": "land-preflight@invalid",
     "GIT_COMMITTER_DATE": "@0 +0000",
 }
+
+
+@dataclass(frozen=True)
+class TipGate:
+    """A gate of the pre-push hook the submitting folder can run on the item's commit: the hook's
+    name of it, the script of the commit it runs, and its command, in which `{range}` is what the
+    item adds to main, `{head}` the commit. `clean`, where the gate reads the checkout, names the
+    paths that must be the commit's. `reads`, where the gate does not itself read only what the
+    item moves, names what it judges by: an item that moves none of it is not judged again."""
+
+    name: str
+    script: str
+    command: tuple[str, ...]
+    clean: tuple[str, ...] = ()
+    reads: tuple[str, ...] = ()
+
+    def argv(self, range_: str, head: str) -> list[str]:
+        return [word.format(range=range_, head=head) for word in self.command]
+
+
+#: 1b and 1d are not here: they read what the integrator files on the candidate.
+TIP_GATES = (
+    TipGate("1c", "scripts/lib/rust-fmt-scope.sh",
+            ("bash", "-c", 'source "$0" && wz_fmt_landed "land preflight: [gate 1c]" "$1"',
+             "scripts/lib/rust-fmt-scope.sh", "{range}")),
+    TipGate("1e", "scripts/lib/removed_module_callers_gate.py",
+            ("python3", "-I", "-B", "scripts/lib/removed_module_callers_gate.py", "--range", "{range}")),
+    TipGate("1f", "scripts/lib/runci_plan.py",
+            ("python3", "-I", "-B", "scripts/lib/runci_plan.py", "--check", "--tree", "{range}")),
+    TipGate("1g", "scripts/wz-verify.sh",
+            ("bash", "scripts/wz-verify.sh", "deterministic_test_layer_gate", "--check"),
+            clean=("crates", "docs/deterministic-tests"),
+            reads=("crates", "docs/deterministic-tests", "tools/wz-verify")),
+    TipGate("1h", "scripts/lib/capi_library_build.py",
+            ("python3", "-I", "-B", "scripts/lib/capi_library_build.py", "--check", "{head}:")),
+)
 
 
 @dataclass(frozen=True)
@@ -175,13 +219,15 @@ class Report:
     held: list[tuple[Queued, list[str]]] = field(default_factory=list)
     #: what an item said to be of the ledger alone changes of the base beside it
     beside: list[str] = field(default_factory=list)
+    #: the gates of the hook that refuse the item, each with what it said
+    gates: list[tuple[TipGate, str]] = field(default_factory=list)
 
     def bare(self) -> bool:
         """Whether the item has nothing of its own beside round descriptors."""
         return self.left is not None and not self.left
 
     def refused(self) -> bool:
-        return bool(self.main or self.queue or self.rounds or self.bare() or self.beside
+        return bool(self.main or self.queue or self.rounds or self.bare() or self.beside or self.gates
                     or any(v.findings for v in self.merges))
 
     def lines(self) -> list[str]:
@@ -234,6 +280,12 @@ class Report:
                        f"{_some(self.beside)} of {self.name}")
             out.append("  to land it: without --ledger-only, or the round alone from a branch at "
                        f"{self.name}")
+        for gate, said in self.gates:
+            out.append(f"  GATE {gate.name} of the pre-push hook refuses it:")
+            out += [f"      {line}" for line in said.splitlines()]
+        if self.gates:
+            out.append("  to land it: repair what the gate names in a commit; the integrator runs the same gate "
+                       "on the candidate and would return the item")
         out += [f"  {note}" for note in self.notes]
         if not self.refused() and not self.nothing:
             judged = len([v for v in self.merges if not v.unjudged])
@@ -447,8 +499,47 @@ def fetch_items(root: Path, items: list[Queued]) -> None:
                 continue
 
 
+def tip_gates(root: Path, base: str, head: str,
+              gates: tuple[TipGate, ...] = TIP_GATES) -> tuple[list[tuple[TipGate, str]], list[str]]:
+    """The gates of the hook that refuse `head`, each with the end of what it printed, and a note
+    for each that did not judge it. They run together; a status reads as the hook reads it
+    (scripts/lib/push-verdict.sh). What the item adds to main starts at their merge base: from
+    `base` itself, what main gained since would read as what the item removes."""
+    head = _text(root, "rev-parse", "--verify", f"{head}^{{commit}}").strip()
+    range_ = f"{_text(root, 'merge-base', base, head).strip()}..{head}"
+    at_head = _text(root, "rev-parse", "HEAD").strip() == head
+    refused: list[tuple[TipGate, str]] = []
+    notes: list[str] = []
+    started: list[tuple[TipGate, subprocess.Popen]] = []
+    for gate in gates:
+        if not _text(root, "ls-tree", "--name-only", head, "--", gate.script).strip():
+            notes.append(f"gate {gate.name} was not run: {head[:12]} has no {gate.script}")
+        elif gate.reads and not _text(root, "diff", "--name-only", *range_.split(".."), "--", *gate.reads).strip():
+            continue
+        elif gate.clean and not (at_head and not _text(root, "status", "--porcelain", "--untracked-files=normal",
+                                                       "--ignore-submodules=all", "--", *gate.clean)):
+            notes.append(f"gate {gate.name} was not run: {' and '.join(gate.clean)} here are not {head[:12]}'s")
+        else:
+            try:
+                started.append((gate, subprocess.Popen(
+                    gate.argv(range_, head), cwd=root, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT, text=True, errors="replace")))
+            except OSError as err:
+                notes.append(f"gate {gate.name} was not run: {err}")
+    for gate, run in started:
+        said, _ = run.communicate()
+        if run.returncode == 0:
+            continue
+        shown = said.strip().splitlines()[-GATE_LINES_SHOWN:]
+        if run.returncode == 2 or run.returncode >= 126 or run.returncode < 0:
+            notes.append(f"gate {gate.name} could not judge it (rc {run.returncode}): {' | '.join(shown[-2:])}")
+        else:
+            refused.append((gate, "\n".join(shown)))
+    return refused, notes
+
+
 def run_check(root: Path, bx: str | None, new_round: bool = False, ledger_only: bool = False,
-              head: str = "HEAD", base: str = BASE) -> int:
+              head: str = "HEAD", base: str = BASE, gates: tuple[TipGate, ...] = TIP_GATES) -> int:
     notes: list[str] = []
     queue: list[Queued] | None = None
     if bx is None:
@@ -463,6 +554,9 @@ def run_check(root: Path, bx: str | None, new_round: bool = False, ledger_only: 
         report = preflight(root, base, head, queue, None, new_round, ledger_only)
         if new_round:
             report.rounds = uncarried_rounds(root, head, queue)
+        if not (report.refused() or report.nothing or ledger_only):
+            report.gates, unjudged = tip_gates(root, base, head, gates)
+            notes += unjudged
     except GitError as err:
         print(f"land preflight: {err}", file=sys.stderr)
         return EXIT_USAGE
@@ -689,6 +783,66 @@ def selftest() -> int:
         r = preflight(root, main, start, queue, {})
         expect("a commit main already holds is nothing to land",
                not r.refused() and r.nothing and not any("ok:" in ln for ln in r.lines()), r.lines())
+
+        # The hook's gates on the item's commit.
+        at(main)
+        judged = fx.commit({"gate.sh": "", "b.txt": edit(body, 9, "judged")})
+
+        def gate(name: str, script: str, *clean: str) -> TipGate:
+            return TipGate(name, "gate.sh", ("bash", "-c", script, "{range}", "{head}"), clean)
+
+        got, said = tip_gates(root, start, judged, (
+            gate("ok", "exit 0"), gate("no", "echo first; echo why >&2; exit 1"), gate("built", "exit 101"),
+            gate("unread", "echo no list; exit 2"), gate("gone", "exit 127"),
+            TipGate("absent", "nowhere.sh", ("bash", "-c", "exit 1")),
+            TipGate("lacks", "gate.sh", ("no-such-command-here",))))
+        # Red when a gate that could not judge refuses the item, or one that refused is let past.
+        expect("a gate of the hook that refuses the item's commit is named, with what it said",
+               [(g.name, text) for g, text in got] == [("no", "first\nwhy"), ("built", "")], got)
+        expect("a gate that could not judge, that the commit has not or that did not start is a note",
+               len(said) == 4 and all(any(f"gate {name} " in n for n in said)
+                                      for name in ("unread", "gone", "absent", "lacks")), said)
+        got, said = tip_gates(root, start, judged, (gate("args", '[ "$0 $1" = "' + f"{start}..{judged} {judged}"
+                                                         + '" ]'),))
+        expect("a gate is given what the item adds to main, and its commit", got == [] and said == [], (got, said))
+        # Red when what main gained since the item's base is read as what the item removes.
+        at(start)
+        behind = fx.commit({"gate.sh": "", "b.txt": edit(body, 9, "behind")})
+        got, _ = tip_gates(root, main, behind, (gate("range", f'[ "$0" = "{start}..{behind}" ]'),))
+        expect("what an item behind main adds starts where it left main", got == [], got)
+        at(judged)
+        (root / "b.txt").write_text("not the commit's\n", encoding="utf-8")
+        got, said = tip_gates(root, start, judged, (gate("here", "exit 1", "b.txt"),
+                                                    gate("elsewhere", "exit 1", "a.txt")))
+        expect("a gate that reads the checkout is not run where the checkout is not the commit's",
+               [g.name for g, _ in got] == ["elsewhere"] and any("gate here was not run" in n for n in said),
+               (got, said))
+        at(judged)
+        got, said = tip_gates(root, main, judged, tuple(
+            TipGate(path, "gate.sh", ("bash", "-c", "exit 1"), reads=(path,)) for path in ("a.txt", "b.txt")))
+        # Red when an item is judged by a gate it moves nothing of, a minute for nothing.
+        expect("a gate that says what it judges by is run where the item moves some of it",
+               [g.name for g, _ in got] == ["b.txt"] and said == [], (got, said))
+        at(main)
+        got, said = tip_gates(root, start, judged, (gate("here", "exit 1", "b.txt"),))
+        expect("nor where the checkout is another commit's", got == [] and len(said) == 1, (got, said))
+        told_by = Report(main, judged, gates=[(gate("1x", ""), "why\nthen")])
+        expect("a report with a gate that refuses refuses, and says the gate and its words",
+               told_by.refused() and any("GATE 1x" in ln for ln in told_by.lines())
+               and "      why" in told_by.lines(), told_by.lines())
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as why:
+            ends = [run_check(root, None, False, False, judged, start, (gate("1x", script),))
+                    for script in ("echo no; exit 1", "exit 0")]
+        # Red when the check does not ask the hook's gates. Nothing read the queue: 2 where none refuses.
+        expect("the check refuses an item one of the hook's gates refuses",
+               ends == [EXIT_FAIL, EXIT_USAGE] and "GATE 1x" in why.getvalue(), (ends, why.getvalue()))
+        hook = (REPO_ROOT / ".githooks/pre-push").read_text(encoding="utf-8")
+        for tip in TIP_GATES:
+            section = hook.partition(f"# ─── gate {tip.name} ")[2].partition("# ─── ")[0]
+            # Red when the hook runs a gate by another command than the preflight does.
+            words = [w for w in tip.command if w.startswith("--") or w.endswith("_gate")] or ["wz_fmt_landed"]
+            expect(f"the hook's gate {tip.name} is the preflight's", tip.script in section
+                   and all(w in section for w in words) and (REPO_ROOT / tip.script).is_file(), words)
 
         # What is the item's own. The shape of 2026-12-11: a folder still on an item's commit, with
         # another lane's round to be written on it.

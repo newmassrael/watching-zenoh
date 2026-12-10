@@ -40,7 +40,8 @@
 #      commits on them and how to land the item). It refuses too an item that changes nothing,
 #      beside round descriptors, that `origin/main` and the open items do not hold already, and
 #      names the items that hold it: a round on another item's commit. A landing of the ledger
-#      alone says `--ledger-only`, and is refused where it changes anything else of `origin/main`;
+#      alone says `--ledger-only`, and is refused where it changes anything else of `origin/main`.
+#      And it refuses an item that one of the hook's gates it can run here refuses (`TIP_GATES`);
 #   3. when append-round arguments follow `--`, writes them as a round descriptor
 #      (`docs/rounds/pending/`, `round_descriptor.py write`, which refuses what the
 #      descriptor alone decides: its keys, empty prose, an impact id holding a comma or

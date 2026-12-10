@@ -177,6 +177,24 @@ refused (it could not have been submitted either: the same queue takes the item)
 whose commit the clone could not fetch is named and not judged, since an item that landed between
 the two reads is such an item.
 
+**The hook's gates it can ask now** (`tip_gates`). The queue judges one candidate at a time, so a
+candidate the pre-push hook refuses costs every item behind it. Gates 1c, 1e, 1f, 1g and 1h read the
+item alone and build nothing of it, so the preflight runs them on its commit, side by side, and
+refuses the item a gate refuses; each is the hook's own command, which the selftest holds. A range
+starts at the merge base with main, not at its tip, where what main gained since would read as what
+the item removes. Gate 1g reads the whole checkout, so it runs only for an item that moves what it
+judges by. Gates 1b and 1d are not asked: what they refuse (a pending ABI record, a header waiting
+for its round) is what the integrator files on the candidate. A gate that could not judge is said
+and refuses nothing, since the integrator asks it again.
+
+**A refusal ends the hook in 1** (`scripts/lib/push-verdict.sh`, held by `push_verdict_gate.py`).
+The integrator reads the hook's status as 0 passed, 1 refused, 2 or more not judged (bx RFC 0024,
+4.5), and a candidate not judged is neither narrowed to an item nor returned. The hook ended in the
+number of gates that refused, so two refusals on 2026-12-11 were "not judged" and held the queue for
+an hour. It ends in 1 whatever the number; 2 is for a tool the machine lacks or an input that could
+not be read. The derive actions and the merge drivers need no such care: any status but 0 is the
+action's or the merge's failure there.
+
 ## 9. Relation to other designs
 
 - docs/design/ledger-entry-at-author-time.md (2026-12-04, no code) moves the append, with its gates,
