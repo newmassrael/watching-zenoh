@@ -609,8 +609,7 @@ def pss_mb(pid: int) -> int:
 def pool_size(most: int, per_mb: int) -> int:
     """How many workers of about `per_mb` each a held tool has room for beside what it holds now:
     at most `most`, at least 1; `most` where the tool is not held. A forked worker comes to hold,
-    as its own, each page of its parent it touches (a reference count is a write), and what the
-    programs it runs hold."""
+    as its own, each page of its parent it touches (a reference count is a write)."""
     if not isinstance(_HELD.get("limit_mb"), int):
         return most
     return max(1, min(most, room_mb() // max(per_mb, 1)))
@@ -624,14 +623,22 @@ SITES_ENV = "WZ_TOOL_MEMORY_SITES"
 #: How long a run stopped past its cap has to write its sites before it is killed.
 SITES_SECONDS = 120.0
 
-# The child: run the script as __main__ and, at exit, write its own peak (KB) to the pipe; with
+# The child: run the script as __main__ and, at exit, write its own peak (KB) to the pipe, which
+# ru_maxrss is not: the kernel starts it at what the process that started this one held. With
 # SITES_ENV, trace its allocations and write where it holds most at exit or on SIGUSR1.
 _BOOT = (
-    "import atexit, os, resource, runpy, sys\n"
+    "import atexit, os, re, runpy, sys\n"
     "fd = int(sys.argv[1]); script = sys.argv[2]\n"
     "sys.argv = [script] + sys.argv[3:]\n"
     "sys.path.insert(0, os.path.dirname(os.path.abspath(script)))\n"
-    "atexit.register(lambda: os.write(fd, b'%d\\n' % resource.getrusage(resource.RUSAGE_SELF).ru_maxrss))\n"
+    "def peak():\n"
+    "    try:\n"
+    "        with open('/proc/self/status', encoding='ascii', errors='replace') as status:\n"
+    "            return int(re.search(r'VmHWM:\\s+(\\d+)', status.read()).group(1))\n"
+    "    except (OSError, AttributeError):\n"
+    "        import resource\n"
+    "        return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss\n"
+    "atexit.register(lambda: os.write(fd, b'%d\\n' % peak()))\n"
     f"n = int(os.environ.get('{SITES_ENV}') or 0)\n"
     "if n:\n"
     "    import signal, tracemalloc\n"
@@ -1063,6 +1070,13 @@ def selftest() -> int:
         expect("a tool that ends by itself has its status and no stop", large.rc == 0 and not large.stopped,
                large)
         spawned = measure(f"{LIB}/spawns.py", [], cwd=root)
+        # Red if the own peak began at what the measuring process held (ru_maxrss does): a check
+        # that had grown to 100 MB measured every selftest at 100 MB.
+        ballast = bytearray(b"\1") * (160 << 20)
+        beside = measure(f"{LIB}/holds.py", [], cwd=root)
+        del ballast
+        expect("a tool is measured alike by a process that holds much",
+               abs(beside.peak_kb - small.peak_kb) < 16 << 10, (small, beside))
         # Red if the own peak counted the tool's children (RUSAGE_BOTH, or a wait4 rusage).
         expect("memory a tool's child holds is not its own peak", spawned.rc == 0
                and spawned.peak_kb < small.peak_kb + (40 << 10), (small, spawned))
