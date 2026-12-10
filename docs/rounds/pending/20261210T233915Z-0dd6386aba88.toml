@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Make a lane leg that runs no test red, and bound the C get cases at sixteen.
+'''
+changes = '''
+- fix(ci): Run the config verdict leg with config-verdict on.
+- fix(ci): Build the integration arm's pico library at host counts.
+'''
+verification = '''
+- 195 lane selftests pass; the Z lane itself runs at the hosted run.
+'''
+carry = '''
+- None.
+'''
