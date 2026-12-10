@@ -7632,7 +7632,7 @@ struct UpFacts {
     /// The common name of the certificate the link's peer presented, as its subject keeps it,
     /// read back as the NICs are.
     #[cfg(feature = "link-accessors")]
-    cert_common_name: Option<String>,
+    cert_common_name: Option<wz_session_core::credential_identity::CommonName>,
     /// The priorities the link serves, as its handshake settled them ([`link_priorities`]),
     /// read back as the NICs are.
     #[cfg(feature = "link-accessors")]
@@ -7777,8 +7777,9 @@ impl UpFacts {
     ) -> Option<FaceSnapshot> {
         let row = self.row.as_ref()?;
         let mut face = FaceSnapshot::of_face_row(row);
-        face.links
-            .extend(LinkSnapshot::of_row_with(row, texts, link));
+        if let Some(link) = LinkSnapshot::of_row_with(row, texts, link) {
+            face.links = wz_session_core::face::FaceLinks::one(link);
+        }
         Some(face)
     }
 }
@@ -26757,7 +26758,6 @@ mod sending_on_tests {
 mod up_facts_tests {
     //! What a face's record keeps of its link as it came up, read without a lend of the link.
     use super::UpFacts;
-    use alloc::string::String;
     use wz_session_core::face::{
         EndNames, FaceLinkRow, FaceSnapshot, LinkSnapshot, LinkTexts, SnapshotFacts,
     };
@@ -26775,7 +26775,9 @@ mod up_facts_tests {
             is_qos: true,
             is_multicast: false,
             is_shm: false,
-            links: alloc::vec![LinkSnapshot::unicast("tls/a:1", "tls/b:2", None, 512)],
+            links: wz_session_core::face::FaceLinks::one(LinkSnapshot::unicast(
+                "tls/a:1", "tls/b:2", None, 512,
+            )),
             closed_whole: false,
         };
         let (mut row, texts) = FaceLinkRow::of_snapshot(&face, 0).expect("the face's one link");
@@ -26850,8 +26852,14 @@ mod up_facts_tests {
     #[test]
     fn a_snapshot_from_the_facts_keeps_what_the_link_said_beyond_its_row() {
         let said = SnapshotFacts {
-            interfaces: Some(alloc::vec![String::from("eth0")]),
-            cert_common_name: Some(String::from("router.example")),
+            interfaces: wz_session_core::link::InterfaceNames::one(
+                wz_session_core::link::InterfaceBounds::BUILD,
+                "eth0",
+            ),
+            cert_common_name: wz_session_core::credential_identity::held_common_name(
+                "router.example",
+            )
+            .ok(),
             priorities: Some((2, 5)),
             reliable: Some(false),
         };
@@ -26859,7 +26867,7 @@ mod up_facts_tests {
         let face = up.snapshot(&said, &texts).expect("a face that stands");
         assert_eq!(face.zid, [3; 16]);
         assert!(face.is_qos);
-        let links = face.links.as_slice();
+        let links = &*face.links;
         assert_eq!(links.len(), 1);
         assert_eq!(links[0].priorities, said.priorities);
         assert_eq!(links[0].reliable, said.reliable);

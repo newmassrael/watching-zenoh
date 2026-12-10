@@ -812,6 +812,11 @@ impl<const N: usize> fmt::Write for FixedText<N> {
 
 impl<const N: usize> TextOut for FixedText<N> {}
 
+/// A text held in place takes each piece whole or not at all
+/// ([`crate::bounded::PlacedText::push_str`]): a writer
+/// whose pieces could carry it past its room hands them to a [`FixedText`], which says so.
+impl<const N: usize> TextOut for crate::bounded::PlacedText<N> {}
+
 /// Text written into bytes the caller lends, under [`FixedText`]'s contract: what does not fit is
 /// refused and counted, what is held stays a prefix of the document, and [`Self::finish`] answers
 /// `Ok` only if nothing was refused. One body for every length of buffer, so a writer that writes

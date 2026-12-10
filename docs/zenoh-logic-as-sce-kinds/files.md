@@ -721,6 +721,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-open-plan/src/auth_statement.rs` | S5 | |
 | `crates/wz-open-plan/src/configured_zid.rs` | S7 | |
 | `crates/wz-open-plan/src/declaration_aggregation.rs` | S4 | |
+| `crates/wz-open-plan/src/face_links.rs` | S7 | |
 | `crates/wz-open-plan/src/gossip_policy.rs` | S4 | |
 | `crates/wz-open-plan/src/lib.rs` | S5 | |
 | `crates/wz-open-plan/src/node_defaults.rs` | S5 | |

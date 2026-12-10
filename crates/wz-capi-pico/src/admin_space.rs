@@ -748,7 +748,7 @@ mod tests {
             is_qos: false,
             is_multicast: false,
             is_shm: false,
-            links: Vec::new(),
+            links: wz_session_core::face::FaceLinks::new(),
             closed_whole: false,
         })
     }

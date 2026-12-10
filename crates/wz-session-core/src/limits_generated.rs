@@ -780,7 +780,8 @@ pub type MaxAdvancedSubscribersHeld =
     Limited<MaxAdvancedSubscribers, { MaxAdvancedSubscribers::HELD }>;
 
 /// `MAX_LOCATOR_LEN`: The longest locator, in bytes, a node stores: one it is told to
-/// connect to, or one it listens on (for example udp/192.168.1.10:7447).
+/// connect to, or one it listens on (for example udp/192.168.1.10:7447), and the longest
+/// named end of a link it reports.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MaxLocatorLen;
 
@@ -4600,7 +4601,7 @@ pub static RUNTIME_LIMITS: [LimitEntry<RuntimeLimits>; RUNTIME_LIMIT_COUNT] = [
 /// snapshot holds it and a document that states it is refused by name. The build's value is
 /// the storage itself, except for those in [`PROCESS_OPEN_COUNTS`], whose build value is the
 /// most the process reserves.
-pub static CAPACITY_LIMITS: [&str; 51] = [
+pub static CAPACITY_LIMITS: [&str; 53] = [
     "MATCH_MEMO_FIXED_SLOTS",
     "MATCH_MEMO_KEY_BYTES",
     "HELD_SESSIONS",
@@ -4643,6 +4644,8 @@ pub static CAPACITY_LIMITS: [&str; 51] = [
     "MAX_GOSSIP_NODES",
     "MAX_GOSSIP_LOCATORS",
     "MAX_SCOUT_INTERFACES",
+    "LINK_COMMON_NAME_BYTES",
+    "MAX_FACE_LINKS",
     "MAX_PEER_NODES",
     "HANDSHAKE_COOKIE_BYTES",
     "EVENT_RECORD_ARGS",

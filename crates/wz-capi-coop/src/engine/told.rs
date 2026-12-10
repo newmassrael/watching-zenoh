@@ -559,7 +559,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             rows.peers_of(place).map(move |(_, facts)| {
                 let row = self.member_row(group.row(), facts);
                 let mut face = FaceSnapshot::of_face_row(&row);
-                face.links.extend(LinkSnapshot::of_row(&row, &texts));
+                if let Some(link) = LinkSnapshot::of_row(&row, &texts) {
+                    face.links = wz_session_core::face::FaceLinks::one(link);
+                }
                 (face, None)
             })
         }));
@@ -698,14 +700,26 @@ fn with_joined_links<
     let Some(first) = face.links.first().cloned() else {
         return face;
     };
-    face.links = ends
-        .into_iter()
-        .map(|ends| LinkSnapshot {
-            src: ends.src.as_str().into(),
-            dst: ends.dst.as_str().into(),
+    let mut joined = wz_session_core::face::FaceLinks::new();
+    for ends in ends {
+        // An end the engine kept is within MAX_LOCATOR_LEN, which a link's locator holds, and the
+        // links joined are within the face's (`transport/unicast/max_links` is refused past
+        // `FACE_LINKS` at open), so none is left out here.
+        let (Ok(src), Ok(dst)) = (
+            wz_session_core::face::LinkLocator::try_from(ends.src.as_str()),
+            wz_session_core::face::LinkLocator::try_from(ends.dst.as_str()),
+        ) else {
+            continue;
+        };
+        if !joined.push(LinkSnapshot {
+            src,
+            dst,
             ..first.clone()
-        })
-        .collect();
+        }) {
+            break;
+        }
+    }
+    face.links = joined;
     face
 }
 
@@ -809,7 +823,9 @@ mod snapshot_tests {
             is_qos: false,
             is_multicast: false,
             is_shm: false,
-            links: alloc::vec![LinkSnapshot::unicast("tcp/a0", "tcp/b", None, 1500)],
+            links: wz_session_core::face::FaceLinks::one(LinkSnapshot::unicast(
+                "tcp/a0", "tcp/b", None, 1500,
+            )),
             closed_whole: false,
         }
     }

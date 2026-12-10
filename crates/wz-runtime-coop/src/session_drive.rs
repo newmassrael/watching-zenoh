@@ -1038,6 +1038,10 @@ impl LinkProto {
 /// stack is asked for any link by one type and answers for the kinds it carries; a kind it does not
 /// carry is [`LinkOpenError::Unsupported`]. The text of a locator is read in one place
 /// (`crate::locator_text`) and written in one ([`Locator::text`]).
+// A path's text is held in place up to MAX_LOCATOR_LEN, with a heap or without one, so the
+// variants that name a path are as large as the bound; a value of this type is a step's, on the
+// stack, never a table's row, and boxing the large ones would take the heap a fixed build has not.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Locator {
     /// A link over IP: `udp/`, `tcp/` or `tls/` to an address and a port.

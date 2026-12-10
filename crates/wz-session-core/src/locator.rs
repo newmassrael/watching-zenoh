@@ -2046,6 +2046,28 @@ pub enum AnyLocatorError {
     /// The vsock leaf ([`parse_vsock_locator`]) rejected a `vsock/...`
     /// string (R311xj).
     Vsock(VsockLocatorError),
+    /// The locator, before its `#` config, is longer than a link's snapshot
+    /// holds (`caps::MAX_LOCATOR_LEN`): a program that states one raises
+    /// `CONFIG_WZ_LIMIT_MAX_LOCATOR_LEN`, and one a peer advertises is not
+    /// dialled. Upstream holds a locator on the heap and has no such bound.
+    TooLong {
+        /// The bytes of the locator before its `#` config.
+        len: usize,
+    },
+}
+
+impl core::fmt::Display for AnyLocatorError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::TooLong { len } => write!(
+                f,
+                "a locator of {len} bytes is longer than MAX_LOCATOR_LEN ({}): raise \
+                 CONFIG_WZ_LIMIT_MAX_LOCATOR_LEN",
+                crate::caps::MAX_LOCATOR_LEN
+            ),
+            other => write!(f, "{other:?}"),
+        }
+    }
 }
 
 /// Parse any zenoh locator string into an [`AnyLocator`], dispatching on
@@ -2061,6 +2083,12 @@ pub enum AnyLocatorError {
 /// turns a discovered / configured locator into a dialable endpoint,
 /// regardless of transport.
 pub fn parse_any_locator(locator: &str) -> Result<AnyLocator, AnyLocatorError> {
+    // A link's snapshot holds its locator in place, so one it could not hold is refused here,
+    // where every configured or discovered locator is read, and no link is made of it.
+    let len = locator.split_once('#').map_or(locator, |(at, _)| at).len();
+    if len > crate::caps::MAX_LOCATOR_LEN {
+        return Err(AnyLocatorError::TooLong { len });
+    }
     if matches!(locator.split_once('/'), Some(("serial", _))) {
         return parse_serial_locator(locator)
             .map(AnyLocator::Serial)
@@ -2886,6 +2914,43 @@ mod tests {
                 ),
                 "{s} should be BadAddress, not Named"
             );
+        }
+    }
+
+    /// A locator longer than `MAX_LOCATOR_LEN` before its `#` config is refused
+    /// whatever its family, and the refusal names the limit to raise; one of
+    /// that length parses, and a config past it does not count (CONTROL).
+    /// Turned red by a bound read one byte off, a config counted, or a
+    /// refusal that does not name the limit.
+    #[test]
+    fn parse_any_refuses_a_locator_past_max_locator_len() {
+        let bound = crate::caps::MAX_LOCATOR_LEN;
+        let path = |len: usize| {
+            let mut text = String::from("unixsock-stream//");
+            while text.len() < len {
+                text.push('p');
+            }
+            text
+        };
+        assert!(
+            parse_any_locator(&path(bound)).is_ok(),
+            "CONTROL: at the bound"
+        );
+        let config = alloc::format!("{}#{}", path(bound), "c=".repeat(bound));
+        assert!(
+            parse_any_locator(&config).is_ok(),
+            "CONTROL: the config is not counted"
+        );
+        let mut host = String::from("tcp/");
+        while host.len() < bound - ":7447".len() + 1 {
+            host.push('h');
+        }
+        host.push_str(":7447");
+        for past in [path(bound + 1), host] {
+            let refused = parse_any_locator(&past);
+            assert_eq!(refused, Err(AnyLocatorError::TooLong { len: bound + 1 }));
+            let text = refused.err().map(|e| e.to_string()).unwrap_or_default();
+            assert!(text.contains("CONFIG_WZ_LIMIT_MAX_LOCATOR_LEN"), "{text}");
         }
     }
 

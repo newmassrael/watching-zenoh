@@ -828,6 +828,17 @@ pub enum OpenRefusal {
     /// once. Held to the build's bound, the node would turn away sessions the document admits,
     /// and nothing would say so.
     SessionsPastBuild,
+    /// `transport/unicast/max_links` states more links to one peer than a face of the engine's
+    /// build holds (`caps::MAX_FACE_LINKS`, `CONFIG_WZ_LIMIT_MAX_FACE_LINKS`). Held to the
+    /// build's bound, a face's snapshot would leave out links the session holds, and nothing
+    /// would say so.
+    LinksPastBuild,
+}
+
+impl From<crate::face_links::LinksPastFace> for OpenRefusal {
+    fn from(_: crate::face_links::LinksPastFace) -> Self {
+        Self::LinksPastBuild
+    }
 }
 
 impl OpenRefusal {
@@ -849,6 +860,7 @@ impl OpenRefusal {
             Self::GossipNotInBuild => "scouting/gossip",
             Self::EndpointTailsDiffer => "connect/endpoints, listen/endpoints",
             Self::SessionsPastBuild => "transport/unicast/max_sessions",
+            Self::LinksPastBuild => "transport/unicast/max_links",
             Self::UnsupportedProtocol => "transport/link/protocols",
             Self::NothingToDial => "connect/endpoints, scouting/multicast/enabled",
             Self::GroupInConnect | Self::NoDialableEndpoint => "connect/endpoints",
@@ -3267,6 +3279,19 @@ mod tests {
         assert_eq!(
             OpenRefusal::SessionsPastBuild.key(),
             "transport/unicast/max_sessions"
+        );
+        assert_eq!(
+            OpenRefusal::LinksPastBuild.key(),
+            "transport/unicast/max_links"
+        );
+        // A count past the links a face holds, judged where any engine states it, is this
+        // refusal, by the same key.
+        let past = crate::face_links::admit_max_links(wz_session_core::face::FACE_LINKS + 1)
+            .expect_err("one past the face");
+        assert_eq!(OpenRefusal::from(past), OpenRefusal::LinksPastBuild);
+        assert_eq!(
+            OpenRefusal::LinksPastBuild.key(),
+            crate::face_links::MAX_LINKS_KEY
         );
     }
 

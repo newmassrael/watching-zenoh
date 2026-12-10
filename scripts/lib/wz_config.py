@@ -624,6 +624,7 @@ def validate_decl(data: dict, sources: dict[str, str] | None = None) -> list[str
     out += validate_switches(data)
     out += validate_limit_presets(data)
     out += validate_limit_zenoh_presets(data)
+    out += validate_limit_no_os(data)
     out += validate_limit_crates(data)
     out += validate_limit_derivations(data)
     out += validate_limit_openings(data)
@@ -2059,7 +2060,7 @@ LIMIT_KEYS = {"id", "kconfig", "default", "help",
               "read_by_feature", "wire",
               "kind", "driven", "range", "most", "on_heap", "zero_unbounded", "upstream",
               "pico_preset", "zenoh_preset", "crate", "open_count", "process_open_count",
-              "derived", "opening"}
+              "derived", "opening", "no_os"}
 # Where the machines of a limit's scope read it (deploy/wz-config.toml, "Limits"): from the
 # snapshot their creator hands them, or still from the build's value. A statement of a limit read
 # from the build would be taken and never read, so a reader of a document refuses it by name.
@@ -2113,6 +2114,16 @@ LIMIT_PRESET_SWITCH = "WZ_LIMITS_ZENOH_PICO"
 # session core built with `ZENOH_LIMITS_FEATURE`, as a `zenoh_build` value is, so every reader of
 # a zenoh preset's defaults (`zenoh_build_defaults`) takes it; every other build keeps the default.
 LIMIT_ZENOH_PRESET_KEYS = {"value", "reason"}
+# A build for a target with no operating system (`target_os = "none"`, a microcontroller's image)
+# defaults a limit to `[limit.no_os]`'s `value` in place of `default`, where the default sizes a
+# host's session past what such an image holds: `value`, under the default, and `reason`, which
+# says what it holds. The Rust build reads its own target (`no_os_or`), so an image takes it
+# however it is built, with no environment of its own; the generated Kconfig makes it the default
+# under `LIMIT_NO_OS_SWITCH`, which no host configuration can turn on and the Zephyr images'
+# Kconfig does (deploy/zephyr-common/Kconfig.wz). A statement of a build for a platform other than
+# the host states it as such a build compiles it (`statement_platform`, as for a policy's domain).
+LIMIT_NO_OS_KEYS = {"value", "reason"}
+LIMIT_NO_OS_SWITCH = "WZ_LIMITS_NO_OS"
 # A limit whose least value follows from others (`[limit.derived]`): `max_of`, the parameters whose
 # widest it holds, `plus`, the bytes it holds beyond that, and `reason`. The floor is no number a
 # build states: the one resolver computes it from the configuration's own values of `max_of`
@@ -2366,6 +2377,56 @@ def validate_limit_zenoh_presets(data: dict) -> list[str]:
         elif "zenoh_build" in up:
             out.append(f"{where}: it states both a zenoh preset and `upstream.zenoh_build`")
     return out
+
+
+def validate_limit_no_os(data: dict) -> list[str]:
+    """A limit's default for a target with no operating system (`[limit.no_os]`) is a table of
+    `value` and `reason`, the value a positive integer under the default and inside the limit's
+    `range` or `most`. Only the session core's own module and Kconfig read it, so a limit that
+    states it has no zenoh value, pico preset, derivation, reader or crate of its own: each of those
+    is a default generated elsewhere, which would not take it."""
+    out: list[str] = []
+    for lim in data["limit"]:
+        if "no_os" not in lim:
+            continue
+        where = f"limit `{lim.get('id', '?')}`"
+        bare = lim["no_os"]
+        if not isinstance(bare, dict):
+            out.append(f"{where}: `no_os` is a table of `value` and `reason`")
+            continue
+        for key in sorted(set(bare) - LIMIT_NO_OS_KEYS):
+            out.append(f"{where}: `no_os.{key}` is not a key a default for no operating system has")
+        value = bare.get("value")
+        default = lim.get("default")
+        if not isinstance(value, int) or isinstance(value, bool) or value < 1:
+            out.append(f"{where}: `no_os.value` is not a positive integer")
+        elif isinstance(default, int) and value >= default:
+            out.append(f"{where}: its default for no operating system {value} is not under its "
+                       f"default {default}; it only lowers what the default sizes")
+        elif lim.get("kind") == "parameter" and isinstance(lim.get("range"), list) \
+                and not lim["range"][0] <= value <= lim["range"][-1]:
+            out.append(f"{where}: its default for no operating system {value} is outside its "
+                       f"`range` {lim['range']}")
+        reason = bare.get("reason")
+        if not isinstance(reason, str) or not reason.strip():
+            out.append(f"{where}: its default for no operating system states no reason")
+        up = lim.get("upstream")
+        others = [key for key in ("zenoh_preset", "pico_preset", "derived", "read_by",
+                                  "read_by_feature", "crate") if key in lim]
+        if isinstance(up, dict) and "zenoh_build" in up:
+            others.append("upstream.zenoh_build")
+        if others:
+            named = ", ".join(f"`{key}`" for key in others)
+            out.append(f"{where}: it states a default for no operating system beside {named}, "
+                       "which would not take it")
+    return out
+
+
+def no_os_defaults(limits: list[dict]) -> dict[str, int]:
+    """Each limit with a default for a target with no operating system (`[limit.no_os]`), to that
+    value, in the order the limits are declared."""
+    return {lim["id"]: lim["no_os"]["value"] for lim in limits
+            if isinstance(lim.get("no_os"), dict) and "value" in lim["no_os"]}
 
 
 def validate_limit_crates(data: dict) -> list[str]:
@@ -4625,6 +4686,20 @@ def emit_kconfig_limits(decl: dict) -> str:
             "\t  and zenoh-c defconfigs turn it off. A limit an image states is its own either way.",
             "",
         ]
+    bare = no_os_defaults(decl["limits"])
+    if bare:
+        out += [
+            f"config {LIMIT_NO_OS_SWITCH}",
+            "\tbool",
+            "\thelp",
+            "\t  The image's Rust target has no operating system (target_os \"none\"), as a",
+            "\t  microcontroller image's library has: each limit declared with a default for",
+            "\t  such a target takes it here, as the Rust build itself does when no value is",
+            "\t  stated. It has no prompt: an image's own Kconfig turns it on (the Zephyr",
+            "\t  images', deploy/zephyr-common/Kconfig.wz), and a host's configuration cannot.",
+            "\t  A limit an image states is its own either way.",
+            "",
+        ]
     for lim in decl["limits"]:
         out.append(f"config {lim['kconfig']}")
         out.append(f'\tint "{lim["id"]}"')
@@ -4641,6 +4716,8 @@ def emit_kconfig_limits(decl: dict) -> str:
         if lim["id"] in presets:
             # Kconfig takes the first default whose condition holds.
             out.append(f"\tdefault {presets[lim['id']]} if {LIMIT_PRESET_SWITCH}")
+        if lim["id"] in bare:
+            out.append(f"\tdefault {bare[lim['id']]} if {LIMIT_NO_OS_SWITCH}")
         out.append(f"\tdefault {lim['default']}")
         out.append("\thelp")
         for line in lim["help"].strip().splitlines():
@@ -4736,6 +4813,23 @@ def rust_zenoh_or(built: str = "a session core") -> list[str]:
     ]
 
 
+def rust_no_os_or() -> list[str]:
+    """The default a limit with `[limit.no_os]` is compiled with: that value on a target with no
+    operating system, else the declared default."""
+    return [
+        "/// The default of a limit in a build for a target with no operating system (`no_os`): `no_os`",
+        "/// on such a target, a microcontroller's image however it is built, else the declared `own`.",
+        "const fn no_os_or(no_os: usize, own: usize) -> usize {",
+        '    if cfg!(target_os = "none") {',
+        "        no_os",
+        "    } else {",
+        "        own",
+        "    }",
+        "}",
+        "",
+    ]
+
+
 def rust_zenoh_build_note(lim: dict) -> list[str]:
     """What a limit that states `zenoh_build` holds, beside its const: the feature, the key whose
     value it takes, and what Cargo's unification of the core's features does to a graph that holds
@@ -4797,14 +4891,19 @@ def emit_rust_limits(decl: dict) -> str:
         "use super::limit;",
         "",
     ]
+    bare = no_os_defaults(decl["limits"])
     if zenoh:
         out += rust_zenoh_or()
+    if bare:
+        out += rust_no_os_or()
     for lim in decl["limits"]:
         default: object = lim["default"]
         if lim["id"] in zenoh:
             out += rust_zenoh_preset_note(lim) if "zenoh_preset" in lim \
                 else rust_zenoh_build_note(lim)
             default = f"zenoh_or({zenoh[lim['id']]}, {lim['default']})"
+        elif lim["id"] in bare:
+            default = f"no_os_or({bare[lim['id']]}, {lim['default']})"
         out += rust_limit_const(lim["id"], lim["kconfig"], default)
         reader = limit_reader_feature(lim)
         if reader:
@@ -5606,6 +5705,14 @@ def emit_rust_conformance_items(decl: dict) -> str:
     out += rust_const_rows("pub const ZENOH_LIMITS: &[(&str, u64)] =",
                            [[rust_word(by_id[lid]["kconfig"]), str(value)]
                             for lid, value in zenoh_build_defaults(decl["limits"]).items()])
+    out += [
+        "",
+        "/// Each limit whose default is its own in a build for a platform with no operating system,",
+        "/// as the session core compiles it on such a target: its environment name and that value.",
+    ]
+    out += rust_const_rows("pub const NO_OS_LIMITS: &[(&str, u64)] =",
+                           [[rust_word(by_id[lid]["kconfig"]), str(value)]
+                            for lid, value in no_os_defaults(decl["limits"]).items()])
     out += [
         "",
         "/// Each policy, the environment name a build states it by, the values it may take (`off`",
@@ -8042,10 +8149,13 @@ def env_statement(decl: dict, abi: str, features: list[str], env: dict[str, str]
         if carried is not None and carried not in features and text != policy_values(policies[name])[0]:
             raise ValueError(f"{name}={text} turns on what capability {carried} carries, which the "
                              "build does not have")
+    # A platform other than the host is a target with no operating system, as for a policy's domain.
+    bare = no_os_defaults(decl["limits"]) if statement_platform(abi, set(features)) != "host" else {}
+    unstated = {lim["id"]: zenoh.get(lim["id"], bare.get(lim["id"], lim["default"]))
+                for lim in decl["limits"]}
     return conformance_statement(
         decl, abi, features,
-        {lim["id"]: int(env.get(lim["kconfig"], zenoh.get(lim["id"], lim["default"])))
-         for lim in decl["limits"]},
+        {lim["id"]: int(env.get(lim["kconfig"], unstated[lim["id"]])) for lim in decl["limits"]},
         {pol["id"]: (env[pol["kconfig"]] if pol["kconfig"] in env
                      else unstated_policy_value(pol, abi, features, env))
          for pol in decl["policies"]},
@@ -11199,6 +11309,43 @@ Close early.
                                         f"{lease_cite}\n"
                                         '\n[limit.zenoh_preset]\nvalue = 9\nreason = "r"\n'),
                          "and its upstream is not 'none'"))
+    # A build for a target with no operating system takes a lower default of its own.
+    bare = SAMPLE.replace(none_block, none_block + '\n[limit.no_os]\nvalue = 2\n'
+                          'reason = "Two hold what a microcontroller image holds."\n')
+    bdecl = decl_of(read_decl_toml(bare))
+    expect("a default for no operating system under the default validates and is that build's",
+           validate_decl(read_decl_toml(bare)) == [] and no_os_defaults(bdecl["limits"]) == {"MAX_A": 2})
+    expect("it is compiled at its value on a target with no operating system, else the default",
+           'limit(option_env!("WZ_LIMIT_MAX_A"), no_os_or(2, 4))' in emit_rust_limits(bdecl)
+           and '    if cfg!(target_os = "none") {\n        no_os\n' in emit_rust_limits(bdecl)
+           and "no_os_or" not in emit_rust_limits(sdecl_plain))
+    expect("Kconfig makes it the default under its switch, which has no prompt",
+           f"\tdefault 2 if {LIMIT_NO_OS_SWITCH}\n\tdefault 4\n" in emit_kconfig_limits(bdecl)
+           and f"config {LIMIT_NO_OS_SWITCH}\n\tbool\n\thelp\n" in emit_kconfig_limits(bdecl)
+           and LIMIT_NO_OS_SWITCH not in emit_kconfig_limits(sdecl_plain))
+    expect("the build script's questions name each limit's default for no operating system",
+           'pub const NO_OS_LIMITS: &[(&str, u64)] = &[("WZ_LIMIT_MAX_A", 2)];'
+           in emit_rust_conformance_items(bdecl)
+           and "pub const NO_OS_LIMITS: &[(&str, u64)] = &[];" in emit_rust_conformance_items(sdecl_plain))
+
+    def bare_stated(features: list[str], env: dict[str, str]) -> int:
+        body = env_statement(bdecl, "pico", features, env, {})
+        return next(x["value"] for x in body["limits"] if x["id"] == "MAX_A")
+
+    expect("a statement of a build for a platform takes the default for no operating system, and "
+           "of a host build the declared one; a stated value is kept on either",
+           bare_stated(["os-zephyr"], {}) == 2 and bare_stated([], {}) == 4
+           and bare_stated(["os-zephyr"], {"WZ_LIMIT_MAX_A": "3"}) == 3)
+    expect("a default for no operating system not under the default is refused",
+           limit_refused(bare.replace("value = 2", "value = 4"), "is not under its default 4"))
+    expect("a default for no operating system that states no reason is refused",
+           limit_refused(bare.replace('reason = "Two hold what a microcontroller image holds."\n', ""),
+                         "its default for no operating system states no reason"))
+    expect("a default for no operating system beside a zenoh preset is refused",
+           limit_refused(bare.replace('image holds."\n', 'image holds."\n\n[limit.zenoh_preset]\n'
+                                      'value = 9\nreason = "r"\n'), "beside `zenoh_preset`"))
+    expect("the declaration's locators default to a microcontroller's length on such a target",
+           no_os_defaults(load_decl()["limits"]).get("MAX_LOCATOR_LEN") == 64)
     # A limit a crate below the session core sizes storage by: generated into that crate too.
     held = limit_text(storage='"capacity"')
     expect("CONTROL: the sample limit as a capacity validates", validate_decl(read_decl_toml(held)) == [])

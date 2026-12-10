@@ -775,7 +775,11 @@ fn a_group_is_joined_again_from_the_plan_its_open_read() {
         let reported: Vec<Option<String>> = wz_capi_port::SessionApi::face_snapshots(&*second)
             .iter()
             .flat_map(|face| face.links.iter())
-            .map(|link| link.group.as_ref().map(|group| group.endpoint.clone()))
+            .map(|link| {
+                link.group
+                    .as_ref()
+                    .map(|group| String::from(group.endpoint.as_str()))
+            })
             .collect();
         assert!(
             !reported.is_empty() && reported.iter().all(|group| group.as_deref() == Some(GROUP)),
@@ -2583,7 +2587,7 @@ mod watched {
                 (
                     face.zid[0],
                     face.is_shm,
-                    group.map(|group| group.endpoint.clone()),
+                    group.map(|group| String::from(group.endpoint.as_str())),
                 )
             })
             .collect();
