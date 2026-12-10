@@ -31,6 +31,28 @@ pub struct Leg {
     pub handoff: String,
 }
 
+impl Leg {
+    /// `row`: the leg's fields as one row, its tokens joined by commas.
+    pub fn row(&self) -> String {
+        [
+            self.package.as_str(),
+            self.scope.as_str(),
+            &self.tokens.join(","),
+            self.filter.as_str(),
+            self.handoff.as_str(),
+        ]
+        .join("|")
+    }
+}
+
+/// `leg_part`: the part of a lane parted by its table of legs
+/// ([`crate::runci_plan::LEG_TABLE_PARTED`]) that runs the leg `name` alone: its package and the
+/// first twelve hex digits of the SHA-256 of its name.
+pub fn leg_part(name: &str) -> String {
+    let package = name.split_once(':').map_or(name, |(p, _)| p);
+    format!("{package}.{}", &crate::digest::sha(name.as_bytes())[..12])
+}
+
 fn quote(text: &str) -> String {
     format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
 }
@@ -217,7 +239,24 @@ pub fn legs(table: &Table) -> Result<Vec<Leg>, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{legs, parse};
+    use super::{leg_part, legs, parse};
+
+    #[test]
+    fn row_table_a_legs_part_is_its_package_and_a_hash_of_its_name() {
+        // Red if two legs of one package share a part, or the part is not `row_table.leg_part`'s.
+        let part = leg_part("wz-capi-pico:key_ids::tests:::c6f801e4");
+        assert_eq!(
+            part,
+            format!(
+                "wz-capi-pico.{}",
+                &crate::digest::sha(b"wz-capi-pico:key_ids::tests:::c6f801e4")[..12]
+            )
+        );
+        assert_eq!(part.len(), "wz-capi-pico.".len() + 12);
+        assert_ne!(part, leg_part("wz-capi-pico:key_ids::tests:::c6f801e5"));
+        let got = legs(&parse(LEGS).expect("a table")).expect("legs");
+        assert_eq!(got[0].row(), "wz-a|hook|f1,f2|filt|");
+    }
 
     const LEGS: &str = "# legs\n\n\"wz-a:filt:1\" = \"wz-a|hook|filt|\"\n\"wz-a:filt:1 f1\" = \"\"\n\"wz-a:filt:1 f2\" = \"\"\n\n# a comment\n\"wz-b:f:0\" = \"wz-b|lane|f|x \\\"q\\\" \\\\\"\n";
 
