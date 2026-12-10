@@ -25,6 +25,9 @@
        xmlns:sce="http://sce.dev/ext"
        sce:kind="codec" sce:default-endian="big" name="transport_fragment_header">
   <sce:import src="ext_entry.scxml" kind="codec" as="codec_zenoh_ext_entry"/>
+  <sce:admission-set name="pico" unknown-mandatory="refuse"/>
+  <sce:admission-set name="strict" unknown-mandatory="refuse" reserved="refuse"
+                     unread-body="refuse"/>
   <datamodel>
     <sce:flags id="header" sce:type="uint8" sce:byte="0" sce:bit-size="8">
       <sce:flag name="mid" bit="0" width="5" value="0x06"/>
@@ -35,6 +38,13 @@
     <sce:field id="sn" sce:type="uint64" sce:byte="1" sce:bit-size="vle"/>
     <sce:tlv-chain id="extensions" type="codec_zenoh_ext_entry" sce:byte="2"
                    sce:present-if="header.Z"
-                   terminate-on="entry-flag" entry-flag-name="Z"/>
+                   terminate-on="entry-flag" entry-flag-name="Z"
+                   entry-id="header" entry-id-except="header.Z"
+                   unknown-mandatory="refuse" mandatory-flag="header.M"
+                   reserved-flag="header.enc" reserved-value="0b11">
+      <sce:known id="0x21" mandatory="true"/>
+      <sce:known id="0x02" mandatory="false"/>
+      <sce:known id="0x03" mandatory="false"/>
+    </sce:tlv-chain>
   </datamodel>
 </scxml>

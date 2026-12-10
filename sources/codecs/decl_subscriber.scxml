@@ -64,6 +64,9 @@
        holds entries, the routing layer interprets them. Default state keeps
        Z=0 and the byte-identical `[0x42, 0x00, 0x00]` wire. -->
   <sce:import src="ext_entry.scxml" kind="codec" as="codec_zenoh_ext_entry"/>
+  <sce:admission-set name="pico" unknown-mandatory="refuse"/>
+  <sce:admission-set name="strict" unknown-mandatory="refuse" reserved="refuse"
+                     unread-body="refuse"/>
   <datamodel>
     <sce:flags id="header" sce:type="uint8" sce:byte="0" sce:bit-size="8">
       <sce:flag name="mid" bit="0" width="5" value="0x02"/>
@@ -75,6 +78,9 @@
     <sce:embed id="keyexpr" type="codec_zenoh_wireexpr" sce:byte="2"/>
     <sce:tlv-chain id="extensions" type="codec_zenoh_ext_entry" sce:byte="3"
                    sce:present-if="header.Z"
-                   terminate-on="entry-flag" entry-flag-name="Z"/>
+                   terminate-on="entry-flag" entry-flag-name="Z"
+                   entry-id="header" entry-id-except="header.Z"
+                   unknown-mandatory="refuse" mandatory-flag="header.M"
+                   reserved-flag="header.enc" reserved-value="0b11"/>
   </datamodel>
 </scxml>
