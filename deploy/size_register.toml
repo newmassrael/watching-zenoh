@@ -459,6 +459,7 @@ families = ["declare"]
 cases = ["pico-client-coop-nostd", "pico-api-coop-nostd"]
 owner = "sessionsback"
 estimate = [150, 300]
+measured = ["pico-client-coop-nostd=-359", "pico-api-coop-nostd=+38"]
 
 [[step]]
 id = "cfg-L1"

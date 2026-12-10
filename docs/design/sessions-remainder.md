@@ -579,6 +579,18 @@ or not the row went (`ListenerGoing`: the filter, the table, the quota, and the 
 it was told, which a refused row is told again from). Same behaviour, same order: the reader is
 told before the row is retired. Estimate: client -150 to -300. Built on `sessionsback-u1-1210`.
 
+Read by `scripts/size-verdict.sh --base 2077422432 --head f84427586e`: client -359, `pico-default`
+-50, api twin +38. In every image `undeclare_retracted` now lies inlined in its one caller,
+`SessionTables::undeclare_row` (client -1,318 / +1,143, `pico-default` -1,507 / +1,457, api twin
+-1,611 / +1,649); the client's further -184 is `declare_row` and `declare_filtered`. The api twin's
+lines, base against head (2,542 B against 2,580): the finds the step removes went (`subscriber`'s
+`get_in` -39, the slot map's `at` and `lend` -68, the call and its lend -18), and the answer's
+making shrank (-67); but the one find left, inlined with the rest, grew where the slot
+lend is read for it (`slot_map.rs` `SlotsMut::read` and `lend`, +286) and the row's retire took
+its loop inline (`row_callback.rs` `retire`, +61). That growth is the merged body's code
+layout, not a read the step added: the api twin's undeclaration reads the row once where it read
+it five times, so its +38 stands, and the step is kept for the client, whose ratchet it serves.
+
 ## 6. What this note does not claim
 
 No range here is a reading. Section 1's split by name is approximate by a few hundred bytes a
