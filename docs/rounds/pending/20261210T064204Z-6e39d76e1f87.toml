@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+- A held reply that cannot be written reaches the router as its Err once the link has room, in order and before the Final.
+'''
+changes = '''
+- 6e39d76e1f test(reply): Hear a held unwritable reply as its Err at the router
+'''
+verification = '''
+- Red first on a witness over 8aeb097612; after: the new test ran 1, tests::queryable::a ran 22; clippy wz-capi-coop -D warnings rc 0; 14 static gates rc 0.
+'''
+carry = '''
+- None.
+'''
