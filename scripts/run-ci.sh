@@ -3653,6 +3653,10 @@ layer_c0_test_discipline() {
     # history's lock merges, then .gitattributes and [land.merge.derived] held to the derived files.
     _runci_leg derived_merge.selftest -- python3 scripts/lib/derived_merge.py --selftest
     _runci_leg derived_merge --after derived_merge.selftest -- python3 scripts/lib/derived_merge.py --check
+    # The derive actions' outputs (scripts/lib/derive_outputs_gate.py): its fixtures, then each action
+    # of bx.toml's [land] derive held to what its code writes, no wider.
+    _runci_leg derive_outputs_gate.selftest -- python3 scripts/lib/derive_outputs_gate.py --selftest
+    _runci_leg derive_outputs_gate --after derive_outputs_gate.selftest -- python3 scripts/lib/derive_outputs_gate.py --check
     # Its performance rule (A5): a build's default moves to the cooperative engine only with every
     # cell of its swap measured on both engines and held.
     _runci_leg engine_swap_perf_gate.selftest --after tokio_exit_ratchet.selftest -- python3 scripts/lib/engine_swap_perf_gate.py --selftest

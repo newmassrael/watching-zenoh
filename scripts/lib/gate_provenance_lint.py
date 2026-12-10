@@ -170,10 +170,16 @@ HEADER_LINES = 60
 # regrowing. NOT an exemption list to add to: the way off it is the citation.
 BASELINE: set[str] = set()
 
+#: Where the gates are, from the repository's root, and the suffixes of a gate's name. The filing
+#: writes the round into any of them (`--fill`), so `derive_outputs_gate.py` reads the
+#: `file-round` action's outputs from these.
+LIB = Path("scripts") / "lib"
+GATE_SUFFIXES = (".py", ".sh")
+
 
 def is_gate_name(name: str) -> bool:
     """A file name directly under scripts/lib that this lint holds to a citation."""
-    return (name.endswith(".py") and name != "__init__.py") or name.endswith(".sh")
+    return name.endswith(GATE_SUFFIXES) and name != "__init__.py"
 
 
 def gate_scripts(lib_root: Path) -> list[Path]:
@@ -402,7 +408,7 @@ def main() -> int:
     if len(argv) == 2 and argv[0] == "--landed" and argv[1].endswith(":") and argv[1] != ":":
         return landed(argv[1])
     repo_root = Path(__file__).resolve().parents[2]
-    lib_root = repo_root / "scripts" / "lib"
+    lib_root = repo_root / LIB
     if len(argv) == 2 and argv[0] == "--fill" and argv[1].isdigit() and int(argv[1]) > 0:
         return fill_tree(lib_root, int(argv[1]))
     scripts = gate_scripts(lib_root)
