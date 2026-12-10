@@ -7762,6 +7762,24 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 5169": {
+      "decision_summary": "Make each form leg of C1bnl a verification unit of its own, and let a narrowed run's pass stand only on a pass at its base.",
+      "changes_bullets": [
+        "fix(lane-digest): Keep the selftest's narrow callable.",
+        "feat(verify): Make each form leg of C1bnl a unit of its own.",
+        "docs(design): Record step 4, each form leg a unit.",
+        "feat(verify): Let a narrowed run's pass stand on a pass at its base."
+      ],
+      "verification_bullets": [
+        "runci_plan --check OK (2684 units); gate_ledger selftest OK."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
