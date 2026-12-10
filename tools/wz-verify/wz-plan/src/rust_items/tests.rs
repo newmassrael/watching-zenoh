@@ -88,6 +88,18 @@ fn rust_items_list_modules_and_strings_on_each_side() {
 }
 
 #[test]
+fn rust_items_list_each_declared_run_time_read_with_the_test_only_ones_apart() {
+    let scan = rust_scan(concat!(
+        "fn f(s: S) { data(\"docs/a.md\"); s.data(\"no\"); data(x); wz_codegen_build::data_dir(\"d\"); }\n",
+        "#[cfg(test)]\nmod t { fn g() { data(\"docs/t.md\"); } }\n"
+    ));
+    // Red if a declaration is missed, a method's literal or a value is read as one, or a test-only
+    // declaration counts as kept.
+    assert_eq!(scan.data, vec!["docs/a.md", "d", "docs/t.md"]);
+    assert_eq!(scan.kept_data, vec!["docs/a.md", "d"]);
+}
+
+#[test]
 fn rust_items_read_literals_as_rustc_does() {
     let text = "const A: char = '\"';\nconst B: u8 = b'\\'';\nconst C: &[u8] = br##\"x\"#y\"##;\nconst D: char = '\\u{1F600}';\nfn e<'a>() -> &'a str { \"q\\\"r\" }\n";
     let scan = rust_scan(text);
