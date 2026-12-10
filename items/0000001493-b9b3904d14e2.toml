@@ -6,3 +6,9 @@ commit = "4e97622c5eb4dcd081bc0a9812e83e6771e20fe5"
 base = "c7ecf01f9ae1c91b79775dc75276cb96d735ba73"
 machine = "mf977c53d872e"
 at = 1796913375
+
+[return]
+reason = "conflict"
+detail = "crates/wz-runtime-posix/src/multicast.rs"
+report = "m4ebcafa55b94:0000001493-b9b3904d14e2/attempt-1.log"
+at = 1796913405
