@@ -247,12 +247,22 @@ impl LivelinessSampleSink for LiveCounter {
 }
 
 /// Abort the run with a FAIL exit code + a semihost message naming the
-/// stage. Returns only on success so `main` reads as a straight-line
-/// sequence of checks.
+/// stage.
+fn fail(stage: &str) -> ! {
+    hprintln!("R311ho FAIL: {} no-heap path did not succeed", stage);
+    debug::exit(debug::EXIT_FAILURE);
+    // Reached only where the semihost host does not honour SYS_EXIT; the run
+    // must not go on to report PASS, so the core parks here.
+    loop {
+        cortex_m::asm::wfi();
+    }
+}
+
+/// [`fail`] unless `ok`. Returns only on success so `main` reads as a
+/// straight-line sequence of checks.
 fn require(stage: &str, ok: bool) {
     if !ok {
-        hprintln!("R311ho FAIL: {} no-heap path did not succeed", stage);
-        debug::exit(debug::EXIT_FAILURE);
+        fail(stage);
     }
 }
 
@@ -522,9 +532,9 @@ fn main() -> ! {
 
         // SCE ADR 0045: a machine is built under the id its host gives; the id is held, not
         // copied, so this costs the no-heap path nothing.
-        let policy = ThermostatPolicy::new_with_session_id("thermostat");
-        require("thermostat session id", policy.is_ok());
-        let Ok(policy) = policy else { loop {} };
+        let Ok(policy) = ThermostatPolicy::new_with_session_id("thermostat") else {
+            fail("thermostat session id");
+        };
         let mut engine = Engine::new(policy);
         engine.initialize().unwrap_or_else(|never| match never {});
         require(
@@ -546,7 +556,6 @@ fn main() -> ! {
         // stack (no allocator); a real publisher would encode the same bytes.
         let hot_wire = [0x0Du8, 0xACu8];
         let injected = dispatch_switchboard("home/livingroom/temp", &hot_wire, &mut injector);
-        drop(injector);
         engine.step();
         require(
             "switchboard inject hot",
@@ -558,7 +567,6 @@ fn main() -> ! {
         // the engine through the SAME port as the value row above.
         let mut injector = ThermostatInjector::new(&mut engine);
         let reset_fired = dispatch_switchboard("home/livingroom/reset", &[], &mut injector);
-        drop(injector);
         engine.step();
         require(
             "switchboard reset",
@@ -572,7 +580,6 @@ fn main() -> ! {
         let cold_wire = [0x07u8, 0xD0u8];
         let mut injector = ThermostatInjector::new(&mut engine);
         let cold_fired = dispatch_switchboard("home/livingroom/temp", &cold_wire, &mut injector);
-        drop(injector);
         engine.step();
         require(
             "switchboard inject cold",
