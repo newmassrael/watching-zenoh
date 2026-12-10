@@ -352,10 +352,13 @@ at C6a's measured tip; AX-2b starts after C6a and after C8's record walk, whose 
   `send_unsent_final`, `final_behind_owed` and `send_owed_before` go. The sends of the two callers
   that each held the byte-read walk of `send_first_at` are one. A refused Request's Final stays in
   `RowSend::refused`, one a link's place. Not measured yet against `0b871d5867`.
-- *A group's refused Finals* stay in its send place, four a place, as now. One past the four is
-  dropped today, which leaves its asker's query without an end: a defect of its own, registered
-  as `group-final-drop`: a group's Request takes a place for its Final as it enters, and one that
-  finds none is refused there, before any callback.
+- *A group's refused Finals* stay in its send place, four a place, as now. `group-final-drop`, a
+  group's Request that takes a place for its Final as it enters or is refused before any callback,
+  is withdrawn: that is what the engine does. One past the four is lost, and its asker waits out its
+  own time: a group's read never stops for room, so its congestion is loss, counted
+  (`docs/design/reader-stops-for-room.md`, "A group's read is not stopped"), as upstream's multicast
+  drops on congestion. The count is pinned by
+  `a_refused_final_the_groups_row_has_no_place_for_is_counted_a_reply_drop` (`tests/group.rs`).
 
 ### 4.3 AX-3: the multicast plane (+46.9 KB): read and owned
 
