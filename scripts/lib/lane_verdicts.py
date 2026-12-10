@@ -173,6 +173,9 @@ AUDIT_SHARE = 0.25
 #: The context of the commit status a run that reused something sets on its head.
 STATUS_CONTEXT = "lane reuse"
 STATUS_DESCRIPTION_MAX = 140
+#: The most characters of a job's name a run records: GitHub's jobs API gives a longer one cut to
+#: its first `JOB_NAME_MAX - 3` and `...`, which no job's name takes, so a run of it reads as none.
+JOB_NAME_MAX = 100
 #: The runner the plan runs on, whose image it reads from its own environment.
 PLAN_RUNNER = "ubuntu-22.04"
 
@@ -1799,6 +1802,11 @@ def name_reader(doc: dict) -> Callable[[str], str | None]:
     return read
 
 
+def recorded_name(name: str) -> str:
+    """The name a run records for a job instance named `name` (`JOB_NAME_MAX`)."""
+    return name if len(name) <= JOB_NAME_MAX else name[:JOB_NAME_MAX - 3] + "..."
+
+
 def instance_names(doc: dict, job_id: str, parts: Callable[[dict, str], list[str] | None] | None) -> list[str]:
     """The names a run gives the job: as written (a job skipped whole), and each instance's."""
     job = (doc.get("jobs") or {}).get(job_id) or {}
@@ -1865,7 +1873,12 @@ def check_runs(docs: dict[str, dict], parts: Callable[[dict, str], list[str] | N
         read = name_reader(doc)
         for j in every:
             for name in instance_names(doc, j, parts):
-                if read(name) != j:
+                kept = recorded_name(name)
+                if kept != name:
+                    bad.append(f"{wf} [{j}]: a run records the job named {name!r} cut to {JOB_NAME_MAX} "
+                               f"characters, as {kept!r}, which reads as {read(kept)!r}: name it in at "
+                               f"most {JOB_NAME_MAX}")
+                elif read(name) != j:
                     bad.append(f"{wf} [{j}]: a run's job named {name!r} reads as {read(name)!r}, not as {j}")
     return list(dict.fromkeys(bad))
 
@@ -2849,6 +2862,14 @@ def selftest() -> int:
     dparts = lambda job, key: ["p", "q"] if key == "part" else None  # noqa: E731
     check("a workflow whose jobs run whatever another job's outcome passes the run check",
           check_runs({"ci.yml": rdoc}, dparts) == [], check_runs({"ci.yml": rdoc}, dparts))
+    # The shape of 2026-12-10: a job named past JOB_NAME_MAX ran on every push and each run of it
+    # read as no job, so every run named it unjudged. Red if the check keeps the name.
+    longer = json.loads(json.dumps(rdoc))
+    longer["jobs"]["a"]["name"] = "a" * (JOB_NAME_MAX - 10) + " (windows-latest)"
+    got = check_runs({"ci.yml": longer}, dparts)
+    check("a job named past JOB_NAME_MAX is named by the run check",
+          len(got) == 1 and got[0].startswith("ci.yml [a]: a run records the job named") and "reads as None" in got[0],
+          got)
     # The shape of 2026-12-09: a plan job that failed skipped every job (Nightly), a red producer
     # skipped its consumer, and a plan that could not be made gave a dynamic matrix no row
     # (Mutation): each is named.
@@ -2868,6 +2889,13 @@ def selftest() -> int:
     check("a run's job name reads as the job whose name takes it most particularly",
           read("pkg x64 single single-thread (win)") == "s" and read("pkg x86 split (win)") == "p"
           and read("pkg ${{ matrix.arch }} ${{ matrix.form }} (win)") == "p" and read("other") is None)
+    # Red if a name past the bound is kept whole (a run of it would read as no job), or one at the
+    # bound is cut.
+    at, past = "j" * JOB_NAME_MAX, "j" * (JOB_NAME_MAX + 1)
+    check("a run records a job's name past JOB_NAME_MAX cut, and that name reads as no job",
+          recorded_name(at) == at and recorded_name(past) == "j" * (JOB_NAME_MAX - 3) + "..."
+          and len(recorded_name(past)) == JOB_NAME_MAX
+          and name_reader({"jobs": {"w": {"name": past}}})(recorded_name(past)) is None)
 
     def api(*rows: tuple[str, str]) -> list[dict]:
         return [{"name": n, "conclusion": c} for n, c in rows]
@@ -3104,4 +3132,7 @@ def main(argv: list[str]) -> int:
     return rc
 
 if __name__ == "__main__":
+    import tool_memory
+
+    tool_memory.hold(__file__)
     sys.exit(main(sys.argv[1:]))

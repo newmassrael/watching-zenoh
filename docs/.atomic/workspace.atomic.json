@@ -7232,6 +7232,161 @@
       "carry_forward_bullets": [
         "The chain walk grew (walk_chain_with +2,289, ChainAdmission +1,354): C12 and C9b read it next (lane sz-codec)."
       ]
+    },
+    "Round 5142": {
+      "decision_summary": "Every tool of scripts/lib holds itself to a declared memory budget: the hold counts the whole process tree by PSS on wall time, a held tool reserves its MB in a machine ledger before it starts, forks die with their parent, and worker counts fit in what reserves the run less what the parent already holds.",
+      "changes_bullets": [
+        "fix(tool-memory): budget lane_digest and its callers at what they hold.",
+        "fix(lane-digest): size the pool by its first worker; end with parent.",
+        "feat(tool-memory): room for more workers, a worker's size, death signal.",
+        "fix(tool-memory): end a held tool's forks and programs with it.",
+        "fix(jobs): fit workers in what reserves the run, beside their parent.",
+        "feat(tool-memory): reserve a held tool's MB in a machine ledger.",
+        "fix(lane-digest): hold the tool in its own main block.",
+        "fix(tool-memory): find a tool's hold in its own main block, by ast.",
+        "fix(tool-memory): hold the whole tree a tool starts, on wall time.",
+        "fix(tool-memory): import tomllib by name in the selftest.",
+        "build(ci): run the tool memory budgets as a C0 leg.",
+        "fix(lane-digest): size the analysis pool by the tool's budget.",
+        "feat(tool-memory): size a held tool's pool by its room.",
+        "feat(tool-memory): hold every tool of scripts/lib to its budget.",
+        "fix(tool-memory): judge a budget by the tool and its forks only.",
+        "fix(tool-memory): hold nothing in a tree with no budget table.",
+        "feat(tool-memory): budget every tool of scripts/lib from the census.",
+        "docs(tool-memory): design of tool memory budgets.",
+        "feat(tool-memory): read budgets as [tool.\"<script> <flag>\"] tables.",
+        "feat(tool-memory): let a tool hold itself under its declared ceiling.",
+        "feat(tool-memory): count a tool's process group and extra commands.",
+        "feat(tool-memory): measure a python tool's own resident peak."
+      ],
+      "verification_bullets": [
+        "Agent: tool_memory --selftest 58, lane_digest --selftest 399, jobs --selftest, python_floor_lint and sibling_import_path rc 0. Coordinator: bx tool_memory --check --all rc 0 on 168bb43937. Hosted CI judges after landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "--lane FM still builds every lane's fingerprints, and lane_digest keeps its analysis cache in the parent, so its budget is 12288 MB until both are fixed (lane toolmem)."
+      ]
+    },
+    "Round 5143": {
+      "decision_summary": "Every test leg filter names a test the tree defines: leg_filter_gate reads the filters of the non-default leg table and the guarded literals, gathers test names from each target root along its modules, and is red on a filter that reaches nothing; four dead filters it found are repaired.",
+      "changes_bullets": [
+        "feat(gate): Refuse a leg filter that names no test of the tree.",
+        "fix(legs): Point three legs at their tests or drop them.",
+        "fix(legs): Drop the key_ids leg whose test was removed."
+      ],
+      "verification_bullets": [
+        "Agent: leg_filter_gate selftest 7 ok, nine mutants red; on the merged tree --check 0 red of 897 filters and row_table PASS; bx named tests ran=1 pass for the two repointed filters; 16 static gates rc 0. Hosted CI judges after landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Two doc comments in wz-runtime-tokio still name the deleted qos_emit_tests; the tokio exit removes that crate (lane tokioexit)."
+      ]
+    },
+    "Round 5144": {
+      "decision_summary": "Give each_feature and red_life a memory hold and budget, which main lacked after they landed, and narrow commit_verdict --lane to the asked lane before it reads: only that lane's units are fingerprinted and analysed; tool_memory --measure --sites names the source lines that hold the most.",
+      "changes_bullets": [
+        "fix(tool-memory): hold each_feature and red_life to budgets.",
+        "feat(tool-memory): name the lines a measured tool holds memory at.",
+        "fix(commit-verdict): read only the asked lanes' units."
+      ],
+      "verification_bullets": [
+        "Agent: commit_verdict selftest 44, tool_memory 59, each_feature and red_life selftests rc 0 (maxrss 21 and 43 MB); the lane filter test is red without the narrowing. Hosted CI judges after landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "lane_digest keeps its analysis cache in the parent; its budget and commit_verdict's stay 12288 MB until the cache is dropped per analysis (lane toolmem)."
+      ]
+    },
+    "Round 5145": {
+      "decision_summary": "Repay four hosted reds: two readers measured paths off the host root and now read them relative to the tree, the C ABI refusal texts no longer name the core's Kconfig symbol the Windows package scan refuses, and job names past GitHub's 100 characters are shortened with lane_verdicts naming any run name that would be cut; each-feature returns to the nightly plan's fallback.",
+      "changes_bullets": [
+        "fix(ci): List each-feature in the nightly plan's fallback.",
+        "fix(ci): Name every job within what a run records of a name.",
+        "fix(session-core): Name the locator limit without the core's symbol.",
+        "fix(scripts): Test exclusions on the walked root's own components."
+      ],
+      "verification_bullets": [
+        "Agent: fixtures selftest 79 and --check ok, dll_lanes selftest 52; bx three named refusal tests pass, clippy session-core and session-slot -D warnings rc 0; lane_verdicts selftest 106 and bx --check 0 findings; five static gates rc 0. Hosted CI judges after landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The core-name scan runs only on a built package in the Windows job; Layer A4 is judged on the next completed run (lane reds)."
+      ]
+    },
+    "Round 5146": {
+      "decision_summary": "Repay the 22 nightly C1bnl reds of wz-capi-coop: each cfg sits on its feature boundary, the open-plan check reads keys in the role the engine dials as, and an owing face that holds its send place no longer blocks a free face or keeps a departed face from leaving; the listen_host tests now assert what a peer observes.",
+      "changes_bullets": [
+        "fix(capi-coop): Wait as main does where the lane looked a tick.",
+        "test(capi-coop): Count a face's owed write that met no link as off-link.",
+        "fix(capi-coop): Write a face's owed changes behind no held place.",
+        "test(capi-coop): Hold a face's order and off-link writes by what is seen.",
+        "test(capi-coop): Put beside a blocking wait only where threads put.",
+        "fix(coop): Look a tick at a time where a send waits on two faces.",
+        "test(capi-coop): Read a client's key its ended link refused per form.",
+        "test(capi-coop): Take a late port's connection in a peer's session.",
+        "test(capi-coop): Read a listener's first face as making its place.",
+        "fix(open-plan): Drive a client's mode-dependent keys off its default.",
+        "fix(open-plan): Judge a client engine's keys with an endpoint to dial.",
+        "fix(open-plan): Judge a key in the role the engine dials a document as.",
+        "test(capi-coop): Read a datagram past the buffer as cut in the sim.",
+        "test(capi-coop): Count matching listeners in the on-use entity table.",
+        "fix(capi-coop): Drop an unused trait import of one-thread key ids.",
+        "fix(capi-coop): Build a group's port helper only where it is joined."
+      ],
+      "verification_bullets": [
+        "Agent: each fix shown red before and green after; on the merged tree (identical to the gated one) bx check rc 0, listen_host 41, owners 21, seat 8, driven_host 7, faces 7, tx_expiry 4 passed; clippy -D warnings rc 0; five static gates rc 0. Hosted CI judges after landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The forms these reds lived in run only in nightly C1bnl; the change tier picks form legs by digest next (lane testenv step 4)."
+      ]
+    },
+    "Round 5147": {
+      "decision_summary": "Move five more pico tests off host sockets onto the program world: clock stamps, the session memory door, the object pool doors and unread limits, and the declared-open sessions, each with a leg of its own form; ws, unixpipe and group round trips are system rows because a host link is their subject.",
+      "changes_bullets": [
+        "test(capi-pico): Build the subscriber bound's leg with the tcp/ link.",
+        "docs(deterministic-tests): Name what holds the host link and scout rows.",
+        "test(capi-pico): Open and close declared sessions in the world.",
+        "test(capi-pico): Reserve and give up the pools around a world's sessions.",
+        "test(capi-pico): Read a session's memory report in the world.",
+        "test(capi-pico): Stamp the registered clock's session in the world.",
+        "test(capi-pico): Hold the subscriber bound and region in the world.",
+        "test(capi-pico): Open the door files' sessions in the simulated world."
+      ],
+      "verification_bullets": [
+        "Agent: bx named tests clock 1, memory door 5, pool doors and region 2, unread 1, session groups 3, open_declared_sessions 5, all pass before the merge; after merging main nondefault legs, row_table, size_register and the deterministic gate pass. Hosted CI judges after landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "session_memory_door's chain-count assertion is red on main since 604e5798df (lane mcuram); pubsub.rs tests (F2a) and the scout rows stay pending (lane flakezero)."
+      ]
+    },
+    "Round 5148": {
+      "decision_summary": "The session memory door test reads the reassembly pool as the design sizes it since the pool holds what its claimants take: a one-link dialler's pool is at most the stated count, and a listener's pool lies between its links' chains and the stated count.",
+      "changes_bullets": [
+        "test(capi-pico): Read the chain pool up to what its links claim."
+      ],
+      "verification_bullets": [
+        "Agent: red on origin/main in the session-memory,object-pool form at 203:9; bx files::session_memory_door 4/4 after; clippy -D warnings rc 0. Hosted CI judges after landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None beyond the hosted run of this landing."
+      ]
     }
   },
   "inventory_entries": {
