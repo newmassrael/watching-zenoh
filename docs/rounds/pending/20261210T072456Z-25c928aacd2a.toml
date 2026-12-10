@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+- The full tokio preset links no pico C ABI crate by design (9ea4328c13), so the cargo tree test separates the presets by the REST crate and asserts neither tokio preset links wz-capi-pico.
+'''
+changes = '''
+- 25c928aacd test(integration): Separate the presets by the REST crate, not pico
+'''
+verification = '''
+- The test ran 1 by bx: failed on origin/main (the full preset links the pico C ABI crate), passes at the tip; 14 static gates rc 0.
+'''
+carry = '''
+- clippy type_complexity in wz-capi-coop engine/replay.rs 2858 and 2873 under interest-answer (lane nr-neg3).
+'''
