@@ -643,8 +643,8 @@ needs = ["bwrap"]
 # against `outputs` before any is written: `bx --action regen-codegen --host <alias>`.
 #
 # The inputs name the top-level entries the run reads and not `**`: an action whose inputs meet
-# another's outputs runs after it (bx RFC 0029, 4.8), and `**` met `file-round`'s
-# (`docs/.atomic/**`, `docs/rounds/pending/**`), so a regen filed the pending rounds first. A bx
+# another's outputs runs after it (bx RFC 0029, 4.8), and `**` met `file-round`'s (the store and
+# the pending descriptors), so a regen filed the pending rounds first. A bx
 # pattern has no exclusion, so the tree is named by its entries instead of `**` less `docs/`: the
 # sources, the generator and the crates it compiles with their `third-party` patches and the
 # `.cargo` config, the pinned SCE and the other submodules, the deploy descriptions the codec leg
@@ -697,8 +697,23 @@ inputs = [
     "scripts/requirements-kconfig.txt",
     "scripts/lib/**",
 ]
-outputs = ["docs/abi/**", "crates/wz-capi-core/include/**", "crates/wz-capi-pico/src/**",
-           "crates/wz-capi-c/include/**", "crates/wz-capi-c/src/**"]
+#
+# The outputs are what `abi_register.py file` writes and no more; scripts/lib/derive_outputs_gate.py
+# reads them from its code and holds this list equal to it. The integrator settles a conflict on a
+# derive output with main's side and derives the path again (bx RFC 0024, 4.5a), so a pattern
+# wider than the code puts an item's change aside where the filing writes nothing: `docs/abi/**`
+# and the whole source directories did. What it writes: the pending records it deletes, each
+# family's register, the pico baselines (`capi_abi_baseline_gate.py`'s `baseline_path`) and, in
+# each family's token directories, every file with a suffix the token is read in (TOKEN_SUFFIXES),
+# where `@abi-revision` becomes the revision. Those are named as a population because the token is
+# replaced wherever an item put it; a conflict on one of them is still main's side and the queue's
+# comparison of both sides' derived trees (4.5b). The generated revision files are among them.
+outputs = ["docs/abi/pending/*.toml", "docs/abi/capi-pico/register.toml",
+           "docs/abi/capi-pico/*--*.json", "docs/abi/capi-c/register.toml",
+           "crates/wz-capi-core/include/**/*.h", "crates/wz-capi-core/include/**/*.rs",
+           "crates/wz-capi-pico/src/**/*.h", "crates/wz-capi-pico/src/**/*.rs",
+           "crates/wz-capi-c/include/**/*.h", "crates/wz-capi-c/include/**/*.rs",
+           "crates/wz-capi-c/src/**/*.h", "crates/wz-capi-c/src/**/*.rs"]
 # Run only when a candidate carries a pending record: with none the action files nothing, and it is
 # a recorded no-op decided before any placement (bx debt 197; 161 landings filed 0 records).
 when = ["docs/abi/pending/*.toml"]
@@ -717,6 +732,17 @@ when = ["docs/abi/pending/*.toml"]
 # descriptors, the store, the workspace declaration and the scripts. A missed input is
 # not silent: the run is judged by what it writes, and a read outside this list is what
 # `bx --action file-round --trace` names.
+#
+# The outputs are what the filing writes and no more; scripts/lib/derive_outputs_gate.py reads them
+# from its code and holds this list equal to it. The integrator settles a conflict on a derive
+# output with main's side and derives the path again (bx RFC 0024, 4.5a), so a pattern wider than
+# the code puts an item's change aside where the filing writes nothing: `scripts/lib/**` did so for
+# every table and every module of a subdirectory there. What it writes: the store mnemosyne-cli
+# appends to and the ledger segments it seals beside it, the descriptors it files and deletes, and
+# the gates (a name directly under scripts/lib with a suffix gate_provenance_lint.py reads) whose
+# header waits for the round. The gates are named as a population because the filing writes
+# whichever holds the placeholder; a conflict on one of them is still main's side and the queue's
+# comparison of both sides' derived trees (4.5b).
 [actions.file-round]
 run = "bash scripts/file-round.sh"
 inputs = [
@@ -727,7 +753,8 @@ inputs = [
     "scripts/append-round.sh",
     "scripts/lib/**",
 ]
-outputs = ["docs/.atomic/**", "docs/rounds/pending/**", "scripts/lib/**"]
+outputs = ["docs/.atomic/workspace.atomic.json", "docs/.atomic/ledger/segment-*.json",
+           "docs/rounds/pending/*.toml", "scripts/lib/*.py", "scripts/lib/*.sh"]
 # Run only when a candidate carries a round descriptor; with none it is a recorded no-op.
 when = ["docs/rounds/pending/*.toml"]
 
@@ -739,7 +766,9 @@ when = ["docs/rounds/pending/*.toml"]
 # file into its layer's record and deletes it, on the candidate, so the record is a function of
 # the candidate's tree alone. A fold is a union less the removed names (a timing keeps its latest
 # reading), so two items whose pending files overlap file the same record in either order. No
-# pending file, no run.
+# pending file, no run. The outputs are the records, their timings and the pending files it folds
+# and deletes, and not removed.toml, which it only reads; scripts/lib/derive_outputs_gate.py holds
+# them to the code, since a conflict on a derive output is settled with main's side (4.5a).
 [actions.test-sets]
 run = "python3 -I scripts/lib/test_sets.py --file-pending deploy/test-sets/pending"
 inputs = [
@@ -749,7 +778,8 @@ inputs = [
     "scripts/lib/row_table.py",
     "scripts/lib/runci_sandbox.py",
 ]
-outputs = ["deploy/test-sets/**"]
+outputs = ["deploy/test-sets/*.txt", "deploy/test-sets/times/*.txt", "deploy/test-sets/pending/*.txt",
+           "deploy/test-sets/pending/gone/*.txt", "deploy/test-sets/pending/times/*.txt"]
 when = ["deploy/test-sets/pending/*.txt", "deploy/test-sets/pending/gone/*.txt",
         "deploy/test-sets/pending/times/*.txt"]
 

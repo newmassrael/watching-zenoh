@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+- A derive action's outputs in bx.toml are exactly the paths its code writes, held by derive_outputs_gate.
+'''
+changes = '''
+- c50e93c2fc feat(land): Hold each derive action's outputs to what it writes
+- cda966ce7d fix(land): Narrow the derive outputs to the paths written
+'''
+verification = '''
+- derive_outputs_gate --check was red on the old bx.toml and is green on the narrowed one; selftest 19 cases.
+- An audit of the 12-09 and 12-10 merges found no item change dropped.
+'''
+carry = '''
+- In-place fills (gate header R numbers, ABI revision tokens) still make scripts/lib and the token directories derive outputs; they move to files of their own.
+'''
