@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Repay the two entity_tables reds in the coop C library: a face's replay cursor counts each declaration and retraction where the told tables are kept, and a plan's owed write is handed the plan's whole row so a client's declaration its one link refused is taken back; a nondefault leg runs the entity tables where the session takes faces.
+'''
+changes = '''
+- fix(capi-coop): Fail a client's declaration a plan's owed write refused.
+- fix(capi-coop): Count each change in the replays where told is kept.
+- test(capi-coop): Run the entity tables where the session takes faces.
+'''
+verification = '''
+- Agent through bx: entity_tables 33 passed in the new leg's form, 30 in default+query and 30 without threads; listen_host 41 passed 1 ignored; engine::replay 15 passed; clippy -D warnings in four forms rc 0; 17 static gates rc 0. Each fix shown red first and attributed to ac936807af and effc5576bf.
+'''
+carry = '''
+- None beyond the hosted run of this landing.
+'''
