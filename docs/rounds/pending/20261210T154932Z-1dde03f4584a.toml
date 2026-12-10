@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Repay four hosted reds: two readers measured paths off the host root and now read them relative to the tree, the C ABI refusal texts no longer name the core's Kconfig symbol the Windows package scan refuses, and job names past GitHub's 100 characters are shortened with lane_verdicts naming any run name that would be cut; each-feature returns to the nightly plan's fallback.
+'''
+changes = '''
+- fix(ci): List each-feature in the nightly plan's fallback.
+- fix(ci): Name every job within what a run records of a name.
+- fix(session-core): Name the locator limit without the core's symbol.
+- fix(scripts): Test exclusions on the walked root's own components.
+'''
+verification = '''
+- Agent: fixtures selftest 79 and --check ok, dll_lanes selftest 52; bx three named refusal tests pass, clippy session-core and session-slot -D warnings rc 0; lane_verdicts selftest 106 and bx --check 0 findings; five static gates rc 0. Hosted CI judges after landing.
+'''
+carry = '''
+- The core-name scan runs only on a built package in the Windows job; Layer A4 is judged on the next completed run (lane reds).
+'''
