@@ -15,7 +15,8 @@
 //!
 //! ```text
 //! cargo test -p wz-capi-pico --no-default-features \
-//!     --features os-host,peer,multi-thread,object-pool --test it files::coop_tcp_teardown::
+//!     --features os-host,link-tcp,peer,multi-thread,object-pool \
+//!     --test it files::coop_tcp_teardown::
 //! ```
 #![cfg(all(feature = "os-host", feature = "peer", feature = "multi-thread"))]
 

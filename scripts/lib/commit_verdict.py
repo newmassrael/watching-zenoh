@@ -46,7 +46,11 @@ unit's job conclusion, or `reused` for a step or a job the run's plan skipped fo
 same key (a skipped step is never read as `skipped` when the plan names it reused) (`lane_verdicts.py`, the plan), which is the verdict of the run that passed it there,
 named as `inherited` ({run, commit, job}). The newest observation that judged (`success`,
 `failure`, `timed_out`, `reused`) is the unit's verdict, `pass` or `fail`; when the ones that
-judged disagree the unit is `flaky` there, and its verdict is still the newest. A unit with none is
+judged disagree the unit is `flaky` there, and its verdict is `fail`, named by the newest red: a
+pass after a fail at one commit is no pass (docs/design/red-lifecycle.md 8). A run whose plan
+`lane_verdicts.py --sound` found against its rule (a `plan sound (<workflow>)` status of failure
+naming the run, `unsound_runs`) is read as a run whose plan was not made: none of its reused
+passes is inherited (docs/design/red-lifecycle.md 7). A unit with none is
 `unjudged` with why: `in progress`, the newest instance's `cancelled`, `skipped` or `not run`,
 `no job` (a run that owes it has no job of it), `moved` (a range's run judged it at a commit where
 its inputs differ), `fingerprint unreadable: <why>` (whether they differ could not be read: one
@@ -99,7 +103,7 @@ import sys
 import time
 import zipfile
 from pathlib import Path
-from typing import Callable, NamedTuple
+from typing import Callable, Iterable, NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -303,11 +307,13 @@ def _job_outcome(job: dict) -> str:
 Row = tuple[str, str, str]
 
 
-def observe(read: RunRead, differs: Callable[[str], str] | None = None
+def observe(read: RunRead, differs: Callable[[str], str] | None = None, lanes: Iterable[str] | None = None
             ) -> tuple[dict[Row, list[Seen]], dict[Row, tuple[str, str]]]:
     """What one run says of each unit instance: its observations by (workflow, job name, step
     name), and each instance's (job id, lane). A run read for its range (`read.head`) says it
-    only of the units `differs` finds unmoved between this commit and its head (`in_range`)."""
+    only of the units `differs` finds unmoved between this commit and its head (`in_range`).
+    With `lanes`, only of the units of those lanes: no other unit's fingerprint is made."""
+    wanted = set(lanes) if lanes is not None else None
     run = read.run
     run_id = int(run["id"])
     attempt = int(run.get("run_attempt") or 1)
@@ -324,6 +330,8 @@ def observe(read: RunRead, differs: Callable[[str], str] | None = None
     ids: dict[Row, tuple[str, str]] = {}
 
     def add(job_name: str, job_id: str, step: str, lane: str, seen: Seen) -> None:
+        if wanted is not None and lane not in wanted:
+            return
         row = (read.workflow, job_name, step)
         obs.setdefault(row, []).append(seen)
         ids[row] = (job_id, lane)
@@ -381,10 +389,10 @@ def uid_of(row: Row, ids: dict[Row, tuple[str, str]], unit_ids: dict[tuple[str, 
     return unit_ids.get((row[1], row[2])) or (f"{job_id}/{lane}" if lane else job_id)
 
 
-def judged_rows(read: RunRead) -> dict[Row, tuple[str, str]]:
+def judged_rows(read: RunRead, lanes: Iterable[str] | None = None) -> dict[Row, tuple[str, str]]:
     """The unit instances a run judged (a verdict, or a pass its plan reused), as `observe` reads
-    them at the run's own commit, each with its (job id, lane)."""
-    seen, ids = observe(read._replace(head=None))
+    them at the run's own commit, each with its (job id, lane); with `lanes`, of those lanes."""
+    seen, ids = observe(read._replace(head=None), lanes=lanes)
     return {row: ids[row] for row, got in seen.items() if any(s.outcome in JUDGED + (REUSED,) for s in got)}
 
 
@@ -449,7 +457,10 @@ def fold(seen: list[Seen]) -> dict:
     """A unit's verdict from its observations (module docstring)."""
     judged = sorted((s for s in seen if s.outcome in JUDGED + (REUSED,)), key=lambda s: (s.when, s.run), reverse=True)
     if judged:
-        top = judged[0]
+        # A pass after a fail at one commit is a flake, and a flake is a fail: a retry never makes
+        # a red green (docs/design/red-lifecycle.md 8). The newest red names it.
+        reds = [s for s in judged if s.outcome in RED]
+        top = reds[0] if reds else judged[0]
         passes = {s.outcome not in RED for s in judged}
         return {"verdict": "fail" if top.outcome in RED else "pass", "conclusion": top.outcome, "run": top.run,
                 "attempt": top.attempt, "inherited": top.inherited, "flaky": len(passes) > 1, "why": "",
@@ -464,9 +475,13 @@ def fold(seen: list[Seen]) -> dict:
             "inherited": None, "flaky": False, "why": why, "digest": newest.digest}
 
 
-def table(sha: str, at: str, expected: list[Owed], runs: list[RunRead], prints: Prints | None = None) -> dict:
+def table(sha: str, at: str, expected: list[Owed], runs: list[RunRead], prints: Prints | None = None,
+          lanes: Iterable[str] | None = None) -> dict:
     """The answer (module docstring) from the units `at` defines and the runs read of `sha`;
-    `prints` reads a unit's fingerprint at a commit for a run read for its range."""
+    `prints` reads a unit's fingerprint at a commit for a run read for its range. With `lanes`,
+    the answer of those lanes' units alone, for which only their fingerprints are made."""
+    lanes = list(lanes) if lanes is not None else None
+    expected = [o for o in expected if lanes is None or o.lane in lanes]
     obs: dict[Row, list[Seen]] = {}
     ids: dict[Row, tuple[str, str]] = {}
     given: set[tuple[str, str]] = set()
@@ -509,7 +524,7 @@ def table(sha: str, at: str, expected: list[Owed], runs: list[RunRead], prints: 
                         except Exception:  # noqa: BLE001 -- asked again unit by unit
                             pass
                 differs.warm = warm
-        o, i = observe(read, differs)
+        o, i = observe(read, differs, lanes)
         for row, seen in o.items():
             obs.setdefault(row, []).extend(seen)
         ids.update(i)
@@ -1074,11 +1089,12 @@ def _contents(fetch: Fetch, repo: str, path: str, ref: str) -> str | None:
         return None
 
 
-def warm_neighbours(prints: Prints, sha: str, runs: list[RunRead]) -> None:
+def warm_neighbours(prints: Prints, sha: str, runs: list[RunRead], lanes: Iterable[str] | None = None) -> None:
     """Analyses at `sha`, before `table` asks a fingerprint, the lanes of every unit a neighbour's
     run judged, in one plan of the tree (`LocalPrints.warm_all`), and makes their fingerprints
     there, which every neighbour compares with; each neighbour's own commit is warmed by `in_range`
-    for the units it is asked. A failure is left to the unit that asks, which names it."""
+    for the units it is asked. A failure is left to the unit that asks, which names it. With
+    `lanes`, the units of those lanes alone."""
     warm_all = getattr(prints, "warm_all", None)
     if warm_all is None:
         return
@@ -1086,7 +1102,7 @@ def warm_neighbours(prints: Prints, sha: str, runs: list[RunRead]) -> None:
     for read in runs:
         if read.head is not None:
             unit_ids = unit_ids_of(read)
-            rows = judged_rows(read)
+            rows = judged_rows(read, lanes)
             asks.setdefault(read.workflow, set()).update(uid_of(row, rows, unit_ids) for row in rows)
     try:
         warm_all(sha, {wf: sorted(uids) for wf, uids in asks.items()})
@@ -1102,10 +1118,12 @@ def warm_neighbours(prints: Prints, sha: str, runs: list[RunRead]) -> None:
 
 def read_commit(fetch: Fetch, repo: str, sha: str, at: str | None = None, workflows: list[str] | None = None,
                 root: Path = ROOT, show: Show | None = None, prints: Prints | None = None,
-                kept: Path | None | bool = True) -> dict:
+                kept: Path | None | bool = True, lanes: Iterable[str] | None = None) -> dict:
     """The answer of `--sha` (module docstring). Refusal when `at` defines none of the workflows;
     Unreadable when the runs cannot be read. `kept` is where the answers that never change are
-    kept (`KeptFetch`): the plan store's by default, None for nowhere."""
+    kept (`KeptFetch`): the plan store's by default, None for nowhere. With `lanes` (`--lane`),
+    the answer of those lanes' units: no other lane is analysed nor its runs read for a range."""
+    lanes = list(lanes) if lanes else None
     import plan_store
 
     fetch = KeptFetch(fetch, plan_store.store(API_STORE, checkout=root) if kept is True else (kept or None))
@@ -1123,6 +1141,7 @@ def read_commit(fetch: Fetch, repo: str, sha: str, at: str | None = None, workfl
     runs: list[RunRead] = []
     docs: dict[tuple[str, str], dict] = {}
     reads: dict[tuple[str, int], RunRead] = {}
+    sound: dict[str, list[dict]] = {}
     for wf in names:
         path = f"{WORKFLOW_DIR}/{wf}"
         text = show(at, path)
@@ -1131,7 +1150,7 @@ def read_commit(fetch: Fetch, repo: str, sha: str, at: str | None = None, workfl
         defined += 1
         doc = workflow_doc(text)
         kinds = contexts_of(wf, doc, dispatched)
-        expected += owed(wf, doc, kinds)
+        expected += [o for o in owed(wf, doc, kinds) if lanes is None or o.lane in lanes]
         own = read_runs(fetch, repo, sha, wf)
 
         def read_of(run: dict, kind: str, wf: str = wf, path: str = path, doc: dict = doc) -> RunRead:
@@ -1143,21 +1162,32 @@ def read_commit(fetch: Fetch, repo: str, sha: str, at: str | None = None, workfl
                     if ran is None:
                         ran = _contents(fetch, repo, path, head)
                     docs[(head, wf)] = workflow_doc(ran) if ran is not None else doc
-                reads[(wf, run_id)] = RunRead(run, wf, kind, read_jobs(fetch, repo, run_id),
-                                              read_plan(fetch, repo, run_id), docs[(head, wf)])
+                plan = read_plan(fetch, repo, run_id)
+                commit = judged_commit(run)
+                if plan and commit not in sound:
+                    # No status read is no finding: a run's plan stands until --sound finds it unsound.
+                    try:
+                        sound[commit] = read_statuses(fetch, repo, commit)
+                    except Unreadable:
+                        sound[commit] = []
+                unsound = unsound_runs(sound.get(commit, []), wf).get(run_id)
+                if plan and unsound:
+                    # Read as a plan not made: none of the passes it reused is inherited.
+                    plan = {**plan, "failed": f"its plan broke its own rule ({unsound})"}
+                reads[(wf, run_id)] = RunRead(run, wf, kind, read_jobs(fetch, repo, run_id), plan, docs[(head, wf)])
             return reads[(wf, run_id)]
 
         def covers(run: dict, kind: str) -> set[tuple[str, str]]:
             # The units a run judged, by (job, lane): a run whose plan was not made can end its jobs
             # well with every lane step skipped, and judge only the jobs it ran whole.
-            return set(judged_rows(read_of(run, kind)).values())
+            return set(judged_rows(read_of(run, kind), lanes).values())
 
         def planned(run: dict, kind: str) -> bool:
             plan = read_of(run, kind).plan
             return bool(plan) and not plan.get("failed")
 
         # The kinds no run of which judged `sha` are read from the runs of that kind nearest it.
-        wanted = owed(wf, doc, kinds)
+        wanted = [o for o in owed(wf, doc, kinds) if lanes is None or o.lane in lanes]
         near: dict[int, tuple[str, dict]] = {}
         for kind, _ in kinds:
             mine = [r for r in own if kind_of_run(r, kinds) == kind]
@@ -1174,9 +1204,9 @@ def read_commit(fetch: Fetch, repo: str, sha: str, at: str | None = None, workfl
             runs.append(read._replace(head=judged_commit(run), role=near[run_id][0]) if run_id in near else read)
     if not defined:
         raise Refusal(f"{at} defines none of the workflows {', '.join(names)}")
-    warm_neighbours(prints, sha, runs)
+    warm_neighbours(prints, sha, runs, lanes)
     try:
-        return {**table(sha, at, expected, runs, prints), "culprit_of": culprits_of(read_statuses(fetch, repo, sha))}
+        return {**table(sha, at, expected, runs, prints, lanes), "culprit_of": culprits_of(read_statuses(fetch, repo, sha))}
     finally:
         if hasattr(prints, "keep"):
             prints.keep()
@@ -1191,6 +1221,22 @@ def read_statuses(fetch: Fetch, repo: str, sha: str) -> list[dict]:
     """The commit statuses of `sha`, newest first (one page: a commit carries few)."""
     got = json.loads(fetch(f"repos/{repo}/commits/{sha}/statuses?per_page=100"))
     return got if isinstance(got, list) else []
+
+
+#: The run a status names (its target).
+TARGET_RUN = re.compile(r"/actions/runs/(\d+)(?:/|$)")
+
+
+def unsound_runs(statuses: list[dict], workflow: str) -> dict[int, str]:
+    """The runs of `workflow` whose plan `lane_verdicts.py --sound` found against its rule, by the
+    newest `plan sound (<workflow>)` status naming each (statuses newest first), with its description."""
+    context = f"{lane_verdicts.SOUND_CONTEXT} ({workflow})"
+    newest: dict[int, dict] = {}
+    for status in statuses:
+        m = TARGET_RUN.search(str(status.get("target_url") or ""))
+        if status.get("context") == context and m and int(m.group(1)) not in newest:
+            newest[int(m.group(1))] = status
+    return {run: str(s.get("description") or "") for run, s in newest.items() if s.get("state") == "failure"}
 
 
 def culprits_of(statuses: list[dict]) -> list[dict]:
@@ -1342,15 +1388,19 @@ def selftest() -> int:
                             "head_sha": sha, "plan": "kept", "range": False}], got["runs"])
     expect("a step's digest comes from the run's plan", by.get(("test", "Layer C1"), {}).get("digest") == "d-C1", by)
 
-    # A newer candidate run that passes C1 at the same commit: the newest judging instance wins, flaky.
+    # A newer candidate run that passes C1 at the same commit: a pass after a fail at one commit is a
+    # flake, and a flake is a fail there (red-lifecycle.md 8), named by the run that failed.
     again = RunRead(run(101, "workflow_dispatch", f"CI @ {sha}", created="2026-12-10T02:00:00Z", head=other), "ci.yml",
                     "CI", [job("test", "success", [("Layer C1", "success"), ("Layer L", "success")],
                                at="2026-12-10T03:00:00Z")], None, doc)
     got2 = table(sha, sha, want, [push, again])
     by2 = {(u["job"], u["step"]): u for u in got2["units"]}
-    expect("the newest instance that judged is the verdict, and disagreement is flaky",
-           by2[("test", "Layer C1")]["verdict"] == "pass" and by2[("test", "Layer C1")]["flaky"]
-           and by2[("test", "Layer C1")]["run"] == 101, by2[("test", "Layer C1")])
+    # Red if the newer pass is the verdict: a retry would make the commit green.
+    expect("a pass after a fail at one commit is flaky and reads fail, named by the run that failed",
+           by2[("test", "Layer C1")]["verdict"] == "fail" and by2[("test", "Layer C1")]["flaky"]
+           and by2[("test", "Layer C1")]["run"] == 100 and got2["verdict"] == "red"
+           and {"lane": "C1", "job": "test", "step": "Layer C1", "conclusion": "failure", "run": 100} in got2["reds"],
+           (by2[("test", "Layer C1")], got2["reds"]))
     expect("agreeing passes are not flaky", not by2[("test", "Layer L")]["flaky"], by2[("test", "Layer L")])
 
     # A plan its planner did not make reuses nothing: a skipped step is unjudged, never a pass.
@@ -1375,6 +1425,23 @@ def selftest() -> int:
     by4 = {(u["job"], u["step"]): u for u in got4["units"]}
     expect("a job in progress is unjudged: in progress", by4[("test", "Layer C1")]["why"] == "in progress", by4)
     expect("a cancelled job unit is unjudged: cancelled", by4[("windows dll", "")]["why"] == "cancelled", by4)
+
+    # Red when a run whose plan --sound found against its rule is missed, read from an older status of
+    # it, or another workflow's or context's status is read as one (docs/design/red-lifecycle.md 7).
+    statuses = [
+        {"context": "plan sound (ci.yml)", "state": "failure", "description": "1 unit(s) against the plan's rule",
+         "target_url": "https://github.com/o/r/actions/runs/201"},
+        {"context": "plan sound (ci.yml)", "state": "success", "description": "ok",
+         "target_url": "https://github.com/o/r/actions/runs/202"},
+        {"context": "plan sound (ci.yml)", "state": "failure", "description": "old",
+         "target_url": "https://github.com/o/r/actions/runs/202"},
+        {"context": "plan sound (nightly.yml)", "state": "failure", "description": "n",
+         "target_url": "https://github.com/o/r/actions/runs/203"},
+        {"context": "jobs judged (ci.yml)", "state": "failure", "description": "j",
+         "target_url": "https://github.com/o/r/actions/runs/204"}]
+    expect("a run is unsound by the newest plan-sound status of its workflow naming it",
+           unsound_runs(statuses, "ci.yml") == {201: "1 unit(s) against the plan's rule"}
+           and unsound_runs(statuses, "nightly.yml") == {203: "n"}, unsound_runs(statuses, "ci.yml"))
 
     # Narrowing to lanes keeps only their units and makes the lists again.
     narrow = only(got, None, ["C1"])
@@ -1490,6 +1557,20 @@ def selftest() -> int:
     expect("and every other unit keeps its inheritance",
            by_i[("test", "Layer C1")]["verdict"] == "pass"
            and (by_i[("test", "Layer C1")]["inherited"] or {}).get("range_run") == 302, by_i.get(("test", "Layer C1")))
+    # Red if a reading asked for one lane made the fingerprint of another lane's unit, or answered
+    # other than the whole answer narrowed to that lane; it reads no run that judged none of it.
+    made: list[str] = []
+
+    def counted(commit: str, workflow: str, uid: str) -> str | None:
+        made.append(uid)
+        return prints(commit, workflow, uid)
+
+    one = read_unkept(fetch, "o/r", replaced, workflows=["ci.yml"], show=lambda rev, p: files.get((rev, p)),
+                      prints=counted, lanes=["C1"])
+    expect("a reading asked for one lane makes the fingerprints of that lane's units alone",
+           made and set(made) == {"test/C1"} and {k: v for k, v in only(one, None, ["C1"]).items() if k != "runs"}
+           == {k: v for k, v in only(ranged, None, ["C1"]).items() if k != "runs"}
+           and {r["id"] for r in one["runs"]} < {r["id"] for r in ranged["runs"]}, made)
     # GitHub's answers: each path asked once in a reading; one that never changes, and a completed
     # run attempt's jobs, kept between readings; a run not known completed, or re-run, asked again.
     asked: list[str] = []
@@ -1704,7 +1785,7 @@ def main(argv: list[str]) -> int:
         sha = commit_of(root, args.sha)
         at = commit_of(root, args.at) if args.at else sha
         repo = args.repo or origin_repo(root)
-        answer = read_commit(gh_fetch, repo, sha, at, args.workflow, root=root)
+        answer = read_commit(gh_fetch, repo, sha, at, args.workflow, root=root, lanes=args.lane)
     except Refusal as err:
         print(f"commit-verdict: {err}", file=sys.stderr)
         return USAGE
@@ -1716,4 +1797,7 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
+    import tool_memory
+
+    tool_memory.hold(__file__)
     sys.exit(main(sys.argv[1:]))

@@ -55,7 +55,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from typing import Iterator, NamedTuple
+from typing import Callable, Iterable, Iterator, NamedTuple
 
 # The variables git reads to find a repository, an index or an object store. A hook sets several.
 _LOCATING = (
@@ -195,20 +195,190 @@ def glob_regex(pattern: str) -> re.Pattern[str]:
     return re.compile("".join(out))
 
 
+# -- what a reading asks of a tree's paths ------------------------------------------------------
+#
+# A reading of a tree (a lane's analysis) depends on the content of the files it reads and on
+# what it asks of the paths: whether one is there, which are below a directory, which a glob
+# matches. The second is its existence dependency: a path added or removed moves the reading only
+# where it changes an answer the reading got. Each question is a probe, recorded while a reading
+# runs (`recording`) by the tree's own readers, so a reader that asks the table records what it
+# asked without saying so; `moved` tells whether another tree answers any of them otherwise.
+#
+#   ("at", path)        whether `path` is an entry
+#   ("dir", path)       whether `path` is a directory: whether an entry is below it
+#   ("under", dir)      the entries below `dir`
+#   ("glob", pattern)   the entries `pattern` matches (`glob_regex`)
+#   ("match", regex)    the entries the regular expression matches whole (`.` any character)
+#   ("links",)          the gitlinks
+#   ("all",)            every entry
+
+ALL = ("all",)
+LINKS = ("links",)
+#: The probes of the readings running in this process, innermost last; None where a reading
+#: states its probes itself (`unrecorded`).
+_RECORDING: list[set[tuple] | None] = []
+
+
+def probe(*probes: tuple) -> None:
+    """Records that the running reading asked `probes` of a tree."""
+    if _RECORDING and _RECORDING[-1] is not None:
+        _RECORDING[-1].update(probes)
+
+
+@contextlib.contextmanager
+def recording() -> Iterator[set[tuple]]:
+    """A scope whose readings of trees are recorded into the set it yields; what they asked is
+    asked by the reading around it too."""
+    got: set[tuple] = set()
+    _RECORDING.append(got)
+    try:
+        yield got
+    finally:
+        _RECORDING.pop()
+        probe(*got)
+
+
+@contextlib.contextmanager
+def unrecorded() -> Iterator[None]:
+    """A scope whose reads of a table are not probes: a reading that scans every path for what it
+    then states it asked (`probe`), or a name for a cache that is no answer at all."""
+    _RECORDING.append(None)
+    try:
+        yield
+    finally:
+        _RECORDING.pop()
+
+
+def kept(cache: dict, key: object, make: Callable[[], object]) -> object:
+    """`cache[key]`, made by `make` the first time: a cache of a reading of a tree keeps what the
+    reading asked beside its value and asks it again for every reading that takes the value."""
+    if key in cache:
+        value, asked = cache[key]
+        probe(*asked)
+        return value
+    with recording() as got:
+        value = make()
+    cache[key] = (value, frozenset(got))
+    return value
+
+
+class Entries(dict):
+    """A tree's table, {path: Entry}: a dict whose lookups and walks are probes (`probe`). A
+    lookup asks whether its path is there; a walk asks every path."""
+
+    __slots__ = ()
+
+    def __contains__(self, path: object) -> bool:
+        probe(("at", path))
+        return dict.__contains__(self, path)
+
+    def get(self, path, default=None):  # type: ignore[override]
+        probe(("at", path))
+        return dict.get(self, path, default)
+
+    def __getitem__(self, path: str) -> Entry:
+        probe(("at", path))
+        return dict.__getitem__(self, path)
+
+    def __iter__(self) -> Iterator[str]:
+        probe(ALL)
+        return dict.__iter__(self)
+
+    def __len__(self) -> int:
+        probe(ALL)
+        return dict.__len__(self)
+
+    def keys(self):  # type: ignore[override]
+        probe(ALL)
+        return dict.keys(self)
+
+    def items(self):  # type: ignore[override]
+        probe(ALL)
+        return dict.items(self)
+
+    def values(self):  # type: ignore[override]
+        probe(ALL)
+        return dict.values(self)
+
+
+class Dirs(frozenset):
+    """Every directory that holds a path of a tree: a set whose membership is a probe ("dir")."""
+
+    __slots__ = ()
+
+    def __contains__(self, path: object) -> bool:
+        probe(("dir", path))
+        return frozenset.__contains__(self, path)
+
+    def __iter__(self) -> Iterator[str]:
+        probe(ALL)
+        return frozenset.__iter__(self)
+
+
+def moved(probes: Iterable[tuple], then: "_Tree", now: "_Tree", shifted: Iterable[str]) -> bool:
+    """Whether a reading that asked `probes` of tree `then` gets another answer to any of them from
+    tree `now`, where `shifted` are the paths one of them has and the other has not (what a path
+    both have holds is the caller's to compare)."""
+    shifted = sorted(set(shifted))
+    if not shifted:
+        return False
+    asked = probes if isinstance(probes, (set, frozenset)) else set(probes)
+    if ALL in asked:
+        return True
+    if LINKS in asked and any(p in dict.keys(then.entries) and dict.__getitem__(then.entries, p).kind == "commit"
+                              or p in dict.keys(now.entries) and dict.__getitem__(now.entries, p).kind == "commit"
+                              for p in shifted):
+        return True
+    patterns = [glob_regex(p[1]) for p in asked if p[0] == "glob"] + [re.compile(p[1], re.S) for p in asked if p[0] == "match"]
+    for path in shifted:
+        if ("at", path) in asked or any(rx.fullmatch(path) for rx in patterns):
+            return True
+        parts = path.split("/")
+        for i in range(1, len(parts)):
+            above = "/".join(parts[:i])
+            if ("under", above) in asked:
+                return True
+            if ("dir", above) in asked and then.holds_dir(above) != now.holds_dir(above):
+                return True
+    return False
+
+
+
 class _Tree:
     """What GitTree and WorkTree share: the path table and the readers over it. The table is read
     once and never changes, so the sorted paths and the gitlinks are taken from it once."""
 
     root: Path
-    entries: dict[str, Entry]
+    _entries: Entries
     _paths: list[str] | None = None
     _links: dict[str, str] | None = None
 
-    def paths(self) -> list[str]:
-        """Every path of the table, sorted."""
+    @property
+    def entries(self) -> Entries:
+        """{path: Entry}, its lookups and walks probes (`Entries`)."""
+        return self._entries
+
+    @entries.setter
+    def entries(self, table: dict[str, Entry]) -> None:
+        self._entries = table if isinstance(table, Entries) else Entries(table)
+        self._paths = self._links = None
+
+    def _sorted(self) -> list[str]:
         if self._paths is None:
-            self._paths = sorted(self.entries)
+            self._paths = sorted(dict.keys(self._entries))
         return self._paths
+
+    def paths(self) -> list[str]:
+        """Every path of the table, sorted (a probe of every path)."""
+        probe(ALL)
+        return self._sorted()
+
+    def holds_dir(self, directory: str) -> bool:
+        """Whether an entry is below `directory`; no probe (`moved` asks it of two trees)."""
+        paths = self._sorted()
+        prefix = directory.rstrip("/") + "/"
+        at = bisect.bisect_left(paths, prefix)
+        return at < len(paths) and paths[at].startswith(prefix)
 
     def read(self, path: str) -> bytes | None:
         raise NotImplementedError
@@ -219,13 +389,16 @@ class _Tree:
 
     def glob(self, pattern: str) -> list[str]:
         rx = glob_regex(pattern)
-        return [p for p in self.paths() if rx.fullmatch(p)]
+        probe(("glob", pattern))
+        return [p for p in self._sorted() if rx.fullmatch(p)]
 
     def under(self, directory: str) -> list[str]:
         """Every path below `directory` ("" is the root), sorted."""
-        paths = self.paths()
-        if not directory:
+        paths = self._sorted()
+        if not directory.rstrip("/"):
+            probe(ALL)
             return list(paths)
+        probe(("under", directory.rstrip("/")))
         prefix = directory.rstrip("/") + "/"
         # The paths that start with `prefix` are one run of the sorted table, from where it
         # would be inserted.
@@ -238,14 +411,15 @@ class _Tree:
 
     def gitlinks(self) -> dict[str, str]:
         """{path: commit} of every submodule gitlink."""
+        probe(LINKS)
         if self._links is None:
-            self._links = {p: e.oid for p, e in self.entries.items() if e.kind == "commit"}
+            self._links = {p: e.oid for p, e in dict.items(self._entries) if e.kind == "commit"}
         return dict(self._links)
 
 
-def _ls(raw: bytes) -> dict[str, Entry]:
+def _ls(raw: bytes) -> Entries:
     """`ls-tree -r -z` / `ls-files -s -z` records as entries (both print mode, a word, the oid)."""
-    out: dict[str, Entry] = {}
+    out = Entries()
     for record in raw.split(b"\0"):
         if not record:
             continue
@@ -359,7 +533,7 @@ def _tree_id(entries: dict[str, Entry]) -> str:
     by name, a directory's as its name and a slash."""
     below: dict[str, dict[str, Entry]] = {}
     items: list[tuple[str, str, str, str]] = []
-    for path, entry in entries.items():
+    for path, entry in dict.items(entries):
         head, sep, rest = path.partition("/")
         if sep:
             below.setdefault(head, {})[rest] = entry
@@ -465,6 +639,43 @@ def selftest() -> int:
     expect("under reads the one run of its directory in the sorted table",
            table.under("a") == ["a/b", "a/c/d"] and table.under("a/") == ["a/b", "a/c/d"]
            and table.under("") == sorted(table.entries) and table.under("z") == [], table.under("a"))
+    with recording() as asked:
+        _ = "a/b" in table.entries, table.entries.get("z"), table.under("a/c"), table.glob("a*/*")
+        with unrecorded():
+            _ = sorted(table.entries)
+        with recording() as inner:
+            table.gitlinks()
+    # Red if a lookup, a listing, a glob or the gitlinks is not a probe of the reading that asks
+    # it, a scope that states its probes records the walk it makes, or an inner reading's probes
+    # are not the outer one's too.
+    expect("each question a reading asks of a table is recorded once, in it and around it",
+           asked == {("at", "a/b"), ("at", "z"), ("under", "a/c"), ("glob", "a*/*"), LINKS} and inner == {LINKS},
+           asked)
+    cache: dict = {}
+    first_value = kept(cache, "k", lambda: table.entries.get("a"))
+    with recording() as again:
+        second_value = kept(cache, "k", lambda: None)
+    # Red if a cached reading's probes are not asked again by a reading that takes its value.
+    expect("a kept reading asks again what making it asked", first_value == second_value
+           and again == {("at", "a")}, (again, second_value))
+    with recording() as walked:
+        _ = list(table.entries), table.paths(), table.under("")
+    expect("a walk of every path probes every path", walked == {ALL}, walked)
+    later = _Tree()
+    later.entries = {**dict(dict.items(table.entries)), "a/c/e": Entry("100644", "blob", "1" * 40),
+                     "n/new": Entry("100644", "blob", "2" * 40), "v/link": Entry("160000", "commit", "3" * 40)}
+    gone = _Tree()
+    gone.entries = {p: e for p, e in dict.items(table.entries) if p != "a/c/d"}
+    stays = [("at", "a/b"), ("under", "a/b"), ("dir", "a"), ("dir", "a/c"), ("glob", "x/*")]
+    # Red if a probe whose answer a shifted path does not change reads as moved, or one whose
+    # answer it changes (the path asked, a listing or a glob it is in, a directory it makes or
+    # empties, the gitlinks, every path) reads as unmoved.
+    expect("a shifted path moves exactly the probes whose answers it changes",
+           not moved(stays, table, later, ["a/c/e", "n/new"])
+           and all(moved([p], table, later, ["a/c/e", "n/new", "v/link"]) for p in
+                   (("at", "n/new"), ("under", "a/c"), ("dir", "n"), ("glob", "n/*"), ("match", r"n/.*"), LINKS, ALL))
+           and moved([("dir", "a/c")], table, gone, ["a/c/d"]) and not moved([("dir", "a")], table, gone, ["a/c/d"])
+           and not moved([ALL], table, table, []))
     # A hook's GIT_DIR must not reach the fixture's git (red if `clean_env` keeps it).
     saved = os.environ.get("GIT_DIR")
     os.environ["GIT_DIR"] = "/nonexistent/wz-git-tree-selftest"
@@ -547,4 +758,8 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import tool_memory
+
+    tool_memory.hold(__file__)
     sys.exit(main(sys.argv[1:]))

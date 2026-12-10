@@ -21,6 +21,7 @@ pub const PLATFORM_FEATURES: &[(&str, &str)] = &[("os-zephyr", "zephyr")];
 /// Each capability and the ABIs that export it: its cargo feature in those crates has its id.
 pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("link-udp", &["core", "pico", "c"]),
+    ("link-tcp", &["core", "pico"]),
     ("timestamping", &["core", "c"]),
     ("scout", &["core", "pico", "c"]),
     ("peer", &["core", "pico", "c"]),

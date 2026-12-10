@@ -538,21 +538,6 @@ impl PlanRoom {
         self.ring();
     }
 
-    /// How many wait on the room now: writers whose faces are not at their turn, and operations
-    /// that found no slot.
-    #[cfg(all(
-        test,
-        feature = "std",
-        wz_plans,
-        feature = "listen",
-        feature = "query",
-        feature = "queryable",
-        debug_assertions
-    ))]
-    pub(super) fn waiting(&self) -> usize {
-        self.waiting.load(Ordering::SeqCst)
-    }
-
     /// The plan of slot `slot`, read by a writer of another slot.
     ///
     /// # Safety

@@ -186,6 +186,11 @@ fn judge_parts(
     Ok(())
 }
 
+/// The fixture that makes the vendored `sce-codegen` ([`crate::ensure_fixture`]), which a test
+/// asks for before it finds the binary ([`SceCodegen::find`]). Named here, in the door, so a test
+/// that asks for it spells no name of the binary past the door.
+pub const SCE_CODEGEN_FIXTURE: &str = "sce-codegen";
+
 /// A located `sce-codegen` and the locations it is run with.
 #[derive(Debug, Clone)]
 pub struct SceCodegen {

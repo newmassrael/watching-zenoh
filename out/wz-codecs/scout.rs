@@ -141,6 +141,53 @@ impl<S: ScoutStorage> Default for ScoutIn<S> {
 }
 
 #[allow(dead_code)]
+impl<S: ScoutStated> ScoutIn<S> {
+    /// The rows of the value's table, one per field in wire order
+    /// (docs/adr/0180, D3).
+    const LAYOUT_ROWS: &'static [::sce_forge_runtime::table::CodecRow] = &[
+        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, version), ::sce_forge_runtime::table::Form::Fixed { bytes: 1, order: ::sce_forge_runtime::table::Order::Big, signed: false, into: Some(<u8 as ::sce_forge_runtime::table::StatedScalar>::SCALAR) }),
+        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, cbyte), ::sce_forge_runtime::table::Form::Fixed { bytes: 1, order: ::sce_forge_runtime::table::Order::Big, signed: false, into: Some(<u8 as ::sce_forge_runtime::table::StatedScalar>::SCALAR) }).keeping(0).deriving(&[::sce_forge_runtime::table::Derivation { shift: 3, width: 1, from: ::sce_forge_runtime::table::DerivedFrom::Present(2) }, ::sce_forge_runtime::table::Derivation { shift: 4, width: 4, from: ::sce_forge_runtime::table::DerivedFrom::Count(2) }]),
+        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, zid), ::sce_forge_runtime::table::Form::Bytes { count: ::sce_forge_runtime::table::Count::Kept { of: ::sce_forge_runtime::table::Bits { from: ::sce_forge_runtime::table::Source::Row(0), shift: 4, mask: 0xf }, plus: 1 }, bound: ::sce_forge_runtime::table::Bound::new(1, 16), held: <S as ::sce_forge_runtime::table::StatesBytes<ScoutZidField>>::BYTES }).gated(::sce_forge_runtime::table::Gate::Set(::sce_forge_runtime::table::Bits { from: ::sce_forge_runtime::table::Source::Row(0), shift: 3, mask: 0x1 }), ::sce_forge_runtime::codec::Maybe::<::sce_forge_runtime::codec::Bounded<<S as ::sce_forge_runtime::codec::HoldsBytes<ScoutZidField>>::Bytes, 16, 1>>::VALUE_OFFSET),
+    ];
+}
+
+impl<S: ScoutStated> ::sce_forge_runtime::__private::Sealed for ScoutIn<S> {}
+
+// SAFETY: each row's offset is its field's own (`offset_of!`), the place of
+// each field has the type its row's form writes, which the calls below name,
+// and every field is a row, which the destructure below names; the size and
+// the alignment are the type's own, which `CodecTable::new` and `LAID_OUT`
+// hold the table to.
+unsafe impl<S: ScoutStated> ::sce_forge_runtime::table::TableType for ScoutIn<S> {
+    const TABLE: &'static ::sce_forge_runtime::table::CodecTable = {
+        ::sce_forge_runtime::table::place_is::<Self, u8>(|v| &v.version);
+        ::sce_forge_runtime::table::place_is::<Self, u8>(|v| &v.cbyte);
+        ::sce_forge_runtime::table::place_is::<Self, ::sce_forge_runtime::codec::Maybe<::sce_forge_runtime::codec::Bounded<<S as ::sce_forge_runtime::codec::HoldsBytes<ScoutZidField>>::Bytes, 16, 1>>>(|v| &v.zid);
+        let _: fn(&Self) = |v| {
+            let Self { version: _, cbyte: _, zid: _ } = v;
+        };
+        &::sce_forge_runtime::table::CodecTable::new(
+            ::sce_forge_runtime::table::TableKey {
+                document: 0,
+                codec: "scout",
+                form: ::sce_forge_runtime::table::TableForm::Owned { profile: <S as ::sce_forge_runtime::table::StatedProfile>::NAME },
+            },
+            ::core::mem::size_of::<Self>(),
+            ::core::mem::align_of::<Self>(),
+            Self::LAYOUT_ROWS,
+        )
+    };
+}
+
+// SAFETY: every place the table writes as lent is a byte string or a text of
+// the profile `S`, here and in each codec the value holds, and `S` takes a
+// frame of `'f` (`LendsFor<'f>`).
+unsafe impl<'f, S: ScoutStated + ::sce_forge_runtime::table::LendsFor<'f>> ::sce_forge_runtime::table::TableLayout<'f> for ScoutIn<S> {}
+
+
+// `Scout` by the size model (docs/adr/0203): printed: owned 508 B as a table, 172 B printed; parts 484 B as a table, 92 B printed; its owned table is no smaller than its printed body.
+
+#[allow(dead_code)]
 impl<S: ScoutStorage> ScoutIn<S> {
     /// Construct an instance with every field at its own type's
     /// [`Default`]. Generated procedure_l2 code stores codec instances
@@ -540,6 +587,47 @@ impl ScoutWire {
         Ok(sink.position())
     }
 }
+
+
+#[allow(dead_code)]
+impl<'a> ScoutParts<'a> {
+    /// The rows of the value's table, one per field in wire order
+    /// (docs/adr/0180, D3).
+    const LAYOUT_ROWS: &'static [::sce_forge_runtime::table::CodecRow] = &[
+        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, version), ::sce_forge_runtime::table::Form::Fixed { bytes: 1, order: ::sce_forge_runtime::table::Order::Big, signed: false, into: Some(<u8 as ::sce_forge_runtime::table::StatedScalar>::SCALAR) }),
+        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, cbyte), ::sce_forge_runtime::table::Form::Fixed { bytes: 1, order: ::sce_forge_runtime::table::Order::Big, signed: false, into: Some(<u8 as ::sce_forge_runtime::table::StatedScalar>::SCALAR) }).keeping(0).deriving(&[::sce_forge_runtime::table::Derivation { shift: 3, width: 1, from: ::sce_forge_runtime::table::DerivedFrom::Present(2) }, ::sce_forge_runtime::table::Derivation { shift: 4, width: 4, from: ::sce_forge_runtime::table::DerivedFrom::Count(2) }]),
+        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, zid), ::sce_forge_runtime::table::Form::Run { count: ::sce_forge_runtime::table::Count::Kept { of: ::sce_forge_runtime::table::Bits { from: ::sce_forge_runtime::table::Source::Row(0), shift: 4, mask: 0xf }, plus: 1 }, bound: ::sce_forge_runtime::table::Bound::new(1, 16) }).gated(::sce_forge_runtime::table::Gate::Set(::sce_forge_runtime::table::Bits { from: ::sce_forge_runtime::table::Source::Row(0), shift: 3, mask: 0x1 }), ::sce_forge_runtime::codec::Maybe::<::sce_forge_runtime::codec::Bounded<::sce_forge_runtime::codec::FrameRun<'a>, 16, 1>>::VALUE_OFFSET),
+    ];
+}
+
+impl<'a> ::sce_forge_runtime::__private::Sealed for ScoutParts<'a> {}
+
+// SAFETY: each row's offset is its field's own (`offset_of!`), the place of
+// each field has the type its row's form writes, which the calls below name,
+// and every field is a row, which the destructure below names; the size and
+// the alignment are the type's own, which `CodecTable::new` and `LAID_OUT`
+// hold the table to.
+unsafe impl<'a> ::sce_forge_runtime::table::TableType for ScoutParts<'a> {
+    const TABLE: &'static ::sce_forge_runtime::table::CodecTable = {
+        ::sce_forge_runtime::table::place_is::<Self, u8>(|v| &v.version);
+        ::sce_forge_runtime::table::place_is::<Self, u8>(|v| &v.cbyte);
+        ::sce_forge_runtime::table::place_is::<Self, ::sce_forge_runtime::codec::Maybe<::sce_forge_runtime::codec::Bounded<::sce_forge_runtime::codec::FrameRun<'a>, 16, 1>>>(|v| &v.zid);
+        let _: fn(&Self) = |v| {
+            let Self { version: _, cbyte: _, zid: _ } = v;
+        };
+        &::sce_forge_runtime::table::CodecTable::new(
+            ::sce_forge_runtime::table::TableKey {
+                document: 0,
+                codec: "scout",
+                form: ::sce_forge_runtime::table::TableForm::Parts,
+            },
+            ::core::mem::size_of::<Self>(),
+            ::core::mem::align_of::<Self>(),
+            Self::LAYOUT_ROWS,
+        )
+    };
+}
+
 
 
 // ── View (ADR 0049) ──────────────────────────────────────────────────

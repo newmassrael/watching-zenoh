@@ -646,6 +646,11 @@ pub const ALLOWED: &[(&str, &str, &str)] = &[
         "let _ = self.log.pop_front();",
         "a QUIC stream's run map from plaintext offset to the packet that carried it: bookkeeping of where bytes came from, let go of only behind the oldest message the stream still holds, so no held message loses its place; the messages a release takes are counted where the release counts them",
     ),
+    (
+        "wz-capture/ip_facts.rs",
+        "let _ = self.runs.pop_front();",
+        "a flow direction's stretches of packets read off one interface: bookkeeping of which interface each packet came in on, let go of only for the packets before the oldest one a held message or datagram came in (`release_interfaces_before`), so no held row loses the interface its first byte names; the messages and bytes the same release takes are counted where the release counts them (`Released`)",
+    ),
 ];
 
 /// The number of leading whitespace characters of `line`.
@@ -891,7 +896,7 @@ mod tests {
 
     #[test]
     fn discard_site_lint_allowed_list_is_well_formed() {
-        assert_eq!(ALLOWED.len(), 113);
+        assert_eq!(ALLOWED.len(), 114);
         assert!(ALLOWED
             .iter()
             .all(|(f, l, r)| !f.is_empty() && !l.is_empty() && !r.is_empty()));

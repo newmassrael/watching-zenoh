@@ -1798,12 +1798,15 @@ fn a_get_under_a_token_whose_leg_is_refused_is_told_refused() {
 /// A session that sends to each of its peers passes over a face whose link ended under it, which
 /// no read has let go of yet, as over a face that is not up: a get whose one face it is asks
 /// nobody and ends before it returns. A client's one link is its session's, and its get is
-/// refused on it as `Unavailable`. A key declared then is declared in either session, held for
+/// refused on it as `Unavailable`. A key declared then is declared in a peer's session, held for
 /// the face's next link: a declaration a link refuses is told by that link's replay in its turn,
-/// not undone. The link's writer is lost (`Sim::lose_writes_to`): the first get's write is dropped,
-/// which closes the face's gate. The CONTROL is that first get, issued. Turned red by the get's
-/// leg answering an ended link's refusal in a peer's session or passing over it in a client's, or
-/// by a key the ended link refused undone.
+/// not undone. In a client's it is declared where the refused get took the face out of the view
+/// (`declaration-refusal-excludes`), which tells it nothing; without that, its one link refuses
+/// it and it fails whole as zenoh-pico's client's does (`replay::fails_whole`). The link's writer
+/// is lost (`Sim::lose_writes_to`): the first get's write is dropped, which closes the face's gate.
+/// The CONTROL is that first get, issued. Turned red by the get's leg answering an ended link's
+/// refusal in a peer's session or passing over it in a client's, or by a key the ended link
+/// refused undone in a peer's.
 #[test]
 fn a_peer_passes_over_a_face_whose_link_ended_and_a_client_is_refused() {
     for whatami in [WhatAmI::Client, WhatAmI::Peer] {
@@ -1832,7 +1835,15 @@ fn a_peer_passes_over_a_face_whose_link_ended_and_a_client_is_refused() {
                 assert_eq!(second, Ok(0), "the peer's get asks nobody");
                 assert!(ended(&leg), "and ends before it returns");
             }
-            assert!(key.is_ok(), "{whatami:?}: the key is declared: {key:?}");
+            if whatami == WhatAmI::Client && !cfg!(feature = "declaration-refusal-excludes") {
+                assert_eq!(
+                    key.err(),
+                    Some(Refusal::ExceedsCapacity),
+                    "the client's key its one link refused fails whole"
+                );
+            } else {
+                assert!(key.is_ok(), "{whatami:?}: the key is declared: {key:?}");
+            }
         });
     }
 }

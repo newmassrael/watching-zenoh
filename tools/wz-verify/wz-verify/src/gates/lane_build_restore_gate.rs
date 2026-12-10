@@ -163,12 +163,6 @@ const DECLARED: &[(&str, &str, &str, &str)] = &[
         "compiles",
         "cross builds for bare-metal targets; the host runs none of them",
     ),
-    (
-        "layer_m_scouting_multicast",
-        "wz-ap-demo",
-        "staged",
-        "each demo build precedes the legs that spawn it; the legs between spawn no demo",
-    ),
 ];
 
 /// What the script prints on stderr for a usage error: its docstring.
