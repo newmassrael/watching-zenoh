@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+- land.sh says an item's conflicts with main and with the items ahead of it, and gate 0m's verdict, before it submits.
+'''
+changes = '''
+- fbb950b533 feat(land): Say an item's conflicts before it is submitted
+'''
+verification = '''
+- land_preflight --selftest 21 cases; --check on the live queue took 34 s with selftest and found no conflict.
+'''
+carry = '''
+- bx RFC 0103 takes submit-time and while-waiting conflict checks; land.sh moves to it when it lands.
+'''
