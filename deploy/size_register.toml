@@ -1093,7 +1093,7 @@ section = "8.9"
 status = "not-started"
 families = ["read-turn", "inbound", "transport"]
 cases = ["*"]
-owner = "sz-dleft-1210"
+owner = "sized-1210"
 estimate = [2300, 6500]
 after = ["S1-4"]
 
@@ -1105,7 +1105,7 @@ section = "8.3"
 status = "not-started"
 families = ["multicast"]
 cases = ["*"]
-owner = "sz-dleft-1210"
+owner = "sized-1210"
 estimate = [3000, 7000]
 after = ["D5-left"]
 
@@ -1117,7 +1117,7 @@ section = "11.12"
 status = "not-started"
 families = ["doors", "query", "declare", "liveliness", "payload", "admin"]
 cases = ["*"]
-owner = "sz-dleft-1210"
+owner = "sized-1210"
 estimate = [0, 269]
 after = ["D1-left"]
 
@@ -1129,7 +1129,7 @@ section = "7"
 status = "not-started"
 families = ["declare", "interest-replay", "matching"]
 cases = ["*"]
-owner = "d4"
+owner = "sized-1210"
 
 [[step]]
 id = "D5-left"
@@ -1139,7 +1139,7 @@ section = "9"
 status = "not-started"
 families = ["open-close", "heap"]
 cases = ["*"]
-owner = "sz-dleft-1210"
+owner = "sized-1210"
 estimate = [300, 3000]
 after = ["rem-P5"]
 
@@ -1151,7 +1151,7 @@ section = "13"
 status = "not-started"
 families = ["platform", "tasks"]
 cases = ["*"]
-owner = "sz-dleft-1210"
+owner = "sized-1210"
 estimate = [200, 800]
 after = ["irb-R1"]
 
@@ -1160,10 +1160,11 @@ id = "D8-left"
 title = "the language's residue: bounds, cells, drops, panics: the steps its design's state still leaves"
 design = "docs/design/d8-rust-residue.md"
 section = "7"
-status = "not-started"
+status = "branch"
+branch = "sized-1210"
 families = ["residue", "rest"]
 cases = ["*"]
-owner = "sz-dleft-1210"
+owner = "sized-1210"
 estimate = [0, 5383]
 
 [[step]]
@@ -1171,10 +1172,10 @@ id = "D9-left"
 title = "the entities one relation, the kind a column: the steps its design's state still leaves"
 design = "docs/design/d9-entity-relation.md"
 section = "10.5"
-status = "withdrawn"
+status = "not-started"
 families = ["declare", "query", "matching"]
 cases = ["*"]
-owner = "sz-dleft-1210"
+owner = "sized-1210"
 
 [[step]]
 id = "D7-G2"
@@ -1192,7 +1193,7 @@ design = "docs/design/d7-one-body-helpers.md"
 status = "not-started"
 families = ["codec"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd"]
-owner = "d7"
+owner = "sized-1210"
 
 [[step]]
 id = "D7-R2"
