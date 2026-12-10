@@ -496,10 +496,10 @@ of 2.2: kernel time a put 10 and 2.3 times P's, and the publisher's process abov
 **Steps.**
 
 1. M2 (read, 2.2): the calls a batched put costs, by kind, their failures and their thread.
-2. Room has one waiter (`wz-runtime-coop` `faces.rs`, `wz-capi-coop` `room_wait.rs`). Tests: a link that owes a
+2. Dropped, by what M2 decided below. Room has one waiter (`wz-runtime-coop` `faces.rs`, `wz-capi-coop` `room_wait.rs`). Tests: a link that owes a
    write gathers `input_or_room` with no sender waiting and `input` with one; a tail left with no sender is
    written by the reader's next step; a sender's wait that ends writes the tail.
-3. The waiting write is one blocking send (`wz-runtime-posix` `stream.rs`, the stream's descriptor at link up).
+3. Dropped, by the same. The waiting write is one blocking send (`wz-runtime-posix` `stream.rs`, the stream's descriptor at link up).
    Tests: a send that waits returns once the peer read, with the whole batch taken; a send that must not wait
    on a full stream returns nothing at once; the reader's receive never waits on a blocking descriptor; a send
    past its bound returns the part taken.
@@ -523,10 +523,11 @@ not a WIN. A WIN needs what P does not do; that is not this design.
 **What M2 decided (L).** The first test held: the same `sendto` calls a put, none failing, and the reader's
 thread made no `sendto` and 27 `poll` calls in 2.6 s, its idle cadence, not one a batch. The stream was not
 full in the measured cells, so C1k is not the cause of 2.2's kernel time and the estimate above does not
-apply. Step 2 is still taken: two threads woken by one `POLLOUT` to write one link is a mechanism the code
-reaches by accident wherever a stream does fill (a slow peer, a link slower than the puts), and one waiter of
-a link's room is the structure the rule of one reader per link implies. Step 3 is not: with the stream never
-full, a blocking send changes no call the cells make, and it is kept for a cell that fills the stream. The
+apply. Steps 2 and 3 are dropped: with the stream never full, neither one waiter of a link's room nor a blocking
+send changes a call the cells make, so neither has a gain to read, and step 2 would add a count to each link's
+row and a second wake of the reader for it. What step 2 was for besides, two threads woken by one `POLLOUT` to
+write one link, costs a wake where a stream does fill (a slow peer, a link slower than the puts) and writes
+nothing wrong; both steps are read again by a cell that fills the stream, not taken for the structure alone. The
 kernel time goes to the subscriber's side next (M7).
 
 ### 4.2 C3: what a group's reader does between two datagrams
