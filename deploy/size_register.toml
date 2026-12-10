@@ -1037,15 +1037,16 @@ cases = ["*"]
 owner = "e2"
 
 [[step]]
-# Landed as peer-rows R6 at 0e7e3d1518; marked landed once its measurement is in.
 id = "pp-F2"
 title = "the held operations as one hold and the operation in its caller"
 design = "docs/size/steps/peer-proportion.md"
 section = "9.8"
-status = "not-started"
+status = "landed"
+commit = "0e7e3d1518"
 families = ["peers", "publish-tx"]
-cases = ["pico-peer-coop"]
+cases = ["pico-peer-coop", "pico-api-coop-nostd", "pico-client-coop-nostd"]
 owner = "sz-get"
+measured = ["pico-api-coop-nostd=-4935", "pico-client-coop-nostd=+0"]
 
 [[step]]
 id = "pp-F5"

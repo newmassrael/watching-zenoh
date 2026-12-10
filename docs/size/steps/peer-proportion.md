@@ -509,9 +509,12 @@ Verification (the main session's):
 
 **F2** landed before this register named it, as `docs/size/steps/peer-rows.md` 7.9 (R6), commit
 `0e7e3d1518` ("Hold the faces for an operation by one guard"): `HeldOperation` and
-`UnderHeldFaces` are gone, and `scripts/lib/capability_cost_gate.py` refuses them back. Its row is
-marked landed once the coordinator's measurement of `0e7e3d1518^` against `0e7e3d1518` on
-`pico-peer-coop` and `pico-api-coop-nostd` is in; nothing is left to write for it.
+`UnderHeldFaces` are gone, and `scripts/lib/capability_cost_gate.py` refuses them back. Measured by the
+coordinator's `size-verdict` of `0e7e3d1518` against `0e7e3d1518^`: -4,935 B on
+`pico-api-coop-nostd`, -4,966 B on the `pico-default` image (no case of the ledger, so not in
+the row) and nothing on `pico-client-coop-nostd`, which holds one face. `size-verdict` builds no
+`pico-peer-coop`; that cell's reading is the coordinator's `--explain` when it is next run.
+Nothing is left to write for it.
 
 **F5**'s walk landed as peer-rows 7.10 (R8), commit `05519f4179`. What is left over the client's
 read turn, read in the coordinator's `--explain` of `pico-peer-coop` against
