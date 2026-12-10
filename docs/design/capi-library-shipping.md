@@ -712,6 +712,10 @@ picker reads:
   pinned commit holds none, the first that holds none either, so a green pin moves to the newest
   green commit. A pinned commit with reds moves to none that holds as many. Else none, with why
   (`because`: `reds X < Y, ...`, `reds 0 = 0, the newest green candidate, ...`, or `no
-  comparable candidate ...`).
+  comparable candidate ...`). Whether a candidate qualifies depends on its line and the pinned
+  commit's alone, so the candidates are read newest first and the first that qualifies ends the
+  reading: an older one cannot be first. `lines` holds what was read. Each line read is said on
+  stderr with its judgement and the seconds of its derivation and verdict, the source of a flow
+  record of the pick.
 - Exit 0 answered; 4 the runs could not be read; 2 a usage error, or a definition that cannot be
   derived at `REV` (the reason on stderr). On 4 or 2 the SHA it names and those after it have no line.
