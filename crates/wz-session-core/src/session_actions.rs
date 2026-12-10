@@ -966,11 +966,6 @@ pub struct SessionCore<R: SessionRuntime, T: TimeSource> {
     /// written and read as `room_once` is.
     #[cfg(feature = "alloc")]
     drops_for_room: R::Flag,
-    /// Whether each Final is sent as a message that may not be dropped, whatever QoS it carries
-    /// ([`SessionLinkActions::send_finals_in`]): written by the session's owner as the link is made,
-    /// before it sends anything.
-    #[cfg(feature = "codec-response-final")]
-    finals_block: R::Flag,
     /// The last answer this session sent in its establishment (the acceptor's InitAck, the
     /// initiator's OpenSyn), as the bytes that went out, for `handshake-stray-message =
     /// ignore-and-replay` to send again when the peer repeats the step it answers. The bytes and
@@ -4247,8 +4242,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 chain_sender: <R::Word as crate::runtime_cell::WordCell>::new(0),
                 #[cfg(feature = "alloc")]
                 drops_for_room: <R::Flag as crate::runtime_cell::FlagCell>::new(true),
-                #[cfg(feature = "codec-response-final")]
-                finals_block: <R::Flag as crate::runtime_cell::FlagCell>::new(false),
                 #[cfg(wz_held_answer)]
                 held_answer: core::array::from_fn(|_| R::new_mutex(HeldAnswer::default())),
                 clock: clock,
@@ -6320,21 +6313,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let before = crate::runtime_cell::FlagCell::load(&self.drops_for_room, Ordering::Relaxed);
         crate::runtime_cell::FlagCell::store(&self.drops_for_room, drops, Ordering::Relaxed);
         before
-    }
-
-    /// Send each Final of this session as `dialect` sends it: zenoh-pico's as a message that may
-    /// not be dropped whatever QoS it carries, zenoh's, as a session starts, with the congestion
-    /// control of the QoS it carries ([`WireDialect::finals_block`]). What the Final writes is the
-    /// QoS it is handed either way.
-    ///
-    /// [`WireDialect::finals_block`]: crate::wire_dialect::WireDialect::finals_block
-    #[cfg(feature = "codec-response-final")]
-    pub fn send_finals_in(&self, dialect: crate::wire_dialect::WireDialect) {
-        crate::runtime_cell::FlagCell::store(
-            &self.finals_block,
-            dialect.finals_block(),
-            Ordering::Relaxed,
-        );
     }
 
     /// Whether a send place of this session keeps a chain for `sender`
@@ -16591,12 +16569,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             let len = crate::transport_tx::size_hint(|| {
                 crate::lent_control::response_final_len(request_id, qos)
             });
-            // Sent in the class its dialect sends it in, or the class the queue sends every Final
-            // in (`TxQueueConf::finals_block`), neither of which the wire carries: a Final dropped
-            // for room leaves its requester's get waiting out its timeout.
-            let sent = if self.params.tx_queue.finals_block
-                || crate::runtime_cell::FlagCell::load(&self.finals_block, Ordering::Relaxed)
-            {
+            // Sent in the class the queue sends every Final in (`TxQueueConf::finals_block`),
+            // which the wire does not carry: a Final dropped for room leaves its requester's get
+            // waiting out its timeout.
+            let sent = if self.params.tx_queue.finals_block {
                 qos.with_congestion(crate::qos::CongestionControl::Block)
             } else {
                 qos

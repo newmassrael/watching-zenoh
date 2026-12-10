@@ -9502,16 +9502,16 @@ mod room_ask {
     }
 
     /// A Final its link has no room for, on a session that waits, written with the default QoS,
-    /// which names the congestion control that drops: zenoh's dialect waits for room as a
-    /// droppable message does (CONTROL), and zenoh-pico's as a blocking put does
-    /// (`WireDialect::finals_block`), so its Final is never the congestion drop of a message
-    /// that may be dropped. With room, the two dialects write the same bytes: the class a Final
-    /// is sent in is not written. Turned red by a Final sent in the class of the QoS it carries in
-    /// zenoh-pico's dialect, or by that class written into it.
+    /// which names the congestion control that drops: a queue that sends it by that QoS (zenoh's)
+    /// waits for room as a droppable message does (CONTROL), and one that sends every Final as one
+    /// that may not be dropped (`TxQueueConf::finals_block`, pico's) as a blocking put does, so its
+    /// Final is never the congestion drop of a message that may be dropped. With room, the two
+    /// queues write the same bytes: the class a Final is sent in is not written. Turned red by a
+    /// Final sent in the class of the QoS it carries under pico's queue, or by that class written
+    /// into it.
     #[cfg(all(feature = "codec-response-final", feature = "pubsub-qos"))]
     #[test]
-    fn a_final_of_zenoh_picos_dialect_waits_for_room_as_a_blocking_message() {
-        use crate::wire_dialect::WireDialect;
+    fn a_final_of_picos_queue_waits_for_room_as_a_blocking_message() {
         let qos = crate::sample::QosLevel::DEFAULT;
         let blocking = {
             let link = RoomLink::new(false);
@@ -9524,26 +9524,35 @@ mod room_ask {
             !blocking.is_empty() && blocking != [drop_wait_us()],
             "CONTROL: a blocking put waits otherwise than a droppable one: {blocking:?}"
         );
-        for (dialect, waited) in [
-            (WireDialect::Zenoh, alloc::vec![drop_wait_us()]),
-            (WireDialect::Pico, blocking),
-        ] {
+        // The Final of a session over `link` whose queue sends every Final blocking when `blocks`.
+        let send_final = |link: &Arc<RoomLink>, blocks: bool| {
+            let mut params = params();
+            params.tx_queue.finals_block = blocks;
+            let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
+            let actions = SessionLinkActions::<PlainRuntime, StillClock>::new_generic(
+                sink, params, StillClock,
+            )
+            .expect("the heap has room");
+            actions.enter_established();
+            actions.send_response_final(7, qos);
+        };
+        for (blocks, waited) in [(false, alloc::vec![drop_wait_us()]), (true, blocking)] {
             let link = RoomLink::new(false);
-            let actions = session(&link);
-            actions.send_finals_in(dialect);
-            actions.send_response_final(7, qos);
-            assert_eq!(link.asked(), waited, "the wait of the Final ({dialect:?})");
-            assert!(link.sent().is_empty(), "nothing left ({dialect:?})");
+            send_final(&link, blocks);
+            assert_eq!(
+                link.asked(),
+                waited,
+                "the wait of the Final (blocks: {blocks})"
+            );
+            assert!(link.sent().is_empty(), "nothing left (blocks: {blocks})");
         }
-        let written = [WireDialect::Zenoh, WireDialect::Pico].map(|dialect| {
+        let written = [false, true].map(|blocks| {
             let link = RoomLink::new(true);
-            let actions = session(&link);
-            actions.send_finals_in(dialect);
-            actions.send_response_final(7, qos);
+            send_final(&link, blocks);
             link.sent()
         });
         assert_eq!(written[0].len(), 1, "the Final left once there was room");
-        assert_eq!(written[0], written[1], "the same bytes in both dialects");
+        assert_eq!(written[0], written[1], "the same bytes from both queues");
     }
 
     /// `SessionLinkActions::try_send_push_qos` on a session that tries answers a put its link has
