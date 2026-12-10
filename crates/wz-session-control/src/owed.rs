@@ -119,6 +119,11 @@ pub fn change_of(owed: OwedChange<'_>) -> Change<&str, NamedKey<'_>> {
     }
 }
 
+/// What [`write_owed`] hands each change it writes, with the tables it was read off and what is
+/// owed, and what it answers of the face's link.
+pub type OwedSink<'s, F, P> =
+    dyn FnMut(&SessionTables<F, P>, Owed, &Change<&str, NamedKey<'_>>) -> Wrote + 's;
+
 /// Write the face at `at`, whose link is `link`, what it is owed, in the order the tables owe it,
 /// at most `budget` changes: each handed to `sink` with the tables it was read off and what is
 /// owed, and told to the face where the sink took it. A thing owed that tells a link nothing,
@@ -129,7 +134,7 @@ pub fn write_owed<F: RowCallbacks, P: Storage>(
     at: usize,
     link: FaceLink,
     budget: usize,
-    sink: &mut dyn FnMut(&SessionTables<F, P>, Owed, &Change<&str, NamedKey<'_>>) -> Wrote,
+    sink: &mut OwedSink<'_, F, P>,
 ) -> WriteEnd {
     let mut left = budget;
     loop {
