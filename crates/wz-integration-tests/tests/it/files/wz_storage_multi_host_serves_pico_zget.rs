@@ -61,7 +61,10 @@ const STALL: Duration = Duration::from_secs(15);
 /// value from EACH to a real zenoh-pico `z_get -k **` — the §5.24 wz->pico serve
 /// cross-impl witness of `storage-mgr-multi-storage-host`, separable from a
 /// single-storage host by the presence of both keys' values in the replies.
-// wz-proves: storage-mgr-multi-storage-host wz->pico partial
+// The manager here is the cooperative host's, which compiles without
+// `storage-mgr-multi-storage-host` (that atom gates the tokio engine's kernel manager), so the
+// serving it shows is credited to no atom.
+// wz-proves: none -- the coop host's manager is not the code the multi-storage atom gates
 #[test]
 #[ignore = "binary-dep e2e (zenoh-pico CLI z_get); Layer E runs via --ignored"]
 fn wz_multi_storage_host_serves_both_storages_to_a_pico_zget() {

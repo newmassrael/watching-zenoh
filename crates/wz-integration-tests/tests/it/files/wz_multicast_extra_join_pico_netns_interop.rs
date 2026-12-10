@@ -120,7 +120,9 @@ fn receive(group: &str, budget: Duration) -> (usize, usize) {
     (fired.load(Ordering::SeqCst), admitted)
 }
 
-// wz-proves: transport-link-udp pico->wz partial
+// The group link here is the cooperative engine's, which compiles without `transport-link-udp`
+// (that atom gates the tokio engine's link), so the delivery it shows is credited to no atom.
+// wz-proves: none -- the coop group link is not the code the UDP link atom gates
 #[test]
 #[ignore = "binary-dep multicast e2e (zenoh-pico CLI z_pub) inside a network namespace \
             (sudo); Layer M runs via --ignored"]

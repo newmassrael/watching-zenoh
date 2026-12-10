@@ -392,6 +392,7 @@ is where to start reading, not a proof; a port confirms it against the script.
 | `oracle_pin_gate` |  |  |  | JSON |  |  | wired |
 | `oracle_provenance_gate` |  |  |  |  |  | .rs text | wired |
 | `oracle_store` |  |  |  | JSON (via) |  | git (via) | not |
+| `out_source_hash_gate` |  |  |  |  |  | git | not |
 | `own_space_witness_lint` |  |  |  |  |  | .rs text | wired |
 | `packet_fixture_lint` |  |  |  |  |  | .rs text | wired |
 | `payload_measurement_lint` |  |  |  |  |  | .rs text | wired |
