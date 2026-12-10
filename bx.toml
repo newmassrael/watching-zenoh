@@ -725,6 +725,8 @@ needs = ["bwrap"]
 # between actions bx cannot declare.
 [actions.regen-codegen]
 run = "bash scripts/regen-codegen.sh"
+# The codegen oracle links libxml2 through pkg-config: a machine without them fails its build.
+packages = ["pkg-config", "libxml2-dev"]
 inputs = [
     ".cargo/**",
     ".gitmodules",
