@@ -3540,6 +3540,28 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<P>> {
         table.interests.mark_announced(keys, id);
     }
 
+    /// Whether an answer to the AGGREGATE Interest `id` that stopped for room and goes on is to
+    /// tell the peer the declaration of its aggregated subscribers: `None` where no row of this
+    /// side keeps the Interest as an aggregate; otherwise whether the row holds that declaration
+    /// as untold and a subscription of `subs` the peer may be told of meets its key now. A
+    /// declaration of a subscriber made meanwhile told it by the row's id already
+    /// ([`Self::ask_declared`]), so the answer tells it no second time; and one of a subscriber
+    /// gone meanwhile left none for it to stand for.
+    #[cfg(all(
+        feature = "storage-profile",
+        feature = "interest-future",
+        feature = "declare-undeclare"
+    ))]
+    #[cfg(all(feature = "declare-subscriber", feature = "interest-answer"))]
+    pub fn link_interest_untold<L: LocalSubscribers + ?Sized>(
+        &mut self,
+        subs: &L,
+        id: u64,
+    ) -> Option<bool> {
+        let (table, keys) = self.parts();
+        table.interests.aggregate_untold(keys, subs, id)
+    }
+
     /// Hold the peer's alias table to the `MAX_PEER_KEYEXPR_ALIASES` the creator of the
     /// session's tables resolved: a `DeclKexpr` for a NEW id that would leave more aliases than
     /// `quota` admits is refused and counted as a full table refuses it
@@ -4882,6 +4904,28 @@ impl<P: Storage> InterestSide<P> {
         if let Some(row) = aggregate {
             row.announced = true;
         }
+    }
+
+    /// Whether the AGGREGATE row of `interest_id` holds its declaration as untold while a
+    /// subscription of `subs` its peer may be told of meets its key; `None` for no such row.
+    #[cfg(all(
+        feature = "storage-profile",
+        feature = "interest-future",
+        feature = "declare-undeclare"
+    ))]
+    #[cfg(all(feature = "declare-subscriber", feature = "interest-answer"))]
+    fn aggregate_untold<L: LocalSubscribers + ?Sized>(
+        &mut self,
+        keys: &P::Keys,
+        subs: &L,
+        interest_id: u64,
+    ) -> Option<bool> {
+        let face = self.face;
+        let mut rows = Self::rows_mut(&mut self.rows, keys);
+        let row = rows
+            .iter_mut()
+            .find(|row| row.interest_id == interest_id && row.aggregate)?;
+        Some(!row.announced && any_matches(subs, Some(&*row.keyexpr), face))
     }
 
     /// Drop the rows, in place.

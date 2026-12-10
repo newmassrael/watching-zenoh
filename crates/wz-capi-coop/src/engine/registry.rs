@@ -2264,8 +2264,19 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
         let burst = sink.begin_burst();
         let asked = owed.asked();
         let id = asked.id;
+        // What the kept row holds of the aggregated subscribers now decides whether the end tells
+        // them: a subscriber declared meanwhile told them by the row's id, and one gone meanwhile
+        // may have left none for them to stand for.
+        let progress = match set
+            .peer
+            .subscribers_mut()
+            .link_interest_untold(&app.tables, id)
+        {
+            Some(tell) => owed.progress().aggregated_subscribers(tell),
+            None => owed.progress(),
+        };
         let (told_kept, stopped) =
-            super::replay::answer_link(&app.tables, &asked, owed.progress(), link, sink);
+            super::replay::answer_link(&app.tables, &asked, progress, link, sink);
         sink.end_burst(burst);
         if told_kept {
             set.peer.subscribers_mut().hold_link_interest_told(id);
