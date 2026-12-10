@@ -2028,8 +2028,11 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             not(feature = "session-slot")
         ))]
         let subject = subject.map(|mut subject| {
+            // The stream refused a certificate whose name is past the bound where it opened, so
+            // the name it reads is held whole.
             socket.peer_common_name(&mut |name| {
-                subject.cert_common_name = Some(alloc::string::String::from(name));
+                subject.cert_common_name =
+                    wz_session_core::credential_identity::held_common_name(name).ok();
             });
             subject
         });
