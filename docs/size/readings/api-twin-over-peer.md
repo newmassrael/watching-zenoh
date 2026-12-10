@@ -240,7 +240,7 @@ zenoh-pico's whole query plane in the twin is 26,405 B: `_z_trigger_queryables` 
     order checks become it.
   - *What it keeps.* Every invariant of `docs/design/reader-stops-for-room.md` 3 and 5, and its tests as they
     stand: `two_sessions_that_fill_each_others_stream_with_answers_both_finish`,
-    `a_query_past_those_kept_while_the_link_has_no_room_is_refused_with_its_final`,
+    `queries_past_a_batch_kept_while_the_link_has_no_room_wait_in_the_stream_and_are_answered`,
     `a_frame_of_queries_read_while_the_link_has_no_room_is_answered_whole`,
     `a_link_owed_answers_is_waited_on_for_its_input_and_its_room`.
   - *Steps*, each measured against one base and reverted if it does not shrink: AX-2a'-1 the log in
