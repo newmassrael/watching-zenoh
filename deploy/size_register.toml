@@ -1653,10 +1653,11 @@ id = "sieve-W"
 title = "the sieve a capability of its own, off in the zenoh-pico preset"
 design = "docs/size/steps/handshake-sieve.md"
 section = "2"
-status = "not-started"
+status = "branch"
+branch = "sizemisc-1210"
 families = ["sieve"]
 cases = ["*"]
-owner = "mcuram"
+owner = "sizemisc"
 
 [[step]]
 id = "kx-C1"
