@@ -18,10 +18,16 @@ every run from 2026-12-09 on, and a plan that fails reuses nothing.
 `place` writes below a directory each submodule of a commit at the commit's own gitlink, read from
 the submodule's repository among the clone's git directories (`<common dir>/modules/<path>`, then
 the worktree's own `<git dir>/modules/<path>`), never from the work tree's submodule, which is the
-caller's state, not the commit's. A gitlink no such repository holds is fetched into the first of
-them from its `origin`, one commit deep when that repository is shallow (a hosted checkout's is);
-one that still cannot be had raises `Missing`, naming it. Of each submodule only what cargo reads
-to load its package graph is written (`place_graph`, `lane_graph.manifest_inputs`).
+caller's state, not the commit's. A clone need not hold every submodule (a pinning repository's
+fills only those it builds), nor every commit of one: a gitlink no repository of the clone holds
+is read from a bare repository of that submodule in the user's cache (`cache_dir`,
+`~/.cache/wz-gitlinks/<path>.git`), fetched there when it lacks it from the URL the commit's own
+.gitmodules names: that commit alone, one deep, without blobs where the host filters, so that only
+the blobs read are fetched, when read. The clone is never written. A gitlink that still cannot be
+had (no URL, a relative one, no cache directory, a fetch that failed) raises `Missing`, naming it
+and why: the caller cannot read the commit and says so (`dll_lanes.py` exits 2). Of each
+submodule only what cargo reads to load its package graph is written (`place_graph`,
+`lane_graph.manifest_inputs`).
 
 `cargo_tree` is a directory holding a commit's files for cargo: the clone itself when its HEAD is
 the commit, nothing tracked is modified and every submodule is checked out at its gitlink;
@@ -36,6 +42,7 @@ plan's `cargo_loads`).
 from __future__ import annotations
 
 import contextlib
+import os
 import subprocess
 import sys
 import tempfile
@@ -46,25 +53,65 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import git_tree  # noqa: E402
 import lane_graph  # noqa: E402
 
-#: How a commit missing from a submodule's repository is fetched: (repository, commit) -> why
-#: not, or None.
-Fetch = Callable[[Path, str], "str | None"]
+#: How a commit missing from every repository of the clone is fetched into the cache: (the cache's
+#: repository of the submodule, the URL the commit's .gitmodules names, the commit) -> why not, or
+#: None.
+Fetch = Callable[[Path, str, str], "str | None"]
+#: The directory under the user's cache that keeps a bare repository per submodule (`cache_dir`).
+CACHE = "wz-gitlinks"
 
 
 class Missing(Exception):
-    """A gitlink of the commit is in no repository of its submodule and could not be fetched."""
+    """A gitlink of the commit is in no repository of the clone and could not be fetched."""
 
 
-def fetch_commit(repo: Path, commit: str) -> str | None:
-    """Fetch `commit` into the submodule repository `repo` from its `origin`, one commit deep when
-    `repo` is shallow: deepening a shallow clone would fetch the history the shallow clone was made
-    to leave out, and a full clone is not made shallow. Why not, or None."""
+def cache_dir() -> Path | None:
+    """Where the submodules' commits the clones lack are kept for every clone of the machine
+    (`CACHE` under `$XDG_CACHE_HOME`, by default `~/.cache`), or None without a home."""
+    base = os.environ.get("XDG_CACHE_HOME")
     try:
-        shallow = git_tree.git(repo, "rev-parse", "--is-shallow-repository").decode().strip() == "true"
-        git_tree.git(repo, "fetch", "--quiet", "--no-tags", *(["--depth=1"] if shallow else []), "origin", commit)
+        return (Path(base) if base else Path.home() / ".cache") / CACHE
+    except RuntimeError:
+        return None
+
+
+def fetch_commit(repo: Path, url: str, commit: str) -> str | None:
+    """Fetch `commit` alone from `url` into the bare repository `repo`, made when missing: one
+    commit deep, and without blobs where the host filters (`blob:none`), so a blob is fetched when
+    it is read, and cargo reads only the manifests (`place_graph`). Why not, or None."""
+    try:
+        if not (repo / "HEAD").is_file():
+            repo.mkdir(parents=True, exist_ok=True)
+            git_tree.git(repo, "init", "-q", "--bare")
+        remotes = git_tree.git(repo, "remote").decode().split()
+        git_tree.git(repo, "remote", "set-url" if "origin" in remotes else "add", "origin", url)
+        fetch = ["fetch", "--quiet", "--no-tags", "--depth=1"]
+        try:
+            git_tree.git(repo, *fetch, "--filter=blob:none", "origin", commit)
+        except git_tree.GitError as err:
+            # A host that does not filter sends the blobs; any other failure is the answer.
+            if "filter" not in str(err):
+                raise
+            git_tree.git(repo, *fetch, "origin", commit)
     except git_tree.GitError as err:
         return str(err)
     return None
+
+
+def urls_of(root: Path, commit: str) -> dict[str, str]:
+    """{submodule path: URL} as the .gitmodules of `commit` names them; none without one."""
+    try:
+        said = git_tree.git(root, "config", "--blob", f"{commit}:.gitmodules", "--get-regexp",
+                            r"^submodule\..*\.(path|url)$").decode()
+    except git_tree.GitError:
+        return {}
+    paths: dict[str, str] = {}
+    urls: dict[str, str] = {}
+    for line in said.splitlines():
+        key, _, value = line.partition(" ")
+        name, _, field = key[len("submodule."):].rpartition(".")
+        (paths if field == "path" else urls)[name] = value
+    return {paths[n]: urls[n] for n in paths if n in urls}
 
 
 def submodule_repos(root: Path, path: str) -> list[Path]:
@@ -110,23 +157,46 @@ def place_graph(subtree, into: Path) -> int:
     return written
 
 
-def place(root: Path, tree, into: Path, fetch: Fetch = fetch_commit) -> int:
+def place(root: Path, tree, into: Path, fetch: Fetch = fetch_commit, cache: Path | None = None) -> int:
     """Each submodule of `tree` (a commit of the clone at `root`) at its gitlink, placed below
-    `into` as far as cargo reads it (module docstring); the count of files placed. `Missing` names
-    a gitlink that cannot be had."""
+    `into` as far as cargo reads it (module docstring): read from the clone's repository of it that
+    holds the commit, else from `cache`'s (`cache_dir` by default), fetched there from the URL the
+    commit's .gitmodules names when it lacks it. The clone is never written. The count of files
+    placed; `Missing` names a gitlink that cannot be had, and why."""
     placed = 0
+    urls: dict[str, str] | None = None
     for path, commit in sorted(tree.gitlinks().items()):
-        repos = submodule_repos(root, path)
-        repo = holding(repos, commit)
+        repo = holding(submodule_repos(root, path), commit)
         if repo is None:
-            why = fetch(repos[0], commit) if repos else "no repository of it among the clone's git directories"
-            repo = holding(repos[:1], commit) if why is None else None
-            if repo is None:
-                why = why or "the fetch did not bring it"
-                raise Missing(f"{path} {commit} is in no repository of the submodule "
-                              f"({why if not repos else 'fetch: ' + why})")
-        placed += place_graph(git_tree.GitTree(repo, commit), into / path)
+            if urls is None:
+                urls = urls_of(root, tree.commit)
+            repo = cached(root, path, commit, urls.get(path), cache if cache is not None else cache_dir(), fetch)
+        try:
+            placed += place_graph(git_tree.GitTree(repo, commit), into / path)
+        except git_tree.GitError as err:
+            # A blob the cache's repository left on its host is fetched when read.
+            raise Missing(f"{path} {commit}: its manifests could not be read from {repo}: {err}") from err
     return placed
+
+
+def cached(root: Path, path: str, commit: str, url: str | None, cache: Path | None, fetch: Fetch) -> Path:
+    """The cache's repository of the submodule at `path`, holding `commit` (fetched from `url`
+    when it does not), or `Missing` and why."""
+    lack = f"{path} {commit} is in no repository of the clone, and"
+    if not url:
+        raise Missing(f"{lack} the commit's .gitmodules names no url for it")
+    if url.startswith(("./", "../")):
+        raise Missing(f"{lack} the commit's .gitmodules names it by a relative url ({url})")
+    if cache is None:
+        raise Missing(f"{lack} there is no cache directory to fetch it into")
+    repo = cache / (path.strip("/").replace("/", "-") + ".git")
+    if holding([repo] if repo.is_dir() else [], commit) is None:
+        why = fetch(repo, url, commit)
+        if why is None and holding([repo], commit) is None:
+            why = "the fetch did not bring it"
+        if why is not None:
+            raise Missing(f"{lack} fetching it from {url} failed: {why}")
+    return repo
 
 
 def at_gitlinks(root: Path, tree) -> bool:
@@ -201,11 +271,15 @@ def selftest() -> int:
         (repo / "rt").mkdir(parents=True, exist_ok=True)
         (repo / "rt" / "Cargo.toml").write_text(f'[package]\nname = "rt"\nversion = "{version}"\n', encoding="utf-8")
 
-    def pinning(at: Path, pinned: str) -> Path:
+    def pinning(at: Path, pinned: str, url: str | None = None) -> Path:
         at.mkdir()
         git_tree.git(at, "init", "-q")
         (at / "README.md").write_text("sup\n", encoding="utf-8")
         git_tree.git(at, "add", "README.md")
+        if url is not None:
+            (at / ".gitmodules").write_text(f'[submodule "vendor/sub"]\n\tpath = vendor/sub\n\turl = {url}\n',
+                                            encoding="utf-8")
+            git_tree.git(at, "add", ".gitmodules")
         git_tree.git(at, "update-index", "--add", "--cacheinfo", f"160000,{pinned},vendor/sub")
         commit_all(at, "pin", add=False)
         return at
@@ -214,16 +288,22 @@ def selftest() -> int:
         got = where / "vendor" / "sub" / "rt" / "Cargo.toml"
         return got.read_text(encoding="utf-8").split('"')[-2] if got.is_file() else ""
 
-    def placed_version(root: Path, fetch: Fetch | None = None) -> str:
+    def placed_version(root: Path, cache: Path, fetch: Fetch | None = None) -> str:
         with tempfile.TemporaryDirectory(prefix="wz-gitlinks-selftest-") as into:
             kw = {} if fetch is None else {"fetch": fetch}
-            place(root, git_tree.GitTree(root, "HEAD"), Path(into), **kw)
+            place(root, git_tree.GitTree(root, "HEAD"), Path(into), cache=cache, **kw)
             return version_in(Path(into))
 
     with tempfile.TemporaryDirectory(prefix="wz-gitlinks-selftest-") as tmp:
         src = Path(tmp) / "src"
+        cache = Path(tmp) / "cache"
         src.mkdir()
         git_tree.git(src, "init", "-q")
+        # What a host such as GitHub serves: a commit asked by its id, and a fetch without blobs.
+        git_tree.git(src, "config", "uploadpack.allowAnySHA1InWant", "true")
+        git_tree.git(src, "config", "uploadpack.allowFilter", "true")
+        (src / "docs").mkdir()
+        (src / "docs" / "big.md").write_text("not read by cargo\n", encoding="utf-8")
         manifest(src, "0.0.1")
         commit_all(src, "first")
         early = pinning(Path(tmp) / "early", "2" * 40)
@@ -252,48 +332,62 @@ def selftest() -> int:
         expect("a clone whose submodule is at another commit is not read; the gitlink's commit is placed",
                moved == (True, "0.1.0"), moved)
         expect("a submodule is read at the gitlink from the clone's modules, not from its work tree",
-               placed_version(sup) == "0.1.0", placed_version(sup))
+               placed_version(sup, cache) == "0.1.0" and not cache.exists(), placed_version(sup, cache))
 
-        late = pinning(Path(tmp) / "late", pinned)
-        (late / ".git" / "modules" / "vendor").mkdir(parents=True)
-        (early / ".git" / "modules" / "vendor" / "sub").rename(late / ".git" / "modules" / "vendor" / "sub")
-        expect("a gitlink no repository holds is fetched from the submodule's origin",
-               placed_version(late) == "0.1.0", placed_version(late))
-
-        # A shallow repository is fetched one commit deep: red if the fetch deepens it to the
-        # whole history (here the first commit too).
+        url = f"file://{src}"
         manifest(src, "0.2.0")
         commit_all(src, "later")
-        shallow = pinning(Path(tmp) / "shallow", pinned)
-        (shallow / ".git" / "modules" / "vendor").mkdir(parents=True)
-        git_tree.git(Path(tmp), "clone", "-q", "--bare", "--depth=1", f"file://{src}",
-                     str(shallow / ".git" / "modules" / "vendor" / "sub"))
-        repo = shallow / ".git" / "modules" / "vendor" / "sub"
-        got = placed_version(shallow)
-        count = git_tree.git(repo, "rev-list", "--count", pinned).decode().strip()
-        expect("a gitlink a shallow repository lacks is fetched one commit deep", (got, count) == ("0.1.0", "1"),
-               (got, count))
+        # A clone that fills only some submodules (a pinning repository's): the gitlink its git
+        # directories lack is fetched from the URL the commit's .gitmodules names, into the user's
+        # cache, that commit alone, one deep, without the blobs cargo does not read. Red if it is
+        # refused for want of a repository of the clone, as the derivation was on 2026-12-10, if
+        # the clone's repository that lacks it is written into, or the cache holds history or blobs.
+        foreign = pinning(Path(tmp) / "foreign", pinned, url)
+        expect("a gitlink no repository of the clone holds is read from the cache, fetched from .gitmodules",
+               placed_version(foreign, cache) == "0.1.0", placed_version)
+        kept = cache / "vendor-sub.git"
+        big = git_tree.git(src, "rev-parse", f"{pinned}:docs/big.md").decode().strip()
+        no_lazy = subprocess.run(["git", "-C", str(kept), "cat-file", "-e", big], capture_output=True,
+                                 env={**git_tree.clean_env(), "GIT_NO_LAZY_FETCH": "1"})
+        count = git_tree.git(kept, "rev-list", "--count", pinned).decode().strip()
+        expect("the cache holds that commit one deep, and no blob cargo does not read",
+               count == "1" and no_lazy.returncode != 0, (count, no_lazy.returncode))
+        late = pinning(Path(tmp) / "late", pinned, url)
+        (late / ".git" / "modules" / "vendor").mkdir(parents=True)
+        (early / ".git" / "modules" / "vendor" / "sub").rename(late / ".git" / "modules" / "vendor" / "sub")
+        held = late / ".git" / "modules" / "vendor" / "sub"
+        asked: list[tuple[str, str, str]] = []
 
-        lost = pinning(Path(tmp) / "lost", "1" * 40)
-        git_tree.git(Path(tmp), "clone", "-q", "--bare", str(src), str(lost / ".git" / "modules" / "vendor" / "sub"))
-        asked: list[tuple[str, str]] = []
-
-        def no_fetch(repo: Path, commit: str) -> str | None:
-            asked.append((repo.name, commit))
+        def no_fetch(repo: Path, url_: str, commit: str) -> str | None:
+            asked.append((repo.name, url_, commit))
             return "no network"
+        expect("a gitlink the cache holds is read from it again, with no fetch, and the clone is not written",
+               placed_version(late, cache, no_fetch) == "0.1.0" and asked == []
+               and holding([held], pinned) is None, (asked,))
 
         refusals = []
-        for root in (lost, pinning(Path(tmp) / "bare", pinned)):
+        for root in (pinning(Path(tmp) / "lost", "1" * 40, url), pinning(Path(tmp) / "unnamed", pinned),
+                     pinning(Path(tmp) / "relative", pinned, "../sub.git")):
             try:
-                placed_version(root, no_fetch)
+                placed_version(root, Path(tmp) / "fresh", no_fetch)
                 refusals.append("")
             except Missing as err:
                 refusals.append(str(err))
+        try:
+            placed_version(pinning(Path(tmp) / "gone", pinned, f"file://{tmp}/no-such-repo"), Path(tmp) / "fresh")
+            refusals.append("")
+        except Missing as err:
+            refusals.append(str(err).split(" failed: ")[0])
         expect("a gitlink that cannot be had is named, with its submodule and why",
-               refusals == [f"vendor/sub {'1' * 40} is in no repository of the submodule (fetch: no network)",
-                            f"vendor/sub {pinned} is in no repository of the submodule (no repository of it "
-                            "among the clone's git directories)"]
-               and asked == [("sub", "1" * 40)], (refusals, asked))
+               refusals == [f"vendor/sub {'1' * 40} is in no repository of the clone, and fetching it from {url} "
+                            "failed: no network",
+                            f"vendor/sub {pinned} is in no repository of the clone, and the commit's .gitmodules "
+                            "names no url for it",
+                            f"vendor/sub {pinned} is in no repository of the clone, and the commit's .gitmodules "
+                            "names it by a relative url (../sub.git)",
+                            f"vendor/sub {pinned} is in no repository of the clone, and fetching it from "
+                            f"file://{tmp}/no-such-repo"]
+               and asked == [("vendor-sub.git", url, "1" * 40)], (refusals, asked))
     print(f"gitlinks selftest: {cases} cases ok")
     return 0
 
