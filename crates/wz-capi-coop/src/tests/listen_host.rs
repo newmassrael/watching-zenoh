@@ -4364,14 +4364,16 @@ fn a_peers_get_whose_one_face_went_before_its_write_asks_nobody() {
     );
 }
 
-/// A get's leg its write after the hold (a plan's, or the send lock's) finds refused while its face
-/// keeps its link is taken back by the write's report alone, by the face's place: no loss of the face clears that place, so only the
+/// A get's leg the plan's write finds refused while its face keeps its link is taken back by the
+/// write's report alone, by the face's place: no loss of the face clears that place, so only the
 /// report (`GetSend::told`, then `SessionTables::unsent_leg`) lets the get end at the other
 /// face's Final, long before its deadline; the get counts the other face's leg alone, ends once,
 /// and the refused face's peer is asked nothing. The CONTROL is both faces still up after. Turned
 /// red by a refused write left unreported (the get then stands until its deadline, past the wait)
 /// or by a leg counted issued that its link refused.
-#[cfg(all(any(wz_plans, wz_send_lock), debug_assertions, feature = "std"))]
+// A plan's write is told no refusal by the test's, so the face keeps its link; the send lock's
+// write reads it as its link's own, which ends the link where a refusal excludes.
+#[cfg(all(wz_plans, debug_assertions, feature = "std"))]
 #[test]
 fn a_gets_leg_refused_at_its_write_is_taken_back_by_the_report_with_the_face_kept() {
     let (listener, endpoint) = listening(|config| config.max_faces = 2);
@@ -4431,8 +4433,8 @@ fn a_gets_leg_refused_at_its_write_is_taken_back_by_the_report_with_the_face_kep
 
 /// A get's report names each face the get was asked of by the face's peer, with what became of
 /// its send: the face whose link refused the message at its write after the hold (a plan's, or
-/// the send lock's), keeping its link, is reported refused, and the other face's send taken, the
-/// walk having noted both as decided. The CONTROL is the other face's reply. Turned red by an
+/// the send lock's) is reported refused, and the other face's send taken, the walk having noted
+/// both as decided. The CONTROL is the other face's reply. Turned red by an
 /// entry left as its decision noted it once the write refused its send (`ReportedLegs::settle`
 /// after the write), or by a face noted under another face's peer.
 #[cfg(all(
