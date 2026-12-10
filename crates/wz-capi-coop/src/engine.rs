@@ -252,8 +252,6 @@ mod query;
 #[cfg(feature = "queryable")]
 mod owed;
 #[cfg(feature = "queryable")]
-mod parked;
-#[cfg(feature = "queryable")]
 pub(crate) use query::QueryableCall;
 // Read where a state lends the Finals and refusals their rows (`state_places`, `arena`): the
 // forms a build lays out at the open. The on-use form counts them in its own tables.
@@ -2390,15 +2388,11 @@ pub struct Session<
     /// The queries waiting for their callbacks and the Finals held for them (`query`).
     #[cfg(feature = "queryable")]
     plane: PlacedRef<QueryPlane<Abi>>,
-    /// What the session's reader owes a link it found no room on, past the Finals the rows hold:
-    /// the replies its callbacks made there and the Finals of the Requests refused for want of a
-    /// row (`owed`).
+    /// What the session's reader owes a link it found no room on, past the Finals the rows hold,
+    /// in one log (`owed`): the replies its callbacks made there, and the Requests it read from
+    /// such a link and keeps for their dispatch once the link owes none.
     #[cfg(feature = "queryable")]
-    answers_owed: owed::OwedAnswers,
-    /// The Requests the session's reader read from a link it owes answers and keeps for their
-    /// dispatch once the link owes none (`parked`).
-    #[cfg(feature = "queryable")]
-    requests_kept: parked::KeptRequests,
+    debts: owed::DebtLog,
     /// How long what the reader owes a link waits for the link's room before it is settled by the
     /// session's expiry policy: a blocking message's wait (`blocking_wait_us`).
     #[cfg(feature = "queryable")]
@@ -15022,11 +15016,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "queryable")]
             addr_of_mut!((*at).plane).write(plane);
             #[cfg(feature = "queryable")]
-            owed::OwedAnswers::init_at(NonNull::new_unchecked(addr_of_mut!((*at).answers_owed)));
-            #[cfg(feature = "queryable")]
-            parked::KeptRequests::init_at(NonNull::new_unchecked(addr_of_mut!(
-                (*at).requests_kept
-            )));
+            owed::DebtLog::init_at(NonNull::new_unchecked(addr_of_mut!((*at).debts)));
             #[cfg(feature = "queryable")]
             addr_of_mut!((*at).owed_wait_us).write(owed_wait_us);
             #[cfg(feature = "connectivity")]
@@ -15179,9 +15169,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(feature = "queryable")]
                     plane: _,
                 #[cfg(feature = "queryable")]
-                    answers_owed: _,
-                #[cfg(feature = "queryable")]
-                    requests_kept: _,
+                    debts: _,
                 #[cfg(feature = "queryable")]
                     owed_wait_us: _,
                 #[cfg(feature = "connectivity")]

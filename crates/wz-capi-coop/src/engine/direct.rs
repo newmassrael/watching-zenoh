@@ -761,7 +761,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     /// Keep the Request `record` lends, read under `held`, for its dispatch later, where the link
     /// owes answers it had no room for or Requests read before it are kept still: its key resolved
     /// now, so no declaration its peer makes or lets go of meanwhile names it another way
-    /// (`parked`). The read stops before the store has no room for the next
+    /// (`owed`). The read stops before the log has no room for the next
     /// (`Self::takes_another`); one it has no room for even so, a key longer than the store is
     /// sized for, is refused, its Final left on the reader's stack as one refused for want of a row
     /// is (`QueryFace::leave_refused`), and the read stops until it is sent. `held` handed back for a
@@ -779,11 +779,11 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             return Some(held);
         };
         let link = face.gate.link();
-        let kept = &engine.requests_kept;
+        let kept = &engine.debts;
         if !self.owes_room() && !kept.holds_at(at, link) {
             return Some(held);
         }
-        let from = super::parked::Origin {
+        let from = super::owed::Origin {
             at,
             link,
             reliable: record.reliable(),
@@ -826,7 +826,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         };
         let link = face.gate.link();
         while !engine.closed.load(Ordering::Acquire) && !self.owes_room() {
-            let Some(lent) = engine.requests_kept.lend_first(at, link) else {
+            let Some(lent) = engine.debts.lend_first(at, link) else {
                 return;
             };
             let _ = wz_session_core::network_message::lend_kept_request(
@@ -4756,7 +4756,7 @@ pub(super) struct DirectFace<L: CoopLinks + 'static, C: ClockSource + 'static, A
     owed_spent: AtomicBool,
     /// Whether the face owes its link answers the reader had no room for: the Final of a Request
     /// its read refused for want of a row, which its send place keeps (`RowSend::refused`), or
-    /// replies the store holds for it (`owed::OwedAnswers`). The one owner of that fact, read with
+    /// replies the store holds for it (`owed::DebtLog`). The one owner of that fact, read with
     /// no lock by the looks that find the faces owing.
     #[cfg(feature = "queryable")]
     owes: owed::OwesMark,
@@ -10986,7 +10986,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         // The Requests kept while the link owed go before any its input holds, once it owes none.
         #[cfg(feature = "queryable")]
-        if !owes && self.requests_kept.holds_at(face.row, face.gate.link()) {
+        if !owes && self.debts.holds_at(face.row, face.gate.link()) {
             if let Some(records) = slot.beside_mut().as_mut() {
                 DirectSink::link(
                     self,
@@ -11107,7 +11107,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // Requests kept while it owed handed: due at once.
         #[cfg(feature = "queryable")]
         let due_us = if pump.owes_out_of_band()
-            || (!owes && self.requests_kept.holds_at(face.row, face.gate.link()))
+            || (!owes && self.debts.holds_at(face.row, face.gate.link()))
         {
             now_us
         } else {
@@ -11318,7 +11318,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Whether the read of the link at place `at` owes it answers it had no room for: a reply the
-    /// session's reader held for it (`owed::OwedAnswers`), the Final of a Request refused for want
+    /// session's reader held for it (`owed::DebtLog`), the Final of a Request refused for want
     /// of a row, which its face's send place keeps (`RowSend::refused`), or a Final left unsent in its
     /// query's row (`FinalHolds::owes_at`). Such a link's read goes on, the Requests it reads kept
     /// until it owes none (`DirectSink::keep_request`), so the rows its queries hold go before
@@ -11332,7 +11332,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Whether the read of the link at place `at` stops before its next record, the record left in
     /// the stream (docs/design/reader-stops-for-room.md, section "The read stops past a batch"):
     /// the link owes answers it had no room for, and the Requests the reader keeps while links owe
-    /// take more than a batch (`parked::KeptRequests::takes_another`) or the Final of a Request
+    /// take more than a batch (`owed::DebtLog::takes_another`) or the Final of a Request
     /// refused there waits in the face's send place (`owed::OwesMark::holds_final`). So no Request is
     /// refused for want of room among those kept, and a link's place keeps one refused Final at
     /// most (`LINK_REFUSED_FINALS`). The read goes on once the link owes nothing, or the kept
@@ -11346,7 +11346,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .get(at)
                 .is_some_and(|face| face.owes.holds_final())
                 || !self
-                    .requests_kept
+                    .debts
                     .takes_another(|at, link| self.holds_link(at, link)))
     }
 
@@ -11365,7 +11365,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.direct
             .get(of.place())
             .is_some_and(|face| face.owes.holds_replies())
-            && self.answers_owed.holds_for(of)
+            && self.debts.holds_for(of)
     }
 
     /// Keep `to`, the Final of a Request refused for want of a row, in the send place of the face
@@ -11375,13 +11375,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// already, is dropped and counted as its congestion drops a reply, its read never stopping
     /// for room (`DirectSink::owes_room`). A link's place keeps one at most
     /// (`LINK_REFUSED_FINALS`): one past it would be a fault of the read's stop, counted
-    /// (`owed::OwedAnswers::unheld`) and the session kept.
+    /// (`owed::DebtLog::unheld`) and the session kept.
     /// One whose link went before it was kept was answered to no session, counted as such
     /// (`QueryPlane::note_stale`).
     #[cfg(feature = "queryable")]
     pub(super) fn keep_refused_final(&self, to: wz_session_core::query_plane::UnsentFinal) {
         let Some(face) = self.direct.get(to.place()) else {
-            self.answers_owed.count_unheld();
+            self.debts.count_unheld();
             return;
         };
         // Where the faces share the session's send lock, it is taken before any face's place.
@@ -11407,11 +11407,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 tx.refused.is_empty(),
                 "a link's place keeps one refused Final at most"
             );
-            self.answers_owed.count_unheld();
+            self.debts.count_unheld();
             return;
         }
         // A mark set already names a Final the place's last link's parts took with them.
-        if first && self.answers_owed.mark_refused(&face.owes) {
+        if first && self.debts.mark_refused(&face.owes) {
             self.plane.note_stale();
         }
     }
@@ -11421,7 +11421,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// places: the faces' marks walked (`owed::OwesMark`), only while one is marked.
     #[cfg(feature = "queryable")]
     fn next_owed_place(&self, after: Option<usize>) -> Option<usize> {
-        if !self.answers_owed.owing_any() {
+        if !self.debts.owing_any() {
             return None;
         }
         let from = after.map_or(0, |after| after.saturating_add(1));
@@ -11483,21 +11483,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // reaches the send part only as the link's actions, a borrow of the hold that ends before
         // it.
         let mut send = unsafe { face.site.hold_send() };
-        while let Some(of) = self.answers_owed.first_at(at) {
+        while let Some(of) = self.debts.first_at(at) {
             // Read under the face's place, which keeps the link it holds, then the session's lock,
             // let go of before the answer is sent, under the store's own lock alone.
             let answers = self.live().is_some_and(|core| core.0.answers_unsent(&of));
             let tx = send.as_mut().and_then(|send| send.tx()).filter(|_| answers);
-            let sent =
-                self.answers_owed
-                    .send_first_at(at, &face.owes, &of, spent, |written, bytes| {
-                        match tx.and_then(|tx| tx.wire()) {
-                            Some(wire) => send_owed(&wire.actions, written, bytes, ask),
-                            // A group's replies are never held: one held for a place that holds a
-                            // group now is another session's.
-                            None => owed::Sent::Gone,
-                        }
-                    });
+            let sent = self
+                .debts
+                .send_first_at(at, &face.owes, &of, spent, |written, bytes| {
+                    match tx.and_then(|tx| tx.wire()) {
+                        Some(wire) => send_owed(&wire.actions, written, bytes, ask),
+                        // A group's replies are never held: one held for a place that holds a
+                        // group now is another session's.
+                        None => owed::Sent::Gone,
+                    }
+                });
             match sent {
                 Some(owed::Sent::NoRoom) => return,
                 Some(owed::Sent::Gone) => self.plane.note_stale(),
@@ -11505,7 +11505,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
         }
         let Some(tx) = send.as_mut().and_then(|send| send.tx()) else {
-            if self.answers_owed.unmark_refused(&face.owes, before) {
+            if self.debts.unmark_refused(&face.owes, before) {
                 self.plane.note_stale();
             }
             return;
@@ -11514,7 +11514,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A mark with no Final in the place names one the place's last link's parts took with
         // them, answered to no session.
         if tx.refused.is_empty() {
-            if self.answers_owed.unmark_refused(&face.owes, seen) {
+            if self.debts.unmark_refused(&face.owes, seen) {
                 self.plane.note_stale();
             }
             return;
@@ -11539,12 +11539,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             match sent {
                 owed::Sent::NoRoom => return,
                 owed::Sent::Gone => self.plane.note_stale(),
-                owed::Sent::Took if spent => self.answers_owed.count_expired(),
+                owed::Sent::Took if spent => self.debts.count_expired(),
                 owed::Sent::Took => {}
             }
             tx.refused.pop();
         }
-        self.answers_owed.unmark_refused(&face.owes, seen);
+        self.debts.unmark_refused(&face.owes, seen);
     }
 
     /// Send over `actions` what the reader holds for the link the query `to` names came by, before
@@ -11562,15 +11562,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return;
         };
         let spent = ask == RoomAsk::Spent;
-        while let Some(of) = self.answers_owed.first_at(at) {
+        while let Some(of) = self.debts.first_at(at) {
             if !of.same_link(to) {
                 return;
             }
-            let sent =
-                self.answers_owed
-                    .send_first_at(at, &face.owes, &of, spent, |written, bytes| {
-                        send_owed(actions, written, bytes, ask)
-                    });
+            let sent = self
+                .debts
+                .send_first_at(at, &face.owes, &of, spent, |written, bytes| {
+                    send_owed(actions, written, bytes, ask)
+                });
             if sent == Some(owed::Sent::NoRoom) {
                 return;
             }
@@ -11580,7 +11580,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Hold the reply of `parts` to the query `to` names, behind what the reader holds for its
     /// place, or send it, over `actions`, its link's, for a reader that waits for no room (`reads`):
     /// whether it is sent or held, `false` where its link had no room and the store had no head
-    /// or bytes left to hold it (`owed::OwedAnswers::hold`). A writer that waits for room is told
+    /// or bytes left to hold it (`owed::DebtLog::hold`). A writer that waits for room is told
     /// to, its reply unsent, while a reply of its query is held, so the query's replies leave in
     /// the order they were made. Where no plan's write named how the link is asked for room, a
     /// cooperative link is asked once, as one that cannot wait (`SessionRuntime::LINKS_WAIT_FOR_ROOM`).
@@ -11595,11 +11595,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let owes = self.direct.get(to.place()).map(|face| &face.owes);
         let hold = |parts: ReplyParts<'_>| match owes {
             Some(owes) => self
-                .answers_owed
+                .debts
                 .hold(to, owes, |out| actions.write_reply_parts(parts, out)),
             // A query whose place holds no face has no mark to hold a reply under.
             None => {
-                self.answers_owed.count_unheld();
+                self.debts.count_unheld();
                 false
             }
         };
@@ -11684,7 +11684,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let took = send_final_reserved(&wire.actions, unsent.rid(), unsent.qos(), ask);
         // Counted as every answer the reader owed and let go of past its wait is.
         if took && ask == RoomAsk::Spent {
-            self.answers_owed.count_expired();
+            self.debts.count_expired();
         }
         Some(took)
     }

@@ -72,7 +72,7 @@ walk reads on, and the face is waited on for its input or its room.
 - A Final the link had no room for stays in its query's row (stage `Unsent`), as now.
 - A reply a callback makes on the reader with no room is written whole, as the network message its
   link is handed, into a fixed store made in the engine's place at the open
-  (`OwedAnswers` in `crates/wz-capi-coop/src/engine/owed.rs`): the bytes of one reply of
+  (the replies' part of `DebtLog`, `crates/wz-capi-coop/src/engine/owed.rs`): the bytes of one reply of
   `MAX_REPLY_PAYLOAD_BYTES` and its head, shared in the order held by at most
   `MAX_PENDING_REPLIES` replies, each named by its query (link generation, request id, place). A
   read stops at the record that left it owing, so what is held is what is left of one callback's
@@ -121,7 +121,7 @@ closes nothing): its read goes on, the refused Request's Final waits in the grou
 socket has no room, and one refused while those places are taken is dropped and counted among the
 group's dropped replies (`CoopEngine::keep_refused_final`). A link whose read cannot stop
 inside a unit counts such a Final with the replies the store had no place for
-(`OwedAnswers::unheld`).
+(`DebtLog::unheld`).
 
 ### The expiry
 
@@ -158,7 +158,7 @@ A link that owes answers is read on while the Requests read past them fit one ba
 but a Request is handed as it is read: a peer's answers to this session's gets, its declarations,
 its Interests, its data. None of them makes an answer this link is owed, so none waits for room,
 and none is dropped. A Request read while its link owes, or while Requests read before it are still
-kept, is kept undispatched (`KeptRequests`, `crates/wz-capi-coop/src/engine/parked.rs`): its bytes
+kept, is kept undispatched (the kept Requests' part of `DebtLog`, `crates/wz-capi-coop/src/engine/owed.rs`): its bytes
 as the frame held them, its key resolved as it was read, and the channel and priority of its frame.
 Once the link owes nothing its walk hands the kept Requests in the order they came, before it reads
 its input, until the link owes again.
@@ -261,7 +261,7 @@ and a session whose policy closes on expiry closed at the first full ring.
 
 ### One store, every form
 
-The store (`owed.rs`, `parked.rs`, `RowSend::refused`) is built in every build that answers
+The store (`owed.rs`, `RowSend::refused`) is built in every build that answers
 queries, with no cfg of its own. The forms differ only in the locks its sends take: the plan form
 holds a face's place before the session's lock; the send-lock form takes the session's send lock
 before any face's place, as every other send of that form does (`Session::send_held`); the
@@ -282,9 +282,9 @@ made. The tests are `a_reply_past_the_replies_held_for_a_link_with_no_room_is_re
 
 | What is kept | Where | Bound | Past the bound |
 |---|---|---|---|
-| A reply its link has no room for, made on the reader, by a program that drives the session, or by any writer of a form that writes no plan | `OwedAnswers` (`engine/owed.rs`), one per session | `MAX_PENDING_REPLIES` replies, sharing the bytes of one reply of `MAX_REPLY_PAYLOAD_BYTES` and its head | refused to its maker (`ReplyError::NoRoom`), counted (`OwedAnswers::unheld`); the session stays |
+| A reply its link has no room for, made on the reader, by a program that drives the session, or by any writer of a form that writes no plan | the replies' part of `DebtLog` (`engine/owed.rs`), one per session | `MAX_PENDING_REPLIES` replies, sharing the bytes of one reply of `MAX_REPLY_PAYLOAD_BYTES` and its head | refused to its maker (`ReplyError::NoRoom`), counted (`DebtLog::unheld`); the session stays |
 | A query's Final its link has no room for | the query's row (`FinalHolds`, stage `Unsent`) | the rows, `MAX_PENDING_FINALS` a session | no row is taken past them: the next Request is refused, answered by its Final alone (next rows) |
-| A Request read while its link owes | `KeptRequests` (`engine/parked.rs`), one per session | one receive batch (`caps::PICO_UNICAST_BATCH_BYTES`), and room for one Request of the most bytes past it | not reached: the read stops past the batch and the next Request stays in the stream (section 5) |
+| A Request read while its link owes | the kept Requests' part of `DebtLog` (`engine/owed.rs`), one per session | one receive batch (`caps::PICO_UNICAST_BATCH_BYTES`), and room for one Request of the most bytes past it | not reached: the read stops past the batch and the next Request stays in the stream (section 5) |
 | A refused Request's Final | its face's send place (`RowSend::refused`) | a link's one (`LINK_REFUSED_FINALS`), a group's `REFUSED_FINALS` (four) | a link's: not reached, its read stops while its one Final waits; a group's: dropped and counted among its dropped replies; the session stays |
 
 What the store holds is sent once the link has room, in the order held. Its wait is the one wait
@@ -297,9 +297,9 @@ in all of this: a link that stays full for `wait_before_close` (never past the l
 Asked by the coordinator, 2026-12-10: whether a store of `max(B, R)` bytes, the read stopping
 where the store is not empty and has less than `R` free, keeps the same "no Request refused".
 Here `B` is the batch (`caps::PICO_UNICAST_BATCH_BYTES`, 2048 by default), `R` the most one kept
-Request takes (`REQUEST_MOST` in `parked.rs`: a head of 10 bytes, `caps::MAX_KEYEXPR_BYTES`, 256,
-and the longer of a batch and `caps::PICO_FRAG_MAX_BYTES`, 4096: 4362 bytes), and `S` the store
-(`KEPT_BYTES`, `B + R`, 6410 bytes).
+Request takes (`REQUEST_MOST` in `owed.rs`: a head of 12 bytes, `caps::MAX_KEYEXPR_BYTES`, 256,
+and the longer of a batch and `caps::PICO_FRAG_MAX_BYTES`, 4096: 4364 bytes), and `S` the store
+(`KEPT_BYTES`, `B + R`, 6412 bytes).
 
 - It does keep "no Request refused". A Request is handed only where the read was let on: with the
   store empty, which holds it since `S >= R`, or with `R` or more free. Any `S >= R` with that stop
@@ -311,7 +311,7 @@ and the longer of a batch and `caps::PICO_FRAG_MAX_BYTES`, 4096: 4362 bytes), an
   cycle of two sessions that each send the other a few gets comes back. The test that holds
   section 5 is `two_sessions_that_fill_each_others_stream_with_answers_both_finish`; it was not
   run against the smaller store.
-- The two stops are one rule. "Kept bytes past `B`" (`KeptRequests::takes_another`) and "less
+- The two stops are one rule. "Kept bytes past `B`" (`DebtLog::takes_another`) and "less
   than `R` free" are the same test at `S = B + R`, so the store as built is already the least that
   keeps both "no Request refused" and section 5. It stays at `B + R`.
 
