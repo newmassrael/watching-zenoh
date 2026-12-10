@@ -257,12 +257,15 @@ pub struct Analysis {
     pub via: IndexMap<String, String>,
 }
 
+/// (package, test target, module path prefix): the tests of one module ([`Narrowing`]).
+pub type TestFilter = (String, String, String);
+
 /// `Narrowing`: which tests of a unit a change between two trees moves ([`Digester::narrow_tests`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Narrowing {
     /// (package, test target, module path prefix) of each module whose tests the change moves,
     /// sorted; none when the unit runs whole, empty when the change does not move it
-    pub tests: Option<Vec<(String, String, String)>>,
+    pub tests: Option<Vec<TestFilter>>,
     /// why the unit runs whole, or which files narrow it
     pub why: String,
 }
@@ -4029,7 +4032,7 @@ impl Digester {
         let ctx = self.context(&head, None)?;
         let base_ctx = self.context(&base, Some(&head))?;
         let a = self.analyse(&ctx, &lane, part.as_deref())?;
-        let mut found: BTreeSet<(String, String, String)> = BTreeSet::new();
+        let mut found: BTreeSet<TestFilter> = BTreeSet::new();
         for path in &changed {
             match self.module_tests(&ctx, &base_ctx, &a, path)? {
                 Ok(got) => found.extend(got),
@@ -4037,7 +4040,7 @@ impl Digester {
             }
         }
         // A module's prefix holds its descendants' tests.
-        let kept: Vec<(String, String, String)> = found
+        let kept: Vec<TestFilter> = found
             .iter()
             .filter(|f| {
                 !found
@@ -4064,7 +4067,7 @@ impl Digester {
         base_ctx: &Ctx,
         a: &Analysis,
         path: &str,
-    ) -> Result<Result<Vec<(String, String, String)>, String>, Error> {
+    ) -> Result<Result<Vec<TestFilter>, String>, Error> {
         if !path.ends_with(".rs") {
             return Ok(Err("is no Rust source".into()));
         }

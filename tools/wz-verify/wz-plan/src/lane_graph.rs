@@ -1970,19 +1970,16 @@ pub fn untargeted(
     Ok(out)
 }
 
+/// {kind: {name: its places}} of each target kind of a package ([`package_targets_of`]).
+pub type TargetPlaces = BTreeMap<String, BTreeMap<String, Vec<String>>>;
+
 /// `package_targets_of`: of the package in `d`, {kind: {name: its places}} of each target kind
 /// of [`TARGET_TABLES`] ([`kind_targets`]), and the root of every target, those of the library and
 /// the binaries a manifest gives a `path` too.
 pub fn package_targets_of(
     tree: &Corpus,
     d: &str,
-) -> Result<
-    (
-        BTreeMap<String, BTreeMap<String, Vec<String>>>,
-        BTreeSet<String>,
-    ),
-    Error,
-> {
+) -> Result<(TargetPlaces, BTreeSet<String>), Error> {
     let under = tree.under(d);
     let files: Vec<&String> = under.iter().collect();
     let (kinds, shared) = package_targets(tree.text(&join(d, "Cargo.toml"))?.unwrap_or_default());
