@@ -5447,6 +5447,22 @@
       "carry_forward_bullets": [
         "Doc links are checked per crate in presubmit, so a broken link is refused the day it is written (lane nr-c1bz)."
       ]
+    },
+    "Round 5040": {
+      "decision_summary": "- Every revision a reader is shown names its approver by role; corrections carry the history there and abi_register --shown is the reader's door.",
+      "changes_bullets": [
+        "2aa6e38797 docs(abi): Name every filed approval by role through corrections",
+        "0a203d1cf8 fix(abi): Hold what every revision tells a reader to the approver roles"
+      ],
+      "verification_bullets": [
+        "abi_register --selftest 185/185, --check passes and --shown prints each family's revisions with corrections applied."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The package release notes read revisions through abi_register --shown."
+      ]
     }
   },
   "inventory_entries": {
