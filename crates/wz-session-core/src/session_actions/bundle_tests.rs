@@ -11126,6 +11126,30 @@ mod link_place {
         assert_eq!(link.as_bytes().len(), 1);
     }
 
+    /// A frame sent whole claims no more of the place's own buffer than its message is bounded to,
+    /// whatever the batch holds; the CONTROL is a fragment, which claims what it asks for. Turned
+    /// red by a claim that asks for the whole batch for such a frame (`LinkLend::frame_ask` left
+    /// out of it), in a build that lends slots or in one that lends none.
+    #[test]
+    fn a_frame_sent_whole_claims_no_more_than_its_message_is_bounded_to() {
+        let link = Lender::new(0, false);
+        let group = group(&link);
+        let route = group.route();
+        let wire = LinkWire::new(&route);
+        let mut lend = LinkLend::new();
+        lend.size_next_frame(8);
+        assert!(lend.claim(&wire, 1024, FRAME));
+        // The message, and the most its frame's header takes.
+        assert_eq!(lend.bytes().len(), 8 + 13);
+        lend.release(&wire);
+        let fragment = BatchFor {
+            kind: BatchKind::Fragment,
+            ..FRAME
+        };
+        assert!(lend.claim(&wire, 1024, fragment));
+        assert_eq!(lend.bytes().len(), 1024, "CONTROL: a fragment's own ask");
+    }
+
     /// A batch is written in the slot its link lends and handed over as that slot, nothing
     /// copied, counted as a slot's frame. Turned red by a claim that writes apart where the link
     /// lends, or an offer that copies the slot out.

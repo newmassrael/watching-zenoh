@@ -547,7 +547,7 @@ impl<'r, 'a, R: SessionRuntime> BatchLend<LinkWire<'r, 'a, R>> for LinkLend {
         #[cfg(not(feature = "transport-tx-lend"))]
         {
             let _ = wire;
-            self.claim_own(want, what, Lent::NoSlot);
+            self.claim_own(self.frame_ask(want, what), what, Lent::NoSlot);
             true
         }
     }
@@ -717,10 +717,17 @@ impl LinkLend {
         }
         offered
     }
-}
 
-#[cfg(not(feature = "tx-lend-only"))]
-impl LinkLend {
+    /// The bytes a batch of up to `want` opened as `what` says asks for: no more than its
+    /// message is bounded to where it is a frame sent whole (`Self::size_next_frame`).
+    fn frame_ask(&self, want: usize, what: BatchFor) -> usize {
+        if what.kind == crate::send_place::BatchKind::Frame {
+            core::cmp::min(want, self.frame_want)
+        } else {
+            want
+        }
+    }
+
     /// Claim the place's own buffer for a batch of up to `want` bytes opened as `what` says, for
     /// the reason `lent` names.
     fn claim_own(&mut self, want: usize, what: BatchFor, lent: Lent) {
@@ -757,11 +764,7 @@ impl LinkLend {
         room: Option<&mut PushDeadline>,
     ) -> Reserved {
         #[cfg(not(feature = "tx-lend-only"))]
-        let want = if what.kind == crate::send_place::BatchKind::Frame {
-            core::cmp::min(want, self.frame_want)
-        } else {
-            want
-        };
+        let want = self.frame_ask(want, what);
         match wire.lend_slot(conduit_of::<R>(what.priority), want, what, room) {
             SlotAnswer::Lent(open, spare) => {
                 self.lent_slot(open, spare, what);
