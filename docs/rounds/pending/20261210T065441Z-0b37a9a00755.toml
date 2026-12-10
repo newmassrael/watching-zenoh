@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+- A test reads its data through one resolver (data and data_dir), and runtime_read_gate holds every runtime read of the tree to a declaration, so a test can run alone with exactly the files it names.
+'''
+changes = '''
+- 11a44b2a46 data and data_dir resolver; 7731b7fa39 runtime_read_gate
+- e53c13d27b lane_graph and wz-plan key the data literals; 79e7401709, 9bab5c20d1, 136bfac32a move 31 reads to declarations
+- bb988d0d73 design; ead7d692b3 docs/abi declared; e6297371b3 pico network tests take their permit first; 0b37a9a007 selftest clippy
+'''
+verification = '''
+- runtime_read_gate over the whole tree ran 1 with 0 findings, its tests 8; named tests in 12 crates (session-core 45, capture 34, integration 11, and others); clippy -D warnings per crate on 12 crates; 15 static gates rc 0.
+'''
+carry = '''
+- C0 wiring of runtime_read_gate after this lands (lane testenv).
+- data_dir(crates) is declared wide (lane testenv).
+'''
