@@ -148,8 +148,16 @@ fn a_pico_sessions_own_put_does_not_reach_its_own_subscriber() {
             Z_OK
         );
 
-        // ARM 1 — the session publishes to ITSELF, with no peer connected at
-        // all. R311y557's local plane would deliver here on the zenoh-c ABI. The world turns for
+        // A peer dials first, so the session's own put below is a put a session the program
+        // drives sends: with no link up it would be refused (`Z_ERR_TRANSPORT_NOT_AVAILABLE`)
+        // before any delivery, and the zero below would measure the refusal.
+        let dialer = streams.open_dialling(&world, &mut config());
+        world.until("the listener's link to the peer to come up", || {
+            world.faces_up(&listener) > 0
+        });
+
+        // ARM 1 — the session publishes to ITSELF on a key no subscriber of the peer's matches.
+        // R311y557's local plane would deliver here on the zenoh-c ABI. The world turns for
         // 600 ms of the program's time, every step a delivery could take.
         put_once(&listener, c"demo/local");
         world.for_ms(600);
@@ -162,13 +170,10 @@ fn a_pico_sessions_own_put_does_not_reach_its_own_subscriber() {
              fidelity regression, not a feature"
         );
 
-        // ARM 2 — the CALIBRATION. The very same subscriber, fed by a real peer
-        // over the wire. Without this the assertion above is satisfied by any
-        // broken subscriber, session or harness.
-        let dialer = streams.open_dialling(&world, &mut config());
-
-        // Republish every 20 ms of the program's time until the declaration has propagated; a
-        // subscriber that never hears the peer stalls the wait.
+        // ARM 2 — the CALIBRATION. The very same subscriber, fed by the peer over the wire.
+        // Without this the assertion above is satisfied by any broken subscriber, session or
+        // harness. Republish every 20 ms of the program's time until the declaration has
+        // propagated; a subscriber that never hears the peer stalls the wait.
         world.every_until(
             "CALIBRATION: the subscriber hears a peer, or the zero above measured a broken \
              fixture rather than the Remote-only pin",
