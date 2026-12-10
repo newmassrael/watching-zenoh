@@ -46,6 +46,14 @@ impl LimitIds for RuntimeLimits {
     const IDS: &'static str = id_str(&RUNTIME_ID_TEXT);
 }
 
+impl SessionLimits {
+    /// Whether a session opens under the build's values and no other: every limit's domain is one
+    /// value, so no word of the snapshot holds any. What such a session lays out is the build's, so
+    /// its open has no count to write where the build's is already the zero of its tables
+    /// ([`TableRows::BUILD`](crate::session_tables::TableRows::BUILD)).
+    pub const OF_BUILD: bool = core::mem::size_of::<Self>() == 0;
+}
+
 /// Each bound a table enforces, read through the door its creator uses: with nothing stated the
 /// table admits what it admitted while it read the build's constant, and a stated quota refuses
 /// the next entry with the path's own refusal and changes nothing. Two tests per bound.
@@ -2880,6 +2888,7 @@ mod tests {
     fn a_build_nothing_after_which_states_a_limit_holds_none() {
         let unselected = crate::limit_binding::limits_unselected(option_env!("WZ_LIMIT_DOMAINS"));
         assert_eq!(core::mem::size_of::<SessionLimits>() == 0, unselected);
+        assert_eq!(SessionLimits::OF_BUILD, unselected);
         assert_eq!(
             unselected,
             crate::limit_binding::LIMITS_LENT_AT_OPEN

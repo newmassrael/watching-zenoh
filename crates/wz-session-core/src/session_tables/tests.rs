@@ -8714,11 +8714,27 @@ fn entity_ids_of_zero_hand_out_one_first_and_end_at_the_last() {
     assert_eq!(EntityIds::from_next(Some(7)).next(), Some(7));
 }
 
-/// Plane bounds of zero bytes bind no plane; bounds from rows bind an entity's filter to its
-/// plane's count and a key listener's to the key listeners' rows. Turned red by `of_filter`
-/// reading a bound uninverted.
+/// Plane bounds of zero bytes are the build's of each plane, unbound ones bind no plane, and
+/// bounds from rows bind an entity's filter to its plane's count and a key listener's to the key
+/// listeners' rows. Turned red by `of_filter` reading a bound as another than its difference from
+/// the build's.
 #[test]
-fn plane_bounds_of_zero_bind_nothing_and_bounds_of_rows_bind_each_plane() {
+fn plane_bounds_of_zero_are_the_builds_and_bounds_of_rows_bind_each_plane() {
+    // SAFETY: bounds are words alone, valid as zero.
+    let zero: PlaneBounds = unsafe { core::mem::zeroed() };
+    assert_eq!(
+        zero.of_filter(Plane::Subscribers, FilterOwner::Entity),
+        caps::MAX_PUBLISHERS
+    );
+    assert_eq!(
+        zero.of_filter(
+            Plane::Queryables {
+                complete_required: false
+            },
+            FilterOwner::Entity
+        ),
+        caps::MAX_QUERIERS
+    );
     let unbound = PlaneBounds::UNBOUND;
     assert_eq!(
         unbound.of_filter(Plane::Subscribers, FilterOwner::Entity),

@@ -2857,6 +2857,40 @@ pub struct TableRows {
 }
 
 impl TableRows {
+    /// The build's bound of each table, which the limits of a session an open resolves are under.
+    pub const BUILD: Self = Self {
+        keyexprs: caps::MAX_DECLARED_KEYEXPRS,
+        subscribers: caps::MAX_SUBSCRIPTIONS,
+        queryables: caps::MAX_QUERYABLES,
+        history_queryables: caps::MAX_HISTORY_QUERYABLES,
+        tokens: caps::MAX_LOCAL_TOKENS,
+        liveliness_subscribers: caps::MAX_LIVELINESS_SUBSCRIPTIONS,
+        publishers: caps::MAX_PUBLISHERS,
+        queriers: caps::MAX_QUERIERS,
+        matching_listeners: caps::MAX_MATCHING_LISTENERS,
+        key_listeners: caps::MAX_MATCHING_LISTENERS,
+        pending_queries: caps::MAX_PENDING_QUERIES,
+        pending_snapshots: PENDING_GET_ROWS.saturating_sub(caps::MAX_PENDING_QUERIES),
+        held_replies: caps::MAX_PENDING_REPLIES,
+    };
+
+    /// No bound of any table but the rows it was lent.
+    const UNBOUND: Self = Self {
+        keyexprs: usize::MAX,
+        subscribers: usize::MAX,
+        queryables: usize::MAX,
+        history_queryables: usize::MAX,
+        tokens: usize::MAX,
+        liveliness_subscribers: usize::MAX,
+        publishers: usize::MAX,
+        queriers: usize::MAX,
+        matching_listeners: usize::MAX,
+        key_listeners: usize::MAX,
+        pending_queries: usize::MAX,
+        pending_snapshots: usize::MAX,
+        held_replies: usize::MAX,
+    };
+
     /// The write filters' one table: a publisher's and a querier's each, and a key listener's.
     pub const fn write_filters(&self) -> usize {
         self.publishers
@@ -2901,46 +2935,49 @@ impl TableRows {
 /// The most write filters of each owner the tables hold, in the one table lent for all: a
 /// publisher's are held to `MAX_PUBLISHERS`, a querier's to `MAX_QUERIERS` and a key listener's
 /// to the key listeners' rows.
-// Each bound is kept inverted, as `slot_map`'s limit is, so tables of all zero bytes are bound by
-// nothing but each table's own rows until the session's open holds them to its limits.
+// Each bound is kept as what it is under the build's ([`TableRows::BUILD`]), so tables of all zero
+// bytes are bound by the build's and an open whose limits are the build's writes none of them.
 #[derive(Clone, Copy, Debug)]
 struct PlaneBounds {
-    inverted_publishers: usize,
-    inverted_queriers: usize,
+    under_publishers: usize,
+    under_queriers: usize,
     #[cfg(feature = "key-matching-listener")]
-    inverted_listeners: usize,
+    under_listeners: usize,
 }
 
 impl PlaneBounds {
     /// No bound but the table's own.
-    const UNBOUND: Self = Self {
-        inverted_publishers: 0,
-        inverted_queriers: 0,
-        #[cfg(feature = "key-matching-listener")]
-        inverted_listeners: 0,
-    };
+    const UNBOUND: Self = Self::of(&TableRows::UNBOUND);
 
     /// The bounds `rows` gives.
-    fn of(rows: &TableRows) -> Self {
+    const fn of(rows: &TableRows) -> Self {
+        let build = TableRows::BUILD;
         Self {
-            inverted_publishers: !rows.publishers,
-            inverted_queriers: !rows.queriers,
+            under_publishers: under(build.publishers, rows.publishers),
+            under_queriers: under(build.queriers, rows.queriers),
             #[cfg(feature = "key-matching-listener")]
-            inverted_listeners: !rows.key_listeners,
+            under_listeners: under(build.key_listeners, rows.key_listeners),
         }
     }
 
     /// The bound of a filter of `plane`'s kind declared for `owner`.
     fn of_filter(self, plane: Plane, owner: FilterOwner) -> usize {
+        let build = TableRows::BUILD;
         match (owner, plane) {
             #[cfg(feature = "key-matching-listener")]
-            (FilterOwner::KeyListener { .. }, _) => !self.inverted_listeners,
-            (FilterOwner::Entity, Plane::Subscribers) => !self.inverted_publishers,
-            (FilterOwner::Entity, Plane::Queryables { .. }) => !self.inverted_queriers,
+            (FilterOwner::KeyListener { .. }, _) => {
+                under(build.key_listeners, self.under_listeners)
+            }
+            (FilterOwner::Entity, Plane::Subscribers) => {
+                under(build.publishers, self.under_publishers)
+            }
+            (FilterOwner::Entity, Plane::Queryables { .. }) => {
+                under(build.queriers, self.under_queriers)
+            }
             // An aggregate stands for one publisher at least, so its filters are no more than the
             // publishers' and are held to their bound.
             #[cfg(feature = "declaration-aggregation")]
-            (FilterOwner::Aggregate, _) => !self.inverted_publishers,
+            (FilterOwner::Aggregate, _) => under(build.publishers, self.under_publishers),
         }
     }
 }
@@ -2948,36 +2985,34 @@ impl PlaneBounds {
 /// The most gets of each kind the tables hold, in the one table of them: a query's are held to
 /// `MAX_PENDING_QUERIES`, a snapshot's to `MAX_PENDING_LIVELINESS_GETS`. A build that asks for no
 /// snapshot keeps queries alone, which the table's own rows bound.
-// Kept inverted, as the planes' bounds are, so tables of all zero bytes are bound by nothing but
-// the table's own rows until the session's open holds them to its limits.
+// Kept as what each is under the build's, as the planes' bounds are.
 #[cfg(feature = "liveliness-get")]
 #[derive(Clone, Copy, Debug)]
 struct GetBounds {
-    inverted_queries: usize,
-    inverted_snapshots: usize,
+    under_queries: usize,
+    under_snapshots: usize,
 }
 
 #[cfg(feature = "liveliness-get")]
 impl GetBounds {
     /// No bound but the table's own.
-    const UNBOUND: Self = Self {
-        inverted_queries: 0,
-        inverted_snapshots: 0,
-    };
+    const UNBOUND: Self = Self::of(&TableRows::UNBOUND);
 
     /// The bounds `rows` gives.
-    fn of(rows: &TableRows) -> Self {
+    const fn of(rows: &TableRows) -> Self {
+        let build = TableRows::BUILD;
         Self {
-            inverted_queries: !rows.pending_queries,
-            inverted_snapshots: !rows.pending_snapshots,
+            under_queries: under(build.pending_queries, rows.pending_queries),
+            under_snapshots: under(build.pending_snapshots, rows.pending_snapshots),
         }
     }
 
     /// The bound of a get of `kind`.
     fn of_kind(self, kind: GetKind) -> usize {
+        let build = TableRows::BUILD;
         match kind {
-            GetKind::Query => !self.inverted_queries,
-            GetKind::Snapshot => !self.inverted_snapshots,
+            GetKind::Query => under(build.pending_queries, self.under_queries),
+            GetKind::Snapshot => under(build.pending_snapshots, self.under_snapshots),
         }
     }
 }
@@ -2987,65 +3022,75 @@ impl GetBounds {
 /// `MAX_LOCAL_TOKENS`, an application's queryable to `MAX_QUERYABLES`, with the rows kept for
 /// history caches (`MAX_HISTORY_QUERYABLES`) and the share of them the caches take now, and a
 /// matching listener's to `MAX_MATCHING_LISTENERS`.
-// Kept inverted, as the gets' bounds are, so tables of all zero bytes are bound by nothing but the
-// table's own rows until the session's open holds them to its limits: the open's rows are each
-// kind's one bound, under the build's by the limit's domain.
+// Kept as what each is under the build's, as the gets' bounds are: the open's rows are each kind's
+// one bound, under the build's by the limit's domain.
 #[derive(Clone, Copy, Debug)]
 struct SubscriberBounds {
-    inverted_samples: usize,
-    inverted_tokens: usize,
-    inverted_own: usize,
-    inverted_queries: usize,
-    inverted_history: usize,
-    inverted_share: usize,
-    inverted_matching: usize,
+    under_samples: usize,
+    under_tokens: usize,
+    under_own: usize,
+    under_queries: usize,
+    under_history: usize,
+    under_share: usize,
+    under_matching: usize,
 }
 
 impl SubscriberBounds {
     /// No bound but the table's own.
-    const UNBOUND: Self = Self {
-        inverted_samples: 0,
-        inverted_tokens: 0,
-        inverted_own: 0,
-        inverted_queries: 0,
-        inverted_history: 0,
-        inverted_share: 0,
-        inverted_matching: 0,
-    };
+    const UNBOUND: Self = Self::of(&TableRows::UNBOUND);
 
     /// The bounds `rows` gives.
-    fn of(rows: &TableRows) -> Self {
+    const fn of(rows: &TableRows) -> Self {
+        let build = TableRows::BUILD;
+        let history = under(build.history_queryables, rows.history_queryables);
         Self {
-            inverted_samples: !rows.subscribers,
-            inverted_tokens: !rows.liveliness_subscribers,
-            inverted_own: !rows.tokens,
-            inverted_queries: !rows.queryables,
-            inverted_history: !rows.history_queryables,
+            under_samples: under(build.subscribers, rows.subscribers),
+            under_tokens: under(build.liveliness_subscribers, rows.liveliness_subscribers),
+            under_own: under(build.tokens, rows.tokens),
+            under_queries: under(build.queryables, rows.queryables),
+            under_history: history,
             // The caches take every row the open kept for them until the session states less.
-            inverted_share: !rows.history_queryables,
-            inverted_matching: !rows.matching_listeners,
+            under_share: history,
+            under_matching: under(build.matching_listeners, rows.matching_listeners),
         }
     }
 
     /// The rows the open kept for history caches, and the share of them the caches take now.
     const fn history(self) -> (usize, usize) {
-        (!self.inverted_history, !self.inverted_share)
+        let build = TableRows::BUILD.history_queryables;
+        (
+            under(build, self.under_history),
+            under(build, self.under_share),
+        )
+    }
+
+    /// Hold the share of the rows kept for history caches the caches take to `share`.
+    fn share(&mut self, share: usize) {
+        self.under_share = under(TableRows::BUILD.history_queryables, share);
     }
 
     /// The bound of the rows of `kind`.
     fn of_kind(self, kind: ListenerKind) -> usize {
+        let build = TableRows::BUILD;
         match kind {
-            ListenerKind::Samples => !self.inverted_samples,
-            ListenerKind::Tokens => !self.inverted_tokens,
-            ListenerKind::Token => !self.inverted_own,
-            ListenerKind::Queries => !self.inverted_queries,
-            ListenerKind::Matching => !self.inverted_matching,
+            ListenerKind::Samples => under(build.subscribers, self.under_samples),
+            ListenerKind::Tokens => under(build.liveliness_subscribers, self.under_tokens),
+            ListenerKind::Token => under(build.tokens, self.under_own),
+            ListenerKind::Queries => under(build.queryables, self.under_queries),
+            ListenerKind::Matching => under(build.matching_listeners, self.under_matching),
             // An aggregate stands for one subscriber at least, so its rows are no more than the
             // subscribers' and are held to their bound.
             #[cfg(feature = "declaration-aggregation")]
-            ListenerKind::Aggregate => !self.inverted_samples,
+            ListenerKind::Aggregate => under(build.subscribers, self.under_samples),
         }
     }
+}
+
+/// What `rows` is under `build`, and the rows of a bound that is so far under it: each undoes the
+/// other, past the build's as under it, so a bound of no rows past a table's own
+/// ([`TableRows::UNBOUND`]) is kept as one under it is.
+const fn under(build: usize, rows: usize) -> usize {
+    build.wrapping_sub(rows)
 }
 
 /// The entity ids a session's tables handed out, counted, so tables of all zero bytes have handed
@@ -5007,7 +5052,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         if share > reserved {
             return Err(ShareRefused { reserved });
         }
-        self.subscriber_bounds.inverted_share = !share;
+        self.subscriber_bounds.share(share);
         Ok(())
     }
 
