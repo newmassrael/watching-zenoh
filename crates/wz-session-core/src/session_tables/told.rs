@@ -758,6 +758,34 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         }
     }
 
+    /// The face at `at` holds every liveliness subscriber's ask: what a link whose peer is asked
+    /// nothing of them as it comes up is held to hold, as the session's dialect says
+    /// (`WireDialect::asks_each_new_link`), so no writer asks it what it was never to be asked.
+    pub fn tell_asks(&mut self, at: usize) {
+        if !Self::TOLD_KEPT {
+            return;
+        }
+        type T<F, P> = <F as RowCallbacks>::Told<<P as Storage>::Key>;
+        loop {
+            let untold = self.entity_rows().find(|(handle, row)| {
+                let handle = handle.erase();
+                row.callback().kind() == ListenerKind::Tokens
+                    && !<T<F, P> as ToldState<P::Key>>::has(
+                        &self
+                            .told
+                            .told(ToldTable::Entities, handle.place(), handle.generation()),
+                        at,
+                    )
+            });
+            let Some((handle, _)) = untold else {
+                return;
+            };
+            let handle = handle.erase();
+            self.told
+                .tell(ToldTable::Entities, handle.place(), handle.generation(), at);
+        }
+    }
+
     /// Drop the debts no face is owed any more, where the tables are held.
     fn drop_paid(&mut self) {
         while self.told.take_paid().is_some() {}

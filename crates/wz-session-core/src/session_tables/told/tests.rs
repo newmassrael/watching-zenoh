@@ -269,6 +269,34 @@ fn a_row_in_a_slot_taken_again_is_told_to_no_face() {
     assert!(tables.next_owed(0, LINK).is_some(), "the new row is owed");
 }
 
+/// A face held to hold every liveliness subscriber's ask is owed none of them and still owed every
+/// other declaration; a face not so held is owed the ask. The CONTROL is the ask owed to face 1.
+/// Turned red by `tell_asks` telling a row of another kind, or leaving an ask owed.
+#[test]
+fn a_face_held_to_hold_the_asks_is_owed_none_of_them() {
+    let mut tables: Tables = of_build();
+    let asks = tables
+        .declare_liveliness_subscriber("demo/alive/**", false, KeyForm::default(), 0)
+        .expect("a liveliness subscriber");
+    let sub = subscribe(&mut tables, "demo/plain");
+    let ask = DeclaredRow {
+        table: DeclaredTable::LivelinessSubscribers,
+        row: asks.handle.to_bits(),
+    };
+    tables.tell_asks(0);
+    assert_eq!(
+        tell_all(&mut tables, 0),
+        [Owed::Declared(DeclaredRow {
+            table: DeclaredTable::Subscribers,
+            row: sub.handle.to_bits(),
+        })]
+    );
+    assert!(
+        tell_all(&mut tables, 1).contains(&Owed::Declared(ask)),
+        "CONTROL"
+    );
+}
+
 /// Tables that keep nothing of what the faces were told owe nothing and hold no debt. The
 /// CONTROL is the row declared. Turned red by a state of no bytes that answers a face owed.
 #[test]
