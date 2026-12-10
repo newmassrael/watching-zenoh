@@ -594,15 +594,10 @@ pub const GROUP_READS_PER_MOVE: usize = generated::GROUP_READS_PER_MOVE;
 /// any declared keyexpr. A key past it is refused as a typed error, not shortened.
 pub const MAX_ADMIN_KEY_BYTES: usize = 2 * MAX_KEYEXPR_BYTES;
 
-/// Maximum byte length of one static-scouting peer locator string
-/// (`deploy.connect[]` entry, e.g. `"udp/192.168.1.10:7447"`). Bounds the
-/// [`crate::bounded::BoundedString`] each
-/// `crate::scout_static::synth_static_locators` entry is built into on
-/// the no-alloc backing; a configured locator longer than this is rejected
-/// (skipped) rather than truncated. Matches the conservative per-locator
-/// length the scouting Hello sizing uses (docs/scouting-fsm.md §2.6,
-/// "per-locator length of 64 bytes") — long enough for an `ipv6` locator
-/// with a `proto/` prefix and port, with margin.
+/// The longest locator, in bytes, a node stores (one it is told to connect to, one it listens
+/// on) and the longest named end of a link it reports: the text of each locator row, and the
+/// bound a program's locator is refused past where it states it, never cut short. Its default
+/// holds a host named by the longest name RFC 1035 allows.
 pub const MAX_LOCATOR_LEN: usize = generated::MAX_LOCATOR_LEN;
 
 /// The longest endpoint, socket keys included, a session joins a multicast group by: the text a
@@ -665,6 +660,16 @@ pub const LINK_INTERFACES: usize = generated::LINK_INTERFACES;
 /// The longest interface name, in bytes, a link's subject keeps: the text of each row of
 /// [`LINK_INTERFACES`]. A longer name leaves the link's interfaces untold, never cut short.
 pub const LINK_INTERFACE_NAME_BYTES: usize = generated::LINK_INTERFACE_NAME_BYTES;
+
+/// The longest common name, in bytes, a link keeps of its peer's leaf certificate
+/// (`credential_identity::CommonName`). A certificate whose common name is longer is refused
+/// with its link, never kept cut short.
+pub const LINK_COMMON_NAME_BYTES: usize = generated::LINK_COMMON_NAME_BYTES;
+
+/// The links one face holds to its peer at most in a build with multilink: the most
+/// `transport/unicast/max_links` may state, past which an open is refused, and the links a
+/// face's snapshot holds in place (`face::FACE_LINKS`).
+pub const MAX_FACE_LINKS: usize = generated::MAX_FACE_LINKS;
 
 /// Maximum number of nodes a fixed-memory image holds a session with BY THEIR ZID, beside the
 /// [`MAX_STATIC_CONNECT`] locators it is told to connect to: the peers a lifecycle `open` names

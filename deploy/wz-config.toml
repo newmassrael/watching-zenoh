@@ -5375,7 +5375,7 @@ kconfig = "WZ_LIMIT_MAX_LOCATOR_LEN"
 kind = "bound"
 driven = "remote"
 on_heap = "capacity"
-default = 64
+default = 270
 storage = "both"
 scope = ["runtime", "link"]
 binding_heap = "open"
@@ -5384,14 +5384,19 @@ read = "snapshot"
 wire = "none"
 help = '''
 The longest locator, in bytes, a node stores: one it is told to connect
-to, or one it listens on (for example udp/192.168.1.10:7447). A longer one
-is skipped, never cut short. The default fits an IPv6 locator with its
-scheme and port.
+to, or one it listens on (for example udp/192.168.1.10:7447), and the
+longest named end of a link it reports. A program that states a longer one
+is refused where it states it, asked to raise this value; one a peer
+advertises longer is skipped and counted. Never cut short. The default
+holds a host named by the longest name RFC 1035 allows, 253 bytes, after
+the longest scheme, with the widest port and the metadata a link writes
+(quic/<name>:65535?rel=0, 270 bytes). An MCU image states a smaller one in
+its own configuration.
 '''
 
 [limit.upstream]
 zenoh = "none"
-reason = "No key of upstream's configuration bounds the length of a locator; wz bounds it to size the locator rows of a node."
+reason = "No key of upstream's configuration bounds the length of a locator, and upstream takes a locator of any length; wz bounds it to size the locator rows of a node and the ends a snapshot of a link holds in place, and refuses a longer one where a program states it, by the limit's name, so a deployment that needs a longer one raises the limit."
 
 [[limit]]
 id = "MAX_GROUP_ENDPOINT_LEN"
@@ -5669,6 +5674,53 @@ tell, never with the name cut short.
 zenoh = "none"
 reason = "No key of upstream's configuration bounds an interface name: a link's facts hold each name as an owned string of the length the host's interface table gives it."
 cite = ["`io/zenoh-link-commons/src/lib.rs` @ `pub interfaces: Vec<String>,`"]
+
+[[limit]]
+id = "LINK_COMMON_NAME_BYTES"
+kconfig = "WZ_LIMIT_LINK_COMMON_NAME_BYTES"
+kind = "bound"
+driven = "remote"
+default = 256
+storage = "capacity"
+scope = "link"
+binding_heap = "build"
+binding_fixed = "build"
+wire = "none"
+help = '''
+The longest common name, in bytes, a link keeps of its peer's leaf
+certificate, which a snapshot of the link reports and a rule narrowed by
+certificate names reads. A certificate whose common name is longer is
+refused with its link, as one that cannot be read is, never kept cut
+short. The default holds the longest common name X.509 allows,
+ub-common-name, 64 characters, each of up to four bytes in UTF-8.
+'''
+
+[limit.upstream]
+zenoh = "none"
+reason = "No key of upstream's configuration bounds the common name a link reports: upstream reads it off the peer's leaf certificate into an owned string of any length. wz holds it in place in the link and its snapshot, sized to the longest name RFC 5280 lets a certificate carry (ub-common-name, 64 characters), so a conforming certificate is never refused for it."
+
+[[limit]]
+id = "MAX_FACE_LINKS"
+kconfig = "WZ_LIMIT_MAX_FACE_LINKS"
+kind = "bound"
+driven = "local"
+default = 8
+storage = "capacity"
+scope = "session"
+binding_heap = "build"
+binding_fixed = "build"
+wire = "none"
+help = '''
+The links one face holds to its peer at most: the most a session of the
+build may state as transport/unicast/max_links, and the links a snapshot of
+a face holds in place. An open that states more is refused, asked to raise
+this value. Read only by a build with multilink; a face of any other build
+holds one link.
+'''
+
+[limit.upstream]
+zenoh = "none"
+reason = "No key of upstream's configuration bounds transport/unicast/max_links: a transport keeps its links in a vector on the heap, as many as the key states. wz holds a face's links in place, so an open that states more than this is refused by the limit's name; the default holds the most links a test of the multilink extension asks for."
 
 [[limit]]
 id = "MAX_PEER_NODES"

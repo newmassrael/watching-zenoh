@@ -723,12 +723,17 @@ config WZ_LIMIT_ADVANCED_SUBSCRIBER_PENDING_BYTES
 
 config WZ_LIMIT_MAX_LOCATOR_LEN
 	int "MAX_LOCATOR_LEN"
-	default 64
+	default 270
 	help
 	  The longest locator, in bytes, a node stores: one it is told to connect
-	  to, or one it listens on (for example udp/192.168.1.10:7447). A longer one
-	  is skipped, never cut short. The default fits an IPv6 locator with its
-	  scheme and port.
+	  to, or one it listens on (for example udp/192.168.1.10:7447), and the
+	  longest named end of a link it reports. A program that states a longer one
+	  is refused where it states it, asked to raise this value; one a peer
+	  advertises longer is skipped and counted. Never cut short. The default
+	  holds a host named by the longest name RFC 1035 allows, 253 bytes, after
+	  the longest scheme, with the widest port and the metadata a link writes
+	  (quic/<name>:65535?rel=0, 270 bytes). An MCU image states a smaller one in
+	  its own configuration.
 
 config WZ_LIMIT_MAX_GROUP_ENDPOINT_LEN
 	int "MAX_GROUP_ENDPOINT_LEN"
@@ -845,6 +850,27 @@ config WZ_LIMIT_LINK_INTERFACE_NAME_BYTES
 	  identifier, a GUID in braces of 38 bytes, and every Linux interface name. A
 	  link whose stack names a longer one is reported as on interfaces it could not
 	  tell, never with the name cut short.
+
+config WZ_LIMIT_LINK_COMMON_NAME_BYTES
+	int "LINK_COMMON_NAME_BYTES"
+	default 256
+	help
+	  The longest common name, in bytes, a link keeps of its peer's leaf
+	  certificate, which a snapshot of the link reports and a rule narrowed by
+	  certificate names reads. A certificate whose common name is longer is
+	  refused with its link, as one that cannot be read is, never kept cut
+	  short. The default holds the longest common name X.509 allows,
+	  ub-common-name, 64 characters, each of up to four bytes in UTF-8.
+
+config WZ_LIMIT_MAX_FACE_LINKS
+	int "MAX_FACE_LINKS"
+	default 8
+	help
+	  The links one face holds to its peer at most: the most a session of the
+	  build may state as transport/unicast/max_links, and the links a snapshot of
+	  a face holds in place. An open that states more is refused, asked to raise
+	  this value. Read only by a build with multilink; a face of any other build
+	  holds one link.
 
 config WZ_LIMIT_MAX_PEER_NODES
 	int "MAX_PEER_NODES"

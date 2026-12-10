@@ -349,7 +349,7 @@ pub const LIMITS: &[(&str, &str, u64)] = &[
         "WZ_LIMIT_ADVANCED_SUBSCRIBER_PENDING_BYTES",
         1712,
     ),
-    ("MAX_LOCATOR_LEN", "WZ_LIMIT_MAX_LOCATOR_LEN", 64),
+    ("MAX_LOCATOR_LEN", "WZ_LIMIT_MAX_LOCATOR_LEN", 270),
     (
         "MAX_GROUP_ENDPOINT_LEN",
         "WZ_LIMIT_MAX_GROUP_ENDPOINT_LEN",
@@ -373,6 +373,12 @@ pub const LIMITS: &[(&str, &str, u64)] = &[
         "WZ_LIMIT_LINK_INTERFACE_NAME_BYTES",
         40,
     ),
+    (
+        "LINK_COMMON_NAME_BYTES",
+        "WZ_LIMIT_LINK_COMMON_NAME_BYTES",
+        256,
+    ),
+    ("MAX_FACE_LINKS", "WZ_LIMIT_MAX_FACE_LINKS", 8),
     ("MAX_PEER_NODES", "WZ_LIMIT_MAX_PEER_NODES", 0),
     ("MAX_FACES", "WZ_LIMIT_MAX_FACES", 1000),
     ("MAX_ACCEPT_PENDING", "WZ_LIMIT_MAX_ACCEPT_PENDING", 100),

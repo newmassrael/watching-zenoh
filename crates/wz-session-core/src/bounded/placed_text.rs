@@ -254,6 +254,18 @@ impl<const N: usize> PartialEq for PlacedText<N> {
 
 impl<const N: usize> Eq for PlacedText<N> {}
 
+impl<const N: usize> PartialEq<str> for PlacedText<N> {
+    fn eq(&self, other: &str) -> bool {
+        self.as_str() == other
+    }
+}
+
+impl<const N: usize> PartialEq<&str> for PlacedText<N> {
+    fn eq(&self, other: &&str) -> bool {
+        self.as_str() == *other
+    }
+}
+
 impl<const N: usize> fmt::Debug for PlacedText<N> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         fmt::Debug::fmt(self.as_str(), f)
