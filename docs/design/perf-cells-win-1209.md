@@ -6,8 +6,8 @@ were worked out from its `perf.json` by the gate's rule (`perf_matrix.py` `readi
 repetitions a side the bootstrap's 2.5 and 97.5 percent ends are the ratio of the extremes), not by running the
 gate. Every attribution is marked: **R** read from the code, **E** a reading an earlier lane made (the note it
 is in), **M** a cell to measure (section 5). A structure whose cause is still **M** is a candidate, and says
-what reading decides it. It extends `docs/win-budget/win-io-structure.md` (W0a to W11e),
-`docs/c-abi-migration/win-perf.md` (S1 to S6), `docs/win-budget/ir-send-query.md` and
+what reading decides it. It extends `docs/size/win-budget/win-io-structure.md` (W0a to W11e),
+`docs/c-abi-migration/win-perf.md` (S1 to S6), `docs/size/win-budget/ir-send-query.md` and
 `docs/batch-tx-cost.md`; it changes none of them.
 
 ## 1. The reading
