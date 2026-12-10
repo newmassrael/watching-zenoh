@@ -56,10 +56,10 @@
 # Waiting is a request of its own (docs/design/land-submit-side.md, 7): a session that submits
 # and returns leaves the queue deep, so independent items are judged side by side and the rest
 # stacked in order. `bash scripts/land.sh --wait <item>` waits for the item's end and, once it
-# landed, moves the branch onto `origin/main`, which holds the landed commits and the round the
-# integrator filed; it moves it only when this worktree submitted the item (`wz-land-submitted`
+# landed, moves the branch onto main's tip, fetched, which holds the landed commits and the round
+# the integrator filed; it moves it only when this worktree submitted the item (`wz-land-submitted`
 # of its git directory), the branch still carries the item's commit and no other item of this
-# worktree's that has not reached `origin/main`, and says why it did not otherwise.
+# worktree's that has not reached main's tip, and says why it did not otherwise.
 #
 # It never pushes `main`, and it passes nothing that turns a hook off.
 #
@@ -111,7 +111,7 @@
 # `--commit` among it), a dirty tree or no bx; 3 the queue did not take the item.
 # Waiting: 0 landed; 1 the queue returned the item; 2 usage; 3 it was cancelled, is not in
 # the queue or its end is not known; 4 it landed, and the branch was not moved onto
-# origin/main because that conflicted (aborted) or the tree had uncommitted changes.
+# main's tip because that conflicted (aborted) or the tree had uncommitted changes.
 
 set -euo pipefail
 
@@ -213,10 +213,10 @@ step_end() {
         2>/dev/null >>"$steps_file" || echo "land: the time of step $1 could not be kept in $steps_file" >&2
 }
 
-# settle <commit>: move this branch onto origin/main once the item of <commit> landed (the header);
-# the status is waiting's: 0 moved or not this branch's to move, 4 not moved.
+# settle <commit> <tip>: move this branch onto main's tip <tip> once the item of <commit> landed
+# (the header); the status is waiting's: 0 moved or not this branch's to move, 4 not moved.
 settle() {
-    local commit="$1" seq other
+    local commit="$1" tip="$2" seq other
     if [[ -z "$commit" ]]; then
         echo "land: this worktree did not submit the item, so its branch was not moved"
         return 0
@@ -228,29 +228,29 @@ settle() {
     while read -r _ seq other; do
         [[ -n "$other" && "$other" != "$commit" ]] || continue
         if git merge-base --is-ancestor "$other" HEAD 2>/dev/null \
-            && ! git merge-base --is-ancestor "$other" origin/main 2>/dev/null; then
+            && ! git merge-base --is-ancestor "$other" "$tip" 2>/dev/null; then
             echo "land: this branch carries item $seq, which has not landed yet; it moves when that one is waited for"
             return 0
         fi
     done <"$submitted_file"
     if [[ -n "$(git status --porcelain --untracked-files=no)" ]]; then
         echo "land: the item landed; the tree has uncommitted changes, so the branch was not moved" >&2
-        echo "      (\`git rebase origin/main\` once they are committed takes up from there)" >&2
+        echo "      (\`git rebase $tip\` once they are committed takes up from there)" >&2
         return 4
     fi
     # Every commit of the item landed, merged onto the tip by the integrator (`strategy = "merge"`
-    # in bx.toml), so origin/main holds all of them and the round it filed. A branch still at the
+    # in bx.toml), so main's tip holds all of them and the round it filed. A branch still at the
     # submitted commit moves there and loses nothing; one that gained a commit since is rebased,
-    # and git skips the landed commits because origin/main already reaches them.
+    # and git skips the landed commits because main's tip already reaches them.
     if [[ "$(git rev-parse HEAD)" == "$commit" ]]; then
-        git reset -q --keep origin/main
-    elif ! git rebase -q origin/main; then
+        git reset -q --keep "$tip"
+    elif ! git rebase -q "$tip"; then
         git rebase --abort
-        echo "land: the item landed; moving this branch onto origin/main conflicted and was aborted" >&2
-        echo "      (\`git rebase origin/main\` by hand takes up from there)" >&2
+        echo "land: the item landed; moving this branch onto main's tip $tip conflicted and was aborted" >&2
+        echo "      (\`git rebase $tip\` by hand takes up from there)" >&2
         return 4
     fi
-    echo "land: landed; this branch is at $(git rev-parse --short=9 HEAD), on origin/main"
+    echo "land: landed; this branch is at $(git rev-parse --short=9 HEAD), on main's tip"
 }
 
 # forget <id>: drop an item that ended from the worktree's submitted items.
@@ -287,10 +287,12 @@ if [[ -n "$wait_item" ]]; then
         ;;
     esac
     step_begin
-    git fetch -q origin main
+    # Into FETCH_HEAD alone: origin/main is every worktree's, and two fetches that move it race.
+    git fetch -q --refmap= origin main
+    landed="$(git rev-parse --verify 'FETCH_HEAD^{commit}')"
     : >>"$submitted_file"
     settle_rc=0
-    settle "${mine_commit:-}" || settle_rc=$?
+    settle "${mine_commit:-}" "$landed" || settle_rc=$?
     step_end settle "$settle_rc"
     [[ -z "$mine" ]] || forget "$mine_id"
     [[ -s "$submitted_file" ]] || rm -f -- "$submitted_file"
@@ -333,13 +335,15 @@ if [[ -n "$(git status --porcelain --untracked-files=no)" ]]; then
     exit 2
 fi
 
-git fetch -q origin main
+# Into FETCH_HEAD alone: origin/main is every worktree's, and two fetches that move it race.
+git fetch -q --refmap= origin main
+main_tip="$(git rev-parse --verify 'FETCH_HEAD^{commit}')"
 
 # Before the descriptor's commit, so a refused item leaves none; that commit adds a file of a
 # name no other commit has, which no merge can conflict on.
 preflight_rc=0
 step_begin
-preflight_args=(--commit "$named")
+preflight_args=(--commit "$named" --base "$main_tip")
 [[ ${#ledger_args[@]} -eq 0 ]] || preflight_args+=(--new-round)
 [[ $ledger_only -eq 0 ]] || preflight_args+=(--ledger-only)
 python3 -I -B scripts/lib/land_preflight.py --check --bx "$bx_bin" "${preflight_args[@]}" || preflight_rc=$?
@@ -402,7 +406,7 @@ if [[ $rc -ne 0 ]]; then
     exit 3
 fi
 if [[ -z "$said" ]]; then
-    echo "land: origin/main holds $(git rev-parse --short=9 HEAD) already; nothing to land"
+    echo "land: main's tip holds $(git rev-parse --short=9 HEAD) already; nothing to land"
     exit 0
 fi
 read -r word seq id _ <<<"$said" || true
@@ -410,10 +414,10 @@ if [[ "$word" != item || -z "$id" ]]; then
     echo "land: bx --land said \`$said\`, not the item it submitted; \`bash scripts/land.sh --status\` shows the queue" >&2
     exit 3
 fi
-# Items of this worktree that have reached origin/main need no line.
+# Items of this worktree that have reached main's tip need no line.
 if [[ -f "$submitted_file" ]]; then
     kept="$(while read -r a b c; do
-        git merge-base --is-ancestor "$c" origin/main 2>/dev/null || printf '%s %s %s\n' "$a" "$b" "$c"
+        git merge-base --is-ancestor "$c" "$main_tip" 2>/dev/null || printf '%s %s %s\n' "$a" "$b" "$c"
     done <"$submitted_file")"
     if [[ -n "$kept" ]]; then
         printf '%s\n' "$kept" >"$submitted_file"
@@ -424,4 +428,4 @@ fi
 printf '%s %s %s\n' "$id" "$seq" "$submitted" >>"$submitted_file" \
     || echo "land: item $seq could not be kept in $submitted_file; --wait will not move this branch" >&2
 echo "LAND_ITEM=$id"
-echo "land: submitted as item $seq; \`bash scripts/land.sh --wait $id\` waits for its end and moves this branch onto origin/main"
+echo "land: submitted as item $seq; \`bash scripts/land.sh --wait $id\` waits for its end and moves this branch onto main's tip"

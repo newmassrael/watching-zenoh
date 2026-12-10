@@ -642,12 +642,12 @@ submodule's repository among the clone's git directories (`<common dir>/modules/
 the worktree's own), never from the submodule checked out in the caller's work tree
 (`gitlinks.py`; the hosted plan's check that cargo loads a commit reads them the same way). A
 gitlink no such repository holds (a pinning repository's clone fills only the submodules it
-builds) is read from the user's cache (`~/.cache/wz-gitlinks/<path>.git`), fetched there from the
-URL the commit's .gitmodules names, that commit alone, one deep and whole, in one fetch; the clone
-is not written. The placing reads much of a submodule's tree (every file that decides the targets
-cargo discovers), and git fetches each blob a partial clone lacks alone when it is read, so a
-commit is read only from a repository that holds it whole: a fetch without blobs
-(`--filter=blob:none`) would cost a fetch per blob read, thousands for `vendor/sce`. One that
+builds) is read from the machine's one store of them (`~/.cache/wz-gitlinks/store.git`), fetched
+there from the URL the commit's .gitmodules names in two fetches at most (the commit with its
+trees, then the blobs the placing reads); the clone is not written. The placing reads the bytes of
+a submodule's manifests alone and writes every file that decides the targets cargo discovers
+empty, and no repository is read for a blob it lacks, so no read fetches
+(docs/design/derive-content-addressed.md, 4.4). One that
 still cannot be had refuses the derivation (exit 2,
 `the commit cannot be derived: <path> <sha> is in no repository of the clone, and <why>`, a
 failed fetch with git's words), so a derivation is a function of the commit alone. The code that reads it is
