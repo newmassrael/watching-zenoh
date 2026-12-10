@@ -700,7 +700,11 @@ picker reads:
   `"because": "<sha12> predates the lane declaration (scripts/lib/lanes.toml)"`. With `--ask` it
   asks the dispatcher (`night_dispatch.ask`) for the candidate's runs that judge what it has not,
   unless an ask newer than its runs waits, and names the ask in `asked`.
-- `--pick PINNED CANDIDATE...` answers the pin: the first candidate given that is comparable and
-  holds fewer reds than the pinned commit, itself comparable; else none, with why.
+- `--pick PINNED CANDIDATE...` answers the pin, the candidates given newest first: the first
+  that is comparable and holds fewer reds than the pinned commit, itself comparable; when the
+  pinned commit holds none, the first that holds none either, so a green pin moves to the newest
+  green commit. A pinned commit with reds moves to none that holds as many. Else none, with why
+  (`because`: `reds X < Y, ...`, `reds 0 = 0, the newest green candidate, ...`, or `no
+  comparable candidate ...`).
 - Exit 0 answered; 4 the runs could not be read; 2 a usage error, or a definition that cannot be
   derived at `REV` (the reason on stderr). On 4 or 2 the SHA it names and those after it have no line.

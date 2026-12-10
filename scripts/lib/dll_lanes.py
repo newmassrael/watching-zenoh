@@ -112,8 +112,10 @@ was refused); the verdict is asked of this program again when those runs end.
 
 `--pick PINNED CANDIDATE...` prints one JSON line, `{"pinned", "pick": SHA or null, "because",
 "lines": [{"sha", "reds", "unjudged", "comparable", "because"?, "asked"?}]}`: the first candidate,
-in the order given, that is comparable and holds fewer reds than the pinned commit, which must be
-comparable itself; none, and why, otherwise. A candidate not comparable is never picked.
+in the order given (newest first), that is comparable and holds fewer reds than the pinned commit,
+which must be comparable itself; when the pinned commit holds none, the first that holds none
+either (the newest green). None, and why, otherwise. A candidate not comparable, or that is the
+pinned commit, is never picked.
 
 `--check` derives HEAD's lanes as `--lanes` does and holds them to having the library crate and the
 ABI crate in the closure, at least one lane, and a job for each lane.
@@ -471,8 +473,9 @@ def candidate_titles() -> tuple[list[str], list[str]]:
 
 def pick(lines: list[dict], pinned: str, candidates: list[str]) -> dict:
     """`--pick`: the first of `candidates` (in the order given, newest first) whose DLL lanes are
-    all judged and hold fewer reds than the pinned commit's, which must be all judged too; null and
-    why when none is."""
+    all judged and hold fewer reds than the pinned commit's, which must be all judged too; when the
+    pinned commit has none, the first that has none either, which moves a green pin to the newest
+    green commit. Null and why when none is; a candidate that is the pinned commit is passed by."""
     by = {line["sha"]: line for line in lines}
     rows = [{"sha": line["sha"], "reds": len(line["reds"]), "unjudged": len(line["unjudged"]),
              "comparable": line["comparable"], **({"because": line["because"]} if "because" in line else {}),
@@ -482,17 +485,24 @@ def pick(lines: list[dict], pinned: str, candidates: list[str]) -> dict:
         return {"pinned": pinned, "pick": None, "because": f"the pinned commit is not comparable: {base['because']}",
                 "lines": rows}
     skipped = 0
+    held = len(base["reds"])
     for sha in candidates:
         line = by[sha]
+        if sha == pinned:
+            continue
         if not line["comparable"]:
             skipped += 1
             continue
-        if len(line["reds"]) < len(base["reds"]):
+        if len(line["reds"]) < held:
             return {"pinned": pinned, "pick": sha,
-                    "because": f"reds {len(line['reds'])} < {len(base['reds'])}, every DLL lane judged", "lines": rows}
+                    "because": f"reds {len(line['reds'])} < {held}, every DLL lane judged", "lines": rows}
+        if held == 0 and not line["reds"]:
+            return {"pinned": pinned, "pick": sha,
+                    "because": "reds 0 = 0, the newest green candidate, every DLL lane judged", "lines": rows}
+    wanted = "is green as the pinned commit is" if held == 0 else f"has fewer reds than {held}"
     return {"pinned": pinned, "pick": None,
-            "because": f"no comparable candidate has fewer reds than {len(base['reds'])}"
-                       + (f"; {skipped} not comparable" if skipped else ""), "lines": rows}
+            "because": f"no comparable candidate {wanted}" + (f"; {skipped} not comparable" if skipped else ""),
+            "lines": rows}
 
 
 def reds(root: Path, shas: list[str], at: str | None, read: Callable[[str, str], dict],
@@ -960,8 +970,19 @@ def selftest() -> int:
     expect("a candidate not comparable is skipped, whatever its reds; a comparable one with fewer is picked",
            chosen["pick"] == "c" * 40 and [r["comparable"] for r in chosen["lines"]] == [True, False, True], chosen)
     expect("no comparable candidate with fewer reds picks none and says why",
-           pick([green, unjudged_line], "c" * 40, [sha])["because"]
-           == "no comparable candidate has fewer reds than 0; 1 not comparable")
+           pick([red, {**red, "sha": "e" * 40}, unjudged_line], "d" * 40, ["e" * 40, sha])["because"]
+           == "no comparable candidate has fewer reds than 1; 1 not comparable")
+    # A green pinned commit moves to the newest green candidate (the first given): red if a pin
+    # that is all green never moves, moves to an older green, to itself, or to one not comparable.
+    older = {**green, "sha": "e" * 40}
+    moved = pick([green, unjudged_line, {**green, "sha": "f" * 40}, older], "c" * 40,
+                 ["c" * 40, sha, "f" * 40, "e" * 40])
+    expect("a green pin moves to the newest green candidate, past itself and one not comparable",
+           (moved["pick"], moved["because"]) == ("f" * 40, "reds 0 = 0, the newest green candidate, every DLL lane judged"),
+           moved)
+    expect("a green pin with no green candidate picks none and says why",
+           pick([green, unjudged_line, red], "c" * 40, [sha, "d" * 40])["because"]
+           == "no comparable candidate is green as the pinned commit is; 1 not comparable")
 
     # The DLL's crates, from a fake tree's manifests and lock.
     files = {
