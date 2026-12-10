@@ -2455,6 +2455,9 @@ pub mod link_registry;
 // `accept_timeout` and `accept_pending`): plain configuration data the open plan reads
 // (`wz-open-plan`), so it is not behind `routing-accept` with the loop that reads it.
 pub use wz_open_plan::accept_bounds;
+// How many links to one peer a face of the build holds, judged where a count is stated: the same
+// judgement the open plan refuses a document by.
+pub use wz_open_plan::face_links;
 // Decision D5 of `docs/session-lifecycle-intent.md` — the peers a face loop is
 // told to hold, a node by its zid or a configured endpoint by its locator,
 // each driven by its connection machine: a planner that performs the
