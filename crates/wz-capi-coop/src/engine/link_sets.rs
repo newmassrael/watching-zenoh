@@ -141,7 +141,7 @@ pub(super) fn of_put(stated: RowLinks, publisher: RowLinks) -> RowLinks {
 
 /// Whether `links` may reach any group at all: every link, or a set that names a group's slot. A
 /// get whose set names none ends with its links' legs, and walks no group.
-#[cfg(feature = "query")]
+#[cfg(all(feature = "query", feature = "group"))]
 pub(super) fn may_reach_a_group(links: RowLinks) -> bool {
     #[cfg(feature = "link-sets")]
     {
@@ -363,7 +363,7 @@ mod tests {
     /// A get walks the groups only where its set may reach one: every link, or a set that names a
     /// group's slot. Turned red by a test that reads the set's unicast slots as groups', or that
     /// never walks the groups for a set.
-    #[cfg(feature = "query")]
+    #[cfg(all(feature = "query", feature = "group"))]
     #[test]
     fn a_get_walks_the_groups_only_where_its_set_names_one() {
         assert!(may_reach_a_group(of_set(LinkRestriction::Any)));

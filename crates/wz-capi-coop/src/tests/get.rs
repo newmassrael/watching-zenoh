@@ -400,10 +400,10 @@ fn a_gets_leg_carries_the_id_of_its_row() {
 }
 
 /// A get of the link's peer alone reads the session's timestamp policy, holds its leg and finds that
-/// no other link is up under one hold of the session; a build that asks groups takes one more to
-/// find that no group is asked. The CONTROL is the leg's end, which says the get was asked. Turned
-/// red by the policy read under a hold of its own, before the walk of the faces, or by a hold taken
-/// after the last leg only to find no face left.
+/// no other link is up, nor any group, under one hold of the session, in a build that asks groups
+/// as in one that does not. The CONTROL is the leg's end, which says the get was asked. Turned red
+/// by the policy read under a hold of its own, before the walk of the faces, or by a hold taken
+/// after the last leg only to find no face left, as the groups' walk in a hold after the links'.
 #[test]
 fn a_get_of_one_peer_holds_the_session_once_for_its_links() {
     each_seed(|seed| {
@@ -415,9 +415,8 @@ fn a_get_of_one_peer_holds_the_session_once_for_its_links() {
         let held = takes() - before;
         assert_eq!(issued, Ok(1), "one leg: the link's peer");
         assert_eq!(
-            held,
-            1 + usize::from(cfg!(feature = "group")),
-            "one hold for the policy, the leg and the walk of the links"
+            held, 1,
+            "one hold for the policy, the leg and the walk of the links and groups"
         );
         sim.reads_until(&engine, "CONTROL: the leg to end", || ended(&leg));
     });
@@ -1654,6 +1653,48 @@ fn a_get_refused_after_the_groups_walk_is_told_refused_whatever_runs_between() {
             0,
             "told before the drop"
         );
+    });
+}
+
+/// A get whose ended gets are handed out between the holds of its issue, as another thread's step
+/// may (`Takes::hands_out_mid_issue`), stands through them while its leg is owed: the call
+/// answers one leg, the get is open at its return, and the stand-in's reply and Final end it
+/// later. The CONTROL is the hand-out itself, which runs inside the issue. Turned red by an issue
+/// that ends its row in a hold where a leg is still owed (`Session::ask_legs`, the row's end read
+/// before the plan's legs are owed): the hand-out retires the get before its answer comes.
+#[cfg(feature = "std")]
+#[test]
+fn a_get_handed_out_between_its_issues_holds_stands_while_its_leg_is_owed() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (router, engine) = opened(&sim, sim.config(), Command::Answer("demo/g/**", b"r"));
+        let handed = Arc::new(AtomicUsize::new(0));
+        let counts = Arc::clone(&handed);
+        *engine.takes.mid_issue.lock().unwrap() = Some(Box::new(move || {
+            counts.fetch_add(1, Ordering::SeqCst);
+        }));
+        engine
+            .takes
+            .hands_out_mid_issue
+            .store(true, Ordering::SeqCst);
+        let (issued, seen) = ask(&engine, "demo/g/a", &remote_get(), None);
+        engine
+            .takes
+            .hands_out_mid_issue
+            .store(false, Ordering::SeqCst);
+        assert_eq!(
+            handed.load(Ordering::SeqCst),
+            1,
+            "CONTROL: the hand-out ran inside the issue"
+        );
+        assert_eq!(issued, Ok(1), "one leg: the link's peer");
+        assert!(!ended(&seen), "the get stands while its leg is owed");
+        sim.reads_until(&engine, "the get to end", || ended(&seen));
+        assert_eq!(
+            seen.lock().unwrap().replies,
+            vec![(ReplyKind::Put, "demo/g/a".to_owned(), b"r".to_vec())]
+        );
+        assert_eq!(router.seen(|s| s.queries), 1);
     });
 }
 
