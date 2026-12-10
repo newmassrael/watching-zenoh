@@ -601,3 +601,31 @@ The acceptance rows of 12.5 at `c5dd1b35b4`:
 | `ExtEntryWire` writer bodies | 5 / 832 | 4 / 677 |
 | `ExtEntryView::read_with::<()>` | 209 | 209 |
 | `read_request`, `read_response`, `read_push` | 1,163, 2,077, 960 | -, -, 927 |
+
+### 12.8 G3: the interest and the response final from their parts
+
+Lane `sz-get`, branch `sz-get-1210`, commit `19b52e9732`. SCE now emits `InterestParts` and
+`ResponseFinalParts` (`out/wz-codecs/interest.rs`, `out/wz-codecs/response_final.rs`), so the step
+12.7 left to SR9 is a consumer change alone, with nothing under `out/` touched.
+
+- **What was written twice.** The interest's composers (`interest`, `interest_exact`,
+  `interest_unrestricted`, `interest_final`, `interest_propagated`) and `response_final` built
+  the codec's borrowed view, whose `ext_qos` chain is a lent `ExtEntry`: its writer was inlined
+  into `InterestOf`'s and `ResponseFinalOf`'s layout closures (in the coordinator's `--explain` of
+  the twin on 2026-12-10, 145 B and 30 B of `wz_codecs::ext_entry` and `ext_zint` inside those two bodies), beside the
+  `ExtEntryWire::write_parts_in::<Layout>` every message laid out from its parts already calls.
+- **What it is now.** The composers return `InterestParts`, whose keyexpr is `WireexprParts` over
+  `local_parts`; a propagated interest borrows one static chain, `DECLARE_QOS_CHAIN`, which the
+  declarations' layout (`LentDeclaration::lay`) now borrows too; `ResponseFinalOf::encode` lays
+  the final out from `ResponseFinalParts` with its one entry in its own frame, and is the count
+  (`response_final_len`) and the store alike. The lent `ExtEntry` composers (`chain_of`,
+  `qos_entry`, `local`) are the declarations' alone and carry `codec-declare`.
+- **Expected.** The two inlined entry writers go, less the calls of the shared one: -100 to
+  -170 B on the twin, and the interest's share on the client. The `TxSink` copy of
+  `write_parts_in` (378 B, a fragment head's chain) is W2's and stays.
+- **Measured** against `9fec812107`: -234 B on the twin and -152 B on the client.
+- **Tests.** The byte-for-byte pairs of every composer against its owned builder stand
+  (`lent_control`'s `an_exact_interest_is_written_as_its_builder_writes_it`,
+  `a_response_final_is_written_as_its_builder_writes_it`, the propagated and final matrices, and
+  `tests/lent_control_alloc.rs`'s `every_control_writer_costs_the_heap_nothing_and_its_builder_costs_it_something`):
+  a parts composer that drops the `Z` bit, the chain or a keyexpr's suffix differs from its builder.

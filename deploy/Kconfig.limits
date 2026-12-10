@@ -458,8 +458,8 @@ config WZ_LIMIT_MAX_ENCODING_SCHEMA_BYTES
 	  holds for one: a slot of the pool of encodings, and a publication handed on to
 	  the next holder of a session. A longer schema is refused with
 	  _Z_ERR_SYSTEM_OUT_OF_MEMORY, never cut short. A schema a peer sends is read
-	  where it lies and is not bound by this. At most 255, the longest schema a
-	  message carries.
+	  where it lies and is not bound by this. At most 255, the longest schema zenoh
+	  reads; zenoh-pico reads and builds a longer one.
 
 config WZ_LIMIT_CONFIG_ENTRIES
 	int "CONFIG_ENTRIES"

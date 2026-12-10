@@ -320,7 +320,7 @@ impl Ring {
                 // The place still holds a record a lap behind: the ring is full.
                 let _ = self
                     .dropped
-                    .fetch_update(Ordering::AcqRel, Ordering::Relaxed, |dropped| {
+                    .try_update(Ordering::AcqRel, Ordering::Relaxed, |dropped| {
                         Some(dropped.saturating_add(1))
                     });
                 return;

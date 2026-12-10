@@ -166,7 +166,7 @@ impl OwesMark {
     fn set_final(&self) -> usize {
         let made = self
             .0
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |was| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |was| {
                 Some(
                     ((((was >> COUNT_SHIFT).wrapping_add(1)) << COUNT_SHIFT) | (was & REPLIES))
                         | FINAL,
@@ -184,7 +184,7 @@ impl OwesMark {
             return None;
         }
         self.0
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |now| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |now| {
                 (now & FINAL != 0 && now >> COUNT_SHIFT == seen >> COUNT_SHIFT)
                     .then_some(now & !FINAL)
             })
