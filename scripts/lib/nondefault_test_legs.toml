@@ -1412,6 +1412,17 @@
 "wz-capi-coop:tests::driven_host:::969ec4c0 listen" = ""
 "wz-capi-coop:tests::driven_host:::969ec4c0 read-team" = ""
 
+# The session's tables in a build that takes faces beside the dial role's (`listen`, `group`) and
+# writes plans, gets and queryables built, with an application's own link: a client's declaration
+# a link refuses failing whole and each face's replay counting what the session holds. No other
+# row runs the entity tables where faces are taken, so a form-only defect there stayed unseen.
+"wz-capi-coop:tests::entity_tables:::7ccedec6" = "wz-capi-coop|hook|tests::entity_tables::|"
+"wz-capi-coop:tests::entity_tables:::7ccedec6 app-transport" = ""
+"wz-capi-coop:tests::entity_tables:::7ccedec6 group" = ""
+"wz-capi-coop:tests::entity_tables:::7ccedec6 listen" = ""
+"wz-capi-coop:tests::entity_tables:::7ccedec6 query" = ""
+"wz-capi-coop:tests::entity_tables:::7ccedec6 queryable" = ""
+
 # The default build less `key-matching-listener`, as the pico C ABI builds the engine: a matching
 # listener declared on a key is refused as not built, its sink let go of, while one on an
 # entity's filter is taken. No other row builds without it, so this one runs the refusal.
