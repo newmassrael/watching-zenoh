@@ -40,7 +40,8 @@ of work inside one area of one case, read from the explain report the size ledge
   the steps it names in `into`, withdrawn), the commit that landed it or the branch it is
   built on, the `families` and `cases` it reaches (`*` every case), its estimate before measurement (`estimate`, bytes
   removed, low and high), what was measured (`measured`, `case=+-bytes`), its `owner`, the
-  bodies it deletes (`deletes`) and the steps it follows (`after`).
+  bodies it deletes (`deletes`), the steps it follows (`after`) and, on a withdrawn step only,
+  why it was withdrawn (`reason`).
 - `[[accept]]`: a losing cell no step is to take back, with the reason (an owner's ruling).
 - `[[document]]`: every document under `docs/size/`, with what it is and what it replaces.
 - `[[reading]]` and `[[row]]`: below the mark, written by `--refresh`.
@@ -96,7 +97,7 @@ KEYS = {
     "step": {"id": str, "title": str, "design": str, "status": str, "families": list,
              "cases": list, "owner": str, "section": str, "commit": str, "branch": str,
              "estimate": list, "measured": list, "deletes": list, "after": list,
-             "into": list},
+             "into": list, "reason": str},
     "accept": {"case": str, "area": str, "family": str, "reason": str},
     "document": {"path": str, "about": str, "replaces": list},
     "reading": {"case": str, "commit": str, "date": str, "pin": str},
@@ -346,6 +347,11 @@ def check(text: str, root: pathlib.Path, git: Git, view: str | None,
             found.append(f"{label}: folded into no step")
         if step["status"] != "folded" and "into" in step:
             found.append(f"{label}: names what it went into and is not folded")
+        if "reason" in step:
+            if step["status"] != "withdrawn":
+                found.append(f"{label}: gives a reason and is not withdrawn")
+            elif not step["reason"].strip():
+                found.append(f"{label}: withdrawn with an empty reason")
         for other in step.get("into", []):
             if other not in step_ids or other == step["id"]:
                 found.append(f"{label}: folded into `{other}`, no other step of the register")
@@ -526,6 +532,8 @@ def render_view(register: Register) -> str:
             state += f" `{step['branch']}`"
         elif "into" in step:
             state += f" into {', '.join(step['into'])}"
+        if "reason" in step:
+            state += f": {step['reason']}"
         out.append(f"| {step['id']}: {step['title']} | {state} | {', '.join(step['families'])} | "
                    f"{', '.join(step['cases'])} | {estimate} | {', '.join(step.get('measured', [])) or '-'} | "
                    f"[{where}]({link}) | {step['owner']} |")
@@ -713,6 +721,21 @@ def selftest() -> int:
                 folded.replace('into = ["S1"]', 'into = ["S9"]'), "folded into `S9`")
         refused("a folded step reaches no losing row",
                 folded.replace('status = "not-started"', 'status = "withdrawn"'), "no step to land")
+        withdrawn = text.replace(
+            "[[document]]", '[[step]]\nid = "S0"\ntitle = "the ranking\'s first"\n'
+            'design = "docs/size/steps/s1.md"\nstatus = "withdrawn"\nreason = "its reading refused it"\n'
+            'families = ["declare"]\ncases = ["peer"]\nowner = "size"\n\n[[document]]', 1)
+        reg, _ = parse(withdrawn)
+        found_now, _ = check(withdrawn, root, git, render_view(reg), None)
+        expect("a withdrawn step with its reason passes", found_now == [], found_now)
+        expect("the view gives a withdrawn step's reason",
+               "withdrawn: its reading refused it" in render_view(reg), render_view(reg))
+        refused("a reason on a step that is not withdrawn is refused",
+                text.replace('status = "not-started"', 'status = "not-started"\nreason = "x"'),
+                "gives a reason and is not withdrawn")
+        refused("a withdrawn step with an empty reason is refused",
+                withdrawn.replace('reason = "its reading refused it"', 'reason = " "'),
+                "withdrawn with an empty reason")
         refused("a step that is not folded names nothing it went into",
                 text.replace('status = "not-started"', 'status = "not-started"\ninto = ["S1"]'),
                 "is not folded")
