@@ -12,14 +12,25 @@
 //! - On a session that is closed, a listener is refused with the generic error, as zenoh-pico's
 //!   door answers a session whose weak reference no longer upgrades.
 //!
+//!
+//! The session listens in the simulated world (`crate::world`) over streams of the program's
+//! transport (`crate::streams`): the door's refusal is the subject, and no socket of the host is
+//! opened.
+//!
 //! ```text
-//! cargo test -p wz-capi-pico --no-default-features \
-//!     --features os-host,link-tcp,peer,multi-thread,config-document,object-pool \
+//! cargo test -p wz-capi-pico \
+//!     --features app-transport,time-base,session-step,config-drive,config-document,object-pool \
 //!     --test it files::matching_listener_refused::
 //! ```
-#![cfg(all(feature = "os-host", feature = "peer", feature = "multi-thread"))]
+#![cfg(all(
+    feature = "peer",
+    feature = "app-transport",
+    feature = "time-base",
+    feature = "session-step",
+    feature = "config-drive"
+))]
 
-use std::ffi::{c_void, CString};
+use std::ffi::c_void;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
@@ -29,13 +40,14 @@ use wz_capi_pico::matching::{
     z_publisher_declare_matching_listener,
 };
 use wz_capi_pico::{
-    z_close, z_config_default, z_config_loan_mut, z_config_move, z_declare_publisher, z_open,
-    z_owned_config_t, z_owned_publisher_t, z_owned_session_t, z_publisher_drop, z_publisher_loan,
-    z_publisher_move, z_session_drop, z_session_loan, z_session_loan_mut, z_session_move,
-    z_view_keyexpr_from_str, z_view_keyexpr_loan, z_view_keyexpr_t, zp_config_insert,
-    Z_CONFIG_LISTEN_KEY, Z_CONFIG_MODE_KEY, Z_ERR_GENERIC, Z_OK,
+    z_config_default, z_config_loan_mut, z_declare_publisher, z_owned_config_t,
+    z_owned_publisher_t, z_owned_session_t, z_publisher_drop, z_publisher_loan, z_publisher_move,
+    z_session_loan, z_view_keyexpr_from_str, z_view_keyexpr_loan, z_view_keyexpr_t,
+    zp_config_insert, Z_CONFIG_MODE_KEY, Z_ERR_GENERIC, Z_OK,
 };
-use wz_host_test_support::free_port;
+
+use crate::streams::Streams;
+use crate::world::{Node, World};
 
 unsafe extern "C" fn on_status(_status: *const z_matching_status_t, _ctx: *mut c_void) {}
 
@@ -59,8 +71,8 @@ unsafe fn closure(drops: &Arc<AtomicUsize>) -> z_owned_closure_matching_status_t
     closure
 }
 
-/// The config of a peer that listens on a port of its own and dials nobody.
-unsafe fn listening_config() -> z_owned_config_t {
+/// The config of a peer carried by `streams`, which listens on them and dials nobody.
+unsafe fn listening_config(streams: &Arc<Streams>) -> z_owned_config_t {
     let mut cfg: z_owned_config_t = std::mem::zeroed();
     assert_eq!(z_config_default(&mut cfg), Z_OK);
     assert_eq!(
@@ -71,25 +83,13 @@ unsafe fn listening_config() -> z_owned_config_t {
         ),
         Z_OK
     );
-    let endpoint = CString::new(format!("tcp/127.0.0.1:{}", free_port())).unwrap();
-    assert_eq!(
-        zp_config_insert(
-            z_config_loan_mut(&mut cfg),
-            Z_CONFIG_LISTEN_KEY,
-            endpoint.as_ptr()
-        ),
-        Z_OK
-    );
+    streams.carry(&mut cfg);
     cfg
 }
 
-unsafe fn open(mut cfg: z_owned_config_t) -> z_owned_session_t {
-    let mut session: z_owned_session_t = std::mem::zeroed();
-    assert_eq!(
-        z_open(&mut session, z_config_move(&mut cfg), std::ptr::null()),
-        Z_OK
-    );
-    session
+/// A session of `world` from `cfg`, listening on `streams`.
+unsafe fn open(world: &World, streams: &Arc<Streams>, mut cfg: z_owned_config_t) -> Node {
+    streams.open_listening(world, &mut cfg)
 }
 
 unsafe fn publisher(session: &z_owned_session_t) -> z_owned_publisher_t {
@@ -141,7 +141,7 @@ fn a_listener_past_the_sessions_table_is_out_of_memory_and_its_slot_null() {
         z_undeclare_matching_listener,
     };
     use wz_capi_pico::result::{Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_SYSTEM_OUT_OF_MEMORY};
-    use wz_capi_pico::z_config_drop;
+    use wz_capi_pico::{z_config_drop, z_config_move};
     use wz_session_core::limit_binding::Quota;
     use wz_session_core::limits::SessionLimits;
 
@@ -149,9 +149,11 @@ fn a_listener_past_the_sessions_table_is_out_of_memory_and_its_slot_null() {
         .select_max_matching_listeners(Quota::at_most(1))
         .is_ok();
     let drops = Arc::new(AtomicUsize::new(0));
+    let world = World::new();
+    let streams = Streams::new();
     // SAFETY: every handle is made here and let go of once; `drops` outlives every closure.
     unsafe {
-        let mut cfg = listening_config();
+        let mut cfg = listening_config(&streams);
         let stated = zext_config_apply_document(
             z_config_loan_mut(&mut cfg),
             c"{ zext: { limits: { MAX_MATCHING_LISTENERS: 1 } } }".as_ptr(),
@@ -163,7 +165,7 @@ fn a_listener_past_the_sessions_table_is_out_of_memory_and_its_slot_null() {
             return;
         }
         assert_eq!(stated, Z_OK);
-        let mut session = open(cfg);
+        let session = open(&world, &streams, cfg);
         let mut publisher = publisher(&session);
 
         let (code, mut first) = declare(&publisher, &drops);
@@ -202,8 +204,7 @@ fn a_listener_past_the_sessions_table_is_out_of_memory_and_its_slot_null() {
         z_undeclare_matching_listener(z_matching_listener_move(&mut again));
 
         z_publisher_drop(z_publisher_move(&mut publisher));
-        z_close(z_session_loan_mut(&mut session), std::ptr::null());
-        z_session_drop(z_session_move(&mut session));
+        world.close(session);
     }
     assert_eq!(drops.load(Ordering::SeqCst), 4, "each closure dropped once");
 }
@@ -215,11 +216,13 @@ fn a_listener_past_the_sessions_table_is_out_of_memory_and_its_slot_null() {
 fn a_listener_on_a_closed_session_is_refused_and_its_slot_null() {
     let _program = crate::programs::admit();
     let drops = Arc::new(AtomicUsize::new(0));
+    let world = World::new();
+    let streams = Streams::new();
     // SAFETY: every handle is made here and let go of once; `drops` outlives every closure.
     unsafe {
-        let mut session = open(listening_config());
+        let mut session = open(&world, &streams, listening_config(&streams));
         let mut publisher = publisher(&session);
-        z_close(z_session_loan_mut(&mut session), std::ptr::null());
+        assert_eq!(world.close_keeping(&mut session), Z_OK);
 
         let (code, refused) = declare(&publisher, &drops);
         assert_eq!(code, Z_ERR_GENERIC);
@@ -234,7 +237,7 @@ fn a_listener_on_a_closed_session_is_refused_and_its_slot_null() {
         );
 
         z_publisher_drop(z_publisher_move(&mut publisher));
-        z_session_drop(z_session_move(&mut session));
+        World::release(session);
     }
     assert_eq!(drops.load(Ordering::SeqCst), 1);
 }

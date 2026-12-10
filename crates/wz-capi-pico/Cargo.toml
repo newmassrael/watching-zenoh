@@ -1614,7 +1614,14 @@ required-features = ["resource-snapshot", "admin-space", "peer", "query"]
 
 [[test]]
 name = "clock_source_stamps"
-required-features = ["peer", "clock-source"]
+required-features = [
+    "peer",
+    "clock-source",
+    "app-transport",
+    "time-base",
+    "session-step",
+    "config-drive",
+]
 
 # The integration tests as one executable (`scripts/lib/merge_tests.py`). libtest runs its tests,
 # each a program of its own, at once in one process, whose pools are sized for one program, so the
@@ -1630,14 +1637,29 @@ required-features = ["object-pool"]
 # which a build reads only with `config-limits`.
 [[test]]
 name = "object_pool_doors"
-required-features = ["object-pool", "peer", "config-limits"]
+required-features = [
+    "object-pool",
+    "peer",
+    "config-limits",
+    "app-transport",
+    "time-base",
+    "session-step",
+    "config-drive",
+]
 
 # The same pools where the key is unread (no `config-limits`): an open asks the build's held values
 # and is refused by pools reserved below them. A process of its own for the same reason; the file is
 # empty in a build that reads the key.
 [[test]]
 name = "object_pool_unread_limits"
-required-features = ["object-pool", "peer"]
+required-features = [
+    "object-pool",
+    "peer",
+    "app-transport",
+    "time-base",
+    "session-step",
+    "config-drive",
+]
 
 # The stress run of Layer S: threads calling while sessions close and open again, over a transport
 # the program supplies that injects faults. An executable of its own because it counts the

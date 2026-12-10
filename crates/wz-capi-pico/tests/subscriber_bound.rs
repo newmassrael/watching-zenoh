@@ -12,19 +12,35 @@
 //!
 //! It runs in a process of its own: it fills its session's table to the bound, and a build with
 //! the object pools holds the process's handles in them, which a neighbour's sessions would share.
+//! The session listens in the simulated world (`world`) over streams of the program's transport
+//! (`streams`): the table's bound is the subject, and no socket of the host is opened.
+
+#![cfg(all(
+    feature = "peer",
+    feature = "app-transport",
+    feature = "time-base",
+    feature = "session-step",
+    feature = "config-drive"
+))]
+
+#[path = "support/program_streams.rs"]
+mod streams;
+#[path = "support/program_world.rs"]
+mod world;
 
 use std::ffi::{c_void, CString};
 
 use wz_capi_pico::result::{ZResult, Z_ERR_SYSTEM_OUT_OF_MEMORY};
 use wz_capi_pico::{
-    z_close, z_closure_sample, z_closure_sample_move, z_config_default, z_config_loan_mut,
-    z_config_move, z_declare_subscriber, z_loaned_sample_t, z_open, z_owned_config_t,
-    z_owned_session_t, z_owned_subscriber_t, z_session_drop, z_session_loan, z_session_loan_mut,
-    z_session_move, z_subscriber_move, z_undeclare_subscriber, z_view_keyexpr_from_str,
-    z_view_keyexpr_loan, z_view_keyexpr_t, zp_config_insert, Z_CONFIG_LISTEN_KEY, Z_OK,
+    z_closure_sample, z_closure_sample_move, z_config_default, z_declare_subscriber,
+    z_loaned_sample_t, z_owned_config_t, z_owned_session_t, z_owned_subscriber_t, z_session_loan,
+    z_subscriber_move, z_undeclare_subscriber, z_view_keyexpr_from_str, z_view_keyexpr_loan,
+    z_view_keyexpr_t, Z_OK,
 };
-use wz_host_test_support::free_port;
 use wz_session_core::limits::SessionLimits;
+
+use streams::Streams;
+use world::World;
 
 /// The subscribers a build with no bound of its own is asked to hold.
 const UNBOUNDED_ASK: usize = 100;
@@ -67,25 +83,15 @@ fn a_session_that_states_nothing_holds_its_builds_bound_of_subscribers() {
         asked >= 2,
         "the build holds a second subscriber, as an unmodified pico program declares one"
     );
-    let locator = CString::new(format!("tcp/127.0.0.1:{}", free_port())).expect("no NUL");
+    let world = World::new();
+    let streams = Streams::new();
     // SAFETY (every unsafe call below): the handles are this test's, made and used on this thread,
     // and each call is handed what the C API asks of it.
     unsafe {
         let mut cfg: z_owned_config_t = std::mem::zeroed();
         assert_eq!(z_config_default(&mut cfg), Z_OK);
-        assert_eq!(
-            zp_config_insert(
-                z_config_loan_mut(&mut cfg),
-                Z_CONFIG_LISTEN_KEY,
-                locator.as_ptr()
-            ),
-            Z_OK
-        );
-        let mut session: z_owned_session_t = std::mem::zeroed();
-        assert_eq!(
-            z_open(&mut session, z_config_move(&mut cfg), std::ptr::null()),
-            Z_OK
-        );
+        streams.carry(&mut cfg);
+        let session = streams.open_listening(&world, &mut cfg);
         let mut held = Vec::with_capacity(asked);
         for n in 0..asked {
             let (rc, subscriber) = declare(&session, &format!("demo/bound/{n}"));
@@ -109,7 +115,6 @@ fn a_session_that_states_nothing_holds_its_builds_bound_of_subscribers() {
         let (rc, mut again) = declare(&session, "demo/bound/again");
         assert_eq!(rc, Z_OK, "an undeclared subscriber's place is taken again");
         assert_eq!(z_undeclare_subscriber(z_subscriber_move(&mut again)), Z_OK);
-        z_close(z_session_loan_mut(&mut session), std::ptr::null());
-        z_session_drop(z_session_move(&mut session));
+        world.close(session);
     }
 }

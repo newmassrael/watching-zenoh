@@ -592,13 +592,38 @@ def pool_size(most: int, per_mb: int) -> int:
 
 # -- measured ----------------------------------------------------------------------------------------
 
-# The child: run the script as __main__ and, at exit, write its own peak (KB) to the pipe.
+#: With `--sites N`: the N source lines whose allocations the measured tool holds most, written
+#: when it ends or when it is stopped past its cap (it is asked with SIGUSR1 first).
+SITES_ENV = "WZ_TOOL_MEMORY_SITES"
+#: How long a run stopped past its cap has to write its sites before it is killed.
+SITES_SECONDS = 120.0
+
+# The child: run the script as __main__ and, at exit, write its own peak (KB) to the pipe; with
+# SITES_ENV, trace its allocations and write where it holds most at exit or on SIGUSR1.
 _BOOT = (
     "import atexit, os, resource, runpy, sys\n"
     "fd = int(sys.argv[1]); script = sys.argv[2]\n"
     "sys.argv = [script] + sys.argv[3:]\n"
     "sys.path.insert(0, os.path.dirname(os.path.abspath(script)))\n"
     "atexit.register(lambda: os.write(fd, b'%d\\n' % resource.getrusage(resource.RUSAGE_SELF).ru_maxrss))\n"
+    f"n = int(os.environ.get('{SITES_ENV}') or 0)\n"
+    "if n:\n"
+    "    import signal, tracemalloc\n"
+    "    tracemalloc.start()\n"
+    "    me = os.getpid()\n"
+    "    def sites(*_):\n"
+    "        if os.getpid() != me or not tracemalloc.is_tracing():\n"
+    "            return\n"
+    "        stats = tracemalloc.take_snapshot().statistics('lineno')\n"
+    "        tracemalloc.stop()\n"
+    "        held = sum(s.size for s in stats) >> 20\n"
+    "        os.write(2, ('tool_memory: %d MB traced, held most by:\\n' % held + ''.join(\n"
+    "            '  %8d KB %9d blocks  %s\\n' % (s.size >> 10, s.count, s.traceback) for s in stats[:n])).encode())\n"
+    "    def asked(*_):\n"
+    "        sites()\n"
+    "        os._exit(75)\n"
+    "    signal.signal(signal.SIGUSR1, asked)\n"
+    "    atexit.register(sites)\n"
     "runpy.run_path(script, run_name='__main__')\n"
 )
 
@@ -626,14 +651,17 @@ class Measured:
 
 def measure(script: str, args: list[str], cap_mb: int = DEFAULT_CAP_MB,
             timeout: float = DEFAULT_TIMEOUT, cwd: pathlib.Path = ROOT,
-            out: int | None = subprocess.DEVNULL) -> Measured:
-    """Run `python3 SCRIPT ARGS` from `cwd` and measure it (above)."""
+            out: int | None = subprocess.DEVNULL, sites: int = 0) -> Measured:
+    """Run `python3 SCRIPT ARGS` from `cwd` and measure it (above); with `sites`, the run writes
+    the `sites` source lines that hold most of what it allocated (`SITES_ENV`) to `out`."""
     read_end, write_end = os.pipe()
     start = time.monotonic()
     try:
         # The run is judged against its own table, and reserves its own share of the machine: a
         # grant or a reservation this process was given is its own, not the measured tool's.
-        env = {k: v for k, v in os.environ.items() if k not in (GRANT_ENV, HELD_ENV)}
+        env = {k: v for k, v in os.environ.items() if k not in (GRANT_ENV, HELD_ENV, SITES_ENV)}
+        if sites:
+            env[SITES_ENV] = str(sites)
         child = subprocess.Popen([sys.executable, "-I", "-c", _BOOT, str(write_end), script, *args],
                                  cwd=cwd, stdin=subprocess.DEVNULL, stdout=out, stderr=out, env=env,
                                  pass_fds=(write_end,), start_new_session=True)
@@ -658,6 +686,12 @@ def measure(script: str, args: list[str], cap_mb: int = DEFAULT_CAP_MB,
         elif time.monotonic() - start > timeout:
             stopped = f"ran past {timeout:g} s"
         if stopped:
+            if sites:
+                try:
+                    child.send_signal(signal.SIGUSR1)
+                    child.wait(timeout=SITES_SECONDS)
+                except subprocess.TimeoutExpired:
+                    pass
             try:
                 os.killpg(child.pid, signal.SIGKILL)
             except ProcessLookupError:
@@ -996,6 +1030,13 @@ def selftest() -> int:
         capped = measure(f"{LIB}/balloons.py", [], cap_mb=64, cwd=root)
         expect("a run past the cap is stopped, its status None", capped.rc is None
                and "over the cap of 64 MB" in capped.stopped, capped)
+        # Red if a run stopped past its cap died before naming where it held its memory.
+        with tempfile.TemporaryFile() as said:
+            sited = measure(f"{LIB}/balloons.py", [], cap_mb=64, cwd=root, out=said.fileno(), sites=3)
+            said.seek(0)
+            told = said.read().decode(errors="replace")
+        expect("a run stopped past its cap names the lines that hold its memory", sited.rc is None
+               and "held most by:" in told and "balloons.py:" in told, told[-400:])
         slept = measure(f"{LIB}/sleeps.py", [], timeout=0.5, cwd=root)
         expect("a run past its time is stopped", slept.rc is None and "ran past" in slept.stopped, slept)
         failed = measure(f"{LIB}/fails.py", [], cwd=root)
@@ -1216,6 +1257,8 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT)
     parser.add_argument("--out", type=pathlib.Path)
     parser.add_argument("--also", action="append", default=[], metavar="'SCRIPT ARGS'")
+    parser.add_argument("--sites", type=int, default=0, metavar="N",
+                        help="with --measure: the N source lines holding most of what the tool allocated")
     parser.add_argument("command", nargs="*")
     args = parser.parse_args(argv)
     if args.selftest:
@@ -1226,7 +1269,7 @@ def main(argv: list[str]) -> int:
         if not args.command:
             parser.error("--measure takes -- SCRIPT [ARGS...]")
         got = measure(args.command[0], args.command[1:], args.cap_mb, args.timeout, cwd=pathlib.Path.cwd(),
-                      out=None)
+                      out=None, sites=args.sites)
         print(f"tool_memory: {got.peak_kb // 1024} MB own peak, {got.held_kb // 1024} MB held at most, "
               f"{got.forks_kb // 1024} MB with its forks, {got.group_kb // 1024} MB by its group "
               f"(at most: {got.biggest or '-'}), {got.seconds:.1f} s, "

@@ -7,19 +7,33 @@
 //! are what these tests are about, so they run apart from the file's other tests, which call on
 //! one thread.
 
-use std::ffi::c_void;
+use std::ffi::{c_void, CString};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use super::{get, key, open_alone, Seen};
+use super::{get, key, listening_config, Seen};
 use wz_capi_pico::query::{
     z_closure_query, z_closure_query_move, z_declare_background_queryable, z_declare_queryable,
     z_loaned_query_t, z_owned_closure_query_t, z_owned_queryable_t, z_queryable_drop,
     z_queryable_move,
 };
 use wz_capi_pico::{
-    z_close, z_owned_session_t, z_session_drop, z_session_loan, z_session_loan_mut, z_session_move,
-    z_view_keyexpr_loan, Z_OK,
+    z_close, z_config_move, z_open, z_owned_session_t, z_session_drop, z_session_loan,
+    z_session_loan_mut, z_session_move, z_view_keyexpr_loan, Z_OK,
 };
+use wz_host_test_support::free_port;
+
+/// A session that listens on a port of the host and has no peer, its engine on the host's
+/// threads: what it delivers, it delivers to itself, on whichever thread calls it.
+unsafe fn open_alone() -> z_owned_session_t {
+    let endpoint = CString::new(format!("tcp/127.0.0.1:{}", free_port())).unwrap();
+    let mut cfg = listening_config(&endpoint, c"on");
+    let mut session: z_owned_session_t = std::mem::zeroed();
+    assert_eq!(
+        z_open(&mut session, z_config_move(&mut cfg), std::ptr::null()),
+        Z_OK
+    );
+    session
+}
 
 /// What a slow queryable's call did: started, then finished after a pause.
 #[derive(Default)]

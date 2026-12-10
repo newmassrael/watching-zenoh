@@ -2407,7 +2407,7 @@ jobs:
   # 11 keep the job inside the push's 60 (PUSH TIME) whatever a scenario does. No size is read here:
   # those are `package-windows`' own steps, every night.
   pico-dll-windows:
-    name: pico DLL packages x64 of host-peer-all, both arms, and zenoh-pico's programs on them (windows-latest)
+    name: pico DLL packages x64 of host-peer-all, both arms, zenoh-pico's programs on them (windows)
     needs: plan
     if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'pico-dll-windows')) && (github.event_name != 'workflow_dispatch' || !inputs.night) }}
     runs-on: windows-latest
@@ -2978,7 +2978,7 @@ jobs:
   # corroboration. run-ci.sh's own "opt-in" wording stays correct and is not the
   # same claim: the lane is off by DEFAULT there and selected explicitly here.
   interop:
-    name: cross-impl proof lanes (E2 + E5z + E6 + E6b + E6e + E6f + E6g + E6h + E6i + E6j + E7 + E8 + E8t + E9 + E10 + E11 + E12 + E13 + E13c + E14 + E15 + C1bp + Z)
+    name: cross-impl proof lanes (E2, E5z, E6 + E6b..E6j, E7..E15 + E8t + E13c, C1bp, Z)
     needs: plan
     if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'interop')) && (github.event_name == 'workflow_dispatch' && inputs.night) && !inputs.change }}
     runs-on: ubuntu-22.04
@@ -5573,7 +5573,7 @@ jobs:
   # x1.8: near 1890s of 2700 (70%), the parents near 74% and 69%. One job of 45
   # minutes, not two of 30: ci.yml is near its size ceiling.
   feature-gates-peel-3:
-    name: feature-gate NEG lanes, arena, uring, capture, group, scouting, QoS, clock, interface and serial (peeled for budget)
+    name: feature-gate NEG lanes, arena, uring, capture, group, scouting, QoS, clock, iface, serial (peeled)
     needs: plan
     if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'feature-gates-peel-3')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
     runs-on: ubuntu-22.04
