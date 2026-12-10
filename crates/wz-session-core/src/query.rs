@@ -2463,6 +2463,8 @@ impl<C, P: Storage, I> QueryableRegistry<C, P, I> {
 // path lends ([`IterationEvent::InPlace`]).
 #[cfg(all(feature = "codec-request", feature = "storage-profile"))]
 mod in_place;
+#[cfg(all(feature = "codec-request", feature = "storage-profile"))]
+pub use in_place::request_final;
 
 // A peer's query handed to the queryables it reaches one at a time, each with no lock held.
 #[cfg(all(feature = "codec-request", feature = "storage-profile"))]

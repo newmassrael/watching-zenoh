@@ -17,6 +17,9 @@
 #                                                wholly derived
 #   bash scripts/preflight-shapes.sh --selftest  the reader's selftest (a fixture; spawns nothing)
 #   --base <ref>                                 the target of the diff (default origin/main)
+#   --no-inherit                                 compile every shape, a pass at its key or not
+#   --held-out <file>                            write there, comma-separated, the lanes that make a
+#                                                shape this run saw fail
 #
 # The lanes of scripts/run-ci.sh are read for the cargo builds they make, each build becomes the
 # compile-only command that builds what it builds (`cargo check`, or `cargo clippy` with the
@@ -27,6 +30,14 @@
 # and no pass covers are read, the set scripts/verify-once.sh runs (scripts/lib/gate_ledger.py
 # plan): a shape is compiled where its lane is to run, and no more.
 #
+# Each shape's verdict is kept in the clone's receipt store under its key S(s, t), the digest of
+# the cargo call's closure, its command and the runner's blob (lane_digest.build_record;
+# docs/design/verify-incremental.md), and a shape with a pass at its key is not compiled again: it
+# is inherited, whatever the commit, branch or merge. After a red, a run compiles the failed
+# shapes and the shapes the repair moved. A failure is never kept as a verdict that spares a run
+# (bx RFC 0020, principle 2): it marks its key to compile again, and a key that passed and failed
+# lends no pass, so it compiles on every run and that run decides.
+#
 # Each run's seconds a shape are appended to wz-preflight-history.jsonl in the clone's git common
 # directory (machine-local, never committed); --plan reads them for its TIME lines.
 #
@@ -35,22 +46,24 @@
 # prints is read by running it while the plan is made; a tree that program leaves changed is
 # refused too.
 #
-# Exit codes: 0 every shape compiled, or no lane is to run; 1 a shape failed, or (--check) a lane
-# is not derived; 2 usage, a dirty tree, no bx, no plan, or a plan bx refused before it ran a
-# shape; 3 no shape failed and one was not measured.
+# Exit codes: 0 every shape compiled or has a pass at its key, or no lane is to run; 1 a shape
+# failed, or (--check) a lane is not derived; 2 usage, a dirty tree, no bx,
+# no plan, or a plan bx refused before it ran a shape; 3 no shape failed and one was not measured.
 set -euo pipefail
 
 repo_root="$(git rev-parse --show-toplevel)"
 cd "$repo_root"
 
 usage() {
-    sed -n '7,19p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '7,22p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 action=run
 select=changed
 lanes=""
 base="origin/main"
+inherit=1
+held_out=""
 while [[ $# -gt 0 ]]; do
     case "$1" in
     --plan | --check | --selftest)
@@ -80,6 +93,18 @@ while [[ $# -gt 0 ]]; do
             exit 2
         fi
         base="$2"
+        shift 2
+        ;;
+    --no-inherit)
+        inherit=0
+        shift
+        ;;
+    --held-out)
+        if [[ $# -lt 2 ]]; then
+            echo "preflight-shapes: --held-out needs a file" >&2
+            exit 2
+        fi
+        held_out="$2"
         shift 2
         ;;
     -h | --help)
@@ -145,6 +170,16 @@ if [[ "$action" == plan ]]; then
         git status --short >&2
         exit 2
     fi
+    # Which of those shapes have a pass at their key, as a run would select them; nothing is kept.
+    if python3 -I scripts/lib/preflight_shapes.py units ${lane_args[@]+"${lane_args[@]}"} \
+        --keys-out "$work/keys.jsonl" >"$work/all.jsonl"; then
+        select_plan=(select --units "$work/all.jsonl" --keys "$work/keys.jsonl")
+        [[ $inherit -eq 1 ]] || select_plan+=(--no-inherit)
+        python3 -I scripts/lib/preflight_shapes.py "${select_plan[@]}" || true
+    else
+        echo "preflight-shapes: the shapes' keys could not be made (above); a run would refuse" >&2
+        plan_rc=2
+    fi
     exit "$plan_rc"
 fi
 
@@ -164,8 +199,11 @@ if [[ -z "$bx_bin" ]]; then
     exit 2
 fi
 
-# The plan is made once: the units bx runs and the report reads are the same lines.
-if ! python3 -I scripts/lib/preflight_shapes.py units ${lane_args[@]+"${lane_args[@]}"} >"$work/units.jsonl"; then
+# The plan is made once: the units bx runs and the report reads are the same lines, and each
+# unit's key is made of the same tree.
+head="$(git rev-parse HEAD)"
+if ! python3 -I scripts/lib/preflight_shapes.py units ${lane_args[@]+"${lane_args[@]}"} \
+    --keys-out "$work/keys.jsonl" >"$work/all.jsonl"; then
     echo "preflight-shapes: no plan was made (the lines above say why)" >&2
     exit 2
 fi
@@ -174,12 +212,30 @@ if [[ -n "$(git status --porcelain)" ]]; then
     git status --short >&2
     exit 2
 fi
-count="$(grep -c . "$work/units.jsonl" || true)"
-if [[ "$count" -eq 0 ]]; then
+planned="$(grep -c . "$work/all.jsonl" || true)"
+if [[ "$planned" -eq 0 ]]; then
     echo "preflight-shapes: the lanes make no cargo build; no shape"
     exit 0
 fi
-echo "preflight-shapes: $count shape(s) in one \`bx --checks preflight\` call"
+# A caller that runs the lanes no failed shape holds reads them from --held-out; a run that
+# compiles nothing holds nothing.
+if [[ -n "$held_out" ]]; then
+    : >"$held_out"
+fi
+select_args=(select --units "$work/all.jsonl" --keys "$work/keys.jsonl" --run-out "$work/units.jsonl")
+[[ $inherit -eq 1 ]] || select_args+=(--no-inherit)
+select_rc=0
+python3 -I scripts/lib/preflight_shapes.py "${select_args[@]}" || select_rc=$?
+if [[ $select_rc -ne 0 ]]; then
+    echo "preflight-shapes: the shapes' verdicts could not be read (exit $select_rc, above)" >&2
+    exit 2
+fi
+count="$(grep -c . "$work/units.jsonl" || true)"
+if [[ "$count" -eq 0 ]]; then
+    echo "preflight-shapes: every one of the $planned shape(s) has a pass at its key; none compiled"
+    exit 0
+fi
+echo "preflight-shapes: $count of $planned shape(s) in one \`bx --checks preflight\` call"
 bx_rc=0
 "$bx_bin" --checks preflight --results "$work/results.jsonl" -- cat "$work/units.jsonl" || bx_rc=$?
 # bx writes its results once it has run the set; none means it refused the plan or the call before
@@ -199,4 +255,11 @@ if [[ -f "$work/results.jsonl" ]]; then
     python3 -I scripts/lib/preflight_shapes.py record --results "$work/results.jsonl" --history "$history" \
         || echo "preflight-shapes: this run's shape times were not recorded in $history" >&2
 fi
+receipt_args=(receipts --units "$work/units.jsonl" --keys "$work/keys.jsonl" --results "$work/results.jsonl"
+    --head "$head")
+if [[ -n "$held_out" ]]; then
+    receipt_args+=(--held-out "$held_out")
+fi
+python3 -I scripts/lib/preflight_shapes.py "${receipt_args[@]}" \
+    || echo "preflight-shapes: this run's verdicts were not kept (above); the next run compiles them again" >&2
 exit "$report_rc"

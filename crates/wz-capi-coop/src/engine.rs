@@ -253,6 +253,8 @@ mod query;
 
 #[cfg(wz_finals_kept)]
 mod owed;
+#[cfg(wz_finals_kept)]
+mod parked;
 #[cfg(feature = "queryable")]
 pub(crate) use query::QueryableCall;
 // Read where a state lends the Finals and refusals their rows (`state_places`, `arena`): the
@@ -2461,8 +2463,12 @@ pub struct Session<
     /// row (`owed`).
     #[cfg(wz_finals_kept)]
     answers_owed: owed::OwedAnswers,
-    /// How long the read of a link stops for room before what it owes is settled by the session's
-    /// expiry policy: a blocking message's wait (`blocking_wait_us`).
+    /// The Requests the session's reader read from a link it owes answers and keeps for their
+    /// dispatch once the link owes none (`parked`).
+    #[cfg(wz_finals_kept)]
+    requests_kept: parked::KeptRequests,
+    /// How long what the reader owes a link waits for the link's room before it is settled by the
+    /// session's expiry policy: a blocking message's wait (`blocking_wait_us`).
     #[cfg(wz_finals_kept)]
     owed_wait_us: u64,
     /// What the session's watchers of its faces are owed, and who they are (`connectivity`).
@@ -2636,8 +2642,9 @@ pub(crate) struct Takes {
     /// read by the host's tests alone (`tests::plain_put`, `std`).
     #[cfg(feature = "std")]
     pub(crate) face_marks: core::sync::atomic::AtomicUsize,
-    /// The faces' send places a publish's walk of the faces tried or held for a leg (`direct`).
-    #[cfg(wz_face_places)]
+    /// The faces' send places a publish's walk of the faces tried or held for a leg, in every form
+    /// of the places: each face's own (`direct`), or the place the faces share under the session's
+    /// send lock or its lock (`Session::legs_after_take`, `Session::send_on_links`).
     pub(crate) place_tries: core::sync::atomic::AtomicUsize,
     /// The waits between the passes of a publish that states an admission retry, each followed by
     /// a write of what every link owes (`Session::retry_on_faces`).
@@ -14654,6 +14661,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(wz_finals_kept)]
             owed::OwedAnswers::init_at(NonNull::new_unchecked(addr_of_mut!((*at).answers_owed)));
             #[cfg(wz_finals_kept)]
+            parked::KeptRequests::init_at(NonNull::new_unchecked(addr_of_mut!(
+                (*at).requests_kept
+            )));
+            #[cfg(wz_finals_kept)]
             addr_of_mut!((*at).owed_wait_us).write(owed_wait_us);
             #[cfg(feature = "connectivity")]
             addr_of_mut!((*at).faces).write(faces);
@@ -14804,6 +14815,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     plane: _,
                 #[cfg(wz_finals_kept)]
                     answers_owed: _,
+                #[cfg(wz_finals_kept)]
+                    requests_kept: _,
                 #[cfg(wz_finals_kept)]
                     owed_wait_us: _,
                 #[cfg(feature = "connectivity")]
@@ -18470,6 +18483,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let Some(face) = self.direct.get(at) else {
                 continue;
             };
+            #[cfg(test)]
+            self.takes.place_tries.fetch_add(1, Ordering::Relaxed);
             let step = OnThisThread(|actions: &LinkHandle<C, SinkOf<L>>| {
                 // A pass of a put that may not be dropped stands back from a face another's wait
                 // for its room stands ahead of it on, as from one with no room.
@@ -18737,6 +18752,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let _sending = SendingOn::enter(&self.sending_on, Holder::Sending(place));
             #[cfg(all(test, feature = "std"))]
             self.takes.face_marks.fetch_add(1, Ordering::Relaxed);
+            #[cfg(test)]
+            self.takes.place_tries.fetch_add(1, Ordering::Relaxed);
             // What the face's link kept of the send's chain before this send, read only for a send
             // that waits for its room.
             let kept = fan

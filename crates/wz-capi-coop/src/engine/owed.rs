@@ -3,19 +3,18 @@
 
 //! What the session's reader owes a link it found no room on (docs/design/reader-stops-for-room.md):
 //! each reply a callback made there, held whole as the network message the link is handed. A
-//! reader waits for no room, so what it cannot write now is held here, the read of that link stops
-//! at the record that left it owing, and the link is waited on for its room alone until all of it
-//! left (`Session::send_answers_owed`). The Final of a Request refused for want of a row waits
-//! in its face's send place (`direct::RowSend`), one a face, as the face's read stops at the
-//! first. Whether a face owes either is its own mark ([`OwesMark`]), the one owner of that fact:
+//! reader waits for no room, so what it cannot write now is held here, the Requests that link
+//! sends meanwhile are kept undispatched (`parked`), and the link is waited on for its room as
+//! well as its input until all of it left (`Session::send_answers_owed`). The Finals of the
+//! Requests refused wait in their face's send place (`direct::RowSend`), a few a face. Whether a face owes either is its own mark ([`OwesMark`]), the one owner of that fact:
 //! the store names no place it holds for beyond its replies' heads, a look for the faces that owe
 //! walks the marks, and the store counts the marked faces, so that look costs nothing while none
 //! is.
 //!
 //! The store is fixed when the session opens: the bytes of one reply of the largest the session
 //! sends (a payload of `MAX_REPLY_PAYLOAD_BYTES` and its head), shared by at most
-//! `MAX_PENDING_REPLIES` replies held one after another. A read that stops holds what is left of
-//! one callback's replies, so one reply of any size the session allows is always held where
+//! `MAX_PENDING_REPLIES` replies held one after another. A link that owes dispatches no Request
+//! until it owes none, so the store holds what is left of one callback's replies, so one reply of any size the session allows is always held where
 //! nothing else is, and smaller ones share the same bytes. A reply past it is refused to its
 //! callback and counted ([`OwedAnswers::unheld`]), as is a refused Request's Final a link's row
 //! had no place for.

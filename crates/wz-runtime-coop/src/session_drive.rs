@@ -475,10 +475,9 @@ impl SessionWake for StackWake {
 /// ends on its input, on its room, or on either. A link that owes its stack the rest of a frame
 /// ([`SessionDatagramLink::owes_write`]) is waited on for both, so the rest is written as soon as
 /// the stack takes it; one that owes nothing for its input alone, so a link with room does not
-/// wake its owner; one whose read stopped until it has room for what its reader owes is waited on
-/// for its room alone, as the input its read leaves where it lies would end every wait at once; one
-/// whose close drains it for its room alone ([`SessionDatagramLink::close_turn`]), so input its
-/// peer still sends, which nothing reads any more, does not wake its closer.
+/// wake its owner; one whose close drains it for its room alone
+/// ([`SessionDatagramLink::close_turn`]), so input its peer still sends, which nothing reads any
+/// more, does not wake its closer.
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LinkWait {
