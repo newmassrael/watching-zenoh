@@ -5415,6 +5415,38 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 5038": {
+      "decision_summary": "- A commit that leaves a committed out/** source-hash stale is refused before it is made, with the machines that need regeneration named.",
+      "changes_bullets": [
+        "7f67adbb23 feat(hooks): Refuse a stale out/** source-hash before the commit"
+      ],
+      "verification_bullets": [
+        "out_source_hash_gate --check named exactly the three stale machines and computed the hashes the regeneration wrote; selftest red first."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The gate ports SCE's closure hash; SCE is asked for a hash subcommand of its own so the port retires."
+      ]
+    },
+    "Round 5039": {
+      "decision_summary": "- Doc links on public items point only at items every doc build has; the broken links the night C1bz lane found are fixed.",
+      "changes_bullets": [
+        "6ab6a5e4c6 cherry-pick of the session-core reduced-form doc and cfg fix",
+        "0469b59a9c cherry-pick of the runtime doc link fix",
+        "d95547ed7d docs(crates): Keep doc links on public items every doc build has"
+      ],
+      "verification_bullets": [
+        "clippy -D warnings of the fifteen changed crates passes; the 44 findings of the night C1bz logs are each handled."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Doc links are checked per crate in presubmit, so a broken link is refused the day it is written (lane nr-c1bz)."
+      ]
     }
   },
   "inventory_entries": {
