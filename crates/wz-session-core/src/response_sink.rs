@@ -62,8 +62,9 @@ pub trait ResponseSink {
     /// with no owned record built. A sink writes the `Response` from the parts
     /// ([`crate::lent_response::ResponseWriter`]), or, where something on its way
     /// out reads the owned record, builds that record itself. A reply the wire
-    /// cannot carry is skipped, as the drain skips one whose bounded field
-    /// overflows.
+    /// cannot carry is not sent, as the drain skips one whose bounded field
+    /// overflows; a session's link counts it and answers its query with an Err
+    /// in its place where the build writes one.
     #[cfg(all(feature = "codec-response", feature = "storage-profile"))]
     fn send_reply_parts(&self, parts: crate::reply_stage::ReplyParts<'_>);
 

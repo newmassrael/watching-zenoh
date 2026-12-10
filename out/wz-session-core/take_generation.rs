@@ -4,7 +4,7 @@
 // SCE-MAP: take_generation.scxml:18 :: _forge_body
 
 // SCE Forge: Auto-generated from Extended SCXML (sce:kind="algorithm")
-// Runtime: none
+// Runtime: sce_forge_runtime
 // Do not edit — regenerate from the source SCXML file.
 //
 // RFC §synth-5-A: pure synchronous function with bounded loops. Free
@@ -24,14 +24,14 @@ pub const SCE_DOCUMENT_DIGEST: u64 = 0xb287ce35d82bf97c;
 #[allow(clippy::all)]
 #[allow(unused_assignments)]
 #[inline]
-pub fn take_generation<const N0: usize, S0: ::sce_portable_bytes::MapStorage>(resets: &mut ::sce_portable_bytes::BoundedMap<reset_peer_schema::ResetPeerSchemaPayload, u64, N0, S0>, peer: reset_peer_schema::ResetPeerSchemaPayload, generation: u64) -> take_generation_result::TakeGenerationResult {
+pub fn take_generation<const N0: usize, S0: ::sce_forge_runtime::portable::MapStorage>(resets: &mut ::sce_forge_runtime::portable::BoundedMap<reset_peer_schema::ResetPeerSchemaPayload, u64, N0, S0>, peer: reset_peer_schema::ResetPeerSchemaPayload, generation: u64) -> take_generation_result::TakeGenerationResult {
     let mut sce_found_0 = resets.find(&peer);
-    if ::sce_portable_bytes::map::found_holds(&sce_found_0) && ::sce_portable_bytes::map::found_held_cloned(&(*resets), &sce_found_0) >= generation {
-        let duplicate = take_generation_result::TakeGenerationResult::Duplicate(take_generation_duplicate::TakeGenerationDuplicatePayload { last: ::sce_portable_bytes::map::found_held_cloned(&(*resets), &sce_found_0) });
+    if ::sce_forge_runtime::portable::map::found_holds(&sce_found_0) && ::sce_forge_runtime::portable::map::found_held_cloned(&(*resets), &sce_found_0) >= generation {
+        let duplicate = take_generation_result::TakeGenerationResult::Duplicate(take_generation_duplicate::TakeGenerationDuplicatePayload { last: ::sce_forge_runtime::portable::map::found_held_cloned(&(*resets), &sce_found_0) });
         return duplicate;
     }
     let mut stored: put_outcome::PutOutcome = put_outcome::PutOutcome::Inserted;
-    stored = match resets.put_found(&mut sce_found_0, peer, generation) { ::sce_portable_bytes::PutOutcome::Inserted => put_outcome::PutOutcome::Inserted, ::sce_portable_bytes::PutOutcome::Replaced => put_outcome::PutOutcome::Replaced, ::sce_portable_bytes::PutOutcome::Full => put_outcome::PutOutcome::Full };
+    stored = match resets.put_found(&mut sce_found_0, peer, generation) { ::sce_forge_runtime::portable::PutOutcome::Inserted => put_outcome::PutOutcome::Inserted, ::sce_forge_runtime::portable::PutOutcome::Replaced => put_outcome::PutOutcome::Replaced, ::sce_forge_runtime::portable::PutOutcome::Full => put_outcome::PutOutcome::Full };
     if stored == put_outcome::PutOutcome::Full {
         let no_room = take_generation_result::TakeGenerationResult::NoRoom;
         return no_room;

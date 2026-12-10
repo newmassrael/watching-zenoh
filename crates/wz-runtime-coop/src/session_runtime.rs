@@ -261,6 +261,11 @@ impl<C: ClockSource, D: BoxedLinkDriver + ?Sized + 'static, K: LockKind> Session
             Some(place.driver())
         }
     }
+
+    // A cooperative link answers its room at once: a wait for it under the holds a send is made
+    // under would stop the read that makes it, so the engine that owns the session waits with
+    // nothing held, or keeps what it could not send.
+    const LINKS_WAIT_FOR_ROOM: bool = false;
 }
 
 /// The sink a cooperative session is never handed as a value ([`SessionRuntime::LinkSink`]): every
@@ -775,6 +780,28 @@ mod cookie_nonce_draw_tests {
         assert!(
             <Rt as ShareValues>::share(7u32).is_ok(),
             "a heap with room makes the cell"
+        );
+    }
+
+    /// A cooperative link answers its room at once, so a session over one asks it for room once
+    /// where its owner names no way, and where the owner names the way that waits: what finds no
+    /// room is handed back to the owner unsent, and no congestion is settled as an expiry of a
+    /// wait nobody made. A way the owner names otherwise is asked as named. Turned red by this
+    /// profile left saying its links wait (`SessionRuntime::LINKS_WAIT_FOR_ROOM`), or by a session
+    /// that asks as one that waits where the owner named no way.
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn a_session_over_a_link_that_cannot_wait_asks_it_for_room_once() {
+        use wz_session_core::session_actions::RoomAsk;
+        let (actions, _hold, _key) = build();
+        assert_eq!(actions.room_ask(), RoomAsk::Tries, "no way named");
+        assert_eq!(actions.set_room_ask(RoomAsk::Spent), RoomAsk::Tries);
+        assert_eq!(actions.room_ask(), RoomAsk::Spent, "the way named");
+        assert_eq!(actions.set_room_ask(RoomAsk::Waits), RoomAsk::Spent);
+        assert_eq!(
+            actions.room_ask(),
+            RoomAsk::Tries,
+            "a link that cannot wait is never asked to"
         );
     }
 

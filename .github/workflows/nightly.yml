@@ -89,14 +89,21 @@ on:
   # this file as the dispatched branch holds it, and the run is named `<title> @ <sha>` so that
   # scripts/lib/night_dispatch.py --verdict finds a candidate's runs by the commit and no reader of
   # the branch's own runs takes it for one of them (docs/design/hosted-verdict-flow.md, 2.5).
+  # A dispatch with `change` and `sha` is the change run of that commit: the night less the jobs
+  # whose `if` holds `!inputs.change`, those of a lane whose cadence is nightly
+  # (scripts/lib/lanes.toml), named 'Nightly change @ <sha>' (ci.yml says the rest).
   workflow_dispatch:
     inputs:
       sha:
         description: "A commit to judge instead of the branch's head (a release candidate); empty judges the head"
         type: string
         default: ""
+      change:
+        description: "With sha: the change run of that commit, the night less its nightly-cadence jobs"
+        type: boolean
+        default: false
 
-run-name: ${{ inputs.sha && format('Nightly @ {0}', inputs.sha) || 'Nightly' }}
+run-name: ${{ inputs.sha && format('{0} @ {1}', inputs.change && 'Nightly change' || 'Nightly', inputs.sha) || 'Nightly' }}
 
 # Latest-only and never cancelling a run in flight, the policy ci.yml records (owner decision,
 # 2026-10-01): a waiting run is replaced by the newest, a running one is left to finish and be
@@ -104,7 +111,7 @@ run-name: ${{ inputs.sha && format('Nightly @ {0}', inputs.sha) || 'Nightly' }}
 # And one per commit given by `sha`, so a candidate's run and the branch's night never replace
 # each other.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.sha }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.change }}-${{ inputs.sha }}
   cancel-in-progress: false
 
 env:
@@ -194,7 +201,7 @@ jobs:
           python3 scripts/lib/lane_verdicts.py --plan --workflow nightly.yml --out lane-verdicts-plan \
             --rev "$WZ_JUDGED_SHA" --table lane-table/table.json \
             --manifest lane-verdicts-store/manifest.json --run "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" \
-            --apply --audit || rc=$?
+            --apply ${{ !inputs.change && '--audit' || '' }} || rc=$?
           if [ "$rc" != 0 ]; then
             echo "::error title=lane reuse plan::the planner exited $rc before it planned: every job runs"
             echo "lane-verdicts: the planner exited $rc before it planned: every job runs" >> "$GITHUB_STEP_SUMMARY"
@@ -949,7 +956,7 @@ jobs:
   pico-upstream-linux:
     name: zenoh-pico's programs on the release profile's Linux library (Layer Zpu)
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'pico-upstream-linux')) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'pico-upstream-linux')) && !inputs.change }}
     runs-on: ubuntu-22.04
     timeout-minutes: 150
     steps:
@@ -2507,7 +2514,7 @@ jobs:
   formal-models:
     name: formal models, judged by SCE's judge (Layer FM, shard ${{ matrix.shard }})
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'formal-models')) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'formal-models')) && !inputs.change }}
     runs-on: ubuntu-22.04
     timeout-minutes: 60
     strategy:
@@ -2581,7 +2588,7 @@ jobs:
   capi-c-arms:
     name: §5.27 api-compat-c — the ABI arms and the second oracle (C1ce + arms gate)
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'capi-c-arms')) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'capi-c-arms')) && !inputs.change }}
     runs-on: ubuntu-22.04
     steps:
       - name: Give the tools' pools the runner's CPUs

@@ -426,6 +426,9 @@ pub enum WireLook {
     HoldsInput,
     /// Its stack holds input it cannot read until another link gives a receive buffer back.
     WaitsForBuffer,
+    /// Its reader stopped reading it until the link has room for what the reader owes it: waited
+    /// on for its room alone, its input left in the stream ([`ReadFacts::reads_stopped`]).
+    StoppedForRoom,
     /// Its reader owes answers it had no room for: waited on for its room as well as its input.
     WaitsForRoom,
     /// It owes its stack the rest of a frame: waited on for its room as well as its input.
@@ -1260,6 +1263,10 @@ pub struct ReadFacts {
     pub waits_for_buffer: bool,
     /// Whether the link's reader owes answers it had no room for ([`FaceWire::waits_for_room`]).
     pub waits_for_room: bool,
+    /// Whether the link's reader stopped reading it until it has room for what the reader owes
+    /// it: the Requests it read past those answers fill what the reader keeps of them, and what
+    /// follows stays in the stream, so the link is waited on for its room alone.
+    pub reads_stopped: bool,
     /// The Close the link's session staged ([`FaceSession::close_reason`]), as the session's word
     /// of it (`CloseReason::word_of`), zero for none: carried on as the word, and read as a reason
     /// only where it is read ([`Self::close_reason`]).
@@ -1275,6 +1282,8 @@ const READ_HOLDS_INPUT: u32 = 1 << 1;
 const READ_WAITS_FOR_BUFFER: u32 = 1 << 2;
 /// The bit of a read's word that is its link's wait for room ([`ReadFacts::waits_for_room`]).
 const READ_WAITS_FOR_ROOM: u32 = 1 << 3;
+/// The bit of a read's word that is its link's read stopped ([`ReadFacts::reads_stopped`]).
+const READ_STOPPED: u32 = 1 << 4;
 /// Where a read's word holds its link's Close: the session's word of it, in the byte here.
 const READ_CLOSE_SHIFT: u32 = 8;
 /// The byte of a read's word its link's Close is held in.
@@ -1294,6 +1303,7 @@ impl ReadFacts {
             holds_input: link.holds_input(),
             waits_for_buffer: waits_for_buffer(link),
             waits_for_room: false,
+            reads_stopped: false,
             close_word,
         }
     }
@@ -1330,6 +1340,9 @@ impl ReadFacts {
         if self.waits_for_room {
             word |= READ_WAITS_FOR_ROOM;
         }
+        if self.reads_stopped {
+            word |= READ_STOPPED;
+        }
         // The session's words of its reasons fit the byte; one that did not would read as none.
         word |= u32::try_from(self.close_word & READ_CLOSE_MASK).unwrap_or(0) << READ_CLOSE_SHIFT;
         word
@@ -1342,6 +1355,7 @@ impl ReadFacts {
             holds_input: word & READ_HOLDS_INPUT != 0,
             waits_for_buffer: word & READ_WAITS_FOR_BUFFER != 0,
             waits_for_room: word & READ_WAITS_FOR_ROOM != 0,
+            reads_stopped: word & READ_STOPPED != 0,
             close_word: u64::from(word >> READ_CLOSE_SHIFT) & READ_CLOSE_MASK,
         }
     }
@@ -2021,6 +2035,8 @@ impl<R: SiteRow> FaceWire for SiteWire<'_, R> {
             WireLook::HoldsInput
         } else if facts.waits_for_buffer {
             WireLook::WaitsForBuffer
+        } else if facts.reads_stopped {
+            WireLook::StoppedForRoom
         } else if facts.waits_for_room {
             WireLook::WaitsForRoom
         } else if self.owes_write() {
@@ -4711,12 +4727,16 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
                                 dial_left_ms =
                                     Some(dial_left_ms.map_or(left_ms, |held| held.min(left_ms)));
                             }
-                            let wait =
-                                if matches!(look, WireLook::OwesWrite | WireLook::WaitsForRoom) {
+                            // A link whose reader stopped reading it is woken by its room alone:
+                            // the input it holds stays unread until the room lets the reader
+                            // send what it owes, and a wait on that input would end at once.
+                            let wait = match look {
+                                WireLook::StoppedForRoom => LinkWait::room(on),
+                                WireLook::OwesWrite | WireLook::WaitsForRoom => {
                                     LinkWait::input_or_room(on)
-                                } else {
-                                    LinkWait::input(on)
-                                };
+                                }
+                                _ => LinkWait::input(on),
+                            };
                             look_again |= !put_wait(&mut waits, wait);
                         }
                         None => own_loop = true,
@@ -4931,8 +4951,10 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
     /// (`io/zenoh-transport/src/unicast/universal/transport.rs` @
     /// `p.push_transport_message(msg, Priority::Background);`), and the links are drained side by
     /// side (`Self::drain_closes`), so the end waits for its slowest link and not for the sum of
-    /// them. Each face's life is closed, which lets go of what it held; the dial role's face
-    /// stays, with no link and no redial; the others go.
+    /// them. A table of one face has no link beside its own to drain: its link's own end tells
+    /// its peer and drains the close on the link's stream ([`FaceSession::end`]), the one path a
+    /// close takes there. Each face's life is closed, which lets go of what it held; the dial
+    /// role's face stays, with no link and no redial; the others go.
     pub fn end_faces<P: FacePlaces<F, N, Dial = L::Dial>, W: LinkWaits>(
         &mut self,
         faces: &mut P,
@@ -4958,13 +4980,13 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
             if let Some(life) = face.life_mut(face_row) {
                 let _ = life.input(LinkInput::Close, 0);
             }
-            if tells_peers {
+            if P::TAKES && tells_peers {
                 if let Some(wire) = face.link().wire() {
                     wire.tell_close();
                 }
             }
         }
-        if tells_peers {
+        if P::TAKES && tells_peers {
             Self::drain_closes(faces, drain);
         }
         for (_, place) in faces.placed_mut() {
@@ -7751,6 +7773,68 @@ mod tests {
         );
     }
 
+    /// A table of one face ends its link by the link's own end, which tells the peer and drains
+    /// the close on the link's stream: the link is told nothing apart and no turn of a drain beside
+    /// other links is taken, so its close has one path. The CONTROL is the same link in a table
+    /// that takes faces, told apart and drained beside the others. Turned red by an end that drains
+    /// a table of one face side by side (the tell, the drain's turn that ends the link).
+    #[test]
+    fn a_table_of_one_face_ends_its_link_by_the_links_own_end() {
+        let link = DrainWire::new(3_000, Some(WaitOn::Socket(3)));
+        let seen = link.seen();
+        let dial = DrainFace {
+            id: 100,
+            link: Link::Placed(link),
+            life: idle_life(),
+        };
+        let mut faces: Supervised<Net, DrainFace> =
+            Supervised::new(Net, dial, 1, 2).expect("the heap holds two waits");
+        assert!(faces.takes_faces(), "CONTROL: a table that takes faces");
+        let ticks = RoomTicks::default();
+        let clock = alloc::sync::Arc::clone(&ticks.clock_us);
+        faces.end_faces_draining(CloseDrain {
+            waits: &ticks,
+            now_us: &mut || clock.load(Ordering::SeqCst),
+            sleep_ms: &mut |_| panic!("the link names its room"),
+        });
+        assert_eq!(seen.told.get(), 1, "CONTROL: told apart");
+        assert_eq!(
+            seen.ended_at_us.get(),
+            Some(3_000),
+            "CONTROL: drained beside the others"
+        );
+        assert_eq!(seen.ended.get(), 1, "CONTROL: ended once");
+
+        let link = DrainWire::new(3_000, Some(WaitOn::Socket(3)));
+        let seen = link.seen();
+        let dial = DrainFace {
+            id: 100,
+            link: Link::Placed(link),
+            life: idle_life(),
+        };
+        let mut faces: Supervised<Net, DrainFace, 1> =
+            Supervised::new(Net, dial, 1, 2).expect("the heap holds two waits");
+        assert!(
+            !faces.takes_faces(),
+            "a table of the dial role's face alone"
+        );
+        let ticks = RoomTicks::default();
+        faces.end_faces_draining(CloseDrain {
+            waits: &ticks,
+            now_us: &mut || 0,
+            sleep_ms: &mut |_| panic!("no drain sleeps"),
+        });
+        assert_eq!(
+            seen.told.get(),
+            0,
+            "told nothing apart: its own end tells it"
+        );
+        assert_eq!(seen.ended_at_us.get(), None, "no turn of a drain beside it");
+        assert_eq!(ticks.waits.load(Ordering::SeqCst), 0, "no wait of a drain");
+        assert_eq!(seen.ended.get(), 1, "ended once, by its own end");
+        assert_eq!(seen.aborted.get(), 1, "let go of once");
+    }
+
     /// The faces owe a write while a face's link owes its stack the rest of a frame, and not once
     /// the link there owes nothing. The CONTROL is the dial role's link before, which owes nothing.
     /// Turned red by a write owed read off anything but the faces' links.
@@ -8460,6 +8544,7 @@ mod tests {
             holds_input: true,
             waits_for_buffer: false,
             waits_for_room: false,
+            reads_stopped: false,
             close_word: CloseReason::word_of(Some(CloseReason::Expired)),
         });
         site.facts().tell_node(&node, false);
@@ -8574,6 +8659,16 @@ mod tests {
             "a reader owing answers ahead of an owed write"
         );
         facts.tell(ReadFacts {
+            waits_for_room: true,
+            reads_stopped: true,
+            ..ReadFacts::default()
+        });
+        assert_eq!(
+            at.look(),
+            WireLook::StoppedForRoom,
+            "a read stopped for room ahead of a reader owing answers"
+        );
+        facts.tell(ReadFacts {
             waits_for_buffer: true,
             waits_for_room: true,
             ..ReadFacts::default()
@@ -8605,12 +8700,13 @@ mod tests {
         for close_word in 0..=8u64 {
             let reason = CloseReason::of_word(close_word);
             assert_eq!(reason.is_some(), close_word != 0, "word {close_word}");
-            for bits in 0..16u32 {
+            for bits in 0..32u32 {
                 let told = ReadFacts {
                     established: bits & 1 != 0,
                     holds_input: bits & 2 != 0,
                     waits_for_buffer: bits & 4 != 0,
                     waits_for_room: bits & 8 != 0,
+                    reads_stopped: bits & 16 != 0,
                     close_word,
                 };
                 facts.tell(told);
@@ -8640,6 +8736,7 @@ mod tests {
             holds_input: true,
             waits_for_buffer: true,
             waits_for_room: true,
+            reads_stopped: true,
             close_word: CloseReason::word_of(Some(CloseReason::Generic)),
         };
         assert_eq!(
@@ -11379,16 +11476,20 @@ mod tests {
 
     /// A link whose reader owes it answers it had no room for is waited on for its input as well
     /// as its room: its read goes on while it owes, so input it is sent wakes its owner as room
-    /// does. CONTROL: the same link owing nothing is waited on for its input alone. Turned red by a
-    /// wait for its room alone (`LinkWait::room`), under which two sessions that each owe the
-    /// other answers wait for the room only the other's read makes, and neither reads.
+    /// does. One whose reader stopped reading it, the Requests it read past what it owes filling
+    /// what the reader keeps, is waited on for its room alone: its input stays unread, and a wait
+    /// on it would end at once. CONTROL: the same link owing nothing is waited on for its input
+    /// alone. Turned red by a link that owes waited on for its room alone, under which two sessions
+    /// that each owe the other a few answers wait for the room only the other's read makes, or by a
+    /// stopped link waited on for the input it leaves unread.
     #[cfg(any(unix, windows))]
     #[test]
     fn a_link_owed_answers_is_waited_on_for_its_input_and_its_room() {
         let on = WaitOn::Socket(3);
-        for (owed, waited) in [
-            (false, LinkWait::input(on)),
-            (true, LinkWait::input_or_room(on)),
+        for (owed, stopped, waited) in [
+            (false, false, LinkWait::input(on)),
+            (true, false, LinkWait::input_or_room(on)),
+            (true, true, LinkWait::room(on)),
         ] {
             let (aborted, ended) = (Rc::new(Cell::new(0)), Ended::default());
             let end = Rc::new(HeldEnd::default());
@@ -11404,13 +11505,14 @@ mod tests {
                 Supervised::new(Net, face, 1, 2).expect("the heap holds two waits");
             row.site.facts().tell(ReadFacts {
                 waits_for_room: owed,
+                reads_stopped: stopped,
                 ..ReadFacts::default()
             });
             match faces.idle_wait(&(), 10, &mut || 0u64, [], None) {
                 IdleWait::Input { on: asked, .. } => {
-                    assert_eq!(asked, [waited], "owed {owed}");
+                    assert_eq!(asked, [waited], "owed {owed}, stopped {stopped}");
                 }
-                _ => panic!("a wait on the link (owed {owed})"),
+                _ => panic!("a wait on the link (owed {owed}, stopped {stopped})"),
             }
         }
     }

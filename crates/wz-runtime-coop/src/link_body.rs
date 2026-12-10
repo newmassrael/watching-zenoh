@@ -10,7 +10,9 @@
 //! the variant the link was made as: one tag, one test.
 
 use core::cell::Cell;
+use core::marker::PhantomData;
 use core::mem::MaybeUninit;
+use core::ops::{Deref, DerefMut};
 
 use wz_session_core::byte_cells::CellFlag;
 use wz_session_core::credential_identity::CREDENTIAL_ZID_BYTES;
@@ -25,7 +27,7 @@ use wz_session_core::link::{
 use wz_session_core::qos::Priority;
 use wz_session_core::reliability::Reliability;
 
-use crate::erased_socket::SocketFault;
+use crate::erased_socket::{PlacedSockets, SocketFault};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::session_drive::WaitOn;
 use crate::session_drive::{CloseTurn, SessionDatagramLink};
@@ -42,7 +44,9 @@ pub(crate) const ADDED: u8 = 2;
 /// A session's link over one platform socket, its buffers in regions of flags `C`: a datagram
 /// socket's or a stream's, as the stack that made it opened it; or the one kind of link `X` the
 /// set it is read through adds beside the stack's ([`Self::Added`]), [`NoLink`] where it adds
-/// none, which no link can be, so every match of the variant drops its arm.
+/// none, which no link can be, so every match of the variant drops its arm. `K` states which
+/// flows a link of the body can be made as ([`Flows`]): a flow it holds none of has no value in
+/// the body ([`Held`]), so every call reaches past its arm and no code of that flow is built.
 ///
 /// The socket of either flow is held in the place `P` its composer states
 /// ([`crate::erased_socket`]): every socket of the links that compose it, so one body of each flow
@@ -55,11 +59,11 @@ pub(crate) const ADDED: u8 = 2;
 // link on a heap the slot profile does not have.
 #[allow(clippy::large_enum_variant)]
 #[repr(u8)]
-pub enum LinkBody<P, C: CellFlag = Cell<bool>, X = NoLink> {
+pub enum LinkBody<P, C: CellFlag = Cell<bool>, X = NoLink, K = EveryFlow> {
     /// A link over a datagram socket, bound to one peer.
-    Datagram(DatagramFlow<P, C>) = DATAGRAM,
+    Datagram(Held<DatagramFlow<P, C>, K>) = DATAGRAM,
     /// A link over a connected stream, under its framing.
-    Stream(StreamFlow<P, C>) = STREAM,
+    Stream(Held<StreamFlow<P, C>, K>) = STREAM,
     /// A link the stack does not open, of the one kind its composer holds: made and placed by the
     /// composer (`crate::session_drive::HoldsLink`), never one where it holds [`NoLink`].
     Added(X) = ADDED,
@@ -67,13 +71,13 @@ pub enum LinkBody<P, C: CellFlag = Cell<bool>, X = NoLink> {
 
 impl<P, C: CellFlag, X> From<DatagramFlow<P, C>> for LinkBody<P, C, X> {
     fn from(flow: DatagramFlow<P, C>) -> Self {
-        Self::Datagram(flow)
+        Self::Datagram(Held::from(flow))
     }
 }
 
 impl<P, C: CellFlag, X> From<StreamFlow<P, C>> for LinkBody<P, C, X> {
     fn from(flow: StreamFlow<P, C>) -> Self {
-        Self::Stream(flow)
+        Self::Stream(Held::from(flow))
     }
 }
 
@@ -87,6 +91,82 @@ macro_rules! on_flow {
         }
     };
 }
+
+/// The flows a link of a [`LinkBody`] can be made as, which the body's composer states from the
+/// sockets it composes: a stack whose dials carry no stream names a body that holds no stream
+/// link, and one with no datagram socket a body that holds no datagram link.
+pub trait Flows {
+    /// Whether a link of the body can be made over a datagram socket.
+    const DATAGRAM: bool;
+    /// Whether a link of the body can be made over a stream.
+    const STREAM: bool;
+}
+
+/// Both flows: the body of a composer that states no narrower set.
+#[derive(Debug)]
+pub struct EveryFlow;
+
+impl Flows for EveryFlow {
+    const DATAGRAM: bool = true;
+    const STREAM: bool = true;
+}
+
+/// The flow `F` of a body of flows `K`, laid out as the flow alone. One is made only where `K`
+/// holds the flow (`Held::datagram`, `Held::stream`), so a body that holds none of a flow has no
+/// value of its variant, and every call through the variant is known not to be reached.
+#[repr(transparent)]
+#[derive(Debug)]
+pub struct Held<F, K>(F, PhantomData<K>);
+
+impl<F> From<F> for Held<F, EveryFlow> {
+    fn from(flow: F) -> Self {
+        Self(flow, PhantomData)
+    }
+}
+
+/// The constructor and the reach of [`Held`] for one flow, read from the fact of `K` that says
+/// whether the body holds it.
+macro_rules! held_flow {
+    ($flow:ident, $fact:ident, $new:ident) => {
+        impl<P, C: CellFlag, K: Flows> Held<$flow<P, C>, K> {
+            /// `flow` in a body of flows `K`; none where `K` holds no link of it.
+            #[inline(always)]
+            pub fn $new(flow: $flow<P, C>) -> Option<Self> {
+                K::$fact.then_some(Self(flow, PhantomData))
+            }
+        }
+
+        impl<P, C: CellFlag, K: Flows> Deref for Held<$flow<P, C>, K> {
+            type Target = $flow<P, C>;
+
+            #[inline(always)]
+            fn deref(&self) -> &$flow<P, C> {
+                if !K::$fact {
+                    // SAFETY: this constructor and the body's `try_` makers in place are the
+                    // only makers of a value for a `K` other than `EveryFlow`, which holds every
+                    // flow, and they make none where `K` holds no link of this flow; `K::$fact`
+                    // is a constant, so no value is here.
+                    unsafe { core::hint::unreachable_unchecked() }
+                }
+                &self.0
+            }
+        }
+
+        impl<P, C: CellFlag, K: Flows> DerefMut for Held<$flow<P, C>, K> {
+            #[inline(always)]
+            fn deref_mut(&mut self) -> &mut $flow<P, C> {
+                if !K::$fact {
+                    // SAFETY: as in `deref`.
+                    unsafe { core::hint::unreachable_unchecked() }
+                }
+                &mut self.0
+            }
+        }
+    };
+}
+
+held_flow!(DatagramFlow, DATAGRAM, datagram);
+held_flow!(StreamFlow, STREAM, stream);
 
 /// The kind of link a set that adds none to its stack's names ([`LinkBody::Added`]): no value of
 /// it can be made, so the variant over it is no link a stack holds.
@@ -130,7 +210,8 @@ impl<P, C: CellFlag, X> LinkBody<P, C, X> {
         make: impl FnOnce(&mut MaybeUninit<DatagramFlow<P, C>>) -> &mut DatagramFlow<P, C>,
     ) -> &mut Self {
         // SAFETY: `DATAGRAM` is the discriminant of the variant whose field is a
-        // `DatagramFlow<P, C>`, and `make` leaves a whole one at the place it is handed (its type).
+        // `DatagramFlow<P, C>` held by a body of every flow, laid out as the flow alone, and
+        // `make` leaves a whole one at the place it is handed (its type).
         unsafe { write_tagged(place, DATAGRAM, make) }
     }
 
@@ -139,9 +220,37 @@ impl<P, C: CellFlag, X> LinkBody<P, C, X> {
         place: &mut MaybeUninit<Self>,
         make: impl FnOnce(&mut MaybeUninit<StreamFlow<P, C>>) -> &mut StreamFlow<P, C>,
     ) -> &mut Self {
-        // SAFETY: `STREAM` is the discriminant of the variant whose field is a `StreamFlow<P, C>`,
-        // and `make` leaves a whole one at the place it is handed (its type).
+        // SAFETY: as in `Self::datagram_in`, for the stream variant.
         unsafe { write_tagged(place, STREAM, make) }
+    }
+}
+
+impl<P: PlacedSockets, C: CellFlag, X, K: Flows> LinkBody<P, C, X, K> {
+    /// [`Self::datagram_in`] in a body of flows `K`: none, `make` not called and `place` as it
+    /// was, where `K` holds no datagram link.
+    pub fn try_datagram_in(
+        place: &mut MaybeUninit<Self>,
+        make: impl FnOnce(&mut MaybeUninit<DatagramFlow<P, C>>) -> &mut DatagramFlow<P, C>,
+    ) -> Option<&mut Self> {
+        if !K::DATAGRAM {
+            return None;
+        }
+        // SAFETY: `DATAGRAM` is the discriminant of the variant whose field is a held
+        // `DatagramFlow<P, C>`, laid out as the flow alone, and `make` leaves a whole one at the
+        // place it is handed (its type); `K` holds the flow, as `Held::datagram` requires.
+        Some(unsafe { write_tagged(place, DATAGRAM, make) })
+    }
+
+    /// [`Self::try_datagram_in`] for the stream link `make` writes.
+    pub fn try_stream_in(
+        place: &mut MaybeUninit<Self>,
+        make: impl FnOnce(&mut MaybeUninit<StreamFlow<P, C>>) -> &mut StreamFlow<P, C>,
+    ) -> Option<&mut Self> {
+        if !K::STREAM {
+            return None;
+        }
+        // SAFETY: as in `Self::try_datagram_in`, for the stream variant.
+        Some(unsafe { write_tagged(place, STREAM, make) })
     }
 
     /// The same link, waited on by its owner when its socket can be
@@ -179,8 +288,8 @@ impl<P, C: CellFlag, X> LinkBody<P, C, X> {
 /// `make`, where the field lies, then its tag.
 ///
 /// # Safety
-/// `E` is a `repr(u8)` enum whose variant `tag` has one field, of type `V`, and `make` leaves a
-/// whole `V` at the place it is handed.
+/// `E` is a `repr(u8)` enum whose variant `tag` has one field, of type `V` or laid out as one
+/// (`repr(transparent)` over a `V`), and `make` leaves a whole `V` at the place it is handed.
 pub(crate) unsafe fn write_tagged<E, V>(
     place: &mut MaybeUninit<E>,
     tag: u8,
@@ -206,8 +315,12 @@ pub(crate) unsafe fn write_tagged<E, V>(
 // where it sets it up or ends it, none of them on the walk of its input, and each carries a call
 // instead of the test and every variant. Left inline are the entries whose answer is one
 // variant's alone.
-impl<P, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + 'static> BoxedLinkDriver
-    for LinkBody<P, C, X>
+impl<
+        P: PlacedSockets,
+        C: CellFlag,
+        X: SessionDatagramLink + BoxedLinkDriver + 'static,
+        K: Flows,
+    > BoxedLinkDriver for LinkBody<P, C, X, K>
 {
     // The copying send over the link's own type (`crate::link_storage::send_copied`), not the
     // flow's: the ring's entries are reached as this type's, and no table of a flow is built for
@@ -497,8 +610,12 @@ impl<P, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + 'static> BoxedLi
 // Inline, every entry but the two marked: the session's walk of a link's input (its turn, the
 // read, the take of what was read) reaches these at each message received, where a call would be
 // paid per message.
-impl<P, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + 'static> SessionDatagramLink
-    for LinkBody<P, C, X>
+impl<
+        P: PlacedSockets,
+        C: CellFlag,
+        X: SessionDatagramLink + BoxedLinkDriver + 'static,
+        K: Flows,
+    > SessionDatagramLink for LinkBody<P, C, X, K>
 {
     fn service(&self) {
         on_flow!(self, flow => flow.service())

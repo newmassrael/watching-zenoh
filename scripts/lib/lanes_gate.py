@@ -27,7 +27,8 @@ declaration nothing reads. Findings, each a word the reader can grep:
               (`tools`) is no such ask: its entry is keyed by its version and install inputs,
               and what building it takes from the system is the entry's `packages`, not the lane's
   CADENCE     a job of a hosted workflow runs a lane on another run than the lane's `cadence`
-              says (a nightly lane on the push run, a push lane on the scheduled run only), or a
+              says (a dispatched lane on the push run, a push lane on the dispatched runs only, a
+              nightly lane on the change runs, a change lane kept off them by `CHANGE_OFF`), or a
               job of a workflow that both a push and a schedule start does not say in its `if`
               which of the two runs it belongs to (`PUSH_RUN` or `NIGHTLY_RUN`), so the
               night would repeat it or the push run would carry a nightly lane; or a schedule
@@ -42,9 +43,11 @@ declaration nothing reads. Findings, each a word the reader can grep:
               earlier lane would skip it and hide its own (each such step's `if` holds `LANE_IF`,
               or a status rule of its own, `always()` or `failure()`)
 
-A nightly lane's verdict reaches the push runs too: ci.yml's `nightly-verdict` job prints each
-failed job of the newest finished scheduled run on the push run that follows it, so a nightly red
-is seen by whoever reads only the push runs.
+A change lane is judged at each commit of main the night dispatcher reaches, by its workflow's
+change run (scripts/lib/nights.json, `change`), and a nightly lane by the night alone; a nightly
+lane's verdict reaches the push runs too: ci.yml's `nightly-verdict` job prints each failed job of
+the newest finished night on the push run that follows it, so a nightly red is seen by whoever
+reads only the push runs.
 
 It reads the checkout (the index's paths, the files on disk), so it judges what a commit would
 carry. It prints the lanes by class; how many of them are opaque is `lane_digest.py --check`'s.
@@ -82,6 +85,11 @@ NIGHT_INPUT = "night"
 PUSH_RUN = f"(github.event_name != 'workflow_dispatch' || !inputs.{NIGHT_INPUT})"
 PUSH_ONLY = "github.event_name == 'push'"
 NIGHTLY_RUN = f"(github.event_name == 'workflow_dispatch' && inputs.{NIGHT_INPUT})"
+#: The input a change run is dispatched with (scripts/lib/nights.json, `change`): the night's jobs
+#: at one commit of main, less those of a nightly lane, whose `if` holds `CHANGE_OFF`
+#: (docs/design/commit-verdicts.md).
+CHANGE_INPUT = "change"
+CHANGE_OFF = f"!inputs.{CHANGE_INPUT}"
 #: The step that ends a job's prerequisites (checkout, toolchains, caches): it passes only when
 #: every step before it did. Each step from the job's first lane to its last runs on it alone, so a
 #: lane gives its verdict whatever an earlier lane found, and none runs on a failed prerequisite.
@@ -166,30 +174,42 @@ def _triggers(doc: dict) -> set[str]:
     return set()
 
 
-def _has_night(doc: dict) -> bool:
-    """Whether a workflow's dispatch takes `NIGHT_INPUT`, so that one of its runs is its night."""
+def _dispatch_inputs(doc: dict) -> dict:
     on = doc.get("on", doc.get(True))
     dispatch = on.get("workflow_dispatch") if isinstance(on, dict) else None
     inputs = dispatch.get("inputs") if isinstance(dispatch, dict) else None
-    return isinstance(inputs, dict) and NIGHT_INPUT in inputs
+    return inputs if isinstance(inputs, dict) else {}
 
 
-def job_cadence(pushed: bool, night: bool, job: dict) -> str | None:
-    """The run a job belongs to, "push" or "nightly", of a workflow a push starts or not and that
-    has a night (`_has_night`) or not; None when the job does not say and its workflow does not
-    either (a push starts it and it has a night). A workflow no push starts runs on a schedule or a
-    dispatch alone, and each of its runs is a night (nightly.yml, which night-dispatch.yml
-    dispatches)."""
+def _has_night(doc: dict) -> bool:
+    """Whether a workflow's dispatch takes `NIGHT_INPUT`, so that one of its runs is its night."""
+    return NIGHT_INPUT in _dispatch_inputs(doc)
+
+
+def _has_change(doc: dict) -> bool:
+    """Whether a workflow's dispatch takes `CHANGE_INPUT`, so that a change run judges its jobs."""
+    return CHANGE_INPUT in _dispatch_inputs(doc)
+
+
+def job_cadence(pushed: bool, night: bool, job: dict, change: bool = False) -> str | None:
+    """The run a job belongs to, "push", "change" or "nightly", of a workflow a push starts or not,
+    that has a night (`_has_night`) or not and whose dispatch takes `CHANGE_INPUT` or not; None
+    when the job does not say and its workflow does not either (a push starts it and it has a
+    night). A workflow no push starts runs on a dispatch alone, and each of its runs is a night
+    or, when it takes `CHANGE_INPUT`, a change run too (nightly.yml, which night-dispatch.yml
+    dispatches). A dispatched job of a workflow that takes `CHANGE_INPUT` is a change job unless
+    its `if` holds `CHANGE_OFF`, which keeps it to the night."""
+    cond = str(job.get("if") or "")
+    dispatched = "nightly" if not change or CHANGE_OFF in cond else "change"
     if not pushed:
-        return "nightly"
+        return dispatched
     if not night:
         return "push"
-    cond = str(job.get("if") or "")
     push = PUSH_RUN in cond or PUSH_ONLY in cond
     nightly = NIGHTLY_RUN in cond
     if push == nightly:
         return None
-    return "push" if push else "nightly"
+    return "push" if push else dispatched
 
 
 def _needed_by_every_run(name: str, job: dict, jobs: dict, pushed: bool, night: bool) -> bool:
@@ -206,8 +226,8 @@ def _needed_by_every_run(name: str, job: dict, jobs: dict, pushed: bool, night: 
         if name in ([needs] if isinstance(needs, str) else needs or []):
             cadence = job_cadence(pushed, night, other)
             if cadence is not None:
-                runs.add(cadence)
-    return runs == {"push", "nightly"}
+                runs.add("push" if cadence == "push" else "dispatched")
+    return runs == {"push", "dispatched"}
 
 
 def _job_lanes(job: dict) -> list[str]:
@@ -229,7 +249,7 @@ def cadence_findings(entries: list[lane_decl.LaneDecl], workflows: dict[str, dic
     out: list[str] = []
     for path, doc in workflows.items():
         triggers = _triggers(doc)
-        pushed, night = "push" in triggers, _has_night(doc)
+        pushed, night, change = "push" in triggers, _has_night(doc), _has_change(doc)
         if {"push", "schedule"} <= triggers:
             out.append(f"CADENCE {path}: a push and a schedule both start the workflow: its night is a "
                        f"dispatch with `{NIGHT_INPUT}` (night-dispatch.yml), and a scheduled run would "
@@ -238,7 +258,7 @@ def cadence_findings(entries: list[lane_decl.LaneDecl], workflows: dict[str, dic
         for name, job in jobs.items():
             if not isinstance(job, dict):
                 continue
-            cadence = job_cadence(pushed, night, job)
+            cadence = job_cadence(pushed, night, job, change)
             if cadence is None and _needed_by_every_run(name, job, jobs, pushed, night):
                 continue
             if cadence is None:
@@ -328,7 +348,8 @@ def check(root: Path) -> int:
     by = {c: sum(1 for e in entries if e.cls == c) for c in lane_decl.CLASSES}
     print(f"lanes_gate: OK -- {len(entries)} lane(s) declared, one per dispatch line: "
           + ", ".join(f"{n} {c}" for c, n in by.items())
-          + f"; {sum(1 for e in entries if e.cadence == 'nightly')} judged nightly")
+          + f"; {sum(1 for e in entries if e.cadence == 'change')} judged by the change runs, "
+          + f"{sum(1 for e in entries if e.cadence == 'nightly')} by the night alone")
     return 0
 
 
@@ -341,7 +362,7 @@ _RUNCI = (
     "run_layer B layer_b_y || overall=1\n"
 )
 _DECL = (
-    'schema = "wz-lanes/4"\n\n'
+    'schema = "wz-lanes/5"\n\n'
     '[[lane]]\nid = "A"\nfn = "layer_a_x"\nclass = "D"\ndecl = ["docs/**"]\npackages = ["crates:app"]\n\n'
     '[[lane]]\nid = "B"\nfn = "layer_b_y"\nclass = "E"\nreason = "an oracle"\nlegs = "scripts/lib/legs.toml"\n'
 )
@@ -415,9 +436,11 @@ def selftest() -> int:
 def _selftest_cadence() -> int:
     """The CADENCE rule over workflow fixtures; the number of cases."""
     decl = (
-        'schema = "wz-lanes/4"\n\n'
+        'schema = "wz-lanes/5"\n\n'
         '[[lane]]\nid = "A"\nfn = "layer_a_x"\nclass = "D"\ntier = "postsubmit"\n\n'
         '[[lane]]\nid = "B"\nfn = "layer_b_y"\nclass = "D"\ntier = "postsubmit"\ncadence = "nightly"\n'
+        'cadence_reason = "one run is 5 h"\n\n'
+        '[[lane]]\nid = "C"\nfn = "layer_c_z"\nclass = "D"\ntier = "postsubmit"\ncadence = "change"\n'
     )
     entries, bad = lane_decl.parse(decl)
     assert bad == [], bad
@@ -438,8 +461,26 @@ def _selftest_cadence() -> int:
     }}
     planned = {"a": {**job("A", PUSH_RUN), "needs": "plan"}, "b": {**job("B", NIGHTLY_RUN), "needs": ["plan"]}}
     cases = 0
+    changed = {"push": {"branches": ["main"]}, "workflow_dispatch": {"inputs": {
+        NIGHT_INPUT: {"type": "boolean", "default": False}, CHANGE_INPUT: {"type": "boolean", "default": False}}}}
+    off = f"{NIGHTLY_RUN} && {CHANGE_OFF}"
+    asked = {"workflow_dispatch": {"inputs": {CHANGE_INPUT: {"type": "boolean", "default": False}}}}
     # Each case: the workflows, whether a CADENCE finding is wanted, and the rule it exercises.
     for flows, want, rule in (
+        # Red if a change run's jobs are not read as judging the change lanes, or a night's job kept
+        # off the change runs is not read as nightly.
+        ({"ci.yml": {"on": changed, "jobs": {"c": job("C", NIGHTLY_RUN), "b": job("B", off), "a": job("A", PUSH_RUN)}}},
+         False, "a change lane on the dispatched runs, a nightly lane kept off the change runs"),
+        ({"ci.yml": {"on": changed, "jobs": {"b": job("B", NIGHTLY_RUN)}}}, True,
+         "a nightly lane a change run would run"),
+        ({"ci.yml": {"on": changed, "jobs": {"c": job("C", off)}}}, True,
+         "a change lane kept off the change runs"),
+        ({"ci.yml": {"on": both, "jobs": {"c": job("C", NIGHTLY_RUN)}}}, True,
+         "a change lane in a workflow no change run is dispatched of"),
+        ({"nightly.yml": {"on": asked, "jobs": {"c": job("C"), "b": job("B", CHANGE_OFF)}}}, False,
+         "a dispatch-only workflow that takes the change input: change and nightly jobs"),
+        ({"nightly.yml": {"on": asked, "jobs": {"b": job("B")}}}, True,
+         "a nightly lane on the change run of a dispatch-only workflow"),
         ({"ci.yml": clean}, False, "push and nightly jobs that say their run, each running its own lanes"),
         # Red if the boolean key PyYAML gives `on` is not read as the triggers.
         ({"ci.yml": {True: both, "jobs": clean["jobs"]}}, False, "the triggers under PyYAML's key for `on`"),

@@ -240,8 +240,8 @@ rust_host_triple() {
 # form, ride on every oracle form. They add doors under wz's own `wz_capi_c_` prefix and no type,
 # so no arm's layout moves, and the symbol census, which counts only upstream's four prefixes,
 # does not see them. `layout-doors` is the report the footprint legs read the library's types
-# through.
-WZ_CAPI_C_PLANE="clock-source,event-ring,supervision,resource-snapshot,identity-make,lifecycle-doors,switch-doors,segment-sender,rx-callback-offload,time-base,e2e-sender,config-verdict,group,layout-doors"
+# through, and `config-surface` puts the config doors in the library the doors' on form reads.
+WZ_CAPI_C_PLANE="clock-source,event-ring,supervision,resource-snapshot,identity-make,lifecycle-doors,switch-doors,segment-sender,rx-callback-offload,time-base,e2e-sender,config-verdict,group,layout-doors,config-surface"
 
 # wz_capi_c_engine: the engine of the oracle form. The caller names it in `WZ_CAPI_C_ENGINE`
 # (tokio or coop); unnamed, it is the cooperative engine, the one Layer C1cc compares the drop-in

@@ -101,9 +101,12 @@ pub enum ReplyOffer {
     /// Nothing written, for want of a reply's slot or of the socket's room, or ahead of the
     /// group's first JOIN: the same reply may be offered again.
     Refused,
-    /// Its codec, or the rules the session judges what the group sends by, refused it: nothing
-    /// written, and an offer of it again is refused the same.
+    /// Its codec refused it: nothing written, and an offer of it again is refused the same.
     Unwritten,
+    /// The rules the session judges what the group sends by refused it: nothing written, and an
+    /// offer of it again is refused the same. Kept apart from [`Self::Unwritten`], as nothing
+    /// is sent in the place of a reply the rules refuse.
+    Denied,
 }
 
 /// What a group's transmit state counts and tells of itself in counts and a flag of its runtime's
@@ -115,6 +118,8 @@ pub struct GroupTxCounts<R: SessionRuntime> {
     drops: [R::Count; Priority::NUM],
     /// How many replies were dropped for want of a slot or of room.
     dropped: R::Count,
+    /// How many replies were not written for their own bytes, which their codec refused.
+    unwritable: R::Count,
     /// Whether a JOIN of the group left through this state, ahead of which no frame of it leaves.
     announced: R::Flag,
     /// How many datagrams a send the stack failed lost.
@@ -136,6 +141,7 @@ impl<R: SessionRuntime> Default for GroupTxCounts<R> {
         Self {
             drops: core::array::from_fn(|_| R::Count::new(0)),
             dropped: R::Count::new(0),
+            unwritable: R::Count::new(0),
             announced: R::Flag::new(false),
             lost: R::Count::new(0),
             #[cfg(feature = "link-loss-count")]
@@ -164,6 +170,12 @@ impl<R: SessionRuntime> GroupTxCounts<R> {
     /// How many replies were dropped for want of a slot or of room.
     pub fn dropped(&self) -> u32 {
         Self::count(&self.dropped)
+    }
+
+    /// How many replies were not written for their own bytes, which their codec refused: each
+    /// answered by the Err in its place where that Err could be written.
+    pub fn unwritable_replies(&self) -> u32 {
+        Self::count(&self.unwritable)
     }
 
     /// Every message the group dropped before it took a frame number: the session's own of every
@@ -197,6 +209,12 @@ impl<R: SessionRuntime> GroupTxCounts<R> {
     ))]
     pub fn count_reply_drop(&self) {
         self.dropped.add_one(Ordering::Relaxed);
+    }
+
+    /// One reply not written for its own bytes
+    /// (`wz_session_core::multicast_reply_sink::Enqueued::Unwritable`).
+    pub fn count_unwritable_reply(&self) {
+        self.unwritable.add_one(Ordering::Relaxed);
     }
 
     /// A JOIN of the group left.

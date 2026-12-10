@@ -1,18 +1,20 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The `iface` and `iface.all` terms: the capture interfaces a row's
-//! direction was read off, by the names the capture's interface descriptions
-//! give them ([`crate::filter`], "`iface` reads the interfaces a row's
-//! direction was captured on").
+//! The `iface` and `iface.all` terms: the capture interface a row's packet
+//! was read off, by the name the capture's interface descriptions give it
+//! ([`crate::filter`], "`iface` reads the interface a row's packet was
+//! captured on"), and the `first_byte` of a field document's row, which names
+//! that interface beside the packet.
 
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use crate::capture_time::TsResolution;
 use crate::filter::{
-    Content, DirectionInterfaces, Filter, InterfaceNames, MovingFacts, Record, RecordView,
-    RowFacts, Truth,
+    Content, Filter, InterfaceNames, MovingFacts, Record, RecordView, RowFacts, Truth,
 };
+use crate::ip_facts::PacketInterface;
 use crate::link::FlowKey;
 use crate::pcapng::InterfaceName;
 use wz_session_core::passive::Direction;
@@ -33,12 +35,13 @@ fn described_as(described: &[(usize, u32, Option<&str>)]) -> Vec<InterfaceName> 
         .collect()
 }
 
-/// A direction read off `held`, and off more besides when `more`.
-fn seen(held: &[u32], more: bool) -> DirectionInterfaces {
-    DirectionInterfaces::of(&crate::ip_facts::Ids {
-        held: held.to_vec(),
-        more,
-    })
+/// Interface `id` of section `section`, as a packet read off it names it.
+fn on(section: u32, id: u32) -> PacketInterface {
+    PacketInterface {
+        section,
+        id,
+        resolution: TsResolution::MICROS,
+    }
 }
 
 fn view(row: Option<RowFacts<'_>>) -> RecordView<'_> {
@@ -48,7 +51,7 @@ fn view(row: Option<RowFacts<'_>>) -> RecordView<'_> {
         kind: Record::None,
         payload_bytes: None,
         value: Content::Whole(b""),
-        observed_at_ms: None,
+        observed_at_ns: None,
         elapsed_ms: None,
         unit_offset: Some(0),
         source_delay_ms: None,
@@ -61,17 +64,13 @@ fn view(row: Option<RowFacts<'_>>) -> RecordView<'_> {
     }
 }
 
-/// `selector` read against `names`, over a row whose direction was read off
-/// `interfaces`.
-fn judged(
-    selector: &str,
-    names: &InterfaceNames,
-    interfaces: Option<DirectionInterfaces>,
-) -> Truth {
+/// `selector` read against `names`, over a row whose packet was read off
+/// `interface`.
+fn judged(selector: &str, names: &InterfaceNames, interface: Option<PacketInterface>) -> Truth {
     let flow = FlowKey::serial_line();
     let messages = ["KeepAlive"];
     let facts = RowFacts::of(&messages, Some(0), None, 0, &flow, Direction::A, None)
-        .with_interfaces(interfaces);
+        .with_interface(interface);
     Filter::parse(selector)
         .unwrap_or_else(|e| panic!("{selector}: {e}"))
         .interfaces_named_by(names)
@@ -79,24 +78,24 @@ fn judged(
 }
 
 #[track_caller]
-fn assert_judged(names: &InterfaceNames, interfaces: DirectionInterfaces, cases: &[(&str, Truth)]) {
+fn assert_judged(names: &InterfaceNames, interface: PacketInterface, cases: &[(&str, Truth)]) {
     for &(selector, want) in cases {
         assert_eq!(
-            judged(selector, names, Some(interfaces)),
+            judged(selector, names, Some(interface)),
             want,
-            "{selector} over {:?}",
-            interfaces.ids()
+            "{selector} over {interface:?}"
         );
     }
 }
 
-/// Each operator over a direction read off one named interface.
+/// Each operator over a row read off one named interface; `iface.all` reads
+/// the same one interface.
 #[test]
 fn each_operator_reads_the_name_of_the_rows_interface() {
     let names = names(&[(0, 0, Some("eth0")), (0, 1, Some("wlan0"))]);
     assert_judged(
         &names,
-        seen(&[0], false),
+        on(0, 0),
         &[
             ("iface == eth0", Truth::Yes),
             ("iface == wlan0", Truth::No),
@@ -112,6 +111,15 @@ fn each_operator_reads_the_name_of_the_rows_interface() {
             ("iface.all != eth0", Truth::No),
             ("iface.all != wlan0", Truth::Yes),
             ("not iface == eth0", Truth::No),
+        ],
+    );
+    assert_judged(
+        &names,
+        on(0, 1),
+        &[
+            ("iface == eth0", Truth::No),
+            ("iface == wlan0", Truth::Yes),
+            ("iface.all == wlan0", Truth::Yes),
         ],
     );
 }
@@ -136,161 +144,75 @@ fn iface_all_refuses_a_list_and_iface_takes_one() {
     }
 }
 
-/// A direction read off two interfaces: `iface` asks whether ANY has the
-/// name and `iface.all` whether EVERY one has; `!=` is the negation of each.
+/// Ids restart in each pcapng section: the same id in two sections is two
+/// interfaces, each named by its own section's description.
 #[test]
-fn several_interfaces_are_read_as_any_and_as_every() {
-    let names = names(&[
-        (0, 0, Some("eth0")),
-        (0, 1, Some("wlan0")),
-        (0, 2, Some("eth0")),
-    ]);
+fn the_same_id_in_two_sections_is_two_interfaces() {
+    let names = names(&[(0, 0, Some("eth0")), (1, 0, Some("eth1"))]);
+    assert_eq!(names.name_of(0, 0), Some("eth0"));
+    assert_eq!(names.name_of(1, 0), Some("eth1"));
+    assert_eq!(names.name_of(2, 0), None);
     assert_judged(
         &names,
-        seen(&[0, 1], false),
-        &[
-            ("iface == eth0", Truth::Yes),
-            ("iface == wlan0", Truth::Yes),
-            ("iface == lo", Truth::No),
-            ("iface != eth0", Truth::No),
-            ("iface in {lo, wlan0}", Truth::Yes),
-            ("iface.all == eth0", Truth::No),
-            ("iface.all == wlan0", Truth::No),
-            ("iface.all != eth0", Truth::Yes),
-        ],
-    );
-    // Two ids of one name: every interface has it.
-    assert_judged(
-        &names,
-        seen(&[0, 2], false),
-        &[
-            ("iface.all == eth0", Truth::Yes),
-            ("iface.all != eth0", Truth::No),
-            ("iface == wlan0", Truth::No),
-        ],
-    );
-}
-
-/// An interface description that states no name: the interface could be the
-/// one asked or not, so the row is undecided where that changes the answer,
-/// and decided by the interfaces that are named where it does not.
-#[test]
-fn an_interface_described_with_no_name_is_undecided() {
-    let names = names(&[(0, 0, Some("eth0")), (0, 1, None)]);
-    assert_eq!(names.name_of(1), None);
-    assert_judged(
-        &names,
-        seen(&[1], false),
-        &[
-            ("iface == eth0", Truth::Unknown),
-            ("iface != eth0", Truth::Unknown),
-            ("iface in {eth0, lo}", Truth::Unknown),
-            ("iface.all == eth0", Truth::Unknown),
-            ("iface.all != eth0", Truth::Unknown),
-        ],
-    );
-    assert_judged(
-        &names,
-        seen(&[0, 1], false),
-        &[
-            ("iface == eth0", Truth::Yes),
-            ("iface != eth0", Truth::No),
-            ("iface == lo", Truth::Unknown),
-            ("iface.all == eth0", Truth::Unknown),
-            ("iface.all == lo", Truth::No),
-        ],
-    );
-}
-
-/// A direction read off more interfaces than a flow holds: the one left out
-/// could be any, so only an interface held decides.
-#[test]
-fn a_direction_read_off_more_interfaces_than_held_is_undecided() {
-    let named: Vec<(usize, u32, Option<&str>)> = (0..5).map(|id| (0, id, Some("eth0"))).collect();
-    let names = names(&named);
-    let held = [0, 1, 2, 3];
-    assert_eq!(held.len(), crate::ip_facts::IDS_HELD);
-    let more = seen(&held, true);
-    assert!(more.more());
-    assert_judged(
-        &names,
-        more,
-        &[
-            ("iface == eth0", Truth::Yes),
-            ("iface == lo", Truth::Unknown),
-            ("iface != lo", Truth::Unknown),
-            ("iface.all == eth0", Truth::Unknown),
-            ("iface.all == lo", Truth::No),
-        ],
-    );
-    // The control: the same interfaces and no more decide every term.
-    assert_judged(
-        &names,
-        seen(&held, false),
-        &[
-            ("iface == lo", Truth::No),
-            ("iface != lo", Truth::Yes),
-            ("iface.all == eth0", Truth::Yes),
-        ],
-    );
-    // A direction handed more ids than it holds keeps the first and says so.
-    let five = seen(&[0, 1, 2, 3, 4], false);
-    assert_eq!(five.ids(), &held);
-    assert!(five.more());
-}
-
-/// One id two sections name differently: a flow keeps the id and not the
-/// section, so the capture cannot say which interface it was.
-#[test]
-fn an_id_two_sections_name_differently_is_undecided() {
-    let disagree = names(&[(0, 0, Some("eth0")), (1, 0, Some("eth1"))]);
-    assert_eq!(disagree.name_of(0), None);
-    assert_judged(
-        &disagree,
-        seen(&[0], false),
-        &[
-            ("iface == eth0", Truth::Unknown),
-            ("iface == eth1", Truth::Unknown),
-            ("iface == lo", Truth::Unknown),
-            ("iface.all == eth0", Truth::Unknown),
-        ],
-    );
-    // The control: two sections that agree name the id.
-    let agree = names(&[(0, 0, Some("eth0")), (1, 0, Some("eth0"))]);
-    assert_eq!(agree.name_of(0), Some("eth0"));
-    assert_judged(
-        &agree,
-        seen(&[0], false),
+        on(0, 0),
         &[("iface == eth0", Truth::Yes), ("iface == eth1", Truth::No)],
     );
-    // One section naming an id and another numbering it with no name.
-    let half = names(&[(0, 0, Some("eth0")), (1, 0, None)]);
-    assert_eq!(half.name_of(0), None);
+    assert_judged(
+        &names,
+        on(1, 0),
+        &[("iface == eth0", Truth::No), ("iface == eth1", Truth::Yes)],
+    );
+}
+
+/// An interface described with no name, one described twice with two names,
+/// and one no description numbers: the interface could be the one asked or
+/// not, so the row is undecided.
+#[test]
+fn an_interface_the_capture_cannot_name_is_undecided() {
+    let names = names(&[
+        (0, 0, Some("eth0")),
+        (0, 1, None),
+        (0, 2, Some("eth2")),
+        (0, 2, Some("eth3")),
+        (0, 3, Some("eth3")),
+        (0, 3, None),
+    ]);
+    for id in [1, 2, 3, 4] {
+        assert_eq!(names.name_of(0, id), None, "{id}");
+        assert_judged(
+            &names,
+            on(0, id),
+            &[
+                ("iface == eth0", Truth::Unknown),
+                ("iface != eth0", Truth::Unknown),
+                ("iface in {eth0, lo}", Truth::Unknown),
+                ("iface.all == eth0", Truth::Unknown),
+                ("iface.all != eth3", Truth::Unknown),
+            ],
+        );
+    }
+    // The control: the named interface beside them decides.
+    assert_judged(&names, on(0, 0), &[("iface == eth0", Truth::Yes)]);
 }
 
 /// Where nothing names the interfaces (a capture with no interface
-/// descriptions, a classic pcap), a plane handed no interfaces, a row with no
-/// facts, and a selector not read against the capture, every `iface` term is
-/// undecided and never `no`.
+/// descriptions, a classic pcap), a plane that holds no interface for the
+/// packet, a row with no facts, and a selector not read against the capture,
+/// every `iface` term is undecided and never `no`.
 #[test]
-fn an_iface_term_without_names_or_interfaces_is_undecided() {
+fn an_iface_term_without_names_or_an_interface_is_undecided() {
     let none = InterfaceNames::default();
+    let named = names(&[(0, 0, Some("eth0"))]);
     for selector in ["iface == eth0", "iface != eth0", "iface.all == eth0"] {
         assert_eq!(
-            judged(selector, &none, Some(seen(&[0], false))),
+            judged(selector, &none, Some(on(0, 0))),
             Truth::Unknown,
             "{selector}: no names"
         );
         assert_eq!(
-            judged(selector, &none, Some(seen(&[], false))),
-            Truth::Unknown,
-            "{selector}: no interface"
-        );
-        let named = names(&[(0, 0, Some("eth0"))]);
-        assert_eq!(
             judged(selector, &named, None),
             Truth::Unknown,
-            "{selector}: no interfaces handed"
+            "{selector}: no interface held"
         );
         let filter = Filter::parse(selector).expect("compiles");
         assert!(
@@ -302,11 +224,11 @@ fn an_iface_term_without_names_or_interfaces_is_undecided() {
             Truth::Unknown,
             "{selector}: no row"
         );
-        // Not read against a capture: the name means no ids yet.
+        // Not read against a capture: the name means no interface yet.
         let flow = FlowKey::serial_line();
         let messages = ["KeepAlive"];
         let facts = RowFacts::of(&messages, Some(0), None, 0, &flow, Direction::A, None)
-            .with_interfaces(Some(seen(&[0], false)));
+            .with_interface(Some(on(0, 0)));
         assert_eq!(
             filter.matches(&view(Some(facts))),
             Truth::Unknown,
@@ -320,40 +242,34 @@ fn an_iface_term_without_names_or_interfaces_is_undecided() {
 #[test]
 fn a_filter_read_again_judges_by_the_names_it_was_read_against_last() {
     let first = names(&[(0, 0, Some("eth0"))]);
-    let later = names(&[(0, 0, Some("eth0")), (1, 0, Some("eth1"))]);
+    let later = names(&[(0, 0, Some("eth1"))]);
     let flow = FlowKey::serial_line();
     let messages = ["KeepAlive"];
     let facts = RowFacts::of(&messages, Some(0), None, 0, &flow, Direction::A, None)
-        .with_interfaces(Some(seen(&[0], false)));
+        .with_interface(Some(on(0, 0)));
     let filter = Filter::parse("iface == eth0").expect("compiles");
     let read = filter.interfaces_named_by(&first);
     assert_eq!(read.matches(&view(Some(facts))), Truth::Yes);
     assert_eq!(
         read.interfaces_named_by(&later).matches(&view(Some(facts))),
-        Truth::Unknown
+        Truth::No
     );
 }
 
-/// The facts an `iface` term reads move after a row was judged, and only a
-/// selector that reads them says so.
+/// The interface a packet was read off is fixed when the packet is read, so
+/// an `iface` term reads no fact that moves after a row was judged.
 #[test]
-fn only_an_iface_term_reads_the_moving_interfaces() {
+fn an_iface_term_reads_no_moving_fact() {
     let moving = |selector: &str| Filter::parse(selector).expect("compiles").moving_facts();
-    assert_eq!(
-        moving("iface == eth0"),
-        MovingFacts {
-            word: false,
-            interfaces: true
-        }
-    );
+    assert_eq!(moving("iface == eth0"), MovingFacts::default());
     assert_eq!(
         moving("iface.all != eth0 and zenoh == yes"),
-        MovingFacts {
-            word: true,
-            interfaces: true
-        }
+        MovingFacts { word: true }
     );
     assert_eq!(moving("link == udp"), MovingFacts::default());
+    assert!(Filter::parse("iface == eth0")
+        .expect("compiles")
+        .reads_interfaces());
     assert!(!Filter::parse("link == udp")
         .expect("compiles")
         .reads_interfaces());
@@ -436,14 +352,15 @@ mod documents {
     /// Each flow by the lower end's port.
     const BOTH_ON_ETH0: u16 = 40001;
     const UNNAMED: u16 = 40002;
-    const SECTIONS_DISAGREE: u16 = 40003;
+    const SECOND_SECTION: u16 = 40003;
     const TWO_INTERFACES: u16 = 40004;
-    const MORE_THAN_HELD: u16 = 40005;
 
     /// Two sections. The first describes `eth0`, `wlan0`, an interface with
-    /// no name, and `eth3` to `eth6`, as ids 0 to 6; the second `eth0` again
-    /// and `eth1` as ids 0 and 1, so id 1 is named twice, differently. And the
-    /// end of the first section, where a capture read in two windows is cut.
+    /// no name, `eth3` and `eth4`, as ids 0 to 4; the second `eth0` again
+    /// and `eth1` as ids 0 and 1, so id 1 names `wlan0` in the first section
+    /// and `eth1` in the second. One direction is read off `eth0` and then
+    /// `eth3`, a packet each. And the end of the first section, where a
+    /// capture read in two windows is cut.
     fn capture() -> (Vec<u8>, usize) {
         let mut file = section_header();
         for name in [
@@ -452,8 +369,6 @@ mod documents {
             None,
             Some("eth3"),
             Some("eth4"),
-            Some("eth5"),
-            Some("eth6"),
         ] {
             file.extend(interface(name));
         }
@@ -467,16 +382,17 @@ mod documents {
         packet(&mut file, UNNAMED, true, 2);
         packet(&mut file, TWO_INTERFACES, true, 0);
         packet(&mut file, TWO_INTERFACES, true, 3);
-        for interface in [3, 4, 5, 6, 0] {
-            packet(&mut file, MORE_THAN_HELD, true, interface);
-        }
         let first = file.len();
         file.extend(section_header());
         file.extend(interface(Some("eth0")));
         file.extend(interface(Some("eth1")));
-        packet(&mut file, SECTIONS_DISAGREE, true, 1);
+        packet(&mut file, SECOND_SECTION, true, 1);
         (file, first)
     }
+
+    /// The `(section, interface_id)` of the packet each packet of `capture`
+    /// was read off, in capture order.
+    const READ_OFF: [(u64, u64); 6] = [(0, 0), (0, 0), (0, 2), (0, 0), (0, 3), (1, 1)];
 
     /// The field document of `capture` under `selector`.
     fn document(d: &crate::Dissection, capture: &[u8], selector: &str) -> String {
@@ -484,8 +400,8 @@ mod documents {
         crate::fields_json::fields_json_where(d, capture, None, None, &filter)
     }
 
-    /// The words of every row of a field document, by the lower end's port of
-    /// its flow and the row's direction.
+    /// The words of every row of a field document, in the document's order,
+    /// by the lower end's port of its flow and the row's direction.
     fn words(doc: &str) -> BTreeMap<(u64, String), Vec<String>> {
         fn walk(
             value: &Json5Value,
@@ -526,26 +442,58 @@ mod documents {
         out
     }
 
-    /// Every row of each flow and direction named in `want` reads its word,
-    /// and every flow of the capture is named.
+    /// Every flow and direction named in `want` has its rows read, in order,
+    /// the words `want` gives it, and every flow of the capture is named.
     #[track_caller]
     fn assert_words(
         d: &crate::Dissection,
         capture: &[u8],
         selector: &str,
-        want: &[(u16, &str, &str)],
+        want: &[(u16, &str, &[&str])],
     ) {
         let got = words(&document(d, capture, selector));
         assert_eq!(got.len(), want.len(), "{selector}: {got:?}");
-        for &(port, direction, word) in want {
+        for &(port, direction, words) in want {
             let rows = got
                 .get(&(u64::from(port), direction.to_string()))
                 .unwrap_or_else(|| panic!("{selector}: no row of {port} {direction}: {got:?}"));
-            assert!(
-                !rows.is_empty() && rows.iter().all(|w| w == word),
-                "{selector}: {port} {direction} reads {rows:?}, not {word}"
-            );
+            assert_eq!(rows, words, "{selector}: {port} {direction}");
         }
+    }
+
+    /// `(packet, section, interface_id)` of every row's `first_byte` that
+    /// places one, in the document's order.
+    fn first_bytes(doc: &str) -> Vec<(u64, Option<u64>, Option<u64>)> {
+        fn number(value: Option<&Json5Value>) -> Option<u64> {
+            match value {
+                Some(Json5Value::Number(n)) => n.parse().ok(),
+                _ => None,
+            }
+        }
+        fn walk(value: &Json5Value, out: &mut Vec<(u64, Option<u64>, Option<u64>)>) {
+            match value {
+                Json5Value::Object(entries) => {
+                    if let Some(at) = value.get("first_byte") {
+                        if let Some(packet) = number(at.get("packet")) {
+                            out.push((
+                                packet,
+                                number(at.get("section")),
+                                number(at.get("interface_id")),
+                            ));
+                        }
+                    }
+                    for (_, v) in entries {
+                        walk(v, out);
+                    }
+                }
+                Json5Value::Array(items) => items.iter().for_each(|i| walk(i, out)),
+                _ => {}
+            }
+        }
+        let parsed = json5::parse(doc).expect("the document is JSON");
+        let mut out = Vec::new();
+        walk(&parsed, &mut out);
+        out
     }
 
     #[test]
@@ -565,55 +513,78 @@ mod documents {
                 (0, 2, None),
                 (0, 3, Some("eth3")),
                 (0, 4, Some("eth4")),
-                (0, 5, Some("eth5")),
-                (0, 6, Some("eth6")),
                 (1, 0, Some("eth0")),
                 (1, 1, Some("eth1")),
             ]
         );
     }
 
-    /// The field document's rows, each judged by the interfaces of its
-    /// direction: every operator, both readings of several interfaces, and the
-    /// three interfaces the capture cannot name (no name, two names, one left
-    /// out of a full list).
+    /// Each row's `first_byte` names the interface ITS packet was read off,
+    /// by section and id, and not the flow's: the direction read off `eth0`
+    /// and then `eth3` names each, and the packet of the second section names
+    /// that section.
     #[test]
-    fn the_field_document_judges_each_row_by_its_directions_interfaces() {
+    fn each_rows_first_byte_names_the_interface_its_packet_was_read_off() {
         let (file, _) = capture();
         let d = crate::Dissection::from_capture(&file).expect("the capture reads");
+        let mut got = first_bytes(&document(&d, &file, ""));
+        got.sort_unstable();
+        got.dedup();
+        let want: Vec<(u64, Option<u64>, Option<u64>)> = READ_OFF
+            .iter()
+            .enumerate()
+            .map(|(packet, &(section, id))| (packet as u64, Some(section), Some(id)))
+            .collect();
+        assert_eq!(got, want);
+    }
+
+    /// The field document's rows, each judged by the interface its packet was
+    /// read off: every operator, the direction read off two interfaces a row
+    /// at a time, the second section's own id, and the interface the capture
+    /// cannot name.
+    #[test]
+    fn the_field_document_judges_each_row_by_its_packets_interface() {
+        let (file, _) = capture();
+        let d = crate::Dissection::from_capture(&file).expect("the capture reads");
+        let u = "undecided";
         let rows = |eth0: &'static str,
                     unnamed: &'static str,
-                    disagree: &'static str,
-                    two: &'static str,
-                    more: &'static str| {
+                    second: &'static str,
+                    two: [&'static str; 2]| {
             alloc::vec![
-                (BOTH_ON_ETH0, "a", eth0),
-                (BOTH_ON_ETH0, "b", eth0),
-                (UNNAMED, "a", unnamed),
-                (SECTIONS_DISAGREE, "a", disagree),
-                (TWO_INTERFACES, "a", two),
-                (MORE_THAN_HELD, "a", more),
+                (BOTH_ON_ETH0, "a", alloc::vec![eth0]),
+                (BOTH_ON_ETH0, "b", alloc::vec![eth0]),
+                (UNNAMED, "a", alloc::vec![unnamed]),
+                (SECOND_SECTION, "a", alloc::vec![second]),
+                (TWO_INTERFACES, "a", two.to_vec()),
             ]
         };
-        let u = "undecided";
         for (selector, want) in [
-            ("iface == eth0", rows("yes", u, u, "yes", u)),
-            ("iface != eth0", rows("no", u, u, "no", u)),
-            ("iface == eth3", rows("no", u, u, "yes", "yes")),
-            ("iface == wlan0", rows("no", u, u, "no", u)),
-            ("iface == eth1", rows("no", u, u, "no", u)),
-            ("iface in {wlan0, eth3}", rows("no", u, u, "yes", "yes")),
-            ("iface not in {wlan0, eth3}", rows("yes", u, u, "no", "no")),
-            ("iface.all == eth0", rows("yes", u, u, "no", "no")),
-            ("iface.all != eth0", rows("no", u, u, "yes", "yes")),
+            ("iface == eth0", rows("yes", u, "no", ["yes", "no"])),
+            ("iface != eth0", rows("no", u, "yes", ["no", "yes"])),
+            ("iface == eth3", rows("no", u, "no", ["no", "yes"])),
+            ("iface == wlan0", rows("no", u, "no", ["no", "no"])),
+            ("iface == eth1", rows("no", u, "yes", ["no", "no"])),
+            ("iface in {wlan0, eth3}", rows("no", u, "no", ["no", "yes"])),
+            (
+                "iface not in {wlan0, eth3}",
+                rows("yes", u, "yes", ["yes", "no"]),
+            ),
+            ("iface.all == eth0", rows("yes", u, "no", ["yes", "no"])),
+            ("iface.all != eth0", rows("no", u, "yes", ["no", "yes"])),
             // The control: a term that reads no interface decides every row.
-            ("link == udp", rows("yes", "yes", "yes", "yes", "yes")),
+            ("link == udp", rows("yes", "yes", "yes", ["yes", "yes"])),
         ] {
+            let want: Vec<(u16, &str, &[&str])> = want
+                .iter()
+                .map(|(port, direction, words)| (*port, *direction, words.as_slice()))
+                .collect();
             assert_words(&d, &file, selector, &want);
         }
     }
 
-    /// A classic pcap describes no interface by name: every row is undecided.
+    /// A classic pcap describes no interface by name: every row is undecided,
+    /// and each row's `first_byte` names the file's one interface.
     #[test]
     fn a_classic_capture_leaves_every_iface_term_undecided() {
         let packets: Vec<Vec<u8>> = [true, false]
@@ -642,17 +613,27 @@ mod documents {
                 &d,
                 &file,
                 selector,
-                &[(BOTH_ON_ETH0, "a", word), (BOTH_ON_ETH0, "b", word)],
+                &[
+                    (BOTH_ON_ETH0, "a", core::slice::from_ref(&word)),
+                    (BOTH_ON_ETH0, "b", core::slice::from_ref(&word)),
+                ],
             );
         }
+        let mut got = first_bytes(&document(&d, &file, ""));
+        got.sort_unstable();
+        got.dedup();
+        assert_eq!(
+            got,
+            alloc::vec![(0, Some(0), Some(0)), (1, Some(0), Some(0))]
+        );
     }
 
     /// A capture followed in two windows names its interfaces as the whole
-    /// file does, the second section numbered after the first; and a fold kept
-    /// between the windows that reads the interfaces begins again, since a
-    /// later section named an id the first had named otherwise.
+    /// file does, the second section numbered after the first; a fold kept
+    /// between the windows that reads the interfaces goes on, since a packet's
+    /// interface was named before the packet was read and keeps its name.
     #[test]
-    fn a_followed_capture_names_its_interfaces_and_moves_an_iface_fold() {
+    fn a_followed_capture_names_its_interfaces_and_an_iface_fold_goes_on() {
         let (file, first) = capture();
         let whole = crate::Dissection::from_capture(&file).expect("the capture reads");
         let mut cursor = crate::CaptureCursor::new();
@@ -660,50 +641,20 @@ mod documents {
         d.follow_container(&mut cursor, &file[..first])
             .expect("the first window follows");
         let early = crate::node::session_grouping(&d);
-        assert_eq!(d.interface_names().len(), 7);
+        assert_eq!(d.interface_names().len(), 5);
         d.follow_container(&mut cursor, &file)
             .expect("the second window follows");
         assert_eq!(d.interface_names(), whole.interface_names());
         let later = crate::node::session_grouping(&d);
-        let iface = MovingFacts {
-            word: false,
-            interfaces: true,
-        };
-        assert!(!early.continues_as(&later, iface), "id 1 was named again");
-        assert!(early.continues_as(&later, MovingFacts::default()));
-        assert!(early.continues_as(&early, iface));
-    }
-
-    /// A fold that reads the interfaces begins again when a direction it
-    /// judged is read off one more interface, and not when it is read off the
-    /// same one again.
-    #[test]
-    fn one_more_interface_on_a_direction_moves_an_iface_fold() {
-        let mut head = section_header();
-        head.extend(interface(Some("eth0")));
-        head.extend(interface(Some("eth1")));
-        head.extend(keep_alive(BOTH_ON_ETH0, true, 0, 1));
-        for (next, moves) in [(1u32, true), (0, false)] {
-            let mut file = head.clone();
-            file.extend(keep_alive(BOTH_ON_ETH0, true, next, 2));
-            let mut cursor = crate::CaptureCursor::new();
-            let mut d = crate::Dissection::new();
-            d.follow_container(&mut cursor, &head)
-                .expect("the first window follows");
-            let early = crate::node::session_grouping(&d);
-            d.follow_container(&mut cursor, &file)
-                .expect("the second window follows");
-            let later = crate::node::session_grouping(&d);
-            let iface = MovingFacts {
-                word: false,
-                interfaces: true,
-            };
-            assert_eq!(
-                !early.continues_as(&later, iface),
-                moves,
-                "interface {next}"
-            );
-        }
+        let iface = Filter::parse("iface == eth1")
+            .expect("compiles")
+            .moving_facts();
+        assert_eq!(iface, MovingFacts::default());
+        assert!(early.continues_as(&later, iface));
+        assert_eq!(
+            first_bytes(&document(&d, &file, "")),
+            first_bytes(&document(&whole, &file, ""))
+        );
     }
 
     /// The library's renderer and sentence, as the oracle's doors; `lie`
@@ -740,10 +691,11 @@ mod documents {
     }
 
     /// I1 over the capture: the oracle asks `iface` and `iface.all` of the
-    /// first names the document states, finds the words the document's
-    /// interfaces give, and catches a library that reads another word.
+    /// first names the document states, finds the words the interface of each
+    /// row's `first_byte` gives, and catches a library that reads another
+    /// word.
     #[test]
-    fn the_soundness_oracle_holds_the_iface_words_to_the_documents_interfaces() {
+    fn the_soundness_oracle_holds_the_iface_words_to_the_rows_interfaces() {
         let (file, _) = capture();
         let d = crate::Dissection::from_capture(&file).expect("the capture reads");
         let mut doors = Library {
@@ -770,7 +722,7 @@ mod documents {
             );
         }
         assert!(
-            !doors.asked.iter().any(|s| s == "iface == eth5"),
+            !doors.asked.iter().any(|s| s == "iface == eth1"),
             "only the first {} names are asked",
             soundness::IFACE_NAMES_HELD
         );

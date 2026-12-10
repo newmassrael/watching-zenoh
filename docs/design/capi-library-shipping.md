@@ -628,9 +628,13 @@ commit that makes the change on.
    the lane.
 
 The commit's definition is read from git's objects alone: its tree is unpacked into a temporary
-directory, with what cargo reads of each submodule at its pinned commit, and that tree's own copy
-of the program derives the lanes. A copy taken out of any commit and run with `python3 -I`
-answers by that commit's definition.
+directory, with what cargo reads of each submodule at its pinned commit. The code that reads it is
+the code that runs, never the commit's own: a pinned commit is older than the reader and may hold
+none of it. The running reader's modules (`scripts/lib` beside `dll_lanes.py`) are written over
+the unpacked tree's, so the tree's manifests, configurations, lane declarations and workflow are
+read as that commit has them, and the lanes are planned by the commit's own script's parting
+(`lane_digest.lanes`, `judged=False`). The program runs in place, from a checkout or an
+unpacked tree of the reader's commit, and is refused with no `commit_verdict.py` beside it.
 
 ### 8.2 What it is not
 
@@ -647,27 +651,50 @@ answers by that commit's definition.
 - A job of `ci.yml` that runs no lane step (the Windows DLL packages, a hosted-only job) is no
   lane of the derivation: its inputs are the whole tree, and its verdict is the package's own.
 - Only `ci.yml` is read: the lanes of `nightly.yml`, `mutation.yml` and `platform.yml` are not.
+- A text the reader cannot read the mode of is read whole: an older tree whose guarded-test helper
+  ran `test_legs.py` through an interpreter named by a variable (`"$_wz_gt_python" -I ...`) has
+  every lane that runs a guarded test read that module's selftest, whose cargo lists build every
+  package, so (a) holds for each of them there (146 DLL lanes at such a tree, 76 at one whose
+  helper names `python3`). The reader's key of those lanes holds the same over-count.
+- The running reader reads an older tree's data: a definition the reader no longer reads as that
+  tree wrote it (a profile, a declaration field it now requires) refuses the derivation there, with
+  the reason, and is not guessed.
 
 ### 8.3 The contract
 
 `dll_lanes.py --lanes [--at REV]` prints the derivation as one JSON line and reads no network.
-`dll_lanes.py --reds SHA [--at REV] [--repo OWNER/NAME]`, run in a checkout of the clone,
-prints one JSON line a pinning repository's candidate picker reads:
+`dll_lanes.py --reds SHA [SHA ...] [--at REV] [--repo OWNER/NAME]`, run in a checkout of the
+clone, prints one JSON line for each `SHA`, in their order, that a pinning repository's candidate
+picker reads:
 
     {"sha": SHA, "at": REV, "run": id or null | "runs": [id, ...], "lanes": [lane, ...],
      "jobs": [job, ...], "reds": [{"lane", "job", "conclusion"}, ...],
-     "unjudged": [{"lane", "job", "why"}, ...]}
+     "unjudged": [{"lane", "job", "why", "owed_by"?}, ...]}
 
 - `at` is the commit whose definition names the lanes, `SHA` itself unless `--at` names another.
-- The runs are every `ci.yml` run whose head is `SHA`, but one named for another commit, and every
-  dispatch named `<title> @ SHA` for a title of a candidate's runs of `ci.yml`
-  (`night_dispatch.CANDIDATE`): a push run of `main` replaced while it waited leaves the
-  commit's night to judge it. `run` names the one run, null for none; `runs` stands in its place
-  when there are several.
-- For each DLL lane and each instance of its job, the newest instance whose lane step judged is
-  the verdict: `success`, a red (`failure`, `timed_out`, in `reds`), or a step the run's plan
-  skipped because it reused a pass (its `lane-plan` artifact), which is a pass.
-- A lane with no judging instance is in `unjudged` with `why`: `cancelled`, `skipped`,
-  `not run`, `in progress`, or `no job` when no run has the job. Not judged is never red.
+- A derivation is kept by the hash of `at`'s tree and of the running reader (every module of
+  `scripts/lib`), under
+  `$XDG_CACHE_HOME/wz-dll-lanes` (default `~/.cache`), written by a rename: a tree is derived once
+  on a machine, and the SHAs of one call share it. One made, not read back, says what it cost on
+  stderr.
+- A tree no store holds analyses for (a clone that never planned, or a commit that changes the
+  planner's reader) makes every unit's analysis: some 440, about ten minutes on one worker. The
+  caller gives the workers with `WZ_JOBS` (`jobs.py`, one when unset) and may name another clone's
+  planner store with `WZ_PLAN_STORE` (`plan_store.py`).
+- The verdicts are `commit_verdict.read_commit`'s, the one reader of a commit's hosted verdicts
+  (`commit-verdicts.md`), the running copy asked of `ci.yml` by `at`'s units: the runs of `SHA` (its push runs, the
+  nights and change runs named for it), each unit's newest judging instance, and a unit a run's plan
+  skipped for a pass at the same key, which is a pass. `run` names the one run read, null for none;
+  `runs` stands in its place when there are several.
+- A unit that runs a DLL lane is in `reds` when its verdict is `fail` (`failure`, `timed_out`)
+  and in `unjudged` when it is `unjudged`, with the reader's `why` (`cancelled`, `skipped`,
+  `not run`, `in progress`, `no job`, `no run`) and its `owed_by` where the reader gives one. A
+  DLL lane no unit of `at` runs is unjudged `not owed`. Not judged is never red.
+- A line is `comparable` only when every DLL lane is judged; otherwise `"comparable": false,
+  "because": "unjudged N"`, and its reds are not counted against another commit's. With `--ask` it
+  asks the dispatcher (`night_dispatch.ask`) for the candidate's runs that judge what it has not,
+  unless an ask newer than its runs waits, and names the ask in `asked`.
+- `--pick PINNED CANDIDATE...` answers the pin: the first candidate given that is comparable and
+  holds fewer reds than the pinned commit, itself comparable; else none, with why.
 - Exit 0 answered; 4 the runs could not be read; 2 a usage error, or a definition that cannot be
-  derived at `REV` (the reason on stderr).
+  derived at `REV` (the reason on stderr). On 4 or 2 the SHA it names and those after it have no line.

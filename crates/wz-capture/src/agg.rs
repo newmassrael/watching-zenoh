@@ -1880,7 +1880,7 @@ impl ThroughputTable {
             // direction of this list, not a reading taken here.
             zid: ctx.zid(direction),
             receiver_zid: ctx.zid(direction.peer()),
-            observed_at_ms: frame.observed_at_ms,
+            observed_at_ns: frame.observed_at_ns,
             elapsed_ms: elapsed_since(self.capture_origin_ms, frame.observed_at_ms),
             // R311y636 (§1.1v) — this plane folds RECORDS, so it has no
             // exchange outcome to offer and says so. An outcome term over it is

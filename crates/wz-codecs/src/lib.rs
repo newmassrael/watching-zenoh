@@ -226,6 +226,17 @@ pub mod ext_zbuf {
     ));
 }
 
+// The vectors crc32.scxml states (`<sce:test-vector>`), as SCE emits them beside the
+// codec (`xtask regen`): the Rust half of the rows Layer Bc runs against the C11 emission.
+// The module reads the codec through `super`, so it is declared beside it.
+#[cfg(all(test, feature = "alloc", feature = "codec-serial"))]
+mod crc32_test {
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../out/wz-codecs/crc32_test.rs"
+    ));
+}
+
 // R311ns — zenoh-pico SERIAL-link frame CRC32 (algorithm kind). The
 // `crc32` SCXML emits a free function (not a codec struct); the
 // `serial_envelope` codec carries its 4-byte LE result as a field.
@@ -236,17 +247,6 @@ pub mod crc32 {
         env!("CARGO_MANIFEST_DIR"),
         "/../../out/wz-codecs/crc32.rs"
     ));
-
-    // The vectors crc32.scxml states (`<sce:test-vector>`), as SCE emits them beside the
-    // codec (`xtask regen`): the Rust half of the rows Layer Bc runs against the C11 emission.
-    #[cfg(all(test, feature = "alloc"))]
-    mod document_vectors {
-        use super::*;
-        include!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../out/wz-codecs/crc32_test.rs"
-        ));
-    }
 }
 
 // R311ns — serial-link pre-COBS frame envelope (codec kind):
@@ -301,6 +301,17 @@ pub mod close {
     ));
 }
 
+// The vectors frame.scxml states (`<sce:test-vector>`), as SCE emits them beside the
+// codec (`xtask regen`): the Rust half of the rows Layer Bc runs against the C11 emission.
+// The module reads the codec through `super`, so it is declared beside it.
+#[cfg(all(test, feature = "alloc", feature = "codec-frame"))]
+mod frame_test {
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../out/wz-codecs/frame_test.rs"
+    ));
+}
+
 #[cfg(feature = "codec-frame")]
 pub mod frame {
     codec_alloc_prelude!();
@@ -308,17 +319,17 @@ pub mod frame {
         env!("CARGO_MANIFEST_DIR"),
         "/../../out/wz-codecs/frame.rs"
     ));
+}
 
-    // The vectors frame.scxml states (`<sce:test-vector>`), as SCE emits them beside the
-    // codec (`xtask regen`): the Rust half of the rows Layer Bc runs against the C11 emission.
-    #[cfg(all(test, feature = "alloc"))]
-    mod document_vectors {
-        use super::*;
-        include!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../out/wz-codecs/frame_test.rs"
-        ));
-    }
+// The vectors fragment.scxml states (`<sce:test-vector>`), as SCE emits them beside the
+// codec (`xtask regen`): the Rust half of the rows Layer Bc runs against the C11 emission.
+// The module reads the codec through `super`, so it is declared beside it.
+#[cfg(all(test, feature = "alloc", feature = "codec-fragment"))]
+mod fragment_test {
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../out/wz-codecs/fragment_test.rs"
+    ));
 }
 
 #[cfg(feature = "codec-fragment")]
@@ -328,17 +339,6 @@ pub mod fragment {
         env!("CARGO_MANIFEST_DIR"),
         "/../../out/wz-codecs/fragment.rs"
     ));
-
-    // The vectors fragment.scxml states (`<sce:test-vector>`), as SCE emits them beside the
-    // codec (`xtask regen`): the Rust half of the rows Layer Bc runs against the C11 emission.
-    #[cfg(all(test, feature = "alloc"))]
-    mod document_vectors {
-        use super::*;
-        include!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../out/wz-codecs/fragment_test.rs"
-        ));
-    }
 }
 
 #[cfg(feature = "codec-scout")]
@@ -377,23 +377,23 @@ pub mod join {
     ));
 }
 
+// The vectors locator.scxml states (`<sce:test-vector>`), as SCE emits them beside the
+// codec (`xtask regen`): the Rust half of the rows Layer Bc runs against the C11 emission.
+// The module reads the codec through `super`, so it is declared beside it.
+#[cfg(all(test, feature = "alloc"))]
+mod locator_test {
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../out/wz-codecs/locator_test.rs"
+    ));
+}
+
 pub mod locator {
     codec_alloc_prelude!();
     include!(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../out/wz-codecs/locator.rs"
     ));
-
-    // The vectors locator.scxml states (`<sce:test-vector>`), as SCE emits them beside the
-    // codec (`xtask regen`): the Rust half of the rows Layer Bc runs against the C11 emission.
-    #[cfg(all(test, feature = "alloc"))]
-    mod document_vectors {
-        use super::*;
-        include!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../out/wz-codecs/locator_test.rs"
-        ));
-    }
 
     /// The longest locator string a no-alloc wz node DECODES from a message:
     /// the `locator` capacity `deploy/codec_node.yaml` gives the `node::Node`

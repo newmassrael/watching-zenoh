@@ -79,10 +79,20 @@ on:
   # this file as the dispatched branch holds it, and the run is named `<title> @ <sha>` so that
   # scripts/lib/night_dispatch.py --verdict finds a candidate's runs by the commit and no reader of
   # the branch's own runs takes it for one of them (docs/design/hosted-verdict-flow.md, 2.5).
+  # A dispatch with `night` and `change` is the change run of the commit `sha` names: the night
+  # less the jobs whose `if` holds `!inputs.change`, those of a lane whose cadence is nightly
+  # (scripts/lib/lanes.toml), which no change run can afford. The dispatcher asks one at each
+  # commit of main, the newest first; its plan reuses every unit whose key holds a pass, so it runs
+  # what the commit moved (docs/design/commit-verdicts.md). `change` chooses jobs and nothing
+  # else: lane_verdicts.py --check refuses a job that reads it outside its `if`.
   workflow_dispatch:
     inputs:
       night:
         description: "Run the night (the jobs a push does not start) instead of the push run's jobs"
+        type: boolean
+        default: false
+      change:
+        description: "With night and sha: the change run of that commit, the night less its nightly-cadence jobs"
         type: boolean
         default: false
       sha:
@@ -91,16 +101,18 @@ on:
         default: ""
 
 # The night says so in its name, which night-dispatch.yml and the `nightly-verdict` job read to
-# tell it from the other runs, and a run of a commit given by `sha` names the commit after it; every
-# other run keeps GitHub's own name, which a name of whitespace alone leaves it.
-run-name: ${{ inputs.sha && format('{0} @ {1}', inputs.night && 'CI night' || 'CI', inputs.sha) || (inputs.night && 'CI night' || ' ') }}
+# tell it from the other runs, and a run of a commit given by `sha` names the commit after it, a
+# change run as 'CI change'; every other run keeps GitHub's own name, which a name of whitespace
+# alone leaves it.
+run-name: ${{ inputs.sha && format('{0} @ {1}', inputs.change && 'CI change' || inputs.night && 'CI night' || 'CI', inputs.sha) || (inputs.night && 'CI night' || ' ') }}
 
 # PUSH TIER. A push to main may hold at most six of the account's twenty runners, and its run
 # may take at most 60 minutes (owner decision 2026-12-06: no paid plan and no runner of this
 # tree's own; docs/verdicts-in-the-fleet.md, "One push in six slots"). Run 47711311365
 # (4c466326f4) made 42 jobs, and 70 minutes after it started 32 of them still waited for a
-# runner. So a push starts the six jobs whose red is the costliest to learn a day late, and
-# every other job of this file runs once a day, in the night above:
+# runner. So a push starts the six jobs whose red is the costliest to learn later, and every
+# other job of this file runs in the change run of each commit the night dispatcher reaches
+# (`change` above), or, for the few whose run is longer than a change run may take, in the night:
 #   ci                    the workspace build and its tests (C1 and the job's other legs),
 #                         every committed lock (L)
 #   validate-codegen      the store and the gates that read it (Layers A to A5, C0i, U, C0b
@@ -116,8 +128,10 @@ run-name: ${{ inputs.sha && format('{0} @ {1}', inputs.night && 'CI night' || 'C
 # by cache-prune.yml, which the run's end starts (workflow_run), so the run and its concurrency
 # group end when its verdicts do (docs/design/hosted-verdict-flow.md, 2.1). What a push
 # still judges of each job the night took is written per job in that document. Every lane of a
-# nightly job has `cadence = "nightly"` in scripts/lib/lanes.toml; a lane that is presubmit
-# there still gates, in the fleet, the landing of each branch that moves it.
+# job the push does not start has `cadence = "change"` in scripts/lib/lanes.toml, or "nightly"
+# with the hosted times that keep it there (`cadence_reason`), and such a job's `if` holds
+# `!inputs.change`; a lane that is presubmit there still gates, in the fleet, the landing of each
+# branch that moves it.
 #
 # Every job says which run it belongs to, and scripts/lib/lanes_gate.py (CADENCE) holds that to
 # each lane's declared cadence: a push job's `if` holds
@@ -138,62 +152,85 @@ run-name: ${{ inputs.sha && format('{0} @ {1}', inputs.night && 'CI night' || 'C
 # GitHub gave it 2 of the 6 times asked, and each judged what the next push run judges too, since
 # a push run that starts is never cut and runs to its end (docs/design/hosted-verdict-flow.md, 3).
 
-# Latest-only, and a run in flight is never cancelled (owner decision,
-# 2026-10-01).
+# Only a pending run is replaced by the newest; a run in progress runs to its end, and only a
+# pull request's is cancelled by a newer one (decided 2026-12-10, docs/design/commit-verdicts.md,
+# 1; it restates the 10-01 decision below, whose "latest-only" read as if a run in flight could
+# be cut, and adds the pull request).
 #
-# While a run for a ref is executing, a newer push neither cancels it nor
-# starts a second run beside it. The push waits, and when the running one ends
-# the group runs ONE more run: for the newest commit pushed in the meantime.
-# GitHub keeps at most one running and one pending run per group, and a newer
-# pending run replaces an older pending one, so a burst of N pushes costs two
-# runs (the one in flight and the last), not N.
+# Why a pull request's run is cancelled and main's never is: a run of main judges commits of the
+# trunk, every one of which owes a verdict of every lane (continuous integration's own
+# definition), and a run cut in flight leaves its range with none. A pull request's run judges a
+# head its next push replaces; nothing reads the verdict of the replaced head, and cutting it
+# frees the runners for the head that is read. `cancel-in-progress` is the expression
+# `github.event_name == 'pull_request'`, false on every push and dispatch, and
+# workflow_cache_save_gate (rule 4) holds this file to that expression or to false.
 #
-# `cancel-in-progress: false` is what protects the run that is already
-# executing. Replacing a PENDING run is not controlled by that flag; it is how
-# a concurrency group behaves (measured at R311y706: the run for `3210c80a`,
-# the commit carrying a fix, was cancelled while still queued). The replaced
-# run ends `cancelled` having executed no job.
+# The pending run a newer push replaces still has a verdict: the run that runs next judges every
+# commit since the one before it (scripts/lib/hosted_ranges.py, push-range-verdict.yml sets it on
+# each commit as a status), and the change runs judge each commit the night dispatcher reaches
+# lane by lane, reusing every unit whose key holds a pass (scripts/lib/commit_verdict.py reads a
+# commit's whole table). A queue of push runs is not cut to save runners; the cache of verdicts
+# by key is what makes a run of an unmoved tree cheap.
 #
-# What this trades, stated rather than hidden:
-#   - An intermediate commit on main can end without a verdict of its own, so a
-#     red is attributable only to the range between two graded commits. That is
-#     bisect cost rather than a lost verdict: every hosted job here grades the
-#     tree at its sha and none is selected by change set, so the run for a
-#     later commit answers for the commits it contains (R2643).
-#   - A burst is judged only after the run in flight has finished, so the
-#     newest commit's verdict can arrive later than it did with a group per
-#     commit.
+# The decision this restates, as it was written (2026-10-01), with its grounds:
 #
-# What this replaces. R311y619 grouped by ref and cancelled in progress;
-# R311y704 found that on main a sequence of pushes then left no commit with a
-# verdict (R311y701 to R311y703 all came back `cancelled`); R311y706 keyed the
-# group on the commit sha on main so that every commit queued a full run of its
-# own. That per-commit group is the behaviour this block ends.
-#
-# Grouped by ref rather than globally: a `pull_request` carries a different
-# `github.ref` from a push to main, so neither supersedes the other. And by event and `night`:
-# the night shares main's ref with the pushes, and in one group a push would replace it while
-# it waited, so that on a busy day no night would be judged, and a night in flight would hold
-# every push behind it for hours; a manual dispatch of the push run's jobs would replace a
-# waiting night the same way. nightly.yml is another workflow and so another group, which no
-# push replaces while it waits. A job that ended
-# `cancelled` is read by whether it started (`scripts/lib/hosted_cancelled_kind.py`).
-#
-# Why no push run of main was judged to its end (2026-12-06, 22:38Z to 23:43Z): the run in
-# flight, 47711311365, was never cancelled; each of the six runs created behind it waited
-# pending and was replaced by the next landing with no job run (47712664541: `total_count`
-# 0). The run in flight held the group for hours because 42 jobs queued for six free runners.
-# Cancelling in progress would cut the one run that can still give a verdict; what ends the
-# starvation is the PUSH TIER above. Its run ends within the hour and the newest landing's
-# run starts then, so a commit of main is graded at least once in every two run lengths.
-#
-# What a group per commit or a cancel in progress would cost at the measured
-# landing rate, and why neither gives more verdicts: docs/verdicts-in-the-fleet.md
-# (Hosted runs on main). `scripts/lib/workflow_cache_save_gate.py` (rule 4) holds
-# this block and `platform.yml`'s.
+#   | Latest-only, and a run in flight is never cancelled (owner decision,
+#   | 2026-10-01).
+#   |
+#   | While a run for a ref is executing, a newer push neither cancels it nor
+#   | starts a second run beside it. The push waits, and when the running one ends
+#   | the group runs ONE more run: for the newest commit pushed in the meantime.
+#   | GitHub keeps at most one running and one pending run per group, and a newer
+#   | pending run replaces an older pending one, so a burst of N pushes costs two
+#   | runs (the one in flight and the last), not N.
+#   |
+#   | `cancel-in-progress: false` is what protects the run that is already
+#   | executing. Replacing a PENDING run is not controlled by that flag; it is how
+#   | a concurrency group behaves (measured at R311y706: the run for `3210c80a`,
+#   | the commit carrying a fix, was cancelled while still queued). The replaced
+#   | run ends `cancelled` having executed no job.
+#   |
+#   | What this trades, stated rather than hidden:
+#   |   - An intermediate commit on main can end without a verdict of its own, so a
+#   |     red is attributable only to the range between two graded commits. That is
+#   |     bisect cost rather than a lost verdict: every hosted job here grades the
+#   |     tree at its sha and none is selected by change set, so the run for a
+#   |     later commit answers for the commits it contains (R2643).
+#   |   - A burst is judged only after the run in flight has finished, so the
+#   |     newest commit's verdict can arrive later than it did with a group per
+#   |     commit.
+#   |
+#   | What this replaces. R311y619 grouped by ref and cancelled in progress;
+#   | R311y704 found that on main a sequence of pushes then left no commit with a
+#   | verdict (R311y701 to R311y703 all came back `cancelled`); R311y706 keyed the
+#   | group on the commit sha on main so that every commit queued a full run of its
+#   | own. That per-commit group is the behaviour this block ends.
+#   |
+#   | Grouped by ref rather than globally: a `pull_request` carries a different
+#   | `github.ref` from a push to main, so neither supersedes the other. And by event and `night`:
+#   | the night shares main's ref with the pushes, and in one group a push would replace it while
+#   | it waited, so that on a busy day no night would be judged, and a night in flight would hold
+#   | every push behind it for hours; a manual dispatch of the push run's jobs would replace a
+#   | waiting night the same way. nightly.yml is another workflow and so another group, which no
+#   | push replaces while it waits. A job that ended
+#   | `cancelled` is read by whether it started (`scripts/lib/hosted_cancelled_kind.py`).
+#   |
+#   | Why no push run of main was judged to its end (2026-12-06, 22:38Z to 23:43Z): the run in
+#   | flight, 47711311365, was never cancelled; each of the six runs created behind it waited
+#   | pending and was replaced by the next landing with no job run (47712664541: `total_count`
+#   | 0). The run in flight held the group for hours because 42 jobs queued for six free runners.
+#   | Cancelling in progress would cut the one run that can still give a verdict; what ends the
+#   | starvation is the PUSH TIER above. Its run ends within the hour and the newest landing's
+#   | run starts then, so a commit of main is graded at least once in every two run lengths.
+#   |
+#   | What a group per commit or a cancel in progress would cost at the measured
+#   | landing rate, and why neither gives more verdicts: docs/verdicts-in-the-fleet.md
+#   | (Hosted runs on main). `scripts/lib/workflow_cache_save_gate.py` (rule 4) holds
+#   | this block and `platform.yml`'s.
+
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}-${{ inputs.night }}-${{ inputs.sha }}
-  cancel-in-progress: false
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}-${{ inputs.night }}-${{ inputs.change }}-${{ inputs.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -325,7 +362,7 @@ jobs:
           python3 scripts/lib/lane_verdicts.py --plan --workflow ci.yml --out lane-verdicts-plan \
             --rev "$WZ_JUDGED_SHA" --table lane-table/table.json \
             --manifest lane-verdicts-store/manifest.json --run "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" \
-            --apply ${{ github.event_name == 'workflow_dispatch' && inputs.night && '--audit' || '' }} || rc=$?
+            --apply ${{ github.event_name == 'workflow_dispatch' && inputs.night && !inputs.change && '--audit' || '' }} || rc=$?
           if [ "$rc" != 0 ]; then
             echo "::error title=lane reuse plan::the planner exited $rc before it planned: every job runs"
             echo "lane-verdicts: the planner exited $rc before it planned: every job runs" >> "$GITHUB_STEP_SUMMARY"
@@ -2554,7 +2591,7 @@ jobs:
   pico-i686:
     name: pico C ABI and its crates at 32 bits (Layer C1p32)
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'pico-i686')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'pico-i686')) && (github.event_name == 'workflow_dispatch' && inputs.night) && !inputs.change }}
     runs-on: ubuntu-22.04
     timeout-minutes: 90
     steps:
@@ -2925,7 +2962,7 @@ jobs:
   interop:
     name: cross-impl proof lanes (E2 + E5z + E6 + E6b + E6e + E6f + E6g + E6h + E6i + E6j + E7 + E8 + E8t + E9 + E10 + E11 + E12 + E13 + E13c + E14 + E15 + C1bp + Z)
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'interop')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'interop')) && (github.event_name == 'workflow_dispatch' && inputs.night) && !inputs.change }}
     runs-on: ubuntu-22.04
     # A cold cache must build: the zenoh-pico CMake tree, the whole zenoh workspace in
     # release (zenohd AND the storage-manager plugin), four differently-featured

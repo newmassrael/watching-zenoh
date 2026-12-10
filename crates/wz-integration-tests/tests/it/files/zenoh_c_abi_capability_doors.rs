@@ -140,6 +140,14 @@ const CAPABILITIES: &[Capability] = &[
         doors: &["wz_capi_c_config_drive"],
     },
     Capability {
+        name: "config-surface",
+        doors: &[
+            "wz_capi_c_config_disposition",
+            "wz_capi_c_config_honoured",
+            "wz_capi_c_config_honoured_count",
+        ],
+    },
+    Capability {
         name: "config-verdict",
         doors: &[
             "wz_capi_c_config_acl_verdicts",
@@ -329,15 +337,12 @@ const CAPABILITIES: &[Capability] = &[
     },
 ];
 
-/// The `wz_capi_c_*` doors no capability of the table carries: every build of
-/// the tokio engine exports them, and the first three every build.
+/// The `wz_capi_c_*` doors no capability of the table carries: every build
+/// exports them.
 const DOORS_OF_NO_CAPABILITY: &[&str] = &[
     "wz_capi_c_abi_version",
     "wz_capi_c_conformance_digest",
     "wz_capi_c_session_max_message_bytes",
-    "wz_capi_c_config_disposition",
-    "wz_capi_c_config_honoured",
-    "wz_capi_c_config_honoured_count",
 ];
 
 /// The prefix of the library's wz-own doors.
@@ -848,6 +853,12 @@ fn a_wz_capi_c_library_without_clock_source_exports_none_of_its_doors() {
 #[ignore = "reads wz's default-form libwz_capi_c.so; run by run-ci Layer C1cc"]
 fn a_wz_capi_c_library_without_config_drive_exports_none_of_its_doors() {
     the_default_library_exports_none_of("config-drive");
+}
+
+#[test]
+#[ignore = "reads wz's default-form libwz_capi_c.so; run by run-ci Layer C1cc"]
+fn a_wz_capi_c_library_without_config_surface_exports_none_of_its_doors() {
+    the_default_library_exports_none_of("config-surface");
 }
 
 #[test]

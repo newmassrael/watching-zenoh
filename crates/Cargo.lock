@@ -4481,7 +4481,7 @@ version = "0.1.0"
 dependencies = [
  "heapless",
  "lwip-sys",
- "sce-portable-bytes",
+ "sce-forge-runtime",
  "wz-link-lwip",
  "wz-runtime-core",
 ]
@@ -4706,7 +4706,7 @@ dependencies = [
  "critical-section",
  "portable-atomic",
  "portable-atomic-util",
- "sce-portable-bytes",
+ "sce-forge-runtime",
  "wz-auth",
  "wz-heap",
  "wz-host-sync",
