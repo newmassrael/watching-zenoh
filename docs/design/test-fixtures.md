@@ -196,6 +196,7 @@ tests).
 |---|---|---|---|
 | `isolated` (the base) | `netns_net_isolated` | `lo` alone, up, no multicast flag and no route off it. Every test a guarded leg runs through cargo runs here (`_runci_isolated_runner` of `scripts/lib/guarded-test.sh` gives cargo the runner), and a door asked for from it is a fresh stack of its own network | NET_ADMIN |
 | `multicast-loopback` | `netns_net_multicast_loopback` | the default-route device `wzhost0` (a dummy, multicast on) carries `224.0.0.0/4` and `ff00::/8`, so every group is on one device, the one an unpinned sender and an unpinned or listed join both use; `lo` multicast on for a program pinned to it | NET_ADMIN |
+| `device-beside-loopback` | `netns_net_device_beside_loopback` | `lo` up and `wzdev0` (a dummy, up, with no address and no route): a device a socket can be bound to (`SO_BINDTODEVICE`) that the loopback's traffic never reaches | NET_ADMIN |
 | `multicast-loopback`, with the test's own pairs | the same, then the test's own `NetnsPair` | the above, plus the namespaces and veth pairs the test builds inside it, with the stack's privilege: the sandbox's capabilities (`WZ_NETNS_SANDBOX=1`), or `sudo -n` where the stack is a named namespace. Not a network of its own: what it adds is built by the test, so no second declaration names it | NET_ADMIN, SYS_ADMIN |
 | `multicast-loopback`, with raw sockets | the same | the above, the stack's own `lo` carrying the raw frames; a raw socket is allowed by the stack's privilege, as the pairs are: `CAP_NET_RAW` in the sandbox, `sudo -n` per program where the stack is a named namespace. Not a network of its own, for the same reason | NET_ADMIN, NET_RAW |
 
@@ -232,6 +233,7 @@ scouting socket to the wildcard, or leaving the option on, turns its arm red.
 | group-links-on-one-port-read-their-own-groups, a-member-s-datagram-reaches-another-from-its-own-port | `multicast::tests::` and `group::tests::` unit tests (wz-runtime-posix) | multicast-loopback |
 | a-pico-c-abi-session-joins-the-group-its-connect-names | connect_group_roundtrip (wz-capi-pico) | multicast-loopback |
 | sessions-scout-role | sessions_driver_scout_binary (wz-ap-demo) | multicast-loopback |
+| quic_e2e (Layer C1bd) | a_listen_iface_bind_decides_whether_a_loopback_quic_dial_connects (wz-runtime-tokio) | device-beside-loopback |
 | clippy.*, demo.*, group-package(.dir), pico.coop-reference, admin-probe.* | builds and checks | none |
 
 This table was read from each test's source (the groups it names, and whether it builds a
@@ -463,12 +465,26 @@ file does. A file that is not private, or a change of anything else the leg read
 to the whole leg. The scanner is `lane_graph.rust_scan`; it gains the `pub`-form and macro reads,
 and its Rust port in `wz-plan` gains them too.
 
-**What a plan returns.** `plan_for_diff` returns a moved leg part as today. It also returns, for
-each one whose change is confined to private files, the module filters that narrow it:
-`(unit, package, target, [module path prefix])`. With no filter, the whole part runs. The
-part's own digest is unchanged, so every reader of today's units keeps working; the filters are
-an addition to the plan line (`tests` in `unit`), not another unit name. bx unit names stay
-`<lane>:<part>`.
+**What a plan returns.** The selection is unchanged: `select` and `plan_for_diff` return the
+moved units as today, keyed by the same digests, so every reader of today's units keeps working
+and bx unit names stay `<lane>:<part>`. `lane_digest.narrow(root, base, head, unit)` then says,
+for one moved unit, which of its tests the change moves: `(package, target, module path
+prefix)` filters, or None for the whole unit (`--tests UNIT` prints one
+`<package>|<target>|<prefix>` line each, and the reason on stderr). It narrows only where every
+file whose row differs between the two records is a private module file of a test target under
+a package's `tests/`, and nothing else of the record differs (spec, env, gitlinks, lock, the
+set of input files). For each such file it also requires that both trees read it as private,
+that no text the unit runs and no glob of its entry names it, and that no other Rust input names
+it by a string. It must not be a target's root. Every test target that loads it must load it
+through `plain_mods` sources, so the module path is read from the file's place
+(`lane_graph.module_of`), and a `cargo test` of the unit must run that target. The analysis
+records those calls (`Analysis.why["tests"]`). A module's prefix holds its descendants', so a
+descendant's filter is dropped. Module files under `src/` (the `#[cfg(test)] mod tests;` files)
+are not narrowed yet: a library build of a dependent compiles them too, under another `cfg`.
+The filters do not go into the plan line as a field: bx refuses a plan line with a field it does
+not know (`PlannedUnit` is `deny_unknown_fields`). Step 3 carries them in the unit's argv
+(`runci_plan.py --layer L --part P --tests ...`), which the planner turns into
+`WZ_<LANE>_PART_TESTS`.
 
 **Running only those tests.** `verify-once.sh` gives a narrowed part its filters through the
 environment, as it gives the part itself (`WZ_<LANE>_PART`): `WZ_<LANE>_PART_TESTS`, one
@@ -488,13 +504,15 @@ for the part. A test the listing gains since that run has no receipt, so the par
 
 **Order of work.**
 1. Privacy reading in `rust_scan` and `wz-plan`, red first on each rule.
-2. The filters in the plan line, with the existing part digest unchanged; `--plan` shows them.
-3. `WZ_<LANE>_PART_TESTS` in `_runci_guarded_test` and `test_legs`.
+2. The filters (`narrow`, `--tests`), with the existing part digest unchanged.
+3. The filters in the unit's argv and `WZ_<LANE>_PART_TESTS` in `_runci_guarded_test` and
+   `test_legs`. `verify-once.sh --plan` shows them. A leg that already passes libtest a filter
+   of its own runs the tests both select, not either.
 4. Test-case receipts in `gate_ledger` and the second pass form.
 
 Until step 4 lands, a narrowed run is a speed-up only: its pass is not recorded as the part's.
 Steps 1 and 2 touch `lane_graph`, `lane_digest` and `wz-plan`. Steps 3 and 4 touch
-`test_legs`, `guarded-test.sh`, `verify-once.sh` and `gate_ledger`.
+`runci_plan`, `test_legs`, `guarded-test.sh`, `verify-once.sh` and `gate_ledger`.
 
 ### How it fits the current pieces
 

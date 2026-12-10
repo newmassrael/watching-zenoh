@@ -38,6 +38,7 @@ use alloc::vec::Vec;
 // R311y32 — the Zephyr profile seams arrive through the wz facade's
 // `platform-zephyr` gate (this deploy is the consumer that proves it), not a
 // direct wz-runtime-zephyr dep — mirroring mcu-freertos-demo's wz::runtime_freertos.
+use wz::runtime_coop::erased_socket::OneDatagram;
 use wz::runtime_coop::ip_link::{owned_link, OwnedLink};
 use wz::runtime_coop::link_body::LinkBody;
 use wz::runtime_coop::link_cells::{CellRc, OneTask};
@@ -55,7 +56,7 @@ use wz_session_core::epoch::EpochSource;
 use wz_session_core::link::LinkEndsText;
 
 /// The acceptor's link: the one link body, holding its one socket in a place of its own size.
-type SessionLink = LinkBody<ZephyrUdpSocket>;
+type SessionLink = LinkBody<OneDatagram<ZephyrUdpSocket>>;
 
 /// 2020-01-01T00:00:00Z: an epoch reading below this is not the time.
 const EARLIEST_PLAUSIBLE_UNIX_SECS: u64 = 1_577_836_800;

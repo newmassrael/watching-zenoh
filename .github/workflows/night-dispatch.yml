@@ -97,6 +97,42 @@ jobs:
           fi
           python3 scripts/lib/night_dispatch.py "${args[@]}"
 
+  # THE RUN THAT CONFIRMS A REPAY (scripts/lib/red_life.py, "The confirmation run";
+  # docs/design/red-lifecycle.md 9). A commit that says `Repays: <unit>` of a row of
+  # deploy/red-lanes.json lands, and the unit stays `claimed` until a run judges it at that landing or
+  # later. A unit the push run or a change run judges gets that run anyway; a unit only a night judges
+  # would wait up to a day, so this asks that night at the newest landing that claims one, once per
+  # title, and not while one is asked or in flight there. It reads main's first parents for the
+  # landings and the runs since the oldest one, so it checks out the whole history.
+  confirm:
+    name: ask the night that judges a repaid red unit at its landing
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - name: Give the tools' pools the runner's CPUs
+        shell: bash
+        run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
+      - name: Checkout main and its first-parent history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Ask the night of each repay no run has judged
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # As the dispatch: a finished run or the net asks; a manual run only when asked.
+          APPLY: ${{ github.event_name != 'workflow_dispatch' || inputs.apply }}
+        shell: bash
+        run: |
+          args=(--confirm --repo "$GITHUB_REPOSITORY")
+          if [ "$APPLY" = "true" ]; then
+            args+=(--apply)
+          fi
+          python3 scripts/lib/red_life.py "${args[@]}"
+
   # THE CULPRIT OF A CHANGE RUN'S RED (scripts/lib/hosted_ranges.py, "The change runs"). A change
   # run judges the newest commit when it was asked, so the commits between two change runs were
   # not run. When one ends, the search reads the change runs of its workflow and, for each lane

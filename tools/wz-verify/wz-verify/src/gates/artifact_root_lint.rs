@@ -86,6 +86,16 @@ const EXEMPT: &[Exemption] = &[
         Some("profile_of("),
         "a selftest input: profile_of() parses a path's SHAPE, nothing is read",
     ),
+    (
+        "scripts/lib/zenoh_c_archive_arm.py",
+        Some("== ROOT / \"target/zenoh-c"),
+        "a selftest expectation: with no root set, the oracle's tree path is the checkout's; nothing is read or written there",
+    ),
+    (
+        "scripts/size-explain.sh",
+        Some("=(--artifact "),
+        "names what bx brings back by its path in the checkout of the machine that ran it (bx --artifact), where the run under bx sets no root; the run itself writes under the root",
+    ),
 ];
 
 /// The fewest files the population may hold before the lint refuses to grade.

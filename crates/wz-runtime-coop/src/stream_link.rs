@@ -7051,7 +7051,9 @@ mod tests {
             }
         }
 
-        type Heap = LinkBody<Pipe>;
+        // The tests put a pipe of either kind in one place, so the place composes both and its
+        // links read their stream through the table each was held with.
+        type Heap = LinkBody<crate::erased_socket::OneOf<Pipe<false>, Pipe<true>>>;
 
         /// What the test's pipe under `link`, made as a stream, recorded.
         fn pipe(link: &Heap) -> &super::PipeState {
@@ -8173,7 +8175,7 @@ mod tests {
             }
         }
 
-        type Heap = LinkBody<Pipe>;
+        type Heap = LinkBody<crate::erased_socket::OneStream<Pipe>>;
 
         /// What the test's pipe under `link`, made as a stream, recorded.
         fn pipe(link: &Heap) -> &super::PipeState {

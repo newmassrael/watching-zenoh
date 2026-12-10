@@ -3146,8 +3146,9 @@ pub struct LinkBuffers {
     /// The bytes of each receive buffer: the batch the session advertises, or the handshake's
     /// room where that is wider ([`LINK_HANDSHAKE_BYTES`]).
     pub bytes: usize,
-    /// The bytes of each transmit slot: `bytes`, as a session of a build's shapes may open a
-    /// stream, whose frames are the whole batch ([`PlanShape::streams`]).
+    /// The bytes of each transmit slot: `bytes` where the links may open a stream, whose frames
+    /// are the whole batch, and within UDP's link MTU where they are datagrams alone
+    /// ([`PlanShape::streams`]).
     pub slot: usize,
     /// The reassembly buffers of the session's one pool, which its faces share: its stated
     /// `REASSEMBLY_CHAINS`, up to what its links claim at once.
@@ -3155,7 +3156,8 @@ pub struct LinkBuffers {
 }
 
 /// The buffers of the links of a session that holds `links` links at most, joins no group,
-/// advertises `batch` and authenticates nothing, under `limits`: what its plan lays out for them, from the same reckoning
+/// advertises `batch`, opens a stream where `streams` ([`links_open_streams`] of the links it
+/// opens over) and authenticates nothing, under `limits`: what its plan lays out for them, from the same reckoning
 /// ([`ArenaPlan::lay_out`]), so a report of the session's memory reads what its open reserves. A
 /// session whose links authenticate holds buffers as long as its handshake with the credentials
 /// where that is wider, which its open counts from them ([`PlanShape::of`]). Refused as the plan
@@ -3163,6 +3165,7 @@ pub struct LinkBuffers {
 pub const fn link_buffers(
     links: usize,
     batch: u16,
+    streams: bool,
     limits: &SessionLimits,
 ) -> Result<LinkBuffers, ArenaRefused> {
     let bytes = tried!(link_capacity(batch, HANDSHAKE_MESSAGE_MAX_BYTES, limits));
@@ -3172,7 +3175,7 @@ pub const fn link_buffers(
         receive,
         transmit: links,
         bytes,
-        slot: bytes,
+        slot: slot_bytes(bytes, streams, batch, HANDSHAKE_MESSAGE_MAX_BYTES),
         chains,
     })
 }
@@ -3297,16 +3300,35 @@ const fn capacity(batch: u16, handshake: usize) -> usize {
 /// and never less than its handshake's room. A link never frames past its slot, so a slot shorter
 /// than the batch bounds only what one batch of this side carries.
 const fn slot_capacity(link_bytes: usize, shape: &PlanShape) -> usize {
-    if shape.streams {
+    slot_bytes(
+        link_bytes,
+        shape.streams,
+        shape.batch,
+        shape.handshake_bytes(),
+    )
+}
+
+/// [`slot_capacity`] of a session that advertises `batch`, whose handshake messages take
+/// `handshake` bytes, and whose links may be streams where `streams`.
+const fn slot_bytes(link_bytes: usize, streams: bool, batch: u16, handshake: usize) -> usize {
+    if streams {
         return link_bytes;
     }
     least(
         link_bytes,
         most(
-            least(shape.batch as usize, UDP_LINK_MTU),
-            wz_runtime_coop::link_storage::room_for_message(shape.handshake_bytes()),
+            least(batch as usize, UDP_LINK_MTU),
+            wz_runtime_coop::link_storage::room_for_message(handshake),
         ),
     )
+}
+
+/// Whether the links `L` open a stream (`SessionLinks::STREAMS`): `false` for a stack of
+/// datagram sockets alone, whose sessions hold their links' transmit slots within UDP's link MTU
+/// whatever their config names ([`PlanShape::over`]). What a build's regions and the report of
+/// a session's memory ([`link_buffers`]) read, from the type the engine opens its links over.
+pub const fn links_open_streams<L: crate::CoopLinks + ?Sized>() -> bool {
+    <L as wz_runtime_coop::session_drive::SessionLinks<crate::LinkCount>>::STREAMS
 }
 
 /// Whether a session of `config` may open a stream link ([`PlanShape::streams`]): it dials or
@@ -4015,6 +4037,18 @@ impl PlanShape {
         Self {
             streams: false,
             ..self
+        }
+    }
+
+    /// This session over the links `L`: [`Self::datagrams_only`] where they open no stream
+    /// ([`links_open_streams`]), whatever its config names, since a stream it names or learns is
+    /// refused by those links before any buffer is claimed; otherwise this one. What an open reads
+    /// its config's shape by, and a build lays its regions out by, so the two agree.
+    pub const fn over<L: crate::CoopLinks + ?Sized>(self) -> Self {
+        if links_open_streams::<L>() {
+            self
+        } else {
+            self.datagrams_only()
         }
     }
 
