@@ -5079,7 +5079,9 @@ mod tests {
         type Stack = IpStack<Loop, NoDial>;
 
         /// The datagram flow of a link the stack opened as one.
-        fn datagram<P>(link: &LinkBody<P>) -> &super::super::DatagramFlow<P> {
+        fn datagram<P, X, K: crate::link_body::Flows>(
+            link: &LinkBody<P, core::cell::Cell<bool>, X, K>,
+        ) -> &super::super::DatagramFlow<P> {
             match link {
                 LinkBody::Datagram(flow) => flow,
                 _ => panic!("a `udp/` dial opens the datagram flow"),
