@@ -2349,9 +2349,9 @@ fn bound_came(due_us: u64, now_us: Option<u64>) -> bool {
 }
 
 /// The session's own due beside its lock (`Session::lock`), where a read task reads the faces on the
-/// kept set of its waits: one word as a face row's due is (`RowWord`), in the links' milliseconds,
-/// in the one form of a due (`wz_session_core::due_word`). Every hold of the lock writes it as it
-/// lets go (`Timing::quiet_due_ms`), and a pass reads it, with the session's clock, with nothing
+/// kept set of its waits: one word as a face row's due is (`RowWord`), in microseconds from the
+/// session's epoch, in the one form of a due (`wz_session_core::due_word`). Every hold of the lock
+/// writes it as it lets go (`Timing::quiet_due_us`), and a pass reads it, with nothing
 /// of the session held (`Session::pass_on_kept`, `Session::end_pass`), as zenoh-pico's read
 /// task reads its peers with no look at its session's own timers.
 #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
@@ -2404,21 +2404,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Ses
         WordCell::load(&left, Ordering::Relaxed) == WordCell::load(&self.word.0, Ordering::Acquire)
     }
 
-    /// When a wait is to end for the session's own due, in the links' milliseconds
-    /// (`wz_session_core::due_word::wait_due_ms`): `0` at once, `NO_DUE` never.
+    /// When a wait is to end for the session's own due, in microseconds from the session's epoch
+    /// (`wz_session_core::due_word::wait_due_ms`, which reads a word in its holder's unit): `0`
+    /// at once, `NO_DUE` never.
     #[inline]
-    fn due_ms(&self) -> u64 {
+    fn due_word_us(&self) -> u64 {
         wz_session_core::due_word::wait_due_ms(&self.word.0)
     }
 
-    /// When the session next owes a look of its own, on its clock in microseconds, its links'
-    /// milliseconds counted from `epoch_us`: `None` where it owes one now, `u64::MAX` for never.
-    /// Never past the due, which the word holds rounded down (`Timing::quiet_due_ms`).
+    /// When the session next owes a look of its own, on its clock in microseconds, the word's
+    /// microseconds counted from `epoch_us`: `None` where it owes one now, `u64::MAX` for never.
     #[inline]
     fn due_us(&self, epoch_us: u64) -> Option<u64> {
-        match self.due_ms() {
+        match self.due_word_us() {
             0 => None,
-            due_ms => Some(epoch_us.saturating_add(due_ms.saturating_mul(1000))),
+            due_us => Some(epoch_us.saturating_add(due_us)),
         }
     }
 }
@@ -9158,7 +9158,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         ControlFlow::Break(None)
     }
 
-    /// The session's due as its last hold left it (`SessionDue`), in the links' milliseconds:
+    /// The session's due as its last hold left it (`SessionDue`), in microseconds from its epoch:
     /// what a test of the word reads (`tests::listen_host`, `std`).
     #[cfg(all(
         test,
@@ -9169,7 +9169,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         feature = "threads"
     ))]
     pub(crate) fn quiet_due_word(&self) -> u64 {
-        self.due.due_ms()
+        self.due.due_word_us()
     }
 
     /// Owe the session's bookkeeping at its next look (`Ledger::owe`), under one hold: what a test

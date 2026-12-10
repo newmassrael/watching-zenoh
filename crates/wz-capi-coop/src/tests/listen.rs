@@ -2306,7 +2306,7 @@ fn a_departed_face_kept_for_its_tokens_holds_nothing_of_its_link() {
 /// A peer's declaration a step with no look reads is served by the session's own entry at the end
 /// of that step's pass, at the clock the declaration came at, with no look at the face: the
 /// declaration moves a count the bookkeeping follows, which the session's due word reads as owed
-/// now (`Timing::quiet_due_ms`), and the pass's end reads the word (`Session::end_pass`). The
+/// now (`Timing::quiet_due_us`), and the pass's end reads the word (`Session::end_pass`). The
 /// client declares a subscriber while the listener is quiet, which lands in the listener's link at
 /// once. CONTROL: the read's quiet pass waited and its wait came back at the declaration. Turned
 /// red by an end of the pass that serves the session only where it hands the buffer back

@@ -7000,13 +7000,13 @@ struct PlanInputs {
     subscribers: u64,
 }
 
-/// What the session's own due (`Timing::quiet_due_ms`) is read off, as one hold leaves it: for each
+/// What the session's own due (`Timing::quiet_due_us`) is read off, as one hold leaves it: for each
 /// part that changes, a count that moves at every change of it (the ledger's, the faces' table's,
 /// the faces' declaration tables', the periodic jobs', the lost tokens' retractions'), and where
 /// the part is read as cheaply as a count would be, the part itself (whether a port is to be
 /// asked, when the router's next tick is due). The rest of what the due is read off (the session's wake, a clock the program moves,
 /// the epoch) is fixed at the open. Equal at two holds, the due read at the first is the due at the
-/// second (`Timing::left_due_ms`).
+/// second (`Timing::left_due_us`).
 #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct DueInputs {
@@ -7047,13 +7047,14 @@ struct LetGoInputs {
 }
 
 /// The session's own due as a hold leaves it (`Timing::left_dues`): the word every hold writes as
-/// it lets go (`direct::SessionDue`), in the links' milliseconds, and its timers' part, when a
+/// it lets go (`direct::SessionDue`), in microseconds from the session's epoch, and its timers'
+/// part, when a
 /// periodic job or a port refused after the open is next due, in microseconds of the session's
 /// clock (`u64::MAX` for neither), which a read's wait is bounded by as well (`Timing::dues`).
 #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
 #[derive(Clone, Copy)]
 struct LeftDue {
-    word_ms: u64,
+    word_us: u64,
     timers_us: u64,
 }
 
@@ -7131,7 +7132,7 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
     /// (`Timing::left_dues`): a hold that changed none of that leaves the same due unread again.
     #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
     due_left: core::cell::Cell<Option<(DueInputs, LeftDue)>>,
-    /// How often the session's own due was read (`Timing::quiet_due_ms`), which the tests count.
+    /// How often the session's own due was read (`Timing::quiet_due_us`), which the tests count.
     #[cfg(all(
         test,
         all(feature = "threads", any(feature = "listen", feature = "group"))
@@ -12309,8 +12310,9 @@ trait Timing<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
     #[cfg(not(feature = "ticker"))]
     fn jobs_due_at(&self, _now_us: u64) -> Option<u64>;
 
-    /// The session's own due, in the links' milliseconds as a face row's due word holds its link's
-    /// (`wz_session_core::due_word`), for the word every hold writes as it lets go
+    /// The session's own due, in microseconds from the session's epoch, in the one form a face
+    /// row's due word holds its link's (`wz_session_core::due_word`), for the word every hold
+    /// writes as it lets go
     /// (`direct::SessionDue`): `DUE_READ_ANEW` while the session owes a look of its own whatever
     /// the time (its bookkeeping owed, a count it follows moved, a port to ask, a lost link's tokens
     /// to retract, a clock the program moves with no wake to end a wait on); else the earlier of
@@ -12323,7 +12325,7 @@ trait Timing<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
 
     /// The word of [`Self::quiet_dues`], its timers due at `timers_us`.
     #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
-    fn quiet_due_ms(&self, timers_us: u64) -> u64;
+    fn quiet_due_us(&self, timers_us: u64) -> u64;
 
     /// What the session's own due is read off as this hold leaves it (`DueInputs`).
     #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
@@ -12340,7 +12342,7 @@ trait Timing<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
     /// The word of the session's own due as this hold leaves it (`Self::left_dues`), which every
     /// hold writes as it lets go (`direct::SessionDue`).
     #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
-    fn left_due_ms(&self) -> u64;
+    fn left_due_us(&self) -> u64;
 
     /// What a read waits for before it steps the session: the link's next input, for at most
     /// [`CoopConfig::idle_wait_ms`] and at most `most_us` microseconds, unless the link already holds some or
@@ -12468,14 +12470,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "router")]
         let timers_us = timers_us.min(self.engine.router_tick_us);
         LeftDue {
-            word_ms: self.quiet_due_ms(timers_us),
+            word_us: self.quiet_due_us(timers_us),
             timers_us,
         }
     }
 
     #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
-    fn quiet_due_ms(&self, timers_us: u64) -> u64 {
-        use wz_session_core::due_word::{DUE_READ_ANEW, NO_DUE};
+    fn quiet_due_us(&self, timers_us: u64) -> u64 {
+        use wz_session_core::due_word::{DUE_READING, DUE_READ_ANEW, NO_DUE};
         #[cfg(test)]
         self.engine
             .due_readings
@@ -12503,11 +12505,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if due_us == u64::MAX {
             return NO_DUE;
         }
-        // Rounded down, so a read of the word is never past the due: a whole turn it asks for short
-        // of the due finds the bookkeeping not owed yet, and the gathered wait after it waits the
-        // rest (`Timing::idle_wait`); one rounded up would step a quiet face past the due and wait
-        // on beyond it.
-        self.engine.session_time.ms_at(due_us)
+        // The word's bits hold some nine years of microseconds from the epoch. A due past them is
+        // held as one being read, which ends each wait at once: a session that old serves itself
+        // at every pass rather than missing a due the word cannot say.
+        self.engine.session_time.us_at(due_us).min(DUE_READING)
     }
 
     #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
@@ -12541,8 +12542,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
-    fn left_due_ms(&self) -> u64 {
-        self.left_dues().word_ms
+    fn left_due_us(&self) -> u64 {
+        self.left_dues().word_us
     }
 
     fn idle_wait(
@@ -14388,7 +14389,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let due = direct::SessionDue::new(
             clock.clone(),
             config.idle_wait_ms,
-            <EngineState<L, C, Abi> as Timing<L, C, Abi>>::left_due_ms,
+            <EngineState<L, C, Abi> as Timing<L, C, Abi>>::left_due_us,
         );
         #[cfg(feature = "group")]
         let group_pace = group::ClockPace {
@@ -15908,7 +15909,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.lock().0.matching.written()
     }
 
-    /// How often the session's own due was read since the open (`Timing::quiet_due_ms`): what a test
+    /// How often the session's own due was read since the open (`Timing::quiet_due_us`): what a test
     /// of the cost of a hold counts. Read under the lock, whose drop reads nothing it changed.
     // Read only by the face-locks form's cost of a round trip (`tests::listen_host`, `std`), so
     // compiled where it is.
