@@ -304,6 +304,7 @@ import os
 import posixpath
 import queue
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -5195,17 +5196,29 @@ def _forked(work: Callable[[int], object], start: int, stop: int, jobs: int) -> 
     forked = multiprocessing.get_context("fork")
     turn = forked.Value("i", start)
     results = forked.Queue()
-    workers = [forked.Process(target=_work, args=(work, stop, turn, results), daemon=True)
-               for _ in range(min(jobs, stop - start))]
-    POOLS.append(len(workers))
+    planned = min(jobs, stop - start)
+    workers: list = []
+
+    def add(n: int) -> None:
+        for _ in range(n):
+            w = forked.Process(target=_work, args=(work, stop, turn, results, os.getpid()), daemon=True)
+            w.start()
+            workers.append(w)
+
     # What this process made before the fork is left out of the workers' collections: a collection
     # writes the header of every object it walks, and each page it writes a worker holds a copy of.
     gc.freeze()
-    for w in workers:
-        w.start()
+    # One worker first: what it holds once it has made an analysis is what each other costs, and
+    # the rest start as many as the tool's room holds of that (`tool_memory.room_for`).
+    add(1)
+    sized = planned <= 1
     out: dict[int, tuple[object, int, float]] = {}
     try:
         while len(out) < stop - start:
+            if not sized and out:
+                sized = True
+                each = max([tool_memory.pss_mb(w.pid) for w in workers if w.is_alive()] + [1])
+                add(tool_memory.room_for(planned - 1, each))
             try:
                 i, value, pid, seconds = results.get(timeout=1.0 if any(w.is_alive() for w in workers) else 0.2)
             except queue.Empty:
@@ -5215,6 +5228,7 @@ def _forked(work: Callable[[int], object], start: int, stop: int, jobs: int) -> 
                 break
             out[i] = (value, pid, seconds)
     finally:
+        POOLS.append(len(workers))
         gc.unfreeze()
         for w in workers:
             w.join(timeout=10)
@@ -5224,8 +5238,10 @@ def _forked(work: Callable[[int], object], start: int, stop: int, jobs: int) -> 
     return out
 
 
-def _work(work: Callable[[int], object], stop: int, turn, results) -> None:
-    """A worker of `_forked`."""
+def _work(work: Callable[[int], object], stop: int, turn, results, parent: int) -> None:
+    """A worker of `_forked`: it ends with `parent`, the process that forked it, rather than run on
+    under init when that one is killed."""
+    tool_memory.die_with_parent(parent)
     while True:
         with turn.get_lock():
             i = turn.value
@@ -9049,6 +9065,19 @@ def selftest() -> int:
             started = POOLS[pools:]
             tool_memory.pool_size = lambda most, per_mb: asked.append((most, per_mb)) or 1
             narrow = _make_all(ctx3, wanted3, jobs=3)
+            narrow_pools = len(POOLS)
+            # Room for no worker beside the first: one worker makes every analysis.
+            tool_memory.pool_size = lambda most, per_mb: most
+            held_room = tool_memory.room_for
+            measured: list[tuple[int, int]] = []
+            tool_memory.room_for = lambda most, per_mb: measured.append((most, per_mb)) or 0
+            try:
+                before = len(POOLS)
+                lone = _make_all(ctx3, wanted3, jobs=3)
+                lone_pools = POOLS[before:]
+            finally:
+                tool_memory.room_for = held_room
+            dying = _forked(lambda i: tool_memory.death_signal(), 0, 2, 2)
         finally:
             tool_memory.pool_size = held_pool
         alone = [_try_analyse(ctx3, lane, part) for lane, part in wanted3]
@@ -9056,9 +9085,18 @@ def selftest() -> int:
                "workers, and a failing one is none",
                pooled == pooled3 == alone and pooled[-1] is None and any(a is not None for a in pooled)
                and started[-2:] == [2, 3], (pooled, pooled3, alone, started))
+        # Red if the workers after the first started without asking the room for what the first
+        # measured, or more than the room holds.
+        expect("the workers after the first fit the room by what the first holds",
+               lone == alone and lone_pools == [1] and len(measured) == 1 and measured[0][0] == 2
+               and measured[0][1] >= 1, (lone_pools, measured))
+        # Red if a worker did not ask to end with this process: killed, it would leave them running.
+        expect("each worker ends with the process that forked it",
+               tool_memory.death_signal() is None or {v for v, _, _ in dying.values()} == {signal.SIGKILL},
+               dying)
         # Red if the workers' number were not asked of the room the tool's budget leaves.
         expect("a tool whose budget has room for one worker makes its analyses here, the same ones",
-               narrow == alone and len(POOLS) == pools + len(started) and asked == [(3, _WORKER_MB)],
+               narrow == alone and narrow_pools == pools + len(started) and asked == [(3, _WORKER_MB)],
                (narrow, POOLS, asked))
         # Red if an analysis is carried to a commit where it is not the analysis made there: each
         # step of revs3 changes one Rust source, a test body, a test module or a kept line.
