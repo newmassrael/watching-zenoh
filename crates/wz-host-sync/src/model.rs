@@ -610,8 +610,7 @@ fn execute(
     }
     let mut guard = lock();
     let mut moved = (std::time::Instant::now(), None);
-    loop {
-        let Some(run) = guard.as_mut() else { break };
+    while let Some(run) = guard.as_mut() {
         if run.outcome.is_some() {
             break;
         }
