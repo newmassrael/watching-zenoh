@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+- A single-threaded sender waits for room on every link it owes at once, not on the first owing link for the whole window, so a second face that reads wakes it before the window ends. The threads path is unchanged. The simulation gives room by its clock and the wait ends there. The droppable-put-beside-the-wait test needs a second thread, so it is a threads-only test.
+'''
+changes = '''
+- 0427ed4e69 test(capi-coop): a blocking chain's second face wakes a single-threaded wait (red first)
+- 0bb5f360ed fix(capi-coop): wait for the room of every owing link without threads
+'''
+verification = '''
+- By bx: tests::tx_expiry, tests::congestion and engine::room_wait pass in STL 11, STD 11, LEG 12, SL 16, PL 17, OL 16, GSL 16; the three default-form congestion tests fail as on main d998c03151 (pre-existing, owned next); clippy -D warnings in seven coop forms and wz-runtime-coop default; 14 static gates; merge_keeps_parents_gate rc 0.
+'''
+carry = '''
+- The default-form congestion red (three tests) is next on lane neg3; the no-threads coop leg C1bnl never ran since these tests came in (its nightly table check fails), and presubmit has no no-threads listen coop form.
+'''
