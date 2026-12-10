@@ -1438,10 +1438,24 @@ impl<Abi: EngineCallbacks> ControlParts<'_, Abi> {
     ) {
         #[cfg(feature = "declarations-synced-event")]
         let was_final = declarations_final(&*self.faces, face);
-        self.with_face(face, true, &mut |app, delivery, set, asks, others| {
+        // The faces' tables are marked written only where the record moved what the write filters
+        // read of them: a peer's declaration on a key no filter meets moves no verdict and no
+        // listener, so the let-go after it publishes nothing again (`MatchingRead::written`).
+        let mut moves = false;
+        self.with_face(face, false, &mut |app, delivery, set, asks, others| {
             let others = others_of(others);
-            app.dispatch_declare_record(delivery, &mut set.peer, asks, record, &others, READ_TAKES);
+            moves = app.dispatch_declare_record(
+                delivery,
+                &mut set.peer,
+                asks,
+                record,
+                &others,
+                READ_TAKES,
+            );
         });
+        if moves {
+            self.matching.wrote();
+        }
         // A declaration's Final ends a snapshot's leg, which every member of a group owes.
         #[cfg(feature = "query")]
         self.take_lent_answer(

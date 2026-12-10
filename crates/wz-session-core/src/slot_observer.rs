@@ -884,6 +884,15 @@ pub trait ObserverTables: LocalSubscribers + Sized {
     /// drain.
     #[cfg(feature = "liveliness-token")]
     fn held_tokens(&self) -> &dyn crate::declare::local_token::HeldTokens;
+
+    /// Whether a peer's declaration of `kind` on `key` can move what these tables read the peers'
+    /// declarations for: a verdict or a listener of one of their write filters, whose key it
+    /// meets. Tables that keep no write filter read nothing of them here; ones that do not say
+    /// are read as watching every key.
+    fn watches_declared(&self, kind: crate::declare::remote::DeclKind, key: &str) -> bool {
+        let _ = (kind, key);
+        true
+    }
 }
 
 /// The table of the application's tables the session's own queryables are kept in and asked
@@ -1261,6 +1270,10 @@ impl<F: RowCallbacks, P: Storage> ObserverTables for SessionTables<F, P> {
 
     fn hold_to(&mut self, limits: &crate::limits::SessionLimits) {
         self.limit_memo_to(limits.match_memo_slots());
+    }
+
+    fn watches_declared(&self, kind: crate::declare::remote::DeclKind, key: &str) -> bool {
+        self.write_filters_meet(kind, key)
     }
 }
 
@@ -1893,7 +1906,10 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
     /// (`SubscriberPeer::take_declare_of_record`), which the declaration planes after it resolve
     /// through (`Self::planes_of_record`'s Declare arm), and no sample reaches `cx`, so a
     /// delivery that holds no sample is enough for it. What else the caller took itself it says
-    /// with `taken`, as [`Self::dispatch_record_among`] does.
+    /// with `taken`, as [`Self::dispatch_record_among`] does. Whether the record moved what the
+    /// session reads the peer's declarations for (`Told::moves`): a declaration or an
+    /// undeclaration whose key meets none of the session's own write filters moves nothing their
+    /// verdicts or listeners read.
     #[inline(never)]
     #[cfg(wz_lent_records)]
     pub fn dispatch_declare_record<Q: RequesterTables, O: OtherPeers, T: Storage>(
@@ -1904,12 +1920,12 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         record: &crate::driver_loop::InPlaceRecord<'_, '_>,
         others: &O,
         taken: TakenAhead,
-    ) {
+    ) -> bool {
         peers
             .subscribers
             .take_declare_of_record(&peers.keys, &mut self.tables, record);
         #[cfg(feature = "codec-declare")]
-        self.declarations_of_record(
+        let moves = self.declarations_of_record(
             cx,
             peers,
             requesters,
@@ -1922,6 +1938,9 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         );
         // A build that reads no declaration plane reads none of these.
         let _ = (&cx, &requesters, others, taken);
+        #[cfg(not(feature = "codec-declare"))]
+        let moves = true;
+        moves
     }
 
     /// An Interest lent where its frame lies, for a caller that matched the record's kind once and
@@ -2144,7 +2163,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
             }
             RecordKind::Declare => {
                 #[cfg(feature = "codec-declare")]
-                self.declarations_of_record(cx, peers, requesters, record, others, taken);
+                let _ = self.declarations_of_record(cx, peers, requesters, record, others, taken);
             }
             RecordKind::Interest => self.interests_of_record(peers, record, answers),
             RecordKind::Response | RecordKind::ResponseFinal => {
@@ -2286,7 +2305,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         record: &crate::driver_loop::InPlaceRecord<'_, '_>,
         others: &O,
         taken: Taken,
-    ) {
+    ) -> bool {
         #[cfg(feature = "liveliness-subscriber")]
         {
             #[cfg(feature = "liveliness-get")]
@@ -2361,7 +2380,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         #[cfg(any(feature = "declare-subscriber", feature = "declare-queryable"))]
         let face = peers.face_link();
         #[cfg(feature = "declare-subscriber")]
-        self.remote_subscribers.dispatch_record_of_kind(
+        let subscribers = self.remote_subscribers.dispatch_record_of_kind(
             crate::table_view::TableViewMut::from_set(
                 &mut peers.remote,
                 crate::table_view::SetLent::new(&peers.keys, face),
@@ -2370,9 +2389,12 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
             record,
             peer_table,
             &own,
+            &|key| own_tables.watches_declared(crate::declare::remote::DeclKind::Subscriber, key),
         );
+        #[cfg(not(feature = "declare-subscriber"))]
+        let subscribers = crate::declare::remote::Told::Elsewhere;
         #[cfg(feature = "declare-queryable")]
-        self.remote_queryables.dispatch_record_of_kind(
+        let queryables = self.remote_queryables.dispatch_record_of_kind(
             crate::table_view::TableViewMut::from_set(
                 &mut peers.remote,
                 crate::table_view::SetLent::new(&peers.keys, face),
@@ -2381,7 +2403,10 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
             record,
             peer_table,
             &own,
+            &|key| own_tables.watches_declared(crate::declare::remote::DeclKind::Queryable, key),
         );
+        #[cfg(not(feature = "declare-queryable"))]
+        let queryables = crate::declare::remote::Told::Elsewhere;
         #[cfg(all(feature = "liveliness-token", feature = "liveliness-get"))]
         self.liveliness
             .dispatch_record_unclaimed(record, peer_table, &|id| requesters.claims(id));
@@ -2394,6 +2419,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         }
         // Read by the planes the build has, which a build with none of them lacks.
         let _ = (&cx, &peers, &requesters, record, others, taken.ahead);
+        crate::declare::remote::Told::moves(&[subscribers, queryables])
     }
 
     /// The pending gets' plane of a Response or a ResponseFinal lent where its frame lies, unless
@@ -3373,6 +3399,104 @@ mod tests {
             retract(&mut f, MemberRows::of_every_member()),
             [("subscriber", id(2, 2), 2), ("keyexpr", 6, 2)],
             "the link's loss ends the other member's, and no declaration of a link's peer"
+        );
+    }
+
+    /// A Declare's own entry answers whether it moved what the session reads the peer's
+    /// declarations for (`Told::moves`): a subscriber on a key none of the session's write filters
+    /// meets moves nothing, nor does its undeclaration; one on a key a publisher's filter meets
+    /// moves it, as does its undeclaration; and so do a key's declaration, which no plane takes as
+    /// its kind's, and the first record that tells the peer answers Interests, whatever its key.
+    /// The CONTROL is the subscriber on a key the filter meets. Turned red by an entry that answers
+    /// a move whatever key it read, or tables that read every key as met
+    /// (`SessionTables::write_filters_meet`).
+    #[cfg(feature = "rx-control")]
+    #[test]
+    fn a_declares_own_entry_moves_the_filters_only_where_its_key_meets_one() {
+        use crate::session_tables::Plane;
+        use wz_codecs::decl_kexpr::DeclKexprView;
+        use wz_codecs::decl_subscriber::DeclSubscriberView;
+        use wz_codecs::declare::{DeclareView, DeclareViewVariant};
+        use wz_codecs::undecl_subscriber::UndeclSubscriberView;
+        use wz_codecs::wireexpr::{WireexprView, WireexprViewVariant};
+        use wz_codecs::wireexpr_local::WireexprLocalView;
+        let mut observer = crate::slot_observer::tests::observer_of_build::<LoggedTableSinks>();
+        let mut peers = PeerTables::new();
+        let mut requesters = Req::new();
+        observer
+            .tables
+            .declare_write_filter(Plane::Subscribers, "topic/a", false)
+            .expect("a table of the build's bound has room");
+        let key = |key: &'static str| WireexprView {
+            body: WireexprViewVariant::WireexprLocal(WireexprLocalView {
+                id: 0,
+                suffix_len: Some(key.len() as u64).into(),
+                suffix: Some(sce_forge_runtime::codec::Text::try_from(key).unwrap()).into(),
+            }),
+        };
+        let subscriber = |id, on| {
+            DeclareViewVariant::CodecZenohDeclSubscriber(DeclSubscriberView {
+                id,
+                keyexpr: key(on),
+                ..Default::default()
+            })
+        };
+        let undeclare = |id| {
+            DeclareViewVariant::CodecZenohUndeclSubscriber(UndeclSubscriberView {
+                id,
+                ..Default::default()
+            })
+        };
+        let mut moves = |body, interest: Option<u64>| {
+            let declare = DeclareView {
+                body,
+                interest_id: interest.into(),
+                ..Default::default()
+            };
+            let record = crate::driver_loop::InPlaceRecord::of_frame(
+                crate::driver_loop::RecordView::Declare(&declare),
+                true,
+                0,
+                crate::qos::Priority::DEFAULT,
+            );
+            observer.dispatch_declare_record(
+                &mut HandleLog::default(),
+                &mut peers,
+                &mut requesters,
+                &record,
+                &NoOtherPeers,
+                TakenAhead::default(),
+            )
+        };
+        assert!(
+            !moves(subscriber(1, "other/b"), None),
+            "a key no filter meets"
+        );
+        assert!(
+            moves(subscriber(2, "topic/*"), None),
+            "CONTROL: a key the filter meets"
+        );
+        assert!(
+            !moves(undeclare(1), None),
+            "the unmet one's undeclaration meets none either"
+        );
+        assert!(
+            moves(undeclare(2), None),
+            "the met one's undeclaration moves it"
+        );
+        let kexpr = DeclareViewVariant::CodecZenohDeclKexpr(DeclKexprView {
+            id: 9,
+            keyexpr: key("other/k"),
+            ..Default::default()
+        });
+        assert!(moves(kexpr, None), "a key's declaration is no plane's kind");
+        assert!(
+            moves(subscriber(3, "other/c"), Some(5)),
+            "the first record that tells the peer answers Interests"
+        );
+        assert!(
+            !moves(subscriber(4, "other/d"), Some(5)),
+            "a peer already known to answer them"
         );
     }
 

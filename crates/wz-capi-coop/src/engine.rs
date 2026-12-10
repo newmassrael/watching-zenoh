@@ -16231,15 +16231,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// How often the faces' tables were handed out to a write since the open
-    /// (`MatchingRead::written`): what a test of the bookkeeping a received sample owes counts.
-    /// Read under the lock, uncounted as a take.
-    #[cfg(all(
-        test,
-        feature = "std",
-        feature = "group",
-        feature = "app-transport",
-        feature = "threads"
-    ))]
+    /// (`MatchingRead::written`): what a test of the bookkeeping a received sample owes counts,
+    /// and one of what a peer's declaration moves. Read under the lock, uncounted as a take.
+    #[cfg(all(test, feature = "std"))]
     pub(crate) fn faces_written(&self) -> u64 {
         self.lock().0.matching.written()
     }

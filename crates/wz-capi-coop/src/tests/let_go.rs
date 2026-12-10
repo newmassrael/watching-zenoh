@@ -6,7 +6,11 @@
 //! it, and both where it moved, counted through the engine's test seam
 //! (`Session::let_goes_written`).
 
-use super::{open, CatchAll, Router};
+use wz_capi_port::{FilterPlane, SessionDrive, WireKey};
+use wz_session_core::declare_form::InterestAsk;
+use wz_session_core::locality::Locality;
+
+use super::{open, until, CatchAll, Command, Router};
 use crate::engine::BetweenLetGoes;
 
 /// A let-go right after another, with nothing moved between them, writes nothing. Turned red by a
@@ -46,4 +50,54 @@ fn a_let_go_that_skips_a_publish_it_was_asked_for_is_caught() {
     let router = Router::start(CatchAll::None);
     let engine = open(&router);
     let _ = engine.let_goes_written(BetweenLetGoes::VerdictsForgotten);
+}
+
+/// A peer's declaration on a key no write filter of the session meets moves nothing the filters'
+/// verdicts or their listeners are read off, so the faces' tables are not marked written for it
+/// and the let-go after it publishes nothing again; one on the filter's key is. The CONTROL is
+/// that second declaration, which opens the filter and is the one write counted. Turned red by a
+/// Declare's dispatch that marks the tables written whatever the record moved
+/// (`Dispatch::dispatch_declare_record` handing the face out as written).
+#[test]
+fn a_peers_declaration_on_a_key_no_filter_meets_marks_nothing_written() {
+    const KEY: &str = "demo/let-go/filtered";
+    let router = Router::start(CatchAll::None);
+    let engine = open(&router);
+    let filter = engine
+        .declare_write_filter(
+            FilterPlane::Subscribers,
+            KEY,
+            &WireKey::literal(),
+            Some(InterestAsk {
+                mapping_id: 0,
+                suffix: Some(KEY),
+                aggregate: false,
+            }),
+            Locality::Remote,
+            None,
+        )
+        .expect("a session with ids left declares")
+        .id;
+    // The router's answer to the filter's Interest is read before the count is taken.
+    let settled = std::time::Instant::now() + std::time::Duration::from_millis(300);
+    while std::time::Instant::now() < settled {
+        let _ = SessionDrive::read(&*engine, false);
+    }
+    assert!(
+        engine.write_filter_active(filter),
+        "no peer subscribed to the filter's key yet"
+    );
+    let before = engine.faces_written();
+    router.send(Command::DeclareSubscriber(1, "demo/let-go/elsewhere"));
+    router.send(Command::DeclareSubscriber(2, KEY));
+    until(
+        &engine,
+        "the router's subscriber to open the filter",
+        || !engine.write_filter_active(filter),
+    );
+    assert_eq!(
+        engine.faces_written() - before,
+        1,
+        "the declaration on the filter's key alone marks the faces' tables written"
+    );
 }

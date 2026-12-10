@@ -606,12 +606,14 @@ impl<P: Storage> RemoteDeclPeer<P> {
     /// the kinds a write filter counts move, because an answer kept against them reads the peer's
     /// rows by this ([`KeyRule::for_peer`]).
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
-    pub(super) fn interest_named(&mut self, interest_id: Option<u64>) {
-        if answers_an_interest(interest_id) && !self.answers_interests {
+    pub(super) fn interest_named(&mut self, interest_id: Option<u64>) -> bool {
+        let learnt = answers_an_interest(interest_id) && !self.answers_interests;
+        if learnt {
             self.answers_interests = true;
             self.changed(DeclKind::Subscriber);
             self.changed(DeclKind::Queryable);
         }
+        learnt
     }
 
     /// The link was lost: the peer declares again from the start, and ends it again; the node it
@@ -1315,11 +1317,11 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
                 .complete,
             ),
             (DeclKind::Subscriber, DeclareOwnedVariant::CodecZenohUndeclSubscriber(undecl)) => {
-                self.apply_undeclared(kind, peer, keys, undecl.id, local_matching);
+                self.apply_undeclared(kind, peer, keys, undecl.id, Reads::every(local_matching));
                 return;
             }
             (DeclKind::Queryable, DeclareOwnedVariant::CodecZenohUndeclQueryable(undecl)) => {
-                self.apply_undeclared(kind, peer, keys, undecl.id, local_matching);
+                self.apply_undeclared(kind, peer, keys, undecl.id, Reads::every(local_matching));
                 return;
             }
             _ => return,
@@ -1340,7 +1342,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
             id,
             resolved,
             complete,
-            local_matching,
+            Reads::every(local_matching),
         );
     }
 
@@ -1355,8 +1357,8 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
         keys: &Q::Keys,
         body: &DeclareVariant<'f>,
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
-        local_matching: &dyn Fn(&Criterion) -> bool,
-    ) {
+        reads: Reads<'_>,
+    ) -> Told {
         let (id, wire, complete) = match (kind, body) {
             (DeclKind::Subscriber, DeclareVariant::CodecZenohDeclSubscriber(decl)) => {
                 (decl.id, &decl.keyexpr.body, false)
@@ -1370,33 +1372,31 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
                 .complete,
             ),
             (DeclKind::Subscriber, DeclareVariant::CodecZenohUndeclSubscriber(undecl)) => {
-                self.apply_undeclared(kind, peer, keys, undecl.id, local_matching);
-                return;
+                return Told::of(self.apply_undeclared(kind, peer, keys, undecl.id, reads));
             }
             (DeclKind::Queryable, DeclareVariant::CodecZenohUndeclQueryable(undecl)) => {
-                self.apply_undeclared(kind, peer, keys, undecl.id, local_matching);
-                return;
+                return Told::of(self.apply_undeclared(kind, peer, keys, undecl.id, reads));
             }
-            _ => return,
+            _ => return Told::Elsewhere,
         };
         let peer_keyexpr_table: MappingSpaces<'a, PS, OS> = peer_keyexpr_table.into();
         let mut composed = KeyexprBuf::new();
         let resolved = match resolve_wireexpr_viewed(wire, peer_keyexpr_table, &mut composed) {
             Ok(Some(s)) => s,
-            Ok(None) => return,
+            Ok(None) => return Told::Unmoved,
             Err(_) => {
                 peer.count_oversize(kind);
-                return;
+                return Told::Unmoved;
             }
         };
-        self.apply_declared(
+        Told::of(self.apply_declared(
             kind,
             crate::table_view::TableViewMut::new(peer, keys),
             id,
             resolved,
             complete,
-            local_matching,
-        );
+            reads,
+        ))
     }
 
     /// What a declaration does once its keyexpr and completeness are read, whichever form carried
@@ -1413,8 +1413,12 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
         id: u64,
         resolved: &str,
         complete: bool,
-        local_matching: &dyn Fn(&Criterion) -> bool,
-    ) {
+        reads: Reads<'_>,
+    ) -> bool {
+        let Reads {
+            local: local_matching,
+            meets,
+        } = reads;
         let (peer, lent) = peer.into_lent();
         let keys = lent.keys();
         // Consumed only by the `session-matching` re-evaluation below.
@@ -1430,15 +1434,16 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
                 .is_some_and(|mut aliases| aliases.take_rows())
         {
             RemoteDeclPeer::<Q>::declared_mut(&mut peer.declared, keys, kind).count_refused();
-            return;
+            return false;
         }
         // A declaration of an id already held replaces it, as zenoh-pico's does. Past the room
         // or the quota it is refused and counted by the table, and announced to no observer, so
         // what they are told is what the table holds.
         if peer.bind(keys, kind, id, resolved, complete).is_none() {
-            return;
+            return false;
         }
         peer.changed(kind);
+        let met = meets(resolved);
         // An entity the peer already declared with this completeness is not news: the row is
         // kept for a withdrawal by either id and the application hears of it once.
         #[cfg(feature = "alloc")]
@@ -1451,7 +1456,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
                         aliases.insert(id, told);
                     }
                 }
-                return;
+                return met;
             }
             None => {
                 if let Some(mut aliases) =
@@ -1482,6 +1487,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
                 local_matching,
             );
         }
+        met
     }
 
     /// What an undeclaration does, whichever form carried it: drop the row first (so a poll fired
@@ -1497,8 +1503,12 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
         peer: &mut RemoteDeclPeer<Q>,
         keys: &Q::Keys,
         id: u64,
-        local_matching: &dyn Fn(&Criterion) -> bool,
-    ) {
+        reads: Reads<'_>,
+    ) -> bool {
+        let Reads {
+            local: local_matching,
+            meets,
+        } = reads;
         let _ = &local_matching;
         // Whether another declaration still names the entity `id` named, read before the row
         // goes and by reference (the receive of a record costs the heap nothing).
@@ -1524,16 +1534,17 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
                 let unknown = peer.unknown_undeclares.of_mut(at);
                 *unknown = unknown.saturating_add(1);
             }
-            return;
+            return false;
         };
         peer.changed(kind);
+        let met = meets(row.keyexpr.as_ref());
         // Told gone when the entity's last declaration goes, under the id it was told by.
         #[cfg(feature = "alloc")]
         let report = {
             let told = RemoteDeclPeer::<Q>::aliases_mut(&mut peer.aliases, keys, kind)
                 .and_then(|mut aliases| aliases.remove(id));
             if remains {
-                return;
+                return met;
             }
             told.unwrap_or(id)
         };
@@ -1554,6 +1565,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
                 local_matching,
             );
         }
+        met
     }
 
     /// Drain a batch of owned records through [`Self::dispatch_declare_with_local`]. Answers
@@ -1596,7 +1608,8 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
     /// One record lent where its frame lies, through the table of `kind`: a Declare read as
     /// [`Self::dispatch_declare_view_with_local`] reads it; a record of any other kind is another
     /// plane's. What a dispatch that tells the record's kind hands a Declare to. Answers whether
-    /// the record is the final of the initial interest (`ends_first_declarations`).
+    /// the record is the final of the initial interest (`ends_first_declarations`), and what it
+    /// did to the table, read against `meets` ([`Told`]).
     // Out of line, for the stack: the observer's fan (`SlotObserverOf::dispatch_event_among`)
     // calls each plane in turn, and each plane's temporaries stay in a frame of its own.
     #[inline(never)]
@@ -1608,24 +1621,83 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
         keys: &Q::Keys,
         record: &crate::driver_loop::InPlaceRecord<'_, '_>,
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
-        local_matching: &dyn Fn(&Criterion) -> bool,
-    ) -> bool {
+        reads: Reads<'_>,
+    ) -> (bool, Told) {
         let Some(declare) = record.declare() else {
-            return false;
+            return (false, Told::Elsewhere);
         };
-        peer.interest_named(declare.interest_id.as_option().copied());
-        self.dispatch_declare_view_with_local(
+        // A peer learnt to answer Interests reads every row it holds by another rule
+        // (`KeyRule::for_peer`), whatever key the record names.
+        let learnt = peer.interest_named(declare.interest_id.as_option().copied());
+        let told = self.dispatch_declare_view_with_local(
             kind,
             peer,
             keys,
             &declare.body,
             MappingSpaces::from_sender(peer_keyexpr_table.into(), record.sender()),
-            local_matching,
+            reads,
         );
-        ends_first_declarations(
+        let ended = ends_first_declarations(
             matches!(declare.body, DeclareVariant::CodecZenohDeclFinal(_)),
             declare.interest_id.as_option().copied(),
-        )
+        );
+        (ended, if learnt { Told::Met } else { told })
+    }
+}
+
+/// What the session reads of a peer's declarations, which a dispatch reads each row it moves
+/// against: its own half of every matching verdict (`local`), and whether a key meets one of its
+/// write filters (`meets`, what [`Told`] answers by).
+#[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+#[derive(Clone, Copy)]
+pub(crate) struct Reads<'r> {
+    pub(crate) local: &'r dyn Fn(&Criterion) -> bool,
+    pub(crate) meets: &'r dyn Fn(&str) -> bool,
+}
+
+#[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+impl<'r> Reads<'r> {
+    /// `local` with every key read as met: a caller that reads no answer of what moved.
+    pub(crate) fn every(local: &'r dyn Fn(&Criterion) -> bool) -> Self {
+        Self {
+            local,
+            meets: &|_| true,
+        }
+    }
+}
+
+/// What one Declare did to the table of the kind it was handed to, read against what the session
+/// watches of the peer's declarations (`meets`, the keys of the session's own write filters): a
+/// caller that reads the peer's declarations again only where they moved them reads them again
+/// only for [`Self::Met`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Told {
+    /// No declaration or undeclaration of the table's kind: another table's, or no Declare.
+    Elsewhere,
+    /// One of the table's kind that moved no row whose key the session watches: refused, not
+    /// resolved, an id the table does not hold, or a key `meets` answers no for.
+    Unmoved,
+    /// One that moved a row whose key the session watches.
+    Met,
+}
+
+impl Told {
+    /// What a declaration of the table's kind that moved a row did, `met` whether its key is one
+    /// the session watches.
+    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+    fn of(met: bool) -> Self {
+        if met {
+            Self::Met
+        } else {
+            Self::Unmoved
+        }
+    }
+
+    /// Whether the record's planes, each having told what it did, moved what the session watches:
+    /// a record no plane took as its kind's (a Final, a token, a key's declaration) is read as
+    /// moving it, since what reads it is not known here.
+    pub fn moves(planes: &[Self]) -> bool {
+        planes.contains(&Self::Met) || planes.iter().all(|told| *told == Self::Elsewhere)
     }
 }
 
@@ -1768,6 +1840,128 @@ mod tests {
         );
     }
 
+    /// A lent declaration of the table's kind on `M=0` id 7 (`ours/7`), or its undeclaration, read
+    /// through a table and a peer side against `meets`.
+    fn told_of(
+        table: &mut Table,
+        peer: &mut RemoteDeclPeer<Profile>,
+        kind: DeclKind,
+        body: &DeclareVariant<'_>,
+        meets: &dyn Fn(&str) -> bool,
+    ) -> Told {
+        let mut theirs = HashMap::new();
+        theirs.insert(7u64, "theirs/7".to_string());
+        let mut own: HashMap<crate::wire_id::ExprId, String> = HashMap::new();
+        own.insert(7, "ours/7".to_string());
+        let keys = <Profile as Storage>::Keys::default();
+        table.dispatch_declare_view_with_local(
+            kind,
+            peer,
+            &keys,
+            body,
+            MappingSpaces::with_own(&theirs, &own),
+            Reads {
+                local: &|_| false,
+                meets,
+            },
+        )
+    }
+
+    /// What a lent declaration did to the table, read against the keys the session watches
+    /// (`Told`): a declaration and an undeclaration of a row whose key `meets` answers yes for
+    /// are `Met`, one it answers no for and an undeclaration of an id the table does not hold are
+    /// `Unmoved`, and one of another table's kind is `Elsewhere`. The CONTROL is the table's
+    /// rows, both gone at the end. Turned red by a dispatch that answers `Met` whatever `meets`
+    /// says (`Told::of`), or that reads `meets` off another key than the row's.
+    #[test]
+    fn a_lent_declaration_tells_whether_it_met_a_watched_key() {
+        use wz_codecs::undecl_subscriber::UndeclSubscriberView;
+        let declare = |id| {
+            DeclareVariant::CodecZenohDeclSubscriber(DeclSubscriberView {
+                id,
+                keyexpr: WireexprView {
+                    body: WireexprViewVariant::WireexprNonlocal(WireexprNonlocalView {
+                        id: 7,
+                        suffix_len: Default::default(),
+                        suffix: Default::default(),
+                    }),
+                },
+                ..Default::default()
+            })
+        };
+        let undeclare = |id| {
+            DeclareVariant::CodecZenohUndeclSubscriber(UndeclSubscriberView {
+                id,
+                ..Default::default()
+            })
+        };
+        let watched = |key: &str| key == "ours/7";
+        let unwatched = |_: &str| false;
+        let mut table = Table::default();
+        let mut peer = RemoteDeclPeer::<Profile>::default();
+        let sub = DeclKind::Subscriber;
+        let mut told = |kind, body: &DeclareVariant<'_>, meets: &dyn Fn(&str) -> bool| {
+            told_of(&mut table, &mut peer, kind, body, meets)
+        };
+        assert_eq!(told(sub, &declare(1), &unwatched), Told::Unmoved);
+        assert_eq!(
+            told(sub, &declare(2), &watched),
+            Told::Met,
+            "the watched key, read as the row holds it"
+        );
+        assert_eq!(
+            told(DeclKind::Queryable, &declare(3), &watched),
+            Told::Elsewhere,
+            "a subscriber is nothing to the queryables' table"
+        );
+        assert_eq!(
+            told(sub, &undeclare(9), &watched),
+            Told::Unmoved,
+            "an id the table does not hold"
+        );
+        assert_eq!(told(sub, &undeclare(1), &unwatched), Told::Unmoved);
+        assert_eq!(told(sub, &undeclare(2), &watched), Told::Met);
+        let keys = <Profile as Storage>::Keys::default();
+        assert_eq!(
+            peer.declared_count(&keys, sub),
+            0,
+            "CONTROL: both rows went"
+        );
+    }
+
+    /// A record moves what the session watches where one of its planes met a watched key, or where
+    /// no plane took it as its kind's (a Final, a token, a key's declaration), and not where the
+    /// planes that took it moved nothing watched. Turned red by `Told::moves` reading a record no
+    /// plane took as moving nothing, or a plane that moved nothing watched as moving it.
+    #[test]
+    fn a_record_moves_what_is_watched_where_a_plane_met_it_or_none_took_it() {
+        use Told::{Elsewhere, Met, Unmoved};
+        assert!(Told::moves(&[Met, Elsewhere]));
+        assert!(Told::moves(&[Elsewhere, Met]));
+        assert!(Told::moves(&[Elsewhere, Elsewhere]));
+        assert!(!Told::moves(&[Unmoved, Elsewhere]));
+        assert!(!Told::moves(&[Elsewhere, Unmoved]));
+    }
+
+    /// A peer is learnt to answer Interests once, by the first Declare that names one other than
+    /// the initial: what its dispatch answers as a move whatever key it names. Turned red by
+    /// `RemoteDeclPeer::interest_named` answering a peer it already knew as learnt.
+    #[cfg(feature = "storage-profile")]
+    #[test]
+    fn a_peer_is_learnt_to_answer_interests_once() {
+        let mut peer = RemoteDeclPeer::<Profile>::default();
+        assert!(
+            !peer.interest_named(None),
+            "an unsolicited Declare names none"
+        );
+        assert!(
+            !peer.interest_named(Some(crate::extbound::INITIAL_INTEREST_ID)),
+            "the initial interest is answered whatever was asked"
+        );
+        assert!(peer.interest_named(Some(5)));
+        assert!(!peer.interest_named(Some(6)), "known already");
+    }
+
     /// What a peer's declaration leaves in the table and the peer side it is dispatched into: the
     /// rows as `RemoteDeclPeer::iter_declared_info` reads them, every key the observers were told,
     /// and the count of keys refused as too long.
@@ -1822,9 +2016,14 @@ mod tests {
                 }),
                 DeclKind::Token => unreachable!("a token is declared to another table"),
             };
-            table.dispatch_declare_view_with_local(kind, &mut peer, &keys, &body, spaces, &|_| {
-                false
-            });
+            table.dispatch_declare_view_with_local(
+                kind,
+                &mut peer,
+                &keys,
+                &body,
+                spaces,
+                Reads::every(&|_| false),
+            );
         } else {
             let body = match kind {
                 DeclKind::Subscriber => DeclareOwnedVariant::CodecZenohDeclSubscriber(

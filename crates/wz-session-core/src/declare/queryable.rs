@@ -878,6 +878,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage> RemoteQueryableRegistry<D, U, P> {
             record,
             peer_keyexpr_table,
             &|_| false,
+            &|_| true,
         );
     }
 }
@@ -1136,7 +1137,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteQueryableT
             keys,
             body,
             peer_keyexpr_table,
-            &querier_half(local_matching),
+            crate::declare::remote::Reads::every(&querier_half(local_matching)),
         );
     }
 
@@ -1212,6 +1213,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteQueryableT
 
     /// One record lent where its frame lies, through this kind's table with the session's own half
     /// of every kind's verdict: what a dispatch that tells the record's kind hands a Declare to.
+    /// What it did to the table, the rows it moved read against `meets`.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     pub fn dispatch_record_of_kind<'a, Q: Storage, PS: Storage, OS: Storage>(
         &mut self,
@@ -1219,17 +1221,19 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteQueryableT
         record: &crate::driver_loop::InPlaceRecord<'_, '_>,
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
         local: &dyn Fn(&Criterion) -> bool,
-    ) {
+        meets: &dyn Fn(&str) -> bool,
+    ) -> crate::declare::remote::Told {
         let (peer, lent) = peer.into_lent();
         let keys = lent.keys();
-        self.0.dispatch_record_with_local(
+        let (_, told) = self.0.dispatch_record_with_local(
             KIND,
             &mut peer.0,
             keys,
             record,
             peer_keyexpr_table,
-            local,
+            crate::declare::remote::Reads { local, meets },
         );
+        told
     }
 }
 
