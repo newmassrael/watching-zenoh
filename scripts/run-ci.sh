@@ -5901,6 +5901,51 @@ layer_c1det_simulated_world_seeds() {
     _runci_legs_close
 }
 
+# ─── Layer C1mc — the pico C ABI's sessions under the model checker ─────────
+#
+# docs/design/flake-zero.md. The read tasks of the pico C ABI's sessions are threads, so what a
+# callback that re-enters its session, a release that waits on a running callback, a close and a
+# get's deadline do depends on the order those threads run in. `tests/model_sessions.rs` runs each
+# such scenario under the model checker of wz-host-sync (`model`): one thread at a time on the
+# model's clock, every schedule within a preemption bound and runs drawn by PCT's priorities from a
+# fixed seed, a deadlock a failure rather than a hang. Each verdict is a function of the sources.
+#
+# Each leg is a part of its own (`runci_plan.LEG_PARTED`): a test, or the few that take seconds,
+# whose run is a process of its own, so the lane's quarter of an hour is spread over parts. No leg
+# reads what another wrote: each scenario opens its own sessions over its own streams, and the
+# warm-up run a search makes first is made in the process that searches.
+layer_c1mc_model_checked_sessions() {
+    local features="model,app-transport,time-base,session-step,config-drive,advanced,peer,query,queryable,liveliness"
+    _runci_legs_open C1mc "${WZ_C1MC_PART:-}" "${WZ_C1MC_PART_LEGS:-}" || return 1
+    _runci_leg windows -- _runci_guarded_test "C1mc windows" \
+        cargo test -p wz-capi-pico --features "$features" --test model_sessions -- models::the_ --test-threads=1
+    _runci_leg self-undeclare-subscriber -- _runci_guarded_test "C1mc self-undeclare-subscriber" \
+        cargo test -p wz-capi-pico --features "$features" --test model_sessions -- models::a_subscriber_callback_that_undeclares_its_own_subscriber_returns_in_every_schedule --test-threads=1
+    _runci_leg self-undeclare-queryable -- _runci_guarded_test "C1mc self-undeclare-queryable" \
+        cargo test -p wz-capi-pico --features "$features" --test model_sessions -- models::a_queryable_callback_that_undeclares_its_own_queryable_returns_in_every_schedule --test-threads=1
+    _runci_leg self-undeclare-liveliness -- _runci_guarded_test "C1mc self-undeclare-liveliness" \
+        cargo test -p wz-capi-pico --features "$features" --test model_sessions -- models::a_liveliness_callback_that_undeclares_its_own_subscriber_returns_in_every_schedule --test-threads=1
+    _runci_leg self-undeclare-advanced -- _runci_guarded_test "C1mc self-undeclare-advanced" \
+        cargo test -p wz-capi-pico --features "$features" --test model_sessions -- models::an_advanced_callback_that_undeclares_its_own_subscriber_returns_in_every_schedule --test-threads=1
+    _runci_leg matching-reenter -- _runci_guarded_test "C1mc matching-reenter" \
+        cargo test -p wz-capi-pico --features "$features" --test model_sessions -- models::a_matching_callback_that_reenters_its_session_returns_in_every_schedule --test-threads=1
+    _runci_leg matching-listener-release -- _runci_guarded_test "C1mc matching-listener-release" \
+        cargo test -p wz-capi-pico --features "$features" --test model_sessions -- models::undeclaring_a_matching_listener_waits_for_its_running_callback_and_its_drop --test-threads=1
+    _runci_leg publisher-drop -- _runci_guarded_test "C1mc publisher-drop" \
+        cargo test -p wz-capi-pico --features "$features" --test model_sessions -- models::dropping_a_publisher_waits_for_its_background_listeners_callback_and_its_drop --test-threads=1
+    _runci_leg close-burst -- _runci_guarded_test "C1mc close-burst" \
+        cargo test -p wz-capi-pico --features "$features" --test model_sessions -- models::a_burst_of_small_puts_before_a_close_is_not_left_in_the_open_frame --test-threads=1
+    _runci_leg get-timeout-listening -- _runci_guarded_test "C1mc get-timeout-listening" \
+        cargo test -p wz-capi-pico --features "$features" --test model_sessions -- models::a_listening_sessions_get_ends_at_its_timeout_when_its_peer_never_answers --test-threads=1
+    _runci_leg get-timeout-dialling -- _runci_guarded_test "C1mc get-timeout-dialling" \
+        cargo test -p wz-capi-pico --features "$features" --test model_sessions -- models::a_dialling_sessions_get_ends_at_its_timeout_when_its_peer_never_answers --test-threads=1
+    _runci_leg blocking-past-lease -- _runci_guarded_test "C1mc blocking-past-lease" \
+        cargo test -p wz-capi-pico --features "$features" --test model_sessions -- models::a_callback_that_blocks_past_the_lease_stops_the_keep_alives_with_the_read --test-threads=1
+    _runci_leg quick -- _runci_guarded_test "C1mc quick" \
+        cargo test -p wz-capi-pico --features "$features" --test model_sessions -- models::an_idle_close_returns_without_waiting_on_the_clock models::a_get_on_a_time_base_ends_only_when_the_programs_time_passes_its_timeout models::a_callback_that_blocks_briefly_keeps_the_session_and_its_delivery models::a_session_opened_without_its_read_task_is_stepped_by_the_program --test-threads=1
+    _runci_legs_close
+}
+
 # ─── Layer FM — every model of docs/formal, judged by SCE's judge ──────────
 #
 # The models of docs/formal are wz's promises (docs/formal/README.md). Each manifest
@@ -29770,6 +29815,7 @@ run_layer FM layer_fm_formal_models || overall=1
 run_layer C0 layer_c0_test_discipline || overall=1
 run_layer C0det layer_c0det_python_selftest_determinism || overall=1
 run_layer C1det layer_c1det_simulated_world_seeds || overall=1
+run_layer C1mc layer_c1mc_model_checked_sessions || overall=1
 run_layer C0mut layer_c0mut_verdict_legs || overall=1
 run_layer Cmut layer_cmut_code_mutation || overall=1
 run_layer C0i layer_c0i_impact_ref_gate || overall=1

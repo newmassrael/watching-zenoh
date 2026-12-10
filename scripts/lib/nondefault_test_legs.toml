@@ -2745,24 +2745,6 @@
 "wz-capi-pico:--test=message_payload_doors:9f9f5e21 message-payload" = ""
 "wz-capi-pico:--test=message_payload_doors:9f9f5e21 object-pool" = ""
 
-# The C ABI's sessions under the model checker of wz-host-sync (`tests/model_sessions.rs`): a
-# callback that undeclares its own entity on each plane, a matching listener's release and a
-# publisher's drop against its callback, the close of a session with a burst queued or idle, a
-# get's timeout on a read task's wait, a callback blocked past the lease and a stepped session,
-# every schedule within the bound plus PCT's sampled runs, on the model's clock. Measured
-# 1003 s for its 19 tests on one thread of a loaded workstation, so it is a lane leg.
-"wz-capi-pico:--test=model_sessions:6c658efe" = "wz-capi-pico|lane|--test=model_sessions|"
-"wz-capi-pico:--test=model_sessions:6c658efe advanced" = ""
-"wz-capi-pico:--test=model_sessions:6c658efe app-transport" = ""
-"wz-capi-pico:--test=model_sessions:6c658efe config-drive" = ""
-"wz-capi-pico:--test=model_sessions:6c658efe liveliness" = ""
-"wz-capi-pico:--test=model_sessions:6c658efe model" = ""
-"wz-capi-pico:--test=model_sessions:6c658efe peer" = ""
-"wz-capi-pico:--test=model_sessions:6c658efe query" = ""
-"wz-capi-pico:--test=model_sessions:6c658efe queryable" = ""
-"wz-capi-pico:--test=model_sessions:6c658efe session-step" = ""
-"wz-capi-pico:--test=model_sessions:6c658efe time-base" = ""
-
 # Layer C1nh's target (`no_heap_after_open`, needs `app-transport` beside the default build):
 # its reading of an allocation site. Its measurement is Layer C1nh's (a SKIPS row below).
 "wz-capi-pico:--test=no_heap_after_open:50997a15" = "wz-capi-pico|lane|--test=no_heap_after_open|"
