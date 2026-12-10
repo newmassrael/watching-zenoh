@@ -453,9 +453,10 @@ section = "2"
 status = "branch"
 branch = "sessionsback-faces-1210"
 families = ["links"]
-cases = ["pico-client-coop-nostd"]
+cases = ["pico-client-coop-nostd", "pico-client-coop-nostd-on-use", "pico-peer-coop", "pico-api-coop-nostd"]
 owner = "sessionsback"
 estimate = [150, 350]
+measured = ["pico-client-coop-nostd=-286", "pico-client-coop-nostd-on-use=-258", "pico-peer-coop=-245", "pico-api-coop-nostd=-118"]
 
 [[step]]
 id = "rem-P8"

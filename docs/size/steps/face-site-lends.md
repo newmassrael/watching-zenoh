@@ -2,7 +2,7 @@
 
 Status: design, 2026-12-10. The reading asked after close-D1 (`close-drain.md`): whether the
 client's large session bodies hold one job in two bodies, the naming of a key first. Its one step,
-**site-W1**, is built on `sessionsback-faces-1210`. Family `links`.
+**site-W1**, is built on `sessionsback-faces-1210` and measured (section 2). Family `links`.
 
 ## 1. The reading
 
@@ -47,3 +47,9 @@ Tests, unchanged: `faces::tests::a_sender_that_found_the_place_held_is_told_as_i
 `faces::tests::a_one_thread_place_tells_an_ask_made_inside_its_hold_as_it_lets_go`.
 
 Estimate: the take once against five copies, less a call and the look at each, 150..350 B.
+
+Measured at `2333f1fd17` against `b9051a1047`, the whole image: pico-client-coop-nostd -286
+(driver -256, sessions -31), pico-client-coop-nostd-on-use -258, pico-peer-coop -245,
+pico-api-coop-nostd -118. In the client `wake_asked` is one body of 91 B; `end_links` 970 to
+900, `lend_wire` 334 to 239, `drop_link` 310 to 250, `hold_send` 166 to 118, and the
+placing's drop, 211, is no body of its own any more.
