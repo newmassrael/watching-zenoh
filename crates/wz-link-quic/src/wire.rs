@@ -26,7 +26,7 @@ use wz_runtime_coop::stream_link::{
     ms_until_unix, StreamEnds, StreamListen, StreamSocket, WallClock,
 };
 use wz_runtime_coop::udp_link::DatagramSocket;
-use wz_session_core::credential_identity::end_common_name;
+use wz_session_core::credential_identity::{end_common_name, link_common_name};
 use wz_session_core::link::{LostCause, STREAM_BATCH_LENGTH_BYTES};
 use wz_session_core::locator::QuicAlpn;
 use wz_session_core::qos::Priority;
@@ -216,9 +216,10 @@ impl Conn {
         // `let auth_id = get_cert_common_name(&quic_conn)?;`); upstream's reading unwraps the
         // parse (`io/zenoh-link-commons/src/quic/utils.rs` @
         // `X509Certificate::from_der(item.as_ref()).unwrap();`), and this end refuses the link as
-        // upstream's TLS link does rather than stop.
+        // upstream's TLS link does rather than stop. One whose common name is longer than a link
+        // keeps is closed the same way, so no link stands whose name a snapshot could not hold.
         if NAMES_PEERS_BY_CERTIFICATE
-            && !self.with_peer_end(|end| end.is_none_or(|end| end_common_name(end).is_ok()))
+            && !self.with_peer_end(|end| end.is_none_or(|end| link_common_name(end).is_ok()))
         {
             self.conn
                 .close(now, VarInt::from_u32(0), Bytes::from_static(&[0]));
