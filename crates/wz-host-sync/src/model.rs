@@ -674,11 +674,11 @@ fn next_schedule(decisions: &[Decision], preemptions: usize) -> Option<Vec<(usiz
 /// [`crate::OnceLock`], a pool's table) is then made before the search, so every run of the
 /// search starts from the same process.
 pub fn check(scenario: impl Fn() + Sync + Send + 'static) {
-    check_with(Search::default(), scenario);
+    let _runs = check_with(Search::default(), scenario);
 }
 
-/// [`check`] within `search`.
-pub fn check_with(search: Search, scenario: impl Fn() + Sync + Send + 'static) {
+/// [`check`] within `search`: how many runs the search made, the first one apart.
+pub fn check_with(search: Search, scenario: impl Fn() + Sync + Send + 'static) -> usize {
     let _one = SEARCHES.lock().unwrap_or_else(PoisonError::into_inner);
     let scenario: Arc<dyn Fn() + Sync + Send> = Arc::new(scenario);
     if let (_, Err(failure)) = execute(&scenario, Vec::new(), search.stuck) {
@@ -693,7 +693,7 @@ pub fn check_with(search: Search, scenario: impl Fn() + Sync + Send + 'static) {
         }
         match next_schedule(&decisions, search.preemptions) {
             Some(next) => replay = next,
-            None => return,
+            None => return run,
         }
     }
     panic!(
