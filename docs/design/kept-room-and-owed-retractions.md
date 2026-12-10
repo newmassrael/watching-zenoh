@@ -58,6 +58,9 @@ stays owed. The writer runs:
   session's lock, as a plan's leg is written: after a decision that left a face owing, before the
   plan's legs, and before a leg to a face still owed, which stands behind it as a face with no
   room does (`Session::write_told`, `tell_owed_on`); a replay's turn is written the same way.
+  A face another send's wait for its room stands on is passed over there as a leg passes it
+  (`Session::passes_over`): the room its link makes is that send's, and the face's read writes
+  what it is owed after.
 
 A refusal by a link excludes its face where a refusal excludes (`declaration-refusal-excludes`)
 and ends a paced turn as a refused turn does; a client's one link refusing a declaration the
