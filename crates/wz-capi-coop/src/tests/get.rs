@@ -763,7 +763,7 @@ fn a_get_between_long_reads_ends_at_its_deadline() {
         let _ = SessionDrive::read(&*engine, false);
         let waits = sim.take_waits();
         assert!(
-            waits.first().is_some_and(|&first| first <= 201),
+            waits.first().is_some_and(|&first| first <= 201_000),
             "the read asked a wait past the earlier leg's deadline: {waits:?}"
         );
         sim.advance_ms(199);

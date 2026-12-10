@@ -260,7 +260,7 @@ fn an_idle_listener_waits_on_its_port_and_its_links_together() {
             !waits.is_empty()
                 && waits
                     .iter()
-                    .all(|wait| wait.inputs >= 2 && wait.bound_ms == IDLE_MS),
+                    .all(|wait| wait.inputs >= 2 && wait.bound_us == u64::from(IDLE_MS) * 1_000),
             "an idle listener's read waits on its port and its link at once: {waits:?}"
         );
     });

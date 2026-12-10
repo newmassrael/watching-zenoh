@@ -4660,23 +4660,23 @@ impl LinkWaits for WatchedWaits {
 
     // The host's plain wait tells nothing of what it found, so the same entries are waited on
     // through the form that does, which makes the same poll.
-    fn wait(&self, on: &[LinkWait], timeout_ms: u32) {
+    fn wait(&self, on: &[LinkWait], timeout_us: u64) {
         let mut entries = [LinkWait::input(WaitOn::Socket(0)); WATCHED_ROOM];
         match entries.get_mut(..on.len()) {
             Some(entries) => {
                 entries.copy_from_slice(on);
-                self.wait_ready(entries, timeout_ms);
+                self.wait_ready(entries, timeout_us);
             }
-            None => self.0.wait(on, timeout_ms),
+            None => self.0.wait(on, timeout_us),
         }
     }
 
-    fn wait_ready(&self, on: &mut [LinkWait], timeout_ms: u32) -> usize {
+    fn wait_ready(&self, on: &mut [LinkWait], timeout_us: u64) -> usize {
         if on.is_empty() {
             return 0;
         }
-        WATCHED.begin(on, timeout_ms);
-        let ready = self.0.wait_ready(on, timeout_ms);
+        WATCHED.begin(on, timeout_us);
+        let ready = self.0.wait_ready(on, timeout_us);
         WATCHED.end(&on[..ready.min(on.len())]);
         ready
     }
@@ -4711,8 +4711,8 @@ struct WaitCounts {
     by_input: AtomicUsize,
     /// The waits that came back with nothing found ready: their bound ended them.
     by_bound: AtomicUsize,
-    /// The bound of the last wait begun, in milliseconds.
-    bound_ms: AtomicUsize,
+    /// The bound of the last wait begun, in microseconds.
+    bound_us: std::sync::atomic::AtomicU64,
     /// Whether the last wait begun named a socket.
     on_socket: std::sync::atomic::AtomicBool,
     /// The sockets registered with the waits as their links were placed.
@@ -4727,18 +4727,15 @@ impl WaitCounts {
             ended: AtomicUsize::new(0),
             by_input: AtomicUsize::new(0),
             by_bound: AtomicUsize::new(0),
-            bound_ms: AtomicUsize::new(0),
+            bound_us: std::sync::atomic::AtomicU64::new(0),
             on_socket: std::sync::atomic::AtomicBool::new(false),
             attached: AtomicUsize::new(0),
         }
     }
 
-    /// Note a wait on `on` for at most `timeout_ms` about to be made.
-    fn begin(&self, on: &[LinkWait], timeout_ms: u32) {
-        self.bound_ms.store(
-            usize::try_from(timeout_ms).unwrap_or(usize::MAX),
-            Ordering::Relaxed,
-        );
+    /// Note a wait on `on` for at most `timeout_us` about to be made.
+    fn begin(&self, on: &[LinkWait], timeout_us: u64) {
+        self.bound_us.store(timeout_us, Ordering::Relaxed);
         self.on_socket.store(
             on.iter().any(|wait| matches!(wait.on, WaitOn::Socket(_))),
             Ordering::Relaxed,
@@ -4876,10 +4873,10 @@ fn a_quiet_session_waits_on_its_link_and_wakes_for_a_push() {
         WATCHED.attached.load(Ordering::Relaxed) >= 1,
         "the link's socket was registered with the stack's waits as it was placed"
     );
-    let bound_ms = WATCHED.bound_ms.load(Ordering::Relaxed);
+    let bound_us = WATCHED.bound_us.load(Ordering::Relaxed);
     assert!(
-        bound_ms > 1,
-        "CONTROL: the read task's wait was asked {bound_ms} ms, a look"
+        bound_us > wz_runtime_coop::session_drive::LOOK_US,
+        "CONTROL: the read task's wait was asked {bound_us} us, a look"
     );
     let (by_input, by_bound) = WATCHED.ends();
 

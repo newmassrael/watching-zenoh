@@ -2744,18 +2744,18 @@ pub(crate) struct Takes {
     pub(crate) slot_wait_bound_ms: core::sync::atomic::AtomicUsize,
     /// The waits of the read task's quiet passes it began (every face it turns that does not rest
     /// found quiet by its last look), each counted once its bound is noted in
-    /// [`Self::quiet_wait_bound_ms`] (`direct`): the read task waits in one now while these
+    /// [`Self::quiet_wait_bound_us`] (`direct`): the read task waits in one now while these
     /// are more than [`Self::quiet_waits_ended`].
     #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
     pub(crate) quiet_waits_begun: core::sync::atomic::AtomicUsize,
     /// The waits of a quiet pass that came back, whatever ended them.
     #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
     pub(crate) quiet_waits_ended: core::sync::atomic::AtomicUsize,
-    /// The bound, in milliseconds, of the last wait a quiet pass began.
+    /// The bound, in microseconds, of the last wait a quiet pass began.
     #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
-    pub(crate) quiet_wait_bound_ms: core::sync::atomic::AtomicUsize,
+    pub(crate) quiet_wait_bound_us: AtomicU64,
     /// The waits a quiet pass began bounded at nothing: a look the whole read makes again, which
-    /// a read task between two batches makes only where it spins (`direct`'s `kept_wait_ms`).
+    /// a read task between two batches makes only where it spins (`direct`'s `kept_wait_us`).
     #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
     pub(crate) quiet_zero_waits: core::sync::atomic::AtomicUsize,
     /// The rows whose faces a read steps now, a bit for each of the first 64, where reads lead
@@ -3152,22 +3152,21 @@ impl Takes {
     /// as begun. Always `true`, so a read notes its end (`Self::quiet_waited`).
     #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
     fn quiet_wait_of(&self, wait: &IdleWait) -> bool {
-        let ms = match wait {
-            IdleWait::Input { ms, .. } | IdleWait::Sleep(ms) => *ms,
+        let us = match wait {
+            IdleWait::Input { us, .. } | IdleWait::Sleep(us) => *us,
             IdleWait::None => 0,
         };
-        self.quiet_wait_bound(ms);
+        self.quiet_wait_bound(us);
         true
     }
 
-    /// Note the wait a quiet pass is about to make, for at most `ms` milliseconds.
+    /// Note the wait a quiet pass is about to make, for at most `us` microseconds.
     #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
-    fn quiet_wait_bound(&self, ms: u32) {
-        if ms == 0 {
+    fn quiet_wait_bound(&self, us: u64) {
+        if us == 0 {
             self.quiet_zero_waits.fetch_add(1, Ordering::Relaxed);
         }
-        self.quiet_wait_bound_ms
-            .store(usize::try_from(ms).unwrap_or(usize::MAX), Ordering::Relaxed);
+        self.quiet_wait_bound_us.store(us, Ordering::Relaxed);
         // Released after the note, so a reader that acquires the count reads it.
         self.quiet_waits_begun.fetch_add(1, Ordering::Release);
     }
@@ -8062,10 +8061,11 @@ fn lend_on<C: ClockSource + 'static, D: ?Sized + DynSink>(
 /// How the session of a face's link ends: as the read's last step of it said (`direct`).
 type FaceEnd = direct::DirectEnd;
 
-/// Sleep `ms` milliseconds: what a read's wait with nothing to wait on does
-/// ([`IdleWait::wait`]).
-fn sleep_ms(ms: u32) {
-    os::sleep_ms(ms.into());
+/// Sleep `us` microseconds of the session's clock: what a read's wait with nothing to wait on
+/// does ([`IdleWait::wait`]). The system's sleep counts milliseconds: the one conversion, rounded
+/// up so the sleep never ends short of the due it was read off.
+fn sleep_us(us: u64) {
+    os::sleep_ms(us.div_ceil(1_000));
 }
 
 /// One of the session's own entities whose callback the program registered, as a row of the
@@ -10288,7 +10288,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let Some(wait_us) = pace.next_wait_us(waited_us) else {
                 return Err(refused);
             };
-            sleep_ms(u32::try_from(wait_us.div_ceil(1000)).unwrap_or(u32::MAX));
+            sleep_us(wait_us);
             waited_us = waited_us.saturating_add(wait_us);
         }
     }
@@ -12803,7 +12803,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             room,
             WaitedFaces::beside(&self.faces, lent),
             groups,
-            most,
+            u64::from(most).saturating_mul(1_000),
             &mut now_us,
             beside,
         )
@@ -12995,7 +12995,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> End
         let drain = CloseDrain {
             waits: engine.rooms.waits(),
             now_us: &mut || clock.now_us(),
-            sleep_ms: &mut sleep_ms,
+            sleep_us: &mut sleep_us,
         };
         engine
             .transport
@@ -18686,7 +18686,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             };
             #[cfg(test)]
             self.takes.retry_pauses.fetch_add(1, Ordering::Relaxed);
-            sleep_ms(u32::from(delay_ms));
+            os::sleep_ms(u64::from(delay_ms));
             let Some(core) = self.live() else {
                 return Ok(0);
             };
@@ -18776,7 +18776,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 self.on_face_legs(false, reached, Some(&promised_on), &mut send)
             },
             |delay_ms| {
-                sleep_ms(u32::from(delay_ms));
+                os::sleep_ms(u64::from(delay_ms));
                 if let Some(core) = self.live() {
                     core.0.engine.transport.links.write_owed_now(&core.0.faces);
                 }
@@ -18883,7 +18883,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             |delay_ms| {
                 // Every promise of the pass was given back before the wait.
                 drop(held.borrow_mut().take());
-                sleep_ms(u32::from(delay_ms));
+                os::sleep_ms(u64::from(delay_ms));
                 if let Some(core) = self.live() {
                     core.0.engine.transport.links.write_owed_now(&core.0.faces);
                 }
@@ -19007,7 +19007,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             };
             #[cfg(test)]
             self.takes.retry_pauses.fetch_add(1, Ordering::Relaxed);
-            sleep_ms(u32::from(delay_ms));
+            os::sleep_ms(u64::from(delay_ms));
             let Some(core) = self.live_to_send() else {
                 return groups.and(Ok(0));
             };
@@ -26486,7 +26486,7 @@ mod clock_moves_tests {
         // first, and the thread that tells the word is joined before the test ends.
         moves.watch(unsafe { wake.waker() });
         let (most, beside) = wake_beside(5_000, true, Some(wake.on()));
-        let mut wait = IdleWait::on(beside.into_iter().collect(), most);
+        let mut wait = IdleWait::on(beside.into_iter().collect(), u64::from(most) * 1_000);
         let telling = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(100));
             word.tell();

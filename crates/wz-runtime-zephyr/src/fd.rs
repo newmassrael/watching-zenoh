@@ -67,11 +67,11 @@ fn descriptor(on: wz_runtime_coop::session_drive::WaitOn) -> Option<c_int> {
     }
 }
 
-/// One `poll` over what `on` names, in `fds`, for at most `timeout_ms`: how many entries of
+/// One `poll` over what `on` names, in `fds`, for at most `timeout_us`: how many entries of
 /// `fds` it filled, in the order of `on`, and whether the poll answered.
 fn poll_on(
     on: &[wz_runtime_coop::session_drive::LinkWait],
-    timeout_ms: u32,
+    timeout_us: u64,
     fds: &mut [zephyr_sys::socket::PollFd; WAIT_SET_SOCKETS],
 ) -> (usize, bool) {
     use zephyr_sys::socket::{poll, PollFd, POLLIN, POLLOUT};
@@ -93,9 +93,14 @@ fn poll_on(
             _ => look = true,
         }
     }
-    let timeout_ms = if look { timeout_ms.min(1) } else { timeout_ms };
+    let timeout_us = if look {
+        timeout_us.min(wz_runtime_coop::session_drive::LOOK_US)
+    } else {
+        timeout_us
+    };
     let nfds = c_int::try_from(count).unwrap_or(c_int::MAX);
-    let timeout = c_int::try_from(timeout_ms).unwrap_or(c_int::MAX);
+    let timeout = c_int::try_from(wz_runtime_coop::session_drive::wait_ms(timeout_us))
+        .unwrap_or(c_int::MAX);
     // SAFETY: the first `count` entries of `fds` are written and live for the call, and the
     // timeout bounds the wait. A failed wait is a quiet link: the step that follows reports it.
     let answered = unsafe { poll(fds.as_mut_ptr(), nfds, timeout) } >= 0;
@@ -105,12 +110,12 @@ fn poll_on(
 impl wz_runtime_coop::session_drive::LinkWaits for ZephyrWaits {
     type Wake = wz_runtime_coop::session_drive::StackWake;
 
-    fn wait(&self, on: &[wz_runtime_coop::session_drive::LinkWait], timeout_ms: u32) {
+    fn wait(&self, on: &[wz_runtime_coop::session_drive::LinkWait], timeout_us: u64) {
         if on.is_empty() {
             return;
         }
         let mut fds = [zephyr_sys::socket::PollFd::default(); WAIT_SET_SOCKETS];
-        let _ = poll_on(on, timeout_ms, &mut fds);
+        let _ = poll_on(on, timeout_us, &mut fds);
     }
 
     /// The entries `poll` found with an event, any event (an error or a hang-up is one the step
@@ -119,13 +124,13 @@ impl wz_runtime_coop::session_drive::LinkWaits for ZephyrWaits {
     fn wait_ready(
         &self,
         on: &mut [wz_runtime_coop::session_drive::LinkWait],
-        timeout_ms: u32,
+        timeout_us: u64,
     ) -> usize {
         if on.is_empty() {
             return 0;
         }
         let mut fds = [zephyr_sys::socket::PollFd::default(); WAIT_SET_SOCKETS];
-        let (count, answered) = poll_on(on, timeout_ms, &mut fds);
+        let (count, answered) = poll_on(on, timeout_us, &mut fds);
         if !answered {
             return on.len();
         }
@@ -230,7 +235,7 @@ mod tests {
         };
         let mut set = [on(&quiet), on(&quiet)];
         assert_eq!(
-            ZephyrWaits.wait_ready(&mut set, 10),
+            ZephyrWaits.wait_ready(&mut set, 10_000),
             0,
             "CONTROL: quiet sockets alone are none ready"
         );
@@ -243,7 +248,7 @@ mod tests {
         // The datagram has arrived once a wait on its socket alone ends; nothing reads it.
         ZephyrWaits.wait(&[on(&ready)], 5_000);
         let mut set = [on(&quiet), on(&ready), on(&quiet), elsewhere, wake];
-        let found = ZephyrWaits.wait_ready(&mut set, 5_000);
+        let found = ZephyrWaits.wait_ready(&mut set, 5_000_000);
         assert_eq!(found, 3, "the socket with a datagram and the handles it cannot name");
         assert_eq!(set.get(..found), Some(&[on(&ready), elsewhere, wake][..]));
     }

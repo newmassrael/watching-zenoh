@@ -2423,20 +2423,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Ses
     }
 }
 
-/// How long a wait the last pass kept is made again (`Session::pass_on_kept`), in milliseconds: until
-/// `until_us`, the faces' earliest quiet deadline or due, from the last pass's reading `now_us`,
-/// at most `most_ms`. `None` where that instant came by the reading, the pass then gathered whole:
+/// How long a wait the last pass kept is made again (`Session::pass_on_kept`), in microseconds:
+/// until `until_us`, the faces' earliest quiet deadline or due, from the last pass's reading
+/// `now_us`, at most `most_us`. `None` where that instant came by the reading, the pass then gathered whole:
 /// a wait bounded at nothing while no face holds input would only spin, where zenoh-pico's read
 /// waits no shorter than its socket's timeout (`vendor/zenoh-pico/src/transport/unicast/read.c` @
 /// `return _z_socket_wait_readable(&iter, Z_CONFIG_SOCKET_TIMEOUT);`). Never `0` but where
-/// `most_ms` is, a read that only looks.
+/// `most_us` is, a read that only looks.
 #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
-fn kept_wait_ms(until_us: u64, now_us: u64, most_ms: u32) -> Option<u32> {
-    if until_us <= now_us {
-        return None;
-    }
-    let left_ms = until_us.saturating_sub(now_us).div_ceil(1000);
-    Some(u32::try_from(left_ms).unwrap_or(u32::MAX).min(most_ms))
+fn kept_wait_us(until_us: u64, now_us: u64, most_us: u64) -> Option<u64> {
+    (until_us > now_us).then(|| until_us.saturating_sub(now_us).min(most_us))
 }
 
 /// What a row's read column holds, in one place: a link's pump in a face's row, the group's handles
@@ -7902,7 +7898,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if pending {
             return 1;
         }
-        kept_wait_ms(until_us, now_us, NO_STEP_BOUND_MS).unwrap_or(0)
+        // The owners' set waits in milliseconds: rounded up, never a look short of the due.
+        kept_wait_us(until_us, now_us, u64::MAX).map_or(0, wz_runtime_coop::session_drive::wait_ms)
     }
 
     /// Give back every row the run `run` still owns once it is over and its faces were taken back
@@ -7967,17 +7964,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// pass takes that row in.
     #[cfg(wz_leaders)]
     fn begin_lent_wait(&self, wait: &mut IdleWait) {
-        let ms = match wait {
-            IdleWait::Input { ms, .. } | IdleWait::Sleep(ms) => ms,
+        let us = match wait {
+            IdleWait::Input { us, .. } | IdleWait::Sleep(us) => us,
             IdleWait::None => return,
         };
         #[cfg(any(feature = "listen", feature = "group"))]
         let now_us = self.due.clock.now_us();
         #[cfg(not(any(feature = "listen", feature = "group")))]
         let now_us = self.lead_clock.now_us();
-        let ends_us = now_us.saturating_add(u64::from(*ms).saturating_mul(1000));
+        let ends_us = now_us.saturating_add(*us);
         if self.returned.begin_wait(ends_us) {
-            *ms = 0;
+            *us = 0;
         }
     }
 
@@ -8193,7 +8190,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if lends {
                 self.begin_lent_wait(&mut gathered);
             }
-            gathered.wait(self.rooms.waits(), sleep_ms);
+            gathered.wait(self.rooms.waits(), sleep_us);
             #[cfg(wz_leaders)]
             if lends {
                 self.returned.end_wait();
@@ -9071,7 +9068,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if !holds_input {
             // A deadline or a due that came by the last pass's reading is served by a pass gathered
             // whole, never by a wait on the set bounded at nothing.
-            let Some(left_ms) = kept_wait_ms(until_us, kept.now_us, most_ms) else {
+            let most_us = u64::from(most_ms).saturating_mul(1_000);
+            let Some(left_us) = kept_wait_us(until_us, kept.now_us, most_us) else {
                 return ControlFlow::Continue(most_ms);
             };
             #[cfg(test)]
@@ -9079,11 +9077,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(test)]
             self.takes.kept_waits.fetch_add(1, Ordering::Relaxed);
             #[cfg(test)]
-            self.takes.quiet_wait_bound(left_ms);
-            if let IdleWait::Input { ms, .. } = set {
-                *ms = left_ms;
+            self.takes.quiet_wait_bound(left_us);
+            if let IdleWait::Input { us, .. } = set {
+                *us = left_us;
             }
-            set.wait(self.rooms.waits(), sleep_ms);
+            set.wait(self.rooms.waits(), sleep_us);
             let found = set.found();
             #[cfg(test)]
             self.takes.quiet_wait_ended(!found.is_empty());
@@ -10714,14 +10712,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
         let mut wait = wait;
         #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
-        if let IdleWait::Input { on, ms, .. } = &mut wait {
+        if let IdleWait::Input { on, us, .. } = &mut wait {
             let core = &held.0;
-            if let Some(most) =
-                super::group::awaited_alone(on, *ms, core.wake_left_to_groups(), |only| {
+            if let Some(most_us) =
+                super::group::awaited_alone(on, *us, core.wake_left_to_groups(), |only| {
                     core.engine.groups.joins().any(|group| group.awaits(only))
                 })
             {
-                *awaits = Some(u64::from(most) * 1000);
+                *awaits = Some(most_us);
             }
         }
         Some(wait)
@@ -10777,16 +10775,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             own.room.put_back(gathered);
             return Ok(most_ms.min(1));
         }
-        let ms = match &gathered {
+        // The driver is the program, whose wait counts milliseconds: the one conversion.
+        let us = match &gathered {
             IdleWait::None => 0,
-            IdleWait::Input { on, ms, .. } => {
+            IdleWait::Input { on, us, .. } => {
                 on.iter().copied().for_each(&mut each);
-                *ms
+                *us
             }
-            IdleWait::Sleep(ms) => *ms,
+            IdleWait::Sleep(us) => *us,
         };
         own.room.put_back(gathered);
-        Ok(ms)
+        Ok(wz_runtime_coop::session_drive::wait_ms(us))
     }
 
     /// Whether a face the read may turn holds input its link already took from its stack, as the
@@ -14646,7 +14645,7 @@ mod claim_room {
 
 #[cfg(all(test, feature = "threads", any(feature = "listen", feature = "group")))]
 mod kept_wait {
-    use super::{kept_wait_ms, QuietPass, ReadyRun};
+    use super::{kept_wait_us, QuietPass, ReadyRun};
 
     /// A quiet pass lends its turn the entries its wait found ready, written in the pump's run,
     /// rather than holding them: its value is smaller than the run, so the hand-offs between the
@@ -14669,24 +14668,33 @@ mod kept_wait {
     ///
     /// # Control
     ///
-    /// An instant to come is waited for. A `kept_wait_ms` that answered `Some(0)` for an instant
-    /// that came reds the second assertion; one that rounded down reds the third.
+    /// An instant to come is waited for. A `kept_wait_us` that answered `Some(0)` for an instant
+    /// that came reds the second assertion; one that dropped the part of a millisecond reds the
+    /// third.
     #[test]
     fn a_pass_on_the_kept_set_never_waits_at_nothing_for_an_instant_that_came() {
-        assert_eq!(kept_wait_ms(5_000, 1_000, 100), Some(4), "CONTROL: to come");
         assert_eq!(
-            kept_wait_ms(1_000, 1_000, 100),
+            kept_wait_us(5_000, 1_000, 100_000),
+            Some(4_000),
+            "CONTROL: to come"
+        );
+        assert_eq!(
+            kept_wait_us(1_000, 1_000, 100_000),
             None,
             "came: gathered whole"
         );
-        assert_eq!(kept_wait_ms(1_001, 1_000, 100), Some(1), "a part rounds up");
         assert_eq!(
-            kept_wait_ms(u64::MAX, 0, 100),
-            Some(100),
+            kept_wait_us(1_001, 1_000, 100_000),
+            Some(1),
+            "a part is waited for whole"
+        );
+        assert_eq!(
+            kept_wait_us(u64::MAX, 0, 100_000),
+            Some(100_000),
             "the read's bound"
         );
         assert_eq!(
-            kept_wait_ms(5_000, 1_000, 0),
+            kept_wait_us(5_000, 1_000, 0),
             Some(0),
             "a read that only looks"
         );

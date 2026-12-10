@@ -128,13 +128,13 @@ fn read_state(side: &Engine) -> String {
     #[cfg(not(wz_owners))]
     let owners = String::new();
     format!(
-        "quiet waits {}/{} (last bound {} ms, {} at nothing, {} ended ready, {} at bound), \
+        "quiet waits {}/{} (last bound {} us, {} at nothing, {} ended ready, {} at bound), \
          kept {}, polls {}, quiet steps {}, face turns {}, walk looks {}, pump reads {}, \
          quiet faces {}, faces up {}, holds input {}, owes write {}, due word {}, \
          keep-alives sent {}{owners}",
         load(&takes.quiet_waits_begun),
         load(&takes.quiet_waits_ended),
-        load(&takes.quiet_wait_bound_ms),
+        takes.quiet_wait_bound_us.load(Ordering::SeqCst),
         load(&takes.quiet_zero_waits),
         load(&takes.quiet_ends_ready),
         load(&takes.quiet_ends_at_deadline),
@@ -957,10 +957,10 @@ fn the_read_tasks_stop_ends_a_quiet_read_within_one_wait_bound() {
     until("CONTROL: the quiet read waiting", || {
         in_quiet_wait(&listener)
     });
-    let bound = listener.takes.quiet_wait_bound_ms.load(Ordering::SeqCst);
+    let bound = listener.takes.quiet_wait_bound_us.load(Ordering::SeqCst);
     assert!(
-        bound <= 300,
-        "the quiet read waits {bound} ms, past the session's wait bound of 300"
+        bound <= 300_000,
+        "the quiet read waits {bound} us, past the session's wait bound of 300 ms"
     );
     SessionDrive::stop_read_task(&*listener).expect("the read task stops");
     assert!(

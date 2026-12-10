@@ -28,7 +28,9 @@ use core::net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
 // The heap profile's readiness seam is compiled where the runtime declares it, whatever this crate's
 // own features are (`wz_runtime_coop::with_heap_link_seams!`), as is every implementation of it here.
 wz_runtime_coop::with_heap_link_seams! {
-    use wz_runtime_coop::session_drive::{LinkWait, LinkWaits, SessionWake, WaitOn};
+    use wz_runtime_coop::session_drive::{
+        wait_ms, LinkWait, LinkWaits, SessionWake, WaitOn, LOOK_US,
+    };
 }
 use wz_runtime_coop::datagram_loss::DatagramLoss;
 use wz_runtime_coop::locator_text::NamedHost;
@@ -161,12 +163,12 @@ type WaitSet = [core::mem::MaybeUninit<libc::pollfd>; crate::WAIT_SET_SOCKETS];
 /// A set of `poll` entries none of which is written yet.
 const NO_FDS: WaitSet = [core::mem::MaybeUninit::uninit(); crate::WAIT_SET_SOCKETS];
 
-/// One `poll` over what `on` names, in `fds`, for at most `timeout_ms`: the entries of `fds` it
+/// One `poll` over what `on` names, in `fds`, for at most `timeout_us`: the entries of `fds` it
 /// wrote, in the order of `on`, and whether the poll answered. A wake the poll found ready is made
 /// quiet; one it did not look at, or found quiet, is not read.
 fn poll_on<'s>(
     on: &[LinkWait],
-    timeout_ms: u32,
+    timeout_us: u64,
     fds: &'s mut WaitSet,
 ) -> (&'s [libc::pollfd], bool) {
     let mut count = 0;
@@ -193,8 +195,12 @@ fn poll_on<'s>(
             _ => look = true,
         }
     }
-    let timeout_ms = if look { timeout_ms.min(1) } else { timeout_ms };
-    let timeout = c_int::try_from(timeout_ms).unwrap_or(c_int::MAX);
+    let timeout_us = if look {
+        timeout_us.min(LOOK_US)
+    } else {
+        timeout_us
+    };
+    let timeout = c_int::try_from(wait_ms(timeout_us)).unwrap_or(c_int::MAX);
     // SAFETY: the loop above wrote the first `count` entries of `fds`, one place each in order,
     // and `count` never passes the set's length; `MaybeUninit<T>` is laid out as `T`.
     let polled: &'s mut [libc::pollfd] = unsafe {
@@ -221,23 +227,23 @@ fn poll_on<'s>(
 }
 
 impl LinkWaits for PosixWaits {
-    fn wait(&self, on: &[LinkWait], timeout_ms: u32) {
+    fn wait(&self, on: &[LinkWait], timeout_us: u64) {
         if on.is_empty() {
             return;
         }
         let mut fds = NO_FDS;
-        let _ = poll_on(on, timeout_ms, &mut fds);
+        let _ = poll_on(on, timeout_us, &mut fds);
     }
 
     /// The entries `poll` found with an event, any event (an error or a hang-up is one the step
     /// reads), and every entry it could not name to the kernel, whose wait was the bounded look.
     /// A poll that failed tells nothing, so every entry is answered.
-    fn wait_ready(&self, on: &mut [LinkWait], timeout_ms: u32) -> usize {
+    fn wait_ready(&self, on: &mut [LinkWait], timeout_us: u64) -> usize {
         if on.is_empty() {
             return 0;
         }
         let mut fds = NO_FDS;
-        let (polled, answered) = poll_on(on, timeout_ms, &mut fds);
+        let (polled, answered) = poll_on(on, timeout_us, &mut fds);
         if !answered {
             return on.len();
         }
@@ -1736,7 +1742,7 @@ mod tests {
                     LinkWait::input(quiet.input_wait().expect("a socket names its descriptor")),
                     LinkWait::input(WaitOn::Event(3)),
                 ],
-                5_000,
+                5_000_000,
             );
             assert!(
                 started.elapsed() < Duration::from_millis(1_000),
@@ -1764,14 +1770,14 @@ mod tests {
             let mut set: Vec<LinkWait> = (0..crate::WAIT_SET_SOCKETS).map(|_| on(&quiet)).collect();
 
             let started = Instant::now();
-            PosixWaits.wait(&set, 100);
+            PosixWaits.wait(&set, 100_000);
             assert!(
                 started.elapsed() >= Duration::from_millis(80),
                 "CONTROL: quiet sockets that fill the set sleep the wait's time"
             );
 
             let started = Instant::now();
-            PosixWaits.wait(&[on(&quiet), LinkWait::input(WaitOn::AppLink(7))], 5_000);
+            PosixWaits.wait(&[on(&quiet), LinkWait::input(WaitOn::AppLink(7))], 5_000_000);
             assert!(
                 started.elapsed() < Duration::from_millis(1_000),
                 "a handle of another stack's is the bounded look, took {:?}",
@@ -1780,7 +1786,7 @@ mod tests {
 
             set.push(on(&quiet));
             let started = Instant::now();
-            PosixWaits.wait(&set, 5_000);
+            PosixWaits.wait(&set, 5_000_000);
             assert!(
                 started.elapsed() < Duration::from_millis(1_000),
                 "a wait past the set is the bounded look, took {:?}",
@@ -1792,7 +1798,7 @@ mod tests {
             set.push(on(&ready));
             sender.send_to(ready.local(), b"wake").expect("a send");
             let started = Instant::now();
-            PosixWaits.wait(&set, 5_000);
+            PosixWaits.wait(&set, 5_000_000);
             assert!(
                 started.elapsed() < Duration::from_millis(2_500),
                 "the datagram on the set's last socket ended the wait, took {:?}",
@@ -1818,7 +1824,7 @@ mod tests {
             };
             let mut set = [on(&quiet), on(&quiet)];
             assert_eq!(
-                PosixWaits.wait_ready(&mut set, 10),
+                PosixWaits.wait_ready(&mut set, 10_000),
                 0,
                 "CONTROL: quiet sockets alone are none ready"
             );
@@ -1826,9 +1832,9 @@ mod tests {
             let elsewhere = LinkWait::input(WaitOn::AppLink(7));
             sender.send_to(ready.local(), b"wake").expect("a send");
             // The datagram has arrived once a wait on its socket alone ends; nothing reads it.
-            PosixWaits.wait(&[on(&ready)], 5_000);
+            PosixWaits.wait(&[on(&ready)], 5_000_000);
             let mut set = [on(&quiet), on(&ready), on(&quiet), elsewhere];
-            let found = PosixWaits.wait_ready(&mut set, 5_000);
+            let found = PosixWaits.wait_ready(&mut set, 5_000_000);
             assert_eq!(found, 2, "the socket with a datagram and the handle it cannot name");
             assert_eq!(set.get(..found), Some(&[on(&ready), elsewhere][..]));
         }
@@ -1849,7 +1855,7 @@ mod tests {
                 LinkWait::input(wake.on()),
             ];
             let started = Instant::now();
-            PosixWaits.wait(&set, 50);
+            PosixWaits.wait(&set, 50_000);
             assert!(
                 started.elapsed() >= Duration::from_millis(40),
                 "CONTROL: nothing woke it"
@@ -1861,7 +1867,7 @@ mod tests {
                 waker.wake();
             });
             let started = Instant::now();
-            PosixWaits.wait(&set, 10_000);
+            PosixWaits.wait(&set, 10_000_000);
             let waited = started.elapsed();
             waking.join().expect("the waking thread");
             assert!(
@@ -1869,7 +1875,7 @@ mod tests {
                 "the wake ended the wait: {waited:?}"
             );
             let started = Instant::now();
-            PosixWaits.wait(&set, 50);
+            PosixWaits.wait(&set, 50_000);
             assert!(
                 started.elapsed() >= Duration::from_millis(40),
                 "the wait that found the wake left it quiet"
@@ -1894,13 +1900,13 @@ mod tests {
             set.push(LinkWait::input(wake.on()));
             wake.wake();
             let started = Instant::now();
-            PosixWaits.wait(&set, 5_000);
+            PosixWaits.wait(&set, 5_000_000);
             assert!(
                 started.elapsed() < Duration::from_millis(1_000),
                 "CONTROL: a wait past the set is the bounded look"
             );
             let started = Instant::now();
-            PosixWaits.wait(&[LinkWait::input(wake.on())], 5_000);
+            PosixWaits.wait(&[LinkWait::input(wake.on())], 5_000_000);
             assert!(
                 started.elapsed() < Duration::from_millis(1_000),
                 "the wake the first wait did not look at was left ready, took {:?}",
@@ -1924,7 +1930,7 @@ mod tests {
             let wake = PosixWaits.wake().expect("the host makes a wake");
             sender.send_to(ready.local(), b"data").expect("a send");
             // The datagram has arrived once a wait on its socket alone ends; nothing reads it.
-            PosixWaits.wait(&[on(&ready)], 5_000);
+            PosixWaits.wait(&[on(&ready)], 5_000_000);
             assert_eq!(
                 PosixWaits.wait_ready(&mut [on(&ready)], 0),
                 1,
@@ -1932,7 +1938,7 @@ mod tests {
             );
             wake.wake();
             let elsewhere = LinkWait::input(WaitOn::AppLink(7));
-            PosixWaits.wait(&[elsewhere, on(&ready), LinkWait::input(wake.on())], 5_000);
+            PosixWaits.wait(&[elsewhere, on(&ready), LinkWait::input(wake.on())], 5_000_000);
             assert_eq!(
                 PosixWaits.wait_ready(&mut [on(&ready)], 0),
                 1,
