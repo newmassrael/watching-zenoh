@@ -6,7 +6,6 @@ use crate::built_tables::{of_build, Built};
 #[cfg(feature = "declare-subscriber")]
 use crate::declare_form::DeclaredKind;
 use crate::locality::Locality;
-use crate::registry_error::RegisterError;
 use crate::session_tables::{kind, Declared, KeyForm, Plane, Present, TableRows, Unpublished};
 
 /// Callbacks of tables that keep what each face was told: one word of faces.

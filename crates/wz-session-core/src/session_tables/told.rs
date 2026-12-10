@@ -52,6 +52,7 @@ use core::num::NonZeroU32;
 
 use crate::bounded::Storage;
 use crate::link_restriction::FaceLink;
+use crate::registry_error::RegisterError;
 use crate::row_callback::ListenerKind;
 use crate::slot_map::{RawHandle, RawSlots};
 
@@ -218,15 +219,20 @@ pub unsafe trait ToldState<K>: ZeroEmpty + Default {
     fn generation(&self, table: ToldTable, place: usize) -> u16;
 
     /// The row at `place` of `table`, of `generation`, went while told to the faces of its set:
-    /// `debt`, its retraction, is owed to them, after every retraction owed before it. Handed
-    /// back where the row is told to no face, or owes a retraction already.
+    /// `debt`, its retraction, is owed to them, after every retraction owed before it, and the
+    /// slot it keeps counts under `quota`. Handed back where the row is told to no face, or owes a
+    /// retraction already.
     fn went(
         &mut self,
         table: ToldTable,
         place: usize,
         generation: u16,
         debt: Debt<K>,
+        quota: Quota,
     ) -> Result<(), Debt<K>>;
+
+    /// How many slots of `table` are kept past rows that went whose bound `counts` admits.
+    fn kept(&self, table: ToldTable, counts: impl Fn(Quota) -> bool) -> usize;
 
     /// What the retraction owed of the row at `place` of `table`, of `generation`, which went,
     /// says.
@@ -308,8 +314,19 @@ unsafe impl<K> ToldState<K> for Untold<K> {
         0
     }
 
-    fn went(&mut self, _: ToldTable, _: usize, _: u16, debt: Debt<K>) -> Result<(), Debt<K>> {
+    fn went(
+        &mut self,
+        _: ToldTable,
+        _: usize,
+        _: u16,
+        debt: Debt<K>,
+        _: Quota,
+    ) -> Result<(), Debt<K>> {
         Err(debt)
+    }
+
+    fn kept(&self, _: ToldTable, _: impl Fn(Quota) -> bool) -> usize {
+        0
     }
 
     fn gone(&self, _: ToldTable, _: usize, _: u16) -> Option<Gone<'_, K>> {
@@ -329,13 +346,52 @@ unsafe impl<K> ToldState<K> for Untold<K> {
     fn tell_faces(&mut self, _: ToldTable, _: usize, _: u16, _: FaceBits<0>) {}
 }
 
+/// The bound a row of the tables counts under beside its table's own rows, kept in the told set of
+/// a row that went so the slot it keeps counts under the same bound until it is let go of: a kind's
+/// rows are held to their kind's bound whether they stand or wait on their retractions.
+// One byte whose `0` is the table's rows alone, so a told set of all zero bytes names a bound
+// and one of a row that stands takes no room of its own.
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Quota {
+    /// None but the table's own rows: a key expression declaration's.
+    #[default]
+    Table = 0,
+    /// The subscribers'.
+    Subscribers,
+    /// The liveliness subscribers'.
+    LivelinessSubscribers,
+    /// The session's own tokens'.
+    Tokens,
+    /// The queryables of the applications.
+    Queryables,
+    /// The queryables of the history caches.
+    HistoryQueryables,
+    /// The matching listeners'.
+    MatchingListeners,
+    /// The aggregates of the session's subscribers.
+    #[cfg(feature = "declaration-aggregation")]
+    Aggregates,
+    /// The write filters of the publishers.
+    Publishers,
+    /// The write filters of the queriers.
+    Queriers,
+    /// The write filters of the matching listeners declared on a key.
+    #[cfg(feature = "key-matching-listener")]
+    KeyListeners,
+    /// The write filters of the aggregates of the session's publishers.
+    #[cfg(feature = "declaration-aggregation")]
+    AggregateFilters,
+}
+
 /// The told set of one row, of the generation of the row it was written for, and the mark of the
 /// row's going: `0` while the row stands, otherwise the count its going was given, which orders
-/// the retractions owed in the order the rows went.
+/// the retractions owed in the order the rows went, and the bound the slot it keeps counts under.
 #[derive(Clone, Copy)]
 struct Told<const WORDS: usize> {
     generation: u16,
     went: u32,
+    quota: Quota,
     faces: FaceBits<WORDS>,
 }
 
@@ -343,6 +399,7 @@ impl<const WORDS: usize> Told<WORDS> {
     const NONE: Self = Self {
         generation: 0,
         went: 0,
+        quota: Quota::Table,
         faces: FaceBits::NONE,
     };
 }
@@ -379,8 +436,9 @@ impl<K, const WORDS: usize> Default for ToldRows<K, WORDS> {
     }
 }
 
-// SAFETY: at all zero bytes every told set is of generation 0, names no face and is marked as of a
-// row that stands, so no entity's retraction is written; no face is owed.
+// SAFETY: at all zero bytes every told set is of generation 0, names no face, is marked as of a
+// row that stands and counts under the table's rows alone (`Quota::Table`, `0`), so no entity's
+// retraction is written; no face is owed.
 unsafe impl<K, const WORDS: usize> ZeroEmpty for ToldRows<K, WORDS> {}
 
 impl<K, const WORDS: usize> Drop for ToldRows<K, WORDS> {
@@ -454,8 +512,7 @@ impl<K, const WORDS: usize> ToldRows<K, WORDS> {
             if let Some(told) = self.column_mut(table).get_mut(place) {
                 *told = Told {
                     generation,
-                    went: 0,
-                    faces: FaceBits::NONE,
+                    ..Told::NONE
                 };
             }
         }
@@ -551,6 +608,7 @@ unsafe impl<K, const WORDS: usize> ToldState<K> for ToldRows<K, WORDS> {
         place: usize,
         generation: u16,
         debt: Debt<K>,
+        quota: Quota,
     ) -> Result<(), Debt<K>> {
         let Some(told) = self.column(table).get(place).copied() else {
             return Err(debt);
@@ -580,10 +638,18 @@ unsafe impl<K, const WORDS: usize> ToldState<K> for ToldRows<K, WORDS> {
         let went = self.went.wrapping_add(1).max(1);
         if let Some(told) = self.column_mut(table).get_mut(place) {
             told.went = went;
+            told.quota = quota;
         }
         self.went = went;
         self.owes.join(&told.faces);
         Ok(())
+    }
+
+    fn kept(&self, table: ToldTable, counts: impl Fn(Quota) -> bool) -> usize {
+        self.column(table)
+            .iter()
+            .filter(|told| told.went != 0 && counts(told.quota))
+            .count()
     }
 
     fn gone(&self, table: ToldTable, place: usize, generation: u16) -> Option<Gone<'_, K>> {
@@ -875,9 +941,10 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     }
 
     /// The row `row` names went: where it was told to a face, its slot, which it kept, holds its
-    /// retraction, under `id`, owed to those faces from here on. Called as the row goes, before
-    /// anything else changes the tables.
-    pub(super) fn owe_retraction(&mut self, row: DeclaredRow, id: EntityId) {
+    /// retraction, under `id`, owed to those faces from here on, and counts under `quota`, the
+    /// row's bound, until it is let go of. Called as the row goes, before anything else changes
+    /// the tables.
+    pub(super) fn owe_retraction(&mut self, row: DeclaredRow, id: EntityId, quota: Quota) {
         if !Self::TOLD_KEPT {
             return;
         }
@@ -889,10 +956,36 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             id,
             facts: None,
         };
-        if self.told.went(table, place, generation, debt).is_err() {
+        if self
+            .told
+            .went(table, place, generation, debt, quota)
+            .is_err()
+        {
             // Told to no face: its slot, kept by none, is free already.
             self.hold_told_slot(table, place, generation);
         }
+    }
+
+    /// How many slots of `table` are kept past rows that went counting under `quota`, each until
+    /// every face its row was told to took the row's retraction.
+    pub(super) fn kept_under(&self, table: ToldTable, quota: Quota) -> usize {
+        if !Self::TOLD_KEPT {
+            return 0;
+        }
+        self.told.kept(table, |counted| counted == quota)
+    }
+
+    /// Whether a row finds room in `table`, which is `full` or not: a full table whose slots
+    /// are kept for retractions owed refuses it as waiting on them, one whose rows all stand as
+    /// full.
+    pub(super) fn table_room(&self, table: ToldTable, full: bool) -> Result<(), RegisterError> {
+        if !full {
+            return Ok(());
+        }
+        if Self::TOLD_KEPT && self.told.kept(table, |_| true) > 0 {
+            return Err(RegisterError::RetractionsOwed);
+        }
+        Err(RegisterError::TableFull)
     }
 
     /// Hold the slot of the row at `place` of `table`, of `generation`, for as long as a face is
