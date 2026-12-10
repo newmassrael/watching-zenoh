@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Watch a tool's memory from a process of its own, so no measured tool is interrupted in the middle of other work.
+'''
+changes = '''
+- test(tools): Drop the second copy of the nested read's test.
+'''
+verification = '''
+- tool_memory --selftest 64 cases pass on the parent, whose tool_memory and lane_digest files are the same bytes; dll_lanes --check rc 0.
+'''
+carry = '''
+- The derive pool's shared lock is the lane's next row.
+'''
