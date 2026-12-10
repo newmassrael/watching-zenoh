@@ -53,6 +53,7 @@ use wz_capi_c::zid::z_info_zid;
 use wz_host_test_support::free_port;
 
 use crate::scout_stand_in::Responder;
+use wz_codegen_build::{enter_network, libtest_name, NetworkRun};
 
 const KEYEXPR: &str = "wz/scouting-open/demo";
 
@@ -153,6 +154,14 @@ unsafe fn put_until_it_arrives(publisher: &z_owned_session_t, hits: &Arc<AtomicU
 #[test]
 #[ignore = "multicast loopback e2e; Layer M runs via --layer M / WZ_RUN_LAYER_M=1 --ignored"]
 fn a_peer_that_scouts_connects_to_the_node_that_answers() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(a_peer_that_scouts_connects_to_the_node_that_answers),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     let (group_ip, group_port, group_text) = group(1);
     let port = free_port();
     // SAFETY: fresh configs and sessions; `found` is the node the responder names.
@@ -250,6 +259,14 @@ fn a_peer_with_a_live_endpoint_opens_at_once_though_it_scouts() {
 #[test]
 #[ignore = "multicast loopback e2e; Layer M runs via --layer M / WZ_RUN_LAYER_M=1 --ignored"]
 fn a_client_that_scouts_connects_to_the_node_that_answers() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(a_client_that_scouts_connects_to_the_node_that_answers),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     let (group_ip, group_port, group_text) = group(2);
     let port = free_port();
     // SAFETY: fresh configs and sessions.
@@ -303,6 +320,14 @@ fn a_client_that_scouts_connects_to_the_node_that_answers() {
 #[test]
 #[ignore = "multicast loopback e2e; Layer M runs via --layer M / WZ_RUN_LAYER_M=1 --ignored"]
 fn a_client_does_not_hold_a_link_to_a_node_other_than_the_one_that_answered() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(a_client_does_not_hold_a_link_to_a_node_other_than_the_one_that_answered),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     let (group_ip, group_port, group_text) = group(4);
     let port = free_port();
     // SAFETY: fresh configs and sessions; `stranger` listens where the responder points.
@@ -345,6 +370,14 @@ fn a_client_does_not_hold_a_link_to_a_node_other_than_the_one_that_answered() {
 #[test]
 #[ignore = "multicast loopback e2e; Layer M runs via --layer M / WZ_RUN_LAYER_M=1 --ignored"]
 fn a_client_does_not_open_to_a_node_whose_locator_refuses() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(a_client_does_not_open_to_a_node_whose_locator_refuses),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     let (group_ip, group_port, group_text) = group(3);
     let dead = free_port();
     let _responder = Responder::start(
@@ -373,6 +406,14 @@ fn a_client_does_not_open_to_a_node_whose_locator_refuses() {
 #[test]
 #[ignore = "multicast loopback e2e; Layer M runs via --layer M / WZ_RUN_LAYER_M=1 --ignored"]
 fn a_wz_session_is_found_by_a_session_that_scouts() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(a_wz_session_is_found_by_a_session_that_scouts),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     let (_, _, group_text) = group(8);
     let port = free_port();
     // SAFETY: fresh configs and sessions.
@@ -426,6 +467,16 @@ fn a_wz_session_is_found_by_a_session_that_scouts() {
 #[test]
 #[ignore = "multicast loopback e2e; Layer M runs via --layer M / WZ_RUN_LAYER_M=1 --ignored"]
 fn a_wz_session_with_multicast_scouting_disabled_is_not_found_and_without_the_key_it_is() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(
+            a_wz_session_with_multicast_scouting_disabled_is_not_found_and_without_the_key_it_is
+        ),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     let (_, _, group_text) = group(12);
     for (enabled, expected) in [(None, Z_OK), (Some("false"), Z_ENETWORK)] {
         let port = free_port();
@@ -474,6 +525,14 @@ fn a_wz_session_with_multicast_scouting_disabled_is_not_found_and_without_the_ke
 #[test]
 #[ignore = "multicast loopback e2e; Layer M runs via --layer M / WZ_RUN_LAYER_M=1 --ignored"]
 fn a_wz_session_told_not_to_answer_is_not_found() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(a_wz_session_told_not_to_answer_is_not_found),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     let (_, _, group_text) = group(9);
     let port = free_port();
     // SAFETY: fresh configs and sessions.
@@ -513,6 +572,14 @@ fn a_wz_session_told_not_to_answer_is_not_found() {
 #[test]
 #[ignore = "multicast loopback e2e; Layer M runs via --layer M / WZ_RUN_LAYER_M=1 --ignored"]
 fn a_wz_peer_that_states_no_listener_is_found_at_the_one_it_binds() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(a_wz_peer_that_states_no_listener_is_found_at_the_one_it_binds),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     let (_, _, group_text) = group(10);
     // SAFETY: fresh configs and sessions.
     let (rc, found) = unsafe {
@@ -558,6 +625,14 @@ fn a_wz_peer_that_states_no_listener_is_found_at_the_one_it_binds() {
 #[test]
 #[ignore = "multicast loopback e2e; Layer M runs via --layer M / WZ_RUN_LAYER_M=1 --ignored"]
 fn a_wz_peer_that_states_an_empty_listener_list_has_nothing_to_dial() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(a_wz_peer_that_states_an_empty_listener_list_has_nothing_to_dial),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     let (_, _, group_text) = group(11);
     // SAFETY: fresh configs and sessions.
     let (rc, bare) = unsafe {
@@ -660,6 +735,14 @@ fn z_scout_reads_its_group_as_zenohs_socket_and_refuses_a_pico_locator() {
 #[test]
 #[ignore = "multicast loopback e2e; Layer M runs via --layer M / WZ_RUN_LAYER_M=1 --ignored"]
 fn z_scout_finds_the_node_answering_on_the_group_its_config_names() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(z_scout_finds_the_node_answering_on_the_group_its_config_names),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     let (group_ip, group_port, group_text) = group(14);
     let _responder = Responder::start(
         group_ip,

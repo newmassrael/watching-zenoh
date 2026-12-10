@@ -34,6 +34,7 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
+use wz_codegen_build::{enter_network, libtest_name, NetworkRun};
 
 use wz_integration_tests::bounded::BoundedOutput as _;
 use wz_integration_tests::common::{
@@ -91,19 +92,6 @@ int main(int argc, char** argv) {
     return members > 0 ? 0 : 2;
 }
 "#;
-
-/// The oracle's include and examples directories, or `None` with a loud note. The library is
-/// resolved where the reference arm is built, by [`zenoh_c_shared_library`].
-fn oracle_or_note() -> Option<(PathBuf, PathBuf)> {
-    let oracle = zenoh_c_oracle();
-    if oracle.is_none() {
-        eprintln!(
-            "skip: the zenoh-c ORACLE is absent. This leg needs zenoh-c's headers, examples and \
-             libzenohc.so (default prefix ~/.local, override WZ_ZENOH_C_PREFIX)."
-        );
-    }
-    oracle.map(|(include, _libdir, examples)| (include, examples))
-}
 
 /// Every `Transport` and `Link` block a program printed, each as one line, the port of a link's
 /// `src` masked.
@@ -202,7 +190,7 @@ fn both_arms(name: &str, src_dir: &Path, dir: &Path, include: &Path) -> Arms {
     let wz_dir = dir.join(format!("{name}-wz"));
     std::fs::create_dir_all(&real_dir).expect("a directory per arm");
     std::fs::create_dir_all(&wz_dir).expect("a directory per arm");
-    let reference = zenoh_c_shared_library().expect("the oracle resolved before the arms");
+    let reference = zenoh_c_shared_library();
     let libdir = reference.parent().expect("libzenohc.so has a directory");
     let real = compile_zenoh_c_example(name, &real_dir, include, src_dir, libdir, "zenohc")
         .unwrap_or_else(|diag| panic!("{name}.c does not build against libzenohc\n{diag}"));
@@ -251,9 +239,19 @@ fn zenohd_member() -> (ChildGuard, File) {
 #[test]
 #[ignore = "joins a multicast group on the loopback interface; run by run-ci Layer M"]
 fn upstream_zinfo_on_wz_announces_a_zenohd_group_member_as_libzenohc_does() {
-    let Some((include, examples)) = oracle_or_note() else {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(upstream_zinfo_on_wz_announces_a_zenohd_group_member_as_libzenohc_does),
+        &[
+            wz_codegen_build::ZENOHD_FIXTURE,
+            wz_integration_tests::common::ZENOH_C_FIXTURE,
+            wz_integration_tests::common::WZ_CAPI_C_ORACLE_FIXTURE,
+        ],
+    ) == NetworkRun::RanInChild
+    {
         return;
-    };
+    }
+    let (include, _, examples) = zenoh_c_oracle();
     assert_zenoh_c_arm_pairing(&include);
     let dir = tempfile::tempdir().expect("tempdir for the compiled programs");
     let arms = both_arms("z_info", &examples, dir.path(), &include);
@@ -279,9 +277,19 @@ fn upstream_zinfo_on_wz_announces_a_zenohd_group_member_as_libzenohc_does() {
 #[test]
 #[ignore = "joins a multicast group on the loopback interface; run by run-ci Layer M"]
 fn upstream_zinfo_printers_on_wz_list_a_zenohd_group_member_as_libzenohc_does() {
-    let Some((include, examples)) = oracle_or_note() else {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(upstream_zinfo_printers_on_wz_list_a_zenohd_group_member_as_libzenohc_does),
+        &[
+            wz_codegen_build::ZENOHD_FIXTURE,
+            wz_integration_tests::common::ZENOH_C_FIXTURE,
+            wz_integration_tests::common::WZ_CAPI_C_ORACLE_FIXTURE,
+        ],
+    ) == NetworkRun::RanInChild
+    {
         return;
-    };
+    }
+    let (include, _, examples) = zenoh_c_oracle();
     assert_zenoh_c_arm_pairing(&include);
     let dir = tempfile::tempdir().expect("tempdir for the compiled programs");
     let src_dir = dir.path().join("src");
@@ -362,9 +370,18 @@ const SUB_KEY: &str = "demo/mc/**";
 #[test]
 #[ignore = "joins a multicast group on the loopback interface; run by run-ci Layer M"]
 fn upstream_zpub_and_zsub_cross_between_libzenohc_and_wz_on_a_multicast_group() {
-    let Some((include, examples)) = oracle_or_note() else {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(upstream_zpub_and_zsub_cross_between_libzenohc_and_wz_on_a_multicast_group),
+        &[
+            wz_integration_tests::common::ZENOH_C_FIXTURE,
+            wz_integration_tests::common::WZ_CAPI_C_ORACLE_FIXTURE,
+        ],
+    ) == NetworkRun::RanInChild
+    {
         return;
-    };
+    }
+    let (include, _, examples) = zenoh_c_oracle();
     assert_zenoh_c_arm_pairing(&include);
     let dir = tempfile::tempdir().expect("tempdir for the compiled programs");
     let zpub = both_arms("z_pub", &examples, dir.path(), &include);
@@ -452,9 +469,20 @@ fn declared_on_group(label: &str, exe: &Path, args: &[&str]) -> BTreeSet<String>
 #[test]
 #[ignore = "joins a multicast group on the loopback interface; run by run-ci Layer M"]
 fn upstream_zsub_on_wz_announces_its_subscriber_on_a_multicast_group_as_libzenohc_does() {
-    let Some((include, examples)) = oracle_or_note() else {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(
+            upstream_zsub_on_wz_announces_its_subscriber_on_a_multicast_group_as_libzenohc_does
+        ),
+        &[
+            wz_integration_tests::common::ZENOH_C_FIXTURE,
+            wz_integration_tests::common::WZ_CAPI_C_ORACLE_FIXTURE,
+        ],
+    ) == NetworkRun::RanInChild
+    {
         return;
-    };
+    }
+    let (include, _, examples) = zenoh_c_oracle();
     assert_zenoh_c_arm_pairing(&include);
     let dir = tempfile::tempdir().expect("tempdir for the compiled programs");
     let zsub = both_arms("z_sub", &examples, dir.path(), &include);

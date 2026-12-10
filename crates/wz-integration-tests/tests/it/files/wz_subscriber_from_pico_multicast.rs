@@ -27,6 +27,7 @@
 use std::sync::{Arc, Mutex};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
+use wz_codegen_build::{enter_network, libtest_name, NetworkRun};
 
 use zenoh::config::WhatAmI;
 use zenoh::Wait;
@@ -64,6 +65,14 @@ struct Delivery {
 #[test]
 #[ignore = "binary-dep multicast e2e (zenoh-pico CLI z_pub); Layer M runs via --ignored"]
 fn wz_subscriber_admits_pico_multicast_push() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(wz_subscriber_admits_pico_multicast_push),
+        &[wz_codegen_build::ZENOH_PICO_FIXTURE],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     let locator = group_locator(PORT);
     let wz = group_member(&locator, LEASE_MS);
     let heard: Arc<Mutex<Vec<Delivery>>> = Arc::default();

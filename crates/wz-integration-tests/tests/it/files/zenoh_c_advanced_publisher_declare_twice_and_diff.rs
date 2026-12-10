@@ -48,21 +48,6 @@ use wz_integration_tests::common::{
     zenoh_c_shared_library,
 };
 
-/// The oracle, or `None` with a LOUD note naming what to do about it.
-fn oracle_or_note() -> Option<PathBuf> {
-    match zenoh_c_oracle() {
-        Some((include, _libdir, _examples)) => Some(include),
-        None => {
-            eprintln!(
-                "skip: the zenoh-c ORACLE is absent. This leg needs zenoh-c's headers \
-                 and libzenohc.so (default prefix ~/.local, override WZ_ZENOH_C_PREFIX). \
-                 Layer C1cc with WZ_C1CC_REQUIRE=1 fails instead of skipping."
-            );
-            None
-        }
-    }
-}
-
 /// The return code of `ze_declare_advanced_publisher` for each configuration, with timestamping set
 /// or not, on a session that listens (so wz can open) and dials nobody.
 const DECLARE_TABLE: &str = r#"#include <stdio.h>
@@ -258,7 +243,7 @@ fn compile_both(
         panic!("§5.27 api-compat-c: the {name} probe does NOT link against wz's cdylib.\n{diag}")
     });
 
-    let reference = zenoh_c_shared_library().expect("the oracle resolved above");
+    let reference = zenoh_c_shared_library();
     let libdir_ref = reference
         .parent()
         .expect("libzenohc.so has a parent")
@@ -314,9 +299,7 @@ fn needs_the_shm_oracle(include: &Path) -> bool {
 #[ignore = "reads a zenoh-c oracle; run by run-ci Layer C1cc (which builds the matching \
             ABI arm this needs)"]
 fn an_advanced_publisher_declaration_is_answered_with_the_same_code_on_wz_and_libzenohc() {
-    let Some(include) = oracle_or_note() else {
-        return;
-    };
+    let (include, _, _) = zenoh_c_oracle();
     if needs_the_shm_oracle(&include) {
         eprintln!(
             "skip: this zenoh-c oracle is built without Z_FEATURE_SHARED_MEMORY and \
@@ -369,9 +352,7 @@ fn an_advanced_publisher_declaration_is_answered_with_the_same_code_on_wz_and_li
 #[ignore = "reads a zenoh-c oracle; run by run-ci Layer C1cc (which builds the matching \
             ABI arm this needs)"]
 fn a_nodes_clock_follows_its_role_and_its_config_on_wz_and_libzenohc() {
-    let Some(include) = oracle_or_note() else {
-        return;
-    };
+    let (include, _, _) = zenoh_c_oracle();
     if needs_the_shm_oracle(&include) {
         eprintln!(
             "skip: this zenoh-c oracle is built without Z_FEATURE_SHARED_MEMORY and \
@@ -440,9 +421,7 @@ fn clock_rows(stdout: &str) -> Vec<&str> {
 #[ignore = "reads a zenoh-c oracle; run by run-ci Layer C1cc (which builds the matching \
             ABI arm this needs)"]
 fn an_advanced_subscriber_of_the_publishers_own_session_hears_it_on_wz_and_libzenohc() {
-    let Some(include) = oracle_or_note() else {
-        return;
-    };
+    let (include, _, _) = zenoh_c_oracle();
     if needs_the_shm_oracle(&include) {
         eprintln!(
             "skip: this zenoh-c oracle is built without Z_FEATURE_SHARED_MEMORY and \

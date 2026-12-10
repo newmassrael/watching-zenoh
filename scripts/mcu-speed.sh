@@ -134,6 +134,12 @@ logs="$out/logs"
 command -v python3 >/dev/null 2>&1 || refuse "python3 is not on PATH"
 if ((!images_only)); then
     command -v qemu-system-arm >/dev/null 2>&1 || refuse "qemu-system-arm is not on PATH"
+    # The router at the pin is the zenohd test fixture (scripts/lib/fixtures.toml): taken from the
+    # machine's oracle store, which every worktree shares, or built into it once.
+    if [[ -z "${WZ_ZENOHD_BIN:-}" ]]; then
+        python3 "$ROOT/scripts/lib/fixtures.py" ensure zenohd >/dev/null \
+            || refuse "the zenohd fixture could not be made (its reason is above)"
+    fi
     [[ -x "$zenohd" ]] || refuse "no zenohd at $zenohd (WZ_ZENOHD_BIN names another)"
 fi
 mkdir -p "$images" "$out/bin" "$logs" || refuse "$out cannot be made"

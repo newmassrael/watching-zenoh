@@ -127,6 +127,16 @@ fn receive(group: &str, budget: Duration) -> (usize, usize) {
 #[ignore = "binary-dep multicast e2e (zenoh-pico CLI z_pub) inside a network namespace \
             (sudo); Layer M runs via --ignored"]
 fn multicast_extra_join_is_what_delivers_a_foreign_group_across_a_namespace() {
+    if wz_codegen_build::enter_network(
+        "multicast-loopback",
+        &wz_codegen_build::libtest_name!(
+            multicast_extra_join_is_what_delivers_a_foreign_group_across_a_namespace
+        ),
+        &[wz_codegen_build::ZENOH_PICO_FIXTURE],
+    ) == wz_codegen_build::NetworkRun::RanInChild
+    {
+        return;
+    }
     let z_pub = zenoh_pico_cli_binary("z_pub");
     // Declared BEFORE the pico child, so it drops AFTER it: its drop kills
     // whatever the child left in the namespace, then deletes the namespace.

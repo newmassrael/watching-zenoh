@@ -291,20 +291,6 @@ fn next_group() -> String {
     format!("224.0.0.231:{}", NEXT.fetch_add(1, Ordering::SeqCst))
 }
 
-fn oracle_or_note() -> Option<PathBuf> {
-    match zenoh_c_oracle() {
-        Some((include, _libdir, _examples)) => Some(include),
-        None => {
-            eprintln!(
-                "skip: the zenoh-c ORACLE is absent. This leg needs zenoh-c's headers \
-                 and libzenohc.so (default prefix ~/.local, override WZ_ZENOH_C_PREFIX). \
-                 Layer C1cc with WZ_C1CC_REQUIRE=1 fails instead of skipping."
-            );
-            None
-        }
-    }
-}
-
 struct Built {
     exe: PathBuf,
     libdir: PathBuf,
@@ -335,8 +321,8 @@ fn compile(
     }
 }
 
-fn programs() -> Option<Programs> {
-    let include = oracle_or_note()?;
+fn programs() -> Programs {
+    let (include, _, _) = zenoh_c_oracle();
     assert_zenoh_c_arm_pairing(&include);
     let work = tempfile::tempdir().expect("tempdir for the compiled programs");
     let src = work.path().join("src");
@@ -344,7 +330,7 @@ fn programs() -> Option<Programs> {
     std::fs::write(src.join("scout_node.c"), NODE).expect("write the source");
     std::fs::write(src.join("hello_probe.c"), PROBE).expect("write the probe source");
 
-    let reference_lib = zenoh_c_shared_library().expect("the oracle resolved above");
+    let reference_lib = zenoh_c_shared_library();
     let reference_dir = reference_lib.parent().expect("libzenohc.so has a parent");
     let wz_lib = wz_capi_c_cdylib();
     let wz_dir = wz_lib.parent().expect("cdylib has a parent");
@@ -372,12 +358,12 @@ fn programs() -> Option<Programs> {
         reference_dir,
         "zenohc",
     );
-    Some(Programs {
+    Programs {
         _work: work,
         reference,
         wz,
         probe,
-    })
+    }
 }
 
 /// What a node is told.
@@ -523,9 +509,7 @@ fn find_a_router(y: &Built, reference: &Built, y_mode: &str, key: &str) -> (Outc
 #[ignore = "reads a zenoh-c oracle; run by run-ci Layer C1cc (which builds the matching \
             ABI arm this needs)"]
 fn a_node_with_no_endpoint_finds_a_router_by_scouting_identically_on_wz_and_libzenohc() {
-    let Some(programs) = programs() else {
-        return;
-    };
+    let programs = programs();
     for (n, mode) in ["peer", "client"].into_iter().enumerate() {
         let key = format!("wz/scouting/router/{n}");
         let expect = "open=0 | declare=0 senders=R,Y dups=0";
@@ -568,9 +552,7 @@ fn a_node_with_no_endpoint_finds_a_router_by_scouting_identically_on_wz_and_libz
 #[ignore = "reads a zenoh-c oracle; run by run-ci Layer C1cc (which builds the matching \
             ABI arm this needs)"]
 fn a_peer_with_a_live_endpoint_opens_at_once_though_it_scouts_on_wz_and_libzenohc() {
-    let Some(programs) = programs() else {
-        return;
-    };
+    let programs = programs();
     let run = |built: &Built, key: &str| -> Outcome {
         let group = next_group();
         let reservation = PortReservation::pick();
@@ -676,9 +658,7 @@ fn alone_with(
 #[ignore = "reads a zenoh-c oracle; run by run-ci Layer C1cc (which builds the matching \
             ABI arm this needs)"]
 fn a_node_that_scouts_and_finds_nobody_opens_or_fails_identically_on_wz_and_libzenohc() {
-    let Some(programs) = programs() else {
-        return;
-    };
+    let programs = programs();
     for (n, (mode, row, at_least, below)) in [
         ("peer", ALONE, 250u64, 2_500u64),
         ("client", "open=-4", 900, 3_500),
@@ -754,9 +734,7 @@ fn peer_spec<'a>(key: &'a str, tag: &'a str, group: &'a str) -> Spec<'a> {
 #[ignore = "reads a zenoh-c oracle; run by run-ci Layer C1cc (which builds the matching \
             ABI arm this needs)"]
 fn two_peers_that_scout_find_each_other_identically_on_wz_and_libzenohc() {
-    let Some(programs) = programs() else {
-        return;
-    };
+    let programs = programs();
     let expect = "open=0 | declare=0 senders=X,Y dups=0";
     for (n, y_first) in [false, true].into_iter().enumerate() {
         let key = format!("wz/scouting/peers/{n}");
@@ -1120,9 +1098,7 @@ fn hellos_of(built: &Built, reference: &Built, probe: &Built, shape: Shape) -> V
 #[ignore = "reads a zenoh-c oracle; run by run-ci Layer C1cc (which builds the matching \
             ABI arm this needs)"]
 fn a_node_answers_a_scout_with_the_hello_the_real_library_sends_on_wz_and_libzenohc() {
-    let Some(programs) = programs() else {
-        return;
-    };
+    let programs = programs();
     let loopback_peer = ["hello whatami=peer locators=[tcp/127.0.0.1:PORT]"];
     let loopback_client = ["hello whatami=client locators=[tcp/127.0.0.1:PORT]"];
     let no_locator_client = ["hello whatami=client locators=[]"];
@@ -1246,10 +1222,20 @@ fn holds_ipv4(addresses: &Option<std::collections::BTreeSet<String>>, name: &str
 /// host. The namespace is `NetnsPair`'s: `lo` and one veth end, and no route out.
 // wz-proves: api-compat-c zenoh-c->wz partial
 #[test]
-#[ignore = "reads a zenoh-c oracle and needs a network namespace; run by run-ci Layer C1cc after \
-            probing for a namespace"]
+#[ignore = "reads a zenoh-c oracle and builds a network namespace in a stack of its own; run by \
+            run-ci Layer C1cc"]
 fn the_scouting_legs_hold_in_a_namespace_with_no_default_route() {
-    if oracle_or_note().is_none() {
+    // The oracle is made present here, before the network, where the fixture store is reached;
+    // in the network the same call finds it.
+    zenoh_c_oracle();
+    if wz_codegen_build::enter_network(
+        "multicast-loopback",
+        &wz_codegen_build::libtest_name!(
+            the_scouting_legs_hold_in_a_namespace_with_no_default_route
+        ),
+        &[],
+    ) == wz_codegen_build::NetworkRun::RanInChild
+    {
         return;
     }
     let netns = NetnsPair::up("zcnoroute", "10.251.13.1/30", "10.251.13.2/30");
@@ -1335,9 +1321,7 @@ fn real_finds(
 #[ignore = "reads a zenoh-c oracle; run by run-ci Layer C1cc (which builds the matching \
             ABI arm this needs)"]
 fn a_real_node_that_scouts_finds_a_listening_node_identically_on_wz_and_libzenohc() {
-    let Some(programs) = programs() else {
-        return;
-    };
+    let programs = programs();
     let expect = "open=0 | declare=0 senders=F,Y dups=0";
     // The found node states a loopback listener, or states none and binds its own (R3071).
     for (n, (mode, stated)) in [
@@ -1393,9 +1377,7 @@ fn a_real_node_that_scouts_finds_a_listening_node_identically_on_wz_and_libzenoh
 #[ignore = "reads a zenoh-c oracle; run by run-ci Layer C1cc (which builds the matching \
             ABI arm this needs)"]
 fn a_real_peer_that_dials_a_node_opens_at_once_identically_on_wz_and_libzenohc() {
-    let Some(programs) = programs() else {
-        return;
-    };
+    let programs = programs();
     let expect = "open=0 | declare=0 senders=F,Y dups=0";
     let run = |built: &Built, key: &str| -> (Outcome, Outcome) {
         let group = next_group();
@@ -1564,9 +1546,7 @@ fn placements(programs: &Programs) -> [(&'static str, [&Built; 3]); 5] {
 #[ignore = "reads a zenoh-c oracle; run by run-ci Layer C1cc (which builds the matching \
             ABI arm this needs)"]
 fn two_leaves_of_a_hub_are_introduced_identically_on_wz_and_libzenohc() {
-    let Some(programs) = programs() else {
-        return;
-    };
+    let programs = programs();
     let expect = "open=0 | declare=0 senders=A,B,C dups=0 peers=2";
     for (n, (name, [hub, b, c])) in placements(&programs).into_iter().enumerate() {
         let key = format!("wz/gossip/introduced/{n}");
@@ -1599,9 +1579,7 @@ fn two_leaves_of_a_hub_are_introduced_identically_on_wz_and_libzenohc() {
 #[ignore = "reads a zenoh-c oracle; run by run-ci Layer C1cc (which builds the matching \
             ABI arm this needs)"]
 fn leaves_that_cannot_be_dialled_are_not_introduced_identically_on_wz_and_libzenohc() {
-    let Some(programs) = programs() else {
-        return;
-    };
+    let programs = programs();
     let expect = [
         "open=0 | declare=0 senders=A,B,C dups=0 peers=2",
         "open=0 | declare=0 senders=A,B dups=0 peers=1",
@@ -1704,9 +1682,7 @@ const NO_TARGET: NodeEnv = &[("GOSSIP_TARGET", "{router:[],peer:[]}")];
 #[ignore = "reads a zenoh-c oracle; run by run-ci Layer C1cc (which builds the matching \
             ABI arm this needs)"]
 fn a_node_told_not_to_gossip_introduces_no_one_identically_on_wz_and_libzenohc() {
-    let Some(programs) = programs() else {
-        return;
-    };
+    let programs = programs();
     run_settings(
         &programs,
         "enabled",
@@ -1740,9 +1716,7 @@ fn a_node_told_not_to_gossip_introduces_no_one_identically_on_wz_and_libzenohc()
 #[ignore = "reads a zenoh-c oracle; run by run-ci Layer C1cc (which builds the matching \
             ABI arm this needs)"]
 fn a_nodes_autoconnect_and_target_decide_whom_it_dials_and_tells_identically_on_wz_and_libzenohc() {
-    let Some(programs) = programs() else {
-        return;
-    };
+    let programs = programs();
     run_settings(
         &programs,
         "reach",
@@ -1789,9 +1763,7 @@ fn a_nodes_autoconnect_and_target_decide_whom_it_dials_and_tells_identically_on_
 #[ignore = "reads a zenoh-c oracle; run by run-ci Layer C1cc (which builds the matching \
             ABI arm this needs)"]
 fn the_autoconnect_strategy_decides_which_end_dials_identically_on_wz_and_libzenohc() {
-    let Some(programs) = programs() else {
-        return;
-    };
+    let programs = programs();
     const GREATER: &str = "{router:\"greater-zid\",peer:\"greater-zid\",client:\"greater-zid\"}";
     const ALWAYS: &str = "{router:\"always\",peer:\"always\",client:\"always\"}";
     run_settings(
@@ -1837,9 +1809,7 @@ fn the_autoconnect_strategy_decides_which_end_dials_identically_on_wz_and_libzen
 #[ignore = "reads a zenoh-c oracle; run by run-ci Layer C1cc (which builds the matching \
             ABI arm this needs)"]
 fn a_gossip_target_that_names_clients_fails_the_open_identically_on_wz_and_libzenohc() {
-    let Some(programs) = programs() else {
-        return;
-    };
+    let programs = programs();
     let open_of = |built: &Built, key: &str, target: &'static str| -> String {
         let group = next_group();
         let mut node = Node::start_with(
@@ -2009,9 +1979,7 @@ fn open_code_of(built: &Built, key: &str, listen: &str, extra: &[(&str, &str)]) 
 #[ignore = "reads a zenoh-c oracle; run by run-ci Layer C1cc (which builds the matching \
             ABI arm this needs)"]
 fn a_peer_that_states_two_listeners_is_reached_at_both_identically_on_wz_and_libzenohc() {
-    let Some(programs) = programs() else {
-        return;
-    };
+    let programs = programs();
     for (n, (name, hub)) in [
         ("the real library", &programs.reference),
         ("wz", &programs.wz),
@@ -2074,9 +2042,7 @@ struct SkipRow<'a> {
 #[ignore = "reads a zenoh-c oracle; run by run-ci Layer C1cc (which builds the matching \
             ABI arm this needs)"]
 fn a_listener_that_cannot_bind_fails_the_open_identically_on_wz_and_libzenohc() {
-    let Some(programs) = programs() else {
-        return;
-    };
+    let programs = programs();
     let taken = TcpListener::bind("127.0.0.1:0").expect("a port to hold");
     let taken_port = taken.local_addr().expect("the held port").port();
     let also_taken = TcpListener::bind("127.0.0.1:0").expect("a second port to hold");
@@ -2140,9 +2106,7 @@ fn a_listener_that_cannot_bind_fails_the_open_identically_on_wz_and_libzenohc() 
 #[ignore = "reads a zenoh-c oracle; run by run-ci Layer C1cc (which builds the matching \
             ABI arm this needs)"]
 fn a_listener_that_cannot_bind_is_skipped_when_told_to_identically_on_wz_and_libzenohc() {
-    let Some(programs) = programs() else {
-        return;
-    };
+    let programs = programs();
     let taken = TcpListener::bind("127.0.0.1:0").expect("a port to hold");
     let taken_port = taken.local_addr().expect("the held port").port();
     let also_taken = TcpListener::bind("127.0.0.1:0").expect("a second port to hold");
@@ -2316,9 +2280,7 @@ fn budget_run(
 #[ignore = "reads a zenoh-c oracle; run by run-ci Layer C1cc (which builds the matching \
             ABI arm this needs)"]
 fn a_bind_that_fails_is_tried_again_inside_its_budget_identically_on_wz_and_libzenohc() {
-    let Some(programs) = programs() else {
-        return;
-    };
+    let programs = programs();
     const ALONE: &str = "open=0 | declare=0 senders=A dups=0 peers=0";
     const REACHED: &str = "open=0 | declare=0 senders=A,B dups=0 peers=1";
     const QUICK: &[(&str, &str)] = &[(
@@ -2501,9 +2463,7 @@ fn late_hub_line(hub: &Built, b: &Built, c: &Built, key: &str) -> [Outcome; 3] {
 #[ignore = "reads a zenoh-c oracle; run by run-ci Layer C1cc (which builds the matching \
             ABI arm this needs)"]
 fn a_listener_bound_late_is_gossiped_to_a_node_that_dials_its_neighbour_on_wz_and_libzenohc() {
-    let Some(programs) = programs() else {
-        return;
-    };
+    let programs = programs();
     let (r, w) = (&programs.reference, &programs.wz);
     for (n, (name, [hub, b, c])) in [
         ("the real library everywhere", [r, r, r]),
@@ -2552,9 +2512,7 @@ fn a_listener_bound_late_is_gossiped_to_a_node_that_dials_its_neighbour_on_wz_an
 #[ignore = "reads a zenoh-c oracle; run by run-ci Layer C1cc (which builds the matching \
             ABI arm this needs)"]
 fn a_peer_answers_a_scout_only_after_its_connect_walk_ends_on_wz_and_libzenohc() {
-    let Some(programs) = programs() else {
-        return;
-    };
+    let programs = programs();
     let shape = Shape::PeerWalkingItsConnects;
     let expected = ["after the walk: hello whatami=peer locators=[tcp/127.0.0.1:PORT]"];
     let oracle = hellos_of(
@@ -2587,9 +2545,7 @@ fn a_peer_answers_a_scout_only_after_its_connect_walk_ends_on_wz_and_libzenohc()
 #[ignore = "reads a zenoh-c oracle; run by run-ci Layer C1cc (which builds the matching \
             ABI arm this needs)"]
 fn a_router_holds_its_open_for_scouting_delay_identically_on_wz_and_libzenohc() {
-    let Some(programs) = programs() else {
-        return;
-    };
+    let programs = programs();
     for (n, env) in [&[][..], &[("SCOUTING_OFF", "1")][..]]
         .into_iter()
         .enumerate()
@@ -2700,9 +2656,7 @@ fn client_whose_node_is_lost(client: &Built, reference: &Built, key: &str) -> St
 #[ignore = "reads a zenoh-c oracle; run by run-ci Layer C1cc (which builds the matching \
             ABI arm this needs)"]
 fn a_client_that_scouted_its_node_does_not_search_again_when_it_is_lost_on_wz_and_libzenohc() {
-    let Some(programs) = programs() else {
-        return;
-    };
+    let programs = programs();
     // The client hears its own samples and the first router's, and never the second router's.
     let expected = "open=0 | declare=0 senders=A,C dups=0";
     let oracle = client_whose_node_is_lost(
@@ -2755,9 +2709,7 @@ fn two_peers_on(y: &Built, reference: &Built, key: &str, group: &str) -> (Outcom
 #[ignore = "reads a zenoh-c oracle; run by run-ci Layer C1cc (which builds the matching \
             ABI arm this needs)"]
 fn a_node_scouting_on_an_ipv6_group_behaves_identically_on_wz_and_libzenohc() {
-    let Some(programs) = programs() else {
-        return;
-    };
+    let programs = programs();
     for (n, (group, link_local)) in [
         ("[ff02::231]:7601", true),
         ("[ff12::231]:7602", true),
@@ -2865,9 +2817,7 @@ fn two_peers_on_iface(
 #[ignore = "reads a zenoh-c oracle; run by run-ci Layer C1cc (which builds the matching \
             ABI arm this needs)"]
 fn a_node_scouting_on_an_ipv6_group_by_an_ipv6_interface_behaves_identically_on_wz_and_libzenohc() {
-    let Some(programs) = programs() else {
-        return;
-    };
+    let programs = programs();
     let addresses = host_ipv6_multicast_addresses();
     for (n, iface) in addresses.iter().enumerate() {
         let key = format!("wz/scouting/v6iface/{n}");
@@ -2959,9 +2909,7 @@ fn host_multicast_interfaces() -> Vec<(String, Option<String>)> {
 #[ignore = "reads a zenoh-c oracle; run by run-ci Layer C1cc (which builds the matching \
             ABI arm this needs)"]
 fn a_node_scouting_by_an_interface_list_or_name_behaves_identically_on_wz_and_libzenohc() {
-    let Some(programs) = programs() else {
-        return;
-    };
+    let programs = programs();
     let interfaces = host_multicast_interfaces();
     let mut cases: Vec<(String, bool)> = Vec::new();
     for (name, first_v4) in &interfaces {
