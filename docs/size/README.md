@@ -11,7 +11,7 @@ Read at `f4a5cf0e13` on 2026-12-10, zenoh-pico `6a881c21dad1`.
 
 The image: wz 579,008 B against zenoh-pico 302,040 B (1.92); at 1.0 wz is 302,040 B, 276,968 B less.
 
-Over zenoh-pico in its losing cells: 335,743 B. The steps still to land that name this case estimate 35,250 to 60,087 B.
+Over zenoh-pico in its losing cells: 335,743 B. The steps still to land that name this case estimate 34,850 to 59,187 B.
 
 | area | family | kind | wz | pico | ratio | over | steps |
 |---|---|---|---:|---:|---:|---:|---|
@@ -22,7 +22,7 @@ Over zenoh-pico in its losing cells: 335,743 B. The steps still to land that nam
 | codec | codec | P | 58,762 | 36,707 | 1.60 | 22,055 | D7-G1a (landed), D7-G1c (landed), D7-G1b (landed), D7-R1 (landed), codec-C5 (not-started), codec-C6 (not-started), codec-C8 (not-started), codec-C9 (not-started), codec-C10 (not-started), codec-C11 (not-started), codec-C12 (not-started), D7-G2 (withdrawn), D7-G3 (branch), D7-R2 (not-started), img-S8 (folded), AX-2b (not-started) |
 | sessions | read-turn | P | 21,038 | 3 | 7012.67 | 21,035 | D1.5c (landed), rem-P7 (not-started), B1a (branch), S1-1 (withdrawn), S1-2 (withdrawn), S1-3 (withdrawn), edge-LK3 (not-started), edge-LK3a (withdrawn), irb-R1 (not-started), D1-left (not-started), img-S1 (folded), AX-1 (folded) |
 | sessions | open-close | PM | 21,312 | 3,266 | 6.53 | 18,046 | rem-P5 (not-started), cfg-L1 (not-started), B1a (branch), edge-LK1 (not-started), irb-R2 (not-started), D5-left (not-started), img-S5 (folded) |
-| sessions | query | P | 30,933 | 15,871 | 1.95 | 15,062 | get-G1 (landed), get-G1b (branch), get-G2 (branch), get-G3 (branch), D3-left (not-started), D9-left (not-started), AX-2a (not-started), AX-2b (not-started) |
+| sessions | query | P | 30,933 | 15,871 | 1.95 | 15,062 | get-G1 (landed), get-G1b (withdrawn), get-G2 (branch), get-G3 (branch), D3-left (not-started), D9-left (not-started), AX-2a (not-started), AX-2b (not-started) |
 | sessions | inbound | P | 15,739 | 3,143 | 5.01 | 12,596 | D1.5c (landed), D1-left (not-started), D7-R2 (not-started), img-S1 (folded), AX-2a (not-started) |
 | driver | read-turn | P | 11,794 | 953 | 12.38 | 10,841 | D1.5c (landed), rem-P7 (not-started), B1a (branch), S1-1 (withdrawn), S1-2 (withdrawn), S1-3 (withdrawn), edge-LK3 (not-started), edge-LK3a (withdrawn), irb-R1 (not-started), D1-left (not-started), img-S1 (folded), AX-1 (folded) |
 | sessions | peers | P | 13,034 | 2,924 | 4.46 | 10,110 | cfg-L1 (not-started), rem-P8 (not-started), B1a (branch), census-A1p (branch), e2d-T2-3 (not-started), e2d-T2-4 (not-started), e2d-T2-5 (not-started) |
@@ -53,14 +53,14 @@ Over zenoh-pico in its losing cells: 335,743 B. The steps still to land that nam
 | sessions | sieve | W | 1,127 | 0 | - | 1,127 | sieve-W (not-started) |
 | driver | transport | P | 1,121 | 27 | 41.52 | 1,094 | S3-1c (not-started), D1-left (not-started) |
 | driver | tasks | P | 1,058 | 5 | 211.60 | 1,053 | rem-P7 (not-started), irb-R1 (not-started), D6-left (not-started) |
-| driver | query | P | 1,482 | 457 | 3.24 | 1,025 | get-G1 (landed), get-G1b (branch), get-G2 (branch), get-G3 (branch), D3-left (not-started), D9-left (not-started), AX-2a (not-started), AX-2b (not-started) |
+| driver | query | P | 1,482 | 457 | 3.24 | 1,025 | get-G1 (landed), get-G1b (withdrawn), get-G2 (branch), get-G3 (branch), D3-left (not-started), D9-left (not-started), AX-2a (not-started), AX-2b (not-started) |
 | sessions | platform | P | 1,054 | 158 | 6.67 | 896 | irb-R1 (not-started), D6-left (not-started), img-S6 (folded) |
 | driver | advanced | W | 902 | 124 | 7.27 | 778 | edge-AV2 (not-started), edge-AV3 (not-started), img-S9 (folded) |
 | transport | platform | P | 699 | 0 | - | 699 | irb-R1 (not-started), D6-left (not-started), img-S6 (folded) |
 | driver | interest-replay | P | 623 | 0 | - | 623 | rem-P6 (not-started), S2-0 (branch), S2-2 (not-started), D4-left (not-started), img-S4 (folded) |
 | driver | declare | PM | 508 | 0 | - | 508 | rem-P1 (landed), rem-P4 (not-started), rem-P1r (branch), rem-fold (branch), rem-U1 (branch), rem-P6 (not-started), S2-0 (branch), S2-1 (not-started), S2-3 (not-started), irb-R2 (not-started), D3-left (not-started), D4-left (not-started), D9-left (not-started), img-S4 (folded) |
 | transport | advanced | W | 373 | 0 | - | 373 | edge-AV2 (not-started), edge-AV3 (not-started), img-S9 (folded) |
-| transport | query | P | 487 | 124 | 3.93 | 363 | get-G1 (landed), get-G1b (branch), get-G2 (branch), get-G3 (branch), D3-left (not-started), D9-left (not-started), AX-2a (not-started), AX-2b (not-started) |
+| transport | query | P | 487 | 124 | 3.93 | 363 | get-G1 (landed), get-G1b (withdrawn), get-G2 (branch), get-G3 (branch), D3-left (not-started), D9-left (not-started), AX-2a (not-started), AX-2b (not-started) |
 | transport | rest | unread | 755 | 400 | 1.89 | 355 | rem-P8 (not-started), D8-left (not-started), img-S7 (folded) |
 | transport | links | PM | 323 | 10 | 32.30 | 313 | rem-P3 (not-started), site-W1 (branch), S1-1 (withdrawn), S1-2 (withdrawn), S1-3 (withdrawn), S3-2 (not-started), edge-LK1 (not-started), edge-LK3 (not-started), edge-LK3a (withdrawn), edge-LK2 (folded), ltx-S5 (not-started), img-S10 (folded) |
 | driver | lease | P | 556 | 358 | 1.55 | 198 | S1-4 (not-started) |
@@ -331,7 +331,6 @@ Over zenoh-pico in its losing cells: 132,707 B. The steps still to land that nam
 | census-A1p: each port kept at its row of one table | branch `sizestruct-b1a-base` | peers | pico-peer-coop, pico-api-coop-nostd | - | pico-peer-coop=-192, pico-api-coop-nostd=-41 | [readings/work-census-sessions-driver.md 2](readings/work-census-sessions-driver.md) | size |
 | close-D1: a table of one face closes its link by the link's own end | branch `sessionsback-clean-1210` | peers, open-close | pico-client-coop-nostd | 250 to 450 | pico-client-coop-nostd=-909 | [steps/close-drain.md 3](steps/close-drain.md) | sessionsback |
 | drv-F1: a socket read as its one type where the place names one | branch `sessionsback-1210` | links | pico-client-coop-nostd, pico-client-coop-nostd-on-use, pico-peer-coop | 600 to 1,500 | - | [steps/fixed-socket-calls.md 2](steps/fixed-socket-calls.md) | sessionsback |
-| get-G1b: a get's seven columns one record of each leg's outcome | branch `sz-get-1210` | query | pico-api-coop-nostd | 400 to 900 | - | [steps/get-one-life.md 8](steps/get-one-life.md) | sz-get |
 | get-G2: settle_leg the one write of a leg's column | branch `sz-get-1210` | query | pico-api-coop-nostd | 150 to 350 | - | [steps/get-one-life.md 8](steps/get-one-life.md) | sz-get |
 | get-G3: the one end walk: expiry, hand-out and retirement | branch `sz-get-1210` | query | pico-api-coop-nostd | 200 to 600 | - | [steps/get-one-life.md 8](steps/get-one-life.md) | sz-get |
 | heap-H4: the lookup's place (RAM) | branch `mcumem-h4-1209` |  | * | - | - | [steps/mcu-heap-over-pico.md 4](steps/mcu-heap-over-pico.md) | mcumem |
@@ -425,6 +424,7 @@ Over zenoh-pico in its losing cells: 132,707 B. The steps still to land that nam
 | S1-3: a link's end in one body | withdrawn | read-turn, links | * | - | - | [steps/s1-link-life-owner.md 3](steps/s1-link-life-owner.md) | size |
 | drv-F2: a panic's report written as its parts, with no buffer | withdrawn | platform | pico-client-coop-nostd, pico-client-coop-nostd-on-use, pico-peer-coop | - | pico-client-coop-nostd=+184, pico-client-coop-nostd-on-use=+184, pico-peer-coop=+184 | [steps/panic-report-parts.md 6](steps/panic-report-parts.md) | sessionsback |
 | edge-LK3a: the handshake read through as one cold body out of the receive | withdrawn | links, read-turn | * | - | pico-client-coop-nostd=+175, pico-client-coop-nostd-on-use=+178, pico-peer-coop=+365 | [steps/stream-read.md 3](steps/stream-read.md) | sessionsback |
+| get-G1b: a get's seven columns one record of each leg's outcome | withdrawn | query | pico-api-coop-nostd | 400 to 900 | - | [steps/get-one-life.md 8](steps/get-one-life.md) | sz-get |
 | rem-P1b: a declaration's row built in its slot, not moved into it | withdrawn | declare | pico-client-coop-nostd | 100 to 250 | - | [docs/design/sessions-remainder.md 5](../design/sessions-remainder.md) | sessionsback |
 
 ## Documents

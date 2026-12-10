@@ -326,15 +326,19 @@ G1 itself shrank the twin by 185 B; the cooperative cells' size excess lies outs
 Lane `sz-get`, branch `sz-get-1210`, from `66025eb6bf`. Each step is measured on the twin by the
 coordinator against the commit before it; the cooperative cells build no get (section 7).
 
-**G1b (`6554f24b43`, `d3c4da5d23`).** The issue's columns of the same type become one record,
-`get_legs::LegOutcomes`: one set of bits per outcome of a leg (`Planned`, `Took`, `Ended`,
-`Answered`, `Group`, `Untaken`), its marks, takes and walk out of line once
-(`LegOutcomes::next`), where each column inlined its own copies of `owe`, `take` and
-`next_owed` into `get_on`. `GetSend` keeps the record in one cell instead of three columns, and
-`ask_legs` reads the plan, the groups owed, the legs not taken and the links ended off it.
+**G1b (`6554f24b43`, `d3c4da5d23`), withdrawn by `ad744736f7`.** The issue's columns of the
+same type became one record, `get_legs::LegOutcomes`: one set of bits per outcome of a leg, its
+marks, takes and walk out of line once (`LegOutcomes::next`), and `GetSend` kept the record in
+one cell instead of three columns. Measured on the twin against `66025eb6bf` it grew by 295 B:
+the out-of-line walk itself (115 B), `GetSend`'s send (101 and 31 B), the drop of a group's row
+hold (30 B) and the session (18 B). With one word to a column (`LEG_FACES` fits in 64 bits) the
+inlined walk of a column is a few instructions at each use, cheaper than a call into a shared walk
+that must also select the outcome's word; the record moved the column's bytes rather than removing
+them. So G1b is reverted as section 7 requires, and the issue keeps its columns. A column record
+pays only where the columns span several words, which the twin's leg count does not reach.
 
-*What G1b keeps, and why.* Section 7 also planned to read `GroupFace::finals_of` once, in the
-group's write hold, with the plan owing the group's bit alone. That part is not done: the plan
+*What G1b kept, and why.* Section 7 also planned to read `GroupFace::finals_of` once, in the
+group's write hold, with the plan owing the group's bit alone. That part was not done: the plan
 hold owes a group the member count it reads there, and that count is what refuses a group past the
 groups the row's column counts (`LegHeld::PastGroups`) and a group with no member, in the same
 hold, before any Final can come. Owing the bit alone would move both refusals after the write,
@@ -365,8 +369,6 @@ face's bit whatever the get's end, so the face that takes the place next is owed
 
 | step | test | red if |
 |---|---|---|
-| G1b | `each_outcome_of_an_issue_is_marked_apart_from_the_others` | a mark of one outcome sets or takes another's bit |
-| G1b | `the_walk_of_an_outcome_finds_its_places_alone_across_the_words` | the walk reads another outcome's word, or stops at a word's end |
 | G2 | `a_faces_loss_takes_its_bit_from_an_ended_get_and_ends_no_get_another_face_owes` | `Lost` keeps an ended get's bit, or ends a get another face owes |
 | G3 | `after_the_gets_time_out_the_due_time_is_the_earliest_standing_deadline` | the walk reads the deadline of a get no longer standing |
 | G3 | `a_cancellation_takes_the_session_once_for_each_get_it_ends` (red on `6705ff405b`: 2 takes for 1) | the walk takes the session again after its last get |
