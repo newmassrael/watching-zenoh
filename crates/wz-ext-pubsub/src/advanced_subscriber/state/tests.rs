@@ -1659,6 +1659,65 @@ fn the_one_drain_hands_on_what_goes_least_key_first_and_lets_the_rest_go() {
     );
 }
 
+/// Two sequenced sources whose samples arrive interleaved, each with a hole, and a timestamped one
+/// beside them: each source holds back and hands on in its own order through the one admission,
+/// a source's get end releases its own held samples alone, and the timestamped source drops an
+/// instant before its last. Turned red by an admission that keys one source's samples to another's
+/// row, a get end that drains another source, or a timestamped key read in a sequenced order
+/// (instant 150 after 200 is then a forward step and goes on).
+#[cfg(feature = "advanced-history")]
+#[test]
+fn two_sources_interleaved_hand_each_in_its_order() {
+    let delivered = Arc::new(Mutex::new(Vec::<u8>::new()));
+    let misses = Arc::new(Mutex::new(Vec::<Miss>::new()));
+    let d = Arc::clone(&delivered);
+    let mut state = machine(
+        Box::new(move |s: Sample| d.lock().unwrap().push(s.payload[0])),
+        recording_miss_handlers(Arc::clone(&misses)),
+        true,
+        0,
+        usize::MAX,
+    );
+    assert!(state
+        .ingest(from_publisher(1, 0, vec![0xA0]), true, NOW)
+        .is_none());
+    assert!(state
+        .ingest(from_publisher(2, 0, vec![0xB0]), true, NOW)
+        .is_none());
+    let a = state
+        .ingest(from_publisher(1, 2, vec![0xA2]), true, NOW)
+        .expect("source 1's hole asks for it");
+    let b = state
+        .ingest(from_publisher(2, 2, vec![0xB2]), true, NOW)
+        .expect("source 2's hole asks for it");
+    assert_eq!((a.source, a.from_sn), (src(&[0x02], 1), Some(1)));
+    assert_eq!((b.source, b.from_sn), (src(&[0x02], 2), Some(1)));
+    assert!(state
+        .ingest(from_publisher(1, 3, vec![0xA3]), true, NOW)
+        .is_none());
+    assert!(state.ingest(timestamped(200, 0xC2), true, NOW).is_none());
+    assert!(state.ingest(timestamped(150, 0xC1), true, NOW).is_none());
+    assert!(state
+        .ingest(from_publisher(2, 1, vec![0xB1]), false, NOW)
+        .is_none());
+    state.finish_recovery(b.tag);
+    assert_eq!(
+        *delivered.lock().unwrap(),
+        [0xA0, 0xB0, 0xC2, 0xB1, 0xB2],
+        "source 2's hole filled hands on its held sample; source 1's stay held"
+    );
+    state.finish_recovery(a.tag);
+    assert!(state.ingest(timestamped(300, 0xC3), true, NOW).is_none());
+    assert_eq!(
+        *delivered.lock().unwrap(),
+        [0xA0, 0xB0, 0xC2, 0xB1, 0xB2, 0xA2, 0xA3, 0xC3],
+        "source 1's get end hands on its own, past the hole it gave up"
+    );
+    let misses = misses.lock().unwrap();
+    assert_eq!(misses.len(), 1, "one hole given up");
+    assert_eq!((misses[0].source(), misses[0].nb()), (src(&[0x02], 1), 1));
+}
+
 /// A sequenced and a timestamped source of one subscriber hold their samples back through the one
 /// admission, each in its own chain by its own order: held while the history is out, each hands
 /// them on by its key, the sequenced sources first, as upstream's history end drains its two maps.
