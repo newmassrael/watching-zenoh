@@ -17492,6 +17492,11 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> EventSink
         self.host.takes_another()
     }
 
+    // Nor does the router read a Request the engine leaves where it lies.
+    fn leaves_request(&mut self) -> bool {
+        self.host.leaves_request()
+    }
+
     fn reads_on(&self) -> bool {
         self.host.reads_on()
     }

@@ -8259,6 +8259,109 @@ mod unicast_transport {
         );
     }
 
+    /// A Request its sink leaves unread is read again from the datagram its link keeps, whole and
+    /// first, and the records before it are not read again: of a Frame of a Push and a Request, a
+    /// sink that leaves Requests is handed the Push, the read stops at the Request with no empty
+    /// frame told, and the next lend of the same datagram hands the Request alone. A read of a
+    /// datagram the link does not keep asks nothing and hands both, the CONTROL. Turned red by a
+    /// walk that stops past the record left (the Request is lost), by one that tells its frame as
+    /// an empty one, or by a question asked where the bytes are not kept.
+    #[cfg(all(
+        feature = "rx-in-place",
+        feature = "alloc",
+        feature = "codec-frame",
+        feature = "codec-push",
+        feature = "rx-push",
+        feature = "codec-request"
+    ))]
+    #[test]
+    fn a_request_its_sink_leaves_is_read_again_from_its_datagram() {
+        use crate::driver_loop::{EventSink, InPlaceRecord, ReadSink, RecordKind};
+        use wz_codecs::wire_const::{FLAG_T_FRAME_R, T_MID_FRAME};
+
+        /// A host that leaves Requests unread while `leaves`, and notes what it was handed.
+        #[derive(Default)]
+        struct Leaving {
+            leaves: bool,
+            handed: alloc::vec::Vec<RecordKind>,
+            empty_frames: usize,
+        }
+
+        impl EventSink for Leaving {
+            fn event(&mut self, event: IterationEvent<'_, '_>) {
+                let empty = matches!(
+                    event,
+                    IterationEvent::Poll(
+                        crate::driver_loop::DriverLoopOutcome::FramePayload { .. }
+                    )
+                );
+                self.empty_frames += usize::from(empty);
+            }
+
+            fn record(&mut self, record: InPlaceRecord<'_, '_>) {
+                self.handed.push(record.kind());
+            }
+
+            fn leaves_request(&mut self) -> bool {
+                self.leaves
+            }
+        }
+
+        let push = crate::push_build::build_push_literal("a/1", b"v")
+            .expect("a literal put")
+            .encode_to_vec();
+        let key = crate::wire_key::WireKey::from_parts(0, Some("a/2")).expect("a literal key");
+        let request = crate::request_build::build_request_query(7, key)
+            .expect("a query")
+            .encode_to_vec();
+        // A reliable `Frame` at SN 1 that carries both.
+        let head = [T_MID_FRAME | FLAG_T_FRAME_R, 0x01];
+        let datagram = [&head[..], &push, &request].concat();
+        // What each lend of the datagram over one transport hands a host that leaves Requests as
+        // `leaves` says, whether the link is to keep it, and the empty frames told.
+        let lends = |holds: bool, leaves: &[bool]| {
+            let (actions, _link) = bundle();
+            let mut engine = engine(&actions);
+            let mut place = MaybeUninit::<UnicastTransport<()>>::uninit();
+            let transport =
+                UnicastTransport::init_in(&mut place, SessionTimeouts::from_build(), |slot| {
+                    slot.write(())
+                })
+                .expect("built");
+            leaves
+                .iter()
+                .map(|&leaves| {
+                    let mut host = Leaving {
+                        leaves,
+                        ..Leaving::default()
+                    };
+                    let mut turn = transport.input_at(0);
+                    turn.datagram(
+                        &datagram,
+                        &mut engine,
+                        &*actions,
+                        &mut ReadSink::new(holds, &mut host),
+                    );
+                    (host.handed, turn.resumes_datagram(), host.empty_frames)
+                })
+                .collect::<alloc::vec::Vec<_>>()
+        };
+        assert_eq!(
+            lends(true, &[true, true, false]),
+            [
+                (alloc::vec![RecordKind::Push], true, 0),
+                (alloc::vec![], true, 0),
+                (alloc::vec![RecordKind::Request], false, 0),
+            ],
+            "the Push once, then the Request once it is taken"
+        );
+        assert_eq!(
+            lends(false, &[true]),
+            [(alloc::vec![RecordKind::Push, RecordKind::Request], false, 0)],
+            "CONTROL: a datagram not kept is read to its end"
+        );
+    }
+
     /// A read of a compressed batch its link keeps stops where the session's sink takes no further
     /// record and reads on from there when the link lends the same datagram again, as a bare
     /// batch's read does: of a batch of two KeepAlives, a session that closes on the first takes

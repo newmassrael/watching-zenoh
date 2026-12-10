@@ -8,8 +8,8 @@ use super::*;
 
 /// The records of `payload`, a frame's, each read where it lies as soon as its kind is read, judged
 /// by the owned rule, and handed to `each`, until `each` takes no more, a transport message begins,
-/// a record does not decode, or the payload ends: how far the pull read, and whether `each` ended
-/// it with a record still unread. A transport message begins where the last record ends and is the
+/// a record does not decode, or the payload ends: how far the pull read, up to a record `each` left
+/// and not past it, and whether `each` ended it with a record still unread. A transport message begins where the last record ends and is the
 /// batch's to read.
 ///
 /// Every consumer reads every body it is handed, and a record's end is known only once its body is
@@ -21,13 +21,16 @@ pub(super) fn hand_records<'f>(
     each: &mut dyn EachRecord<'f>,
 ) -> Result<(usize, bool), crate::parse_error::InboundParseError> {
     let mut cursor = SceCursor::new(payload);
+    let read = |cursor: &SceCursor<'_>| payload.len().saturating_sub(cursor.remaining());
     while let Some(mid) = record_at(&cursor) {
-        if !lend_next(rules, mid, &mut cursor, each)? {
-            let read = payload.len().saturating_sub(cursor.remaining());
-            return Ok((read, record_at(&cursor).is_some()));
+        let at = read(&cursor);
+        match lend_next(rules, mid, &mut cursor, each)? {
+            Handed::Next => {}
+            Handed::Last => return Ok((read(&cursor), record_at(&cursor).is_some())),
+            Handed::Left => return Ok((at, true)),
         }
     }
-    Ok((payload.len().saturating_sub(cursor.remaining()), false))
+    Ok((read(&cursor), false))
 }
 
 /// The id of the record at `cursor`; `None` at the end of the payload, and where a transport
@@ -49,7 +52,7 @@ fn lend_next<'f>(
     mid: u8,
     cursor: &mut SceCursor<'f>,
     each: &mut dyn EachRecord<'f>,
-) -> Result<bool, crate::parse_error::InboundParseError> {
+) -> Result<Handed, crate::parse_error::InboundParseError> {
     // A build that reads no kind of record judges no chain.
     #[cfg(not(any(
         all(feature = "codec-push", feature = "rx-push"),
@@ -108,7 +111,7 @@ fn lend_view<'f, V: LentView<'f>>(
     rules: crate::ext_admit::ChainRules,
     cursor: &mut SceCursor<'f>,
     each: &mut dyn EachRecord<'f>,
-) -> Result<bool, crate::parse_error::InboundParseError> {
+) -> Result<Handed, crate::parse_error::InboundParseError> {
     let mut view = V::default();
     lend_slot(rules, view.slot(), cursor, each)
 }
@@ -191,14 +194,14 @@ fn lend_slot<'f>(
     mut body: BodySlot<'_, 'f>,
     cursor: &mut SceCursor<'f>,
     each: &mut dyn EachRecord<'f>,
-) -> Result<bool, crate::parse_error::InboundParseError> {
+) -> Result<Handed, crate::parse_error::InboundParseError> {
     body.read(rules, cursor)?;
     // The session's namespace strips the record's key in place or drops it, before it is lent.
     #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
     if let Some(ingress) = each.ingress() {
         if !body.admit(ingress) {
             each.refuse_record(body.walked());
-            return Ok(true);
+            return Ok(Handed::Next);
         }
     }
     each.take_record(body.walked())

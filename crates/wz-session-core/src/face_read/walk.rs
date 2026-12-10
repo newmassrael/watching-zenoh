@@ -274,6 +274,10 @@ impl<S: EventSink + ?Sized> EventSink for Around<'_, S> {
         self.0.takes_another()
     }
 
+    fn leaves_request(&mut self) -> bool {
+        self.0.leaves_request()
+    }
+
     fn end_records(&mut self) {
         self.0.end_records();
     }

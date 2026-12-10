@@ -1415,6 +1415,10 @@ impl<F: crate::driver_loop::EventSink + ?Sized> crate::driver_loop::EventSink fo
         self.sink.takes_another()
     }
 
+    fn leaves_request(&mut self) -> bool {
+        self.sink.leaves_request()
+    }
+
     fn end_records(&mut self) {
         self.sink.end_records()
     }
