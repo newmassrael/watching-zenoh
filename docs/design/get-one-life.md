@@ -244,7 +244,7 @@ that turns it red.
 ## 6. Order and overlaps
 
 - **Order:** G1, then G2, then G3, each from origin/main at its start. Each is measured on the
-  twin and on peer-coop against the same base by the coordinator.
+  twin against the same base by the coordinator; the cooperative cells build no get (section 7).
 - **Branches that touch the same files:**
   - The unlanded `m2b2` and `apibase` branches change `reply_hold.rs`; none of G1 to G3 does.
   - `nrt-s2` changes `session_tables.rs`, but only the declarations' retraction; G2 touches the
@@ -252,3 +252,71 @@ that turns it red.
 - **Other lanes:**
   - D3 2.5 and AX-2b own the reply-in residue.
   - AX-2a' (the reader's log of owed Finals) does not touch the get's row.
+
+## 7. G1 measured, and G2 and G3 estimated again
+
+The coordinator measured G1 with `size_ledger_gate.py --measure` on every case, base
+`b48f09e6a8` against head `f476c03ca1`.
+
+**The cooperative cells build no get.** `pico-client-coop-nostd`, its `-on-use` form and
+`pico-peer-coop` were byte for byte the same (sessions 73,266, 78,972 and 99,585). Their
+features are `os-host,link-udp,single-thread` (`-on-use` adds `tables-on-use`) and
+`os-host,link-udp,peer` (`scripts/lib/capability_cost_gate.py` @
+`"os-host,link-udp,peer", 1_208_400,`), built with no default features. None of them names
+`query`, which alone turns on `wz-capi-coop/query` (`crates/wz-capi-pico/Cargo.toml` @
+`query = ["wz-capi-coop?/query"]`). So `ask_legs`, `hold_leg` and the pending-get rows are
+not in those images: their job table reads `doors/query-get` 0 for wz. G1, G2 and G3 reach the
+twin (`pico-api-coop-nostd`) alone. Section 6 named peer-coop as a second measurement; that was
+wrong, and no estimate here holds for a cooperative cell. The same table reads 807 B of
+`doors/query-get` on the zenoh-pico side of peer-coop, a reference built with its query plane;
+that is the ledger's own question and not this design's.
+
+**The twin: total -185 B, sessions -490 B.** The area rows split each body by the source its line
+table names, so a body whose inlined callees changed moves bytes between areas. The other areas
+moved +305 B: codec +244 (`lent_request` +193 and `lent_layout` +12 inlined into `get_on`,
+`sce_forge_runtime::storage` +39 inlined into `finals_of`), language +74 and transport +38,
+less driver -33 and doors -18. No other code grew: the 17 bodies that changed sum to -185 B, the
+total's change.
+
+| body | base | head | change |
+|---|---:|---:|---:|
+| `Session::get_on` (now holding `next_face_on` and `GroupFace::ask`) | 8,963 | 9,603 | +640 |
+| `Session::next_face_on` (inlined, one caller left) | 761 | 0 | -761 |
+| `GroupFace::ask` (inlined) | 385 | 0 | -385 |
+| `Session::hold_leg` | 3,109 | 2,617 | -492 |
+| `SessionTables::unsent_leg` (inlined) | 236 | 0 | -236 |
+| `SessionTables::end_legs` | 144 | 0 | -144 |
+| `Session::end_asker_in` | 142 | 0 | -142 |
+| `sent_wire` (inlined) | 79 | 0 | -79 |
+| `GroupFace::finals_of` (new, two callers) | 0 | 564 | +564 |
+| `SessionTables::owe_leg` (out of line, two callers) | 0 | 325 | +325 |
+| `ControlParts::lose_face` | 535 | 686 | +151 |
+| `SessionTables::settle_get` | 0 | 142 | +142 |
+| `Session::settle_issue` | 0 | 117 | +117 |
+| `Reach::face` (out of line) | 0 | 116 | +116 |
+| two drop glues of `GroupRowHold` | 26 | 30 | +4 |
+| `SessionTables::answer_leg_of` | 259 | 254 | -5 |
+
+**Why the estimate missed.** Section 4 took G1's bound from the bodies it touched (12,450 B) and
+expected a third to a half of it to go. What G1 removes is the asker's bookkeeping alone:
+`hold_leg`'s last-leg and ended arms, `end_asker_in`, `end_legs` and the count, about
+1,400 B with `get_on`'s own share. The rest of `get_on` is the walk itself (the links' sends,
+the query's options, the key's resolution), which G1 keeps. And G1 wrote back about 1,200 B:
+`finals_of` (564), `owe_leg` out of line (325), `settle_get` and `settle_issue` (259) and
+`lose_face`'s settle (151). Inside `get_on` the bytes of `get_legs`, the column's operations
+inlined at each use, went from 750 to 1,329 B: the issue now keeps seven columns of the same type
+(`planned`, `took`, `ended`, `answered`, `untaken`, `link_ended` and `groups_owed`), each
+with its own inlined copies of `owe`, `take` and `next_owed`.
+
+**What this says for the next steps.** The rule the estimate should have used is the bytes of the
+bodies a step deletes or merges, less the bodies it writes, not a share of the bodies it touches.
+Read that way, at head `f476c03ca1`, on the twin alone:
+
+| step | what it deletes or merges | est. twin (B) | coop cells |
+|---|---|---:|---:|
+| **G1b** | the issue's seven columns become one record of each leg's outcome, so the column's operations are inlined once (`get_legs` 1,329 B inside `get_on`), and `finals_of` is read once in the group's write hold with the plan owing the group's bit alone | -400 to -900 | 0 |
+| **G2** | `owe_leg` 325, `settle_get` 142, `answer_leg_of` 254 and the inlined `unsent_leg` each look the row up and test that it stands (`slot_map` 29 to 41 B and `session_tables` 56 to 76 B a body); one `settle_leg` keeps one look-up | -150 to -350 | 0 |
+| **G3** | `hand_ended_gets` 2,273, `retire_gets_by` and its closures 1,940 and the expiry walk each walk the table (`slot_map` 105 to 134 B and `session_tables` 49 to 322 B a walk); one walk keeps one | -200 to -600 | 0 |
+
+Each is still measured on its own against one base and reverted if the twin does not shrink.
+G1 itself shrank the twin by 185 B; the cooperative cells' size excess lies outside the get.
