@@ -1244,6 +1244,10 @@ open-declared = []
 # zenoh-pico's sizes. The cooperative engine names the peer where it reads each record off its face
 # (`wz-capi-coop`'s `link-peer`).
 link-peer = ["wz-capi-coop?/link-peer", "wz-session-core/link-peer"]
+# `query-request-id`: `zext_query_get_request_id`, the id of the REQUEST a query came in, which every
+# query already carries as the id its replies go back under; zenoh-pico lets no program read it, so
+# off by default. It reads what the engine hands a queryable, so it selects nothing of the engine.
+query-request-id = ["unstable-api"]
 # wz's own doors that zenoh-pico has no switch for, each its own feature so a build made as
 # zenoh-pico is links none of them (the release's twin, `configs/profiles/host-peer-admin.conf`): on in a
 # build that names nothing, which has had each in every build, off in the zenoh-pico preset.
@@ -1435,6 +1439,7 @@ pinning-lock = [
     "os-zephyr",
     "os-host",
     "peer",
+    "query-request-id",
     "multicast-transport",
     "multicast-declarations",
     "raweth-transport",

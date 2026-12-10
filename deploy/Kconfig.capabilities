@@ -435,6 +435,14 @@ config WZ_CAP_LINK_PEER
 	  The node at the far end of each message's link (zext_sample_get_link_peer, zext_query_get_link_peer, zext_reply_get_link_peer, wz-own doors).
 	  Exported by: pico.
 
+config WZ_CAP_QUERY_REQUEST_ID
+	bool "query-request-id"
+	default n
+	select WZ_CAP_UNSTABLE_API
+	help
+	  The id of the REQUEST a query came in (zext_query_get_request_id, wz-own door).
+	  Exported by: pico.
+
 config WZ_CAP_GET_TO_PEER
 	bool "get-to-peer"
 	default n

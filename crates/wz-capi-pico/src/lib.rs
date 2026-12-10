@@ -658,6 +658,9 @@ pub mod object_pool;
 // (`zext.h`).
 #[cfg(feature = "link-peer")]
 pub mod link_peer;
+// The id of the REQUEST a query came in: a wz door (`zext.h`).
+#[cfg(all(feature = "query-request-id", feature = "queryable"))]
+pub mod request_id;
 // A session opened with its declarations and closed with them: wz doors (`zext.h`).
 #[cfg(feature = "open-declared")]
 pub mod open_declared;

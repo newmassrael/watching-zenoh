@@ -1712,6 +1712,19 @@ abis = ["core", "pico"]
 implies = []
 help = "The node at the far end of each message's link (zext_sample_get_link_peer, zext_query_get_link_peer, zext_reply_get_link_peer, wz-own doors)."
 
+# The id of the REQUEST a query came in, which its replies go back under: every query already
+# carries it, so the door costs no byte of any object. Off by default: zenoh-pico keeps the id to
+# itself (docs/design/zext-session-observability.md, section 11).
+[[capability]]
+id = "query-request-id"
+kconfig = "WZ_CAP_QUERY_REQUEST_ID"
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = ["unstable-api"]
+help = "The id of the REQUEST a query came in (zext_query_get_request_id, wz-own door)."
+
 # A get addressed to one node by its zenoh id (the destination of zext_get's options), admitted by
 # the session's targeted-query policy; without it a destination is ZEXT_ERR_UNSUPPORTED and the
 # policy's refusal of one stays in the get's one body. Off in a build that names nothing, as in the
