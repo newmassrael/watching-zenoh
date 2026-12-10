@@ -7518,6 +7518,74 @@
       "carry_forward_bullets": [
         "The op side of get (GetSend::send_to and the reply read) follows in lane perfget."
       ]
+    },
+    "Round 5156": {
+      "decision_summary": "Judge atomics by a memory-order model in the checker: wz_host_sync::atomic wraps the core atomics under the model with vector clocks, per-location store histories, release sequences and the SeqCst bound, so the sample view's claim race is searched by the checker instead of raced 64 times by threads.",
+      "changes_bullets": [
+        "chore(gates): Place the model's atomics in the census and legs.",
+        "docs(flake-zero): Record the first step of the model's atomics.",
+        "test(capi-pico): Search a sample view's claim under the model checker.",
+        "feat(host-sync): Judge atomics by a memory-order model in the checker."
+      ],
+      "verification_bullets": [
+        "Agent through bx on the merged tip: the moved and fixed tests 21 passed 0 failed in the pico union form with model; clippy -D warnings rc 0; host-sync model_atomics 10/10, model_locks and outside 25 passed; static gates and nondefault_feature_legs selftest rc 0. Hosted CI judges the other forms after landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "leg_filter_gate on the new legs and the deterministic gate on the merged tip are judged by hosted CI; session-core 21 follows in lane flakezero."
+      ]
+    },
+    "Round 5157": {
+      "decision_summary": "Shrink the get path: a get keeps one standing deadline and one owed bit per face, and the steps G2, G3 and D7-G3 drop the copies the reply and timeout paths held, while G1b is withdrawn on its measured growth.",
+      "changes_bullets": [
+        "docs: Carry the ledger round of this landing.",
+        "docs(size): Set codec-C6 to its branch and section 11.5.",
+        "docs(size): Plan C6 on the kept entries and AX-2b's two steps.",
+        "docs(size): Record the C9a documents and the shm feature's default.",
+        "docs(size): Mark pp-F2 landed with what it measured.",
+        "docs(size): Record what G2, G3 and D7-G3 measured on the twin.",
+        "docs(size): Withdraw G1b, measured to grow the twin.",
+        "refactor(capi-coop): Keep a get's issue in its columns, not one record.",
+        "docs(size): File the get steps, D7-G3 and the peer rows this lane holds.",
+        "refactor(session-core): Lay the interest and the final out from parts.",
+        "refactor(capi-coop): End every walk of the gets by one body.",
+        "test(capi-coop): Pin one take of the session per get a cancel ends.",
+        "refactor(session-core): Walk the gets to end by one body.",
+        "test(session-core): Pin the due time a timing out of gets leaves.",
+        "refactor(session-core): Settle a get's legs through one transition.",
+        "test(session-core): Pin a face's loss over ended and owed gets.",
+        "refactor(capi-coop): Read a get's issue off one record of its legs.",
+        "feat(session-core): Mark an issue's leg outcomes in one record."
+      ],
+      "verification_bullets": [
+        "Agent through bx: wz-session-core the two named get tests ran=2, wz-capi-coop --features query tests::get:: ran=42, clippy -D warnings --all-targets rc 0 for both; 15 static gates and size_register_gate --check rc 0. Coordinator: prose_feature_gate and facade_forward_gate --check rc 0. Merged the queued codec docs item; README resolved by --render."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "AX-2a follows on branch sizeget2-ax2a (lane sizeget2)."
+      ]
+    },
+    "Round 5158": {
+      "decision_summary": "Record the C9a design for SR11 and SR12: every known identity of the codec documents states its mandatory mark against the upstream declarations, and each chain's strict set names its body codecs by chain, ready to regenerate with the SCE pin.",
+      "changes_bullets": [
+        "docs(size): Record SR11 and SR12 as built and the strict bodies.",
+        "docs(size): Set codec-C6 to its branch and section 11.5.",
+        "docs(size): Plan C6 on the kept entries and AX-2b's two steps.",
+        "docs(size): Record the C9a documents and the shm feature's default."
+      ],
+      "verification_bullets": [
+        "Agent: size_register_gate --check ok; 16 static gates rc 0 on the C6 tip. Docs only on this tip."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "C9a and C6 regenerate in the pin-move commit after SCE lands SR11 and SR12 (lane sz-codec)."
+      ]
     }
   },
   "inventory_entries": {
