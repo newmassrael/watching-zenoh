@@ -830,6 +830,18 @@ window of its own: a scout asked from inside a scout's callback or beside anothe
 over its own memory, and `ZEXT_ERR_SCOUT_REENTERED` is answered by no door.
 '''
 
+[[revision]]
+revision = 51
+major = 1
+records = ["link-tcp"]
+summary = '''
+The tcp/ link as a capability of its own (link-tcp), zenoh-pico's Z_FEATURE_LINK_TCP: on in a
+build that names nothing, as in zenoh-pico's default build. A build without it refuses a tcp/
+endpoint with _Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN before anything is opened, as a zenoh-pico built
+without the switch does, and a build whose links then open no stream holds each link's transmit
+slots within UDP's link MTU.
+'''
+
 [[correction]]
 revision = 16
 records = ["correct-rev-16-core-name"]
@@ -1927,3 +1939,8 @@ since = 50
 id = 125
 name = "scout-storage"
 since = 50
+
+[[capability]]
+id = 126
+name = "link-tcp"
+since = 51
