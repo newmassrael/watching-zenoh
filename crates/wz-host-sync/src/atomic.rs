@@ -21,8 +21,11 @@
 
 #[cfg(not(all(any(unix, windows), feature = "model")))]
 pub use core::sync::atomic::{
-    AtomicBool, AtomicI32, AtomicIsize, AtomicU16, AtomicU32, AtomicU8, AtomicUsize, Ordering,
+    fence, AtomicBool, AtomicI32, AtomicIsize, AtomicPtr, AtomicU16, AtomicU32, AtomicU8,
+    AtomicUsize, Ordering,
 };
+
+pub use core::sync::atomic::compiler_fence;
 #[cfg(all(
     target_has_atomic = "64",
     not(all(any(unix, windows), feature = "model"))
@@ -37,6 +40,146 @@ mod modelled {
     pub use core::sync::atomic::Ordering;
 
     use crate::model;
+
+    /// As `core`'s `fence`; on a thread of a model's run, a fence of the memory-order model.
+    pub fn fence(order: Ordering) {
+        if !model::atomic_fence(order) {
+            core::sync::atomic::fence(order);
+        }
+    }
+
+    /// `core::sync::atomic::AtomicPtr`, whose accesses the model checker judges on a thread of a
+    /// model's run.
+    #[repr(transparent)]
+    pub struct AtomicPtr<T>(core::sync::atomic::AtomicPtr<T>);
+
+    impl<T> AtomicPtr<T> {
+        /// As `core`'s `new`.
+        pub const fn new(pointer: *mut T) -> Self {
+            Self(core::sync::atomic::AtomicPtr::new(pointer))
+        }
+
+        fn location(&self) -> usize {
+            core::ptr::from_ref(self) as usize
+        }
+
+        fn latest(&self) -> u64 {
+            (self.0.load(Ordering::SeqCst) as usize).to_word()
+        }
+
+        fn set(&self, word: u64) {
+            self.0
+                .store(usize::from_word(word) as *mut T, Ordering::SeqCst);
+        }
+
+        /// As `core`'s `get_mut`, outside the model.
+        pub fn get_mut(&mut self) -> &mut *mut T {
+            self.0.get_mut()
+        }
+
+        /// As `core`'s `into_inner`.
+        pub fn into_inner(self) -> *mut T {
+            let this = core::mem::ManuallyDrop::new(self);
+            model::atomic_forget(this.location());
+            this.0.load(Ordering::SeqCst)
+        }
+
+        /// As `core`'s `load`.
+        pub fn load(&self, order: Ordering) -> *mut T {
+            match model::atomic_load(self.location(), &|| self.latest(), order) {
+                Some(word) => usize::from_word(word) as *mut T,
+                None => self.0.load(order),
+            }
+        }
+
+        /// As `core`'s `store`.
+        pub fn store(&self, pointer: *mut T, order: Ordering) {
+            let modelled = model::atomic_store(
+                self.location(),
+                &|| self.latest(),
+                &|word| self.set(word),
+                (pointer as usize).to_word(),
+                order,
+            );
+            if !modelled {
+                self.0.store(pointer, order);
+            }
+        }
+
+        /// As `core`'s `swap`.
+        pub fn swap(&self, pointer: *mut T, order: Ordering) -> *mut T {
+            match self.modelled(|_| Some(pointer), order, failure_of(order)) {
+                Some(Ok(old) | Err(old)) => old,
+                None => self.0.swap(pointer, order),
+            }
+        }
+
+        /// As `core`'s `compare_exchange`.
+        pub fn compare_exchange(
+            &self,
+            current: *mut T,
+            new: *mut T,
+            success: Ordering,
+            failure: Ordering,
+        ) -> Result<*mut T, *mut T> {
+            match self.modelled(|old| (old == current).then_some(new), success, failure) {
+                Some(read) => read,
+                None => self.0.compare_exchange(current, new, success, failure),
+            }
+        }
+
+        /// As `core`'s `compare_exchange_weak`; in the model it fails only where the strong one
+        /// would.
+        pub fn compare_exchange_weak(
+            &self,
+            current: *mut T,
+            new: *mut T,
+            success: Ordering,
+            failure: Ordering,
+        ) -> Result<*mut T, *mut T> {
+            match self.modelled(|old| (old == current).then_some(new), success, failure) {
+                Some(read) => read,
+                None => self.0.compare_exchange_weak(current, new, success, failure),
+            }
+        }
+
+        fn modelled(
+            &self,
+            next: impl FnOnce(*mut T) -> Option<*mut T>,
+            success: Ordering,
+            failure: Ordering,
+        ) -> Option<Result<*mut T, *mut T>> {
+            let pointer = |word: u64| usize::from_word(word) as *mut T;
+            model::atomic_rmw(
+                self.location(),
+                &|| self.latest(),
+                &|word| self.set(word),
+                |word| next(pointer(word)).map(|new| (new as usize).to_word()),
+                success,
+                failure,
+            )
+            .map(|read| read.map(pointer).map_err(pointer))
+        }
+    }
+
+    impl<T> Drop for AtomicPtr<T> {
+        /// As the integer types' drop.
+        fn drop(&mut self) {
+            model::atomic_forget(self.location());
+        }
+    }
+
+    impl<T> Default for AtomicPtr<T> {
+        fn default() -> Self {
+            Self::new(core::ptr::null_mut())
+        }
+    }
+
+    impl<T> core::fmt::Debug for AtomicPtr<T> {
+        fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+            core::fmt::Debug::fmt(&self.0, f)
+        }
+    }
 
     /// The ordering of the load of a read-modify-write that fails, as `core`'s `fetch_update`
     /// derives it from the ordering of the whole.
