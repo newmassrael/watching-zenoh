@@ -319,6 +319,7 @@ import plan_store  # noqa: E402
 import doc_part_sources  # noqa: E402
 import jobs as wz_jobs  # noqa: E402  (the one count of every pool's workers)
 from wz_config import read_decl_toml  # noqa: E402
+import git_tree  # noqa: E402
 from git_tree import Fixture, GitError, GitTree, git, glob_regex, in_scratch, repo_env, scratch_objects  # noqa: E402
 
 SCHEMA = "wz-lane-digest/3"
@@ -3546,7 +3547,7 @@ def call_modes(text: str, path: str, opts: PyOptions | None) -> frozenset[frozen
 
 
 #: `names_in` of a tree that is a commit, by the tree, its directory set and the arguments.
-_NAMED: dict[tuple, Named] = {}
+_NAMED: dict[tuple, tuple[Named, frozenset[tuple]]] = {}
 #: What `_names_in` reads of a tree that is a commit, by the commit: its paths and which of them
 #: are gitlinks.
 _NAMED_TREES: dict[str, tuple[str, tuple[str, ...]]] = {}
@@ -3563,11 +3564,10 @@ def names_in(text: str, base: str, tree, dirs: frozenset[str] | set[str], kind: 
     if commit is None:
         return _names_in(text, base, tree, dirs, kind, runs, used, whole)
     if commit not in _NAMED_TREES:
-        _NAMED_TREES[commit] = (lane_graph.shape(tree), tuple(sorted(tree.gitlinks())))
+        with git_tree.unrecorded():
+            _NAMED_TREES[commit] = (lane_graph.shape(tree), tuple(sorted(tree.gitlinks())))
     key = (_NAMED_TREES[commit], id(dirs), text, base, kind, runs, used, whole)
-    if key not in _NAMED:
-        _NAMED[key] = _names_in(text, base, tree, dirs, kind, runs, used, whole)
-    return _NAMED[key]
+    return git_tree.kept(_NAMED, key, lambda: _names_in(text, base, tree, dirs, kind, runs, used, whole))
 
 
 def _places(base: str, candidate: str) -> set[str]:
@@ -3662,10 +3662,13 @@ def _names_in(text: str, base: str, tree, dirs: frozenset[str] | set[str], kind:
                 if not spec or "$" in spec or "`" in spec or spec.startswith(":"):
                     continue
                 if any(c in spec for c in "*?["):
-                    match = pathspec_regex(posixpath.normpath(spec) if not spec.endswith("/") else spec).fullmatch
-                    for path in tree.entries:
-                        if match(path):
-                            (links if path in gitlinks else files).add(path)
+                    rx = pathspec_regex(posixpath.normpath(spec) if not spec.endswith("/") else spec)
+                    # What it asks is the paths the pathspec matches, not every path it walks.
+                    git_tree.probe(("match", rx.pattern))
+                    with git_tree.unrecorded():
+                        for path in tree.entries:
+                            if rx.fullmatch(path):
+                                (links if path in gitlinks else files).add(path)
                 else:
                     take(spec.rstrip("/") or spec, False)
         return Named(scripts, files, found_dirs, links, imported)
@@ -4546,6 +4549,9 @@ class Analysis(NamedTuple):
     why: dict[str, list] = {}
     #: the text that first ran, imported or declared each text the analysis read
     via: dict[str, str] = {}
+    #: what the analysis asked of the tree's paths (`git_tree.probe`): a tree that adds or removes
+    #: a path changes the analysis only where it answers one of them otherwise (`_carried`)
+    probes: frozenset[tuple] = frozenset()
 
 
 def _split_id(lane_id: str) -> tuple[str, str | None]:
@@ -4776,7 +4782,8 @@ def _narrow(ctx: Ctx, lane: str, canon: bytes, part: str, whole: Analysis) -> An
                 else crate.sources - doc_part_sources.selected(crate.facts, feature))
     files = set(crate.files - left_out)
     return Analysis(whole.runci, whole.scripts, files, dict(crate.links), list(crate.lock), whole.opaque,
-                    {p: v for p, v in whole.views.items() if p in files}, whole.reads, whole.why, whole.via)
+                    {p: v for p, v in whole.views.items() if p in files}, whole.reads, whole.why, whole.via,
+                    whole.probes)
 
 
 def analyse_all(ctx: Ctx, wanted: list[tuple[str, str | None]]) -> None:
@@ -5010,6 +5017,10 @@ class Delta(NamedTuple):
     paths: frozenset[str]
     #: whether a path was added or removed, or a gitlink or a path of the context moved
     wide: bool
+    #: the paths one tree has and the other has not
+    shifted: frozenset[str] = frozenset()
+    #: whether a gitlink or a path of the context moved
+    context: bool = False
 
 
 _DELTAS: dict[tuple[str, str], Delta | None] = {}
@@ -5033,13 +5044,16 @@ def delta(root: Path, old: str, new: str) -> Delta | None:
             return None
         fields = raw.split(b"\0")
         paths: set[str] = set()
-        wide = False
+        shifted: set[str] = set()
+        context = False
         for i in range(0, len(fields) - 1, 2):
             meta, path = fields[i].decode(), fields[i + 1].decode("utf-8", "surrogateescape")
             old_mode, new_mode, _, _, status = meta.lstrip(":").split()
             paths.add(path)
-            wide = wide or status in ("A", "D") or "160000" in (old_mode, new_mode) or _context_path(path)
-        _DELTAS[(old, new)] = Delta(frozenset(paths), wide)
+            if status in ("A", "D"):
+                shifted.add(path)
+            context = context or "160000" in (old_mode, new_mode) or _context_path(path)
+        _DELTAS[(old, new)] = Delta(frozenset(paths), context or bool(shifted), frozenset(shifted), context)
     return _DELTAS[(old, new)]
 
 
@@ -5050,7 +5064,11 @@ def _carried(root: Path, then: str | None, now: str, a: Analysis) -> bool:
     if then == now:
         return True
     d = delta(root, then, now)
-    if d is None or d.wide:
+    if d is None or d.context or not d.shifted.isdisjoint(a.reads):
+        return False
+    # A path added or removed leaves the analysis as it was where it answers nothing the analysis
+    # asked of the tree's paths otherwise (`git_tree.moved`).
+    if d.shifted and git_tree.moved(a.probes, _tree(root, then), _tree(root, now), d.shifted):
         return False
     # A Rust source of a package the lane builds is read through its scan alone (`test_free`):
     # one whose scan reads alike leaves the analysis as it was, as a line of a test body does.
@@ -5180,7 +5198,8 @@ def _stored(lane: str, canon: bytes, part: str | None) -> list[tuple[str, Analys
                     out.append((e["commit"], Analysis(a["runci"], dict(a["scripts"]), set(a["files"]),
                                                       dict(a["links"]), list(a["lock"]), list(a["opaque"]),
                                                       dict(a["views"]), frozenset(a["reads"]),
-                                                      dict(a["why"]), dict(a["via"]))))
+                                                      dict(a["why"]), dict(a["via"]),
+                                                      frozenset(tuple(p) for p in a["probes"]))))
         except FileNotFoundError:
             out = []
         except (OSError, ValueError, KeyError, TypeError):
@@ -5200,7 +5219,7 @@ def _store(lane: str, canon: bytes, part: str | None, commit: str, a: Analysis) 
            "entries": [{"commit": c, "analysis": {"runci": e.runci, "scripts": e.scripts, "files": sorted(e.files),
                                                   "links": e.links, "lock": e.lock, "opaque": e.opaque,
                                                   "views": e.views, "reads": sorted(e.reads),
-                                                  "why": e.why, "via": e.via}}
+                                                  "why": e.why, "via": e.via, "probes": sorted(e.probes)}}
                        for c, e in kept]}
     try:
         plan_store.write_text(path, json.dumps(doc, sort_keys=True))
@@ -5880,6 +5899,13 @@ def _given_calls(ctx: Ctx, r: _Reach, space: _Space, text: str) -> None:
 
 
 def _analyse(ctx: Ctx, lane: str, part: str | None = None) -> Analysis:
+    """`_analysis` with what it asked of the tree's paths (`Analysis.probes`)."""
+    with git_tree.recording() as asked:
+        made = _analysis(ctx, lane, part)
+    return made._replace(probes=frozenset(asked))
+
+
+def _analysis(ctx: Ctx, lane: str, part: str | None = None) -> Analysis:
     if lane not in ctx.dispatch:
         raise DigestError(f"lane {lane} is not in the dispatch table of {RUNCI} at {ctx.tree.commit[:12]}")
     entry = ctx.decls.get(lane)
@@ -8499,8 +8525,12 @@ def selftest() -> int:
         # Red if an analysis is carried over a change to a script it read, or to the tree's paths.
         expect("an analysis is not carried over a change to what it read",
                analyse(context(fx3.root, read), "G") is not carried)
-        expect("an analysis is not carried to a tree with another path",
-               analyse(context(fx3.root, added), "G") is not analyse(context(fx3.root, read), "G"))
+        at_read = analyse(context(fx3.root, read), "G")
+        # Red if an analysis is made again at a tree that adds a path it asked nothing about
+        # (`Analysis.probes`, `git_tree.moved`).
+        expect("an analysis is carried to a tree with a path it asked nothing about",
+               analyse(context(fx3.root, added), "G") is at_read and ("at", "docs/new.md") not in at_read.probes,
+               sorted(at_read.probes)[:20])
         kept = {lane: digest(fx3.root, quiet, lane, env_reader=reader) for lane in ("C", "G", "W")}
         _ANALYSIS.clear()
         _LATEST.clear()
@@ -8535,6 +8565,48 @@ def selftest() -> int:
                tellings[(added, noted, "G")] is True and tellings[(added, noted, "O")] is True and all(
                    t is None or t == (digest(fx3.root, a, u, env_reader=reader) != digest(fx3.root, b, u, env_reader=reader))
                    for (a, b, u), t in tellings.items()), tellings)
+        listed_more = fx3.commit({"docs/notes/b.md": "b\n", "docs/notes/a.md": None}, None)
+        # Red if an analysis is carried to a tree that adds or removes a path in a directory it
+        # lists (G declares docs/notes).
+        expect("an analysis is not carried to a tree that changes a directory it lists",
+               not _carried(fx3.root, added, listed_more, at_read)
+               and "docs/notes/b.md" in analyse(context(fx3.root, listed_more), "G").files)
+        table_gone = fx3.commit({"deploy/table.json": None}, None)
+        table_back = fx3.commit({"deploy/table.json": "{}\n", "crates/core/src/extra.rs": "pub fn g() {}\n"}, None)
+        # Red if an analysis made where a path its text names is missing is carried to a tree that
+        # adds it: the lookup that found nothing is a probe too.
+        expect("an analysis is not carried to a tree that adds a path its text names",
+               not _carried(fx3.root, table_gone, table_back, _analyse(context(fx3.root, table_gone), "G")))
+        stood_shift = []
+        for then, now in ((read, added), (added, listed_more), (read, listed_more), (table_gone, table_back)):
+            for lane in ("C", "G", "O", "W"):
+                was = _analyse(context(fx3.root, then), lane)
+                if _carried(fx3.root, then, now, was):
+                    stood_shift.append((lane, now[:8]))
+                    # Red if an analysis is carried over an added or removed path to a tree where
+                    # it is not the analysis made afresh (a probe a reading made and did not record).
+                    expect(f"an analysis carried over a shifted path is the one made there ({lane})",
+                           _analyse(context(fx3.root, now), lane)._replace(probes=frozenset())
+                           == was._replace(probes=frozenset()))
+        expect("some analyses are carried over a shifted path, so the case above holds something",
+               len(stood_shift) >= 2, stood_shift)
+        built_now = _analyse(context(fx3.root, table_back), "W")
+        # Red if a lane that builds a package is carried to a tree that adds a file to it: the
+        # listing of the package's directory is a probe.
+        expect("a lane that builds a package is not carried to a tree that adds a file to the package",
+               not _carried(fx3.root, table_gone, table_back, _analyse(context(fx3.root, table_gone), "W"))
+               and "crates/core/src/extra.rs" in built_now.files | set(built_now.views), sorted(built_now.files)[:8])
+        with Fixture() as fx_absent:
+            preamble = _RUNCI_FIXTURE.replace("overall=0\n", "overall=0\n[ -f docs/absent.md ] && echo noted\n", 1)
+            absent = fx_absent.commit({**FIXTURE, RUNCI: preamble}, lane_graph.FIXTURE_LINKS)
+            present = fx_absent.commit({"docs/absent.md": "here\n"}, None)
+            made_in_turn = [_analyse(context(fx_absent.root, absent), lane) for lane in ("C", "G")]
+            # Red if a reading a cache keeps is not asked again by the analysis that takes it from the
+            # cache (`git_tree.kept`): every lane reads the code outside the functions, and the second
+            # takes its reading made by the first, which looked for a path the tree adds next.
+            expect("a lane whose reading came from a cache is not carried to a tree that adds a path it named",
+                   all(("at", "docs/absent.md") in a.probes and not _carried(fx_absent.root, absent, present, a)
+                       for a in made_in_turn), [sorted(p for p in a.probes if "absent" in str(p)) for a in made_in_turn])
         # Red if analyses made side by side differ from the ones made one by one, or a lane whose
         # analysis fails is given one.
         ctx3 = context(fx3.root, noted)

@@ -311,3 +311,36 @@ the build reads something else. So every pass is checked:
   read) for a shape, with the build's own record of its reads in place of a trace, and the
   verifying trace of Build Systems a la Carte (Mokhov, Mitchell, Peyton Jones, 2018) applied to a
   key a constructive reading made.
+
+## 14. An analysis carried over an added or removed path
+
+A lane's analysis (`lane_digest.analyse`) is made once per tree and carried to the next tree when
+nothing it read differs (`_carried`). Until now any path added or removed anywhere refused the
+carry (`Delta.wide`), and a merge of origin/main always adds some path, so every analysis of every
+lane was made again after every merge: hundreds of analyses, the plan's largest cost on a tree the
+store does not know.
+
+What an added or removed path can change is the answer to a question the analysis asked of the
+tree's paths: whether one is there, which are below a directory, which a glob or a pathspec matches,
+which are gitlinks. Those questions are the analysis's existence dependencies, and they are recorded
+as it runs (`git_tree.probe`):
+
+- The tree's table (`git_tree.Entries`) records each lookup ("at") and each walk of every path
+  ("all"); `under`, `glob` and `gitlinks` record their listing; the set of directories
+  (`git_tree.Dirs`) records each membership ("dir").
+- A reading that scans every path for a narrower question states that question itself and scans
+  unrecorded: the graph's files (`lane_graph.manifest_inputs`, `_read`), the files `cargo fmt`
+  reads (`format_inputs`), a git pathspec.
+- A cache of a reading keeps what making it asked and asks it again for each reading that takes the
+  value (`git_tree.kept`): `names_in`, `_places`, `_named_places`. Without that, the second lane
+  to read a text would not record what the first asked.
+
+An analysis keeps its probes (`Analysis.probes`, in the store too). It is carried over an added or
+removed path where no probe gets another answer at the new tree (`git_tree.moved`); a moved path
+of the context (a manifest, a lock, the toolchain, a gitlink) and a path it read still refuse it.
+This is the dynamic-dependency trace of Build Systems a la Carte (section 13) applied to a
+reading's questions about a directory, as a build system records a directory listing it took.
+
+The selftests hold both directions: an analysis carried over a shifted path is the one made afresh
+there (`lane_digest` selftest, pairs of fixture commits that add, remove and re-add paths), and each
+kind of question, and the cache's replay, is red when it stops being recorded.
