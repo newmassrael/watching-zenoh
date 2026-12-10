@@ -166,6 +166,9 @@ wz-runtime-tokio-test-support = { path = "../wz-runtime-tokio-test-support", fea
 # `start_paused`; dev-only, so no `cargo build` of the demo carries it, and
 # it pulls no crate the lockfile does not already hold.
 tokio = { version = "1", features = ["test-util"] }
+# The network a group test enters for itself (`enter_network`): the scout role's test needs a
+# multicast route, which a network of its own gives it wherever it runs.
+wz-codegen-build = { path = "../wz-codegen-build" }
 
 [features]
 default = ["preset-ap-client"]

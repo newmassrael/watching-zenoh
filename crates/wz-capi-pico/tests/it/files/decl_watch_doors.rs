@@ -2,8 +2,8 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 //
 //! The declaration listener driven through the C doors (`zext_declare_declaration_listener`,
-//! `zext_declaration_listener_drop`): two peers over loopback, one that listens and watches and
-//! one that dials it and declares.
+//! `zext_declaration_listener_drop`): two peers, one that listens and watches and one that
+//! dials it and declares.
 //!
 //! What is held: each watch is told the declaration of its own kind of entity with the key and
 //! the declaring peer's zenoh id (with `remote-declaration-watch`; an unknown peer without it),
@@ -11,7 +11,12 @@
 //! once per establishment that the peer has sent what it held, and never without it; a dropped
 //! watch has run the program's drop and is told nothing more; a refused or closed watch runs the
 //! program's drop on its own.
+//!
+//! The sessions are sessions of the simulated world (`crate::world`) over streams of the
+//! program's transport (`crate::streams`): every wait is a count of turns, so the outcome is the
+//! same on every host.
 
+// The sessions are driven by the program on its own time over the program's transport.
 #![cfg(all(
     feature = "peer",
     feature = "queryable",
@@ -19,13 +24,16 @@
     any(
         feature = "remote-declaration-watch",
         feature = "declarations-synced-event"
-    )
+    ),
+    feature = "app-transport",
+    feature = "time-base",
+    feature = "session-step",
+    feature = "config-drive"
 ))]
 
-use std::ffi::{c_void, CStr, CString};
+use std::ffi::{c_void, CStr};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
 
 use wz_capi_pico::closures::{
     zext_closure_declaration_event, zext_closure_declaration_event_move,
@@ -49,18 +57,17 @@ use wz_capi_pico::liveliness::{
 use wz_capi_pico::result::{ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_SESSION_CLOSED};
 use wz_capi_pico::zid::z_info_zid;
 use wz_capi_pico::{
-    z_close, z_closure_query, z_closure_query_move, z_closure_sample, z_closure_sample_move,
-    z_config_default, z_config_loan_mut, z_config_move, z_declare_queryable, z_declare_subscriber,
-    z_loaned_query_t, z_loaned_sample_t, z_open, z_owned_config_t, z_owned_queryable_t,
-    z_owned_session_t, z_owned_subscriber_t, z_queryable_move, z_session_drop, z_session_loan,
-    z_session_loan_mut, z_session_move, z_subscriber_move, z_undeclare_queryable,
-    z_undeclare_subscriber, z_view_keyexpr_from_str, z_view_keyexpr_loan, z_view_keyexpr_t,
-    zp_config_insert, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_CONFIG_MODE_KEY, Z_OK,
+    z_closure_query, z_closure_query_move, z_closure_sample, z_closure_sample_move,
+    z_config_default, z_config_loan_mut, z_declare_queryable, z_declare_subscriber,
+    z_loaned_query_t, z_loaned_sample_t, z_owned_config_t, z_owned_queryable_t, z_owned_session_t,
+    z_owned_subscriber_t, z_queryable_move, z_session_loan, z_subscriber_move,
+    z_undeclare_queryable, z_undeclare_subscriber, z_view_keyexpr_from_str, z_view_keyexpr_loan,
+    z_view_keyexpr_t, zp_config_insert, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY,
+    Z_CONFIG_MODE_KEY, Z_OK,
 };
-use wz_host_test_support::free_port;
 
-/// How long any wait below gives the property before it is called unmet.
-const BARRIER: Duration = Duration::from_secs(10);
+use crate::streams::Streams;
+use crate::world::{Node, World};
 
 /// One event as the callback read it, copied out of the call.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -218,52 +225,48 @@ unsafe fn drop_listener(handle: &mut zext_owned_declaration_listener_t) {
     zext_declaration_listener_drop(zext_declaration_listener_move(handle));
 }
 
-unsafe fn open(entries: &[(u8, &CStr)]) -> z_owned_session_t {
+/// A config at its defaults.
+unsafe fn config() -> z_owned_config_t {
     let mut cfg: z_owned_config_t = std::mem::zeroed();
     assert_eq!(z_config_default(&mut cfg), Z_OK);
-    for (key, value) in entries {
-        assert_eq!(
-            zp_config_insert(z_config_loan_mut(&mut cfg), *key, value.as_ptr()),
-            Z_OK
-        );
-    }
-    let mut session: z_owned_session_t = std::mem::zeroed();
+    cfg
+}
+
+/// The watching session of `world`, which listens on the streams.
+unsafe fn open_watcher(world: &World, streams: &Arc<Streams>) -> Node {
+    streams.open_listening(world, &mut config())
+}
+
+/// A peer of `world` that dials the watcher and listens on `port` of the streams; it ends what
+/// it replays to the watcher with the end of its initial declarations, as every peer link is
+/// ended.
+unsafe fn open_declarer(world: &World, streams: &Arc<Streams>, port: u16) -> Node {
+    let mut cfg = config();
     assert_eq!(
-        z_open(&mut session, z_config_move(&mut cfg), std::ptr::null()),
+        zp_config_insert(
+            z_config_loan_mut(&mut cfg),
+            Z_CONFIG_MODE_KEY,
+            c"peer".as_ptr()
+        ),
         Z_OK
     );
-    session
-}
-
-/// A peer that dials `endpoint` and listens on a port of its own; it ends what it replays to the
-/// listener with the end of its initial declarations, as every peer link is ended.
-unsafe fn open_declarer(endpoint: &CStr) -> z_owned_session_t {
-    let own = CString::new(format!("tcp/127.0.0.1:{}", free_port())).unwrap();
-    open(&[
-        (Z_CONFIG_CONNECT_KEY, endpoint),
-        (Z_CONFIG_LISTEN_KEY, own.as_c_str()),
-        (Z_CONFIG_MODE_KEY, c"peer"),
-    ])
-}
-
-unsafe fn close(session: &mut z_owned_session_t) {
-    z_close(z_session_loan_mut(session), std::ptr::null());
-    z_session_drop(z_session_move(session));
+    let own = Streams::at(port);
+    streams
+        .open_with(
+            world,
+            &mut cfg,
+            &[
+                (Z_CONFIG_CONNECT_KEY, Streams::LOCATOR),
+                (Z_CONFIG_LISTEN_KEY, own.as_c_str()),
+            ],
+        )
+        .expect("the declarer opens")
 }
 
 unsafe fn keyexpr(key: &CStr) -> z_view_keyexpr_t {
     let mut view: z_view_keyexpr_t = std::mem::zeroed();
     assert_eq!(z_view_keyexpr_from_str(&mut view, key.as_ptr()), Z_OK);
     view
-}
-
-/// Poll `holds` until it does or [`BARRIER`] has passed.
-fn until(what: &str, mut holds: impl FnMut() -> bool) {
-    let deadline = Instant::now() + BARRIER;
-    while !holds() {
-        assert!(Instant::now() < deadline, "never: {what}");
-        std::thread::sleep(Duration::from_millis(10));
-    }
 }
 
 /// The three entities a peer declares, one of each kind a watch is of.
@@ -345,12 +348,12 @@ fn a_watch_hears_its_kind_declared_and_undeclared_by_the_peer_that_declared_it()
     let _program = crate::programs::admit();
     let synced_built = cfg!(feature = "declarations-synced-event");
     let peer_built = cfg!(feature = "remote-declaration-watch");
-    let port = free_port();
-    let endpoint = CString::new(format!("tcp/127.0.0.1:{port}")).unwrap();
+    let world = World::new();
+    let streams = Streams::new();
     // SAFETY: fresh configs, sessions and handles, each closed or dropped before the test ends;
     // every context is a box `on_drop` frees once.
     unsafe {
-        let mut watcher = open(&[(Z_CONFIG_LISTEN_KEY, endpoint.as_c_str())]);
+        let watcher = open_watcher(&world, &streams);
         let logs = [Log::default(), Log::default(), Log::default()];
         let kinds = [
             (ZEXT_ENTITY_SUBSCRIBER, "demo/watch/sub"),
@@ -365,11 +368,11 @@ fn a_watch_hears_its_kind_declared_and_undeclared_by_the_peer_that_declared_it()
         }
 
         // The peer dials after the watches are declared, so each hears it from its first message.
-        let mut declarer = open_declarer(&endpoint);
-        let declarer_zid = z_info_zid(z_session_loan(&declarer)).id;
+        let declarer = open_declarer(&world, &streams, 7448);
+        let declarer_zid = z_info_zid(z_session_loan(&*declarer)).id;
         if synced_built {
             for log in &logs {
-                until(
+                world.until(
                     "each watch is told the peer's initial declarations are final",
                     || !log.of_kind(ZEXT_DECLARATION_SYNCED).is_empty(),
                 );
@@ -378,7 +381,7 @@ fn a_watch_hears_its_kind_declared_and_undeclared_by_the_peer_that_declared_it()
 
         let mut declared = declare_all(&declarer);
         for ((entity, key), log) in kinds.iter().zip(&logs) {
-            until(
+            world.until(
                 &format!("the watch of {key} is told its declaration"),
                 || log.declared(key).is_some(),
             );
@@ -419,7 +422,7 @@ fn a_watch_hears_its_kind_declared_and_undeclared_by_the_peer_that_declared_it()
         z_liveliness_undeclare_token(z_liveliness_token_move(&mut declared.token));
         for ((entity, key), log) in kinds.iter().zip(&logs) {
             let id = log.declared(key).unwrap().id;
-            until(
+            world.until(
                 &format!("the watch of {key} is told its undeclaration"),
                 || log.undeclared(id).is_some(),
             );
@@ -439,18 +442,18 @@ fn a_watch_hears_its_kind_declared_and_undeclared_by_the_peer_that_declared_it()
         // A second establishment: the first peer leaves and another dials. With the capability
         // each watch is told the end of its initial declarations once more, named by the new
         // peer; without it, never.
-        close(&mut declarer);
-        let mut second = open_declarer(&endpoint);
-        let second_zid = z_info_zid(z_session_loan(&second)).id;
+        world.close(declarer);
+        let second = open_declarer(&world, &streams, 7449);
+        let second_zid = z_info_zid(z_session_loan(&*second)).id;
         if synced_built {
             for log in &logs {
-                until(
+                world.until(
                     "each watch is told the second peer's declarations are final",
                     || log.of_kind(ZEXT_DECLARATION_SYNCED).len() >= 2,
                 );
             }
             // Settle: a third would come only from a repeated final, which is not told.
-            std::thread::sleep(Duration::from_millis(300));
+            world.for_ms(300);
             for log in &logs {
                 let synced = log.of_kind(ZEXT_DECLARATION_SYNCED);
                 assert_eq!(synced.len(), 2, "once per establishment: {synced:?}");
@@ -461,7 +464,7 @@ fn a_watch_hears_its_kind_declared_and_undeclared_by_the_peer_that_declared_it()
                 }
             }
         } else {
-            std::thread::sleep(Duration::from_millis(300));
+            world.for_ms(300);
             for log in &logs {
                 assert!(
                     log.of_kind(ZEXT_DECLARATION_SYNCED).is_empty(),
@@ -488,7 +491,7 @@ fn a_watch_hears_its_kind_declared_and_undeclared_by_the_peer_that_declared_it()
             .map(|log| log.events().len())
             .collect::<Vec<_>>();
         let mut after = declare_all(&second);
-        std::thread::sleep(Duration::from_millis(500));
+        world.for_ms(500);
         assert_eq!(
             logs.iter()
                 .map(|log| log.events().len())
@@ -500,8 +503,8 @@ fn a_watch_hears_its_kind_declared_and_undeclared_by_the_peer_that_declared_it()
         z_undeclare_subscriber(z_subscriber_move(&mut after.subscriber));
         z_undeclare_queryable(z_queryable_move(&mut after.queryable));
         z_liveliness_undeclare_token(z_liveliness_token_move(&mut after.token));
-        close(&mut second);
-        close(&mut watcher);
+        world.close(second);
+        world.close(watcher);
     }
 }
 
@@ -512,20 +515,20 @@ fn a_watch_hears_its_kind_declared_and_undeclared_by_the_peer_that_declared_it()
 fn a_watch_declared_after_the_peer_declared_is_told_what_the_peer_holds_first() {
     let _program = crate::programs::admit();
     let peer_built = cfg!(feature = "remote-declaration-watch");
-    let port = free_port();
-    let endpoint = CString::new(format!("tcp/127.0.0.1:{port}")).unwrap();
+    let world = World::new();
+    let streams = Streams::new();
     // SAFETY: as the test above.
     unsafe {
-        let mut watcher = open(&[(Z_CONFIG_LISTEN_KEY, endpoint.as_c_str())]);
+        let watcher = open_watcher(&world, &streams);
         // The witness: a watch declared before the link, which says when the declarations have
         // arrived, so the watches declared after are declared after them.
         let witness = Log::default();
         let (mut witness_watch, rc) = watch(&watcher, ZEXT_ENTITY_QUERYABLE, &witness);
         assert_eq!(rc, Z_OK);
-        let mut declarer = open_declarer(&endpoint);
-        let declarer_zid = z_info_zid(z_session_loan(&declarer)).id;
+        let declarer = open_declarer(&world, &streams, 7450);
+        let declarer_zid = z_info_zid(z_session_loan(&*declarer)).id;
         let mut declared = declare_all(&declarer);
-        until("the witness hears the queryable", || {
+        world.until("the witness hears the queryable", || {
             witness.declared("demo/watch/qbl").is_some()
         });
         // The subscriber travels the same link ahead of the queryable, so it has arrived too.
@@ -541,7 +544,7 @@ fn a_watch_declared_after_the_peer_declared_is_told_what_the_peer_holds_first() 
             watches.push(handle);
         }
         for (entity, key, log) in &late {
-            until(&format!("the late watch of {key} is told it"), || {
+            world.until(&format!("the late watch of {key} is told it"), || {
                 log.declared(key).is_some()
             });
             let seen = log.declared(key).unwrap();
@@ -566,7 +569,7 @@ fn a_watch_declared_after_the_peer_declared_is_told_what_the_peer_holds_first() 
         z_liveliness_undeclare_token(z_liveliness_token_move(&mut declared.token));
         for (_, key, log) in &late {
             let id = log.declared(key).unwrap().id;
-            until(
+            world.until(
                 &format!("the late watch of {key} is told its retraction"),
                 || log.undeclared(id).is_some(),
             );
@@ -595,8 +598,8 @@ fn a_watch_declared_after_the_peer_declared_is_told_what_the_peer_holds_first() 
             drop_listener(handle);
         }
         drop_listener(&mut witness_watch);
-        close(&mut declarer);
-        close(&mut watcher);
+        world.close(declarer);
+        world.close(watcher);
     }
 }
 
@@ -607,11 +610,11 @@ fn a_watch_declared_after_the_peer_declared_is_told_what_the_peer_holds_first() 
 #[test]
 fn a_watch_narrowed_to_a_key_is_told_what_intersects_it_alone() {
     let _program = crate::programs::admit();
-    let port = free_port();
-    let endpoint = CString::new(format!("tcp/127.0.0.1:{port}")).unwrap();
+    let world = World::new();
+    let streams = Streams::new();
     // SAFETY: as the tests above.
     unsafe {
-        let mut watcher = open(&[(Z_CONFIG_LISTEN_KEY, endpoint.as_c_str())]);
+        let watcher = open_watcher(&world, &streams);
         let (on_key, elsewhere, token) = (Log::default(), Log::default(), Log::default());
         let (mut on_key_watch, rc) =
             watch_on(&watcher, ZEXT_ENTITY_SUBSCRIBER, c"demo/watch/*", &on_key);
@@ -636,21 +639,21 @@ fn a_watch_narrowed_to_a_key_is_told_what_intersects_it_alone() {
         assert!(refused._handle.is_null());
         assert_eq!(token.drops(), 1, "the refused watch's drop ran");
 
-        let mut declarer = open_declarer(&endpoint);
+        let declarer = open_declarer(&world, &streams, 7451);
         let mut declared = declare_all(&declarer);
-        until("the keyed watch is told the subscriber", || {
+        world.until("the keyed watch is told the subscriber", || {
             on_key.declared("demo/watch/sub").is_some()
         });
         let id = on_key.declared("demo/watch/sub").unwrap().id;
         z_undeclare_subscriber(z_subscriber_move(&mut declared.subscriber));
-        until("the keyed watch is told its retraction", || {
+        world.until("the keyed watch is told its retraction", || {
             on_key.undeclared(id).is_some()
         });
         assert_eq!(
             on_key.undeclared(id).unwrap().key.as_deref(),
             Some("demo/watch/sub")
         );
-        std::thread::sleep(Duration::from_millis(300));
+        world.for_ms(300);
         let told: Vec<Seen> = elsewhere
             .events()
             .into_iter()
@@ -662,8 +665,8 @@ fn a_watch_narrowed_to_a_key_is_told_what_intersects_it_alone() {
         z_liveliness_undeclare_token(z_liveliness_token_move(&mut declared.token));
         drop_listener(&mut on_key_watch);
         drop_listener(&mut elsewhere_watch);
-        close(&mut declarer);
-        close(&mut watcher);
+        world.close(declarer);
+        world.close(watcher);
     }
 }
 
@@ -673,11 +676,11 @@ fn a_watch_narrowed_to_a_key_is_told_what_intersects_it_alone() {
 #[test]
 fn a_refused_watch_and_a_closed_session_run_the_programs_drop_once() {
     let _program = crate::programs::admit();
-    let port = free_port();
-    let endpoint = CString::new(format!("tcp/127.0.0.1:{port}")).unwrap();
+    let world = World::new();
+    let streams = Streams::new();
     // SAFETY: as the test above.
     unsafe {
-        let mut session = open(&[(Z_CONFIG_LISTEN_KEY, endpoint.as_c_str())]);
+        let mut session = open_watcher(&world, &streams);
 
         let refused = Log::default();
         let (handle, rc) = watch(&session, ZEXT_ENTITY_QUERIER, &refused);
@@ -694,7 +697,7 @@ fn a_refused_watch_and_a_closed_session_run_the_programs_drop_once() {
         assert_eq!(rc, Z_OK);
         assert_eq!(held.drops(), 0, "a declared watch holds its context");
 
-        z_close(z_session_loan_mut(&mut session), std::ptr::null());
+        world.close_keeping(&mut session);
         assert_eq!(held.drops(), 1, "the close let go of the watch's context");
         drop_listener(&mut live);
         assert_eq!(
@@ -708,6 +711,6 @@ fn a_refused_watch_and_a_closed_session_run_the_programs_drop_once() {
         assert_eq!(rc, Z_ERR_SESSION_CLOSED, "a closed session takes no watch");
         assert_eq!(late.drops(), 1);
 
-        z_session_drop(z_session_move(&mut session));
+        World::release(session);
     }
 }

@@ -43,7 +43,9 @@ use std::process::Command;
 use std::sync::OnceLock;
 
 use wz_integration_tests::bounded::BoundedOutput as _;
-use wz_integration_tests::common::{project_root, wz_capi_c_cdylib, wz_capi_c_default_cdylib};
+use wz_integration_tests::common::{
+    project_root, wz_capi_c_capabilities_on, wz_capi_c_cdylib, wz_capi_c_default_cdylib,
+};
 
 /// A capability of the zenoh-c ABI that has doors, and the functions the
 /// library exports only when it is built with it.
@@ -345,10 +347,6 @@ const DOORS_OF_NO_CAPABILITY: &[&str] = &[
 
 /// The prefix of the library's wz-own doors.
 const WZ_DOOR: &str = "wz_capi_c_";
-
-/// The lane's word for the capabilities its library was built with, a comma
-/// list of feature names over the crate's default.
-const CAPABILITIES_ON: &str = "WZ_CAPI_C_CAPABILITIES_ON";
 
 fn doors_of(capability: &str) -> &'static [&'static str] {
     CAPABILITIES
@@ -947,7 +945,7 @@ fn a_wz_capi_c_library_without_time_base_exports_none_of_its_doors() {
 }
 
 /// THE ON FORM, and the control of the reading above: the lane's library,
-/// built with the capabilities the lane names over the crate's default,
+/// built with the capabilities its build records over the crate's default,
 /// exports every door of each of them and no door of a capability it was not
 /// built with.
 ///
@@ -958,12 +956,7 @@ fn a_wz_capi_c_library_without_time_base_exports_none_of_its_doors() {
 #[test]
 #[ignore = "reads wz's libwz_capi_c.so built with capabilities on; run by run-ci Layer C1cc"]
 fn a_wz_capi_c_library_exports_the_doors_of_the_capabilities_it_was_built_with() {
-    let stated = std::env::var(CAPABILITIES_ON).unwrap_or_else(|_| {
-        panic!(
-            "{CAPABILITIES_ON} is not set: the lane that built the library states the \
-             features it built it with, a comma list"
-        )
-    });
+    let stated = wz_capi_c_capabilities_on();
     let on: BTreeSet<&str> = stated
         .split(',')
         .map(str::trim)
@@ -1007,7 +1000,7 @@ fn a_wz_capi_c_library_exports_the_doors_of_the_capabilities_it_was_built_with()
     }
     assert!(
         held > 0,
-        "{CAPABILITIES_ON} names no capability that has doors ({stated}): the on form \
+        "the library's features name no capability that has doors ({stated}): the on form \
          was read of nothing"
     );
 }

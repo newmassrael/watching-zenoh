@@ -192,13 +192,7 @@ fn assert_stage_fields(body: &Body, want: &[&str], stage: &str, bodies: &[Body])
 #[test]
 #[ignore = "binary-dep e2e (two SHM-variant zenohd); Layer Ewirez runs via --ignored"]
 fn the_shm_walker_reads_what_two_stock_zenohd_wrote() {
-    let Some(bin) = zenohd_shm_binary() else {
-        eprintln!(
-            "skip: the SHM-variant zenohd is absent; build it with \
-             `ZENOHD_SHM=1 scripts/build-zenohd.sh`"
-        );
-        return;
-    };
+    let bin = zenohd_shm_binary();
 
     // TWO ports under ONE reservation, and this is not a micro-optimisation.
     // Both routers listen (a zenohd always does), so this test needs two

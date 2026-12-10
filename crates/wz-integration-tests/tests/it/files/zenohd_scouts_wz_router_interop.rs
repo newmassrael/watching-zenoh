@@ -72,12 +72,16 @@
 
 use std::process::{Command, Stdio};
 use std::time::Duration;
+use wz_codegen_build::{enter_network, libtest_name, NetworkRun};
 
 use wz_integration_tests::common::{
     assert_demo_binary_newer_than_sources, configured_zid_value, face_zid_value,
     per_process_zid_hex, read_captured, spawn_zenohd_multicast_scouting_with_args,
-    wait_for_capture_alive, wz_ap_demo_binary, ChildGuard,
+    wait_for_capture_alive, wz_ap_demo_binary_with, ChildGuard,
 };
+
+/// The `wz-ap-demo` features this file's node needs, the form of its test fixture it asks for.
+const DEMO_FEATURES: &[&str] = &["router-hat-router", "scouting-responder"];
 
 const RESPONDER_NEEDLE: &str = "SCOUT RESPONDER listening on ";
 const ADVERTISED_NEEDLE: &str = "ADVERTISED SELF LOCATOR ";
@@ -147,7 +151,17 @@ struct Outcome {
             wz-ap-demo[+router-hat-router,scouting-responder] and a multicast \
             route; runs via --ignored"]
 fn a_stock_zenohd_scouting_for_routers_dials_the_wz_router_hat_and_not_the_wz_peer() {
-    let demo = wz_ap_demo_binary();
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(
+            a_stock_zenohd_scouting_for_routers_dials_the_wz_router_hat_and_not_the_wz_peer
+        ),
+        &[wz_codegen_build::ZENOHD_FIXTURE],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
+    let demo = wz_ap_demo_binary_with(DEMO_FEATURES);
     // A demo built before R2089 has no `--scout-listen` on `--router-hat` at
     // all, so a stale binary does not weaken this proof — it reproduces the
     // exact red the test is written to detect, and sends the diagnosis hunting

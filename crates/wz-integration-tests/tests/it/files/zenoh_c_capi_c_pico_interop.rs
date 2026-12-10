@@ -83,24 +83,6 @@ const LISTEN_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long the exchange gets to reach the observing side's stdout.
 const EXCHANGE_TIMEOUT: Duration = Duration::from_secs(20);
 
-/// The oracle, or `None` with a LOUD note naming what to do about it.
-fn oracle_or_note() -> Option<(PathBuf, PathBuf, PathBuf)> {
-    match zenoh_c_oracle() {
-        Some(o) => Some(o),
-        None => {
-            eprintln!(
-                "skip: the zenoh-c ORACLE is absent. This leg needs zenoh-c's headers \
-                 (default prefix ~/.local, override WZ_ZENOH_C_PREFIX) AND a clone of \
-                 its examples (default ~/zenoh-c-ref/examples, override \
-                 WZ_ZENOH_C_EXAMPLES: `git clone --depth 1 --branch 1.5.0 \
-                 https://github.com/eclipse-zenoh/zenoh-c ~/zenoh-c-ref`). Layer C1cc \
-                 with WZ_C1CC_REQUIRE=1 fails instead of skipping."
-            );
-            None
-        }
-    }
-}
-
 /// The flag upstream's examples take to open WITHOUT multicast scouting, which every drop-in that
 /// LISTENS passes here. A peer left to scout holds its `z_open` for `scouting/delay` (500 ms,
 /// MEASURED on the real library and now on wz) and finds every zenoh node on the host's default
@@ -147,9 +129,7 @@ fn dropin_binary(example: &str, dir: &Path, include: &Path, examples: &Path) -> 
             zenoh-pico z_put CLI; needs the machine-local zenoh-c oracle; \
             run-ci Layer C1cc drives it"]
 fn upstream_z_sub_on_wz_capi_c_receives_from_a_real_pico_zput() {
-    let Some((include, _libdir_ref, examples)) = oracle_or_note() else {
-        return;
-    };
+    let (include, _libdir_ref, examples) = zenoh_c_oracle();
     let dir = tempfile::tempdir().expect("tempdir for the compiled drop-in");
     let (dropin, libdir) = dropin_binary("z_sub", dir.path(), &include, &examples);
     let z_put = zenoh_pico_cli_binary("z_put");
@@ -256,9 +236,7 @@ fn upstream_z_sub_on_wz_capi_c_receives_from_a_real_pico_zput() {
             zenoh-pico z_sub CLI; needs the machine-local zenoh-c oracle; \
             run-ci Layer C1cc drives it"]
 fn upstream_z_put_on_wz_capi_c_reaches_a_real_pico_zsub() {
-    let Some((include, _libdir_ref, examples)) = oracle_or_note() else {
-        return;
-    };
+    let (include, _libdir_ref, examples) = zenoh_c_oracle();
     let dir = tempfile::tempdir().expect("tempdir for the compiled drop-in");
     let (dropin, libdir) = dropin_binary("z_put", dir.path(), &include, &examples);
     let z_sub = zenoh_pico_cli_binary("z_sub");
@@ -368,9 +346,7 @@ fn upstream_z_put_on_wz_capi_c_reaches_a_real_pico_zsub() {
             zenoh-pico z_sub CLI; needs the machine-local zenoh-c oracle; \
             run-ci Layer C1cc drives it"]
 fn upstream_z_delete_on_wz_capi_c_is_decoded_by_a_real_pico_zsub() {
-    let Some((include, _libdir_ref, examples)) = oracle_or_note() else {
-        return;
-    };
+    let (include, _libdir_ref, examples) = zenoh_c_oracle();
     let dir = tempfile::tempdir().expect("tempdir for the compiled drop-ins");
     let (put_dropin, libdir) = dropin_binary("z_put", dir.path(), &include, &examples);
     let (del_dropin, _) = dropin_binary("z_delete", dir.path(), &include, &examples);
@@ -508,9 +484,7 @@ fn upstream_z_delete_on_wz_capi_c_is_decoded_by_a_real_pico_zsub() {
             zenoh-pico z_pub_attachment CLI and a real zenohd; needs the \
             machine-local zenoh-c oracle; run-ci Layer C1cd drives it"]
 fn upstream_z_sub_on_wz_capi_c_renders_a_pico_attachment_through_zenohd() {
-    let Some((include, _libdir_ref, examples)) = oracle_or_note() else {
-        return;
-    };
+    let (include, _libdir_ref, examples) = zenoh_c_oracle();
     let dir = tempfile::tempdir().expect("tempdir for the compiled drop-in");
     let (dropin, libdir) = dropin_binary("z_sub", dir.path(), &include, &examples);
     let z_pub_attachment = zenoh_pico_cli_binary("z_pub_attachment");
@@ -651,9 +625,7 @@ fn upstream_z_sub_on_wz_capi_c_renders_a_pico_attachment_through_zenohd() {
             zenoh-pico z_sub CLI; needs the machine-local zenoh-c oracle; \
             run-ci Layer C1cc drives it"]
 fn upstream_z_pub_on_wz_capi_c_reaches_a_real_pico_zsub_and_sees_it_match() {
-    let Some((include, _libdir_ref, examples)) = oracle_or_note() else {
-        return;
-    };
+    let (include, _libdir_ref, examples) = zenoh_c_oracle();
     let dir = tempfile::tempdir().expect("tempdir for the compiled drop-in");
     let (dropin, libdir) = dropin_binary("z_pub", dir.path(), &include, &examples);
     let z_sub = zenoh_pico_cli_binary("z_sub");
@@ -791,9 +763,7 @@ fn upstream_z_pub_on_wz_capi_c_reaches_a_real_pico_zsub_and_sees_it_match() {
             zenoh-pico z_sub_liveliness CLI; needs the machine-local zenoh-c \
             oracle; run-ci Layer C1cc drives it"]
 fn upstream_z_liveliness_on_wz_capi_c_is_seen_alive_by_real_pico() {
-    let Some((include, _libdir_ref, examples)) = oracle_or_note() else {
-        return;
-    };
+    let (include, _libdir_ref, examples) = zenoh_c_oracle();
     let dir = tempfile::tempdir().expect("tempdir for the compiled drop-in");
     let (dropin, libdir) = dropin_binary("z_liveliness", dir.path(), &include, &examples);
     let z_sub_liveliness = zenoh_pico_cli_binary("z_sub_liveliness");
@@ -885,9 +855,7 @@ fn upstream_z_liveliness_on_wz_capi_c_is_seen_alive_by_real_pico() {
             zenoh-pico z_liveliness CLI; needs the machine-local zenoh-c oracle; \
             run-ci Layer C1cc drives it"]
 fn upstream_z_sub_liveliness_on_wz_capi_c_sees_a_real_pico_token_come_and_go() {
-    let Some((include, _libdir_ref, examples)) = oracle_or_note() else {
-        return;
-    };
+    let (include, _libdir_ref, examples) = zenoh_c_oracle();
     let dir = tempfile::tempdir().expect("tempdir for the compiled drop-in");
     let (dropin, libdir) = dropin_binary("z_sub_liveliness", dir.path(), &include, &examples);
     let z_liveliness = zenoh_pico_cli_binary("z_liveliness");
@@ -989,9 +957,7 @@ fn upstream_z_sub_liveliness_on_wz_capi_c_sees_a_real_pico_token_come_and_go() {
             zenoh-pico z_get CLI; needs the machine-local zenoh-c oracle; \
             run-ci Layer C1cc drives it"]
 fn upstream_z_queryable_on_wz_capi_c_answers_a_real_pico_zget() {
-    let Some((include, _libdir_ref, examples)) = oracle_or_note() else {
-        return;
-    };
+    let (include, _libdir_ref, examples) = zenoh_c_oracle();
     let dir = tempfile::tempdir().expect("tempdir for the compiled drop-in");
     let (dropin, libdir) = dropin_binary("z_queryable", dir.path(), &include, &examples);
     let z_get = zenoh_pico_cli_binary("z_get");
@@ -1099,9 +1065,7 @@ fn upstream_z_queryable_on_wz_capi_c_answers_a_real_pico_zget() {
             zenoh-pico z_queryable CLI; needs the machine-local zenoh-c oracle; \
             run-ci Layer C1cc drives it"]
 fn upstream_z_get_on_wz_capi_c_is_answered_by_a_real_pico_queryable() {
-    let Some((include, _libdir_ref, examples)) = oracle_or_note() else {
-        return;
-    };
+    let (include, _libdir_ref, examples) = zenoh_c_oracle();
     let dir = tempfile::tempdir().expect("tempdir for the compiled drop-in");
     let (dropin, libdir) = dropin_binary("z_get", dir.path(), &include, &examples);
     let z_queryable = zenoh_pico_cli_binary("z_queryable");
@@ -1196,9 +1160,7 @@ fn upstream_z_get_on_wz_capi_c_is_answered_by_a_real_pico_queryable() {
             zenoh-pico z_get CLI; needs the machine-local zenoh-c oracle; \
             run-ci Layer C1cc drives it"]
 fn upstream_z_queryable_with_channels_on_wz_capi_c_answers_from_its_own_thread() {
-    let Some((include, _libdir_ref, examples)) = oracle_or_note() else {
-        return;
-    };
+    let (include, _libdir_ref, examples) = zenoh_c_oracle();
     let dir = tempfile::tempdir().expect("tempdir for the compiled drop-in");
     let (dropin, libdir) =
         dropin_binary("z_queryable_with_channels", dir.path(), &include, &examples);
@@ -1299,9 +1261,7 @@ fn upstream_z_queryable_with_channels_on_wz_capi_c_answers_from_its_own_thread()
 fn upstream_z_pull_on_wz_capi_c_pulls_a_real_pico_sample_out_of_a_ring() {
     use std::io::Write;
 
-    let Some((include, _libdir_ref, examples)) = oracle_or_note() else {
-        return;
-    };
+    let (include, _libdir_ref, examples) = zenoh_c_oracle();
     let dir = tempfile::tempdir().expect("tempdir for the compiled drop-in");
     let (dropin, libdir) = dropin_binary("z_pull", dir.path(), &include, &examples);
     let z_put = zenoh_pico_cli_binary("z_put");
@@ -1420,9 +1380,7 @@ fn upstream_z_pull_on_wz_capi_c_pulls_a_real_pico_sample_out_of_a_ring() {
             BOTH wz's cdylib and the real libzenohc.so; needs the machine-local \
             zenoh-c oracle; run-ci Layer C1cc drives it"]
 fn upstream_z_bytes_on_wz_capi_c_prints_identically_to_real_libzenohc() {
-    let Some((include, libdir_ref, examples)) = oracle_or_note() else {
-        return;
-    };
+    let (include, libdir_ref, examples) = zenoh_c_oracle();
     let dir = tempfile::tempdir().expect("tempdir for the compiled programs");
     let (on_wz, wz_libdir) = dropin_binary("z_bytes", dir.path(), &include, &examples);
     let ref_dir = dir.path().join("reference");
@@ -1493,9 +1451,7 @@ fn upstream_z_bytes_on_wz_capi_c_prints_identically_to_real_libzenohc() {
             zenoh-pico z_pong CLI; needs the machine-local zenoh-c oracle; \
             run-ci Layer C1cc drives it"]
 fn upstream_z_ping_on_wz_capi_c_round_trips_against_a_real_pico_pong() {
-    let Some((include, _libdir_ref, examples)) = oracle_or_note() else {
-        return;
-    };
+    let (include, _libdir_ref, examples) = zenoh_c_oracle();
     let dir = tempfile::tempdir().expect("tempdir for the compiled drop-in");
     let (dropin, libdir) = dropin_binary("z_ping", dir.path(), &include, &examples);
     let z_pong = zenoh_pico_cli_binary("z_pong");
@@ -1610,9 +1566,7 @@ fn upstream_z_ping_on_wz_capi_c_round_trips_against_a_real_pico_pong() {
             zenoh-pico z_sub_attachment CLI; needs the machine-local zenoh-c \
             oracle; run-ci Layer C1cc drives it"]
 fn upstream_z_pub_on_wz_capi_c_carries_its_put_encoding_to_a_real_pico() {
-    let Some((include, _libdir_ref, examples)) = oracle_or_note() else {
-        return;
-    };
+    let (include, _libdir_ref, examples) = zenoh_c_oracle();
     let dir = tempfile::tempdir().expect("tempdir for the compiled drop-in");
     let (dropin, libdir) = dropin_binary("z_pub", dir.path(), &include, &examples);
     let z_sub = zenoh_pico_cli_binary("z_sub_attachment");
@@ -1754,9 +1708,7 @@ fn upstream_z_pub_on_wz_capi_c_carries_its_put_encoding_to_a_real_pico() {
             zenoh-pico z_sub_attachment CLI; needs the machine-local zenoh-c \
             oracle; run-ci Layer C1cc drives it"]
 fn upstream_z_pub_thr_on_wz_capi_c_carries_its_publisher_qos_to_a_real_pico() {
-    let Some((include, _libdir_ref, examples)) = oracle_or_note() else {
-        return;
-    };
+    let (include, _libdir_ref, examples) = zenoh_c_oracle();
     let dir = tempfile::tempdir().expect("tempdir for the compiled drop-in");
     let (dropin, libdir) = dropin_binary("z_pub_thr", dir.path(), &include, &examples);
     let z_sub = zenoh_pico_cli_binary("z_sub_attachment");
@@ -1893,9 +1845,7 @@ fn upstream_z_pub_thr_on_wz_capi_c_carries_its_publisher_qos_to_a_real_pico() {
             and spawns the real zenoh-pico z_get_attachment CLI; needs the \
             machine-local zenoh-c oracle; run-ci Layer C1cc drives it"]
 fn a_wz_capi_c_queryable_reply_encoding_reaches_a_real_pico_as_it_does_on_libzenohc() {
-    let Some((include, libdir_ref, examples)) = oracle_or_note() else {
-        return;
-    };
+    let (include, libdir_ref, examples) = zenoh_c_oracle();
     let dir = tempfile::tempdir().expect("tempdir for the compiled drivers");
     let src_dir = dir.path().join("src");
     std::fs::create_dir_all(&src_dir).expect("driver source dir");
@@ -2155,9 +2105,7 @@ int main(int argc, char **argv) {
             and spawns the real zenoh-pico z_queryable CLI; needs the \
             machine-local zenoh-c oracle; run-ci Layer C1cc drives it"]
 fn a_wz_capi_c_get_encoding_reaches_a_real_pico_queryable_as_it_does_on_libzenohc() {
-    let Some((include, libdir_ref, examples)) = oracle_or_note() else {
-        return;
-    };
+    let (include, libdir_ref, examples) = zenoh_c_oracle();
     let dir = tempfile::tempdir().expect("tempdir for the compiled drivers");
     let src_dir = dir.path().join("src");
     std::fs::create_dir_all(&src_dir).expect("driver source dir");

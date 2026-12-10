@@ -135,6 +135,9 @@ import subprocess
 import sys
 import tempfile
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import artifact_root  # noqa: E402  (a sibling: where products are)
+
 # ── the fact, and the pin it is bound to ─────────────────────────────────────
 #
 # Derived 2026-09-02 from eclipse-zenoh/zenoh-c at tag 1.10.0, by two readings
@@ -166,6 +169,22 @@ ARCHIVE_ARM = "unstable-shm"
 # `zenoh-c-oracle-arm.sh`'s output vocabulary. They are not spelled twice on
 # purpose -- `--check` holds this tuple to the set the tree actually uses.
 ARMS = ("nounstable", "unstable", "nounstable-shm", "unstable-shm")
+
+
+def oracle_prefix(env: dict[str, str] | None = None) -> pathlib.Path:
+    """Where the published archive's oracle (headers, libzenohc.so) is read: `WZ_ZENOH_C_PREFIX`,
+    else the tree path the `zenoh-c` test fixture is linked at (scripts/lib/fixtures.toml)."""
+    env = os.environ if env is None else env
+    named = env.get("WZ_ZENOH_C_PREFIX")
+    return pathlib.Path(named) if named else artifact_root.artifact("target/zenoh-c", env)
+
+
+def oracle_source(env: dict[str, str] | None = None) -> pathlib.Path:
+    """Where that oracle's source tree (the examples, upstream's tests) is read: `WZ_ZENOH_C_REF`,
+    else the tree path the `zenoh-c` test fixture is linked at."""
+    env = os.environ if env is None else env
+    named = env.get("WZ_ZENOH_C_REF")
+    return pathlib.Path(named) if named else artifact_root.artifact("target/zenoh-c-ref", env)
 
 # The two CMake switches upstream's build exposes, and the axis each drives.
 AXES = {
@@ -1360,6 +1379,19 @@ def cmd_selftest() -> int:
         case("every pinned digest is a SHA-256 in lowercase hex",
              bool(digests) and all(re.fullmatch(r"[0-9a-f]{64}", d) for d in digests))
 
+        # Where the oracle is read: a named location is the caller's, and an unnamed one is the
+        # `zenoh-c` fixture's tree path, under the artifact root when one is set; an empty value
+        # names nothing, as the shell's `${VAR:-}` reads it.
+        case("a named prefix and source are read where they are named",
+             oracle_prefix({"WZ_ZENOH_C_PREFIX": "/p"}) == pathlib.Path("/p")
+             and oracle_source({"WZ_ZENOH_C_REF": "/r"}) == pathlib.Path("/r"))
+        case("an unnamed prefix and source are the zenoh-c fixture's tree paths",
+             oracle_prefix({}) == ROOT / "target/zenoh-c"
+             and oracle_source({"WZ_ZENOH_C_REF": ""}) == ROOT / "target/zenoh-c-ref")
+        case("the fixture's tree paths move with the artifact root",
+             oracle_prefix({"WZ_ARTIFACT_ROOT": str(d)}) == d / "target/zenoh-c"
+             and oracle_source({"WZ_ARTIFACT_ROOT": str(d)}) == d / "target/zenoh-c-ref")
+
     print(f"  archive-arm selftest: {passed}/{passed + failed} arm(s) pass")
     return 1 if failed else 0
 
@@ -1377,9 +1409,9 @@ def main() -> int:
     ap.add_argument("--selftest", action="store_true")
     ap.add_argument("--ref", default=None,
                     help="zenoh-c source checkout "
-                         "(default $WZ_ZENOH_C_REF or ~/zenoh-c-ref)")
+                         "(default $WZ_ZENOH_C_REF or the zenoh-c fixture's)")
     ap.add_argument("--prefix", default=None,
-                    help="install prefix (default $WZ_ZENOH_C_PREFIX or ~/.local)")
+                    help="install prefix (default $WZ_ZENOH_C_PREFIX or the zenoh-c fixture's)")
     args = ap.parse_args()
 
     if not (args.arm or args.check or args.derive or args.selftest):
@@ -1393,10 +1425,8 @@ def main() -> int:
     if args.check:
         rc |= cmd_check()
     if args.derive:
-        ref = pathlib.Path(args.ref or os.environ.get("WZ_ZENOH_C_REF")
-                           or (pathlib.Path.home() / "zenoh-c-ref"))
-        prefix = pathlib.Path(args.prefix or os.environ.get("WZ_ZENOH_C_PREFIX")
-                              or (pathlib.Path.home() / ".local"))
+        ref = pathlib.Path(args.ref) if args.ref else oracle_source()
+        prefix = pathlib.Path(args.prefix) if args.prefix else oracle_prefix()
         rc |= cmd_derive(args.require, ref, prefix)
     return rc
 

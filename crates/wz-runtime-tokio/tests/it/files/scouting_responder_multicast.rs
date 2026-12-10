@@ -40,6 +40,7 @@ use tokio::time::timeout;
 use wz_codecs::scout::Scout;
 use wz_codecs::whatami::WhatAmI;
 use wz_codecs::wire_const;
+use wz_codegen_build::{enter_network, libtest_name, NetworkRun};
 use wz_runtime_tokio::policy::MulticastLoopback;
 use wz_runtime_tokio::scouting_responder::{
     bind_reply_sockets, ReplySource, ResponderStep, ScoutingResponder,
@@ -104,6 +105,14 @@ async fn foreign_scouter() -> UdpSocket {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "multicast responder e2e; Layer M runs via --layer M / WZ_RUN_LAYER_M=1 --ignored"]
 async fn a_foreign_scout_is_answered_with_wzs_hello_unicast_to_the_asker() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(a_foreign_scout_is_answered_with_wzs_hello_unicast_to_the_asker),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     const GROUP: Ipv4Addr = Ipv4Addr::new(224, 0, 0, 225);
     const PORT: u16 = 17446;
 
@@ -199,6 +208,14 @@ async fn a_foreign_scout_is_answered_with_wzs_hello_unicast_to_the_asker() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "binds 127.0.0.2 (Linux loopback range); Layer M runs via --layer M / WZ_RUN_LAYER_M=1 --ignored"]
 async fn the_hello_leaves_the_interface_nearest_the_asker() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(the_hello_leaves_the_interface_nearest_the_asker),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     const NEAR: Ipv4Addr = Ipv4Addr::new(127, 0, 0, 2);
     const FAR: Ipv4Addr = Ipv4Addr::new(127, 0, 0, 1);
 
@@ -277,6 +294,14 @@ async fn the_hello_leaves_the_interface_nearest_the_asker() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "multicast responder e2e; Layer M runs via --layer M / WZ_RUN_LAYER_M=1 --ignored"]
 async fn a_scout_for_a_role_wz_does_not_have_gets_no_hello() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(a_scout_for_a_role_wz_does_not_have_gets_no_hello),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     const GROUP: Ipv4Addr = Ipv4Addr::new(224, 0, 0, 226);
     const PORT: u16 = 17447;
 

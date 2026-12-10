@@ -85,8 +85,18 @@ fn arrives(rx: &UdpSocket, budget: Duration) -> Option<Vec<u8>> {
 }
 
 #[test]
-#[ignore = "needs a network namespace; Layer M runs via --ignored after probing for one"]
+#[ignore = "builds a network namespace in a stack of its own; Layer M runs via --ignored"]
 fn in_a_netns_the_fan_out_reaches_an_interface_the_default_route_does_not() {
+    if wz_codegen_build::enter_network(
+        "multicast-loopback",
+        &wz_codegen_build::libtest_name!(
+            in_a_netns_the_fan_out_reaches_an_interface_the_default_route_does_not
+        ),
+        &[],
+    ) == wz_codegen_build::NetworkRun::RanInChild
+    {
+        return;
+    }
     let _ns = NetnsPair::up("scoutfan", HOST_CIDR, PEER_CIDR);
 
     // The receiver joins the group ONLY through the veth host address, so it

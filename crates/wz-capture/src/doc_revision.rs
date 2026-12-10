@@ -3622,6 +3622,19 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         planes: &[],
         carries: &[],
     },
+    // Revision 6 RENAMES the list of the library's pcap functions to `functions`,
+    // the word the header uses for what it declares. The old key carries the same
+    // list once more and is announced here, so a consumer that reads it by name has
+    // this revision's notice; the next revision drops it.
+    DocumentShape {
+        document: READABLE_SURFACES,
+        revision: 6,
+        keys: READABLE_SURFACES_R6_KEYS,
+        retiring: &["doors"],
+        families: &[],
+        planes: &[],
+        carries: &[],
+    },
     DocumentShape {
         document: SELECTOR_DIAGNOSE,
         revision: 1,
@@ -20511,6 +20524,32 @@ pub const READABLE_SURFACES_R5_KEYS: &[&str] = &[
     "document",
     "doors",
     "ext_bodies",
+    "key",
+    "link_types",
+    "name",
+    "payload_field_types",
+    "payload_formats",
+    "revision",
+    "shapes",
+    "subsumed_by",
+    "value_families",
+    "values",
+    "word",
+    "z64",
+    "zbuf",
+];
+
+/// The readable-surfaces catalogue's key set at revision 6: revision 5's plus
+/// `functions`, the new name of the function list the retiring key still carries.
+///
+/// Spelled out rather than built from [`READABLE_SURFACES_R5_KEYS`], on the same
+/// rule.
+pub const READABLE_SURFACES_R6_KEYS: &[&str] = &[
+    "carries",
+    "document",
+    "doors",
+    "ext_bodies",
+    "functions",
     "key",
     "link_types",
     "name",
@@ -66955,7 +66994,9 @@ mod tests {
             // third axis reaches a consumer at runtime.
             // To 5 when it gained `payload_formats`, the names of the payload
             // formats this build can decode without a declaration.
-            (READABLE_SURFACES, 5),
+            // To 6 when the function list took the key `functions`, its old key
+            // carrying the same rows once more as it retires.
+            (READABLE_SURFACES, 6),
             // To 2 when the verdict gained the lexer's `tokens`.
             // To 3 when the position of an unfinished selector moved to its
             // byte length and an unknown field's candidates gained `zid`: two

@@ -123,13 +123,16 @@ const EVICTION_DEADLINE: Duration = Duration::from_secs(12);
 fn view_size_oracle() -> PathBuf {
     let dir = match std::env::var("WZ_ZENOH_EXT_EXAMPLES_DIR") {
         Ok(dir) => PathBuf::from(dir),
-        Err(_) => wz_codegen_build::artifact("target/zenohd"),
+        Err(_) => {
+            wz_codegen_build::ensure_fixture(wz_codegen_build::ZENOHD_FIXTURE);
+            wz_codegen_build::artifact("target/zenohd")
+        }
     };
     let path = dir.join("z_view_size");
     assert!(
         path.is_file(),
-        "z_view_size is missing at {}; set WZ_ZENOH_EXT_EXAMPLES_DIR or run \
-         scripts/build-zenohd.sh",
+        "z_view_size is missing at {}: WZ_ZENOH_EXT_EXAMPLES_DIR names it, or the zenohd \
+         fixture (scripts/lib/fixtures.toml) was made without it",
         path.display()
     );
     path
