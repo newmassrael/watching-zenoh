@@ -43,7 +43,7 @@ from dataclasses import dataclass
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import tool_memory  # noqa: E402  (a sibling: the budgets, and what holds a tool to one)
 from tool_memory import (  # noqa: E402
-    _HELD, _descendants, _fields, _group_kb, _group_parts, _named, _read, _started, _status_kb, GRANT_ENV, HELD_ENV,
+    _HELD, _descendants, _group_kb, _group_parts, _named, _read, _started, _status_kb, GRANT_ENV, HELD_ENV,
     KILLED, LEDGER_ENV, OVER_BUDGET, SHARE_ENV, SITES_ENV, Budget, Malformed, budget_of, ceiling_mb, death_signal,
     die_with_parent, limit_mb, parse, pool_size, read_table, render, room_for,
 )
