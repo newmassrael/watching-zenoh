@@ -560,16 +560,12 @@ impl DeclarationCache {
     /// next send; otherwise, taken or refused for good, it is owed no more. A retraction the cache
     /// does not owe (one a new peer was given no account of) changes nothing.
     pub fn retraction_sent(&mut self, entry: &CachedDeclaration, refused_for_room: bool) {
-        let Some(place) = self
-            .retractions
-            .iter()
-            .position(|owed| owed.sending && owed.entry == *entry)
-        else {
-            return;
-        };
+        let sent = |owed: &OwedRetraction| owed.sending && owed.entry == *entry;
         if refused_for_room {
-            self.retractions[place].sending = false;
-        } else {
+            if let Some(owed) = self.retractions.iter_mut().find(|owed| sent(owed)) {
+                owed.sending = false;
+            }
+        } else if let Some(place) = self.retractions.iter().position(sent) {
             self.retractions.remove(place);
         }
     }
