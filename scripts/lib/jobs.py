@@ -27,6 +27,8 @@ with `, by WZ_JOBS` after the count where the caller asked, the derived count fo
 What a pool finds does not depend on the count; each pool's module holds that in its selftest,
 with a `SerialPool` in the pool's place: a pool function takes the pool it runs on
 (`thread_pool`, `process_pool`), so the selftest of what it finds starts no thread or process.
+`forked` is the pool of work that starts from what this process holds (a tree read, caches filled):
+its workers are forks of it, and share no lock a killed one could leave held.
 
     python3 scripts/lib/jobs.py --selftest
     python3 scripts/lib/jobs.py             the count this process would start
@@ -35,13 +37,22 @@ with a `SerialPool` in the pool's place: a pool function takes the pool it runs 
 from __future__ import annotations
 
 import concurrent.futures
+import contextlib
+import gc
 import math
+import multiprocessing
+import multiprocessing.connection
 import os
 import re
+import signal
 import sys
+import time
 from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 from typing import Any, NamedTuple
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import tool_memory  # noqa: E402
 
 #: The variable a caller asks for workers with.
 JOBS_ENV = "WZ_JOBS"
@@ -299,6 +310,117 @@ class SerialPool:
         pass
 
 
+#: What `forked` gives for an item: what the call returned (None where it raised), the pid of the
+#: worker that made it, and the seconds it took.
+Made = tuple[Any, int, float]
+
+
+def forked(work: Callable[[int], Any], start: int, stop: int, most: int,
+           room: Callable[[int, list[int]], int] = lambda more, _pids: more,
+           full: Callable[[], bool] = lambda: False) -> tuple[dict[int, Made], int]:
+    """(`work(i)` for each i from `start` to `stop`, in at most `most` forks of this process, each
+    given the next i as it ends one; how many forks it started). Each value comes back pickled, so
+    it is plain data. An i whose worker died is missing.
+
+    One worker starts first; once it has made an item, `room(most - 1, the pids running)` is how
+    many more start. A worker `full()` after an item ends, and a fresh fork takes its place.
+
+    Each worker has a pipe of its own with this process and shares nothing else: a worker killed
+    at any point leaves no lock held that another, or this process, would wait for, and its pipe
+    ends with it. Each ends with this process (`tool_memory.die_with_parent`)."""
+    # A worker flushes the streams it was forked with as it ends: what this process holds unwritten
+    # would be written twice.
+    sys.stdout.flush()
+    sys.stderr.flush()
+    context = multiprocessing.get_context("fork")
+    running: dict[Any, tuple[Any, int]] = {}
+    out: dict[int, Made] = {}
+    upcoming, started = start, 0
+
+    def add() -> None:
+        nonlocal started
+        if upcoming >= stop:
+            return
+        here, there = context.Pipe()
+        worker = context.Process(target=_forked_worker, args=(work, there, [here, *running], os.getpid(), full),
+                                 daemon=True)
+        worker.start()
+        there.close()
+        give(here, worker)
+        started += 1
+
+    def give(here: Any, worker: Any) -> None:
+        nonlocal upcoming
+        running[here] = (worker, upcoming)
+        # A worker that has died is seen by its pipe's end.
+        with contextlib.suppress(OSError):
+            here.send(upcoming)
+        upcoming += 1
+
+    def ended(here: Any) -> None:
+        here.close()
+        running.pop(here)[0].join()
+
+    # What this process made before the fork is left out of the workers' collections: a collection
+    # writes the header of every object it walks, and each page it writes a worker holds a copy of.
+    gc.freeze()
+    try:
+        add()
+        sized = False
+        while running:
+            for here in multiprocessing.connection.wait(list(running)):
+                worker, i = running[here]
+                try:
+                    value, seconds, last = here.recv()
+                except (EOFError, OSError):
+                    ended(here)
+                    # Its place is taken where no other worker is left to make the rest.
+                    if not running:
+                        add()
+                    continue
+                out[i] = (value, worker.pid, seconds)
+                if not sized:
+                    sized = True
+                    for _ in range(room(most - 1, [w.pid for w, _ in running.values()]) if most > 1 else 0):
+                        add()
+                if not last and upcoming < stop:
+                    give(here, worker)
+                    continue
+                ended(here)
+                if last:
+                    add()
+    finally:
+        gc.unfreeze()
+        for here, (worker, _) in running.items():
+            worker.kill()
+            here.close()
+            worker.join()
+    return out, started
+
+
+def _forked_worker(work: Callable[[int], Any], there: Any, others: list[Any], parent: int,
+                   full: Callable[[], bool]) -> None:
+    tool_memory.die_with_parent(parent)
+    # Its copies of the pipes of the workers before it, which would not end with that process.
+    for one in others:
+        one.close()
+    while True:
+        try:
+            i = there.recv()
+        except EOFError:
+            return
+        start = time.monotonic()
+        try:
+            value = work(i)
+        except Exception:  # noqa: BLE001 -- the caller makes it again itself, and raises there
+            value = None
+        seconds = time.monotonic() - start
+        last = full()
+        there.send((value, seconds, last))
+        if last:
+            return
+
+
 def selftest() -> int:
     fails: list[str] = []
 
@@ -418,6 +540,59 @@ def selftest() -> int:
         raised = err.args
     # Red if a call's error escapes `submit` instead of the future's `result`, as a pool's does.
     expect("a call that raises raises from its future's result", raised == (7,), raised)
+    if "fork" in multiprocessing.get_all_start_methods():
+        base = 100
+
+        def made(i: int) -> int:
+            if i == 3:
+                raise ValueError(i)
+            return base + i
+
+        alone, wide = forked(made, 1, 6, 1), forked(made, 1, 6, 3)
+        want = {1: 101, 2: 102, 3: None, 4: 104, 5: 105}
+        few = forked(made, 1, 4, 3)
+        expect("as many forks as items start where the room holds them", few[1] == 3, few)
+        # Red if a fork does not start from what this process holds, an item is lost or made twice, or
+        # a call that raises ends its worker.
+        expect("forks make each item once, a call that raises none, whatever their number",
+               {i: v for i, (v, _, _) in alone[0].items()} == want == {i: v for i, (v, _, _) in wide[0].items()}
+               and (alone[1], wide[1]) == (1, 3) and os.getpid() not in {p for _, p, _ in wide[0].values()},
+               (alone, wide))
+        # Red if the workers after the first start without room, or a full one goes on.
+        asked: list[tuple[int, int]] = []
+        narrow = forked(made, 1, 6, 4, room=lambda more, pids: asked.append((more, len(pids))) or 0)
+        full = forked(lambda i: os.getpid(), 0, 5, 2, full=lambda: True)
+        expect("the workers after the first fit the room, and a full one gives its place to a fresh fork",
+               narrow[1] == 1 and asked == [(3, 1)] and full[1] == 5
+               and len({v for v, _, _ in full[0].values()}) == 5, (narrow, asked, full))
+
+        def dies(i: int) -> int:
+            if i in (0, 2):
+                os.kill(os.getpid(), signal.SIGKILL)
+            time.sleep(0.05)
+            return i
+
+        begun = time.monotonic()
+        died = forked(dies, 0, 6, 3)
+        # Red if a killed worker's end is not seen, its item's loss ends the rest, or one waits on it.
+        expect("a worker that is killed costs the item it had alone",
+               sorted(died[0]) == [1, 3, 4, 5] and time.monotonic() - begun < 30, died)
+        # Red if a worker did not ask to end with this process.
+        dying = forked(lambda i: tool_memory.death_signal(), 0, 2, 2)
+        expect("each fork ends with the process that forked it",
+               tool_memory.death_signal() is None or {v for v, _, _ in dying[0].values()} == {signal.SIGKILL}, dying)
+
+        def stops(more: int, pids: list[int]) -> int:
+            raise KeyboardInterrupt
+
+        left: list[int] = []
+        try:
+            forked(lambda i: os.getpid(), 0, 3, 2, room=lambda more, pids: left.extend(pids) or stops(more, pids))
+        except KeyboardInterrupt:
+            pass
+        # Red if a pool that is stopped leaves its workers running.
+        expect("a pool that is stopped ends its workers", len(left) == 1 and not Path(f"/proc/{left[0]}").exists()
+               or not Path("/proc/self").exists(), left)
     for f in fails:
         print(f"jobs selftest FAIL: {f}", file=sys.stderr)
     if fails:
@@ -427,9 +602,6 @@ def selftest() -> int:
 
 
 if __name__ == "__main__":
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
-    import tool_memory
-
     tool_memory.hold(__file__)
     if sys.argv[1:] == ["--selftest"]:
         sys.exit(selftest())
