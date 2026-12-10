@@ -267,6 +267,8 @@ def derive_at(root: Path, commit: str) -> dict:
         env = {**os.environ, PLAN_STORE_ENV: os.environ.get(PLAN_STORE_ENV) or plan_store_dir(root)}
         proc = subprocess.run([sys.executable, "-I", str(script), "--derive", commit, "--root", str(root)],
                               cwd=tree, capture_output=True, text=True, env=env)
+    for line in said_by_derivation(proc.stderr):
+        print(line, file=sys.stderr, flush=True)
     if proc.returncode != 0:
         raise Refusal(f"the derivation at {commit} failed ({proc.returncode}): {proc.stderr.strip()[-2000:]}")
     try:
@@ -278,6 +280,11 @@ def derive_at(root: Path, commit: str) -> dict:
     out["spent"] = {"unpack": round(unpacked - started, 1), "whole": round(time.monotonic() - started, 1),
                     **(out.get("spent") or {})}
     return out
+
+
+def said_by_derivation(stderr: str) -> list[str]:
+    """The lines of a derivation's stderr its caller says again: the worker count (`jobs.say`)."""
+    return [line for line in stderr.splitlines() if line.startswith("wz-jobs: ")]
 
 
 def cache_dir() -> Path | None:
@@ -1042,6 +1049,11 @@ def selftest() -> int:
     took_each: dict[str, tuple[float, float]] = {}
     lines = list(reds(Path("."), [sha, "c" * 40], None, lambda s_, at: answers[s_],
                       lambda _root, rev, _memo: {"lanes": ["C1"]}, fake_ask, (push, every), took_each))
+    # Red if the worker count a derivation's process said is lost with its stderr: the flow lane
+    # reads that line from the program that runs the derivation.
+    expect("a derivation's wz-jobs line is passed on, its other stderr not",
+           said_by_derivation("x\nwz-jobs: 8 worker(s), bound by memory; cpus 32\ndll-lanes: y\n")
+           == ["wz-jobs: 8 worker(s), bound by memory; cpus 32"])
     # Red if a SHA's derivation and verdict are not timed, which the pick's flow lines read.
     expect("each SHA's derivation and verdict are timed",
            list(took_each) == [sha, "c" * 40] and all(len(v) == 2 and min(v) >= 0 for v in took_each.values()),
