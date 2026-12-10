@@ -16425,7 +16425,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             &mut |_, _, delta| {
                 let send = replay::TriedSend::new(delta);
                 let took = SendTo::<C, SinkOf<L>>::send_to(&send, actions);
-                send.answer(took)
+                replay::OwedSend {
+                    took: send.answer(took),
+                    // A write that finds the link's writer gone closes its sends.
+                    ended: !took && !actions.sends_open(),
+                }
             },
             whole,
         );
