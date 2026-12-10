@@ -1,6 +1,7 @@
 # The size register: the one source of the size work of the C libraries against zenoh-pico.
 # Read, checked and rendered by scripts/lib/size_register_gate.py, whose module doc says what each
-# table is; its view is docs/size/README.md, written by `size_register_gate.py --render`.
+# table is; its view is docs/size/README.md, which the landing writes again on every landing
+# (bx.toml `[actions.size-view]`): commit this file, never the view.
 # The cases and the areas are deploy/size_ledger.json's; the ceilings stay there.
 
 # ---- families: a body goes to the first whose pattern finds its name (generic arguments off) ----

@@ -4578,7 +4578,8 @@ layer_c0_test_discipline() {
     _runci_leg capi_headers.selftest -- python3 scripts/lib/capi_headers.py --selftest >/dev/null
     # The size register (deploy/size_register.toml, docs/size/README.md): every losing cell of the
     # size ledger's cases with the steps that take it back, the designs, commits and branches they
-    # name, and the view it renders. Reads the explain reports only when a lane hands them over.
+    # name; not the view, which the landing derives. Reads the explain reports only when a lane
+    # hands them over.
     _runci_leg size_register_gate.selftest -- python3 scripts/lib/size_register_gate.py --selftest >/dev/null
     _runci_leg size_register_gate --after size_register_gate.selftest -- python3 scripts/lib/size_register_gate.py --check
     # The reference facts a manual of the pico library is made from (capi_manual.py --export): every
