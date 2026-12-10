@@ -143,7 +143,7 @@ JOBS_GUARD = ("!cancelled() && (needs.plan.result != 'success' "
 PLANNER_REF = "${{ github.workflow_sha }}"
 JUDGED_ENV = "WZ_JUDGED_SHA"
 JUDGED_REV = "${{ inputs.sha || github.sha }}"
-JUDGED_FETCH = 'git fetch --no-tags --depth=1 origin "$WZ_JUDGED_SHA"'
+JUDGED_FETCH = 'git fetch --refmap= --no-tags --depth=1 origin "$WZ_JUDGED_SHA"'
 #: A lane step's guard: skipped when the plan reuses its pass, never when the plan job did not pass.
 STEP_GUARD = "!contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), {id})"
 #: The paths a job unit does not read: the ledger, which no build or test reads.
