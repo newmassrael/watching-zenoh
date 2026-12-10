@@ -17550,8 +17550,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// link has still no room for stays owed, and so do those after it, and the answer is
     /// `SendWireError::NoRoom`; one refused otherwise (the link gone, whose next peer holds
     /// nothing) is owed no more. A retraction another send has on its way is that send's, and the
-    /// answer is `Ok`. Run by the session's turn, where a KeepAlive owed is, and before each
-    /// declaration and retraction the session sends.
+    /// answer is `Ok`. Run by the keep-alive's turn (`drive::check_keepalive_deadline`) and
+    /// before each declaration and retraction the session sends, each under the lock the cache is
+    /// kept under; never by the read's own step (`transport_timers`), which in a runtime of face
+    /// locks holds no such lock.
     ///
     /// Signature-stable: `Ok` with nothing sent without `session-reconnect`, where no
     /// declaration is kept.
