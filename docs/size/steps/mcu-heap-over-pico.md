@@ -183,10 +183,9 @@ What P1 moves:
   (`session-fixed-storage`, which the C library names), so a key past `MAX_KEYEXPR_BYTES`, which
   such a build's tables already refuse, is refused here too.
 
-The image blocks are `HELD_SESSIONS` (2) where the heap held one image for the one session the
-cell opens: the static RAM holds a second image (about 22 KB) that the cell does not use. That is
-the price of a bound the build states rather than of the cell; a build that holds one session states
-`HELD_SESSIONS` 1. Left on the heap after P1: the row claim (12), the link cell (24), the waits'
+The image blocks are `HELD_SESSIONS`, a count the build states: the measured image states the one
+session its program opens (`deploy/zephyr-mcu-speed/arm_w.conf`), so its static RAM holds one image,
+as the heap held one, and both arms are read under the same promise. Left on the heap after P1: the row claim (12), the link cell (24), the waits'
 room (60) and, mt, the read task's start (16): T4.
 
 ## 3. The three kinds of term
