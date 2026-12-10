@@ -4177,6 +4177,10 @@ layer_c0_test_discipline() {
     # unit's culprit search reads the runs and the digests, and asks the dispatcher above for the
     # runs it bisects with. Its rules are pure functions of runs and jobs, offline here.
     _runci_leg hosted_ranges.selftest -- python3 scripts/lib/hosted_ranges.py --selftest
+    # A commit's verdict, every unit of every hosted workflow (commit_verdict.py): its reading of
+    # runs, plans and jobs on fixtures, then this tree's workflows held to owing every unit to a run.
+    _runci_leg commit_verdict.selftest --after lane_verdicts.selftest -- python3 scripts/lib/commit_verdict.py --selftest
+    _runci_leg commit_verdict --after commit_verdict.selftest -- python3 scripts/lib/commit_verdict.py --check
     # R2193 (open-debt item 532) — how many of this workspace's non-default
     # features gate a public item, DERIVED rather than estimated.
     #
