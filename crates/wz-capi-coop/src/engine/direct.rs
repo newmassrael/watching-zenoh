@@ -2146,19 +2146,6 @@ pub(super) fn send_final_reserved<C: ClockSource + 'static, D: ?Sized + DynSink>
     took
 }
 
-/// Name how `actions` asks its link for room for a send of the session's reader (`reads`), which
-/// waits for no room (`Session::waits_for_no_room`), where the send is made in the operation's own
-/// decision and no plan's write named a way (`RoomAsk::Waits`): once, with no wait, so what the
-/// link has no room for is owed rather than waited for. The way named before, which the caller
-/// names back; `None` where nothing was named.
-#[cfg(wz_finals_kept)]
-fn reader_asks_once<C: ClockSource + 'static, D: ?Sized + DynSink>(
-    actions: &LinkActions<C, D>,
-    reads: bool,
-) -> Option<RoomAsk> {
-    (reads && actions.room_ask() == RoomAsk::Waits).then(|| actions.set_room_ask(RoomAsk::Tries))
-}
-
 /// Send a reply held for its link's room as it was written, `written` and its `bytes`, over
 /// `actions`, asking as `ask` says. Under the face's send place the caller holds.
 #[cfg(feature = "queryable")]
@@ -11289,27 +11276,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// whether it is sent or held, `false` where its link had no room and the store had no head
     /// or bytes left to hold it (`owed::OwedAnswers::hold`). A writer that waits for room is told
     /// to, its reply unsent, while a reply of its query is held, so the query's replies leave in
-    /// the order they were made. A reader's reply made where no plan's write named how the link is
-    /// asked for room asks it once (`reader_asks_once`).
+    /// the order they were made. Where no plan's write named how the link is asked for room, a
+    /// cooperative link is asked once, as one that cannot wait (`SessionRuntime::LINKS_WAIT_FOR_ROOM`).
     #[cfg(feature = "queryable")]
     pub(super) fn reply_behind_owed(
-        &self,
-        actions: &LinkActions<C, SinkOf<L>>,
-        to: wz_session_core::query_plane::UnsentFinal,
-        parts: ReplyParts<'_>,
-        reads: bool,
-    ) -> bool {
-        let named = reader_asks_once(actions, reads);
-        let sent = self.reply_asked(actions, to, parts, reads);
-        if let Some(before) = named {
-            actions.set_room_ask(before);
-        }
-        sent
-    }
-
-    /// `Self::reply_behind_owed` with the way its link is asked for room named.
-    #[cfg(wz_finals_kept)]
-    fn reply_asked(
         &self,
         actions: &LinkActions<C, SinkOf<L>>,
         to: wz_session_core::query_plane::UnsentFinal,
@@ -11347,25 +11317,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// link's room kept for it (`send_final_reserved`), behind what the reader holds for its
     /// place: whether the link took it, `false` while a reply of the query is still held, the
     /// Final then left in its row (`Self::send_answers_owed`). What the reader held is sent before
-    /// it as the reader asks (`reader_asks_once`).
+    /// it as the writer asks.
     #[cfg(feature = "queryable")]
     pub(super) fn final_behind_owed(
         &self,
         actions: &LinkActions<C, SinkOf<L>>,
         to: wz_session_core::query_plane::UnsentFinal,
     ) -> bool {
-        let named = reader_asks_once(actions, self.waits_for_no_room());
         let owes = self.direct.get(to.place()).map(|face| &face.owes);
         let holds = owes.is_some_and(owed::OwesMark::holds_replies);
         if holds {
             self.send_owed_before(actions, &to);
         }
-        let took = !(holds && self.holds_replies_for(&to))
-            && send_final_reserved(actions, to.rid(), to.qos(), RoomAsk::Tries);
-        if let Some(before) = named {
-            actions.set_room_ask(before);
-        }
-        took
+        !(holds && self.holds_replies_for(&to))
+            && send_final_reserved(actions, to.rid(), to.qos(), RoomAsk::Tries)
     }
 
     /// Send `unsent` on the link of the face its query came by, or on the group it came in on,

@@ -410,13 +410,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// they left, so a peer that waits on that read for room of its own would otherwise wait on
     /// the sends of this side's program, and a get there for its Final, for as long as they keep
     /// the link full.
-    #[cfg(wz_finals_kept)]
+    #[cfg(all(wz_behind_waiters, feature = "queryable"))]
     fn owed_first(&self, at: usize) -> bool {
         self.face_owes(at)
     }
 
     /// A build that keeps no answer for its link's room sends each as it is made.
-    #[cfg(all(wz_behind_waiters, not(wz_finals_kept)))]
+    #[cfg(all(wz_behind_waiters, not(feature = "queryable")))]
     fn owed_first(&self, _at: usize) -> bool {
         false
     }
