@@ -547,6 +547,10 @@ pub(crate) struct SampleParts {
     /// The one block a kept sample's key, payload, attachment, schema and timestamp id were copied
     /// into, which its sample reads; none for lent parts.
     block: Option<Block>,
+    /// A kept sample's share of the receive buffer its payload lies in, read there and not copied
+    /// into `block`; none for lent parts and for a payload that was copied. Held, never read: its
+    /// drop lets the buffer go.
+    _payload: Option<Block>,
 }
 
 impl SampleParts {
@@ -562,6 +566,7 @@ impl SampleParts {
             sample: core::ptr::read(core::ptr::from_ref(&sample).cast::<SampleRef<'static>>()),
             source_info: None,
             block: None,
+            _payload: None,
         }
     }
 
@@ -591,7 +596,9 @@ impl SampleParts {
     /// Write at `parts_at` the parts of a sample kept past its callback: what `marshal` views, its
     /// timestamp as it shows it, with the bytes it reads copied once into one block, one after
     /// another: its key, its payload, its attachment, its encoding's schema and its timestamp's
-    /// id. The largest block holds the longest key and the largest message together
+    /// id. A payload that lies in a counted receive buffer is not copied: the parts hold a share
+    /// of the buffer and read it where it lies, as zenoh-pico's sample copy counts its payload's
+    /// slice. The largest block holds the longest key and the largest message together
     /// (`crate::process_pool`). Refused room, nothing is written or held.
     ///
     /// Written where the parts lie, so a kept sample's parts are not made on the stack and moved
@@ -607,9 +614,14 @@ impl SampleParts {
     ) -> Result<(), NoRoom> {
         let sample = marshal.parts();
         let timestamp = marshal.timestamp_parts();
+        let shared = sample.payload_cell.and_then(Block::share_of_cell);
         let lent = [
             sample.keyexpr.as_bytes(),
-            sample.payload,
+            if shared.is_some() {
+                &[][..]
+            } else {
+                sample.payload
+            },
             sample.attachment.unwrap_or_default(),
             sample
                 .encoding
@@ -620,10 +632,16 @@ impl SampleParts {
         .map(RunRef::of);
         let mut starts = [core::ptr::null::<u8>(); 5];
         let block = Block::kept_parts(&lent, &mut starts).ok_or(NoRoom)?;
-        let [key_at, payload_at, attachment_at, schema_at, zid_at] = starts;
+        let [key_at, copied_at, attachment_at, schema_at, zid_at] = starts;
+        let payload_at = if shared.is_some() {
+            sample.payload.as_ptr()
+        } else {
+            copied_at
+        };
         // SAFETY: `kept_parts` wrote each part's bytes at its start of `block`, the key's valid
-        // UTF-8 as they were. The parts hold the block, so the bytes read here live as long as the
-        // parts do.
+        // UTF-8 as they were, and a shared payload's bytes lie in the receive buffer, which its
+        // link does not write while a share is held. The parts hold the block and the share, so
+        // the bytes read here live as long as the parts do.
         unsafe {
             let at = |start: *const u8, len: usize| -> &'static [u8] {
                 core::slice::from_raw_parts(start, len)
@@ -636,6 +654,7 @@ impl SampleParts {
                 sample.reliability,
             );
             kept.qos = sample.qos;
+            kept.payload_cell = shared.as_ref().and(sample.payload_cell);
             kept.attachment = sample
                 .attachment
                 .map(|attachment| at(attachment_at, attachment.len()));
@@ -651,6 +670,7 @@ impl SampleParts {
                 sample: kept,
                 source_info: sample.source_info.cloned(),
                 block: Some(block),
+                _payload: shared,
             });
         }
         Ok(())
