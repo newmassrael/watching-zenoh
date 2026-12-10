@@ -27,15 +27,16 @@
 //! read — which is the failure mode that makes a "drop-in" claim hollow. A full
 //! json5 engine is a later slice; what it must not do in the meantime is pretend.
 
-use std::collections::BTreeMap;
 use std::ffi::{c_char, CStr};
 
 use crate::abi::{z_loaned_config_t, z_moved_config_t, z_owned_config_t, Handle};
 use crate::ffi::guarded;
-use crate::result::{ZResult, Z_EGENERIC, Z_EIO, Z_ENULL, Z_EPARSE, Z_OK};
+use crate::result::{ZResult, Z_EGENERIC, Z_EINVAL, Z_EIO, Z_ENULL, Z_EPARSE, Z_OK};
 use wz_open_plan::configured_zid::ConfiguredZid;
+use wz_session_core::bounded::{heap_text_copy, insert_heap_row, push_heap_row, CapacityFull};
 use wz_session_core::json5::Json5Value;
 use wz_session_core::policy_document::EXT_MEMBER;
+use wz_session_core::text_out::{HeapText, TextOut};
 
 /// `id` — the session zid. NOT in `zenoh_constants.h`'s `Z_CONFIG_*` list (it is
 /// a plain json5 field of zenoh's own config schema), which is why it is spelled
@@ -85,9 +86,19 @@ pub(crate) const SESSION_ZID_KEY: &str = "id";
 /// The member is therefore kept as the values it was stated with, one per top-level `zext` member
 /// in the order stated, and a key below it (`zext/profile`, `zext/policies/<id>`,
 /// `zext/limits/<id>`) is a path into that tree ([`Self::insert`]).
+///
+/// # Held in memory the heap is asked for
+///
+/// Every key, value and member is placed by asking the heap for its room
+/// (`push_heap_row`, `Json5Value::try_clone`), so a full heap refuses the
+/// statement with the store as it was, and a door answers `Z_EINVAL`, where a
+/// growth that ends the program would end the caller's. zenoh's keys are a
+/// sequence kept in key order, found by a binary search: the order a map of
+/// them kept, so a document renders as it did, with no map whose teardown
+/// reaches a panic.
 #[derive(Debug, Default)]
 pub(crate) struct ConfigState {
-    entries: BTreeMap<String, Json5Value>,
+    entries: Vec<(String, Json5Value)>,
     ext: Vec<Json5Value>,
     /// The time base the program supplies (`wz_capi_c_config_time_base`), which the session
     /// opened from this config times its deadlines by in place of the system's clock. Not a key
@@ -105,44 +116,94 @@ pub(crate) struct ConfigState {
     pub(crate) drive: crate::drive_mode::Drive,
 }
 
-/// An insert below the [`EXT_MEMBER`] whose path runs through a value that is not an object: a
-/// tree has no place for it, and the value in the way is the caller's own statement, which an
-/// insert does not discard. Nothing is stored.
-#[derive(Debug)]
-pub(crate) struct ThroughAValue;
-
-/// The segments of `key` below the document's [`EXT_MEMBER`], none for the member itself, or
-/// `None` when `key` is not a path of that member.
-fn below_ext_member(key: &str) -> Option<Vec<&str>> {
-    let rest = key.strip_prefix(EXT_MEMBER)?;
-    if rest.is_empty() {
-        return Some(Vec::new());
-    }
-    Some(rest.strip_prefix('/')?.split('/').collect())
+/// Why the store did not take a statement. Nothing is stored either way.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum InsertRefused {
+    /// An insert below the [`EXT_MEMBER`] whose path runs through a value that is not an object:
+    /// a tree has no place for it, and the value in the way is the caller's own statement, which
+    /// an insert does not discard.
+    ThroughAValue,
+    /// The heap had no room for what the store would hold.
+    NoRoom,
 }
 
-/// Store `value` at the member `head` of the object `at`, or at `rest` below it, replacing what
-/// that path held: at the last segment every member of that key gives way to the one statement,
-/// as an insert of a zenoh key replaces its subtree. A step through `null`, zenoh's spelling of a
+impl From<CapacityFull<()>> for InsertRefused {
+    fn from(_: CapacityFull<()>) -> Self {
+        InsertRefused::NoRoom
+    }
+}
+
+/// The path of `key` below the document's [`EXT_MEMBER`], its segments split at `/`: `Some(None)`
+/// for the member itself, `None` when `key` is not a path of that member.
+fn below_ext_member(key: &str) -> Option<Option<&str>> {
+    let rest = key.strip_prefix(EXT_MEMBER)?;
+    if rest.is_empty() {
+        return Some(None);
+    }
+    Some(Some(rest.strip_prefix('/')?))
+}
+
+/// Whether `stored` is a key below `key`, the two joined by `/`.
+fn is_below(stored: &str, key: &str) -> bool {
+    stored
+        .strip_prefix(key)
+        .is_some_and(|rest| rest.starts_with('/'))
+}
+
+/// A copy of `values` on the heap of its own, or the refusal of the heap.
+fn try_clone_all(values: &[Json5Value]) -> Result<Vec<Json5Value>, CapacityFull<()>> {
+    let mut copy = Vec::new();
+    copy.try_reserve_exact(values.len())
+        .map_err(|_| CapacityFull(()))?;
+    for value in values {
+        push_heap_row(&mut copy, value.try_clone()?).map_err(|_| CapacityFull(()))?;
+    }
+    Ok(copy)
+}
+
+/// Whether `value` has a leaf whose path below it, its keys joined with `/` as
+/// `Json5Value::leaf_entries` joins them, is `path`, and `refused` holds of that leaf. The paths
+/// are compared as they are walked, so nothing is allocated to ask.
+fn any_leaf_at(value: &Json5Value, path: &str, refused: &impl Fn(&Json5Value) -> bool) -> bool {
+    let Json5Value::Object(members) = value else {
+        return false;
+    };
+    let branch = |at: &Json5Value| matches!(at, Json5Value::Object(below) if !below.is_empty());
+    members
+        .iter()
+        .any(|(key, below)| match path.strip_prefix(key.as_str()) {
+            Some("") => !branch(below) && refused(below),
+            Some(rest) => rest
+                .strip_prefix('/')
+                .is_some_and(|rest| branch(below) && any_leaf_at(below, rest, refused)),
+            None => false,
+        })
+}
+
+/// Store `value` at `path` in the object `at`, its segments split at `/`, replacing what that
+/// path held: at the last segment every member of that key gives way to the one statement, as an
+/// insert of a zenoh key replaces its subtree. A step through `null`, zenoh's spelling of a
 /// member left unset, makes an object there. A step through any other value that is not an
-/// object refuses the insert ([`ThroughAValue`]); `at` may then hold part of the path, and the
-/// caller drops it.
-fn set_below(
-    at: &mut Json5Value,
-    head: &str,
-    rest: &[&str],
-    value: Json5Value,
-) -> Result<(), ThroughAValue> {
+/// object refuses the insert ([`InsertRefused::ThroughAValue`]), as a heap with no room for a
+/// new member refuses it ([`InsertRefused::NoRoom`]); `at` may then hold part of the path, and
+/// the caller drops it.
+fn set_below(at: &mut Json5Value, path: &str, value: Json5Value) -> Result<(), InsertRefused> {
     if matches!(at, Json5Value::Null) {
         *at = Json5Value::Object(Vec::new());
     }
     let Json5Value::Object(members) = at else {
-        return Err(ThroughAValue);
+        return Err(InsertRefused::ThroughAValue);
     };
-    let Some((next, deeper)) = rest.split_first() else {
+    let (head, deeper) = match path.split_once('/') {
+        Some((head, deeper)) => (head, Some(deeper)),
+        None => (path, None),
+    };
+    let Some(deeper) = deeper else {
         match members.iter().position(|(key, _)| key == head) {
             Some(first) => {
-                members[first].1 = value;
+                if let Some((_, held)) = members.get_mut(first) {
+                    *held = value;
+                }
                 let mut index = 0;
                 members.retain(|(key, _)| {
                     let keep = index == first || key != head;
@@ -150,7 +211,10 @@ fn set_below(
                     keep
                 });
             }
-            None => members.push((head.to_owned(), value)),
+            None => {
+                let head = heap_text_copy(head).ok_or(InsertRefused::NoRoom)?;
+                push_heap_row(members, (head, value)).map_err(|_| InsertRefused::NoRoom)?;
+            }
         }
         return Ok(());
     };
@@ -159,11 +223,16 @@ fn set_below(
     let index = match members.iter().rposition(|(key, _)| key == head) {
         Some(index) => index,
         None => {
-            members.push((head.to_owned(), Json5Value::Object(Vec::new())));
-            members.len() - 1
+            let head = heap_text_copy(head).ok_or(InsertRefused::NoRoom)?;
+            push_heap_row(members, (head, Json5Value::Object(Vec::new())))
+                .map_err(|_| InsertRefused::NoRoom)?;
+            members.len().saturating_sub(1)
         }
     };
-    set_below(&mut members[index].1, next, deeper, value)
+    match members.get_mut(index) {
+        Some((_, below)) => set_below(below, deeper, value),
+        None => Err(InsertRefused::NoRoom),
+    }
 }
 
 impl ConfigState {
@@ -177,66 +246,118 @@ impl ConfigState {
     ///
     /// The store of zenoh's keys; the doors store through [`Self::insert`], which takes a path
     /// of the [`EXT_MEMBER`] to the member's tree instead.
-    pub(crate) fn insert_value(&mut self, key: &str, value: Json5Value) {
-        let under = format!("{key}/");
-        self.entries
-            .retain(|stored, _| stored != key && !stored.starts_with(&under));
+    ///
+    /// Each leaf is copied and the store's room for all of them taken before
+    /// anything is replaced, so a heap with no room refuses the statement with
+    /// the store as it was.
+    pub(crate) fn try_insert_value(
+        &mut self,
+        key: &str,
+        value: Json5Value,
+    ) -> Result<(), CapacityFull<()>> {
+        let mut leaves = Vec::new();
         if matches!(&value, Json5Value::Object(entries) if !entries.is_empty()) {
-            for (path, leaf) in value.leaf_entries() {
-                self.entries.insert(format!("{key}/{path}"), leaf.clone());
-            }
+            value.try_for_each_leaf::<CapacityFull<()>>(key, |path, leaf| {
+                let path = heap_text_copy(path).ok_or(CapacityFull(()))?;
+                push_heap_row(&mut leaves, (path, leaf.try_clone()?)).map_err(|_| CapacityFull(()))
+            })?;
         } else {
-            self.entries.insert(key.to_owned(), value);
+            let key = heap_text_copy(key).ok_or(CapacityFull(()))?;
+            push_heap_row(&mut leaves, (key, value)).map_err(|_| CapacityFull(()))?;
+        }
+        self.entries
+            .try_reserve(leaves.len())
+            .map_err(|_| CapacityFull(()))?;
+        self.entries
+            .retain(|(stored, _)| stored != key && !is_below(stored, key));
+        for (path, leaf) in leaves {
+            self.put(path, leaf)?;
+        }
+        Ok(())
+    }
+
+    /// [`Self::try_insert_value`] for a statement the heap has room for, as a test states one.
+    #[cfg(test)]
+    pub(crate) fn insert_value(&mut self, key: &str, value: Json5Value) {
+        self.try_insert_value(key, value)
+            .expect("the heap has room for the statement");
+    }
+
+    /// Where `key` stands among zenoh's keys, or where it would be placed.
+    fn find(&self, key: &str) -> Result<usize, usize> {
+        self.entries
+            .binary_search_by(|(stored, _)| stored.as_str().cmp(key))
+    }
+
+    /// Store `value` at exactly `key` among zenoh's keys, in its place in key order, replacing
+    /// what stood there.
+    fn put(&mut self, key: String, value: Json5Value) -> Result<(), CapacityFull<()>> {
+        match self.find(&key) {
+            Ok(at) => {
+                if let Some((_, held)) = self.entries.get_mut(at) {
+                    *held = value;
+                }
+                Ok(())
+            }
+            Err(at) => {
+                insert_heap_row(&mut self.entries, at, (key, value)).map_err(|_| CapacityFull(()))
+            }
         }
     }
 
     /// Store one json5 VALUE at `key`, as every door does: a path of the [`EXT_MEMBER`] into the
     /// member's tree, any other key into the leaves of zenoh's keys
-    /// ([`Self::insert_value`]). Either replaces what stood at `key`, as upstream's insert does.
+    /// ([`Self::try_insert_value`]). Either replaces what stood at `key`, as upstream's insert does.
     /// Refused, storing nothing, when `key` runs below the member through a value that is not an
     /// object.
-    fn insert(&mut self, key: &str, value: Json5Value) -> Result<(), ThroughAValue> {
+    fn insert(&mut self, key: &str, value: Json5Value) -> Result<(), InsertRefused> {
         match below_ext_member(key) {
-            Some(below) => self.insert_ext(&below, value),
-            None => {
-                self.insert_value(key, value);
-                Ok(())
-            }
+            Some(below) => self.insert_ext(below, value),
+            None => self
+                .try_insert_value(key, value)
+                .map_err(InsertRefused::from),
         }
     }
 
     /// Store `value` at `below` in the [`EXT_MEMBER`]: the member itself, every top-level `zext`
     /// member giving way to the one statement, or a path into the member a reader of it takes,
     /// the last one stated, made when there is none.
-    fn insert_ext(&mut self, below: &[&str], value: Json5Value) -> Result<(), ThroughAValue> {
-        let Some((head, rest)) = below.split_first() else {
-            self.ext = vec![value];
+    fn insert_ext(&mut self, below: Option<&str>, value: Json5Value) -> Result<(), InsertRefused> {
+        let Some(path) = below else {
+            let mut members = Vec::new();
+            push_heap_row(&mut members, value).map_err(|_| InsertRefused::NoRoom)?;
+            self.ext = members;
             return Ok(());
         };
         // Edited on a copy, so a refused insert leaves the member as it was.
-        let mut members = self.ext.clone();
+        let mut members = try_clone_all(&self.ext)?;
         if members.is_empty() {
-            members.push(Json5Value::Object(Vec::new()));
+            push_heap_row(&mut members, Json5Value::Object(Vec::new()))
+                .map_err(|_| InsertRefused::NoRoom)?;
         }
-        let last = members.len() - 1;
-        set_below(&mut members[last], head, rest, value)?;
+        let Some(last) = members.last_mut() else {
+            return Err(InsertRefused::NoRoom);
+        };
+        set_below(last, path, value)?;
         self.ext = members;
         Ok(())
     }
 
     /// The value at `below` in the [`EXT_MEMBER`] a reader of it takes, the last one stated, as
     /// `Json5Value::get` takes the later of a member stated twice; `None` when nothing is there.
-    fn ext_value(&self, below: &[&str]) -> Option<&Json5Value> {
-        below
-            .iter()
-            .try_fold(self.ext.last()?, |at, step| match at {
-                Json5Value::Object(members) => members
-                    .iter()
-                    .rev()
-                    .find(|(key, _)| key == step)
-                    .map(|(_, value)| value),
-                _ => None,
-            })
+    fn ext_value(&self, below: Option<&str>) -> Option<&Json5Value> {
+        let member = self.ext.last()?;
+        let Some(path) = below else {
+            return Some(member);
+        };
+        path.split('/').try_fold(member, |at, step| match at {
+            Json5Value::Object(members) => members
+                .iter()
+                .rev()
+                .find(|(key, _)| key == step)
+                .map(|(_, value)| value),
+            _ => None,
+        })
     }
 
     /// Whether storing `value` at `key` would put a value into a key whose own
@@ -254,9 +375,9 @@ impl ConfigState {
     /// [`ConfiguredZid::from_zenoh_text`] refuses, so the two are one rule.
     ///
     /// The question is asked of the LEAVES the insert would write, by
-    /// [`Self::insert_value`]'s own decomposition, so `insert("id", "\"01\"")` and
+    /// [`Self::try_insert_value`]'s own decomposition, so `insert("id", "\"01\"")` and
     /// an object with an `id` in it are refused alike. It is a free-standing
-    /// question and not a change to `insert_value`, which the reader's defaults
+    /// question and not a change to `try_insert_value`, which the reader's defaults
     /// and this module's tests call with values of their own.
     fn refuses(key: &str, value: &Json5Value) -> bool {
         let names_an_id_zenoh_refuses = |path: &str, leaf: &Json5Value| {
@@ -273,10 +394,16 @@ impl ConfigState {
                 }
         };
         if matches!(value, Json5Value::Object(entries) if !entries.is_empty()) {
-            value
-                .leaf_entries()
-                .iter()
-                .any(|(path, leaf)| names_an_id_zenoh_refuses(&format!("{key}/{path}"), leaf))
+            // The one path refused is the id's, so a leaf is asked of only where `key`'s leaves
+            // would reach it.
+            SESSION_ZID_KEY
+                .strip_prefix(key)
+                .and_then(|rest| rest.strip_prefix('/'))
+                .is_some_and(|below| {
+                    any_leaf_at(value, below, &|leaf| {
+                        names_an_id_zenoh_refuses(SESSION_ZID_KEY, leaf)
+                    })
+                })
         } else {
             names_an_id_zenoh_refuses(key, value)
         }
@@ -312,32 +439,39 @@ impl ConfigState {
     /// reachable from `render_nested` — this store is a flat map and a tree is
     /// not — and half a subtree would be a value the caller could re-insert to
     /// silently lose the rest.
-    fn render(&self, key: &str) -> Option<String> {
+    ///
+    /// `Err` when the heap has no room for the text, which is not an absent key.
+    fn render(&self, key: &str) -> Result<Option<String>, CapacityFull<()>> {
         if let Some(below) = below_ext_member(key) {
-            return self.ext_value(&below).map(Json5Value::to_json5_text);
+            return self
+                .ext_value(below)
+                .map(Json5Value::try_to_json5_text)
+                .transpose();
         }
         if let Some(value) = self.value(key) {
-            return Some(value.to_json5_text());
+            return value.try_to_json5_text().map(Some);
         }
-        let prefix = format!("{key}/");
         let mut root = NestNode::default();
         let mut found = false;
-        for (stored, below, value) in
-            self.entries
-                .range(prefix.clone()..)
-                .map_while(|(stored, value)| {
-                    Some((stored, stored.strip_prefix(prefix.as_str())?, value))
-                })
-        {
-            root.insert(below, value, stored).ok()?;
-            found = true;
+        for (stored, value) in &self.entries {
+            let Some(below) = stored
+                .strip_prefix(key)
+                .and_then(|rest| rest.strip_prefix('/'))
+            else {
+                continue;
+            };
+            match root.insert(below, value, stored) {
+                Ok(()) => found = true,
+                Err(NestRefused::Conflict(_)) => return Ok(None),
+                Err(NestRefused::NoRoom) => return Err(CapacityFull(())),
+            }
         }
         if !found {
-            return None;
+            return Ok(None);
         }
-        let mut out = String::new();
+        let mut out = HeapText::new();
         root.write(&mut out, 1, Layout::Compact);
-        Some(out)
+        out.finish().map(Some)
     }
 
     /// Render every entry as the NESTED json5 document — the ONE document this
@@ -369,7 +503,10 @@ impl ConfigState {
     /// picking a winner would drop a value the caller stated. The pair is named
     /// instead, because a config engine that silently discards an instruction
     /// is the failure this module's own header calls hollow.
-    pub(crate) fn render_nested(&self) -> Result<String, NestConflict> {
+    ///
+    /// A heap with no room for the document is [`NestRefused::NoRoom`], which no
+    /// conflict is.
+    pub(crate) fn render_nested(&self) -> Result<String, NestRefused> {
         let mut root = NestNode::default();
         for (key, value) in &self.entries {
             root.insert(key, value, key)?;
@@ -377,16 +514,25 @@ impl ConfigState {
         // Each top-level `zext` member as it was stated, so the document read back, here or by any
         // other reader of it, resolves as the stated one does.
         root.insert_repeated(EXT_MEMBER, &self.ext)?;
-        let mut out = String::new();
+        let mut out = HeapText::new();
         root.write(&mut out, 1, Layout::Indented);
-        Ok(out)
+        out.finish().map_err(|_| NestRefused::NoRoom)
     }
 
-    /// An independent copy — the config is a plain value, so this is a clone.
-    pub(crate) fn deep_copy(&self) -> Self {
-        Self {
-            entries: self.entries.clone(),
-            ext: self.ext.clone(),
+    /// An independent copy — the config is a plain value, so this is a clone — or the refusal
+    /// of the heap, which had no room for it.
+    pub(crate) fn try_deep_copy(&self) -> Result<Self, CapacityFull<()>> {
+        let mut entries = Vec::new();
+        entries
+            .try_reserve_exact(self.entries.len())
+            .map_err(|_| CapacityFull(()))?;
+        for (key, value) in &self.entries {
+            let key = heap_text_copy(key).ok_or(CapacityFull(()))?;
+            push_heap_row(&mut entries, (key, value.try_clone()?)).map_err(|_| CapacityFull(()))?;
+        }
+        Ok(Self {
+            entries,
+            ext: try_clone_all(&self.ext)?,
             // A copy names the same time base, and holds it too.
             #[cfg(feature = "time-base")]
             time_base: self.time_base.clone(),
@@ -395,13 +541,14 @@ impl ConfigState {
             transport: self.transport.clone(),
             #[cfg(feature = "config-drive")]
             drive: self.drive,
-        }
+        })
     }
 
     /// The leaf stored at exactly `key` among zenoh's keys: a key above leaves, an object
     /// stated whole, has none, and the [`EXT_MEMBER`]'s paths are not among them.
     pub(crate) fn value(&self, key: &str) -> Option<&Json5Value> {
-        self.entries.get(key)
+        let at = self.find(key).ok()?;
+        self.entries.get(at).map(|(_, value)| value)
     }
 }
 
@@ -419,6 +566,40 @@ pub(crate) struct NestConflict {
     pub(crate) wanted: String,
 }
 
+/// Why a stored config could not be nested into a document.
+#[derive(Debug)]
+pub(crate) enum NestRefused {
+    /// Two stored keys cannot both be nested.
+    Conflict(NestConflict),
+    /// The heap had no room for the document, or for the names of a conflict.
+    NoRoom,
+}
+
+impl NestRefused {
+    /// The conflict of `wanted` with `held`, followed by `/…` when what stands in the way is a key
+    /// below `held`: both names copied to the heap, or no room when it has none for them.
+    fn conflict(held: &str, below: bool, wanted: &str) -> Self {
+        let mut text = HeapText::new();
+        text.push_str(held);
+        if below {
+            text.push_str("/…");
+        }
+        match (text.finish(), heap_text_copy(wanted)) {
+            (Ok(held), Some(wanted)) => NestRefused::Conflict(NestConflict { held, wanted }),
+            _ => NestRefused::NoRoom,
+        }
+    }
+}
+
+impl core::fmt::Display for NestRefused {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            NestRefused::Conflict(conflict) => conflict.fmt(f),
+            NestRefused::NoRoom => f.write_str("no room on the heap for the document"),
+        }
+    }
+}
+
 impl core::fmt::Display for NestConflict {
     /// Names BOTH keys, because a refusal that named only the loser would send
     /// the caller looking for the other half of a collision this type is
@@ -434,23 +615,45 @@ impl core::fmt::Display for NestConflict {
 
 /// One node of the nested document [`ConfigState::render_nested`] builds.
 ///
-/// A branch keeps its children in a `BTreeMap` so the emitted document is a
-/// pure function of the entries — two states holding the same keys render
-/// byte-identically whatever order they were inserted in, which is what lets a
-/// caller diff two configs at all.
+/// A branch keeps its children in key order, as a sorted sequence the heap is
+/// asked to grow, so the emitted document is a pure function of the entries —
+/// two states holding the same keys render byte-identically whatever order they
+/// were inserted in, which is what lets a caller diff two configs at all.
 enum NestNode<'a> {
     /// A stored value, rendered by its own `to_json5_text` like any other.
     Leaf(&'a Json5Value),
     /// Values each written as a member of its own under the one key, in order: the top-level
     /// `zext` members as stated, a member stated twice included.
     Repeated(&'a [Json5Value]),
-    /// Named children, in key order.
-    Branch(std::collections::BTreeMap<&'a str, NestNode<'a>>),
+    /// Named children, in key order, each name once.
+    Branch(Vec<(&'a str, NestNode<'a>)>),
 }
 
 impl Default for NestNode<'_> {
     fn default() -> Self {
-        NestNode::Branch(std::collections::BTreeMap::new())
+        NestNode::Branch(Vec::new())
+    }
+}
+
+/// Where the child `name` stands among `children`, or where it would be placed.
+fn child_at(children: &[(&str, NestNode<'_>)], name: &str) -> Result<usize, usize> {
+    children.binary_search_by(|(held, _)| (*held).cmp(name))
+}
+
+/// Place `node` as the child `name` at `at`, where [`child_at`] found its place.
+fn place<'a>(
+    children: &mut Vec<(&'a str, NestNode<'a>)>,
+    at: usize,
+    name: &'a str,
+    node: NestNode<'a>,
+) -> Result<(), NestRefused> {
+    insert_heap_row(children, at, (name, node)).map_err(|_| NestRefused::NoRoom)
+}
+
+/// Two spaces for each of `depth` levels.
+fn push_pad<W: TextOut + ?Sized>(out: &mut W, depth: usize) {
+    for _ in 0..depth {
+        out.push_str("  ");
     }
 }
 
@@ -482,17 +685,14 @@ impl<'a> NestNode<'a> {
         path: &'a str,
         value: &'a Json5Value,
         key: &str,
-    ) -> Result<(), NestConflict> {
+    ) -> Result<(), NestRefused> {
         let NestNode::Branch(children) = self else {
             // Unreachable through `render_nested`, whose root is a branch and
             // which only ever recurses through the branch arm below. Stated as
             // a refusal rather than an `unreachable!` because this type is
             // reachable from a future caller, and a panic in a config renderer
             // crosses the C boundary as an abort.
-            return Err(NestConflict {
-                held: String::from("<a value>"),
-                wanted: String::from(key),
-            });
+            return Err(NestRefused::conflict("<a value>", false, key));
         };
         let (head, rest) = first_segment(path);
         let Some(rest) = rest else {
@@ -501,26 +701,25 @@ impl<'a> NestNode<'a> {
             // function is refusing to adjudicate — harmless only for as long as
             // every caller drops the tree on `Err`, which is a promise the type
             // cannot make.
-            if children.contains_key(head) {
-                // A branch already stands here (a `BTreeMap` cannot hold the
-                // same key twice, so it is never a second leaf), which means a
-                // LONGER key claimed this place first.
-                return Err(NestConflict {
-                    held: format!("{key}/…"),
-                    wanted: String::from(key),
-                });
-            }
-            children.insert(head, NestNode::Leaf(value));
-            return Ok(());
+            return match child_at(children, head) {
+                // A branch already stands here (a branch holds each name once,
+                // so it is never a second leaf), which means a LONGER key
+                // claimed this place first.
+                Ok(_) => Err(NestRefused::conflict(key, true, key)),
+                Err(at) => place(children, at, head, NestNode::Leaf(value)),
+            };
         };
-        let child = children.entry(head).or_default();
-        if !matches!(child, NestNode::Branch(_)) {
-            return Err(NestConflict {
-                held: String::from(head),
-                wanted: String::from(key),
-            });
+        let at = match child_at(children, head) {
+            Ok(at) => at,
+            Err(at) => {
+                place(children, at, head, NestNode::default())?;
+                at
+            }
+        };
+        match children.get_mut(at) {
+            Some((_, child @ NestNode::Branch(_))) => child.insert(rest, value, key),
+            _ => Err(NestRefused::conflict(head, false, key)),
         }
-        child.insert(rest, value, key)
     }
 
     /// Place `values` under `name`, each written as a member of its own, or name the key already
@@ -529,36 +728,29 @@ impl<'a> NestNode<'a> {
         &mut self,
         name: &'a str,
         values: &'a [Json5Value],
-    ) -> Result<(), NestConflict> {
+    ) -> Result<(), NestRefused> {
         if values.is_empty() {
             return Ok(());
         }
         let NestNode::Branch(children) = self else {
             // Unreachable through `render_nested`, whose root is a branch; a refusal for the
             // reason `insert` gives.
-            return Err(NestConflict {
-                held: String::from("<a value>"),
-                wanted: String::from(name),
-            });
+            return Err(NestRefused::conflict("<a value>", false, name));
         };
-        if children.contains_key(name) {
-            return Err(NestConflict {
-                held: String::from(name),
-                wanted: String::from(name),
-            });
+        match child_at(children, name) {
+            Ok(_) => Err(NestRefused::conflict(name, false, name)),
+            Err(at) => place(children, at, name, NestNode::Repeated(values)),
         }
-        children.insert(name, NestNode::Repeated(values));
-        Ok(())
     }
 
     /// Write this node at `depth`, in `layout`.
-    fn write(&self, out: &mut String, depth: usize, layout: Layout) {
+    fn write<W: TextOut + ?Sized>(&self, out: &mut W, depth: usize, layout: Layout) {
         match self {
-            NestNode::Leaf(value) => out.push_str(&value.to_json5_text()),
+            NestNode::Leaf(value) => value.write_json5_text(out),
             // Without the key it is repeated under, the value a reader takes: the last.
             NestNode::Repeated(values) => {
                 if let Some(value) = values.last() {
-                    out.push_str(&value.to_json5_text());
+                    value.write_json5_text(out);
                 }
             }
             NestNode::Branch(children) => {
@@ -566,45 +758,42 @@ impl<'a> NestNode<'a> {
                     out.push_str("{}");
                     return;
                 }
-                let (open, sep, pad, tail) = match layout {
-                    Layout::Indented => (
-                        "{\n",
-                        ",\n",
-                        "  ".repeat(depth),
-                        format!("\n{}", "  ".repeat(depth - 1)),
-                    ),
-                    Layout::Compact => ("{", ",", String::new(), String::new()),
-                };
-                out.push_str(open);
-                let mut written = 0usize;
-                let mut open_member = |out: &mut String, name: &str| {
-                    if written > 0 {
-                        out.push_str(sep);
+                let indented = matches!(layout, Layout::Indented);
+                out.push_str(if indented { "{\n" } else { "{" });
+                let mut written = false;
+                let mut open_member = |out: &mut W, name: &str| {
+                    if written {
+                        out.push_str(if indented { ",\n" } else { "," });
                     }
-                    written += 1;
-                    out.push_str(&pad);
+                    written = true;
+                    if indented {
+                        push_pad(out, depth);
+                    }
                     out.push('"');
                     out.push_str(name);
                     out.push_str("\":");
-                    if matches!(layout, Layout::Indented) {
+                    if indented {
                         out.push(' ');
                     }
                 };
-                for (&name, child) in children {
+                for (name, child) in children {
                     match child {
                         NestNode::Repeated(values) => {
                             for value in values.iter() {
                                 open_member(out, name);
-                                out.push_str(&value.to_json5_text());
+                                value.write_json5_text(out);
                             }
                         }
                         _ => {
                             open_member(out, name);
-                            child.write(out, depth + 1, layout);
+                            child.write(out, depth.saturating_add(1), layout);
                         }
                     }
                 }
-                out.push_str(&tail);
+                if indented {
+                    out.push('\n');
+                    push_pad(out, depth.saturating_sub(1));
+                }
                 out.push('}');
             }
         }
@@ -628,7 +817,7 @@ enum Layout {
     Compact,
 }
 
-/// Parse one json5 VALUE, or `None` when it is not json5.
+/// Parse one json5 VALUE, or the door's refusal of it.
 ///
 /// R2304 (open-debt item 642) made this ONE LINE over the workspace's reader.
 /// What stood here was a hand-rolled half-parser — a brace-balance scan, an
@@ -643,8 +832,29 @@ enum Layout {
 /// the disagreement: 155 lines of `parse_json5_value`, `render_stored`,
 /// `bracket`, `delimiters_balance`, `unquote`, plus the `StoredValue` /
 /// `Spelling` pair they existed to fill.
-fn parse_json5_value(raw: &str) -> Option<Json5Value> {
-    wz_session_core::json5::parse(raw).ok()
+///
+/// `Err` holds the code a door answers: `Z_EINVAL` when the heap had no room for the value,
+/// which is no fault of its text, and `Z_EPARSE` for text that is not json5.
+fn read_json5_value(raw: &str) -> Result<Json5Value, ZResult> {
+    wz_session_core::json5::parse(raw).map_err(
+        |why| {
+            if why.is_no_room() {
+                Z_EINVAL
+            } else {
+                Z_EPARSE
+            }
+        },
+    )
+}
+
+/// The code a door answers for a statement the store did not take: `Z_EGENERIC`, upstream's
+/// answer for a value its typed config refuses, for a path through a value, and `Z_EINVAL` when
+/// the heap had no room for it.
+fn insert_refusal_code(why: InsertRefused) -> ZResult {
+    match why {
+        InsertRefused::ThroughAValue => Z_EGENERIC,
+        InsertRefused::NoRoom => Z_EINVAL,
+    }
 }
 
 /// Install a fresh [`ConfigState`] into `out`, returning its handle slot. A config is this ABI's
@@ -765,8 +975,9 @@ pub unsafe extern "C" fn zc_config_insert_json5(
         let Some(state) = (unsafe { config_state(this_) }) else {
             return Z_ENULL;
         };
-        let Some(parsed) = parse_json5_value(value) else {
-            return Z_EPARSE;
+        let parsed = match read_json5_value(value) {
+            Ok(parsed) => parsed,
+            Err(code) => return code,
         };
         // Refused BEFORE anything is stored, with the code upstream answers
         // (`Z_EGENERIC`, measured): a config that took the value and refused it
@@ -780,7 +991,7 @@ pub unsafe extern "C" fn zc_config_insert_json5(
         // the open, which fails with `Z_EINVAL` when the resolution refuses it.
         match state.insert(key, parsed) {
             Ok(()) => Z_OK,
-            Err(ThroughAValue) => Z_EGENERIC,
+            Err(why) => insert_refusal_code(why),
         }
     })
 }
@@ -1000,7 +1211,7 @@ pub unsafe extern "C" fn zc_config_from_env(this_: *mut z_owned_config_t) -> ZRe
 ///
 /// # Each leaf goes through the INSERT door's value parser
 ///
-/// [`parse_json5_value`] is called on each leaf's json5 text rather than a
+/// [`read_json5_value`] is called on each leaf's json5 text rather than a
 /// second value reader being written here, so "a value this config can hold" is
 /// one rule and not two. A leaf it refuses fails the whole document, which is
 /// the same answer `zc_config_insert_json5` gives for that same value; a
@@ -1009,9 +1220,13 @@ pub unsafe extern "C" fn zc_config_from_env(this_: *mut z_owned_config_t) -> ZRe
 ///
 /// # Safety
 /// `this_` must be valid, writable, and currently a gravestone.
+///
+/// A heap with no room for the document, or for the config it states, answers `Z_EINVAL` with
+/// nothing installed, as no fault of the text.
 unsafe fn install_parsed(this_: *mut z_owned_config_t, text: &str) -> ZResult {
-    let Ok(document) = wz_session_core::json5::parse(text) else {
-        return Z_EPARSE;
+    let document = match read_json5_value(text) {
+        Ok(document) => document,
+        Err(code) => return code,
     };
     // The ROOT must be an object. `leaf_paths` yields nothing for a scalar root
     // — `5` is a leaf at no path — so without this a document of `5` would
@@ -1023,11 +1238,23 @@ unsafe fn install_parsed(this_: *mut z_owned_config_t, text: &str) -> ZResult {
     };
     // The `zext` members are held whole, each as stated (see `ConfigState`); the rest of the
     // document is zenoh's keys, decomposed into leaves.
-    let (ext, zenoh): (Vec<_>, Vec<_>) =
-        members.into_iter().partition(|(key, _)| key == EXT_MEMBER);
+    // Both before any leaf is stored, so a flat path of the member (`"zext/profile"`) is applied
+    // to the member the document states wherever in it the two are written.
+    let mut ext = Vec::new();
+    let mut zenoh = Vec::new();
+    for (key, value) in members {
+        let placed = if key == EXT_MEMBER {
+            push_heap_row(&mut ext, value).is_ok()
+        } else {
+            push_heap_row(&mut zenoh, (key, value)).is_ok()
+        };
+        if !placed {
+            return Z_EINVAL;
+        }
+    }
     let mut state = ConfigState {
-        entries: BTreeMap::new(),
-        ext: ext.into_iter().map(|(_, value)| value).collect(),
+        entries: Vec::new(),
+        ext,
         // A document names no time base: one is the program's object, given by its own door.
         #[cfg(feature = "time-base")]
         time_base: None,
@@ -1037,26 +1264,47 @@ unsafe fn install_parsed(this_: *mut z_owned_config_t, text: &str) -> ZResult {
         #[cfg(feature = "config-drive")]
         drive: crate::drive_mode::Drive::Library,
     };
+    /// Why the document's leaves were not all stored.
+    enum Unread {
+        /// A leaf the document cannot hold: the door's `Z_EPARSE`.
+        Leaf,
+        /// No room on the heap: `Z_EINVAL`.
+        NoRoom,
+    }
+    impl From<CapacityFull<()>> for Unread {
+        fn from(_: CapacityFull<()>) -> Self {
+            Unread::NoRoom
+        }
+    }
     let zenoh = Json5Value::Object(zenoh);
-    for (path, leaf) in zenoh.leaf_entries() {
+    let walked = zenoh.try_for_each_leaf::<Unread>("", |path, leaf| {
         // The same typed refusal the insert doors make, and a DOCUMENT's own
         // code for it: measured on `libzenohc.so` 1.10.0, `zc_config_from_str`
         // answers `Z_EPARSE` for an `id` the insert door answers `Z_EGENERIC`
         // for, because here it is one field of a document that failed to read
         // rather than one value handed to a key. Nothing is installed, so the
         // owned config stays the gravestone the caller passed in.
-        if ConfigState::refuses(&path, leaf) {
-            return Z_EPARSE;
+        if ConfigState::refuses(path, leaf) {
+            return Err(Unread::Leaf);
         }
         // A flat key spelled as a path of the `zext` member (`"zext/profile"`) is that path, as a
         // flat zenoh key is the nesting it spells; one through a value that is not an object
         // has no place, and the document does not read.
-        if state.insert(&path, leaf.clone()).is_err() {
-            return Z_EPARSE;
+        state
+            .insert(path, leaf.try_clone()?)
+            .map_err(|why| match why {
+                InsertRefused::ThroughAValue => Unread::Leaf,
+                InsertRefused::NoRoom => Unread::NoRoom,
+            })
+    });
+    match walked {
+        Ok(()) => {
+            install(this_, state);
+            Z_OK
         }
+        Err(Unread::Leaf) => Z_EPARSE,
+        Err(Unread::NoRoom) => Z_EINVAL,
     }
-    install(this_, state);
-    Z_OK
 }
 
 /// Read one config value back as a string (zenoh-c `zc_config_get_from_str`).
@@ -1144,13 +1392,20 @@ unsafe fn get_into(
     let Some(state) = (unsafe { config_state(this_ as *mut z_loaned_config_t) }) else {
         return Z_ENULL;
     };
-    let Some(rendered) = state.render(key) else {
+    let Ok(rendered) = state.render(key) else {
+        // No room on the heap for the value's text, which is no fault of the key.
+        return Z_EINVAL;
+    };
+    let Some(rendered) = rendered else {
         // Upstream distinguishes "no such key" from a bad argument; this is the
         // former, and the out-param stays a gravestone.
         return Z_EPARSE;
     };
+    let Ok(owned) = crate::string::owned_string_of(rendered) else {
+        return Z_EINVAL;
+    };
     // SAFETY: the caller's contract.
-    unsafe { *out = crate::string::owned_string_from(rendered.as_bytes()) };
+    unsafe { *out = owned };
     Z_OK
 }
 
@@ -1189,8 +1444,9 @@ pub unsafe extern "C" fn zc_config_insert_json5_from_substr(
         let Some(state) = (unsafe { config_state(this_) }) else {
             return Z_ENULL;
         };
-        let Some(parsed) = parse_json5_value(value) else {
-            return Z_EPARSE;
+        let parsed = match read_json5_value(value) {
+            Ok(parsed) => parsed,
+            Err(code) => return code,
         };
         // The counted form is the same door: the same refusals, the same code.
         if ConfigState::refuses(key, &parsed) {
@@ -1198,7 +1454,7 @@ pub unsafe extern "C" fn zc_config_insert_json5_from_substr(
         }
         match state.insert(key, parsed) {
             Ok(()) => Z_OK,
-            Err(ThroughAValue) => Z_EGENERIC,
+            Err(why) => insert_refusal_code(why),
         }
     })
 }
@@ -1260,11 +1516,17 @@ pub unsafe extern "C" fn zc_config_to_string(
         let Some(state) = (unsafe { config_state(config as *mut z_loaned_config_t) }) else {
             return Z_ENULL;
         };
-        let Ok(document) = state.render_nested() else {
-            return Z_EGENERIC;
+        // A heap with no room for the document is `Z_EINVAL`, which no conflict of the keys is.
+        let document = match state.render_nested() {
+            Ok(document) => document,
+            Err(NestRefused::Conflict(_)) => return Z_EGENERIC,
+            Err(NestRefused::NoRoom) => return Z_EINVAL,
+        };
+        let Ok(owned) = crate::string::owned_string_of(document) else {
+            return Z_EINVAL;
         };
         // SAFETY: the caller's contract.
-        unsafe { *out_config_string = crate::string::owned_string_from(document.as_bytes()) };
+        unsafe { *out_config_string = owned };
         Z_OK
     })
 }
@@ -1289,7 +1551,11 @@ pub unsafe extern "C" fn z_config_clone(
         let Some(state) = (unsafe { config_state(this_ as *mut z_loaned_config_t) }) else {
             return;
         };
-        install(dst, state.deep_copy());
+        // A heap with no room for the copy leaves `dst` the gravestone written above, as a
+        // clone of nothing would.
+        if let Ok(copy) = state.try_deep_copy() {
+            install(dst, copy);
+        }
     });
 }
 
@@ -1321,6 +1587,16 @@ pub unsafe extern "C" fn z_internal_config_null(this_: *mut z_owned_config_t) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The value at `key` as [`ConfigState::render`] answers it, on a heap with room for it.
+    fn rendered(state: &ConfigState, key: &str) -> Option<String> {
+        state.render(key).expect("the heap has room for the value")
+    }
+
+    /// One json5 value as the insert doors read it, `None` for one they refuse.
+    fn parse_json5_value(raw: &str) -> Option<Json5Value> {
+        read_json5_value(raw).ok()
+    }
 
     // zenoh-c's keys (`zenoh_constants.h`), which the store's fixtures state: the store holds any
     // key alike, and these are the spellings a program writes.
@@ -1363,11 +1639,11 @@ mod tests {
     fn flat_document(state: &ConfigState) -> String {
         let body: Vec<String> = state
             .entries
-            .keys()
-            .map(|key| {
+            .iter()
+            .map(|(key, _)| {
                 format!(
                     "  \"{key}\": {}",
-                    state.render(key).expect("the key is in this state")
+                    rendered(state, key).expect("the key is in this state")
                 )
             })
             .collect();
@@ -1394,7 +1670,7 @@ mod tests {
         state.insert_value("wz-fixture/beta", scalar_of("b").expect("a scalar"));
         state.insert_value("wz-fixturex", scalar_of("x").expect("a scalar"));
         assert_eq!(
-            state.render("wz-fixture").as_deref(),
+            rendered(&state, "wz-fixture").as_deref(),
             Some("{\"beta\":\"b\",\"inner\":{\"alpha\":\"a\"}}")
         );
         let document = state.render_nested().expect("no conflicting keys here");
@@ -1549,7 +1825,7 @@ mod tests {
     /// Both orders, because they are different events in the tree walk and a
     /// check written for one passes the other silently: arriving `"mode"` then
     /// `"mode/router"` walks INTO a leaf, while `"mode/router"` then `"mode"`
-    /// finds a leaf's place already held by a branch. `BTreeMap` iteration puts
+    /// finds a leaf's place already held by a branch. The store's key order puts
     /// the shorter key first whatever the insertion order, so the second case
     /// is reached by making the LONGER key the one that cannot be placed.
     #[test]
@@ -1561,12 +1837,14 @@ mod tests {
         // `{"mode": "client"}` into a config that already carries
         // `mode/router` — so the state under test is built directly.
         state
-            .entries
-            .insert(String::from("mode"), scalar_of("client").expect("a scalar"));
-        state.entries.insert(
-            String::from("mode/router"),
-            scalar_of("peer").expect("a scalar"),
-        );
+            .put(String::from("mode"), scalar_of("client").expect("a scalar"))
+            .expect("room for the key");
+        state
+            .put(
+                String::from("mode/router"),
+                scalar_of("peer").expect("a scalar"),
+            )
+            .expect("room for the key");
         let conflict = state
             .render_nested()
             .expect_err("a key cannot be both a value and an object");
@@ -2122,8 +2400,8 @@ mod tests {
             by_object.insert_value(parent, parse_json5_value(&object).expect("an object"));
 
             assert_eq!(
-                by_object.render(path),
-                by_leaf.render(path),
+                rendered(&by_object, path),
+                rendered(&by_leaf, path),
                 "stating `{object}` at {parent} must reach {path}"
             );
             assert_eq!(
@@ -2162,17 +2440,17 @@ mod tests {
             "wz-fixture",
             parse_json5_value("{\"alpha\": 99, \"beta\": 1}").expect("an object"),
         );
-        assert_eq!(state.render("wz-fixture/alpha").as_deref(), Some("99"));
+        assert_eq!(rendered(&state, "wz-fixture/alpha").as_deref(), Some("99"));
         state.insert_value(
             "wz-fixture",
             parse_json5_value("{\"beta\": 77}").expect("an object"),
         );
         assert_eq!(
-            state.render("wz-fixture/alpha"),
+            rendered(&state, "wz-fixture/alpha"),
             None,
             "a member the second statement did not mention must be gone"
         );
-        assert_eq!(state.render("wz-fixture/beta").as_deref(), Some("77"));
+        assert_eq!(rendered(&state, "wz-fixture/beta").as_deref(), Some("77"));
     }
 
     /// The document's `zext` member through the config doors: what the inserts and the document

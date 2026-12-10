@@ -114,7 +114,7 @@ use wz_open_plan::zenoh_config::{
 use wz_open_plan::zenoh_config_finding::{variant_name, BlamedSite, Finding};
 
 use crate::abi::{z_loaned_config_t, z_owned_string_t};
-use crate::config::{config_state, NestConflict};
+use crate::config::{config_state, NestConflict, NestRefused};
 use crate::ffi::guarded;
 use crate::result::{ZResult, Z_EINVAL, Z_ENULL, Z_EPARSE, Z_OK};
 
@@ -149,6 +149,9 @@ pub(crate) enum DoorRefusal {
         /// Its position in the array.
         index: usize,
     },
+    /// The heap had no room to read the config into a document: a refusal of the moment, not
+    /// of the config or of an argument.
+    NoRoom,
 }
 
 impl std::fmt::Display for DoorRefusal {
@@ -159,6 +162,7 @@ impl std::fmt::Display for DoorRefusal {
             DoorRefusal::ExternalNotUtf8 { index } => write!(f, "external {index}: not UTF-8"),
             DoorRefusal::NameNotUtf8 { index } => write!(f, "name {index}: not UTF-8"),
             DoorRefusal::NameEmpty { index } => write!(f, "name {index}: empty"),
+            DoorRefusal::NoRoom => write!(f, "no room on the heap to read the config"),
         }
     }
 }
@@ -186,7 +190,7 @@ impl Refusal {
     pub(crate) fn code(&self) -> ZResult {
         match self {
             Refusal::Door(DoorRefusal::NoConfig | DoorRefusal::NoExternal { .. }) => Z_ENULL,
-            Refusal::Door(DoorRefusal::NameEmpty { .. }) => Z_EINVAL,
+            Refusal::Door(DoorRefusal::NameEmpty { .. } | DoorRefusal::NoRoom) => Z_EINVAL,
             Refusal::Door(
                 DoorRefusal::ExternalNotUtf8 { .. } | DoorRefusal::NameNotUtf8 { .. },
             )
@@ -260,7 +264,10 @@ pub(crate) unsafe fn node_config(
     let Some(state) = (unsafe { config_state(config as *mut z_loaned_config_t) }) else {
         return Err(Refusal::Door(DoorRefusal::NoConfig));
     };
-    let nested = state.render_nested().map_err(Refusal::Nest)?;
+    let nested = state.render_nested().map_err(|why| match why {
+        NestRefused::Conflict(conflict) => Refusal::Nest(conflict),
+        NestRefused::NoRoom => Refusal::Door(DoorRefusal::NoRoom),
+    })?;
     ZenohNodeConfig::from_json5(&nested)
         .map(|ingest| ingest.config)
         .map_err(Refusal::Ingest)
