@@ -422,6 +422,26 @@ fn a_get_of_one_peer_holds_the_session_once_for_its_links() {
     });
 }
 
+/// A get's walk of the faces finds the link of the face it chose at the place it found the face in,
+/// and finds none there under an id that place does not hold, so a face that left its place
+/// between the choice and the send is asked nothing. The CONTROL is the get's one leg and its end.
+/// Turned red by a read of the place that does not compare the face's id (`FaceWires::up_wire`).
+#[test]
+fn a_gets_walk_finds_a_faces_link_at_its_place_under_its_id_alone() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (_router, engine) = opened(&sim, sim.config(), Command::Answer("demo/g/**", b"r"));
+        assert_eq!(
+            engine.up_wires_by_place(),
+            vec![(true, false)],
+            "the router's face: its link under its id, none under another"
+        );
+        let (issued, leg) = ask(&engine, "demo/g/a", &remote_get(), None);
+        assert_eq!(issued, Ok(1), "CONTROL: one leg, the link's peer");
+        sim.reads_until(&engine, "CONTROL: the get to end", || ended(&leg));
+    });
+}
+
 /// A get its Final ends is handed out in one take of the session where it held nothing back, and in
 /// two where it held its reply to its end: the hold that retires it finds that no other get is
 /// ended, and the walk ends there. The CONTROL is each get's end. Turned red by a walk of the ended

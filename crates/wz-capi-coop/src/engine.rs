@@ -8925,10 +8925,11 @@ impl<'a, 'o> GetAsked<'a, 'o> {
 
 /// Where one leg of a get is held pending (`Session::hold_leg`): on `face` (a link's, a group's,
 /// or the session's own queryables, `LOCAL_FACE`), its place set in the get's column, under the id
-/// `rid` names, owing what `owes` says.
+/// `rid` names, owing what `owes` says. The face is named by its place as the walk that chose it
+/// found it, so holding the leg reads that one place.
 #[cfg(feature = "query")]
 struct LegEntry {
-    face: FaceId,
+    face: HeldFace,
     rid: LegRid,
     owes: wz_session_core::get_legs::LegOwes,
 }
@@ -11221,6 +11222,31 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
     }
 }
 
+#[cfg(all(test, feature = "std", feature = "query"))]
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
+    Session<L, C, Abi>
+{
+    /// For each face the table places, whether a get's walk finds its link at its place under its
+    /// own id, and under an id no face of that place holds.
+    pub(crate) fn up_wires_by_place(&self) -> Vec<(bool, bool)> {
+        let Some(live) = self.live() else {
+            return Vec::new();
+        };
+        let core = &live.0;
+        core.faces
+            .placed()
+            .filter_map(|(at, place)| {
+                let id = place.face.id(place.row)?;
+                Some((
+                    core.up_wire(HeldFace::new(at, id)).is_some(),
+                    core.up_wire(HeldFace::new(at, id.wrapping_add(1)))
+                        .is_some(),
+                ))
+            })
+            .collect()
+    }
+}
+
 /// A face's wire as the session reads it: the links up, established or answering, and the Router a
 /// face's fragments rejoin in.
 trait FaceWires<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> {
@@ -11233,12 +11259,17 @@ trait FaceWires<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCal
     /// the least face up past `after` and another for that face's reach were made again for each
     /// face the reach turned away.
     #[cfg(feature = "query")]
-    fn next_face_on(&self, remote: bool, after: Option<FaceId>, reach: Reach<'_>)
-        -> Option<FaceId>;
+    fn next_face_on(
+        &self,
+        remote: bool,
+        after: Option<FaceId>,
+        reach: Reach<'_>,
+    ) -> Option<HeldFace>;
 
-    /// The link of face `id` while it is up, which a send to that face's peer goes over.
+    /// The link of `face` while it is up, which a send to that face's peer goes over: read at the
+    /// face's place, and `None` once that place holds another face.
     #[cfg(feature = "query")]
-    fn up_wire(&self, id: FaceId) -> Option<FaceLink<'_, C, L, Abi>>;
+    fn up_wire(&self, face: HeldFace) -> Option<FaceLink<'_, C, L, Abi>>;
 
     /// The head of the receive buffer `payload` lies in, for a subscriber that keeps the payload to
     /// take a share of the buffer rather than copy it: named only while the pool keeps another
@@ -11301,7 +11332,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         remote: bool,
         after: Option<FaceId>,
         reach: Reach<'_>,
-    ) -> Option<FaceId> {
+    ) -> Option<HeldFace> {
         if !remote {
             return None;
         }
@@ -11322,17 +11353,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             .and_then(|facts| facts.peer.as_ref())
                     })
             })
-            .filter_map(|(_, place)| place.face.id(place.row))
-            .filter(|id| after.is_none_or(|after| *id > after))
-            .min()
+            .filter_map(|(at, place)| place.face.id(place.row).map(|id| HeldFace::new(at, id)))
+            .filter(|face| after.is_none_or(|after| face.id() > after))
+            .min_by_key(HeldFace::id)
     }
 
     // Out of line: a get's walk of the faces looks for the link before its leg is held and again
     // after, each look a copy of the walk inlined.
     #[cfg(feature = "query")]
     #[inline(never)]
-    fn up_wire(&self, id: FaceId) -> Option<FaceLink<'_, C, L, Abi>> {
-        let (_, place) = self.faces.placed().find(|(_, place)| place.row.id == id)?;
+    fn up_wire(&self, face: HeldFace) -> Option<FaceLink<'_, C, L, Abi>> {
+        let place = self
+            .faces
+            .place(face.at())
+            .filter(|place| place.row.id == face.id())?;
         place.face.up_wire(place.row)
     }
 
@@ -21302,7 +21336,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     .is_some_and(|opts| opts.allowed_destination.allows_local())
             {
                 let entry = LegEntry {
-                    face: LOCAL_FACE,
+                    face: HeldFace::new(registry::LOCAL_PLACE, LOCAL_FACE),
                     rid: LegRid::OfGet,
                     owes: wz_session_core::get_legs::LegOwes::Final,
                 };
@@ -21348,7 +21382,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(wz_own_snapshot)]
             if asked_for.opts.is_none() && core.engine.config.liveliness_to_self.is_some() {
                 let entry = LegEntry {
-                    face: LOCAL_FACE,
+                    face: HeldFace::new(registry::LOCAL_PLACE, LOCAL_FACE),
                     rid: LegRid::Snapshot,
                     owes: wz_session_core::get_legs::LegOwes::Final,
                 };
@@ -21383,7 +21417,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     Dispatch::over(core),
                     &mut ask,
                     LegEntry {
-                        face: registry::ROUTER_FACE,
+                        face: HeldFace::new(registry::ROUTER_PLACE, registry::ROUTER_FACE),
                         rid,
                         owes: wz_session_core::get_legs::LegOwes::Final,
                     },
@@ -21407,7 +21441,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(not(wz_send_lock))]
             let mut entry = None;
             while let Some(face) = core.next_face_on(remote, asked, reach) {
-                asked = Some(face);
+                asked = Some(face.id());
                 // A face whose link went since the walk found it is not asked.
                 if core.up_wire(face).is_none() {
                     continue;
@@ -21454,9 +21488,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let named = reported.as_ref().map(|_| {
                     let place = core
                         .faces
-                        .placed()
-                        .find(|(_, place)| place.row.id == face)
-                        .map(|(_, place)| place);
+                        .place(face.at())
+                        .filter(|place| place.row.id == face.id());
                     let link = place.as_ref().map_or(
                         wz_session_core::link_restriction::FaceLink::UNNAMED,
                         |place| link_sets::face_link(place.row),
@@ -21572,7 +21605,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         continue;
                     }
                     let entry = LegEntry {
-                        face,
+                        face: FaceSets::held(&core.faces, face),
                         rid: LegRid::OfGet,
                         owes: wz_session_core::get_legs::LegOwes::Members(finals),
                     };
@@ -22428,7 +22461,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut asked = None;
         while let Some(face) = core.engine.transport.next_up_face(&core.faces, true, asked) {
             asked = Some(face);
-            if let Some(link) = core.up_wire(face) {
+            if let Some(link) = core.up_wire(FaceSets::held(&core.faces, face)) {
                 lend_actions(&link, |actions: &LinkActions<C, SinkOf<L>>| {
                     actions
                         .next_outbound_interest_id
