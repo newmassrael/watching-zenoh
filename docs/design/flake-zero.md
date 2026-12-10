@@ -181,6 +181,27 @@ test order (`--shuffle` with its printed seed). Any difference is red, and the s
 is the reproducer. This is the Rust counterpart of Layer C0det, which runs the Python selftests
 twice under `PYTHONHASHSEED` 0 and 1 in separate temporary directories.
 
+What runs now is Layer C1det (`scripts/run-ci.sh`, nightly job `world-seeds`), over the
+cooperative engine's simulation, `crates/wz-capi-coop/src/tests`:
+
+- The tests are the modules of that directory the system-layer table names in no row, so each is
+  one the layer gate holds to reach nothing of the host.
+- They run three times: under the fixed seeds on one test thread, under them again on the
+  harness's pool of threads, and under sixteen further seeds. A red in any run is the finding.
+- The further seeds are drawn from a digest of the crate's sources and the table, which the
+  lane's key holds: the verdict stays a function of the key (class D), and each change of the
+  crate tries seeds no earlier run tried. The lane prints them before the first run.
+- A run takes them from `WZ_SIM_SEEDS` (decimal or `0x` hexadecimal, between commas or white
+  space), read once per process where the world takes its seeds (`run_seeds` in
+  `sim.rs`) and handed to each test as a value. A value that does not read fails the test that
+  asked, so a lane that named seeds never passes on the fixed ones alone.
+
+Still to come, in this order: a digest of each run's trace compared between the two runs of one
+seed (a pass that took another path is a finding too); the test order shuffled under a printed
+seed; the feature forms of the non-default test legs under the drawn seeds; and a seed for the
+pico C ABI's program world (`tests/support/program_world.rs`), which has no entropy of its own
+to seed yet.
+
 ### 5.3 Repeats at one digest (F4)
 
 A lane runs the candidates of 1.1 several times at one digest and feeds the receipt store, so the
@@ -200,7 +221,7 @@ is, with a table of the same form for what remains.
 | F0 | this document | landed |
 | F1 | the layer gate over every crate and shared state; 267 rows taken by census, each pending row naming its seam; three pico C ABI peer tests moved to the simulated world through a shared world helper (`tests/support/program_streams.rs`: a listening and a dialling session), so the other host-loopback pending rows of that crate can follow | landed |
 | F2 | retire pending rows crate by crate, the most-reached seams first: the pico and C ABI peer tests onto the program's world, the cooperative engine's remaining stand-in tests onto its simulation; `loom` for the cross-thread units (the session tables first) | next |
-| F3 | a seed injected into every simulated world; the nightly Rust determinism lane (5.2) | after F2's first crate |
+| F3 | a seed injected into every simulated world; the nightly Rust determinism lane (5.2). First step: `WZ_SIM_SEEDS` in the cooperative engine's simulation and Layer C1det; the rest is listed at the end of 5.2 | first step done |
 | F4 | repeated runs at one digest feeding the flaky standing (5.3) | with F3 |
 | F5 | the system-layer rules gate (5.4), on top of the test environment lane's network fixtures | after that lane's multicast gate |
 | F6 | readiness by socket activation for zenohd, QEMU and the demo binaries | after F5 |
