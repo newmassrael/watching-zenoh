@@ -2938,6 +2938,117 @@ mod tests {
         assert!(!named);
     }
 
+    /// `then` of the marshal a callback is lent for `view`.
+    fn lent_reply<R>(view: &ReplyRef<'_>, then: impl FnOnce(&ReplyMarshal) -> R) -> R {
+        // SAFETY: the marshal is dropped before `view`.
+        let mut marshal = unsafe { ReplyMarshal::new(view) };
+        marshal.bind();
+        then(&marshal)
+    }
+
+    /// `then` of a reply kept of the lent `lent`, bound where it lies.
+    fn kept_reply<R>(lent: &ReplyMarshal, then: impl FnOnce(&ReplyMarshal) -> R) -> R {
+        let mut kept = lent.deep_copy().expect("room for the copy");
+        kept.bind();
+        then(&kept)
+    }
+
+    /// A reply lent to a callback reads its row where the row lies, and a reply kept of it reads
+    /// its own copy: a Put's payload through `z_reply_ok`, an error's payload and encoding through
+    /// `z_reply_err`, each kind refused the other's accessor, a Del's payload empty. An error's
+    /// payload is the one view its sample lends, as its encoding is the sample's, as zenoh-pico's
+    /// reply holds its sample or its error in one place (`_z_reply_data_t`). Turned red by an
+    /// error payload held apart from the sample, or a kept reply that reads the lent bytes.
+    #[test]
+    fn a_reply_lent_reads_its_row_and_a_kept_one_its_copy() {
+        let bytes = |at: *const crate::abi::z_loaned_bytes_t| {
+            // SAFETY: the loaned bytes of a marshal alive while they are read.
+            unsafe { crate::bytes::bytes_ref(at).expect("bytes").as_slice() }
+        };
+        let schema = |at: *const crate::encoding::z_loaned_encoding_t| {
+            // SAFETY: the loaned encoding of a marshal alive while it is read.
+            unsafe {
+                let state = &*(*at).handle.cast::<crate::encoding::EncodingState>();
+                state.view().schema.map(<[u8]>::to_vec)
+            }
+        };
+        let err = ReplyRef {
+            encoding: Some((0x0B, Some(wz_session_core::byte_run::RunRef::of(b"text")))),
+            ..ReplyRef::new(1, "demo/err", ReplyKind::Err, b"broken")
+        };
+        let lent_at = err.payload.flat().expect("one slice").as_ptr();
+        lent_reply(&err, |marshal| {
+            let at = core::ptr::from_ref(marshal).cast::<z_loaned_reply_t>();
+            // SAFETY: a reply lent as a callback is lent it, alive while it is read.
+            unsafe {
+                assert!(!z_reply_is_ok(at));
+                assert!(z_reply_ok(at).is_null(), "an error lends no sample");
+                let error = z_reply_err(at);
+                assert!(!error.is_null());
+                let payload = z_reply_err_payload(error);
+                assert_eq!(
+                    payload,
+                    crate::pubsub::z_sample_payload(marshal.sample.as_loaned()),
+                    "the one view its sample lends"
+                );
+                assert_eq!(bytes(payload), b"broken");
+                assert_eq!(bytes(payload).as_ptr(), lent_at, "read where the row lies");
+                assert_eq!(schema(z_reply_err_encoding(error)), Some(b"text".to_vec()));
+            }
+            kept_reply(marshal, |kept| {
+                let at = core::ptr::from_ref(kept).cast::<z_loaned_reply_t>();
+                // SAFETY: a kept reply, alive while it is read.
+                unsafe {
+                    assert!(!z_reply_is_ok(at));
+                    let error = z_reply_err(at);
+                    let payload = z_reply_err_payload(error);
+                    assert_eq!(bytes(payload), b"broken", "the kept error's own copy");
+                    assert_ne!(bytes(payload).as_ptr(), lent_at);
+                    assert_eq!(schema(z_reply_err_encoding(error)), Some(b"text".to_vec()));
+                }
+            });
+        });
+
+        let put = stamped(Some(42));
+        let lent_at = put.payload.flat().expect("one slice").as_ptr();
+        lent_reply(&put, |marshal| {
+            let at = core::ptr::from_ref(marshal).cast::<z_loaned_reply_t>();
+            // SAFETY: as above.
+            unsafe {
+                assert!(z_reply_is_ok(at));
+                assert!(z_reply_err(at).is_null(), "a value lends no error");
+                let payload = crate::pubsub::z_sample_payload(z_reply_ok(at));
+                assert_eq!(bytes(payload), b"v");
+                assert_eq!(bytes(payload).as_ptr(), lent_at);
+            }
+            kept_reply(marshal, |kept| {
+                let at = core::ptr::from_ref(kept).cast::<z_loaned_reply_t>();
+                // SAFETY: as above.
+                unsafe {
+                    let payload = crate::pubsub::z_sample_payload(z_reply_ok(at));
+                    assert_eq!(bytes(payload), b"v");
+                    assert_ne!(bytes(payload).as_ptr(), lent_at);
+                }
+            });
+        });
+
+        let del = ReplyRef::new(1, "demo/del", ReplyKind::Del, b"ignored");
+        lent_reply(&del, |marshal| {
+            let at = core::ptr::from_ref(marshal).cast::<z_loaned_reply_t>();
+            // SAFETY: as above.
+            unsafe {
+                assert!(z_reply_is_ok(at));
+                let sample = z_reply_ok(at);
+                let payload = crate::bytes::bytes_ref(crate::pubsub::z_sample_payload(sample));
+                assert_eq!(payload.map_or(0, |bytes| bytes.as_slice().len()), 0);
+                assert_eq!(
+                    crate::pubsub::z_sample_kind(sample),
+                    crate::pubsub::Z_SAMPLE_KIND_DELETE
+                );
+            }
+        });
+    }
+
     /// The time word the reply's sample answers `z_sample_timestamp` with.
     fn sample_time(view: &ReplyRef<'_>) -> Option<u64> {
         // SAFETY: the marshal is dropped before `view`.
