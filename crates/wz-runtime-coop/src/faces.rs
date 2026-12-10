@@ -2316,6 +2316,10 @@ impl<P: Storage> EndpointTexts<P> {
 /// dial after the open, its text held by the dial alone. None allocates. A build without
 /// `listen` takes no port and dials no face beside the dial role's, so its endpoint is a row
 /// alone: every dial, link and refusal that carries one moves a word, not a text.
+// A path's text is held in place up to MAX_LOCATOR_LEN, with a heap or without one, so the
+// variants that name a path are as large as the bound; a value of this type is a step's, on the
+// stack, never a table's row, and boxing the large ones would take the heap a fixed build has not.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DialEndpoint {
     /// The endpoint to dial in this row of the session's texts.
@@ -2715,6 +2719,10 @@ enum PortState {
 
 /// What a link taken off a port came to ([`LinkSupervisor::accept_at`]).
 #[cfg(feature = "listen")]
+// A path's text is held in place up to MAX_LOCATOR_LEN, with a heap or without one, so the
+// variants that name a path are as large as the bound; a value of this type is a step's, on the
+// stack, never a table's row, and boxing the large ones would take the heap a fixed build has not.
+#[allow(clippy::large_enum_variant)]
 pub enum Accepted<P: SharedPump<N>, N: CountKind = OneTask> {
     /// A connection, with the endpoint its port is stated for and the port's row in the list the
     /// session listens on.

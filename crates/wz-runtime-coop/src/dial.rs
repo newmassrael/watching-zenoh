@@ -174,6 +174,10 @@ impl DialCursor {
 }
 
 /// What a dial asks of the stack next ([`dial_step`]).
+// A path's text is held in place up to MAX_LOCATOR_LEN, with a heap or without one, so the
+// variants that name a path are as large as the bound; a value of this type is a step's, on the
+// stack, never a table's row, and boxing the large ones would take the heap a fixed build has not.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DialAsk<'a> {
     /// Begin a link at this locator: the address the endpoint names, or the next of its host's.

@@ -59,6 +59,10 @@ pub const HOST_NAME_MAX: usize = 253;
 
 /// What a dial's endpoint text reaches ([`read_dial_target`]): the locator of an address, or a
 /// host name the network resolves as the dial begins.
+// A path's text is held in place up to MAX_LOCATOR_LEN, with a heap or without one, so the
+// variants that name a path are as large as the bound; a value of this type is a step's, on the
+// stack, never a table's row, and boxing the large ones would take the heap a fixed build has not.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DialTarget<'a> {
     /// The address the text names.
@@ -367,6 +371,10 @@ fn parse_endpoint<const IPV6: bool>(
 /// What an endpoint's text names to this runtime: a link reached at a socket address and the view
 /// of the text ([`Reading::Ip`]), or the reading of a link of another kind, or the refusal of a
 /// scheme no link here carries ([`Reading::Read`]).
+// A path's text is held in place up to MAX_LOCATOR_LEN, with a heap or without one, so the
+// variants that name a path are as large as the bound; a value of this type is a step's, on the
+// stack, never a table's row, and boxing the large ones would take the heap a fixed build has not.
+#[allow(clippy::large_enum_variant)]
 enum Reading<'a> {
     Ip(NamedLink, EndpointView<'a>),
     Read(Result<Locator, DialRefused>),
