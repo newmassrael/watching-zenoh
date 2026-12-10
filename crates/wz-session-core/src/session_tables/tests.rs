@@ -3299,7 +3299,7 @@ fn a_lent_reply_stays_lent_past_its_gets_retirement_until_it_is_given_back() {
         Some(Removal::AfterCalls)
     ));
     assert!(
-        ended::<CClosure<u32>>(call),
+        ended::<CClosure<u32>, _>(call),
         "the last call of a retired get"
     );
     assert!(tables.release_get(get).is_some());
