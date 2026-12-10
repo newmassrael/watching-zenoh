@@ -2305,7 +2305,6 @@ impl Turn {
 mod turn_tests {
     use super::{Turn, TURN_UNIT_BUDGET};
     use core::future::Future;
-    use std::sync::Arc;
     // What the charging tests read, each a Push's frame.
     #[cfg(feature = "codec-push")]
     use {

@@ -482,11 +482,11 @@ fn json_text(data: &[u8]) -> Result<String, String> {
             .map(str::to_string)
             .map_err(|e| format!("the document is not UTF-8: {e}")),
         Utf16 { big } => {
-            if body.len() % 2 != 0 {
+            let (pairs, cut) = body.as_chunks::<2>();
+            if !cut.is_empty() {
                 return Err("the UTF-16 document ends inside a code unit".into());
             }
-            let units = body.chunks_exact(2).map(|pair| {
-                let pair = [pair[0], pair[1]];
+            let units = pairs.iter().map(|&pair| {
                 if big {
                     u16::from_be_bytes(pair)
                 } else {
@@ -498,12 +498,13 @@ fn json_text(data: &[u8]) -> Result<String, String> {
                 .map_err(|e| format!("the UTF-16 document holds {e}"))
         }
         Utf32 { big } => {
-            if body.len() % 4 != 0 {
+            let (quads, cut) = body.as_chunks::<4>();
+            if !cut.is_empty() {
                 return Err("the UTF-32 document ends inside a code unit".into());
             }
-            body.chunks_exact(4)
-                .map(|quad| {
-                    let quad = [quad[0], quad[1], quad[2], quad[3]];
+            quads
+                .iter()
+                .map(|&quad| {
                     let unit = if big {
                         u32::from_be_bytes(quad)
                     } else {
