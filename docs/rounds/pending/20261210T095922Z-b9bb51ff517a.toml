@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+- The bottleneck record belongs to bx: a design claim for native flow tracing in bx (one span model and schema for every bx operation, a door for a repository's own steps, fleet collection, critical path, constraint, USE and Little's-law checks, fleet-change markers with before/after comparison) is written with the pre-pc6 landing baseline and the list of waits no record holds yet; and the landing flow reader fetches the queue log from the remote by name instead of a stale local ref.
+'''
+changes = '''
+- e27daa0eca fix(land-flow): read the queue log fetched from the remote by name
+- b9bb51ff51 docs(flow): the bx flow tracing claim with the pre-pc6 baseline
+'''
+verification = '''
+- land_flow_stats --selftest 47/47 with a remote fixture arm; 16 static gates rc 0.
+'''
+carry = '''
+- The one-off bottleneck table for section 12 follows when its readings finish; bx takes the claim as an RFC after the pc6 work (bx session).
+'''
