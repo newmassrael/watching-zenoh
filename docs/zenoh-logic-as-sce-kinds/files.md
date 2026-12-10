@@ -639,6 +639,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-ext-pubsub/src/advanced_subscriber/held.rs` | S6 | |
 | `crates/wz-ext-pubsub/src/advanced_subscriber/host.rs` | S6 | |
 | `crates/wz-ext-pubsub/src/advanced_subscriber/host/tests.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-ext-pubsub/src/advanced_subscriber/miss_listeners.rs` | S6 | |
 | `crates/wz-ext-pubsub/src/advanced_subscriber/mod.rs` | S10 | |
 | `crates/wz-ext-pubsub/src/advanced_subscriber/options.rs` | S6 | |
 | `crates/wz-ext-pubsub/src/advanced_subscriber/plans.rs` | S6 | |
@@ -1191,8 +1192,6 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/ext_chain_role.rs` | S1 | |
 | `crates/wz-session-core/src/ext_chains_cfg.rs` | S1 | |
 | `crates/wz-session-core/src/ext_header.rs` | S1 | |
-| `crates/wz-session-core/src/ext_listeners.rs` | S7 | |
-| `crates/wz-session-core/src/ext_listeners/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-session-core/src/ext_name.rs` | S1 | |
 | `crates/wz-session-core/src/ext_nodeid.rs` | S1 | |
 | `crates/wz-session-core/src/ext_view.rs` | S1 | |

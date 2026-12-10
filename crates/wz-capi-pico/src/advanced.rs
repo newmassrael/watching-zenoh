@@ -4357,9 +4357,8 @@ mod tests {
     }
 
     /// A miss listener undeclared from inside its own call: the undeclare answers `Z_OK` and
-    /// returns, the closure's drop runs once the call has, and the next hole is told to nobody. Run
-    /// on a thread of its own and awaited with a bound, as an undeclare that waits for the walk
-    /// calling it never returns. Turned red by a walk that calls the listeners under a lock their
+    /// returns, the closure's drop runs once the call has, and the next hole is told to nobody.
+    /// Turned red (the test never returns) by a walk that calls the listeners under a lock their
     /// retraction takes, as the pico preset's session held its listener rows.
     #[cfg(feature = "peer")]
     #[test]
@@ -4401,110 +4400,104 @@ mod tests {
             };
         }
 
-        let (done, outcome) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let mut session = listening_on_loopback();
-            // SAFETY: the session is live and owned by this frame.
-            let loaned = unsafe { z_session_loan(&session) };
-            // SAFETY: as above.
-            let handle = unsafe { session_handle(loaned) };
-            let engine = engine_held(handle.expect("an open session has its handle")).clone();
-            // SAFETY: a view is plain data, and the text is a live C string.
-            let mut view: crate::abi::z_view_keyexpr_t = unsafe { core::mem::zeroed() };
-            // SAFETY: as above.
-            let viewed = unsafe {
-                crate::keyexpr::z_view_keyexpr_from_str(&mut view, c"demo/adv/self".as_ptr())
-            };
-            assert_eq!(viewed, Z_OK);
-            // SAFETY: the view is live for the rest of the frame.
-            let ke = unsafe { crate::keyexpr::z_view_keyexpr_loan(&view) };
-            let sample_drops = AtomicUsize::new(0);
-            let mut callback = counted_sample_closure(&sample_drops);
-            let mut subscriber = ze_owned_advanced_subscriber_t::null_value();
-            // SAFETY: every pointer is live; null options are pico's defaults.
-            let code = unsafe {
-                ze_declare_advanced_subscriber(
-                    loaned,
-                    &mut subscriber,
-                    ke,
-                    &mut callback,
-                    core::ptr::null_mut(),
-                )
-            };
-            assert_eq!(code, Z_OK);
+        let mut session = listening_on_loopback();
+        // SAFETY: the session is live and owned by this frame.
+        let loaned = unsafe { z_session_loan(&session) };
+        // SAFETY: as above.
+        let handle = unsafe { session_handle(loaned) };
+        let engine = engine_held(handle.expect("an open session has its handle")).clone();
+        // SAFETY: a view is plain data, and the text is a live C string.
+        let mut view: crate::abi::z_view_keyexpr_t = unsafe { core::mem::zeroed() };
+        // SAFETY: as above.
+        let viewed = unsafe {
+            crate::keyexpr::z_view_keyexpr_from_str(&mut view, c"demo/adv/self".as_ptr())
+        };
+        assert_eq!(viewed, Z_OK);
+        // SAFETY: the view is live for the rest of the frame.
+        let ke = unsafe { crate::keyexpr::z_view_keyexpr_loan(&view) };
+        let sample_drops = AtomicUsize::new(0);
+        let mut callback = counted_sample_closure(&sample_drops);
+        let mut subscriber = ze_owned_advanced_subscriber_t::null_value();
+        // SAFETY: every pointer is live; null options are pico's defaults.
+        let code = unsafe {
+            ze_declare_advanced_subscriber(
+                loaned,
+                &mut subscriber,
+                ke,
+                &mut callback,
+                core::ptr::null_mut(),
+            )
+        };
+        assert_eq!(code, Z_OK);
 
-            let own = Box::into_raw(Box::new(Own {
-                listener: ze_owned_sample_miss_listener_t::null_value(),
-                calls: AtomicUsize::new(0),
-                drops: AtomicUsize::new(0),
-            }));
-            let mut on_miss = ze_moved_closure_miss_t {
-                _this: ze_owned_closure_miss_t {
-                    context: own.cast::<c_void>(),
-                    call: Some(undeclare_self),
-                    drop: Some(count_drop),
-                },
-            };
-            // SAFETY: the subscriber is live, the closure a valid moved one, and the handle is
-            // written into the `Own` its closure reads.
-            let code = unsafe {
-                ze_advanced_subscriber_declare_sample_miss_listener(
-                    ze_advanced_subscriber_loan(&subscriber),
-                    core::ptr::addr_of_mut!((*own).listener),
-                    &mut on_miss,
-                )
-            };
-            assert_eq!(code, Z_OK);
+        let own = Box::into_raw(Box::new(Own {
+            listener: ze_owned_sample_miss_listener_t::null_value(),
+            calls: AtomicUsize::new(0),
+            drops: AtomicUsize::new(0),
+        }));
+        let mut on_miss = ze_moved_closure_miss_t {
+            _this: ze_owned_closure_miss_t {
+                context: own.cast::<c_void>(),
+                call: Some(undeclare_self),
+                drop: Some(count_drop),
+            },
+        };
+        // SAFETY: the subscriber is live, the closure a valid moved one, and the handle is
+        // written into the `Own` its closure reads.
+        let code = unsafe {
+            ze_advanced_subscriber_declare_sample_miss_listener(
+                ze_advanced_subscriber_loan(&subscriber),
+                core::ptr::addr_of_mut!((*own).listener),
+                &mut on_miss,
+            )
+        };
+        assert_eq!(code, Z_OK);
 
-            // SAFETY: the subscriber is live and owned here.
-            let state = unsafe {
-                crate::abi::handle_at::<ze_loaned_advanced_subscriber_t, AdvSubState>(
-                    ze_advanced_subscriber_loan(&subscriber),
-                )
-            }
-            .expect("a live subscriber names its state");
-            // SAFETY: as above.
-            let row = unsafe { (*state).subscriber() }
-                .subscription_row()
-                .expect("its subscription stands");
-            let walk = |sn: u32| {
-                let mut sample = Sample::new_put("demo/adv/self", vec![0u8]);
-                sample.source_info = Some(SourceInfo::new(&[0x02], 7, sn));
-                wz_capi_port::SessionApi::walk_column(
-                    EngineHold::as_ref(&engine),
-                    row,
-                    wz_capi_port::column::Entry::Sample(&sample.record()),
-                );
-            };
-            walk(0);
-            walk(4);
-            // SAFETY: the `Own` stands until this frame frees it below.
-            let after_first = unsafe { (*own).drops.load(Ordering::SeqCst) };
-            walk(8);
-            // SAFETY: as above.
-            let seen = unsafe {
-                (
-                    (*own).calls.load(Ordering::SeqCst),
-                    after_first,
-                    (*own).drops.load(Ordering::SeqCst),
-                    ze_internal_sample_miss_listener_check(core::ptr::addr_of!((*own).listener)),
-                )
-            };
-            let _ = done.send(seen);
-            // SAFETY: the subscriber is live and owned here, and given up by this call.
-            let code = unsafe {
-                ze_undeclare_advanced_subscriber(ze_advanced_subscriber_move(&mut subscriber))
-            };
-            assert_eq!(code, Z_OK);
-            drop(engine);
-            // SAFETY: the session is owned here, and given up by this call.
-            unsafe { z_session_drop(z_session_move(&mut session)) };
-            // SAFETY: the listener's closure was let go of, so nothing reads the `Own` now.
-            drop(unsafe { Box::from_raw(own) });
-        });
-        let (calls, after_first, drops, live) = outcome
-            .recv_timeout(std::time::Duration::from_secs(10))
-            .expect("an undeclare made inside its own call returns");
+        // SAFETY: the subscriber is live and owned here.
+        let state = unsafe {
+            crate::abi::handle_at::<ze_loaned_advanced_subscriber_t, AdvSubState>(
+                ze_advanced_subscriber_loan(&subscriber),
+            )
+        }
+        .expect("a live subscriber names its state");
+        // SAFETY: as above.
+        let row = unsafe { (*state).subscriber() }
+            .subscription_row()
+            .expect("its subscription stands");
+        let walk = |sn: u32| {
+            let mut sample = Sample::new_put("demo/adv/self", vec![0u8]);
+            sample.source_info = Some(SourceInfo::new(&[0x02], 7, sn));
+            wz_capi_port::SessionApi::walk_column(
+                EngineHold::as_ref(&engine),
+                row,
+                wz_capi_port::column::Entry::Sample(&sample.record()),
+            );
+        };
+        walk(0);
+        walk(4);
+        // SAFETY: the `Own` stands until this frame frees it below.
+        let after_first = unsafe { (*own).drops.load(Ordering::SeqCst) };
+        walk(8);
+        // SAFETY: as above.
+        let seen = unsafe {
+            (
+                (*own).calls.load(Ordering::SeqCst),
+                after_first,
+                (*own).drops.load(Ordering::SeqCst),
+                ze_internal_sample_miss_listener_check(core::ptr::addr_of!((*own).listener)),
+            )
+        };
+        let (calls, after_first, drops, live) = seen;
+        // SAFETY: the subscriber is live and owned here, and given up by this call.
+        let code = unsafe {
+            ze_undeclare_advanced_subscriber(ze_advanced_subscriber_move(&mut subscriber))
+        };
+        assert_eq!(code, Z_OK);
+        drop(engine);
+        // SAFETY: the session is owned here, and given up by this call.
+        unsafe { z_session_drop(z_session_move(&mut session)) };
+        // SAFETY: the listener's closure was let go of, so nothing reads the `Own` now.
+        drop(unsafe { Box::from_raw(own) });
         assert_eq!(calls, 1, "told the first hole, and not the second");
         assert_eq!(
             after_first, 1,

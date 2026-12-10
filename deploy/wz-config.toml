@@ -1131,23 +1131,6 @@ abis = ["core", "pico"]
 implies = []
 help = "The advanced cache reads a query's _time range with zenoh's whole grammar: RFC3339 instants, the [t;d] form, a duration's number read whole. Off, it reads now(...) bounds alone and the number at a duration's head, as zenoh-pico's cache does, and an instant filters nothing."
 
-# A sample-miss listener undeclared from inside a callback, its own included. Off in a build that
-# names nothing, as in the zenoh-pico preset: zenoh-pico calls its miss handlers with its
-# subscriber's lock held and its undeclare takes that lock
-# (`vendor/zenoh-pico/src/api/advanced_subscriber.c` @
-# `_ze_closure_miss_intmap_remove(&state->_miss_handlers, listener->_id);`), so off, the listener
-# rows are called with their lock held and count no call. A behaviour of the rows, not a door, so it
-# implies nothing.
-[[capability]]
-id = "advanced-miss-self-retract"
-kconfig = "WZ_CAP_ADVANCED_MISS_SELF_RETRACT"
-default = "off"
-os_needs = []
-upstream_off = ["zenoh-pico"]
-abis = ["core", "pico"]
-implies = []
-help = "A sample-miss listener may be undeclared from inside a callback, its own included: each row's calls are counted and a retracted row's closure is let go of by its last call. Off, the listener rows are called with their lock held and count no call, as zenoh-pico calls its miss handlers, so an undeclare made inside a miss callback of the same session waits on that lock, as zenoh-pico's does."
-
 # An advanced publisher's sample takes its sequence number after its time. Off in a build that names
 # nothing, as in the zenoh-pico preset: zenoh-pico's publisher takes the number first and then the
 # time (`vendor/zenoh-pico/src/api/advanced_publisher.c` @
@@ -8602,27 +8585,6 @@ off.
 '''
 
 [[policy]]
-id = "advanced-miss-self-retract"
-kind = "bool"
-kconfig = "WZ_POLICY_ADVANCED_MISS_SELF_RETRACT"
-default = "off"
-capability = "advanced-miss-self-retract"
-upstream = "zenoh-pico calls its sample-miss handlers with its subscriber's lock held, and its undeclare of a miss listener takes that lock (`vendor/zenoh-pico/src/api/advanced_subscriber.c` @ `_ze_closure_miss_intmap_remove(&state->_miss_handlers, listener->_id);`)."
-scope = "session"
-binding = "open"
-mutability = "fixed"
-wire = "none"
-since = 2
-help = '''
-Whether a sample-miss listener may be undeclared from inside a callback of the
-same session, its own included. Off, as zenoh-pico's, the listeners are called
-with their lock held and count no call, so such an undeclare waits on that
-lock. On, each listener's calls are counted and a retracted listener's closure
-is let go of by its last call. A build without the advanced-miss-self-retract
-capability has only off.
-'''
-
-[[policy]]
 id = "scout-group-socket"
 kind = "bool"
 kconfig = "WZ_POLICY_SCOUT_GROUP_SOCKET"
@@ -9526,7 +9488,6 @@ local-queryable = "off"
 advanced-source-retention = "off"
 advanced-node-clock = "off"
 advanced-time-grammar = "off"
-advanced-miss-self-retract = "off"
 scout-group-socket = "off"
 scout-wildcard-ask = "off"
 scout-rx-verdicts = "off"
@@ -9617,7 +9578,6 @@ local-queryable = "off"
 advanced-source-retention = "off"
 advanced-node-clock = "off"
 advanced-time-grammar = "off"
-advanced-miss-self-retract = "off"
 scout-group-socket = "off"
 scout-wildcard-ask = "off"
 scout-rx-verdicts = "off"
@@ -9705,7 +9665,6 @@ local-queryable = "on"
 advanced-source-retention = "on"
 advanced-node-clock = "on"
 advanced-time-grammar = "on"
-advanced-miss-self-retract = "on"
 scout-group-socket = "on"
 scout-wildcard-ask = "on"
 scout-rx-verdicts = "on"
