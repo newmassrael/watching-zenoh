@@ -481,6 +481,15 @@ by id in one body per key (`b89e4a150c`). On the client at `2333f1fd17` the reso
 are 1,050 B in nine bodies, `resolve_rows` 400 of them; the rest are its doors' calls. So P4
 holds no step past what is built.
 
+**P1b, a declaration's row built in its slot (after P5).** `declare_row` builds the entity's
+row in its own frame and then takes the slot and moves the row in (`Vacant::insert`): on the
+client at `2333f1fd17` the move is 171 B of `declare_row` and 46 B of another declaration's
+body (`slot_map.rs` @ `place.write(Some(row));`). Taking the slot first and writing each of
+the row's fields where it lies leaves no row in the frame and no move. This is the declaration's
+share of `docs/size/steps/size-steps.md` SS-10 (J11, a row written in its slot and read where it
+lies), whose slot take is built (`d5dda9fd15`, `53203a4d23`); what is left is the declaration's
+write. Estimate: client -100 to -250. Taken after P5-3b.
+
 ## 6. What this note does not claim
 
 No range here is a reading. Section 1's split by name is approximate by a few hundred bytes a
