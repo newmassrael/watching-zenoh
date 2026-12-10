@@ -2819,9 +2819,31 @@
 "wz-capi-pico:--test=session_memory_door:af8920e9" = "wz-capi-pico|hook|--test=session_memory_door|"
 "wz-capi-pico:--test=session_memory_door:af8920e9 object-pool" = ""
 "wz-capi-pico:--test=session_memory_door:af8920e9 session-memory" = ""
+
+# A session's arena over a region of the program's memory (`tests/session_region_door.rs`), its
+# sessions in the simulated world over the program's transport.
+"wz-capi-pico:--test=session_region_door:f1340a37" = "wz-capi-pico|hook|--test=session_region_door|"
+"wz-capi-pico:--test=session_region_door:f1340a37 app-transport" = ""
+"wz-capi-pico:--test=session_region_door:f1340a37 config-drive" = ""
+"wz-capi-pico:--test=session_region_door:f1340a37 object-pool-region" = ""
+"wz-capi-pico:--test=session_region_door:f1340a37 session-step" = ""
+"wz-capi-pico:--test=session_region_door:f1340a37 time-base" = ""
 "wz-capi-pico:--test=stream_supervision_doors:5da421d4" = "wz-capi-pico|hook|--test=stream_supervision_doors|"
 "wz-capi-pico:--test=stream_supervision_doors:5da421d4 e2e-supervision" = ""
 "wz-capi-pico:--test=stream_supervision_doors:5da421d4 object-pool" = ""
+
+# A session's bound of subscribers where its tables take their memory at the open, the build
+# without `tables-on-use` (`tests/subscriber_bound.rs`), its session in the simulated world.
+"wz-capi-pico:--test=subscriber_bound:4cdf6aac" = "wz-capi-pico|hook|--test=subscriber_bound|"
+"wz-capi-pico:--test=subscriber_bound:4cdf6aac -default" = ""
+"wz-capi-pico:--test=subscriber_bound:4cdf6aac app-transport" = ""
+"wz-capi-pico:--test=subscriber_bound:4cdf6aac config-drive" = ""
+"wz-capi-pico:--test=subscriber_bound:4cdf6aac link-udp" = ""
+"wz-capi-pico:--test=subscriber_bound:4cdf6aac multi-thread" = ""
+"wz-capi-pico:--test=subscriber_bound:4cdf6aac os-host" = ""
+"wz-capi-pico:--test=subscriber_bound:4cdf6aac peer" = ""
+"wz-capi-pico:--test=subscriber_bound:4cdf6aac session-step" = ""
+"wz-capi-pico:--test=subscriber_bound:4cdf6aac time-base" = ""
 "wz-capi-pico:--test=time_base_accept:219bed2b" = "wz-capi-pico|hook|--test=time_base_accept|"
 "wz-capi-pico:--test=time_base_accept:219bed2b object-pool" = ""
 "wz-capi-pico:--test=time_base_accept:219bed2b time-base" = ""
