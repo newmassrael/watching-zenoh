@@ -108,7 +108,7 @@
 
 /* ---- -17 to -24: a session's open, scout, drive and step ---------------- */
 
-#define ZEXT_ERR_SCOUT_REENTERED (-17)  /* answered by no door: each scout's
+#define ZEXT_ERR_SCOUT_REENTERED (-17)  /* answered by no function: each scout's
                                            window lies in storage lent for its
                                            call; kept so a program naming it
                                            builds */
