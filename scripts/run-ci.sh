@@ -3369,6 +3369,12 @@ layer_c0_test_discipline() {
     _runci_leg artifact_reap.selftest --after artifact_filenames.selftest -- python3 scripts/lib/artifact_reap.py --selftest
     _runci_leg artifact_root_lint.selftest -- bash scripts/wz-verify.sh artifact_root_lint --selftest >/dev/null
     _runci_leg artifact_root_lint --after artifact_root_lint.selftest -- bash scripts/wz-verify.sh artifact_root_lint
+    # A TEST NAMES EVERY CHECKOUT FILE IT READS AT RUN TIME (wz_codegen_build::data).
+    # The lane keys read a test's inputs from its source: a read spelled past the
+    # declaration (a manifest-dir join, a relative path to fs) moves no key when its
+    # file changes, so the test is not run again on the change that can turn it red.
+    _runci_leg runtime_read_gate.selftest -- bash scripts/wz-verify.sh runtime_read_gate --selftest
+    _runci_leg runtime_read_gate --after runtime_read_gate.selftest -- bash scripts/wz-verify.sh runtime_read_gate
     # WHERE AND WHEN A BUILD RAN STAY OUT OF ITS BYTES (scripts/lib/build_normalization.py).
     # Every lane that holds a binary to a byte figure builds under that one rule: its
     # prefix maps (the order when one prefix starts with another, the refusals) and the
