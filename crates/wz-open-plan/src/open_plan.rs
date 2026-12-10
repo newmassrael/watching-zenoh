@@ -487,18 +487,25 @@ const PROBES_IN_THEIR_SETTING: &[(&str, &str, &str)] = &[
 /// A key is stated alone against a document that states nothing, or within its setting
 /// (`PROBES_IN_THEIR_SETTING`) against the setting alone; a setting the engine refuses gives the
 /// key nothing to act in, and the key is not judged there. Each document is opened as an ABI opens
-/// it, in the role its `mode` names and dialling its `connect/endpoints`; the plans are compared as
-/// they print, so every part of a plan, a refusal among them, tells the two apart. A key a session
-/// applies itself ([`session_key_state`]) is the session's to read and is not judged here.
+/// it, in the role [`dial_role`] reads off the `mode` it states (the client's, for an engine
+/// without the peer role, where it states none) and dialling its `connect/endpoints`; the plans are
+/// compared as they print, so every part of a plan, a refusal among them, tells the two apart. A
+/// key a session applies itself ([`session_key_state`]) is the session's to read and is not judged
+/// here.
 pub fn mapped_keys_the_plan_does_not_read<E: EngineBuild>(
     reach: SessionReach,
 ) -> Vec<&'static str> {
     let plan = |document: &str| {
-        let node = ZenohNodeConfig::from_json5(document)
-            .map(|ingest| ingest.config)
-            .unwrap_or_default();
+        let ingest = ZenohNodeConfig::from_json5(document).ok();
+        let role = dial_role::<E>(
+            ingest
+                .as_ref()
+                .filter(|ingest| ingest.named.contains(&"mode"))
+                .map(|ingest| ingest.config.mode.to_str()),
+        );
+        let node = ingest.map(|ingest| ingest.config).unwrap_or_default();
         OpenPlan::resolve::<E>(
-            node.mode,
+            role,
             StatedEndpoints {
                 connect: node.connect,
                 listen: Vec::new(),
@@ -2331,6 +2338,16 @@ mod tests {
         };
     }
 
+    /// An engine that carries everything but the peer role.
+    enum NoPeer {}
+
+    impl EngineBuild for NoPeer {
+        const CARRIES: EngineCarries = EngineCarries {
+            peer: false,
+            ..EngineCarries::EVERYTHING
+        };
+    }
+
     /// An engine that carries everything but a clock.
     enum NoClock {}
 
@@ -3206,6 +3223,25 @@ mod tests {
         )
         .expect("a plan");
         assert!(plan.ignored.is_empty(), "{:?}", plan.ignored);
+    }
+
+    /// An engine without the peer role dials a document that names no mode as a client, as an ABI
+    /// opens it, so the keys it acts on are judged in that role: `connect/endpoints` reaches its
+    /// plan there, as it does for an engine with every role (the CONTROL). Turned red by a judge
+    /// that opens such a document in zenoh's default role, the peer's, which the engine refuses
+    /// whatever else the document states (`mapped_keys_the_plan_does_not_read`).
+    #[test]
+    fn an_engine_without_the_peer_role_is_judged_in_the_role_it_dials_as() {
+        assert!(
+            !mapped_keys_the_plan_does_not_read::<Everything>(SessionReach::default())
+                .contains(&"connect/endpoints"),
+            "CONTROL: an engine with every role"
+        );
+        assert!(
+            !mapped_keys_the_plan_does_not_read::<NoPeer>(SessionReach::default())
+                .contains(&"connect/endpoints"),
+            "an engine without the peer role"
+        );
     }
 
     /// The certificate material's keys are `Inert` for an engine with neither a `tls/` nor a
