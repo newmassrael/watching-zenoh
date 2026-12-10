@@ -16,15 +16,19 @@ that is asked (`--at`), so the lanes move with the commit that defines them.
     dll_lanes.py --selftest
 
 The working directory is a checkout of wz (any worktree of the clone); nothing of its working tree
-is read. `REV` (default: `HEAD` for `--lanes`, `SHA` for `--reds`) names the commit whose
-definition is read: its tree is unpacked from git's objects into a temporary directory, and that
-tree's own copy of this file derives the lanes there (`--derive`, below), so a copy of this file
-taken out of any commit (`git show REV:scripts/lib/dll_lanes.py`) and run with `python3 -I`
-answers by `REV`'s definition, with no import of its own beside it.
+is read. The code that reads is the code that runs: this file and the modules beside it (a
+checkout's or an unpacked tree's `scripts/lib`, run in place with `python3 -I`), whatever commit
+is asked about, since a pinned commit is older than the reader and holds none of it. What is read
+is the commit's: `REV` (default: `HEAD` for `--lanes`, `SHA` for `--reds`) names the commit whose
+tree defines the DLL and its lanes. Its tree is unpacked from git's objects into a temporary
+directory, the running reader's modules are written over its `scripts/lib` (`overlay`: the
+tree's data, its manifests, configurations, lane declarations and workflow, stay its own), and the
+lanes are derived there (`--derive`, below).
 
-A derivation is a function of `REV`'s tree and of this file, which reads it: it is kept under
-`$XDG_CACHE_HOME/wz-dll-lanes` (default `~/.cache`), named by the two hashes and written by a
-rename, so every clone of the machine derives a tree once. A derivation made, not read back, says
+A derivation is a function of `REV`'s tree and of the running reader (every module of
+`scripts/lib` beside this file, `reader_hash`): it is kept under `$XDG_CACHE_HOME/wz-dll-lanes`
+(default `~/.cache`), named by the two hashes and written by a rename, so every clone of the
+machine derives a tree once. A derivation made, not read back, says
 on stderr what it cost (`spent`: unpacking, the builds, the closure, the lanes' units, the
 planner's context, the analyses, the grounds, and where the planner's analyses came from).
 
@@ -73,11 +77,12 @@ written `${{ ... }}` where the plan writes it.
 ## The reds (`--reds SHA`)
 
 A commit's verdict has one reader, `commit_verdict.read_commit` (docs/design/commit-verdicts.md),
-and `--reds` reads through it: `REV`'s own copy of it, in `REV`'s unpacked tree (`--verdict`),
-asked of ci.yml alone. Each unit of ci.yml that runs a DLL lane is red when its verdict is `fail`
+and `--reds` reads through it: the running copy beside this file, asked of ci.yml alone, which
+reads an old commit by its own definition and its own lane parting. Each unit of ci.yml that runs a DLL lane is red when its verdict is `fail`
 and not judged when it is `unjudged`; a unit a run's plan skipped for a pass at the same key is a
 pass there (`inherited`), and so is one a run of a later commit judged at the same key. A DLL lane
-no unit of `REV` runs is not judged, `not owed`. A tree with no `commit_verdict.py` is refused.
+no unit of `REV` runs is not judged, `not owed`. This file run with no `commit_verdict.py` beside it
+is refused.
 
 One JSON line for each `SHA`, in their order, a stable contract (a pinning repository's
 candidate picker reads it); the SHAs of one call that share `REV` share its derivation, one
@@ -142,7 +147,7 @@ class Unreadable(Exception):
     """The runs could not be read."""
 
 
-# -- the outer process: no module beside this file is imported here --------------------------------
+# -- the outer process: of the modules beside this file it imports the verdict reader alone -------
 
 
 def _git_env() -> dict[str, str]:
@@ -195,17 +200,46 @@ def plan_store_dir(root: Path) -> str:
     return str((common if common.is_absolute() else root / common).resolve() / "wz-plan-store")
 
 
+def running_lib() -> Path:
+    """The directory of the running reader: this file's."""
+    return Path(__file__).resolve().parent
+
+
+def reader_files(lib: Path) -> list[Path]:
+    """Every module of the reader at `lib`, sorted."""
+    return sorted(p for p in lib.rglob("*.py") if "__pycache__" not in p.parts)
+
+
+def reader_hash(lib: Path) -> str:
+    """The hash of the reader at `lib`: each module's path below it and its content."""
+    whole = hashlib.sha256()
+    for path in reader_files(lib):
+        whole.update(f"{path.relative_to(lib).as_posix()}\0{hashlib.sha256(path.read_bytes()).hexdigest()}\n".encode())
+    return whole.hexdigest()
+
+
+def overlay(lib: Path, tree: Path) -> int:
+    """The reader at `lib` written over the `scripts/lib` of the unpacked `tree`, module by module:
+    the code that runs is the reader's, what it reads (each file that is not a module) the tree's.
+    The count written."""
+    into = tree / Path(SELF).parent
+    for path in reader_files(lib):
+        dest = into / path.relative_to(lib)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(path.read_bytes())
+    return len(reader_files(lib))
+
+
 def derive_at(root: Path, commit: str) -> dict:
-    """The derivation of `commit`'s definition, made by that commit's own copy of this file in its
-    unpacked tree (`--derive`)."""
+    """The derivation of `commit`'s definition, made by the running reader in `commit`'s unpacked
+    tree (`overlay`, `--derive`)."""
     started = time.monotonic()
     with tempfile.TemporaryDirectory(prefix="wz-dll-lanes-") as tmp:
         tree = Path(tmp)
         unpack(root, commit, tree)
+        overlay(running_lib(), tree)
         unpacked = time.monotonic()
         script = tree / SELF
-        if not script.is_file():
-            raise Refusal(f"the tree of {commit} has no {SELF}: its DLL lanes are not defined there")
         # A store named by the caller (`plan_store.ENV`) is the one it means.
         env = {**os.environ, PLAN_STORE_ENV: os.environ.get(PLAN_STORE_ENV) or plan_store_dir(root)}
         proc = subprocess.run([sys.executable, "-I", str(script), "--derive", commit, "--root", str(root)],
@@ -260,9 +294,9 @@ def cached(directory: Path | None, key: str, make: Callable[[], dict]) -> tuple[
 
 def derivation(root: Path, commit: str, memo: dict[str, dict] | None = None) -> dict:
     """`derive_at(root, commit)`, kept by what it is a function of: the commit's tree, which holds
-    every definition it reads and the copy of this file that makes it, and this file, which reads it
-    (`cache_dir`). `at` is `commit` whichever commit of the tree made it."""
-    key = f"{git(root, 'rev-parse', commit + '^{tree}')}-{hashlib.sha256(Path(__file__).read_bytes()).hexdigest()[:16]}"
+    every definition it reads, and the running reader, which reads it (`reader_hash`,
+    `cache_dir`). `at` is `commit` whichever commit of the tree made it."""
+    key = f"{git(root, 'rev-parse', commit + '^{tree}')}-{reader_hash(running_lib())[:16]}"
     if memo is not None and key in memo:
         return {**memo[key], "at": commit}
     got, kept = cached(cache_dir(), key, lambda: derive_at(root, commit))
@@ -285,30 +319,42 @@ def origin_repo(root: Path) -> str:
     return f"{m.group(1)}/{m.group(2)}"
 
 
-def read_verdicts(root: Path, at: str, shas: list[str], repo: str) -> list[dict]:
-    """The verdicts (`commit_verdict.read_commit`, of ci.yml) of each of `shas`, by the units
-    `at` defines, read by `at`'s own copy of this file and of `commit_verdict.py` in its unpacked
-    tree (`--verdict`): the one reader of a commit's hosted verdicts, and `at`'s."""
-    with tempfile.TemporaryDirectory(prefix="wz-dll-lanes-") as tmp:
-        tree = Path(tmp)
-        unpack(root, at, tree)
-        if not (tree / VERDICT_READER).is_file():
-            raise Refusal(f"the tree of {at} has no {VERDICT_READER}: it reads no commit's verdict")
-        env = {**os.environ, PLAN_STORE_ENV: os.environ.get(PLAN_STORE_ENV) or plan_store_dir(root)}
-        proc = subprocess.run([sys.executable, "-I", str(tree / SELF), "--verdict", *shas, "--at", at,
-                               "--repo", repo, "--root", str(root)], cwd=tree, capture_output=True, text=True, env=env)
-    said = proc.stderr.strip()[-2000:]
-    if proc.returncode == UNREADABLE:
-        raise Unreadable(said)
-    if proc.returncode != 0:
-        raise Refusal(f"the verdicts read at {at} failed ({proc.returncode}): {said}")
+def verdict_reader(root: Path, repo: str) -> Callable[[str, str], dict]:
+    """A reader of a commit's verdict of ci.yml by `at`'s units (`read(sha, at)`): the running
+    `commit_verdict.read_commit` beside this file, the one reader of hosted verdicts, which reads an
+    old commit by its own lane parting. Each page of the API, each file at a commit and each
+    commit's lanes are read once for every commit it is asked of."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
     try:
-        answers = [json.loads(line) for line in proc.stdout.splitlines() if line.strip()]
-    except ValueError as err:
-        raise Refusal(f"the verdicts read at {at} are not JSON lines: {err}") from err
-    if [a.get("sha") for a in answers] != shas:
-        raise Refusal(f"the verdicts read at {at} answer {[a.get('sha') for a in answers]}, not {shas}")
-    return answers
+        import commit_verdict  # noqa: E402
+    except ImportError as err:
+        raise Refusal(f"{Path(VERDICT_READER).name} is not beside {Path(__file__).name}: run this file in "
+                      f"place, in a checkout or an unpacked tree ({err})") from err
+
+    held: dict[str, bytes] = {}
+    shown: dict[tuple[str, str], str | None] = {}
+    git_show = commit_verdict.git_show(root)
+
+    def fetch(path: str) -> bytes:
+        if path not in held:
+            held[path] = commit_verdict.gh_fetch(path)
+        return held[path]
+
+    def show(rev: str, path: str) -> str | None:
+        if (rev, path) not in shown:
+            shown[(rev, path)] = git_show(rev, path)
+        return shown[(rev, path)]
+
+    prints = commit_verdict.local_prints(root, show)
+
+    def read(sha: str, at: str) -> dict:
+        try:
+            return commit_verdict.read_commit(fetch, repo, sha, at, [WORKFLOW], root=root, show=show, prints=prints)
+        except commit_verdict.Refusal as err:
+            raise Refusal(str(err)) from err
+        except commit_verdict.Unreadable as err:
+            raise Unreadable(str(err)) from err
+    return read
 
 
 def project(derived: dict, answer: dict) -> dict:
@@ -329,49 +375,14 @@ def project(derived: dict, answer: dict) -> dict:
             "lanes": lanes, "jobs": sorted({u["job"] for u in mine}), "reds": reds, "unjudged": unjudged}
 
 
-def reds(root: Path, shas: list[str], at: str | None, repo: str) -> Iterator[dict]:
-    """`--reds`: the line of each of `shas`, in their order, as it is read; the SHAs that share
-    a definition share its derivation and one reading of their verdicts."""
+def reds(root: Path, shas: list[str], at: str | None, read: Callable[[str, str], dict],
+         derive: Callable[[Path, str, dict], dict] = derivation) -> Iterator[dict]:
+    """`--reds`: the line of each of `shas`, in their order, as it is read, each by the
+    definition of `at` or else of its own tree; the SHAs that share a tree share its derivation."""
     memo: dict[str, dict] = {}
-    read: dict[str, dict] = {}
     for sha in shas:
         here = at or sha
-        if sha not in read:
-            group = [s for s in shas if (at or s) == here and s not in read]
-            read.update(zip(group, read_verdicts(root, here, group, repo)))
-        yield project(derivation(root, here, memo), read[sha])
-
-
-def verdicts(root: Path, shas: list[str], at: str, repo: str) -> Iterator[dict]:
-    """`--verdict`, run in `at`'s unpacked tree: `commit_verdict.read_commit` of ci.yml for each
-    of `shas`, by the clone at `root`, in one process that reads what they share once."""
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
-    import commit_verdict  # noqa: E402
-
-    # What the SHAs share is read once: each page of the API (the runs, a run's jobs and plan), each
-    # file at a commit, and each commit's lanes and digests (`local_prints` keeps them by commit).
-    held: dict[str, bytes] = {}
-    shown: dict[tuple[str, str], str | None] = {}
-    git_show = commit_verdict.git_show(root)
-
-    def fetch(path: str) -> bytes:
-        if path not in held:
-            held[path] = commit_verdict.gh_fetch(path)
-        return held[path]
-
-    def show(rev: str, path: str) -> str | None:
-        if (rev, path) not in shown:
-            shown[(rev, path)] = git_show(rev, path)
-        return shown[(rev, path)]
-
-    prints = commit_verdict.local_prints(root, show)
-    for sha in shas:
-        try:
-            yield commit_verdict.read_commit(fetch, repo, sha, at, [WORKFLOW], root=root, show=show, prints=prints)
-        except commit_verdict.Refusal as err:
-            raise Refusal(str(err)) from err
-        except commit_verdict.Unreadable as err:
-            raise Unreadable(str(err)) from err
+        yield project(derive(root, here, memo), read(sha, here))
 
 
 # -- the derivation, run in the unpacked tree of the commit it reads ---------------------------------
@@ -590,7 +601,9 @@ def derive(root: Path, rev: str) -> dict:
         raise Refusal(f"the tree of {rev} has no {WORKFLOW_PATH}")
     steps = lane_steps(lane_verdicts.units(WORKFLOW, yaml.safe_load(text)))
     try:
-        units = lane_digest.lanes(root, rev, only=set(steps))
+        # Planned by its own script's parting, as a tree compared and not judged: the running
+        # planner's parting may refuse an older tree's script (`lane_digest.lanes`).
+        units = lane_digest.lanes(root, rev, judged=False, only=set(steps))
         took("units")
         ctx = lane_digest.context(root, rev)
         took("context")
@@ -880,9 +893,10 @@ def selftest() -> int:
                cached(blocked / "cache", "t-s", make) == (make(), False) and cached(None, "t-s", make)[1] is False)
 
 
-    # The verdicts of several SHAs in one process: red if a page, a file at a commit or the lanes
-    # of a commit (`prints`) are read again for the second SHA, or the reader's refusal of the
-    # runs is not this file's.
+    # The verdicts are read by the running reader, of every SHA asked and of an old tree that holds
+    # no reader: red if a page, a file at a commit or the lanes of a commit (`prints`) are read
+    # again for a second SHA, the reader's refusal of the runs is not this file's, or a SHA whose
+    # tree has no reader is refused.
     fetched: list[str] = []
     shows: list[tuple[str, str]] = []
     calls: list[tuple] = []
@@ -899,35 +913,58 @@ def selftest() -> int:
         fetch(f"repos/{repo}/runs")
         show(at, WORKFLOW_PATH)
         calls.append((sha_, at, workflows, prints))
-        return {"sha": sha_}
+        return {"sha": sha_, "at": at, "runs": [], "units": []}
 
     fake.read_commit = read_commit
     held_module = sys.modules.get("commit_verdict")
     sys.modules["commit_verdict"] = fake
     try:
-        got = list(verdicts(Path("."), [sha, "b" * 40], sha, "o/r"))
-        try:
-            list(verdicts(Path("."), ["unreadable"], sha, "o/r"))
-            refused = None
-        except Unreadable as err:
-            refused = str(err)
+        with tempfile.TemporaryDirectory(prefix="wz-dll-lanes-selftest-") as tmp:
+            old = Path(tmp) / "old"
+            (old / "scripts" / "lib").mkdir(parents=True)
+            (old / "scripts" / "lib" / "lanes.toml").write_text("old\n", encoding="utf-8")
+            (old / "README.md").write_text("old\n", encoding="utf-8")
+            git(old, "init", "-q")
+            git(old, "add", "-A")
+            git(old, "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", "-c", "user.name=s",
+                "-c", "user.email=s@s", "commit", "-q", "-m", "old")
+            past = commit_of(old, "HEAD")
+            unpacked = Path(tmp) / "tree"
+            unpacked.mkdir()
+            unpack(old, past, unpacked)
+            written = overlay(running_lib(), unpacked)
+            expect("an old tree is read by the running reader, its own data kept",
+                   written == len(reader_files(running_lib())) and (unpacked / SELF).is_file()
+                   and (unpacked / VERDICT_READER).is_file()
+                   and (unpacked / "scripts" / "lib" / "lanes.toml").read_text(encoding="utf-8") == "old\n")
+            read = verdict_reader(old, "o/r")
+            got = list(reds(old, [past, "b" * 40], None, read, lambda _root, rev, _memo: {"lanes": ["C1"], "at": rev}))
+            try:
+                read("unreadable", past)
+                refused = None
+            except Unreadable as err:
+                refused = str(err)
     finally:
         if held_module is None:
             sys.modules.pop("commit_verdict", None)
         else:
             sys.modules["commit_verdict"] = held_module
+    expect("a SHA whose tree holds no reader is judged, each by its own tree",
+           [g["sha"] for g in got] == [past, "b" * 40] and [g["at"] for g in got] == [past, "b" * 40]
+           and all(g["unjudged"] == [{"lane": "C1", "job": "", "why": NOT_OWED}] for g in got), got)
     expect("the SHAs of one call share each page, each file at a commit and the lanes of each commit",
-           got == [{"sha": sha}, {"sha": "b" * 40}] and fetched == ["repos/o/r/runs"]
-           and shows == [(sha, WORKFLOW_PATH)] and calls[0][3] is calls[1][3]
-           and [c[:3] for c in calls] == [(sha, sha, [WORKFLOW]), ("b" * 40, sha, [WORKFLOW])], (got, fetched, shows, calls))
+           fetched == ["repos/o/r/runs"] and shows == [(past, WORKFLOW_PATH), ("b" * 40, WORKFLOW_PATH)]
+           and calls[0][3] is calls[1][3]
+           and [c[:3] for c in calls] == [(past, past, [WORKFLOW]), ("b" * 40, "b" * 40, [WORKFLOW])],
+           (fetched, shows, calls))
     expect("runs the reader cannot read are this file's unreadable", refused == "gh api: HTTP 404", refused)
+    expect("the reader's hash moves with any module of it", len(reader_hash(running_lib())) == 64)
 
     # The command line: a usage error is exit 2, before anything is read.
     with contextlib.redirect_stderr(io.StringIO()):
-        usage = [main(["--reds"]), main(["--lanes", "--check"]), main(["--derive", sha]),
-                 main(["--verdict", sha, "--at", sha, "--repo", "o/r"]), main(["--verdict", sha, "--root", "."])]
-    expect("a mode without its value, two modes, --derive or --verdict without --root, --verdict without "
-           "--at or --repo are usage errors", usage == [USAGE] * 5, usage)
+        usage = [main(["--reds"]), main(["--lanes", "--check"]), main(["--derive", sha])]
+    expect("a mode without its value, two modes, and --derive without --root are usage errors",
+           usage == [USAGE] * 3, usage)
 
     print(f"dll-lanes selftest: {cases} cases ok")
     return 0
@@ -941,7 +978,6 @@ def main(argv: list[str]) -> int:
     mode.add_argument("--check", action="store_true")
     mode.add_argument("--selftest", action="store_true")
     mode.add_argument("--derive", metavar="REV", help=argparse.SUPPRESS)
-    mode.add_argument("--verdict", metavar="SHA", nargs="+", help=argparse.SUPPRESS)
     ap.add_argument("--at", metavar="REV")
     ap.add_argument("--repo", metavar="OWNER/NAME")
     ap.add_argument("--root", metavar="DIR", help=argparse.SUPPRESS)
@@ -957,12 +993,6 @@ def main(argv: list[str]) -> int:
                 raise Refusal("--derive is run with --root, by --lanes and --reds")
             print(json.dumps(derive(Path(args.root), args.derive), sort_keys=True))
             return ANSWERED
-        if args.verdict:
-            if not (args.root and args.at and args.repo):
-                raise Refusal("--verdict is run with --root, --at and --repo, by --reds")
-            for answer in verdicts(Path(args.root), args.verdict, args.at, args.repo):
-                print(json.dumps(answer, sort_keys=True), flush=True)
-            return ANSWERED
         root = checkout_root(Path.cwd())
         if args.check:
             return check(root)
@@ -973,7 +1003,7 @@ def main(argv: list[str]) -> int:
         shas = [commit_of(root, rev) for rev in args.reds]
         at = commit_of(root, args.at) if args.at else None
         repo = args.repo or origin_repo(root)
-        for line in reds(root, shas, at, repo):
+        for line in reds(root, shas, at, verdict_reader(root, repo)):
             print(json.dumps(line, sort_keys=True), flush=True)
         return ANSWERED
     except Refusal as err:
