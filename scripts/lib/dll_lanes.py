@@ -154,6 +154,7 @@ import io
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -324,14 +325,15 @@ def derive_at(root: Path, commit: str, record: Path | None = None, objects: Path
         extra = ["--record", str(record)] if record is not None else []
         if objects is not None:
             extra += ["--objects", str(objects), "--of", named]
-        proc = subprocess.run([sys.executable, "-I", str(script), "--derive", commit, "--root", str(root), *extra],
-                              cwd=tree, capture_output=True, text=True, env=env)
-    for line in said_by_derivation(proc.stderr):
+        status, stdout, stderr = run_whole(
+            [sys.executable, "-I", str(script), "--derive", commit, "--root", str(root),
+             "--parent", str(os.getpid()), *extra], tree, env)
+    for line in said_by_derivation(stderr):
         print(line, file=sys.stderr, flush=True)
-    if proc.returncode != 0:
-        raise Refusal(f"the derivation at {named} failed ({proc.returncode}): {proc.stderr.strip()[-2000:]}")
+    if status != 0:
+        raise Refusal(f"the derivation at {named} failed ({status}): {stderr.strip()[-2000:]}")
     try:
-        out = json.loads(proc.stdout.strip().splitlines()[-1])
+        out = json.loads(stdout.strip().splitlines()[-1])
     except (IndexError, ValueError) as err:
         raise Refusal(f"the derivation at {named} printed no JSON line: {err}") from err
     if out.get("schema") != SCHEMA:
@@ -339,6 +341,28 @@ def derive_at(root: Path, commit: str, record: Path | None = None, objects: Path
     out["spent"] = {"unpack": round(unpacked - started, 1), "whole": round(time.monotonic() - started, 1),
                     **(out.get("spent") or {})}
     return out
+
+
+def run_whole(argv: list[str], cwd: Path, env: Mapping[str, str]) -> tuple[int, str, str]:
+    """The status of the program `argv` and what it wrote on stdout and stderr, once it ends and
+    with what it left running ended too. It writes to files: a pipe ends when the last process that
+    holds it does, and a worker the program left behind held one for hours after it."""
+    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+        # A session of its own, whose processes can be ended together.
+        proc = subprocess.Popen(argv, cwd=cwd, env=dict(env), stdin=subprocess.DEVNULL, stdout=out, stderr=err,
+                                start_new_session=True)
+        try:
+            # Waited for and not yet reaped, so its number still names its group.
+            os.waitid(os.P_PID, proc.pid, os.WEXITED | os.WNOWAIT)
+        finally:
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(proc.pid, signal.SIGKILL)
+            status = proc.wait()
+        said = []
+        for stream in (out, err):
+            stream.seek(0)
+            said.append(stream.read().decode("utf-8", "replace"))
+    return status, said[0], said[1]
 
 
 def said_by_derivation(stderr: str) -> list[str]:
@@ -1139,6 +1163,7 @@ def check(root: Path) -> int:
 
 
 def selftest() -> int:
+    global overlay
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import collections
     import types
@@ -1620,6 +1645,56 @@ def selftest() -> int:
     expect("runs the reader cannot read are this file's unreadable", refused == "gh api: HTTP 404", refused)
     expect("the reader's hash moves with any module of it", len(reader_hash(running_lib())) == 64)
 
+    # A derivation that is killed is a refusal at once, though a worker it left runs on with its
+    # output, and that worker ends too: red if the answer waits for the last holder of the output.
+    killed = (
+        "import os, signal, sys, time\n"
+        "open(os.environ['WZ_SELFTEST_SAYS'], 'w').write(' '.join(sys.argv[1:]))\n"
+        "pid = os.fork()\n"
+        "if pid == 0:\n    time.sleep(120)\n    os._exit(0)\n"
+        "open(os.environ['WZ_SELFTEST_SAYS'], 'a').write(f'\\n{pid}')\n"
+        "print('some', file=sys.stderr, flush=True)\n"
+        "os.kill(os.getpid(), signal.SIGKILL)\n")
+    held_overlay = overlay
+    with git_tree.Fixture() as fx, tempfile.TemporaryDirectory(prefix="wz-dll-lanes-selftest-") as tmp:
+        at = fx.commit({"a.txt": "a\n"})
+        says = Path(tmp) / "says"
+
+        def fake_overlay(_lib: Path, tree: Path) -> int:
+            (tree / SELF).parent.mkdir(parents=True)
+            (tree / SELF).write_text(killed, encoding="utf-8")
+            return 1
+
+        overlay = fake_overlay
+        os.environ["WZ_SELFTEST_SAYS"] = str(says)
+        begun = time.monotonic()
+        try:
+            derive_at(fx.root, at)
+            refused_as = "nothing"
+        except Refusal as err:
+            refused_as = str(err)
+        finally:
+            overlay = held_overlay
+            del os.environ["WZ_SELFTEST_SAYS"]
+        took = time.monotonic() - begun
+        told, left = says.read_text(encoding="utf-8").split("\n")
+        gone, until = False, time.monotonic() + 20
+        while not gone and time.monotonic() < until:
+            # One killed and not yet reaped has no command line.
+            try:
+                gone = not (Path("/proc") / left / "cmdline").read_bytes()
+            except OSError:
+                gone = True
+            time.sleep(0.02)
+    expect("a derivation that dies is refused at once, what it left running ended with it",
+           "failed (-9)" in refused_as and "some" in refused_as and took < 60 and gone, (refused_as, took, gone))
+    expect("a derivation is told the process it ends with", f"--parent {os.getpid()}" in told, told)
+    # Red if a derivation does not ask to end with that process: one that is gone already ends it.
+    orphan = subprocess.run([sys.executable, __file__, "--derive", sha, "--root", "/nonexistent", "--parent", "1"],
+                            capture_output=True, text=True)
+    expect("a derivation whose reader is gone ends", (orphan.returncode, orphan.stderr) == (1, ""),
+           (orphan.returncode, orphan.stderr[-300:]))
+
     # The command line: a usage error is exit 2, before anything is read.
     with contextlib.redirect_stderr(io.StringIO()):
         usage = [main(["--reds"]), main(["--lanes", "--check"]), main(["--derive", sha])]
@@ -1643,6 +1718,7 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--record", metavar="FILE", help=argparse.SUPPRESS)
     ap.add_argument("--objects", metavar="DIR", help=argparse.SUPPRESS)
     ap.add_argument("--of", metavar="SHA", help=argparse.SUPPRESS)
+    ap.add_argument("--parent", metavar="PID", type=int, help=argparse.SUPPRESS)
     ap.add_argument("--at", metavar="REV")
     ap.add_argument("--repo", metavar="OWNER/NAME")
     ap.add_argument("--ask", action="store_true")
@@ -1657,6 +1733,12 @@ def main(argv: list[str]) -> int:
         if args.derive:
             if not args.root:
                 raise Refusal("--derive is run with --root, by --lanes and --reds")
+            if args.parent:
+                # It ends with the process that reads its answer, however that one ends.
+                sys.path.insert(0, str(Path(__file__).resolve().parent))
+                import tool_memory  # noqa: E402
+
+                tool_memory.die_with_parent(args.parent)
             if args.record:
                 derived, asked = recorded(Path(args.root), args.derive)
                 Path(args.record).write_text(json.dumps(asked, sort_keys=True), encoding="utf-8")

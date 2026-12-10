@@ -64,9 +64,11 @@ import hashlib
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 from typing import Callable, Iterable, Iterator, NamedTuple
 
@@ -809,6 +811,20 @@ def _cat_file(root: Path) -> _CatFile:
     return reader
 
 
+def _let_go() -> None:
+    """In a fork: close its copies of the readers' pipes, which it does not use. A reader ends when
+    the process that started it does, and not when the last fork of that one does."""
+    while _CAT_FILES:
+        _, reader = _CAT_FILES.popitem()
+        for end in (reader.proc.stdin, reader.proc.stdout):
+            if end is not None:
+                end.close()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_let_go)
+
+
 class WorkTree(_Tree):
     """The checkout: the index's paths and oids, and each file's bytes as they are on disk."""
 
@@ -1107,6 +1123,29 @@ def selftest() -> int:
             os.environ.pop("GIT_DIR", None)
         else:
             os.environ["GIT_DIR"] = saved
+    # Red if a fork keeps the process's reader open: the reader would outlive the process that
+    # started it for as long as any fork of that one runs.
+    if hasattr(os, "fork"):
+        with Fixture() as fx:
+            fx.commit({"a.txt": "a\n"})
+            reader = _cat_file(fx.root)
+            fork = os.fork()
+            if fork == 0:
+                try:
+                    time.sleep(60)
+                finally:
+                    os._exit(0)
+            assert reader.proc.stdin is not None
+            try:
+                reader.proc.stdin.close()
+                try:
+                    ended = reader.proc.wait(timeout=20) == 0
+                except subprocess.TimeoutExpired:
+                    ended = False
+            finally:
+                os.kill(fork, signal.SIGKILL)
+                os.waitpid(fork, 0)
+        expect("a reader ends with the process that started it, whatever forks of that one run", ended)
     # A guarded tree: a reader is refused what its declaration does not name, and a recording
     # guard keeps it instead. Red if a read, a glob or a listing outside the declaration passes, if
     # a declared one is refused, or if the guard outlives its scope.
