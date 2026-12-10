@@ -6446,6 +6446,71 @@
       "carry_forward_bullets": [
         "Nothing is carried."
       ]
+    },
+    "Round 5099": {
+      "decision_summary": "- The model run's nanosecond-to-tick conversion is one function every host compiles and tests, so the Windows clock branch is a single call; the design states the remaining order of deterministic-test moves and the next model step, atomics instrumented as switch points with SeqCst total order and Acquire/Release happens-before.",
+      "changes_bullets": [
+        "70c4ac2e41 docs(design): F2 order and F2a, atomics in the model",
+        "91de8ab55d refactor(capi-pico): ticks_of_nanos in os/arith.rs, the Windows branch calls it"
+      ],
+      "verification_bullets": [
+        "arith test 1 ran; clippy -D warnings pico default and model forms clean."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The Windows branch is not compiled on Windows yet: bx has no Windows host in its registry (bx session queue)."
+      ]
+    },
+    "Round 5100": {
+      "decision_summary": "- A pool's worker count is derived from what the run was given (CPU mask, cgroup quota, bx grant, and memory over a measured 768 MB a worker) instead of one, and says which limit bound it; the DLL pin pick reads candidates newest first and stops at the first that qualifies, with a progress line per commit.",
+      "changes_bullets": [
+        "f35252d5bd feat(jobs): derive the worker count from the run's grant",
+        "872772d408 wz_corpus::jobs follows the same rule",
+        "3967d641e3 feat(dll-lanes): pick reads newest first and stops at the first qualifying",
+        "96a183e6b8 the derivation's worker line reaches the caller",
+        "971fd847d9 docs(ci): the pool comment states the derived rule"
+      ],
+      "verification_bullets": [
+        "jobs, capability_cost_gate and dll_lanes selftests (red first; dll_lanes 49); dll_lanes --check without WZ_JOBS 17 workers 485 s; bx cargo test -p wz-corpus jobs ran 6; clippy wz-corpus -D warnings; 16 static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A real --pick under cProfile follows the landing to attribute the old 56-minute run."
+      ]
+    },
+    "Round 5101": {
+      "decision_summary": "- Two red wz-verify tests on main pass again with their expectations derived from the source: the reduced-docs port builds its usage from the script's command list (held equal to the script's subparsers), and the workflow cache budget selftest counts its arms from the case lists instead of a fixed 33.",
+      "changes_bullets": [
+        "f11f864f37 fix(wz-verify): derive the reduced-docs usage and the selftest arm count"
+      ],
+      "verification_bullets": [
+        "By bx: wz-verify reduced_docs_gate and workflow_cache_budget_gate tests 19 passed (both reds and the new command-list test); clippy wz-verify -D warnings clean. The reds were made by 82ac6becf6 (a parts subcommand) and 7854cf7bc7 (a new followed arm)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Nothing is carried."
+      ]
+    },
+    "Round 5102": {
+      "decision_summary": "- The size runs state their own memory: size-explain runs itself through bx with a declared floor and want and provisions kconfiglib first, and size-verdict's image builds declare theirs, because bx's guess from command words (0.9 to 1.2 GB) was killed by runs that peak at 1.4 to 1.8 GB.",
+      "changes_bullets": [
+        "8c720d6796 feat(size): size-explain.sh with declared memory; size-verdict image builds declare memory"
+      ],
+      "verification_bullets": [
+        "bash -n rc 0 for both scripts; 14 static gates rc 0; the memory range comes from bx's recorded peaks (explain 1.39-1.83 GB over 8 runs on 4 machines, image builds 0.60-1.71 GB over 13 runs)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Nothing is carried."
+      ]
     }
   },
   "inventory_entries": {
