@@ -4,22 +4,34 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  Whether the chunks a[a_start..a_end] and b[b_start..b_end] can be one chunk:
-  zenoh's `chunk_intersect`, in its order. Equal bytes meet; then a chunk that
-  begins with `@` (VERBATIM, the admin namespace) meets nothing else; then `*`
-  (when `wild_single`) meets any chunk; then `$*` (when `wild_dsl`): one side's sub-parts
-  must be found in the other side's text, and two `$*` chunks meet when their
-  leading sub-parts are prefix-compatible and their trailing ones
-  suffix-compatible, since each side's middle sub-parts can be spelled inside
-  the other's `$*`. A wildcard whose flag is off is a literal. `**` never
-  reaches here: the sequence walks resolve it.
+  Whether the chunk a[a_start..a_end] relates to the chunk b[b_start..b_end]
+  by `relation`, with the codes keyexpr_relation reads:
+  * 0 - the pattern chunk a matches the chunk b of a key read as a literal: a
+    `*` or `$*` of b is its bytes.
+  * 1 - a and b can be one chunk: zenoh's `chunk_intersect`, symmetric.
+  * 2 - a covers every chunk b covers: zenoh's `chunk_includes`.
+
+  The three share every step but the last, in zenoh's order. Equal bytes
+  relate; an empty chunk relates to nothing else; a chunk that begins with `@`
+  (VERBATIM, the admin namespace) relates to nothing else; then `*` (when
+  `wild_single`): a `*` of a relates to any chunk, and a `*` of b to any
+  chunk for the intersection, to nothing but `*` for the inclusion, and is a
+  literal for the match. Then `$*` (when `wild_dsl`): for the match and the
+  inclusion a `$*` chunk of a relates to what its sub-parts are found in, the
+  other chunk's text read as the haystack, and a chunk of a without `$*` to no
+  chunk it does not equal. For the intersection either side's `$*` chunk
+  meets a chunk without `$*` its sub-parts are found in, and two `$*` chunks
+  meet when their leading sub-parts are prefix-compatible and their trailing
+  ones suffix-compatible, since each side's middle sub-parts can be spelled
+  inside the other's `$*`. A wildcard whose flag is off is a literal. `**`
+  never reaches here as a wildcard: the programme over the chunks resolves it.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"
        xmlns:sce="http://sce.dev/ext"
        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
        xsi:schemaLocation="http://sce.dev/ext sce-forge.xsd"
        sce:kind="algorithm"
-       name="keyexpr_chunk_intersects"
+       name="keyexpr_chunk_relate"
        version="1.0">
   <sce:import kind="algorithm" src="keyexpr_range_equal.scxml" as="keyexpr_range_equal"/>
   <sce:import kind="algorithm" src="keyexpr_has_dsl.scxml" as="keyexpr_has_dsl"/>
@@ -31,6 +43,7 @@
     <sce:param name="b" type="bytes"/>
     <sce:param name="b_start" type="uint32"/>
     <sce:param name="b_end" type="uint32"/>
+    <sce:param name="relation" type="uint8"/>
     <sce:param name="wild_single" type="bool"/>
     <sce:param name="wild_dsl" type="bool"/>
     <sce:return type="bool"/>
@@ -42,14 +55,11 @@
     <sce:if cond="b_end &gt; len(b)">
       <sce:return expr="false"/>
     </sce:if>
-    <sce:if cond="a_start &gt;= a_end">
-      <sce:return expr="keyexpr_range_equal(a, a_start, a_end, b, b_start, b_end)"/>
-    </sce:if>
-    <sce:if cond="b_start &gt;= b_end">
-      <sce:return expr="false"/>
-    </sce:if>
     <sce:if cond="keyexpr_range_equal(a, a_start, a_end, b, b_start, b_end)">
       <sce:return expr="true"/>
+    </sce:if>
+    <sce:if cond="a_start &gt;= a_end || b_start &gt;= b_end">
+      <sce:return expr="false"/>
     </sce:if>
     <!-- @verbatim: reached only by an equal chunk. -->
     <sce:if cond="a[a_start] === 64 || b[b_start] === 64">
@@ -61,14 +71,19 @@
       <sce:if cond="a[a_start] === 42 &amp;&amp; a_next === a_end">
         <sce:return expr="true"/>
       </sce:if>
-      <sce:if cond="b[b_start] === 42 &amp;&amp; b_next === b_end">
-        <sce:return expr="true"/>
+      <!-- A `*` of b: any chunk meets it, only `*` covers it, and to a
+           match it is a byte. -->
+      <sce:if cond="relation !== 0 &amp;&amp; b[b_start] === 42 &amp;&amp; b_next === b_end">
+        <sce:return expr="relation === 1"/>
       </sce:if>
     </sce:if>
     <sce:if cond="!wild_dsl">
       <sce:return expr="false"/>
     </sce:if>
     <sce:var name="a_dsl" type="bool" init="keyexpr_has_dsl(a, a_start, a_end)"/>
+    <sce:if cond="relation !== 1">
+      <sce:return expr="a_dsl &amp;&amp; keyexpr_dsl_matches(a, a_start, a_end, b, b_start, b_end)"/>
+    </sce:if>
     <sce:var name="b_dsl" type="bool" init="keyexpr_has_dsl(b, b_start, b_end)"/>
     <sce:if cond="a_dsl &amp;&amp; !b_dsl">
       <sce:return expr="keyexpr_dsl_matches(a, a_start, a_end, b, b_start, b_end)"/>

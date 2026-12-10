@@ -1,7 +1,7 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: c99186ca2600b1cfaf38adeff3769ef130a3a3218a5f4e8e13ad06da9059aab6
-// source: keyexpr_chunk_intersects.scxml
-// SCE-MAP: keyexpr_chunk_intersects.scxml:17 :: _forge_body
+// source-hash: 8e778bf9698b5afad29892a58b791e781e7875db7c8af2b94a7a0bb204f9eb88
+// source: keyexpr_chunk_relate.scxml
+// SCE-MAP: keyexpr_chunk_relate.scxml:29 :: _forge_body
 
 // SCE Forge: Auto-generated from Extended SCXML (sce:kind="algorithm")
 // Runtime: sce_forge_runtime
@@ -18,25 +18,22 @@ use super::keyexpr_dsl_matches;
 /// The digest of the document this unit is generated from (docs/adr/0174): a unit
 /// that names this one by its path is held to it where the two are compiled.
 #[allow(dead_code)]
-pub const SCE_DOCUMENT_DIGEST: u64 = 0xc99186ca2600b1cf;
+pub const SCE_DOCUMENT_DIGEST: u64 = 0x8e778bf9698b5afa;
 
 #[allow(clippy::all)]
 #[allow(unused_assignments)]
-pub fn keyexpr_chunk_intersects(a: &[u8], a_start: u32, a_end: u32, b: &[u8], b_start: u32, b_end: u32, wild_single: bool, wild_dsl: bool) -> bool {
+pub fn keyexpr_chunk_relate(a: &[u8], a_start: u32, a_end: u32, b: &[u8], b_start: u32, b_end: u32, relation: u8, wild_single: bool, wild_dsl: bool) -> bool {
     if a_end > a.len() as u32 {
         return false;
     }
     if b_end > b.len() as u32 {
         return false;
     }
-    if a_start >= a_end {
-        return keyexpr_range_equal::keyexpr_range_equal(a, a_start, a_end, b, b_start, b_end);
-    }
-    if b_start >= b_end {
-        return false;
-    }
     if keyexpr_range_equal::keyexpr_range_equal(a, a_start, a_end, b, b_start, b_end) {
         return true;
+    }
+    if a_start >= a_end || b_start >= b_end {
+        return false;
     }
     if sce_forge_runtime::algorithm::proven::at(&a, a_start) == 64 || sce_forge_runtime::algorithm::proven::at(&b, b_start) == 64 {
         return false;
@@ -47,14 +44,17 @@ pub fn keyexpr_chunk_intersects(a: &[u8], a_start: u32, a_end: u32, b: &[u8], b_
         if sce_forge_runtime::algorithm::proven::at(&a, a_start) == 42 && a_next == a_end {
             return true;
         }
-        if sce_forge_runtime::algorithm::proven::at(&b, b_start) == 42 && b_next == b_end {
-            return true;
+        if relation != 0 && sce_forge_runtime::algorithm::proven::at(&b, b_start) == 42 && b_next == b_end {
+            return relation == 1;
         }
     }
     if !wild_dsl {
         return false;
     }
     let a_dsl: bool = keyexpr_has_dsl::keyexpr_has_dsl(a, a_start, a_end);
+    if relation != 1 {
+        return a_dsl && keyexpr_dsl_matches::keyexpr_dsl_matches(a, a_start, a_end, b, b_start, b_end);
+    }
     let b_dsl: bool = keyexpr_has_dsl::keyexpr_has_dsl(b, b_start, b_end);
     if a_dsl && !b_dsl {
         return keyexpr_dsl_matches::keyexpr_dsl_matches(a, a_start, a_end, b, b_start, b_end);

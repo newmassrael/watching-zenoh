@@ -1763,12 +1763,25 @@ id = "kx-M1"
 title = "the three relations over one chunk programme and one chunk comparator"
 design = "docs/size/steps/keyexpr-one-pass.md"
 section = "4"
+status = "branch"
+branch = "kxsize-1210"
+families = ["keyexpr"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-client-coop-nostd-on-use", "pico-peer-coop"]
+owner = "kxsize"
+estimate = [300, 900]
+deletes = ["keyexpr_chunk_intersects", "keyexpr_chunk_includes", "keyexpr_chunk_matches", "keyexpr_matches"]
+
+[[step]]
+id = "kx-M2"
+title = "one linear matcher without a chunk bound in place of the walk and the programme"
+design = "docs/size/steps/keyexpr-one-pass.md"
+section = "4.6"
 status = "not-started"
 families = ["keyexpr"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-client-coop-nostd-on-use", "pico-peer-coop"]
 owner = "kxsize"
-estimate = [900, 1600]
-deletes = ["keyexpr_walk", "keyexpr_chunk_includes", "keyexpr_chunk_matches"]
+after = ["kx-M1"]
+deletes = ["keyexpr_walk", "keyexpr_relation_dp"]
 
 # ---- documents: every file under docs/size ----
 

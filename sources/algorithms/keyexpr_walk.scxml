@@ -27,12 +27,17 @@
   at, read once when it moves there; the backtrack frame carries those of the
   chunk of p it resumes at.
 
-  `relation` names the chunk step:
-  * 0 - p is a pattern over the literal key t (keyexpr_matches): `*` takes a
-    chunk that is not VERBATIM, any other chunk must match
-    (keyexpr_chunk_matches), and a `**` of t is two bytes, never 2.
-  * 1 - p and t intersect (keyexpr_chunk_intersects).
-  * 2 - p covers t (keyexpr_chunk_includes).
+  `relation` names the relation, with the codes keyexpr_relation reads, and
+  keyexpr_chunk_relate relates two chunks by it:
+  * 0 - p is a pattern over the literal key t: a `**` of t is two bytes,
+    never 2.
+  * 1 - p and t intersect.
+  * 2 - p covers t.
+
+  keyexpr_relation asks the walk only where the key buffer grows
+  (`bounded` off): it answers in one pass a pair the programme over the
+  prefixes (keyexpr_relation_dp) would fill a table for, and a pair of more
+  than 63 chunks a side that the programme's row cannot hold.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"
        xmlns:sce="http://sce.dev/ext"
@@ -43,9 +48,7 @@
        version="1.0">
   <sce:import kind="algorithm" src="keyexpr_chunk_end.scxml" as="keyexpr_chunk_end"/>
   <sce:import kind="algorithm" src="keyexpr_chunk_kind.scxml" as="keyexpr_chunk_kind"/>
-  <sce:import kind="algorithm" src="keyexpr_chunk_matches.scxml" as="keyexpr_chunk_matches"/>
-  <sce:import kind="algorithm" src="keyexpr_chunk_intersects.scxml" as="keyexpr_chunk_intersects"/>
-  <sce:import kind="algorithm" src="keyexpr_chunk_includes.scxml" as="keyexpr_chunk_includes"/>
+  <sce:import kind="algorithm" src="keyexpr_chunk_relate.scxml" as="keyexpr_chunk_relate"/>
   <sce:signature>
     <sce:param name="p" type="bytes"/>
     <sce:param name="t" type="bytes"/>
@@ -96,22 +99,7 @@
         <sce:var name="take" type="bool" init="false"/>
         <sce:var name="star_star" type="bool" init="wild_double &amp;&amp; pkind === 2"/>
         <sce:if cond="!star_star">
-          <sce:if cond="relation === 1">
-            <sce:assign target="take" expr="keyexpr_chunk_intersects(p, ps, pe, t, ts, te, wild_single, wild_dsl)"/>
-            <sce:else>
-              <sce:if cond="relation === 2">
-                <sce:assign target="take" expr="keyexpr_chunk_includes(p, ps, pe, t, ts, te, wild_single, wild_dsl)"/>
-                <sce:else>
-                  <sce:if cond="wild_single &amp;&amp; pkind === 1">
-                    <sce:assign target="take" expr="keyexpr_chunk_kind(t, ts, te) !== 3"/>
-                    <sce:else>
-                      <sce:assign target="take" expr="keyexpr_chunk_matches(p, ps, pe, t, ts, te, wild_dsl)"/>
-                    </sce:else>
-                  </sce:if>
-                </sce:else>
-              </sce:if>
-            </sce:else>
-          </sce:if>
+          <sce:assign target="take" expr="keyexpr_chunk_relate(p, ps, pe, t, ts, te, relation, wild_single, wild_dsl)"/>
         </sce:if>
         <sce:if cond="star_star || take">
           <!-- p moves to its next chunk: past a `**` that takes nothing of t

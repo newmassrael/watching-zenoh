@@ -1,7 +1,7 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: 8542a43ccbca92634cbbed529e2825cab002e2e9a5b8405cb646246c2816b85a
+// source-hash: e49961aeffa8b2400037be5e6f0ed8cd26323670bfefae9aa1fb347cac813a77
 // source: keyexpr_relation.scxml
-// SCE-MAP: keyexpr_relation.scxml:38 :: _forge_body
+// SCE-MAP: keyexpr_relation.scxml:40 :: _forge_body
 
 // SCE Forge: Auto-generated from Extended SCXML (sce:kind="algorithm")
 // Runtime: none
@@ -20,7 +20,7 @@ use super::keyexpr_relation_dp;
 /// The digest of the document this unit is generated from (docs/adr/0174): a unit
 /// that names this one by its path is held to it where the two are compiled.
 #[allow(dead_code)]
-pub const SCE_DOCUMENT_DIGEST: u64 = 0x8542a43ccbca9263;
+pub const SCE_DOCUMENT_DIGEST: u64 = 0xe49961aeffa8b240;
 
 #[allow(clippy::all)]
 #[allow(unused_assignments)]
@@ -43,23 +43,16 @@ pub fn keyexpr_relation(a: &[u8], b: &[u8], relation: u8, wild_single: bool, wil
     if !sa.star && !sb.star {
         return keyexpr_range_equal::keyexpr_range_equal(a, 0, a.len() as u32, b, 0, b.len() as u32);
     }
-    let includes: bool = relation == 2;
-    let da: bool = wild_double && sa.double_star;
-    let db: bool = wild_double && sb.double_star;
-    if db {
-        if !da {
-            if includes {
-                return false;
-            }
-            return keyexpr_walk::keyexpr_walk(b, a, 1, wild_single, wild_double, dsl) == 1;
+    if !bounded {
+        if !(wild_double && sa.double_star) {
+            return relation == 1 && keyexpr_walk::keyexpr_walk(b, a, 1, wild_single, wild_double, dsl) == 1;
         }
-        if sb.chunks <= 63 {
-            return keyexpr_relation_dp::keyexpr_relation_dp(a, b, true, !includes, includes, wild_single, dsl);
-        }
-        if sa.chunks <= 63 {
-            return keyexpr_relation_dp::keyexpr_relation_dp(b, a, !includes, true, includes, wild_single, dsl);
-        }
-        return false;
     }
-    return keyexpr_walk::keyexpr_walk(a, b, relation, wild_single, wild_double, dsl) == 1;
+    if sb.chunks <= 63 {
+        return keyexpr_relation_dp::keyexpr_relation_dp(a, b, true, relation, wild_single, wild_double, dsl);
+    }
+    if sa.chunks <= 63 {
+        return keyexpr_relation_dp::keyexpr_relation_dp(b, a, false, relation, wild_single, wild_double, dsl);
+    }
+    return false;
 }

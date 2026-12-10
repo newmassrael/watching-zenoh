@@ -496,7 +496,7 @@ SECTIONS
     *(.text._RNvCs*_16wz_keyexpr_match6relate .text.unlikely._RNvCs*_16wz_keyexpr_match6relate)
     *(.text._RNvMs*_NtCs*_12wz_capi_coop6engineINtB*_9LinkRooms*E6behind* .text.unlikely._RNvMs*_NtCs*_12wz_capi_coop6engineINtB*_9LinkRooms*E6behind*)
     *(.text._RNvNtNtCs*_16wz_keyexpr_match9generated12keyexpr_walk12keyexpr_walk .text.unlikely._RNvNtNtCs*_16wz_keyexpr_match9generated12keyexpr_walk12keyexpr_walk)
-    *(.text._RNvNtNtCs*_16wz_keyexpr_match9generated24keyexpr_chunk_intersects24keyexpr_chunk_intersects .text.unlikely._RNvNtNtCs*_16wz_keyexpr_match9generated24keyexpr_chunk_intersects24keyexpr_chunk_intersects)
+    *(.text._RNvNtNtCs*_16wz_keyexpr_match9generated20keyexpr_chunk_relate20keyexpr_chunk_relate .text.unlikely._RNvNtNtCs*_16wz_keyexpr_match9generated20keyexpr_chunk_relate20keyexpr_chunk_relate)
     *(.text._RINvNtCs*_15wz_runtime_coop13erased_socket11stream_ends*E* .text.unlikely._RINvNtCs*_15wz_runtime_coop13erased_socket11stream_ends*E*)
     *(.text._RINvNtCs*_15wz_runtime_coop13erased_socket12stream_write*E* .text.unlikely._RINvNtCs*_15wz_runtime_coop13erased_socket12stream_write*E*)
     *(.text._RINvNtCs*_15wz_runtime_coop13erased_socket15stream_try_read*E* .text.unlikely._RINvNtCs*_15wz_runtime_coop13erased_socket15stream_try_read*E*)

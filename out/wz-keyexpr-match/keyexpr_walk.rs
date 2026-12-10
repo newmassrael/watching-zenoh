@@ -1,7 +1,7 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: 3be2e8f6efb4540b74d26a6480862d83ca6821aae693b539bfc38f788199efe5
+// source-hash: 4095b64e2f67be534952e3153fc9353b473243f96712c4f0848957e4013a7b1f
 // source: keyexpr_walk.scxml
-// SCE-MAP: keyexpr_walk.scxml:37 :: _forge_body
+// SCE-MAP: keyexpr_walk.scxml:42 :: _forge_body
 
 // SCE Forge: Auto-generated from Extended SCXML (sce:kind="algorithm")
 // Runtime: sce_forge_runtime
@@ -13,14 +13,12 @@
 
 use super::keyexpr_chunk_end;
 use super::keyexpr_chunk_kind;
-use super::keyexpr_chunk_matches;
-use super::keyexpr_chunk_intersects;
-use super::keyexpr_chunk_includes;
+use super::keyexpr_chunk_relate;
 
 /// The digest of the document this unit is generated from (docs/adr/0174): a unit
 /// that names this one by its path is held to it where the two are compiled.
 #[allow(dead_code)]
-pub const SCE_DOCUMENT_DIGEST: u64 = 0x3be2e8f6efb4540b;
+pub const SCE_DOCUMENT_DIGEST: u64 = 0x4095b64e2f67be53;
 
 #[allow(clippy::all)]
 #[allow(unused_assignments)]
@@ -57,19 +55,7 @@ pub fn keyexpr_walk(p: &[u8], t: &[u8], relation: u8, wild_single: bool, wild_do
             let mut take: bool = false;
             let star_star: bool = wild_double && pkind == 2;
             if !star_star {
-                if relation == 1 {
-                    take = keyexpr_chunk_intersects::keyexpr_chunk_intersects(p, ps, pe, t, ts, te, wild_single, wild_dsl);
-                } else {
-                    if relation == 2 {
-                        take = keyexpr_chunk_includes::keyexpr_chunk_includes(p, ps, pe, t, ts, te, wild_single, wild_dsl);
-                    } else {
-                        if wild_single && pkind == 1 {
-                            take = keyexpr_chunk_kind::keyexpr_chunk_kind(t, ts, te) != 3;
-                        } else {
-                            take = keyexpr_chunk_matches::keyexpr_chunk_matches(p, ps, pe, t, ts, te, wild_dsl);
-                        }
-                    }
-                }
+                take = keyexpr_chunk_relate::keyexpr_chunk_relate(p, ps, pe, t, ts, te, relation, wild_single, wild_dsl);
             }
             if star_star || take {
                 if pe < pn {
