@@ -609,6 +609,7 @@ cases = ["pico-api-coop-nostd"]
 owner = "sz-codec-1210"
 estimate = [700, 1500]
 
+# codec-C6 and codec-C9 wait for SCE's SR11 in the pin: sz-codec-c6-1210 (aa32c6cfe0) holds both.
 [[step]]
 id = "codec-C6"
 title = "the readers and consumers read the entries the view keeps"
@@ -640,7 +641,7 @@ title = "the admission rule as document data, judged by the scan"
 design = "docs/size/steps/codec-parity.md"
 section = "11.4"
 status = "branch"
-branch = "sz-codec-c9a-1210"
+branch = "sz-codec-c6-1210"
 families = ["codec"]
 cases = ["pico-api-coop-nostd"]
 owner = "sz-codec-1210"
