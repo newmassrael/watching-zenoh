@@ -357,7 +357,16 @@ def hold(script: str, argv: list[str] | None = None, root: pathlib.Path | None =
     _HELD.update(budget=budget, owner=owner, limit_mb=mb)
     _prctl()
 
-    def read(_signum: int, _frame: object) -> None:
+    def read(signum: int, _frame: object) -> None:
+        # The timer is set again when the read ends: the sum of a large process takes the kernel
+        # longer than the timer's turn, and a timer that ran on would read inside its own read.
+        try:
+            look()
+        finally:
+            if not _HELD.get("released"):
+                signal.setitimer(signal.ITIMER_REAL if signum == signal.SIGALRM else signal.ITIMER_PROF, HOLD_SECONDS)
+
+    def look() -> None:
         state["reads"] += 1
         me = os.getpid()
         held = _status_kb(me)[1]
@@ -402,7 +411,7 @@ def hold(script: str, argv: list[str] | None = None, root: pathlib.Path | None =
         die_with_parent(state["parent"])
         signal.signal(signal.SIGTERM, signal.SIG_DFL)
         state["reads"] = 0
-        signal.setitimer(signal.ITIMER_PROF, HOLD_SECONDS, HOLD_SECONDS)
+        signal.setitimer(signal.ITIMER_PROF, HOLD_SECONDS)
 
     def terminated(signum: int, _frame: object) -> None:
         # Ended from outside: what it runs is told to end too, not left running under init, and
@@ -429,7 +438,7 @@ def hold(script: str, argv: list[str] | None = None, root: pathlib.Path | None =
     signal.signal(signal.SIGALRM, read)
     signal.signal(signal.SIGPROF, read)
     signal.signal(signal.SIGTERM, terminated)
-    signal.setitimer(signal.ITIMER_REAL, HOLD_SECONDS, HOLD_SECONDS)
+    signal.setitimer(signal.ITIMER_REAL, HOLD_SECONDS)
     os.register_at_fork(before=forking, after_in_child=forked)
     atexit.register(release)
     return mb
@@ -569,6 +578,7 @@ def unreserve() -> None:
 
 def release() -> None:
     """Stop `hold`'s reading of this process (before an `os.exec*`, which keeps a timer)."""
+    _HELD["released"] = True
     signal.setitimer(signal.ITIMER_REAL, 0)
     signal.setitimer(signal.ITIMER_PROF, 0)
 
@@ -952,7 +962,7 @@ def selftest() -> int:
             ("forks.py", 64, "local"), ("grows.py", 48, "local"), ("grows.py --selftest", 48, "local"), ("holds.py", 500, "local"),
             ("holds.py --big", 400, "local"), ("holds.py --selftest", 100, "local"),
             ("late.py", 100, "local"), ("lingers.py", 64, "local"), ("missing.py", 10, "local"), ("nester.py", 100, "local"), ("nohold.py", 100, "local"),
-            ("nohold.py --check", 10, "local"), ("orphans.py", 100, "local"), ("pathed.py", 100, "local"), ("sleeper.py", 100, "local"), ("spawns.py", 400, "local"), ("stampede.py", 150, "local"), ("swallows.py", 48, "local"),
+            ("nohold.py --check", 10, "local"), ("orphans.py", 100, "local"), ("pathed.py", 100, "local"), ("sleeper.py", 100, "local"), ("slow.py", 100, "local"), ("spawns.py", 400, "local"), ("stampede.py", 150, "local"), ("swallows.py", 48, "local"),
             ("terminated.py", 400, "local"), ("waits.py", 64, "local")))
         # A tool that holds N MB of its own (--big: 72, else 8), for S seconds.
         (lib / "holds.py").write_text(tool(
@@ -1000,6 +1010,14 @@ def selftest() -> int:
             "import pathlib, subprocess\nhere = pathlib.Path(__file__).parent\n"
             "child = subprocess.Popen([sys.executable, str(here / 'holds.py'), '8', '30'])\n"
             "(here / 'terminated.pid').write_text(str(child.pid))\nchild.wait()"))
+        # A tool whose tree takes longer to sum than its timer's turn, as one of gigabytes does: it
+        # ends 9 when one sum started inside another.
+        (lib / "slow.py").write_text(tool(
+            "import time\ndepth = [0, 0]\n\ndef slow(_root):\n    depth[0] += 1\n    depth[1] = max(depth)\n"
+            "    until = time.monotonic() + 0.2\n    while time.monotonic() < until:\n        pass\n    depth[0] -= 1\n"
+            "    return 0\n\ntool_memory._group_kb = slow\ntool_memory.reads_tree = lambda *_: True\n"
+            "until = time.monotonic() + 1\nwhile time.monotonic() < until:\n    pass\n"
+            "sys.exit(0 if depth[1] == 1 else 9)"))
         (lib / "sleeper.py").write_text(tool("import time\ntime.sleep(float(sys.argv[1]))"))
         (lib / "nester.py").write_text(tool(
             "import pathlib, subprocess\nhere = pathlib.Path(__file__).parent\n"
@@ -1103,6 +1121,10 @@ def selftest() -> int:
         built = measure(f"{LIB}/builds.py", [], cap_mb=1024, cwd=root)
         expect("a tool whose build holds more than its budget runs to its end", built.rc == 0 and built.group_kb >= 80 << 10,
                built)
+        # Red if a read of the tool's memory started inside another: a tool of 9 GB, whose sum takes
+        # the kernel longer than the timer's turn, ended in a recursion and not in its stop.
+        slow = subprocess.run([sys.executable, "-I", str(lib / "slow.py")], timeout=60)
+        expect("a read of what a tool holds never starts inside another", slow.returncode == 0, slow.returncode)
         # Red if the grant were not read: the run's table allows 500 MB.
         granted = subprocess.run([sys.executable, "-I", str(lib / "holds.py"), "120", "1"], capture_output=True,
                                  text=True, timeout=60, env={**os.environ, GRANT_ENV: "64"})
