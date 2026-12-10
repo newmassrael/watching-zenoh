@@ -31,6 +31,46 @@ pub struct ExtZint {
 
 #[allow(dead_code)]
 impl ExtZint {
+    /// The rows of the value's table, one per field in wire order
+    /// (docs/adr/0180, D3).
+    const LAYOUT_ROWS: &'static [::sce_forge_runtime::table::CodecRow] = &[
+        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, value), ::sce_forge_runtime::table::Form::ZInt { bits: 64, into: Some(<u64 as ::sce_forge_runtime::table::StatedScalar>::SCALAR) }),
+    ];
+}
+
+impl ::sce_forge_runtime::__private::Sealed for ExtZint {}
+
+// SAFETY: each row's offset is its field's own (`offset_of!`), the place of
+// each field has the type its row's form writes, which the calls below name,
+// and every field is a row, which the destructure below names; the size and
+// the alignment are the type's own, which `CodecTable::new` and `LAID_OUT`
+// hold the table to.
+unsafe impl ::sce_forge_runtime::table::TableType for ExtZint {
+    const TABLE: &'static ::sce_forge_runtime::table::CodecTable = {
+        ::sce_forge_runtime::table::place_is::<Self, u64>(|v| &v.value);
+        let _: fn(&Self) = |v| {
+            let Self { value: _ } = v;
+        };
+        &::sce_forge_runtime::table::CodecTable::new(
+            ::sce_forge_runtime::table::TableKey {
+                document: 0,
+                codec: "ext_zint",
+                form: ::sce_forge_runtime::table::TableForm::Owned { profile: "" },
+            },
+            ::core::mem::size_of::<Self>(),
+            ::core::mem::align_of::<Self>(),
+            Self::LAYOUT_ROWS,
+        )
+    };
+}
+
+// SAFETY: the value holds no byte string, text or list, here or in a codec it
+// holds, so its table writes no place as lent.
+unsafe impl<'f> ::sce_forge_runtime::table::TableLayout<'f> for ExtZint {}
+
+
+#[allow(dead_code)]
+impl ExtZint {
     /// Construct an instance with every field at its own type's
     /// [`Default`]. Generated procedure_l2 code stores codec instances
     /// as owned members and needs an infallible constructor to
@@ -386,6 +426,43 @@ impl ExtZintWire {
         Ok(sink.position())
     }
 }
+
+
+#[allow(dead_code)]
+impl ExtZintParts {
+    /// The rows of the value's table, one per field in wire order
+    /// (docs/adr/0180, D3).
+    const LAYOUT_ROWS: &'static [::sce_forge_runtime::table::CodecRow] = &[
+        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, value), ::sce_forge_runtime::table::Form::ZInt { bits: 64, into: Some(<u64 as ::sce_forge_runtime::table::StatedScalar>::SCALAR) }),
+    ];
+}
+
+impl ::sce_forge_runtime::__private::Sealed for ExtZintParts {}
+
+// SAFETY: each row's offset is its field's own (`offset_of!`), the place of
+// each field has the type its row's form writes, which the calls below name,
+// and every field is a row, which the destructure below names; the size and
+// the alignment are the type's own, which `CodecTable::new` and `LAID_OUT`
+// hold the table to.
+unsafe impl ::sce_forge_runtime::table::TableType for ExtZintParts {
+    const TABLE: &'static ::sce_forge_runtime::table::CodecTable = {
+        ::sce_forge_runtime::table::place_is::<Self, u64>(|v| &v.value);
+        let _: fn(&Self) = |v| {
+            let Self { value: _ } = v;
+        };
+        &::sce_forge_runtime::table::CodecTable::new(
+            ::sce_forge_runtime::table::TableKey {
+                document: 0,
+                codec: "ext_zint",
+                form: ::sce_forge_runtime::table::TableForm::Parts,
+            },
+            ::core::mem::size_of::<Self>(),
+            ::core::mem::align_of::<Self>(),
+            Self::LAYOUT_ROWS,
+        )
+    };
+}
+
 
 
 // ── View (ADR 0049) ──────────────────────────────────────────────────

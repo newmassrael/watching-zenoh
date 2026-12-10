@@ -215,6 +215,75 @@ impl<S: QueryExtBodyStorage> Default for QueryExtBodyVariantIn<S> {
 }
 
 #[allow(dead_code)]
+impl<S: QueryExtBodyStated> QueryExtBodyIn<S> {
+    /// The body of the arm of the tag 0x0.
+    const LAYOUT_ARM_0: ::sce_forge_runtime::table::ArmBody = ::sce_forge_runtime::table::ArmBody::Built(::sce_forge_runtime::table::BuiltArm { discriminant: 0, at: ::core::mem::align_of::<QueryExtBodyVariantIn<S>>(), table: <super::ext_unit::ExtUnit as ::sce_forge_runtime::table::TableType>::TABLE, inputs: &[] });
+
+    /// The body of the arm of the tag 0x1.
+    const LAYOUT_ARM_1: ::sce_forge_runtime::table::ArmBody = ::sce_forge_runtime::table::ArmBody::Built(::sce_forge_runtime::table::BuiltArm { discriminant: 1, at: ::core::mem::align_of::<QueryExtBodyVariantIn<S>>(), table: <super::ext_zint::ExtZint as ::sce_forge_runtime::table::TableType>::TABLE, inputs: &[] });
+
+    /// The body of the arm of the tag 0x2.
+    const LAYOUT_ARM_2: ::sce_forge_runtime::table::ArmBody = ::sce_forge_runtime::table::ArmBody::Built(::sce_forge_runtime::table::BuiltArm { discriminant: 2, at: ::core::mem::align_of::<QueryExtBodyVariantIn<S>>(), table: <super::ext_zbuf::ExtZbufOwned<S> as ::sce_forge_runtime::table::TableType>::TABLE, inputs: &[] });
+
+    /// The body of the default arm.
+    const LAYOUT_ARM_DEFAULT: ::sce_forge_runtime::table::ArmBody = ::sce_forge_runtime::table::ArmBody::Built(::sce_forge_runtime::table::BuiltArm { discriminant: 3, at: ::core::mem::align_of::<QueryExtBodyVariantIn<S>>() + ::core::mem::size_of::<QueryExtBodyUnknownTag>().next_multiple_of(::core::mem::align_of::<super::ext_unit::ExtUnit>()), table: <super::ext_unit::ExtUnit as ::sce_forge_runtime::table::TableType>::TABLE, inputs: &[] });
+
+    /// The known arms of the variant, by ascending tag.
+    const LAYOUT_ARM_ROWS: &'static [::sce_forge_runtime::table::ArmRow] = &[::sce_forge_runtime::table::ArmRow { tag: 0, body: Self::LAYOUT_ARM_0 }, ::sce_forge_runtime::table::ArmRow { tag: 1, body: Self::LAYOUT_ARM_1 }, ::sce_forge_runtime::table::ArmRow { tag: 2, body: Self::LAYOUT_ARM_2 }];
+
+    /// The arms of the variant as rows (docs/adr/0180, D4): the enum's
+    /// layout, its known arms, what a tag none of them names is read as and
+    /// the arm a value made by default holds.
+    const LAYOUT_ARMS: &'static ::sce_forge_runtime::table::VariantRows = &::sce_forge_runtime::table::VariantRows::new(
+        ::core::mem::size_of::<QueryExtBodyVariantIn<S>>(),
+        ::core::mem::align_of::<QueryExtBodyVariantIn<S>>(),
+        Self::LAYOUT_ARM_ROWS,
+        ::sce_forge_runtime::table::Otherwise::Kept { tag_at: ::core::mem::align_of::<QueryExtBodyVariantIn<S>>(), tag_bytes: ::core::mem::size_of::<QueryExtBodyUnknownTag>() as u8, body: Self::LAYOUT_ARM_DEFAULT },
+        Some(0),
+    );
+
+    /// The rows of the value's table, one per field in wire order
+    /// (docs/adr/0180, D3).
+    const LAYOUT_ROWS: &'static [::sce_forge_runtime::table::CodecRow] = &[
+        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, body), ::sce_forge_runtime::table::Form::Variant { tag: ::sce_forge_runtime::table::Bits { from: ::sce_forge_runtime::table::Source::Input(0), shift: 0, mask: 0xff }, arms: Self::LAYOUT_ARMS }),
+    ];
+}
+
+impl<S: QueryExtBodyStated> ::sce_forge_runtime::__private::Sealed for QueryExtBodyIn<S> {}
+
+// SAFETY: each row's offset is its field's own (`offset_of!`), the place of
+// each field has the type its row's form writes, which the calls below name,
+// and every field is a row, which the destructure below names; the size and
+// the alignment are the type's own, which `CodecTable::new` and `LAID_OUT`
+// hold the table to.
+unsafe impl<S: QueryExtBodyStated> ::sce_forge_runtime::table::TableType for QueryExtBodyIn<S> {
+    const TABLE: &'static ::sce_forge_runtime::table::CodecTable = {
+        ::sce_forge_runtime::table::place_is::<Self, QueryExtBodyVariantIn<S>>(|v| &v.body);
+        let _: fn(&Self) = |v| {
+            let Self { body: _ } = v;
+        };
+        &::sce_forge_runtime::table::CodecTable::new(
+            ::sce_forge_runtime::table::TableKey {
+                document: 0,
+                codec: "query_ext_body",
+                form: ::sce_forge_runtime::table::TableForm::Owned { profile: <S as ::sce_forge_runtime::table::StatedProfile>::NAME },
+            },
+            ::core::mem::size_of::<Self>(),
+            ::core::mem::align_of::<Self>(),
+            Self::LAYOUT_ROWS,
+        )
+    };
+}
+
+// SAFETY: every place the table writes as lent is a byte string or a text of
+// the profile `S`, here and in each codec the value holds, and `S` takes a
+// frame of `'f` (`LendsFor<'f>`).
+unsafe impl<'f, S: QueryExtBodyStated + ::sce_forge_runtime::table::LendsFor<'f>> ::sce_forge_runtime::table::TableLayout<'f> for QueryExtBodyIn<S> {}
+
+
+// `QueryExtBody` by the size model (docs/adr/0203): printed: owned 964 B as a table, 144 B printed; view 952 B as a table, 144 B printed; parts 940 B as a table, 72 B printed; its owned table is no smaller than its printed body.
+
+#[allow(dead_code)]
 impl<S: QueryExtBodyStorage> QueryExtBodyIn<S> {
     /// Construct an instance with every field at its own type's
     /// [`Default`]. Generated procedure_l2 code stores codec instances
@@ -785,6 +854,69 @@ impl QueryExtBodyWire {
 }
 
 
+#[allow(dead_code)]
+impl<'a> QueryExtBodyParts<'a> {
+    /// The body of the arm of the tag 0x0.
+    const LAYOUT_ARM_0: ::sce_forge_runtime::table::ArmBody = ::sce_forge_runtime::table::ArmBody::Built(::sce_forge_runtime::table::BuiltArm { discriminant: 0, at: ::core::mem::align_of::<QueryExtBodyPartsBody<'a>>(), table: <super::ext_unit::ExtUnitParts as ::sce_forge_runtime::table::TableType>::TABLE, inputs: &[] });
+
+    /// The body of the arm of the tag 0x1.
+    const LAYOUT_ARM_1: ::sce_forge_runtime::table::ArmBody = ::sce_forge_runtime::table::ArmBody::Built(::sce_forge_runtime::table::BuiltArm { discriminant: 1, at: ::core::mem::align_of::<QueryExtBodyPartsBody<'a>>(), table: <super::ext_zint::ExtZintParts as ::sce_forge_runtime::table::TableType>::TABLE, inputs: &[] });
+
+    /// The body of the arm of the tag 0x2.
+    const LAYOUT_ARM_2: ::sce_forge_runtime::table::ArmBody = ::sce_forge_runtime::table::ArmBody::Built(::sce_forge_runtime::table::BuiltArm { discriminant: 2, at: ::core::mem::align_of::<QueryExtBodyPartsBody<'a>>(), table: <super::ext_zbuf::ExtZbufParts<'a> as ::sce_forge_runtime::table::TableType>::TABLE, inputs: &[] });
+
+    /// The body of the default arm.
+    const LAYOUT_ARM_DEFAULT: ::sce_forge_runtime::table::ArmBody = ::sce_forge_runtime::table::ArmBody::Built(::sce_forge_runtime::table::BuiltArm { discriminant: 3, at: ::core::mem::align_of::<QueryExtBodyPartsBody<'a>>() + ::core::mem::size_of::<QueryExtBodyUnknownTag>().next_multiple_of(::core::mem::align_of::<super::ext_unit::ExtUnitParts>()), table: <super::ext_unit::ExtUnitParts as ::sce_forge_runtime::table::TableType>::TABLE, inputs: &[] });
+
+    /// The known arms of the variant, by ascending tag.
+    const LAYOUT_ARM_ROWS: &'static [::sce_forge_runtime::table::ArmRow] = &[::sce_forge_runtime::table::ArmRow { tag: 0, body: Self::LAYOUT_ARM_0 }, ::sce_forge_runtime::table::ArmRow { tag: 1, body: Self::LAYOUT_ARM_1 }, ::sce_forge_runtime::table::ArmRow { tag: 2, body: Self::LAYOUT_ARM_2 }];
+
+    /// The arms of the variant as rows (docs/adr/0180, D4): the enum's
+    /// layout, its known arms, what a tag none of them names is read as and
+    /// the arm a value made by default holds.
+    const LAYOUT_ARMS: &'static ::sce_forge_runtime::table::VariantRows = &::sce_forge_runtime::table::VariantRows::new(
+        ::core::mem::size_of::<QueryExtBodyPartsBody<'a>>(),
+        ::core::mem::align_of::<QueryExtBodyPartsBody<'a>>(),
+        Self::LAYOUT_ARM_ROWS,
+        ::sce_forge_runtime::table::Otherwise::Kept { tag_at: ::core::mem::align_of::<QueryExtBodyPartsBody<'a>>(), tag_bytes: ::core::mem::size_of::<QueryExtBodyUnknownTag>() as u8, body: Self::LAYOUT_ARM_DEFAULT },
+        Some(0),
+    );
+
+    /// The rows of the value's table, one per field in wire order
+    /// (docs/adr/0180, D3).
+    const LAYOUT_ROWS: &'static [::sce_forge_runtime::table::CodecRow] = &[
+        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, body), ::sce_forge_runtime::table::Form::Variant { tag: ::sce_forge_runtime::table::Bits { from: ::sce_forge_runtime::table::Source::Input(0), shift: 0, mask: 0xff }, arms: Self::LAYOUT_ARMS }),
+    ];
+}
+
+impl<'a> ::sce_forge_runtime::__private::Sealed for QueryExtBodyParts<'a> {}
+
+// SAFETY: each row's offset is its field's own (`offset_of!`), the place of
+// each field has the type its row's form writes, which the calls below name,
+// and every field is a row, which the destructure below names; the size and
+// the alignment are the type's own, which `CodecTable::new` and `LAID_OUT`
+// hold the table to.
+unsafe impl<'a> ::sce_forge_runtime::table::TableType for QueryExtBodyParts<'a> {
+    const TABLE: &'static ::sce_forge_runtime::table::CodecTable = {
+        ::sce_forge_runtime::table::place_is::<Self, QueryExtBodyPartsBody<'a>>(|v| &v.body);
+        let _: fn(&Self) = |v| {
+            let Self { body: _ } = v;
+        };
+        &::sce_forge_runtime::table::CodecTable::new(
+            ::sce_forge_runtime::table::TableKey {
+                document: 0,
+                codec: "query_ext_body",
+                form: ::sce_forge_runtime::table::TableForm::Parts,
+            },
+            ::core::mem::size_of::<Self>(),
+            ::core::mem::align_of::<Self>(),
+            Self::LAYOUT_ROWS,
+        )
+    };
+}
+
+
+
 // ── View (ADR 0049) ──────────────────────────────────────────────────
 /// What a read of `QueryExtBodyView` asks of the hook it shows each chain entry to
 /// (docs/adr/0171): a `ChainHook` of the entry of every chain the read reaches, this
@@ -1102,6 +1234,73 @@ impl<'a> QueryExtBodyView<'a> {
         }
     }
 }
+
+#[allow(dead_code)]
+impl<'a> QueryExtBodyView<'a> {
+    /// The body of the arm of the tag 0x0.
+    const LAYOUT_ARM_0: ::sce_forge_runtime::table::ArmBody = ::sce_forge_runtime::table::ArmBody::Built(::sce_forge_runtime::table::BuiltArm { discriminant: 0, at: ::core::mem::align_of::<QueryExtBodyViewVariant<'a>>(), table: <super::ext_unit::ExtUnitView as ::sce_forge_runtime::table::TableType>::TABLE, inputs: &[] });
+
+    /// The body of the arm of the tag 0x1.
+    const LAYOUT_ARM_1: ::sce_forge_runtime::table::ArmBody = ::sce_forge_runtime::table::ArmBody::Built(::sce_forge_runtime::table::BuiltArm { discriminant: 1, at: ::core::mem::align_of::<QueryExtBodyViewVariant<'a>>(), table: <super::ext_zint::ExtZintView as ::sce_forge_runtime::table::TableType>::TABLE, inputs: &[] });
+
+    /// The body of the arm of the tag 0x2.
+    const LAYOUT_ARM_2: ::sce_forge_runtime::table::ArmBody = ::sce_forge_runtime::table::ArmBody::Built(::sce_forge_runtime::table::BuiltArm { discriminant: 2, at: ::core::mem::align_of::<QueryExtBodyViewVariant<'a>>(), table: <super::ext_zbuf::ExtZbufView<'a> as ::sce_forge_runtime::table::TableType>::TABLE, inputs: &[] });
+
+    /// The body of the default arm.
+    const LAYOUT_ARM_DEFAULT: ::sce_forge_runtime::table::ArmBody = ::sce_forge_runtime::table::ArmBody::Built(::sce_forge_runtime::table::BuiltArm { discriminant: 3, at: ::core::mem::align_of::<QueryExtBodyViewVariant<'a>>() + ::core::mem::size_of::<QueryExtBodyUnknownTag>().next_multiple_of(::core::mem::align_of::<super::ext_unit::ExtUnitView>()), table: <super::ext_unit::ExtUnitView as ::sce_forge_runtime::table::TableType>::TABLE, inputs: &[] });
+
+    /// The known arms of the variant, by ascending tag.
+    const LAYOUT_ARM_ROWS: &'static [::sce_forge_runtime::table::ArmRow] = &[::sce_forge_runtime::table::ArmRow { tag: 0, body: Self::LAYOUT_ARM_0 }, ::sce_forge_runtime::table::ArmRow { tag: 1, body: Self::LAYOUT_ARM_1 }, ::sce_forge_runtime::table::ArmRow { tag: 2, body: Self::LAYOUT_ARM_2 }];
+
+    /// The arms of the variant as rows (docs/adr/0180, D4): the enum's
+    /// layout, its known arms, what a tag none of them names is read as and
+    /// the arm a value made by default holds.
+    const LAYOUT_ARMS: &'static ::sce_forge_runtime::table::VariantRows = &::sce_forge_runtime::table::VariantRows::new(
+        ::core::mem::size_of::<QueryExtBodyViewVariant<'a>>(),
+        ::core::mem::align_of::<QueryExtBodyViewVariant<'a>>(),
+        Self::LAYOUT_ARM_ROWS,
+        ::sce_forge_runtime::table::Otherwise::Kept { tag_at: ::core::mem::align_of::<QueryExtBodyViewVariant<'a>>(), tag_bytes: ::core::mem::size_of::<QueryExtBodyUnknownTag>() as u8, body: Self::LAYOUT_ARM_DEFAULT },
+        Some(0),
+    );
+
+    /// The rows of the value's table, one per field in wire order
+    /// (docs/adr/0180, D3).
+    const LAYOUT_ROWS: &'static [::sce_forge_runtime::table::CodecRow] = &[
+        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, body), ::sce_forge_runtime::table::Form::Variant { tag: ::sce_forge_runtime::table::Bits { from: ::sce_forge_runtime::table::Source::Input(0), shift: 0, mask: 0xff }, arms: Self::LAYOUT_ARMS }),
+    ];
+}
+
+impl<'a> ::sce_forge_runtime::__private::Sealed for QueryExtBodyView<'a> {}
+
+// SAFETY: each row's offset is its field's own (`offset_of!`), the place of
+// each field has the type its row's form writes, which the calls below name,
+// and every field is a row, which the destructure below names; the size and
+// the alignment are the type's own, which `CodecTable::new` and `LAID_OUT`
+// hold the table to.
+unsafe impl<'a> ::sce_forge_runtime::table::TableType for QueryExtBodyView<'a> {
+    const TABLE: &'static ::sce_forge_runtime::table::CodecTable = {
+        ::sce_forge_runtime::table::place_is::<Self, QueryExtBodyViewVariant<'a>>(|v| &v.body);
+        let _: fn(&Self) = |v| {
+            let Self { body: _ } = v;
+        };
+        &::sce_forge_runtime::table::CodecTable::new(
+            ::sce_forge_runtime::table::TableKey {
+                document: 0,
+                codec: "query_ext_body",
+                form: ::sce_forge_runtime::table::TableForm::View,
+            },
+            ::core::mem::size_of::<Self>(),
+            ::core::mem::align_of::<Self>(),
+            Self::LAYOUT_ROWS,
+        )
+    };
+}
+
+// SAFETY: every place the table writes as lent is a byte string, a text or a
+// list of the view, here and in each view it holds, which borrows the frame of
+// `'a`, the view's own lifetime.
+unsafe impl<'a> ::sce_forge_runtime::table::TableLayout<'a> for QueryExtBodyView<'a> {}
+
 
 // ── Owned projection (storage-parameterised native form) ─────────────
 // `QueryExtBody<'a>` above is a zero-copy view borrowing the decode

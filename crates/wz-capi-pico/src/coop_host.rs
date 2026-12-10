@@ -23,26 +23,41 @@
 // clock and the random source are the host's.
 #[cfg(feature = "os-host")]
 mod os_host {
-    /// The host's sockets as the session's links: without its datagram links in a build without
-    /// pico's unicast UDP link (`link-udp`).
-    #[cfg(feature = "link-udp")]
-    pub(crate) type Links = wz_runtime_posix::host::Links<wz_capi_coop::LinkCount>;
-    #[cfg(not(feature = "link-udp"))]
-    pub(crate) type Links = wz_runtime_posix::host::StreamLinks<wz_capi_coop::LinkCount>;
+    /// The host's sockets as the session's links: its datagram socket where the build has pico's
+    /// unicast UDP link (`link-udp`) and its `tcp/` dial where it has pico's TCP link
+    /// (`link-tcp`), each refused as unsupported where it has not.
+    pub(crate) type Links = wz_capi_coop::ip_links::IpLinks<
+        Datagrams,
+        TcpDial,
+        wz_capi_coop::ip_links::NoDial,
+        wz_capi_coop::ip_links::NoGroups,
+        wz_capi_coop::LinkCount,
+    >;
     /// [`Links`] as the host makes them, before they are counted as the engine's sessions count
     /// the parts of a link (`wz_capi_coop::LinkCount`).
+    type Made = wz_capi_coop::ip_links::IpLinks<Datagrams, TcpDial>;
+    /// The socket of the session's `udp/` links: none in a build without `link-udp`, whose links'
+    /// waits are still the host socket's.
     #[cfg(feature = "link-udp")]
-    type Made = wz_runtime_posix::host::Links;
+    type Datagrams = wz_runtime_posix::host::UdpSocket;
     #[cfg(not(feature = "link-udp"))]
-    type Made = wz_runtime_posix::host::StreamLinks;
+    type Datagrams = wz_capi_coop::ip_links::NoDatagramOf<wz_runtime_posix::host::UdpSocket>;
     /// The host's monotonic clock: the kernel's, or the performance counter on Windows.
     pub(crate) type Clock = wz_runtime_posix::host::Clock;
     /// The host's random source: the kernel's, or the system's preferred generator on Windows.
     pub(crate) type Entropy = wz_runtime_posix::host::Entropy;
     /// The host's wall clock: the precise system time on Windows.
     pub(crate) type Epoch = wz_runtime_posix::host::Epoch;
-    /// How the host opens the connections its `tcp/` links (and a secure channel's) run over.
+    /// How the host opens the connections its `tcp/` links (and a secure channel's) run over: no
+    /// stream dial in a build without `link-tcp`.
+    #[cfg(feature = "link-tcp")]
     pub(crate) type TcpDial = wz_runtime_posix::host::TcpDial;
+    #[cfg(not(feature = "link-tcp"))]
+    pub(crate) type TcpDial = wz_capi_coop::ip_links::NoDial;
+    #[cfg(feature = "link-tcp")]
+    const TCP_DIAL: TcpDial = wz_runtime_posix::host::TcpDial::DEFAULT;
+    #[cfg(not(feature = "link-tcp"))]
+    const TCP_DIAL: TcpDial = wz_capi_coop::ip_links::NoDial;
 
     /// Links bound on every IPv4 interface of the host, whose `tcp/` dial is the host's. A dial to
     /// an IPv6 locator binds the unspecified IPv6 address, so both families are reached.
@@ -52,7 +67,7 @@ mod os_host {
     }
 
     pub(crate) fn tcp_dial() -> TcpDial {
-        wz_runtime_posix::host::TcpDial::DEFAULT
+        TCP_DIAL
     }
 
     /// The links `S` with links over the host's ttys beside them, which `serial/` locators are
@@ -158,18 +173,34 @@ mod zephyr_host {
     /// kernel's and not a number written here.
     const TICK_HZ: u32 = wz_runtime_zephyr::tick_hz_from_build!();
 
-    /// Zephyr's datagram and stream sockets as the session's links: its stream sockets alone in a
-    /// build without pico's unicast UDP link (`link-udp`).
-    #[cfg(feature = "link-udp")]
-    pub(crate) type Links = wz_runtime_zephyr::ZephyrIpLinks<wz_capi_coop::LinkCount>;
-    #[cfg(not(feature = "link-udp"))]
-    pub(crate) type Links = wz_runtime_zephyr::ZephyrStreamLinks<wz_capi_coop::LinkCount>;
+    /// Zephyr's sockets as the session's links: its datagram socket where the build has pico's
+    /// unicast UDP link (`link-udp`) and its stream socket's dial where it has pico's TCP link
+    /// (`link-tcp`), each refused as unsupported where it has not, as an image built with
+    /// `CONFIG_NET_TCP=n` has no stream socket to give.
+    pub(crate) type Links = wz_capi_coop::ip_links::IpLinks<
+        Datagrams,
+        TcpDial,
+        wz_capi_coop::ip_links::NoDial,
+        wz_capi_coop::ip_links::NoGroups,
+        wz_capi_coop::LinkCount,
+    >;
     /// [`Links`] as the host makes them, before they are counted as the engine's sessions count
     /// the parts of a link (`wz_capi_coop::LinkCount`).
+    type Made = wz_capi_coop::ip_links::IpLinks<Datagrams, TcpDial>;
+    /// The socket of the session's `udp/` links: none in a build without `link-udp`.
     #[cfg(feature = "link-udp")]
-    type Made = wz_runtime_zephyr::ZephyrIpLinks;
+    type Datagrams = wz_runtime_zephyr::net::ZephyrUdpSocket;
     #[cfg(not(feature = "link-udp"))]
-    type Made = wz_runtime_zephyr::ZephyrStreamLinks;
+    type Datagrams = wz_capi_coop::ip_links::NoDatagramOf<wz_runtime_zephyr::net::ZephyrUdpSocket>;
+    /// Zephyr's TCP connect as the session's `tcp/` dial: no stream dial without `link-tcp`.
+    #[cfg(feature = "link-tcp")]
+    type TcpDial = wz_runtime_zephyr::stream::ZephyrTcpDial;
+    #[cfg(not(feature = "link-tcp"))]
+    type TcpDial = wz_capi_coop::ip_links::NoDial;
+    #[cfg(feature = "link-tcp")]
+    const TCP_DIAL: TcpDial = wz_runtime_zephyr::stream::ZephyrTcpDial;
+    #[cfg(not(feature = "link-tcp"))]
+    const TCP_DIAL: TcpDial = wz_capi_coop::ip_links::NoDial;
     /// The kernel's tick count.
     pub(crate) type Clock = wz_runtime_zephyr::ZephyrClock<TICK_HZ>;
     /// The board's random source (`wzApplicationGetRandom`), which pico's Zephyr backend reads
@@ -181,11 +212,8 @@ mod zephyr_host {
     /// Links bound on every interface of the node, as pico's Zephyr links bind (the stack picks
     /// the source address of each dial), whose `tcp/` dial is Zephyr's stream socket.
     pub(crate) fn links() -> Links {
-        Made::new(
-            core::net::Ipv4Addr::UNSPECIFIED,
-            wz_runtime_zephyr::stream::ZephyrTcpDial,
-        )
-        .counted_by::<wz_capi_coop::LinkCount>()
+        Made::new(core::net::Ipv4Addr::UNSPECIFIED, TCP_DIAL)
+            .counted_by::<wz_capi_coop::LinkCount>()
     }
 
     pub(crate) fn clock() -> Clock {

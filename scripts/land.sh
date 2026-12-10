@@ -32,13 +32,24 @@
 #      (`scripts/lib/land_preflight.py --check`; its words name the paths, the other side's
 #      commits on them and how to land the item);
 #   3. when append-round arguments follow `--`, writes them as a round descriptor
-#      (`docs/rounds/pending/`, `round_descriptor.py write`), checks it the way the
-#      append would (`file-round.sh --check`) and commits it; an item the queue
-#      returns keeps that commit, and `bash scripts/land.sh` alone lands it again;
-#   4. submits HEAD with `bx --land` (never before the items `--land-after` names) and waits for
-#      its end;
-#   5. once it landed, moves the branch onto `origin/main`, which holds the
-#      landed commits and the round the integrator filed.
+#      (`docs/rounds/pending/`, `round_descriptor.py write`, which refuses what the
+#      descriptor alone decides: its keys, empty prose, an impact id holding a comma or
+#      white space) and commits it; an item the queue returns keeps that commit, and
+#      `bash scripts/land.sh` alone lands it again (step 2 refuses a new round beside a
+#      descriptor no open item carries; one an open item carries is that item's round). What the round is judged by against a
+#      store, a tree or the pinned upstream (its impact ids naming sections, its citations,
+#      its prose's shape) is judged once, where it is filed: the integrator's derive runs
+#      `file-round.sh` on the candidate, and returns the item with the gate's words;
+#   4. submits HEAD with `bx --land --submit` (never before the items `--land-after` names),
+#      prints `LAND_ITEM=<id>` and ends: it does not wait.
+#
+# Waiting is a request of its own (docs/design/land-submit-side.md, 7): a session that submits
+# and returns leaves the queue deep, so independent items are judged side by side and the rest
+# stacked in order. `bash scripts/land.sh --wait <item>` waits for the item's end and, once it
+# landed, moves the branch onto `origin/main`, which holds the landed commits and the round the
+# integrator filed; it moves it only when this worktree submitted the item (`wz-land-submitted`
+# of its git directory), the branch still carries the item's commit and no other item of this
+# worktree's that has not reached `origin/main`, and says why it did not otherwise.
 #
 # It never pushes `main`, and it passes nothing that turns a hook off.
 #
@@ -50,7 +61,16 @@
 # and the queue and judge a tree the queue has not merged yet
 # (docs/rfc/0001-a-lane-lands-alone-and-a-verdict-is-keyed-by-what-it-read.md, 7).
 # Step 2 is no lane: it reads git's objects for seconds, the merges the integrator will make and
-# the judgment of gate 0m, and builds, tests and derives nothing.
+# the judgment of gate 0m, and builds, tests and derives nothing. Nothing here reads the store,
+# builds a tool or reads the upstream checkout: those judge the candidate, which only the
+# integrator holds, and a judgment of the author's tree here would be the same judgment made
+# twice, once of the wrong tree (docs/design/land-submit-side.md). `file-round.sh --check` is
+# the whole dry run of a round for an author who wants one first, run where bx places it.
+#
+# Each step it runs is timed and kept as one line of `wz-land-steps.jsonl` in the clone's common
+# git directory, which `scripts/lib/land_flow_stats.py submit` reads: what a landing costs the
+# machine it is submitted from is measured, step by step, not estimated
+# (docs/design/land-submit-side.md, 6). A line that cannot be kept is said and changes nothing.
 #
 # ## Usage
 #
@@ -58,6 +78,7 @@
 #                                                 # committed as descriptors
 #   bash scripts/land.sh -- --decision-file d --changes-file c \
 #       --verification-file v --carry-file k --impact <id>[,<id>...]
+#   bash scripts/land.sh --wait <item>            # its end; once landed, the branch moves
 #   bash scripts/land.sh --status                 # the queue (`bx --land-queue`)
 #   bash scripts/land.sh --land-after <item>      # never before that open item (repeatable): a
 #                                                 # branch that merged its commit to resolve a
@@ -72,10 +93,11 @@
 #
 # `bx` is the one on PATH, else `~/.local/bin/bx`.
 #
-# Exit codes: 0 landed (or nothing to land); 1 the queue returned the item or a step
-# refused; 2 usage, a dirty tree or no bx; 3 the item was not submitted, was cancelled,
-# or its end is not known; 4 it landed, and moving the branch onto origin/main
-# conflicted (aborted).
+# Exit codes, submitting: 0 submitted (or nothing to land); 1 a step refused before anything
+# was submitted; 2 usage, a dirty tree or no bx; 3 the queue did not take the item.
+# Waiting: 0 landed; 1 the queue returned the item; 2 usage; 3 it was cancelled, is not in
+# the queue or its end is not known; 4 it landed, and the branch was not moved onto
+# origin/main because that conflicted (aborted) or the tree had uncommitted changes.
 
 set -euo pipefail
 
@@ -88,6 +110,7 @@ if [[ -z "$bx_bin" && -x "$HOME/.local/bin/bx" ]]; then
 fi
 
 status=0
+wait_item=""
 ledger_args=()
 after_args=()
 while [[ $# -gt 0 ]]; do
@@ -95,6 +118,14 @@ while [[ $# -gt 0 ]]; do
     --status)
         status=1
         shift
+        ;;
+    --wait)
+        if [[ $# -lt 2 || "$2" == -* ]]; then
+            echo "land: --wait takes an item of the queue, its id or its number (see the header of scripts/land.sh)" >&2
+            exit 2
+        fi
+        wait_item="$2"
+        shift 2
         ;;
     --land-after)
         if [[ $# -lt 2 ]]; then
@@ -127,6 +158,116 @@ fi
 if [[ $status -eq 1 ]]; then
     exec "$bx_bin" --land-queue
 fi
+if [[ -n "$wait_item" && ( ${#ledger_args[@]} -gt 0 || ${#after_args[@]} -gt 0 ) ]]; then
+    echo "land: --wait waits for an item already submitted; it takes no --land-after and no round" >&2
+    exit 2
+fi
+
+# The items this worktree submitted, one line each: id, number, commit. Waiting moves the branch
+# only for one of them (the header).
+submitted_file="$(git rev-parse --absolute-git-dir)/wz-land-submitted"
+
+# The record of this run's steps (the header). Microseconds are read as integers: EPOCHREALTIME
+# writes the locale's decimal separator.
+steps_file="$(git rev-parse --path-format=absolute --git-common-dir)/wz-land-steps.jsonl"
+steps_run="$(date -u +%Y%m%dT%H%M%SZ)-$$"
+steps_head="$(git rev-parse --short=12 HEAD)"
+step_at=0
+step_begin() {
+    step_at="${EPOCHREALTIME//[!0-9]/}"
+}
+# step_end <name> <exit status>: keep the step begun last.
+step_end() {
+    local now="${EPOCHREALTIME//[!0-9]/}" us
+    us=$((now - step_at))
+    printf '{"v":1,"run":"%s","head":"%s","step":"%s","secs":%d.%06d,"rc":%d,"at":%d}\n' \
+        "$steps_run" "$steps_head" "$1" $((us / 1000000)) $((us % 1000000)) "$2" $((now / 1000000)) \
+        2>/dev/null >>"$steps_file" || echo "land: the time of step $1 could not be kept in $steps_file" >&2
+}
+
+# settle <commit>: move this branch onto origin/main once the item of <commit> landed (the header);
+# the status is waiting's: 0 moved or not this branch's to move, 4 not moved.
+settle() {
+    local commit="$1" seq other
+    if [[ -z "$commit" ]]; then
+        echo "land: this worktree did not submit the item, so its branch was not moved"
+        return 0
+    fi
+    if ! git merge-base --is-ancestor "$commit" HEAD 2>/dev/null; then
+        echo "land: this branch no longer carries the item's commit, so it was not moved"
+        return 0
+    fi
+    while read -r _ seq other; do
+        [[ -n "$other" && "$other" != "$commit" ]] || continue
+        if git merge-base --is-ancestor "$other" HEAD 2>/dev/null \
+            && ! git merge-base --is-ancestor "$other" origin/main 2>/dev/null; then
+            echo "land: this branch carries item $seq, which has not landed yet; it moves when that one is waited for"
+            return 0
+        fi
+    done <"$submitted_file"
+    if [[ -n "$(git status --porcelain --untracked-files=no)" ]]; then
+        echo "land: the item landed; the tree has uncommitted changes, so the branch was not moved" >&2
+        echo "      (\`git rebase origin/main\` once they are committed takes up from there)" >&2
+        return 4
+    fi
+    # Every commit of the item landed, merged onto the tip by the integrator (`strategy = "merge"`
+    # in bx.toml), so origin/main holds all of them and the round it filed. A branch still at the
+    # submitted commit moves there and loses nothing; one that gained a commit since is rebased,
+    # and git skips the landed commits because origin/main already reaches them.
+    if [[ "$(git rev-parse HEAD)" == "$commit" ]]; then
+        git reset -q --keep origin/main
+    elif ! git rebase -q origin/main; then
+        git rebase --abort
+        echo "land: the item landed; moving this branch onto origin/main conflicted and was aborted" >&2
+        echo "      (\`git rebase origin/main\` by hand takes up from there)" >&2
+        return 4
+    fi
+    echo "land: landed; this branch is at $(git rev-parse --short=9 HEAD), on origin/main"
+}
+
+# forget <id>: drop an item that ended from the worktree's submitted items.
+forget() {
+    local kept
+    [[ -f "$submitted_file" ]] || return 0
+    kept="$(awk -v id="$1" '$1 != id' "$submitted_file")"
+    if [[ -n "$kept" ]]; then
+        printf '%s\n' "$kept" >"$submitted_file"
+    else
+        rm -f -- "$submitted_file"
+    fi
+}
+
+if [[ -n "$wait_item" ]]; then
+    rc=0
+    step_begin
+    "$bx_bin" --land-wait "$wait_item" || rc=$?
+    step_end wait "$rc"
+    # The item's line, by its id or its number.
+    mine=""
+    [[ -f "$submitted_file" ]] && mine="$(awk -v it="$wait_item" '$1 == it || $2 == it { print; exit }' "$submitted_file")"
+    read -r mine_id _ mine_commit <<<"$mine" || true
+    case "$rc" in
+    0) ;;
+    1)
+        [[ -z "$mine" ]] || forget "$mine_id"
+        echo "land: the queue returned the item (the lines above say why); nothing landed" >&2
+        exit 1
+        ;;
+    *)
+        echo "land: the item was cancelled, is not in the queue, or its end is not known (the lines above say why)" >&2
+        exit 3
+        ;;
+    esac
+    step_begin
+    git fetch -q origin main
+    : >>"$submitted_file"
+    settle_rc=0
+    settle "${mine_commit:-}" || settle_rc=$?
+    step_end settle "$settle_rc"
+    [[ -z "$mine" ]] || forget "$mine_id"
+    [[ -s "$submitted_file" ]] || rm -f -- "$submitted_file"
+    exit "$settle_rc"
+fi
 
 if [[ -n "$(git status --porcelain --untracked-files=no)" ]]; then
     echo "land: the tree has uncommitted changes; commit or set them aside first" >&2
@@ -138,11 +279,15 @@ git fetch -q origin main
 # Before the descriptor's commit, so a refused item leaves none; that commit adds a file of a
 # name no other commit has, which no merge can conflict on.
 preflight_rc=0
-python3 -I -B scripts/lib/land_preflight.py --check --bx "$bx_bin" || preflight_rc=$?
+step_begin
+new_round=()
+[[ ${#ledger_args[@]} -eq 0 ]] || new_round=(--new-round)
+python3 -I -B scripts/lib/land_preflight.py --check --bx "$bx_bin" ${new_round[@]+"${new_round[@]}"} || preflight_rc=$?
+step_end preflight "$preflight_rc"
 case "$preflight_rc" in
 0) ;;
 1)
-    echo "land: not submitted: the queue would return the item (the lines above say why and how to land it)" >&2
+    echo "land: not submitted: the preflight refused the item (the lines above say why and how to land it)" >&2
     exit 1
     ;;
 *)
@@ -152,28 +297,24 @@ case "$preflight_rc" in
 esac
 
 if [[ ${#ledger_args[@]} -gt 0 ]]; then
-    shopt -s nullglob
-    pending=(docs/rounds/pending/*.toml)
-    shopt -u nullglob
-    if [[ ${#pending[@]} -gt 0 ]]; then
-        echo "land: the tree holds a round descriptor (docs/rounds/pending), so ledger arguments after -- would file a second round; land it with \`bash scripts/land.sh\` alone" >&2
-        exit 2
-    fi
     # Named by when and on what it was written, so two sessions' descriptors never share
     # a name and the integrator files them in the order they were made.
     descriptor="docs/rounds/pending/$(date -u +%Y%m%dT%H%M%SZ)-$(git rev-parse --short=12 HEAD).toml"
-    if ! python3 -I scripts/lib/round_descriptor.py write "$descriptor" "${ledger_args[@]}"; then
+    step_rc=0
+    step_begin
+    python3 -I scripts/lib/round_descriptor.py write "$descriptor" "${ledger_args[@]}" || step_rc=$?
+    step_end descriptor "$step_rc"
+    if [[ $step_rc -ne 0 ]]; then
         echo "land: the ledger arguments are not a round (the line above says why)" >&2
         exit 1
     fi
-    if ! bash scripts/file-round.sh --check "$descriptor"; then
-        rm -f -- "$descriptor"
-        echo "land: the round would be refused when it is filed (the output above says why)" >&2
-        exit 1
-    fi
     git add -- "$descriptor"
-    if ! printf '%s\n' "docs: Carry the ledger round of this landing" \
-        | git commit -q -F - -- "$descriptor"; then
+    step_rc=0
+    step_begin
+    printf '%s\n' "docs: Carry the ledger round of this landing" \
+        | git commit -q -F - -- "$descriptor" || step_rc=$?
+    step_end descriptor-commit "$step_rc"
+    if [[ $step_rc -ne 0 ]]; then
         echo "land: the commit of the round descriptor was refused; $descriptor is staged" >&2
         exit 1
     fi
@@ -181,34 +322,35 @@ fi
 
 submitted="$(git rev-parse HEAD)"
 rc=0
-"$bx_bin" --land "$submitted" ${after_args[@]+"${after_args[@]}"} || rc=$?
-case "$rc" in
-0) ;;
-1)
-    echo "land: the queue returned the item (the lines above say why); nothing landed" >&2
-    exit 1
-    ;;
-2)
-    echo "land: the item was not submitted, was cancelled, or its end is not known (the lines above say why)" >&2
+said=""
+step_begin
+said="$("$bx_bin" --land "$submitted" --submit ${after_args[@]+"${after_args[@]}"})" || rc=$?
+step_end submit "$rc"
+if [[ $rc -ne 0 ]]; then
+    echo "land: the queue did not take the item: bx --land ended $rc (the lines above say why)" >&2
     exit 3
-    ;;
-*)
-    echo "land: bx --land ended $rc (the lines above say why)" >&2
-    exit 1
-    ;;
-esac
-
-git fetch -q origin main
-# Every commit of the item landed, merged onto the tip by the integrator (`strategy = "merge"`
-# in bx.toml), so origin/main holds all of them and the round it filed. A branch still at the
-# submitted commit moves there and loses nothing; one that gained a commit while the item
-# waited is rebased, and git skips the landed commits because origin/main already reaches them.
-if [[ "$(git rev-parse HEAD)" == "$submitted" ]]; then
-    git reset -q --keep origin/main
-elif ! git rebase -q origin/main; then
-    git rebase --abort
-    echo "land: the item landed; moving this branch onto origin/main conflicted and was aborted" >&2
-    echo "      (\`git rebase origin/main\` by hand takes up from there)" >&2
-    exit 4
 fi
-echo "land: landed; this branch is at $(git rev-parse --short=9 HEAD), on origin/main"
+if [[ -z "$said" ]]; then
+    echo "land: origin/main holds $(git rev-parse --short=9 HEAD) already; nothing to land"
+    exit 0
+fi
+read -r word seq id _ <<<"$said" || true
+if [[ "$word" != item || -z "$id" ]]; then
+    echo "land: bx --land said \`$said\`, not the item it submitted; \`bash scripts/land.sh --status\` shows the queue" >&2
+    exit 3
+fi
+# Items of this worktree that have reached origin/main need no line.
+if [[ -f "$submitted_file" ]]; then
+    kept="$(while read -r a b c; do
+        git merge-base --is-ancestor "$c" origin/main 2>/dev/null || printf '%s %s %s\n' "$a" "$b" "$c"
+    done <"$submitted_file")"
+    if [[ -n "$kept" ]]; then
+        printf '%s\n' "$kept" >"$submitted_file"
+    else
+        : >"$submitted_file"
+    fi
+fi
+printf '%s %s %s\n' "$id" "$seq" "$submitted" >>"$submitted_file" \
+    || echo "land: item $seq could not be kept in $submitted_file; --wait will not move this branch" >&2
+echo "LAND_ITEM=$id"
+echo "land: submitted as item $seq; \`bash scripts/land.sh --wait $id\` waits for its end and moves this branch onto origin/main"

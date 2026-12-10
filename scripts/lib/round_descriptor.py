@@ -24,7 +24,14 @@ arguments (`write`), so the author's files become data before the commit leaves.
 
 Exactly these five keys. An unknown key is refused because a typo would otherwise
 file a round with a field silently missing; a missing or empty key is refused because
-`append-round.sh` refuses an entry with no prose.
+`append-round.sh` refuses an entry with no prose. An impact id holding a comma or white
+space is refused: `--impact` splits at commas, and no section id holds white space.
+
+These rules read the descriptor alone, so they are what `scripts/land.sh` judges of a round
+before it is submitted. Whether each id names a section, and the prose's citations and
+shape, are judged where the round is filed, on the candidate (`file-round.sh` in the
+landing's derive), against the store and the tree it lands on
+(docs/design/land-submit-side.md, 2).
 
     round_descriptor.py emit <descriptor> <outdir>   write decision.txt, changes.txt,
                                                      verification.txt, carry.txt into
@@ -75,6 +82,9 @@ ROUND_ARGS = {
 #: in a literal string, and the floor reader splits its document with `str.splitlines`,
 #: which also breaks a line at U+0085, U+2028 and U+2029, so prose holding any of them
 #: would read back as other text.
+#: White space inside an impact id: no section id of a store holds any.
+_SPACE = re.compile(r"\s")
+
 _NOT_LITERAL = re.compile("'''|[\x00-\x08\x0b-\x1f\x7f\x85\U00002028\U00002029]")
 
 
@@ -103,6 +113,10 @@ def read(path: Path) -> dict:
         raise NotARound(f"{path}: `impact` must be a non-empty list of section ids")
     if any("," in i for i in impact):
         raise NotARound(f"{path}: an impact id holds a comma, which --impact reads as two ids")
+    spaced = [i for i in impact if _SPACE.search(i.strip())]
+    if spaced:
+        raise NotARound(f"{path}: impact id {spaced[0]!r} holds white space; a section id holds none "
+                        "(copy it from `mnemosyne-cli query --list-sections`)")
     for key in PROSE_KEYS:
         value = data[key]
         if not isinstance(value, str) or not value.strip():
@@ -214,6 +228,9 @@ def selftest() -> int:
         ("a non-string impact id is refused", good.replace('"a/b"', "7"), "not a TOML document"),
         ("an impact that is no list is refused", good.replace('["a/b", "c/d"]', '"a/b"'), "non-empty list"),
         ("a comma in an id is refused", good.replace('"a/b"', '"a,b"'), "holds a comma"),
+        # Red when an id is resolved by its words instead of refused for its white space.
+        ("white space in an id is refused", good.replace('"a/b"', '"5.4 session"'), "holds white space"),
+        ("CONTROL: white space around an id is not in it", good.replace('"a/b"', '" a/b "'), None),
         ("an empty prose field is refused", good.replace("'''why'''", "'''  '''"), "`decision` must be"),
         ("a non-TOML file is refused", "this is = = not toml", "not a TOML document"),
     ]
@@ -314,6 +331,7 @@ def _selftest_write(root: Path) -> tuple[int, int]:
         ("an argument with no value", args() + ["--carry-file"], "has no value"),
         ("a prose file that cannot be read", args(carry_file=str(root / "absent.txt")), "cannot be read"),
         ("an empty impact id", args(impact="a/b,,c/d"), "non-empty list"),
+        ("an impact id holding white space", args(impact="a/b,5.4 session"), "holds white space"),
     ]
     for name, given, refusal in refusals:
         path = root / "refused.toml"
@@ -366,4 +384,7 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
+    import tool_memory
+
+    tool_memory.hold(__file__)
     sys.exit(main(sys.argv[1:]))

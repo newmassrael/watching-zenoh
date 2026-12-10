@@ -124,7 +124,8 @@ class Fixture:
 
 def _relative(path: str, what: str) -> str:
     p = Path(path)
-    if not path or p.is_absolute() or ".." in p.parts:
+    # The declaration's own components, below its anchor (none for a relative path).
+    if not path or p.is_absolute() or ".." in p.relative_to(p.anchor).parts:
         raise FixtureError(f"{what} {path!r} is not a path relative to the checkout")
     return path
 
@@ -1475,4 +1476,7 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    import tool_memory
+
+    tool_memory.hold(__file__)
     sys.exit(main())

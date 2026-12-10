@@ -17713,7 +17713,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// one step (`retract_and_send`): `emit` runs unless a paced replay had not yet reached
     /// the entry, in which case the peer never learned of it and the answer is `None`. Otherwise
     /// it is `Some` of what the send came to, and a retraction refused for want of room is owed and
-    /// sent by the session once its link has room ([`Self::send_owed_retractions`]).
+    /// sent by the session once its link has room (`send_owed_retractions`, `alloc`).
     /// Signature-stable: without `session-reconnect` there is no cache and this is `Some(emit())`.
     pub fn retract_keyexpr_recorded(
         &self,

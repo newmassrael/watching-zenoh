@@ -857,7 +857,10 @@ mod tests {
     }
 
     /// The replies a get from `from` is handed by a queryable of `to` that answers `answer`,
-    /// asked again until one arrives or five seconds pass.
+    /// asked again until one arrives or five seconds pass. Each get waits out the rest of the five
+    /// seconds, so a loaded host that answers late is still read as answering; one that ends on an
+    /// error (its own timeout) is asked again, and the last error is what a get that never
+    /// answered returns, so the failure names it.
     fn get_answers(
         from: &crate::Session,
         to: &crate::Session,
@@ -873,20 +876,32 @@ mod tests {
             .wait()
             .expect("declares");
         let deadline = Instant::now() + Duration::from_secs(5);
+        let mut last_error = None;
         loop {
-            let answered: Vec<String> = from
+            let mut answered = Vec::new();
+            for reply in from
                 .get(key)
-                .timeout(Duration::from_secs(1))
+                .timeout(deadline.saturating_duration_since(Instant::now()))
                 .wait()
                 .expect("asks")
                 .iter()
-                .map(|reply| {
-                    let sample = reply.result().expect("a sample");
-                    String::from_utf8_lossy(&sample.payload().to_bytes()).into_owned()
-                })
-                .collect();
-            if !answered.is_empty() || Instant::now() > deadline {
+            {
+                match reply.result() {
+                    Ok(sample) => answered
+                        .push(String::from_utf8_lossy(&sample.payload().to_bytes()).into_owned()),
+                    Err(error) => {
+                        last_error = Some(format!(
+                            "an error: {}",
+                            String::from_utf8_lossy(&error.payload().to_bytes())
+                        ))
+                    }
+                }
+            }
+            if !answered.is_empty() {
                 return answered;
+            }
+            if Instant::now() > deadline {
+                return last_error.into_iter().collect();
             }
             std::thread::sleep(Duration::from_millis(50));
         }

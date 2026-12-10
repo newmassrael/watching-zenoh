@@ -30,7 +30,8 @@ runs:
         echo "WZ_VERIFY_STORE=$WZ_VERIFY_STORE" >> "$GITHUB_ENV"
         bash scripts/wz-verify.sh --entry "$GITHUB_OUTPUT"
 
-    # A checkout whose tools/wz-verify has changes of its own has no entry, and builds as before.
+    # A checkout whose tools/wz-verify has changes of its own is keyed by them; no run of main saved
+    # that key, so it builds.
     - name: Restore the build a run of main made at these sources
       id: restore
       if: steps.entry.outputs.name != ''

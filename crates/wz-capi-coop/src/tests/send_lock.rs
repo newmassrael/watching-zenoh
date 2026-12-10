@@ -324,10 +324,15 @@ mod group {
 mod prepared {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::Arc;
+    use std::time::{Duration, Instant};
 
-    use wz_capi_port::{BareWrite, FilteredPut, FilteredWrite, SessionDrive, WireKey};
+    use wz_capi_port::{
+        BareWrite, FilteredPut, FilteredWrite, SessionDrive, SubscriberSink, WireKey,
+    };
+    use wz_session_core::locality::Locality;
     use wz_session_core::publish_options::{PlainPutParams, PublishOptions};
     use wz_session_core::qos::CongestionControl;
+    use wz_session_core::sink::SampleRef;
 
     use wz_session_core::WhatAmI;
 
@@ -409,6 +414,127 @@ mod prepared {
             assert!(
                 prepared(&engine) > ready,
                 "puts beside another publisher's are sent as prepared"
+            );
+            SessionDrive::close(&*engine);
+            SessionDrive::close(&*listener);
+        });
+    }
+
+    /// The bytes of each put of `chains_cut_on_a_full_link_go_on_under_their_name`: over three
+    /// batches of the test's links (`client_config`'s `batch_size`), so every put is a chain of
+    /// fragments.
+    const CHAIN_BYTES: usize = 3000;
+
+    /// How many chains each thread of that test puts: more than the loopback's buffers hold while
+    /// the peer reads nothing, so the link is full with chains cut on it.
+    const CHAINS: usize = 5000;
+
+    /// Bare puts whose payloads are chains of fragments, from two publishers on two threads, to a
+    /// peer that reads nothing until the session's link is full and then reads again: each put
+    /// finds room within its wait (`wait_before_close`) and every put reaches the peer. A prepared
+    /// put's first pass (`Session::send_prepared`) cuts its chain on the full link, which keeps it
+    /// for the name that pass sent under, and the take's passes after it go on with the chain under
+    /// that name. The CONTROL is the link having been full before every put was made, and puts sent
+    /// as prepared. Turned red by those passes naming a
+    /// sender of their own (`Session::fan_out_unheld`): the link refuses every sender behind a
+    /// chain kept for a name no send brings back, so each put waits its whole `wait_before_close`.
+    #[test]
+    fn chains_cut_on_a_full_link_go_on_under_their_name() {
+        within("chains cut on a full link", || {
+            let gate = Arc::new(AtomicBool::new(true));
+            let listener = open_with(CoopConfig {
+                whatami: WhatAmI::Peer,
+                zid: config_zid(0xc3),
+                listen: vec!["tcp/127.0.0.1:0".to_owned()],
+                ..client_config()
+            });
+            let endpoint = listener.listening().pop().expect("one port is bound");
+            let heard = Arc::new(AtomicUsize::new(0));
+            let (into, held) = (heard.clone(), gate.clone());
+            listener
+                .declare_entity_on_wire(
+                    "demo/**",
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::EntityOrder::subscriber(
+                        Locality::Any,
+                        SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                            // The peer's read stops here while the gate is shut.
+                            while held.load(Ordering::SeqCst) {
+                                std::thread::sleep(Duration::from_millis(1));
+                            }
+                            into.fetch_add(1, Ordering::SeqCst);
+                        }),
+                    ),
+                )
+                .expect("the peer declares the subscriber");
+            SessionDrive::start_read_task(&*listener).expect("the peer's read task");
+            let engine = open_with(CoopConfig {
+                endpoints: vec![endpoint],
+                zid: config_zid(0xc4),
+                ..client_config()
+            });
+            // The wait a put that blocks spends before it expires (`blocking_wait_us`, within the
+            // lease, which is longer).
+            let wait_before_close =
+                Duration::from_micros(client_config().tx_queue.wait_before_close_us);
+            let params = blocking();
+            let (_first_hold, first) = another_way(&engine, "demo/a", params);
+            let (_second_hold, second) = another_way(&engine, "demo/b", params);
+            SessionDrive::start_read_task(&*engine).expect("a read task");
+            let ready = prepared(&engine);
+            let payload = [0x5a_u8; CHAIN_BYTES];
+            let made = AtomicUsize::new(0);
+            let longest = std::thread::scope(|scope| {
+                let putters: Vec<_> = [first, second]
+                    .into_iter()
+                    .map(|filter| {
+                        let (engine, payload, made) = (&engine, &payload, &made);
+                        scope.spawn(move || {
+                            let mut longest = Duration::ZERO;
+                            for _ in 0..CHAINS {
+                                let start = Instant::now();
+                                assert_eq!(
+                                    engine.publish_filtered(filter, payload, bare(&params)),
+                                    FilteredPut::Sent(Ok(0))
+                                );
+                                longest = longest.max(start.elapsed());
+                                made.fetch_add(1, Ordering::SeqCst);
+                            }
+                            longest
+                        })
+                    })
+                    .collect();
+                // The link is full once the puts stop being made.
+                let mut last = (made.load(Ordering::SeqCst), Instant::now());
+                while last.1.elapsed() < Duration::from_millis(200) {
+                    std::thread::sleep(Duration::from_millis(5));
+                    let now = made.load(Ordering::SeqCst);
+                    if now != last.0 {
+                        last = (now, Instant::now());
+                    }
+                }
+                assert!(
+                    last.0 < 2 * CHAINS,
+                    "CONTROL: the link was full before every put was made"
+                );
+                gate.store(false, Ordering::SeqCst);
+                putters
+                    .into_iter()
+                    .map(|putter| putter.join().expect("a putter ends"))
+                    .max()
+                    .unwrap_or_default()
+            });
+            assert!(
+                longest < wait_before_close,
+                "each put finds room within {wait_before_close:?}; the longest took {longest:?}"
+            );
+            arrives("every chain to reach the peer", 2 * CHAINS, || {
+                heard.load(Ordering::SeqCst)
+            });
+            assert!(
+                prepared(&engine) > ready,
+                "CONTROL: puts are sent as prepared"
             );
             SessionDrive::close(&*engine);
             SessionDrive::close(&*listener);
