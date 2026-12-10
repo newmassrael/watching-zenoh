@@ -38,11 +38,16 @@ pub unsafe extern "C" fn zc_init_log_from_env_or(fallback_filter: *const c_char)
         let Ok(fallback) = unsafe { CStr::from_ptr(fallback_filter) }.to_str() else {
             return Z_EINVAL;
         };
-        let filter = std::env::var("RUST_LOG");
         #[cfg(feature = "os-host")]
-        handed::to_print(filter.as_deref().unwrap_or(fallback));
+        wz_host_sync::env_var(c"RUST_LOG", |filter| {
+            handed::to_print(
+                filter
+                    .and_then(|f| core::str::from_utf8(f).ok())
+                    .unwrap_or(fallback),
+            );
+        });
         #[cfg(not(feature = "os-host"))]
-        let _ = (filter, fallback);
+        let _ = fallback;
         Z_OK
     })
 }
@@ -293,13 +298,12 @@ pub unsafe extern "C" fn zc_init_log_with_callback(
 #[no_mangle]
 pub extern "C" fn zc_try_init_log_from_env() {
     guard_val((), || {
-        let filter = std::env::var("RUST_LOG");
         #[cfg(feature = "os-host")]
-        if let Ok(filter) = filter {
-            handed::to_print(&filter);
-        }
-        #[cfg(not(feature = "os-host"))]
-        let _ = filter;
+        wz_host_sync::env_var(c"RUST_LOG", |filter| {
+            if let Some(filter) = filter.and_then(|f| core::str::from_utf8(f).ok()) {
+                handed::to_print(filter);
+            }
+        });
     })
 }
 

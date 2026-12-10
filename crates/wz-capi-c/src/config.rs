@@ -924,18 +924,25 @@ pub unsafe extern "C" fn zc_config_from_env(this_: *mut z_owned_config_t) -> ZRe
         if this_.is_null() {
             return Z_ENULL;
         }
-        match std::env::var("ZENOH_CONFIG") {
-            Ok(path) if !path.is_empty() => {
-                let Ok(owned) = std::ffi::CString::new(path) else {
-                    // SAFETY: the caller's contract.
-                    unsafe { *this_ = z_owned_config_t::null_value() };
-                    return Z_EPARSE;
-                };
+        // The host's own copy of the environment, read in place: a value that is not text is
+        // unset, as upstream's `std::env::var` reads it.
+        let path = wz_host_sync::env_var(c"ZENOH_CONFIG", |value| {
+            value
+                .filter(|value| !value.is_empty() && core::str::from_utf8(value).is_ok())
+                .map(std::ffi::CString::new)
+        });
+        match path {
+            Some(Ok(owned)) => {
                 // SAFETY: `owned` is a live NUL-terminated string.
                 unsafe { zc_config_from_file(this_, owned.as_ptr()) }
             }
+            Some(Err(_)) => {
+                // SAFETY: the caller's contract.
+                unsafe { *this_ = z_owned_config_t::null_value() };
+                Z_EPARSE
+            }
             // SAFETY: the caller's contract.
-            _ => unsafe { z_config_default(this_) },
+            None => unsafe { z_config_default(this_) },
         }
     })
 }
@@ -1989,6 +1996,31 @@ mod tests {
         assert_eq!(unsafe { get_text(&cfg, "connect/endpoints/0") }.0, Z_EPARSE);
         // SAFETY: the config is live and owned here.
         unsafe { z_config_drop((&mut { cfg } as *mut z_owned_config_t).cast()) };
+    }
+
+    /// `ZENOH_CONFIG` is read from the host's environment: a path that reads nothing is refused
+    /// with the config left a gravestone, and an empty value is unset and gives the default.
+    /// Turned red by a door that does not read the variable (the missing path would give the
+    /// default) or reads an empty value as a path.
+    #[test]
+    fn the_environment_s_config_path_is_read_and_an_empty_one_is_unset() {
+        let mut missing = z_owned_config_t::null_value();
+        let mut empty = z_owned_config_t::null_value();
+        std::env::set_var("ZENOH_CONFIG", "/no-such-directory/zenoh.json5");
+        // SAFETY: a writable owned config.
+        let missing_rc = unsafe { zc_config_from_env(&mut missing) };
+        std::env::set_var("ZENOH_CONFIG", "");
+        // SAFETY: as above.
+        let empty_rc = unsafe { zc_config_from_env(&mut empty) };
+        std::env::remove_var("ZENOH_CONFIG");
+        assert_eq!(missing_rc, Z_EIO, "a path that reads nothing is refused");
+        // SAFETY: an owned config the door wrote.
+        assert!(!unsafe { z_internal_config_check(&missing) });
+        assert_eq!(empty_rc, Z_OK, "an empty value is unset");
+        // SAFETY: as above.
+        assert!(unsafe { z_internal_config_check(&empty) });
+        // SAFETY: the config is live and owned here.
+        unsafe { z_config_drop((&mut { empty } as *mut z_owned_config_t).cast()) };
     }
 
     /// R2303 (open-debt item 636) — a config that cannot BE a document is
