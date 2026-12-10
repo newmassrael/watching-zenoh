@@ -57,7 +57,7 @@ const INSTALLER_PREFIXES: [&str; 2] = ["install-mnemosyne", "verify-mnemosyne"];
 
 static INVOCATION: LazyLock<Re> = LazyLock::new(|| {
     Re::new(
-        r"(?m)^(?!\s*#).*\b(?:bash|sh|python3|source|\.)\s+\S*?([A-Za-z0-9_.-]+\.(?:sh|py))\b",
+        r"(?m)^(?!\s*#).*\b(?:bash|sh|python3|source|\.)(?:\s+-[A-Za-z]+)*\s+\S*?([A-Za-z0-9_.-]+\.(?:sh|py))\b",
         pyre::NONE,
     )
 });
@@ -506,8 +506,12 @@ mod tests {
         \x20     - name: lane\n        env:\n          WZ_A5_REQUIRE: 1\n        run: bash scripts/run-ci.sh --layer A5\n";
 
     fn tree(extra: &[(&str, &str)], ci: &str) -> Corpus {
+        tree_running(RUNCI_TEXT, extra, ci)
+    }
+
+    fn tree_running(runci: &str, extra: &[(&str, &str)], ci: &str) -> Corpus {
         let mut files: Vec<(String, String)> = vec![
-            (RUNCI.to_string(), RUNCI_TEXT.to_string()),
+            (RUNCI.to_string(), runci.to_string()),
             (HOSTED_WORKFLOWS[0].to_string(), ci.to_string()),
             (HOSTED_WORKFLOWS[1].to_string(), "jobs: {}\n".to_string()),
             (HOSTED_WORKFLOWS[2].to_string(), "jobs: {}\n".to_string()),
@@ -597,6 +601,24 @@ mod tests {
              provisioned and armed\n    store_gate.py -> lane A5\n    user.py -> lane X\n    \
              hooked.sh (run by a git hook) -- off the lane space by construction\n    \
              inventory_kinds.py (imported as a module) -- off the lane space by construction\n"
+        );
+    }
+
+    /// A lane that runs its reader under the interpreter's own options (`python3 -I`, as
+    /// run-ci.sh runs the scripts of scripts/lib) invokes it. Turned red by an invocation pattern
+    /// that takes the option for the script's path and finds no reader the lane runs.
+    #[test]
+    fn store_reader_lane_reads_an_invocation_with_interpreter_options() {
+        let runci = RUNCI_TEXT.replace(
+            "python3 scripts/lib/store_gate.py --check",
+            "python3 -I -B scripts/lib/store_gate.py --check",
+        );
+        let report = check(&tree_running(&runci, &[], CI_TEXT)).unwrap();
+        assert_eq!(report.code, 0, "{}", report.stderr);
+        assert!(
+            report.stdout.contains("store_gate.py -> lane A5"),
+            "{}",
+            report.stdout
         );
     }
 
