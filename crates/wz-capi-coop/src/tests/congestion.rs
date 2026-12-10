@@ -578,6 +578,38 @@ fn only(at: usize) -> crate::arena::DroppedOn {
     set
 }
 
+/// A send that waits on the faces of `set`, standing in their lines.
+#[cfg(wz_behind_waiters)]
+fn waiting_on<'r>(
+    rooms: &'r LinkRooms<Answers>,
+    set: &crate::arena::DroppedOn,
+) -> crate::engine::WaitingOnSet<'r, Answers> {
+    let mut waiting = rooms.waiting();
+    waiting.stand(set);
+    waiting
+}
+
+/// A send that waits on two faces and is passed over on one of them alone is not passed over on
+/// every one: it looks at its links for the room of the other. It is once it waits on the
+/// first alone. The CONTROL is the send ahead of it there, which is passed over nowhere. Turned
+/// red by a stand that answers for any face of its set, or for the faces it stood on before.
+#[cfg(wz_behind_waiters)]
+#[test]
+fn a_send_passed_over_on_one_of_its_faces_is_not_passed_over_on_all() {
+    let answers = Answers::default();
+    let rooms = rooms(&answers);
+    rooms.hold(0, answers.face(10, false));
+    rooms.hold(1, answers.face(20, false));
+    let mut ahead = waiting_on(&rooms, &only(0));
+    assert!(!ahead.stand(&only(0)), "CONTROL: the send ahead is served");
+    let mut both = only(0);
+    both.insert(1);
+    let mut later = waiting_on(&rooms, &both);
+    assert!(!later.stand(&both), "its other face has no send ahead");
+    assert!(later.stand(&only(0)), "passed over on all it waits on");
+    assert_eq!(counted(&rooms, 1), (0, 0), "and out of the other's line");
+}
+
 /// A face's line serves its generations in turn: the first send that waits on a face is served,
 /// one that comes while it waits counts in the next generation and is passed over there, and a
 /// send in no line (a droppable one, or a first pass) is passed over on a face any send waits on.
@@ -596,36 +628,36 @@ fn a_faces_line_serves_its_generations_in_turn() {
     rooms.hold(2, answers.face(30, false));
     let mut both = only(0);
     both.insert(1);
-    let mut first = rooms.waiting_on(&both);
+    let mut first = waiting_on(&rooms, &both);
     assert_eq!(rooms.line_of(0), (1, 0, false), "the first send is served");
-    assert_eq!(first.behind_on(&both), 0, "and passed over on neither face");
+    assert!(!first.stand(&both), "and passed over on neither face");
     assert!(
         rooms.behind(0, None) && rooms.behind(1, None),
         "a send in no line is passed over where a send waits"
     );
     assert!(!rooms.behind(2, None), "CONTROL: a face no send waits on");
-    let later = rooms.waiting_on(&only(0));
-    let given_up = rooms.waiting_on(&only(0));
+    let mut later = waiting_on(&rooms, &only(0));
+    let given_up = waiting_on(&rooms, &only(0));
     assert_eq!(
         rooms.line_of(0),
         (1, 2, false),
         "the sends that came while it waits count in the next generation"
     );
-    assert_eq!(later.behind_on(&only(0)), 1, "and are passed over");
+    assert!(later.stand(&only(0)), "and are passed over");
     drop(given_up);
     assert_eq!(
         rooms.line_of(0),
         (1, 1, false),
         "a send of the next generation that gives up first leaves the served one served"
     );
-    assert_eq!(later.behind_on(&only(0)), 1);
-    first.went_on(&only(1));
+    assert!(later.stand(&only(0)));
+    first.stand(&only(1));
     assert_eq!(
         rooms.line_of(0),
         (0, 1, true),
         "the first send's send on the face serves the next generation"
     );
-    assert_eq!(later.behind_on(&only(0)), 0, "which is passed over no more");
+    assert!(!later.stand(&only(0)), "which is passed over no more");
     assert_eq!(
         rooms.line_of(1),
         (1, 0, false),
@@ -633,20 +665,20 @@ fn a_faces_line_serves_its_generations_in_turn() {
     );
     drop(first);
     assert_eq!(counted(&rooms, 1), (0, 0), "its expiry leaves that one");
-    let after = rooms.waiting_on(&only(0));
+    let mut after = waiting_on(&rooms, &only(0));
     assert_eq!(
         rooms.line_of(0),
         (1, 1, true),
         "a send that comes while the second generation is served counts in the first"
     );
-    assert_eq!(after.behind_on(&only(0)), 1);
+    assert!(after.stand(&only(0)));
     drop(later);
     assert_eq!(
         rooms.line_of(0),
         (1, 0, false),
         "and is served once it empties"
     );
-    assert_eq!(after.behind_on(&only(0)), 0);
+    assert!(!after.stand(&only(0)));
     drop(after);
     assert_eq!(counted(&rooms, 0), (0, 0), "no send is left counted");
     assert!(!rooms.behind(0, None), "and none is passed over there");
@@ -674,7 +706,7 @@ fn a_send_reads_no_table_where_no_send_stands_in_a_line() {
     #[cfg(any(wz_one_lock, wz_send_lock))]
     assert!(rooms.waited().is_empty(), "and no face is waited on");
     assert_eq!(rooms.table_reads(), 0, "the table is not read for it");
-    let waiting = rooms.waiting_on(&only(0));
+    let waiting = waiting_on(&rooms, &only(0));
     assert!(
         rooms.behind(0, None),
         "CONTROL: a send waits on the first face"
@@ -688,13 +720,13 @@ fn a_send_reads_no_table_where_no_send_stands_in_a_line() {
     drop(waiting);
     let reads = rooms.table_reads();
     assert!(!rooms.behind(0, None), "the send's end ends its wait");
-    let gone = rooms.waiting_on(&only(1));
+    let gone = waiting_on(&rooms, &only(1));
     rooms.forget(1);
     assert!(
         !rooms.behind(1, None),
         "the face's going ends the wait on it"
     );
-    let ended = rooms.waiting_on(&only(0));
+    let ended = waiting_on(&rooms, &only(0));
     rooms.forget_all();
     assert!(!rooms.behind(0, None), "the session's end ends every wait");
     #[cfg(any(wz_one_lock, wz_send_lock))]
@@ -726,8 +758,8 @@ fn a_faces_line_ends_with_the_face() {
     let rooms = rooms(&answers);
     rooms.hold(0, answers.face(10, false));
     rooms.hold(1, answers.face(20, false));
-    let waiting = rooms.waiting_on(&only(0));
-    let behind = rooms.waiting_on(&only(0));
+    let waiting = waiting_on(&rooms, &only(0));
+    let behind = waiting_on(&rooms, &only(0));
     assert_eq!(rooms.line_of(0), (1, 1, false), "CONTROL: two sends wait");
     rooms.forget(0);
     rooms.hold(0, answers.face(30, false));
@@ -736,12 +768,8 @@ fn a_faces_line_ends_with_the_face() {
         (0, 0),
         "the face's going ended its line"
     );
-    let next = rooms.waiting_on(&only(0));
-    assert_eq!(
-        next.behind_on(&only(0)),
-        0,
-        "a send that comes after is served"
-    );
+    let mut next = waiting_on(&rooms, &only(0));
+    assert!(!next.stand(&only(0)), "a send that comes after is served");
     drop(waiting);
     drop(behind);
     assert_eq!(
@@ -749,7 +777,7 @@ fn a_faces_line_ends_with_the_face() {
         (1, 0, false),
         "the earlier sends' ends count nothing out of the later face's line"
     );
-    let on_one = rooms.waiting_on(&only(1));
+    let on_one = waiting_on(&rooms, &only(1));
     rooms.forget_all();
     assert_eq!(
         counted(&rooms, 1),
@@ -773,17 +801,17 @@ fn a_send_past_a_full_generation_waits_outside_every_line() {
     let rooms = rooms(&answers);
     rooms.hold(0, answers.face(10, false));
     rooms.hold(1, answers.face(20, false));
-    let served = rooms.waiting_on(&only(1));
+    let served = waiting_on(&rooms, &only(1));
     let mut next = Vec::new();
     for _ in 1..LINE_SENDS {
-        next.push(rooms.waiting_on(&only(1)));
+        next.push(waiting_on(&rooms, &only(1)));
     }
     assert_eq!(
         rooms.line_of(1),
         (1, LINE_SENDS - 1, false),
         "CONTROL: the next generation counts each send while it has room"
     );
-    next.push(rooms.waiting_on(&only(1)));
+    next.push(waiting_on(&rooms, &only(1)));
     assert_eq!(
         rooms.line_of(1),
         (1, LINE_SENDS, false),
@@ -791,7 +819,7 @@ fn a_send_past_a_full_generation_waits_outside_every_line() {
     );
     let mut both = only(0);
     both.insert(1);
-    let outside = rooms.waiting_on(&both);
+    let mut outside = waiting_on(&rooms, &both);
     assert_eq!(
         rooms.line_of(1),
         (1, LINE_SENDS, false),
@@ -802,9 +830,8 @@ fn a_send_past_a_full_generation_waits_outside_every_line() {
         (0, 0),
         "nor in the line it joined before the full one"
     );
-    assert_eq!(
-        outside.behind_on(&both),
-        0,
+    assert!(
+        !outside.stand(&both),
         "and it is passed over on no face, the full one included"
     );
     drop(outside);
@@ -2503,21 +2530,26 @@ mod stalled_link {
             sim.rest(&publisher);
             let ahead = publisher.waits_in_line(0);
             let behind = publisher.waits_in_line(0);
+            fn in_line<'a, W: wz_runtime_coop::session_drive::LinkWaits>(
+                waiting: &'a crate::engine::WaitingOnSet<'_, W>,
+            ) -> &'a crate::engine::Again {
+                waiting.again().expect("a send that stands in the line")
+            }
             assert_eq!(
                 counted_line(&publisher),
                 (1, 1),
                 "CONTROL: one send ahead in the line and one behind it"
             );
             assert!(
-                !publisher.passes_over_as(0, &ahead, false),
+                !publisher.passes_over_as(0, in_line(&ahead), false),
                 "CONTROL: the send ahead is served"
             );
             assert!(
-                publisher.passes_over_as(0, &behind, false),
+                publisher.passes_over_as(0, in_line(&behind), false),
                 "CONTROL: a send behind it whose chain the link does not keep is passed over"
             );
             assert!(
-                !publisher.passes_over_as(0, &behind, true),
+                !publisher.passes_over_as(0, in_line(&behind), true),
                 "the send whose chain the link keeps is not passed over"
             );
             drop(behind);
