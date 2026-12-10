@@ -30,7 +30,7 @@
 //!      the old rule and agree with this one; measured, not read.
 //!    - `**` after `**` → collapse into the run's single `**`
 //!    - `**$*` and similar mixed shapes are rejected by the per-
-//!      char state machine (`analyze_chunk`)
+//!      char state machine the one pass reads each chunk with
 //! 3. **Per-char validation** rejects `#`, `?`, unbound `$`, bare
 //!    `*` mid-chunk, `$$`, `$**`, and similar grammar violations.
 //!
@@ -246,14 +246,11 @@ pub fn canonize_keyexpr_as<P: Storage>(
         return Err(KeyexprCanonError::ExceedsCapacity);
     }
     let mut out = BoundedString::default();
-    walk_canonical(
+    write_canonical(
         input,
         dialect,
         <P::Scratch as Storage>::ENFORCES_CAPACITY,
-        &mut |piece: &str| {
-            out.push_str(piece)
-                .map_err(|_| KeyexprCanonError::ExceedsCapacity)
-        },
+        &mut |piece: &str| out.push_str(piece).is_ok(),
     )?;
     Ok(out)
 }
@@ -271,12 +268,13 @@ pub fn canon_verdict(input: &str, dialect: KeyexprDialect) -> Result<(), Keyexpr
 
 /// Whether `input` is a text of literal chunks that is its own canonical form, read in one pass
 /// over its bytes: every chunk holds a byte, no byte is `*`, `$`, `#` or `?`, and the byte and
-/// chunk bounds the walk applies admit it. Such a text has no wild run, no `$*` and no chunk the
-/// dialects split on, so [`CanonWalk`] hands it back as it is in both dialects, and with no `**`
-/// chunk no zenoh-pico canonizer aborts on it. `false` says only that the walk is to judge the
-/// text, and gives no refusal of its own, so every refusal is still the walk's.
-// The walk reads a byte at a time out of line, which suits a key judged once; a key a session
-// names is judged at the door and again for each face it is announced on, and is mostly literal.
+/// chunk bounds the pass applies admit it. Such a text has no wild run, no `$*` and no chunk the
+/// dialects split on, so [`canon_pass`] hands it back as it is in both dialects, and with no `**`
+/// chunk no zenoh-pico canonizer aborts on it. `false` says only that the pass is to judge the
+/// text, and gives no refusal of its own, so every refusal is still the pass's.
+// The pass reads a byte at a time through a writer's calls, which suits a key judged once; a key
+// a session names is judged at the door and again for each face it is announced on, and is mostly
+// literal.
 fn is_plain_canon(input: &str) -> bool {
     if exceeds_byte_bound::<Profile, { caps::MAX_KEYEXPR_BYTES }>(input) {
         return false;
@@ -298,28 +296,23 @@ fn is_plain_canon(input: &str) -> bool {
     in_chunk && (!chunk_bound || chunks <= MAX_KEYEXPR_CHUNKS)
 }
 
-/// The walk [`canon_verdict`] steps, run to its end and handed back with what it read on the
-/// way, or the refusal that stopped it.
-fn verdict_walk(input: &str, dialect: KeyexprDialect) -> Result<CanonWalk, KeyexprCanonError> {
+/// The pass [`canon_verdict`] runs, writing nothing, handed back with what it read on the way,
+/// or the refusal that stopped it.
+fn verdict_walk(input: &str, dialect: KeyexprDialect) -> Result<Pass, KeyexprCanonError> {
     if exceeds_byte_bound::<Profile, { caps::MAX_KEYEXPR_BYTES }>(input) {
         return Err(KeyexprCanonError::ExceedsCapacity);
     }
-    let whole = input.as_bytes();
-    let text = Parts(core::slice::from_ref(&whole));
-    let mut walk = CanonWalk::new(
+    canon_pass(
+        &mut OfText::new(input.as_bytes(), false),
         dialect,
         <<Profile as Storage>::Scratch as Storage>::ENFORCES_CAPACITY,
-    );
-    while let Some(piece) = walk.next(&text) {
-        piece?;
-    }
-    Ok(walk)
+    )
 }
 
 /// Whether `input` is already the canonical form `dialect` writes: what comparing
-/// [`canonize_keyexpr_in`]'s answer with `input` says, decided as the walk writes each piece,
+/// [`canonize_keyexpr_in`]'s answer with `input` says, decided as the pass writes each byte,
 /// against the text where it lies, so nothing is written and nothing is allocated on any profile.
-/// `false` for a text the walk refuses.
+/// `false` for a text the pass refuses.
 pub fn is_canon(input: &str, dialect: KeyexprDialect) -> bool {
     is_plain_canon(input) || is_canon_walked(input, dialect)
 }
@@ -355,27 +348,19 @@ impl<'a> CanonKey<'a> {
     }
 }
 
-/// [`is_canon`] as the walk answers it, for any text.
+/// [`is_canon`] as the pass answers it, for any text: the form is held to the text byte by byte
+/// as it is written, and the pass stops at the first byte the text does not hold.
 fn is_canon_walked(input: &str, dialect: KeyexprDialect) -> bool {
     if exceeds_byte_bound::<Profile, { caps::MAX_KEYEXPR_BYTES }>(input) {
         return false;
     }
-    let mut rest = input;
-    let walked = walk_canonical(
-        input,
+    let mut against = OfText::new(input.as_bytes(), true);
+    let walked = canon_pass(
+        &mut against,
         dialect,
         <<Profile as Storage>::Scratch as Storage>::ENFORCES_CAPACITY,
-        &mut |piece: &str| match rest.strip_prefix(piece) {
-            Some(after) => {
-                rest = after;
-                Ok(())
-            }
-            // The walk is stopped at the first piece the text does not hold; which refusal
-            // stops it is not read, only that the text differs.
-            None => Err(KeyexprCanonError::ExceedsCapacity),
-        },
     );
-    walked.is_ok() && rest.is_empty()
+    walked.is_ok() && against.len == input.len()
 }
 
 /// The canonical form of `input` written into `out` from its first byte, and its length: the
@@ -397,53 +382,23 @@ pub fn canonize_into(
 /// with no capacity bound on any profile and nothing allocated. The bytes past the length are
 /// not specified, nor are any bytes after a refusal.
 ///
-/// The grammar is a byte grammar and every cut the walk makes is at an ASCII byte, so a text
+/// The grammar is a byte grammar and every cut the pass makes is at an ASCII byte, so a text
 /// that is UTF-8 is UTF-8 after it, and a text that is not is canonized byte for byte.
 ///
-/// It is the walk's own property that makes this sound: the form never grows, so every span the
-/// walk hands out starts at or after the end of what is written, and every byte written lies
-/// before the bytes the walk has still to read. A span is moved back by its
-/// place, so no borrow of the text is held across a write.
+/// It is the pass's own property that makes this sound: the form never grows past what is read,
+/// so every byte written lies before the bytes the pass has still to read. A write past them is
+/// refused rather than made; no text reaches that refusal.
 pub fn canonize_in_place(
     text: &mut [u8],
     dialect: KeyexprDialect,
 ) -> Result<usize, KeyexprCanonError> {
-    let mut walk = CanonWalk::new(dialect, false);
-    let mut len = 0usize;
-    loop {
-        let read: &[u8] = &*text;
-        let Some(piece) = walk.next(&Parts(core::slice::from_ref(&read))) else {
-            break;
-        };
-        // A piece past the room the walk's property promises is refused rather than written
-        // where the walk has still to read; no text reaches that arm.
-        len = match piece? {
-            Piece::Text { from, to } => match (
-                len.checked_add(to.saturating_sub(from)),
-                text.get_mut(len..to),
-                from.checked_sub(len),
-            ) {
-                // The span from what is written to the piece's end, and the piece moved to its
-                // front: `skip <= span.len()` is the one check `copy_within` makes of a range
-                // from `skip` to a front it moves to, so it is decided here and not there.
-                (Some(end), Some(span), Some(skip)) if skip <= span.len() => {
-                    span.copy_within(skip.., 0);
-                    end
-                }
-                _ => return Err(KeyexprCanonError::ExceedsCapacity),
-            },
-            Piece::Fixed(spelling) => {
-                let end = len
-                    .checked_add(spelling.len())
-                    .ok_or(KeyexprCanonError::ExceedsCapacity)?;
-                text.get_mut(len..end)
-                    .ok_or(KeyexprCanonError::ExceedsCapacity)?
-                    .copy_from_slice(spelling.as_bytes());
-                end
-            }
-        };
-    }
-    Ok(len)
+    let mut over = OverText {
+        text,
+        at: 0,
+        len: 0,
+    };
+    canon_pass(&mut over, dialect, false)?;
+    Ok(over.len)
 }
 
 /// The canonical form of the text `parts` make, read in order as one text, written into `out`
@@ -466,40 +421,25 @@ pub fn canonize_parts_into(
 
 /// [`canonize_parts_into`] into room whose bytes need not be initialized, and the form written
 /// there: no byte of `out` past the form is read or written, so a caller that keeps the room on
-/// its stack does not fill it before the walk, as an initialized buffer of the bound would make it.
+/// its stack does not fill it before the pass, as an initialized buffer of the bound would make it.
 pub fn canonize_parts_uninit<'o>(
     parts: &[&[u8]],
     out: &'o mut [MaybeUninit<u8>],
     dialect: KeyexprDialect,
 ) -> Result<&'o [u8], KeyexprCanonError> {
-    let text = Parts(parts);
-    let mut walk = CanonWalk::new(dialect, false);
-    let mut len = 0usize;
-    while let Some(piece) = walk.next(&text) {
-        let piece = piece?;
-        let count = match piece {
-            Piece::Text { from, to } => to.saturating_sub(from),
-            Piece::Fixed(spelling) => spelling.len(),
-        };
-        let end = len
-            .checked_add(count)
-            .ok_or(KeyexprCanonError::ExceedsCapacity)?;
-        let dst = out
-            .get_mut(len..end)
-            .ok_or(KeyexprCanonError::ExceedsCapacity)?;
-        let written = match piece {
-            Piece::Text { from, .. } => text.copy_into(from, dst),
-            Piece::Fixed(spelling) => write_bytes(dst, spelling.as_bytes()),
-        };
-        // A span past the text's end would leave bytes of the form unwritten, which the form is
-        // read as; the walk hands out none, and one is refused rather than read.
-        if written != count {
-            return Err(KeyexprCanonError::ExceedsCapacity);
-        }
-        len = end;
-    }
-    // SAFETY: the bytes of `out` before `len` are the pieces' `count` bytes each, every one of
-    // them written above; the slice borrows `out` for as long as it is read.
+    let mut room = IntoRoom {
+        parts,
+        part: 0,
+        at: 0,
+        last: 0,
+        room: &mut *out,
+        len: 0,
+    };
+    canon_pass(&mut room, dialect, false)?;
+    let len = room.len;
+    // SAFETY: the bytes of `out` before `len` were each written by the room's `put`, which
+    // writes the form from its first byte on with no gap; the slice borrows `out` for as long as
+    // it is read.
     Ok(unsafe { core::slice::from_raw_parts(out.as_ptr().cast::<u8>(), len) })
 }
 
@@ -607,410 +547,528 @@ std::thread_local! {
     static BYTES_READ: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
 }
 
-/// The text the walk reads a byte at a time: the parts of a text, in order, read as the one text
-/// they make with no copy of it made. A text that lies in one place is one part. Every walk reads
-/// this one type, so the walk is built once for every writer and for a key in pieces
-/// ([`canonize_parts_into`]) alike.
-struct Parts<'p, 'b>(&'p [&'b [u8]]);
+/// Where [`canon_pass`] reads a text and writes its canonical form: the one interface of the
+/// writers, so the pass is one body for every one of them (into a caller's room, over the text,
+/// against the text, into nothing, into a string).
+trait FormOut {
+    /// The text's next byte, `None` past its end.
+    fn read(&mut self) -> Option<u8>;
 
-impl Parts<'_, '_> {
-    /// How many bytes the text holds.
-    fn bytes_len(&self) -> usize {
-        self.0
-            .iter()
-            .fold(0usize, |sum, part| sum.saturating_add(part.len()))
-    }
+    /// Write the byte [`Self::read`] handed out last into the form; `false` where the form has
+    /// no room for it, or is not the text it is held to.
+    fn keep(&mut self) -> bool;
 
-    /// The byte at `at`, `None` past the end. Out of line: the walk reads a byte at a dozen
-    /// places and a key is canonized where it is declared, not per message, so one call each
-    /// costs less than the walk over the parts written out at every place.
-    #[inline(never)]
-    fn byte(&self, at: usize) -> Option<u8> {
-        let mut at = at;
-        for part in self.0 {
-            match part.get(at) {
-                Some(byte) => {
-                    #[cfg(test)]
-                    BYTES_READ.with(|read| read.set(read.get().saturating_add(1)));
-                    return Some(*byte);
-                }
-                None => at = at.saturating_sub(part.len()),
-            }
-        }
-        None
-    }
+    /// Write `spelling`, which the text need not hold where it is written; `false` as for
+    /// [`Self::keep`].
+    fn spell(&mut self, spelling: &'static str) -> bool;
 
-    /// Fill `dst` with the bytes of the text from `from`, as many as `dst` holds, and how many
-    /// were written: fewer than `dst` holds when the text ends first, the rest of `dst` left as
-    /// it was.
-    fn copy_into(&self, from: usize, dst: &mut [MaybeUninit<u8>]) -> usize {
-        let mut skip = from;
-        let mut written = 0usize;
-        for part in self.0 {
-            let Some(rest) = dst.get_mut(written..).filter(|rest| !rest.is_empty()) else {
-                break;
-            };
-            let Some(here) = part.get(skip..) else {
-                skip = skip.saturating_sub(part.len());
-                continue;
-            };
-            skip = 0;
-            written = written.saturating_add(write_bytes(rest, here));
-        }
-        written
+    /// A chunk of the text is read to its end; `false` as for [`Self::keep`], for a write the
+    /// writer held until now.
+    fn settle(&mut self) -> bool {
+        true
     }
 }
 
-/// Whether a `$*` token starts at byte `i` of `text`.
-fn is_dollar_star_at(text: &Parts<'_, '_>, i: usize) -> bool {
-    text.byte(i) == Some(b'$') && text.byte(i.saturating_add(1)) == Some(b'*')
-}
-
-/// Whether the bytes `start..end` of `text` are one or more `$*` tokens and nothing else: the
-/// chunk whose collapsed form is a lone `$*`.
-fn is_dollar_star_run_in(text: &Parts<'_, '_>, start: usize, end: usize) -> bool {
-    let len = end.saturating_sub(start);
-    len > 0 && len & 1 == 0 && (start..end).step_by(2).all(|i| is_dollar_star_at(text, i))
-}
-
-/// One piece of the canonical form: a span of the text, where it lies, or a spelling the walk
-/// writes itself. A span is given by its place and not borrowed, so a caller that writes the
-/// form over the text it reads ([`canonize_in_place`]) holds no borrow of the text between steps.
+/// What the bytes of the chunk read so far are, as far as the chunk's shape and its refusals go.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Piece {
-    /// The bytes `from..to` of the text.
-    Text { from: usize, to: usize },
-    /// A spelling of the canonical form that the text need not hold where it is written.
-    Fixed(&'static str),
-}
-
-/// What the walk writes once the wild run held before it is written.
-#[derive(Debug, Clone, Copy)]
-enum AfterRun {
-    /// The literal chunk `start..end` of the text.
-    Chunk { start: usize, end: usize },
-    /// A lone `$*` chunk that ends the run (the pico dialect), written `*`.
+enum Chunk {
+    /// No byte of it.
+    Start,
+    /// `*`.
     Star,
-    /// The end of the text.
-    End,
+    /// `**`.
+    Stars,
+    /// Any other chunk. `in_dollar` is zenoh-pico's after the last byte judged (0, 1 after a
+    /// `$`, 3 after a `$*`); `lone` holds while the chunk is `$*` tokens alone, or the first
+    /// `$` of one, none of it written yet; `held` is a `$` read after a `$*`, which a `*` must
+    /// follow and which the two drop, a run of `$*` being written once.
+    Text {
+        in_dollar: u8,
+        lone: bool,
+        held: bool,
+    },
 }
 
-/// Where the walk is between two pieces.
-#[derive(Debug, Clone, Copy)]
-enum Step {
-    /// Read and judge the next chunk.
-    Read,
-    /// Write the wild run held, then what follows it.
-    Run(AfterRun),
-    /// Count the literal chunk `start..end` and write the `/` before it.
-    Open { start: usize, end: usize },
-    /// Write the literal chunk from `from` to `end`.
-    Chunk { from: usize, end: usize },
-    /// Every piece is written, or the text was refused.
-    Done,
+/// zenoh-pico's judgement of one byte of a chunk (`__zp_canon_prefix`,
+/// `vendor/zenoh-pico/src/session/keyexpr.c` lines 166-199): its `in_dollar` after `byte`, or
+/// the refusal `byte` earns there.
+fn judge(in_dollar: u8, byte: u8) -> Result<u8, KeyexprCanonError> {
+    match byte {
+        b'#' | b'?' => Err(KeyexprCanonError::ContainsSharpOrQmark),
+        b'$' if in_dollar != 0 => Err(KeyexprCanonError::DollarAfterDollarOrStar),
+        b'$' => Ok(1),
+        b'*' if in_dollar != 1 => Err(KeyexprCanonError::StarsInChunk),
+        b'*' => Ok(3),
+        _ if in_dollar == 1 => Err(KeyexprCanonError::ContainsUnboundDollar),
+        _ => Ok(0),
+    }
 }
 
-/// The canonical form of a text, a piece at a time ([`Self::next`]): every `/`-separated
-/// chunk is judged by [`analyze_chunk`] and written in its canonical form (a `$*` run written
-/// once, a lone `$*` as `*`), and a wild RUN of `*` / `**` chunks is held as two counts and
-/// written, when the run ends, as every `*` first and then at most one `**`. `chunk_bound`
-/// refuses an output of more than [`MAX_KEYEXPR_CHUNKS`] chunks, at the chunk that would pass it.
+/// The one pass that judges a text and writes its canonical form, reading each byte once, left
+/// to right, with nothing read again and no buffer: every `/`-separated chunk is judged as it is
+/// read and written in its canonical form (a `$*` run written once, a lone `$*` as `*`), and a
+/// wild RUN of `*` / `**` chunks is held as a count of `*` and a bit for `**` and written, when
+/// the run ends, as every `*` first and then at most one `**`. `chunk_bound` refuses a form of
+/// more than [`MAX_KEYEXPR_CHUNKS`] chunks, at the chunk that would pass it.
 ///
-/// Every writer of the form steps this one walk (the canonizer, the verdict, the canon check,
-/// the writer into a caller's buffer and the writer over the text itself), so no two of them
-/// can disagree on a text, and the outbound check reads the chunks it judges from the same
-/// walk. It holds places and counts and no borrow of the text, which it is handed at each step.
+/// The run is REORDERED, not absorbed (R311y564): `a/**/b` matches `a/b` and `a/**/*/b` does
+/// not, so dropping a `*` after `**` would widen the key. The real `libzenohc.so` and
+/// `libzenohpico.so` each write `home/**/*/temp` as `home/*/**/temp`, and the two ABIs'
+/// pure-function oracles hold that on every run.
 ///
-/// The form never grows: each chunk written stands for a chunk read that is at least as long,
-/// and each `/` for a `/` read. So when a piece is handed out, everything written before it
-/// fits in the bytes the walk has read, and a span it hands out starts at or after the end of
-/// what is written. That is what lets [`canonize_in_place`] write the form over the text.
-///
-/// # R311y564 — the run rule REPLACES an absorb rule that was wrong
-///
-/// This walk used to drop any `*` that followed a `**`, and
-/// said so: "`*` after `**` is absorbed". That is a different
-/// LANGUAGE, not a different spelling. `a/**/b` matches `a/b`,
-/// while `a/**/*/b` requires at least one chunk between them — so
-/// absorbing the `*` widened every such keyexpr, silently, in both
-/// C ABIs and on the wire.
-///
-/// The rule upstream actually applies is a REORDER: within a
-/// maximal run of `*` / `**` chunks, every `*` is emitted first and
-/// the `**`s collapse into one. The arity is preserved (`n` single
-/// wilds stay `n`) and the super-wild ends up last, which is the
-/// canonical form both references produce.
-///
-/// MEASURED on both, not read off either implementation: the real
-/// `libzenohc.so` and the real `libzenohpico.so` were each handed
-/// `home/**/*/temp` and each answered `home/*/**/temp`, where wz
-/// answered `home/**/temp`. The two ABIs' pure-function oracles
-/// now drive that comparison on every run.
-struct CanonWalk {
+/// A write the writer refuses (no room, or a form that is not the text it is held to) is held in
+/// `refused` and answered when the chunk being read ends: a chunk's own grammar refusals come
+/// first, as a writer is never handed a chunk the grammar refuses. The form never grows past what
+/// is read (each chunk written stands for a chunk read at least as long, each `/` for a `/`), so
+/// a writer over the text writes only bytes already read.
+struct Pass {
     dialect: KeyexprDialect,
     chunk_bound: bool,
-    /// Where the chunk not yet read starts; `None` once the last chunk is read.
-    next_chunk: Option<usize>,
-    /// The chunks written so far.
-    written: usize,
-    /// The wild run held: how many `*` chunks it has, and whether it has a `**`.
+    chunk: Chunk,
+    /// The `*` chunks of the wild run read and not written yet.
     singles: usize,
+    /// Whether the wild run read and not written holds a `**`.
     double: bool,
-    step: Step,
-    /// What a zenoh-pico canonizer would do with the chunks read so far.
+    /// The chunks of the form written so far.
+    written: usize,
+    /// Whether a write was refused.
+    refused: bool,
+    /// The bytes of the chunk read so far, as the text holds them.
+    #[cfg(feature = "storage-profile")]
+    chunk_len: usize,
+    /// zenoh-pico's abort, followed over the chunks read so far.
     #[cfg(feature = "storage-profile")]
     pico_abort: PicoAbortWatch,
 }
 
-impl CanonWalk {
+impl Pass {
     fn new(dialect: KeyexprDialect, chunk_bound: bool) -> Self {
         Self {
             dialect,
             chunk_bound,
-            next_chunk: Some(0),
-            written: 0,
+            chunk: Chunk::Start,
             singles: 0,
             double: false,
-            step: Step::Read,
+            written: 0,
+            refused: false,
+            #[cfg(feature = "storage-profile")]
+            chunk_len: 0,
             #[cfg(feature = "storage-profile")]
             pico_abort: PicoAbortWatch::START,
         }
     }
 
-    /// The next piece of the canonical form of `text`, or its refusal, and `None` once the
-    /// form is all handed out or a refusal was. `text` is the same text at every step, but for
-    /// the bytes before the start of the last span handed out, which the caller may have
-    /// written the form over.
-    fn next(&mut self, text: &Parts<'_, '_>) -> Option<Result<Piece, KeyexprCanonError>> {
-        let stepped = self.step_on(text);
-        if matches!(stepped, Some(Err(_))) {
-            self.step = Step::Done;
+    /// Keep the byte just read, unless a write was refused before.
+    fn keep(&mut self, out: &mut dyn FormOut) {
+        if !self.refused && !out.keep() {
+            self.refused = true;
         }
-        stepped
     }
 
-    fn step_on(&mut self, text: &Parts<'_, '_>) -> Option<Result<Piece, KeyexprCanonError>> {
-        let text_len = text.bytes_len();
-        loop {
-            match self.step {
-                Step::Done => return None,
-                Step::Read => {
-                    let Some(start) = self.next_chunk else {
-                        // A keyexpr may END in a wild run, so the run is written at the end too.
-                        self.step = Step::Run(AfterRun::End);
-                        continue;
-                    };
-                    let mut end = start;
-                    while text.byte(end).is_some_and(|byte| byte != b'/') {
-                        end = end.saturating_add(1);
-                    }
-                    self.next_chunk = if end < text_len {
-                        Some(end.saturating_add(1))
-                    } else {
-                        None
-                    };
-                    let shape = match analyze_span(text, start, end) {
-                        Ok(shape) => shape,
-                        Err(refused) => return Some(Err(refused)),
-                    };
-                    #[cfg(feature = "storage-profile")]
-                    {
-                        self.pico_abort = self.pico_abort.see(shape, end.saturating_sub(start));
-                    }
-                    // The ONE case the two dialects split on — see [`KeyexprDialect`]: pico ends
-                    // the wild run at a `$*` chunk and writes `*` after whatever the run held;
-                    // zenoh-c folds it into the run.
-                    match shape {
-                        ChunkShape::SingleStar => self.singles = self.singles.saturating_add(1),
-                        ChunkShape::LoneDollarStar if self.dialect == KeyexprDialect::ZenohC => {
-                            self.singles = self.singles.saturating_add(1);
-                        }
-                        ChunkShape::DoubleStar => self.double = true,
-                        ChunkShape::LoneDollarStar => self.step = Step::Run(AfterRun::Star),
-                        ChunkShape::Mixed => self.step = Step::Run(AfterRun::Chunk { start, end }),
-                    }
-                }
-                Step::Run(after) => {
-                    if self.singles > 0 {
-                        self.singles = self.singles.saturating_sub(1);
-                        return Some(self.fixed_chunk("*", "/*"));
-                    }
-                    if self.double {
-                        self.double = false;
-                        return Some(self.fixed_chunk("**", "/**"));
-                    }
-                    match after {
-                        AfterRun::Chunk { start, end } => self.step = Step::Open { start, end },
-                        AfterRun::Star => {
-                            self.step = Step::Read;
-                            return Some(self.fixed_chunk("*", "/*"));
-                        }
-                        AfterRun::End => {
-                            self.step = Step::Done;
-                            return None;
-                        }
-                    }
-                }
-                Step::Open { start, end } => {
-                    let first = self.written == 0;
-                    if let Err(refused) = self.count_chunk() {
-                        return Some(Err(refused));
-                    }
-                    self.step = Step::Chunk { from: start, end };
-                    if !first {
-                        return Some(Ok(Piece::Fixed("/")));
-                    }
-                }
-                Step::Chunk { from, end } => {
-                    // A run of `$*` is written up to its first token and the rest of the run is
-                    // stepped over. A `$*` holds no `/`, so no run reaches past the chunk; every
-                    // place below is inside the text, so the sums do not saturate.
-                    let mut at = from;
-                    while at < end {
-                        if is_dollar_star_at(text, at) {
-                            let first_end = at.saturating_add(2);
-                            let mut run_end = first_end;
-                            while is_dollar_star_at(text, run_end) {
-                                run_end = run_end.saturating_add(2);
-                            }
-                            if run_end > first_end {
-                                self.step = Step::Chunk { from: run_end, end };
-                                return Some(Ok(Piece::Text {
-                                    from,
-                                    to: first_end,
-                                }));
-                            }
-                            at = run_end;
-                        } else {
-                            at = at.saturating_add(1);
-                        }
-                    }
-                    self.step = Step::Read;
-                    return Some(Ok(Piece::Text { from, to: end }));
+    /// Write `spelling`, unless a write was refused before.
+    fn spell(&mut self, out: &mut dyn FormOut, spelling: &'static str) {
+        if !self.refused && !out.spell(spelling) {
+            self.refused = true;
+        }
+    }
+
+    /// Start a chunk of the form: count it, refused past the chunk bound, and write the `/`
+    /// before it.
+    fn open(&mut self, out: &mut dyn FormOut) {
+        if self.chunk_bound && self.written >= MAX_KEYEXPR_CHUNKS {
+            self.refused = true;
+        }
+        if self.written > 0 {
+            self.spell(out, "/");
+        }
+        // At most the chunks of the text, so the sum does not saturate.
+        self.written = self.written.saturating_add(1);
+    }
+
+    /// Write the wild run held: every `*` first, then at most one `**`.
+    fn write_run(&mut self, out: &mut dyn FormOut) {
+        while self.singles > 0 {
+            self.singles = self.singles.saturating_sub(1);
+            self.open(out);
+            self.spell(out, "*");
+        }
+        if self.double {
+            self.double = false;
+            self.open(out);
+            self.spell(out, "**");
+        }
+    }
+
+    /// Judge one byte of a chunk, any byte but `/`, and write it where it is a byte of a literal
+    /// chunk.
+    fn byte(&mut self, byte: u8, out: &mut dyn FormOut) -> Result<(), KeyexprCanonError> {
+        #[cfg(feature = "storage-profile")]
+        {
+            self.chunk_len = self.chunk_len.saturating_add(1);
+        }
+        let (in_dollar, lone) = match self.chunk {
+            Chunk::Start if byte == b'*' => {
+                self.chunk = Chunk::Star;
+                return Ok(());
+            }
+            Chunk::Star if byte == b'*' => {
+                self.chunk = Chunk::Stars;
+                return Ok(());
+            }
+            // A chunk that starts with `*` and is not `*` or `**`: pico's machine refuses that
+            // first `*`, whatever follows it.
+            Chunk::Star | Chunk::Stars => return Err(KeyexprCanonError::StarsInChunk),
+            Chunk::Start => (0, true),
+            Chunk::Text {
+                held: true, lone, ..
+            } if byte == b'*' => {
+                self.chunk = Chunk::Text {
+                    in_dollar: 3,
+                    lone,
+                    held: false,
+                };
+                return Ok(());
+            }
+            Chunk::Text { held: true, .. } => {
+                return Err(KeyexprCanonError::DollarAfterDollarOrStar)
+            }
+            Chunk::Text {
+                in_dollar: 3, lone, ..
+            } if byte == b'$' => {
+                self.chunk = Chunk::Text {
+                    in_dollar: 3,
+                    lone,
+                    held: true,
+                };
+                return Ok(());
+            }
+            Chunk::Text {
+                in_dollar, lone, ..
+            } => (in_dollar, lone),
+        };
+        let after = judge(in_dollar, byte)?;
+        let still_lone = lone && matches!(byte, b'$' | b'*');
+        if !still_lone {
+            if lone {
+                // The chunk turns literal at this byte: the run before it, the `/`, and the
+                // one `$*` the tokens it began with are written as.
+                self.write_run(out);
+                self.open(out);
+                if in_dollar == 3 {
+                    self.spell(out, "$*");
                 }
             }
+            self.keep(out);
         }
-    }
-
-    /// Count one more chunk of the form, refused past the chunk bound where there is one.
-    fn count_chunk(&mut self) -> Result<(), KeyexprCanonError> {
-        if self.chunk_bound && self.written >= MAX_KEYEXPR_CHUNKS {
-            return Err(KeyexprCanonError::ExceedsCapacity);
-        }
-        // At most `MAX_KEYEXPR_CHUNKS` where it is bounded, and a count of chunks of a text.
-        self.written = self.written.saturating_add(1);
+        self.chunk = Chunk::Text {
+            in_dollar: after,
+            lone: still_lone,
+            held: false,
+        };
         Ok(())
     }
 
-    /// A chunk the walk spells itself: `bare` as the first chunk, `after_another` (with its
-    /// `/`) after one.
-    fn fixed_chunk(
-        &mut self,
-        bare: &'static str,
-        after_another: &'static str,
-    ) -> Result<Piece, KeyexprCanonError> {
-        let first = self.written == 0;
-        self.count_chunk()?;
-        Ok(Piece::Fixed(if first { bare } else { after_another }))
+    /// The shape of the chunk read, judged at its end, or the refusal its end earns.
+    fn shape(&self) -> Result<ChunkShape, KeyexprCanonError> {
+        match self.chunk {
+            Chunk::Start => Err(KeyexprCanonError::EmptyChunk),
+            Chunk::Star => Ok(ChunkShape::SingleStar),
+            Chunk::Stars => Ok(ChunkShape::DoubleStar),
+            Chunk::Text { held: true, .. } => Err(KeyexprCanonError::DollarAfterDollarOrStar),
+            Chunk::Text { in_dollar: 1, .. } => Err(KeyexprCanonError::ContainsUnboundDollar),
+            Chunk::Text { lone: true, .. } => Ok(ChunkShape::LoneDollarStar),
+            Chunk::Text { .. } => Ok(ChunkShape::Mixed),
+        }
+    }
+
+    /// End the chunk read: judge its shape, fold it into the run or write what ends the run, and
+    /// answer a write refused while it was read.
+    fn end_chunk(&mut self, out: &mut dyn FormOut) -> Result<(), KeyexprCanonError> {
+        let shape = self.shape()?;
+        self.chunk = Chunk::Start;
+        #[cfg(feature = "storage-profile")]
+        {
+            self.pico_abort = self.pico_abort.see(shape, self.chunk_len);
+            self.chunk_len = 0;
+        }
+        // The ONE case the two dialects split on (see [`KeyexprDialect`]): pico ends the wild run
+        // at a `$*` chunk and writes `*` after whatever the run held; zenoh-c folds it into the
+        // run.
+        match shape {
+            ChunkShape::SingleStar => self.singles = self.singles.saturating_add(1),
+            ChunkShape::LoneDollarStar if self.dialect == KeyexprDialect::ZenohC => {
+                self.singles = self.singles.saturating_add(1);
+            }
+            ChunkShape::DoubleStar => self.double = true,
+            ChunkShape::LoneDollarStar => {
+                self.write_run(out);
+                self.open(out);
+                self.spell(out, "*");
+            }
+            ChunkShape::Mixed => {}
+        }
+        if !self.refused && !out.settle() {
+            self.refused = true;
+        }
+        if self.refused {
+            return Err(KeyexprCanonError::ExceedsCapacity);
+        }
+        Ok(())
     }
 }
 
-/// The canonical form of `input`, handed to `sink` a piece at a time as [`CanonWalk`] reads
-/// the text. Not generic over the sink: one copy of the walk serves every policy.
-fn walk_canonical(
+/// The canonical form of the text `out` reads, written into `out` in one pass, or the refusal
+/// that stopped it; the pass is handed back with what it read on the way.
+fn canon_pass(
+    out: &mut dyn FormOut,
+    dialect: KeyexprDialect,
+    chunk_bound: bool,
+) -> Result<Pass, KeyexprCanonError> {
+    let mut pass = Pass::new(dialect, chunk_bound);
+    while let Some(byte) = out.read() {
+        #[cfg(test)]
+        BYTES_READ.with(|read| read.set(read.get().saturating_add(1)));
+        if byte == b'/' {
+            pass.end_chunk(out)?;
+        } else {
+            pass.byte(byte, out)?;
+        }
+    }
+    // A keyexpr may END in a wild run, so the run is written at the end too.
+    pass.end_chunk(out)?;
+    pass.write_run(out);
+    if pass.refused || !out.settle() {
+        return Err(KeyexprCanonError::ExceedsCapacity);
+    }
+    Ok(pass)
+}
+
+/// The form of a text that lies in one place, judged against the text itself (the canon check)
+/// or not held to anything (the verdict): nothing is written.
+struct OfText<'t> {
+    text: &'t [u8],
+    at: usize,
+    /// The bytes of the form so far, each the text's own byte at its place.
+    len: usize,
+    against: bool,
+}
+
+impl<'t> OfText<'t> {
+    fn new(text: &'t [u8], against: bool) -> Self {
+        Self {
+            text,
+            at: 0,
+            len: 0,
+            against,
+        }
+    }
+
+    fn put(&mut self, bytes: &[u8]) -> bool {
+        if !self.against {
+            return true;
+        }
+        let end = self.len.saturating_add(bytes.len());
+        if self.text.get(self.len..end) != Some(bytes) {
+            return false;
+        }
+        self.len = end;
+        true
+    }
+}
+
+impl FormOut for OfText<'_> {
+    fn read(&mut self) -> Option<u8> {
+        let byte = *self.text.get(self.at)?;
+        self.at = self.at.saturating_add(1);
+        Some(byte)
+    }
+
+    fn keep(&mut self) -> bool {
+        match self.at.checked_sub(1).and_then(|at| self.text.get(at)) {
+            Some(&byte) => self.put(&[byte]),
+            None => false,
+        }
+    }
+
+    fn spell(&mut self, spelling: &'static str) -> bool {
+        self.put(spelling.as_bytes())
+    }
+}
+
+/// The form written over the text it is read from.
+struct OverText<'t> {
+    text: &'t mut [u8],
+    at: usize,
+    len: usize,
+}
+
+impl OverText<'_> {
+    /// `bytes` written at the end of the form; refused past the bytes already read, which the
+    /// pass's property promises no form reaches, rather than written where the pass has still
+    /// to read.
+    fn put(&mut self, bytes: &[u8]) -> bool {
+        let end = self.len.saturating_add(bytes.len());
+        if end > self.at {
+            return false;
+        }
+        match self.text.get_mut(self.len..end) {
+            Some(dst) => {
+                dst.copy_from_slice(bytes);
+                self.len = end;
+                true
+            }
+            None => false,
+        }
+    }
+}
+
+impl FormOut for OverText<'_> {
+    fn read(&mut self) -> Option<u8> {
+        let byte = *self.text.get(self.at)?;
+        self.at = self.at.saturating_add(1);
+        Some(byte)
+    }
+
+    fn keep(&mut self) -> bool {
+        match self.at.checked_sub(1).and_then(|at| self.text.get(at)) {
+            Some(&byte) => self.put(&[byte]),
+            None => false,
+        }
+    }
+
+    fn spell(&mut self, spelling: &'static str) -> bool {
+        self.put(spelling.as_bytes())
+    }
+}
+
+/// The form of a text in parts, read in order as one text, written into a caller's room.
+struct IntoRoom<'p, 'b, 'o> {
+    parts: &'p [&'b [u8]],
+    part: usize,
+    at: usize,
+    last: u8,
+    room: &'o mut [MaybeUninit<u8>],
+    len: usize,
+}
+
+impl IntoRoom<'_, '_, '_> {
+    fn put(&mut self, bytes: &[u8]) -> bool {
+        let end = self.len.saturating_add(bytes.len());
+        match self.room.get_mut(self.len..end) {
+            Some(dst) => {
+                write_bytes(dst, bytes);
+                self.len = end;
+                true
+            }
+            None => false,
+        }
+    }
+}
+
+impl FormOut for IntoRoom<'_, '_, '_> {
+    fn read(&mut self) -> Option<u8> {
+        loop {
+            let part = self.parts.get(self.part)?;
+            if let Some(&byte) = part.get(self.at) {
+                self.at = self.at.saturating_add(1);
+                self.last = byte;
+                return Some(byte);
+            }
+            self.part = self.part.saturating_add(1);
+            self.at = 0;
+        }
+    }
+
+    fn keep(&mut self) -> bool {
+        let byte = self.last;
+        self.put(&[byte])
+    }
+
+    fn spell(&mut self, spelling: &'static str) -> bool {
+        self.put(spelling.as_bytes())
+    }
+}
+
+/// The form of `text` handed to `sink` as spans of the text and spellings. A span ends where a
+/// byte is dropped or spelled, or where a chunk ends, each at an ASCII byte, so every span is
+/// text.
+struct IntoSink<'i, 's> {
+    text: &'i str,
+    at: usize,
+    /// The span kept and not handed to the sink yet.
+    from: usize,
+    to: usize,
+    sink: &'s mut dyn FnMut(&str) -> bool,
+}
+
+impl IntoSink<'_, '_> {
+    fn flush(&mut self) -> bool {
+        if self.from >= self.to {
+            return true;
+        }
+        let span = self.text.get(self.from..self.to).unwrap_or_default();
+        self.from = self.to;
+        (self.sink)(span)
+    }
+}
+
+impl FormOut for IntoSink<'_, '_> {
+    fn read(&mut self) -> Option<u8> {
+        let byte = *self.text.as_bytes().get(self.at)?;
+        self.at = self.at.saturating_add(1);
+        Some(byte)
+    }
+
+    fn keep(&mut self) -> bool {
+        let here = self.at.saturating_sub(1);
+        if here != self.to {
+            if !self.flush() {
+                return false;
+            }
+            self.from = here;
+        }
+        self.to = self.at;
+        true
+    }
+
+    fn spell(&mut self, spelling: &'static str) -> bool {
+        self.flush() && (self.sink)(spelling)
+    }
+
+    fn settle(&mut self) -> bool {
+        self.flush()
+    }
+}
+
+/// The canonical form of `input`, handed to `sink` a piece at a time as the pass writes it;
+/// `false` from the sink refuses the form as [`KeyexprCanonError::ExceedsCapacity`]. Not generic
+/// over the sink: one copy of the pass serves every policy.
+fn write_canonical(
     input: &str,
     dialect: KeyexprDialect,
     chunk_bound: bool,
-    sink: &mut dyn FnMut(&str) -> Result<(), KeyexprCanonError>,
+    sink: &mut dyn FnMut(&str) -> bool,
 ) -> Result<(), KeyexprCanonError> {
-    let whole = input.as_bytes();
-    let text = Parts(core::slice::from_ref(&whole));
-    let mut walk = CanonWalk::new(dialect, chunk_bound);
-    while let Some(piece) = walk.next(&text) {
-        // A span starts and ends at a `/`, at a `$*` or at an end of the text, each an ASCII
-        // byte, so it is cut at char boundaries.
-        let piece = match piece? {
-            Piece::Text { from, to } => input.get(from..to).unwrap_or_default(),
-            Piece::Fixed(spelling) => spelling,
-        };
-        sink(piece)?;
-    }
-    Ok(())
+    let mut out = IntoSink {
+        text: input,
+        at: 0,
+        from: 0,
+        to: 0,
+        sink,
+    };
+    canon_pass(&mut out, dialect, chunk_bound).map(|_| ())
 }
 
-/// Per-chunk validation + shape classification, of the chunk as the text holds it: a `$*`
-/// right after a `$*` is read as the one token the canonical form collapses the run to, so
-/// the verdict and the shape are those of the collapsed chunk.
-///
-/// Mirrors zenoh-pico's per-chunk state machine in
-/// `__zp_canon_prefix` (`vendor/zenoh-pico/src/session/keyexpr.c`
-/// lines 113-218). The state values match zenoh-pico's `in_dollar`
-/// encoding (0 = normal, 1 = after `$`, 3 = after `$*`); the
-/// non-contiguous 2-skip keeps the cross-reference mechanical
-/// instead of having to mentally re-encode states.
-fn analyze_span(
-    text: &Parts<'_, '_>,
-    start: usize,
-    end: usize,
-) -> Result<ChunkShape, KeyexprCanonError> {
-    let len = end.saturating_sub(start);
-    if len == 0 {
-        return Err(KeyexprCanonError::EmptyChunk);
-    }
-    let first = text.byte(start);
-    if len == 1 && first == Some(b'*') {
-        return Ok(ChunkShape::SingleStar);
-    }
-    if len == 2 && first == Some(b'*') && text.byte(start.saturating_add(1)) == Some(b'*') {
-        return Ok(ChunkShape::DoubleStar);
-    }
-    if is_dollar_star_run_in(text, start, end) {
-        return Ok(ChunkShape::LoneDollarStar);
-    }
-    let mut at = start;
-    let mut state: u8 = 0;
-    while at < end {
-        let Some(byte) = text.byte(at) else {
-            break;
-        };
-        // The rest of a `$*` run, which the canonical form writes once.
-        if state == 3 && at.saturating_add(1) < end && is_dollar_star_at(text, at) {
-            at = at.saturating_add(2);
-            continue;
-        }
-        match byte {
-            b'#' | b'?' => return Err(KeyexprCanonError::ContainsSharpOrQmark),
-            b'$' => {
-                if state != 0 {
-                    return Err(KeyexprCanonError::DollarAfterDollarOrStar);
-                }
-                state = 1;
-            }
-            b'*' => {
-                if state != 1 {
-                    return Err(KeyexprCanonError::StarsInChunk);
-                }
-                state = 3;
-            }
-            _ => {
-                if state == 1 {
-                    return Err(KeyexprCanonError::ContainsUnboundDollar);
-                }
-                state = 0;
-            }
-        }
-        at = at.saturating_add(1);
-    }
-    if state == 1 {
-        return Err(KeyexprCanonError::ContainsUnboundDollar);
-    }
-    Ok(ChunkShape::Mixed)
-}
-
-/// [`analyze_span`] of a whole chunk.
+/// The shape the pass reads `chunk` as, or the refusal it gives it: the pass over the one chunk,
+/// writing nothing.
 #[cfg(test)]
-fn analyze_chunk(chunk: &[u8]) -> Result<ChunkShape, KeyexprCanonError> {
-    analyze_span(&Parts(core::slice::from_ref(&chunk)), 0, chunk.len())
+fn chunk_shape(chunk: &[u8]) -> Result<ChunkShape, KeyexprCanonError> {
+    let mut nothing = OfText::new(&[], false);
+    let mut pass = Pass::new(KeyexprDialect::Pico, false);
+    for &byte in chunk {
+        pass.byte(byte, &mut nothing)?;
+    }
+    pass.shape()
 }
 
 // ──────────────────────────────────────────────────────────────────
@@ -1475,7 +1533,7 @@ pub fn check_outbound_keyexpr_pico_safe(input: &str) -> Result<(), OutboundKeyex
     outbound_walked(input)
 }
 
-/// [`check_outbound_keyexpr_pico_safe`] as the walk answers it, for any text.
+/// [`check_outbound_keyexpr_pico_safe`] as the pass answers it, for any text.
 #[cfg(feature = "storage-profile")]
 fn outbound_walked(input: &str) -> Result<(), OutboundKeyexprError> {
     // The structural verdict and the abort shape are read in one walk of the text. The verdict
@@ -1493,7 +1551,7 @@ fn outbound_walked(input: &str) -> Result<(), OutboundKeyexprError> {
     }
 }
 
-/// The bug #3 family, followed a chunk at a time as [`CanonWalk`] judges each one: a direct
+/// The bug #3 family, followed a chunk at a time as [`Pass`] judges each one: a direct
 /// model of pico's `__zp_canon_prefix` chunk loop
 /// (`vendor/zenoh-pico/src/session/keyexpr.c:121-209`), because that loop is what decides
 /// whether the abort fires.
@@ -1854,6 +1912,573 @@ mod tests {
     #[cfg(feature = "alloc")]
     use alloc::{borrow::ToOwned, format, vec, vec::Vec};
 
+    /// The walk the one pass replaced, kept whole as the oracle the pass is held to: a pull
+    /// iterator over the text read at random places, which judges a chunk before it writes it,
+    /// and the five writers as they stepped it.
+    #[cfg(feature = "alloc")]
+    mod old {
+        use core::mem::MaybeUninit;
+
+        use alloc::borrow::ToOwned;
+        use alloc::string::String;
+
+        #[cfg(feature = "storage-profile")]
+        use super::super::PicoAbortWatch;
+        use super::super::{
+            caps, exceeds_byte_bound, write_bytes, BoundedString, ChunkShape, KeyexprCanonError,
+            KeyexprDialect, Profile, Storage, MAX_KEYEXPR_CHUNKS,
+        };
+
+        /// The text the walk reads a byte at a time: the parts of a text, in order, read as the one text
+        /// they make with no copy of it made. A text that lies in one place is one part. Every walk reads
+        /// this one type, so the walk is built once for every writer and for a key in pieces
+        /// ([`canonize_parts_into`]) alike.
+        struct Parts<'p, 'b>(&'p [&'b [u8]]);
+
+        impl Parts<'_, '_> {
+            /// How many bytes the text holds.
+            fn bytes_len(&self) -> usize {
+                self.0
+                    .iter()
+                    .fold(0usize, |sum, part| sum.saturating_add(part.len()))
+            }
+
+            /// The byte at `at`, `None` past the end. Out of line: the walk reads a byte at a dozen
+            /// places and a key is canonized where it is declared, not per message, so one call each
+            /// costs less than the walk over the parts written out at every place.
+            #[inline(never)]
+            fn byte(&self, at: usize) -> Option<u8> {
+                let mut at = at;
+                for part in self.0 {
+                    match part.get(at) {
+                        Some(byte) => return Some(*byte),
+                        None => at = at.saturating_sub(part.len()),
+                    }
+                }
+                None
+            }
+
+            /// Fill `dst` with the bytes of the text from `from`, as many as `dst` holds, and how many
+            /// were written: fewer than `dst` holds when the text ends first, the rest of `dst` left as
+            /// it was.
+            fn copy_into(&self, from: usize, dst: &mut [MaybeUninit<u8>]) -> usize {
+                let mut skip = from;
+                let mut written = 0usize;
+                for part in self.0 {
+                    let Some(rest) = dst.get_mut(written..).filter(|rest| !rest.is_empty()) else {
+                        break;
+                    };
+                    let Some(here) = part.get(skip..) else {
+                        skip = skip.saturating_sub(part.len());
+                        continue;
+                    };
+                    skip = 0;
+                    written = written.saturating_add(write_bytes(rest, here));
+                }
+                written
+            }
+        }
+
+        /// Whether a `$*` token starts at byte `i` of `text`.
+        fn is_dollar_star_at(text: &Parts<'_, '_>, i: usize) -> bool {
+            text.byte(i) == Some(b'$') && text.byte(i.saturating_add(1)) == Some(b'*')
+        }
+
+        /// Whether the bytes `start..end` of `text` are one or more `$*` tokens and nothing else: the
+        /// chunk whose collapsed form is a lone `$*`.
+        fn is_dollar_star_run_in(text: &Parts<'_, '_>, start: usize, end: usize) -> bool {
+            let len = end.saturating_sub(start);
+            len > 0 && len & 1 == 0 && (start..end).step_by(2).all(|i| is_dollar_star_at(text, i))
+        }
+
+        /// One piece of the canonical form: a span of the text, where it lies, or a spelling the walk
+        /// writes itself. A span is given by its place and not borrowed, so a caller that writes the
+        /// form over the text it reads ([`canonize_in_place`]) holds no borrow of the text between steps.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        enum Piece {
+            /// The bytes `from..to` of the text.
+            Text { from: usize, to: usize },
+            /// A spelling of the canonical form that the text need not hold where it is written.
+            Fixed(&'static str),
+        }
+
+        /// What the walk writes once the wild run held before it is written.
+        #[derive(Debug, Clone, Copy)]
+        enum AfterRun {
+            /// The literal chunk `start..end` of the text.
+            Chunk { start: usize, end: usize },
+            /// A lone `$*` chunk that ends the run (the pico dialect), written `*`.
+            Star,
+            /// The end of the text.
+            End,
+        }
+
+        /// Where the walk is between two pieces.
+        #[derive(Debug, Clone, Copy)]
+        enum Step {
+            /// Read and judge the next chunk.
+            Read,
+            /// Write the wild run held, then what follows it.
+            Run(AfterRun),
+            /// Count the literal chunk `start..end` and write the `/` before it.
+            Open { start: usize, end: usize },
+            /// Write the literal chunk from `from` to `end`.
+            Chunk { from: usize, end: usize },
+            /// Every piece is written, or the text was refused.
+            Done,
+        }
+
+        /// The canonical form of a text, a piece at a time ([`Self::next`]): every `/`-separated
+        /// chunk is judged by [`analyze_chunk`] and written in its canonical form (a `$*` run written
+        /// once, a lone `$*` as `*`), and a wild RUN of `*` / `**` chunks is held as two counts and
+        /// written, when the run ends, as every `*` first and then at most one `**`. `chunk_bound`
+        /// refuses an output of more than [`MAX_KEYEXPR_CHUNKS`] chunks, at the chunk that would pass it.
+        ///
+        /// Every writer of the form steps this one walk (the canonizer, the verdict, the canon check,
+        /// the writer into a caller's buffer and the writer over the text itself), so no two of them
+        /// can disagree on a text, and the outbound check reads the chunks it judges from the same
+        /// walk. It holds places and counts and no borrow of the text, which it is handed at each step.
+        ///
+        /// The form never grows: each chunk written stands for a chunk read that is at least as long,
+        /// and each `/` for a `/` read. So when a piece is handed out, everything written before it
+        /// fits in the bytes the walk has read, and a span it hands out starts at or after the end of
+        /// what is written. That is what lets [`canonize_in_place`] write the form over the text.
+        ///
+        /// # R311y564 — the run rule REPLACES an absorb rule that was wrong
+        ///
+        /// This walk used to drop any `*` that followed a `**`, and
+        /// said so: "`*` after `**` is absorbed". That is a different
+        /// LANGUAGE, not a different spelling. `a/**/b` matches `a/b`,
+        /// while `a/**/*/b` requires at least one chunk between them — so
+        /// absorbing the `*` widened every such keyexpr, silently, in both
+        /// C ABIs and on the wire.
+        ///
+        /// The rule upstream actually applies is a REORDER: within a
+        /// maximal run of `*` / `**` chunks, every `*` is emitted first and
+        /// the `**`s collapse into one. The arity is preserved (`n` single
+        /// wilds stay `n`) and the super-wild ends up last, which is the
+        /// canonical form both references produce.
+        ///
+        /// MEASURED on both, not read off either implementation: the real
+        /// `libzenohc.so` and the real `libzenohpico.so` were each handed
+        /// `home/**/*/temp` and each answered `home/*/**/temp`, where wz
+        /// answered `home/**/temp`. The two ABIs' pure-function oracles
+        /// now drive that comparison on every run.
+        pub(super) struct CanonWalk {
+            dialect: KeyexprDialect,
+            chunk_bound: bool,
+            /// Where the chunk not yet read starts; `None` once the last chunk is read.
+            next_chunk: Option<usize>,
+            /// The chunks written so far.
+            written: usize,
+            /// The wild run held: how many `*` chunks it has, and whether it has a `**`.
+            singles: usize,
+            double: bool,
+            step: Step,
+            /// What a zenoh-pico canonizer would do with the chunks read so far.
+            #[cfg(feature = "storage-profile")]
+            pub(super) pico_abort: PicoAbortWatch,
+        }
+
+        impl CanonWalk {
+            fn new(dialect: KeyexprDialect, chunk_bound: bool) -> Self {
+                Self {
+                    dialect,
+                    chunk_bound,
+                    next_chunk: Some(0),
+                    written: 0,
+                    singles: 0,
+                    double: false,
+                    step: Step::Read,
+                    #[cfg(feature = "storage-profile")]
+                    pico_abort: PicoAbortWatch::START,
+                }
+            }
+
+            /// The next piece of the canonical form of `text`, or its refusal, and `None` once the
+            /// form is all handed out or a refusal was. `text` is the same text at every step, but for
+            /// the bytes before the start of the last span handed out, which the caller may have
+            /// written the form over.
+            fn next(&mut self, text: &Parts<'_, '_>) -> Option<Result<Piece, KeyexprCanonError>> {
+                let stepped = self.step_on(text);
+                if matches!(stepped, Some(Err(_))) {
+                    self.step = Step::Done;
+                }
+                stepped
+            }
+
+            fn step_on(
+                &mut self,
+                text: &Parts<'_, '_>,
+            ) -> Option<Result<Piece, KeyexprCanonError>> {
+                let text_len = text.bytes_len();
+                loop {
+                    match self.step {
+                        Step::Done => return None,
+                        Step::Read => {
+                            let Some(start) = self.next_chunk else {
+                                // A keyexpr may END in a wild run, so the run is written at the end too.
+                                self.step = Step::Run(AfterRun::End);
+                                continue;
+                            };
+                            let mut end = start;
+                            while text.byte(end).is_some_and(|byte| byte != b'/') {
+                                end = end.saturating_add(1);
+                            }
+                            self.next_chunk = if end < text_len {
+                                Some(end.saturating_add(1))
+                            } else {
+                                None
+                            };
+                            let shape = match analyze_span(text, start, end) {
+                                Ok(shape) => shape,
+                                Err(refused) => return Some(Err(refused)),
+                            };
+                            #[cfg(feature = "storage-profile")]
+                            {
+                                self.pico_abort =
+                                    self.pico_abort.see(shape, end.saturating_sub(start));
+                            }
+                            // The ONE case the two dialects split on — see [`KeyexprDialect`]: pico ends
+                            // the wild run at a `$*` chunk and writes `*` after whatever the run held;
+                            // zenoh-c folds it into the run.
+                            match shape {
+                                ChunkShape::SingleStar => {
+                                    self.singles = self.singles.saturating_add(1)
+                                }
+                                ChunkShape::LoneDollarStar
+                                    if self.dialect == KeyexprDialect::ZenohC =>
+                                {
+                                    self.singles = self.singles.saturating_add(1);
+                                }
+                                ChunkShape::DoubleStar => self.double = true,
+                                ChunkShape::LoneDollarStar => self.step = Step::Run(AfterRun::Star),
+                                ChunkShape::Mixed => {
+                                    self.step = Step::Run(AfterRun::Chunk { start, end })
+                                }
+                            }
+                        }
+                        Step::Run(after) => {
+                            if self.singles > 0 {
+                                self.singles = self.singles.saturating_sub(1);
+                                return Some(self.fixed_chunk("*", "/*"));
+                            }
+                            if self.double {
+                                self.double = false;
+                                return Some(self.fixed_chunk("**", "/**"));
+                            }
+                            match after {
+                                AfterRun::Chunk { start, end } => {
+                                    self.step = Step::Open { start, end }
+                                }
+                                AfterRun::Star => {
+                                    self.step = Step::Read;
+                                    return Some(self.fixed_chunk("*", "/*"));
+                                }
+                                AfterRun::End => {
+                                    self.step = Step::Done;
+                                    return None;
+                                }
+                            }
+                        }
+                        Step::Open { start, end } => {
+                            let first = self.written == 0;
+                            if let Err(refused) = self.count_chunk() {
+                                return Some(Err(refused));
+                            }
+                            self.step = Step::Chunk { from: start, end };
+                            if !first {
+                                return Some(Ok(Piece::Fixed("/")));
+                            }
+                        }
+                        Step::Chunk { from, end } => {
+                            // A run of `$*` is written up to its first token and the rest of the run is
+                            // stepped over. A `$*` holds no `/`, so no run reaches past the chunk; every
+                            // place below is inside the text, so the sums do not saturate.
+                            let mut at = from;
+                            while at < end {
+                                if is_dollar_star_at(text, at) {
+                                    let first_end = at.saturating_add(2);
+                                    let mut run_end = first_end;
+                                    while is_dollar_star_at(text, run_end) {
+                                        run_end = run_end.saturating_add(2);
+                                    }
+                                    if run_end > first_end {
+                                        self.step = Step::Chunk { from: run_end, end };
+                                        return Some(Ok(Piece::Text {
+                                            from,
+                                            to: first_end,
+                                        }));
+                                    }
+                                    at = run_end;
+                                } else {
+                                    at = at.saturating_add(1);
+                                }
+                            }
+                            self.step = Step::Read;
+                            return Some(Ok(Piece::Text { from, to: end }));
+                        }
+                    }
+                }
+            }
+
+            /// Count one more chunk of the form, refused past the chunk bound where there is one.
+            fn count_chunk(&mut self) -> Result<(), KeyexprCanonError> {
+                if self.chunk_bound && self.written >= MAX_KEYEXPR_CHUNKS {
+                    return Err(KeyexprCanonError::ExceedsCapacity);
+                }
+                // At most `MAX_KEYEXPR_CHUNKS` where it is bounded, and a count of chunks of a text.
+                self.written = self.written.saturating_add(1);
+                Ok(())
+            }
+
+            /// A chunk the walk spells itself: `bare` as the first chunk, `after_another` (with its
+            /// `/`) after one.
+            fn fixed_chunk(
+                &mut self,
+                bare: &'static str,
+                after_another: &'static str,
+            ) -> Result<Piece, KeyexprCanonError> {
+                let first = self.written == 0;
+                self.count_chunk()?;
+                Ok(Piece::Fixed(if first { bare } else { after_another }))
+            }
+        }
+
+        /// The canonical form of `input`, handed to `sink` a piece at a time as [`CanonWalk`] reads
+        /// the text. Not generic over the sink: one copy of the walk serves every policy.
+        fn walk_canonical(
+            input: &str,
+            dialect: KeyexprDialect,
+            chunk_bound: bool,
+            sink: &mut dyn FnMut(&str) -> Result<(), KeyexprCanonError>,
+        ) -> Result<(), KeyexprCanonError> {
+            let whole = input.as_bytes();
+            let text = Parts(core::slice::from_ref(&whole));
+            let mut walk = CanonWalk::new(dialect, chunk_bound);
+            while let Some(piece) = walk.next(&text) {
+                // A span starts and ends at a `/`, at a `$*` or at an end of the text, each an ASCII
+                // byte, so it is cut at char boundaries.
+                let piece = match piece? {
+                    Piece::Text { from, to } => input.get(from..to).unwrap_or_default(),
+                    Piece::Fixed(spelling) => spelling,
+                };
+                sink(piece)?;
+            }
+            Ok(())
+        }
+
+        /// Per-chunk validation + shape classification, of the chunk as the text holds it: a `$*`
+        /// right after a `$*` is read as the one token the canonical form collapses the run to, so
+        /// the verdict and the shape are those of the collapsed chunk.
+        ///
+        /// Mirrors zenoh-pico's per-chunk state machine in
+        /// `__zp_canon_prefix` (`vendor/zenoh-pico/src/session/keyexpr.c`
+        /// lines 113-218). The state values match zenoh-pico's `in_dollar`
+        /// encoding (0 = normal, 1 = after `$`, 3 = after `$*`); the
+        /// non-contiguous 2-skip keeps the cross-reference mechanical
+        /// instead of having to mentally re-encode states.
+        fn analyze_span(
+            text: &Parts<'_, '_>,
+            start: usize,
+            end: usize,
+        ) -> Result<ChunkShape, KeyexprCanonError> {
+            let len = end.saturating_sub(start);
+            if len == 0 {
+                return Err(KeyexprCanonError::EmptyChunk);
+            }
+            let first = text.byte(start);
+            if len == 1 && first == Some(b'*') {
+                return Ok(ChunkShape::SingleStar);
+            }
+            if len == 2 && first == Some(b'*') && text.byte(start.saturating_add(1)) == Some(b'*') {
+                return Ok(ChunkShape::DoubleStar);
+            }
+            if is_dollar_star_run_in(text, start, end) {
+                return Ok(ChunkShape::LoneDollarStar);
+            }
+            let mut at = start;
+            let mut state: u8 = 0;
+            while at < end {
+                let Some(byte) = text.byte(at) else {
+                    break;
+                };
+                // The rest of a `$*` run, which the canonical form writes once.
+                if state == 3 && at.saturating_add(1) < end && is_dollar_star_at(text, at) {
+                    at = at.saturating_add(2);
+                    continue;
+                }
+                match byte {
+                    b'#' | b'?' => return Err(KeyexprCanonError::ContainsSharpOrQmark),
+                    b'$' => {
+                        if state != 0 {
+                            return Err(KeyexprCanonError::DollarAfterDollarOrStar);
+                        }
+                        state = 1;
+                    }
+                    b'*' => {
+                        if state != 1 {
+                            return Err(KeyexprCanonError::StarsInChunk);
+                        }
+                        state = 3;
+                    }
+                    _ => {
+                        if state == 1 {
+                            return Err(KeyexprCanonError::ContainsUnboundDollar);
+                        }
+                        state = 0;
+                    }
+                }
+                at = at.saturating_add(1);
+            }
+            if state == 1 {
+                return Err(KeyexprCanonError::ContainsUnboundDollar);
+            }
+            Ok(ChunkShape::Mixed)
+        }
+
+        /// [`analyze_span`] of a whole chunk.
+        pub(super) fn analyze_chunk(chunk: &[u8]) -> Result<ChunkShape, KeyexprCanonError> {
+            analyze_span(&Parts(core::slice::from_ref(&chunk)), 0, chunk.len())
+        }
+
+        /// `canonize_keyexpr_as` as it stepped the walk.
+        pub(super) fn canonize<P: Storage>(
+            input: &str,
+            dialect: KeyexprDialect,
+        ) -> Result<String, KeyexprCanonError> {
+            if exceeds_byte_bound::<P, { caps::MAX_KEYEXPR_BYTES }>(input) {
+                return Err(KeyexprCanonError::ExceedsCapacity);
+            }
+            let mut out: BoundedString<{ caps::MAX_KEYEXPR_BYTES }, P> = BoundedString::default();
+            walk_canonical(
+                input,
+                dialect,
+                <P::Scratch as Storage>::ENFORCES_CAPACITY,
+                &mut |piece: &str| {
+                    out.push_str(piece)
+                        .map_err(|_| KeyexprCanonError::ExceedsCapacity)
+                },
+            )?;
+            Ok(out.as_str().to_owned())
+        }
+
+        /// `verdict_walk` as it stepped the walk.
+        pub(super) fn verdict(
+            input: &str,
+            dialect: KeyexprDialect,
+        ) -> Result<CanonWalk, KeyexprCanonError> {
+            if exceeds_byte_bound::<Profile, { caps::MAX_KEYEXPR_BYTES }>(input) {
+                return Err(KeyexprCanonError::ExceedsCapacity);
+            }
+            let whole = input.as_bytes();
+            let text = Parts(core::slice::from_ref(&whole));
+            let mut walk = CanonWalk::new(
+                dialect,
+                <<Profile as Storage>::Scratch as Storage>::ENFORCES_CAPACITY,
+            );
+            while let Some(piece) = walk.next(&text) {
+                piece?;
+            }
+            Ok(walk)
+        }
+
+        /// `is_canon_walked` as it stepped the walk.
+        pub(super) fn is_canon_walked(input: &str, dialect: KeyexprDialect) -> bool {
+            if exceeds_byte_bound::<Profile, { caps::MAX_KEYEXPR_BYTES }>(input) {
+                return false;
+            }
+            let mut rest = input;
+            let walked = walk_canonical(
+                input,
+                dialect,
+                <<Profile as Storage>::Scratch as Storage>::ENFORCES_CAPACITY,
+                &mut |piece: &str| match rest.strip_prefix(piece) {
+                    Some(after) => {
+                        rest = after;
+                        Ok(())
+                    }
+                    None => Err(KeyexprCanonError::ExceedsCapacity),
+                },
+            );
+            walked.is_ok() && rest.is_empty()
+        }
+
+        /// `canonize_in_place` as it stepped the walk.
+        pub(super) fn in_place(
+            text: &mut [u8],
+            dialect: KeyexprDialect,
+        ) -> Result<usize, KeyexprCanonError> {
+            let mut walk = CanonWalk::new(dialect, false);
+            let mut len = 0usize;
+            loop {
+                let read: &[u8] = &*text;
+                let Some(piece) = walk.next(&Parts(core::slice::from_ref(&read))) else {
+                    break;
+                };
+                len = match piece? {
+                    Piece::Text { from, to } => match (
+                        len.checked_add(to.saturating_sub(from)),
+                        text.get_mut(len..to),
+                        from.checked_sub(len),
+                    ) {
+                        (Some(end), Some(span), Some(skip)) if skip <= span.len() => {
+                            span.copy_within(skip.., 0);
+                            end
+                        }
+                        _ => return Err(KeyexprCanonError::ExceedsCapacity),
+                    },
+                    Piece::Fixed(spelling) => {
+                        let end = len
+                            .checked_add(spelling.len())
+                            .ok_or(KeyexprCanonError::ExceedsCapacity)?;
+                        text.get_mut(len..end)
+                            .ok_or(KeyexprCanonError::ExceedsCapacity)?
+                            .copy_from_slice(spelling.as_bytes());
+                        end
+                    }
+                };
+            }
+            Ok(len)
+        }
+
+        /// `canonize_parts_into` as it stepped the walk.
+        pub(super) fn parts_into(
+            parts: &[&[u8]],
+            out: &mut [u8],
+            dialect: KeyexprDialect,
+        ) -> Result<usize, KeyexprCanonError> {
+            let text = Parts(parts);
+            let mut walk = CanonWalk::new(dialect, false);
+            let mut len = 0usize;
+            while let Some(piece) = walk.next(&text) {
+                let piece = piece?;
+                let count = match piece {
+                    Piece::Text { from, to } => to.saturating_sub(from),
+                    Piece::Fixed(spelling) => spelling.len(),
+                };
+                let end = len
+                    .checked_add(count)
+                    .ok_or(KeyexprCanonError::ExceedsCapacity)?;
+                let dst = out
+                    .get_mut(len..end)
+                    .ok_or(KeyexprCanonError::ExceedsCapacity)?;
+                // SAFETY: `MaybeUninit<u8>` has the layout of `u8`, and only initialized bytes
+                // are written through the view.
+                let dst = unsafe { &mut *(core::ptr::from_mut(dst) as *mut [MaybeUninit<u8>]) };
+                let written = match piece {
+                    Piece::Text { from, .. } => text.copy_into(from, dst),
+                    Piece::Fixed(spelling) => write_bytes(dst, spelling.as_bytes()),
+                };
+                if written != count {
+                    return Err(KeyexprCanonError::ExceedsCapacity);
+                }
+                len = end;
+            }
+            Ok(len)
+        }
+    }
+
     /// The canonizer as it was written before it read the text once: every `$*` run collapsed
     /// into a buffer of the policy, that buffer's chunks walked into a list of the working
     /// policy, and the list joined. Kept as the oracle the one walk is held to, refusals and
@@ -1906,7 +2531,7 @@ mod tests {
         let mut singles = 0usize;
         let mut has_double = false;
         for chunk in collapsed.as_str().split('/') {
-            let shape = analyze_chunk(chunk.as_bytes())?;
+            let shape = old::analyze_chunk(chunk.as_bytes())?;
             let folds_into_run = match shape {
                 ChunkShape::SingleStar => true,
                 ChunkShape::LoneDollarStar => dialect == KeyexprDialect::ZenohC,
@@ -2139,6 +2764,143 @@ mod tests {
             let cuts = [0, 1.min(len), len / 2, len.saturating_sub(1), len];
             pieces_agree_on(&text, &cuts);
         }
+    }
+
+    /// A fixed-seed generator (xorshift64) of texts over the pieces that reach every arm of the
+    /// pass and of the walk it replaced: literals, a character of two bytes, `@`, `*`, `**`,
+    /// `$`, `$*` and `/`, with `#` and `?` now and then. A red names a text that is the same
+    /// on every run.
+    #[cfg(feature = "alloc")]
+    struct Texts(u64);
+
+    #[cfg(feature = "alloc")]
+    impl Texts {
+        const PIECES: [&'static str; 13] = [
+            "a", "b", "ab", "\u{e9}", "@", "*", "*", "**", "$", "$*", "$*", "/", "/",
+        ];
+
+        fn next(&mut self) -> u64 {
+            let mut x = self.0;
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            self.0 = x;
+            x
+        }
+
+        fn below(&mut self, n: usize) -> usize {
+            (self.next() % n as u64) as usize
+        }
+
+        /// Up to sixteen pieces; one text in sixty-four is three to five such texts joined by
+        /// `/`, past the chunk bound now and then.
+        fn text(&mut self) -> String {
+            let mut text = String::new();
+            let joined = if self.below(64) == 0 {
+                3 + self.below(3)
+            } else {
+                1
+            };
+            for at in 0..joined {
+                if at > 0 {
+                    text.push('/');
+                }
+                for _ in 0..self.below(17) {
+                    let piece = match self.below(100) {
+                        0 => "#",
+                        1 => "?",
+                        _ => Self::PIECES[self.below(Self::PIECES.len())],
+                    };
+                    text.push_str(piece);
+                }
+            }
+            text
+        }
+    }
+
+    /// The pass writes what the walk wrote on `text`, form and refusal and the refusal's kind,
+    /// through every writer, in both dialects: the canonizer on a policy with no bound and on one
+    /// with both bounds, the canon check, the verdict (and the pico abort it reads), the writer
+    /// into rooms of the text's length, half of it and three bytes, the writer of the text cut
+    /// into three parts at `cuts`, and the writer over the text.
+    #[cfg(feature = "alloc")]
+    fn pass_agrees_with_the_walk_on(text: &str, cuts: (usize, usize)) {
+        let bytes = text.as_bytes();
+        for dialect in [KeyexprDialect::Pico, KeyexprDialect::ZenohC] {
+            let label = format!("{text:?} {dialect:?}");
+            assert_eq!(
+                canonize_keyexpr_as::<crate::bounded::Heap>(text, dialect)
+                    .map(|form| form.as_str().to_owned()),
+                old::canonize::<crate::bounded::Heap>(text, dialect),
+                "the canonizer, no bound, {label}"
+            );
+            assert_eq!(
+                canonize_keyexpr_as::<crate::bounded::Static>(text, dialect)
+                    .map(|form| form.as_str().to_owned()),
+                old::canonize::<crate::bounded::Static>(text, dialect),
+                "the canonizer, both bounds, {label}"
+            );
+            assert_eq!(
+                is_canon_walked(text, dialect),
+                old::is_canon_walked(text, dialect),
+                "the canon check, {label}"
+            );
+            assert_eq!(
+                verdict_walk(text, dialect).map(|_| ()),
+                old::verdict(text, dialect).map(|_| ()),
+                "the verdict, {label}"
+            );
+            #[cfg(feature = "storage-profile")]
+            assert_eq!(
+                verdict_walk(text, dialect).map(|pass| pass.pico_abort),
+                old::verdict(text, dialect).map(|walk| walk.pico_abort),
+                "the pico abort, {label}"
+            );
+            for room in [bytes.len(), bytes.len() / 2, 3] {
+                let mut new_room = vec![0u8; room];
+                let mut old_room = vec![0u8; room];
+                assert_eq!(
+                    canonize_into(text, &mut new_room, dialect).map(|len| new_room[..len].to_vec()),
+                    old::parts_into(&[bytes], &mut old_room, dialect)
+                        .map(|len| old_room[..len].to_vec()),
+                    "the writer into {room} bytes, {label}"
+                );
+            }
+            let (first, second) = (cuts.0.min(cuts.1), cuts.0.max(cuts.1));
+            let parts = [&bytes[..first], &bytes[first..second], &bytes[second..]];
+            let mut new_room = vec![0u8; bytes.len()];
+            let mut old_room = vec![0u8; bytes.len()];
+            assert_eq!(
+                canonize_parts_into(&parts, &mut new_room, dialect)
+                    .map(|len| new_room[..len].to_vec()),
+                old::parts_into(&parts, &mut old_room, dialect).map(|len| old_room[..len].to_vec()),
+                "the writer of parts cut at {first} and {second}, {label}"
+            );
+            let mut new_over = bytes.to_vec();
+            let mut old_over = bytes.to_vec();
+            assert_eq!(
+                canonize_in_place(&mut new_over, dialect).map(|len| new_over[..len].to_vec()),
+                old::in_place(&mut old_over, dialect).map(|len| old_over[..len].to_vec()),
+                "the writer over the text, {label}"
+            );
+        }
+    }
+
+    /// The pass writes what the walk it replaced wrote on 40,000 generated texts, the corpus and
+    /// every text of the alphabet walk.
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn the_pass_writes_what_the_walk_wrote() {
+        let mut texts = Texts(0x2545_f491_4f6c_dd1d);
+        for _ in 0..40_000 {
+            let text = texts.text();
+            let cuts = (texts.below(text.len() + 1), texts.below(text.len() + 1));
+            pass_agrees_with_the_walk_on(&text, cuts);
+        }
+        for text in canon_corpus() {
+            pass_agrees_with_the_walk_on(&text, (text.len() / 3, text.len() / 2));
+        }
+        walk_alphabet(|text| pass_agrees_with_the_walk_on(text, (1.min(text.len()), text.len())));
     }
 
     /// How many bytes of a text the canonical form's reader handed out while `write` ran.
@@ -2558,43 +3320,47 @@ mod tests {
         );
     }
 
-    // ── analyze_chunk shape classification (internal) ──
+    // ── the shape the pass reads a chunk as (internal) ──
 
     #[test]
-    fn analyze_chunk_classifies_canonical_shapes() {
-        assert_eq!(analyze_chunk(b"*").unwrap(), ChunkShape::SingleStar);
-        assert_eq!(analyze_chunk(b"**").unwrap(), ChunkShape::DoubleStar);
-        assert_eq!(analyze_chunk(b"$*").unwrap(), ChunkShape::LoneDollarStar);
-        assert_eq!(analyze_chunk(b"foo").unwrap(), ChunkShape::Mixed);
-        assert_eq!(analyze_chunk(b"pre$*suf").unwrap(), ChunkShape::Mixed);
+    fn the_pass_reads_the_canonical_chunk_shapes() {
+        assert_eq!(chunk_shape(b"*").unwrap(), ChunkShape::SingleStar);
+        assert_eq!(chunk_shape(b"**").unwrap(), ChunkShape::DoubleStar);
+        assert_eq!(chunk_shape(b"$*").unwrap(), ChunkShape::LoneDollarStar);
+        assert_eq!(chunk_shape(b"foo").unwrap(), ChunkShape::Mixed);
+        assert_eq!(chunk_shape(b"pre$*suf").unwrap(), ChunkShape::Mixed);
+        assert_eq!(chunk_shape(b""), Err(KeyexprCanonError::EmptyChunk));
+        assert_eq!(chunk_shape(b"*a"), Err(KeyexprCanonError::StarsInChunk));
+        assert_eq!(chunk_shape(b"**#"), Err(KeyexprCanonError::StarsInChunk));
+        assert_eq!(
+            chunk_shape(b"a#"),
+            Err(KeyexprCanonError::ContainsSharpOrQmark)
+        );
     }
 
     /// A chunk is judged as the canonical form will hold it: a `$*` run is one token, so a
     /// chunk of nothing but `$*` tokens is a lone `$*`, a run followed by a literal is mixed,
     /// and a `$` after a run is unbound to the same rule as after one token.
     #[test]
-    fn analyze_chunk_reads_a_dollar_star_run_as_one_token() {
-        assert_eq!(analyze_chunk(b"$*$*").unwrap(), ChunkShape::LoneDollarStar);
+    fn the_pass_reads_a_dollar_star_run_as_one_token() {
+        assert_eq!(chunk_shape(b"$*$*").unwrap(), ChunkShape::LoneDollarStar);
+        assert_eq!(chunk_shape(b"$*$*$*").unwrap(), ChunkShape::LoneDollarStar);
+        assert_eq!(chunk_shape(b"$*$*a").unwrap(), ChunkShape::Mixed);
+        assert_eq!(chunk_shape(b"a$*$*b").unwrap(), ChunkShape::Mixed);
         assert_eq!(
-            analyze_chunk(b"$*$*$*").unwrap(),
-            ChunkShape::LoneDollarStar
-        );
-        assert_eq!(analyze_chunk(b"$*$*a").unwrap(), ChunkShape::Mixed);
-        assert_eq!(analyze_chunk(b"a$*$*b").unwrap(), ChunkShape::Mixed);
-        assert_eq!(
-            analyze_chunk(b"$*$*$"),
+            chunk_shape(b"$*$*$"),
             Err(KeyexprCanonError::DollarAfterDollarOrStar)
         );
         assert_eq!(
-            analyze_chunk(b"$*$"),
+            chunk_shape(b"$*$"),
             Err(KeyexprCanonError::DollarAfterDollarOrStar)
         );
         assert_eq!(
-            analyze_chunk(b"$$*"),
+            chunk_shape(b"$$*"),
             Err(KeyexprCanonError::DollarAfterDollarOrStar)
         );
         assert_eq!(
-            analyze_chunk(b"a$"),
+            chunk_shape(b"a$"),
             Err(KeyexprCanonError::ContainsUnboundDollar)
         );
     }
