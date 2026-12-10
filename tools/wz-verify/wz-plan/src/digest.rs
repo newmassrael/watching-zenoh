@@ -257,6 +257,40 @@ pub struct Analysis {
     pub via: IndexMap<String, String>,
 }
 
+/// `Narrowing`: which tests of a unit a change between two trees moves ([`Digester::narrow_tests`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Narrowing {
+    /// (package, test target, module path prefix) of each module whose tests the change moves,
+    /// sorted; none when the unit runs whole, empty when the change does not move it
+    pub tests: Option<Vec<(String, String, String)>>,
+    /// why the unit runs whole, or which files narrow it
+    pub why: String,
+}
+
+/// `_local_package`: (workspace root, key, directory) of the deepest local package directory
+/// that holds `path`.
+fn local_package(
+    spaces: &IndexMap<String, Workspace>,
+    path: &str,
+) -> Option<(String, String, String)> {
+    let mut best: Option<(String, String, String)> = None;
+    for (root, ws) in spaces {
+        for (key, package) in &ws.packages {
+            if !package.source.is_empty() {
+                continue;
+            }
+            for d in &package.dirs {
+                if path.starts_with(&format!("{d}/"))
+                    && best.as_ref().is_none_or(|b| d.len() > b.2.len())
+                {
+                    best = Some((root.clone(), key.clone(), d.clone()));
+                }
+            }
+        }
+    }
+    best
+}
+
 /// One reading of a text: the text, and the text whose reading queued that one or "".
 pub type Reading = (String, String);
 
@@ -274,7 +308,14 @@ pub struct Origins {
     pub format: Option<Vec<Reading>>,
     /// the packages the lane builds, by the root of their workspace
     pub builds: BTreeMap<String, Vec<String>>,
+    /// the targets whose tests a `cargo test` runs of each (workspace root, package key) it names,
+    /// none for every one ([`Digester::narrow_tests`])
+    pub tests: Tested,
 }
+
+/// What the `cargo test` calls of a lane run: (workspace root, package key) to the targets they
+/// run the tests of, none for every one.
+pub type Tested = BTreeMap<(String, String), Option<BTreeSet<String>>>;
 
 /// `Named`: what a text names.
 #[derive(Clone, Debug, Default)]
@@ -1360,7 +1401,7 @@ enum Step {
     /// it runs `cargo fmt` in a workspace this reader cannot tell
     Formats,
     /// it builds these (workspace, package key) pairs, in these gitlinks, asking this of each
-    Builds(Vec<(String, String)>, Vec<String>, lane_graph::Ask),
+    Builds(Vec<(String, String)>, Vec<String>, lane_graph::Ask, bool),
     Unresolved(String),
     Environ(String),
     /// it runs this gate through the wrapper, of its selftest alone or not
@@ -1436,6 +1477,8 @@ struct Reach {
     builds: IndexMap<String, BTreeSet<String>>,
     /// what the builds ask of each package they name ([`lane_graph::Ask`])
     asks: BuildAsks,
+    /// the targets whose tests each `cargo test` runs ([`record_tests`])
+    tested: Tested,
     unresolved: Vec<String>,
     /// why the dispatch script is an input whole
     whole: Vec<String>,
@@ -1592,6 +1635,19 @@ fn record_builds(
         };
         held.insert(key.clone(), merged);
         builds.entry(root).or_default().insert(key);
+    }
+}
+
+/// `_Reach.build` of a `cargo test`: the targets whose tests it runs of each package it builds,
+/// merged with every other's (none, every target, absorbs).
+fn record_tests(got: &[(String, String)], ask: &lane_graph::Ask, tested: &mut Tested) {
+    for pair in got {
+        let merged = match (tested.get(pair), &ask.targets) {
+            (None, t) => t.clone(),
+            (Some(Some(was)), Some(t)) => Some(was.union(t).cloned().collect()),
+            _ => None,
+        };
+        tested.insert(pair.clone(), merged);
     }
 }
 
@@ -2473,6 +2529,7 @@ impl Digester {
             graph_by,
             format_by,
             via,
+            tested,
             ..
         } = r;
         for d in &named_dirs {
@@ -2604,6 +2661,7 @@ impl Digester {
                 .into_iter()
                 .map(|(root, keys)| (root, keys.into_iter().collect()))
                 .collect(),
+            tests: tested,
         };
         Ok(Analysis {
             runci,
@@ -2716,6 +2774,9 @@ impl Digester {
                             {
                                 continue;
                             }
+                            if call.sub == "test" {
+                                record_tests(&got, &call.ask(), &mut r.tested);
+                            }
                             record_builds(got, &call.ask(), &mut r.builds, &mut r.asks);
                             for link in call_links {
                                 let commit = gitlinks[&link].clone();
@@ -2761,7 +2822,10 @@ impl Digester {
                 r.formats = true;
                 r.format_by.insert(reading.clone());
             }
-            Step::Builds(pairs, links, ask) => {
+            Step::Builds(pairs, links, ask, tests) => {
+                if *tests {
+                    record_tests(pairs, ask, &mut r.tested);
+                }
                 record_builds(pairs.clone(), ask, &mut r.builds, &mut r.asks);
                 for link in links {
                     r.links.insert(link.clone(), gitlinks[link].clone());
@@ -3099,6 +3163,7 @@ impl Digester {
                             pairs,
                             built_links,
                             lane_graph::every_feature(),
+                            false,
                         ));
                     }
                     if refs.runs_lane {
@@ -3157,7 +3222,8 @@ impl Digester {
                 if given && !why.is_empty() {
                     continue;
                 }
-                steps.push(Step::Builds(got, call_links, call.ask()));
+                let tests = call.sub == "test";
+                steps.push(Step::Builds(got, call_links, call.ask(), tests));
                 if !why.is_empty() {
                     steps.push(Step::Unresolved(why));
                 }
@@ -3888,6 +3954,213 @@ impl Digester {
         let got = self.explain_now(base, head, lane_id, reader);
         self.spent.add("explain", since);
         got
+    }
+
+    /// `narrow`: the tests of unit `lane_id` that the change from `base` to `head` moves, by the
+    /// module that defines them: those of the modules of the files that differ, where every file
+    /// that differs is a private module file of a test target and nothing else of the unit's record
+    /// does. A unit base does not have, or any other change, runs whole.
+    pub fn narrow_tests(
+        &mut self,
+        base: &str,
+        head: &str,
+        lane_id: &str,
+        reader: Option<EnvReader>,
+    ) -> Result<Narrowing, Error> {
+        let whole = |why: String| Narrowing { tests: None, why };
+        let (base, head) = (self.commit(base)?, self.commit(head)?);
+        let before = match self.record(&base, lane_id, reader, Some(&head)) {
+            Ok(before) => before,
+            Err(Error::Digest(err)) => {
+                return Ok(whole(format!("no record of it at {}: {err}", &base[..12])))
+            }
+            Err(err) => return Err(err),
+        };
+        let after = self.record(&head, lane_id, reader, None)?;
+        if canon(&before) == canon(&after) {
+            return Ok(Narrowing {
+                tests: Some(vec![]),
+                why: "the change does not move it".into(),
+            });
+        }
+        let null = J::Null;
+        let field = |r: &J, k: &str| canon(r.get(k).unwrap_or(&null));
+        let input = |r: &J, k: &str| canon(r.get("inputs").and_then(|i| i.get(k)).unwrap_or(&null));
+        let empty = |r: &J| matches!(r.get("opaque"), Some(J::List(v)) if v.is_empty());
+        if !empty(&before) || !empty(&after) {
+            return Ok(whole("its inputs are the whole tree".into()));
+        }
+        for part in ["spec", "env"] {
+            if field(&before, part) != field(&after, part) {
+                return Ok(whole(format!("its {part} moves")));
+            }
+        }
+        for kind in ["gitlinks", "lock"] {
+            if input(&before, kind) != input(&after, kind) {
+                return Ok(whole(format!("its {kind} move")));
+            }
+        }
+        let rows = |r: &J| -> BTreeMap<String, String> {
+            match r.get("inputs").and_then(|i| i.get("files")) {
+                Some(J::List(items)) => items
+                    .iter()
+                    .map(|row| {
+                        let path = py::py_str(if let J::List(v) = row {
+                            v.first()
+                        } else {
+                            None
+                        });
+                        (path, canon(row))
+                    })
+                    .collect(),
+                _ => BTreeMap::new(),
+            }
+        };
+        let (old, new) = (rows(&before), rows(&after));
+        if !old.keys().eq(new.keys()) {
+            return Ok(whole("it gains or loses an input file".into()));
+        }
+        let changed: Vec<String> = new
+            .iter()
+            .filter(|(p, row)| old[*p] != **row)
+            .map(|(p, _)| p.clone())
+            .collect();
+        let (lane, part) = split_id(lane_id);
+        let ctx = self.context(&head, None)?;
+        let base_ctx = self.context(&base, Some(&head))?;
+        let a = self.analyse(&ctx, &lane, part.as_deref())?;
+        let mut found: BTreeSet<(String, String, String)> = BTreeSet::new();
+        for path in &changed {
+            match self.module_tests(&ctx, &base_ctx, &a, path)? {
+                Ok(got) => found.extend(got),
+                Err(why) => return Ok(whole(format!("{path} {why}"))),
+            }
+        }
+        // A module's prefix holds its descendants' tests.
+        let kept: Vec<(String, String, String)> = found
+            .iter()
+            .filter(|f| {
+                !found
+                    .iter()
+                    .any(|o| o != *f && o.0 == f.0 && o.1 == f.1 && f.2.starts_with(o.2.as_str()))
+            })
+            .cloned()
+            .collect();
+        Ok(Narrowing {
+            tests: Some(kept),
+            why: format!(
+                "only private test module file(s) move: {}",
+                changed.join(", ")
+            ),
+        })
+    }
+
+    /// `_module_tests`: (package, test target, module path prefix) of each test target that loads
+    /// the changed file `path` of analysis `a` and whose tests one of its `cargo test` calls runs; the
+    /// reason when a change of it may move more than those modules' tests.
+    fn module_tests(
+        &mut self,
+        ctx: &Ctx,
+        base_ctx: &Ctx,
+        a: &Analysis,
+        path: &str,
+    ) -> Result<Result<Vec<(String, String, String)>, String>, Error> {
+        if !path.ends_with(".rs") {
+            return Ok(Err("is no Rust source".into()));
+        }
+        let tree = &ctx.base.tree;
+        let Some((ws_root, key, d)) = local_package(&ctx.base.spaces, path) else {
+            return Ok(Err("is in no local package".into()));
+        };
+        if !path.starts_with(&format!("{d}/tests/")) {
+            return Ok(Err("is no file of a package's tests directory".into()));
+        }
+        for (side, c) in [("head", ctx), ("base", base_ctx)] {
+            let text = c.base.tree.text(path)?.unwrap_or_default();
+            if !crate::rust_items::private_module(text) {
+                return Ok(Err(format!(
+                    "declares an item that may reach past its module at {side}"
+                )));
+            }
+        }
+        for named in a.why.named.keys() {
+            let one: HashSet<String> = [named.clone()].into_iter().collect();
+            if lane_graph::held_by(path, &one) {
+                return Ok(Err(format!("is named by a text the unit runs ({named})")));
+            }
+        }
+        for pattern in &a.why.globs {
+            if tree
+                .glob(pattern)
+                .map_err(Error::Digest)?
+                .iter()
+                .any(|p| p == path)
+            {
+                return Ok(Err(format!("is declared by the unit's entry ({pattern})")));
+            }
+        }
+        for other in &a.files {
+            if other == path || !other.ends_with(".rs") || tree.oid(other)?.is_none() {
+                continue;
+            }
+            let owner = local_package(&ctx.base.spaces, other).map(|(_, _, d)| d);
+            let places = lane_graph::named_places(tree, other, owner.as_deref(), &mut self.scans)?;
+            if lane_graph::held_by(path, &places) {
+                return Ok(Err(format!("is named by {other}")));
+            }
+        }
+        let (kinds, roots) = lane_graph::package_targets_of(tree, &d)?;
+        if roots.contains(path) {
+            return Ok(Err("is a target's root".into()));
+        }
+        let Some(targets) = a.why.tests.get(&(ws_root.clone(), key.clone())) else {
+            return Ok(Err(
+                "is in a package no cargo test of the unit runs the tests of".into(),
+            ));
+        };
+        let left = match targets {
+            None => BTreeSet::new(),
+            Some(t) => {
+                let under = tree.under(&d);
+                let files: Vec<&String> = under.iter().collect();
+                lane_graph::untargeted(tree, &d, &files, t)?
+            }
+        };
+        let name = ctx.base.spaces[&ws_root].packages[&key].name.clone();
+        let mut out = vec![];
+        for (target, places) in kinds.get("tests").into_iter().flatten() {
+            let Some(root) = places.first() else { continue };
+            let mut modules: BTreeSet<Vec<String>> = BTreeSet::new();
+            for c in [ctx, base_ctx] {
+                match lane_graph::module_of(&c.base.tree, root, path, &mut self.scans)? {
+                    lane_graph::Module::Not => {}
+                    lane_graph::Module::Unknown(why) => {
+                        return Ok(Err(format!(
+                            "may be loaded by test target {target} otherwise: {why}"
+                        )))
+                    }
+                    lane_graph::Module::At(names) => {
+                        modules.insert(names);
+                    }
+                }
+            }
+            for names in modules {
+                if left.contains(root) {
+                    return Ok(Err(format!(
+                        "is loaded by test target {target}, which no cargo test of the unit runs"
+                    )));
+                }
+                out.push((
+                    name.clone(),
+                    target.clone(),
+                    format!("{}::", names.join("::")),
+                ));
+            }
+        }
+        if out.is_empty() {
+            return Ok(Err("is loaded by no test target of its package".into()));
+        }
+        Ok(Ok(out))
     }
 
     fn explain_now(
