@@ -289,13 +289,178 @@ fn features_of(args: &str, assigned: &IndexMap<String, String>) -> (Option<Vec<S
     ((!every).then_some(out), default)
 }
 
-/// `cargo_calls`: every cargo call of an executed shell text.
+/// `_ARRAY_OPEN`: an array bound to a list (`local subsets=(`), its elements on the line or on
+/// those that follow.
+fn array_open_re() -> &'static Re {
+    static RE: OnceLock<Re> = OnceLock::new();
+    re(
+        &RE,
+        r"^\s*(?:local\s+|declare\s+-a\s+|readonly\s+)?([A-Za-z_]\w*)=\(",
+    )
+}
+
+/// `_FOR_ARRAY`: a `for` over every element of an array, each one word.
+fn for_array_re() -> &'static Re {
+    static RE: OnceLock<Re> = OnceLock::new();
+    re(
+        &RE,
+        r#"^\s*for\s+([A-Za-z_]\w*)\s+in\s+"\$\{([A-Za-z_]\w*)\[@\]\}"\s*;\s*do\s*$"#,
+    )
+}
+
+fn do_re() -> &'static Re {
+    static RE: OnceLock<Re> = OnceLock::new();
+    re(&RE, r"(?:^|[;\s])do(?=\s|$)")
+}
+
+fn done_re() -> &'static Re {
+    static RE: OnceLock<Re> = OnceLock::new();
+    re(&RE, r"(?:^|[;\s])done(?=[\s;)|&]|$)")
+}
+
+/// `_literal_arrays`: each array an executed shell text binds once, to a list of literal
+/// elements: its elements. One the text binds or changes any other way, or whose list holds an
+/// expansion or a pattern, is none.
+fn literal_arrays(lines: &[&str]) -> IndexMap<String, Vec<String>> {
+    let mut found: IndexMap<String, Option<Vec<String>>> = IndexMap::new();
+    let mut i = 0;
+    while i < lines.len() {
+        let Some(m) = array_open_re().match_(lines[i]) else {
+            i += 1;
+            continue;
+        };
+        let name = m.g(1).to_string();
+        let mut text = lines[i][m.end()..].to_string();
+        let mut j = i;
+        while !text.replace("\\)", "").contains(')') && j + 1 < lines.len() {
+            j += 1;
+            text.push('\n');
+            text.push_str(lines[j]);
+        }
+        let (inner, rest) = match text.rfind(')') {
+            Some(k) => (&text[..k], &text[k + 1..]),
+            None => ("", text.as_str()),
+        };
+        let words = shell_words(inner);
+        let literal = words.is_some()
+            && rest.trim().is_empty()
+            && !inner.contains(['$', '\x60', '*', '?', '[', '('])
+            && !found.contains_key(&name);
+        found.insert(name, if literal { words } else { None });
+        i = j + 1;
+    }
+    let body = lines.join("\n");
+    let mut out = IndexMap::new();
+    for (name, words) in found {
+        let Some(words) = words else { continue };
+        let escaped = pyre::escape(&name);
+        let binds = Re::new(
+            &format!(r"(?<![\w$]){escaped}(?:\[[^\]]*\])?\+?="),
+            pyre::NONE,
+        )
+        .finditer(&body)
+        .len();
+        let changes = Re::new(
+            &format!(
+                r"\b(?:read|mapfile|readarray|unset|declare|typeset)\b[^\n]*(?<![\w$]){escaped}\b"
+            ),
+            pyre::NONE,
+        )
+        .search(&body)
+        .is_some();
+        if binds == 1 && !changes {
+            out.insert(name, words);
+        }
+    }
+    out
+}
+
+/// `_array_loops`: an executed shell text with each `for` over a literal array unrolled where its
+/// variable spells a command: a line of its body that names the variable unquoted (`cargo $s`)
+/// is that line once for each element, the element's words in its place. A loop whose variable
+/// its body binds again is left as it is.
+fn array_loops(body: &str) -> String {
+    let lines = py::splitlines(body);
+    let arrays = literal_arrays(&lines);
+    if arrays.is_empty() {
+        return body.to_string();
+    }
+    let mut out: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < lines.len() {
+        let line = lines[i];
+        out.push(line.to_string());
+        i += 1;
+        let Some(lp) = for_array_re().match_(line) else {
+            continue;
+        };
+        let Some(elements) = arrays.get(lp.g(2)) else {
+            continue;
+        };
+        let var = lp.g(1);
+        let (mut depth, start) = (1isize, i);
+        while i < lines.len() && depth != 0 {
+            depth += do_re().finditer(lines[i]).len() as isize;
+            depth -= done_re().finditer(lines[i]).len() as isize;
+            i += 1;
+        }
+        let inside = if depth == 0 {
+            &lines[start..i - 1]
+        } else {
+            &lines[start..i]
+        };
+        let use_ = Re::new(&format!(r"\$(?:{var}\b|\{{{var}\}})"), pyre::NONE);
+        let assigns = Re::new(
+            &format!(r"^\s*(?:local\s+|export\s+|readonly\s+)?{var}="),
+            pyre::NONE,
+        );
+        let mention = Re::new(&format!(r"(?<![\w$]){var}\b"), pyre::NONE);
+        let rebound = inside.iter().any(|l| {
+            assigns.match_(l).is_some()
+                || (rebinds_re().search(l).is_some() && mention.search(l).is_some())
+        });
+        if rebound {
+            out.extend(lines[start..i].iter().map(|l| l.to_string()));
+            continue;
+        }
+        for l in inside {
+            let unquoted: Vec<(usize, usize)> = use_
+                .finditer(l)
+                .iter()
+                .filter(|m| l[..m.start()].matches('"').count() % 2 == 0)
+                .map(|m| (m.start(), m.end()))
+                .collect();
+            if unquoted.is_empty() {
+                out.push(l.to_string());
+                continue;
+            }
+            for element in elements {
+                let mut spelled = String::new();
+                let mut last = 0;
+                for &(a, b) in &unquoted {
+                    spelled.push_str(&l[last..a]);
+                    spelled.push_str(element);
+                    last = b;
+                }
+                spelled.push_str(&l[last..]);
+                out.push(spelled);
+            }
+        }
+        if depth == 0 {
+            out.push(lines[i - 1].to_string());
+        }
+    }
+    out.join("\n")
+}
+
+/// `cargo_calls`: every cargo call of an executed shell text; a `for` over an array the text
+/// binds once to literal elements is read as one call for each element ([`array_loops`]).
 pub fn cargo_calls(text: &str) -> Vec<Call> {
     let mut out = Vec::new();
     let mut assigned: IndexMap<String, String> = IndexMap::new();
     let mut looped: IndexMap<String, Vec<String>> = IndexMap::new();
     let mut last_cd: Option<String> = None;
-    let body = executed(text);
+    let body = array_loops(&executed(text));
     let constant = constant_words(&body);
     for line in py::splitlines(&body) {
         if let Some(a) = assign_re().match_(line) {
@@ -774,6 +939,71 @@ mod tests {
         assert_eq!(
             given_texts(shifted, &[strs(&["leaf", "core"])]),
             vec![shifted.to_string()]
+        );
+    }
+
+    #[test]
+    fn calls_a_for_over_a_literal_array_reads_each_elements_call() {
+        let arrayed = cargo_calls(concat!(
+            "run() {\n    local subsets=(\n        \"build -p a --features x,y\"\n",
+            "        'clippy -p b --all-targets'\n    )\n",
+            "    local s\n    for s in \"${subsets[@]}\"; do\n",
+            "        if [[ \"$s\" == clippy* ]]; then\n",
+            "            (cd crates && cargo $s --quiet -- -D warnings)\n        fi\n",
+            "        echo \"cargo $s\"\n    done\n    cargo $s\n}\n",
+        ));
+        // Red if a for over an array the text binds once to literal elements does not read the
+        // call its variable spells with each element, or reads one outside the loop or inside a
+        // quoted string.
+        let got: Vec<(
+            String,
+            Vec<String>,
+            Option<String>,
+            bool,
+            Option<Vec<String>>,
+        )> = arrayed
+            .iter()
+            .map(|c| {
+                (
+                    c.sub.clone(),
+                    c.packages.clone(),
+                    c.cwd.clone(),
+                    !c.unresolved.is_empty(),
+                    c.features.clone(),
+                )
+            })
+            .collect();
+        let s = |v: &[&str]| v.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            got,
+            vec![
+                (
+                    "build".to_string(),
+                    s(&["a"]),
+                    Some("crates".to_string()),
+                    false,
+                    Some(s(&["x", "y"]))
+                ),
+                (
+                    "clippy".to_string(),
+                    s(&["b"]),
+                    Some("crates".to_string()),
+                    false,
+                    Some(vec![])
+                ),
+                ("?".to_string(), vec![], None, true, None),
+            ]
+        );
+        // Red if an array bound again, or bound to a computed element, is read as its literal
+        // elements.
+        let rebound = cargo_calls(concat!(
+            "local subsets=(\"build -p a\")\nsubsets+=(\"build -p $x\")\n",
+            "for s in \"${subsets[@]}\"; do\n    cargo $s\ndone\n",
+            "local held=(\"build -p a $more\")\nfor h in \"${held[@]}\"; do\n    cargo $h\ndone\n",
+        ));
+        assert!(
+            rebound.len() == 2 && rebound.iter().all(|c| !c.unresolved.is_empty()),
+            "{rebound:?}"
         );
     }
 

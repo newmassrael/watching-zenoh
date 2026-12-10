@@ -3872,6 +3872,87 @@ def _features_of(args: str, assigned: dict[str, str]) -> tuple[tuple[str, ...] |
     return (None if every else tuple(out)), default
 
 
+#: An array bound to a list (`local subsets=(`), its elements on the line or on those that follow.
+_ARRAY_OPEN = re.compile(r"^\s*(?:local\s+|declare\s+-a\s+|readonly\s+)?([A-Za-z_]\w*)=\(")
+#: A `for` over every element of an array, each one word (`for s in "${subsets[@]}"; do`).
+_FOR_ARRAY = re.compile(r'^\s*for\s+([A-Za-z_]\w*)\s+in\s+"\$\{([A-Za-z_]\w*)\[@\]\}"\s*;\s*do\s*$')
+_DO = re.compile(r"(?:^|[;\s])do(?=\s|$)")
+_DONE = re.compile(r"(?:^|[;\s])done(?=[\s;)|&]|$)")
+
+
+def _literal_arrays(lines: list[str]) -> dict[str, list[str]]:
+    """Each array an executed shell text binds once, to a list of literal elements: its elements.
+    One the text binds or changes any other way (a second binding, `+=`, an element assigned, a
+    `read`, `mapfile`, `unset`) or whose list holds an expansion or a pattern is none."""
+    found: dict[str, list[str] | None] = {}
+    i = 0
+    while i < len(lines):
+        m = _ARRAY_OPEN.match(lines[i])
+        if not m:
+            i += 1
+            continue
+        name, text, j = m.group(1), lines[i][m.end():], i
+        while ")" not in text.replace("\\)", "") and j + 1 < len(lines):
+            j += 1
+            text += "\n" + lines[j]
+        inner, _, rest = text.rpartition(")")
+        words = _shell_words(inner)
+        literal = (words is not None and not rest.strip() and not any(c in inner for c in "$`*?[(")
+                   and name not in found)
+        found[name] = words if literal else None
+        i = j + 1
+    out: dict[str, list[str]] = {}
+    body = "\n".join(lines)
+    for name, words in found.items():
+        if words is None:
+            continue
+        binds = re.findall(rf"(?<![\w$]){re.escape(name)}(?:\[[^\]]*\])?\+?=", body)
+        changes = re.search(rf"\b(?:read|mapfile|readarray|unset|declare|typeset)\b[^\n]*(?<![\w$]){re.escape(name)}\b", body)
+        if len(binds) == 1 and not changes:
+            out[name] = words
+    return out
+
+
+def _array_loops(body: str) -> str:
+    """An executed shell text with each `for` over a literal array (`_literal_arrays`) unrolled
+    where its variable spells a command: a line of its body that names the variable unquoted
+    (`cargo $s`) is that line once for each element, the element's words in its place. A loop
+    whose variable its body binds again is left as it is."""
+    lines = body.splitlines()
+    arrays = _literal_arrays(lines)
+    if not arrays:
+        return body
+    out: list[str] = []
+    i = 0
+    while i < len(lines):
+        loop = _FOR_ARRAY.match(lines[i])
+        out.append(lines[i])
+        i += 1
+        if not loop or loop.group(2) not in arrays:
+            continue
+        var, depth, start = loop.group(1), 1, i
+        while i < len(lines) and depth:
+            depth += len(_DO.findall(lines[i])) - len(_DONE.findall(lines[i]))
+            i += 1
+        inside = lines[start:i - 1] if depth == 0 else lines[start:i]
+        use = re.compile(rf"\$(?:{var}\b|\{{{var}\}})")
+        if any(re.match(rf"^\s*(?:local\s+|export\s+|readonly\s+)?{var}=", line)
+               or (_REBINDS.search(line) and re.search(rf"(?<![\w$]){var}\b", line)) for line in inside):
+            out.extend(lines[start:i])
+            continue
+        for line in inside:
+            unquoted = [m for m in use.finditer(line) if line[: m.start()].count('"') % 2 == 0]
+            if not unquoted:
+                out.append(line)
+                continue
+            for element in arrays[loop.group(2)]:
+                out.append("".join(
+                    line[last.end() if k else 0:m.start()] + element
+                    for k, (last, m) in enumerate(zip([None, *unquoted], unquoted))) + line[unquoted[-1].end():])
+        out.extend(lines[i - 1:i] if depth == 0 else [])
+    return "\n".join(out)
+
+
 def cargo_calls(text: str) -> list[Call]:
     """Every cargo call of an executed shell text (see `_cargo_calls`)."""
     return list(_cargo_calls(text))
@@ -3884,7 +3965,9 @@ def _cargo_calls(text: str) -> tuple[Call, ...]:
     every such `for` since the variable was last bound another way (a `read`, a `local`, an
     assignment, a `for` over anything else), a superset of what it holds; one the text binds only
     by plain assignments of a literal word names every such word (`_constant_words`). A call whose
-    selector holds any other variable is unresolved and says why; a call inside a quoted string is read only when it names
+    selector holds any other variable is unresolved and says why. A `for` over an array the text
+    binds once to literal elements is read as one call for each element (`_array_loops`). A
+    call inside a quoted string is read only when it names
     its packages, since an `echo` mentions cargo far more often than a `bash -c` runs it. The directory
     is a `cd` earlier on the call's line, or else the last line that is a `cd` alone (one inside a
     subshell starts with its parenthesis and is not read), with the text's plain assignments
@@ -3893,8 +3976,9 @@ def _cargo_calls(text: str) -> tuple[Call, ...]:
     assigned: dict[str, str] = {}
     looped: dict[str, list[str]] = {}
     last_cd: str | None = None
-    constant = _constant_words(executed(text))
-    for line in executed(text).splitlines():
+    body = _array_loops(executed(text))
+    constant = _constant_words(body)
+    for line in body.splitlines():
         a = _ASSIGN.match(line)
         if a:
             assigned[a.group(1)] = _expand(a.group(3), assigned)
@@ -7537,6 +7621,22 @@ def selftest() -> int:
     # Red if a `for` over literal words is not expanded, or a `read` does not unbind it.
     expect("a for over literal words names each, and a read unbinds its variable",
            [(c.packages, bool(c.unresolved)) for c in looped] == [(("a", "b"), False), (("${crate}",), True)], looped)
+    arrayed = cargo_calls('run() {\n    local subsets=(\n        "build -p a --features x,y"\n        \'clippy -p b --all-targets\'\n    )\n'
+                          '    local s\n    for s in "${subsets[@]}"; do\n'
+                          '        if [[ "$s" == clippy* ]]; then\n            (cd crates && cargo $s --quiet -- -D warnings)\n        fi\n'
+                          '        echo "cargo $s"\n    done\n    cargo $s\n}\n')
+    # Red if a for over an array the text binds once to literal elements does not read the call its
+    # variable spells with each element, or reads one outside the loop or inside a quoted string.
+    expect("a for over a literal array reads each element's call in the loop, and none outside it",
+           [(c.sub, c.packages, c.cwd, bool(c.unresolved), c.features) for c in arrayed]
+           == [("build", ("a",), "crates", False, ("x", "y")), ("clippy", ("b",), "crates", False, ()),
+               ("?", (), None, True, None)], arrayed)
+    rebound = cargo_calls('local subsets=("build -p a")\nsubsets+=("build -p $x")\n'
+                          'for s in "${subsets[@]}"; do\n    cargo $s\ndone\n'
+                          'local held=("build -p a $more")\nfor h in "${held[@]}"; do\n    cargo $h\ndone\n')
+    # Red if an array bound again, or bound to a computed element, is read as its literal elements.
+    expect("an array bound twice or to a computed element leaves its loop's calls unread",
+           len(rebound) == 2 and all(c.unresolved for c in rebound), rebound)
     over = cargo_calls('for m in $list; do cargo test -p "$m"; done\n')
     expect("a for over anything else leaves its variable unread", len(over) == 1 and bool(over[0].unresolved), over)
     plain = cargo_calls('BIN=wz-a\nbuild() {\n    cargo build -p "$BIN"\n}\nR=a\nR="b"\ncargo test -p "${R}"\n'
