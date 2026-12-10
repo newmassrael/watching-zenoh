@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+- The measurement commands tolerate the measure taint, so only they are placed on a measurement machine (pc5, owner 12-10).
+'''
+changes = '''
+- e37cbe8569 build(bx): Let the measurement commands onto a measurement machine
+'''
+verification = '''
+- bx release 6ab0f14f reads tolerates (RFC 0100); the registry marks pc5 after this lands.
+'''
+carry = '''
+- none
+'''
