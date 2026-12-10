@@ -53,8 +53,8 @@ answers by `REV`'s definition, with no import of its own beside it.
 `--lanes` prints one JSON line: {"schema", "at", "builds": [{"profile", "features"}], "crates":
 {name: [file, ...]}, "reached": [file, ...], "gitlinks": {path: commit}, "read": [every lane of ci.yml],
 "lanes": [lane, ...],
-"why": {lane: {"packages": [crate, ...], "files": count, "example": path, "by": reading,
-"opaque": true}} (each key only where it holds: "packages" is (a), the files (b)), "not": {lane:
+"why": {lane: {"packages": [crate, ...], "files": count, "example": path, "by": reading, "text":
+path, "opaque": true}} (each key only where it holds: "packages" is (a), the files (b)), "not": {lane:
 "inputs only" | "no input" | "no unit"}, "units": {lane: [[job, step],
 ...]}, "titles": [run name, ...]}. `job` and `step` are the workflow's names, a matrix value
 written `${{ ... }}` where the plan writes it.
@@ -462,14 +462,14 @@ def built_names(spaces: dict, why: dict[str, list]) -> set[str]:
 
 
 def judged_files(tree, why: dict[str, list], common: set[str], graph_file: Callable[[str], bool],
-                 crate_dirs: list[str]) -> dict[str, str]:
-    """{file: the reading that names it} of what an analysis judges: each file a text it runs
+                 crate_dirs: list[str]) -> dict[str, list[str]]:
+    """{file: [the reading that names it, the first text it holds]} of what an analysis judges: each file a text it runs
     names, each file under a directory one names, each file a glob of its entry matches
     (`lane_digest.Analysis.why`), less the readings of `common` and the files cargo reads for
     the graph (`graph_file`: a manifest, a lock), which every build reads. A directory that holds
     a crate of `crate_dirs` below it (the root, crates/) is where a text runs or the tree a walk
     of it covers: a lane that judges a crate's files names the crate or what is in it."""
-    out: dict[str, str] = {}
+    out: dict[str, list[str]] = {}
     for origin in sorted(why):
         if origin in common:
             continue
@@ -482,16 +482,17 @@ def judged_files(tree, why: dict[str, list], common: set[str], graph_file: Calla
             paths = tree.glob(origin[len("glob:"):])
         else:
             continue
+        text = why[origin][0][0] if why[origin] else ""
         for path in paths:
             if not graph_file(path):
-                out.setdefault(path, origin)
+                out.setdefault(path, [origin, text])
     return out
 
 
-def ground(built: set[str], judged: dict[str, str], crates: dict[str, list[str]], reached: list[str]) -> dict:
+def ground(built: set[str], judged: dict[str, list[str]], crates: dict[str, list[str]], reached: list[str]) -> dict:
     """Why a lane is the DLL's (step 3), empty when it is not: (a) "packages", the DLL's crates
     it builds, tests or lints; (b) "files", how many files of the DLL it judges, "example" the
-    first and "by" the reading that names it."""
+    first, "by" the reading that names it and "text" the text that holds that reading."""
     out: dict = {}
     packages = sorted(built & set(crates))
     if packages:
@@ -499,7 +500,7 @@ def ground(built: set[str], judged: dict[str, str], crates: dict[str, list[str]]
     dll = set(reached).union(*crates.values()) if crates else set(reached)
     hit = sorted(p for p in judged if p in dll)
     if hit:
-        out.update({"files": len(hit), "example": hit[0], "by": judged[hit[0]]})
+        out.update({"files": len(hit), "example": hit[0], "by": judged[hit[0]][0], "text": judged[hit[0]][1]})
     return out
 
 
@@ -590,7 +591,7 @@ def derive(root: Path, rev: str) -> dict:
     # A reading every lane has (the dispatch script's preamble) judges nothing of one lane.
     common = set.intersection(*(set(a.why) for _, a in analyses)) if analyses else set()
     built: dict[str, set[str]] = {}
-    judged: dict[str, dict[str, str]] = {}
+    judged: dict[str, dict[str, list[str]]] = {}
     read: dict[str, set[str]] = {}
     opaque: set[str] = set()
     for lane, a in analyses:
@@ -659,7 +660,7 @@ def check(root: Path) -> int:
         + (f" (+{len(why[lane]['packages']) - 3})" if len(why[lane]['packages']) > 3 else "")
         + (" opaque" if why[lane].get("opaque") else "") for lane in by_a))
     print("dll-lanes: (b) -- " + "; ".join(
-        f"{lane} {why[lane]['example']} (+{why[lane]['files'] - 1}) by {why[lane]['by']}"
+        f"{lane} {why[lane]['example']} (+{why[lane]['files'] - 1}) by {why[lane]['by']} in {why[lane]['text'] or '?'}"
         + (" opaque" if why[lane].get("opaque") else "") for lane in sorted(why) if "files" in why[lane]))
     print("dll-lanes: not the DLL's -- " + ("; ".join(
         f"{lane} {reason}" for lane, reason in sorted(derivation["not"].items())) or "none"))
@@ -862,18 +863,19 @@ def selftest() -> int:
         expect("a lane that builds a crate of the DLL is the DLL's by (a)",
                ground({"lib", "other"}, {}, crates, reached) == {"packages": ["lib"]})
         expect("a lane that builds no crate of the DLL and judges none of its files is not the DLL's",
-               ground({"other"}, {"crates/other/src/lib.rs": "named:crates/other"}, crates, reached) == {})
+               ground({"other"}, {"crates/other/src/lib.rs": ["named:crates/other", ""]}, crates, reached) == {})
         judged = judged_files(tree, {"named:crates/abi": reading, "named:README.md": reading,
                                      "named:crates/lib/Cargo.toml": reading, "glob:out/*.rs": [],
                                      "named:crates": reading, "named:": reading,
                                      "build:crates": [key], "graph": reading},
                               set(), lane_graph.graph_file, places)
         expect("a lane judges the files it names, under a directory in a crate or none, its globs'; no manifest",
-               judged == {"crates/abi/src/lib.rs": "named:crates/abi", "crates/abi/tests/t.rs": "named:crates/abi",
-                          "README.md": "named:README.md", "out/gen.rs": "glob:out/*.rs"}, judged)
+               judged == {"crates/abi/src/lib.rs": ["named:crates/abi", "scripts/x.sh"],
+                          "crates/abi/tests/t.rs": ["named:crates/abi", "scripts/x.sh"],
+                          "README.md": ["named:README.md", "scripts/x.sh"], "out/gen.rs": ["glob:out/*.rs", ""]}, judged)
         expect("a lane that judges a file of the DLL is the DLL's by (b), a generated source it reaches too",
                ground(set(), judged, crates, reached)
-               == {"files": 2, "example": "crates/abi/src/lib.rs", "by": "named:crates/abi"},
+               == {"files": 2, "example": "crates/abi/src/lib.rs", "by": "named:crates/abi", "text": "scripts/x.sh"},
                ground(set(), judged, crates, reached))
         expect("a lane that reads only a manifest of the DLL is not the DLL's",
                ground(set(), judged_files(tree, {"named:crates/abi/Cargo.toml": reading}, set(),

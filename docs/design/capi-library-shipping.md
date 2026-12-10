@@ -611,11 +611,19 @@ commit that makes the change on.
    build of it as a dependency does not compile (tests, benches, examples, test-only modules:
    `lane_graph.test_free`), and what those files name outside every package (a generated source
    an `include!` names: `lane_graph.named_reach`) is the DLL's too.
-3. **The lanes.** Every lane step of `ci.yml` (`lane_verdicts.units`), and each one's inputs as
-   `lane_digest.record` lists them. A lane is a DLL lane when it reads a file of step 2 for its
-   content, or holds one of its gitlinks, or is opaque (its inputs are the whole tree). A file a
-   lane reads only for its presence (`PRESENT`, a call that loads the package graph) does not
-   make it one.
+3. **The lanes.** Every lane step of `ci.yml` (`lane_verdicts.units`), and what
+   `lane_digest.analyse` reads of each unit of it (`Analysis.why`). A lane is a DLL lane when
+   what it judges is the DLL's, on one of two grounds:
+   - **(a)** a crate of step 2 is a package the lane builds, tests or lints: a `-p` or
+     `--manifest-path` call of cargo it runs, its entry's `packages`, its leg ledger's;
+   - **(b)** a file of step 2, a generated source under `out/` that a crate includes among them,
+     is a file the lane judges: one a text it runs or a gate port it runs names, one under a
+     directory those name, one a glob of its entry matches.
+
+   A manifest or a lock (every build reads them), a gitlink, a directory above a crate (the root,
+   `crates/`: where a text runs, or the tree a walk covers) and a reading every lane has (the
+   dispatch script's preamble) make no lane the DLL's. A lane that only they tie to the DLL reads
+   its inputs only, and `--check` names it so; it names each DLL lane's ground beside it.
 4. **The jobs.** Each DLL lane's `ci.yml` job by the name a run gives it, and the step that runs
    the lane.
 
@@ -629,8 +637,13 @@ answers by that commit's definition.
 - The closure is the lock's and the manifests', not cargo's resolve for one target: a dependency
   of another platform is in it, and a manifest shape the graph reader does not follow makes it
   wider, never narrower (`lane_graph.py`, "Why the lock file").
-- A lane counts when it reads any file of the closure, so a lane that builds a crate the DLL
-  shares (the session core, the codec) is a DLL lane even when its red is in a file of its own.
+- A lane is judged by what the reader of `lane_digest` sees it name. A gate that walks the
+  whole tree or `crates/` (a license header, a census) judges the DLL's files too and is not
+  counted; a lane whose command names a path the reader does not take (`git diff -- out/`, a
+  path built from a variable) is not counted for it; a python call of cargo whose words are
+  computed counts as building every package, so (a) holds for it. A lane that builds a crate the
+  DLL shares (the session core, the codec) is a DLL lane even when its red is in a file of its
+  own. A path the reader misses may be missing from the lane's key too, so the fix is the reader's.
 - A job of `ci.yml` that runs no lane step (the Windows DLL packages, a hosted-only job) is no
   lane of the derivation: its inputs are the whole tree, and its verdict is the package's own.
 - Only `ci.yml` is read: the lanes of `nightly.yml`, `mutation.yml` and `platform.yml` are not.
