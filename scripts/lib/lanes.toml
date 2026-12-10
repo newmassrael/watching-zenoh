@@ -228,6 +228,8 @@ fn = "layer_c0s_test_lane_discipline"
 class = "E"
 tier = "presubmit"
 reason = "its hosted job (validate-codegen) provisions what it runs against on the machine, which the key does not hold"
+# leg_filter_gate reads the tests the workspace's sources define, found by walking its manifests.
+decl = ["crates/**/Cargo.toml", "crates/**/*.rs"]
 
 [[lane]]
 id = "C0hb"
