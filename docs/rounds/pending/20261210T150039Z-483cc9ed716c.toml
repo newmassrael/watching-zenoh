@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Link-tcp is a capability of the pico C library like the other links: a build without it has no stream dial, refuses tcp locators and sizes its datagram slot to the batch, and the plan of an open takes the narrowed link shape.
+'''
+changes = '''
+- docs(size): Record how T1b reads streams from the links type.
+- refactor(capi-coop): Hand the open's plan the shape over its links.
+- feat(capi-pico): Make the tcp/ link a capability and size slots by it.
+'''
+verification = '''
+- Agent: bx check pico default and os-host,link-udp rc 0; named tests runtime-coop 2/2, capi-coop 2/2 plus on_use 1/1 and arena 58, pico default 43; clippy -D warnings rc 0 on runtime-coop, capi-coop and two pico forms; 16 static gates, size_register and wz-verify gates rc 0. Hosted CI judges after landing.
+'''
+carry = '''
+- The pico tests that open tcp/ or udp/ locators get the feature they need and a leg of each link-off form (lane mcuram).
+'''
