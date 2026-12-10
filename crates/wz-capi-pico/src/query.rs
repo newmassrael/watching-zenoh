@@ -1630,7 +1630,12 @@ impl PlainQueryable {
         feature = "link-set-reads",
         feature = "peer",
         feature = "config-policy",
-        feature = "config-limits"
+        feature = "config-limits",
+        feature = "app-transport",
+        feature = "session-step",
+        feature = "config-drive",
+        feature = "connectivity",
+        feature = "time-base"
     ))]
     pub(crate) fn row(&self) -> wz_capi_port::EntityRow {
         self.row

@@ -73,6 +73,13 @@ use wz_session_core::link_restriction::LinkRestriction;
 /// The Rust-side wrapper a queryable's per-face callbacks share.
 pub(crate) type CQueryClosure = FfiClosure<z_closure_query_callback_t>;
 
+/// A second reach of the engine `reach` reaches. Written over every holder `H`, so what clones
+/// it is the port's `Clone` bound and not the build's type: a copy where the reach is `Copy`,
+/// a weak reference's count where it is not.
+fn reach_again<H: EngineHolder>(reach: &H::Handle) -> H::Handle {
+    reach.clone()
+}
+
 /// What a queryable copies a large reply into its session's provider by, kept from the
 /// declaration because a reply is made without the session handle. On a build without the
 /// session's provider there is nothing to copy into, so the type is uninhabited and every
@@ -709,7 +716,7 @@ fn queryable_sink(
                 return;
             };
             let mut marshal = QueryMarshal::new(view)
-                .with_call(row, Clone::clone(&engine))
+                .with_call(row, reach_again::<EngineHold>(&engine))
                 .with_promotion(promotion.clone());
             // Bind AFTER the move out of `new` — final address only here.
             marshal.bind();
@@ -773,7 +780,7 @@ fn escaped(
         return std::ptr::null_mut();
     };
     let held = KeptQuery {
-        engine: Clone::clone(engine),
+        engine: reach_again::<EngineHold>(engine),
         row,
     };
     let mut boxed = Box::new(marshal.deep_copy_deferred(held));

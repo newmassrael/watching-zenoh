@@ -1053,13 +1053,13 @@ mod tests {
         assert_eq!(opts.timeout_ms, 0);
 
         let mut get_opts = z_querier_get_options_t {
-            payload: 1 as *mut z_moved_bytes_t,
-            encoding: 1 as *mut crate::abi::z_moved_encoding_t,
+            payload: std::ptr::dangling_mut(),
+            encoding: std::ptr::dangling_mut(),
             #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
-            source_info: 1 as *const crate::source_info::z_source_info_t,
-            attachment: 1 as *mut z_moved_bytes_t,
+            source_info: std::ptr::dangling(),
+            attachment: std::ptr::dangling_mut(),
             #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
-            cancellation_token: 1 as *mut crate::cancellation::z_moved_cancellation_token_t,
+            cancellation_token: std::ptr::dangling_mut(),
         };
         // SAFETY: live locals.
         unsafe { z_querier_get_options_default(&mut get_opts) };
