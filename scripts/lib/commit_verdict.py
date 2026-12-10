@@ -49,7 +49,11 @@ One JSON line, schema `SCHEMA`:
                 "run", "attempt", "inherited", "flaky", "why", "owed_by"}],
      "lanes": [lane, ...], "jobs": [job, ...],
      "reds": [{"lane", "job", "step", "conclusion", "run"}],
-     "unjudged": [{"lane", "job", "step", "why", "owed_by"}]}
+     "unjudged": [{"lane", "job", "step", "why", "owed_by"}],
+     "culprit_of": [{"unit", "title", "state", "description", "created_at"}]}
+
+`culprit_of` names the units the change runs' bisection (`hosted_ranges.py --culprits --change`)
+found this commit the first red of, read from the commit's statuses.
 
 `owed_by` names the kinds of run that owe the unit (`push`, or a title of `nights.json`): an
 unjudged unit owed by a change run is waiting for one at this commit or a later commit with its key,
@@ -559,7 +563,31 @@ def read_commit(fetch: Fetch, repo: str, sha: str, at: str | None = None, workfl
                                 docs[(head, wf)]))
     if not defined:
         raise Refusal(f"{at} defines none of the workflows {', '.join(names)}")
-    return table(sha, at, expected, runs)
+    return {**table(sha, at, expected, runs), "culprit_of": culprits_of(read_statuses(fetch, repo, sha))}
+
+
+#: The context of the commit status the change runs' bisection sets on the first red commit of a
+#: unit (`hosted_ranges.CULPRIT_CONTEXT`): `first red: <unit> (<change run title>)`.
+CULPRIT = re.compile(r"^first red: (?P<unit>\S+) \((?P<title>[^)]+)\)$")
+
+
+def read_statuses(fetch: Fetch, repo: str, sha: str) -> list[dict]:
+    """The commit statuses of `sha`, newest first (one page: a commit carries few)."""
+    got = json.loads(fetch(f"repos/{repo}/commits/{sha}/statuses?per_page=100"))
+    return got if isinstance(got, list) else []
+
+
+def culprits_of(statuses: list[dict]) -> list[dict]:
+    """The units the change runs' bisection named this commit the first red of: the newest status
+    of each `CULPRIT` context that says failure, as {unit, title, description, created_at}."""
+    out: dict[str, dict] = {}
+    for status in statuses:
+        m = CULPRIT.match(str(status.get("context") or ""))
+        if m is None or m.group(0) in out:
+            continue
+        out[m.group(0)] = {"unit": m.group("unit"), "title": m.group("title"), "state": status.get("state"),
+                           "description": status.get("description"), "created_at": status.get("created_at")}
+    return sorted((v for v in out.values() if v["state"] == "failure"), key=lambda v: (v["unit"], v["title"]))
 
 
 def origin_repo(root: Path) -> str:
@@ -728,6 +756,11 @@ def selftest() -> int:
         "repos/o/r/actions/runs/101/jobs?per_page=100&page=1": {"total_count": 0, "jobs": []},
         "repos/o/r/actions/runs/100/artifacts?name=lane-plan": {"artifacts": []},
         "repos/o/r/actions/runs/101/artifacts?name=lane-plan": {"artifacts": []},
+        f"repos/o/r/commits/{sha}/statuses?per_page=100": [
+            {"context": "first red: C1 (CI change)", "state": "failure", "description": "d", "created_at": "t2"},
+            {"context": "first red: C1 (CI change)", "state": "success", "description": "old", "created_at": "t1"},
+            {"context": "first red: L (CI change)", "state": "success", "description": "cleared", "created_at": "t3"},
+            {"context": "ci.yml push range", "state": "failure", "description": "x", "created_at": "t0"}],
     }
 
     def fetch(path: str) -> bytes:
@@ -740,6 +773,11 @@ def selftest() -> int:
     answer = read_commit(fetch, "o/r", sha, workflows=["ci.yml"], show=lambda rev, p: files.get((rev, p)))
     expect("the runs of a commit: its head's, and a dispatch named for it, not one named for another",
            [r["id"] for r in answer["runs"]] == [101, 100], answer["runs"])
+    # Red if a culprit status is missed, read from an older status of its context, or another
+    # context (the push range's) is read as one.
+    expect("the units the change runs' bisection named this commit the first red of",
+           [(c["unit"], c["title"], c["description"]) for c in answer["culprit_of"]] == [("C1", "CI change", "d")],
+           answer["culprit_of"])
     expect("a whole read gives the units their verdicts",
            {(u["job"], u["step"]): u["verdict"] for u in answer["units"]}.get(("test", "Layer C1")) == "pass", answer)
     try:
