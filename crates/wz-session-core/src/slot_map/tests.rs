@@ -1358,6 +1358,38 @@ fn the_slots_rank_a_row_by_its_handles_bits_as_the_table_does() {
     assert_eq!(Slots::NONE.nth_live(0), None);
 }
 
+/// A slot names its row at the same place whatever rows before it come and go, where a rank moves
+/// with them: a freed slot and a row removed while pinned hold no live row. Turned red by a place
+/// read as a rank, which a row gone before it moves.
+#[test]
+fn a_slot_holds_its_row_at_one_place_while_rows_before_it_go() {
+    let mut map = Map::<4>::new();
+    let first = map.insert(1).unwrap();
+    let second = map.insert(2).unwrap();
+    let third = map.insert(3).unwrap();
+    let place = third.place();
+    assert!(map.slots().places() > place);
+    assert_eq!(map.slots().live_at(place), Some(third.to_bits()));
+    assert!(matches!(map.remove(first), Some(Removal::Taken(1))));
+    assert_eq!(map.slots().live_at(place), Some(third.to_bits()));
+    assert_eq!(map.slots().live_at(first.place()), None, "a freed slot");
+    assert_eq!(
+        map.slots().nth_live(1),
+        Some(third.to_bits()),
+        "its rank moved down by one"
+    );
+    let _pinned = map.pin(second).unwrap();
+    assert!(matches!(map.remove(second), Some(Removal::AfterCalls)));
+    assert_eq!(map.slots().live_at(second.place()), None, "a retired row");
+    assert_eq!(
+        map.slots().live_at(map.slots().places()),
+        None,
+        "past the last"
+    );
+    assert_eq!(Slots::NONE.places(), 0);
+    assert_eq!(Slots::NONE.live_at(0), None);
+}
+
 /// A row found once by its entry is read, changed and removed through it, and its handle names
 /// nothing after: the one look the entry made still tells a handle kept past its row.
 #[test]

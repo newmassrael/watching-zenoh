@@ -2149,58 +2149,91 @@ trait InterestAnswer {
     }
 }
 
-/// Answer an Interest from the session's tables through `to`: the transfer's one scan of the
-/// tables in [`ORDER`] ([`Scan`]) from the place `from`, each row `to` reaches handed to it in
-/// that order, then its end. The one body of a linked peer's answer and a group member's. Where
-/// `to` stopped (`InterestAnswer::stopped`): the place of the row it stopped at, to be handed
-/// again, or `usize::MAX` past the last, where only the end is left; `None` once it ended.
+/// Where an Interest's answer stands in the session's tables: the table of [`ORDER`] and the
+/// place of a slot in it ([`wz_session_core::slot_map::Slots::live_at`]). A slot keeps its place while rows before it go
+/// and come, so an answer that stopped goes on from the row it stopped at, where a rank among the
+/// live rows, as a transfer's [`Scan`] reads one, would pass a row over for each that went
+/// before it and tell one twice for each that came.
+#[cfg(any(feature = "interest-answer", feature = "group"))]
+#[derive(Clone, Copy)]
+struct AnswerAt {
+    table: u8,
+    slot: usize,
+}
+
+#[cfg(any(feature = "interest-answer", feature = "group"))]
+impl AnswerAt {
+    /// The first slot of the first table.
+    const FIRST: Self = Self { table: 0, slot: 0 };
+}
+
+/// Answer an Interest from the session's tables through `to`: one walk of the tables in [`ORDER`],
+/// slot by slot from `from`, each live row `to` reaches handed to it in that order, then its
+/// end. An entity numbered `made_from` or later was declared after the Interest was read and is
+/// passed over: the answer tells what the session held when it read the Interest, as a whole
+/// answer written there does, and the FUTURE half of the Interest tells the rest; `None` where
+/// the session had no id left to number a later one by. The one body of a linked peer's answer and
+/// a group member's. Where `to` stopped (`InterestAnswer::stopped`): the row it stopped at, to
+/// be handed again, or past the last table, where only the end is left; `None` once it ended.
 #[cfg(any(feature = "interest-answer", feature = "group"))]
 fn answer_interest<Abi: EngineCallbacks>(
     tables: &super::CoopTables<Abi>,
     to: &mut dyn InterestAnswer,
-    from: usize,
-) -> Option<usize> {
-    let mut scan = Scan::new(tables);
-    let mut place = from;
-    while let Some(declared) = scan.at(place) {
-        let at = place;
-        place = place.saturating_add(1);
-        let Some(declared) = declared.filter(|declared| to.reaches(tables.links_of(*declared)))
-        else {
-            continue;
+    from: AnswerAt,
+    made_from: Option<EntityId>,
+) -> Option<AnswerAt> {
+    let mut at = from;
+    while let Some(&table) = ORDER.get(usize::from(at.table)) {
+        let slots = tables.slots_of(table);
+        while at.slot < slots.places() {
+            let here = at;
+            at.slot = at.slot.saturating_add(1);
+            let Some(declared) = slots
+                .live_at(here.slot)
+                .map(|row| DeclaredRow { table, row })
+                .filter(|declared| to.reaches(tables.links_of(*declared)))
+            else {
+                continue;
+            };
+            match declared_value(tables, declared, None) {
+                Some(Delta::Keyexpr(id, key)) => to.keyexpr(id, key),
+                Some(Delta::Entity {
+                    kind,
+                    id,
+                    key,
+                    #[cfg(any(feature = "queryable", feature = "group"))]
+                    complete,
+                    #[cfg(feature = "group")]
+                    origin,
+                    ..
+                }) if made_from.is_none_or(|made_from| id < made_from) && to.meets(key.text()) => {
+                    to.entity(Met {
+                        kind,
+                        id,
+                        key: key.text(),
+                        #[cfg(any(feature = "queryable", feature = "group"))]
+                        complete,
+                        #[cfg(feature = "group")]
+                        origin,
+                    });
+                }
+                _ => {}
+            }
+            if to.stopped() {
+                return Some(here);
+            }
+        }
+        at = AnswerAt {
+            table: at.table.saturating_add(1),
+            slot: 0,
         };
-        match declared_value(tables, declared, None) {
-            Some(Delta::Keyexpr(id, key)) => to.keyexpr(id, key),
-            Some(Delta::Entity {
-                kind,
-                id,
-                key,
-                #[cfg(any(feature = "queryable", feature = "group"))]
-                complete,
-                #[cfg(feature = "group")]
-                origin,
-                ..
-            }) if to.meets(key.text()) => to.entity(Met {
-                kind,
-                id,
-                key: key.text(),
-                #[cfg(any(feature = "queryable", feature = "group"))]
-                complete,
-                #[cfg(feature = "group")]
-                origin,
-            }),
-            _ => {}
-        }
-        if to.stopped() {
-            return Some(at);
-        }
     }
     to.end();
-    to.stopped().then_some(usize::MAX)
+    to.stopped().then_some(at)
 }
 
 /// Answer a group member's Interest, `asked`, on the group `answering` names, through `replies`:
-/// the transfer's one scan of the tables in [`ORDER`] ([`Scan`]), each row the group's links
+/// one walk of the tables in [`ORDER`] ([`answer_interest`]), each row the group's links
 /// reach that the Interest asks for, in the group's dialect, then the Interest's `DeclareFinal`,
 /// as zenoh-pico answers a CURRENT Interest on its multicast transport
 /// (`vendor/zenoh-pico/src/session/interest.c` @
@@ -2229,7 +2262,7 @@ pub(super) fn answer_member<Abi: EngineCallbacks>(
         refused: false,
     };
     // A member's answer is never stopped: one the group refused is answered again whole.
-    let _ = answer_interest(tables, &mut answer, 0);
+    let _ = answer_interest(tables, &mut answer, AnswerAt::FIRST, None);
     !answer.refused
 }
 
@@ -2370,9 +2403,9 @@ fn entity_reply(
 }
 
 /// Answer a linked peer's CURRENT Interest, `asked`, through `sink`, its face's actions, whose link
-/// is `link`, from where `progress` says it stopped: the transfer's one scan of the tables in
-/// [`ORDER`] ([`Scan`]), each subscriber, queryable and token the Interest asks for that `link`
-/// admits and its key meets, declared stamped with the Interest's id, then the Interest's
+/// is `link`, from where `progress` says it stopped: one walk of the tables in [`ORDER`]
+/// ([`answer_interest`]), each subscriber, queryable and token the session held when it read the
+/// Interest that the Interest asks for, `link` admits and its key meets, declared stamped with the Interest's id, then the Interest's
 /// `DeclareFinal`. An AGGREGATE Interest is answered, for each kind it asks, by one declaration
 /// under its own key where an entity of that kind meets it, a client's write filter matching an
 /// aggregate's answer by its key: its subscribers by the id its kept row took
@@ -2399,23 +2432,25 @@ pub(super) fn answer_link<
         stopped: false,
         told_kept: false,
     };
-    let from = answer_interest(tables, &mut answer, progress.from);
+    let from = answer_interest(tables, &mut answer, progress.from, progress.made_from);
     (
         answer.told_kept,
         from.map(|from| AnswerProgress {
             from,
+            made_from: progress.made_from,
             met: answer.met,
         }),
     )
 }
 
-/// How far a linked peer's answer went ([`answer_link`]): the place of the scan it goes on from,
-/// and what it met so far of each kind an AGGREGATE Interest asks, and which of the end's
-/// declarations it told.
+/// How far a linked peer's answer went ([`answer_link`]): the row it goes on from, the id from
+/// which an entity was declared after the Interest was read, and what it met so far of each kind
+/// an AGGREGATE Interest asks, and which of the end's declarations it told.
 #[cfg(feature = "interest-answer")]
 #[derive(Clone, Copy)]
 pub(super) struct AnswerProgress {
-    from: usize,
+    from: AnswerAt,
+    made_from: Option<EntityId>,
     met: AnswerMet,
 }
 
@@ -2433,18 +2468,23 @@ impl AnswerProgress {
         self
     }
 
-    /// An answer not begun.
-    pub(super) const START: Self = Self {
-        from: 0,
-        met: AnswerMet {
-            subscribers: false,
-            #[cfg(feature = "queryable")]
-            queryables: None,
-            #[cfg(feature = "liveliness")]
-            tokens: false,
-            told: 0,
-        },
-    };
+    /// An answer not begun, to an Interest `tables` hold the declarations of as it is read: an
+    /// entity they number from here on is told by the Interest's FUTURE half, and not by the
+    /// answer, however far it has gone when the entity is declared.
+    pub(super) fn start<Abi: EngineCallbacks>(tables: &super::CoopTables<Abi>) -> Self {
+        Self {
+            from: AnswerAt::FIRST,
+            made_from: tables.next_entity_id(),
+            met: AnswerMet {
+                subscribers: false,
+                #[cfg(feature = "queryable")]
+                queryables: None,
+                #[cfg(feature = "liveliness")]
+                tokens: false,
+                told: 0,
+            },
+        }
+    }
 }
 
 /// What an answer met of each kind an AGGREGATE Interest asks, and which of the end's
@@ -4004,7 +4044,7 @@ mod tests {
             let _ = answer_link(
                 tables,
                 &asked,
-                AnswerProgress::START,
+                AnswerProgress::start(tables),
                 FaceLink::UNNAMED,
                 &MulticastReplySink::new(
                     &link_written,
@@ -4118,7 +4158,8 @@ mod tests {
             room: usize,
         ) -> (Vec<String>, usize, bool) {
             let link = Rationed::default();
-            let (mut progress, mut stops, mut told_kept) = (AnswerProgress::START, 0, false);
+            let (mut progress, mut stops, mut told_kept) =
+                (AnswerProgress::start(tables), 0, false);
             loop {
                 link.room.set(room);
                 let before = link.lines.borrow().len();
