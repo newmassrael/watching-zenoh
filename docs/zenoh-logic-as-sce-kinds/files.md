@@ -650,6 +650,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-ext-pubsub/src/test_alloc.rs` | excluded: test | Allocation counter of the lib test binary, reached only by `#[cfg(all(test, feature = "advanced-recovery"))] mod test_alloc` (`lib.rs:65`). |
 | `crates/wz-ext-pubsub/src/time_range.rs` | S6, S10 | |
 | `crates/wz-heap/src/lib.rs` | S9 | |
+| `crates/wz-host-file/src/lib.rs` | S9 | |
 | `crates/wz-host-net/src/lib.rs` | S9 | |
 | `crates/wz-host-net/src/link_interfaces.rs` | S9 | |
 | `crates/wz-host-net/src/link_interfaces/adapter_table_reading.rs` | excluded: test | Tests of the Windows adapter table reading, reached only by `#[cfg(test)] mod adapter_table_reading` (`link_interfaces.rs:1242`). |
@@ -906,7 +907,6 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-runtime-freertos/src/lib.rs` | S9 | |
 | `crates/wz-runtime-posix/src/control.rs` | S9 | |
 | `crates/wz-runtime-posix/src/datagram_loss.rs` | S9 | |
-| `crates/wz-runtime-posix/src/file.rs` | S9 | |
 | `crates/wz-runtime-posix/src/glue.rs` | S9 | |
 | `crates/wz-runtime-posix/src/group.rs` | S9 | |
 | `crates/wz-runtime-posix/src/host.rs` | S9 | |
@@ -1609,6 +1609,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-tls-rustls/src/expiry.rs` | S9 | |
 | `crates/wz-tls-rustls/src/lib.rs` | S9 | |
 | `crates/wz-tls-rustls/src/tests.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-tls-rustls/src/tests/channel.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-tls-rustls/src/trust.rs` | S9 | |
 | `crates/wz-tls-rustls/src/verify.rs` | S9 | |
 | `crates/wz-volume-abi/src/lib.rs` | S10 | |

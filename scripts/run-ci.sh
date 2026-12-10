@@ -3629,6 +3629,10 @@ layer_c0_test_discipline() {
     # crates and the libraries' features that reach them, read off the manifests, only falling.
     _runci_leg tokio_exit_ratchet.selftest -- python3 scripts/lib/tokio_exit_ratchet.py --selftest
     _runci_leg tokio_exit_ratchet --after tokio_exit_ratchet.selftest -- python3 scripts/lib/tokio_exit_ratchet.py --check
+    # The crates' layers and their programs' hooks (docs/design/crate-layers.md): the gate's own
+    # fixtures, then the workspace and the deploy images held to deploy/crate_layers.toml.
+    _runci_leg crate_layer_gate.selftest -- python3 scripts/lib/crate_layer_gate.py --selftest
+    _runci_leg crate_layer_gate --after crate_layer_gate.selftest -- python3 scripts/lib/crate_layer_gate.py --check
     # The row tables (scripts/lib/row_table.py): the reader's fixtures, then every table of the tree
     # in the form its readers take.
     _runci_leg row_table.selftest -- python3 scripts/lib/row_table.py --selftest
