@@ -1,0 +1,115 @@
+# The submit side of a landing does only what is cheap and decided by the item
+
+Status: design, 2026-12-10, branch `landsubmit-1210`. Owner direction of 2026-12-10: a
+landing must not spend the session machine's memory or CPU when the fleet has a machine for
+the work; cost is not the measure, the lasting structure is.
+
+## 1. What the submit side runs today
+
+`scripts/land.sh` at c7ecf01f9a, in order, on the machine of the session that lands:
+
+| # | Step | What runs here | Cost | Done again by the integrator |
+|---|---|---|---|---|
+| 1 | dirty tree refused, `git fetch origin main` | git | seconds | no |
+| 2 | `land_preflight.py --check` | `bx --land-queue --json`; git's merges of the item onto main's tip and the open items ahead, in scratch objects; gate 0m's judgment of the range's merges | seconds; reads git objects, builds nothing | the integrator makes the merge itself and its pre-push hook judges gate 0m: the preflight predicts what the integrator decides |
+| 3 | `round_descriptor.py write` | reads the four prose files, writes the TOML, reads it back | under a second | the derive `file-round` reads it (`emit`) |
+| 4 | `file-round.sh --check` | `round_descriptor.py emit`; `append-round.sh --check-only`: `mnemosyne-cli query --list-sections` (0.29 s, 77 MB resident, measured on this tree), the home-path scan of the prose, and three gates of tools/wz-verify through `scripts/wz-verify.sh`: `upstream_citation_anchor_gate --prose`, `tree_citation_gate --prose`, `round_prose_shape --bullets` | the first gate builds tools/wz-verify in release into the worktree's own target directory, cold in a new worktree; on 2026-12-10 that rustc was killed for memory and the landing refused. The upstream gate reads the pinned upstream checkout where the machine has one | yes, all of it: the derive `file-round` runs `append-round.sh` on the candidate with the same impact resolution and the same gates before it appends |
+| 5 | `git commit` of the descriptor | pre-commit: schema pin, identity, the home-path delta of the staged blob, removed-module callers, `runci_plan.py --check --tree ':'` (passes untouched with no plan input staged), and `validate_once.py`; commit-msg | the new file changes the checkout, so `validate_once` misses its key and runs `mnemosyne-cli validate-workspace` (19-69 s, its docstring) | the pre-push hook's SSOT gate validates the candidate |
+| 6 | `bx --land` | submits and waits | nothing runs here | - |
+| 7 | `git fetch`, reset or rebase onto origin/main | git | seconds | - |
+
+Step 4 is a whole second judgment of the round on the wrong tree (the author's HEAD, not the
+candidate), and the only step that compiles. Step 5's validation judges the author's tree, which
+the integrator judges again as the candidate.
+
+## 2. Where a judgment belongs
+
+A judgment runs where its inputs are, once.
+
+- Decided by the item alone: the descriptor's form (its five keys, non-empty prose, that it reads
+  back as written), the grammar of its impact ids (a list of ids, none holding a comma or white
+  space; a section id is resolved only against a store), the author's own home directory in the
+  staged text (the author's `$HOME` exists only on the author's machine; pre-commit Check 6). These
+  run on the submit side; they read nothing but the item and cost milliseconds.
+- Decided by the candidate: whether an impact id names a section of the store the item lands on,
+  whether a citation of this tree names a line it has, whether an upstream citation resolves at the
+  pin, the prose shape the ledger freezes, and the store's validation. Their inputs are the merged
+  tree, the store at main's tip and the pinned upstream. They run once, on the integrator, in the
+  derive `file-round` and the pre-push hook, which already run every one of them.
+- A prediction of the integrator's git merge (step 2) stays: it reads git objects for seconds and
+  builds nothing, and it says a conflict before the item waits its turn. It is not a second
+  judgment: the integrator's merge is the act, the preflight reads what that act will meet.
+
+## 3. The submit side after this design
+
+Steps 1, 2, 3, 5, 6 and 7. Step 3 also refuses an impact id with white space in it (no section
+id of the store holds any; such an id is a phrase, not an id). Step 4 leaves
+`land.sh`: nothing on the submit side reads the store, builds a tool or reads the upstream
+checkout. `file-round.sh --check` stays, unchanged, as the whole dry run an author may ask for
+before landing; it needs `mnemosyne-cli` and tools/wz-verify, so it is run through bx
+(`bx -- bash scripts/file-round.sh --check <descriptor>`), where bx places it.
+
+What an author loses: an impact id that names no section, or a citation that does not resolve,
+is returned by the integrator (`derive-failed`, the derive's own words) after the item's turn,
+not refused before submission. That is the integrator's verdict on the tree the round is filed
+on, where the local check judged another tree and could pass a round the integrator refuses.
+
+## 4. Tool binaries are made once for their sources
+
+`scripts/wz-verify.sh` built tools/wz-verify into each checkout's target directory, so every new
+worktree compiled it again, cold. The binary is a function of its sources, the toolchain file, the
+cargo configuration, the flags cargo reads and the C library it links, so it is kept by those:
+
+- the store is on by default: `WZ_VERIFY_STORE`, else `$XDG_CACHE_HOME/wz-verify-store`, else
+  `~/.cache/wz-verify-store` (the host's, as `validate_once.py` keeps its passes). Every checkout
+  of the host whose inputs hold the same content runs the same binary;
+- the key is the content of the inputs as the checkout holds them, staged into a scratch index, so
+  a checkout with changes of its own has a key too and is built once for that content, not once per
+  call; the machine's C library is a part of the key;
+- one key is made once at a time: a lock of the key, and a second caller waits for the first;
+- the store keeps the entries used in the last seven days and at least the eight used last.
+
+Making a missing entry is a placement, so it is bx's (owner rule: heavy builds go to bx):
+`[actions.wz-verify]` in bx.toml is a product action (bx RFC 0105), keyed by the same inputs, whose
+product is the binary at `tools/wz-verify/product/wz-verify`; `bx --action wz-verify` makes it
+once in the fleet and places it in the checkout, and `wz-verify.sh` keeps it in the store under
+its key. `WZ_TOOL_BUILD` says how a missing entry is made: `bx` or `local`; unset, it is `bx`
+where bx is on the machine and the call is not inside a run bx placed (`BX_RUN_SLICE`) or the
+action itself (`BX_ACTION`), else `local` (a hosted runner, a fleet run, the action). A product
+that does not run here (another C library) is refused by name, never run. The declaration needs
+`critical = ["actions.*.products"]` (RFC 0105, 4.15), so its commit lands only once every machine
+of the fleet and the integrator run a bx that reads it.
+
+## 5. Each local step holds a memory budget
+
+The steps left on the submit side are python tools of scripts/lib and git. Each takes a row of
+the budget table of the tool-memory lane (`scripts/lib/tool_budgets.toml`,
+docs/design/tool-memory-budgets.md) when that table lands: `land_preflight.py --check`,
+`round_descriptor.py write`, `land_flow_stats.py submit`, `where = "local"`, each measured on its
+selftest. This design adds no row before the table exists.
+
+## 6. Measured before and after
+
+`land.sh` records each submit-side step it runs, its seconds and its exit status, as one JSON line
+to `<git common dir>/wz-land-steps.jsonl` (every worktree of a clone writes the one file):
+`preflight`, `descriptor`, `descriptor-check` (step 4, while it exists), `descriptor-commit`
+(its hooks), `submit` (the queue's wait) and `settle`. `land_flow_stats.py submit` prints each
+step's count, p50, p90 and max per window (`--split`), and the submit side's own time without the
+queue's wait. The recording lands before the change of step 4, so the windows on either side of
+that landing are the comparison.
+
+## 7. Relation to other designs
+
+- docs/design/ledger-entry-at-author-time.md (2026-12-04, no code) moves the append, with its gates,
+  into the author's commit. That runs on the session machine exactly what section 2 gives the
+  integrator, so its section 1 is superseded by this design for where the gates run. Its aim for the
+  integrator (no fleet action and no hooked commit per item in the serial section) stands, and its
+  bx request (`[land] stamp`) serves it equally when the stamp runs the filing, with its gates, in
+  the integrator's own worktree.
+- The descriptor's own commit (step 5) pays `validate_once`'s miss because its key is the whole
+  checkout. Two ways remove that cost, each with an owner other than this lane: key
+  `validate_once` by what the validator reads (the configuration, the store, the files under the
+  scan paths of `[plugins.set_equality_validator]` and the names of the `.rs` files outside them;
+  a file under docs/rounds/pending is none of these), or carry the descriptor with the submission
+  instead of in a commit of the branch, which is a change of `bx --land`. Until one lands, the
+  step's time is in the records of section 6.
