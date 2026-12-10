@@ -566,6 +566,19 @@ share of `docs/size/steps/size-steps.md` SS-10 (J11, a row written in its slot a
 lies), whose slot take is built (`d5dda9fd15`, `53203a4d23`); what is left is the declaration's
 write. Estimate: client -100 to -250. Taken after P5-3b.
 
+**U1, a listener's row read once as it is undeclared (2026-12-10).** The client's undeclaration
+at `bdeb1a7968` is not one body: `undeclare_retracted` 1,318, `SessionTables::undeclare_row` 651
+(`undeclare_listener` inlined), `read_matching` 311, the engine's `undeclare_row_as` 303 and
+`take_entity` 88. `undeclare_listener` found the row's slot four or five times: for the filter a
+matching listener is counted on, for whether a reader apart from the tables was told the row, for
+the table and quota its retraction is owed under, in `undeclare_retracted` to read the row, and
+once more where the row stood refused, to tell it again; each find is the slot map's lookup
+inlined (`slot_map.rs` 1742, 2275, 2277, 1766). Now `undeclare_retracted` takes a `before` read
+of the row in its one look, before the row is retired, and hands it back with the answer whether
+or not the row went (`ListenerGoing`: the filter, the table, the quota, and the row's place where
+it was told, which a refused row is told again from). Same behaviour, same order: the reader is
+told before the row is retired. Estimate: client -150 to -300. Built on `sessionsback-u1-1210`.
+
 ## 6. What this note does not claim
 
 No range here is a reading. Section 1's split by name is approximate by a few hundred bytes a
