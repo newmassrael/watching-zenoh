@@ -5759,6 +5759,23 @@
       "carry_forward_bullets": [
         "dll_lanes --reds reads commit_verdict once it lands (lane dlllanes)."
       ]
+    },
+    "Round 5059": {
+      "decision_summary": "- A commit owes a verdict of every kind of run; where none ran on it, the nearest run of that kind covering it gives each unit whose fingerprint matches, and an old commit is read by its own lane parting.",
+      "changes_bullets": [
+        "8d36563f8f fix(ci): Read an old commit's fingerprint by its own lane parting",
+        "4ccfc28d61 feat(ci): Give a commit the nearest runs' verdicts of each kind it owes"
+      ],
+      "verification_bullets": [
+        "commit_verdict selftest 35/35 with the throwing fingerprint and night-only FM shard cases red first; check passes; a real read of ce93c800fd returns with no crash."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A covering run whose plan was not made gives no unit; the reader moves on to the next covering run (lane cijudge).",
+        "A cold read of one commit takes 687 s (lane cijudge)."
+      ]
     }
   },
   "inventory_entries": {
