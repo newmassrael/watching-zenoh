@@ -21212,11 +21212,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let mut asked = None;
             #[cfg(not(wz_send_lock))]
             let mut entry = None;
-            while let Some(face) = next {
-                // The face after this one, found once, before this one's leg is held: where there is
-                // none, this leg is the get's last. One whose link goes meanwhile is passed over in
-                // its turn, and the asker's own leg then ends with the walk.
-                next = core.next_face_on(remote, Some(face), reach);
+            while let Some(face) = core.next_face_on(remote, asked, reach) {
+                asked = Some(face);
                 // A face whose link went since the walk found it is not asked.
                 if core.up_wire(face).is_none() {
                     continue;
