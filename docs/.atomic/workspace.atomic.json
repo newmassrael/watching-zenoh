@@ -7108,6 +7108,130 @@
       "carry_forward_bullets": [
         "Step 3 carries the filter to the legs (runci_plan --tests, WZ_<LANE>_PART_TESTS), since a bx planned unit takes no unknown field."
       ]
+    },
+    "Round 5135": {
+      "decision_summary": "Repay two more unowned reds: the coop world socket test expects a datagram cut to the buffer, as Received documents and the sim answers; the quic test that binds a listen interface enters a declared network with a device beside loopback, since every lane test now runs on an isolated stack.",
+      "changes_bullets": [
+        "fix(runtime-tokio): Run the quic iface A/B where a device stands by lo.",
+        "fix(capi-coop): Expect a datagram longer than the buffer told cut."
+      ],
+      "verification_bullets": [
+        "Agent: bx wz-capi-coop the world socket test 1 passed; bx wz-runtime-tokio quic_e2e the named test 1 passed through the child network. Coordinator: bx fixtures.py --check rc 0. Hosted CI judges after landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None beyond the hosted run of this landing."
+      ]
+    },
+    "Round 5136": {
+      "decision_summary": "Deal the C1cf members to its shards by their measured cost, the same plan C1cn and C1bnl use, so no shard falls under the budget floor while another runs three times as long.",
+      "changes_bullets": [
+        "fix(ci): Deal C1cf's members to its shards by their measured cost.",
+        "fix(runtime-tokio): Run the quic iface A/B where a device stands by lo.",
+        "fix(capi-coop): Expect a datagram longer than the buffer told cut."
+      ],
+      "verification_bullets": [
+        "Agent: 17 static gates rc 0 on 486fa1cb4c, one command each. Hand-computed deal of the measured costs gives 668 s per shard. Hosted CI judges after landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None beyond the hosted run of this landing."
+      ]
+    },
+    "Round 5137": {
+      "decision_summary": "Repay the nightly C1bnl pico and coop reds: tls/ judged by link-tls, the deleted key_ids test leg dropped, the first pass chain sender carried into fan_out_unheld (the 5 s overlap red), and a leg added for the send-lock form no leg built.",
+      "changes_bullets": [
+        "test(ci): Run the send-lock tests of wz-capi-coop in their own form.",
+        "fix(capi-coop): Go on with a prepared put's chain under its own name.",
+        "test(capi-coop): Hold a prepared put's cut chain to its own name.",
+        "test(capi-pico): Drop the leg of a key id test the engine exit took.",
+        "fix(capi-pico): Judge a tls/ endpoint by the link-tls switch alone.",
+        "fix(capi-pico): Read the judges' slot row only where it is a field."
+      ],
+      "verification_bullets": [
+        "Agent: on the merged tip, bx coop send-lock form 6 passed and pico coop_sends_overlap 1 passed; earlier clippy -D warnings rc 0 on three forms and 17 static gates rc 0. Hosted CI judges after landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A static gate that each test leg filter names a test the tree defines goes to lane testenv."
+      ]
+    },
+    "Round 5138": {
+      "decision_summary": "Codec C11: the ext entry writer lowers its parts once; measured -13 B on the api twin, -8 on client and -13 on pico default, and recorded in the size register with its reading that the codec cell gap lies in the hand-written judging and reading steps.",
+      "changes_bullets": [
+        "docs(size): Record C11's measure: the cold codecs stay printed.",
+        "docs(size): Drop the cfg-L1 document entry main now holds.",
+        "docs(size): Mark C11 and C9 as on their branches.",
+        "docs(size): Render the register with the codec rows read again.",
+        "build(codecs): Regenerate the codecs, cold ones in the smaller form.",
+        "docs(size): Say what C9a carries besides the documents.",
+        "build(xtask): Generate each cold codec in the smaller of its forms.",
+        "docs(size): Ask SCE for a known identity's mandatory mark.",
+        "docs(size): Read the codec rows and AX-2 again at main."
+      ],
+      "verification_bullets": [
+        "Agent: size_register_gate --check, prose_feature_gate and facade_forward_gate rc 0. Coordinator: size-verdict api -13, nostd -8, pdef -13. Hosted CI judges after landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None beyond the hosted run of this landing."
+      ]
+    },
+    "Round 5139": {
+      "decision_summary": "Record codec C11 as landed in the size register with what it measured.",
+      "changes_bullets": [
+        "docs(size): Mark C11 landed."
+      ],
+      "verification_bullets": [
+        "Agent: size_register_gate --check, prose_feature_gate and facade_forward_gate rc 0. Docs and register only."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None beyond the hosted run of this landing."
+      ]
+    },
+    "Round 5140": {
+      "decision_summary": "Link-tcp is a capability of the pico C library like the other links: a build without it has no stream dial, refuses tcp locators and sizes its datagram slot to the batch, and the plan of an open takes the narrowed link shape; its host-socket test sits in the host arena module, the layer its table names.",
+      "changes_bullets": [
+        "test(capi-coop): Read the host datagram stack's shape among host tests.",
+        "docs(size): Record how T1b reads streams from the links type.",
+        "refactor(capi-coop): Hand the open's plan the shape over its links.",
+        "feat(capi-pico): Make the tcp/ link a capability and size slots by it."
+      ],
+      "verification_bullets": [
+        "Agent: bx check pico default and os-host,link-udp rc 0 (again after merging main); named tests runtime-coop 2/2, capi-coop 2/2 plus on_use 1/1 and arena 58, pico default 43, arena_host 1/1; clippy -D warnings rc 0 on four forms; static gates rc 0. Coordinator: deterministic_test_layer_gate --check rc 0 on addebf5716. Hosted CI judges after landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The pico tests that open tcp/ or udp/ locators get the feature they need and a leg of each link-off form (lane mcuram)."
+      ]
+    },
+    "Round 5141": {
+      "decision_summary": "Record codec C10 as landed in the size register: the pin move measured -7,851 B on the api twin, -7,976 on pico default and -1,389 on client, with the share outside the C10 bodies named in its design note.",
+      "changes_bullets": [
+        "docs(size): Record C10 as landed with the pin move that took it."
+      ],
+      "verification_bullets": [
+        "Agent: size_register_gate --check, prose_feature_gate and facade_forward_gate rc 0. Docs and register only."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The chain walk grew (walk_chain_with +2,289, ChainAdmission +1,354): C12 and C9b read it next (lane sz-codec)."
+      ]
     }
   },
   "inventory_entries": {

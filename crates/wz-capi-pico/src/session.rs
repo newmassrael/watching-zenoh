@@ -3286,7 +3286,7 @@ const fn dial_role_shape(
     limits: &SessionLimits,
     policy: &SessionPolicy,
 ) -> Result<wz_capi_coop::arena::PlanShape, wz_capi_coop::arena::ArenaRefused> {
-    Ok(may_gossip(wz_capi_coop::arena::PlanShape::dial_only(
+    Ok(as_built(wz_capi_coop::arena::PlanShape::dial_only(
         REGION_DIALS,
         pico_unicast_batch(limits),
         policy,
@@ -3327,18 +3327,29 @@ const fn looked_up_shape(
     None
 }
 
-/// `shape`, one that may gossip where the build gossips (`gossip`): a peer's config states the
-/// policy its gossip runs under, whose rows a region of the shape then holds
-/// (`PlanShape::gossiping`), and a session that does not gossip, a client's among them, opens in
-/// it too.
+/// `shape` as this build lays a region out by it: over the links the build opens
+/// (`PlanShape::over`), so a build whose links open no stream holds each link's transmit slots
+/// within UDP's link MTU, as an open over those links reads its config's shape; and one that may
+/// gossip where the build gossips (`gossip`): a peer's config states the policy its gossip runs
+/// under, whose rows a region of the shape then holds (`PlanShape::gossiping`), and a session
+/// that does not gossip, a client's among them, opens in it too.
 #[cfg(any(wz_preset_regions, test))]
-const fn may_gossip(shape: wz_capi_coop::arena::PlanShape) -> wz_capi_coop::arena::PlanShape {
+const fn as_built(shape: wz_capi_coop::arena::PlanShape) -> wz_capi_coop::arena::PlanShape {
+    let shape = shape.over::<PicoLinks>();
     if cfg!(feature = "gossip") {
         shape.gossiping()
     } else {
         shape
     }
 }
+
+/// Whether the links this build opens a session over open a stream
+/// (`wz_capi_coop::arena::links_open_streams`): a `tcp/` or `tls/` link, or a stream of the
+/// links composed beside the host's sockets or the program's transport. A build that opens none
+/// holds its links' transmit slots within UDP's link MTU, and its report of a session's memory
+/// reads them so.
+#[cfg(any(feature = "session-memory", test))]
+pub(crate) const LINKS_OPEN_STREAMS: bool = wz_capi_coop::arena::links_open_streams::<PicoLinks>();
 
 /// How many shapes the build holds for a peer that listens on nothing and dials several endpoints,
 /// each a peer of its own: one where its region dials more than one endpoint. A region that dials
@@ -3363,7 +3374,7 @@ const fn dialled_peer_shape(
         Ok(faces) => faces,
         Err(refused) => return Some(Err(refused)),
     };
-    Some(Ok(may_gossip(wz_capi_coop::arena::PlanShape::dialling(
+    Some(Ok(as_built(wz_capi_coop::arena::PlanShape::dialling(
         REGION_DIALS,
         faces,
         pico_unicast_batch(limits),
@@ -3472,7 +3483,7 @@ const fn listener_shape(
         Ok(handshakes) => handshakes,
         Err(refused) => return Err(refused),
     };
-    Ok(may_gossip(wz_capi_coop::arena::PlanShape::listening(
+    Ok(as_built(wz_capi_coop::arena::PlanShape::listening(
         if dials { REGION_DIALS } else { 0 },
         faces_besides_dial(Some(faces), dials),
         handshakes,
@@ -3502,7 +3513,7 @@ const fn group_shape(
     limits: &SessionLimits,
     policy: &SessionPolicy,
 ) -> Result<wz_capi_coop::arena::PlanShape, wz_capi_coop::arena::ArenaRefused> {
-    Ok(may_gossip(wz_capi_coop::arena::PlanShape::joining(
+    Ok(as_built(wz_capi_coop::arena::PlanShape::joining(
         pico_unicast_batch(limits),
         pico_multicast_batch(limits) as usize,
         policy,
@@ -4132,6 +4143,29 @@ mod preset_region_tests {
         opening_limits, opening_policy, preset_layouts, preset_shapes, PRESET, PRESET_LAYOUTS,
     };
 
+    /// Every shape the build lays a region out by holds the slots of a stream exactly where the
+    /// links the build opens a session over open one: a build of datagram links alone (no
+    /// `link-tcp` and no other stream link) holds each link's transmit slots within UDP's link MTU,
+    /// as an open over those links reads its config's shape, and a build with one keeps the whole
+    /// batch. Turned red by a region shape not read over the build's links (`as_built`), or by a
+    /// stream link of the build its links do not count.
+    #[test]
+    fn the_regions_hold_stream_slots_exactly_where_the_builds_links_open_a_stream() {
+        let streams = cfg!(any(
+            feature = "link-tcp",
+            feature = "transport-link-ws",
+            feature = "transport-link-serial",
+            feature = "transport-link-quic",
+            all(feature = "transport-link-unixpipe", unix),
+            feature = "app-transport",
+        ));
+        assert_eq!(super::LINKS_OPEN_STREAMS, streams);
+        for shape in preset_shapes(&opening_limits(), &opening_policy()) {
+            let shape = shape.expect("the build's limits admit each shape");
+            assert_eq!(shape.streams, streams, "{shape:?}");
+        }
+    }
+
     /// Every shape of session the build opens has its region, laid out under the limits a session
     /// opens under when its config states none, in each layout the build holds, the opening
     /// policy's first: a build whose config states no limit opens every session by them, and one
@@ -4282,10 +4316,14 @@ mod preset_region_tests {
             stated > 2,
             "CONTROL: the build states more than a link claims"
         );
-        let chains =
-            wz_capi_coop::arena::link_buffers(1, super::pico_unicast_batch(&limits), &limits)
-                .expect("the build's batch")
-                .chains;
+        let chains = wz_capi_coop::arena::link_buffers(
+            1,
+            super::pico_unicast_batch(&limits),
+            super::LINKS_OPEN_STREAMS,
+            &limits,
+        )
+        .expect("the build's batch")
+        .chains;
         assert_eq!(chains, 2);
     }
 
@@ -6632,10 +6670,14 @@ mod build_numbers {
                 )
                 .report();
                 let reassembly = memory_row(&memory, c"link reassembly");
-                let chains =
-                    wz_capi_coop::arena::link_buffers(1, pico_unicast_batch(&limits), &limits)
-                        .expect("the snapshot's batch")
-                        .chains;
+                let chains = wz_capi_coop::arena::link_buffers(
+                    1,
+                    pico_unicast_batch(&limits),
+                    LINKS_OPEN_STREAMS,
+                    &limits,
+                )
+                .expect("the snapshot's batch")
+                .chains;
                 assert_eq!(
                     (reassembly.count, reassembly.entry_bytes),
                     (Some(chains), value)

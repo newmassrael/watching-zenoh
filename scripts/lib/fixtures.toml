@@ -403,6 +403,11 @@ locate = ["bash", "-c", "source scripts/lib/sce-codegen-oracle.sh && sce_codegen
 [[network]]
 name = "multicast-loopback"
 
+# `lo` and one more device that nothing routes to, for a test that binds to a device other than
+# the loopback.
+[[network]]
+name = "device-beside-loopback"
+
 # `lo` alone: the stack a lane runs every test in, which a test leaves for the network its door
 # names (NETNS_BASE_NETWORK of scripts/lib/netns-topology.sh).
 [[network]]
