@@ -3355,7 +3355,7 @@ mod tests {
 
         /// Chains of a message that declares `qos` (`0x21`) and a timestamp (`0x42`). Each is
         /// one entry or a few, the last with `Z` clear.
-        const CHAINS: [&[u8]; 12] = [
+        const CHAINS: [&[u8]; 13] = [
             // An unknown entry, not mandatory: read past.
             &[0x0F],
             // An unknown entry marked mandatory.
@@ -3365,6 +3365,8 @@ mod tests {
             &[0x31, 0x05],
             // A timestamp of a one-byte id.
             &[0x42, 0x03, 0x01, 0x01, 0xAA],
+            // A timestamp and a byte after it, which zenoh-pico's reader leaves unread.
+            &[0x42, 0x04, 0x01, 0x01, 0xAA, 0xBB],
             // A timestamp whose id is longer than sixteen bytes.
             &[0x42, 0x02, 0x01, 0x11],
             // A timestamp whose id runs past its body.
