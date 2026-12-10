@@ -197,7 +197,7 @@ where
 impl<P: SessionParts> SessionState<P> {
     /// At or before the earliest pending get's deadline: a query's or a liveliness snapshot's, on
     /// any face, read off the tables, whose rows the gets are. A get that ended may leave it early;
-    /// the tables' walk of the expired gets settles it ([`SessionTables::next_expired_get`]).
+    /// the tables' walk of the expired gets settles it ([`SessionTables::time_out_gets`]).
     pub fn next_get_deadline_ms(&self) -> Option<u64> {
         self.tables().next_get_deadline()
     }
@@ -208,13 +208,7 @@ impl<P: SessionParts> SessionState<P> {
     /// none; a walk runs to its end, where the tables settle the due time on the gets still
     /// standing.
     pub fn time_out_gets(&mut self, now_ms: u64) {
-        let tables = self.tables_mut();
-        if tables.next_get_deadline().is_some_and(|due| due <= now_ms) {
-            let mut cursor = 0;
-            while let Some(get) = tables.next_expired_get(now_ms, &mut cursor) {
-                tables.time_out_get(get);
-            }
-        }
+        self.tables_mut().time_out_gets(now_ms);
     }
 }
 

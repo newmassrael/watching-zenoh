@@ -2449,12 +2449,6 @@ fn a_get_is_found_by_its_request_and_ended_by_its_last_leg_or_its_deadline() {
         "a get that takes any key keeps none"
     );
     assert_eq!(tables.next_get_deadline(), Some(50));
-    let mut cursor = 0;
-    assert_eq!(
-        tables.next_expired_get(60, &mut cursor),
-        Some(second.handle)
-    );
-    assert_eq!(tables.next_expired_get(60, &mut cursor), None);
     assert!(tables.time_out_get(second.handle));
     assert!(
         !tables.time_out_get(second.handle),
@@ -2465,20 +2459,26 @@ fn a_get_is_found_by_its_request_and_ended_by_its_last_leg_or_its_deadline() {
         Some(50),
         "a get that stopped standing leaves the due time a lower bound"
     );
-    assert_eq!(tables.next_expired_get(60, &mut 0), None);
+    let end = |tables: &Tables, get| tables.kept_pending_get(get).map(|row| row.end());
+    tables.time_out_gets(60);
+    assert_eq!(
+        end(&tables, first.handle),
+        Some(GetEnd::Standing),
+        "a get not yet due stands"
+    );
     assert_eq!(
         tables.next_get_deadline(),
         Some(100),
         "the walk that finds the due passed moves it past the get that stopped standing"
     );
-    assert_eq!(
-        tables.next_expired_get(200, &mut 0),
-        Some(first.handle),
-        "a get that timed out is not found expired again"
-    );
     assert_eq!(tables.answer_leg(first.handle, 0), Some(LegEnded::Owed));
     assert_eq!(tables.answer_leg(first.handle, 1), Some(LegEnded::Over));
-    assert_eq!(tables.next_expired_get(200, &mut 0), None);
+    tables.time_out_gets(200);
+    assert_eq!(
+        end(&tables, first.handle),
+        Some(GetEnd::Answered),
+        "a get its answer ended is not timed out"
+    );
     assert_eq!(tables.next_get_deadline(), None, "no get stands");
     assert_eq!(
         tables.settle_get(first.handle),
@@ -2491,7 +2491,7 @@ fn a_get_is_found_by_its_request_and_ended_by_its_last_leg_or_its_deadline() {
     );
     let mut ends = Vec::new();
     let mut cursor = 0;
-    while let Some(end) = tables.next_ended_get(&mut cursor) {
+    while let Some(end) = tables.next_get(&mut cursor, GetPick::Ended) {
         ends.push(end);
     }
     assert_eq!(ends.len(), 2, "each ended get is found once");
@@ -2591,9 +2591,11 @@ fn retiring_the_earliest_get_never_loses_the_next_due() {
         tables.next_get_deadline().is_some_and(|due| due <= 100),
         "the due left is never past the standing get's deadline"
     );
+    let end = |tables: &Tables| tables.kept_pending_get(next).map(|row| row.end());
+    tables.time_out_gets(60);
     assert_eq!(
-        tables.next_expired_get(60, &mut 0),
-        None,
+        end(&tables),
+        Some(GetEnd::Standing),
         "no get is expired at 60"
     );
     assert_eq!(
@@ -2601,7 +2603,8 @@ fn retiring_the_earliest_get_never_loses_the_next_due() {
         Some(100),
         "the miss settles the due on the standing get"
     );
-    assert_eq!(tables.next_expired_get(100, &mut 0), Some(next));
+    tables.time_out_gets(100);
+    assert_eq!(end(&tables), Some(GetEnd::TimedOut));
 }
 
 /// A get owes each leg asked of it and ends answered at the last Final, not before: its end read
@@ -2879,7 +2882,9 @@ fn a_walk_finds_each_get_its_pick_names_standing_or_ended() {
     assert_eq!(tables.settle_get(last), Some(LegEnded::Over));
     let mut found = Vec::new();
     let mut cursor = 0;
-    while let Some(handle) = tables.next_get_of(&mut cursor, |callback| *callback == 7) {
+    while let Some((handle, _)) =
+        tables.next_get(&mut cursor, GetPick::Of(&|callback| *callback == 7))
+    {
         found.push(handle);
     }
     assert_eq!(found.len(), 2, "each once");
@@ -2888,8 +2893,8 @@ fn a_walk_finds_each_get_its_pick_names_standing_or_ended() {
     assert!(!found.contains(&other));
     assert!(tables.cancel_get(first, |_| {}).is_some());
     assert_eq!(
-        tables.next_get_of(&mut 0, |callback| *callback == 7),
-        Some(last),
+        tables.next_get(&mut 0, GetPick::Of(&|callback| *callback == 7)),
+        Some((last, GetEnd::Answered)),
         "a retired get is not found again"
     );
 }
@@ -2935,8 +2940,8 @@ fn a_walk_retires_each_get_its_pick_names_once_and_marks_it_first() {
     assert_eq!(marked.get(), 2, "each marked before it left");
     assert!(!tables.owes_ended_get(), "the ended get is retired");
     assert_eq!(
-        tables.next_get_of(&mut 0, |callback| *callback == 8),
-        Some(other),
+        tables.next_get(&mut 0, GetPick::Of(&|callback| *callback == 8)),
+        Some((other, GetEnd::Standing)),
         "CONTROL: another asker's get stands"
     );
 
@@ -3018,13 +3023,13 @@ fn a_get_is_cancelled_by_its_handle_and_a_stale_one_reaches_no_later_get() {
         "the stale handle reaches no later get"
     );
     assert_eq!(
-        tables.next_get_of(&mut 0, |callback| *callback == 9),
-        Some(later),
+        tables.next_get(&mut 0, GetPick::Of(&|callback| *callback == 9)),
+        Some((later, GetEnd::Standing)),
         "the later get stands"
     );
     assert_eq!(
-        tables.next_get_of(&mut 0, |callback| *callback == 8),
-        Some(other),
+        tables.next_get(&mut 0, GetPick::Of(&|callback| *callback == 8)),
+        Some((other, GetEnd::Standing)),
         "CONTROL: the other get stands"
     );
 }
@@ -3226,7 +3231,9 @@ fn a_timed_out_gets_held_replies_are_handed_or_let_go_by_the_policy() {
         assert_eq!(held(&mut tables), 1, "CONTROL: the get holds its reply");
         assert!(tables.time_out_get(get));
         let mut cursor = 0;
-        let (ended, end) = tables.next_ended_get(&mut cursor).expect("the get ended");
+        let (ended, end) = tables
+            .next_get(&mut cursor, GetPick::Ended)
+            .expect("the get ended");
         assert_eq!((ended, end), (get, GetEnd::TimedOut));
         let mut room = crate::reply_hold::HeldReply::room();
         let mut taken = 0;
@@ -4674,7 +4681,7 @@ fn a_snapshot_of_one_face_ends_at_the_faces_final() {
     assert_eq!(tables.answer_leg(snapshot, face), Some(LegEnded::Over));
     assert!(tables.owes_ended_get());
     assert_eq!(
-        tables.next_ended_get(&mut 0),
+        tables.next_get(&mut 0, GetPick::Ended),
         Some((snapshot, GetEnd::Answered))
     );
 }
@@ -11438,11 +11445,15 @@ fn a_get_of_a_link_and_two_groups_counts_each_groups_finals_by_place_and_ends_on
     );
     let mut cursor = 0;
     assert_eq!(
-        tables.next_ended_get(&mut cursor),
+        tables.next_get(&mut cursor, GetPick::Ended),
         Some((get.handle, GetEnd::Answered)),
         "ended answered"
     );
-    assert_eq!(tables.next_ended_get(&mut cursor), None, "and once");
+    assert_eq!(
+        tables.next_get(&mut cursor, GetPick::Ended),
+        None,
+        "and once"
+    );
 }
 
 /// A get's legs are bits of its row: each face asked owes one Final, and the get ends answered at

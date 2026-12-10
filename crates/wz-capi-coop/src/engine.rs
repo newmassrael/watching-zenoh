@@ -584,7 +584,9 @@ use {
     wz_session_core::registry_error::RegisterError,
     wz_session_core::reply_acceptance::ReplyAcceptance,
     wz_session_core::reply_sink::{DeadlineTold, ReplyRef},
-    wz_session_core::session_tables::{GetEnd, GetKind, LegEnded, PendingGetAsk, PendingGetHandle},
+    wz_session_core::session_tables::{
+        GetEnd, GetKind, GetPick, LegEnded, PendingGetAsk, PendingGetHandle,
+    },
     wz_session_core::slot_map::Removal,
 };
 
@@ -16936,7 +16938,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn tell_decl_watches(&self) {}
 
     /// Hand out every get its answer or its deadline ended, one call at a time: under the
-    /// session's lock the first such get is found (`SessionTables::next_ended_get`) and either a
+    /// session's lock the first such get is found (`GetPick::Ended`) and either a
     /// reply it held back is taken out of the tables with a call begun on its row, or, none left,
     /// a call begun for its timeout when its deadline ended it, the get retired, its legs' column
     /// with its row; the call is made and ended with no lock held, and the row let go of
@@ -16965,7 +16967,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.takes.ended_walk_holds.fetch_add(1, Ordering::Relaxed);
             let at_deadline = core.0.engine.policy.held_replies_at_deadline();
             let tables = tables_mut(&mut core.0.app);
-            let found = current.or_else(|| tables.next_ended_get(&mut cursor));
+            let found = current.or_else(|| tables.next_get(&mut cursor, GetPick::Ended));
             let Some((handle, end)) = found else {
                 break;
             };
@@ -17011,7 +17013,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let _owed = (timeout.is_some() || retired.is_some()).then(|| self.deliveries.owe());
             // The next ended get is found in the hold that retired this one: a walk that finds
             // none left ends here, with no take of the session of its own.
-            current = tables.next_ended_get(&mut cursor);
+            current = tables.next_get(&mut cursor, GetPick::Ended);
             drop(core);
             if let Some((reply, call)) = timeout {
                 self.make_get_call(call, &reply);
@@ -24263,7 +24265,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Request that arrives from a peer after the reading is ended by the close as every query
     /// is, since no call of the program's can hold it back.
     fn owes_the_program(&self, core: &EngineState<L, C, Abi>) -> bool {
-        if tables(&core.app).next_get_of(&mut 0, |_| true).is_some() {
+        if tables(&core.app)
+            .next_get(
+                &mut 0,
+                wz_session_core::session_tables::GetPick::Of(&|_| true),
+            )
+            .is_some()
+        {
             return true;
         }
         #[cfg(feature = "queryable")]
