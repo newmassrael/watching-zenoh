@@ -5602,6 +5602,22 @@
       "carry_forward_bullets": [
         "The shipped-header vocabulary check is to cover every header a product ships (lane nr-prov)."
       ]
+    },
+    "Round 5050": {
+      "decision_summary": "- Every header a shipped bundle carries speaks the reader's vocabulary: the design-word check reads the bundles in deploy/offline-build.json and covers each bundle's include headers.",
+      "changes_bullets": [
+        "4f9f2f90e8 docs(capi): Say function, not door, in the dissect and replay headers, and drop round ids",
+        "403161af95 feat(capi-manual): Check every header a shipped bundle carries"
+      ],
+      "verification_bullets": [
+        "capi_manual --selftest 87 and --check over 20 headers pass; shipped_names --selftest 60; the dissect header tests (18) and the replay revision macro test pass."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The dissect readable-surfaces JSON key doors is renamed functions with an ABI revision; one gate owns the header vocabulary rule (lane nr-prov)."
+      ]
     }
   },
   "inventory_entries": {
