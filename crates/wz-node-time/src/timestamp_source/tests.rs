@@ -34,6 +34,26 @@ fn fallback_stamp_carries_zid_and_real_wall_clock_magnitude() {
     );
 }
 
+/// The wall clock is the host's, in milliseconds: within a few seconds of what `std`'s
+/// `SystemTime` reads beside it. A clock read in another unit (microseconds, seconds) or from the
+/// monotonic clock, whose epoch is the host's boot, is far outside the window.
+#[test]
+fn the_wall_clock_is_the_hosts_in_milliseconds() {
+    let std_ms = || {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("a host clock after 1970")
+            .as_millis() as u64
+    };
+    let before = std_ms();
+    let ours = wall_clock_unix_ms();
+    let after = std_ms();
+    assert!(
+        before.saturating_sub(5_000) <= ours && ours <= after + 5_000,
+        "{ours} ms is not the wall clock's {before}..{after} ms"
+    );
+}
+
 #[test]
 fn wall_clock_ntp64_is_a_real_post_epoch_ntp64() {
     // The moved SSOT still produces a post-epoch NTP64 (seconds in the
