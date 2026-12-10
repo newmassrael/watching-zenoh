@@ -598,6 +598,59 @@ fn the_retractions_owed_are_read_off_the_gone_places_in_the_order_made() {
     );
 }
 
+/// A set of rows names each table's places apart though its words follow one another: the last
+/// place of a table and the first of the next read back as their own table's, in the tables'
+/// order, and a place taken out is gone from both walks. The CONTROL is the key expressions' first
+/// place. Turned red by a table's first word or its count of words off by one (a place read as
+/// the next table's), or by `of_word` splitting the words at the wrong table.
+#[test]
+fn a_row_set_reads_each_tables_places_apart_across_their_words() {
+    let last_key = caps::MAX_DECLARED_KEYEXPRS - 1;
+    let last_entity = SUBSCRIBER_ROWS - 1;
+    let last_filter = FILTER_ROWS - 1;
+    let mut set = RowPlaces::default();
+    for (table, place) in [
+        (ToldTable::Filters, 0),
+        (ToldTable::Keyexprs, 0),
+        (ToldTable::Keyexprs, last_key),
+        (ToldTable::Entities, 0),
+        (ToldTable::Entities, last_entity),
+        (ToldTable::Filters, last_filter),
+    ] {
+        set.mark(table, place, true);
+    }
+    assert_eq!(
+        set.places().next(),
+        Some((ToldTable::Keyexprs, 0)),
+        "CONTROL"
+    );
+    assert_eq!(
+        set.places().collect::<std::vec::Vec<_>>(),
+        [
+            (ToldTable::Keyexprs, 0),
+            (ToldTable::Keyexprs, last_key),
+            (ToldTable::Entities, 0),
+            (ToldTable::Entities, last_entity),
+            (ToldTable::Filters, 0),
+            (ToldTable::Filters, last_filter),
+        ]
+    );
+    assert_eq!(
+        set.places_of(ToldTable::Entities)
+            .collect::<std::vec::Vec<_>>(),
+        [0, last_entity]
+    );
+    set.mark(ToldTable::Entities, last_entity, false);
+    assert_eq!(
+        set.places_of(ToldTable::Entities)
+            .collect::<std::vec::Vec<_>>(),
+        [0]
+    );
+    assert!(set
+        .places()
+        .all(|named| named != (ToldTable::Entities, last_entity)));
+}
+
 /// A row that takes the slot of one that went is told to no face, whatever its slot's last row
 /// was told. The CONTROL is the first row told. Turned red by a told set read without its row's
 /// generation.

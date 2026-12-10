@@ -211,7 +211,7 @@ pub unsafe trait ToldState<K>: ZeroEmpty + Default {
     /// The face at `at` holds nothing from now on: its link ended, or a new one came up, whose
     /// peer was told nothing. What it answers is the rows it left told to no face, the only ones
     /// whose slot this can let go of.
-    fn forget(&mut self, at: usize) -> Emptied;
+    fn forget(&mut self, at: usize) -> RowPlaces;
 
     /// The generation of the row the told set at `place` of `table` was last written for.
     fn generation(&self, table: ToldTable, place: usize) -> u16;
@@ -258,7 +258,7 @@ pub unsafe trait ToldState<K>: ZeroEmpty + Default {
     fn tell_faces(&mut self, table: ToldTable, place: usize, generation: u16, faces: Self::Faces);
 
     /// The places of the rows whose retraction is owed, a bit a place of each table.
-    fn debts(&self) -> Emptied;
+    fn debts(&self) -> RowPlaces;
 }
 
 /// The state of a build that keeps no told sets and owes no retraction: no bytes.
@@ -305,8 +305,8 @@ unsafe impl<K> ToldState<K> for Untold<K> {
 
     fn settled(&mut self, _: usize) {}
 
-    fn forget(&mut self, _: usize) -> Emptied {
-        Emptied::default()
+    fn forget(&mut self, _: usize) -> RowPlaces {
+        RowPlaces::default()
     }
 
     fn generation(&self, _: ToldTable, _: usize) -> u16 {
@@ -344,8 +344,8 @@ unsafe impl<K> ToldState<K> for Untold<K> {
 
     fn tell_faces(&mut self, _: ToldTable, _: usize, _: u16, _: FaceBits<0>) {}
 
-    fn debts(&self) -> Emptied {
-        Emptied::default()
+    fn debts(&self) -> RowPlaces {
+        RowPlaces::default()
     }
 }
 
@@ -407,48 +407,73 @@ impl<const WORDS: usize> Told<WORDS> {
     };
 }
 
-/// A set of the places of one table's column, a bit a place.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct RowBits<const WORDS: usize>([u64; WORDS]);
-
-impl<const WORDS: usize> Default for RowBits<WORDS> {
-    fn default() -> Self {
-        Self([0; WORDS])
-    }
-}
-
-impl<const WORDS: usize> RowBits<WORDS> {
-    /// The places of the set, the lowest first.
-    fn places(self) -> impl Iterator<Item = usize> {
-        let mut from = 0usize;
-        core::iter::from_fn(move || {
-            let at = first_bit_from(&self.0, from)?;
-            from = at.checked_add(1)?;
-            Some(at)
-        })
-    }
-}
-
 const KEYEXPR_PLACE_WORDS: usize = caps::MAX_DECLARED_KEYEXPRS.div_ceil(64);
 const ENTITY_PLACE_WORDS: usize = SUBSCRIBER_ROWS.div_ceil(64);
 const FILTER_PLACE_WORDS: usize = FILTER_ROWS.div_ceil(64);
+const PLACE_WORDS: usize = KEYEXPR_PLACE_WORDS + ENTITY_PLACE_WORDS + FILTER_PLACE_WORDS;
 
-/// The rows a forget of one face left told to no face ([`ToldState::forget`]), a bit a place of
-/// each table: the slots kept for them may be let go of, and no other slot's hold moved.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Emptied {
-    keyexprs: RowBits<KEYEXPR_PLACE_WORDS>,
-    entities: RowBits<ENTITY_PLACE_WORDS>,
-    filters: RowBits<FILTER_PLACE_WORDS>,
+impl ToldTable {
+    /// The first word of this table's places in a [`RowPlaces`]: each table starts at a word, so
+    /// a bit's place in its table is its offset from that word.
+    const fn first_word(self) -> usize {
+        match self {
+            Self::Keyexprs => 0,
+            Self::Entities => KEYEXPR_PLACE_WORDS,
+            Self::Filters => KEYEXPR_PLACE_WORDS + ENTITY_PLACE_WORDS,
+        }
+    }
+
+    /// How many words of a [`RowPlaces`] this table's places take.
+    const fn place_words(self) -> usize {
+        match self {
+            Self::Keyexprs => KEYEXPR_PLACE_WORDS,
+            Self::Entities => ENTITY_PLACE_WORDS,
+            Self::Filters => FILTER_PLACE_WORDS,
+        }
+    }
+
+    /// The table whose words hold word `word` of a [`RowPlaces`].
+    const fn of_word(word: usize) -> Self {
+        if word < KEYEXPR_PLACE_WORDS {
+            Self::Keyexprs
+        } else if word < KEYEXPR_PLACE_WORDS + ENTITY_PLACE_WORDS {
+            Self::Entities
+        } else {
+            Self::Filters
+        }
+    }
 }
 
-impl Emptied {
+/// A set of rows of the three told columns, a bit a place, the tables' words one after another:
+/// one walk of the words reads every table, so a walk costs the rows in the set and one loop of
+/// code, whatever table they are of. It names the rows a forget of one face left told to no face
+/// ([`ToldState::forget`]), the rows told to some face, and the rows whose retraction is owed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RowPlaces([u64; PLACE_WORDS]);
+
+impl Default for RowPlaces {
+    fn default() -> Self {
+        Self([0; PLACE_WORDS])
+    }
+}
+
+impl RowPlaces {
+    /// The words of `table`'s places.
+    fn words(&self, table: ToldTable) -> &[u64] {
+        let first = table.first_word();
+        self.0
+            .get(first..first.saturating_add(table.place_words()))
+            .unwrap_or(&[])
+    }
+
     /// Put place `place` of `table` in the set where `named`, take it out otherwise.
     fn mark(&mut self, table: ToldTable, place: usize, named: bool) {
-        let bits = match table {
-            ToldTable::Keyexprs => &mut self.keyexprs.0[..],
-            ToldTable::Entities => &mut self.entities.0[..],
-            ToldTable::Filters => &mut self.filters.0[..],
+        let first = table.first_word();
+        let Some(bits) = self
+            .0
+            .get_mut(first..first.saturating_add(table.place_words()))
+        else {
+            return;
         };
         if named {
             set_bit(bits, place);
@@ -459,11 +484,7 @@ impl Emptied {
 
     /// The places of `table` in the set, the lowest first.
     fn places_of(&self, table: ToldTable) -> impl Iterator<Item = usize> + '_ {
-        let bits = match table {
-            ToldTable::Keyexprs => &self.keyexprs.0[..],
-            ToldTable::Entities => &self.entities.0[..],
-            ToldTable::Filters => &self.filters.0[..],
-        };
+        let bits = self.words(table);
         let mut from = 0usize;
         core::iter::from_fn(move || {
             let at = first_bit_from(bits, from)?;
@@ -472,14 +493,16 @@ impl Emptied {
         })
     }
 
-    /// Each table and place of the set.
+    /// Each table and place of the set, the key expressions' first, then the entities', then the
+    /// write filters'.
     pub fn places(self) -> impl Iterator<Item = (ToldTable, usize)> {
-        let at = |table| move |place| (table, place);
-        self.keyexprs
-            .places()
-            .map(at(ToldTable::Keyexprs))
-            .chain(self.entities.places().map(at(ToldTable::Entities)))
-            .chain(self.filters.places().map(at(ToldTable::Filters)))
+        let mut from = 0usize;
+        core::iter::from_fn(move || {
+            let at = first_bit_from(&self.0, from)?;
+            from = at.checked_add(1)?;
+            let table = ToldTable::of_word(at / 64);
+            Some((table, at.checked_sub(table.first_word().checked_mul(64)?)?))
+        })
     }
 }
 
@@ -497,11 +520,11 @@ pub struct ToldRows<K, const WORDS: usize> {
     gone_filters: [EntityId; FILTER_ROWS],
     /// The places of each column whose told set names a face: a forget walks these, the rows told,
     /// and not the column's bound.
-    named: Emptied,
+    named: RowPlaces,
     /// The places of each column whose told set is marked gone, the rows whose retraction is owed:
     /// what a face is owed first, and the slots kept for them, are read off these, the debts, and
     /// not off the column's bound.
-    gone: Emptied,
+    gone: RowPlaces,
     owes: FaceBits<WORDS>,
     /// The count the last row that went was given.
     went: u32,
@@ -516,8 +539,8 @@ impl<K, const WORDS: usize> Default for ToldRows<K, WORDS> {
             gone_keyexprs: [0; caps::MAX_DECLARED_KEYEXPRS],
             gone_entities: [const { MaybeUninit::uninit() }; SUBSCRIBER_ROWS],
             gone_filters: [0; FILTER_ROWS],
-            named: Emptied::default(),
-            gone: Emptied::default(),
+            named: RowPlaces::default(),
+            gone: RowPlaces::default(),
             owes: FaceBits::NONE,
             went: 0,
         }
@@ -683,8 +706,8 @@ unsafe impl<K, const WORDS: usize> ToldState<K> for ToldRows<K, WORDS> {
         self.owes.clear(at);
     }
 
-    fn forget(&mut self, at: usize) -> Emptied {
-        let mut emptied = Emptied::default();
+    fn forget(&mut self, at: usize) -> RowPlaces {
+        let mut emptied = RowPlaces::default();
         for (table, place) in self.named.places() {
             let Some(told) = self.column_mut(table).get_mut(place) else {
                 continue;
@@ -851,7 +874,7 @@ unsafe impl<K, const WORDS: usize> ToldState<K> for ToldRows<K, WORDS> {
         self.mark_named(table, place);
     }
 
-    fn debts(&self) -> Emptied {
+    fn debts(&self) -> RowPlaces {
         self.gone
     }
 }
