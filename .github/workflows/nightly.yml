@@ -2335,7 +2335,7 @@ jobs:
   # 47750295603, and the selftests run here on what that job gave them for it: the whole history
   # and the submodules, the pinned toolchain (a selftest may ask cargo for a workspace's
   # metadata) and the pinned Kconfig interpreter. Not mnemosyne-cli: no script the lane runs
-  # reads the store (store_reader_lane_lint.py). It saves no cache and reads none.
+  # reads the store (store_reader_lane_lint.py). Its one cache is the trace checker's TLC.
   python-determinism:
     name: Python selftests run twice (Layer C0det)
     needs: plan
@@ -2358,6 +2358,33 @@ jobs:
 
       - name: Install Rust toolchain (pinned by rust-toolchain.toml)
         run: bash scripts/lib/rust-toolchain-pinned.sh
+
+      - name: Restore the trace checker's TLC
+        # Keyed by the pins' file, which holds TLC's version and digest: a moved pin restores
+        # nothing and the step below installs it. Class `oracle-binaries`, .github/cache-classes.json.
+        id: tlc-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.local/tlc
+          key: formal-tlc-${{ hashFiles('scripts/formal-tools.json') }}
+
+      - name: Give the trace checker TLC
+        # scripts/lib/api_trace_check.py's selftest judges the recorded traces of docs/formal/api-trace
+        # with TLC and gives no verdict without it, which this lane reads as NOT-MEASURED, a FAIL.
+        # The release scripts/formal-tools.json pins, at the place a build machine's store links it
+        # (`[tools.tlc]` of bx.toml), where formal_tools.py looks. Run on a restore too: a kept jar
+        # is admitted again by the pinned digest, and one the pin does not name is a FAIL; a fetch
+        # is asked again after a passing failure, four asks at most. Java is the runner's:
+        # formal_tools.py takes JAVA_HOME's before the store's runtime.
+        id: tlc-provision
+        run: python3 scripts/lib/formal_tools.py --store tlc
+
+      - name: Save the trace checker's TLC (cache miss only)
+        if: always() && github.ref == 'refs/heads/main' && !inputs.sha && steps.tlc-cache.outputs.cache-hit != 'true' && steps.tlc-provision.outcome == 'success'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.local/tlc
+          key: ${{ steps.tlc-cache.outputs.cache-primary-key }}
 
       - name: Prerequisites ready
         id: ready
