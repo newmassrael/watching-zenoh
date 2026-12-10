@@ -325,7 +325,7 @@ jobs:
           # submodule, and another commit's gitlink is fetched as deep (scripts/lib/gitlinks.py).
           submodules: true
       - name: Fetch the commit this run judges
-        run: git cat-file -e "$WZ_JUDGED_SHA^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$WZ_JUDGED_SHA"
+        run: git cat-file -e "$WZ_JUDGED_SHA^{commit}" 2>/dev/null || git fetch --refmap= --no-tags --depth=1 origin "$WZ_JUDGED_SHA"
 
       - name: Restore the manifest of hosted passes
         uses: actions/cache/restore@v4
@@ -4492,7 +4492,7 @@ jobs:
           python -m pip install --upgrade pip
           pip install west tqdm
           git clone --filter=blob:none https://github.com/zephyrproject-rtos/zephyr ~/zephyrproject/zephyr
-          git -C ~/zephyrproject/zephyr fetch --filter=blob:none origin "$ZEPHYR_REF"
+          git -C ~/zephyrproject/zephyr fetch --refmap= --filter=blob:none origin "$ZEPHYR_REF"
           git -C ~/zephyrproject/zephyr checkout "$ZEPHYR_REF"
           cd ~/zephyrproject
           west init -l zephyr
@@ -4737,7 +4737,7 @@ jobs:
           python -m pip install --upgrade pip
           pip install west tqdm
           git clone --filter=blob:none https://github.com/zephyrproject-rtos/zephyr ~/zephyrproject/zephyr
-          git -C ~/zephyrproject/zephyr fetch --filter=blob:none origin "$ZEPHYR_REF"
+          git -C ~/zephyrproject/zephyr fetch --refmap= --filter=blob:none origin "$ZEPHYR_REF"
           git -C ~/zephyrproject/zephyr checkout "$ZEPHYR_REF"
           cd ~/zephyrproject
           west init -l zephyr

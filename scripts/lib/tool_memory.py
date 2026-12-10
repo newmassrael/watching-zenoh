@@ -1077,6 +1077,13 @@ def selftest() -> int:
             "            open(os.path.join(scratch, str(n)), 'w').close()\n        shutil.rmtree(scratch)\n"
             "    (pathlib.Path(__file__).parent / 'cleans.done').write_text('done')"))
         (lib / "sleeper.py").write_text(tool("import time\ntime.sleep(float(sys.argv[1]))"))
+        # A tool whose read is interrupted by the next tick, as a read of a large process tree on
+        # a loaded machine is: each read it makes calls the handler again, and it prints how many.
+        (lib / "reenters.py").write_text(tool(
+            "import signal\nsignal.setitimer(signal.ITIMER_REAL, 0)\nread = signal.getsignal(signal.SIGALRM)\n"
+            "depth = [0]\nown = tool_memory._status_kb\ndef ticked(pid):\n    depth[0] += 1\n"
+            "    if depth[0] < 200:\n        read(signal.SIGALRM, None)\n    return own(pid)\n"
+            "tool_memory._status_kb = ticked\nread(signal.SIGALRM, None)\nprint(depth[0])"))
         (lib / "nester.py").write_text(tool(
             "import pathlib, subprocess\nhere = pathlib.Path(__file__).parent\n"
             "sys.exit(subprocess.run([sys.executable, str(here / 'sleeper.py'), '0']).returncode)"))

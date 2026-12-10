@@ -583,7 +583,7 @@ def remote_log(root: Path, remote: str = REMOTE, items: bool = False) -> str:
             have = present(root, [sha for sha, name in rows if name != ref])
             wanted += [name for sha, name in rows if name != ref and sha not in have]
         for i in range(0, len(wanted), 200):
-            git(root, "fetch", "-q", "--no-write-fetch-head", remote, *wanted[i:i + 200])
+            git(root, "fetch", "-q", "--refmap=", "--no-write-fetch-head", remote, *wanted[i:i + 200])
         if not present(root, [tip]):
             raise ReadError(f"{remote} {ref} is at {tip[:12]}, which the fetch did not bring")
         return tip

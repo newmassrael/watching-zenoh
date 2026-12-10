@@ -46,8 +46,9 @@ queue (`bx --land-queue --json`, `read_queue`) and fetching the commits of its i
 (`fetch_items`) are apart from it, so `scripts/land.sh`'s one call is what moves when `bx --land`
 judges the same before it submits.
 
-  python3 scripts/lib/land_preflight.py --check [--bx <path>] [--new-round]   HEAD against
-                                    origin/main and the queue's open items
+  python3 scripts/lib/land_preflight.py --check [--bx <path>] [--new-round] [--base <rev>]
+      HEAD against origin/main (or `<rev>`: land.sh names main's tip it fetched, since its fetch
+      moves no remote-tracking ref) and the queue's open items
   python3 scripts/lib/land_preflight.py --selftest
 
 Exit codes: 0 the queue would take the item as far as git says; 1 it would return it (a conflict
@@ -142,6 +143,8 @@ class Report:
     notes: list[str] = field(default_factory=list)
     #: the base already holds the head
     nothing: bool = False
+    #: what the base is called to whoever reads the report: the name it was asked by
+    name: str = BASE
     #: the round descriptors of the head no open item carries, judged when a new round is asked
     rounds: list[str] = field(default_factory=list)
 
@@ -149,12 +152,12 @@ class Report:
         return bool(self.main or self.queue or self.rounds or any(v.findings for v in self.merges))
 
     def lines(self) -> list[str]:
-        out = [f"land preflight: {self.head[:12]} onto {BASE} {self.base[:12]}"]
+        out = [f"land preflight: {self.head[:12]} onto {self.name} {self.base[:12]}"]
         for c in self.main:
-            out.append(f"  CONFLICT with {BASE} on {c.path}")
-            out += [f"      {BASE} has {line}" for line in c.commits]
+            out.append(f"  CONFLICT with {self.name} on {c.path}")
+            out += [f"      {self.name} has {line}" for line in c.commits]
         if self.main:
-            out.append(f"  to land it: git merge {BASE}, resolve only the conflicts and commit the merge; "
+            out.append(f"  to land it: git merge {self.name}, resolve only the conflicts and commit the merge; "
                        "what else the merged tree needs is a commit of its own after it (gate 0m); "
                        "then land again")
         for v in self.merges:
@@ -169,7 +172,9 @@ class Report:
                 out.append(f"  CONFLICT with {item.name()} ahead in the queue on {c.path}")
                 out += [f"      it has {line}" for line in c.commits]
             ref = ITEM_REFS[0].format(target=TARGET, id=item.id)
-            out.append(f"  to land it: after {item.name()} lands, git merge {BASE}, resolve only the "
+            # Main's tip after that item lands, not the tip judged here.
+            out.append(f"  to land it: after {item.name()} lands, git fetch {REMOTE} {TARGET} && "
+                       "git merge FETCH_HEAD, resolve only the "
                        "conflicts and land again; or now: git fetch origin "
                        f"{ref} && git merge FETCH_HEAD, resolve only the conflicts, and land with "
                        f"--land-after {item.id}")
@@ -182,7 +187,7 @@ class Report:
         out += [f"  {note}" for note in self.notes]
         if not self.refused() and not self.nothing:
             judged = len([v for v in self.merges if not v.unjudged])
-            out.append(f"  ok: merges onto {BASE} without conflict; {judged} merge(s) of the range kept "
+            out.append(f"  ok: merges onto {self.name} without conflict; {judged} merge(s) of the range kept "
                        f"their parents (gate 0m); {len(self.stacked)} item(s) ahead in the queue stacked "
                        "in order, none conflicts with it")
         return out
@@ -229,12 +234,13 @@ def preflight(root: Path, base: str, head: str, queue: list[Queued] | None,
     """What the integrator's merge and gate 0m will say of `head` landed onto `base` after the open
     items `queue` (in the queue's order; None where the queue was not read), with the merge drivers
     `land` (the checkout's bx.toml's where it is None). GitError where git fails."""
+    asked = base
     base = _text(root, "rev-parse", "--verify", f"{base}^{{commit}}").strip()
     head = _text(root, "rev-parse", "--verify", f"{head}^{{commit}}").strip()
-    report = Report(base, head)
+    report = Report(base, head, name=asked)
     if _is_ancestor(root, head, base):
         report.nothing = True
-        report.notes.append(f"nothing to land: {BASE} already holds {head[:12]}")
+        report.notes.append(f"nothing to land: {asked} already holds {head[:12]}")
         return report
     if land is None:
         land = checkout_land_merges(root)
@@ -351,13 +357,13 @@ def fetch_items(root: Path, items: list[Queued]) -> None:
             return
         for item in missing:
             try:
-                git(root, "fetch", "-q", "--no-tags", "--no-write-fetch-head", REMOTE,
+                git(root, "fetch", "-q", "--refmap=", "--no-tags", "--no-write-fetch-head", REMOTE,
                     pattern.format(target=TARGET, id=item.id))
             except GitError:
                 continue
 
 
-def run_check(root: Path, bx: str | None, new_round: bool = False) -> int:
+def run_check(root: Path, bx: str | None, new_round: bool = False, base: str = BASE) -> int:
     notes: list[str] = []
     queue: list[Queued] | None = None
     if bx is None:
@@ -369,7 +375,7 @@ def run_check(root: Path, bx: str | None, new_round: bool = False) -> int:
     try:
         if queue:
             fetch_items(root, queue)
-        report = preflight(root, BASE, "HEAD", queue)
+        report = preflight(root, base, "HEAD", queue)
         if new_round:
             report.rounds = uncarried_rounds(root, "HEAD", queue)
     except GitError as err:
@@ -432,9 +438,11 @@ def selftest() -> int:
                r.refused() and [(c.path, c.item) for c in r.main] == [("a.txt", None)], r.lines())
         expect("the conflict names main's commit on the path",
                bool(r.main) and any(c.startswith(main[:7]) for c in r.main[0].commits), r.lines())
-        expect("its words say merge main, resolve only the conflicts, adapt in a commit of its own",
-               any(f"git merge {BASE}, resolve only the conflicts" in ln and "a commit of its own" in ln
-                   for ln in r.lines()), r.lines())
+        # Red if the words name another base than the one asked by: land.sh asks by main's tip it
+        # fetched, which no remote-tracking ref holds.
+        expect("its words say merge main as asked, resolve only the conflicts, adapt in a commit of its own",
+               any(f"git merge {main}, resolve only the conflicts" in ln and "a commit of its own" in ln
+                   for ln in r.lines()) and r.lines()[0].endswith(f"onto {main} {main[:12]}"), r.lines())
 
         # A branch that merged main, resolved the conflict, and changed a line git merged cleanly.
         # Red when gate 0m's judgment of the range is not made here.
@@ -562,17 +570,19 @@ def main(argv: list[str]) -> int:
     if argv == ["--selftest"]:
         return selftest()
     if argv[:1] == ["--check"]:
-        rest, bx, new_round = argv[1:], find_bx(), False
+        rest, bx, new_round, base = argv[1:], find_bx(), False, BASE
         while rest:
             if rest[0] == "--bx" and len(rest) >= 2:
                 bx, rest = rest[1], rest[2:]
+            elif rest[0] == "--base" and len(rest) >= 2:
+                base, rest = rest[1], rest[2:]
             elif rest[0] == "--new-round":
                 new_round, rest = True, rest[1:]
             else:
                 break
         if not rest:
-            return run_check(Path.cwd(), bx, new_round)
-    print("usage: land_preflight.py --check [--bx <path>] [--new-round] | --selftest", file=sys.stderr)
+            return run_check(Path.cwd(), bx, new_round, base)
+    print("usage: land_preflight.py --check [--bx <path>] [--new-round] [--base <rev>] | --selftest", file=sys.stderr)
     return EXIT_USAGE
 
 
