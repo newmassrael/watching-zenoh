@@ -15,8 +15,9 @@ A unit is what one verdict is kept for (`lane_verdicts.units`): a lane step (a s
 `bash scripts/run-ci.sh --layer <lane>`) of a job instance, or a job that runs no lane step. The
 units a commit owes are those of the hosted workflows (`lane_verdicts.WORKFLOWS`) as `REV` (default
 `SHA`) defines them, each owed by the runs whose jobs it is in: a push run of `ci.yml` for a job of
-its push cadence, and each run of `scripts/lib/nights.json` (the nights and the candidate's run)
-whose `if` lets it run (`lane_verdicts.on_event`).
+its push cadence, and each run of `scripts/lib/nights.json` (the nights, the change runs and the
+candidate's run) whose `if` lets it run (`lane_verdicts.on_event`): a unit of a change-cadence lane
+is owed by its workflow's change run and its night, one of a nightly lane by the night alone.
 
 ## The runs of a commit
 
@@ -45,10 +46,14 @@ One JSON line, schema `SCHEMA`:
      "runs": [{"id", "workflow", "title", "event", "attempt", "status", "conclusion",
                "created_at", "head_sha", "plan": "kept" | "unmade" | "none"}],
      "units": [{"workflow", "job", "job_id", "step", "lane", "digest", "verdict", "conclusion",
-                "run", "attempt", "inherited", "flaky", "why"}],
+                "run", "attempt", "inherited", "flaky", "why", "owed_by"}],
      "lanes": [lane, ...], "jobs": [job, ...],
      "reds": [{"lane", "job", "step", "conclusion", "run"}],
-     "unjudged": [{"lane", "job", "step", "why"}]}
+     "unjudged": [{"lane", "job", "step", "why", "owed_by"}]}
+
+`owed_by` names the kinds of run that owe the unit (`push`, or a title of `nights.json`): an
+unjudged unit owed by a change run is waiting for one at this commit or a later commit with its key,
+one owed by a night alone for the next night (docs/design/commit-verdicts.md, 3).
 
 `job` is the name the run gives the job instance (a job no run has is named as written), `step` the
 lane step's name ("" for a job unit), `lane` the lane the step dispatches ("" for a job unit).
@@ -155,7 +160,7 @@ def kinds_of(text: str) -> dict[str, list[tuple[str, dict]]]:
     context its jobs read)."""
     doc = json.loads(text)
     out: dict[str, list[tuple[str, dict]]] = {}
-    for key in ("nights", "candidate"):
+    for key in ("nights", "candidate", "change"):
         for entry in doc.get(key) or []:
             ctx = {"event": "workflow_dispatch", "inputs": {str(k): str(v) for k, v in (entry.get("inputs") or {}).items()}}
             out.setdefault(str(entry["workflow"]), []).append((str(entry["title"]), ctx))
@@ -366,17 +371,18 @@ def table(sha: str, at: str, expected: list[Owed], runs: list[RunRead]) -> dict:
             why = "no job" if any((want.workflow, k) in have for k in want.kinds) else "no run"
             units.append({"workflow": want.workflow, "job": want.job, "job_id": want.job_id, "step": want.step,
                           "lane": want.lane, "digest": None, "verdict": "unjudged", "conclusion": why, "run": None,
-                          "attempt": None, "inherited": None, "flaky": False, "why": why})
+                          "attempt": None, "inherited": None, "flaky": False, "why": why,
+                          "owed_by": list(want.kinds)})
             continue
         for row in sorted(rows):
             matched.add(row)
             units.append({"workflow": row[0], "job": row[1], "job_id": want.job_id, "step": row[2],
-                          "lane": want.lane, **fold(obs[row])})
+                          "lane": want.lane, **fold(obs[row]), "owed_by": list(want.kinds)})
     # A unit a run judged that `at` does not define (a run of a later file) is still the commit's.
     for row in sorted(set(obs) - matched):
         job_id, lane = ids[row]
         units.append({"workflow": row[0], "job": row[1], "job_id": job_id, "step": row[2], "lane": lane,
-                      **fold(obs[row])})
+                      **fold(obs[row]), "owed_by": []})
     units.sort(key=lambda u: (u["workflow"], u["job"], u["step"]))
     return lists({"schema": SCHEMA, "sha": sha, "at": at, "runs": [run_doc(r) for r in runs], "units": units})
 
@@ -386,8 +392,8 @@ def lists(answer: dict) -> dict:
     units = answer["units"]
     reds = [{"lane": u["lane"], "job": u["job"], "step": u["step"], "conclusion": u["conclusion"], "run": u["run"]}
             for u in units if u["verdict"] == "fail"]
-    unjudged = [{"lane": u["lane"], "job": u["job"], "step": u["step"], "why": u["why"]}
-                for u in units if u["verdict"] == "unjudged"]
+    unjudged = [{"lane": u["lane"], "job": u["job"], "step": u["step"], "why": u["why"],
+                 "owed_by": u.get("owed_by", [])} for u in units if u["verdict"] == "unjudged"]
     return {**answer, "lanes": sorted({u["lane"] for u in units if u["lane"]}),
             "jobs": sorted({u["job"] for u in units}), "reds": reds, "unjudged": unjudged,
             "verdict": "red" if reds else "partial" if unjudged else "green"}
@@ -644,8 +650,27 @@ def selftest() -> int:
            and by[("cost (2)", "Layer C1cs")]["inherited"]["run"] == "78", sorted(by))
     expect("a job that runs no lane step is judged by its conclusion",
            by.get(("windows dll", ""), {}).get("verdict") == "pass", by.get(("windows dll", "")))
-    expect("a unit owed by a run the commit has none of is unjudged: no run",
-           {"lane": "NEG", "job": "deep", "step": "Layer NEG", "why": "no run"} in got["unjudged"], got["unjudged"])
+    change_kinds = kinds_of(json.dumps({
+        "nights": [{"workflow": "w.yml", "inputs": {"night": "true"}, "title": "W night", "event": "workflow_dispatch"}],
+        "change": [{"workflow": "w.yml", "inputs": {"night": "true", "change": "true"}, "title": "W change",
+                    "event": "workflow_dispatch"}]}))["w.yml"]
+
+    def layer(lane: str) -> dict:
+        return {"runs-on": "ubuntu-22.04",
+                "steps": [{"name": f"Layer {lane}", "run": f"bash scripts/run-ci.sh --layer {lane}"}]}
+
+    night_if = lane_verdicts.NIGHT_RUN
+    change_doc = {"jobs": {"a": {**layer("A"), "if": night_if},
+                           "b": {**layer("B"), "if": f"{night_if} && {lane_verdicts.CHANGE_OFF}"}}}
+    by_lane = {o.lane: o.kinds for o in owed("w.yml", change_doc, change_kinds)}
+    # Red if a change run is not read as owing a change lane's unit, or as owing one kept to the night.
+    expect("a change run owes the units of its night but those kept to the night",
+           by_lane == {"A": ("W night", "W change"), "B": ("W night",)}, by_lane)
+    # Red if an unjudged unit does not name the runs that owe it: a reader could not tell a unit the
+    # night owes from one a change run does.
+    expect("a unit owed by a run the commit has none of is unjudged: no run, owed by the night",
+           {"lane": "NEG", "job": "deep", "step": "Layer NEG", "why": "no run", "owed_by": ["CI night"]}
+           in got["unjudged"], got["unjudged"])
     expect("a red and an unjudged unit make the commit red", got["verdict"] == "red", got["verdict"])
     expect("the run is listed with its kind and whether it kept a plan",
            got["runs"] == [{"id": 100, "workflow": "ci.yml", "title": PUSH, "event": "push", "attempt": 1,
@@ -673,7 +698,8 @@ def selftest() -> int:
     expect("a plan that failed reuses nothing", by3[("test", "Layer L")]["verdict"] == "unjudged"
            and by3[("test", "Layer L")]["why"] == "skipped", by3[("test", "Layer L")])
     expect("a run of the kind with no job of a unit owed: no job",
-           {"lane": "", "job": "windows dll", "step": "", "why": "no job"} in got3["unjudged"], got3["unjudged"])
+           {"lane": "", "job": "windows dll", "step": "", "why": "no job", "owed_by": ["push", "CI"]}
+           in got3["unjudged"], got3["unjudged"])
     expect("the run of an unmade plan says so", got3["runs"][0]["plan"] == "unmade", got3["runs"])
     expect("no red and an unjudged unit is partial", got3["verdict"] == "partial", got3["verdict"])
 

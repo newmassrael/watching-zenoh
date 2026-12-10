@@ -311,9 +311,22 @@ def run_context(event: str, inputs: dict) -> dict:
     return {"event": event, "inputs": {str(k): str(v) for k, v in sorted(inputs.items()) if k != "sha"}}
 
 
+#: The inputs that choose which jobs a run starts and nothing a started job does: a change run
+#: (scripts/lib/nights.json, `change`) is its night less the jobs whose `if` holds `CHANGE_OFF`.
+#: `check_selecting` holds every other reading of them out of the jobs, so a unit's verdict on a
+#: change run is its verdict on the night, and one key holds both.
+SELECTING = ("change",)
+CHANGE_OFF = "!inputs.change"
+
+
+def key_context(context: dict) -> dict:
+    """The context as a unit's key holds it: `run_context` less the `SELECTING` inputs."""
+    return {**context, "inputs": {k: v for k, v in (context.get("inputs") or {}).items() if k not in SELECTING}}
+
+
 def hosted_key(digest: str, unit: Unit, image: dict, uses: dict[str, str], context: dict) -> str:
     """K: the unit's digest and what a hosted verdict depends on beyond it."""
-    doc = {"schema": SCHEMA, "digest": digest, "context": context, "workflow": unit.workflow, "job": unit.job,
+    doc = {"schema": SCHEMA, "digest": digest, "context": key_context(context), "workflow": unit.workflow, "job": unit.job,
            "name": unit.name,
            "lane": unit.lane, "matrix": [list(p) for p in unit.matrix], "env": unit.env, "job_def": unit.job_def,
            "runs_on": unit.runs_on, "image": {k: image.get(k) for k in ("label", "series", "version")},
@@ -881,10 +894,15 @@ def _summary(lines: list[str]) -> None:
 def on_event(job: dict, context: dict) -> bool:
     """Whether a job's `if` lets it run on a run of `context`, as far as its cadence says: a job
     of the night (`NIGHT_RUN`) runs only on a dispatched night, one of the push (`PUSH_RUN`) on
-    every other run; any other job is left to its `if`."""
+    every other run, and one kept to the night (`CHANGE_OFF`) on no change run; any other job is
+    left to its `if`."""
     cond = str(job.get("if") or "")
+    given = context.get("inputs") or {}
     night = (context.get("event") == "workflow_dispatch"
-             and str((context.get("inputs") or {}).get("night", "")).lower() == "true")
+             and str(given.get("night", "")).lower() == "true")
+    if CHANGE_OFF in cond and context.get("event") == "workflow_dispatch" \
+            and str(given.get("change", "")).lower() == "true":
+        return False
     if NIGHT_RUN in cond:
         return night
     if PUSH_RUN in cond:
@@ -1903,12 +1921,32 @@ def cmd_check() -> int:
     parts = parts_reader(checkout_at(ROOT, "HEAD"))
     bad += check_calls(callers, parts)
     bad += check_runs(docs, parts)
+    bad += check_selecting(docs)
     for line in notes:
         print(f"  {line}")
     for line in bad:
         print(f"lane-verdicts: FAIL -- {line}")
     print(f"lane-verdicts: {len(bad)} finding(s)")
     return 1 if bad else 0
+
+
+def check_selecting(docs: dict[str, dict]) -> list[str]:
+    """Findings of a `SELECTING` input read anywhere but where it chooses jobs: a job's `if`, the
+    plan job (which chooses the units), and the run's name and concurrency group. A job that read
+    one in a step, its env, its matrix or its name could do on a change run what it does not on the
+    night, and `key_context` would hand the one's pass to the other."""
+    bad: list[str] = []
+    for wf, doc in sorted(docs.items()):
+        for name, job in (doc.get("jobs") or {}).items():
+            if str(name) == PLAN_JOB:
+                continue
+            rest = {k: v for k, v in (job or {}).items() if k != "if"}
+            text = json.dumps(rest, sort_keys=True, default=str)
+            for word in SELECTING:
+                if re.search(rf"\binputs\.{word}\b|inputs\[['\"]{word}['\"]\]", text):
+                    bad.append(f"{wf} [{name}]: it reads `inputs.{word}` outside its `if`, so a change run's "
+                               "verdict of it is not the night's, which one key holds")
+    return bad
 
 
 #: Which jobs of a workflow a night runs: ci.yml's are those whose if names the night or no event.
@@ -2089,6 +2127,17 @@ def selftest() -> int:
           "the event and the inputs", base not in moved and len(set(moved)) == len(moved), moved)
     check("the commit a dispatch names is not in the key",
           base == hosted_key("d" * 64, x, image, uses, run_context("workflow_dispatch", {"night": True, "sha": "def"})))
+    # Red if `key_context` keeps the change input: a change run's pass would not serve the night.
+    check("a change run and the night share the key",
+          base == hosted_key("d" * 64, x, image, uses, run_context("workflow_dispatch", {"night": True, "change": True})))
+    reads = {"ci.yml": {"jobs": {"plan": {"steps": [{"run": "echo ${{ inputs.change }}"}]},
+                                 "j": {"if": f"${{{{ {NIGHT_RUN} && {CHANGE_OFF} }}}}", "steps": [{"run": "true"}]},
+                                 "k": {"steps": [{"run": "x ${{ inputs.change && 'a' || 'b' }}"}]},
+                                 "m": {"env": {"C": "${{ inputs['change'] }}"}}}}}
+    # Red if a job that reads the change input in a step or its env passes, or one that reads it in
+    # its `if` or the plan's is refused.
+    check("the change input is read only where it chooses jobs",
+          [f.split(" ")[1] for f in check_selecting(reads)] == ["[k]:", "[m]:"], check_selecting(reads))
     check("each shard of a matrix job has its own key",
           hosted_key("d" * 64, by["b/Z/0"], image, uses, night) != hosted_key("d" * 64, z1, image, uses, night))
     keys = {u.id: hosted_key("d" * 64, u, image, uses, night) for u in found}
@@ -2126,6 +2175,11 @@ def selftest() -> int:
     check("a night job runs on a dispatched night alone, a push job on every other run, any other on both",
           [on_event(j, c) for c in (push, dispatched) for j in (night_job, push_job, {})]
           == [False, True, True, True, False, True])
+    kept = {"if": f"${{{{ {NIGHT_RUN} && {CHANGE_OFF} }}}}"}
+    change = run_context("workflow_dispatch", {"night": True, "change": True})
+    # Red if a change run starts a job kept to the night, or the night skips one.
+    check("a job kept to the night runs on the night and on no change run, a night job on both",
+          [on_event(j, c) for c in (dispatched, change) for j in (kept, night_job)] == [True, True, False, True])
     _, idle_jobs, _ = settle(decide(found, key_of, Manifest({}, frozenset()), None), doc, frozenset({"b", "c"}))
     check("a job the run's event skips never runs, nor is pulled in by a job that needs it",
           "b" not in idle_jobs and "c" not in idle_jobs and "a" in idle_jobs, idle_jobs)
