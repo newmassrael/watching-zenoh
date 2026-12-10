@@ -407,8 +407,9 @@ _netns_build_network() {
 # <network>, with `WZ_NET_FIXTURE=<network>` saying so. The stack is a bwrap sandbox when this
 # host lets one be made (no sudo, and torn down with the command), else a named namespace made
 # with `sudo -n`, entered as the tree's owner with this environment and deleted after. A process
-# already in that network runs <command> as it is; one already in a sandbox builds the network in
-# the sandbox's own stack. Before <command> runs the codes are this file's: 2, no way to make a
+# already in that network runs <command> as it is; one already in a sandbox makes the stack in
+# it with `unshare`; one in the base network (`$NETNS_BASE_NETWORK`) leaves it for the new stack,
+# and one in any other is refused. Before <command> runs the codes are this file's: 2, no way to make a
 # stack here; 4, one was made and the network would not build. Then they are <command>'s.
 netns_fixture_exec() {
     local net="$1"
@@ -421,25 +422,19 @@ netns_fixture_exec() {
         echo "netns-topology: this process runs in the ${WZ_NET_FIXTURE} network and asks for $net" >&2
         return 4
     fi
-    if [[ "${WZ_NET_FIXTURE:-}" == "$NETNS_BASE_NETWORK" ]]; then
-        unset WZ_NET_FIXTURE
-        # The base stack is shared by every test of the binary that runs in it, so a network
-        # asked for from it is a fresh stack of its own. In the sandbox the process holds
-        # CAP_SYS_ADMIN over its user namespace and makes the stack (and a mount namespace for its
-        # own /sys) without another one.
-        if [[ "${WZ_NETNS_SANDBOX:-}" == 1 ]]; then
-            if ! command -v unshare >/dev/null 2>&1; then
-                echo "netns-topology: no \`unshare\` to make the $net network's stack from the" \
-                     "$NETNS_BASE_NETWORK one" >&2
-                return 2
-            fi
-            exec unshare --net --mount -- bash "${BASH_SOURCE[0]}" --sandbox-init --net "$net" "$@"
-        fi
-    fi
+    # The base stack is shared by every test of the binary that runs in it, so a network asked
+    # for from it is a fresh stack of its own, as one asked for from anywhere else is.
+    unset WZ_NET_FIXTURE
+    # In a sandbox the stack is shared too (a lane's wrap, or a base stack), and the process holds
+    # CAP_SYS_ADMIN over its user namespace: it makes the fresh stack, and a mount namespace for
+    # that stack's own /sys, without another user namespace.
     if [[ "${WZ_NETNS_SANDBOX:-}" == 1 ]]; then
-        _netns_build_network "$net" || return 4
-        export WZ_NET_FIXTURE="$net"
-        exec "$@"
+        if ! command -v unshare >/dev/null 2>&1; then
+            echo "netns-topology: no \`unshare\` to make a stack for the $net network inside the" \
+                 "sandbox" >&2
+            return 2
+        fi
+        exec unshare --net --mount -- bash "${BASH_SOURCE[0]}" --sandbox-init --net "$net" "$@"
     fi
     if command -v bwrap >/dev/null 2>&1 \
         && bwrap --bind / / --unshare-user --unshare-net -- true 2>/dev/null; then

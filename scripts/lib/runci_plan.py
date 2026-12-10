@@ -299,6 +299,12 @@ SANDBOX_CAPABILITY = "userns-netns"
 # `wz_test_args <crate> <file> [<within>]`, a library test filter after `--lib`, a test named
 # outright), and which tests enter a network from their doors (`fixtures.network_doors`).
 _TEST_ARGS = re.compile(r"\bwz_test_args\s+([\w-]+)\s+(\w+)(?:[ \t]+(\w+))?")
+# Every test a guarded leg runs through cargo runs in the isolated network, a stack made the same
+# way (scripts/lib/guarded-test.sh, `_runci_isolated_runner`), so a lane that runs a guarded leg,
+# itself or through a script of its own that sources that file, asks the same capability.
+GUARDED_LIB = "scripts/lib/guarded-test.sh"
+GUARDED_TEST = re.compile(r"\b_runci_guarded_test\b")
+GUARDED_SCRIPTS = ("scripts/kit-lane.sh", "scripts/zephyr-passive-witness.sh")
 _CARGO_TEST_CRATE = re.compile(r"\bcargo\s+test\b.*?\s-p\s+([\w-]+)")
 _LIB_FILTER = re.compile(r"\s--lib\s+([\w:]+)")
 # The read-only checkout a lane runs another lane in (`scripts/lib/read-only-tree.sh`): a bwrap
@@ -596,7 +602,8 @@ def lane_asks(text: str, commands: dict[str, list[str]],
         # a machine without sudo, a subset of what the netns sandbox capability tests, so a
         # machine that passes that test can mount it.
         sandboxed = (SANDBOX in body or RO_TREE_SANDBOX in body or OFFLINE_BUILD_SANDBOX in body
-                     or network_lane(body, doors))
+                     or network_lane(body, doors) or GUARDED_TEST.search(body) is not None
+                     or any(script in body for script in GUARDED_SCRIPTS))
         caps = [SANDBOX_CAPABILITY] if sandboxed else []
         out[lane] = Asks(sorted(needs), sorted(packages), caps, sorted(tools))
     return out
@@ -1158,6 +1165,22 @@ def selftest() -> int:
         f"the commit's doors were read as {read}")
     shaped = lane_asks(c1cc_shape, {}, {}, {}, doors=read)
     assert shaped["C"].capabilities == [SANDBOX_CAPABILITY], shaped
+    cases += 1
+    # Red if a lane whose tests run in the isolated network, through a guarded leg of its own or a
+    # script that runs one, is placed on a machine that cannot make the stack.
+    guarded = lane_asks("layer_g() {\n    _runci_guarded_test \"G a\" cargo test -p aa\n}\n"
+                        "layer_k() {\n    bash scripts/kit-lane.sh run\n}\n"
+                        "layer_p() {\n    python3 scripts/lib/x.py --check\n}\n"
+                        "run_layer G layer_g || overall=1\nrun_layer K layer_k || overall=1\n"
+                        "run_layer P layer_p || overall=1\n", {}, {}, {}, doors=())
+    assert [guarded[i].capabilities for i in "GKP"] == [[SANDBOX_CAPABILITY], [SANDBOX_CAPABILITY], []], guarded
+    cases += 1
+    # Red if a script that runs a guarded leg is missing from GUARDED_SCRIPTS: its lanes would be
+    # placed on a machine that cannot make the stack its tests run in.
+    sourcing = sorted(str(p) for p in Path("scripts").rglob("*.sh")
+                      if str(p) not in (GUARDED_LIB, str(RUNCI))
+                      and GUARDED_LIB.rsplit("/", 1)[1] in p.read_text(encoding="utf-8", errors="replace"))
+    assert sourcing == sorted(GUARDED_SCRIPTS), f"scripts that source {GUARDED_LIB}: {sourcing}"
     cases += 1
     # Red if a reader of a plan can leave the doors out and be given none, or the planner's own
     # checkout's: the plan of a tree is then that tree's lanes asking for another tree's stacks.

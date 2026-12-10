@@ -189,6 +189,7 @@ tests).
 
 | network | built by | what the stack holds | capabilities |
 |---|---|---|---|
+| `isolated` (the base) | `netns_net_isolated` | `lo` alone, up, no multicast flag and no route off it. Every test a guarded leg runs through cargo runs here (`_runci_isolated_runner` of `scripts/lib/guarded-test.sh` gives cargo the runner), and a door asked for from it is a fresh stack of its own network | NET_ADMIN |
 | `multicast-loopback` | `netns_net_multicast_loopback` | the default-route device `wzhost0` (a dummy, multicast on) carries `224.0.0.0/4` and `ff00::/8`, so every group is on one device, the one an unpinned sender and an unpinned or listed join both use; `lo` multicast on for a program pinned to it | NET_ADMIN |
 | `multicast-loopback`, with the test's own pairs | the same, then the test's own `NetnsPair` | the above, plus the namespaces and veth pairs the test builds inside it, with the stack's privilege: the sandbox's capabilities (`WZ_NETNS_SANDBOX=1`), or `sudo -n` where the stack is a named namespace. Not a network of its own: what it adds is built by the test, so no second declaration names it | NET_ADMIN, SYS_ADMIN |
 | `multicast-loopback`, with raw sockets | the same | the above, the stack's own `lo` carrying the raw frames; a raw socket is allowed by the stack's privilege, as the pairs are: `CAP_NET_RAW` in the sandbox, `sudo -n` per program where the stack is a named namespace. Not a network of its own, for the same reason | NET_ADMIN, NET_RAW |
@@ -261,8 +262,21 @@ not kept by hand.
 5. **N5** (done). The raweth legs enter `multicast-loopback` and open their raw sockets in its
    stack, with its privilege. Layer M's `sudo`/sandbox probe for them, its `reth_wrap` and its
    two declines are gone, and so is the test's own skip without sudo.
-6. **N6.** `fixtures.py --check` refuses a test under `crates/*/tests` that names a multicast
-   group and enters no network.
+6. **N6.** Enforced by running, not by reading: no static reader can tell a test that opens a
+   group from one that parses a group's endpoint or drives a transport of its own (of the 18
+   files under `crates/*/tests` that name a group and enter no network, most do the latter). So
+   every test a guarded leg runs runs in `isolated`, where a group has no route and no device
+   but `lo` is there: a test that opens one without a door fails at the call, and one that does
+   not passes, with no list to keep. A door leaves the base stack for a fresh stack of its network
+   (in a sandbox by `unshare`, a mount namespace with it for the stack's `/sys`; otherwise as
+   from anywhere). A lane with a guarded leg asks `userns-netns` (`runci_plan.py`).
+   Measured, by name in the base stack before it was the default: the 18 files' tests pass there
+   but `open_scouts_for_a_locator` (a scout with no route to its group failed at once, inside its
+   budget), which now enters `multicast-loopback`, and nine of `wz_reads_a_stock_zenohd_config`
+   and `apfull_router_reconcile_pico_interop`, which failed on the ambient `wz-ap-demo` build's
+   features before they reached the network, so the base stack has not judged them yet; a group pinned to `lo` (`#iface=lo`, an
+   interface address of 127.0.0.1) is carried by the stack's own `lo`, so those tests need no door.
+   Not covered: a test binary a leg runs by itself rather than through cargo.
 
 ## E. Choosing less than a lane (design)
 
