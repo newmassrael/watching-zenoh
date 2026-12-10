@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+- Committed out/** again equals what the pinned SCE regenerates from the sources.
+'''
+changes = '''
+- 71303270ab build(sce): Regenerate the machines that import the feature model
+'''
+verification = '''
+- regen-codegen through bx changed only the source-hash line of the three machines.
+'''
+carry = '''
+- A pre-commit check that refuses a feature model change without the regeneration it needs (lane nr-b2).
+'''
