@@ -433,6 +433,7 @@ families = ["declare"]
 cases = ["pico-client-coop-nostd", "pico-api-coop-nostd"]
 owner = "sessionsback"
 estimate = [150, 300]
+measured = ["pico-client-coop-nostd=-118", "pico-api-coop-nostd=-1377"]
 
 [[step]]
 id = "rem-P6"

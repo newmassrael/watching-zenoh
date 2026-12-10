@@ -521,7 +521,15 @@ core +203 (the tables' declaration of the made ask); `row_callback.rs` +151 (`tr
 `into_listener`); the slot map -24. `ec247bdbcb` then took `into_listener` and the row's
 write into the tables (`row_callback.rs` 151 -> 15, the session core -371) and added the parts'
 step and the drop of each refused value after the lock (`engine.rs` +445, net +65). What P1r
-takes is the engine's share of both: the second refusal with its hold, and the parts. Estimate:
+takes is the engine's share of both: the second refusal with its hold, and the parts.
+
+P1r's bytes, read by `scripts/size-verdict.sh --base 1afeb1c8b5 --head ae78dd62fd`: client
+212,893 -> 212,775 (-118: `declare_row` -176, `declare_entity` +58, the narrowing of the order
+inlined there where the table check was), api twin 599,675 -> 598,298 (-1,377: `declare_row`
+-1,343, the parts' drop glue -223, `declare_entity` +188), `pico-default` 485,283 -> 484,683
+(-600: `declare_row` -456, `declare_entity` -145). The client's share is under the estimate,
+the api twin's far over it: there the parts were a value of every kind, each kind's drop and
+move inlined under the lock. Estimate:
 client -150 to -300, api twin about 0 (its engine keeps every kind the port states, so neither
 refusal is code there and only the parts' step goes). Built on `sessionsback-p8-1210`.
 
