@@ -1,0 +1,20 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+- MCU cells are judged by RAM (static outside noinit plus heap peak).
+- Each image adds a worst-cell RAM row and a hold row where both keep
+  the same promise.
+'''
+changes = '''
+- 73e43a6c8a fix(mcu-speed): Build the selftest's hold cells with tupl
+- 47dc99720f feat(mcu-speed): Read both libraries' RAM under the same 
+- ef2ebdbc9a fix(mcu-speed): Hold each image's RAM, statics and heap, 
+- 86a081cecd test(mcu-speed): Hold the image's RAM, not where its heap
+'''
+verification = '''
+- mcu_speed selftest 99/99, with the P1 static-storage red case.
+- Static gates pass.
+'''
+carry = '''
+- Image and hold rows are null until a measurement fills them.
+- P1 static storage, MTU-sized send slots and the lock table follow.
+'''
