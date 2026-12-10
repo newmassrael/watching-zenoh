@@ -91,9 +91,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> HostSide for CoopHost<L, 
     fn offload(send: impl FnOnce() + Send + 'static) -> Result<(), std::io::Error> {
         // In the span the read that moves it off runs in, as the read's own work is.
         let caller = wz_platform::caller_span::CallerSpan::current();
-        std::thread::Builder::new()
-            .name("wz-router-chain".into())
-            .spawn(move || caller.in_scope(send))
+        wz_host_sync::std_thread::spawn("wz-router-chain".into(), move || caller.in_scope(send))
             .map(drop)
     }
 

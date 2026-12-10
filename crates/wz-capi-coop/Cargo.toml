@@ -203,6 +203,10 @@ std = [
     "wz-runtime-coop/std",
     "wz-runtime-coop/single-context",
     "wz-node-time?/std",
+    # The threads of `std`'s the engine starts beside the pool's (the keep-alive turns, a router's
+    # chain of fragments, a scout's survey), through the host's seam, which a model checker's run
+    # schedules as its own.
+    "wz-host-sync/std-thread",
 ]
 # A read task beside the program's calls (pico's multi-threaded arm): the session is stepped by a
 # thread of its own, so a callback's call may end on one thread while another undeclares its row,

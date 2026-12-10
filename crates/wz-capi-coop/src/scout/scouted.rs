@@ -10,9 +10,9 @@
 //! that opens from a plan starts it the same way, so it is the engine's and not one copy an ABI.
 
 use core::time::Duration;
-use std::time::Instant;
 
 use wz_capi_port::{EngineCallbacks, ScoutAsk, SessionDrive};
+use wz_host_sync::Instant;
 use wz_open_plan::open_plan::OpenPlan;
 use wz_open_plan::scouting_plan::ScoutingPlan;
 use wz_open_plan::startup_phase::{endpoint_policy, endpoint_schedule, PhaseArm};
@@ -124,14 +124,14 @@ where
         None => None,
     };
     match (plan.router_hold, plan.window) {
-        (Some(hold), _) => std::thread::sleep(hold),
+        (Some(hold), _) => wz_host_sync::sleep(hold),
         (None, Some(window)) => {
             // A window past the clock's reach has no end but the start it waits for.
             let deadline = Instant::now().checked_add(window);
             while !started(&plan.behind, engine)
                 && deadline.is_none_or(|deadline| Instant::now() < deadline)
             {
-                std::thread::sleep(WINDOW_LOOK);
+                wz_host_sync::sleep(WINDOW_LOOK);
             }
         }
         (None, None) => {}
