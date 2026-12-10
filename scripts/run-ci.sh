@@ -18281,6 +18281,9 @@ layer_c1bn_passive_dissection_features() {
 # note where the call used to be. Nothing else changed: the same script, the same
 # flag, and the same "a filter that matches no test is a FAIL" guard inside it.
 layer_c1bnl_all_nondefault_test_legs() {
+    # A part is one leg (`runci_plan.LEG_TABLE_PARTED`, `row_table.leg_part`): its key reads that
+    # leg's package closure and rows, so a change moves the legs whose inputs it moved.
+    local -x WZ_LEGS_PART="${WZ_C1BNL_PART:-}"
     _runci_table_legs C1bnl scripts/lib/nondefault_test_legs.toml -- \
         bash scripts/lib/nondefault-tests-gate.sh --all-legs || return 1
 }
@@ -19697,10 +19700,13 @@ layer_ewirez_zenohd_wire_dissection() {
             # has no `Shm` ext compiled in at all; the variant that does installs
             # `zenohd` ALONE, so the dialer is a SECOND zenohd rather than an example.
             #
-            # The shared-memory zenohd is the `zenohd-shm` fixture: `zenohd_shm_binary`
-            # asks for it, and one that cannot be made fails the leg.
+            # The shared-memory zenohd is the `zenohd-shm` fixture, made by a leg of its own
+            # before the test. A store that lacks it builds zenohd in release, which takes
+            # minutes; left to `zenohd_shm_binary` inside the test, that build would run under
+            # the witness's wall clock, which is sized for a hang.
+            _runci_leg zenohd-shm.fixture -- _runci_fixture_unless_named zenohd-shm WZ_ZENOHD_SHM_BIN
             wz_test_args wz-integration-tests zenoh_shm_body_foreign_witness
-            _runci_leg stock-zenoh-shm-bodies --after demo -- _ewirez_then_say \
+            _runci_leg stock-zenoh-shm-bodies --after demo,zenohd-shm.fixture -- _ewirez_then_say \
                 "  Ewirez: the SHM establishment walker read bytes two stock zenohd wrote" \
                 _runci_guarded_test "Ewirez stock-zenoh shm bodies" \
                 timeout "$EWIREZ_WITNESS_BUDGET" cargo test -p wz-integration-tests \
@@ -19757,8 +19763,13 @@ layer_ewirez_zenohd_wire_dissection() {
             # extension: zenoh reads that extension and never writes it (every
             # `ext_tstamp = Some` upstream is in a decoder), so the extension form has
             # no reachable foreign producer at all. The test asserts its ABSENCE too.
+            #
+            # The pico CLI is the `zenoh-pico` fixture, whose recipe fetches: the test runs in
+            # the isolated network, which reaches nothing past its stack, so a leg of the lane
+            # makes it first.
+            _runci_leg pico-cli -- _runci_fixture zenoh-pico
             wz_test_args wz-integration-tests zenoh_timestamp_ext_foreign_witness
-            _runci_leg stock-zenoh-timestamp --after demo -- _ewirez_then_say \
+            _runci_leg stock-zenoh-timestamp --after demo,pico-cli -- _ewirez_then_say \
                 "  Ewirez: the timestamp walker read the stamp a stock zenohd added" \
                 _runci_guarded_test "Ewirez stock-zenoh timestamp" \
                 timeout "$EWIREZ_WITNESS_BUDGET" cargo test -p wz-integration-tests \
@@ -26857,8 +26868,8 @@ layer_e11_apfull_advanced_pubsub_pico() {
 # how the membership drift this lane exists to catch would reach main invisibly.
 layer_e12_apfull_adminspace_pico() {
     _runci_fixture zenoh-pico || return 1
-    # The probe decodes the ONE leg pico cannot: the metrics document outgrew
-    # pico's reassembly bound once it carried the node registry (R2844).
+    # The probe reads the ONE document pico cannot print: the metrics leg reaches
+    # pico gzipped, and pico's CLI prints a payload only up to its first NUL.
     _e12_cargo() {
         (cd crates && cargo "$@")
     }

@@ -6262,6 +6262,17 @@ type HeldLentReply = wz_session_core::reply_hold::HeldLent<RowPolicy>;
 /// told: a bit for each place.
 type ToldFaces = wz_session_core::session_tables::told::FaceBits<{ crate::arena::FACE_SLOT_WORDS }>;
 
+/// What a write of a face's owed changes of the declarations came to (`Session::tell_owed_on`):
+/// whether the face is owed anything still, and whether its link refused the declaration the
+/// operation fails whole, which only a plan's write is handed.
+#[cfg(any(wz_send_lock, wz_plans))]
+#[derive(Clone, Copy, Default)]
+pub(super) struct OwedOn {
+    pub(super) owes: bool,
+    #[cfg(wz_plans)]
+    pub(super) whole_refused: bool,
+}
+
 /// A subscriber's row of the session's tables, as they tell it to the engine's lists (`published`).
 #[cfg(wz_pushes_apart)]
 type CoopSubscriber<Abi> = wz_session_core::session_tables::Subscriber<CoopRows<Abi>, RowPolicy>;
@@ -16540,12 +16551,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Write the face at `at` what it is owed through `actions`, its link lent under the session's
     /// send lock the caller holds, each change asked for room once (`Replays::tell_owed`): what the
     /// session's reader writes a face left owing, and what a send made after a take writes first,
-    /// so no message overtakes what it may name. Whether the face is owed anything still.
+    /// so no message overtakes what it may name. `whole` is the declaration the operation fails
+    /// whole where a link refuses it (`Replays::announce_whole`): a plan's, whose refusal at the
+    /// write is the operation's to take back as one under the lock is.
     #[cfg(any(wz_send_lock, wz_plans))]
     #[inline(never)]
-    pub(super) fn tell_owed_on(&self, at: usize, actions: &LinkHandle<C, SinkOf<L>>) -> bool {
+    pub(super) fn tell_owed_on(
+        &self,
+        at: usize,
+        actions: &LinkHandle<C, SinkOf<L>>,
+        whole: Option<DeclaredRow>,
+    ) -> OwedOn {
         let Some(mut live) = self.live() else {
-            return false;
+            return OwedOn::default();
         };
         let core = &mut live.0;
         let now_ms = core.now_us() / 1000;
@@ -16557,12 +16575,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let took = SendTo::<C, SinkOf<L>>::send_to(&send, actions);
                 send.answer(took)
             },
-            None,
+            whole,
         );
         if turn.end == TurnEnd::EndsLink {
             core.engine.transport.links.abort_link(&core.faces, at);
         }
-        self.note_owing(core).has(at)
+        OwedOn {
+            owes: self.note_owing(core).has(at),
+            #[cfg(wz_plans)]
+            whole_refused: turn.whole_refused,
+        }
     }
 
     /// [`Self::planned`] of an operation whose declaration fails whole where a link refuses it
@@ -19358,7 +19380,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // A face owed changes of the declarations is written them first, as one with no
                 // room while it owes any: the put may name what they declare.
                 #[cfg(wz_send_lock)]
-                if self.told_owes(at) && self.tell_owed_on(at, actions) {
+                if self.told_owes(at) && self.tell_owed_on(at, actions, None).owes {
                     return None;
                 }
                 let _sending =
@@ -19466,7 +19488,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         // A face owed changes of the declarations is written them first, as one
                         // with no room while it owes any: the message may name what they declare.
                         #[cfg(wz_send_lock)]
-                        if self.told_owes(at) && self.tell_owed_on(at, actions) {
+                        if self.told_owes(at) && self.tell_owed_on(at, actions, None).owes {
                             return None;
                         }
                         // A test may have the face's link refuse the message, the link kept.

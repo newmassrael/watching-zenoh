@@ -32,7 +32,7 @@ impl Scale {
     pub(crate) fn of(per_second: i64) -> Self {
         match u64::try_from(per_second) {
             Ok(0) | Err(_) => Self::NONE,
-            Ok(per_second) if NANOS_PER_SECOND % per_second == 0 => {
+            Ok(per_second) if NANOS_PER_SECOND.is_multiple_of(per_second) => {
                 Self(((NANOS_PER_SECOND / per_second) << 1) | 1)
             }
             // Below 2^63, so the shift keeps every bit.

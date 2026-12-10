@@ -75,7 +75,7 @@ pub(crate) const fn chunks_of_sample(sample_bytes: usize) -> Option<usize> {
 /// chains it hands out while the table lives.
 pub(crate) unsafe fn lent_table(span: NonNull<[u8]>) -> Option<CacheTable> {
     let base = span.cast::<u8>();
-    if (base.as_ptr() as usize) % SPAN_ALIGN != 0 {
+    if !(base.as_ptr() as usize).is_multiple_of(SPAN_ALIGN) {
         return None;
     }
     let plan = wz_session_core::cache_chunk::plan_of(span.len())?;
@@ -268,7 +268,7 @@ fn stream_bytes(body: &SampleBody<'_>) -> Option<usize> {
 /// needs.
 fn holds_samples(table: &CacheTable) -> bool {
     let size = table.size();
-    table.capacity() != 0 && size >= SAMPLE_HEAD_BYTES && size % ALIGN == 0
+    table.capacity() != 0 && size >= SAMPLE_HEAD_BYTES && size.is_multiple_of(ALIGN)
 }
 
 /// How many of the table's chunks a chain of `stream` bytes takes.
@@ -305,7 +305,7 @@ impl ChunkQueue {
             return None;
         }
         let queue = table.take()?;
-        if (chunk(table, queue).as_ptr() as usize) % ALIGN != 0 {
+        if !(chunk(table, queue).as_ptr() as usize).is_multiple_of(ALIGN) {
             table.give(queue);
             return None;
         }

@@ -466,6 +466,8 @@ PARTED_LANES: dict[str, tuple[str, list[str]]] = {
     "C1bzr": ("WZ_C1BZR_PART", ["python3", "scripts/lib/reduced_docs_gate.py", "parts"]),
     "C1bz": ("WZ_C1BZ_PART", ["python3", "scripts/lib/reduced_docs_gate.py", "parts", "--members"]),
     "C1ef": ("WZ_C1EF_PART", ["python3", "scripts/lib/each_feature.py", "parts"]),
+    "C1bnl": ("WZ_C1BNL_PART", ["python3", "scripts/lib/nondefault_legs.py", "parts",
+                                "--table", "scripts/lib/nondefault_test_legs.toml"]),
 }
 #: What a lister may not run: a plan runs confined, on a tree it cannot write (bx docs/rfc/0066), so a
 #: lister reads its parts and builds nothing, and `scripts/wz-verify.sh` builds its gate on every call.
@@ -490,15 +492,21 @@ LEG_PARTED = ("C0", "C1ay", "C1mc")
 #: The parted lanes whose part reads less of the tree than the lane run whole: a part of one is a
 #: crate and a feature (`<crate>.<feature>`), and its digest reads the crate's closure and, of the
 #: crate's own sources, those `doc_part_sources.py` selects for the feature (`lane_digest._narrow`).
-INPUT_PARTED = ("C1bzr", "C1bz", "C1ef")
+INPUT_PARTED = ("C1bzr", "C1bz", "C1ef", "C1bnl")
 #: What parts a crate from its feature in a part of `INPUT_PARTED`: a unit carries it (`UNIT_NAME`),
 #: a crate's name never holds it and a feature's name holds it only after the crate's.
 FEATURE_PART_SEP = "."
 #: The lanes of `INPUT_PARTED` whose part is a member alone (`<crate>`): it documents the crate in
 #: every set it declares, so its digest reads the crate's closure and every source of the crate.
 CRATE_PARTED = ("C1bz", "C1ef")
+#: The lanes of `INPUT_PARTED` whose part is one leg of the table of legs they run
+#: (`row_table.leg_part`): its key reads the leg's package closure and the leg's rows alone, so a
+#: change runs the legs whose inputs it moved (docs/design/test-fixtures.md, "A form leg is a unit").
+LEG_TABLE_PARTED = ("C1bnl",)
 #: What a leg-parted lane's function reads its part's legs from, after its part key.
 PART_LEGS_SUFFIX = "_LEGS"
+#: The suffix of a lane's part key that names the key of its narrowing (`tests_key`).
+TESTS_SUFFIX = "_TESTS"
 _LEG_START = re.compile(r"^\s*_runci_leg\s")
 
 # A part's name as a unit's name and an argument carry it: no space and no separator of either.
@@ -1011,9 +1019,28 @@ def plan(
     return units
 
 
-def run_lane(lane: str, hosted: dict[str, Hosted], part: str | None = None) -> int:
+def tests_key(lane: str) -> str:
+    """The key a lane is handed the tests a change moves in: its part key (`WZ_<LANE>_PART`, as
+    every lane of `PARTED_LANES` names it) and `_TESTS`. `scripts/lib/guarded-test.sh` reads it
+    under the layer a leg runs in (`test_legs.tests_key`)."""
+    return f"WZ_{lane.upper()}_PART{TESTS_SUFFIX}"
+
+
+def narrowing_env(lane: str, tests: list[str] | None) -> dict[str, str]:
+    """The environment that hands `lane` the tests `tests` names, one line each under
+    `tests_key`; none for no tests. ValueError for a filter not `<package>|<target>|<prefix>`."""
+    for t in tests or ():
+        fields = t.split("|")
+        if len(fields) != 3 or not all(fields[:2]):
+            raise ValueError(f"--tests takes <package>|<target>|<prefix>, not {t!r}")
+    return {tests_key(lane): "\n".join(tests)} if tests else {}
+
+
+def run_lane(lane: str, hosted: dict[str, Hosted], part: str | None = None,
+             tests: list[str] | None = None) -> int:
     """Do for `lane` what its hosted job does (the docstring's two steps), for one part of it
-    when `part` is given."""
+    when `part` is given, and of its guarded legs only the tests `tests` names when it is
+    given (`<package>|<target>|<module path prefix>` each, as `lane_digest.py --tests` prints)."""
     if lane not in hosted:
         print(f"runci_plan: no step of {' or '.join(map(str, HOSTED_WORKFLOWS))} runs lane {lane}",
               file=sys.stderr)
@@ -1024,6 +1051,14 @@ def run_lane(lane: str, hosted: dict[str, Hosted], part: str | None = None) -> i
     h = hosted[lane]
     base = dict(os.environ)
     lane_env = dict(h.env)
+    # A narrowing left in the caller's environment would narrow a run that was not asked to be.
+    base.pop(tests_key(lane), None)
+    lane_env.pop(tests_key(lane), None)
+    try:
+        lane_env.update(narrowing_env(lane, tests))
+    except ValueError as err:
+        print(f"runci_plan: {err}", file=sys.stderr)
+        return 2
     if lane in PARTED_LANES:
         # A key left in the caller's environment would cut the whole lane down to a part.
         key = PARTED_LANES[lane][0]
@@ -1318,6 +1353,19 @@ def selftest() -> int:
     assert PARTED_LANES["C1bzr"][0] == "WZ_C1BZR_PART", PARTED_LANES
     assert PARTED_LANES["C1bz"][0] == "WZ_C1BZ_PART", PARTED_LANES
     cases += 1
+    # Red if a lane's narrowing is handed under another key than its part key's, which the guarded
+    # legs of the lane read (`test_legs.tests_key`), or a malformed filter is handed on.
+    assert all(tests_key(lane) == key + TESTS_SUFFIX for lane, (key, _) in PARTED_LANES.items()), PARTED_LANES
+    assert narrowing_env("C1mc", ["core|mods|files::t::", "core|it|"]) == {
+        "WZ_C1MC_PART_TESTS": "core|mods|files::t::\ncore|it|"}, narrowing_env("C1mc", ["core|mods|files::t::"])
+    assert narrowing_env("C1", None) == {} and narrowing_env("C1", []) == {}
+    for bad in ("core|files::t::", "|mods|x::", "core||x::"):
+        try:
+            narrowing_env("C1", [bad])
+        except ValueError:
+            continue
+        raise AssertionError(f"the filter {bad!r} was handed on instead of refused")
+    cases += 1
     # Red if a lane parted by member is not parted by what it reads: its part would key the
     # whole lane, and every landing would document every member.
     assert set(CRATE_PARTED) <= set(INPUT_PARTED), CRATE_PARTED
@@ -1325,6 +1373,11 @@ def selftest() -> int:
     # Red if a lane is parted by what it reads but has no lister (no unit would carry a part), or
     # by its legs too (the two would narrow one key twice).
     assert set(INPUT_PARTED) <= set(PARTED_LANES) and not set(INPUT_PARTED) & set(LEG_PARTED), INPUT_PARTED
+    cases += 1
+    # Red if a lane parted by its legs is not parted by what it reads (each part would key the whole
+    # table), or is parted by member too (its part names a leg, not a crate).
+    assert set(LEG_TABLE_PARTED) <= set(INPUT_PARTED) and not set(LEG_TABLE_PARTED) & set(CRATE_PARTED), \
+        LEG_TABLE_PARTED
     cases += 1
     # Red if a lister runs a build: the confined plan cannot write, and one such lister refuses
     # the plan of every lane.
@@ -1638,6 +1691,8 @@ def main() -> int:
                     help="with --check: judge the index (:) or a push's tip (BASE..TIP), not the checkout")
     ap.add_argument("--layer", help="run this lane as its hosted job does (what a unit runs)")
     ap.add_argument("--part", help="with --layer: run this part of the lane (a lane of PARTED_LANES)")
+    ap.add_argument("--tests", action="append", metavar="PACKAGE|TARGET|PREFIX",
+                    help="with --layer: run of its guarded legs only these tests (repeatable)")
     ap.add_argument("--leg-parts", metavar="LANE",
                     help="print the parts of a ledger lane, one per line (its lister in PARTED_LANES)")
     ap.add_argument("--members", metavar="PART", help="with --leg-parts: print the legs of this part")
@@ -1646,6 +1701,8 @@ def main() -> int:
     args = ap.parse_args()
     if args.part is not None and args.layer is None:
         ap.error("--part runs a part of the lane --layer names, and no --layer was given")
+    if args.tests is not None and args.layer is None:
+        ap.error("--tests narrows the lane --layer names, and no --layer was given")
     if args.members is not None and args.leg_parts is None:
         ap.error("--members prints a part of the lane --leg-parts names, and no --leg-parts was given")
     if args.tree is not None and not args.check:
@@ -1701,7 +1758,7 @@ def main() -> int:
         return 0
     hosted = hosted_runs(read_workflows())
     if args.layer is not None:
-        return run_lane(args.layer, hosted, args.part)
+        return run_lane(args.layer, hosted, args.part, args.tests)
     only = [o for o in args.only.split(",") if o] if args.only is not None else None
     try:
         units = plan(RUNCI.read_text(encoding="utf-8"), only, hosted, doors=checkout_doors())

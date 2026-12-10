@@ -98,6 +98,11 @@ path = "tests/model_locks.rs"
 required-features = ["model"]
 
 [[test]]
+name = "model_atomics"
+path = "tests/model_atomics.rs"
+required-features = ["model"]
+
+[[test]]
 name = "model_outside"
 path = "tests/model_outside.rs"
 required-features = ["model"]

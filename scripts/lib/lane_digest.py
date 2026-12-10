@@ -324,6 +324,7 @@ import lane_graph  # noqa: E402
 import runci_plan  # noqa: E402
 import plan_store  # noqa: E402
 import doc_part_sources  # noqa: E402
+import row_table  # noqa: E402
 import jobs as wz_jobs  # noqa: E402  (the one count of every pool's workers)
 import tool_memory  # noqa: E402
 from wz_config import read_decl_toml  # noqa: E402
@@ -4831,6 +4832,9 @@ def _read_context(root: Path, rev: str, commit: str) -> Ctx:
 #: The view a file is listed with when the lane reads only that it is there: a path that decides
 #: which targets cargo discovers, for a lane that reads the package graph.
 PRESENT = "present"
+#: What a part of a lane of `runci_plan.LEG_TABLE_PARTED` lists its table of legs with in place of
+#: its blob: this prefix and the sha256 of its leg's name and row (`_leg_narrow`).
+LEG_ROWS = "leg-rows:"
 
 
 class Analysis(NamedTuple):
@@ -5034,12 +5038,17 @@ class _CrateReach(NamedTuple):
     facts: dict
 
 
-def _crate_reach(ctx: Ctx, lane: str, canon: bytes, part: str, whole: Analysis) -> tuple[_CrateReach, str]:
+def _crate_reach(ctx: Ctx, lane: str, canon: bytes, part: str, whole: Analysis,
+                 member: str | None = None) -> tuple[_CrateReach, str]:
     """The crate's `_CrateReach` and the part's feature, none for a lane of
-    `runci_plan.CRATE_PARTED`, whose part is a member alone; DigestError for a part that is no
+    `runci_plan.CRATE_PARTED`, whose part is a member alone, or for a `member` given (the package
+    of a leg of a lane of `runci_plan.LEG_TABLE_PARTED`); DigestError for a part that is no
     `<crate>.<feature>` (no `<crate>` for such a lane) of one member of `crates/`."""
-    by_member = lane in runci_plan.CRATE_PARTED
-    crate, plus, feature = part.partition(runci_plan.FEATURE_PART_SEP)
+    by_member = member is not None or lane in runci_plan.CRATE_PARTED
+    if member is not None:
+        crate, plus, feature = member, "", ""
+    else:
+        crate, plus, feature = part.partition(runci_plan.FEATURE_PART_SEP)
     shaped = not plus if by_member else bool(plus and feature)
     tree = ctx.tree
     memo = (tree.commit, lane, canon, crate)
@@ -5076,6 +5085,36 @@ def _crate_reach(ctx: Ctx, lane: str, canon: bytes, part: str, whole: Analysis) 
     return made, feature
 
 
+def _leg_narrow(ctx: Ctx, lane: str, canon: bytes, part: str, whole: Analysis) -> Analysis:
+    """The analysis of a part of a lane of `runci_plan.LEG_TABLE_PARTED`: one leg of the table of
+    legs its entry declares (`legs`), the leg whose part `row_table.leg_part` names. The part
+    builds the leg's package alone, so of the files of local packages it keeps that package's
+    closure, as a member's part does (`_crate_reach`), and it reads the table for that leg's rows
+    alone: the table is listed with them (`LEG_ROWS` and their hash) in place of its blob, so a
+    row another leg owns moves no other part. Everything else of the lane's key (its scripts,
+    its definitions, the files outside every local package) is the whole lane's. DigestError for
+    a part no leg of the table is."""
+    entry = ctx.decls.get(lane)
+    table = entry.legs if entry is not None else ""
+    try:
+        legs = row_table.legs(row_table.parse(ctx.tree.text(table) or "")) if table else []
+    except row_table.Malformed as err:
+        raise DigestError(f"lane {lane} at {ctx.tree.commit[:12]}: {table}: {err}") from err
+    leg = next((one for one in legs if row_table.leg_part(one.name) == part), None)
+    if leg is None:
+        raise DigestError(f"lane {lane} at {ctx.tree.commit[:12]}: part {part} is no leg of {table or 'its table'} "
+                          "(row_table.leg_part)")
+    crate, _ = _crate_reach(ctx, lane, canon, part, whole, member=leg.package)
+    files = set(crate.files)
+    scripts = dict(whole.scripts)
+    rows = "\0".join((leg.name, leg.row))
+    scripts[table] = LEG_ROWS + hashlib.sha256(rows.encode("utf-8")).hexdigest()
+    files.discard(table)
+    return Analysis(whole.runci, scripts, files, dict(crate.links), list(crate.lock), whole.opaque,
+                    {p: v for p, v in whole.views.items() if p in files}, whole.reads, whole.why, whole.via,
+                    whole.probes)
+
+
 def _narrow(ctx: Ctx, lane: str, canon: bytes, part: str, whole: Analysis) -> Analysis:
     """The analysis of a part `<crate>.<feature>` of an `INPUT_PARTED` lane: its whole analysis
     less what the part does not read. The part builds the crate alone, so of the files of local
@@ -5084,6 +5123,8 @@ def _narrow(ctx: Ctx, lane: str, canon: bytes, part: str, whole: Analysis) -> An
     part `<crate>` of a lane of `runci_plan.CRATE_PARTED`; its gitlinks and its lock are the
     closure's. Everything else of the lane's key (its scripts, its definitions, the files outside
     every local package) is the whole lane's."""
+    if lane in runci_plan.LEG_TABLE_PARTED:
+        return _leg_narrow(ctx, lane, canon, part, whole)
     crate, feature = _crate_reach(ctx, lane, canon, part, whole)
     left_out = (frozenset() if lane in runci_plan.CRATE_PARTED
                 else crate.sources - doc_part_sources.selected(crate.facts, feature))
@@ -8958,6 +8999,57 @@ def selftest() -> int:
             except DigestError:
                 refused = True
             expect(f"a part that is no <crate> of a member has no digest ({bad})", refused)
+    # Red if a part of a lane parted by its table of legs (`runci_plan.LEG_TABLE_PARTED`) reads
+    # another leg's rows (a form's own change would run every leg), stops reading its own (a form
+    # changed would land unjudged), or reads another package than its leg's closure. The fixture's
+    # lane W becomes C1bnl, whose entry declares a table of three legs: two of core, one of app.
+    table_of = "scripts/lib/legs.toml"
+
+    def legs_table(core_tokens: str) -> str:
+        return row_table.legs_text(["core|lane|x||", f"core|lane|{core_tokens}|m::|", "app|lane|x||"])
+
+    leg_files = {**parted_files,
+                 RUNCI: _RUNCI_FIXTURE.replace("run_layer W layer_w_workspace", "run_layer C1bnl layer_w_workspace"),
+                 lane_decl.DECL_PATH: _DECL_FIXTURE.replace(
+                     'id = "W"\nfn = "layer_w_workspace"\nclass = "E"\n',
+                     f'id = "C1bnl"\nfn = "layer_w_workspace"\nclass = "E"\nlegs = "{table_of}"\n'),
+                 WORKFLOWS[0]: _CI_FIXTURE.replace("--layer W", "--layer C1bnl"),
+                 table_of: legs_table("-default,y")}
+    one_leg = {leg.name: row_table.leg_part(leg.name)
+               for leg in row_table.legs(row_table.parse(leg_files[table_of]))}
+    expect("the leg fixture renames lane W, declares its table and C1bnl is parted by its legs",
+           f'legs = "{table_of}"' in leg_files[lane_decl.DECL_PATH]
+           and "C1bnl" in runci_plan.LEG_TABLE_PARTED and set(one_leg) == {"core:*:0", "core:m:::1", "app:*:2"},
+           one_leg)
+    with Fixture() as fx6:
+        start = fx6.commit(leg_files, lane_graph.FIXTURE_LINKS)
+        form = fx6.commit({table_of: legs_table("-default,y,z")}, None)
+        app_src = fx6.commit({"crates/app/src/main.rs": "fn main() { 4; }\n"}, None)
+        core_src = fx6.commit({"crates/core/src/b.rs": "pub fn plain() { 5; }\n"}, None)
+
+        def dl(rev: str, leg: str | None) -> str:
+            return digest(fx6.root, rev, "C1bnl" if leg is None else f"C1bnl:{one_leg[leg]}", env_reader=reader)
+
+        def moved(a: str, b: str) -> list[str | None]:
+            return [leg for leg in (None, "core:*:0", "core:m:::1", "app:*:2") if dl(a, leg) != dl(b, leg)]
+
+        got = {
+            "a change of one leg's form moves the lane and that leg's part alone":
+                moved(start, form) == [None, "core:m:::1"],
+            "a source of a package moves the legs of that package and none of another":
+                moved(form, app_src) == [None, "app:*:2"],
+            "a source of a dependency moves the legs of every package whose closure holds it":
+                moved(app_src, core_src) == [None, "core:*:0", "core:m:::1", "app:*:2"],
+        }
+        expect("a leg's part reads its leg's rows and its package's closure and nothing else", all(got.values()),
+               [name for name, held in got.items() if not held])
+        for bad in ("core", one_leg["core:*:0"].replace("core.", "app."), "core.000000000000"):
+            try:
+                digest(fx6.root, start, f"C1bnl:{bad}", env_reader=reader)
+                refused = False
+            except DigestError:
+                refused = True
+            expect(f"a part that is no leg of the table has no digest ({bad})", refused)
     # The planner and the hosted workflows: what every lane runs through, and what none reads but
     # a lane that names them. The fixture's code outside the functions holds a pattern that spells
     # the workflows' directory, as run-ci.sh's annotation of a hosted red does.
@@ -9256,7 +9348,7 @@ def selftest() -> int:
             pooled3 = _make_all(ctx3, wanted3, jobs=3)
             started = POOLS[pools:]
             tool_memory.pool_size = lambda most, per_mb: asked.append((most, per_mb)) or 1
-            narrow = _make_all(ctx3, wanted3, jobs=3)
+            one_room = _make_all(ctx3, wanted3, jobs=3)
             narrow_pools = len(POOLS)
             # Room for no worker beside the first: one worker makes every analysis.
             tool_memory.pool_size = lambda most, per_mb: most
@@ -9288,8 +9380,8 @@ def selftest() -> int:
                dying)
         # Red if the workers' number were not asked of the room the tool's budget leaves.
         expect("a tool whose budget has room for one worker makes its analyses here, the same ones",
-               narrow == alone and narrow_pools == pools + len(started) and asked == [(3, _WORKER_MB)],
-               (narrow, POOLS, asked))
+               one_room == alone and narrow_pools == pools + len(started) and asked == [(3, _WORKER_MB)],
+               (one_room, POOLS, asked))
         # Red if an analysis is carried to a commit where it is not the analysis made there: each
         # step of revs3 changes one Rust source, a test body, a test module or a kept line.
         stood = []

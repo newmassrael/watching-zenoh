@@ -659,15 +659,20 @@ impl Replay {
     /// the one lap its link came up with, past everything once it ran. A face that left the view,
     /// or that the change's links do not admit, is told nothing.
     fn meets(&mut self, place: Place, link: FaceLink, links: RowLinks) -> bool {
-        let synced = if ReplayPacing::REACHABLE {
-            match place {
-                Place::Made(made_at, _) => self.cursor.inserted(made_at) == Insertion::EmitNow,
-                Place::Gone(gone_at) => self.cursor.removed(gone_at) == Removal::Retract,
-            }
-        } else {
-            !self.lap_owed
-        };
-        synced && self.admits_changes() && links.admits(link)
+        self.moved_by(place) && self.admits_changes() && links.admits(link)
+    }
+
+    /// Move the cursor by a change at `place`, past a declaration made behind it and back over one
+    /// that went before it, so it counts every declaration the session holds: whether the replay
+    /// is past the change, which a face whose replay has not reached it tells in its turn.
+    fn moved_by(&mut self, place: Place) -> bool {
+        if !ReplayPacing::REACHABLE {
+            return !self.lap_owed;
+        }
+        match place {
+            Place::Made(made_at, _) => self.cursor.inserted(made_at) == Insertion::EmitNow,
+            Place::Gone(gone_at) => self.cursor.removed(gone_at) == Removal::Retract,
+        }
     }
 
     /// The face's link answered the change at `place` it was told as `took` says
@@ -1102,6 +1107,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 self.tell_groups(delta, Some(declared), links, legs, &mut entry);
             }
             super::tables_mut(&mut self.app).owe_every();
+            count_in_replays(
+                self.engine.transport.links.places_mut(&mut self.faces),
+                Place::Made(place, declared),
+            );
             return false;
         }
         let refused = fan_out(
@@ -1281,6 +1290,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // Where the tables keep what each face was told, a retraction is owed as the row goes, to
         // the faces it was told to, read off the slot the row keeps until each took it.
         if super::CoopTables::<Abi>::TOLD_KEPT {
+            count_in_replays(
+                self.engine.transport.links.places_mut(&mut self.faces),
+                Place::Gone(place),
+            );
             return;
         }
         #[cfg(feature = "interest-answer")]
@@ -2558,16 +2571,20 @@ pub(super) struct OwedAnswer {
     tokens: bool,
     aggregate: bool,
     key: OwedKey,
+    /// The key's text when `key` is [`OwedKey::Key`], empty otherwise: the row's one place for
+    /// it, in a buffer of the build's longest key (`MAX_KEYEXPR_BYTES`).
+    key_text: KeyexprBuf,
     kept: Option<u32>,
     progress: AnswerProgress,
 }
 
-/// The key an owed answer's Interest restricts it to ([`LinkKey`]), the key itself in a buffer of
-/// the build's longest key (`MAX_KEYEXPR_BYTES`).
+/// The key an owed answer's Interest restricts it to ([`LinkKey`]); a key itself is the text the
+/// row holds in [`OwedAnswer::key_text`], so no form of it carries a buffer of its own.
 #[cfg(feature = "interest-answer")]
+#[derive(Clone, Copy)]
 enum OwedKey {
     Every,
-    Key(KeyexprBuf),
+    Key,
     PastBound,
 }
 
@@ -2576,12 +2593,12 @@ impl OwedAnswer {
     /// `asked`, whose answer stopped where `progress` says, kept. `None` for a key longer than
     /// the session composes one, which no Interest's resolved key is.
     pub(super) fn of(asked: &LinkInterest<'_>, progress: AnswerProgress) -> Option<Self> {
+        let mut key_text = KeyexprBuf::new();
         let key = match asked.key {
             LinkKey::Every => OwedKey::Every,
             LinkKey::Key(key) => {
-                let mut kept = KeyexprBuf::new();
-                kept.push_str(key).ok()?;
-                OwedKey::Key(kept)
+                key_text.push_str(key).ok()?;
+                OwedKey::Key
             }
             LinkKey::PastBound => OwedKey::PastBound,
         };
@@ -2592,6 +2609,7 @@ impl OwedAnswer {
             tokens: asked.tokens,
             aggregate: asked.aggregate,
             key,
+            key_text,
             kept: asked.kept,
             progress,
         })
@@ -2605,9 +2623,9 @@ impl OwedAnswer {
             queryables: self.queryables,
             tokens: self.tokens,
             aggregate: self.aggregate,
-            key: match &self.key {
+            key: match self.key {
                 OwedKey::Every => LinkKey::Every,
-                OwedKey::Key(key) => LinkKey::Key(key.as_str()),
+                OwedKey::Key => LinkKey::Key(self.key_text.as_str()),
                 OwedKey::PastBound => LinkKey::PastBound,
             },
             kept: self.kept,
@@ -2939,6 +2957,24 @@ fn transfer_rows<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCa
 /// (`refusal_fails_whole`, a client's declaration): the change then goes back, so the face missed
 /// nothing that stands and stays in the view.
 #[inline(never)]
+/// Move the replay of each face [`fan_out`] walks (its link up and holding a wire) by a change at
+/// `place` (`Replay::moved_by`), where the tables keep what each face was told and the one writer
+/// of what a face is owed tells the change (`Replays::tell_owed`): the change's walk tells no
+/// face, and each replay's turns still count every declaration the session holds.
+fn count_in_replays<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>(
+    faces: &mut impl FacePlaces<Face<C, L, Abi>, LinkCount>,
+    place: Place,
+) {
+    if !ReplayPacing::REACHABLE {
+        return;
+    }
+    for (_, held) in faces.placed_mut() {
+        if held.row.life.phase() == LinkPhase::Up && held.face.link.wire().is_some() {
+            let _ = held.face.up.replay.moved_by(place);
+        }
+    }
+}
+
 fn fan_out<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>(
     faces: &mut impl FacePlaces<Face<C, L, Abi>, LinkCount>,
     place: Place,
@@ -3663,6 +3699,50 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 mod tests {
     use super::*;
     use wz_session_core::session_tables::Retracting;
+
+    /// An owed answer keeps its Interest's key in the row's one place for it and gives each form
+    /// of the key back as it was asked; a key longer than the build composes one is not kept.
+    /// Turned red by an arm of `asked` that reads the row's text for another form, or by `of`
+    /// keeping no text for a key.
+    #[cfg(feature = "interest-answer")]
+    #[test]
+    fn an_owed_answer_gives_back_the_key_it_was_asked_under() {
+        let progress = AnswerProgress {
+            from: AnswerAt::FIRST,
+            made_from: None,
+            met: AnswerMet {
+                subscribers: false,
+                #[cfg(feature = "queryable")]
+                queryables: None,
+                #[cfg(feature = "liveliness")]
+                tokens: false,
+                told: 0,
+            },
+        };
+        let asked = |key| LinkInterest {
+            id: 7,
+            subscribers: true,
+            queryables: false,
+            tokens: false,
+            aggregate: false,
+            key,
+            kept: None,
+        };
+        for key in [LinkKey::Every, LinkKey::Key("demo/**"), LinkKey::PastBound] {
+            let owed = OwedAnswer::of(&asked(key), progress).expect("a key within the bound");
+            assert_eq!(owed.asked().key, key);
+            assert_eq!(owed.asked().id, 7);
+        }
+        // Past the bound: kept exactly where the build's buffer holds it (the growable backing),
+        // and not kept where it refuses it (the fixed one).
+        let long = "k".repeat(wz_session_core::caps::MAX_KEYEXPR_BYTES + 1);
+        let held = KeyexprBuf::new().push_str(&long).is_ok();
+        let owed = OwedAnswer::of(&asked(LinkKey::Key(&long)), progress);
+        assert_eq!(owed.is_some(), held);
+        if let Some(owed) = owed {
+            assert_eq!(owed.asked().key, LinkKey::Key(long.as_str()));
+        }
+    }
 
     /// Each table of entities names the kind its rows are told and retracted as, through the
     /// session's one send of an entity's declaration and retraction, and a table whose rows are

@@ -142,32 +142,23 @@ fn fired(log: &str) -> Option<(String, usize)> {
     Some((ke, len))
 }
 
-/// ## Why this file carries NO cross-impl proof annotation at all
+/// ## What each leg of this file claims
 ///
-/// The first draft claimed `api-compat-c wz->wz partial`, and Layer A4 refused it
-/// twice, each time for a better reason than the last. First the GRAMMAR: there
-/// is no `wz->wz` kind, because A4 scores a foreign IMPLEMENTATION on the wire
-/// opposite wz and neither leg puts one there — the C program links WZ's library
-/// and the observer is a wz node. Then, rewritten to `none -- <reason>`, A4-3
-/// refused that too: a file whose classifier finds no foreign implementation may
-/// not annotate at all, not even to decline.
-///
-/// Both refusals are correct, and the second states something worth keeping: A4's
-/// class vocabulary is pico / zenohd / zenoh-ext, and zenoh-c is not in it. That
-/// is a real gap — the reference arm DOES link a foreign implementation — but
-/// widening the audit's vocabulary changes what every number in it means, so it
-/// belongs to a round that decides it rather than to one that needs it.
-///
-/// The leg that would earn the axis is named rather than implied: upstream's
-/// `z_sub.c` running on the REAL `libzenohc.so`, subscribing to a wz publisher.
-/// That needs the closure and channel families, so it is a later slice; claiming
-/// the axis before then is exactly the over-claim A4 exists to refuse.
+/// Layer A4 reads the reference library a leg reaches through `zenoh_c_oracle` as a
+/// zenoh-c implementation (class `zenoh-c-lib`), so every leg declares what it proves.
+/// A leg that runs one program on both libraries and compares what each did is a
+/// twice-and-diff witness, and claims `api-compat-c zenoh-c->wz partial` as the
+/// `*_twice_and_diff.rs` files do: the reference library's own answer adjudicates
+/// wz's. A leg that runs wz's library alone, observed by a wz node, has no foreign
+/// adjudicator and declines. The leg that would earn the axis whole is upstream's
+/// `z_sub.c` running on the real `libzenohc.so`, subscribing to a wz publisher.
 ///
 /// R311y498 — THE drop-in leg. Upstream's `z_put.c` links against wz's cdylib and
 /// a real wz subscriber receives what it published.
 ///
 /// The claim is `partial` and the reason is exact: one upstream example of the 22
 /// that compile against this oracle build. The lane prints that ratio every run.
+// wz-proves: api-compat-c zenoh-c->wz partial
 #[test]
 #[ignore = "compiles an upstream zenoh-c example with cc and needs the machine-local \
             zenoh-c oracle; run-ci Layer C1cc drives it"]
@@ -241,6 +232,8 @@ fn upstream_z_put_links_against_wz_capi_c_and_a_real_wz_subscriber_receives_it()
 /// one would be resolving it from some shared library the loader found, and a delivery
 /// from it would not be the static library's. What arrives at the wz subscriber is held to
 /// the keyexpr and the payload length the program was told to put.
+// wz-proves: none -- wz's static library alone, observed by a wz subscriber: no foreign
+// implementation adjudicates what arrived (the shared-library leg above carries the claim)
 #[test]
 #[ignore = "compiles an upstream zenoh-c example with cc and needs the machine-local \
             zenoh-c oracle; run-ci Layer C1cc drives it"]
@@ -327,6 +320,7 @@ fn upstream_z_put_linked_statically_against_wz_capi_c_reaches_a_real_wz_subscrib
 /// count is asserted first — so a width disagreement is a failed assertion on an
 /// integer, not memory corruption. The NAMES still have to be kept in step with
 /// the C probe below, which is what the per-entry message is for.
+// wz-proves: api-compat-c wz->zenoh-c partial
 #[test]
 #[ignore = "compiles a C probe against the machine-local zenoh-c headers; run-ci \
             Layer C1cc drives it"]
@@ -788,16 +782,9 @@ fn the_wz_capi_c_type_footprints_equal_upstreams_on_this_installation() {
 /// null-or-not, so a future edit that "defaults" one of them to a dangling
 /// value reds here rather than in a caller's frame.
 ///
-/// ## No cross-impl proof annotation, and the ABSENCE is the correct form
-///
-/// Layer A4-3 refuses one here — "a file whose classifier finds no foreign
-/// implementation may not annotate at all, not even to decline", the rule this
-/// file's own header records. A first draft declined explicitly, mirroring the
-/// z_bytes differential in the sibling pico file, and the lane red. The sibling
-/// may decline because the classifier finds real pico there; this file has only
-/// wz's cdylib and the reference `libzenohc.so`, and zenoh-c is not in A4's
-/// class vocabulary. The reasoning lives in prose instead, which is the same
-/// place the rest of this file keeps it.
+/// The claim is the twice-and-diff one this file's header describes: the reference
+/// library's own defaults adjudicate wz's.
+// wz-proves: api-compat-c zenoh-c->wz partial
 #[test]
 #[ignore = "compiles a C probe against the machine-local zenoh-c headers and links \
             it against BOTH wz's cdylib and the real libzenohc.so; run-ci Layer \

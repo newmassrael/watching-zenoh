@@ -130,6 +130,7 @@ import artifact_reap  # noqa: E402  (a sibling: the eviction of a build's test u
 import census_shard_plan  # noqa: E402  (a sibling: the one rule that deals items to shards)
 import test_legs  # noqa: E402  (a sibling: a leg judged by the names its harness lists)
 import jobs as wz_jobs  # noqa: E402  (a sibling: the one count of every pool's workers)
+import row_table  # noqa: E402  (a sibling: the table of legs, and the part that runs one leg)
 
 #: The fields of a record, as `emit_leg_records` writes them.
 FIELDS = ("idx", "key", "scope", "pkg", "env", "features", "filter", "skips", "label")
@@ -497,10 +498,33 @@ def tree_resolver(crates: Path, legs: list[Leg], cache: Path | None,
     return lambda pkg, no_default, names: tuple(known[name(pkg, no_default, names)])
 
 
+def only_part(legs: list[Leg], part: str | None) -> list[Leg]:
+    """The legs a run of one part of Layer C1bnl runs: the leg whose part (`row_table.leg_part`) is
+    `part`, or every leg for none. ValueError where no leg is that part's."""
+    if part is None:
+        return legs
+    mine = [leg for leg in legs if row_table.leg_part(leg.key) == part]
+    if not mine:
+        raise ValueError(f"no leg of this run is the part {part} (row_table.leg_part)")
+    return mine
+
+
+def parts(table_text: str) -> list[str]:
+    """The parts of a lane that runs the table of legs `table_text`, one a leg, in table order;
+    ValueError where two legs would share one."""
+    out: list[str] = []
+    for leg in row_table.legs(row_table.parse(table_text)):
+        part = row_table.leg_part(leg.name)
+        if part in out:
+            raise ValueError(f"the leg {leg.name!r} is the part {part}, which another leg is")
+        out.append(part)
+    return out
+
+
 def planned(records: Path, weights_file: Path, build_file: Path, shards: int,
-            notes: list[str], cache: Path | None
+            notes: list[str], cache: Path | None, part: str | None = None
             ) -> tuple[list[Leg], list[Key], dict[str, int], dict[str, int]]:
-    legs = parse_records(records.read_text(encoding="utf-8"))
+    legs = only_part(parse_records(records.read_text(encoding="utf-8")), part)
     resolve = tree_resolver(HERE.parents[1] / "crates", legs, cache, tree_features, wz_jobs.thread_pool)
     keys = group(legs, resolve)
     problems = check_plan(legs, keys, resolve)
@@ -1114,6 +1138,18 @@ def selftest() -> int:
     )) + "\n"
     legs = parse_records(text)
     assert [leg.idx for leg in legs] == [0, 1, 2, 3, 4, 5], legs
+    # Red if a part runs another leg than its own, every leg, or nothing without saying so.
+    assert [leg.key for leg in only_part(legs, row_table.leg_part("a:m:::2"))] == ["a:m:::2"], legs
+    assert only_part(legs, None) == legs
+    try:
+        only_part(legs, row_table.leg_part("c:*:9"))
+        raise AssertionError("a part no leg is was planned")
+    except ValueError:
+        pass
+    table = row_table.legs_text(["a|hook|x|m::|", "b|lane|-default,z||"])
+    listed = parts(table)
+    assert listed == [row_table.leg_part(leg.name) for leg in row_table.legs(row_table.parse(table))] \
+        and len(set(listed)) == 2, listed
     # What cargo resolves each spelling to, as `cargo tree` would answer: the defaults joined.
     resolved = {("a", False, ("x", "y")): ("default", "x", "y"), ("a", False, ("x",)): ("default", "x"),
                 ("a", True, ("default", "x", "y")): ("default", "x", "y"), ("b", True, ("z",)): ("z",),
@@ -1343,10 +1379,14 @@ def main(argv: list[str]) -> int:
         p.add_argument("--weights", type=Path, required=True)
         p.add_argument("--build-weights", type=Path, required=True)
         p.add_argument("--resolved", type=Path, default=None)
+        p.add_argument("--only-part", metavar="PART",
+                       help="plan the one leg whose part (row_table.leg_part) is PART")
         if mode == "run":
             p.add_argument("--repo", type=Path, required=True)
             p.add_argument("--target", type=Path, required=True)
             p.add_argument("--slots", type=Path, required=True)
+    lister = sub.add_parser("parts", help="print the parts of a lane that runs a table of legs, one a leg")
+    lister.add_argument("--table", type=Path, required=True)
     refresh = sub.add_parser("weights-from-log")
     refresh.add_argument("logs", type=Path, nargs="+")
     refresh.add_argument("--weights", type=Path, required=True)
@@ -1356,6 +1396,14 @@ def main(argv: list[str]) -> int:
         return selftest()
     if args.mode is None:
         parser.error("give --selftest or a mode")
+    if args.mode == "parts":
+        try:
+            names = parts(args.table.read_text(encoding="utf-8"))
+        except (OSError, ValueError, row_table.Malformed) as err:
+            print(f"nondefault-legs: FAIL -- {err}", file=sys.stderr)
+            return 1
+        print("\n".join(names))
+        return 0
     if args.mode == "weights-from-log":
         legs_t: dict[str, tuple[int, str]] = {}
         builds_t: dict[str, int] = {}
@@ -1381,7 +1429,7 @@ def main(argv: list[str]) -> int:
     notes: list[str] = []
     try:
         legs, keys, weights, owner = planned(args.records, args.weights, args.build_weights,
-                                             args.shards, notes, args.resolved)
+                                             args.shards, notes, args.resolved, args.only_part)
     except (OSError, ValueError) as err:
         print(f"nondefault-tests: FAIL -- {err}", file=sys.stderr)
         return 1
