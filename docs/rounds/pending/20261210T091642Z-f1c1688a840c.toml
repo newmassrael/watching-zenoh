@@ -1,0 +1,22 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+- Session tests that waited on threads run under the wz-host-sync model (bounded-preemption DFS with fair yield points and PCT seeded sampling, deadlock as failure, a discrete event clock); every engine spin goes through the seam; the replaced host-thread tests are retired, and the model tests run in their own lane C1mc, one leg per heavy search.
+'''
+changes = '''
+- d47e77c6b7 model spin yield points
+- 4686e32164 coop engine spin through the seam
+- e77dfa3b70 self-undeclare waits for the drop
+- b91f652e7d PCT sampled search
+- 3b97ed392f tests/model_sessions.rs, 19 tests
+- 10b148694f Search.bounded for samples only
+- 7871eddd07 retire the host thread tests
+- 6852071ffd merge of origin/main, conflicts only
+- 1cf3a6f407 build(ci): model_sessions in lane C1mc
+- f1c1688a84 nondefault_feature_legs exempt wz-capi-pico/model to C1mc
+'''
+verification = '''
+- model_sessions models:: ran 19 passed by bx; model_locks new tests by name; clippy -D warnings rc 0 for pico model and wide forms, host-sync model, capi-coop default, runtime-coop std+alloc+session-unicast; runci_plan --selftest and --check rc 0; nondefault_feature_legs_gate --selftest and --check rc 0; wz-plan runci_plan tests 6; 14 static gates rc 0.
+'''
+carry = '''
+- Pending deterministic-test rows: pico 34, capi-c 56, capi-coop 37, session-core 21, runtime-coop 19 and others (lane flakezero); runtime-tokio 129 go with the tokio exit.
+'''

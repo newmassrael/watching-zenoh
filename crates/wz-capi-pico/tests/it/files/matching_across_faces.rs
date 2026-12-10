@@ -34,9 +34,9 @@
 //!
 //! A peer that vanishes is the program's transport ending its stream at both
 //! ends at once (`Streams::cut`), nothing said on it. Whether a C callback may
-//! re-enter the session while the aggregate is held is `matching_multiface.rs`'s,
-//! on the host, where a lock inversion fails on a bounded wait rather than hangs
-//! the one thread a world runs on.
+//! re-enter the session while the aggregate is held is `model_sessions.rs`'s,
+//! under every schedule of the read tasks the model checker reaches, where a lock
+//! inversion is a deadlock the run reports rather than a hang.
 //!
 //! The sessions are sessions of the simulated world (`crate::world`) over streams of the
 //! program's transport (`crate::streams`): every wait is a count of turns, so the outcome is the

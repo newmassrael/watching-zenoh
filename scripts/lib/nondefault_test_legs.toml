@@ -3180,23 +3180,6 @@
 "wz-capi-pico:files::ext_handles_across_threads:::eb7302ab message-catalog" = ""
 "wz-capi-pico:files::ext_handles_across_threads:::eb7302ab message-payload" = ""
 "wz-capi-pico:files::ext_handles_across_threads:::eb7302ab object-pool" = ""
-"wz-capi-pico:files::get_roundtrip::c_get_on_a_time_base:c74ec3fc" = "wz-capi-pico|lane|files::get_roundtrip::c_get_on_a_time_base|"
-"wz-capi-pico:files::get_roundtrip::c_get_on_a_time_base:c74ec3fc -default" = ""
-"wz-capi-pico:files::get_roundtrip::c_get_on_a_time_base:c74ec3fc advanced" = ""
-"wz-capi-pico:files::get_roundtrip::c_get_on_a_time_base:c74ec3fc connectivity" = ""
-"wz-capi-pico:files::get_roundtrip::c_get_on_a_time_base:c74ec3fc link-udp" = ""
-"wz-capi-pico:files::get_roundtrip::c_get_on_a_time_base:c74ec3fc liveliness" = ""
-"wz-capi-pico:files::get_roundtrip::c_get_on_a_time_base:c74ec3fc liveliness-get" = ""
-"wz-capi-pico:files::get_roundtrip::c_get_on_a_time_base:c74ec3fc multi-thread" = ""
-"wz-capi-pico:files::get_roundtrip::c_get_on_a_time_base:c74ec3fc multicast-transport" = ""
-"wz-capi-pico:files::get_roundtrip::c_get_on_a_time_base:c74ec3fc object-pool" = ""
-"wz-capi-pico:files::get_roundtrip::c_get_on_a_time_base:c74ec3fc os-host" = ""
-"wz-capi-pico:files::get_roundtrip::c_get_on_a_time_base:c74ec3fc peer" = ""
-"wz-capi-pico:files::get_roundtrip::c_get_on_a_time_base:c74ec3fc query" = ""
-"wz-capi-pico:files::get_roundtrip::c_get_on_a_time_base:c74ec3fc queryable" = ""
-"wz-capi-pico:files::get_roundtrip::c_get_on_a_time_base:c74ec3fc scout" = ""
-"wz-capi-pico:files::get_roundtrip::c_get_on_a_time_base:c74ec3fc time-base" = ""
-"wz-capi-pico:files::get_roundtrip::c_get_on_a_time_base:c74ec3fc unstable-api" = ""
 
 # A get addressed to one peer through its door (`files::get_to_peer_door::`, the file behind
 # `get-to-peer`), the door that answers none where the callbacks are refused (`ffi::tests::`,
@@ -3722,9 +3705,8 @@
 # A time base the program supplies (`zext_time_base_*`): the doors' refusals and ownership
 # and a listening session that runs on the program's time with its control on the system's
 # (`time_base::`), a silent inbound link held to the accept timeout of the program's time
-# (`files::time_base_accept::`), an open's scouting window of the program's time
-# (`files::open_scouts_for_a_locator::an_open_on_a_time_base_...`) and a get held to a timeout
-# of the program's time (`files::get_roundtrip::c_get_on_a_time_base_...`): every name says
+# (`files::time_base_accept::`) and an open's scouting window of the program's time
+# (`files::open_scouts_for_a_locator::an_open_on_a_time_base_...`): every name says
 # `time_base`, which is the filter. The default build first, then the multi-threaded peer,
 # where the session's clock itself and its read's word run too.
 "wz-capi-pico:time_base:0a17fd74" = "wz-capi-pico|hook|time_base|"
@@ -3912,6 +3894,16 @@
 # NOTHING", the feature being new and no row naming it.
 "wz-host-sync:*:2d3220c0" = "wz-host-sync|hook||"
 "wz-host-sync:*:2d3220c0 std" = ""
+
+# The model checker (`wz-host-sync`'s `model`): the models of the crate's lock, condition
+# variable, parker, clock and threads, each run under every schedule of its threads up to the
+# checker's bound, the refusals of a deadlock, a lost increment, a lost wake and a spin that never
+# gives way among them
+# (`tests/model_locks.rs`, with a thread of `std`'s a run starts, which `model` carries through
+# `std-thread`), and its guard that fails a run whose thread waits outside the model
+# (`tests/model_outside.rs`), both of whose `required-features` is this feature.
+"wz-host-sync:models:::e3927ecf" = "wz-host-sync|hook|models::|"
+"wz-host-sync:models:::e3927ecf model" = ""
 
 # The host's locks in their form of one thread (`wz-host-sync`'s `one-thread`): a lock a flag, a
 # second take on its holder failing a debug build, a condition variable no notification

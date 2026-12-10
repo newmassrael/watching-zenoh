@@ -425,6 +425,7 @@ impl RawRwLock {
     /// Wait until no writer holds the word or waits for it, and count a reader.
     #[inline]
     fn read(&self) {
+        crate::preempt();
         let state = self.state.load(Ordering::Relaxed);
         if !Self::reader_may_enter(state)
             || self
@@ -468,6 +469,7 @@ impl RawRwLock {
     /// Wait until no thread holds the word, and hold it as its writer.
     #[inline]
     fn write(&self) {
+        crate::preempt();
         let state = self.state.load(Ordering::Relaxed);
         if state & (WRITER | READERS) != 0
             || self
@@ -527,6 +529,7 @@ impl RawRwLock {
         if state & READERS == 1 && state & WAITING != 0 {
             sys::wake_all(&self.state);
         }
+        crate::preempt();
     }
 
     /// Let the writer's hold go. Every mark goes with it, and every thread asleep on the word is
@@ -536,6 +539,7 @@ impl RawRwLock {
         if self.state.swap(0, Ordering::Release) & WAITING != 0 {
             sys::wake_all(&self.state);
         }
+        crate::preempt();
     }
 }
 

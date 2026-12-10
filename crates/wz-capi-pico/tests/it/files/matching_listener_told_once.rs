@@ -11,7 +11,7 @@
 //! same on every host.
 //!
 //! What a listener's release waits for while its callback runs on the read task is
-//! `matching_listener_release`'s.
+//! `model_sessions.rs`'s, under the model checker.
 
 // The sessions are driven by the program on its own time over the program's transport.
 #![cfg(all(

@@ -51,13 +51,22 @@
 //! trait ([`RawMutex`]), the flag and the typed lock over a raw lock ([`in_place::Mutex`]) alone,
 //! made of `core`: the lock a build of one thread there takes is the same flag a host's build of
 //! one thread takes.
+//!
+//! [`std_thread`] starts a thread of `std`'s (the `std-thread` feature), named and as many as
+//! the host gives, for a library with `std` whose thread is not one of the pool's.
+//!
+//! A build with the model checker (the `model` feature, which a crate's tests turn on) answers
+//! every wait on a word, wake, thread, sleep and clock reading of a thread of a model's run from
+//! the model, and those of every other thread from the host, and its typed forms are the in-place
+//! ones: a test of threads runs under each schedule of its threads up to a bound, on a clock that
+//! moves only when every thread sleeps, and a deadlock fails it instead of hanging it.
 
 #![no_std]
 
 // Nothing here allocates: a lock and a condition variable are a word of their owner's, and a
 // thread's body lies in a record of a static pool.
 
-#[cfg(test)]
+#[cfg(any(test, feature = "model", feature = "std-thread"))]
 extern crate std;
 
 // The raw lock's trait and the body of a build of one thread need no host: they are what a build
@@ -102,13 +111,33 @@ use core::time::Duration;
 #[cfg(unix)]
 mod unix;
 #[cfg(unix)]
-use unix as sys;
+use unix as host;
 #[cfg(any(windows, all(test, unix)))]
 mod counter;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
-use windows as sys;
+use windows as host;
+// The host's calls; in a build with the model checker (`model`), the model's on a thread of a
+// model's run and the host's on every other thread.
+#[cfg(all(any(unix, windows), not(feature = "model")))]
+use host as sys;
+#[cfg(all(any(unix, windows), feature = "model"))]
+pub mod model;
+#[cfg(all(any(unix, windows), feature = "model"))]
+use model::hooked as sys;
+
+#[cfg(all(any(unix, windows), feature = "std-thread"))]
+pub mod std_thread;
+
+/// A point where the model checker may run another thread of a model's run: each take and release
+/// of a lock, a park, an unpark and a notification. Nothing in a build without it.
+#[cfg(any(unix, windows))]
+#[inline(always)]
+fn preempt() {
+    #[cfg(feature = "model")]
+    model::point();
+}
 
 /// The host's wall clock: the seconds and nanoseconds since the Unix epoch, `None` for a clock set
 /// before it. `CLOCK_REALTIME` on a POSIX host, the precise system time on Windows. Set by the
@@ -173,6 +202,7 @@ impl Parker {
     /// from `EMPTY` to `PARKED` in one step, so a wake either finds the thread marked as waiting
     /// and wakes it, or is kept for it.
     fn park_until(&self, deadline_ns: Option<u64>) -> bool {
+        preempt();
         if self.state.fetch_sub(1, Ordering::Acquire) == NOTIFIED {
             return true;
         }
@@ -186,6 +216,7 @@ impl Parker {
 
     /// Wake the thread that waits, or the next wait.
     pub fn unpark(&self) {
+        preempt();
         if self.state.swap(NOTIFIED, Ordering::Release) == PARKED {
             sys::wake_one(&self.state);
         }
@@ -378,6 +409,7 @@ impl RawLock {
     /// Take the lock if no thread holds it, without waiting: whether it was taken.
     #[inline]
     pub fn try_lock(&self) -> bool {
+        preempt();
         self.state
             .compare_exchange(UNLOCKED, LOCKED, Ordering::Acquire, Ordering::Relaxed)
             .is_ok()
@@ -398,6 +430,7 @@ impl RawLock {
         {
             self.hand_over();
         }
+        preempt();
     }
 
     /// A release that found a sleeper counted: give the lock to the sleepers, not to whoever
@@ -575,6 +608,7 @@ impl RawCondvar {
         if cfg!(feature = "one-thread") {
             return;
         }
+        preempt();
         let seen = self.epoch.load(Ordering::Relaxed);
         if seen & WAITERS != 0 {
             self.notify_marked(seen);
@@ -649,6 +683,12 @@ impl Instant {
     /// The time from `earlier` to this reading; zero when `earlier` is later.
     pub fn duration_since(&self, earlier: Self) -> Duration {
         Duration::from_nanos(self.0.saturating_sub(earlier.0))
+    }
+
+    /// The reading `duration` after this one, `None` past the clock's reach.
+    pub fn checked_add(&self, duration: Duration) -> Option<Self> {
+        let nanos = u64::try_from(duration.as_nanos()).ok()?;
+        self.0.checked_add(nanos).map(Self)
     }
 }
 
@@ -1058,6 +1098,32 @@ pub fn env_var<R>(name: &core::ffi::CStr, read: impl FnOnce(Option<&[u8]>) -> R)
 #[cfg(any(unix, windows))]
 pub fn sleep_ms(ms: u64) {
     sys::sleep_ms(ms);
+}
+
+/// Sleep the calling thread for at least `duration`, a part of a microsecond rounded up: the shape
+/// of `std::thread::sleep`, through the host's sleep ([`sleep_us`]).
+#[cfg(any(unix, windows))]
+pub fn sleep(duration: Duration) {
+    sleep_us(u64::try_from(duration.as_nanos().div_ceil(1_000)).unwrap_or(u64::MAX));
+}
+
+/// Let another thread run before the calling one goes on: `sched_yield` on a POSIX host,
+/// `SwitchToThread` on Windows, the shape of `std::thread::yield_now`. In a model checker's run
+/// the calling thread gives way to the others (`model`), as a thread that waits on them must.
+#[cfg(any(unix, windows))]
+pub fn yield_now() {
+    sys::yield_now();
+}
+
+/// A turn of a loop that waits by spinning on what another thread does: the processor's hint
+/// (`core::hint::spin_loop`), and in a model checker's run a point where the spinning thread
+/// gives way to the others, so a spin on a thread the schedule holds back ends. A loop that
+/// retries a write another thread raced needs no other thread and spins with the plain hint.
+#[inline(always)]
+pub fn spin_loop() {
+    #[cfg(all(any(unix, windows), feature = "model"))]
+    model::yield_point();
+    core::hint::spin_loop();
 }
 
 /// How many CPUs the calling thread may run on, which the threads it starts inherit: its affinity

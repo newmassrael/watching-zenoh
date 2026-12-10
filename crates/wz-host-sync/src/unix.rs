@@ -521,6 +521,12 @@ pub(crate) fn sleep_ms(ms: u64) {
     sleep_us(ms.saturating_mul(1_000));
 }
 
+/// `sched_yield`: another thread ready on the processor runs first, where there is one.
+pub(crate) fn yield_now() {
+    // SAFETY: no argument; it cannot fail on Linux, and a refusal elsewhere only means none ran.
+    let _ = unsafe { libc::sched_yield() };
+}
+
 /// The CPUs of the calling thread's affinity mask on Linux and Android, those online elsewhere and
 /// where the mask is not read; `None` where neither is told (`crate::cpus_allowed`).
 pub(crate) fn cpus_allowed() -> Option<usize> {
