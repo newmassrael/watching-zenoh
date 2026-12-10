@@ -1261,8 +1261,8 @@
 # and is the session's own (`tests::an_advanced_session_holds_a_fixed_table_of_listener_rows_`).
 "wz-capi-coop:tests::an_advanced_session_holds_a_fixed_table_of_listener_rows_of_its_own:8ddc8707" = "wz-capi-coop|hook|tests::an_advanced_session_holds_a_fixed_table_of_listener_rows_of_its_own|"
 "wz-capi-coop:tests::an_advanced_session_holds_a_fixed_table_of_listener_rows_of_its_own:8ddc8707 advanced" = ""
-"wz-capi-coop:tests::an_open_keeps_a_zeroed_ring_of_its_own_for_its_caches:8ddc8707" = "wz-capi-coop|hook|tests::an_open_keeps_a_zeroed_ring_of_its_own_for_its_caches|"
-"wz-capi-coop:tests::an_open_keeps_a_zeroed_ring_of_its_own_for_its_caches:8ddc8707 advanced" = ""
+"wz-capi-coop:tests::an_open_lays_a_table_of_its_own_for_its_caches:8ddc8707" = "wz-capi-coop|hook|tests::an_open_lays_a_table_of_its_own_for_its_caches|"
+"wz-capi-coop:tests::an_open_lays_a_table_of_its_own_for_its_caches:8ddc8707 advanced" = ""
 "wz-capi-coop:tests::an_open_whose_clock_bound_is_refused_opens_nothing:d6a3fc7b" = "wz-capi-coop|hook|tests::an_open_whose_clock_bound_is_refused_opens_nothing|"
 "wz-capi-coop:tests::an_open_whose_clock_bound_is_refused_opens_nothing:d6a3fc7b node-clock" = ""
 
@@ -1290,10 +1290,10 @@
 "wz-capi-coop:tests::arena:::3eccc9ea listen" = ""
 "wz-capi-coop:tests::arena:::3eccc9ea tables-on-use" = ""
 
-# The advanced publishers' and subscribers' places in the session's arena and the ring their
-# caches keep their samples in (`advanced`, which turns on `advanced-cache`): a plan with every
-# row lays out their places and the ring beside the key arena (`tests::arena::`), and an open
-# keeps a zeroed ring of its own (`tests::an_open_keeps_a_zeroed_ring_of_its_own_for_its_caches`).
+# The advanced publishers' and subscribers' places in the session's arena and the table of chunks
+# their caches keep their samples in (`advanced`, which turns on `advanced-cache`): a plan with
+# every row lays out their places and the table beside the key arena (`tests::arena::`), and an
+# open lays a table of its own (`tests::an_open_lays_a_table_of_its_own_for_its_caches`).
 # One build for the two rows.
 "wz-capi-coop:tests::arena:::8ddc8707" = "wz-capi-coop|hook|tests::arena::|"
 "wz-capi-coop:tests::arena:::8ddc8707 advanced" = ""
@@ -5915,8 +5915,6 @@
 "wz-session-core:response_build:::eba6f4e1" = "wz-session-core|hook|response_build::|"
 "wz-session-core:response_build:::eba6f4e1 codec-response" = ""
 "wz-session-core:response_build:::eba6f4e1 shared-key-ids" = ""
-"wz-session-core:round::tests::a_given_back_group_buffer_is_kept_while_a_record_reads_in_it:c47c106c" = "wz-session-core|hook|round::tests::a_given_back_group_buffer_is_kept_while_a_record_reads_in_it|"
-"wz-session-core:round::tests::a_given_back_group_buffer_is_kept_while_a_record_reads_in_it:c47c106c alloc" = ""
 
 # The initiator's half of the same window (`scout_initiator::`): why a datagram that reached it
 # advanced nothing, each verdict its own (`scout-rx-verdicts`), in a module the two scouting
