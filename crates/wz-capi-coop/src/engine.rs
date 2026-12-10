@@ -14095,9 +14095,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // the allocator where the tables take their memory on use.
         let tables = RuntimeTables;
         let from = match plan {
-            // The first region that admits the config, the regions asked once here.
+            // The first region that admits the config, the regions asked once here, its shape
+            // read over the links it opens on: a stack of datagrams alone opens no stream its
+            // config names.
             PlanFrom::Regions(regions) => Self::by_region(
-                regions.admitted(&config)?,
+                regions.region_of(
+                    crate::arena::PlanShape::of(&config).over::<L>(),
+                    &config.limits,
+                )?,
                 #[cfg(not(wz_on_use))]
                 &links,
             ),

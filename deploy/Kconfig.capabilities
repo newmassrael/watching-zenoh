@@ -14,6 +14,14 @@ config WZ_CAP_LINK_UDP
 	  zenoh-pico's switch for it: Z_FEATURE_LINK_UDP_UNICAST.
 	  Exported by: pico, c.
 
+config WZ_CAP_LINK_TCP
+	bool "link-tcp"
+	default y
+	help
+	  A tcp/ endpoint to dial and to listen on. Off, a tcp/ endpoint is a scheme no link of the build opens, refused before anything is opened, and a build that opens no other stream holds each link's transmit slots within UDP's link MTU.
+	  zenoh-pico's switch for it: Z_FEATURE_LINK_TCP.
+	  Exported by: pico.
+
 config WZ_CAP_TIMESTAMPING
 	bool "timestamping"
 	default n
@@ -497,6 +505,7 @@ config WZ_CAP_LINK_TLS
 	bool "link-tls"
 	default n
 	depends on WZ_CAP_TLS_MBEDTLS
+	select WZ_CAP_LINK_TCP
 	select WZ_CAP_TLS_MATERIAL_AT_LINK
 	select WZ_CAP_TLS_EMPTY_ROOTS_REFUSED
 	help

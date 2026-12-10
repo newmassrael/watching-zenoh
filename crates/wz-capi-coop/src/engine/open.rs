@@ -209,11 +209,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
 impl<'h> OpenFrom<'h> {
     /// The plan the open reserves and lends by: a region's, read where the region keeps it, or
-    /// (`runtime-plan`) the rows of `config` and after them those its holds name
+    /// (`runtime-plan`) the rows of `shape`, the config's over the session's links
+    /// (`PlanShape::over`), under the config's limits, and after them those its holds name
     /// (`lay_out_open`), laid out in `laid_out`, which the open's frame holds: the plan is read
     /// where it lies and never handed back by value.
     fn plan<'p>(
         &self,
+        #[cfg(any(feature = "runtime-plan", test))] shape: crate::arena::PlanShape,
         #[cfg(any(feature = "runtime-plan", test))] config: &CoopConfig<Counted>,
         #[cfg(any(feature = "runtime-plan", test))] laid_out: &'p mut core::mem::MaybeUninit<
             RegionPlan,
@@ -230,7 +232,7 @@ impl<'h> OpenFrom<'h> {
                 let mut open = OpenPlan::blank();
                 #[cfg(not(feature = "runtime-plan"))]
                 let mut open = ArenaPlan::vacant();
-                open.count(config, resolve_limits(config))?;
+                open.lay_out(shape, resolve_limits(config))?;
                 lay_out_open(&mut open, holds)?;
                 Ok(&*laid_out.write(open))
             }
