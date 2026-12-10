@@ -74,9 +74,11 @@ driver of `deploy/tokio_exit_ratchet.json` (`docs/agent-reference.md`
   line, no multi-line bullet wraps, no Co-Authored-By / "Generated with Claude
   Code" / emoji.
 - **Push to `main` only with `bash scripts/land.sh`** (owner, 2026-10-27). It
-  submits HEAD to the landing queue (`bx --land`, `[land]` in `bx.toml`) and
-  waits; the queue's one integrator merges it, files its ledger round with the
-  number the store gives it there, judges it with the pre-push hook and pushes.
+  submits HEAD to the landing queue (`bx --land`, `[land]` in `bx.toml`),
+  prints `LAND_ITEM=<id>` and ends; `bash scripts/land.sh --wait <item>`
+  waits for its end and moves the branch onto `origin/main`. The queue's one
+  integrator merges it, files its ledger round with the number the store
+  gives it there, judges it with the pre-push hook and pushes.
   No lane runs before `land.sh`, and neither it nor the queue runs one
   (owner, 2026-12-05: local verification and a landing each within five
   minutes). Hosted CI judges the lanes on every push to main, and a red there
