@@ -5909,13 +5909,16 @@ layer_c1det_simulated_world_seeds() {
 # such scenario under the model checker of wz-host-sync (`model`): one thread at a time on the
 # model's clock, every schedule within a preemption bound and runs drawn by PCT's priorities from a
 # fixed seed, a deadlock a failure rather than a hang. Each verdict is a function of the sources.
+# The reply channel's waits (`src/placed_channel.rs`, its deadline, a put and a close from another
+# thread) and the session's time given to threads at once (`src/last_timestamp.rs`, `src/pubsub.rs`)
+# run under it too, as unit tests of the library behind the same feature.
 #
 # Each leg is a part of its own (`runci_plan.LEG_PARTED`): a test, or the few that take seconds,
 # whose run is a process of its own, so the lane's quarter of an hour is spread over parts. No leg
 # reads what another wrote: each scenario opens its own sessions over its own streams, and the
 # warm-up run a search makes first is made in the process that searches.
 layer_c1mc_model_checked_sessions() {
-    local features="model,app-transport,time-base,session-step,config-drive,advanced,peer,query,queryable,liveliness"
+    local features="model,app-transport,time-base,session-step,config-drive,advanced,peer,query,queryable,liveliness,placed-channels"
     _runci_legs_open C1mc "${WZ_C1MC_PART:-}" "${WZ_C1MC_PART_LEGS:-}" || return 1
     _runci_leg windows -- _runci_guarded_test "C1mc windows" \
         cargo test -p wz-capi-pico --features "$features" --test model_sessions -- models::the_ --test-threads=1
@@ -5943,6 +5946,10 @@ layer_c1mc_model_checked_sessions() {
         cargo test -p wz-capi-pico --features "$features" --test model_sessions -- models::a_callback_that_blocks_past_the_lease_stops_the_keep_alives_with_the_read --test-threads=1
     _runci_leg quick -- _runci_guarded_test "C1mc quick" \
         cargo test -p wz-capi-pico --features "$features" --test model_sessions -- models::an_idle_close_returns_without_waiting_on_the_clock models::a_get_on_a_time_base_ends_only_when_the_programs_time_passes_its_timeout models::a_callback_that_blocks_briefly_keeps_the_session_and_its_delivery models::a_session_opened_without_its_read_task_is_stepped_by_the_program --test-threads=1
+    _runci_leg channel-waits -- _runci_guarded_test "C1mc channel-waits" \
+        cargo test -p wz-capi-pico --features "$features" --lib -- placed_channel::tests::replies::a_receive_waits_until_its_deadline placed_channel::tests::replies::a_waiting_receive_takes_what_another_thread_puts placed_channel::tests::replies::a_receive_with_no_deadline_wakes_at_the_close --exact --test-threads=1
+    _runci_leg session-time -- _runci_guarded_test "C1mc session-time" \
+        cargo test -p wz-capi-pico --features "$features,advanced-node-clock" --lib -- last_timestamp::tests::threads_reading_one_instant_together_are_given_distinct_increasing_times pubsub::one_session_time_tests::programs_and_publishers_on_threads_are_given_distinct_increasing_times --exact --test-threads=1
     _runci_legs_close
 }
 
