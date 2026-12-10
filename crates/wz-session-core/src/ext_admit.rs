@@ -3322,6 +3322,168 @@ mod tests {
         }
     }
 
+    /// A chain whose document states its admission is judged by the scan as a participant's
+    /// hand rule judges it: each chain read under the set zenoh-pico's reading is
+    /// (`documented_admission::PICO`) gives the verdict [`judge_entries`] gives the same chain
+    /// under [`ChainRules::Pico`], read whole by an observer.
+    #[cfg(any(
+        all(
+            feature = "codec-frame",
+            feature = "codec-response-final",
+            feature = "rx-response",
+            any(feature = "alloc", feature = "session-unicast", wz_group_frames)
+        ),
+        all(
+            feature = "codec-frame",
+            feature = "rx-control",
+            any(feature = "alloc", feature = "session-unicast", wz_group_frames)
+        )
+    ))]
+    mod documented_admission {
+        use super::*;
+        use sce_forge_runtime::codec::{
+            AdmissionSet, ChainHook, ChainSite, EntryRefused, Refusal, RefusedEntry,
+        };
+
+        /// zenoh-pico's reading as a set: an unknown mandatory entry refused, the reserved
+        /// encoding and the bytes a body leaves read past.
+        static PICO: AdmissionSet = AdmissionSet {
+            refuse_unknown_mandatory: true,
+            refuse_reserved: false,
+            refuse_unread_body: false,
+        };
+
+        /// Chains of a message that declares `qos` (`0x21`) and a timestamp (`0x42`). Each is
+        /// one entry or a few, the last with `Z` clear.
+        const CHAINS: [&[u8]; 12] = [
+            // An unknown entry, not mandatory: read past.
+            &[0x0F],
+            // An unknown entry marked mandatory.
+            &[0x1F],
+            &[0x21, 0x05],
+            // qos marked mandatory is not the identity the message declares.
+            &[0x31, 0x05],
+            // A timestamp of a one-byte id.
+            &[0x42, 0x03, 0x01, 0x01, 0xAA],
+            // A timestamp whose id is longer than sixteen bytes.
+            &[0x42, 0x02, 0x01, 0x11],
+            // A timestamp whose id runs past its body.
+            &[0x42, 0x02, 0x01, 0x05],
+            // The reserved encoding, without and with the mandatory mark.
+            &[0x6F],
+            &[0x7F],
+            &[0xA1, 0x05, 0x1F],
+            // Two unknown mandatory entries: the first is the verdict.
+            &[0x9E, 0x1F],
+            // qos twice: each read.
+            &[0xA1, 0x05, 0x21, 0x06],
+        ];
+
+        /// A hook that reads for an observer: shown every entry, whatever a chain admits.
+        struct Observer;
+
+        impl<'f, E: ?Sized> ChainHook<'f, E> for Observer {
+            const ADMITS: bool = false;
+
+            fn entry(&mut self, _: ChainSite, _: &E, _: &'f [u8]) -> Result<(), EntryRefused> {
+                Ok(())
+            }
+        }
+
+        /// The verdict a participant reports for the entry the scan refused, admissible where it
+        /// refused none.
+        fn verdict(refusal: Option<(ChainSite, RefusedEntry)>) -> ExtAdmission {
+            let Some((_, entry)) = refusal else {
+                return ExtAdmission::Admissible;
+            };
+            let identity = u8::try_from(entry.identity).expect("an identity is one byte");
+            let eid = if entry.mandatory {
+                identity | EXT_FLAG_M
+            } else {
+                identity
+            };
+            match entry.why {
+                Refusal::UnknownMandatory => ExtAdmission::UnknownMandatory { eid },
+                Refusal::Reserved => ExtAdmission::ReservedEncoding { eid },
+                Refusal::MalformedBody(_) | Refusal::UnreadBody => {
+                    ExtAdmission::MalformedExt { eid }
+                }
+                why => panic!("{eid:#04x}: no chain of these refuses {why:?}"),
+            }
+        }
+
+        /// For each chain of [`CHAINS`] after the bytes `head`, the verdict of a read of
+        /// `$view` under [`PICO`] and the hand rule's verdict on the chain the observer read.
+        macro_rules! assert_documented_as_hand_rule {
+            ($view:ty, $carrier:expr, $head:expr) => {{
+                let head: [u8; 2] = $head;
+                for chain in CHAINS {
+                    let mut frame = [0u8; 8];
+                    let (start, rest) = frame.split_at_mut(head.len());
+                    start.copy_from_slice(&head);
+                    rest[..chain.len()].copy_from_slice(chain);
+                    let wire = &frame[..head.len() + chain.len()];
+
+                    let mut cursor = sce_forge_runtime::codec::SceCursor::new(wire);
+                    let mut view = <$view>::default();
+                    let mut hook = sce_forge_runtime::codec::Admitting::new(&PICO, ());
+                    let read = <$view>::decode_with(&mut cursor, &mut view, &mut hook);
+                    assert_eq!(
+                        read.is_err(),
+                        hook.refusal().is_some(),
+                        "{wire:02x?}: a read fails where its admission refused"
+                    );
+                    let documented = verdict(hook.refusal());
+
+                    let mut cursor = sce_forge_runtime::codec::SceCursor::new(wire);
+                    let mut view = <$view>::default();
+                    <$view>::decode_with(&mut cursor, &mut view, &mut Observer)
+                        .expect("an observer reads every chain");
+                    let walked = view
+                        .extensions
+                        .as_option()
+                        .map(|chain| crate::ext_view::walked(Some(chain)));
+                    assert_eq!(
+                        documented,
+                        judge_entries(ChainRules::Pico, $carrier, walked),
+                        "{wire:02x?}: the document's admission is the hand rule's"
+                    );
+                }
+            }};
+        }
+
+        #[cfg(all(
+            feature = "codec-frame",
+            feature = "codec-response-final",
+            feature = "rx-response",
+            any(feature = "alloc", feature = "session-unicast", wz_group_frames)
+        ))]
+        #[test]
+        fn a_finals_documented_admission_judges_as_the_hand_rule() {
+            let mid = wire_const::N_MID_RESPONSE_FINAL | wire_const::FLAG_N_Z;
+            assert_documented_as_hand_rule!(
+                wz_codecs::response_final::ResponseFinalView,
+                ExtCarrier::Network(NetworkEnvelope::ResponseFinal),
+                [mid, 4]
+            );
+        }
+
+        #[cfg(all(
+            feature = "codec-frame",
+            feature = "rx-control",
+            any(feature = "alloc", feature = "session-unicast", wz_group_frames)
+        ))]
+        #[test]
+        fn an_oams_documented_admission_judges_as_the_hand_rule() {
+            let mid = wire_const::N_MID_OAM | wire_const::FLAG_N_Z;
+            assert_documented_as_hand_rule!(
+                wz_codecs::oam::OamView,
+                ExtCarrier::Network(NetworkEnvelope::Oam),
+                [mid, 6]
+            );
+        }
+    }
+
     /// The hook's verdict on a chain whose every entry the rule read past is the one the message's
     /// own space gives, fixed when the hook is made: admissible for a message this build names,
     /// unjudged for one it cannot, and a message with no chain admissible either way. A body's
