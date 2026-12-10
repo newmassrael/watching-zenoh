@@ -3268,26 +3268,9 @@ impl<R: SessionRuntime, T: TimeSource> OwnMappingSpace for SessionLinkActions<R,
 }
 
 impl<R: SessionRuntime, T: TimeSource> ResponseSink for SessionLinkActions<R, T> {
-    // A reply that cannot be written is counted and its requester is told by an Err in its place,
-    // so its get does not end as if nothing had matched. An Err that cannot be written either is
-    // counted once, with the reply it stands for, and has nothing in its place.
     #[cfg(all(feature = "codec-response", feature = "storage-profile"))]
     fn send_reply_parts(&self, parts: crate::reply_stage::ReplyParts<'_>) {
-        if self.dispatch_reply_parts(parts).is_ok() {
-            return;
-        }
-        self.unwritable_replies.fetch_add(1, Ordering::Relaxed);
-        crate::diag_warn!("a reply to request {} could not be written", parts.rid);
-        #[cfg(feature = "query-reply-err")]
-        if matches!(parts.kind, crate::reply_stage::PartsKind::Reply { .. }) {
-            let _ = self.dispatch_reply_parts(crate::reply_stage::ReplyParts {
-                kind: crate::reply_stage::PartsKind::Err {
-                    encoding: None,
-                    payload: UNWRITABLE_REPLY,
-                },
-                ..parts
-            });
-        }
+        let _ = self.send_reply_or_err(parts);
     }
     #[cfg(feature = "codec-response-final")]
     fn send_response_final(
@@ -3343,14 +3326,6 @@ impl<R: SessionRuntime, T: TimeSource> ResponseSink for SessionLinkActions<R, T>
 #[cfg(all(feature = "codec-response", feature = "storage-profile"))]
 struct UnwritableReply;
 
-/// The payload of the Err a session sends in the place of a reply it could not write.
-#[cfg(all(
-    feature = "codec-response",
-    feature = "storage-profile",
-    feature = "query-reply-err"
-))]
-const UNWRITABLE_REPLY: &[u8] = b"the reply could not be written";
-
 #[cfg(all(feature = "codec-response", feature = "storage-profile"))]
 impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// How many replies handed to this session it could not write, each counted once: their own
@@ -3358,6 +3333,29 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// where the build writes one (`query-reply-err`) and that Err can be written.
     pub fn unwritable_replies(&self) -> u32 {
         self.unwritable_replies.load(Ordering::Relaxed)
+    }
+
+    /// Send the reply of `parts` as [`ResponseSink::send_reply_parts`] does: the parts that went to
+    /// the link, the reply's own or, where its own bytes cannot be written, the Err in its place
+    /// ([`crate::reply_stage::ReplyParts::err_in_place`]); `None` where neither could be written.
+    /// The reply is counted ([`Self::unwritable_replies`]) once, whether an Err stands in its place
+    /// or not. A caller that holds a reply its link had no room for holds what this answers.
+    pub fn send_reply_or_err<'p>(
+        &self,
+        parts: crate::reply_stage::ReplyParts<'p>,
+    ) -> Option<crate::reply_stage::ReplyParts<'p>> {
+        if self.dispatch_reply_parts(parts).is_ok() {
+            return Some(parts);
+        }
+        self.note_unwritable_reply(parts.rid);
+        let err = parts.err_in_place()?;
+        self.dispatch_reply_parts(err).ok().map(|()| err)
+    }
+
+    /// One reply the session could not write, of the request `rid`: counted, and told.
+    fn note_unwritable_reply(&self, rid: crate::wire_id::RequestId) {
+        self.unwritable_replies.fetch_add(1, Ordering::Relaxed);
+        crate::diag_warn!("a reply to request {} could not be written", rid);
     }
 
     // A reply is written as the codec's borrowed `Response` from the parts it was described
@@ -16606,8 +16604,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// [`ResponseSink::send_reply_parts`] hands the link, its key named as that send names it, for
     /// a sender that holds a reply its link had no room for and sends it once the link has
     /// ([`Self::send_written_reply`]): what was written, `None` where it does not fit `out` or the
-    /// session writes its replies as owned messages (it judges or rewrites them). Nothing is
-    /// dispatched, and nothing is counted as sent.
+    /// session writes its replies as owned messages (it judges or rewrites them). A reply whose own
+    /// bytes cannot be written is counted ([`Self::unwritable_replies`]), and the Err in its place
+    /// is written instead where one can be (`ReplyParts::err_in_place`). Nothing is dispatched,
+    /// and nothing is counted as sent.
     ///
     /// [`ResponseSink::send_reply_parts`]: crate::response_sink::ResponseSink::send_reply_parts
     #[cfg(all(feature = "codec-response", feature = "storage-profile"))]
@@ -16620,13 +16620,34 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         if !self.reply_can_be_written_from_parts() {
             return None;
         }
+        match self.write_reply_into(parts, out) {
+            Ok(written) => written,
+            Err(UnwritableReply) => {
+                self.note_unwritable_reply(parts.rid);
+                let err = parts.err_in_place()?;
+                self.write_reply_into(err, out).ok().flatten()
+            }
+        }
+    }
+
+    /// The reply of `parts` written into `out` as [`Self::write_reply_parts`] writes it: `None`
+    /// where it does not fit `out`, and `Err` where its own bytes cannot be written, whatever the room.
+    #[cfg(all(feature = "codec-response", feature = "storage-profile"))]
+    fn write_reply_into(
+        &self,
+        parts: crate::reply_stage::ReplyParts<'_>,
+        out: &mut [u8],
+    ) -> Result<Option<WrittenReply>, UnwritableReply> {
         let wire = parts.with_err_key(self.params.policy.reply_err_key());
-        let writer = crate::lent_response::ResponseWriter::new(wire).ok()?;
+        let writer =
+            crate::lent_response::ResponseWriter::new(wire).map_err(|_| UnwritableReply)?;
         #[cfg(feature = "shared-key-ids")]
         let writer = writer.naming(self.with_facts(|facts| {
             let keys = &mut facts.link_keys;
             keys.reply_key(parts.rid, parts.keyexpr)
         }));
+        // A length the writer counts is of bytes it can write: past that, only `out`'s room refuses.
+        writer.encoded_len().map_err(|_| UnwritableReply)?;
         #[cfg(feature = "transport-stats")]
         let class = self.stats_keys_of(
             crate::network_message::reply_parts_stats_class(&parts),
@@ -16635,14 +16656,17 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         #[cfg(not(feature = "transport-stats"))]
         let class = crate::stats::NetworkStatsClass::unread();
         let mut buf = crate::tx_buf::SliceTxBuf::new(out);
-        writer
+        if writer
             .encode_tx(&mut crate::tx_buf::TxSink::over(&mut buf))
-            .ok()?;
-        Some(WrittenReply {
+            .is_err()
+        {
+            return Ok(None);
+        }
+        Ok(Some(WrittenReply {
             len: crate::tx_buf::TxBuf::len(&buf),
             qos: parts.qos,
             class,
-        })
+        }))
     }
 
     /// Send `bytes`, a reply [`Self::write_reply_parts`] wrote as `written` says, as
