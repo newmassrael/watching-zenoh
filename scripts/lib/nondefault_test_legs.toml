@@ -3318,8 +3318,12 @@
 "wz-capi-pico:files::outbound_key_policy_faces:::f9bc9a73 time-base" = ""
 "wz-capi-pico:files::outbound_key_policy_faces:::f9bc9a73 unstable-api" = ""
 "wz-capi-pico:files::placed_channel_doors:::97b9ce0d" = "wz-capi-pico|hook|files::placed_channel_doors::|"
+"wz-capi-pico:files::placed_channel_doors:::97b9ce0d app-transport" = ""
+"wz-capi-pico:files::placed_channel_doors:::97b9ce0d config-drive" = ""
 "wz-capi-pico:files::placed_channel_doors:::97b9ce0d object-pool" = ""
 "wz-capi-pico:files::placed_channel_doors:::97b9ce0d placed-channels" = ""
+"wz-capi-pico:files::placed_channel_doors:::97b9ce0d session-step" = ""
+"wz-capi-pico:files::placed_channel_doors:::97b9ce0d time-base" = ""
 
 # What a querier's get moves in, between two sessions of the simulated world of `it`
 # (`files::querier_get_moved_parts::`): the program's transport, the time base and the drive
