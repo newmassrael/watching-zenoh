@@ -350,11 +350,22 @@ def hold(script: str, argv: list[str] | None = None, root: pathlib.Path | None =
     os.environ[HELD_ENV] = str(os.getpid())
     limit = mb * 1024
     owner = os.getpid()
-    state = {"reads": 0, "over": False, "tree": 0, "parent": owner}
+    state = {"reads": 0, "over": False, "tree": 0, "parent": owner, "reading": False}
     _HELD.update(budget=budget, owner=owner, limit_mb=mb)
     _prctl()
 
-    def read(_signum: int, _frame: object) -> None:
+    def read(signum: int, frame: object) -> None:
+        # A read of a large process tree can outlast the interval: the tick that comes during it
+        # would run the handler inside itself, and on a loaded machine again inside that one.
+        if state["reading"]:
+            return
+        state["reading"] = True
+        try:
+            reading(signum, frame)
+        finally:
+            state["reading"] = False
+
+    def reading(_signum: int, _frame: object) -> None:
         state["reads"] += 1
         me = os.getpid()
         held = _status_kb(me)[1]
@@ -890,7 +901,7 @@ def selftest() -> int:
             ("forks.py", 64, "local"), ("grows.py", 48, "local"), ("grows.py --selftest", 48, "local"), ("holds.py", 500, "local"),
             ("holds.py --big", 400, "local"), ("holds.py --selftest", 100, "local"),
             ("late.py", 100, "local"), ("lingers.py", 64, "local"), ("missing.py", 10, "local"), ("nester.py", 100, "local"), ("nohold.py", 100, "local"),
-            ("nohold.py --check", 10, "local"), ("orphans.py", 100, "local"), ("pathed.py", 100, "local"), ("sleeper.py", 100, "local"), ("spawns.py", 400, "local"), ("swallows.py", 48, "local"),
+            ("nohold.py --check", 10, "local"), ("orphans.py", 100, "local"), ("pathed.py", 100, "local"), ("reenters.py", 100, "local"), ("sleeper.py", 100, "local"), ("spawns.py", 400, "local"), ("swallows.py", 48, "local"),
             ("terminated.py", 400, "local"), ("waits.py", 64, "local")))
         # A tool that holds N MB of its own (--big: 72, else 8), for S seconds.
         (lib / "holds.py").write_text(tool(
@@ -921,6 +932,13 @@ def selftest() -> int:
             "child = subprocess.Popen([sys.executable, str(here / 'holds.py'), '8', '30'])\n"
             "(here / 'terminated.pid').write_text(str(child.pid))\nchild.wait()"))
         (lib / "sleeper.py").write_text(tool("import time\ntime.sleep(float(sys.argv[1]))"))
+        # A tool whose read is interrupted by the next tick, as a read of a large process tree on
+        # a loaded machine is: each read it makes calls the handler again, and it prints how many.
+        (lib / "reenters.py").write_text(tool(
+            "import signal\nsignal.setitimer(signal.ITIMER_REAL, 0)\nread = signal.getsignal(signal.SIGALRM)\n"
+            "depth = [0]\nown = tool_memory._status_kb\ndef ticked(pid):\n    depth[0] += 1\n"
+            "    if depth[0] < 200:\n        read(signal.SIGALRM, None)\n    return own(pid)\n"
+            "tool_memory._status_kb = ticked\nread(signal.SIGALRM, None)\nprint(depth[0])"))
         (lib / "nester.py").write_text(tool(
             "import pathlib, subprocess\nhere = pathlib.Path(__file__).parent\n"
             "sys.exit(subprocess.run([sys.executable, str(here / 'sleeper.py'), '0']).returncode)"))
@@ -1016,6 +1034,13 @@ def selftest() -> int:
         expect("a run granted less than its budget holds itself to its share of the grant",
                granted.returncode == OVER_BUDGET and "over the 60 MB" in granted.stderr,
                (granted.returncode, granted.stderr[-300:]))
+        # Red if a tick that comes while the handler reads ran it again inside itself: the reads
+        # nest until Python's recursion limit ends the tool.
+        reentered = subprocess.run([sys.executable, "-I", str(lib / "reenters.py")], capture_output=True,
+                                   text=True, timeout=60)
+        expect("a tick that comes while a read runs is not a read of its own",
+               reentered.returncode == 0 and reentered.stdout.strip() == "1",
+               (reentered.returncode, reentered.stdout[-100:], reentered.stderr[-300:]))
         # Red if a measurement passed its own grant on: the measured run would end at the
         # measuring run's share, not at its own table.
         os.environ[GRANT_ENV] = "64"
