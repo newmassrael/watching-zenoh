@@ -318,6 +318,44 @@ lane environment the lane runs it in. Its digest is
   `checkout_root().join(...)` and `artifact(...)` calls) to a declaration, and refuses the
   undeclared one.
 
+### What the key holds besides the files
+
+The dep-info file list alone is not a sound key: the same files compile to another test under
+another compiler, configuration or environment. T(u, t) therefore holds, with the files:
+
+- **the toolchain**: `rustc -vV` (release, commit hash, host, LLVM version), not the
+  `rust-toolchain.toml` text alone, since a channel name resolves to different compilers;
+- **the configuration**: the active features and `--cfg` of every unit of the closure as cargo
+  resolved them (the form names the requested features; unification decides the rest);
+- **the build environment**: the variables rustc read (`# env-dep:` lines of the dep-info, which
+  hold `env!`/`option_env!` reads) and the ones cargo passes to every unit (`RUSTFLAGS`,
+  `CARGO_ENCODED_RUSTFLAGS`, the target, the profile);
+- **build scripts' declarations**: each build script's `rerun-if-changed` paths and
+  `rerun-if-env-changed` variables with their values, as cargo records them in the script's
+  output, and a build script that declares nothing is keyed by its whole package directory, as
+  cargo itself reruns it;
+- **the lock's share**: the `Cargo.lock` entries of the closure's packages (name, version,
+  source, checksum), not the whole lock.
+
+A file the result depends on by its existence, not its contents (a search path, a glob, an
+`include!` directory, a test that lists a directory) moves the result when a file appears, and
+no recorded file changed. Such a dependency is recorded as an existence dependency: the listing
+of the directory (names, sorted) is part of the key. A test that reads one without declaring it
+is refused by the gate below, in the same way as an undeclared runtime read.
+
+### Runtime reads: the gate, first
+
+Before any key leaves a test unit out, every file a test reads at run time is declared, the
+way a Bazel test reads its `data` through its runfiles. The test asks for it through one
+resolver, `wz_codegen_build::data("<tree path>")` (a file) or `data_dir("<tree path>")` (a
+directory, an existence dependency), which returns its path in the checkout; the literal is the
+declaration, so the reader of the key finds it in the source and nothing is kept apart from the
+test. A static gate refuses, in test code, a path into the checkout built any other way
+(`checkout_root()`, `env!("CARGO_MANIFEST_DIR")` joined with a path, a relative path opened
+from the test's directory) and a `data` argument that is not a literal. A product of the tree
+is read through `ensure_fixture` (its key is the fixture's), and a scratch directory a test
+makes for itself is no read of the tree.
+
 ### How it fits the current pieces
 
 - **lane_digest.py.** A lane whose spec runs `cargo test` with a name filter (the `wz_test_args`
