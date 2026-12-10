@@ -7091,6 +7091,23 @@
       "carry_forward_bullets": [
         "Attributed to 07d7f49e1f (own_after_take) and c6a6f69f56 (told_no_link): each cfg crossed a feature boundary; no use was lost."
       ]
+    },
+    "Round 5134": {
+      "decision_summary": "The plan knows, for a moved test leg, which tests the change can reach: when only private module files under a package tests directory differ, lane_digest narrow returns the package, target and module prefixes, and wz-plan does the same; selection and digests are unchanged.",
+      "changes_bullets": [
+        "refactor(wz-plan): Name the narrowing's filter and target types.",
+        "feat(wz-plan): Port narrow, plain_mods and module_of to the planner.",
+        "feat(plan): Narrow a moved unit to the modules a change touches."
+      ],
+      "verification_bullets": [
+        "Agent: lane_graph selftest 143 and lane_digest selftest 421 ok, each new rule red first; bx wz-plan named tests ran=10 passed; bx clippy wz-plan --all-targets -D warnings clean; 16 static gates rc 0. Hosted CI judges after landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Step 3 carries the filter to the legs (runci_plan --tests, WZ_<LANE>_PART_TESTS), since a bx planned unit takes no unknown field."
+      ]
     }
   },
   "inventory_entries": {
