@@ -42,7 +42,9 @@ answers by `REV`'s definition, with no import of its own beside it.
    the DLL's: (a) a crate of step 2 is a package it builds, tests or lints (a -p or --manifest-path
    call it runs, its entry's packages, its leg ledger's); or (b) a file of step 2, a generated source
    reached included, is one it judges (a file a text it runs or a gate port names, a file under a
-   directory one names, a file a glob of its entry matches). A manifest or a lock, a gitlink, and a
+   directory one names that holds no crate of step 2 below it, a file a glob of its entry
+   matches). A manifest or a lock, a gitlink, a directory above a crate (the root, crates/: where a
+   text runs, or the tree a walk covers) and a
    reading every lane has (the dispatch script's preamble) do not make a lane the DLL's: a lane they
    alone tie to the DLL reads its inputs only. A lane in parts is one lane.
 4. The jobs. Each DLL lane's ci.yml job by the name a run gives it (`lane_verdicts.job_name`), and
@@ -392,9 +394,10 @@ def shipped_builds(pwp, wz_config) -> list[tuple[str, list[str]]]:
 
 
 def dll_files(lane_graph, tree, spaces: dict, space: str, key: str, feature_sets: list[list[str]], dependency: str
-              ) -> tuple[dict[str, list[str]], list[str], dict[str, str]]:
-    """({crate: its files}, the files they name outside every package, {gitlink: commit}) of the
-    closure of the library crate `key` of `space` built with each of `feature_sets` (step 2)."""
+              ) -> tuple[dict[str, list[str]], list[str], dict[str, str], list[str]]:
+    """({crate: its files}, the files they name outside every package, {gitlink: commit}, the
+    crates' directories) of the closure of the library crate `key` of `space` built with each of
+    `feature_sets` (step 2)."""
     ws = spaces[space]
     reached: set[str] = set()
     for features in feature_sets:
@@ -403,10 +406,12 @@ def dll_files(lane_graph, tree, spaces: dict, space: str, key: str, feature_sets
     all_links = tree.gitlinks()
     per: dict[str, set[str]] = {}
     links: dict[str, str] = {}
+    places: set[str] = set()
     for k in sorted(reached):
         p = ws.packages[k]
         if p.source:
             continue
+        places.update(p.dirs)
         files: set[str] = set()
         for d in p.dirs:
             for path in tree.under(d):
@@ -426,7 +431,7 @@ def dll_files(lane_graph, tree, spaces: dict, space: str, key: str, feature_sets
     for k, files in per.items():
         crates.setdefault(ws.packages[k].name, [])
         crates[ws.packages[k].name] = sorted(set(crates[ws.packages[k].name]) | (files & kept))
-    return crates, sorted(named), links
+    return crates, sorted(named), links, sorted(places)
 
 
 def lane_steps(units) -> dict[str, list[list]]:
@@ -456,17 +461,22 @@ def built_names(spaces: dict, why: dict[str, list]) -> set[str]:
     return out
 
 
-def judged_files(tree, why: dict[str, list], common: set[str], graph_file: Callable[[str], bool]) -> dict[str, str]:
+def judged_files(tree, why: dict[str, list], common: set[str], graph_file: Callable[[str], bool],
+                 crate_dirs: list[str]) -> dict[str, str]:
     """{file: the reading that names it} of what an analysis judges: each file a text it runs
     names, each file under a directory one names, each file a glob of its entry matches
     (`lane_digest.Analysis.why`), less the readings of `common` and the files cargo reads for
-    the graph (`graph_file`: a manifest, a lock), which every build reads."""
+    the graph (`graph_file`: a manifest, a lock), which every build reads. A directory that holds
+    a crate of `crate_dirs` below it (the root, crates/) is where a text runs or the tree a walk
+    of it covers: a lane that judges a crate's files names the crate or what is in it."""
     out: dict[str, str] = {}
     for origin in sorted(why):
         if origin in common:
             continue
         if origin.startswith("named:"):
             path = origin[len("named:"):]
+            if path not in tree.entries and any(d.startswith(path + "/") or not path for d in crate_dirs):
+                continue
             paths = [path] if path in tree.entries else tree.under(path)
         elif origin.startswith("glob:"):
             paths = tree.glob(origin[len("glob:"):])
@@ -562,8 +572,8 @@ def derive(root: Path, rev: str) -> dict:
     if len(found) != 1:
         raise Refusal(f"{pwp.LIB_CRATE} is {len(found)} local package(s) of the tree's workspaces, not one")
     space, key = found[0]
-    crates, reached, links = dll_files(lane_graph, tree, spaces, space, key, [f for _, f in builds],
-                                       pwp.LIB_DEPENDENCY)
+    crates, reached, links, crate_dirs = dll_files(lane_graph, tree, spaces, space, key, [f for _, f in builds],
+                                                   pwp.LIB_DEPENDENCY)
     files = set(reached).union(*crates.values())
     text = tree.text(WORKFLOW_PATH)
     if text is None:
@@ -586,7 +596,7 @@ def derive(root: Path, rev: str) -> dict:
     for lane, a in analyses:
         built.setdefault(lane, set()).update(built_names(ctx.spaces, a.why))
         held = judged.setdefault(lane, {})
-        for path, origin in judged_files(ctx.tree, a.why, common, lane_graph.graph_file).items():
+        for path, origin in judged_files(ctx.tree, a.why, common, lane_graph.graph_file, crate_dirs).items():
             held.setdefault(path, origin)
         read.setdefault(lane, set()).update(a.files, a.links)
         if a.opaque:
@@ -832,17 +842,18 @@ def selftest() -> int:
         tree = git_tree.MemoryTree(files, {})
         spaces = lane_graph.workspaces(tree)
         (space, key), = lane_graph.resolve(spaces, "lib")
-        crates, reached, _links = dll_files(lane_graph, tree, spaces, space, key, [["os"]], "abi")
+        crates, reached, _links, places = dll_files(lane_graph, tree, spaces, space, key, [["os"]], "abi")
+        expect("the crates' directories", places == ["crates/abi", "crates/lib"], places)
         expect("the closure of a build without the optional feature: the library and the ABI crate",
                sorted(crates) == ["abi", "lib"], sorted(crates))
         expect("a crate's tests are no file of the DLL", "crates/abi/tests/t.rs" not in crates["abi"]
                and "crates/abi/src/lib.rs" in crates["abi"], crates)
         expect("what a source names outside every package is reached", reached == ["out/gen.rs"], reached)
-        crates, _, _ = dll_files(lane_graph, tree, spaces, space, key, [["os"], ["os", "ext"]], "abi")
+        crates, _, _, _ = dll_files(lane_graph, tree, spaces, space, key, [["os"], ["os", "ext"]], "abi")
         expect("each build's closure is the DLL's", sorted(crates) == ["abi", "extra", "lib"], sorted(crates))
 
         # A lane's ground: (a) a crate of the DLL it builds, (b) a file of the DLL it judges.
-        crates, reached, _links = dll_files(lane_graph, tree, spaces, space, key, [["os"]], "abi")
+        crates, reached, _links, places = dll_files(lane_graph, tree, spaces, space, key, [["os"]], "abi")
         (_, other), = lane_graph.resolve(spaces, "other")
         expect("the tree's own packages an analysis builds, by name",
                built_names(spaces, {"build:crates": [key, other], "build:nowhere": ["x"], "named:a": []})
@@ -854,9 +865,10 @@ def selftest() -> int:
                ground({"other"}, {"crates/other/src/lib.rs": "named:crates/other"}, crates, reached) == {})
         judged = judged_files(tree, {"named:crates/abi": reading, "named:README.md": reading,
                                      "named:crates/lib/Cargo.toml": reading, "glob:out/*.rs": [],
+                                     "named:crates": reading, "named:": reading,
                                      "build:crates": [key], "graph": reading},
-                              set(), lane_graph.graph_file)
-        expect("a lane judges the files it names, those under a directory it names and its globs', no manifest",
+                              set(), lane_graph.graph_file, places)
+        expect("a lane judges the files it names, under a directory in a crate or none, its globs'; no manifest",
                judged == {"crates/abi/src/lib.rs": "named:crates/abi", "crates/abi/tests/t.rs": "named:crates/abi",
                           "README.md": "named:README.md", "out/gen.rs": "glob:out/*.rs"}, judged)
         expect("a lane that judges a file of the DLL is the DLL's by (b), a generated source it reaches too",
@@ -865,10 +877,10 @@ def selftest() -> int:
                ground(set(), judged, crates, reached))
         expect("a lane that reads only a manifest of the DLL is not the DLL's",
                ground(set(), judged_files(tree, {"named:crates/abi/Cargo.toml": reading}, set(),
-                                          lane_graph.graph_file), crates, reached) == {})
+                                          lane_graph.graph_file, places), crates, reached) == {})
         expect("a reading every lane has judges nothing",
-               judged_files(tree, {"named:crates/abi": reading, "named:": reading}, {"named:crates/abi", "named:"},
-                            lane_graph.graph_file) == {})
+               judged_files(tree, {"named:crates/abi": reading, "named:out": reading}, {"named:crates/abi", "named:out"},
+                            lane_graph.graph_file, places) == {})
     finally:
         lane_graph.SCAN_STORE, lane_graph.SPACES_STORE = stores
 
