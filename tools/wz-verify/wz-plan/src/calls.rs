@@ -962,13 +962,15 @@ mod tests {
         // Red if a for over an array the text binds once to literal elements does not read the
         // call its variable spells with each element, or reads one outside the loop or inside a
         // quoted string.
-        let got: Vec<(
+        // (subcommand, packages, directory, unresolved, features)
+        type Seen = (
             String,
             Vec<String>,
             Option<String>,
             bool,
             Option<Vec<String>>,
-        )> = arrayed
+        );
+        let got: Vec<Seen> = arrayed
             .iter()
             .map(|c| {
                 (
