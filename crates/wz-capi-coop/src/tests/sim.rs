@@ -339,6 +339,8 @@ struct NetState {
     addressed: BTreeMap<SocketAddr, usize>,
     writes_lost: BTreeSet<SocketAddr>,
     withheld: BTreeSet<SocketAddr>,
+    /// The peers the datagram ends have no room to send to (`Sim::withhold_datagram_room`).
+    withheld_datagrams: BTreeSet<SocketAddr>,
     /// The peers whose withheld room takes one write more (`room_for_one_write`).
     one_write: BTreeSet<SocketAddr>,
     /// The peers whose withheld room takes one write more once the clock reaches the time beside
@@ -943,6 +945,24 @@ impl BoxedLinkDriver for SimEnd {
         LinkSendOutcome::Sent
     }
 
+    // Room at once, as the link it stands in for answers, but where the test withheld it
+    // (`Sim::withhold_datagram_room`): then a wait spends its whole bound and finds none.
+    fn wait_for_room(&self, _priority: Priority, wait: RoomWait) -> RoomAnswer {
+        let withheld = self
+            .binding
+            .peer()
+            .is_some_and(|peer| self.net.state().withheld_datagrams.contains(&peer));
+        if !withheld {
+            return RoomAnswer::at_once(LinkRoom::Free);
+        }
+        let (RoomWait::Drop { wait_us } | RoomWait::Block { wait_us }) = wait;
+        self.net.spend_us(wait_us);
+        RoomAnswer {
+            room: LinkRoom::Congested,
+            waited_us: wait_us,
+        }
+    }
+
     fn tx_lend(&self, want: usize, _priority: Priority) -> Option<TxLent> {
         // A datagram carries no framing of the link's own, so the frame starts at the record's
         // front.
@@ -997,6 +1017,7 @@ impl SessionDatagramLink for SimEnd {
                 return false;
             };
             *rx = datagram;
+            uncounted(|| run_beside_the_last_receive(&self.net, self.local));
         }
         self.keeping.set(false);
         f(rx.as_slice());
@@ -1147,6 +1168,22 @@ fn run_beside_stream_write() {
             *slot = Some(beside);
         }
     });
+}
+
+/// Run what was set beside the receive of the last datagram waiting (`Sim::beside_the_last_receive`),
+/// once, where the end at `at` has just taken the last of its own.
+fn run_beside_the_last_receive(net: &Net, at: SocketAddr) {
+    let last = net.state().queues.get(&at).is_none_or(VecDeque::is_empty);
+    let beside = WORLD.with(|world| {
+        if last {
+            world.beside_receive.borrow_mut().take()
+        } else {
+            None
+        }
+    });
+    if let Some(beside) = beside {
+        beside();
+    }
 }
 
 /// Run what was set beside a wait for room withheld (`Sim::beside_withheld_room`), once.
@@ -1782,6 +1819,9 @@ struct World {
     turn_in: Cell<u64>,
     /// What the test runs inside the next wait a stream's sender makes for room withheld.
     beside: RefCell<Option<Box<dyn FnOnce()>>>,
+    /// What the test runs inside the receive that leaves a datagram end none waiting
+    /// (`Sim::beside_the_last_receive`).
+    beside_receive: RefCell<Option<Box<dyn FnOnce()>>>,
     /// What the test runs after each write a stream of the world takes bytes of
     /// (`Sim::beside_stream_writes`).
     beside_writes: RefCell<Option<Box<dyn FnMut()>>>,
@@ -2080,6 +2120,7 @@ impl Sim {
             world.draws.set(seed ^ SCHEDULE_STREAM);
             world.turn_in.set(0);
             world.beside.borrow_mut().take();
+            world.beside_receive.borrow_mut().take();
             world.turning.set(false);
             world.hosts.borrow_mut().clear();
             world.spends_idle.set(false);
@@ -2653,6 +2694,29 @@ impl Sim {
     #[cfg(feature = "listen")]
     pub(super) fn rooms_on_the_clock(&self) -> usize {
         self.net.state().rooms_at.len()
+    }
+
+    /// From now on a datagram end has no room to send to `peer`, as a host's link whose transmit
+    /// slots are all taken: a wait for its room spends its whole bound of the clock and finds none.
+    /// What the peer sends is still carried.
+    #[cfg(feature = "queryable")]
+    pub(super) fn withhold_datagram_room(&self, peer: SocketAddr) {
+        self.net.state().withheld_datagrams.insert(peer);
+    }
+
+    /// Give back the room [`Self::withhold_datagram_room`] withheld.
+    #[cfg(feature = "queryable")]
+    pub(super) fn give_datagram_room(&self, peer: SocketAddr) {
+        self.net.state().withheld_datagrams.remove(&peer);
+    }
+
+    /// Run `beside` once, on this thread, inside the next receive of a datagram end that leaves it
+    /// no other datagram waiting, before the datagram is lent: what another thread does between a
+    /// read's questions and the record it was waiting for, the one interleaving a second thread
+    /// would reach only by its schedule. Only in a form whose reads hold no lock of the session's.
+    #[cfg(all(feature = "queryable", not(wz_one_lock)))]
+    pub(super) fn beside_the_last_receive(&self, beside: impl FnOnce() + 'static) {
+        WORLD.with(|world| *world.beside_receive.borrow_mut() = Some(Box::new(beside)));
     }
 
     /// Give back the room [`Self::withhold_room`] withheld from the streams to `peer`.
