@@ -392,3 +392,8 @@ locate = ["bash", "-c", "source scripts/lib/sce-codegen-oracle.sh && sce_codegen
 # Every multicast group on one device, the stack's default-route device, and nothing outside it.
 [[network]]
 name = "multicast-loopback"
+
+# `lo` alone: the stack a lane runs every test in, which a test leaves for the network its door
+# names (NETNS_BASE_NETWORK of scripts/lib/netns-topology.sh).
+[[network]]
+name = "isolated"

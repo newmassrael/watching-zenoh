@@ -372,6 +372,22 @@ netns_net_multicast_loopback() {
     return 0
 }
 
+# isolated: `lo` alone, up, with no other device, no route off the loopback and no multicast flag.
+# The stack a lane runs every test in (NETNS_BASE_NETWORK): a test that opens a group or reaches
+# past the loopback without entering a network of its own fails there, at the call, instead of
+# passing or failing by the host's routes.
+netns_net_isolated() {
+    if ! ip link set lo up 2>/dev/null; then
+        NETNS_TOPOLOGY_WHY="\`lo\` would not come up"
+        return 4
+    fi
+    return 0
+}
+
+# The network a process may leave for another: a door asked for in it gets a fresh stack of its
+# own, where a process in any other network is refused another (a test runs in one network).
+NETNS_BASE_NETWORK=isolated
+
 # _netns_build_network <network>: run its function here; 4 with the reason on stderr when it
 # fails or no function builds it.
 _netns_build_network() {
@@ -401,9 +417,24 @@ netns_fixture_exec() {
     if [[ "${WZ_NET_FIXTURE:-}" == "$net" ]]; then
         exec "$@"
     fi
-    if [[ -n "${WZ_NET_FIXTURE:-}" ]]; then
+    if [[ -n "${WZ_NET_FIXTURE:-}" && "${WZ_NET_FIXTURE}" != "$NETNS_BASE_NETWORK" ]]; then
         echo "netns-topology: this process runs in the ${WZ_NET_FIXTURE} network and asks for $net" >&2
         return 4
+    fi
+    if [[ "${WZ_NET_FIXTURE:-}" == "$NETNS_BASE_NETWORK" ]]; then
+        unset WZ_NET_FIXTURE
+        # The base stack is shared by every test of the binary that runs in it, so a network
+        # asked for from it is a fresh stack of its own. In the sandbox the process holds
+        # CAP_SYS_ADMIN over its user namespace and makes the stack (and a mount namespace for its
+        # own /sys) without another one.
+        if [[ "${WZ_NETNS_SANDBOX:-}" == 1 ]]; then
+            if ! command -v unshare >/dev/null 2>&1; then
+                echo "netns-topology: no \`unshare\` to make the $net network's stack from the" \
+                     "$NETNS_BASE_NETWORK one" >&2
+                return 2
+            fi
+            exec unshare --net --mount -- bash "${BASH_SOURCE[0]}" --sandbox-init --net "$net" "$@"
+        fi
     fi
     if [[ "${WZ_NETNS_SANDBOX:-}" == 1 ]]; then
         _netns_build_network "$net" || return 4
@@ -442,7 +473,10 @@ netns_fixture_exec() {
 # caller asked for (`--net <network>`), then run what was asked.
 if [[ "${BASH_SOURCE[0]}" == "${0}" && "${1:-}" == "--sandbox-init" ]]; then
     shift
-    _netns_sandbox_host_side || true
+    # A plain sandbox stands for the host; a network's own function gives its stack its shape.
+    if [[ "${1:-}" != --net ]]; then
+        _netns_sandbox_host_side || true
+    fi
     if ! _netns_sandbox_sysfs; then
         if [[ "${1:-}" == --net ]]; then
             echo "netns-topology: the $2 network is not this stack's: $NETNS_TOPOLOGY_WHY" >&2

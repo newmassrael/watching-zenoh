@@ -224,6 +224,9 @@ NETWORK_PROGRAM = "scripts/lib/netns-topology.sh"
 # `NET_FIXTURE_ENV` names the same variable.
 NET_FIXTURE_ENV = "WZ_NET_FIXTURE"
 NETWORK_SETUP_PREFIX = "netns_net_"
+#: The network a lane runs every test in, which a door leaves for its own (NETNS_BASE_NETWORK of
+#: NETWORK_PROGRAM, BASE_NETWORK of the Rust door).
+BASE_NETWORK = "isolated"
 #: How a test names the network it runs in (`wz_codegen_build::enter_network`).
 #: The call a door is, as a reader that lists candidate files before it parses them searches for it.
 NETWORK_CALL = "enter_network"
@@ -731,6 +734,17 @@ def ensure(name: str, host: Host, checkout: Path = CHECKOUT, environ: dict[str, 
     return _ensure_one(fx, checkout, environ, log, out, host, fixtures)
 
 
+def _unreachable_store(name: str, key: str, network: str) -> str:
+    """Why a store fixture cannot be made from inside `network`, and where it is made instead."""
+    where = (f"the lane runs every test in the {BASE_NETWORK} network: make {name} before its tests, "
+             f"with a leg of the lane that ensures it (`_runci_fixture {name}`)"
+             if network == BASE_NETWORK else
+             f"name {name} among the fixtures of the test's enter_network call, which makes them "
+             "before the network is built")
+    return (f"{name} (key {key}) is not in the store, and this process runs in the {network} "
+            f"network, which reaches nothing a recipe fetches: {where}")
+
+
 def _ensure_one(fx: Fixture, checkout: Path, environ: dict[str, str], log, out, host: Host,
                 fixtures: dict[str, Fixture]) -> Path:
     if fx.store in SELF_KEPT:
@@ -743,12 +757,7 @@ def _ensure_one(fx: Fixture, checkout: Path, environ: dict[str, str], log, out, 
         if _read(entry / COMPLETE) == key:
             log(f"fixtures: {fx.name} (key {key}) is in the store at {entry}")
         elif environ.get(NET_FIXTURE_ENV):
-            raise FixtureError(
-                f"{fx.name} (key {key}) is not in the store, and this process runs in the "
-                f"{environ[NET_FIXTURE_ENV]} network, which reaches nothing a recipe fetches: name "
-                f"{fx.name} among the fixtures of the test's enter_network call, which makes them "
-                "before the network is built"
-            )
+            raise FixtureError(_unreachable_store(fx.name, key, environ[NET_FIXTURE_ENV]))
         else:
             build(fx, checkout, environ, entry, manifest, key, log, sys.stderr if out is None else out,
                   host, fixtures)
@@ -1036,6 +1045,15 @@ def selftest() -> int:
             expect("enter_network" in str(e) and "multicast-loopback" in str(e),
                    f"a miss inside a network does not name the network and the door's fixtures: {e}")
         expect(n_runs() == 1, "a miss inside a network fixture ran the recipe")
+        # In the base network every test of a lane runs in there is no door to name: the miss is
+        # refused with the lane's leg that makes the fixture first.
+        try:
+            go({**env, NET_FIXTURE_ENV: BASE_NETWORK})
+            expect(False, "a miss inside the base network was built there")
+        except FixtureError as e:
+            expect("_runci_fixture" in str(e) and "enter_network" not in str(e),
+                   f"a miss inside the base network does not name the lane's leg: {e}")
+        expect(n_runs() == 1, "a miss inside the base network ran the recipe")
 
         # Each input moves the key: a tracked input, the submodule's state, a declared variable.
         (tree / "recipe-input.txt").write_text("two\n")
