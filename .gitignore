@@ -7,6 +7,9 @@
 # as a gitlink; only its target/ stays local).
 /target/
 
+# The products bx places in the checkout (bx.toml, `products` of an action; bx RFC 0105).
+/products/
+
 # R2624 — build output of the wz-AUTHORED oracles under `oracles/`, a cargo
 # workspace OUTSIDE the `crates/` one (its members link against the pinned
 # upstream, so they cannot be wz members). Both spellings are here for the reason

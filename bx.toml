@@ -1,5 +1,10 @@
 schema = 1
 
+# Keys of this declaration a bx that does not know them would read as something else, so such a bx
+# refuses the whole declaration instead (bx RFC 0100, 4.2a; RFC 0105, 4.15): `[actions.wz-verify]`
+# makes a product, which a bx before RFC 0105 would run as an action that makes nothing.
+critical = ["actions.*.products"]
+
 # R311y752 — what this repository needs from a build machine, and nothing about
 # WHICH machine. Addresses live in bx's registry (`bx-paths.sh registry`),
 # outside this tree, so a public repo never carries them (remote-build SKILL
@@ -845,6 +850,29 @@ outputs = ["docs/abi/pending/*.toml", "docs/abi/capi-pico/register.toml",
 # Run only when a candidate carries a pending record: with none the action files nothing, and it is
 # a recorded no-op decided before any placement (bx debt 197; 161 landings filed 0 records).
 when = ["docs/abi/pending/*.toml"]
+
+# THE GATES BINARY OF tools/wz-verify, made once for its sources (docs/design/land-submit-side.md,
+# 4): a product of bx RFC 0105, kept by bx under the key of these inputs and placed at
+# products/wz-verify (ignored by git, outside every build cache) by `bx --action wz-verify`, which
+# scripts/wz-verify.sh runs when its host store has no binary for the checkout's inputs. The
+# inputs are what the build reads of the tree: the workspace, the toolchain pin, the cargo
+# configuration and the script with the artifact root it sources. A cargo build that links the
+# host's C library is not byte-reproducible across copies, so one traced run is kept; the crates
+# it fetches are pinned by Cargo.lock's checksums (`--locked`).
+[actions.wz-verify]
+run = "bash scripts/wz-verify.sh --product products/wz-verify"
+inputs = [
+    "tools/wz-verify/**",
+    "rust-toolchain.toml",
+    ".cargo/**",
+    "scripts/wz-verify.sh",
+    "scripts/lib/artifact-root.sh",
+    "scripts/lib/artifact-root-bin/**",
+]
+products = ["products/wz-verify"]
+cache = true
+reproducible = false
+network = "pinned"
 
 # THE LEDGER ROUND A COMMIT CARRIES (`scripts/file-round.sh`): a descriptor under
 # `docs/rounds/pending/` is the round's prose and impact ids without its number; the action takes the

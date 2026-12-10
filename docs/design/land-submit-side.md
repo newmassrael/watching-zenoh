@@ -71,7 +71,7 @@ cargo configuration, the flags cargo reads and the C library it links, so it is 
 
 Making a missing entry is a placement, so it is bx's (owner rule: heavy builds go to bx):
 `[actions.wz-verify]` in bx.toml is a product action (bx RFC 0105), keyed by the same inputs, whose
-product is the binary at `tools/wz-verify/product/wz-verify`; `bx --action wz-verify` makes it
+product is the binary at `products/wz-verify` (ignored by git); `bx --action wz-verify` makes it
 once in the fleet and places it in the checkout, and `wz-verify.sh` keeps it in the store under
 its key. `WZ_TOOL_BUILD` says how a missing entry is made: `bx` or `local`; unset, it is `bx`
 where bx is on the machine and the call is not inside a run bx placed (`BX_RUN_SLICE`) or the

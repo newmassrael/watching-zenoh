@@ -64,13 +64,25 @@
 #
 # The cache that carries the store between runs is .github/actions/wz-verify. `--selftest` drives the
 # key and the pruning on a repository it makes, and builds nothing.
+#
+# Making a missing entry is a build, and where a build runs is bx's to choose (`[actions.wz-verify]`
+# in bx.toml, a product action of bx RFC 0105). WZ_TOOL_BUILD says how: `bx` runs
+# `bx --action wz-verify`, which makes the binary once for these inputs in the fleet and places it at
+# products/wz-verify, and keeps it in the store; `local` builds it here with cargo.
+# Unset, it is `bx` where bx is on the machine and this call is neither inside a run bx placed
+# (BX_RUN_SLICE) nor that action itself (BX_ACTION), and `local` otherwise: a hosted runner, a
+# fleet run, the action. A placed binary that does not run here (a C library older than the one it
+# was linked against) is refused by name and never kept; nothing falls back to a build here, which
+# is the cost WZ_TOOL_BUILD=local takes on knowingly. A checkout with no store builds here.
+#   --product <path>  the action's own run: build here, with no store, and write the binary at
+#                     <path>
 
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 usage() {
-    echo "usage: scripts/wz-verify.sh <gate> [ARGS...] | --entry <file> | --build | --selftest" >&2
+    echo "usage: scripts/wz-verify.sh <gate> [ARGS...] | --entry <file> | --build | --selftest | --product <path>" >&2
     echo "  a gate is named by the Python module it ports" >&2
     exit 2
 }
@@ -89,6 +101,11 @@ case "$1" in
     --selftest)
         (($# == 1)) || usage
         mode=selftest
+        ;;
+    --product)
+        (($# == 2)) || usage
+        mode=product
+        product_out="$2"
         ;;
     -*) usage ;;
 esac
@@ -282,7 +299,8 @@ if [[ -n "$top" && "$(cd "$top" && pwd -P)" == "$tree" ]]; then
         target+="/$package"
         shift
     fi
-    entry="$(store_entry)"
+    # The action's run reads nothing outside its copy: bx keeps what it makes by its own key.
+    [[ "$mode" == product ]] || entry="$(store_entry)"
 else
     checkout="${WZ_VERIFY_BUILD_CHECKOUT:-}"
     if [[ "$checkout" != /* || ! -f "$checkout/tools/wz-verify/Cargo.toml" ]]; then
@@ -316,9 +334,62 @@ binary="$target/release/$package"
 build_here() {
     cargo build --release --locked -q -p "$package" --manifest-path "$root/tools/wz-verify/Cargo.toml" --target-dir "$target"
 }
+bx_bin() {
+    command -v bx || { [[ -x "${HOME:-}/.local/bin/bx" ]] && printf '%s\n' "$HOME/.local/bin/bx"; }
+}
+# How a missing entry is made (the header): bx or local, printed.
+tool_build() {
+    case "${WZ_TOOL_BUILD:-}" in
+    bx | local) printf '%s\n' "$WZ_TOOL_BUILD" ;;
+    "")
+        if [[ -z "${BX_RUN_SLICE:-}" && -z "${BX_ACTION:-}" ]] && bx_bin >/dev/null; then
+            echo bx
+        else
+            echo local
+        fi
+        ;;
+    *)
+        echo "wz-verify.sh: WZ_TOOL_BUILD is bx or local, not '$WZ_TOOL_BUILD'" >&2
+        return 2
+        ;;
+    esac
+}
+# Make the binary through bx and point `binary` at it.
+build_by_bx() {
+    local bx placed="$root/products/wz-verify"
+    bx="$(bx_bin)" || {
+        echo "wz-verify.sh: WZ_TOOL_BUILD=bx and no bx on PATH or at ~/.local/bin/bx" >&2
+        return 1
+    }
+    rm -f -- "$placed"
+    if ! (cd "$root" && "$bx" --action wz-verify); then
+        echo "wz-verify.sh: bx --action wz-verify did not make the binary (the lines above say why);" \
+            "WZ_TOOL_BUILD=local builds it on this machine" >&2
+        return 1
+    fi
+    if [[ ! -x "$placed" ]]; then
+        echo "wz-verify.sh: bx --action wz-verify placed nothing at $placed" >&2
+        return 1
+    fi
+    if ! "$placed" --help >/dev/null 2>&1; then
+        echo "wz-verify.sh: the binary bx made does not run on this machine ($placed --help failed;" \
+            "a C library older than the one it links?); nothing was kept" >&2
+        return 1
+    fi
+    binary="$placed"
+}
+if [[ "$mode" == product ]]; then
+    build_here
+    mkdir -p -- "$(dirname -- "$product_out")"
+    cp -- "$binary" "$product_out"
+    exit 0
+fi
 if [[ -z "$entry" ]]; then
     build_here
 elif [[ ! -x "$entry" ]]; then
+    how=local
+    # The push hook's binary is built in seconds, sooner than bx could place it.
+    [[ "$package" != wz-verify ]] || how="$(tool_build)"
     lock_fd=""
     if command -v flock >/dev/null 2>&1; then
         exec {lock_fd}>"$entry.lock"
@@ -326,7 +397,11 @@ elif [[ ! -x "$entry" ]]; then
     fi
     # Another caller of the key may have kept it while this one waited.
     if [[ ! -x "$entry" ]]; then
-        build_here
+        if [[ "$how" == bx ]]; then
+            build_by_bx
+        else
+            build_here
+        fi
         # Whole or absent: a call beside this one runs the entry only once it is renamed in.
         cp -- "$binary" "$entry.$$"
         mv -f -- "$entry.$$" "$entry"
