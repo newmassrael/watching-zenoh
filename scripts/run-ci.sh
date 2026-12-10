@@ -355,6 +355,11 @@
 #              allocates after a session opens: each operation family's
 #              allocations a round, held by deploy/no_heap_ratchet.json so
 #              that they only fall, to 0 (docs/upstream-parity.md D12).
+#   Layer C1det — the simulated world's tests (wz-capi-coop) under the
+#              fixed seeds twice, on one thread and on the pool, and under
+#              seeds drawn from the crate's sources: a verdict that moves with
+#              anything but the seed is red (docs/design/flake-zero.md, 5.2).
+#              Hosted nightly (world-seeds).
 #   Layers Vcov, Vtsan, Vasan, Vmiri — the engine's crates measured:
 #              coverage held to deploy/coverage_floor.json, the thread and
 #              address sanitizers, the Miri interpreter (scripts/verify.sh,
@@ -5760,6 +5765,69 @@ layer_c0det_python_selftest_determinism() {
     # needs the pinned zig, as in Layer C0, and fails without it where the interpreter is required.
     _runci_leg zig -- bash scripts/provision-zig.sh >/dev/null
     _runci_leg python_selftest_determinism --after python_selftest_determinism.selftest,zig -- bash scripts/wz-verify.sh python_selftest_determinism --check
+    _runci_legs_close
+}
+
+# ─── Layer C1det — the simulated world under its seeds, twice, and under more ─────────
+#
+# docs/design/flake-zero.md, 5.2. A test of the simulated world is a function of its seed
+# (`each_seed`, crates/wz-capi-coop/src/tests/sim.rs), so its verdict may move with nothing else.
+# The lane runs the world's tests, the modules of crates/wz-capi-coop/src/tests that
+# docs/deterministic-tests/system-layer.tsv names in no row (what the deterministic-test-layer
+# gate holds to reach no clock, socket, thread or entropy of the host), three times: under the
+# fixed seeds on one test thread, under them again on the harness's pool, and under sixteen
+# seeds more, named in WZ_SIM_SEEDS. A test red in any run is the finding, and its message names
+# the seed it failed under; the line the lane prints first replays the third run.
+#
+# The further seeds are drawn from the crate's own sources and the table, which the lane's key
+# holds, so the verdict stays a function of that key (class D) and each change of the crate tries
+# seeds no run tried before; nothing is drawn from the wall clock or the run.
+_runci_c1det_world_filters() {
+    local file name
+    for file in crates/wz-capi-coop/src/tests/*.rs; do
+        if ! awk -F '\t' -v path="$file" '$1 == path { found = 1 } END { exit !found }' \
+            docs/deterministic-tests/system-layer.tsv; then
+            name="${file##*/}"
+            printf 'tests::%s::\n' "${name%.rs}"
+        fi
+    done
+}
+
+_runci_c1det_seeds() {
+    local digest round
+    digest="$( (cd crates/wz-capi-coop &&
+        find . -type f \( -name '*.rs' -o -name Cargo.toml \) -print | LC_ALL=C sort |
+        xargs sha256sum
+        sha256sum ../../docs/deterministic-tests/system-layer.tsv) | sha256sum)" || return 1
+    digest="${digest%% *}"
+    for round in 0 1 2 3; do
+        printf '%s:%s' "$digest" "$round" | sha256sum |
+            awk '{ for (i = 1; i <= 64; i += 16) printf "0x%s\n", substr($1, i, 16) }'
+    done | paste -sd, -
+}
+
+layer_c1det_simulated_world_seeds() {
+    local seeds line
+    local -a filters=()
+    while IFS= read -r line; do
+        filters+=("$line")
+    done < <(_runci_c1det_world_filters)
+    if (( ${#filters[@]} == 0 )); then
+        echo "  C1det FAIL: no module of crates/wz-capi-coop/src/tests is out of the table's rows"
+        return 1
+    fi
+    if ! seeds="$(_runci_c1det_seeds)" || [[ -z "$seeds" ]]; then
+        echo "  C1det FAIL: the seeds could not be drawn from the crate's sources"
+        return 1
+    fi
+    echo "  C1det: ${#filters[@]} module(s) of the world; the third run is WZ_SIM_SEEDS=$seeds"
+    _runci_legs_open C1det || return 1
+    _runci_leg fixed.one-thread -- _runci_guarded_test "C1det the fixed seeds, one thread" \
+        cargo test -p wz-capi-coop --lib -- "${filters[@]}" --test-threads=1
+    _runci_leg fixed.pool -- _runci_guarded_test "C1det the fixed seeds, the pool" \
+        cargo test -p wz-capi-coop --lib -- "${filters[@]}"
+    _runci_leg drawn -- _runci_guarded_test "C1det the drawn seeds" \
+        env "WZ_SIM_SEEDS=$seeds" cargo test -p wz-capi-coop --lib -- "${filters[@]}"
     _runci_legs_close
 }
 
@@ -29926,6 +29994,7 @@ run_layer Bc layer_bc_c11_freestanding || overall=1
 run_layer FM layer_fm_formal_models || overall=1
 run_layer C0 layer_c0_test_discipline || overall=1
 run_layer C0det layer_c0det_python_selftest_determinism || overall=1
+run_layer C1det layer_c1det_simulated_world_seeds || overall=1
 run_layer C0mut layer_c0mut_verdict_legs || overall=1
 run_layer Cmut layer_cmut_code_mutation || overall=1
 run_layer C0i layer_c0i_impact_ref_gate || overall=1

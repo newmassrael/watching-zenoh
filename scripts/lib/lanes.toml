@@ -132,6 +132,16 @@ reason = "its hosted job (python-determinism) provisions what it runs against on
 decl = ["scripts/**/*.py", "docs/deterministic-tests/python-nondeterministic.tsv"]
 
 [[lane]]
+id = "C1det"
+fn = "layer_c1det_simulated_world_seeds"
+class = "D"
+tier = "postsubmit"
+cadence = "nightly"
+# It picks the world's test modules and draws its seeds from the table, which no command names.
+decl = ["docs/deterministic-tests/system-layer.tsv"]
+packages = ["crates:wz-capi-coop"]
+
+[[lane]]
 id = "C0mut"
 fn = "layer_c0mut_verdict_legs"
 class = "D"

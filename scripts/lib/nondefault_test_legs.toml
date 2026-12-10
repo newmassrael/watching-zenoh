@@ -2363,7 +2363,8 @@
 # The crate's whole test run with the wz extensions of the pico ABI on together: the doors and
 # behaviours deploy/wz-config.toml declares off in a build that names nothing, as zenoh-pico's own
 # default build has none of them (`unstable-api`, the advanced plane, the policy, config and
-# session doors, the send, dial, handshake and scouting behaviours). Each test of an extension
+# session doors, the program's transport and time base, the send, dial, handshake and scouting
+# behaviours). Each test of an extension
 # runs where its extension is on, the default build runs zenoh-pico's own form, and this leg
 # the form with all of them, beside the merged executable's leg of the same list.
 "wz-capi-pico:*:24b1f6a5" = "wz-capi-pico|hook||"
@@ -2376,6 +2377,7 @@
 "wz-capi-pico:*:24b1f6a5 advanced-periodic-at-declare" = ""
 "wz-capi-pico:*:24b1f6a5 advanced-source-retention" = ""
 "wz-capi-pico:*:24b1f6a5 advanced-time-grammar" = ""
+"wz-capi-pico:*:24b1f6a5 app-transport" = ""
 "wz-capi-pico:*:24b1f6a5 callbacks-refused" = ""
 "wz-capi-pico:*:24b1f6a5 concurrent-reads" = ""
 "wz-capi-pico:*:24b1f6a5 config-drive" = ""
@@ -2406,6 +2408,7 @@
 "wz-capi-pico:*:24b1f6a5 scout-rx-verdicts" = ""
 "wz-capi-pico:*:24b1f6a5 scouting-ext-read-past" = ""
 "wz-capi-pico:*:24b1f6a5 session-step" = ""
+"wz-capi-pico:*:24b1f6a5 time-base" = ""
 "wz-capi-pico:*:24b1f6a5 tx-expiry-run" = ""
 "wz-capi-pico:*:24b1f6a5 tx-fragment-credit" = ""
 "wz-capi-pico:*:24b1f6a5 tx-held-wait" = ""
@@ -2489,6 +2492,7 @@
 "wz-capi-pico:--test-target=it:80ccec16 advanced-periodic-at-declare" = ""
 "wz-capi-pico:--test-target=it:80ccec16 advanced-source-retention" = ""
 "wz-capi-pico:--test-target=it:80ccec16 advanced-time-grammar" = ""
+"wz-capi-pico:--test-target=it:80ccec16 app-transport" = ""
 "wz-capi-pico:--test-target=it:80ccec16 callbacks-refused" = ""
 "wz-capi-pico:--test-target=it:80ccec16 concurrent-reads" = ""
 "wz-capi-pico:--test-target=it:80ccec16 config-drive" = ""
@@ -2520,6 +2524,7 @@
 "wz-capi-pico:--test-target=it:80ccec16 scout-rx-verdicts" = ""
 "wz-capi-pico:--test-target=it:80ccec16 scouting-ext-read-past" = ""
 "wz-capi-pico:--test-target=it:80ccec16 session-step" = ""
+"wz-capi-pico:--test-target=it:80ccec16 time-base" = ""
 "wz-capi-pico:--test-target=it:80ccec16 tx-expiry-run" = ""
 "wz-capi-pico:--test-target=it:80ccec16 tx-fragment-credit" = ""
 "wz-capi-pico:--test-target=it:80ccec16 tx-held-wait" = ""
@@ -3205,8 +3210,11 @@
 "wz-capi-pico:files::key_ids:::ecab29a3 unstable-api" = ""
 "wz-capi-pico:files::link_facts_doors:::37120f9b" = "wz-capi-pico|hook|files::link_facts_doors::|"
 "wz-capi-pico:files::link_facts_doors:::37120f9b app-transport" = ""
+"wz-capi-pico:files::link_facts_doors:::37120f9b config-drive" = ""
 "wz-capi-pico:files::link_facts_doors:::37120f9b link-facts" = ""
 "wz-capi-pico:files::link_facts_doors:::37120f9b object-pool" = ""
+"wz-capi-pico:files::link_facts_doors:::37120f9b session-step" = ""
+"wz-capi-pico:files::link_facts_doors:::37120f9b time-base" = ""
 "wz-capi-pico:files::listener_multipeer::declare_subscriber_rejects_a_pico_unsafe_keyexpr:95bb39c7" = "wz-capi-pico|hook|files::listener_multipeer::declare_subscriber_rejects_a_pico_unsafe_keyexpr|"
 "wz-capi-pico:files::listener_multipeer::declare_subscriber_rejects_a_pico_unsafe_keyexpr:95bb39c7 -default" = ""
 "wz-capi-pico:files::listener_multipeer::declare_subscriber_rejects_a_pico_unsafe_keyexpr:95bb39c7 link-udp" = ""
@@ -3258,6 +3266,8 @@
 "wz-capi-pico:files::outbound_key_policy_faces:::f9bc9a73" = "wz-capi-pico|lane|files::outbound_key_policy_faces::|"
 "wz-capi-pico:files::outbound_key_policy_faces:::f9bc9a73 -default" = ""
 "wz-capi-pico:files::outbound_key_policy_faces:::f9bc9a73 advanced" = ""
+"wz-capi-pico:files::outbound_key_policy_faces:::f9bc9a73 app-transport" = ""
+"wz-capi-pico:files::outbound_key_policy_faces:::f9bc9a73 config-drive" = ""
 "wz-capi-pico:files::outbound_key_policy_faces:::f9bc9a73 config-policy" = ""
 "wz-capi-pico:files::outbound_key_policy_faces:::f9bc9a73 connectivity" = ""
 "wz-capi-pico:files::outbound_key_policy_faces:::f9bc9a73 link-udp" = ""
@@ -3272,6 +3282,8 @@
 "wz-capi-pico:files::outbound_key_policy_faces:::f9bc9a73 query" = ""
 "wz-capi-pico:files::outbound_key_policy_faces:::f9bc9a73 queryable" = ""
 "wz-capi-pico:files::outbound_key_policy_faces:::f9bc9a73 scout" = ""
+"wz-capi-pico:files::outbound_key_policy_faces:::f9bc9a73 session-step" = ""
+"wz-capi-pico:files::outbound_key_policy_faces:::f9bc9a73 time-base" = ""
 "wz-capi-pico:files::outbound_key_policy_faces:::f9bc9a73 unstable-api" = ""
 "wz-capi-pico:files::placed_channel_doors:::97b9ce0d" = "wz-capi-pico|hook|files::placed_channel_doors::|"
 "wz-capi-pico:files::placed_channel_doors:::97b9ce0d object-pool" = ""

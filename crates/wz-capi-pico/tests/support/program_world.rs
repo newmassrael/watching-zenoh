@@ -112,13 +112,23 @@ impl World {
 
     /// Close `node`'s session and let it go; the turns step it no more.
     pub(crate) fn close(&self, mut node: Node) {
+        self.close_keeping(&mut node);
+        Self::release(node);
+    }
+
+    /// Close `node`'s session and step it no more, keeping its handle for what a program asks
+    /// of a closed session; [`Self::release`] lets it go.
+    pub(crate) fn close_keeping(&self, node: &mut Node) {
         let key = node.key();
         self.stepped.borrow_mut().retain(|&at| at != key);
-        // SAFETY: a session of the world's, on its drive thread, closed and dropped once.
-        unsafe {
-            z_close(z_session_loan_mut(&mut *node.0), core::ptr::null());
-            z_session_drop(z_session_move(&mut *node.0));
-        }
+        // SAFETY: a session of the world's, on its drive thread, closed once.
+        unsafe { z_close(z_session_loan_mut(&mut *node.0), core::ptr::null()) };
+    }
+
+    /// Let go of `node`, a session [`Self::close_keeping`] closed.
+    pub(crate) fn release(mut node: Node) {
+        // SAFETY: a session of the world's, closed, dropped once.
+        unsafe { z_session_drop(z_session_move(&mut *node.0)) };
     }
 
     /// One turn: each session stepped once with nothing waited for, then the program's time moved
@@ -162,6 +172,29 @@ impl World {
         for _ in 0..TURNS {
             if done() {
                 return;
+            }
+            self.turn();
+        }
+        assert!(done(), "STALL: {what}, {TURNS} turns on");
+    }
+
+    /// Turn the world until `done` holds, doing `act` first and again each `every_ms` of the
+    /// program's time, as a program that sends periodically until it is heard does; past
+    /// [`TURNS`] turns the run stalled. The schedule is the turns', so two runs act alike.
+    pub(crate) fn every_until(
+        &self,
+        what: &str,
+        every_ms: u64,
+        mut act: impl FnMut(),
+        done: impl Fn() -> bool,
+    ) {
+        let period = usize::try_from(every_ms.div_ceil(TURN_MS).max(1)).unwrap_or(usize::MAX);
+        for turn in 0..TURNS {
+            if done() {
+                return;
+            }
+            if turn % period == 0 {
+                act();
             }
             self.turn();
         }

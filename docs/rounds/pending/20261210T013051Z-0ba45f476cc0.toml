@@ -1,0 +1,31 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+- The determinism gate reads every crate, process-global state and multi-thread runtimes; a host-reaching test needs a row or a move.
+- flake-zero.md lays out a suite where flakes cannot arise.
+'''
+changes = '''
+- 950226bdee test(verify): Hold the test layer gate to every crate and s
+- 2c363215fe feat(verify): Read shared state and every crate's inline te
+- 4b373165c3 test(pico): Run three peer tests in the simulated world
+- 65dd0d16cb docs(tests): Give every newly read test module its row
+- 9314b56287 docs(design): Lay out a test suite where flakes cannot aris
+- a13ffcb867 test(pico): Take main's world form of the three moved pico 
+- 6f610b9e7a docs(tests): Tie the tokio runtime's pending rows to its ex
+- 81f5522808 test(coop): Ask the world's seed list for the seeds a run n
+- ef3f9ed8ca feat(coop): Run the world under the seeds a run names
+- 71a287281e docs(tests): Give the scout tests from main their rows
+- 6169f25b85 build(lanes): Run the simulated world under its seeds every
+- 0af6195421 test(pico): Move four loopback peer tests into the simulate
+- 1d42088201 test(pico): Link the remote-only test's peer before the own
+- 1ee6d1dec2 test(pico): Move the link facts, queryable and step report 
+- 9e8e4c30ef test(pico): Hold the queryable test's own get to the answer
+- 0ba45f476c fix(capi-pico): Build a refusing get end without a struct u
+'''
+verification = '''
+- deterministic_test_layer_gate --check passes (2687 modules).
+- Gate selftest 13/13; clippy of wz-verify.
+'''
+carry = '''
+- 533 pending rows each name the seam that moves them (F2).
+- Nightly seed-determinism lane (F3).
+'''
