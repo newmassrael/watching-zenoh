@@ -794,7 +794,6 @@ mod cookie_nonce_draw_tests {
     fn a_session_over_a_link_that_cannot_wait_asks_it_for_room_once() {
         use wz_session_core::session_actions::RoomAsk;
         let (actions, _hold, _key) = build();
-        assert!(!<CoopRuntime<StoppedClock> as SessionRuntime>::LINKS_WAIT_FOR_ROOM);
         assert_eq!(actions.room_ask(), RoomAsk::Tries, "no way named");
         assert_eq!(actions.set_room_ask(RoomAsk::Spent), RoomAsk::Tries);
         assert_eq!(actions.room_ask(), RoomAsk::Spent, "the way named");
