@@ -5557,6 +5557,36 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 5047": {
+      "decision_summary": "- The DLL lanes are the lanes whose subject is in the DLL: they build or test a DLL crate, or judge a DLL file; a lane that only shares manifests, the SCE pin or common scripts is not one.\n- scripts/lib/dll_lanes.py derives them from the judged commit and reads a commit's hosted reds among them, for the package pin rule.",
+      "changes_bullets": [
+        "f66ec1e9ec..0105c74716 dll_lanes.py: derivation from the shipped profiles' crate closure, --reds over every ci.yml run of a commit, --check with each lane's reason"
+      ],
+      "verification_bullets": [
+        "dll_lanes --selftest 33 cases with new cases red first; --check names 76 of 171 lanes, 67 by crate and 9 by judged file, and gives each left-out lane as inputs only."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "lane_digest does not read the out/ paths B and B2 judge, so they fall out of the DLL lanes and may miss those paths in their digest key (lane verifyinc)."
+      ]
+    },
+    "Round 5048": {
+      "decision_summary": "- Pico C ABI tests that only needed a peer step in the deterministic world instead of on threads and timers; a test whose subject is a thread waits as a model-check row.",
+      "changes_bullets": [
+        "75cfcc6c1a..253a6b1835 seven test(capi-pico) commits move fifteen tests into the world and reclassify three rows"
+      ],
+      "verification_bullets": [
+        "Each moved file passes in every leg form it runs in, by name with ran counted; clippy -D warnings passes for the seven forms."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The remaining pico rows (queryable and get round trips, fragmentation, listener multipeer, pubsub, teardown drain, admin space snapshot) move next (lane flakezero)."
+      ]
     }
   },
   "inventory_entries": {
