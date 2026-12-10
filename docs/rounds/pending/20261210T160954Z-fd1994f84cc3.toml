@@ -1,0 +1,20 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Pin rust 1.100.0 and speak its names: the workspace builds and lints clean on the new toolchain, with the std names it renamed or added (fetch_update, is_multiple_of, chunks_exact) used where clippy asks.
+'''
+changes = '''
+- docs(census): Place the session core's try_update shim in S3.
+- build(deps): Link the host's lock into the doors that take it.
+- build(capi): Choose the abort-only runtime crates by the target's flag.
+- build(deps): Take portable-atomic-util on cores without CAS only.
+- build(deps): Link the session core into the doors that name it.
+- build(deps): Name the interop corpus library from the tests only.
+- fix(scripts): Name the shell of the zenoh-c fixture library.
+- build: Pin rust 1.100.0 and speak its names.
+'''
+verification = '''
+- Agent: before the merge 16 static gates rc 0 and per-crate clippy and check rc 0; after merging origin/main with no conflicts, bx clippy -p wz-capi-pico-ext --all-targets -D warnings rc 0. Layer Q, size and the Windows build are judged after landing.
+'''
+carry = '''
+- The footprint baselines move in their own commit once Layer Q reads them on the new toolchain (lane rust-1100); debt-wz-platform-critical-section-unused-on-hosts carries.
+'''
