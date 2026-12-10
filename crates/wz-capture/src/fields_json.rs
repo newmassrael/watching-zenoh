@@ -3223,6 +3223,7 @@ fn push_stream_flow<W: DocOut>(
                 .map(|(packet, payload_offset)| FirstByte {
                     packet,
                     payload_offset,
+                    read_off: read_off_of(flow.ingest.ip_facts(), frame.direction, packet),
                 }),
             reread,
             w,
@@ -3514,9 +3515,10 @@ fn push_datagram_flow<W: DocOut>(
         push_session_row(&session_row, w);
         push_first_byte(
             // A decompressed message has no byte in the packet to point at.
-            frame.decompressed.is_none().then_some(FirstByte {
+            frame.decompressed.is_none().then(|| FirstByte {
                 packet: index,
                 payload_offset: frame.unit_offset,
+                read_off: read_off_of(flow.ingest.ip_facts(), frame.direction, index),
             }),
             reread,
             w,
@@ -3634,6 +3636,7 @@ fn push_datagram_flow<W: DocOut>(
             Some(FirstByte {
                 packet: index,
                 payload_offset: 0,
+                read_off: read_off_of(flow.ingest.ip_facts(), datagram.direction, index),
             }),
             reread,
             rows,
@@ -6038,6 +6041,14 @@ fn push_hole_integer<W: DocOut>(value: Option<u64>, out: &mut W) {
 ///   included, or `null` where `link::transport_payload_at` cannot place the
 ///   payload in one packet's bytes. A reader highlighting the byte in a packet
 ///   view reads this and parses no header.
+/// * `section` and `interface_id` (revision 99) — the capture interface that
+///   packet was read off, as the capture numbers it: the section, counted from
+///   0, and the id within it, which are the `section` and `id` of one of the
+///   document's `capture_interfaces`. Each packet's own, so a row of a flow
+///   read off two interfaces names the one its first byte came in on, and the
+///   one a selector's `iface` term reads. `null` where the dissection keeps
+///   no interface for the packet (the serial line, a packet a release let go
+///   of).
 ///
 /// `l2` is the packet's Ethernet II header: its source and destination and
 /// where the header sits inside the captured frame (`frame_offset` and
@@ -6048,6 +6059,17 @@ fn push_hole_integer<W: DocOut>(value: Option<u64>, out: &mut W) {
 struct FirstByte {
     packet: usize,
     payload_offset: usize,
+    read_off: Option<crate::ip_facts::PacketInterface>,
+}
+
+/// The interface the packet `packet` of the flow `facts` are of was read off,
+/// travelling `direction`.
+fn read_off_of(
+    facts: &crate::ip_facts::FlowFacts,
+    direction: Direction,
+    packet: usize,
+) -> Option<crate::ip_facts::PacketInterface> {
+    facts.read_off()[crate::agg::dir_index(direction)].at(packet as u64)
 }
 
 fn push_first_byte<W: DocOut>(at: Option<FirstByte>, reread: Option<&Reread>, out: &mut W) {
@@ -6070,6 +6092,10 @@ fn push_first_byte<W: DocOut>(at: Option<FirstByte>, reread: Option<&Reread>, ou
                     .and_then(|p| crate::link::transport_payload_at(p.link_type, p.index, p.data))
                     .map(|base| (base + a.payload_offset) as u64),
             );
+            out.key("section");
+            out.opt_uint(a.read_off.map(|i| u64::from(i.section)));
+            out.key("interface_id");
+            out.opt_uint(a.read_off.map(|i| u64::from(i.id)));
             out.close_map();
         }
     }
@@ -11597,6 +11623,7 @@ pub(crate) mod tests {
                 Some(FirstByte {
                     packet: 0,
                     payload_offset: 0,
+                    read_off: None,
                 }),
                 None,
                 out,

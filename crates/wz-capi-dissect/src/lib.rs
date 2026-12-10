@@ -10749,10 +10749,11 @@ mod tests {
         // the parser read it as. Revision 8 is `zenoh` joining the fields,
         // revision 9 its words becoming the sequential test's three, and
         // revision 10 the four `e2e` fields joining. Revision 14 is `iface`
-        // and `iface.all` joining, and nothing here either.
+        // and `iface.all` joining, and revision 15 `time` read to the
+        // nanosecond and `iface` of the row's packet: nothing here either.
         assert_eq!(
             verdict,
-            "{\"document\":{\"name\":\"selector_diagnose\",\"revision\":14},\"ok\":true,\
+            "{\"document\":{\"name\":\"selector_diagnose\",\"revision\":15},\"ok\":true,\
              \"tokens\":[{\"start\":0,\"end\":3,\"kind\":\"word\",\"role\":\"field\"},\
              {\"start\":4,\"end\":6,\"kind\":\"operator\",\"role\":\"operator\"},\
              {\"start\":7,\"end\":14,\"kind\":\"word\",\"role\":\"value\"}]}"
@@ -10772,7 +10773,7 @@ mod tests {
         unsafe { wz_dissect_string_free(out) };
         assert!(
             verdict.starts_with(
-                "{\"document\":{\"name\":\"selector_diagnose\",\"revision\":14},\"ok\":false,\"at\":"
+                "{\"document\":{\"name\":\"selector_diagnose\",\"revision\":15},\"ok\":false,\"at\":"
             ),
             "the verdict must carry a position: {verdict}"
         );

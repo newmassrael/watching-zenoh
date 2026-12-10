@@ -152,7 +152,7 @@ fn view<'a>(row: Option<RowFacts<'a>>, kind: Record) -> RecordView<'a> {
         kind,
         payload_bytes: Some(1),
         value: Content::Whole(b"x"),
-        observed_at_ms: None,
+        observed_at_ns: None,
         elapsed_ms: None,
         unit_offset: Some(0),
         source_delay_ms: None,

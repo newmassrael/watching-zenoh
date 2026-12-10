@@ -122,6 +122,7 @@ const ROW_FACTS_KEYS: &[&str] = &[
     "packet",
     "payload_offset",
     "frame_offset",
+    "interface_id",
     "src",
     "dst",
     "length",

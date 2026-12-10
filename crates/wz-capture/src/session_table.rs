@@ -712,7 +712,14 @@ impl LinkIngest {
         checksums: &crate::link::Checksums,
         rst: bool,
     ) {
-        self.ip_facts.observe(a_to_b, ip, checksums, rst);
+        self.ip_facts
+            .observe(a_to_b, self.packet, ip, checksums, rst);
+    }
+
+    /// Let go of the interfaces kept for the packets numbered below `packet`,
+    /// as a release of the flow's packets lets go of the rest of them.
+    pub(crate) fn release_interfaces_before(&mut self, packet: u64) {
+        self.ip_facts.release_before(packet);
     }
 
     /// What the flow's IP headers and frames said, per direction.

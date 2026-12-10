@@ -267,10 +267,11 @@ pub struct ListContext<'a> {
     /// context came out of held it: what a selector's `zenoh` term reads. `None`
     /// where the census named none (the same absence [`Self::zids`] has).
     zenoh: Option<crate::session_table::ZenohVerdict>,
-    /// The capture interfaces each direction of the flow was read off, `A`
-    /// then `B`, as the census this context came out of held them: what a
-    /// selector's `iface` term reads. `None` where the census named none.
-    interfaces: Option<[crate::filter::DirectionInterfaces; 2]>,
+    /// The capture interface each packet of each direction of the flow was
+    /// read off, `A` then `B`, as the census this context came out of held
+    /// them: what a selector's `iface` term reads, by the packet of
+    /// [`Self::placed`]. `None` where the census named none.
+    interfaces: Option<&'a [crate::ip_facts::InterfaceRuns; 2]>,
     /// The bytes the capture holds for the transport message of the frame
     /// being walked, where the walk read them: what a selector's path terms
     /// read the `Frame` around a record from
@@ -330,14 +331,16 @@ impl<'a> ListContext<'a> {
         self.zenoh
     }
 
-    /// The capture interfaces the flow's `direction` was read off, for a plane
-    /// that keeps the row's place past the frame beside it.
-    pub fn interfaces(
+    /// The capture interface the packet [`Self::placed`] gave was read off, in
+    /// the flow's `direction`, for a plane that keeps the row's place past the
+    /// frame beside it. `None` for a context that was not placed at a packet,
+    /// and where the census holds no interface for that packet.
+    pub fn interface(
         self,
         direction: wz_session_core::passive::Direction,
-    ) -> Option<crate::filter::DirectionInterfaces> {
-        self.interfaces
-            .map(|both| both[crate::agg::dir_index(direction)])
+    ) -> Option<crate::ip_facts::PacketInterface> {
+        let packet = self.place?.1?;
+        self.interfaces?[crate::agg::dir_index(direction)].at(packet as u64)
     }
 
     /// The facts a selector's row terms read about a record of this list that
@@ -359,7 +362,7 @@ impl<'a> ListContext<'a> {
                 direction,
                 self.zenoh,
             )
-            .with_interfaces(self.interfaces(direction)),
+            .with_interface(self.interface(direction)),
         )
     }
 
@@ -491,12 +494,12 @@ pub struct NodeCensus {
     /// call saw.
     words: Vec<Option<crate::session_table::ZenohVerdict>>,
     /// Per message list, in the same order as [`Self::words`], the capture
-    /// interfaces each direction of its flow was read off: what a selector's
-    /// `iface` term reads through [`SessionGrouping`]. Set and dropped as the
-    /// words are, for the same reason: a direction gains an interface as its
-    /// packets arrive.
-    interfaces: Vec<Option<[crate::filter::DirectionInterfaces; 2]>>,
-    /// The names the capture's interface descriptions give the ids
+    /// interface each packet of each direction of its flow was read off: what
+    /// a selector's `iface` term reads through [`SessionGrouping`]. Set and
+    /// dropped as the words are, for the same reason: a direction gains packets
+    /// as they arrive.
+    interfaces: Vec<Option<alloc::sync::Arc<[crate::ip_facts::InterfaceRuns; 2]>>>,
+    /// The names the capture's interface descriptions give the interfaces
     /// [`Self::interfaces`] hold, set with them.
     interface_names: crate::filter::InterfaceNames,
 }
@@ -513,10 +516,10 @@ impl NodeCensus {
         &self.words
     }
 
-    /// The capture interfaces of each message list's flow, direction `A` then
-    /// `B`, in the order of [`Self::words`]; empty for a census assembled with
-    /// no dissection behind it.
-    pub fn interfaces(&self) -> &[Option<[crate::filter::DirectionInterfaces; 2]>] {
+    /// The capture interface each packet of each message list's flow was read
+    /// off, direction `A` then `B`, in the order of [`Self::words`]; empty
+    /// for a census assembled with no dissection behind it.
+    pub fn interfaces(&self) -> &[Option<alloc::sync::Arc<[crate::ip_facts::InterfaceRuns; 2]>>] {
         &self.interfaces
     }
 
@@ -1688,10 +1691,10 @@ pub struct SessionGrouping {
     /// the attributed lists alone: a flow whose handshake nobody saw has a word
     /// and no session.
     words: alloc::vec::Vec<Option<crate::session_table::ZenohVerdict>>,
-    /// Per list index, the capture interfaces each direction of its flow was
-    /// read off, as the census held them ([`NodeCensus::interfaces`]), indexed
-    /// as [`Self::words`] is.
-    interfaces: alloc::vec::Vec<Option<[crate::filter::DirectionInterfaces; 2]>>,
+    /// Per list index, the capture interface each packet of each direction of
+    /// its flow was read off, as the census held them
+    /// ([`NodeCensus::interfaces`]), indexed as [`Self::words`] is.
+    interfaces: alloc::vec::Vec<Option<alloc::sync::Arc<[crate::ip_facts::InterfaceRuns; 2]>>>,
     /// The names the capture gives its interfaces: what a selector's `iface`
     /// terms are read against ([`Self::resolve`]).
     interface_names: crate::filter::InterfaceNames,
@@ -1766,13 +1769,15 @@ impl SessionGrouping {
     }
 
     /// Whether the facts a fold that reads `moving` judged by are the same, or
-    /// only grew, under `later`: each list's word and interfaces as `self`
-    /// held them begin `later`'s, and the interface names did not move.
+    /// only grew, under `later`: each list's word as `self` held them begins
+    /// `later`'s.
+    ///
+    /// The interfaces are not among them: a packet's interface is fixed when
+    /// the packet is read, and the description that names it comes before the
+    /// first packet that names it, so an `iface` term's answer about a row
+    /// already judged does not move.
     fn moving_facts_hold(&self, later: &Self, moving: crate::filter::MovingFacts) -> bool {
-        (!moving.word || later.words.starts_with(&self.words))
-            && (!moving.interfaces
-                || (later.interfaces.starts_with(&self.interfaces)
-                    && later.interface_names == self.interface_names))
+        !moving.word || later.words.starts_with(&self.words)
     }
 
     /// Whether a fold made under `self` may be CONTINUED under `later`: the
@@ -1789,9 +1794,8 @@ impl SessionGrouping {
     /// `zenoh` judged the earlier messages of that flow by the old word.
     /// Ordinary equality would restart every fold each time a flow appeared, and
     /// again when its first Init did, for a selector that never asked. The
-    /// interfaces are of the same kind (`moving.interfaces`): a direction read
-    /// off one more interface, or an id another section names again, moves the
-    /// answer an `iface` term gave the rows already judged.
+    /// interfaces only grow with the packets, and the rows already judged keep
+    /// theirs.
     ///
     /// Destructured, so a field this type gains is a compile error here until
     /// someone decides which of the two kinds it is.
@@ -1824,8 +1828,7 @@ impl SessionGrouping {
     /// The named zids are not compared: only a selector's `zid` terms read
     /// them, and a fold whose selector has one does not ask
     /// (`OrderedFold::regroups`). Nor is the session count, which no
-    /// fold reads. The words and the interfaces count as for
-    /// [`Self::continues_as`]. A list whose
+    /// fold reads. The words count as for [`Self::continues_as`]. A list whose
     /// owners moved (a link named before the links of earlier lists renumbers
     /// theirs) is a change, and the fold begins again.
     pub(crate) fn regroups_as(
@@ -1915,7 +1918,7 @@ impl SessionGrouping {
             zids: self.zids(list),
             place: None,
             zenoh: self.words.get(list).copied().flatten(),
-            interfaces: self.interfaces.get(list).copied().flatten(),
+            interfaces: self.interfaces.get(list).and_then(|runs| runs.as_deref()),
             message: None,
             produced: None,
         }

@@ -1664,9 +1664,10 @@ pub struct IpFacts {
     /// The outermost 802.1Q tag's VLAN id on an Ethernet frame, `None` for an
     /// untagged frame or another link.
     pub vlan: Option<u16>,
-    /// The capture interface the packet was read off (a pcapng interface id;
-    /// 0 for a classic pcap), set by the dissection.
-    pub interface: Option<u32>,
+    /// The capture interface the packet was read off (a pcapng section and
+    /// interface id; id 0 of its section for a classic pcap) and the
+    /// resolution of its clock, set by the dissection.
+    pub interface: Option<crate::ip_facts::PacketInterface>,
     /// The datagram was reassembled from IP fragments.
     pub reassembled: bool,
 }

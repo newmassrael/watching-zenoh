@@ -366,7 +366,7 @@ impl Base<'_> {
             kind: record,
             payload_bytes: None,
             value: Content::Unavailable,
-            observed_at_ms: self.frame.observed_at_ms,
+            observed_at_ns: self.frame.observed_at_ns,
             elapsed_ms: crate::agg::elapsed_since(self.origin, self.frame.observed_at_ms),
             unit_offset,
             source_delay_ms: None,
