@@ -1462,8 +1462,8 @@ impl SiteFacts {
         }
         let len = self.node_len.load(Ordering::Relaxed) as usize;
         let mut bytes = [0u8; ZID_MAX];
-        for (word, chunk) in self.node_bytes.iter().zip(bytes.chunks_exact_mut(4)) {
-            chunk.copy_from_slice(&word.load(Ordering::Relaxed).to_ne_bytes());
+        for (word, chunk) in self.node_bytes.iter().zip(bytes.as_chunks_mut::<4>().0) {
+            *chunk = word.load(Ordering::Relaxed).to_ne_bytes();
         }
         // Orders the reads of the words before the second read of the count: a word written by a
         // change begun after the first read is seen only with that change's count.
@@ -1492,11 +1492,8 @@ impl SiteFacts {
         let same = self
             .node_bytes
             .iter()
-            .zip(want.chunks_exact(4))
-            .all(|(word, chunk)| {
-                <[u8; 4]>::try_from(chunk)
-                    .is_ok_and(|four| word.load(Ordering::Relaxed) == u32::from_ne_bytes(four))
-            });
+            .zip(want.as_chunks::<4>().0)
+            .all(|(word, four)| word.load(Ordering::Relaxed) == u32::from_ne_bytes(*four));
         // As in `Self::node`: the words read before the count is read again.
         fence(Ordering::Acquire);
         same && self.node_seq.load(Ordering::Relaxed) == seq
@@ -1616,10 +1613,8 @@ impl SiteFacts {
         // Orders the odd count before the words: a reader that sees a word of this write sees
         // the count moved, and reads none.
         fence(Ordering::Release);
-        for (word, chunk) in self.node_bytes.iter().zip(bytes.chunks_exact(4)) {
-            if let Ok(four) = <[u8; 4]>::try_from(chunk) {
-                word.store(u32::from_ne_bytes(four), Ordering::Relaxed);
-            }
+        for (word, four) in self.node_bytes.iter().zip(bytes.as_chunks::<4>().0) {
+            word.store(u32::from_ne_bytes(*four), Ordering::Relaxed);
         }
         self.node_len.store(len as u32, Ordering::Relaxed);
         self.node_seq.store(seq.wrapping_add(2), Ordering::Release);

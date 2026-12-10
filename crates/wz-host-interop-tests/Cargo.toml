@@ -11,10 +11,10 @@
 # test of the corpus that needs none of them could not be compiled on a host (the
 # first two hosted interop probes, which is where this was measured).
 #
-# This crate depends on `wz-integration-tests` as a LIBRARY only. A dependency's
-# dev-dependencies are not built, so what comes in is that crate's own
-# `[dependencies]`, which compile on every host (the library carries per-host gates
-# for what does not). That keeps ONE implementation of the harness -- spawning
+# This crate's tests depend on `wz-integration-tests` as a LIBRARY only, through a
+# dev-dependency, since only `tests/` names it. A dependency's dev-dependencies are
+# not built, so what comes in is that crate's own `[dependencies]`, which compile on
+# every host (the library carries per-host gates for what does not). That keeps ONE implementation of the harness -- spawning
 # zenohd, discovering its port, capturing a child's output -- instead of a host
 # copy beside the Linux one, which matters because the router's announcement line
 # is pin-sensitive knowledge (R2230) that must be spelled in one place.
@@ -38,10 +38,9 @@ publish = false
 [lib]
 path = "src/lib.rs"
 
-[dependencies]
-wz-integration-tests = { path = "../wz-integration-tests" }
-
 [dev-dependencies]
+# The harness of the corpus (`common`), which the tests in `tests/` use and the library does not.
+wz-integration-tests = { path = "../wz-integration-tests" }
 tempfile = "3"
 # The certificate the two certificate links hand to the router and to the demo, from the
 # fixtures that name no engine.

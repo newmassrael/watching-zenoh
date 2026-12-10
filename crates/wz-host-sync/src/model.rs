@@ -36,6 +36,22 @@
 //! schedule reads the same times, as a discrete-event simulation does. With every thread asleep and
 //! no deadline left, the run is a deadlock, and says which thread sleeps on what.
 //!
+//! The atomic types of `crate::atomic` are the model's too. Each load, store and read-modify-write
+//! of one on a thread of a run is a point, and the model keeps the stores of each location in their
+//! modification order with each store's thread and that thread's vector clock, as the model
+//! checkers of the C11 memory model do (CDSChecker: Norris and Demsky, OOPSLA 2013; `loom`). A load
+//! may read any store of its location not hidden from it: one is hidden when a later store of the
+//! location happens before the load, when the loading thread already read or wrote a later one
+//! (coherence), or, for a `SeqCst` load, when a later `SeqCst` store precedes it in the one order
+//! of the run. Which store it reads is a choice the search makes as it makes the choice of thread,
+//! the latest first. A read-modify-write reads the latest store. A store that releases carries its
+//! thread's clock, and an acquiring load that reads it joins that clock; a read-modify-write carries
+//! on the release of the store it read (a release sequence). The crate's other synchronisations (a
+//! lock, a wait, a thread's start and end) order everything: at each such point a thread joins the
+//! clock of every thread that has passed a point before it, which is more order than the program
+//! has and so hides no fault of its atomics' protocol from the reads it lets happen, at the cost of
+//! the faults that mix a lock with the atomics a lock does not order.
+//!
 //! A thread that is not a thread of a run (every thread of a test that does not call [`check`])
 //! waits, wakes and reads the clock through the host, as in a build without the feature. A run's
 //! threads must not wait on a thread outside it: such a wait is a deadlock to the model. One
@@ -49,6 +65,7 @@ use core::panic::AssertUnwindSafe;
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use core::time::Duration;
 use std::boxed::Box;
+use std::collections::BTreeMap;
 use std::format;
 use std::string::{String, ToString};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
@@ -263,6 +280,14 @@ struct Run {
     /// The generator a thread of the run draws the host's randomness from: the same bytes in
     /// every run, so a schedule replayed is the run it replays.
     entropy: u64,
+    /// Each thread's vector clock, by its place: the atomic events of each thread it has
+    /// synchronised with, counted by that thread.
+    clocks: Vec<Vec<u64>>,
+    /// The join of the clocks of every thread at the points it passed: what a thread joins at a
+    /// point of the crate's synchronisations.
+    published: Vec<u64>,
+    /// The stores of each atomic location the run reached, by its address.
+    locations: BTreeMap<usize, Location>,
 }
 
 /// Where every run's randomness starts.
@@ -287,12 +312,18 @@ impl Run {
             replay,
             decisions: Vec::new(),
             outcome: None,
+            clocks: std::vec![Vec::new()],
+            published: Vec::new(),
+            locations: BTreeMap::new(),
         }
     }
 
-    /// A thread that starts, ready: its place.
+    /// A thread that starts, ready: its place. It starts with the clock of the thread that
+    /// started it, whose turn it is.
     fn add_thread(&mut self) -> usize {
         self.threads.push(Status::Ready);
+        let parent = self.clocks.get(self.current).cloned().unwrap_or_default();
+        self.clocks.push(parent);
         if let Some(priorities) = self.priorities.as_mut() {
             priorities.add();
         }
@@ -372,6 +403,7 @@ impl Run {
     /// ever: the fair scheduling of Musuvathi and Qadeer ("Fair stateless model checking",
     /// PLDI 2008), in which a thread that yields gives way to the threads it waits on.
     fn choose(&mut self, continuing: Option<usize>, yields: bool) -> Option<usize> {
+        self.publish();
         self.points += 1;
         if self.points > POINTS {
             self.fail(format!(
@@ -561,7 +593,10 @@ fn step(yields: bool) {
     };
     if run.choose(Some(me.place), yields) != Some(me.place) {
         TURN.notify_all();
-        drop(wait_turn(guard, me));
+        guard = wait_turn(guard, me);
+    }
+    if let Some(run) = run_of(&mut guard, me) {
+        run.acquire(me.place);
     }
 }
 
@@ -580,6 +615,7 @@ fn sleep_on(
     };
     let deadline_ns = deadline(run.now_ns);
     if !still(run) || deadline_ns.is_some_and(|deadline| run.now_ns >= deadline) {
+        run.acquire(me.place);
         return;
     }
     let since = run.next_since;
@@ -593,7 +629,10 @@ fn sleep_on(
     }
     let _ = run.choose(None, false);
     TURN.notify_all();
-    drop(wait_turn(guard, me));
+    let mut guard = wait_turn(guard, me);
+    if let Some(run) = run_of(&mut guard, me) {
+        run.acquire(me.place);
+    }
 }
 
 /// Wake at most `most` threads of the calling thread's run asleep on `on`. A wake from a thread
@@ -604,6 +643,356 @@ fn wake(on: Key, most: usize) {
     };
     if let Some(run) = run_of(&mut lock(), me) {
         run.wake(on, most);
+    }
+}
+
+/// The options of a choice of which store a load reads, as a decision lists them: apart from every
+/// place of a thread, so a replay that offers one where the run it replays offered the other is a
+/// run that is not deterministic.
+const STORE_OPTION: usize = 1 << (usize::BITS - 1);
+
+/// A store of an atomic location, in the location's modification order.
+struct Store {
+    value: u64,
+    /// The thread that made it, by its place; `None` for the value the location held when the run
+    /// first reached it, which every access happens after.
+    thread: Option<usize>,
+    /// The thread's count of its own atomic events at the store.
+    stamp: u64,
+    /// The clock an acquiring load that reads it joins: the storing thread's where the store
+    /// releases, carried on by a read-modify-write of it.
+    release: Option<Vec<u64>>,
+}
+
+/// An atomic location as a run knows it.
+struct Location {
+    stores: Vec<Store>,
+    /// The latest store each thread has read or written, by its place: a thread reads none before
+    /// it (coherence).
+    seen: Vec<usize>,
+    /// The latest `SeqCst` store.
+    last_seq_cst: usize,
+}
+
+fn joined(into: &mut Vec<u64>, from: &[u64]) {
+    if into.len() < from.len() {
+        into.resize(from.len(), 0);
+    }
+    for (mine, theirs) in into.iter_mut().zip(from) {
+        *mine = (*mine).max(*theirs);
+    }
+}
+
+fn acquires(order: Ordering) -> bool {
+    matches!(
+        order,
+        Ordering::Acquire | Ordering::AcqRel | Ordering::SeqCst
+    )
+}
+
+fn releases(order: Ordering) -> bool {
+    matches!(
+        order,
+        Ordering::Release | Ordering::AcqRel | Ordering::SeqCst
+    )
+}
+
+impl Run {
+    /// The clock of the thread whose turn it is joins the one the crate's synchronisations hand on.
+    fn publish(&mut self) {
+        if let Some(clock) = self.clocks.get(self.current) {
+            joined(&mut self.published, clock);
+        }
+    }
+
+    /// The thread at `place` passes a point of the crate's synchronisations: it happens after
+    /// everything every thread did before the point it passed last.
+    fn acquire(&mut self, place: usize) {
+        if let Some(clock) = self.clocks.get_mut(place) {
+            joined(clock, &self.published);
+        }
+    }
+
+    /// The next atomic event of the thread at `place`: its count.
+    fn tick(&mut self, place: usize) -> u64 {
+        if self.clocks.len() <= place {
+            self.clocks.resize(place + 1, Vec::new());
+        }
+        let clock = &mut self.clocks[place];
+        if clock.len() <= place {
+            clock.resize(place + 1, 0);
+        }
+        clock[place] += 1;
+        clock[place]
+    }
+
+    /// Which of `count` stores a load reads, the latest first: a decision of the search, as a
+    /// choice of thread is.
+    fn choose_store(&mut self, count: usize) -> usize {
+        if count <= 1 {
+            return 0;
+        }
+        let at = self.decisions.len();
+        let options: Vec<usize> = (0..count).map(|option| STORE_OPTION + option).collect();
+        let chosen = match (self.priorities.as_mut(), self.replay.get(at)) {
+            (Some(priorities), _) => {
+                let span = u64::try_from(count).unwrap_or(u64::MAX);
+                usize::try_from(split_mix(&mut priorities.state) % span).unwrap_or(0)
+            }
+            (None, Some((chosen, offered))) if *offered == options => *chosen,
+            (None, Some((_, offered))) => {
+                let failure = format!(
+                    "the scenario is not deterministic: at its choice {at} a run could read one of                      {count} stores where the run it replays could choose {offered:?}: something                      it reads differs between runs (a clock or a number of the host, a map's                      order, a value its first run made)"
+                );
+                self.fail(failure);
+                0
+            }
+            (None, None) => 0,
+        };
+        self.decisions.push(Decision {
+            options,
+            chosen,
+            continuing: None,
+            preemptions_before: self.preemptions,
+        });
+        chosen
+    }
+
+    /// The location at `address`, its history started again from `latest` where its last store
+    /// is not what the location holds: a value made at an address another one left, or written
+    /// past the model.
+    fn location(&mut self, address: usize, latest: u64) -> &mut Location {
+        let stale = self
+            .locations
+            .get(&address)
+            .is_none_or(|location| location.stores.last().map(|store| store.value) != Some(latest));
+        if stale {
+            self.locations.insert(
+                address,
+                Location {
+                    stores: std::vec![Store {
+                        value: latest,
+                        thread: None,
+                        stamp: 0,
+                        release: None,
+                    }],
+                    seen: Vec::new(),
+                    last_seq_cst: 0,
+                },
+            );
+        }
+        self.locations
+            .get_mut(&address)
+            .unwrap_or_else(|| unreachable!("the location was made above"))
+    }
+
+    /// A load of the thread at `place`: the value of the store it reads.
+    fn load(&mut self, place: usize, address: usize, latest: u64, order: Ordering) -> u64 {
+        assert!(
+            !matches!(order, Ordering::Release | Ordering::AcqRel),
+            "there is no such thing as a releasing load"
+        );
+        self.tick(place);
+        self.location(address, latest);
+        let (first, last) = {
+            let clock = self.clocks.get(place).map_or(&[][..], Vec::as_slice);
+            let location = &self.locations[&address];
+            let mut first = location.seen.get(place).copied().unwrap_or(0);
+            if order == Ordering::SeqCst {
+                first = first.max(location.last_seq_cst);
+            }
+            let last = location.stores.len() - 1;
+            if let Some(after) = location
+                .stores
+                .iter()
+                .enumerate()
+                .skip(first + 1)
+                .rev()
+                .find(|(_, store)| {
+                    store
+                        .thread
+                        .is_none_or(|thread| clock.get(thread).copied().unwrap_or(0) >= store.stamp)
+                })
+                .map(|(index, _)| index)
+            {
+                first = after;
+            }
+            (first, last)
+        };
+        let read = last - self.choose_store(last - first + 1);
+        let location = self.locations.get_mut(&address).expect("made above");
+        if location.seen.len() <= place {
+            location.seen.resize(place + 1, 0);
+        }
+        location.seen[place] = location.seen[place].max(read);
+        let store = &location.stores[read];
+        let value = store.value;
+        if acquires(order) {
+            if let (Some(release), Some(clock)) =
+                (store.release.clone(), self.clocks.get_mut(place))
+            {
+                joined(clock, &release);
+            }
+        }
+        value
+    }
+
+    /// A store of `value` by the thread at `place`, after every store of its location.
+    fn store(
+        &mut self,
+        place: usize,
+        address: usize,
+        latest: u64,
+        value: u64,
+        order: Ordering,
+        release: Option<Vec<u64>>,
+    ) {
+        let stamp = self.tick(place);
+        let mut release = release;
+        if releases(order) {
+            if let Some(clock) = self.clocks.get(place) {
+                joined(release.get_or_insert_with(Vec::new), clock);
+            }
+        }
+        let location = self.location(address, latest);
+        location.stores.push(Store {
+            value,
+            thread: Some(place),
+            stamp,
+            release,
+        });
+        let index = location.stores.len() - 1;
+        if location.seen.len() <= place {
+            location.seen.resize(place + 1, 0);
+        }
+        location.seen[place] = index;
+        if order == Ordering::SeqCst {
+            location.last_seq_cst = index;
+        }
+    }
+
+    /// A read-modify-write of the thread at `place`: it reads the latest store, and writes `next`
+    /// of it after it where `next` gives a value, `Ok` of the value read; `Err` of it where it
+    /// gives none, a load under `failure`.
+    fn read_modify_write(
+        &mut self,
+        place: usize,
+        address: usize,
+        latest: u64,
+        next: impl FnOnce(u64) -> Option<u64>,
+        success: Ordering,
+        failure: Ordering,
+    ) -> Result<u64, u64> {
+        let location = self.location(address, latest);
+        let index = location.stores.len() - 1;
+        let (read, release) = {
+            let store = &location.stores[index];
+            (store.value, store.release.clone())
+        };
+        let written = next(read);
+        let order = if written.is_some() { success } else { failure };
+        if acquires(order) {
+            if let (Some(release), Some(clock)) = (release.as_ref(), self.clocks.get_mut(place)) {
+                joined(clock, release);
+            }
+        }
+        match written {
+            Some(value) => {
+                self.store(place, address, latest, value, success, release);
+                Ok(read)
+            }
+            None => {
+                self.tick(place);
+                let location = self.location(address, latest);
+                if location.seen.len() <= place {
+                    location.seen.resize(place + 1, 0);
+                }
+                location.seen[place] = index;
+                Err(read)
+            }
+        }
+    }
+}
+
+/// An atomic access of the calling thread of a run, made at its turn after a point where another
+/// thread may run: what `access` made of the run and the thread's place. `None` on a thread of no
+/// run, which makes the access as `core` does.
+fn atomic_turn<R>(access: impl FnOnce(&mut Run, usize) -> R) -> Option<R> {
+    let me = member()?;
+    let mut guard = lock();
+    let continues = run_of(&mut guard, me)?.choose(Some(me.place), false) == Some(me.place);
+    if !continues {
+        TURN.notify_all();
+        guard = wait_turn(guard, me);
+    }
+    let run = run_of(&mut guard, me)?;
+    Some(access(run, me.place))
+}
+
+/// A load of the location at `address`, whose latest store left `latest`: the value read, or
+/// `None` on a thread of no run.
+pub(crate) fn atomic_load(
+    address: usize,
+    latest: &dyn Fn() -> u64,
+    order: Ordering,
+) -> Option<u64> {
+    atomic_turn(|run, place| run.load(place, address, latest(), order))
+}
+
+/// A store of `word` to the location at `address`, which `set` makes: `false` on a thread of no
+/// run, which stores as `core` does.
+pub(crate) fn atomic_store(
+    address: usize,
+    latest: &dyn Fn() -> u64,
+    set: &dyn Fn(u64),
+    word: u64,
+    order: Ordering,
+) -> bool {
+    atomic_turn(|run, place| {
+        run.store(place, address, latest(), word, order, None);
+        set(word);
+    })
+    .is_some()
+}
+
+/// A read-modify-write of the location at `address`, the value `next` gives written by `set`:
+/// `Ok` of the value read where it wrote, `Err` where `next` gave none; `None` on a thread of no
+/// run.
+pub(crate) fn atomic_rmw(
+    address: usize,
+    latest: &dyn Fn() -> u64,
+    set: &dyn Fn(u64),
+    next: impl FnOnce(u64) -> Option<u64>,
+    success: Ordering,
+    failure: Ordering,
+) -> Option<Result<u64, u64>> {
+    atomic_turn(|run, place| {
+        let mut written = None;
+        let read = run.read_modify_write(
+            place,
+            address,
+            latest(),
+            |old| {
+                written = next(old);
+                written
+            },
+            success,
+            failure,
+        );
+        if let Some(word) = written {
+            set(word);
+        }
+        read
+    })
+}
+
+/// The location at `address` is let go: a value made later there starts a history of its own.
+pub(crate) fn atomic_forget(address: usize) {
+    let Some(me) = member() else {
+        return;
+    };
+    if let Some(run) = run_of(&mut lock(), me) {
+        run.locations.remove(&address);
     }
 }
 
@@ -653,7 +1042,11 @@ fn start(
     builder
         .spawn(move || {
             ME.with(|cell| cell.set(Some(me)));
-            drop(wait_turn(lock(), me));
+            let mut guard = wait_turn(lock(), me);
+            if let Some(run) = run_of(&mut guard, me) {
+                run.acquire(me.place);
+            }
+            drop(guard);
             match std::panic::catch_unwind(AssertUnwindSafe(body)) {
                 Ok(()) => ended(me),
                 Err(payload) => panicked(me, payload),

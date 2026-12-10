@@ -39,6 +39,10 @@
 #                                             subprofile's legs for the zenoh-c family: count_sub and paced_pub built
 #                                             against zenoh-c's default build and against wz-capi-c for its preset,
 #                                             the two libraries `parity c` builds (subprofile-c below)
+#   scripts/pico-compare.sh subprofile-c-engines [size] [count] [rate]
+#                                             subprofile's legs for the engine pair: count_sub and paced_pub built
+#                                             against wz-capi-c on the tokio engine and on the cooperative engine,
+#                                             the two libraries `parity c-engines` builds (subprofile-c-engines below)
 #   scripts/pico-compare.sh opprofile [ops] [size]
 #                                             what ONE OPERATION costs in instructions, for each library, under
 #                                             callgrind at two counts so that start and end cancel: put, get with the
@@ -196,7 +200,7 @@ case "${1:-}" in
         ping_cpus="$client_cpus"
         pong_cpus="$server_cpus"
         ;;
-    thr | nodrop | nodrop-c | profile | tids | subprofile | subprofile-c | opprofile)
+    thr | nodrop | nodrop-c | profile | tids | subprofile | subprofile-c | subprofile-c-engines | opprofile)
         pin_sides pub PICO_CMP_PUB_CPUS sub PICO_CMP_SUB_CPUS
         pub_cpus="$client_cpus"
         sub_cpus="$server_cpus"
@@ -539,8 +543,8 @@ build_zenoh_c_family() {
 }
 
 case "${1:-}" in
-    parity | perf | run-text | batch | fanin | subprofile-c)
-        # each builds its own arms (parity, perf, run-text, batch, fanin and subprofile-c below)
+    parity | perf | run-text | batch | fanin | subprofile-c | subprofile-c-engines)
+        # each builds its own arms (parity, perf, run-text, batch, fanin, subprofile-c and subprofile-c-engines below)
         ;;
     nodrop-c)
         bench_build zenoh-c build_zenoh_c_family
@@ -1860,6 +1864,46 @@ subprofile_c() {
     subprofile "$@"
 }
 
+# ── subprofile-c-engines: the instructions a received message costs, on each engine of the zenoh-c ABI ──────
+#
+# subprofile-c-engines [size] [count] [rate]: subprofile's legs and reading, run on the engine pair `parity c-engines`
+# builds: count_sub and paced_pub (scripts/host-bench, BENCH_ZENOHC) against wz-capi-c on the tokio engine (arm P) and
+# on the cooperative engine (arm W), each with the capabilities parity_engine_words names. So a cell of an engine
+# swap (deploy/engine_swap_perf.json) that the cooperative engine loses is read down to the functions each engine
+# spends a received message in, by the receiving threads as subprofile-c reads them: both arms read on several
+# threads a process. Left under target/pico-compare/subprofile-runs/host-<time>/ with its record naming the family.
+# subprofile_c_engines_build <dir>: the engine pair built afresh into <dir> as `parity c-engines` builds it, and the
+# two programs subprofile runs built against each arm. They are built here and not with the pair, so a program the
+# pair's run does not use cannot fail that run's build.
+subprofile_c_engines_build() {
+    local dir="$1" prefix="$WZ_ARTIFACTS/target/zenoh-c-nounstable" example variant
+    rm -rf "$dir"
+    mkdir -p "$dir/bin" "$dir/lib-P" "$dir/lib-W"
+    bash scripts/provision-kconfiglib.sh >"$dir/build-kconfiglib.log" 2>&1 \
+        || parity_fail "kconfiglib did not install (see $dir/build-kconfiglib.log)"
+    parity_build_c_engines "$dir"
+    for example in paced_pub count_sub; do
+        for variant in P W; do
+            cc -std=gnu11 -O2 -DBENCH_ZENOHC "$root/scripts/host-bench/$example.c" -I"$prefix/include" \
+                -o "$dir/bin/${example}_$variant" -L"$dir/lib-$variant" -lwz_capi_c "-Wl,-rpath,$dir/lib-$variant" -lpthread \
+                2>"$dir/build-${example}_$variant.log" \
+                || parity_fail "$example against $variant did not build (see $dir/build-${example}_$variant.log)"
+        done
+    done
+}
+
+subprofile_c_engines() {
+    local dir="$out/subprofile-c-engines"
+    bench_build_locked subprofile_c_engines_build "$dir"
+    subprofile_bin="$dir/bin"
+    subprofile_family="c-engines: P $PARITY_REFERENCE, W $PARITY_IMAGE"
+    wz_engine="wz-capi-c on each engine (P engine-tokio, W os-host)"
+    # Judged by the receiving threads: the tokio arm reads each face on a thread of its own, the cooperative arm on
+    # the pool's owners beside its seat and lease threads.
+    subprofile_by_thread=1
+    subprofile "$@"
+}
+
 # ── opprofile: what one operation costs, in instructions ───────────────────────────────────────────────────
 #
 # opprofile [ops] [size]: scripts/host-bench/op_probe.c of each library does one operation [count] times spread
@@ -2757,12 +2801,16 @@ wz_build_env=${build_env[*]}"
 }
 
 # parity_engine_words <engine> <header>: the cargo words of a wz-capi-c build on <engine> (engine-tokio or os-host)
-# with the peer role and the answer to a peer's Interest, and the layout arm of <header>, which the programs are
-# compiled against (parity_c_cargo_words). The answer is the one capability of the default beside the role a pair
-# needs: a publisher that connects after its subscriber declared learns of it only from the answer to its Interest,
-# and a peer without it is told of no subscriber to put to.
+# with the peer role, the answer to a peer's Interest and the reads of several faces at once, and the layout arm of
+# <header>, which the programs are compiled against (parity_c_cargo_words). The answer is the capability of the
+# default a pair needs beside the role: a publisher that connects after its subscriber declared learns of it only
+# from the answer to its Interest, and a peer without it is told of no subscriber to put to. The reads are how
+# zenoh-c reads its links, each on a task of its own, and the default carries them (`concurrent-reads`): the tokio
+# engine reads each face on a thread of its own whatever is named, the cooperative engine only with that
+# capability, so an arm W without it reads every face on one thread and the fan-in cells weigh one reader against
+# as many as there are publishers.
 parity_engine_words() {
-    parity_c_cargo_words "--no-default-features --features $1,peer,interest-answer" "$2"
+    parity_c_cargo_words "--no-default-features --features $1,peer,interest-answer,concurrent-reads" "$2"
 }
 
 # The engine pair: wz-capi-c on the tokio engine (arm P) and on the cooperative engine (arm W), each its own build
@@ -3588,9 +3636,9 @@ time.sleep(30)' "$port" &
         "$(parity_c_cargo_words "--no-default-features --features peer" "$dir/zenoh_configure.h")" \
         "--no-default-features --features peer --features wz-capi-c/advanced"
     printf '%s\n' '#define Z_FEATURE_TRANSPORT_TCP' >"$dir/zenoh_configure.h"
-    selftest_check "parity_engine_words: an arm of the engine pair is its engine and the peer role, with the header's arm" \
+    selftest_check "parity_engine_words: an arm of the engine pair is its engine, the peer role and the concurrent reads, with the header's arm" \
         "$(parity_engine_words os-host "$dir/zenoh_configure.h")" \
-        "--no-default-features --features os-host,peer,interest-answer --features wz-capi-c/zenoh-c-no-unstable-api"
+        "--no-default-features --features os-host,peer,interest-answer,concurrent-reads --features wz-capi-c/zenoh-c-no-unstable-api"
     held="$(parity_c_cargo_words "--no-default-features" "$dir/absent.h")"
     held="$held rc=$?"
     selftest_check "parity_c_cargo_words: a header absent is refused" "$held" \
@@ -3647,6 +3695,7 @@ case "$mode" in
     profile) profile "$@" ;;
     subprofile) subprofile "$@" ;;
     subprofile-c) subprofile_c "$@" ;;
+    subprofile-c-engines) subprofile_c_engines "$@" ;;
     opprofile) opprofile "$@" ;;
     parity) parity "$@" ;;
     perf) perf_matrix "$@" ;;
@@ -3655,7 +3704,7 @@ case "$mode" in
     fanin) fanin "$@" ;;
     selftest) selftest ;;
     *)
-        echo "usage: $0 rtt [reps] | thr [reps] [sizes...] | nodrop [reps] [sizes,comma,separated] | nodrop-c [reps] [sizes] | profile [size] [rate] | subprofile [size] [count] [rate] | subprofile-c [size] [count] [rate] | opprofile [ops,comma,separated] [size] | parity <pico|c|rust|c-engines> [boots] [sizes] | perf [reps] [sizes,comma,separated] | run-text | batch [sizes,comma,separated] [count] | fanin [rounds] [publishers] [size] [hz] [seconds] [block|drop] [pairs] | selftest" >&2
+        echo "usage: $0 rtt [reps] | thr [reps] [sizes...] | nodrop [reps] [sizes,comma,separated] | nodrop-c [reps] [sizes] | profile [size] [rate] | subprofile [size] [count] [rate] | subprofile-c [size] [count] [rate] | subprofile-c-engines [size] [count] [rate] | opprofile [ops,comma,separated] [size] | parity <pico|c|rust|c-engines> [boots] [sizes] | perf [reps] [sizes,comma,separated] | run-text | batch [sizes,comma,separated] [count] | fanin [rounds] [publishers] [size] [hz] [seconds] [block|drop] [pairs] | selftest" >&2
         exit 2
         ;;
 esac

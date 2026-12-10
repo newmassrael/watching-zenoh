@@ -1068,10 +1068,10 @@ impl SelectionMemory {
     /// but in the memory a test holds one that does against.
     fn gives_rows_up(&self) -> bool {
         #[cfg(test)]
-        if self.keeps_everything {
-            return false;
-        }
-        true
+        let gives = !self.keeps_everything;
+        #[cfg(not(test))]
+        let gives = true;
+        gives
     }
 }
 

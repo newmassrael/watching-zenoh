@@ -99,13 +99,12 @@ impl CountCell for AtomicU32 {
 
     #[inline]
     fn add_one(&self, order: Ordering) {
-        let _ =
-            AtomicU32::fetch_update(self, order, Ordering::Relaxed, |count| count.checked_add(1));
+        let _ = AtomicU32::try_update(self, order, Ordering::Relaxed, |count| count.checked_add(1));
     }
 
     #[inline]
     fn add(&self, n: u32, order: Ordering) {
-        let _ = AtomicU32::fetch_update(self, order, Ordering::Relaxed, |count| {
+        let _ = AtomicU32::try_update(self, order, Ordering::Relaxed, |count| {
             Some(count.saturating_add(n))
         });
     }

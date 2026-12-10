@@ -1793,8 +1793,11 @@ mod tests {
     fn a_long_text_whose_form_is_short_is_taken() {
         let mut text = [b'$'; 2 * caps::MAX_KEYEXPR_BYTES + 4];
         text[..2].copy_from_slice(b"a/");
-        for pair in text[2..2 * caps::MAX_KEYEXPR_BYTES + 2].chunks_exact_mut(2) {
-            pair.copy_from_slice(b"$*");
+        for pair in text[2..2 * caps::MAX_KEYEXPR_BYTES + 2]
+            .as_chunks_mut::<2>()
+            .0
+        {
+            *pair = *b"$*";
         }
         text[2 * caps::MAX_KEYEXPR_BYTES + 2..].copy_from_slice(b"/b");
         let input = core::str::from_utf8(&text).expect("ASCII");
