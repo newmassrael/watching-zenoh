@@ -4471,6 +4471,10 @@ layer_c0_test_discipline() {
     # files, the catalog and the token @abi-revision agree. No compiler.
     _runci_leg abi_register.selftest -- python3 scripts/lib/abi_register.py --selftest >/dev/null
     _runci_leg abi_register --after abi_register.selftest -- python3 scripts/lib/abi_register.py --check
+    # The size register (deploy/size_register.toml, docs/size/README.md): every losing cell of the
+    # size ledger's cases with the steps that take it back, the designs, commits and branches they
+    # name, and the view it renders. Reads the explain reports only when a lane hands them over.
+    _runci_leg size_register_gate.selftest -- python3 scripts/lib/size_register_gate.py --selftest >/dev/null
     # The reference facts a manual of the pico library is made from (capi_manual.py --export): every
     # public declaration of the shipped headers commented, the register read, the export held to its
     # committed schema and that schema to its version. The manual is its package maker's. No compiler.
