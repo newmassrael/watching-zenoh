@@ -993,3 +993,41 @@ fn a_query_kept_across_a_redial_is_answered_on_no_link() {
     );
     assert!(engine.queries_stale() >= 1, "the dropped answer is counted");
 }
+
+/// The faces owed changes of the declarations found in one walk of the faces are the faces each
+/// read of one place finds owed, with nothing marked and with every face marked owed, and a
+/// declaration made after the mark is told through that walk, which leaves no face owing. CONTROL:
+/// the mark finds the router's face owed. Turned red by a read of one place that leaves out what
+/// the tables mark it owed (`owes_face` in `Replays::owes_changes`), or by a write of the faces
+/// that reaches none of the faces the walk found (`Replays::tell_owed_faces`).
+#[cfg(feature = "std")]
+#[test]
+fn the_faces_owed_are_the_same_read_in_one_walk_or_place_by_place() {
+    let router = Router::start(CatchAll::None);
+    let engine = open_with(config(&router));
+    let (walked, each) = engine.owing_read_both_ways(false);
+    assert_eq!(
+        walked, each,
+        "unmarked, the walk finds what each place finds"
+    );
+    let (walked, each) = engine.owing_read_both_ways(true);
+    assert_eq!(walked, each, "marked, the walk finds what each place finds");
+    assert_eq!(
+        walked.len(),
+        1,
+        "CONTROL: the mark finds the router's face owed"
+    );
+    subscribe(&engine, "owed/walk");
+    until(&engine, "the router to be told the subscriber", || {
+        told_subscribers(&router).len() == 1
+    });
+    let (walked, each) = engine.owing_read_both_ways(false);
+    assert_eq!(
+        walked, each,
+        "written, the walk finds what each place finds"
+    );
+    assert!(
+        walked.is_empty(),
+        "the write left no face owing: {walked:?}"
+    );
+}
