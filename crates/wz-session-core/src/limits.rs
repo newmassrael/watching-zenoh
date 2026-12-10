@@ -2871,6 +2871,29 @@ mod tests {
         }
     }
 
+    /// A build nothing after which states a limit holds every limit as a constant: its snapshot of a
+    /// session's limits is of no byte and refuses any other value, so no copy of one, no count a
+    /// table keeps and no compare of two is in its image; every other build's holds words. Turned
+    /// red by a limit that build keeps open (`LimitDomain::of_count` told it is selected), or by
+    /// one closed where a stage selects it.
+    #[test]
+    fn a_build_nothing_after_which_states_a_limit_holds_none() {
+        let unselected = crate::limit_binding::limits_unselected(option_env!("WZ_LIMIT_DOMAINS"));
+        assert_eq!(core::mem::size_of::<SessionLimits>() == 0, unselected);
+        assert_eq!(
+            unselected,
+            crate::limit_binding::LIMITS_LENT_AT_OPEN
+                && !cfg!(feature = "limit-selection")
+                && option_env!("WZ_LIMIT_DOMAINS") != Some("full")
+        );
+        let faces = SessionLimits::BUILD.max_faces();
+        let fewer = Quota::at_most(faces.most().map_or(1, |most| most.saturating_sub(1)));
+        assert_eq!(
+            SessionLimits::defaults().select_max_faces(fewer).is_err(),
+            unselected
+        );
+    }
+
     /// The most a parameter's declared range admits.
     fn binding_range(binding: crate::policy_binding::LimitBinding) -> usize {
         binding.range.expect("a parameter states its range").1

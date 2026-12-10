@@ -944,8 +944,8 @@ declaration-refusal-excludes = [
 # arena, so the cooperative engine lays out every session's rows from its config at the open
 # (`wz-capi-coop`'s `runtime-plan`) and the library holds no region (`build.rs`,
 # `wz_preset_regions`); without the key no config states one, and every session opens by a
-# region.
-config-limits = ["wz-capi-coop?/runtime-plan"]
+# region, every limit a constant of the build (`wz-session-core/limit-selection`).
+config-limits = ["wz-capi-coop?/runtime-plan", "wz-session-core/limit-selection"]
 # `multicast-locator-keys`: a group endpoint's `#ttl=`, `#bind=` and `#dscp=`, which zenoh-pico's
 # multicast link does not read. Off, each is refused by name when the group's endpoint is read, and
 # a group's sockets keep the host's hop limit and carry no traffic class.
@@ -1178,7 +1178,11 @@ reassembly-router = ["wz-capi-coop?/reassembly-router", "wz-session-core/carries
 # `config-policy`. Its `zext/limits` member states the session's limits, which size its arena, so
 # the cooperative engine lays out every session's rows from its config at the open
 # (`wz-capi-coop`'s `runtime-plan`), as `config-limits` does.
-config-document = ["config-policy", "wz-capi-coop?/runtime-plan"]
+config-document = [
+    "config-policy",
+    "wz-capi-coop?/runtime-plan",
+    "wz-session-core/limit-selection",
+]
 # `config-e2e`: end-to-end protection stated in a config's document (`zext/e2e`): the message catalog
 # of the deployment and the node the program runs as, from which every session the config opens
 # protects what it puts on a protected message the node publishes and judges what it receives on
@@ -1877,11 +1881,12 @@ features = [
 ]
 
 [dev-dependencies]
-# The tests select every value of a policy, with or without the config doors, which
-# `policy-selection` keeps in its domain for the test build alone. A test lends a reply walked
+# The tests select every value of a policy and of a limit, with or without the config doors, which
+# `policy-selection` and `limit-selection` keep in its domain for the test build alone. A test lends a reply walked
 # (`advanced-cache`), as an advanced publisher's cache of the session answers a get.
 wz-session-core = { path = "../wz-session-core", default-features = false, features = [
     "advanced-cache",
+    "limit-selection",
     "policy-selection",
 ] }
 # The `tls/` link on the cooperative engine (`tests/tls_coop_roundtrip.rs`) states its certificate

@@ -5791,6 +5791,13 @@
 "wz-session-core:limits::tests::a_bound_an_open_counts_stops_at_the_builds_value_where_it_is_lent:b18f383b" = "wz-session-core|hook|limits::tests::a_bound_an_open_counts_stops_at_the_builds_value_where_it_is_lent|"
 "wz-session-core:limits::tests::a_bound_an_open_counts_stops_at_the_builds_value_where_it_is_lent:b18f383b limits-lent-at-open" = ""
 
+# The C library's engine with no door that states a limit (`limits-lent-at-open` without
+# `limit-selection`, which is on by default): every limit is a constant of the build.
+"wz-session-core:limits::tests::a_build_nothing_after_which_states_a_limit_holds_none:87600b86" = "wz-session-core|hook|limits::tests::a_build_nothing_after_which_states_a_limit_holds_none|"
+"wz-session-core:limits::tests::a_build_nothing_after_which_states_a_limit_holds_none:87600b86 -default" = ""
+"wz-session-core:limits::tests::a_build_nothing_after_which_states_a_limit_holds_none:87600b86 alloc" = ""
+"wz-session-core:limits::tests::a_build_nothing_after_which_states_a_limit_holds_none:87600b86 limits-lent-at-open" = ""
+
 # An engine that lends a parameter's bytes at the open (`limits-lent-at-open`, a selector the C
 # library's cooperative engine names): the domain of such a parameter stops at the build's value
 # and a value past it is refused by the capacity's name. The one test that reads the selector

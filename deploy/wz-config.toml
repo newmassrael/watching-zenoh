@@ -159,10 +159,13 @@
 #
 # `open_count = true` marks a bound that counts what a session's open reserves memory for: an entity
 # table, the faces, the pending gets and what a peer declares. Its domain is every count up to the
-# build's value in every build, an MCU build that keeps only its defaults (`WZ_LIMIT_DOMAINS`)
-# included, so a config lowers it in any build and the arena an engine lends at the open is laid
-# out at the count the session states, never past the build's value. Any other limit, a batch size
-# or a value of the protocol, keeps the build's value alone there.
+# build's value, in an MCU build that keeps only its defaults (`WZ_LIMIT_DOMAINS`) as in a host's,
+# so a config lowers it in either and the arena an engine lends at the open is laid out at the
+# count the session states, never past the build's value. Any other limit, a batch size or a value
+# of the protocol, keeps the build's value alone in the MCU build. A C library whose engine lends
+# at the open and that has no door that states a limit (neither `config-limits` nor
+# `config-document`, so `wz-session-core` without `limit-selection`) keeps every limit at the
+# build's value, the counts among them: no session of it is told another.
 #
 # `process_open_count = true` marks a capacity of the process pools the pico ABI reserves once for
 # the whole process, the values a program holds apart from any session (`HELD_*`): the build's
