@@ -587,3 +587,74 @@ Each commit names the debt it works toward; the repaying round closes the three 
 - **Q4.** The shipped Linux library has no `.symtab` (3.3).
 - **Q5.** `zext_*` stays the contract name (3.5).
 - The `wz-*` strings are classified one by one (3.6).
+
+## 8. The DLL lanes of a commit, for a pinning repository's pin
+
+A repository that pins wz and ships the DLL moves its pin to a newer commit of wz when that
+commit's DLL lanes hold fewer reds than the pinned commit's, and keeps moving it until they are
+all green (owner, 2026-12-09). Which lanes are the DLL's is derived, never listed:
+`scripts/lib/dll_lanes.py` derives them from the DLL's crate closure by the definitions of the
+commit it is asked about, so a lane added, split or moved to another job is counted from the
+commit that makes the change on.
+
+### 8.1 The derivation
+
+1. **The builds.** The shipped library is `wz-capi-pico-lib` (`pico_windows_package.LIB_CRATE`)
+   over the ABI crate, under the name its repository gives it; the name changes no crate of the
+   graph. Its features are those of a profile of the pico ABI, resolved as `--build` resolves
+   them: the profiles of wz's release (`RELEASE_PROFILES`) and every profile of both threading
+   arms (`THREAD_ARMS`), which hold `host-peer-all`, the build with every extension on that a
+   shipping repository's own profile is a subset of.
+2. **The crate closure.** For each build, the packages `lane_graph.feature_closure` reaches from
+   the library crate with its features, read from the commit's `crates/Cargo.lock` and manifests.
+   The local packages are the DLL's crates; each one's files are its tracked files less what a
+   build of it as a dependency does not compile (tests, benches, examples, test-only modules:
+   `lane_graph.test_free`), and what those files name outside every package (a generated source
+   an `include!` names: `lane_graph.named_reach`) is the DLL's too.
+3. **The lanes.** Every lane step of `ci.yml` (`lane_verdicts.units`), and each one's inputs as
+   `lane_digest.record` lists them. A lane is a DLL lane when it reads a file of step 2 for its
+   content, or holds one of its gitlinks, or is opaque (its inputs are the whole tree). A file a
+   lane reads only for its presence (`PRESENT`, a call that loads the package graph) does not
+   make it one.
+4. **The jobs.** Each DLL lane's `ci.yml` job by the name a run gives it, and the step that runs
+   the lane.
+
+The commit's definition is read from git's objects alone: its tree is unpacked into a temporary
+directory, with what cargo reads of each submodule at its pinned commit, and that tree's own copy
+of the program derives the lanes. A copy taken out of any commit and run with `python3 -I`
+answers by that commit's definition.
+
+### 8.2 What it is not
+
+- The closure is the lock's and the manifests', not cargo's resolve for one target: a dependency
+  of another platform is in it, and a manifest shape the graph reader does not follow makes it
+  wider, never narrower (`lane_graph.py`, "Why the lock file").
+- A lane counts when it reads any file of the closure, so a lane that builds a crate the DLL
+  shares (the session core, the codec) is a DLL lane even when its red is in a file of its own.
+- A job of `ci.yml` that runs no lane step (the Windows DLL packages, a hosted-only job) is no
+  lane of the derivation: its inputs are the whole tree, and its verdict is the package's own.
+- Only `ci.yml` is read: the lanes of `nightly.yml`, `mutation.yml` and `platform.yml` are not.
+
+### 8.3 The contract
+
+`dll_lanes.py --lanes [--at REV]` prints the derivation as one JSON line and reads no network.
+`dll_lanes.py --reds SHA [--at REV] [--repo OWNER/NAME]`, run in a checkout of the clone,
+prints one JSON line a pinning repository's candidate picker reads:
+
+    {"sha": SHA, "at": REV, "run": id or null | "runs": [id, ...], "lanes": [lane, ...],
+     "jobs": [job, ...], "reds": [{"lane", "job", "conclusion"}, ...],
+     "unjudged": [{"lane", "job", "why"}, ...]}
+
+- `at` is the commit whose definition names the lanes, `SHA` itself unless `--at` names another.
+- The runs are every `ci.yml` run whose head is `SHA`, but one named for another commit, and every
+  dispatch named `<title> @ SHA` for a title of a candidate's runs of `ci.yml`
+  (`night_dispatch.CANDIDATE`): a push run of `main` replaced while it waited leaves the
+  commit's night to judge it. `run` names the one run, null for none; `runs` stands in its place
+  when there are several.
+- For each DLL lane and each instance of its job, the newest instance whose lane step judged is
+  the verdict: `success`, a red (`failure`, `timed_out`, in `reds`), or a step the run's plan
+  skipped because it reused a pass (its `lane-plan` artifact), which is a pass.
+- A lane with no judging instance is in `unjudged` with `why`: `cancelled`, `skipped`,
+  `not run`, `in progress`, or `no job` when no run has the job. Not judged is never red.
+- Exit 0 answered; 4 the runs could not be read; 2 a usage error, or a definition that cannot be
+  derived at `REV` (the reason on stderr).
