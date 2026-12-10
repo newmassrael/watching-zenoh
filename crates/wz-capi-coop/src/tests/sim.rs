@@ -341,6 +341,9 @@ struct NetState {
     withheld: BTreeSet<SocketAddr>,
     /// The peers whose withheld room takes one write more (`room_for_one_write`).
     one_write: BTreeSet<SocketAddr>,
+    /// The peers whose withheld room takes one write more once the clock reaches the time beside
+    /// each (`Sim::room_for_one_write_at`), not reached yet.
+    rooms_at: Vec<(u64, SocketAddr)>,
     /// The most bytes a stream end holds unread before the stream to it takes no more
     /// (`Sim::bound_streams`); `None` holds any.
     window: Option<usize>,
@@ -804,9 +807,49 @@ impl Net {
     }
 
     /// Spend `us` of the world's clock: what a wait for room that finds none takes, as a host's
-    /// wait on a full stream takes its whole bound.
+    /// wait on a full stream takes its whole bound. A room given on the clock
+    /// (`Sim::room_for_one_write_at`) whose time the clock reaches is given.
     fn spend_us(&self, us: u64) {
-        self.state().clock.advance_us(us);
+        uncounted(|| {
+            let mut state = self.state();
+            state.clock.advance_us(us);
+            let now = state.clock.now_us();
+            let mut given = Vec::new();
+            state.rooms_at.retain(|&(at, peer)| {
+                let due = at <= now;
+                if due {
+                    given.push(peer);
+                }
+                !due
+            });
+            state.one_write.extend(given);
+        });
+    }
+
+    /// A wait on `on` with a bound of `us` that found no room: it spends the clock to the first
+    /// room given on the clock to the peer of a stream end it waits on, where one falls within its
+    /// bound, and its whole bound where none does, as a host's wait ends on the room it waits for
+    /// or at its bound. Whether such a room ended it.
+    fn spend_waiting(&self, on: &[WaitOn], us: u64) -> bool {
+        let first = uncounted(|| {
+            let state = self.state();
+            let until = state.clock.now_us().saturating_add(us);
+            let peers: Vec<SocketAddr> = on
+                .iter()
+                .filter_map(|on| match on {
+                    WaitOn::Socket(id) => state.streams.get(id).map(|end| end.peer),
+                    _ => None,
+                })
+                .collect();
+            state
+                .rooms_at
+                .iter()
+                .filter(|(at, peer)| *at <= until && peers.contains(peer))
+                .map(|&(at, _)| at.saturating_sub(state.clock.now_us()))
+                .min()
+        });
+        self.spend_us(first.unwrap_or(us));
+        first.is_some()
     }
 
     /// The datagrams sent to `at` since the network was made, whether or not an end was bound there
@@ -1139,7 +1182,7 @@ impl LinkWaits for SimWaits {
             if timeout_us > 0 {
                 run_beside_withheld_room();
             }
-            self.net.spend_us(timeout_us);
+            return self.net.spend_waiting(&[on], timeout_us);
         }
         room
     }
@@ -1202,7 +1245,13 @@ impl SimWaits {
                 ready = self.found_ready(on);
             }
             if ready == 0 && timeout_ms != u32::MAX {
-                self.net.spend_us(u64::from(timeout_ms) * 1000);
+                let waited: Vec<WaitOn> = uncounted(|| on.iter().map(|wait| wait.on).collect());
+                if self
+                    .net
+                    .spend_waiting(&waited, u64::from(timeout_ms) * 1000)
+                {
+                    ready = self.found_ready(on);
+                }
                 spent = true;
             }
         } else if rested && ready == 0 && world_rests() {
@@ -2586,6 +2635,22 @@ impl Sim {
     #[cfg(all(feature = "queryable", feature = "listen", feature = "query"))]
     pub(super) fn bound_streams(&self, bytes: usize) {
         self.net.state().window = Some(bytes);
+    }
+
+    /// Give the streams to `peer`, whose room is withheld, room for one write once the world's
+    /// clock reaches `at_us`, as [`room_for_one_write`] gives it, as a peer that reads one
+    /// message then: a wait for room on a stream to it ends there, as a host's wait ends on the room
+    /// it waits for, and a wait on anything else spends past it with the room given.
+    #[cfg(feature = "listen")]
+    pub(super) fn room_for_one_write_at(&self, peer: SocketAddr, at_us: u64) {
+        self.net.state().rooms_at.push((at_us, peer));
+    }
+
+    /// How many rooms given on the clock ([`Self::room_for_one_write_at`]) the clock has not
+    /// reached yet.
+    #[cfg(feature = "listen")]
+    pub(super) fn rooms_on_the_clock(&self) -> usize {
+        self.net.state().rooms_at.len()
     }
 
     /// Give back the room [`Self::withhold_room`] withheld from the streams to `peer`.
