@@ -4094,11 +4094,15 @@ layer_c0_test_discipline() {
     # this leg red on its own. A text read.
     _runci_leg quarantine_gate.selftest -- python3 scripts/lib/quarantine_gate.py --selftest
     _runci_leg quarantine_gate --after quarantine_gate.selftest -- python3 scripts/lib/quarantine_gate.py --check
-    # The units red on main (deploy/red-lanes.json), each closing the landing queue to the items
-    # that move it until the postsubmit tier sees it pass: the rows against the lane declaration.
-    # A text read.
+    # The units red on main (deploy/red-lanes.json), each until a run sees it pass, a test case's
+    # closing the landing queue to the items that move it: the rows against the lane declaration
+    # and the hosted workflows' job units. A text read.
     _runci_leg red_lanes.selftest -- python3 scripts/lib/red_lanes.py --selftest
     _runci_leg red_lanes --after red_lanes.selftest -- python3 scripts/lib/red_lanes.py --check
+    # The life of each red, from the run that saw it to the run that saw it go, and the sheriff
+    # that writes its row (docs/design/red-lifecycle.md): its states, its rows and where a repay
+    # landed, on fixtures and a fixture repository.
+    _runci_leg red_life.selftest --after red_lanes.selftest -- python3 scripts/lib/red_life.py --selftest
     # Pre-push gate 0w: the router pin moves in two landings, declare then move, and the move waits
     # for main to save the declared router. The selftest judges fixture landings and declarations;
     # the check holds the tree's declaration and the action's two cache keys to the module. A text
