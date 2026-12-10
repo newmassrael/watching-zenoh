@@ -635,11 +635,14 @@ mod link_slots;
 // The table of a config that gives an entity declared with no set of links its set.
 #[cfg(feature = "entity-link-table")]
 pub mod link_table;
+// The table of a config that gives a node, by its zid, a slot of links its own.
 #[cfg(feature = "liveliness")]
 pub mod liveliness;
 pub mod locality;
 pub mod matching;
 mod object;
+#[cfg(feature = "peer-slots")]
+pub mod peer_slots;
 // A deployment's message catalog, read from one JSON5 declaration: wz doors (`zext.h`) of the
 // unstable surface, over the reader of `wz-app-frame`.
 #[cfg(feature = "message-catalog")]

@@ -21,7 +21,7 @@
 
 use wz_capi_port::StatementNotHonoured;
 #[cfg(feature = "link-sets")]
-use wz_session_core::link_restriction::LinkSlot;
+use wz_session_core::link_restriction::{peer_slot_of, LinkSlot, PeerSlotRow};
 use wz_session_core::link_restriction::{FaceLink, LinkRestriction, RowLinks};
 use wz_session_core::publish_options::PublishOptions;
 #[cfg(feature = "query")]
@@ -155,6 +155,38 @@ pub(super) fn may_reach_a_group(links: RowLinks) -> bool {
         let _ = links;
         true
     }
+}
+
+/// Whether `slot` is one the session numbers a link of its own by, as this module numbers them:
+/// the dial role's, a port's of the `ports` it listens on, a group's of the `groups` it joins. A
+/// table of peers may give a node no such slot (`Session::name_peers`), so that one bit of a set
+/// never names two kinds of link.
+#[cfg(feature = "link-sets")]
+pub(super) fn numbered_by_session(slot: LinkSlot, ports: usize, groups: usize) -> bool {
+    let link = Some(slot);
+    if dialled().slot() == link {
+        return true;
+    }
+    #[cfg(feature = "listen")]
+    if (0..ports.min(PORT_SLOTS)).any(|row| taken(row).slot() == link) {
+        return true;
+    }
+    #[cfg(not(feature = "listen"))]
+    let _ = ports;
+    #[cfg(feature = "group")]
+    if (0..groups.min(GROUP_SLOTS)).any(|row| group(row).slot() == link) {
+        return true;
+    }
+    #[cfg(not(feature = "group"))]
+    let _ = groups;
+    false
+}
+
+/// `link` named besides by the slot `rows` gives the node `peer` names, the zid the face's
+/// handshake read; its second name taken away where no row names the node, or no node is named.
+#[cfg(feature = "link-sets")]
+pub(super) fn named_by_peer(link: FaceLink, rows: &[PeerSlotRow], peer: Option<&[u8]>) -> FaceLink {
+    link.with_peer(peer.and_then(|zid| peer_slot_of(rows, zid)))
 }
 
 /// The link of the face whose row is `row`, as its making said it ([`set_face_link`]).
@@ -302,6 +334,47 @@ mod tests {
         assert_eq!(taken(31).slot(), None, "a port past the slots names none");
         assert_eq!(taken(usize::MAX).slot(), None);
         assert_eq!(attached(), FaceLink::UNNAMED);
+    }
+
+    /// The slots the session numbers its own links by are the dial role's, those of the ports it
+    /// listens on and those of the groups it joins, and no other: a slot past its ports, or past
+    /// its groups, is free for a peer. Turned red by a judge that numbers more ports or groups than
+    /// the session has, or that forgets the dial role's.
+    #[cfg(all(feature = "listen", feature = "group"))]
+    #[test]
+    fn the_session_numbers_the_dial_role_its_ports_and_its_groups_alone() {
+        let numbered = |n: u8| numbered_by_session(LinkSlot::new(n).expect("a slot"), 2, 1);
+        assert!(numbered(0), "the dial role's");
+        assert!(numbered(1) && numbered(2), "the two ports'");
+        assert!(!numbered(3), "past the ports");
+        assert!(numbered(32), "the group's");
+        assert!(!numbered(33), "past the groups");
+        assert!(!numbered(63));
+        assert!(!numbered_by_session(
+            LinkSlot::new(1).expect("a slot"),
+            0,
+            0
+        ));
+    }
+
+    /// A face is named by the slot the table gives its peer, and by none for a peer no row names or
+    /// no peer; its own slot is kept. Turned red by a naming that drops the face's own slot, or
+    /// that compares the zid as given.
+    #[test]
+    fn a_face_is_named_by_its_peers_row() {
+        let mut row = PeerSlotRow {
+            zid_len: 4,
+            slot: 9,
+            ..PeerSlotRow::default()
+        };
+        row.zid[..4].copy_from_slice(&[0xc1; 4]);
+        let rows = [row];
+        let port = FaceLink::of(slot(1));
+        let named = named_by_peer(port, &rows, Some(&[0xc1, 0xc1, 0xc1, 0xc1, 0][..]));
+        assert_eq!((named.slot(), named.peer_slot()), (slot(1), slot(9)));
+        assert_eq!(named_by_peer(named, &rows, Some(&[0xc2][..])), port);
+        assert_eq!(named_by_peer(named, &rows, None), port);
+        assert_eq!(named_by_peer(port, &[], Some(&[0xc1; 4][..])), port);
     }
 
     /// A set reaches the faces of its slots and no other; no set reaches every face. Turned red by

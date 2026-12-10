@@ -350,6 +350,10 @@ keyexpr-on-links = []
 matching-links = []
 link-set-reads = []
 entity-link-table = []
+# A config's table that gives a node a slot of links by its zid, the pico ABI's
+# `zext_config_set_peer_slots`, which its cooperative engine reads; the model numbers no link, so
+# this feature only carries the capability's name.
+peer-slots = []
 # Where a liveliness token stands with the peers of its links, the pico ABI's
 # `zext_liveliness_token_get_state`. The model keeps the record under `liveliness`
 # (`SharedSession::token_state`), so this feature only carries the capability's name.

@@ -131,6 +131,11 @@ fn refused(why: OpenRefused) -> Refused {
             "its session's key-set is one this build or engine does \
              not install"
         }
+        #[cfg(feature = "peer-slots")]
+        OpenRefused::PeerSlots => {
+            "it gives nodes slots of links and its session's \
+             entity-link-restriction is off"
+        }
         #[cfg(feature = "entity-link-table")]
         OpenRefused::EntityLinks => {
             "it gives entities sets of links and its session's \

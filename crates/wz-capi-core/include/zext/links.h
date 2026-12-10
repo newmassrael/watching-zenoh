@@ -265,6 +265,44 @@ zext_config_set_entity_links(z_loaned_config_t *config,
                              const zext_entity_links_row_t *rows, size_t count);
 #endif
 
+/* ================================================ a config's table of peers
+ *
+ * A table of a config that gives a node, named by its zid, a slot of its own
+ * besides the slot of the link it came through (the dial role's 0, a port's, a
+ * group's): a set that names the slot reaches that node's face alone, on
+ * whichever port its link came in and whichever end dialled, so a publisher, a
+ * subscriber, a queryable, a querier, a liveliness token, a put and a get are
+ * limited to chosen nodes by the set they already state. A face is named when
+ * its link comes up, before anything is told or sent over it, and loses the
+ * name when its link goes. An answer that names links by slot names the slot of
+ * the link, not the node's.
+ *
+ * A row: zid holds the node's zid in its first zid_len bytes (1 to 16, not all
+ * zero), compared as the handshake reads it with the rest zero; slot is below
+ * 64; reserved is zero. The rows are borrowed, not copied, as
+ * zext_config_set_entity_links borrows its rows. A count of 0 takes the table
+ * back; a second call replaces the first. Z_OK; ZEXT_ERR_NULL for a NULL config
+ * or a NULL rows with a count; Z_EINVAL for a row as above that is not one, and
+ * for two rows naming one node. A refused call leaves the config as it was.
+ * z_open refuses with ZEXT_ERR_CONFIG_INVALID_VALUE a config with rows whose
+ * session resolves entity-link-restriction off, and rows that give a node a
+ * slot the session numbers a link of its own by. The cooperative engine's.
+ * Since revision @abi-revision(peer-slots).
+ * Requires: peer-slots. Experimental. */
+typedef struct zext_peer_slot_row_t {
+  uint8_t zid[16];
+  uint8_t zid_len;
+  uint8_t slot;
+  uint8_t reserved[6]; /* zero */
+} zext_peer_slot_row_t;
+
+/* Lend config the table of count rows at rows, as stated above. */
+#if defined(ZEXT_FEATURE_PEER_SLOTS) && ZEXT_FEATURE_PEER_SLOTS == 1
+ZEXT_API z_result_t ZEXT_CALL
+zext_config_set_peer_slots(z_loaned_config_t *config,
+                           const zext_peer_slot_row_t *rows, size_t count);
+#endif
+
 /* ================================================ what one link is opened with
  *
  * What one link is opened with apart from the session's, stated for its

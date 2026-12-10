@@ -528,6 +528,11 @@ link-set-reads = ["switch-doors", "wz-capi-coop?/set-reads"]
 # `switch-doors`', which it implies. The table is read by this ABI before a declaration reaches
 # the engine, which carries nothing of its own for it.
 entity-link-table = ["switch-doors"]
+# `peer-slots`: `zext_config_set_peer_slots`, a table of a config that gives a node, by its zid, a
+# slot of its own besides its link's, so a set naming the slot reaches that node alone. wz's own
+# and part of the unstable surface; a set is `switch-doors'`, which it implies, and the
+# cooperative engine names each face by the table as it comes up with its `link-sets`.
+peer-slots = ["switch-doors"]
 # `token-state`: `zext_liveliness_token_get_state`, where a liveliness token stands with the peers of
 # the links it may use. wz's own, which zenoh-pico has not, so off as the reference build is, and
 # part of the unstable surface: it implies `unstable-api` and the liveliness plane. Its answer
