@@ -5840,22 +5840,28 @@ impl<A: EngineCallbacks> BuiltCallbacks for A {
     type Queryable = core::convert::Infallible;
 }
 
-/// The ask of an entity of a kind this engine keeps a row of ([`built_ask`]): its facts as the
-/// door made them, and the program's callback.
-type BuiltAsk<Abi> = ListenerAsk<
-    EntityCallback<
-        <Abi as wz_session_core::callbacks::AbiCallbacks>::Sample,
-        <Abi as BuiltCallbacks>::Liveliness,
-        <Abi as BuiltCallbacks>::Token,
-        <Abi as BuiltCallbacks>::Queryable,
-    >,
+/// The program's callback of an entity of a kind this engine keeps a row of.
+type BuiltCallback<Abi> = EntityCallback<
+    <Abi as wz_session_core::callbacks::AbiCallbacks>::Sample,
+    <Abi as BuiltCallbacks>::Liveliness,
+    <Abi as BuiltCallbacks>::Token,
+    <Abi as BuiltCallbacks>::Queryable,
 >;
 
-/// `order` as this engine's declaration takes it, its facts and its callback as they were: `None`
+/// The ask of an entity of a kind this engine keeps a row of ([`built_ask`]): its facts as the
+/// door made them, and its key as the wire names it beside the program's callback, which the row
+/// is made of and a refusal hands back as one value.
+type BuiltAsk<Abi> = ListenerAsk<(WireKey, BuiltCallback<Abi>)>;
+
+/// `order` as this engine's declaration takes it, its facts and its callback as they were, its key
+/// as the wire names it `wire`: `None`
 /// for a kind this build keeps no row of, which another crate of the build turned on in the port,
 /// what it handed let go of here, before the session is taken. Where the port states no kind this
 /// build does not keep, every maker hands the callback on and nothing is refused.
-fn built_ask<Abi: EngineCallbacks>(order: wz_capi_port::EntityOrder<Abi>) -> Option<BuiltAsk<Abi>> {
+fn built_ask<Abi: EngineCallbacks>(
+    order: wz_capi_port::EntityOrder<Abi>,
+    wire: WireKey,
+) -> Option<BuiltAsk<Abi>> {
     #[cfg(feature = "liveliness")]
     let (tokens, token) = (|(), sink| Ok(sink), |(), token| Ok(token));
     #[cfg(not(feature = "liveliness"))]
@@ -5868,6 +5874,7 @@ fn built_ask<Abi: EngineCallbacks>(order: wz_capi_port::EntityOrder<Abi>) -> Opt
         .into_ask()
         .try_make((), |(), sink| Ok(sink), tokens, token, queries)
         .ok()
+        .map(|ask| ask.carrying(wire))
 }
 
 /// What the program hands a declaration of an entity besides its key: its kind, its key as the
@@ -5876,9 +5883,9 @@ fn built_ask<Abi: EngineCallbacks>(order: wz_capi_port::EntityOrder<Abi>) -> Opt
 /// names that declaration in (`Declarations::name_key`). An entity's row keeps what its key keeps alive;
 /// a write filter's key stays the program's where the program lent it.
 enum RowOrder<'w, Abi: EngineCallbacks> {
-    /// An entity of a kind this engine keeps a row of, its `ask` as the door made it
-    /// ([`built_ask`]), and `wire`, its key as the wire names it.
-    Entity { wire: WireKey, ask: BuiltAsk<Abi> },
+    /// An entity of a kind this engine keeps a row of, its `ask` as the door made it, its key
+    /// as the wire names it beside its callback ([`built_ask`]).
+    Entity { ask: BuiltAsk<Abi> },
     /// The write filter of a publisher or a querier on `plane`, asking the Interest `ask` names,
     /// counting whose declarations its entity's `destination` says: the session's own where it
     /// delivers to them ([`counts_own`]), the peers' unless the entity sends to its own session
@@ -5898,7 +5905,7 @@ impl<Abi: EngineCallbacks> RowOrder<'_, Abi> {
     /// which another crate of the build turned on in the port.
     fn table(&self) -> Option<DeclaredTable> {
         match self {
-            Self::Entity { ask, .. } => entity_table(ask.kind()),
+            Self::Entity { ask } => entity_table(ask.kind()),
             Self::WriteFilter { .. } => Some(DeclaredTable::Interests),
         }
     }
@@ -5906,7 +5913,7 @@ impl<Abi: EngineCallbacks> RowOrder<'_, Abi> {
     /// The key as the wire names it.
     fn wire(&self) -> &WireKey {
         match self {
-            Self::Entity { wire, .. } => wire,
+            Self::Entity { ask } => &ask.callback().0,
             Self::WriteFilter { wire, .. } => wire,
         }
     }
@@ -5915,7 +5922,7 @@ impl<Abi: EngineCallbacks> RowOrder<'_, Abi> {
     /// filter's key the program lent, which names itself.
     fn made_wire(&mut self) -> Option<&mut WireKey> {
         match self {
-            Self::Entity { wire, .. } => Some(wire),
+            Self::Entity { ask } => Some(&mut ask.callback_mut().0),
             Self::WriteFilter {
                 wire: LinkKey::Made(wire),
                 ..
@@ -19198,9 +19205,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // What a refused declaration hands back, the program's callback among it, and the row of
         // one that failed whole once made: let go of after the lock.
         let mut refused = None;
-        // What a refused entity's row was to be made of, the order's callback and its key, the row
-        // never made: let go of after the lock, as a refusal's callback is.
-        let mut unwritten = None;
         // A token's key the ABI named it by, which the token's row does not keep: held to the end
         // of the call, past the lock, as what a key keeps may re-enter the session as it goes.
         #[cfg(feature = "liveliness")]
@@ -19306,7 +19310,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     // states no choice about the timestamp, so a subscriber takes the session's
                     // `entity-timestamp-opt-in`, as the policy the session was opened under
                     // resolves it.
-                    RowOrder::Entity { wire, ask } => {
+                    RowOrder::Entity { ask } => {
                         let exposed = exposed_by(&core.engine.policy);
                         // One an aggregate includes is told to no peer: the aggregate's row is.
                         #[cfg(feature = "open-plan")]
@@ -19328,13 +19332,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             _ => ask,
                         };
                         // The row's callback is made of the program's, by its kind, where the
-                        // tables write the row, in one step: refused, the key and the program's
-                        // callback come back unmade and are let go of after the lock.
+                        // tables write the row, in one step: refused, the ask comes back whole,
+                        // nothing made, and goes back where it was taken from, to be let go of
+                        // after the lock as an order the key step refused is.
                         tables_mut(&mut core.app)
                             .declare_listener_on(
                                 keyexpr,
                                 form,
-                                ask.carrying(wire),
+                                ask,
                                 |(wire, callback)| match callback {
                                     EntityCallback::Samples(sink) => {
                                         Listener::Samples(SubscriberRow::<Abi>::new(
@@ -19368,7 +19373,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                                 links,
                             )
                             .map_err(|why| {
-                                unwritten = Some(why.callback);
+                                unmade = Some(RowOrder::Entity { ask: why.callback });
                                 (why.why, why.kept)
                             })
                     }
@@ -19532,7 +19537,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             },
         );
         drop(unmade);
-        drop(unwritten);
         drop(refused);
         let (declared, refused_at_write) = match declared {
             Some((Ok(declared), refused_at_write)) => (declared, refused_at_write),
@@ -22047,7 +22051,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> Result<Declared<EntityRow>, DeclareRefusal> {
         // A kind this build keeps no row of, which another crate of the build turned on in the
         // port: what the order handed goes with the refusal, nothing declared.
-        let Some(ask) = built_ask(order) else {
+        let Some(ask) = built_ask(order, wire) else {
             return Err(DeclareRefusal::Entity(Declined::NotBuilt));
         };
         let kind = ask.kind();
@@ -22072,7 +22076,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 naming,
                 retract,
                 links,
-                Some(RowOrder::Entity { wire, ask }),
+                Some(RowOrder::Entity { ask }),
             )?
             .declared;
         #[cfg(feature = "liveliness")]

@@ -516,16 +516,20 @@ fn a_row_made_where_it_is_written_is_made_once_and_a_refusal_hands_its_parts_bac
         )
         .unwrap_err();
     assert_eq!(refused.why, RegisterError::TableFull);
-    assert!(matches!(refused.callback, EntityCallback::Samples(8)));
+    assert!(matches!(
+        refused.callback.into_callback(),
+        EntityCallback::Samples(8)
+    ));
     assert_eq!(made.get(), 1, "a refused row's callback is never made");
     let token = tables.declare_token("c", KeyForm::default()).unwrap();
     assert_eq!(token.id, 2, "the refusal spent no id");
 }
 
 /// What an ask carries beside its callback reaches the row's maker with the callback, the ask's
-/// facts as the door made them, and comes back with the callback where the table refuses the row.
-/// Turned red by a carry that drops or swaps what it carries, or loses the facts
-/// (`ListenerAsk::carrying`).
+/// facts as the door made them, and a refusal hands the ask back whole: its facts as they were
+/// and what it carries beside its callback. Turned red by a carry that drops or swaps what it
+/// carries, or loses the facts (`ListenerAsk::carrying`), or by a refusal that hands back the
+/// callback alone or facts the table changed (`SessionTables::declare_listener_on`).
 #[test]
 fn what_an_ask_carries_reaches_the_rows_maker_and_comes_back_with_a_refusal() {
     let mut tables = of_build::<Calls>();
@@ -550,14 +554,19 @@ fn what_an_ask_carries_reaches_the_rows_maker_and_comes_back_with_a_refusal() {
         .declare_listener_on(
             "b",
             KeyForm::default(),
-            ListenerAsk::subscriber(Locality::Any, 8).carrying(200),
+            ListenerAsk::subscriber(Locality::Remote, 8).carrying(200),
             maker,
             RowLinks::ANY,
         )
         .unwrap_err();
     assert_eq!(refused.why, RegisterError::TableFull);
+    assert_eq!(
+        (refused.callback.kind(), refused.callback.origin()),
+        (ListenerKind::Samples, Locality::Remote),
+        "the refused ask's facts as they were handed"
+    );
     assert!(matches!(
-        refused.callback,
+        refused.callback.into_callback(),
         (200, EntityCallback::Samples(8))
     ));
 }
