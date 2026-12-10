@@ -4483,6 +4483,7 @@ layer_c0_test_discipline() {
     # size ledger's cases with the steps that take it back, the designs, commits and branches they
     # name, and the view it renders. Reads the explain reports only when a lane hands them over.
     _runci_leg size_register_gate.selftest -- python3 scripts/lib/size_register_gate.py --selftest >/dev/null
+    _runci_leg size_register_gate --after size_register_gate.selftest -- python3 scripts/lib/size_register_gate.py --check
     # The reference facts a manual of the pico library is made from (capi_manual.py --export): every
     # public declaration of the shipped headers commented, the register read, the export held to its
     # committed schema and that schema to its version. The manual is its package maker's. No compiler.
