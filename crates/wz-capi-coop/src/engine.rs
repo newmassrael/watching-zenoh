@@ -216,6 +216,7 @@ use wz_session_core::sample::{QosLevel, SampleKind};
 use wz_session_core::send_wire_error::SendWireError;
 use wz_session_core::session_actions::EgressAsk;
 use wz_session_core::session_actions::Probed;
+use wz_session_core::session_actions::PushAsk;
 use wz_session_core::session_actions::SessionLinkActions;
 use wz_session_core::session_init_params::{
     CookieKey, HeldDrop, KeepAliveConf, LinkRxConf, SessionInitParams, SessionZid, TxQueueConf,
@@ -5529,7 +5530,7 @@ impl LinkLeg<'_> {
         if how == FaceSend::Probe {
             // The link is asked for room and for a slot without any wait: a link's room is known at
             // once, and a send that found none waits for it with nothing of the session held.
-            let probed = actions.probe_push_qos(key, parts, send);
+            let probed = actions.push_as(key, parts, send, PushAsk::Offer(EgressAsk::Admission));
             let answer = match probed {
                 Some(Ok(Probed::NoRoom)) => ProbeAnswer::NoRoom,
                 Some(Ok(Probed::Sent)) => ProbeAnswer::Sent,
@@ -5569,11 +5570,14 @@ impl LinkLeg<'_> {
             }
         }
         // A send whose wait for room was spent with the session let go waits for none again.
-        let lent = if how == FaceSend::Spent {
-            actions.spent_push_qos(key, parts, send)
+        let push = if how == FaceSend::Spent {
+            PushAsk::Spent
         } else {
-            actions.send_push_qos(key, parts, send, ask)
+            PushAsk::Send(ask)
         };
+        let lent = actions
+            .push_as(key, parts, send, push)
+            .map(|sent| sent.map(|_| ()));
         let (sent, fate) = if let Some(lent) = lent {
             let fate = LegFate::of(&lent);
             (leg_outcome(lent), fate)

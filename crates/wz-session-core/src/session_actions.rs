@@ -2737,6 +2737,25 @@ impl Probed {
     }
 }
 
+/// How a Push is asked of its link ([`SessionLinkActions::push_as`]): the stage it is sent at and
+/// what its link's egress gate is asked of it.
+#[cfg(all(feature = "codec-push", feature = "alloc"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PushAsk {
+    /// The caller's own send, which waits for room as the session's queue profile says, the gate
+    /// asked as the [`EgressAsk`] says.
+    Send(EgressAsk),
+    /// Offered with no wait for room of any kind, the gate asked as the [`EgressAsk`] says: a
+    /// link with no room leaves it the caller's ([`Probed::NoRoom`]).
+    Offer(EgressAsk),
+    /// Offered with no wait for a slot, a want of room the link's own stack answers waited for as
+    /// the caller's own send waits; the gate asked whether it leaves.
+    Try,
+    /// The caller's own send after it spent the message's wait for room with nothing of the
+    /// session held: no wait again, and the gate asked its QoS alone.
+    Spent,
+}
+
 /// How a send of the caller's own on a session asks its link for room
 /// ([`SessionLinkActions::set_room_ask`]): every send that names no way of its own, the typed
 /// senders of every kind of message among them.
@@ -13559,76 +13578,59 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         self.egress_verdict(&facts, ask)
     }
 
-    /// The caller's own send of the Put or the Del `parts` hold, on `key`, in the one form its
-    /// parts are written in ([`PushParts::takes_head`] says when that is its publisher's head),
-    /// as `Self::send_push_at` says; the congestion control waits for room as the session's
-    /// queue profile says. `None`, with nothing sent, where the owned message is what goes out
-    /// ([`crate::lent_push::LENT_PUBLICATION_MAY_DECLINE`]), which the caller then sends. The
-    /// link's egress gate is asked as `ask` says: [`EgressAsk::Qos`] for a message a probe of it
-    /// already offered the link ([`Self::probe_push_qos`]).
+    /// The one send of a Push its sender writes from its parts ([`PushParts`]) on `key`, asked of
+    /// the link as `how` says ([`PushAsk`]): the link's egress gate asked as `how` names, then
+    /// the Push written in the one form its parts are written in (`Self::send_push_at`) at the
+    /// stage `how` names. `None`, with nothing sent, where the owned message is what goes out
+    /// ([`crate::lent_push::LENT_PUBLICATION_MAY_DECLINE`]), which the caller then sends. A Push
+    /// the gate refuses is answered [`Probed::Sent`]: it is dropped by a rule that is not
+    /// congestion.
+    ///
+    /// One body for every way a Push is asked of its link, so a sender that asks it in several
+    /// ways (a probe, then its own send) calls this one body and inlines none of it.
     #[cfg(all(feature = "codec-push", feature = "alloc"))]
-    pub fn send_push_qos(
+    #[inline(never)]
+    pub fn push_as(
         &self,
         key: crate::named_key::NamedKey<'_>,
         parts: PushParts<'_>,
         send: SendAs,
-        ask: EgressAsk,
-    ) -> Option<Result<(), SendWireError>> {
-        #[cfg(wz_egress_gate)]
-        parts.form(key)?;
-        #[cfg(wz_egress_gate)]
-        let mut overwritten = None;
-        #[cfg(wz_egress_gate)]
-        let Some((parts, send)) = self.egress_judged_push(key, parts, send, ask, &mut overwritten) else {
-            return Some(Ok(()));
-        };
-        #[cfg(not(wz_egress_gate))]
-        let _ = ask;
-        let form = parts.form(key)?;
-        self.send_push_at(
-            DispatchStage::Fresh,
-            key,
-            parts.value,
-            parts.meta.qos,
-            form,
-            send,
-        )
-        .map(|sent| sent.map(|_| ()))
-    }
-
-    /// [`Self::send_push_qos`] that does not wait for a slot: a link whose pool has none for it
-    /// now leaves it unsent and the caller's ([`Probed::NoRoom`]), to be sent again once one is
-    /// free, with nothing counted as dropped and nothing closed. A want of room the link's own
-    /// stack answers is waited for as the caller's own send waits.
-    #[cfg(all(feature = "codec-push", feature = "alloc"))]
-    pub fn try_send_push_qos(
-        &self,
-        key: crate::named_key::NamedKey<'_>,
-        parts: PushParts<'_>,
-        send: SendAs,
+        how: PushAsk,
     ) -> Option<Result<Probed, SendWireError>> {
         #[cfg(wz_egress_gate)]
         parts.form(key)?;
         #[cfg(wz_egress_gate)]
         let mut overwritten = None;
+        // The gate is asked whether the Push leaves on its first offer, and its QoS alone on a
+        // send that follows a probe that asked it first: a rule that keeps what it admitted
+        // would refuse it there.
         #[cfg(wz_egress_gate)]
-        let Some((parts, send)) =
-            self.egress_judged_push(key, parts, send, EgressAsk::Admission, &mut overwritten)
-        else {
-            return Some(Ok(Probed::Sent));
+        let gate = match how {
+            PushAsk::Send(ask) | PushAsk::Offer(ask) => Some(ask),
+            PushAsk::Try => Some(EgressAsk::Admission),
+            PushAsk::Spent => cfg!(wz_egress_qos).then_some(EgressAsk::Qos),
+        };
+        #[cfg(wz_egress_gate)]
+        let (parts, send) = match gate {
+            Some(ask) => match self.egress_judged_push(key, parts, send, ask, &mut overwritten) {
+                Some(judged) => judged,
+                None => return Some(Ok(Probed::Sent)),
+            },
+            None => (parts, send),
         };
         let form = parts.form(key)?;
-        let probed = self.send_push_at(
-            DispatchStage::Probe,
-            key,
-            parts.value,
-            parts.meta.qos,
-            form,
-            send,
-        );
+        let stage = match how {
+            PushAsk::Send(_) => DispatchStage::Fresh,
+            PushAsk::Offer(_) | PushAsk::Try => DispatchStage::Probe,
+            PushAsk::Spent => DispatchStage::Spent,
+        };
+        let sent = self.send_push_at(stage, key, parts.value, parts.meta.qos, form, send);
+        if how != PushAsk::Try {
+            return sent.map(|sent| sent.map(Probed::of));
+        }
         // No room for a reason the link's own stack answers is the caller's own send, which waits
         // for that stack as the queue profile says; only a pool with no slot is left the caller's.
-        let probed = match probed {
+        let sent = match sent {
             Some(Ok(Dispatched::NoRoom)) if self.tx_slot_claimable() => self.send_push_at(
                 DispatchStage::Fresh,
                 key,
@@ -13641,10 +13643,45 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         };
         // A session whose owner asks its sends to try answers the second send's want of room as
         // a refusal, which is this call's `Probed::NoRoom`.
-        probed.map(|sent| match sent {
+        sent.map(|sent| match sent {
             Err(SendWireError::NoRoom) => Ok(Probed::NoRoom),
             sent => sent.map(Probed::of),
         })
+    }
+
+    /// The caller's own send of the Put or the Del `parts` hold, on `key`, in the one form its
+    /// parts are written in ([`PushParts::takes_head`] says when that is its publisher's head),
+    /// as `Self::push_as` says; the congestion control waits for room as the session's
+    /// queue profile says. `None`, with nothing sent, where the owned message is what goes out
+    /// ([`crate::lent_push::LENT_PUBLICATION_MAY_DECLINE`]), which the caller then sends. The
+    /// link's egress gate is asked as `ask` says: [`EgressAsk::Qos`] for a message a probe of it
+    /// already offered the link ([`Self::probe_push_qos`]).
+    #[cfg(all(feature = "codec-push", feature = "alloc"))]
+    #[inline]
+    pub fn send_push_qos(
+        &self,
+        key: crate::named_key::NamedKey<'_>,
+        parts: PushParts<'_>,
+        send: SendAs,
+        ask: EgressAsk,
+    ) -> Option<Result<(), SendWireError>> {
+        self.push_as(key, parts, send, PushAsk::Send(ask))
+            .map(|sent| sent.map(|_| ()))
+    }
+
+    /// [`Self::send_push_qos`] that does not wait for a slot: a link whose pool has none for it
+    /// now leaves it unsent and the caller's ([`Probed::NoRoom`]), to be sent again once one is
+    /// free, with nothing counted as dropped and nothing closed. A want of room the link's own
+    /// stack answers is waited for as the caller's own send waits.
+    #[cfg(all(feature = "codec-push", feature = "alloc"))]
+    #[inline]
+    pub fn try_send_push_qos(
+        &self,
+        key: crate::named_key::NamedKey<'_>,
+        parts: PushParts<'_>,
+        send: SendAs,
+    ) -> Option<Result<Probed, SendWireError>> {
+        self.push_as(key, parts, send, PushAsk::Try)
     }
 
     /// [`Self::send_push_qos`] that waits for nothing: a link with no room for it now, whether its
@@ -13653,32 +13690,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// waits for the link's room itself with nothing of the session held, and sends it again then
     /// ([`Self::spent_push_qos`] once that wait is spent).
     #[cfg(all(feature = "codec-push", feature = "alloc"))]
+    #[inline]
     pub fn probe_push_qos(
         &self,
         key: crate::named_key::NamedKey<'_>,
         parts: PushParts<'_>,
         send: SendAs,
     ) -> Option<Result<Probed, SendWireError>> {
-        #[cfg(wz_egress_gate)]
-        parts.form(key)?;
-        #[cfg(wz_egress_gate)]
-        let mut overwritten = None;
-        #[cfg(wz_egress_gate)]
-        let Some((parts, send)) =
-            self.egress_judged_push(key, parts, send, EgressAsk::Admission, &mut overwritten)
-        else {
-            return Some(Ok(Probed::Sent));
-        };
-        let form = parts.form(key)?;
-        self.send_push_at(
-            DispatchStage::Probe,
-            key,
-            parts.value,
-            parts.meta.qos,
-            form,
-            send,
-        )
-        .map(|sent| sent.map(Probed::of))
+        self.push_as(key, parts, send, PushAsk::Offer(EgressAsk::Admission))
     }
 
     /// [`Self::send_push_qos`] by a caller that spent the message's wait for room before it, with
@@ -13687,34 +13706,15 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// message's expiry ([`Self::settle_blocking_expiry`]), as a send that waited its whole wait
     /// here would end.
     #[cfg(all(feature = "codec-push", feature = "alloc"))]
+    #[inline]
     pub fn spent_push_qos(
         &self,
         key: crate::named_key::NamedKey<'_>,
         parts: PushParts<'_>,
         send: SendAs,
     ) -> Option<Result<(), SendWireError>> {
-        // The gate is asked the QoS alone: the probe that offered it first asked whether it leaves
-        // (`Self::probe_push_qos`), and a rule that keeps what it admitted would refuse it here.
-        #[cfg(wz_egress_qos)]
-        parts.form(key)?;
-        #[cfg(wz_egress_qos)]
-        let mut overwritten = None;
-        #[cfg(wz_egress_qos)]
-        let Some((parts, send)) =
-            self.egress_judged_push(key, parts, send, EgressAsk::Qos, &mut overwritten)
-        else {
-            return Some(Ok(()));
-        };
-        let form = parts.form(key)?;
-        self.send_push_at(
-            DispatchStage::Spent,
-            key,
-            parts.value,
-            parts.meta.qos,
-            form,
-            send,
-        )
-        .map(|sent| sent.map(|_| ()))
+        self.push_as(key, parts, send, PushAsk::Spent)
+            .map(|sent| sent.map(|_| ()))
     }
 
     /// [`Self::send_push_qos`] offered to the link without waiting for room of any kind: a link
@@ -13726,6 +13726,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// for and drop is offered again on the next pass, asking the link's egress gate as `ask`
     /// says: [`EgressAsk::Admission`] on the first pass, [`EgressAsk::Qos`] on each after it.
     #[cfg(all(feature = "codec-push", feature = "alloc"))]
+    #[inline]
     pub fn offer_push_qos(
         &self,
         key: crate::named_key::NamedKey<'_>,
@@ -13733,26 +13734,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         send: SendAs,
         ask: EgressAsk,
     ) -> Option<Result<Probed, SendWireError>> {
-        #[cfg(wz_egress_gate)]
-        parts.form(key)?;
-        #[cfg(wz_egress_gate)]
-        let mut overwritten = None;
-        #[cfg(wz_egress_gate)]
-        let Some((parts, send)) = self.egress_judged_push(key, parts, send, ask, &mut overwritten) else {
-            return Some(Ok(Probed::Sent));
-        };
-        #[cfg(not(wz_egress_gate))]
-        let _ = ask;
-        let form = parts.form(key)?;
-        self.send_push_at(
-            DispatchStage::Probe,
-            key,
-            parts.value,
-            parts.meta.qos,
-            form,
-            send,
-        )
-        .map(|sent| sent.map(Probed::of))
+        self.push_as(key, parts, send, PushAsk::Offer(ask))
     }
 
     /// R311y215 — the express (priority-carrying) twin of

@@ -2480,6 +2480,66 @@ mod egress_gate {
         assert_eq!(written(&link), before, "a second message is refused");
     }
 
+    /// Each way a Push is asked of its link through the one send (`SessionLinkActions::push_as`)
+    /// asks the gate as it names, under a gate that admits one message whole: an offer and a try
+    /// whole, a send that follows a probe and a send whose wait was spent its QoS alone. The
+    /// CONTROL is the first offer, asked whole and written. Turned red by a way that asks the
+    /// gate whole where it names its QoS (refused, nothing written), or a try that asks it nothing
+    /// (written, though the gate admits no second message whole).
+    #[test]
+    fn each_way_a_push_is_asked_asks_the_gate_as_it_names() {
+        use crate::session_actions::{Probed, PushAsk, PushParts};
+        let (actions, link) = established_bundle();
+        let asked_whole = Arc::new(AtomicUsize::new(0));
+        actions.set_egress_gate(Some(one_message(&asked_whole)));
+        let none = crate::metadata::PushMetadata::default();
+        let parts = PushParts {
+            kind: crate::sample::SampleKind::Put,
+            value: b"value",
+            meta: &none,
+            head: None,
+        };
+        let key = NamedKey::literal("lab/a").expect("a key");
+
+        assert_eq!(
+            actions.push_as(key, parts, SEND, PushAsk::Offer(EgressAsk::Admission)),
+            Some(Ok(Probed::Sent))
+        );
+        assert_eq!(
+            asked_whole.load(Ordering::SeqCst),
+            1,
+            "CONTROL: asked whole"
+        );
+        let mut before = written(&link);
+        assert_ne!(before, 0, "CONTROL: the first offer is written");
+
+        for (name, how) in [
+            ("a send after a probe", PushAsk::Send(EgressAsk::Qos)),
+            ("a spent send", PushAsk::Spent),
+        ] {
+            assert_eq!(
+                actions.push_as(key, parts, SEND, how),
+                Some(Ok(Probed::Sent)),
+                "{name}"
+            );
+            assert!(written(&link) > before, "{name}: written");
+            before = written(&link);
+        }
+        assert_eq!(asked_whole.load(Ordering::SeqCst), 1, "neither asked whole");
+
+        assert_eq!(
+            actions.push_as(key, parts, SEND, PushAsk::Try),
+            Some(Ok(Probed::Sent)),
+            "a try the gate refuses is answered as sent"
+        );
+        assert_eq!(
+            asked_whole.load(Ordering::SeqCst),
+            2,
+            "a try is asked whole"
+        );
+        assert_eq!(written(&link), before, "and nothing of it is written");
+    }
+
     /// A Push its sender asks the link's room for is judged as the gate answers it, asked as the
     /// sender names: kept where the gate admits it, `None` where it refuses it, and a Push offered
     /// again (`EgressAsk::Qos`) not asked whether it leaves. The CONTROL is the same Push on the
