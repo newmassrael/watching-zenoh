@@ -5396,7 +5396,7 @@ its own configuration.
 
 [limit.upstream]
 zenoh = "none"
-reason = "No key of upstream's configuration bounds the length of a locator, and upstream takes a locator of any length; wz bounds it to size the locator rows of a node and the ends a snapshot of a link holds in place, and refuses a longer one where a program states it, by the limit's name, so a deployment that needs a longer one raises the limit."
+reason = "No key of upstream's configuration bounds the length of a locator, and upstream takes a locator of any length; wz bounds it to size the locator rows of a node and the ends a snapshot of a link holds in place: a locator past the bound (270 bytes by default) that upstream takes, wz refuses where a program states it, with a refusal that says to raise CONFIG_WZ_LIMIT_MAX_LOCATOR_LEN, so a deployment that needs a longer one raises the limit."
 
 [[limit]]
 id = "MAX_GROUP_ENDPOINT_LEN"
