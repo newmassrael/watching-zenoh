@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+- A reply whose payload, attachment or schema lies across chunks is written whole through the SCE run walk, bounded by its length limit, the same bytes as the one-slice form.
+'''
+changes = '''
+- cb4912ae91 fix(reply): Write a reply whose parts lie across chunks whole
+'''
+verification = '''
+- Red first on a witness over main (LengthOutOfRange); after: the new test ran 1 by bx; clippy -p wz-session-core -D warnings rc 0 in that form and the default; 14 static gates rc 0.
+'''
+carry = '''
+- A coop engine test of a cached sample across chunks being answered (lane nr-c1co).
+'''

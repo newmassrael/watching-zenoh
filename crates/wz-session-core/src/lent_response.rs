@@ -296,16 +296,18 @@ fn schema_bytes<const MAX: usize>(schema: &[u8]) -> Result<Bytes<'_, MAX>, Codec
     crate::codec_owned::sent(schema)
 }
 
-/// A reply's byte string as the codec's run within its bound `MAX`: its one slice lent through
-/// the bytes `held` keeps for it. `LengthOutOfRange` past the bound, and for a run that goes on
-/// along a chain past its first slice. PIN: such a run is written by the codec's run of several
-/// slices once the pin carries it.
+/// A reply's byte string as the codec's run within its bound `MAX`: a run in one slice lent
+/// through the bytes `held` keeps for it, and a run along a chain of chunks, as a sample a cache
+/// keeps in chunks is answered, walked where it lies, slice by slice, with nothing copied
+/// together (`FrameRun::walked`). `LengthOutOfRange` past the bound, in either form.
 fn lent_run<'r, const MAX: usize>(
-    run: RunRef<'r>,
+    run: &'r RunRef<'r>,
     held: &'r mut Option<Bytes<'r, MAX>>,
 ) -> Result<Bounded<FrameRun<'r>, MAX>, CodecError> {
-    let bytes = run.flat().ok_or(CodecError::LengthOutOfRange)?;
-    Ok(Bounded::lent(held.insert(crate::codec_owned::sent(bytes)?)))
+    match run.flat() {
+        Some(bytes) => Ok(Bounded::lent(held.insert(crate::codec_owned::sent(bytes)?))),
+        None => Bounded::new(FrameRun::walked(run)).ok_or(CodecError::LengthOutOfRange),
+    }
 }
 
 impl<'a> ResponseWriter<'a> {
@@ -464,9 +466,11 @@ impl<'a> ResponseWriter<'a> {
         #[cfg(feature = "pubsub-encoding")]
         let encoding = encoding.filter(|_| is_put);
         #[cfg(feature = "pubsub-encoding")]
+        let schema_run = encoding.and_then(|e| e.schema);
+        #[cfg(feature = "pubsub-encoding")]
         let mut held_schema = None;
         #[cfg(feature = "pubsub-encoding")]
-        let schema = match encoding.and_then(|e| e.schema) {
+        let schema = match &schema_run {
             Some(schema) => Some(lent_run(schema, &mut held_schema)?),
             None => None,
         };
@@ -485,7 +489,7 @@ impl<'a> ResponseWriter<'a> {
         #[cfg(feature = "pubsub-attachment")]
         let mut held_attachment = None;
         #[cfg(feature = "pubsub-attachment")]
-        let attachment: Option<Bounded<FrameRun<'_>, 4294967295>> = match attachment {
+        let attachment: Option<Bounded<FrameRun<'_>, 4294967295>> = match &attachment {
             Some(attachment) => Some(lent_run(attachment, &mut held_attachment)?),
             None => None,
         };
@@ -516,7 +520,7 @@ impl<'a> ResponseWriter<'a> {
         // The codec derives the `T`, `E` and `Z` flags of a Put's and a Del's header from what
         // the value holds, and a chain of no entry is none.
         let mut held_payload = None;
-        let payload: Option<Bounded<FrameRun<'_>, 4294967295>> = match payload {
+        let payload: Option<Bounded<FrameRun<'_>, 4294967295>> = match &payload {
             Some(payload) => Some(lent_run(payload, &mut held_payload)?),
             None => None,
         };
@@ -926,6 +930,92 @@ mod tests {
             .encode_tx(&mut tx)
             .expect("a key at the bound is written");
         assert_eq!(vector.len(), writer.direct_len());
+    }
+
+    /// A reply whose payload, attachment and schema each lie across chunks, as a sample a cache
+    /// keeps in a chain of chunks is answered, is written whole where it lies: the bytes of the
+    /// same reply with each part in one slice, and the count of them; a schema across chunks past
+    /// its `u8` bound is refused as one in a slice is. Turned red by a part along a chain refused as
+    /// past its bound (`lent_run`), which leaves such a sample answered by an Err in its place.
+    #[cfg(all(
+        feature = "advanced-cache",
+        feature = "pubsub-encoding",
+        feature = "pubsub-attachment"
+    ))]
+    #[test]
+    fn a_reply_whose_parts_lie_across_chunks_is_written_whole() {
+        use crate::byte_run::laid_in_chunks;
+        use crate::reply_stage::ReplyEncoding;
+        fn reply<'r>(
+            payload: RunRef<'r>,
+            schema: RunRef<'r>,
+            attachment: RunRef<'r>,
+        ) -> ReplyParts<'r> {
+            ReplyParts {
+                rid: 7,
+                keyexpr: "demo/kept",
+                responder: Some((&[1, 2, 3, 4], 5)),
+                qos: QosLevel::DEFAULT,
+                #[cfg(feature = "pubsub-ts-stack")]
+                ts_stack: None,
+                kind: PartsKind::Reply {
+                    body: PartsBody::Put(payload),
+                    encoding: Some(ReplyEncoding {
+                        packed_id: (5 << 1) | 1,
+                        schema: Some(schema),
+                    }),
+                    timestamp: None,
+                    attachment: Some(attachment),
+                    source_info: None,
+                },
+            }
+        }
+        let payload: Vec<u8> = (0u8..40).collect();
+        let (schema, attachment) = (&b"text/plain;v=1"[..], &b"ATTACHED"[..]);
+        let mut spans = [[0u8; 512]; 4];
+        let [p, s, a, past] = &mut spans;
+        let chained_payload = laid_in_chunks(p, 3, &payload).expect("a chain");
+        let chained_schema = laid_in_chunks(s, 2, schema).expect("a chain");
+        let chained_attachment = laid_in_chunks(a, 3, attachment).expect("a chain");
+        let across = reply(
+            chained_payload.run(),
+            chained_schema.run(),
+            chained_attachment.run(),
+        );
+        assert!(
+            [
+                chained_payload.run(),
+                chained_schema.run(),
+                chained_attachment.run()
+            ]
+            .iter()
+            .all(|run| run.flat().is_none()),
+            "CONTROL: each part lies across chunks"
+        );
+        let flat = reply(
+            RunRef::of(&payload),
+            RunRef::of(schema),
+            RunRef::of(attachment),
+        );
+        assert_eq!(
+            lent_bytes(across),
+            lent_bytes(flat),
+            "the reply across chunks is the reply in one slice"
+        );
+        let past_schema = alloc::vec![b's'; usize::from(u8::MAX) + 1];
+        let chained_past = laid_in_chunks(past, 100, &past_schema).expect("a chain");
+        let refused = reply(
+            RunRef::of(&payload),
+            chained_past.run(),
+            RunRef::of(attachment),
+        );
+        assert_eq!(
+            ResponseWriter::new(refused)
+                .expect("writable")
+                .encoded_len(),
+            Err(CodecError::LengthOutOfRange),
+            "a schema across chunks past its bound is refused"
+        );
     }
 
     /// A reply whose parts carry a timestamp stack is written with it, the last extension of its
