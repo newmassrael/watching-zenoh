@@ -1194,7 +1194,7 @@ design = "docs/design/d7-one-body-helpers.md"
 status = "not-started"
 families = ["codec"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd"]
-owner = "sized-1210"
+owner = "d7"
 
 [[step]]
 id = "D7-R2"
