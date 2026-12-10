@@ -3289,8 +3289,8 @@ mod tests {
     #[test]
     fn a_publishers_bare_put_goes_the_plain_way_with_no_subscriber_declared() {
         use crate::abi::{
-            z_moved_keyexpr_t, z_moved_publisher_t, z_moved_session_t, z_moved_subscriber_t,
-            z_owned_keyexpr_t, z_owned_publisher_t, z_owned_subscriber_t, z_view_keyexpr_t,
+            z_moved_keyexpr_t, z_moved_publisher_t, z_moved_session_t, z_owned_keyexpr_t,
+            z_owned_publisher_t, z_view_keyexpr_t,
         };
         use crate::keyexpr::{
             z_declare_keyexpr, z_keyexpr_drop, z_keyexpr_loan, z_view_keyexpr_from_str,
@@ -3298,7 +3298,6 @@ mod tests {
         };
 
         let endpoint = format!("[\"tcp/127.0.0.1:{}\"]", wz_host_test_support::free_port());
-        let heard: &'static Heard = Box::leak(Box::default());
         // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
         unsafe {
             let (code, mut peer) = open_stating(&[
@@ -3331,27 +3330,33 @@ mod tests {
                 (&mut own as *mut z_owned_publisher_t).cast::<z_moved_publisher_t>(),
             );
 
-            let mut subscriber = subscribe(&peer, ke, heard);
-            assert!(!goes_plain(&by_text), "CONTROL: its own session wants it");
-            assert!(
-                send_until_heard(heard, || {
-                    let mut payload = payload_of(4);
-                    crate::publisher::z_publisher_put(
-                        crate::publisher::z_publisher_loan(&by_text),
-                        (&mut payload as *mut crate::abi::z_owned_bytes_t)
-                            .cast::<crate::abi::z_moved_bytes_t>(),
-                        std::ptr::null_mut(),
-                    )
-                }),
-                "the general publish hands it to the session's own subscriber"
-            );
-            assert_eq!(
-                crate::sub::z_undeclare_subscriber(
-                    (&mut subscriber as *mut z_owned_subscriber_t).cast::<z_moved_subscriber_t>()
-                ),
-                Z_OK
-            );
-            assert!(goes_plain(&by_text), "its subscriber gone");
+            #[cfg(feature = "local-subscriber")]
+            {
+                use crate::abi::{z_moved_subscriber_t, z_owned_subscriber_t};
+                let heard: &'static Heard = Box::leak(Box::default());
+                let mut subscriber = subscribe(&peer, ke, heard);
+                assert!(!goes_plain(&by_text), "CONTROL: its own session wants it");
+                assert!(
+                    send_until_heard(heard, || {
+                        let mut payload = payload_of(4);
+                        crate::publisher::z_publisher_put(
+                            crate::publisher::z_publisher_loan(&by_text),
+                            (&mut payload as *mut crate::abi::z_owned_bytes_t)
+                                .cast::<crate::abi::z_moved_bytes_t>(),
+                            std::ptr::null_mut(),
+                        )
+                    }),
+                    "the general publish hands it to the session's own subscriber"
+                );
+                assert_eq!(
+                    crate::sub::z_undeclare_subscriber(
+                        (&mut subscriber as *mut z_owned_subscriber_t)
+                            .cast::<z_moved_subscriber_t>()
+                    ),
+                    Z_OK
+                );
+                assert!(goes_plain(&by_text), "its subscriber gone");
+            }
 
             for publisher in [&mut by_text, &mut by_id] {
                 assert_eq!(
