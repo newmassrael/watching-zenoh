@@ -557,6 +557,10 @@ struct Seen {
     /// The request id each of `answers` names, in their order.
     #[cfg(feature = "queryable")]
     answer_ids: Vec<u32>,
+    /// Each Response to the router's queries, in the order they arrived: the payload of an Err,
+    /// `None` for a reply.
+    #[cfg(feature = "queryable")]
+    responses: Vec<Option<Vec<u8>>>,
     /// The header of each ResponseFinal, in the order they arrived: its Z flag says whether an
     /// extension, the QoS of the query it ends, follows.
     #[cfg(feature = "queryable")]
@@ -1197,6 +1201,12 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                     if let Some(response) = record.response() {
                         seen.answers.push("reply");
                         seen.answer_ids.push(response.request_id);
+                        seen.responses.push(match &response.body {
+                            wz_codecs::response::ResponseViewVariant::CodecZenohErr(err) => {
+                                Some(err.payload.into_inner().to_vec())
+                            }
+                            _ => None,
+                        });
                         #[cfg(feature = "routing-namespace")]
                         if let (0, Some(whole), _) =
                             wz_session_core::wireexpr_resolve::id_suffix_and_space_viewed(
