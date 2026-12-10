@@ -600,6 +600,13 @@ fn collapsed_len(input: &str) -> usize {
     }
 }
 
+// The bytes of a text the canonical form's reader has handed out on this thread, which a test
+// holds to the text's length.
+#[cfg(test)]
+std::thread_local! {
+    static BYTES_READ: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+}
+
 /// The text the walk reads a byte at a time: the parts of a text, in order, read as the one text
 /// they make with no copy of it made. A text that lies in one place is one part. Every walk reads
 /// this one type, so the walk is built once for every writer and for a key in pieces
@@ -622,7 +629,11 @@ impl Parts<'_, '_> {
         let mut at = at;
         for part in self.0 {
             match part.get(at) {
-                Some(byte) => return Some(*byte),
+                Some(byte) => {
+                    #[cfg(test)]
+                    BYTES_READ.with(|read| read.set(read.get().saturating_add(1)));
+                    return Some(*byte);
+                }
                 None => at = at.saturating_sub(part.len()),
             }
         }
@@ -2127,6 +2138,73 @@ mod tests {
             let len = text.len();
             let cuts = [0, 1.min(len), len / 2, len.saturating_sub(1), len];
             pieces_agree_on(&text, &cuts);
+        }
+    }
+
+    /// How many bytes of a text the canonical form's reader handed out while `write` ran.
+    #[cfg(feature = "alloc")]
+    fn bytes_read_by(write: impl FnOnce()) -> usize {
+        BYTES_READ.with(|read| read.set(0));
+        write();
+        BYTES_READ.with(core::cell::Cell::get)
+    }
+
+    /// Every writer of the form reads each byte of the text once: the reading that judges a chunk
+    /// is the reading that writes it, so a text is read in one pass whichever writer asks. The
+    /// texts hold a wildcard, so the canon check and the verdict read them through the pass and
+    /// not through the literal scan ahead of it.
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn every_writer_reads_each_byte_of_the_text_once() {
+        let canonical = ["a/*/**/b", "*/**", "x$*y/z", "@a/*", "a/*/b/$*c"];
+        let rewritten = [
+            "home/$*/temp",
+            "a/**/*/b",
+            "x$*$*y/**/**",
+            "$*$*/a/*",
+            "*/**/c/$*",
+        ];
+        for text in canonical.iter().chain(&rewritten) {
+            let len = text.len();
+            let bytes = text.as_bytes();
+            let parts = [
+                &bytes[..len / 3],
+                &bytes[len / 3..len / 2],
+                &bytes[len / 2..],
+            ];
+            for dialect in [KeyexprDialect::Pico, KeyexprDialect::ZenohC] {
+                let label = format!("{text:?} {dialect:?}");
+                let read = bytes_read_by(|| {
+                    let _ = canonize_keyexpr_in(text, dialect);
+                });
+                assert_eq!(read, len, "the canonizer, {label}");
+                let mut room = vec![0u8; len];
+                let read = bytes_read_by(|| {
+                    let _ = canonize_into(text, &mut room, dialect);
+                });
+                assert_eq!(read, len, "the writer into a buffer, {label}");
+                let read = bytes_read_by(|| {
+                    let _ = canonize_parts_into(&parts, &mut room, dialect);
+                });
+                assert_eq!(read, len, "the writer of a key in parts, {label}");
+                let mut over = bytes.to_vec();
+                let read = bytes_read_by(|| {
+                    let _ = canonize_in_place(&mut over, dialect);
+                });
+                assert_eq!(read, len, "the writer over the text, {label}");
+                let read = bytes_read_by(|| {
+                    let _ = canon_verdict(text, dialect);
+                });
+                assert_eq!(read, len, "the verdict, {label}");
+            }
+        }
+        for text in canonical {
+            for dialect in [KeyexprDialect::Pico, KeyexprDialect::ZenohC] {
+                let mut canon = false;
+                let read = bytes_read_by(|| canon = is_canon(text, dialect));
+                assert!(canon, "{text:?} {dialect:?} is canonical");
+                assert_eq!(read, text.len(), "the canon check, {text:?} {dialect:?}");
+            }
         }
     }
 
