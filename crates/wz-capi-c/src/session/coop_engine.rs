@@ -232,7 +232,7 @@ pub(crate) const SESSION_REACH: wz_open_plan::open_plan::SessionReach =
 #[cfg(feature = "config-verdict")]
 pub(crate) fn link_schemes() -> &'static [&'static str] {
     use wz_capi_coop::LinkProto;
-    static SCHEMES: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
+    static SCHEMES: wz_host_sync::OnceLock<Vec<&'static str>> = wz_host_sync::OnceLock::new();
     SCHEMES.get_or_init(|| {
         let carried = [LinkProto::Tcp, LinkProto::Udp, LinkProto::Tls]
             .into_iter()

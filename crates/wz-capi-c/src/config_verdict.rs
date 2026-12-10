@@ -608,14 +608,14 @@ pub extern "C" fn wz_capi_c_config_link_scheme_count() -> usize {
 /// Takes no pointers; the returned pointer is `'static` and must not be freed.
 #[no_mangle]
 pub unsafe extern "C" fn wz_capi_c_config_link_scheme(index: usize) -> *const c_char {
-    use std::sync::OnceLock;
-    static NUL_TERMINATED: OnceLock<Vec<std::ffi::CString>> = OnceLock::new();
+    static NUL_TERMINATED: wz_host_sync::OnceLock<Vec<std::ffi::CString>> =
+        wz_host_sync::OnceLock::new();
     let table = NUL_TERMINATED.get_or_init(|| {
         crate::session::link_schemes()
             .iter()
-            // The schemes are ASCII literals from a `const`, so the only way
-            // this could fail is an embedded NUL nobody can write by accident.
-            .map(|s| std::ffi::CString::new(*s).expect("a link scheme has no interior NUL"))
+            // The schemes are ASCII literals from a `const` and hold no NUL; one that did would
+            // read as an empty name at its own index rather than move the names after it.
+            .map(|s| std::ffi::CString::new(*s).unwrap_or_default())
             .collect()
     });
     table.get(index).map_or(std::ptr::null(), |s| s.as_ptr())
@@ -644,12 +644,13 @@ pub extern "C" fn wz_capi_c_config_zenoh_link_scheme_count() -> usize {
 /// Takes no pointers; the returned pointer is `'static` and must not be freed.
 #[no_mangle]
 pub unsafe extern "C" fn wz_capi_c_config_zenoh_link_scheme(index: usize) -> *const c_char {
-    use std::sync::OnceLock;
-    static NUL_TERMINATED: OnceLock<Vec<std::ffi::CString>> = OnceLock::new();
+    static NUL_TERMINATED: wz_host_sync::OnceLock<Vec<std::ffi::CString>> =
+        wz_host_sync::OnceLock::new();
     let table = NUL_TERMINATED.get_or_init(|| {
         ZENOH_LINK_PROTOCOLS
             .iter()
-            .map(|s| std::ffi::CString::new(*s).expect("a link scheme has no interior NUL"))
+            // As above: a NUL would read as an empty name at its own index.
+            .map(|s| std::ffi::CString::new(*s).unwrap_or_default())
             .collect()
     });
     table.get(index).map_or(std::ptr::null(), |s| s.as_ptr())
@@ -667,6 +668,31 @@ pub(crate) mod tests {
     use std::ffi::CString;
 
     use wz_open_plan::zenoh_config::{ConfigDefect, TopologyDefect};
+
+    /// Each link scheme door hands, at each index, the scheme its list holds there, and NULL
+    /// past the end. Turned red by a table that drops or reorders a scheme, or answers past its
+    /// end.
+    #[test]
+    fn each_link_scheme_door_hands_its_list_in_order() {
+        let read = |door: unsafe extern "C" fn(usize) -> *const c_char, index: usize| {
+            // SAFETY: the door takes no pointer and hands a `'static` string or NULL.
+            let at = unsafe { door(index) };
+            // SAFETY: a non-null answer is a NUL-terminated `'static` string.
+            (!at.is_null()).then(|| unsafe { std::ffi::CStr::from_ptr(at) }.to_str().ok())
+        };
+        for (door, list) in [
+            (
+                wz_capi_c_config_zenoh_link_scheme as unsafe extern "C" fn(usize) -> *const c_char,
+                ZENOH_LINK_PROTOCOLS,
+            ),
+            (wz_capi_c_config_link_scheme, crate::session::link_schemes()),
+        ] {
+            for (index, scheme) in list.iter().enumerate() {
+                assert_eq!(read(door, index), Some(Some(*scheme)));
+            }
+            assert_eq!(read(door, list.len()), None, "NULL past the end");
+        }
+    }
 
     use crate::abi::{z_moved_string_t, z_owned_config_t};
     use crate::config::{

@@ -160,14 +160,14 @@ fn layout_values() -> Vec<usize> {
 /// Takes no pointers; the returned pointer is `'static` and must not be freed.
 #[no_mangle]
 pub unsafe extern "C" fn wz_capi_c_layout_name(index: usize) -> *const std::ffi::c_char {
-    use std::sync::OnceLock;
-    static NUL_TERMINATED: OnceLock<Vec<std::ffi::CString>> = OnceLock::new();
+    static NUL_TERMINATED: wz_host_sync::OnceLock<Vec<std::ffi::CString>> =
+        wz_host_sync::OnceLock::new();
     let table = NUL_TERMINATED.get_or_init(|| {
         layout_names()
             .into_iter()
-            // The names are ASCII literals in `crate::abi`, so the only way this
-            // could fail is an embedded NUL nobody can write by accident.
-            .map(|name| std::ffi::CString::new(name).expect("a layout name has no interior NUL"))
+            // The names are ASCII literals in `crate::abi` and hold no NUL; one that did would
+            // read as an empty name at its own index rather than move the names after it.
+            .map(|name| std::ffi::CString::new(name).unwrap_or_default())
             .collect()
     });
     table
