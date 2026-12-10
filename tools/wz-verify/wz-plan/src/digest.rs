@@ -1014,6 +1014,11 @@ pub fn resolve_call(b: &Base, call: &Call) -> Result<Resolved, Error> {
     if !call.unresolved.is_empty() {
         return fail(call.unresolved.clone());
     }
+    if call.sub == "install" && call.manifest.is_none() {
+        // Without `--path`, `cargo install` builds a crate of a registry or of a git url, in a
+        // directory of its own: nothing of the tree.
+        return Ok((vec![], vec![], String::new()));
+    }
     let cwd = call
         .cwd
         .as_deref()

@@ -562,6 +562,13 @@ pub fn cargo_calls(text: &str) -> Vec<Call> {
                     manifest = Some(expand(v, &assigned));
                 } else if tok == "--workspace" || tok == "--all" {
                     whole = true;
+                } else if m.g(1) == "install" && tok == "--path" && i + 1 < toks.len() {
+                    // `cargo install --path DIR` builds the package whose manifest is in DIR.
+                    manifest = Some(py::join(&expand(toks[i + 1], &assigned), "Cargo.toml"));
+                    i += 1;
+                } else if let Some(v) = tok.strip_prefix("--path=").filter(|_| m.g(1) == "install")
+                {
+                    manifest = Some(py::join(&expand(v, &assigned), "Cargo.toml"));
                 }
                 if let Some(value) = value {
                     let var = var_re().fullmatch(&value).map(|v| v.g(1).to_string());

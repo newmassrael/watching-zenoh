@@ -358,6 +358,32 @@ fn digest_moves_with_what_each_lane_reads_and_nothing_else() {
         ("", vec!["tool".to_string()]),
         "a manifest given relative to crates/ is found above it"
     );
+    // Red if a `cargo install` of a registry's crate is read as a build of the tree, or one with
+    // `--path` is not read as a build of the package there.
+    let installs: Vec<(Vec<String>, String)> = crate::calls::cargo_calls(concat!(
+        "cargo install cargo-mutants --version \"$v\" --locked --root \"$tmp/root\"\n",
+        "cargo \"+$T\" install \"zenohd@$V\" --locked --root \"$B/x\" --bin zenohd\n",
+        "cargo install --locked --path tool\n",
+    ))
+    .iter()
+    .map(|call| {
+        let (pairs, _, why) = resolve_call(&ctx.base, call).expect("a resolution");
+        let names = pairs
+            .iter()
+            .map(|(r, k)| ctx.base.spaces[r].packages[k].name.clone())
+            .collect();
+        (names, why)
+    })
+    .collect();
+    assert_eq!(
+        installs,
+        vec![
+            (vec![], String::new()),
+            (vec![], String::new()),
+            (vec!["tool".to_string()], String::new()),
+        ],
+        "cargo install builds nothing of the tree but the package --path names"
+    );
     let rec = dg
         .record(&first, "C", Some(reader), None)
         .expect("a record");

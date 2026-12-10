@@ -4034,6 +4034,12 @@ def _cargo_calls(text: str) -> tuple[Call, ...]:
                     manifest = _expand(tok.split("=", 1)[1], assigned)
                 elif tok in ("--workspace", "--all"):
                     whole = True
+                elif m.group(1) == "install" and tok == "--path" and i + 1 < len(toks):
+                    # `cargo install --path DIR` builds the package whose manifest is in DIR.
+                    manifest = posixpath.join(_expand(toks[i + 1], assigned), "Cargo.toml")
+                    i += 1
+                elif m.group(1) == "install" and tok.startswith("--path="):
+                    manifest = posixpath.join(_expand(tok.split("=", 1)[1], assigned), "Cargo.toml")
                 if value is not None:
                     var = re.fullmatch(r"\$\{?([A-Za-z_]\w*)\}?", value)
                     if var and var.group(1) in looped:
@@ -4288,6 +4294,10 @@ def _resolve_call(ctx: Ctx, call: Call) -> tuple[list[tuple[str, str]], list[str
     in, why it cannot be read or "")."""
     if call.unresolved:
         return [], [], call.unresolved
+    if call.sub == "install" and call.manifest is None:
+        # Without `--path`, `cargo install` builds a crate of a registry or of a git url, in a
+        # directory of its own: nothing of the tree.
+        return [], [], ""
     if call.manifest is not None:
         manifest = _clean_path(call.manifest)
         if manifest is None:
@@ -7252,6 +7262,15 @@ def selftest() -> int:
         pairs, _links, why = _resolve_call(ctx, Call("test", (), "../tool/Cargo.toml", False, None, ""))
         expect("a manifest given relative to crates/ is found above it",
                why == "" and [ctx.spaces[r].packages[k].name for r, k in pairs] == ["tool"], (pairs, why))
+        installs = [_resolve_call(ctx, call) for call in cargo_calls(
+            'cargo install cargo-mutants --version "$v" --locked --root "$tmp/root"\n'
+            'cargo "+$T" install "zenohd@$V" --locked --root "$B/x" --bin zenohd\n'
+            'cargo install --locked --path tool\n')]
+        # Red if a `cargo install` of a registry's crate is read as a build of the tree, or one
+        # with `--path` is not read as a build of the package there.
+        expect("cargo install builds nothing of the tree but the package --path names",
+               [(p, w) for p, _, w in installs[:2]] == [([], ""), ([], "")] and installs[2][2] == ""
+               and [ctx.spaces[r].packages[k].name for r, k in installs[2][0]] == ["tool"], installs)
         rec = record(root, first, "C", env_reader=reader)
         expect("a record recomputes its own digest", digest_of(rec) == d(first, "C"))
         expect("the digest is 64 hex digits", re.fullmatch(r"[0-9a-f]{64}", d(first, "C")) is not None)
