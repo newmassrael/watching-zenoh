@@ -3370,6 +3370,16 @@
 "wz-capi-pico:files::noncanon_keys_refused:::95bb39c7 session-step" = ""
 "wz-capi-pico:files::noncanon_keys_refused:::95bb39c7 time-base" = ""
 
+# A session opened and closed with its declarations through the C doors
+# (`files::open_declared_sessions::`), its sessions in the simulated world.
+"wz-capi-pico:files::open_declared_sessions:::d7fc8de2" = "wz-capi-pico|hook|files::open_declared_sessions::|"
+"wz-capi-pico:files::open_declared_sessions:::d7fc8de2 app-transport" = ""
+"wz-capi-pico:files::open_declared_sessions:::d7fc8de2 config-drive" = ""
+"wz-capi-pico:files::open_declared_sessions:::d7fc8de2 object-pool" = ""
+"wz-capi-pico:files::open_declared_sessions:::d7fc8de2 open-declared" = ""
+"wz-capi-pico:files::open_declared_sessions:::d7fc8de2 session-step" = ""
+"wz-capi-pico:files::open_declared_sessions:::d7fc8de2 time-base" = ""
+
 # The files of the merged target `it` are built only with the pools' door, which the two rows
 # above leave out: the scouting window of the program's time runs with it, over the build of
 # the `time_base_accept` row.

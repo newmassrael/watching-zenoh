@@ -24,9 +24,9 @@ use wz_capi_pico::time_base::{
     zext_time_base_t,
 };
 use wz_capi_pico::{
-    z_close, z_config_loan_mut, z_config_move, z_internal_session_check, z_open, z_open_options_t,
-    z_owned_config_t, z_owned_session_t, z_session_drop, z_session_loan, z_session_loan_mut,
-    z_session_move, ZResult, Z_OK,
+    z_close, z_config_loan_mut, z_config_move, z_internal_session_check, z_loaned_session_t,
+    z_moved_config_t, z_open, z_open_options_t, z_owned_config_t, z_owned_session_t,
+    z_session_drop, z_session_loan, z_session_loan_mut, z_session_move, ZResult, Z_OK,
 };
 
 /// The program's time a turn moves on: a step of a program's cycle.
@@ -114,6 +114,22 @@ impl World {
         config: &mut z_owned_config_t,
         options: *const z_open_options_t,
     ) -> Result<Node, ZResult> {
+        // SAFETY: as the caller promises.
+        unsafe { self.open_through(config, |session, moved| z_open(session, moved, options)) }
+    }
+
+    /// [`Self::open`] through `open`, a door that opens a session as `z_open` does, called with
+    /// the session's place and the config moved, such as an open that hands the session its
+    /// declarations.
+    ///
+    /// # Safety
+    /// `config` is an owned config, which the open consumes; `open` is safe to call with the
+    /// place of an owned session and a moved config.
+    pub(crate) unsafe fn open_through(
+        &self,
+        config: &mut z_owned_config_t,
+        open: impl FnOnce(*mut z_owned_session_t, *mut z_moved_config_t) -> ZResult,
+    ) -> Result<Node, ZResult> {
         // SAFETY: as the caller promises; the time base is the world's own, live.
         unsafe {
             let loaned = z_config_loan_mut(config);
@@ -123,7 +139,7 @@ impl World {
                 Z_OK
             );
             let mut node = Node(Box::new(core::mem::zeroed()));
-            match z_open(&mut *node.0, z_config_move(config), options) {
+            match open(&mut *node.0, z_config_move(config)) {
                 Z_OK => {
                     self.stepped.borrow_mut().push(node.key());
                     Ok(node)
@@ -148,10 +164,24 @@ impl World {
     /// Close `node`'s session and step it no more, keeping its handle for what a program asks
     /// of a closed session; [`Self::release`] lets it go. What `z_close` answered.
     pub(crate) fn close_keeping(&self, node: &mut Node) -> ZResult {
+        // SAFETY: `z_close` closes a loaned session once.
+        unsafe { self.close_through(node, |session| z_close(session, core::ptr::null())) }
+    }
+
+    /// [`Self::close_keeping`] through `close`, a door that closes a session as `z_close` does,
+    /// such as a close that undoes the session's declarations first: what it answered.
+    ///
+    /// # Safety
+    /// `close` is safe to call with the loan of a session of the world's, on its drive thread.
+    pub(crate) unsafe fn close_through(
+        &self,
+        node: &mut Node,
+        close: impl FnOnce(*mut z_loaned_session_t) -> ZResult,
+    ) -> ZResult {
         let key = node.key();
         self.stepped.borrow_mut().retain(|&at| at != key);
-        // SAFETY: a session of the world's, on its drive thread, closed once.
-        unsafe { z_close(z_session_loan_mut(&mut *node.0), core::ptr::null()) }
+        // SAFETY: as the caller promises; the loan is of the node's session, live.
+        unsafe { close(z_session_loan_mut(&mut *node.0)) }
     }
 
     /// Let go of `node`, a session [`Self::close_keeping`] closed.
