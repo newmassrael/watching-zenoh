@@ -68,6 +68,11 @@ pub use thread_set::ThreadSet;
 #[cfg(any(feature = "std", feature = "os-sys"))]
 pub use wz_host_sync::{CalledGuard, Condvar, Mutex, MutexGuard};
 
+// A value made once at run time in its owner's bytes: the host's, whose drop reads a flag of its
+// own where `std`'s reads its `Once`'s state and links a panic for a state it never holds.
+#[cfg(all(any(feature = "std", feature = "os-sys"), any(unix, windows)))]
+pub use wz_host_sync::OnceLock;
+
 // The same names are a host's own calls' (`std` or `os-sys`) or, in an image, a kernel's through
 // the functions it links: the feature chooses how the names are answered, not which names there
 // are.
