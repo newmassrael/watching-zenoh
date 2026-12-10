@@ -11,7 +11,8 @@ written down by hand: it is derived from the DLL's crate closure, by the definit
 that is asked (`--at`), so the lanes move with the commit that defines them.
 
     dll_lanes.py --lanes [--at REV]
-    dll_lanes.py --reds SHA [SHA ...] [--at REV] [--repo OWNER/NAME]
+    dll_lanes.py --reds SHA [SHA ...] [--at REV] [--repo OWNER/NAME] [--ask]
+    dll_lanes.py --pick PINNED CANDIDATE [CANDIDATE ...] [--at REV] [--repo OWNER/NAME] [--ask]
     dll_lanes.py --check
     dll_lanes.py --selftest
 
@@ -99,6 +100,18 @@ job of it), `no run` (no run that owes it judged the commit); or `not owed`. `ow
 reader gives it, names the kinds of run that owe the unit. Exit 0 answered, 4 the runs could not be read,
 2 a usage error or a definition that cannot be derived at `REV`; the reason on stderr, and no line
 for that SHA or the ones after it.
+
+A line is `comparable` only when every DLL lane is judged: `"comparable": false, "because":
+"unjudged N"` otherwise, since a unit not judged is not green and its reds say nothing. With
+`--ask`, such a line asks the dispatcher (`night_dispatch.ask`, applied) for the candidate's runs
+that judge what it has not (`ask_titles`) unless an ask of them newer than its runs waits, and
+says what in `"asked": {"run", "titles", "new"}` (`"refused"` in place of `"run"` when the ask
+was refused); the verdict is asked of this program again when those runs end.
+
+`--pick PINNED CANDIDATE...` prints one JSON line, `{"pinned", "pick": SHA or null, "because",
+"lines": [{"sha", "reds", "unjudged", "comparable", "because"?, "asked"?}]}`: the first candidate,
+in the order given, that is comparable and holds fewer reds than the pinned commit, which must be
+comparable itself; none, and why, otherwise. A candidate not comparable is never picked.
 
 `--check` derives HEAD's lanes as `--lanes` does and holds them to having the library crate and the
 ABI crate in the closure, at least one lane, and a job for each lane.
@@ -371,18 +384,122 @@ def project(derived: dict, answer: dict) -> dict:
                 for u in mine if u["verdict"] == "unjudged"]
     owed = {u["lane"] for u in mine}
     unjudged += [{"lane": lane, "job": "", "why": NOT_OWED} for lane in lanes if lane not in owed]
+    # A unit not judged is not green: reds are counted against another commit's only when none is.
     return {"sha": answer["sha"], "at": answer["at"], **({"runs": runs} if len(runs) > 1 else {"run": runs[0] if runs else None}),
-            "lanes": lanes, "jobs": sorted({u["job"] for u in mine}), "reds": reds, "unjudged": unjudged}
+            "lanes": lanes, "jobs": sorted({u["job"] for u in mine}), "reds": reds, "unjudged": unjudged,
+            "comparable": not unjudged, **({"because": f"unjudged {len(unjudged)}"} if unjudged else {})}
+
+
+def ask_titles(unjudged: list[dict], push_titles: list[str], titles: list[str]) -> list[str]:
+    """The runs of a candidate (`night_dispatch.CANDIDATE` of ci.yml, `titles`) to ask for so that
+    each unit of `unjudged` is judged: a unit owed by the push by the candidate's push run
+    (`push_titles`), one owed by a run the table names by that run, any other (a change run, or a
+    unit that names none) by every one of them. A lane no unit runs (`not owed`) no run judges."""
+    out: list[str] = []
+    for unit in unjudged:
+        if unit["why"] == NOT_OWED:
+            continue
+        kinds = unit.get("owed_by") or []
+        want = [t for k in kinds for t in (push_titles if k == "push" else [k] if k in titles else titles)]
+        for title in want or titles:
+            if title not in out:
+                out.append(title)
+    return [t for t in titles if t in out]
+
+
+def pending_ask(asks: list, sha: str, titles: list[str], since: str) -> int | None:
+    """The ask (`night_dispatch.Ask`) of `sha` for every run of `titles` made after `since`, the
+    newest run read of it: its runs have not come yet, so another ask would only queue behind it."""
+    for one in reversed(asks):
+        if one.sha == sha and set(titles) <= set(one.titles) and str(one.created_at) > since:
+            return int(one.id)
+    return None
+
+
+def asker(repo: str) -> Callable[[str, list[str], str], dict]:
+    """`ask(sha, titles, since)`: the dispatcher asked (`night_dispatch.ask`, applied) for the runs
+    `titles` of `sha`, unless an ask of them made after `since` waits for its runs; what was asked
+    or found. The dispatcher's asks are read once."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import night_dispatch  # noqa: E402
+
+    held: list = []
+
+    def ask(sha: str, titles: list[str], since: str) -> dict:
+        if not held:
+            try:
+                held.append(night_dispatch.asks_of(night_dispatch.read_dispatched(repo, night_dispatch.DISPATCHER,
+                                                                                  night_dispatch.ASKS_READ)))
+            except (subprocess.CalledProcessError, KeyError, ValueError) as err:
+                raise Unreadable(f"the dispatcher's asks: {err}") from err
+        waiting = pending_ask(held[0], sha, titles, since)
+        if waiting is not None:
+            return {"run": waiting, "titles": titles, "new": False}
+        said = io.StringIO()
+        with contextlib.redirect_stdout(said):
+            rc = night_dispatch.ask(repo, sha, titles, True)
+        lines = [line for line in said.getvalue().splitlines() if line.startswith("{")]
+        if rc != 0 or not lines:
+            return {"titles": titles, "refused": said.getvalue().strip()[-500:] or f"exit {rc}"}
+        return {"run": int(json.loads(lines[-1])["ask"]), "titles": titles, "new": True}
+    return ask
+
+
+def candidate_titles() -> tuple[list[str], list[str]]:
+    """(the candidate's push runs of ci.yml, every run of the candidate of ci.yml) by title
+    (`night_dispatch.CANDIDATE`, `NIGHTS`)."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import night_dispatch  # noqa: E402
+
+    titles = [n.title for n in night_dispatch.CANDIDATE if n.workflow == WORKFLOW]
+    nights = {n.title for n in night_dispatch.NIGHTS}
+    return [t for t in titles if t not in nights], titles
+
+
+def pick(lines: list[dict], pinned: str, candidates: list[str]) -> dict:
+    """`--pick`: the first of `candidates` (in the order given, newest first) whose DLL lanes are
+    all judged and hold fewer reds than the pinned commit's, which must be all judged too; null and
+    why when none is."""
+    by = {line["sha"]: line for line in lines}
+    rows = [{"sha": line["sha"], "reds": len(line["reds"]), "unjudged": len(line["unjudged"]),
+             "comparable": line["comparable"], **({"because": line["because"]} if "because" in line else {}),
+             **({"asked": line["asked"]} if "asked" in line else {})} for line in lines]
+    base = by[pinned]
+    if not base["comparable"]:
+        return {"pinned": pinned, "pick": None, "because": f"the pinned commit is not comparable: {base['because']}",
+                "lines": rows}
+    skipped = 0
+    for sha in candidates:
+        line = by[sha]
+        if not line["comparable"]:
+            skipped += 1
+            continue
+        if len(line["reds"]) < len(base["reds"]):
+            return {"pinned": pinned, "pick": sha,
+                    "because": f"reds {len(line['reds'])} < {len(base['reds'])}, every DLL lane judged", "lines": rows}
+    return {"pinned": pinned, "pick": None,
+            "because": f"no comparable candidate has fewer reds than {len(base['reds'])}"
+                       + (f"; {skipped} not comparable" if skipped else ""), "lines": rows}
 
 
 def reds(root: Path, shas: list[str], at: str | None, read: Callable[[str, str], dict],
-         derive: Callable[[Path, str, dict], dict] = derivation) -> Iterator[dict]:
+         derive: Callable[[Path, str, dict], dict] = derivation,
+         ask: Callable[[str, list[str], str], dict] | None = None,
+         titles: tuple[list[str], list[str]] = ([], [])) -> Iterator[dict]:
     """`--reds`: the line of each of `shas`, in their order, as it is read, each by the
-    definition of `at` or else of its own tree; the SHAs that share a tree share its derivation."""
+    definition of `at` or else of its own tree; the SHAs that share a tree share its derivation.
+    With `ask`, a line that is not comparable asks for the runs that judge what it has not
+    (`ask_titles` of `titles`) and says so (`asked`); its verdict is read again when they end."""
     memo: dict[str, dict] = {}
     for sha in shas:
         here = at or sha
-        yield project(derive(root, here, memo), read(sha, here))
+        answer = read(sha, here)
+        line = project(derive(root, here, memo), answer)
+        wanted = ask_titles(line["unjudged"], *titles) if ask is not None and not line["comparable"] else []
+        if wanted:
+            since = max((str(r.get("created_at") or "") for r in answer.get("runs") or []), default="")
+            line["asked"] = ask(sha, wanted, since)
+        yield line
 
 
 # -- the derivation, run in the unpacked tree of the commit it reads ---------------------------------
@@ -701,6 +818,7 @@ def check(root: Path) -> int:
 
 def selftest() -> int:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import collections
     import types
 
     import git_tree  # noqa: E402
@@ -739,13 +857,63 @@ def selftest() -> int:
                    "reds": [{"lane": "C1", "job": "clippy", "conclusion": "failure"}],
                    "unjudged": [{"lane": "C1cs", "job": "cost (shard 2/2)", "why": "cancelled", "owed_by": ["push"]},
                                 {"lane": "Q", "job": "q", "why": "no run"},
-                                {"lane": "E7", "job": "", "why": NOT_OWED}]}, got)
+                                {"lane": "E7", "job": "", "why": NOT_OWED}],
+                   "comparable": False, "because": "unjudged 3"}, got)
     one = project(derived, {**answer, "runs": answer["runs"][:1]})
     none = project({"lanes": ["E7"]}, {"sha": sha, "at": sha, "runs": [], "units": []})
     expect("one run is `run`, none is null and every lane not owed",
            one["run"] == 10 and "runs" not in one
            and none == {"sha": sha, "at": sha, "run": None, "lanes": ["E7"], "jobs": [], "reds": [],
-                        "unjudged": [{"lane": "E7", "job": "", "why": NOT_OWED}]}, (one, none))
+                        "unjudged": [{"lane": "E7", "job": "", "why": NOT_OWED}],
+                        "comparable": False, "because": "unjudged 1"}, (one, none))
+    judged = project({"lanes": ["C1"]}, {"sha": sha, "at": sha, "runs": [{"id": 10, "workflow": "ci.yml"}],
+                                         "units": [{**unit, "job": "clippy", "lane": "C1"}]})
+    expect("a commit whose DLL lanes are all judged is comparable, and says no because",
+           judged["comparable"] is True and "because" not in judged, judged)
+
+    # What is asked for a commit not judged: red if a unit owed by the push asks for a night, a
+    # lane no unit runs asks for anything, a waiting ask is asked again, or a non-comparable line
+    # is counted against the pinned commit's reds.
+    push, every = ["CI"], ["CI night", "CI"]
+    expect("the runs asked for: the push's by the candidate's push run, a night's by it, another by every one",
+           [ask_titles([{"why": "cancelled", "owed_by": ["push"]}], push, every),
+            ask_titles([{"why": "no run", "owed_by": ["CI night"]}], push, every),
+            ask_titles([{"why": "no run", "owed_by": ["CI change"]}], push, every),
+            ask_titles([{"why": "no job"}], push, every),
+            ask_titles([{"why": NOT_OWED}], push, every)]
+           == [["CI"], ["CI night"], ["CI night", "CI"], ["CI night", "CI"], []])
+    Ask = collections.namedtuple("Ask", "id created_at titles sha")
+    asks = [Ask(5, "2026-12-10T01:00:00Z", ("CI",), sha), Ask(6, "2026-12-10T03:00:00Z", ("CI night", "CI"), sha)]
+    expect("an ask made after the newest run read waits for its runs; an older one is asked again",
+           [pending_ask(asks, sha, ["CI"], "2026-12-10T02:00:00Z"),
+            pending_ask(asks, sha, ["CI night"], "2026-12-10T04:00:00Z"),
+            pending_ask(asks, "b" * 40, ["CI"], "")] == [6, None, None])
+    asked: list[tuple] = []
+
+    def fake_ask(sha_: str, titles: list[str], since: str) -> dict:
+        asked.append((sha_, titles, since))
+        return {"run": 9, "titles": titles, "new": True}
+
+    answers = {sha: {"sha": sha, "at": sha, "runs": [{"id": 1, "workflow": "ci.yml", "created_at": "2026-12-10T00:00:00Z"}],
+                     "units": [{**unit, "job": "clippy", "lane": "C1", "verdict": "unjudged", "why": "cancelled",
+                                "conclusion": "cancelled", "owed_by": ["push"]}]},
+               "c" * 40: {"sha": "c" * 40, "at": "c" * 40, "runs": [], "units": [{**unit, "job": "clippy", "lane": "C1"}]}}
+    lines = list(reds(Path("."), [sha, "c" * 40], None, lambda s_, at: answers[s_],
+                      lambda _root, rev, _memo: {"lanes": ["C1"]}, fake_ask, (push, every)))
+    expect("a commit not comparable asks for its runs and says so; a comparable one asks nothing",
+           asked == [(sha, ["CI"], "2026-12-10T00:00:00Z")] and lines[0]["asked"] == {"run": 9, "titles": ["CI"], "new": True}
+           and "asked" not in lines[1], (asked, lines))
+    red = {**lines[1], "sha": "d" * 40, "reds": [{"lane": "C1", "job": "x", "conclusion": "failure"}]}
+    green = lines[1]
+    unjudged_line = {**lines[0], "reds": []}
+    expect("the pinned commit not comparable picks none",
+           pick([unjudged_line, green], sha, ["c" * 40])["pick"] is None)
+    chosen = pick([red, unjudged_line, green], "d" * 40, [sha, "c" * 40])
+    expect("a candidate not comparable is skipped, whatever its reds; a comparable one with fewer is picked",
+           chosen["pick"] == "c" * 40 and [r["comparable"] for r in chosen["lines"]] == [True, False, True], chosen)
+    expect("no comparable candidate with fewer reds picks none and says why",
+           pick([green, unjudged_line], "c" * 40, [sha])["because"]
+           == "no comparable candidate has fewer reds than 0; 1 not comparable")
 
     # The DLL's crates, from a fake tree's manifests and lock.
     files = {
@@ -975,11 +1143,13 @@ def main(argv: list[str]) -> int:
     mode = ap.add_mutually_exclusive_group(required=True)
     mode.add_argument("--lanes", action="store_true")
     mode.add_argument("--reds", metavar="SHA", nargs="+")
+    mode.add_argument("--pick", metavar="SHA", nargs="+")
     mode.add_argument("--check", action="store_true")
     mode.add_argument("--selftest", action="store_true")
     mode.add_argument("--derive", metavar="REV", help=argparse.SUPPRESS)
     ap.add_argument("--at", metavar="REV")
     ap.add_argument("--repo", metavar="OWNER/NAME")
+    ap.add_argument("--ask", action="store_true")
     ap.add_argument("--root", metavar="DIR", help=argparse.SUPPRESS)
     try:
         args = ap.parse_args(argv)
@@ -1000,11 +1170,18 @@ def main(argv: list[str]) -> int:
             at = commit_of(root, args.at or "HEAD")
             print(json.dumps(derivation(root, at), sort_keys=True))
             return ANSWERED
-        shas = [commit_of(root, rev) for rev in args.reds]
+        if args.pick and len(args.pick) < 2:
+            raise Refusal("--pick names the pinned commit and at least one candidate")
+        shas = [commit_of(root, rev) for rev in (args.reds or args.pick)]
         at = commit_of(root, args.at) if args.at else None
         repo = args.repo or origin_repo(root)
-        for line in reds(root, shas, at, verdict_reader(root, repo)):
-            print(json.dumps(line, sort_keys=True), flush=True)
+        lines = reds(root, list(dict.fromkeys(shas)), at, verdict_reader(root, repo),
+                     ask=asker(repo) if args.ask else None, titles=candidate_titles())
+        if args.reds:
+            for line in lines:
+                print(json.dumps(line, sort_keys=True), flush=True)
+        else:
+            print(json.dumps(pick(list(lines), shas[0], shas[1:]), sort_keys=True))
         return ANSWERED
     except Refusal as err:
         print(f"dll-lanes: {err}", file=sys.stderr)
