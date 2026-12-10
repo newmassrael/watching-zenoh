@@ -2641,6 +2641,9 @@ pub(crate) struct Takes {
     /// The callbacks the subscribers' one hand-out (`pinned`) handed a sample, one for each
     /// callback, whatever the sample's source.
     pub(crate) pinned_calls: core::sync::atomic::AtomicUsize,
+    /// The walks the one hand-out (`pinned`'s `call_pinned`) took up, one for each producer's
+    /// walk however many pins and calls it made.
+    pub(crate) hand_outs: core::sync::atomic::AtomicUsize,
     /// The reads that found the one link holding input it had already taken from its stack, and
     /// so worked out no wait (`direct`).
     pub(crate) held_input_reads: core::sync::atomic::AtomicUsize,
@@ -22266,19 +22269,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// Hand the liveliness subscriber `handle` names the tokens the session already knows, which
-    /// its declaration with history is owed, on this thread with no lock held while each is handed:
-    /// a call is begun on its row, under the session's lock the next token's key is copied into a
-    /// buffer on this stack ([`registry::next_history_token`]), the lock is let go, the callback is
-    /// called, and the next is looked for from where the last stood. A session closed meanwhile, or
-    /// the subscriber undeclared, hands no more; the call is ended as the history is.
-    #[cfg(feature = "liveliness")]
-    fn hand_history(&self, handle: LivelinessSubscriberHandle) {
-        // A callback that steps the session from inside its history hands out nothing itself, as
-        // one inside a delivery does.
-        self.deliveries.within(|_| self.tell_history(handle));
-    }
-
     /// Hand `sample` to the liveliness subscriber `row` is the record of, a call of it begun, made
     /// where this engine hands the call: a side row's is walked through the column of the row its
     /// route names, a callback's handed to it, through the leg `leg` names where the token came
@@ -23050,7 +23040,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // on this thread, one at a time, with the session let go of while each is handed. A token
         // a peer's answer repeats is not handed again: the first declaration of an id wins.
         if history {
-            self.hand_history(handle);
+            self.tell_history(handle);
             self.planned(|core, legs| core.ask_liveliness_subscriber(handle, legs))
                 .ok_or(gone)?;
         }

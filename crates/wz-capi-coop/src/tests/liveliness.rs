@@ -307,6 +307,47 @@ fn a_history_subscriber_is_told_the_tokens_alive_when_it_asked() {
     });
 }
 
+/// A subscriber declared with history is handed the tokens the session knows by one walk of the
+/// one hand-out, each pinned and called as a live token is, and then a token announced after its
+/// declaration, in that order. The CONTROL is the probe, which heard both known tokens first.
+/// Turned red by a history handed by a loop of its own, which takes up the hand-out once a token.
+#[test]
+fn a_history_is_handed_by_one_walk_of_the_one_hand_out_before_a_live_token() {
+    use std::sync::atomic::Ordering;
+
+    let router = Router::start(CatchAll::None);
+    let engine = open(&router);
+    let (_probe, heard) = subscribe(&engine, "demo/**", false);
+    router.send(Command::DeclareToken(1, "demo/a"));
+    router.send(Command::DeclareToken(2, "demo/b"));
+    until(&engine, "the probe to hear the router's two tokens", || {
+        *heard.lock().unwrap() == [put("demo/a"), put("demo/b")]
+    });
+    let walks = engine.takes.hand_outs.load(Ordering::SeqCst);
+    let (_, history) = subscribe(&engine, "demo/**", true);
+    assert_eq!(
+        *history.lock().unwrap(),
+        [put("demo/a"), put("demo/b")],
+        "the history handed the tokens the session knew as its declaration returned"
+    );
+    assert_eq!(
+        engine.takes.hand_outs.load(Ordering::SeqCst) - walks,
+        1,
+        "the history's two tokens were handed by one walk of the one hand-out"
+    );
+    router.send(Command::DeclareToken(3, "demo/c"));
+    until(
+        &engine,
+        "the announced token to reach the history subscriber",
+        || history.lock().unwrap().len() == 3,
+    );
+    assert_eq!(
+        *history.lock().unwrap(),
+        [put("demo/a"), put("demo/b"), put("demo/c")],
+        "the live token followed the history"
+    );
+}
+
 /// A session whose ABI tells its own tokens to itself (`CoopConfig::liveliness_to_self`) tells
 /// its own liveliness subscribers each of its tokens on their key as it is declared and as it is
 /// retracted, on the thread that declares or retracts it, and a subscriber that asks for history
