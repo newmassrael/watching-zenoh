@@ -559,12 +559,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let ms = left_us.div_ceil(1_000);
         #[cfg(wz_behind_waiters)]
         let ms = ms.min(ROOM_LOOK_MS);
-        #[cfg(not(wz_behind_waiters))]
-        let ms = if waited.len() == 1 {
-            ms
-        } else {
-            ms.min(ROOM_LOOK_MS)
-        };
         let ms = u32::try_from(ms).unwrap_or(u32::MAX);
         #[cfg(all(test, feature = "listen"))]
         self.takes.slot_wait(
@@ -595,6 +589,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .wait(&[wz_runtime_coop::session_drive::LinkWait::input(on)], ms);
             return;
         }
+        #[cfg(not(any(feature = "tx-held-wait", wz_behind_waiters)))]
+        let _ = waited;
         sleep_ms(1);
     }
 }

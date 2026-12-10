@@ -4692,8 +4692,8 @@ const fn blocking_wait_us(wait_before_close_us: u64, lease_ms: u64) -> u64 {
 }
 
 /// The longest a blocking send waits with nothing held between two looks of its own at its links
-/// (`Session::look_for_room`) where another thread sends or it waits on more than one face: a
-/// millisecond, a tick of the clocks the waits count in.
+/// (`Session::look_for_room`): a millisecond, a tick of the clocks the waits count in.
+#[cfg(wz_behind_waiters)]
 pub(crate) const ROOM_LOOK_MS: u64 = 1;
 
 #[cfg(test)]

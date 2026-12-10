@@ -3627,11 +3627,10 @@ fn a_stand_in_carries_out_the_commands_of_the_host_stand_in() {
 
 /// A socket of the world binds where it is asked, or at a port of the dynamic range for port 0,
 /// and refuses an address another end holds; what it is sent waits at its address and is read with
-/// who sent it, cut to the buffer it is read into and told as cut; a wait finds it ready exactly
-/// while a datagram waits there, by the handle it names; let go of, it frees its address. The
-/// CONTROL is a read with nothing waiting. Turned red by a socket that binds a held address, reads
-/// what reached another end, names no wait its stack can find it ready by, or tells a datagram
-/// longer than the buffer as whole.
+/// who sent it, cut to the buffer it is read into; a wait finds it ready exactly while a datagram
+/// waits there, by the handle it names; let go of, it frees its address. The CONTROL is a read with
+/// nothing waiting. Turned red by a socket that binds a held address, reads what reached another
+/// end, or names no wait its stack can find it ready by.
 #[test]
 fn a_socket_of_the_world_binds_sends_and_is_found_ready_by_its_wait() {
     let _sim = Sim::new(0x5eed_50c4);
