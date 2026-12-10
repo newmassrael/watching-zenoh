@@ -1743,13 +1743,11 @@ mod ext_envelope_oracle {
 #[cfg(test)]
 mod document_vector_coverage {
     use std::format;
-    use std::path::Path;
-
     #[test]
     fn every_vector_sidecar_is_compiled_and_runs_what_its_document_states() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let lib = include_str!("lib.rs");
-        let out = root.join("out/wz-codecs");
+        let out = wz_codegen_build::data_dir("out/wz-codecs");
+        let documents = wz_codegen_build::data_dir("sources/codecs");
         let mut sidecars = 0usize;
         for entry in std::fs::read_dir(&out).expect("out/wz-codecs is readable") {
             let name = entry.expect("a directory entry").file_name();
@@ -1763,9 +1761,8 @@ mod document_vector_coverage {
                 "out/wz-codecs/{name} is compiled into no module of lib.rs"
             );
             let sidecar = std::fs::read_to_string(out.join(&*name)).expect("the sidecar reads");
-            let document =
-                std::fs::read_to_string(root.join(format!("sources/codecs/{stem}.scxml")))
-                    .expect("the sidecar's document reads");
+            let document = std::fs::read_to_string(documents.join(format!("{stem}.scxml")))
+                .expect("the sidecar's document reads");
             assert_eq!(
                 sidecar.matches("#[test]").count(),
                 document.matches("<sce:test-vector").count(),

@@ -3899,6 +3899,7 @@ dependencies = [
  "heapless",
  "log",
  "serde_json",
+ "wz-codegen-build",
  "wz-runtime-core",
  "wz-session-core",
  "wz-storage",
@@ -4153,6 +4154,7 @@ dependencies = [
  "wz-app-frame",
  "wz-app-schema",
  "wz-codecs",
+ "wz-codegen-build",
  "wz-packet-fixtures",
  "wz-session-core",
  "wz-session-wire-fixtures",
@@ -4161,6 +4163,9 @@ dependencies = [
 [[package]]
 name = "wz-cdylib-build"
 version = "0.1.0"
+dependencies = [
+ "wz-codegen-build",
+]
 
 [[package]]
 name = "wz-cdylib-runtime"
@@ -4177,6 +4182,7 @@ version = "0.1.0"
 dependencies = [
  "sce-forge-runtime",
  "sce-portable-bytes",
+ "wz-codegen-build",
 ]
 
 [[package]]
@@ -4217,6 +4223,7 @@ dependencies = [
  "serde",
  "sha2",
  "toml",
+ "wz-codegen-build",
 ]
 
 [[package]]
@@ -4865,6 +4872,7 @@ dependencies = [
  "sha3",
  "wz-codecs",
  "wz-codecs-test-support",
+ "wz-codegen-build",
  "wz-command-seal",
  "wz-heap",
  "wz-keyexpr-match",
