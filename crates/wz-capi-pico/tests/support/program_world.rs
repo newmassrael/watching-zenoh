@@ -168,6 +168,29 @@ impl World {
         assert!(done(), "STALL: {what}, {TURNS} turns on");
     }
 
+    /// Turn the world until `done` holds, doing `act` first and again each `every_ms` of the
+    /// program's time, as a program that sends periodically until it is heard does; past
+    /// [`TURNS`] turns the run stalled. The schedule is the turns', so two runs act alike.
+    pub(crate) fn every_until(
+        &self,
+        what: &str,
+        every_ms: u64,
+        mut act: impl FnMut(),
+        done: impl Fn() -> bool,
+    ) {
+        let period = usize::try_from(every_ms.div_ceil(TURN_MS).max(1)).unwrap_or(usize::MAX);
+        for turn in 0..TURNS {
+            if done() {
+                return;
+            }
+            if turn % period == 0 {
+                act();
+            }
+            self.turn();
+        }
+        assert!(done(), "STALL: {what}, {TURNS} turns on");
+    }
+
     /// Turn the world for `ms` of the program's time.
     pub(crate) fn for_ms(&self, ms: u64) {
         for _ in 0..ms.div_ceil(TURN_MS) {
