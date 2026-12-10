@@ -2561,7 +2561,7 @@ impl Sim {
     /// takes no more past them and more again as its reader reads, as a host's socket buffers do.
     /// Two sessions that each stop reading the other fill each other's window and are left with no
     /// room either way.
-    #[cfg(all(wz_finals_kept, feature = "listen", feature = "query"))]
+    #[cfg(all(feature = "queryable", feature = "listen", feature = "query"))]
     pub(super) fn bound_streams(&self, bytes: usize) {
         self.net.state().window = Some(bytes);
     }

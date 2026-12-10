@@ -163,7 +163,7 @@ build at all.
 
 | switch | what it builds | in the zenoh-pico preset | who names it |
 |---|---|---|---|
-| `face-send-places` (capability `WZ_CAP_FACE_SEND_PLACES`) | each face of a session that takes faces past the dial role's its own send place: in a build of one thread a lock-free place per face (`wz_face_places`); with `threads`, the place of each face apart from the session's send lock, the plans decided under the session's lock and written after it (`wz_plans`: `engine/plan.rs`, `replay::told_of`, `Told::delta`, `write_leg`, `write_plan`), the Finals kept in their rows and the answers owed to a link with no room (`wz_finals_kept`: `engine/owed.rs`, `send_answers_owed`), the read team's leaders (`wz_leaders`) and the transmit hold (`wz_transmit_hold`) | off: every face shares one send place; with `threads`, zenoh-pico's three locks, the send-lock form (`wz_send_lock`) | profiles `host-peer-all`, `host-peer-all-st`, `host-peer-raweth`; the zenoh-c ABI and the Rust API, whose presets are zenoh's (a transmit queue per link); `wz-capi-coop`'s own default build; `router` and `transmit-hold`, which need it |
+| `face-send-places` (capability `WZ_CAP_FACE_SEND_PLACES`) | each face of a session that takes faces past the dial role's its own send place: in a build of one thread a lock-free place per face (`wz_face_places`); with `threads`, the place of each face apart from the session's send lock, the plans decided under the session's lock and written after it (`wz_plans`: `engine/plan.rs`, `replay::told_of`, `Told::delta`, `write_leg`, `write_plan`), the read team's leaders (`wz_leaders`) and the transmit hold (`wz_transmit_hold`) | off: every face shares one send place; with `threads`, zenoh-pico's three locks, the send-lock form (`wz_send_lock`) | profiles `host-peer-all`, `host-peer-all-st`, `host-peer-raweth`; the zenoh-c ABI and the Rust API, whose presets are zenoh's (a transmit queue per link); `wz-capi-coop`'s own default build; `router` and `transmit-hold`, which need it |
 | `concurrent-reads` | reads of one session from several threads at once | off | `host-peer-ext`, `host-peer-ext-admin` |
 | `read-team` | the read task as a team of threads | off | none of the release profiles |
 | the `declaration-sync-pacing` policy's `on` | a replay told in paced turns (`ReplayPacing::REACHABLE`) | off (the domain leaves it out) | a document that states it, where the build reaches it |
@@ -185,13 +185,16 @@ coordinator reads the ledger after each, and its reading replaces the stage's es
 ### Stage 1: zenoh-pico's three locks (this branch)
 
 `face-send-places` decides the multi-threaded library too. Before it, a `threads` build kept each
-face's send place whatever was named, and with it the plans and the kept Finals. After it, a
+face's send place whatever was named, and with it the plans. After it, a
 `threads` build of a target with the host's locks that takes faces past the dial role's keeps each
 face's own place only where the switch is named; otherwise it takes zenoh-pico's locks, the
 send-lock form (`wz_send_lock`, `crates/wz-capi-coop/build.rs`). A first cut of this stage put
 those builds in the one-lock form (`wz_one_lock`), one lock for session and transmit; it is not
 zenoh-pico's structure and the form above replaces it. The one-lock form stays what it was: the
-form of a `threads` image whose target gives no host's lock.
+form of a `threads` image whose target gives no host's lock. The Finals kept in their rows and
+the answers owed to a link with no room are of no form: every build that answers queries keeps
+them (`engine/owed.rs`, `docs/design/reader-stops-for-room.md` section 6), the send-lock form
+taking its send lock before a face's place to send them.
 
 The send-lock form's locks, each against the zenoh-pico lock it stands for (`vendor/zenoh-pico`,
 1.10.2):

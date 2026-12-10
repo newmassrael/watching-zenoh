@@ -732,7 +732,7 @@ fn a_frame_of_queries_read_while_the_link_has_no_room_is_answered_whole() {
 /// one's Final reaches the router; the link stays up. CONTROL: no query before the refused one is
 /// refused. Turned red by a read that stops while its link is owed answers (the query is never
 /// read), by a query past the kept ones left unanswered, or by a kept query lost.
-#[cfg(wz_finals_kept)]
+#[cfg(feature = "queryable")]
 #[test]
 fn a_query_past_those_kept_while_the_link_has_no_room_is_refused_with_its_final() {
     /// More queries than any batch of the build holds.
@@ -807,6 +807,80 @@ fn a_query_past_those_kept_while_the_link_has_no_room_is_refused_with_its_final(
     });
 }
 
+/// While its link to the router takes no bytes, the session reads on past every query it keeps and
+/// every refused query's Final its face's place keeps: the next refused query's Final finds the
+/// store full, is dropped and counted, and the session stays. Once the link takes bytes again the
+/// kept queries are answered and the Finals kept leave; only the one dropped query has no answer.
+/// CONTROL: the queries refused before it keep their Finals. Turned red by a store that settles
+/// its overflow as the expiry of a wait nobody made (`Session::keep_refused_final`), which closes
+/// the link of a session whose policy closes on expiry.
+#[cfg(feature = "queryable")]
+#[test]
+fn a_refused_final_past_the_places_kept_for_them_is_dropped_and_the_link_stays() {
+    /// More queries than any batch of the build holds, and the Finals kept past it.
+    const MOST: u32 = 8192;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
+        let engine = sim.open_ip(CoopConfig {
+            zid: config_zid(0xf7),
+            endpoints: vec![format!("tcp/{STAND_IN_AT}")],
+            ..sim.config()
+        });
+        let asked: Arc<Mutex<u32>> = Arc::default();
+        let count = asked.clone();
+        declare(&engine, "demo/over/**", move |engine, query, row| {
+            *count.lock().unwrap() += 1;
+            let _ = reply_own(engine, query, row, b"one");
+        });
+        sim.steps_until(&engine, 0, "the router to see the queryable", || {
+            router.seen(|s| s.declares) >= 1
+        });
+        sim.rest(&engine);
+        sim.withhold_room(STAND_IN_AT);
+        let mut sent = 0;
+        while engine.replies_unheld() == 0 {
+            assert!(sent < MOST, "a Final past the places kept is dropped");
+            sent += 1;
+            router.send(Command::Query(sent, "demo/over/a"));
+            sim.turn();
+            sim.steps_until(&engine, 0, "the query to be read", || {
+                sim.waiting_for_the_session() == 0 || engine.replies_unheld() >= 1
+            });
+        }
+        let refused = engine.queries_refused();
+        assert!(
+            refused > 1,
+            "CONTROL: the refused queries before it keep their Finals"
+        );
+        assert_eq!(engine.faces_up(), 1, "the overflow closes nothing");
+        sim.give_room(STAND_IN_AT);
+        sim.rest(&engine);
+        assert_eq!(engine.replies_unheld(), 1, "the one Final dropped");
+        assert_eq!(
+            *asked.lock().unwrap(),
+            sent - u32::try_from(refused).unwrap(),
+            "every query kept reaches the callback"
+        );
+        let finals = router.seen(|s| {
+            s.answers
+                .iter()
+                .copied()
+                .zip(s.answer_ids.iter().copied())
+                .filter(|(answer, _)| *answer == "final")
+                .map(|(_, rid)| rid)
+                .collect::<Vec<_>>()
+        });
+        assert!(!finals.contains(&sent), "the dropped query has no Final");
+        assert_eq!(
+            finals.len(),
+            sent as usize - 1,
+            "every other query has its Final"
+        );
+        assert_eq!(engine.faces_up(), 1, "the link stays up");
+    });
+}
+
 /// Two sessions that each ask the other gets whose replies fill the stream between them, each
 /// stream end holding a few kilobytes unread as a host's socket buffers do, both finish: each get
 /// ends with its Final, each reply a callback made reaches the get it answers, and both links stay
@@ -815,7 +889,7 @@ fn a_query_past_those_kept_while_the_link_has_no_room_is_refused_with_its_final(
 /// answers. Turned red by a read that stops while its link is owed answers
 /// (`DirectSink::takes_another`) or a wait for that link's room alone (`LinkSupervisor::idle_wait`):
 /// each session then waits for room only the other's read makes, and neither reads.
-#[cfg(all(wz_finals_kept, feature = "listen", feature = "query"))]
+#[cfg(all(feature = "queryable", feature = "listen", feature = "query"))]
 #[test]
 fn two_sessions_that_fill_each_others_stream_with_answers_both_finish() {
     use super::get::{ask, remote_get, Leg};
@@ -898,7 +972,7 @@ fn two_sessions_that_fill_each_others_stream_with_answers_both_finish() {
 /// reach the router once the link takes bytes again, the query's Final after them. The CONTROL is
 /// every reply before the first refused, each answered `Ok`. Turned red by a reply past the
 /// replies held answered `Ok` and dropped, by a refusal not counted, or by a held reply lost.
-#[cfg(wz_finals_kept)]
+#[cfg(feature = "queryable")]
 #[test]
 fn a_reply_past_the_replies_held_for_a_link_with_no_room_is_refused_and_counted() {
     /// More replies than a link's batch and the replies held take together.
@@ -1020,7 +1094,7 @@ fn a_kept_query_answered_once_its_link_has_room_sends_every_reply() {
 /// closes it, the session is closed. The CONTROL is the session before the wait is spent, the
 /// first query alone handed. Turned red by a wait the expiry does not end, by an owed answer let go
 /// of before its wait, by one let go of uncounted, or by an answer of the next query lost.
-#[cfg(wz_finals_kept)]
+#[cfg(feature = "queryable")]
 #[test]
 fn what_a_link_owes_past_its_wait_for_room_is_settled_by_the_expiry_policy() {
     use wz_session_core::session_init_params::TxQueueConf;

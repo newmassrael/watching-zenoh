@@ -253,9 +253,10 @@ zenoh-pico's whole query plane in the twin is 26,405 B: `_z_trigger_queryables` 
   - Estimate -3,000 to -5,000 B of the 8,342 (whole bodies at R2, before `KeptRequests` existed):
     one writer for four and one store layout for two. It is read again on the reader-stops lane's
     tip, whose bodies R2 does not hold, before any code. R2 read the plan form; R3, the send-lock
-    form main builds for the twin today, holds none of `engine::owed`: its cfg is set only beside
-    the plans (`crates/wz-capi-coop/build.rs` @ `println!("cargo:rustc-cfg=wz_finals_kept");`),
-    and the twin's Finals a link had no room for are the 860 B of section 4.5 (b). Whether AX-2a'
+    form main builds for the twin, held none of `engine::owed` when it was read, its cfg then set
+    only beside the plans, and the twin's Finals a link had no room for were the 860 B of section
+    4.5 (b). Every build that answers queries now keeps them, in every form, with no cfg of its
+    own, so the twin holds `engine::owed` and R3 is read again for it. Whether AX-2a'
     has bytes in the twin at all is that tip's reading.
 - **Three forms of each query message.** A Request and a Response are written by a lent layout
   writer (`RequestWriter`, `ResponseWriter`), read by `network_message`'s readers, read again by

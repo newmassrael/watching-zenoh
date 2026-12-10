@@ -213,3 +213,41 @@ that fill each other's stream block both reads on each other's room. wz breaks t
 finish. Its cost is the one upstream pays by blocking: a peer that sends Requests past a batch of
 them while its own answers are owed has the rest refused by their Finals, and past four of those
 the expiry policy settles the link as zenoh's `wait_before_close` does.
+
+## 6. Every form keeps what its link has no room for
+
+Decided with the coordinator, 2026-12-10. The red test is
+`tests::queryable::a_frame_of_queries_read_while_the_link_has_no_room_is_answered_whole`
+(`crates/wz-capi-coop`), which failed in the send-lock form (zenoh-pico's three locks, the
+multi-threaded library's default) and in both forms of one thread; the contract's test is
+`session_runtime::tests::a_session_over_a_link_that_cannot_wait_asks_it_for_room_once`
+(`crates/wz-runtime-coop`).
+
+### The defect
+
+The store of sections 4 and 5 was built only beside the plans (`wz_plans`). In every other form
+a reply or a Final the reader made for a link with no room was sent as a send that waits
+(`RoomAsk::Waits`), and the cooperative link answered it at once: it never waits, as a wait under
+the holds a send is made under would stop the read that makes room. Its answer, `Congested`, says
+a wait was spent, so the session settled a Final as a blocking message's expiry with no wait made,
+and a session whose policy closes on expiry closed at the first full ring.
+
+### The contract
+
+- A profile states whether its links wait for room (`SessionRuntime::LINKS_WAIT_FOR_ROOM`,
+  `crates/wz-session-core/src/link.rs`). The cooperative profile's do not.
+- On a session whose links do not wait, a send that names no way, or names `RoomAsk::Waits`, is
+  asked once, as `RoomAsk::Tries` asks: one that finds no room is handed back to its caller as
+  `SendWireError::NoRoom`, nothing sent, minted or closed, for the caller to keep or to wait for
+  with nothing held.
+- A congestion is settled as an expiry only where a wait was spent: the link's own, or the
+  engine's, which it names by `RoomAsk::Spent` once its wait with nothing held ran out
+  (`owed_wait_us`, `room_wait.rs`).
+
+### One store, every form
+
+The store (`owed.rs`, `parked.rs`, `RowSend::refused`) is built in every build that answers
+queries, with no cfg of its own. The forms differ only in the locks its sends take: the plan form
+holds a face's place before the session's lock; the send-lock form takes the session's send lock
+before any face's place, as every other send of that form does (`Session::send_held`); the
+one-lock form and the forms of one thread hold a face's place as their own sends do.

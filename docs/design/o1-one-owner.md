@@ -313,7 +313,7 @@ the session frees the row in that turn, after which no record can reach it.
 
 One form for each value of `threads`, the image's included: `UnderFaceLocks`, `UnderCoreLock` as a
 form of its own, and the cfgs `wz_one_lock`, `wz_face_places`, `wz_one_send_place`,
-`wz_transmit_hold`, `wz_plans`, `wz_finals_kept`, `wz_leaders`, `wz_joins_apart`, `wz_dial_alone`
+`wz_transmit_hold`, `wz_plans`, `wz_leaders`, `wz_joins_apart`, `wz_dial_alone`
 and `wz_behind_waiters` go, with `WZ_COOP_VALUE_LOCKS` (`crates/wz-capi-coop/build.rs` 200 to 266).
 A second link joined to a face is a link of that face, under its turn. The features
 `face-send-places` and `transmit-hold` go (10, Q2): a put to one face waits behind no other face in
