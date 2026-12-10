@@ -5234,17 +5234,122 @@ mod staged_replies {
     fn a_staged_reply_the_writer_refuses_is_skipped_and_one_it_takes_is_written() {
         let (actions, link) = established_bundle();
         actions.send_reply_parts(staged("demo/asked", Some((&[], 1))));
+        assert_eq!(
+            link.written.load(Ordering::SeqCst),
+            0,
+            "nothing of a refused reply reaches the link, nor an Err of the identity it names"
+        );
+        assert_eq!(actions.unwritable_replies(), 1, "counted once");
         actions.send_reply_parts(staged("", None));
+        // An Err alone goes with no key, so the reply that names none is answered by one.
+        #[cfg(feature = "query-reply-err")]
+        assert_eq!(
+            link.written.load(Ordering::SeqCst),
+            1,
+            "an Err of no key stands in the place of the reply of none"
+        );
+        #[cfg(not(feature = "query-reply-err"))]
         assert_eq!(
             link.written.load(Ordering::SeqCst),
             0,
             "nothing of a refused reply reaches the link"
         );
+        assert_eq!(actions.unwritable_replies(), 2, "each counted once");
+        let before = link.written.load(Ordering::SeqCst);
         actions.send_reply_parts(staged("demo/asked", Some((&[1, 2, 3, 4], 5))));
         assert_ne!(
             link.written.load(Ordering::SeqCst),
-            0,
+            before,
             "CONTROL: a reply the writer takes is written"
+        );
+        assert_eq!(
+            actions.unwritable_replies(),
+            2,
+            "CONTROL: and is not counted"
+        );
+    }
+
+    /// A reply whose encoding names a schema past the protocol's `u8` length: one whose own bytes
+    /// the codec refuses, after the writer of its parts took it.
+    #[cfg(feature = "pubsub-encoding")]
+    fn past_its_schema(schema: &[u8]) -> ReplyParts<'_> {
+        ReplyParts {
+            kind: PartsKind::Reply {
+                body: PartsBody::Put(crate::byte_run::RunRef::of(b"answer")),
+                encoding: Some(crate::reply_stage::ReplyEncoding::of(
+                    crate::reply_stage::EncodingParts {
+                        packed_id: (5 << 1) | 1,
+                        schema: Some(schema),
+                    },
+                )),
+                timestamp: None,
+                attachment: None,
+                source_info: None,
+            },
+            ..staged("demo/asked", Some((&[1, 2, 3, 4], 5)))
+        }
+    }
+
+    /// A reply whose own bytes the codec refuses is counted once and its query is answered by an
+    /// Err in its place, written as the Err of the same envelope is: the requester's get ends with
+    /// a failure it reads, not as if nothing had matched.
+    ///
+    /// Turned red by a `send_reply_parts` that drops such a reply with nothing sent, or that sends
+    /// it on without counting it.
+    #[cfg(all(feature = "query-reply-err", feature = "pubsub-encoding"))]
+    #[test]
+    fn a_reply_the_codec_refuses_is_counted_and_answered_by_an_err() {
+        let schema = [b's'; 300];
+        let refused = past_its_schema(&schema);
+        let (actions, link) = established_bundle();
+        actions.send_reply_parts(refused);
+        assert_eq!(
+            actions.unwritable_replies(),
+            1,
+            "the refused reply is counted"
+        );
+        let sent = link.frames.lock().expect("no write panicked").clone();
+        let (control, control_link) = established_bundle();
+        control.send_reply_parts(ReplyParts {
+            kind: PartsKind::Err {
+                encoding: None,
+                payload: crate::session_actions::UNWRITABLE_REPLY,
+            },
+            ..refused
+        });
+        assert_eq!(
+            control.unwritable_replies(),
+            0,
+            "CONTROL: an Err that is written is not counted"
+        );
+        let err = control_link
+            .frames
+            .lock()
+            .expect("no write panicked")
+            .clone();
+        assert_eq!(err.len(), 1, "CONTROL: the Err is one frame");
+        assert_eq!(sent, err, "the refused reply's place holds its Err");
+    }
+
+    /// A build that writes no Err counts a reply whose own bytes the codec refuses and sends
+    /// nothing of it.
+    ///
+    /// Turned red by a `send_reply_parts` that does not count such a reply.
+    #[cfg(all(not(feature = "query-reply-err"), feature = "pubsub-encoding"))]
+    #[test]
+    fn a_reply_the_codec_refuses_is_counted_where_no_err_is_written() {
+        let schema = [b's'; 300];
+        let (actions, link) = established_bundle();
+        actions.send_reply_parts(past_its_schema(&schema));
+        assert_eq!(
+            actions.unwritable_replies(),
+            1,
+            "the refused reply is counted"
+        );
+        assert_eq!(
+            link.written.load(Ordering::SeqCst),
+            0,
+            "nothing of it is sent"
         );
     }
 
