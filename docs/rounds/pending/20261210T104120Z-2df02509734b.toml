@@ -1,0 +1,17 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+- A bare put is sent without the session lock as a prepared put (the host-CPU lane), merged with only its conflict resolutions; the send-lock write gets no first pass of its own, the loss test reads its buffer off its own socket, the Windows cells point at the size budget's new place, and the merge with main keeps the shared-memory planning beside the prepared put.
+'''
+changes = '''
+- 449800d910 merge hostcpu-1209 (conflict resolutions only)
+- bfe3542b35 fix(capi-coop): no first pass for the send-lock own write
+- 40437f4a0d fix(capi-coop): the loss test reads SO_RCVBUF of its own socket
+- 02b1a70fc7 docs(design): Windows cells point at docs/size/win-budget
+- 2df0250973 merge origin/main e443c4a74d (engine.rs, both sides kept)
+'''
+verification = '''
+- By bx on 2df0250973: capi-coop shared_memory 8 and 9, group 3, default 23, send-lock form 27; clippy -D warnings capi-coop two forms; merge_keeps_parents_gate rc 0; perf_matrix --selftest rc 0. feature_public_surface_census is red on main itself (pico model), repaid by item 1468.
+'''
+carry = '''
+- The prepared put's Ir per put against the base (opprofile put,none 8) is measured after landing.
+'''
