@@ -22301,6 +22301,13 @@ PY
     _runci_leg datagram-link-lost-at-a-failed-write -- _runci_guarded_test "M datagram link lost at a failed write" \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --test-threads=1
+    # The network every lane test runs in and the door out of it (docs/design/test-fixtures.md,
+    # "Network fixtures"): the base stack reaches no group and lists the loopback alone, and a
+    # door's fresh stack loops a group back. The file's `netns` token keeps Layer E's sweep off it.
+    wz_test_args wz-integration-tests network_isolation_netns
+    _runci_leg network-isolation -- _runci_guarded_test "M network isolation" \
+        cargo test -p wz-integration-tests \
+        "${WZ_TEST_ARGS[@]}" -- --ignored
     # R311y193 — router-multicast-faces S4: a wz `--router-hat` egresses a routed,
     # re-literalized Put over the data-plane multicast group to a foreign pico
     # `z_sub -m peer` (the LAST slice, the atom's first cross-impl egress proof).
