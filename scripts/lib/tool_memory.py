@@ -475,17 +475,26 @@ def check(root: pathlib.Path = ROOT, every: bool = True, base: str = "origin/mai
         return [f"{TABLE}: {e}"]
     found = table_findings(root, budgets)
     touched = None if every else changed_tools(root, base)
-    for b in budgets.values():
-        if b.flag != "--selftest" or b.where != "local" or not (root / LIB / b.script).is_file():
-            continue
-        if touched is not None and b.script not in touched and pathlib.Path(TABLE).name not in touched:
-            continue
-        got = measure(f"{LIB}/{b.script}", ["--selftest"], cap_mb=max(4 * b.mem_mb, 512), cwd=root)
-        print(f"  {got.peak_mb:7.0f} MB of {b.mem_mb:5d}  {got.seconds:6.1f} s  {b.name}"
-              + (f"  (ended {got.rc})" if got.rc not in (0, None) else ""))
-        finding = verdict(b.name, b.mem_mb, got)
-        if finding:
-            found.append(finding)
+    runs = [b for b in budgets.values()
+            if b.flag == "--selftest" and b.where == "local" and (root / LIB / b.script).is_file()
+            and (touched is None or b.script in touched or pathlib.Path(TABLE).name in touched)]
+    if not runs:
+        return found
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+    import concurrent.futures  # noqa: PLC0415 -- a held tool does not measure
+    import jobs as wz_jobs  # noqa: PLC0415
+
+    def run(b: Budget) -> Measured:
+        return measure(f"{LIB}/{b.script}", ["--selftest"], cap_mb=max(4 * b.mem_mb, 512), cwd=root)
+
+    # Side by side: a run's memory is its own and its forks', whatever runs beside it.
+    with concurrent.futures.ThreadPoolExecutor(max_workers=wz_jobs.workers(len(runs))) as pool:
+        for b, got in zip(runs, pool.map(run, runs)):
+            print(f"  {got.peak_mb:7.0f} MB of {b.mem_mb:5d}  {got.seconds:6.1f} s  {b.name}"
+                  + (f"  (ended {got.rc})" if got.rc not in (0, None) else ""), flush=True)
+            finding = verdict(b.name, b.mem_mb, got)
+            if finding:
+                found.append(finding)
     return found
 
 
