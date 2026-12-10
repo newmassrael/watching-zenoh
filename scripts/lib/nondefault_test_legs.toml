@@ -3649,11 +3649,16 @@
 # them, over a session whose config reads its policy and its limits: the form that sends a
 # retried put to a session whose transport is its group, which no other leg builds.
 "wz-capi-pico:publication:::aec5aad3" = "wz-capi-pico|hook|publication::|"
+"wz-capi-pico:publication:::aec5aad3 app-transport" = ""
+"wz-capi-pico:publication:::aec5aad3 config-drive" = ""
 "wz-capi-pico:publication:::aec5aad3 config-limits" = ""
 "wz-capi-pico:publication:::aec5aad3 config-policy" = ""
+"wz-capi-pico:publication:::aec5aad3 connectivity" = ""
 "wz-capi-pico:publication:::aec5aad3 publication-options" = ""
 "wz-capi-pico:publication:::aec5aad3 publish-retry" = ""
+"wz-capi-pico:publication:::aec5aad3 session-step" = ""
 "wz-capi-pico:publication:::aec5aad3 switch-doors" = ""
+"wz-capi-pico:publication:::aec5aad3 time-base" = ""
 "wz-capi-pico:publication:::aec5aad3 unstable-api" = ""
 "wz-capi-pico:publication:::d590d835" = "wz-capi-pico|hook|publication::|"
 "wz-capi-pico:publication:::d590d835 publication-options" = ""
