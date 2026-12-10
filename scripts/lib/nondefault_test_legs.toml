@@ -3903,7 +3903,8 @@
 
 # The model checker (`wz-host-sync`'s `model`): the models of the crate's lock, condition
 # variable, parker, clock and threads, each run under every schedule of its threads up to the
-# checker's bound, the refusals of a deadlock, a lost increment and a lost wake among them
+# checker's bound, the refusals of a deadlock, a lost increment, a lost wake and a spin that never
+# gives way among them
 # (`tests/model_locks.rs`, with a thread of `std`'s a run starts, which `model` carries through
 # `std-thread`), and its guard that fails a run whose thread waits outside the model
 # (`tests/model_outside.rs`), both of whose `required-features` is this feature.

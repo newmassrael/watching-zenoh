@@ -242,16 +242,42 @@ impl Run {
 
     /// Whose turn comes next, made the current thread: `continuing` is the thread at the point
     /// when it could go on. `None` when the run is over: every thread ended, or it failed.
-    fn choose(&mut self, continuing: Option<usize>) -> Option<usize> {
+    ///
+    /// A thread that `yields` waits by spinning on what another thread does: another ready thread
+    /// is chosen where there is one, the clock first moved on to the earliest deadline where every
+    /// other thread sleeps, and it goes on only where none is, which is no preemption. Without it a
+    /// spin that a preemption left waiting on a thread the bound no longer lets run would spin for
+    /// ever: the fair scheduling of Musuvathi and Qadeer ("Fair stateless model checking",
+    /// PLDI 2008), in which a thread that yields gives way to the threads it waits on.
+    fn choose(&mut self, continuing: Option<usize>, yields: bool) -> Option<usize> {
         self.points += 1;
         if self.points > POINTS {
             self.fail(format!(
                 "a run passed {POINTS} points: a thread of it waits by reading the clock or a \
-                 word until it moves instead of sleeping until it is woken"
+                 word until it moves instead of sleeping until it is woken or yielding \
+                 (`crate::spin_loop`, `crate::yield_now`); the thread that passed the last \
+                 one:\n{}",
+                std::backtrace::Backtrace::force_capture()
             ));
             return None;
         }
         let mut options = self.ready();
+        if let Some(me) = continuing.filter(|_| yields) {
+            let others = |run: &Self| -> Vec<usize> {
+                run.ready()
+                    .into_iter()
+                    .filter(|&other| other != me)
+                    .collect()
+            };
+            let mut rest = others(self);
+            if rest.is_empty() {
+                self.pass_time();
+                rest = others(self);
+            }
+            if !rest.is_empty() {
+                options = rest;
+            }
+        }
         if options.is_empty() {
             self.pass_time();
             options = self.ready();
@@ -388,6 +414,16 @@ fn wait_turn(
 /// A point where the checker may run another thread of the calling thread's run. Nothing on a
 /// thread that is not one.
 pub(crate) fn point() {
+    step(false);
+}
+
+/// A point where the calling thread of a run waits by spinning on what another does, and gives
+/// way to the others (`Run::choose`). Nothing on a thread that is not one.
+pub(crate) fn yield_point() {
+    step(true);
+}
+
+fn step(yields: bool) {
     let Some(me) = member() else {
         return;
     };
@@ -395,7 +431,7 @@ pub(crate) fn point() {
     let Some(run) = run_of(&mut guard, me) else {
         return;
     };
-    if run.choose(Some(me.place)) != Some(me.place) {
+    if run.choose(Some(me.place), yields) != Some(me.place) {
         TURN.notify_all();
         drop(wait_turn(guard, me));
     }
@@ -427,7 +463,7 @@ fn sleep_on(
             since,
         };
     }
-    let _ = run.choose(None);
+    let _ = run.choose(None, false);
     TURN.notify_all();
     drop(wait_turn(guard, me));
 }
@@ -455,7 +491,7 @@ fn ended(me: Member) {
             *status = Status::Ended;
         }
         run.wake(Key::End(me.place), usize::MAX);
-        let _ = run.choose(None);
+        let _ = run.choose(None, false);
     }
     TURN.notify_all();
 }
@@ -642,6 +678,22 @@ fn execute(
     (run.decisions, outcome)
 }
 
+/// The choices of a run as a failure names them: how many it made, and where it chose other than
+/// the first thread it could, with what.
+fn shown(decisions: &[Decision]) -> String {
+    let other: Vec<(usize, usize)> = decisions
+        .iter()
+        .enumerate()
+        .filter(|(_, decision)| decision.chosen != 0)
+        .map(|(at, decision)| (at, decision.chosen))
+        .collect();
+    format!(
+        "{} choices, of which these took other than the first thread offered, by place and \
+         option: {other:?}",
+        decisions.len()
+    )
+}
+
 /// The schedule the search runs next: the choices of `decisions` up to the last that has an
 /// alternative left within `preemptions`, that one changed to it. `None` once none has.
 fn next_schedule(decisions: &[Decision], preemptions: usize) -> Option<Vec<(usize, Vec<usize>)>> {
@@ -688,8 +740,7 @@ pub fn check_with(search: Search, scenario: impl Fn() + Sync + Send + 'static) -
     for run in 1..=search.runs {
         let (decisions, outcome) = execute(&scenario, replay, search.stuck);
         if let Err(failure) = outcome {
-            let schedule: Vec<usize> = decisions.iter().map(|decision| decision.chosen).collect();
-            panic!("{failure} (run {run} of the search, its choices {schedule:?})");
+            panic!("{failure} (run {run} of the search, {})", shown(&decisions));
         }
         match next_schedule(&decisions, search.preemptions) {
             Some(next) => replay = next,
@@ -840,6 +891,15 @@ pub(crate) mod hooked {
             |now_ns| Some(now_ns.saturating_add(us.saturating_mul(1_000))),
             |_| true,
         );
+    }
+
+    /// A yield of the model's on a thread of a run (`super::yield_point`), the host's on any other.
+    pub(crate) fn yield_now() {
+        if member().is_some() {
+            super::yield_point();
+        } else {
+            host::yield_now();
+        }
     }
 
     /// One CPU on a thread of a run, so a team made as wide as the CPUs is one thread there.

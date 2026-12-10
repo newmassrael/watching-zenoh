@@ -280,4 +280,62 @@ mod models {
         .expect("a thread of the host");
         assert!(thread.join().is_err(), "the join hands the panic back");
     }
+
+    /// A thread that waits for another's flag by spinning, taking a lock at each turn and
+    /// spinning with the processor's hint alone: the schedule that preempts the setter before its
+    /// write and has no preemption left continues the spinner for ever, and the run fails once it
+    /// has passed the checker's bound on points, instead of hanging.
+    #[test]
+    #[should_panic(expected = "points")]
+    fn a_spin_with_the_processors_hint_alone_on_a_thread_held_back_never_ends() {
+        let search = model::Search {
+            preemptions: 1,
+            ..model::Search::default()
+        };
+        model::check_with(search, || spin_for_a_flag(core::hint::spin_loop));
+    }
+
+    /// CONTROL of the one above: the same spin through the host's seam (`spin_loop`) gives way to
+    /// the thread it waits on, so it ends in every schedule of the bound.
+    #[test]
+    fn a_spin_through_the_seam_gives_way_to_the_thread_it_waits_on() {
+        let search = model::Search {
+            preemptions: 1,
+            ..model::Search::default()
+        };
+        let runs = model::check_with(search, || spin_for_a_flag(wz_host_sync::spin_loop));
+        assert!(
+            runs > 1,
+            "the search made one run, so it chose no other schedule"
+        );
+    }
+
+    /// The same through the host's yield (`yield_now`).
+    #[test]
+    fn a_wait_that_yields_gives_way_to_the_thread_it_waits_on() {
+        let search = model::Search {
+            preemptions: 1,
+            ..model::Search::default()
+        };
+        model::check_with(search, || spin_for_a_flag(wz_host_sync::yield_now));
+    }
+
+    /// A thread that raises a flag under a lock, and the scenario's thread spinning for it, each
+    /// turn of the spin a take of the lock and `turn`.
+    fn spin_for_a_flag(turn: fn()) {
+        let shared = Arc::new((Mutex::new(()), AtomicBool::new(false)));
+        let setter = {
+            let shared = Arc::clone(&shared);
+            spawn_fn(move || {
+                let _held = shared.0.lock();
+                shared.1.store(true, Ordering::SeqCst);
+            })
+            .expect("a thread of the model")
+        };
+        while !shared.1.load(Ordering::SeqCst) {
+            drop(shared.0.lock());
+            turn();
+        }
+        setter.join();
+    }
 }

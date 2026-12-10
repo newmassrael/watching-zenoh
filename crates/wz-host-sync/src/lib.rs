@@ -1150,6 +1150,25 @@ pub fn sleep(duration: Duration) {
     sleep_us(u64::try_from(duration.as_nanos().div_ceil(1_000)).unwrap_or(u64::MAX));
 }
 
+/// Let another thread run before the calling one goes on: `sched_yield` on a POSIX host,
+/// `SwitchToThread` on Windows, the shape of `std::thread::yield_now`. In a model checker's run
+/// the calling thread gives way to the others (`model`), as a thread that waits on them must.
+#[cfg(any(unix, windows))]
+pub fn yield_now() {
+    sys::yield_now();
+}
+
+/// A turn of a loop that waits by spinning on what another thread does: the processor's hint
+/// (`core::hint::spin_loop`), and in a model checker's run a point where the spinning thread
+/// gives way to the others, so a spin on a thread the schedule holds back ends. A loop that
+/// retries a write another thread raced needs no other thread and spins with the plain hint.
+#[inline(always)]
+pub fn spin_loop() {
+    #[cfg(all(any(unix, windows), feature = "model"))]
+    model::yield_point();
+    core::hint::spin_loop();
+}
+
 /// How many CPUs the calling thread may run on, which the threads it starts inherit: its affinity
 /// mask on Linux and Android (`sched_getaffinity`), the process's on Windows
 /// (`GetProcessAffinityMask`), and the CPUs online on another POSIX host that tells them; `None`
