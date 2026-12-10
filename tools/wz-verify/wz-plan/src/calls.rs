@@ -25,6 +25,9 @@ pub struct Call {
     /// value this reader cannot read), and whether the default set too
     pub features: Option<Vec<String>>,
     pub default: bool,
+    /// the targets it compiles of the packages it names ([`Ask::targets`]), none for every one:
+    /// those its words name, else its subcommand's own set ([`targets_of`])
+    pub targets: Option<BTreeSet<String>>,
 }
 
 impl Call {
@@ -33,6 +36,7 @@ impl Call {
         Ask {
             features: self.features.as_ref().map(|f| f.iter().cloned().collect()),
             default: self.default,
+            targets: self.targets.clone(),
         }
     }
 }
@@ -271,6 +275,107 @@ fn features_of(args: &str, assigned: &IndexMap<String, String>) -> (Option<Vec<S
     ((!every).then_some(out), default)
 }
 
+/// `_DEFAULT_TARGETS`: the targets a subcommand compiles of a package when its call names none
+/// (`cargo test` checks its examples build); none for a subcommand that compiles, or reads, every
+/// target.
+fn default_targets(sub: &str) -> Option<BTreeSet<String>> {
+    let kinds: &[&str] = match sub {
+        "test" => &["lib", "bins", "tests", "examples"],
+        "bench" => &["lib", "bins", "benches"],
+        "build" | "check" | "clippy" | "doc" | "run" => &["lib", "bins"],
+        _ => return None,
+    };
+    Some(kinds.iter().map(|k| k.to_string()).collect())
+}
+
+/// `_KIND_FLAGS`: a word that names a kind of target, and the kind.
+const KIND_FLAGS: [(&str, &str); 6] = [
+    ("--lib", "lib"),
+    ("--bins", "bins"),
+    ("--tests", "tests"),
+    ("--examples", "examples"),
+    ("--benches", "benches"),
+    ("--doc", "lib"),
+];
+
+/// `_ONE_FLAGS`: a word that names one target, and the table it is a target of.
+const ONE_FLAGS: [(&str, &str); 4] = [
+    ("--bin", "bin"),
+    ("--test", "test"),
+    ("--example", "example"),
+    ("--bench", "bench"),
+];
+
+/// `_VALUE_FLAGS`: the words whose value names no target.
+const VALUE_FLAGS: [&str; 15] = [
+    "-p",
+    "--package",
+    "--features",
+    "-F",
+    "--manifest-path",
+    "--target",
+    "--target-dir",
+    "--profile",
+    "--message-format",
+    "-j",
+    "--jobs",
+    "--config",
+    "--color",
+    "-Z",
+    "--exclude",
+];
+
+/// `_targets_of`: the targets a cargo call compiles of the packages it names: those its words
+/// name, else its subcommand's own set; none for every one (`--all-targets`, a subcommand
+/// [`default_targets`] does not know, a name given as a pattern, or a word this reader cannot
+/// read). Words after `--` are the program's.
+pub fn targets_of(sub: &str, args: &str) -> Option<BTreeSet<String>> {
+    let words = shell_words(args)?;
+    let mut named = BTreeSet::new();
+    let mut i = 0;
+    while i < words.len() {
+        let w = words[i].as_str();
+        if w == "--" {
+            break;
+        }
+        let (flag, value) = match w.split_once('=') {
+            Some((flag, value)) => (flag, Some(value.to_string())),
+            None => (w, None),
+        };
+        if VALUE_FLAGS.contains(&flag) {
+            i += if value.is_some() { 1 } else { 2 };
+            continue;
+        }
+        if w.contains(['$', '\x60']) || w == "--all-targets" {
+            return None;
+        }
+        if let Some((_, kind)) = KIND_FLAGS.iter().find(|(f, _)| *f == w) {
+            named.insert(kind.to_string());
+        } else if let Some((_, table)) = ONE_FLAGS.iter().find(|(f, _)| *f == flag) {
+            let value = match value {
+                Some(value) => value,
+                None => {
+                    i += 1;
+                    words.get(i)?.clone()
+                }
+            };
+            if value.is_empty()
+                || value.starts_with('-')
+                || value.contains(['$', '\x60', '*', '?', '['])
+            {
+                return None;
+            }
+            named.insert(format!("{table}:{value}"));
+        }
+        i += 1;
+    }
+    if named.is_empty() {
+        default_targets(sub)
+    } else {
+        Some(named)
+    }
+}
+
 /// `cargo_calls`: every cargo call of an executed shell text.
 pub fn cargo_calls(text: &str) -> Vec<Call> {
     let mut out = Vec::new();
@@ -394,6 +499,7 @@ pub fn cargo_calls(text: &str) -> Vec<Call> {
                 unresolved: bad,
                 features,
                 default,
+                targets: targets_of(m.g(1), m.g(2)),
             });
         }
     }
@@ -543,9 +649,55 @@ mod tests {
             calls[0].ask(),
             Ask {
                 features: Some(["w", "x", "y", "z"].iter().map(|s| s.to_string()).collect()),
-                default: false
+                default: false,
+                targets: Some(
+                    ["bins", "examples", "lib", "tests"]
+                        .iter()
+                        .map(|s| s.to_string())
+                        .collect()
+                ),
             }
         );
+    }
+
+    /// Red if a call's targets are read as fewer than it compiles: a word that may expand to any
+    /// (`--all-targets`) must leave them unread, a value of a flag that names none must not.
+    #[test]
+    fn calls_read_their_targets() {
+        let cases: [(&str, &str, Option<&[&str]>); 11] = [
+            ("test", "-p x --lib --quiet", Some(&["lib"])),
+            (
+                "test",
+                "-p x --test it name -- --exact --lib",
+                Some(&["test:it"]),
+            ),
+            (
+                "test",
+                "-p x --features \"$F\" --manifest-path=$M --lib",
+                Some(&["lib"]),
+            ),
+            ("test", "-p x \"${ARGS[@]}\"", None),
+            ("test", "-p x --test 'a*'", None),
+            (
+                "test",
+                "--test=it --example ex",
+                Some(&["example:ex", "test:it"]),
+            ),
+            (
+                "test",
+                "-p x name",
+                Some(&["bins", "examples", "lib", "tests"]),
+            ),
+            ("clippy", "-p x --all-targets -- -D warnings", None),
+            ("clippy", "-p x -- -D warnings", Some(&["bins", "lib"])),
+            ("clippy", "-p x --tests", Some(&["tests"])),
+            ("fmt", "--all", None),
+        ];
+        for (sub, words, want) in cases {
+            let want: Option<BTreeSet<String>> =
+                want.map(|w| w.iter().map(|s| s.to_string()).collect());
+            assert_eq!(targets_of(sub, words), want, "cargo {sub} {words}");
+        }
     }
 
     /// A call as a test shows it: its subcommand, packages, manifest and directory.

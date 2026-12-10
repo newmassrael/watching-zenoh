@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+- A lane's digest key holds only the targets its cargo calls build: the call's own words or the subcommand's default set decide which test, example and bench files enter, a module two targets share is kept, and --all-targets, variable words and patterns keep the wide reading.
+'''
+changes = '''
+- ac6eadb85e feat(lane-digest): narrow a key to the targets a cargo call builds
+- e9ebe3aba9 docs(design): the second step of E2
+'''
+verification = '''
+- lane_graph --selftest 102 (9 new), lane_digest --selftest 338 (12 new; a leaf leg not moving on a tests/ change was red before), lane_graph --check OK; by bx wz-plan new and related tests 6 and digest, lane_graph and calls 38; clippy wz-plan -D warnings rc 0; 14 static gates rc 0.
+'''
+carry = '''
+- Legs that pass WZ_TEST_ARGS are not narrowed yet; dev-dependency closure and per-test keys are the next steps (lane testenv).
+'''
