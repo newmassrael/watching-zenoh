@@ -2646,13 +2646,25 @@
 "wz-capi-pico:--test=client_publisher_reaches_a_peer:3cde16fa session-step" = ""
 "wz-capi-pico:--test=client_publisher_reaches_a_peer:3cde16fa time-base" = ""
 
+# The clock a program registers, the target's session in the simulated world over the program's
+# transport, with the object pools that let the registry go (ARMs 6 and 7).
+"wz-capi-pico:--test=clock_source_stamps:34b17403" = "wz-capi-pico|hook|--test=clock_source_stamps|"
+"wz-capi-pico:--test=clock_source_stamps:34b17403 app-transport" = ""
+"wz-capi-pico:--test=clock_source_stamps:34b17403 clock-source" = ""
+"wz-capi-pico:--test=clock_source_stamps:34b17403 config-drive" = ""
+"wz-capi-pico:--test=clock_source_stamps:34b17403 object-pool" = ""
+"wz-capi-pico:--test=clock_source_stamps:34b17403 session-step" = ""
+"wz-capi-pico:--test=clock_source_stamps:34b17403 time-base" = ""
+
 # The tests beside a door the two whole-crate legs above do not name: each is named here over
 # the default list with the multi-threaded arm and the advanced plane, with the door its file
 # or module requires. Each is a build of its own, so they are the lane's and not the hook's.
 "wz-capi-pico:--test=clock_source_stamps:ddcf0fae" = "wz-capi-pico|lane|--test=clock_source_stamps|"
 "wz-capi-pico:--test=clock_source_stamps:ddcf0fae -default" = ""
 "wz-capi-pico:--test=clock_source_stamps:ddcf0fae advanced" = ""
+"wz-capi-pico:--test=clock_source_stamps:ddcf0fae app-transport" = ""
 "wz-capi-pico:--test=clock_source_stamps:ddcf0fae clock-source" = ""
+"wz-capi-pico:--test=clock_source_stamps:ddcf0fae config-drive" = ""
 "wz-capi-pico:--test=clock_source_stamps:ddcf0fae connectivity" = ""
 "wz-capi-pico:--test=clock_source_stamps:ddcf0fae link-udp" = ""
 "wz-capi-pico:--test=clock_source_stamps:ddcf0fae liveliness" = ""
@@ -2664,6 +2676,8 @@
 "wz-capi-pico:--test=clock_source_stamps:ddcf0fae query" = ""
 "wz-capi-pico:--test=clock_source_stamps:ddcf0fae queryable" = ""
 "wz-capi-pico:--test=clock_source_stamps:ddcf0fae scout" = ""
+"wz-capi-pico:--test=clock_source_stamps:ddcf0fae session-step" = ""
+"wz-capi-pico:--test=clock_source_stamps:ddcf0fae time-base" = ""
 "wz-capi-pico:--test=clock_source_stamps:ddcf0fae unstable-api" = ""
 "wz-capi-pico:--test=e2e_doors:769bb5c5" = "wz-capi-pico|hook|--test=e2e_doors|"
 "wz-capi-pico:--test=e2e_doors:769bb5c5 e2e-receiver" = ""

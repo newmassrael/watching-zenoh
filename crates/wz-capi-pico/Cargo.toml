@@ -1605,7 +1605,14 @@ required-features = ["resource-snapshot", "admin-space", "peer", "query"]
 
 [[test]]
 name = "clock_source_stamps"
-required-features = ["peer", "clock-source"]
+required-features = [
+    "peer",
+    "clock-source",
+    "app-transport",
+    "time-base",
+    "session-step",
+    "config-drive",
+]
 
 # The integration tests as one executable (`scripts/lib/merge_tests.py`). libtest runs its tests,
 # each a program of its own, at once in one process, whose pools are sized for one program, so the
