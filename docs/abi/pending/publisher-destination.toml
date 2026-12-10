@@ -1,0 +1,14 @@
+summary = '''
+zext_publisher_set_settings (the publisher-settings capability) changes a live publisher's
+allowed_destination, as it changes its QoS: the publisher's write filter, its matching status and
+its matching listeners count by the new one from the change on. A destination that admits the
+session's own subscribers is Z_EINVAL on a publisher declared for one node, and
+ZEXT_ERR_UNSUPPORTED in a build that delivers to none of them. The struct is as it was.
+'''
+change = "meaning"
+reason = '''
+A destination other than the publisher's own was refused with ZEXT_ERR_UNSUPPORTED, so a program
+moved its writes only by undeclaring the publisher and declaring another, with every matching
+listener declared on it declared again.
+'''
+approved_by = "the owner's delegate, 2026-12-11"
