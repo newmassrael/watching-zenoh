@@ -174,18 +174,24 @@ pico_arm_dir() {
 # (`wz_config.py --features pico`, on the cooperative engine), the environment the policies and
 # limits zenoh-pico built from that header runs (`--env pico`), and the C library's crate without
 # `std` (`pico_nostd_args`), the one form the library has. The header is the zenoh-pico
-# fixture's. Run from the checkout's root.
+# fixture's. zenoh-pico's own tests run on the integration arm's, so it is built at the counts they
+# hold a host session to (`pico_upstream_programs.py --host-program-env`): the defaults are an
+# MCU's, and the client test's ten thousand gets waiting at once are refused past sixteen. Run from
+# the checkout's root.
 pico_build_arm() {
-    local target header features arm_env nostd_args
+    local target header features arm_env host_env="" nostd_args
     local -a lib_args
     target="$(pico_arm_dir "$1")" || return 1
     nostd_args="$(pico_nostd_args)" || return 1
     header="$WZ_ARTIFACTS/target/zenoh-pico-build-$1/zenohpico/include/zenoh-pico/config.h"
     features="$(python3 scripts/lib/wz_config.py --features pico --engine coop "$header")" || return 1
     arm_env="$(python3 scripts/lib/wz_config.py --env pico "$header")" || return 1
+    if [[ "$1" == integration ]]; then
+        host_env="$(python3 scripts/lib/pico_upstream_programs.py --host-program-env)" || return 1
+    fi
     read -ra lib_args <<<"$(pico_lib_args "$features")"
     # shellcheck disable=SC2086 # the cargo arguments, policies and limits are words on purpose
-    (cd crates && env $arm_env cargo build -p wz-capi-pico-lib "${lib_args[@]}" $nostd_args \
+    (cd crates && env $arm_env $host_env cargo build -p wz-capi-pico-lib "${lib_args[@]}" $nostd_args \
         --target-dir "$target" --quiet) || return 1
     wz_library_leaves_nothing "$target/$(rust_host_triple)/capi-nostd/libwz_capi_pico.so"
 }

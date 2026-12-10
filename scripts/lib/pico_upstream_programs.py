@@ -9,6 +9,7 @@ pico C ABI library.
     pico_upstream_programs.py --host-library PROFILE [--zenohd EXE] [--mbedtls PREFIX] [--sets SETS]
                               [--only IDS] [--no-control] [--until EPOCH]
     pico_upstream_programs.py --list
+    pico_upstream_programs.py --host-program-env
     pico_upstream_programs.py --selftest
 
 `--package` runs them on a Windows host against the library of a Windows package (the zip
@@ -26,6 +27,10 @@ build, rendered as the package renders it. It is the same run on the host a deve
 `--sets` narrows the run to some of `tests`, `c11`, `c99`, `windows` and `scripts` (every set the
 host runs when it is not given); `--only` to scenarios by id (`c11/z_sub`, `tests/z_api_bytes_test`), a
 diagnosis. `--list` prints every scenario and every program left out, with its reason.
+
+`--host-program-env` prints the `WZ_LIMIT_<NAME>=<n>` words of the counts zenoh-pico's own tests hold
+a host session to (`HOST_PROGRAM_LIMITS`), which `scripts/lib/wz-builds.sh` hands the build of the
+integration arm's library those tests link, as the release profiles state them.
 
 ## What runs
 
@@ -2395,6 +2400,40 @@ def make_values(text: str) -> dict[str, int]:
     return {name: found[name] for name in MAKE_SWITCHES}
 
 
+# The function of scripts/lib/wz-builds.sh that builds wz's library of one zenoh-pico header arm.
+# The integration arm's is the one zenoh-pico's own API tests and its client test link
+# (`pico_upstream_api_tests_on_wz`).
+WZ_BUILDS = ROOT / "scripts" / "lib" / "wz-builds.sh"
+ARM_BUILD = "pico_build_arm"
+
+
+def host_program_env() -> list[str]:
+    """The words that build a library at `HOST_PROGRAM_LIMITS`, each limit's `WZ_LIMIT_<NAME>=<n>`,
+    as a lane hands them to cargo."""
+    return [f"WZ_LIMIT_{name}={value}" for name, value in HOST_PROGRAM_LIMITS.items()]
+
+
+def integration_build_findings(text: str) -> list[str]:
+    """What keeps the integration arm's library of wz-builds.sh (`text`) from being built at the counts
+    zenoh-pico's own tests hold a host session to: the arms' function reads them from this module
+    (`--host-program-env`) for that arm and hands them to its cargo build. A build that states none keeps the
+    defaults, an MCU's, and its client test's ten thousand gets are refused past sixteen."""
+    found = re.search(rf"^(?P<indent>[ \t]*){ARM_BUILD}\(\) \{{\n(?P<body>.*?)^(?P=indent)\}}$",
+                      text, re.M | re.S)
+    if found is None:
+        return [f"scripts/lib/wz-builds.sh defines no {ARM_BUILD}"]
+    body = found["body"]
+    out = []
+    if re.search(r'\[\[ "\$1" == integration \]\]; then\n\s*'
+                 r'host_env="\$\(python3 scripts/lib/pico_upstream_programs\.py --host-program-env\)"',
+                 body) is None:
+        out.append(f"{ARM_BUILD} reads no host count for the integration arm "
+                   "(pico_upstream_programs.py --host-program-env)")
+    if re.search(r"\$host_env cargo build -p wz-capi-pico-lib\b", body) is None:
+        out.append(f"{ARM_BUILD} hands its cargo build no host count ($host_env)")
+    return out
+
+
 def profile_values_findings(decl: dict, profile: str, text: str, values: dict[str, int]) -> list[str]:
     """What keeps the profile `profile` (its text `text`) from stating each value switch of `values`
     at its number through the Kconfig symbol of the limit the declaration anchors it to."""
@@ -4437,6 +4476,28 @@ def selftest() -> int:
            and host_limit_findings("p", "CONFIG_WZ_LIMIT_MAX_PENDING_QUERIES=10000\n"
                                    "CONFIG_WZ_LIMIT_HELD_SAMPLES=900\n"
                                    "CONFIG_WZ_LIMIT_HELD_SMALL_PAYLOAD_BLOCKS=1056\n") == [])
+    kconfigs = {lim.get("kconfig") for lim in decl["limits"]}
+    words = host_program_env()
+    expect("the host counts are one word each, named as the build reads a declared limit",
+           dict(word.split("=", 1) for word in words)
+           == {f"WZ_LIMIT_{name}": str(value) for name, value in HOST_PROGRAM_LIMITS.items()}
+           and all(word.split("=", 1)[0] in kconfigs for word in words), words)
+    found = integration_build_findings(WZ_BUILDS.read_text(encoding="utf-8"))
+    expect("wz-builds.sh builds the integration arm's library at the counts zenoh-pico's own tests hold a "
+           "host session to", found == [], found)
+    stated = ('pico_build_arm() {\n'
+              '    if [[ "$1" == integration ]]; then\n'
+              '        host_env="$(python3 scripts/lib/pico_upstream_programs.py --host-program-env)" || return 1\n'
+              '    fi\n'
+              '    (cd crates && env $arm_env $host_env cargo build -p wz-capi-pico-lib \\\n'
+              '}\n')
+    expect("an integration build that reads no host count, or hands its cargo none, is named, and one "
+           "that does both is not",
+           integration_build_findings(stated) == []
+           and len(integration_build_findings("pico_build_arm() {\n    cargo build\n}\n")) == 2
+           and len(integration_build_findings(stated.replace("integration", "local"))) == 1
+           and len(integration_build_findings(stated.replace("$host_env ", ""))) == 1
+           and integration_build_findings("") == [f"scripts/lib/wz-builds.sh defines no {ARM_BUILD}"])
     expect("zenoh-pico's CMake default of a value switch is its anchored limit's default, and a switch "
            "anchored to no limit has none",
            cmake_value(decl, "BATCH_MULTICAST_SIZE") == 2048 and refused(lambda: cmake_value(decl, "Z_NONE")))
@@ -4808,6 +4869,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--until", type=float)
     parser.add_argument("--mbedtls")
     parser.add_argument("--list", action="store_true")
+    parser.add_argument("--host-program-env", action="store_true")
     parser.add_argument("--selftest", action="store_true")
     parser.add_argument("--play")
     args = parser.parse_args(argv)
@@ -4818,6 +4880,9 @@ def main(argv: list[str]) -> int:
             return selftest()
         if args.list:
             return cmd_list()
+        if args.host_program_env:
+            print(" ".join(host_program_env()))
+            return 0
         if arguments_refused(args):
             print(__doc__, file=sys.stderr)
             return 2
