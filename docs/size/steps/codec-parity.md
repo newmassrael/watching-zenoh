@@ -524,10 +524,25 @@ What C9a must carry besides the documents, read from the runtime at the pin:
   an owned value already reads as an observer. C9a lists those reads from the regenerated tree and
   gives each its hook in the same commit.
 - **The shared-memory marker is known under a feature.** `<sce:known id="0x02" mandatory="true"
-  feature="shm">` on the Put's and the Err's chains; `wz-codecs` declares `shm` (default on, as
-  ADR 0201 asks of a crate that compiles such a codec) and `wz-session-core`'s `transport-shm`
-  forwards to it, so a build without shared memory refuses the marked message as upstream's
-  default build does (`reads_mandatory`).
+  feature="shm">` on the Put's and the Err's chains; `wz-codecs` declares `shm` and
+  `wz-session-core`'s `transport-shm` forwards to it, so a build without shared memory refuses
+  the marked message as upstream's default build does (`reads_mandatory`). The feature is off by
+  default, where ADR 0201 suggests on: several crates take `wz-codecs` with its defaults
+  (`wz-session-core-test-support` among them), and feature unification would turn the marker on
+  in a participant built without shared memory.
+- **The documents and the bodies are written** (branch `sz-codec-c9a-1210`): every chain the
+  naming table's rows stand for states its known identities, their mandatory marks and the body
+  codecs of the identities a hand reader judges (`timestamp_ext`, `source_info_ext` over
+  `source_info` and `entity_global_id`, `responder_ext`, `query_target`, `wire_expr_ext`);
+  the chains that read none state their admission with no known identity. Network, zenoh and
+  transport documents name the sets `pico` and `strict`, the scouting ones `read-past` and
+  `strict-read-past` besides. The generated tree waits for the pin move that reads
+  `mandatory=`; `wz-codecs/src/lib.rs` gains the new modules in the regeneration commit.
+- **The red test** is `ext_admit::tests::documented_admission`, a final's and an oam's chains read
+  under the `pico` set and compared with `judge_entries` under `ChainRules::Pico`; it runs in
+  `--features codec-frame,codec-response-final,rx-response,rx-control` and fails today on the
+  first unknown mandatory entry. The strict set's comparison and the C33 rules a body codec
+  cannot state are C9b's (SR12).
 
 Tests written first, red before each step:
 
@@ -538,3 +553,57 @@ Tests written first, red before each step:
 - C9b: the same test with the hand rule's tables as fixed expectations (the hand rule is deleted),
   and `the_hook_hands_the_set_its_rules_choose` (new; red if `admission` answers the document
   set under `ChainRules::Body` or ignores the scouting rule).
+
+### 11.5 C6: the readers read the entries the view keeps
+
+**Cause.** The pin's runtime keeps an entry by its row (ADR 0180, D6): `<sce:known keep="F">` adds
+a field `F` to the codec's view, a `Maybe` of the entry's view, filled in the read's one scan with
+the last entry of the identity (`repeat="last"`, upstream's rule, `ext_view::last_by_eid`).
+wz keeps the same entries a second time, by hand: each reader hands `ChainAdmission` a record of
+its own (`PushExts`, `RequestExts`, `ResponseExts`), the hook's `entry` matches each entry's
+identity against the record's places and copies it in (`ExtEntryView::keep_in`, 529 B, one body
+per entry type), and the Frame's and the Fragment's heads walk their chain again to fold the QoS
+and the markers (`InPlaceExtChain::read_folded`, 643 B). The undeclarations' consumers read the
+wire-expression entry by a walk of the chain they were handed
+(`declare_ext_keyexpr::keyexpr_ext_walked`), the walk the scan already made. The record a reader
+fills and the record the view holds are one record twice.
+
+**What the documents keep** (branch `sz-codec-c6-1210`, on C9a's): the Push's QoS and timestamp
+stack (`qos`, `ts_stack`); the Put's and the Del's source info and attachment (`source_info`,
+`attachment`); the Request's target, QoS and timestamp stack (`target`, `qos`, `ts_stack`);
+the Query's source info, value and attachment (`source_info`, `value`, `attachment`); the
+Response's responder, QoS and timestamp stack; the Frame's QoS; the Fragment's QoS and its two
+markers (`qos`, `first`, `drop`); each undeclaration's wire expression (`wire_expr`). Each is
+an identity the document already knows (C9a), and each is a place one of the records above holds
+today, so no consumer reads anything the view does not keep. An entry of a feature the build does
+not compile (the attachment, the source info, the timestamp stack) is kept by the view whatever the
+feature: the place is a `Maybe` of a view, a few words, and a delivery that reads none of them
+does not name it. Whether a feature on the `<sce:known>` should drop the place too is read on the
+measured tip, not assumed.
+
+**Steps**, each on the regenerated tree of C9a, each measured against its base:
+
+| step | change | deletes |
+|---|---|---|
+| C6a | the readers of the Push, the Request and the Response read `view.qos`, `view.target`, ... and the Put's or the Del's kept entries in place of their `*Exts` records; `ChainAdmission` keeps nothing (`push`, `request`, `response`, their `keep_*_entry` and the record fields go) | `keep_in`, the three `*Exts` records and the hook's keeping arms |
+| C6b | the Frame's and the Fragment's heads read their kept QoS and markers from the view; `InPlaceExtChain` holds the view's verdict and its kept entries | `read_folded` |
+| C6c | the undeclarations' consumers (`read_declare`, `DirectSink`, `RemoteDeclTable`, `GroupStep::step`) read `wire_expr` from the view | the second walk of each undeclaration's chain |
+
+C6a comes first because it is the step the Ir rows read (the received put); C6b and C6c are
+independent of each other.
+
+**Tests.** The holding tests exist: `push_read::tests::agree` compares what the hook kept with
+the last entry of each identity a walk of the view's chains finds (`DeliveryExts::kept` against
+`DeliveryExts::walked`), and the Request's and the Response's readers have the same comparison.
+C6a turns `DeliveryExts::kept` into a read of the view's kept fields, so the same corpus holds the
+generated keeping to the walk. The red test of C6, written in the regeneration commit (the kept
+fields do not exist before it): `push_read::tests::an_observers_read_keeps_what_a_delivery_reads`,
+a Push read with an observer hook (`ADMITS = false`) whose kept entries equal
+`DeliveryExts::walked`; red on today's tree, where only `ChainAdmission::push` keeps and an
+observer's read keeps nothing. Every `agree` case stays green, and the declare-recv row of the perf
+matrix (`read_declare`, 483 Ir an op) stays at or under today's.
+
+**Open at the pin.** Whether a chain split by the shared-memory marker (the Put's
+`extensions_has_0x12`) keeps the entries after the marker in the same field: SR10 asks for that
+walk to be the hooked one, and C6a reads the regenerated Put view before it removes
+`keep_body_entry`.
