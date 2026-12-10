@@ -187,7 +187,7 @@ std::thread_local! {
 }
 
 /// How many reads of a filter's row this thread made ([`ROW_READS`]).
-#[cfg(all(test, feature = "peer"))]
+#[cfg(all(test, feature = "peer", feature = "link-tcp"))]
 pub(crate) fn row_reads() -> usize {
     ROW_READS.with(core::cell::Cell::get)
 }

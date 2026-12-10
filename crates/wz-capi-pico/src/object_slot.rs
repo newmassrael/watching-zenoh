@@ -109,7 +109,10 @@ impl<T> Slot<T> {
     /// The lender is written in the place as it is lent, so the slot is the place alone and its
     /// fill writes the object only.
     // The advanced entities take their places here; a test of the get plane's places asks it too.
-    #[cfg(any(feature = "advanced", all(test, feature = "peer", feature = "query")))]
+    #[cfg(any(
+        feature = "advanced",
+        all(test, feature = "peer", feature = "query", feature = "link-tcp")
+    ))]
     pub(crate) fn take_entity(engine: &crate::session::EngineHold, kind: Kind) -> Option<Self> {
         let place = Lender::lend_into(
             engine,
@@ -199,7 +202,10 @@ impl Lender {
     /// and the lender's offset are values, and no declare carries a copy of the take or moves the
     /// lender to its object's fill.
     #[inline(never)]
-    #[cfg(any(feature = "advanced", all(test, feature = "peer", feature = "query")))]
+    #[cfg(any(
+        feature = "advanced",
+        all(test, feature = "peer", feature = "query", feature = "link-tcp")
+    ))]
     fn lend_into(
         engine: &crate::session::EngineHold,
         kind: Kind,

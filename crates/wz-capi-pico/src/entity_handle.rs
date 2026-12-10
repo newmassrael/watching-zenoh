@@ -74,7 +74,7 @@ impl EntityHandle {
     #[cfg(any(
         feature = "unstable-api",
         feature = "link-set-reads",
-        all(test, feature = "peer")
+        all(test, feature = "peer", feature = "link-tcp")
     ))]
     pub(crate) fn engine(&self) -> &EngineHold {
         &self.engine
@@ -251,7 +251,7 @@ mod tests {
 
     /// A subscriber declared on an open session, through its door, with a closure that calls
     /// nothing, on `key`; the code its door answered.
-    #[cfg(feature = "peer")]
+    #[cfg(all(feature = "peer", feature = "link-tcp"))]
     fn declare_subscriber(
         session: &crate::session::z_owned_session_t,
         out: &mut crate::pubsub::z_owned_subscriber_t,

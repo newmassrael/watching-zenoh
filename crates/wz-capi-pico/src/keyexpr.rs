@@ -834,7 +834,7 @@ impl DeclaredKeyexpr {
 
     /// How this key goes on `shared`'s wire ([`Covering::wire`]): what [`wire_key_of`] names
     /// for its loan.
-    #[cfg(all(test, feature = "peer"))]
+    #[cfg(all(test, feature = "peer", feature = "link-tcp"))]
     pub(crate) fn wire(&self, shared: &Engine) -> WireKey {
         Covering::kept(self).map_or_else(WireKey::literal, |covering| {
             covering.wire(self.literal().len(), shared, RowLinks::ANY)

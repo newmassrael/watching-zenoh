@@ -2350,7 +2350,7 @@ pub struct z_moved_publisher_t {
 }
 
 impl z_owned_publisher_t {
-    #[cfg(all(test, feature = "peer"))]
+    #[cfg(all(test, feature = "peer", feature = "link-tcp"))]
     #[inline]
     fn null_value() -> Self {
         Self {

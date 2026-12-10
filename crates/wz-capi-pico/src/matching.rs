@@ -641,17 +641,17 @@ mod tests {
         assert_eq!(DROPS.load(Ordering::SeqCst), 1, "the C drop ran once");
     }
 
-    #[cfg(feature = "peer")]
+    #[cfg(all(feature = "peer", feature = "link-tcp"))]
     static LISTENER_DROPS: core::sync::atomic::AtomicUsize =
         core::sync::atomic::AtomicUsize::new(0);
 
-    #[cfg(feature = "peer")]
+    #[cfg(all(feature = "peer", feature = "link-tcp"))]
     unsafe extern "C" fn count_listener_drop(_context: *mut c_void) {
         LISTENER_DROPS.fetch_add(1, core::sync::atomic::Ordering::SeqCst);
     }
 
     /// A matching closure that calls nothing and counts its drop.
-    #[cfg(feature = "peer")]
+    #[cfg(all(feature = "peer", feature = "link-tcp"))]
     fn counted_closure() -> z_owned_closure_matching_status_t {
         z_owned_closure_matching_status_t {
             context: core::ptr::null_mut(),
