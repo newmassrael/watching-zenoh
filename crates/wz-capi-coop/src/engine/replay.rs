@@ -187,6 +187,11 @@ pub(super) enum TurnEnd {
     EndsLink,
 }
 
+/// How [`Replays::tell_owed`] sends one change to the face's link, as [`Legs::tell`] answers.
+#[cfg(wz_send_lock)]
+pub(super) type OwedTell<'t, C, L, Abi> = dyn FnMut(&super::FaceLink<'_, C, L, Abi>, Option<DeclaredRow>, &Delta<'_>) -> Option<bool>
+    + 't;
+
 /// What a write of what a face is owed came to ([`Replays::tell_owed`]): what it left of the link,
 /// and whether a link refused the declaration the operation fails whole
 /// (`Legs::fails_whole_at_write`).
@@ -931,11 +936,7 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
         &mut self,
         at: usize,
         now_ms: u64,
-        tell: &mut dyn FnMut(
-            &super::FaceLink<'_, C, L, Abi>,
-            Option<DeclaredRow>,
-            &Delta<'_>,
-        ) -> Option<bool>,
+        tell: &mut OwedTell<'_, C, L, Abi>,
         whole: Option<DeclaredRow>,
     ) -> OwedTurn;
 
@@ -1487,11 +1488,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &mut self,
         at: usize,
         now_ms: u64,
-        tell: &mut dyn FnMut(
-            &super::FaceLink<'_, C, L, Abi>,
-            Option<DeclaredRow>,
-            &Delta<'_>,
-        ) -> Option<bool>,
+        tell: &mut OwedTell<'_, C, L, Abi>,
         whole: Option<DeclaredRow>,
     ) -> OwedTurn {
         let mut out = OwedTurn {
