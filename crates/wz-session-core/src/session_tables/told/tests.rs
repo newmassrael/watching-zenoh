@@ -6,6 +6,7 @@ use crate::built_tables::{of_build, Built};
 #[cfg(feature = "declare-subscriber")]
 use crate::declare_form::DeclaredKind;
 use crate::locality::Locality;
+use crate::registry_error::RegisterError;
 use crate::session_tables::{kind, Declared, KeyForm, Plane, Present, TableRows, Unpublished};
 
 /// Callbacks of tables that keep what each face was told: one word of faces.
@@ -321,6 +322,137 @@ fn every_retraction_is_held_by_its_rows_slot_in_the_order_made() {
             .declare_subscriber("d", Locality::Any, KeyForm::default(), 0)
             .is_ok(),
         "a slot is free again"
+    );
+}
+
+/// The slots a kind's rows that went keep while their retractions are owed count under that kind's
+/// own bound, and a row they leave no room for is refused as one waiting on retractions, not as a
+/// full table: so they take no row another kind's bound gives it, and the refusal names the cause
+/// the caller waits out. The CONTROL is a subscriber past its bound of standing rows, refused as a
+/// full table. Turned red by kept slots counted under the table's rows alone (the subscriber takes
+/// the queryable's row), by the refusal named a full table, or by a slot still counted once its
+/// retraction was told.
+#[test]
+fn a_kinds_slots_kept_for_its_retractions_count_under_its_own_bound() {
+    let mut tables: Tables = of_build();
+    tables.limit_to(&TableRows {
+        subscribers: 2,
+        queryables: 1,
+        ..TableRows::default()
+    });
+    let rows: std::vec::Vec<_> = ["a", "b"]
+        .iter()
+        .map(|key| subscribe(&mut tables, key))
+        .collect();
+    let past = tables
+        .declare_subscriber("c", Locality::Any, KeyForm::default(), 0)
+        .expect_err("the subscribers' bound is met");
+    assert_eq!(past.why, RegisterError::TableFull, "CONTROL");
+    tell_all(&mut tables, 3);
+    for row in &rows {
+        retract(&mut tables, row);
+    }
+    let waiting = tables
+        .declare_subscriber("c", Locality::Any, KeyForm::default(), 0)
+        .expect_err("the subscribers' slots wait on their retractions");
+    assert_eq!(waiting.why, RegisterError::RetractionsOwed);
+    assert!(
+        tables
+            .declare_queryable("q", Locality::Any, false, KeyForm::default(), 0)
+            .is_ok(),
+        "the queryables' row is the queryables'"
+    );
+    tell_all(&mut tables, 3);
+    assert!(
+        tables
+            .declare_subscriber("c", Locality::Any, KeyForm::default(), 0)
+            .is_ok(),
+        "the retractions told give the room back"
+    );
+}
+
+/// A write filter's slot kept for its Interest's end counts under the bound of its owner and plane:
+/// a publisher's filter it leaves no room for is refused as one waiting on retractions, and a
+/// querier's still finds its own. The CONTROL is a publisher's filter past its bound of standing
+/// filters, refused as a full table. Turned red by a kept filter slot counted under the table's
+/// rows alone, or by the refusal named a full table.
+#[test]
+fn a_filters_slot_kept_for_its_interests_end_counts_under_its_owners_bound() {
+    let mut tables: Tables = of_build();
+    tables.limit_to(&TableRows {
+        publishers: 1,
+        queriers: 1,
+        ..TableRows::default()
+    });
+    let filter = tables
+        .declare_write_filter(Plane::Subscribers, "demo/p", false)
+        .expect("a filter");
+    assert_eq!(
+        tables
+            .declare_write_filter(Plane::Subscribers, "demo/p2", false)
+            .err(),
+        Some(RegisterError::TableFull),
+        "CONTROL"
+    );
+    tell_all(&mut tables, 3);
+    tables
+        .undeclare_write_filter_quietly(filter.handle)
+        .expect("a declared filter");
+    assert_eq!(
+        tables
+            .declare_write_filter(Plane::Subscribers, "demo/p2", false)
+            .err(),
+        Some(RegisterError::RetractionsOwed)
+    );
+    assert!(
+        tables
+            .declare_write_filter(
+                Plane::Queryables {
+                    complete_required: false
+                },
+                "demo/q",
+                false
+            )
+            .is_ok(),
+        "the queriers' row is the queriers'"
+    );
+    tell_all(&mut tables, 3);
+    assert!(
+        tables
+            .declare_write_filter(Plane::Subscribers, "demo/p2", false)
+            .is_ok(),
+        "the Interest's end told gives the room back"
+    );
+}
+
+/// A key expression declaration's slot kept for its retraction fills the declarations' table as a
+/// standing one does, and the next declaration is refused as one waiting on retractions. The
+/// CONTROL is a declaration past the table's rows of standing ones, refused as a full table.
+/// Turned red by the refusal named a full table, or by a slot still held once the retraction was
+/// told.
+#[test]
+fn a_key_declarations_slot_kept_for_its_retraction_is_refused_as_owed() {
+    let mut tables: Tables = of_build();
+    tables.limit_to(&TableRows {
+        keyexprs: 1,
+        ..TableRows::default()
+    });
+    let key = tables.declare_keyexpr("demo/k").expect("a key");
+    assert_eq!(
+        tables.declare_keyexpr("demo/j").err(),
+        Some(RegisterError::TableFull),
+        "CONTROL"
+    );
+    tell_all(&mut tables, 3);
+    tables.undeclare_keyexpr(key.handle);
+    assert_eq!(
+        tables.declare_keyexpr("demo/j").err(),
+        Some(RegisterError::RetractionsOwed)
+    );
+    tell_all(&mut tables, 3);
+    assert!(
+        tables.declare_keyexpr("demo/j").is_ok(),
+        "the retraction told gives the room back"
     );
 }
 
