@@ -2210,23 +2210,26 @@ mod stalled_link {
         });
     }
 
-    /// Where the faces share the session's send lock, a retraction past those the tables keep owed
-    /// ends the link it is owed to, which comes up again told nothing, its peer holding what a new
-    /// link's peer holds: the retraction itself returns retracted. A client's session holds one
-    /// link, so it ends with it. CONTROL: each subscriber was told while the link had room. Turned
-    /// red by an owed retraction dropped with the link kept (the peer holds a subscriber the
-    /// session no longer has), and by a retraction refused for want of room in the store.
+    /// Where the faces share the session's send lock, every retraction made while the link has no
+    /// room is told to the peer once the link has room, in the order made, however many there are
+    /// (more than a store of sixteen would keep), and the link is kept: each retraction is read
+    /// off the told set of the row it ends, whose slot no row takes until every face told the row
+    /// is told its retraction. CONTROL: each subscriber was told while the link had room. Turned
+    /// red by an owed retraction dropped or reordered, and by a retraction past a store of their
+    /// own, which ends the link (a client's session with it).
     #[cfg(wz_send_lock)]
     #[test]
-    fn a_retraction_past_those_the_tables_keep_owed_ends_its_link() {
+    fn every_retraction_made_with_no_room_is_told_in_order_and_the_link_kept() {
+        const MANY: usize = 24;
         each_seed(|seed| {
             let sim = Sim::new(seed);
             let peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
             let sender = opened_on_a_stalling_link(&sim, 0xc4);
-            let rows = told_subscribers(&sim, &sender, crate::engine::OWED_RETRACTIONS + 1);
+            let rows = told_subscribers(&sim, &sender, MANY);
+            let ids = peer.seen(|seen| seen.subscribers.clone());
             assert_eq!(
-                peer.seen(|seen| seen.subscribers.len()),
-                rows.len(),
+                ids.len(),
+                MANY,
                 "CONTROL: each subscriber was told (seed {seed:#x})"
             );
             sim.withhold_room(STAND_IN_AT);
@@ -2238,10 +2241,12 @@ mod stalled_link {
                     "each subscriber is retracted with no room (seed {seed:#x})"
                 );
             }
-            sim.give_room(STAND_IN_AT);
-            sim.steps_until_closed(
-                &sender,
-                "the end of the link owed the retraction past the store",
+            let open = rested_with_room(&sim, &sender);
+            assert!(open, "the session is kept (seed {seed:#x})");
+            assert_eq!(
+                peer.seen(|seen| seen.undeclared_subscribers.clone()),
+                ids,
+                "each retraction is told, in the order made (seed {seed:#x})"
             );
         });
     }
