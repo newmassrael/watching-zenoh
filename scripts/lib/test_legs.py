@@ -60,6 +60,10 @@ import tempfile
 SEP = " :: "
 RAN = "test-sets ran"
 CLOSED = "test-sets closed"
+#: The line a failed leg prints for each test that failed, its name as the leg's names are written
+#: (`<package>|<target>|<test path>`): a red read from a log names the test case by it
+#: (scripts/lib/red_life.py, docs/design/red-lifecycle.md 10).
+FAILED = "test-sets failed"
 
 _RUNNING = re.compile(r"^\s*Running (?:unittests )?(\S.*?) \((.+)\)\s*$")
 _DOCTESTS = re.compile(r"^\s*Doc-tests (\S+)\s*$")
@@ -209,6 +213,23 @@ def ran(lines: list[str], names: set[str]) -> tuple[set[str], set[str]]:
 
 def failed(lines: list[str]) -> set[str]:
     return {m.group(1).rstrip() for line in lines if (m := _FAILED.match(line))}
+
+
+def failures(list_text: str, run_text: str, argv: list[str]) -> list[str]:
+    """The names of the tests a leg's run failed, written as `judge` writes the names it ran: a
+    failed line's mode (` - should panic`) taken off as `ran` takes it off."""
+    package = package_of(argv)
+    single = _single_binary(argv)
+    want = {key: listed(lines) for key, lines in binaries(list_text, single).items()}
+    out: set[str] = set()
+    for key, lines in binaries(run_text, single).items():
+        crate, target = key.split("|", 1)
+        names = want.get(key, set())
+        for name in failed(lines):
+            while name not in names and " - " in name:
+                name = name.rsplit(" - ", 1)[0].rstrip()
+            out.add(f"{package or crate}|{target}|{name}")
+    return sorted(out)
 
 
 def summed(text: str) -> tuple[int, int]:
@@ -430,6 +451,17 @@ def selftest() -> int:
     expect("a failed test is red by name and by the exit",
            any("failed: a::two" in f for f in findings) and any("exited 101" in f for f in findings),
            findings)
+    # Red when a failed test is named otherwise than the leg names what it ran: the test case id of a
+    # red read from a log is `<unit> :: <name>` (docs/design/red-lifecycle.md 10).
+    _, ran_names = judge(LIST_OUT, failing, 101, argv)
+    expect("a failed test is named as the names it ran are written, its mode taken off",
+           failures(LIST_OUT, failing, argv) == ["wz-x|src/lib.rs|a::two"]
+           and set(failures(LIST_OUT, failing, argv)) <= set(ran_names)
+           and failures(LIST_OUT, failing.replace("test a::two ... FAILED", "test a::two - should panic ... FAILED"),
+                        argv) == ["wz-x|src/lib.rs|a::two"]
+           and failures(LIST_OUT, failing, ["cargo", "test", "--workspace"]) == ["wz_x|src/lib.rs|a::two"]
+           and failures(LIST_OUT, RUN_OUT, argv) == [],
+           (failures(LIST_OUT, failing, argv), ran_names))
     head = "     Running unittests src/lib.rs (target/debug/deps/wz_x-0123456789abcdef)\n"
     findings, _ = judge(head + "\n0 tests, 0 benchmarks\n",
                         head + "\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; "
@@ -514,7 +546,8 @@ def selftest() -> int:
         (base / "failed").write_text(head + "test m::x ... FAILED\ntest result: FAILED. 0 passed; "
                                      "1 failed\n", encoding="utf-8")
         (base / "none").write_text(head, encoding="utf-8")
-        with contextlib.redirect_stdout(io.StringIO()):
+        said4 = io.StringIO()
+        with contextlib.redirect_stdout(said4):
             red = [main(["--verdict", "--list", str(base / listing), "--run", str(base / run),
                          "--rc", rc, "--label", label, "--layer", "C9", "--sets", str(base / "sets"),
                          "--ran", str(base / f"ran.{label}"), "--listed",
@@ -526,6 +559,9 @@ def selftest() -> int:
         expect("a red leg ran none as listed whether its test failed or its filter selected none, "
                "and the listing tells the two apart",
                red == [1, 1] and counts == ["0\n", "1\n", "0\n", "0\n"], (red, counts))
+        expect("a red leg prints each failed test's row, its name as the RAN rows write it",
+               f"{FAILED}: C9 L3{SEP}a|src/lib.rs|m::x\n" in said4.getvalue()
+               and said4.getvalue().count(FAILED) == 1, said4.getvalue())
 
     print(f"  test-legs selftest: {ok}/{ok + bad} arm(s) pass")
     return 1 if bad else 0
@@ -593,6 +629,8 @@ def main(argv: list[str] | None = None) -> int:
             args.listed.write_text(f"{selected(list_text, args.command)}\n", encoding="utf-8")
         for line in findings:
             print(f"  {args.label} FAIL: {line}")
+        for name in failures(list_text, args.run.read_text(encoding="utf-8", errors="replace"), args.command):
+            print(f"{FAILED}: {args.layer} {row_key(args.label, name)}")
         if not findings:
             print(f"  {args.label}: {len(names)} test(s) listed, run and passed")
         return 1 if findings else 0
@@ -600,4 +638,8 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+    import tool_memory
+
+    tool_memory.hold(__file__)
     sys.exit(main())

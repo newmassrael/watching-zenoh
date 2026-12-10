@@ -138,8 +138,8 @@ mod tests {
         let mut sets = super::super::Sets::counted(keys, &plan.peers(), &limits);
         let tables = &app.tables;
         assert_eq!(tables.keyexprs_table().capacity(), rows.keyexprs);
-        // The one table of entities holds the liveliness subscribers', the tokens' and the
-        // queryables' rows too.
+        // The one table of entities holds the liveliness subscribers', the tokens', the
+        // queryables' and the matching listeners' rows too.
         let liveliness = if cfg!(feature = "liveliness") {
             rows.liveliness_subscribers + rows.tokens
         } else {
@@ -152,7 +152,7 @@ mod tests {
         };
         assert_eq!(
             tables.subscribers_table().capacity(),
-            rows.subscribers + liveliness + queryables
+            rows.subscribers + liveliness + queryables + rows.matching_listeners
         );
         assert!(
             !tables.keyexprs_table().holds_rows() && !tables.subscribers_table().holds_rows(),

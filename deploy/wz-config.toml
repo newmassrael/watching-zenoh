@@ -143,6 +143,13 @@
 # is pico's own constant. The generated Kconfig makes each preset the limit's default under one
 # switch, which zenoh-pico's defconfig turns on; a build that does not turn it on keeps the defaults.
 #
+# `[limit.no_os]` states a default for a build whose target has no operating system (`target_os =
+# "none"`, a microcontroller's image): `value`, under `default`, which sizes a host's session, and
+# `reason`. The generated Rust reads the target, so such an image takes it however it is built and
+# with no environment of its own; the generated Kconfig makes it the default under a switch with no
+# prompt, which the Zephyr images' Kconfig turns on and no host configuration can. A statement of a
+# build for a platform other than the host states it. A limit an image states is its own either way.
+#
 # A session of the pico ABI whose config states no value of a limit opens at the build's bound, its
 # Kconfig value (`SessionLimits::BUILD`), as zenoh-pico's `Z_FEATURE_*`, lwIP's `MEMP_NUM_*` and
 # FreeRTOS's `config*` are a build's values and not a session's. No preset table lives in code: a
@@ -951,6 +958,19 @@ upstream_on = ["zenoh", "zenoh-c", "zenoh-pico"]
 abis = ["core", "pico", "c"]
 implies = []
 help = "A udp/ endpoint to dial, and the transport the scouting group rides."
+
+# zenoh-pico's `Z_FEATURE_LINK_TCP` (on in its default build): a `tcp/` endpoint to dial and to
+# listen on. The pico ABI's links name no stream dial without it, so a build whose links open no
+# stream holds each link's transmit slots within UDP's link MTU. The zenoh-c ABI dials `tcp/` in
+# every build, as zenoh-c's `transport_tcp` is on in every one of its builds.
+[[capability]]
+id = "link-tcp"
+kconfig = "WZ_CAP_LINK_TCP"
+os_needs = []
+upstream_on = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = []
+help = "A tcp/ endpoint to dial and to listen on. Off, a tcp/ endpoint is a scheme no link of the build opens, refused before anything is opened, and a build that opens no other stream holds each link's transmit slots within UDP's link MTU."
 
 [[capability]]
 id = "timestamping"
@@ -1821,7 +1841,7 @@ default = "off"
 os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
-implies = ["tls-material-at-link", "tls-empty-roots-refused"]
+implies = ["link-tcp", "tls-material-at-link", "tls-empty-roots-refused"]
 provided_by = ["tls-mbedtls"]
 help = "The tls/ link, dial and accept, as zenoh-pico's Z_FEATURE_LINK_TLS names it; a secure channel provides it (tls-mbedtls)."
 
@@ -3260,9 +3280,9 @@ note = "which header arm the library is the drop-in for: on, the task doors, hos
 [[upstream_switch]]
 original = "zenoh-pico"
 switch = "Z_FEATURE_LINK_TCP"
-class = "always"
-anchor = "crates/wz-capi-core/Cargo.toml"
-note = "the tcp/ link is part of every capi-core build"
+class = "maps"
+anchor = "wz-capi-pico/link-tcp"
+note = "a tcp/ endpoint to dial and to listen on"
 
 [[upstream_switch]]
 original = "zenoh-pico"
@@ -5375,7 +5395,7 @@ kconfig = "WZ_LIMIT_MAX_LOCATOR_LEN"
 kind = "bound"
 driven = "remote"
 on_heap = "capacity"
-default = 64
+default = 270
 storage = "both"
 scope = ["runtime", "link"]
 binding_heap = "open"
@@ -5384,14 +5404,23 @@ read = "snapshot"
 wire = "none"
 help = '''
 The longest locator, in bytes, a node stores: one it is told to connect
-to, or one it listens on (for example udp/192.168.1.10:7447). A longer one
-is skipped, never cut short. The default fits an IPv6 locator with its
-scheme and port.
+to, or one it listens on (for example udp/192.168.1.10:7447), and the
+longest named end of a link it reports. A program that states a longer one
+is refused where it states it, asked to raise this value; one a peer
+advertises longer is skipped and counted. Never cut short. The default
+holds a host named by the longest name RFC 1035 allows, 253 bytes, after
+the longest scheme, with the widest port and the metadata a link writes
+(quic/<name>:65535?rel=0, 270 bytes). A build for a target with no
+operating system defaults to 64.
 '''
 
 [limit.upstream]
 zenoh = "none"
-reason = "No key of upstream's configuration bounds the length of a locator; wz bounds it to size the locator rows of a node."
+reason = "No key of upstream's configuration bounds the length of a locator, and upstream takes a locator of any length; wz bounds it to size the locator rows of a node and the ends a snapshot of a link holds in place: a locator past the bound (270 bytes by default) that upstream takes, wz refuses where a program states it, with a refusal that names the MAX_LOCATOR_LEN limit to raise, so a deployment that needs a longer one raises the limit."
+
+[limit.no_os]
+value = 64
+reason = "A microcontroller's image dials and listens on addresses, not on long host names: 64 bytes hold an IPv4 or a short IPv6 address after any scheme, with a port and the metadata a link writes, as the limit's default held before it was raised for hosts."
 
 [[limit]]
 id = "MAX_GROUP_ENDPOINT_LEN"
@@ -5671,6 +5700,53 @@ reason = "No key of upstream's configuration bounds an interface name: a link's 
 cite = ["`io/zenoh-link-commons/src/lib.rs` @ `pub interfaces: Vec<String>,`"]
 
 [[limit]]
+id = "LINK_COMMON_NAME_BYTES"
+kconfig = "WZ_LIMIT_LINK_COMMON_NAME_BYTES"
+kind = "bound"
+driven = "remote"
+default = 256
+storage = "capacity"
+scope = "link"
+binding_heap = "build"
+binding_fixed = "build"
+wire = "none"
+help = '''
+The longest common name, in bytes, a link keeps of its peer's leaf
+certificate, which a snapshot of the link reports and a rule narrowed by
+certificate names reads. A certificate whose common name is longer is
+refused with its link, as one that cannot be read is, never kept cut
+short. The default holds the longest common name X.509 allows,
+ub-common-name, 64 characters, each of up to four bytes in UTF-8.
+'''
+
+[limit.upstream]
+zenoh = "none"
+reason = "No key of upstream's configuration bounds the common name a link reports: upstream reads it off the peer's leaf certificate into an owned string of any length. wz holds it in place in the link and its snapshot, sized to the longest name RFC 5280 lets a certificate carry (ub-common-name, 64 characters), so a conforming certificate is never refused for it."
+
+[[limit]]
+id = "MAX_FACE_LINKS"
+kconfig = "WZ_LIMIT_MAX_FACE_LINKS"
+kind = "bound"
+driven = "local"
+default = 8
+storage = "capacity"
+scope = "session"
+binding_heap = "build"
+binding_fixed = "build"
+wire = "none"
+help = '''
+The links one face holds to its peer at most: the most a session of the
+build may state as transport/unicast/max_links, and the links a snapshot of
+a face holds in place. An open that states more is refused, asked to raise
+this value. Read only by a build with multilink; a face of any other build
+holds one link.
+'''
+
+[limit.upstream]
+zenoh = "none"
+reason = "No key of upstream's configuration bounds transport/unicast/max_links: a transport keeps its links in a vector on the heap, as many as the key states. wz holds a face's links in place, so an open that states more than this is refused by the limit's name; the default holds the most links a test of the multilink extension asks for."
+
+[[limit]]
 id = "MAX_PEER_NODES"
 kconfig = "WZ_LIMIT_MAX_PEER_NODES"
 kind = "bound"
@@ -5932,7 +6008,9 @@ link stays up either way. Without it, as zenoh-pico, which ends the link
 whose buffer it cannot allocate, a first fragment of either reliability
 that finds none free closes the session. The default holds a chain of each
 reliability and the message the last of them rejoined; 0 rejoins no
-fragmented message.
+fragmented message. The engine lends no more than its links and groups can
+hold at once: a link that rejoins in its own buffers holds one for each
+reliability, so a session of one such link is lent two.
 '''
 
 [limit.upstream]

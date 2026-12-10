@@ -21,6 +21,8 @@ git config merge.wz-ratchet-table.driver \
   'python3 scripts/lib/tokio_exit_ratchet.py --merge %O %A %B --marker-size=%L || { [ $? -eq 2 ] && git merge-file --marker-size=%L %A %O %B; }'
 git config merge.wz-size-ledger.driver \
   'python3 scripts/lib/size_ledger_gate.py --merge %O %A %B %P --marker-size=%L || { [ $? -eq 2 ] && git merge-file --marker-size=%L %A %O %B; }'
+git config merge.wz-red-lanes.driver \
+  'python3 scripts/lib/red_lanes.py --merge %O %A %B --marker-size=%L || { [ $? -eq 2 ] && git merge-file --marker-size=%L %A %O %B; }'
 ```
 
 The second line registers the merge driver `.gitattributes` names for
@@ -65,7 +67,9 @@ every landing"); bx installs `[land.merge.size-ledger]` the same way.
   Co-Authored-By / "Generated with Claude Code" / emoji).
 - **pre-push** -- by default only the publication gates (0q, 0, 0b, 0b2, 0c),
   main's one writer (0p), the schema pin (1), no pending ABI record on main (1b),
-  no gate header waiting for its landing's round on main (1d) and the SSOT (2) (owner, 2026-12-05: local verification and a landing each
+  no gate header waiting for its landing's round on main (1d), each test module of the commit
+  for main in the layer `docs/deterministic-tests/system-layer.tsv` says (1g, owner 2026-12-10:
+  the table is held to the code before a landing, not after it) and the SSOT (2) (owner, 2026-12-05: local verification and a landing each
   within five minutes, every other check on hosted CI on each push to main; the
   opt-in extended sweep that ran the rest locally was deleted). The owner's
   2026-09-23 instruction supersedes the accumulated local-sweep requirements:
@@ -78,16 +82,21 @@ every landing"); bx installs `[land.merge.size-ledger]` the same way.
   filed ledger round N used to lose the hook's minute to another push that
   filed N, then be refused by origin after its hook passed. `main` therefore
   has one writer, the bx landing queue (`bx --land`, bx RFC 0024; `[land]` in
-  `bx.toml`). `land.sh` submits HEAD as `refs/bx-land/main/items/<id>` and
-  waits; one integrator, a systemd user unit `bx-land@<key>.service` over its
-  own clone, merges it onto `main`, files the ledger round its descriptor
-  carries (`file-round`, placed on a machine that holds the pinned ledger CLI,
-  with the number the store gives it on that tree), judges the result with
-  this repository's pre-push hook and pushes. Once it landed, `land.sh` moves
-  the branch onto `origin/main`. Append-round arguments after `--` (without
-  `--entry-id`) are written as a descriptor under `docs/rounds/pending/`
-  (`round_descriptor.py write`), checked with `file-round.sh --check` and
-  committed into the item; a returned item keeps that commit, and
+  `bx.toml`). `land.sh` submits HEAD as `refs/bx-land/main/items/<id>`,
+  prints `LAND_ITEM=<id>` and ends without waiting, so a session keeps more
+  than one item open; one integrator, a systemd user unit
+  `bx-land@<key>.service` over its own clone, merges it onto `main`, files
+  the ledger round its descriptor carries (`file-round`, placed on a machine
+  that holds the pinned ledger CLI, with the number the store gives it on that
+  tree), judges the result with this repository's pre-push hook and pushes.
+  `bash scripts/land.sh --wait <item>` waits for its end and, once it landed,
+  moves the branch that submitted it onto `origin/main`
+  (docs/design/land-submit-side.md, 7). Append-round arguments after `--`
+  (without `--entry-id`) are written as a descriptor under `docs/rounds/pending/`
+  (`round_descriptor.py write`, which judges only what the descriptor alone
+  decides) and committed into the item; its impact ids, citations and prose
+  shape are judged once, by the integrator's `file-round` on the candidate
+  (docs/design/land-submit-side.md); a returned item keeps that commit, and
   `bash scripts/land.sh` alone submits it again. Before it submits, `land.sh`
   says what the queue would return the item for that git alone decides
   (`scripts/lib/land_preflight.py --check`): a conflict with `origin/main`,
@@ -98,9 +107,10 @@ every landing"); bx installs `[land.merge.size-ledger]` the same way.
   reads git's objects for seconds and is no lane. `--land-after <item>` passes
   that item to `bx --land`, for a branch that merged an open item's commit to
   resolve its conflict with it. `--status` shows the queue
-  (`bx --land-queue`). Exit codes: 0 landed, 1 returned or a step refused,
-  2 usage or a dirty tree, 3 not submitted, cancelled or not known, 4 landed but the move
-  onto `origin/main` conflicted.
+  (`bx --land-queue`). Exit codes, submitting: 0 submitted, 1 a step
+  refused, 2 usage or a dirty tree, 3 the queue did not take it; waiting: 0
+  landed, 1 returned, 3 cancelled or not known, 4 landed but the branch was not
+  moved onto `origin/main`.
 
   **Verification lanes run after the landing, not before it** (2026-11-26,
   2026-12-05). Neither `land.sh` nor the queue runs a lane: admission is the

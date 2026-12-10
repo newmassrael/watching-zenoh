@@ -3691,8 +3691,8 @@ impl AdminReading {
                 .links
                 .iter()
                 .map(|link| AdminLink {
-                    src: link.src.clone(),
-                    dst: link.dst.clone(),
+                    src: String::from(link.src.as_str()),
+                    dst: String::from(link.dst.as_str()),
                 })
                 .collect();
             if face.is_multicast {
@@ -3706,7 +3706,7 @@ impl AdminReading {
                         .links
                         .first()
                         .and_then(|link| link.group.as_ref())
-                        .map(|group| group.locator.clone()),
+                        .map(|group| String::from(group.locator.as_str())),
                     links,
                 });
             } else {
@@ -3759,7 +3759,7 @@ mod reading_tests {
             is_qos: true,
             is_multicast: false,
             is_shm: false,
-            links: alloc::vec![link.clone()],
+            links: wz_session_core::face::FaceLinks::one(link.clone()),
             closed_whole: false,
         };
         let member = FaceSnapshot {

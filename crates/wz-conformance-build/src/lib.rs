@@ -258,7 +258,9 @@ pub fn of_build(
         limits: items::LIMITS
             .iter()
             .map(|(id, env_name, default)| {
-                let unstated = zenoh_default(env_name, zenoh).unwrap_or(*default);
+                let unstated = zenoh_default(env_name, zenoh)
+                    .or_else(|| no_os_default(env_name, platform))
+                    .unwrap_or(*default);
                 (
                     *id,
                     limit_value(env_name, stated(env_name).as_deref(), unstated),
@@ -312,6 +314,17 @@ fn zenoh_default(env_name: &str, zenoh: bool) -> Option<u64> {
     items::ZENOH_LIMITS
         .iter()
         .find(|&&(name, _)| zenoh && name == env_name)
+        .map(|&(_, value)| value)
+}
+
+/// The default of the limit stated by `env_name` in a build for a platform other than the host,
+/// which is a target with no operating system, as for a policy's domain (`items::NO_OS_LIMITS`):
+/// the session core compiles it there with none stated. `None` on the host, or where the limit
+/// has no default of its own for such a target.
+fn no_os_default(env_name: &str, platform: &str) -> Option<u64> {
+    items::NO_OS_LIMITS
+        .iter()
+        .find(|&&(name, _)| platform != "host" && name == env_name)
         .map(|&(_, value)| value)
 }
 
@@ -757,6 +770,43 @@ mod tests {
         assert!(moved.limits.contains(&(limit_id, default + 1)));
         assert!(moved.policies.contains(&(policy_id, other.to_owned())));
         assert_ne!(base.digest(), moved.digest());
+    }
+
+    /// A build for a platform other than the host takes each limit's default for a target with no
+    /// operating system, as the session core compiles it there, a host build the declared one, and
+    /// a value the environment states is read as stated on either. Red on a statement that reads
+    /// the declared default on the platform, or lets the platform's outrank what is stated.
+    #[test]
+    fn a_platforms_build_states_each_limits_default_for_no_operating_system() {
+        let &(env_name, bare) = items::NO_OS_LIMITS
+            .iter()
+            .find(|&&(name, _)| name == "WZ_LIMIT_MAX_LOCATOR_LEN")
+            .expect("the locator's length has a default for no operating system");
+        let &(id, _, default) = items::LIMITS
+            .iter()
+            .find(|&&(_, name, _)| name == env_name)
+            .expect("a limit of the declaration");
+        assert!(bare < default);
+        let value = |s: &Statement<'_>| {
+            s.limits
+                .iter()
+                .find(|(of, _)| *of == id)
+                .map(|&(_, value)| value)
+        };
+        let zephyr = of_build("pico", |id| id == "os-zephyr", |_| None);
+        assert_eq!(zephyr.platform, "zephyr");
+        assert_eq!(value(&zephyr), Some(bare));
+        assert_eq!(
+            value(&of_build("pico", |id| id == "os-host", |_| None)),
+            Some(default)
+        );
+        assert_eq!(value(&of_build("c", |_| false, |_| None)), Some(default));
+        let stated = of_build(
+            "pico",
+            |id| id == "os-zephyr",
+            |name| (name == env_name).then(|| (bare + 1).to_string()),
+        );
+        assert_eq!(value(&stated), Some(bare + 1));
     }
 
     /// A core that states it was built for a zenoh preset takes zenoh's own value of each limit

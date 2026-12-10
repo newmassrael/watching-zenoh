@@ -137,6 +137,14 @@ on one clock. The Windows reading is unverified: no machine the fleet's build to
 Windows yet. Its arithmetic, nanoseconds to counter ticks, is `os/arith.rs`'s, which every host
 compiles and tests; the Windows branch is that one call.
 
+A test with one thread whose only nondeterminism is the clock (a process instrument read on its
+period or past a deadline: the supervisor, the sampler) runs as a simulation, `model::simulate`:
+one run on the model's clock, which moves only where the test sleeps and then by exactly what it
+slept. One thread has one schedule, so that run is the whole search; a run in which the model could
+choose between threads fails the simulation, as such a scenario is `check`'s to search. A process
+instrument that its first call makes (a `OnceLock`) is made in that run, so the simulation needs
+no second run that would find it made.
+
 ### 3.3 Network: no host socket in the unit layer, an isolated network in the system layer
 
 - Unit layer: the links are the simulated world's (the program's transport `zext_transport_*`,

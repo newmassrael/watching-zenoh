@@ -2029,8 +2029,11 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             not(feature = "session-slot")
         ))]
         let subject = subject.map(|mut subject| {
+            // The stream refused a certificate whose name is past the bound where it opened, so
+            // the name it reads is held whole.
             socket.peer_common_name(&mut |name| {
-                subject.cert_common_name = Some(alloc::string::String::from(name));
+                subject.cert_common_name =
+                    wz_session_core::credential_identity::held_common_name(name).ok();
             });
             subject
         });
@@ -5012,7 +5015,7 @@ mod tests {
         use crate::session_drive::{SerialLine, SerialLocator, SerialPath};
         use wz_session_core::locator_grammar::SerialOptions;
         StreamFraming::Serial(crate::serial_link::SerialFraming::new(SerialLocator {
-            line: SerialLine::Device(SerialPath::new("/dev/ttyTEST0").expect("a path a row holds")),
+            line: SerialLine::device(SerialPath::new("/dev/ttyTEST0").expect("a path a row holds")),
             baudrate: 115_200,
             options: SerialOptions {
                 exclusive: true,
@@ -7048,7 +7051,9 @@ mod tests {
             }
         }
 
-        type Heap = LinkBody<Pipe>;
+        // The tests put a pipe of either kind in one place, so the place composes both and its
+        // links read their stream through the table each was held with.
+        type Heap = LinkBody<crate::erased_socket::OneOf<Pipe<false>, Pipe<true>>>;
 
         /// What the test's pipe under `link`, made as a stream, recorded.
         fn pipe(link: &Heap) -> &super::PipeState {
@@ -8170,7 +8175,7 @@ mod tests {
             }
         }
 
-        type Heap = LinkBody<Pipe>;
+        type Heap = LinkBody<crate::erased_socket::OneStream<Pipe>>;
 
         /// What the test's pipe under `link`, made as a stream, recorded.
         fn pipe(link: &Heap) -> &super::PipeState {

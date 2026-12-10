@@ -2050,7 +2050,7 @@ mod tests {
         use wz_open_plan::open_plan::mapped_keys_the_plan_does_not_read;
 
         assert_eq!(
-            mapped_keys_the_plan_does_not_read::<super::ZenohCoop>(super::SESSION_REACH),
+            mapped_keys_the_plan_does_not_read::<super::ZenohCoop>(super::SESSION_REACH, &[]),
             Vec::<&str>::new()
         );
     }

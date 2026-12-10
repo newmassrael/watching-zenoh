@@ -1716,7 +1716,7 @@ mod stalled_link {
         Nothing,
         /// A blocking publish.
         Publish,
-        /// A key expression's declaration, which the session writes by a plan.
+        /// A key expression's declaration, which the face is owed.
         Declaration,
     }
 
@@ -1737,6 +1737,8 @@ mod stalled_link {
         line_left: (LineCount, LineCount),
         /// How many times a pass of a send stood back from the face for a wait ahead of it.
         passed_over: usize,
+        /// How many key expressions the peer was declared once the link had room again.
+        declared: usize,
     }
 
     /// [`stalling`] with a blocking publish whose wait is spent dropped and the session kept, so
@@ -1863,6 +1865,7 @@ mod stalled_link {
             later_returned,
             open,
             line_left: (first, second),
+            declared: peer.seen(|seen| seen.keyexprs.len()),
             passed_over: publisher
                 .takes
                 .passed_behind
@@ -2035,16 +2038,15 @@ mod stalled_link {
         });
     }
 
-    /// A declaration whose link has no room for it waits for that room with nothing of the
-    /// session held, as a blocking publish and a get do: inside the wait another thread takes the
-    /// session's lock and lets it go at once, the room given there for one write takes the
-    /// declaration, and the peer reads it once the link has room again. Where the faces share the
-    /// session's send lock it waits for none: the face is owed it, written by the session's reader
-    /// once the link has room. CONTROL: blocking publishes filled the link's queue first. Turned
-    /// red by a declaration told to its link under the session's lock, where its wait for room
-    /// holds every other take of the session.
+    /// A declaration whose link has no room for it waits for none, in every form: the face is owed
+    /// it, and the peer reads it once the link has room again, written by the face's read. No wait
+    /// for room runs, so another thread armed to take the session's lock inside one never runs.
+    /// CONTROL: blocking publishes filled the link's queue first. Turned red by a declaration that
+    /// waits for its link's room under the take that made it, which holds every other take of the
+    /// session (docs/design/kept-room-and-owed-retractions.md), and by an owed declaration the
+    /// face's read never writes.
     #[test]
-    fn a_declaration_waits_for_its_links_room_with_the_session_free() {
+    fn a_declaration_with_no_room_is_owed_to_its_face() {
         each_seed(|seed| {
             let sim = Sim::new(seed);
             let peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
@@ -2059,13 +2061,6 @@ mod stalled_link {
                 declared.is_ok(),
                 "the subscriber is declared: {declared:?} (seed {seed:#x})"
             );
-            #[cfg(not(wz_send_lock))]
-            assert_eq!(
-                free,
-                Some(true),
-                "the session's lock is free while the declaration waits for room (seed {seed:#x})"
-            );
-            #[cfg(wz_send_lock)]
             assert_eq!(
                 free, None,
                 "the declaration waits for no room, its face owed it (seed {seed:#x})"
@@ -2080,15 +2075,14 @@ mod stalled_link {
         });
     }
 
-    /// A retraction whose link has no room for it waits for that room with nothing of the
-    /// session held, as a declaration does: the subscriber declared while the link had room is
-    /// retracted inside a wait in which another thread takes the session's lock, and the peer
-    /// reads the retraction once the link has room again. Where the faces share the session's
-    /// send lock it waits for none: the face is owed it. CONTROL: the declaration reached the
-    /// peer, and blocking publishes filled the link's queue. Turned red by a retraction told to
-    /// its link under the session's lock.
+    /// A retraction whose link has no room for it waits for none, in every form, as a declaration:
+    /// the subscriber declared while the link had room is retracted with no room, the face is owed
+    /// the retraction, and the peer reads it once the link has room again. CONTROL: the declaration
+    /// reached the peer, and blocking publishes filled the link's queue. Turned red by a retraction
+    /// that waits for its link's room under the take that made it, and by an owed retraction the
+    /// face's read never writes.
     #[test]
-    fn a_retraction_waits_for_its_links_room_with_the_session_free() {
+    fn a_retraction_with_no_room_is_owed_to_its_face() {
         each_seed(|seed| {
             let sim = Sim::new(seed);
             let peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
@@ -2110,13 +2104,6 @@ mod stalled_link {
                 wz_capi_port::Retraction::Retracted,
                 "the subscriber is retracted (seed {seed:#x})"
             );
-            #[cfg(not(wz_send_lock))]
-            assert_eq!(
-                free,
-                Some(true),
-                "the session's lock is free while the retraction waits for room (seed {seed:#x})"
-            );
-            #[cfg(wz_send_lock)]
             assert_eq!(
                 free, None,
                 "the retraction waits for no room, its face owed it (seed {seed:#x})"
@@ -2131,14 +2118,13 @@ mod stalled_link {
         });
     }
 
-    /// Where the faces share the session's send lock, a declaration made while its link has no
-    /// room is owed to the face, and one retracted before the link has room is told to the peer as
+    /// A declaration made while its link has no room is owed to the face, in every form, and one
+    /// retracted before the link has room is told to the peer as
     /// neither: the face was never told it, so it is owed no retraction, and its declaration is
     /// owed no more. CONTROL: a second declaration made with no room and kept is told once the
     /// link has room. Turned red by a retraction owed to a face never told the declaration (the
     /// peer is told a retraction of an id it never held), and by a declaration written after its
     /// retraction.
-    #[cfg(wz_send_lock)]
     #[test]
     fn a_declaration_retracted_before_its_link_has_room_is_told_to_the_peer_as_neither() {
         each_seed(|seed| {
@@ -2171,13 +2157,11 @@ mod stalled_link {
         });
     }
 
-    /// Where the faces share the session's send lock, a told subscriber retracted and its key
-    /// declared again while the link has no room are told in the order they were made: the
+    /// A told subscriber retracted and its key declared again while the link has no room are told in the order they were made: the
     /// retraction of the old id first, then the declaration under a new id, as the face is owed
     /// every retraction before any declaration. CONTROL: the first subscriber was told while the
     /// link had room. Turned red by a declaration written ahead of a retraction owed before it,
     /// and by a redeclaration that reuses the retracted id.
-    #[cfg(wz_send_lock)]
     #[test]
     fn a_retraction_and_a_redeclaration_made_with_no_room_are_told_retraction_first() {
         each_seed(|seed| {
@@ -2221,7 +2205,6 @@ mod stalled_link {
 
     /// Subscribers on keys of their own, `count` of them, each told to the peer while the link has
     /// room.
-    #[cfg(wz_send_lock)]
     fn told_subscribers(
         sim: &Sim,
         sender: &EngineHold<IpEngine>,
@@ -2234,14 +2217,12 @@ mod stalled_link {
         rows
     }
 
-    /// Where the faces share the session's send lock, every retraction made while the link has no
-    /// room is told to the peer once the link has room, in the order made, however many there are
+    /// Every retraction made while the link has no room is told to the peer once the link has room, in the order made, however many there are
     /// (more than a store of sixteen would keep), and the link is kept: each retraction is read
     /// off the told set of the row it ends, whose slot no row takes until every face told the row
     /// is told its retraction. CONTROL: each subscriber was told while the link had room. Turned
     /// red by an owed retraction dropped or reordered, and by a retraction past a store of their
     /// own, which ends the link (a client's session with it).
-    #[cfg(wz_send_lock)]
     #[test]
     fn every_retraction_made_with_no_room_is_told_in_order_and_the_link_kept() {
         const MANY: usize = 24;
@@ -2308,30 +2289,32 @@ mod stalled_link {
     }
 
     /// A declaration made on another thread while a blocking publish waits for room on the same
-    /// face stands back as one with no room (a plan's leg steps aside and passes the face's turn
-    /// on; in the one-lock form the operation stands in the face's line before it takes the
-    /// session's lock) and does not take the waiting publish's room: once the publish
-    /// is written and the link has room again the declaration is written within its own wait, the
-    /// peer hears the publish, and the line is empty after them. CONTROL: the waiting publish is
-    /// heard with no declaration beside it. Turned red by a plan's leg, or an operation of the
-    /// one-lock form (`Session::behind_waiting_sends`), that writes over a waiting send (the
-    /// publish unheard), or a declaration and a put that wait on each other (the declaration
-    /// never returns).
+    /// face stands back and returns, and does not take the waiting publish's room: the face is
+    /// owed the declaration, whose write passes over the face as a plan's leg does (in the one-lock
+    /// form the operation stands in the face's line before it takes the session's lock), and once
+    /// the publish is written and the link has room again the face's read writes it, so the peer
+    /// hears the publish and the declaration, and the line is empty after them. CONTROL: the
+    /// waiting publish is heard with no declaration beside it. Turned red by an owed declaration
+    /// written over a waiting send (`Session::write_told`; the publish unheard), a declaration and
+    /// a put that wait on each other (the declaration never returns), or an owed declaration never
+    /// written.
     #[test]
-    fn a_plan_and_a_blocking_publish_on_one_face_both_end() {
+    fn a_declaration_and_a_blocking_publish_on_one_face_both_end() {
         each_seed(|seed| {
             let control = beside_a_later_send(seed, Later::Nothing, false, true);
             assert_eq!(
                 control.heard_first, control.made,
                 "CONTROL: the waiting publish is heard"
             );
+            assert_eq!(control.declared, 0, "CONTROL: no declaration is heard");
             let seen = beside_a_later_send(seed, Later::Declaration, false, true);
             assert!(seen.later_returned, "the declaration returned");
-            assert!(seen.passed_over >= 1, "the declaration's leg stood back");
+            assert!(seen.passed_over >= 1, "the declaration stood back");
             assert_eq!(
                 seen.heard_first, seen.made,
                 "the waiting publish's room was not taken by the declaration"
             );
+            assert_eq!(seen.declared, 1, "the owed declaration reaches the peer");
             assert!(seen.open, "the session is kept");
             assert_eq!(seen.line_left, (0, 0), "both left the face's line");
         });

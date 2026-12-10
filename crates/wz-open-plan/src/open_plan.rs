@@ -481,26 +481,56 @@ const PROBES_IN_THEIR_SETTING: &[(&str, &str, &str)] = &[
     ),
 ];
 
+/// The keys of [`HONOURED_KEY_PROBES`] whose probe drives the key to the value a client takes when
+/// the document does not state it, as the probes are written against the reader's default role,
+/// the peer's, each with the probe that drives it off the client's: a client judged by its probe
+/// would be judged on a document that states nothing new.
+const PROBES_OFF_THE_CLIENTS_DEFAULT: &[(&str, &str)] = &[
+    ("mode", r#"{ "mode": "peer" }"#),
+    (
+        "connect/exit_on_failure",
+        r#"{ "connect": { "exit_on_failure": false } }"#,
+    ),
+];
+
 /// The keys of [`HONOURED_KEY_PROBES`] the engine `E` acts on ([`KeyState::Mapped`] for a session
 /// that reaches `reach`) whose probe document resolves to the plan the same document without the
 /// key resolves to: keys read and then left undone, which each engine's own test holds at none.
 /// A key is stated alone against a document that states nothing, or within its setting
 /// (`PROBES_IN_THEIR_SETTING`) against the setting alone; a setting the engine refuses gives the
 /// key nothing to act in, and the key is not judged there. Each document is opened as an ABI opens
-/// it, in the role its `mode` names and dialling its `connect/endpoints`; the plans are compared as
-/// they print, so every part of a plan, a refusal among them, tells the two apart. A key a session
-/// applies itself ([`session_key_state`]) is the session's to read and is not judged here.
+/// it, in the role [`dial_role`] reads off the `mode` it states (the client's, for an engine
+/// without the peer role, where it states none) and dialling its `connect/endpoints`, or `dial`,
+/// the endpoints the ABI's store states beside it, where it states none: a client that dials
+/// nothing opens no plan, whatever else its document states. The plans are compared as they print,
+/// so every part of a plan, a refusal among them, tells the two apart. Where a document that names
+/// no mode is already the client's, a key whose probe states the client's own default is driven by
+/// its probe of `PROBES_OFF_THE_CLIENTS_DEFAULT` instead. A key a session applies itself
+/// ([`session_key_state`]) is the session's to read and is not judged here.
 pub fn mapped_keys_the_plan_does_not_read<E: EngineBuild>(
     reach: SessionReach,
+    dial: &[&str],
 ) -> Vec<&'static str> {
     let plan = |document: &str| {
-        let node = ZenohNodeConfig::from_json5(document)
-            .map(|ingest| ingest.config)
-            .unwrap_or_default();
+        let ingest = ZenohNodeConfig::from_json5(document).ok();
+        let role = dial_role::<E>(
+            ingest
+                .as_ref()
+                .filter(|ingest| ingest.named.contains(&"mode"))
+                .map(|ingest| ingest.config.mode.to_str()),
+        );
+        let node = ingest.map(|ingest| ingest.config).unwrap_or_default();
+        let connect = if node.connect.is_empty() {
+            dial.iter()
+                .map(|endpoint| String::from(*endpoint))
+                .collect()
+        } else {
+            node.connect
+        };
         OpenPlan::resolve::<E>(
-            node.mode,
+            role,
             StatedEndpoints {
-                connect: node.connect,
+                connect,
                 listen: Vec::new(),
             },
             Some(document),
@@ -508,6 +538,7 @@ pub fn mapped_keys_the_plan_does_not_read<E: EngineBuild>(
         )
     };
     let unstated = format!("{:?}", plan("{}"));
+    let judged_as_client = dial_role::<E>(None) == WhatAmI::Client;
     HONOURED_KEY_PROBES
         .iter()
         .filter(|(key, _)| session_key_state::<E>(key, reach).is_none())
@@ -521,7 +552,13 @@ pub fn mapped_keys_the_plan_does_not_read<E: EngineBuild>(
                     let alone = plan(setting);
                     alone.is_ok() && format!("{:?}", plan(stated)) == format!("{alone:?}")
                 }
-                None => format!("{:?}", plan(probe)) == unstated,
+                None => {
+                    let probe = PROBES_OFF_THE_CLIENTS_DEFAULT
+                        .iter()
+                        .find(|(off, _)| judged_as_client && off == key)
+                        .map_or(*probe, |(_, off)| *off);
+                    format!("{:?}", plan(probe)) == unstated
+                }
             }
         })
         .map(|(key, _)| *key)
@@ -828,6 +865,17 @@ pub enum OpenRefusal {
     /// once. Held to the build's bound, the node would turn away sessions the document admits,
     /// and nothing would say so.
     SessionsPastBuild,
+    /// `transport/unicast/max_links` states more links to one peer than a face of the engine's
+    /// build holds (`caps::MAX_FACE_LINKS`, `CONFIG_WZ_LIMIT_MAX_FACE_LINKS`). Held to the
+    /// build's bound, a face's snapshot would leave out links the session holds, and nothing
+    /// would say so.
+    LinksPastBuild,
+}
+
+impl From<crate::face_links::LinksPastFace> for OpenRefusal {
+    fn from(_: crate::face_links::LinksPastFace) -> Self {
+        Self::LinksPastBuild
+    }
 }
 
 impl OpenRefusal {
@@ -849,6 +897,7 @@ impl OpenRefusal {
             Self::GossipNotInBuild => "scouting/gossip",
             Self::EndpointTailsDiffer => "connect/endpoints, listen/endpoints",
             Self::SessionsPastBuild => "transport/unicast/max_sessions",
+            Self::LinksPastBuild => "transport/unicast/max_links",
             Self::UnsupportedProtocol => "transport/link/protocols",
             Self::NothingToDial => "connect/endpoints, scouting/multicast/enabled",
             Self::GroupInConnect | Self::NoDialableEndpoint => "connect/endpoints",
@@ -2319,6 +2368,16 @@ mod tests {
         };
     }
 
+    /// An engine that carries everything but the peer role.
+    enum NoPeer {}
+
+    impl EngineBuild for NoPeer {
+        const CARRIES: EngineCarries = EngineCarries {
+            peer: false,
+            ..EngineCarries::EVERYTHING
+        };
+    }
+
     /// An engine that carries everything but a clock.
     enum NoClock {}
 
@@ -3157,7 +3216,9 @@ mod tests {
         );
         let plan = plan_of::<Nothing>(WhatAmI::Client, &[DIAL], &[], &document).expect("a plan");
         assert!(plan.ignored.is_empty(), "{:?}", plan.ignored);
-        assert!(!mapped_keys_the_plan_does_not_read::<Everything>(hosting).contains(&"plugins"));
+        assert!(
+            !mapped_keys_the_plan_does_not_read::<Everything>(hosting, &[]).contains(&"plugins")
+        );
     }
 
     /// The keys that shape a multicast scout are `Inert` for an engine that never scouts, and left
@@ -3196,6 +3257,25 @@ mod tests {
         assert!(plan.ignored.is_empty(), "{:?}", plan.ignored);
     }
 
+    /// An engine without the peer role dials a document that names no mode as a client, as an ABI
+    /// opens it, so the keys it acts on are judged in that role, dialling the endpoint its store
+    /// states: `connect/endpoints` reaches its plan there, and so do `mode` and
+    /// `connect/exit_on_failure`, driven off the client's own default, as each does for an engine
+    /// with every role (the CONTROL). Turned red by a judge that opens such a document in zenoh's
+    /// default role, the peer's, which the engine refuses whatever else the document states, by one
+    /// that dials nothing, which a client refuses alike, or by one that drives a key to the
+    /// client's own default (`mapped_keys_the_plan_does_not_read`).
+    #[test]
+    fn an_engine_without_the_peer_role_is_judged_in_the_role_it_dials_as() {
+        let every_role =
+            mapped_keys_the_plan_does_not_read::<Everything>(SessionReach::default(), &[]);
+        let client = mapped_keys_the_plan_does_not_read::<NoPeer>(SessionReach::default(), &[DIAL]);
+        for key in ["connect/endpoints", "mode", "connect/exit_on_failure"] {
+            assert!(!every_role.contains(&key), "CONTROL: {key}");
+            assert!(!client.contains(&key), "{key}");
+        }
+    }
+
     /// The certificate material's keys are `Inert` for an engine with neither a `tls/` nor a
     /// `quic/` link and left to the reader for one with either (the CONTROL), while the expiry
     /// close beside them stays its own capability's. Turned red by `engine_key_state` leaving a
@@ -3214,10 +3294,11 @@ mod tests {
             engine_key_state::<Nothing>("transport/link/tls/close_link_on_expiration"),
             Some(KeyState::Unmapped)
         );
-        let unread: Vec<_> = mapped_keys_the_plan_does_not_read::<Nothing>(SessionReach::default())
-            .into_iter()
-            .filter(|key| TLS_MATERIAL_KEYS.contains(key))
-            .collect();
+        let unread: Vec<_> =
+            mapped_keys_the_plan_does_not_read::<Nothing>(SessionReach::default(), &[])
+                .into_iter()
+                .filter(|key| TLS_MATERIAL_KEYS.contains(key))
+                .collect();
         assert_eq!(unread, Vec::<&str>::new());
     }
 
@@ -3267,6 +3348,19 @@ mod tests {
         assert_eq!(
             OpenRefusal::SessionsPastBuild.key(),
             "transport/unicast/max_sessions"
+        );
+        assert_eq!(
+            OpenRefusal::LinksPastBuild.key(),
+            "transport/unicast/max_links"
+        );
+        // A count past the links a face holds, judged where any engine states it, is this
+        // refusal, by the same key.
+        let past = crate::face_links::admit_max_links(wz_session_core::face::FACE_LINKS + 1)
+            .expect_err("one past the face");
+        assert_eq!(OpenRefusal::from(past), OpenRefusal::LinksPastBuild);
+        assert_eq!(
+            OpenRefusal::LinksPastBuild.key(),
+            crate::face_links::MAX_LINKS_KEY
         );
     }
 

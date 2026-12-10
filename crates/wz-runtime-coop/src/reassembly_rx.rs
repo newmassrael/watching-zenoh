@@ -137,8 +137,10 @@ pub const LENT_CHAINS: usize = crate::reassembly_pool_mcu::PER_PEER_QUOTA as usi
 /// more, a chain that starts while that buffer is kept would find none free and be refused, which
 /// a chain whose message was read before its buffer went back is not. The session's one pool,
 /// which all its faces' Routers share whatever their number, holds what the session's
-/// `REASSEMBLY_CHAINS` states, whose default is this count; a session that states fewer has a
-/// chain refused and counted where this many would have rejoined it.
+/// `REASSEMBLY_CHAINS` states, whose default is this count, up to what its links claim at once
+/// (`wz_session_core::chain_staging::ChainClaims`): a link that rejoins in its own buffers claims
+/// one for each reliability, and its message is read where that buffer holds it. A session that
+/// states fewer has a chain refused and counted where this many would have rejoined it.
 pub const SESSION_CHAIN_BUFFERS: usize = LENT_CHAINS + 1;
 
 /// The staging of a Router whose chains lie in buffers a session's arena lent

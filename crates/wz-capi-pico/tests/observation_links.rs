@@ -12,18 +12,32 @@
 //! * LINK 3, the snapshot carries the event ring's loss count, marked measured.
 //!
 //! The log is the process's instruments', which the first object opens: a config is made first.
+//!
+//! The links run in a simulation of the model checker (`wz_host_sync::model`), whose clock is the
+//! one the supervisor reads and moves only where the test sleeps, and the sessions of LINK 3 are
+//! sessions of the simulated world (`crate::world`) over streams of the program's transport
+//! (`crate::streams`).
 
 #![cfg(all(
     feature = "clock-source",
     feature = "event-ring",
     feature = "supervision",
     feature = "resource-snapshot",
-    feature = "peer"
+    feature = "peer",
+    feature = "model",
+    feature = "app-transport",
+    feature = "time-base",
+    feature = "session-step",
+    feature = "config-drive"
 ))]
 
-use std::ffi::{c_void, CString};
+#[path = "support/program_streams.rs"]
+mod streams;
+#[path = "support/program_world.rs"]
+mod world;
+
+use std::ffi::c_void;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::Duration;
 
 use wz_capi_pico::clock_source::{zext_clock_source_register, zext_clock_source_unregister};
 use wz_capi_pico::closures::{
@@ -41,13 +55,13 @@ use wz_capi_pico::supervision::{
     zext_supervision_stop,
 };
 use wz_capi_pico::{
-    z_close, z_config_default, z_config_drop, z_config_loan_mut, z_config_move, z_open,
-    z_owned_config_t, z_owned_session_t, z_session_drop, z_session_loan, z_session_loan_mut,
-    z_session_move, zp_config_insert, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY,
+    z_config_default, z_config_drop, z_config_move, z_owned_config_t, z_session_loan,
 };
-use wz_host_test_support::free_port;
 use wz_session_core::caps::SNAPSHOT_HISTOGRAM_BUCKETS;
 use wz_session_core::resource_snapshot::{feature_bits, Snapshot, HAS_EVENTS};
+
+use streams::Streams;
+use world::World;
 
 /// Seconds ahead of the system clock, so an event stamped by the registered clock cannot be
 /// mistaken for one stamped by the system's.
@@ -69,25 +83,11 @@ unsafe extern "C" fn hook(_expiry: *const zext_supervision_expiry_t, _context: *
     HOOK_CALLS.fetch_add(1, Ordering::SeqCst);
 }
 
-unsafe fn open_on(key: u8, port: u16) -> z_owned_session_t {
-    let endpoint = CString::new(format!("tcp/127.0.0.1:{port}")).unwrap();
+/// A config at its defaults.
+unsafe fn config() -> z_owned_config_t {
     let mut cfg: z_owned_config_t = std::mem::zeroed();
     assert_eq!(z_config_default(&mut cfg), Z_OK);
-    assert_eq!(
-        zp_config_insert(z_config_loan_mut(&mut cfg), key, endpoint.as_ptr()),
-        Z_OK
-    );
-    let mut session: z_owned_session_t = std::mem::zeroed();
-    assert_eq!(
-        z_open(&mut session, z_config_move(&mut cfg), std::ptr::null()),
-        Z_OK
-    );
-    session
-}
-
-unsafe fn close_session(session: &mut z_owned_session_t) {
-    z_close(z_session_loan_mut(session), std::ptr::null());
-    z_session_drop(z_session_move(session));
+    cfg
 }
 
 /// Every event from `cursor` on, as `(source, level, timestamp, args)`.
@@ -110,12 +110,17 @@ unsafe fn read_all(cursor: &mut u64) -> Vec<(u16, u8, u64, Vec<u64>)> {
 
 #[test]
 fn the_instruments_are_linked_through_the_doors() {
+    wz_host_sync::model::simulate(links);
+}
+
+/// The links, in order, on the simulation's clock.
+fn links() {
     assert_eq!(ZEXT_EVENT_LEVEL_LIBRARY, 255);
     assert_eq!(
         ZEXT_EVENT_SOURCE_SUPERVISION_EXPIRED,
         ZEXT_EVENT_SOURCE_LIBRARY
     );
-    // SAFETY: fresh configs and sessions, each closed before the function returns.
+    // SAFETY: fresh configs and sessions of the world, each closed before the function returns.
     unsafe {
         let mut first: z_owned_config_t = std::mem::zeroed();
         assert_eq!(
@@ -158,7 +163,7 @@ fn the_instruments_are_linked_through_the_doors() {
             Z_OK
         );
         assert_eq!(zext_supervision_start(1, 100), Z_OK);
-        std::thread::sleep(Duration::from_millis(250));
+        wz_host_sync::sleep_ms(250);
         assert_eq!(zext_supervision_check(), Z_OK);
         assert_eq!(zext_supervision_check(), Z_OK);
         let events = read_all(&mut cursor);
@@ -177,10 +182,14 @@ fn the_instruments_are_linked_through_the_doors() {
         // LINK 3: the snapshot says the ring was measured, and that it refused nothing: the build
         // keeps overwrite-oldest, which refuses none (the drop-newest count is `wz-node-time`'s
         // unit test).
-        let port = free_port();
-        let mut listener = open_on(Z_CONFIG_LISTEN_KEY, port);
-        let mut dialler = open_on(Z_CONFIG_CONNECT_KEY, port);
-        assert_eq!(zext_snapshot_poll(z_session_loan(&listener)), 1);
+        let world = World::new();
+        let streams = Streams::new();
+        let listener = streams.open_listening(&world, &mut config());
+        let dialler = streams.open_dialling(&world, &mut config());
+        world.until("the dialler's link to come up", || {
+            world.faces_up(&dialler) > 0
+        });
+        assert_eq!(zext_snapshot_poll(z_session_loan(&*listener)), 1);
         let mut bytes = vec![0u8; zext_snapshot_get_size()];
         let mut length = 0usize;
         assert_eq!(
@@ -199,7 +208,7 @@ fn the_instruments_are_linked_through_the_doors() {
             snapshot.features, all,
             "the image says it has all four instruments"
         );
-        close_session(&mut dialler);
-        close_session(&mut listener);
+        world.close(dialler);
+        world.close(listener);
     }
 }

@@ -39,8 +39,12 @@ if [ "${1:-}" = "--here" ]; then
     fi
     pattern="$1"
     shift
-    mkdir -p target/sz
-    python3 scripts/lib/size_ledger_gate.py --explain --lines "$pattern" "$@" | tee target/sz/explain-lines.txt
+    # shellcheck source=scripts/lib/artifact-root.sh
+    source "$ROOT/scripts/lib/artifact-root.sh"
+    wz_artifact_root_init "$ROOT" || exit 2
+    mkdir -p "$WZ_ARTIFACTS/target/sz"
+    python3 scripts/lib/size_ledger_gate.py --explain --lines "$pattern" "$@" \
+        | tee "$WZ_ARTIFACTS/target/sz/explain-lines.txt"
     exit 0
 fi
 

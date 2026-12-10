@@ -1738,7 +1738,8 @@ impl core::fmt::Display for LocatorTooLong {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         write!(
             f,
-            "a locator of {} bytes is longer than MAX_LOCATOR_LEN ({})",
+            "a locator of {} bytes is longer than MAX_LOCATOR_LEN ({}): raise the build's \
+             MAX_LOCATOR_LEN limit",
             self.len,
             crate::locator_directory::LOCATOR_TEXT_BYTES
         )
@@ -1888,6 +1889,14 @@ pub fn write_locator<W: TextOut + ?Sized>(kind: LinkKind, end: LinkEnd<'_>, mut 
     kind.locator_text(end).write(&mut out);
 }
 
+/// The longest locator an IP end of a link is written as ([`write_locator`]): an IPv6 end with
+/// every group written out and the widest scope, after the longest scheme of an IP link and with
+/// the metadata a link of that scheme writes. A text that holds this many bytes holds every IP end,
+/// so what holds a link's ends in place sizes itself past it and never meets an IP end it cannot
+/// hold.
+pub const LONGEST_IP_LOCATOR_LEN: usize =
+    "quic/[ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff%4294967295]:65535?rel=0".len();
+
 /// The ends a heap-profile driver keeps, opened once and lent as [`LinkEnds`]: two socket
 /// addresses, or the two names of an addressless link.
 #[cfg(feature = "alloc")]
@@ -1962,8 +1971,8 @@ impl<T: BoxedLinkDriver + ?Sized> LinkEndsText for T {
 ///
 /// Every storage profile keeps one: the interface names are held as the profile
 /// holds a bounded list ([`InterfaceNames`]). The certificate's common name is
-/// owned text, read by the §5.16 rule engine, which is the heap profile's, so it
-/// is the heap profile's alone.
+/// held in place ([`crate::credential_identity::CommonName`]) and read by the §5.16
+/// rule engine, which is the heap profile's, so it is the heap profile's alone.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LinkSubject {
     /// What KIND of link the transport is, or `None` when the driver cannot say
@@ -2012,7 +2021,7 @@ pub struct LinkSubject {
     /// would invent a distinction no rule can express and no upstream document
     /// can request.
     #[cfg(feature = "alloc")]
-    pub cert_common_name: Option<String>,
+    pub cert_common_name: Option<crate::credential_identity::CommonName>,
     /// The zid the public key of the peer's LEAF certificate names
     /// ([`crate::credential_identity::zid_from_spki_der`] over its
     /// `SubjectPublicKeyInfo`), or `None` for a link with no peer certificate.
@@ -2121,12 +2130,17 @@ impl LinkSubject {
     /// chain is readable for one window inside the link's own wiring — before
     /// the stream is split, after which the rustls connection is gone — while
     /// the subject itself is built by a helper shared with every transport that
-    /// never sees a certificate. Threading an `Option<String>` through that
-    /// helper would put a TLS-only parameter on the tcp, vsock, serial and
-    /// unixsock paths, where the only honest argument is `None`.
+    /// never sees a certificate. Threading a name through that helper would put a
+    /// TLS-only parameter on the tcp, vsock, serial and unixsock paths, where the
+    /// only honest argument is `None`. The name is one the link already held to its
+    /// bound where it read the certificate
+    /// ([`crate::credential_identity::link_common_name`]).
     #[cfg(feature = "alloc")]
     #[must_use]
-    pub fn with_cert_common_name(mut self, cert_common_name: Option<String>) -> Self {
+    pub fn with_cert_common_name(
+        mut self,
+        cert_common_name: Option<crate::credential_identity::CommonName>,
+    ) -> Self {
         self.cert_common_name = cert_common_name;
         self
     }
@@ -2546,12 +2560,11 @@ pub trait SessionRuntime: Runtime + Sized {
     /// ([`BoxedLinkDriver::wait_for_room`] with a wait), as a queue that blocks its sender up to
     /// the message's deadline does. A profile whose links answer at once, the wait being made by
     /// the session's owner with nothing of the session held, says `false`: a send that names no
-    /// way of its own is then asked once, as
-    /// [`RoomAsk::Tries`](crate::session_actions::RoomAsk::Tries) asks, and a message that finds
-    /// no room is handed back to its caller unsent, for the owner to keep or to wait for. A
-    /// congestion is settled only as the expiry of a wait some sender made: the link's own, or
-    /// the owner's, which it names by
-    /// [`RoomAsk::Spent`](crate::session_actions::RoomAsk::Spent).
+    /// way of its own is then asked once, as `RoomAsk::Tries` asks (`crate::session_actions`,
+    /// a heap profile's alone, so named and not linked), and a message that finds no room is
+    /// handed back to its caller unsent, for the owner to keep or to wait for. A congestion is
+    /// settled only as the expiry of a wait some sender made: the link's own, or the owner's,
+    /// which it names by `RoomAsk::Spent`.
     const LINKS_WAIT_FOR_ROOM: bool = true;
 }
 
@@ -3592,6 +3605,39 @@ mod tests {
     /// A row held in the link takes a locator within the bound and refuses the pair when either
     /// end is past it, naming the longer length, as a pair built from text does. Turned red by a
     /// writer that keeps a cut end.
+    /// The widest IP end of every kind of IP link is written in at most
+    /// `LONGEST_IP_LOCATOR_LEN` bytes, and the widest of them in exactly that many. Turned red by
+    /// a scheme or a metadata longer than the constant counts, which would leave an IP end a
+    /// snapshot of a link could not hold.
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn the_widest_ip_end_of_every_kind_fits_the_longest_ip_locator() {
+        let widest = SocketAddr::V6(core::net::SocketAddrV6::new(
+            core::net::Ipv6Addr::new(
+                0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff,
+            ),
+            u16::MAX,
+            0,
+            u32::MAX,
+        ));
+        let mut longest = 0;
+        for kind in [
+            LinkKind::Tcp,
+            LinkKind::Udp,
+            LinkKind::UdpReliable,
+            LinkKind::Tls,
+            LinkKind::Quic,
+            LinkKind::QuicDatagram,
+            LinkKind::Ws,
+        ] {
+            let mut text = String::new();
+            write_locator(kind, LinkEnd::Ip(widest), &mut text);
+            assert!(text.len() <= LONGEST_IP_LOCATOR_LEN, "{kind:?}: {text}");
+            longest = longest.max(text.len());
+        }
+        assert_eq!(longest, LONGEST_IP_LOCATOR_LEN);
+    }
+
     #[cfg(feature = "session-slot")]
     #[test]
     fn ends_written_into_a_held_row_refuse_an_end_past_the_bound() {
@@ -3628,6 +3674,24 @@ mod tests {
             LinkEndpoints::try_new(&past, "udp/10.0.0.1:7447"),
             Err(LocatorTooLong { len: past.len() })
         );
+    }
+
+    /// The refusal of a locator past the bound names the build's limit to raise by the limit's
+    /// own name: it is text of the shipped library, which holds no name of the core. Turned red
+    /// by a text that names the core's configuration symbol for the limit.
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn a_locator_past_the_bound_names_the_limit_to_raise() {
+        let text = alloc::format!("{}", LocatorTooLong { len: 300 });
+        assert!(
+            text.starts_with("a locator of 300 bytes is longer than MAX_LOCATOR_LEN ("),
+            "{text}"
+        );
+        assert!(
+            text.ends_with("raise the build's MAX_LOCATOR_LEN limit"),
+            "{text}"
+        );
+        assert!(!text.contains("WZ"), "{text}");
     }
 
     /// A pair of `String`s holds any locator, so the constructor every driver shares refuses

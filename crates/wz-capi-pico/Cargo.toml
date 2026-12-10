@@ -110,6 +110,7 @@ wz-conformance-build = { path = "../wz-conformance-build" }
 default = [
     "os-host",
     "link-udp",
+    "link-tcp",
     "peer",
     "multicast-transport",
     "scout",
@@ -276,6 +277,13 @@ raweth-transport = [
 # scouting group being a UDP one. The cooperative engine dials UDP in every build, so this
 # selects no engine.
 link-udp = []
+# `link-tcp` (`Z_FEATURE_LINK_TCP`): a `tcp/` endpoint to dial and to listen on, over the stream
+# sockets of the system the engine runs on. Off, as in a zenoh-pico built without it, a `tcp/`
+# endpoint is a scheme no link of the build opens (`_Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN`), the
+# engine's links name no stream dial, and a build whose links open no stream at all holds each
+# link's transmit slots within UDP's link MTU (`wz-capi-coop`'s `PlanShape::over`). A `tls/`
+# link runs over the same connections, so the `tls/` link turns it on.
+link-tcp = []
 # `scout` (`Z_FEATURE_SCOUTING`): `z_scout`, the one-shot survey of the group and the
 # `z_hello` family that reads its answers, and the lookup `z_open` runs when its config names no
 # locator, which the engine's dial walk runs (`wz-capi-coop`'s `lookup-walk`), on the window's
@@ -1385,7 +1393,7 @@ transport-link-tls = ["dep:wz-tls-pem", "wz-capi-coop?/tls-rustls", "link-tls"]
 # switch maps to (`deploy/wz-config.toml`). It carries no code: a secure channel provides the link
 # and turns it on, `tls-mbedtls` (Mbed TLS) or `transport-link-tls` (rustls),
 # and a build that names it with neither is refused (`src/lib.rs`).
-link-tls = ["tls-material-at-link", "tls-empty-roots-refused"]
+link-tls = ["link-tcp", "tls-material-at-link", "tls-empty-roots-refused"]
 # The session's policies of the same names over the certificate material of the `tls/` and
 # `quic/` links, which a TLS link provides (`deploy/wz-config.toml`): each puts `on` in its
 # policy's domain, so a build with no TLS link has neither policy's row.
@@ -1430,6 +1438,7 @@ pinning-lock = [
     "multicast-declarations",
     "raweth-transport",
     "link-udp",
+    "link-tcp",
     "scout",
     "scout-mcu",
     "query",
@@ -1565,17 +1574,39 @@ pinning-lock = [
 name = "log_sink"
 required-features = ["log-sink"]
 
+# In a simulation of the model checker, whose clock the supervisor reads (`model`).
 [[test]]
 name = "supervision_doors"
-required-features = ["supervision"]
+required-features = ["supervision", "model"]
 
+# Both in a simulation of the model checker, whose clock the instruments read (`model`), with
+# sessions of the simulated world over the program's transport.
 [[test]]
 name = "snapshot_doors"
-required-features = ["resource-snapshot", "peer"]
+required-features = [
+    "resource-snapshot",
+    "peer",
+    "model",
+    "app-transport",
+    "time-base",
+    "session-step",
+    "config-drive",
+]
 
 [[test]]
 name = "observation_links"
-required-features = ["clock-source", "event-ring", "supervision", "resource-snapshot", "peer"]
+required-features = [
+    "clock-source",
+    "event-ring",
+    "supervision",
+    "resource-snapshot",
+    "peer",
+    "model",
+    "app-transport",
+    "time-base",
+    "session-step",
+    "config-drive",
+]
 
 [[test]]
 name = "snapshot_admin_space"
@@ -1583,7 +1614,14 @@ required-features = ["resource-snapshot", "admin-space", "peer", "query"]
 
 [[test]]
 name = "clock_source_stamps"
-required-features = ["peer", "clock-source"]
+required-features = [
+    "peer",
+    "clock-source",
+    "app-transport",
+    "time-base",
+    "session-step",
+    "config-drive",
+]
 
 # The integration tests as one executable (`scripts/lib/merge_tests.py`). libtest runs its tests,
 # each a program of its own, at once in one process, whose pools are sized for one program, so the
@@ -1599,14 +1637,29 @@ required-features = ["object-pool"]
 # which a build reads only with `config-limits`.
 [[test]]
 name = "object_pool_doors"
-required-features = ["object-pool", "peer", "config-limits"]
+required-features = [
+    "object-pool",
+    "peer",
+    "config-limits",
+    "app-transport",
+    "time-base",
+    "session-step",
+    "config-drive",
+]
 
 # The same pools where the key is unread (no `config-limits`): an open asks the build's held values
 # and is refused by pools reserved below them. A process of its own for the same reason; the file is
 # empty in a build that reads the key.
 [[test]]
 name = "object_pool_unread_limits"
-required-features = ["object-pool", "peer"]
+required-features = [
+    "object-pool",
+    "peer",
+    "app-transport",
+    "time-base",
+    "session-step",
+    "config-drive",
+]
 
 # The stress run of Layer S: threads calling while sessions close and open again, over a transport
 # the program supplies that injects faults. An executable of its own because it counts the
