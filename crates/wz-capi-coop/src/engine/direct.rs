@@ -11012,8 +11012,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Keep `to`, the Final of a Request refused for want of a row, in the send place of the face
     /// its Request came by, to be sent with what else the reader owes the face's link
     /// (`Self::send_answers_owed`). Made with nothing of the session held, the place being taken
-    /// before the session's lock. One the place has no room for, as it keeps one already, is
-    /// dropped and counted: by a group as its congestion drops a reply, its read never stopped for
+    /// before the session's lock. One the place has no room for, as it keeps `REFUSED_FINALS`
+    /// already, is dropped and counted, the session kept: by a group as its congestion drops a reply, its read never stopped for
     /// room (`DirectSink::owes_room`), and by the reader for a link (`owed::OwedAnswers::unheld`).
     /// One whose link went before it was kept was answered to no session, counted as such
     /// (`QueryPlane::note_stale`).
@@ -11042,11 +11042,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return;
             }
             // A peer that sends Requests past every Final its place keeps for it has had a batch
-            // of them unanswered: what that costs is the session's expiry policy's, as for every
-            // answer the link has no room for, the Final dropped and counted.
-            if let Some(wire) = tx.wire() {
-                let _ = wire.actions.settle_blocking_expiry();
-            }
+            // of them unanswered: the store is full, and the Final is refused to it, dropped and
+            // counted. No wait for room was made, so none expired and the session stays.
             self.answers_owed.count_unheld();
             return;
         }

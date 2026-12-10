@@ -21111,9 +21111,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // room (`Self::write_plan`): a reply it makes that its link has no room for is held for
         // the link (`owed`), and the read of that link stops until it left, its query's Final
         // after it (`Self::answer`); one past the places held is refused to its callback, which
-        // answers more from a query it takes and replies to outside the read.
-        #[cfg(feature = "queryable")]
-        let reads = self.waits_for_no_room();
+        // answers more from a query it takes and replies to outside the read. A form that writes
+        // no plan sends each reply at once under the hold the operation takes
+        // (`Self::live_on_link`), where no wait may be made, so every writer of it keeps the reply
+        // as the reader does, and one past the places held is refused to it.
+        let reads = !cfg!(wz_plans) || self.waits_for_no_room();
         #[cfg(feature = "queryable")]
         let unsent = core::cell::Cell::new(false);
         #[cfg(feature = "queryable")]

@@ -178,10 +178,10 @@ whether a Request read now is dispatched now.
   Final alone, as a Request with no row is (ruling D1). The Finals of refused Requests wait in their
   face's send place in the order refused, `REFUSED_FINALS` (four) of them. A peer that keeps
   sending Requests past the kept batch and those four has sent more than a batch it has not been
-  answered for; one more is what upstream's reader would block on (section 2), so it is settled by
-  the session's expiry policy, as everything the reader has no room for is: off, the link is
-  closed; on, the Final is dropped and counted (`OwedAnswers::unheld`). An answer already owed
-  (a held reply, a Final in its row) is never dropped by any of this.
+  answered for; the next refused Request's Final finds the store full and is dropped and counted
+  (`OwedAnswers::unheld`), and the session stays: no wait for room was made, so none expired
+  (section 6). An answer already owed (a held reply, a Final in its row) is never dropped by any
+  of this.
 
 ### Why the frame of queries is still answered whole
 
@@ -200,8 +200,8 @@ stream from the peer to the session drains as fast as the session turns, whateve
 The peer therefore finds room on that stream whenever the session has read, so the peer's answers
 leave, its link owes nothing, and its own read, which never stopped, drains the stream the other
 way. No wait of one read depends on the room of the other, so no cycle forms; what the reader holds
-meanwhile is bounded by one batch of Requests and four Finals a face, past which the expiry policy,
-not a wait, decides.
+meanwhile is bounded by one batch of Requests and four Finals a face, past which a refused Final is
+dropped and counted, and nothing waits.
 
 ### Against the originals
 
@@ -212,7 +212,8 @@ zenoh-pico sends its replies and Finals blocking from its read task (section 2):
 that fill each other's stream block both reads on each other's room. wz breaks the cycle before it forms: its read never waits for room, so both sessions
 finish. Its cost is the one upstream pays by blocking: a peer that sends Requests past a batch of
 them while its own answers are owed has the rest refused by their Finals, and past four of those
-the expiry policy settles the link as zenoh's `wait_before_close` does.
+the next Final is dropped and counted, the session kept. Only a wait that was spent closes it
+(section 6).
 
 ## 6. Every form keeps what its link has no room for
 
@@ -220,7 +221,7 @@ Decided with the coordinator, 2026-12-10. The red test is
 `tests::queryable::a_frame_of_queries_read_while_the_link_has_no_room_is_answered_whole`
 (`crates/wz-capi-coop`), which failed in the send-lock form (zenoh-pico's three locks, the
 multi-threaded library's default) and in both forms of one thread; the contract's test is
-`session_runtime::tests::a_session_over_a_link_that_cannot_wait_asks_it_for_room_once`
+`session_runtime::cookie_nonce_draw_tests::a_session_over_a_link_that_cannot_wait_asks_it_for_room_once`
 (`crates/wz-runtime-coop`).
 
 ### The defect
@@ -250,4 +251,28 @@ The store (`owed.rs`, `parked.rs`, `RowSend::refused`) is built in every build t
 queries, with no cfg of its own. The forms differ only in the locks its sends take: the plan form
 holds a face's place before the session's lock; the send-lock form takes the session's send lock
 before any face's place, as every other send of that form does (`Session::send_held`); the
-one-lock form and the forms of one thread hold a face's place as their own sends do.
+one-lock form and the forms of one thread hold a face's place as their own sends do. A writer that
+is not the reader, in a form that writes no plan, sends its reply at once under the hold its
+operation takes, where no wait may be made, so it keeps a reply its link has no room for as the
+reader does; in the plan form it waits for room with nothing held (`Session::write_plan`).
+
+### The bounds
+
+Every place an answer is kept is fixed when the session opens. Past each, what does not fit is
+refused to whoever made it, and counted; no overflow closes a session, since no wait for room was
+made. The tests are `a_reply_past_the_replies_held_for_a_link_with_no_room_is_refused_and_counted`,
+`a_reply_made_outside_the_read_while_its_link_has_no_room_is_kept_where_no_plan_is_written`,
+`a_query_past_those_kept_while_the_link_has_no_room_is_refused_with_its_final` and
+`a_refused_final_past_the_places_kept_for_them_is_dropped_and_the_link_stays` (`tests::queryable`).
+
+| What is kept | Where | Bound | Past the bound |
+|---|---|---|---|
+| A reply its link has no room for, made on the reader, by a program that drives the session, or by any writer of a form that writes no plan | `OwedAnswers` (`engine/owed.rs`), one per session | `MAX_PENDING_REPLIES` replies, sharing the bytes of one reply of `MAX_REPLY_PAYLOAD_BYTES` and its head | refused to its maker (`ReplyError::NoRoom`), counted (`OwedAnswers::unheld`); the session stays |
+| A query's Final its link has no room for | the query's row (`FinalHolds`, stage `Unsent`) | the rows, `MAX_PENDING_FINALS` a session | no row is taken past them: the next Request is refused, answered by its Final alone (next rows) |
+| A Request read while its link owes | `KeptRequests` (`engine/parked.rs`), one per session | one receive batch (`caps::PICO_UNICAST_BATCH_BYTES`) | refused: no callback, answered by its Final alone (next row) |
+| A refused Request's Final | its face's send place (`RowSend::refused`) | `REFUSED_FINALS` (four) a face | dropped and counted (`OwedAnswers::unheld`; a group's among its dropped replies); the session stays |
+
+What the store holds is sent once the link has room, in the order held. Its wait is the one wait
+in all of this: a link that stays full for `wait_before_close` (never past the lease,
+`owed_wait_us`) has what it owes sent once more as a send whose wait was spent
+(`RoomAsk::Spent`), which the session's expiry policy settles (section 4, "The expiry").
