@@ -3469,30 +3469,12 @@
 "wz-capi-pico:key_ids:::821ad718" = "wz-capi-pico|hook|key_ids::|"
 "wz-capi-pico:key_ids:::821ad718 shared-key-ids" = ""
 
-# The same document through the pico ABI's document door, over which its key-id doors go,
-# and against the reader the zenoh-c ABI's open reads it with (`key_ids::tests`, built with
-# `shared-key-ids` and `config-document`); and the twin of a build with the document door and
-# without the capability, which refuses the member.
+# The same document through the pico ABI's document door, over which its key-id doors go
+# (`key_ids::tests`, built with `shared-key-ids` and `config-document`); and the twin of a
+# build with the document door and without the capability, which refuses the member.
 "wz-capi-pico:key_ids::tests:::c6f801e4" = "wz-capi-pico|hook|key_ids::tests::|"
 "wz-capi-pico:key_ids::tests:::c6f801e4 config-document" = ""
 "wz-capi-pico:key_ids::tests:::c6f801e4 shared-key-ids" = ""
-"wz-capi-pico:key_ids::tests::one_document_gives_the_key_ids_the_zenoh_reader_gives:8d914869" = "wz-capi-pico|lane|key_ids::tests::one_document_gives_the_key_ids_the_zenoh_reader_gives|"
-"wz-capi-pico:key_ids::tests::one_document_gives_the_key_ids_the_zenoh_reader_gives:8d914869 -default" = ""
-"wz-capi-pico:key_ids::tests::one_document_gives_the_key_ids_the_zenoh_reader_gives:8d914869 advanced" = ""
-"wz-capi-pico:key_ids::tests::one_document_gives_the_key_ids_the_zenoh_reader_gives:8d914869 config-document" = ""
-"wz-capi-pico:key_ids::tests::one_document_gives_the_key_ids_the_zenoh_reader_gives:8d914869 connectivity" = ""
-"wz-capi-pico:key_ids::tests::one_document_gives_the_key_ids_the_zenoh_reader_gives:8d914869 link-udp" = ""
-"wz-capi-pico:key_ids::tests::one_document_gives_the_key_ids_the_zenoh_reader_gives:8d914869 liveliness" = ""
-"wz-capi-pico:key_ids::tests::one_document_gives_the_key_ids_the_zenoh_reader_gives:8d914869 liveliness-get" = ""
-"wz-capi-pico:key_ids::tests::one_document_gives_the_key_ids_the_zenoh_reader_gives:8d914869 multi-thread" = ""
-"wz-capi-pico:key_ids::tests::one_document_gives_the_key_ids_the_zenoh_reader_gives:8d914869 multicast-transport" = ""
-"wz-capi-pico:key_ids::tests::one_document_gives_the_key_ids_the_zenoh_reader_gives:8d914869 os-host" = ""
-"wz-capi-pico:key_ids::tests::one_document_gives_the_key_ids_the_zenoh_reader_gives:8d914869 peer" = ""
-"wz-capi-pico:key_ids::tests::one_document_gives_the_key_ids_the_zenoh_reader_gives:8d914869 query" = ""
-"wz-capi-pico:key_ids::tests::one_document_gives_the_key_ids_the_zenoh_reader_gives:8d914869 queryable" = ""
-"wz-capi-pico:key_ids::tests::one_document_gives_the_key_ids_the_zenoh_reader_gives:8d914869 scout" = ""
-"wz-capi-pico:key_ids::tests::one_document_gives_the_key_ids_the_zenoh_reader_gives:8d914869 shared-key-ids" = ""
-"wz-capi-pico:key_ids::tests::one_document_gives_the_key_ids_the_zenoh_reader_gives:8d914869 unstable-api" = ""
 "wz-capi-pico:key_set:::86cab9f8" = "wz-capi-pico|hook|key_set::|"
 "wz-capi-pico:key_set:::86cab9f8 key-set-closed" = ""
 
