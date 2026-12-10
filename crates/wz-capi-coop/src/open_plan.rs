@@ -301,9 +301,8 @@ impl PlannedOpen {
         // A face's snapshot holds its links in place, as many as the build's bound: a count past
         // it would have the session hold links no snapshot of the face shows.
         #[cfg(feature = "transport-multilink")]
-        if plan.max_links > wz_session_core::face::FACE_LINKS {
-            return Err(PlanNotOpened::Refused(OpenRefusal::LinksPastBuild));
-        }
+        wz_open_plan::face_links::admit_max_links(plan.max_links)
+            .map_err(|past| PlanNotOpened::Refused(OpenRefusal::from(past)))?;
         #[cfg(feature = "transport-stats")]
         let stats = stats_of(&plan)?;
         // A session asked for an admin space it cannot answer would open without one, and the
