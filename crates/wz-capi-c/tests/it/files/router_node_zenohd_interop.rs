@@ -891,13 +891,16 @@ mod a_stock_peer_in_the_south {
     fn stock_publisher_binary() -> PathBuf {
         let dir = match std::env::var("WZ_ZENOH_CORE_EXAMPLES_DIR") {
             Ok(dir) => PathBuf::from(dir),
-            Err(_) => wz_codegen_build::artifact("target/zenohd"),
+            Err(_) => {
+                wz_codegen_build::ensure_fixture(wz_codegen_build::ZENOHD_FIXTURE);
+                wz_codegen_build::artifact("target/zenohd")
+            }
         };
         let path = dir.join("zenoh_z_pub");
         assert!(
             path.is_file(),
-            "zenoh_z_pub is missing at {}; set WZ_ZENOH_CORE_EXAMPLES_DIR or run \
-             scripts/build-zenohd.sh",
+            "zenoh_z_pub is missing at {}: WZ_ZENOH_CORE_EXAMPLES_DIR names it, or the \
+             zenohd fixture (scripts/lib/fixtures.toml) was made without it",
             path.display()
         );
         path

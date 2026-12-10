@@ -45,20 +45,26 @@ struct Listener {
     endpoint: String,
 }
 
-/// The `hold_a_listener` example of the build under test, which Layer C1co builds once for each
-/// engine and names in `WZ_PICO_LISTENER_BIN`. Layer E's sweep builds no such example, so the
-/// tests that call this carry `held_listener` in their names and are skipped there
-/// (`scripts/lib/layer_e_oracle_scope_gate.py` lists this helper).
+/// The `hold_a_listener` example of the build under test: the one `WZ_PICO_LISTENER_BIN` names,
+/// else the `wz-hold-a-listener` test fixture (`scripts/lib/fixtures.toml`), the build Layer C1co
+/// reads too. Layer E's sweep runs no such node, so the tests that call this carry
+/// `held_listener` in their names and are skipped there (`scripts/lib/layer_e_oracle_scope_gate.py`
+/// lists this helper).
 fn wz_held_listener_binary() -> PathBuf {
-    let binary: PathBuf = std::env::var("WZ_PICO_LISTENER_BIN")
-        .expect(
-            "WZ_PICO_LISTENER_BIN names the `hold_a_listener` example of the build under test \
-             (`cargo build -p wz-capi-pico --example hold_a_listener`)",
-        )
-        .into();
+    let binary: PathBuf = match std::env::var("WZ_PICO_LISTENER_BIN") {
+        Ok(named) => named.into(),
+        Err(_) => {
+            wz_codegen_build::ensure_fixture("wz-hold-a-listener");
+            wz_integration_tests::common::artifact(format!(
+                "crates/target/fixtures/hold-a-listener/debug/examples/hold_a_listener{}",
+                std::env::consts::EXE_SUFFIX
+            ))
+        }
+    };
     assert!(
         binary.is_file(),
-        "{} is missing: build the example and name it in WZ_PICO_LISTENER_BIN",
+        "{} is missing: WZ_PICO_LISTENER_BIN names it, or the wz-hold-a-listener fixture was made \
+         without it",
         binary.display()
     );
     binary

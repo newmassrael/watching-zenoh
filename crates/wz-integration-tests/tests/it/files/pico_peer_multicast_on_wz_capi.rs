@@ -50,6 +50,7 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
+use wz_codegen_build::{enter_network, libtest_name, NetworkRun};
 
 use wz_integration_tests::bounded::BoundedOutput as _;
 use wz_integration_tests::common::{
@@ -174,6 +175,14 @@ fn run_and_read(label: &str, exe: &Path) -> String {
 #[test]
 #[ignore = "joins a multicast group on the loopback interface; run by run-ci Layer M"]
 fn upstream_peer_multicast_test_passes_against_real_pico() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(upstream_peer_multicast_test_passes_against_real_pico),
+        &[wz_codegen_build::ZENOH_PICO_FIXTURE],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     let dir = tempfile::tempdir().expect("tempdir for the compiled test");
     let exe = compile_pico_source(
         &upstream_test(),
@@ -193,6 +202,17 @@ fn upstream_peer_multicast_test_passes_against_real_pico() {
 #[test]
 #[ignore = "joins a multicast group on the loopback interface; run by run-ci Layer M"]
 fn upstream_peer_multicast_test_passes_against_wz_capi_pico() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(upstream_peer_multicast_test_passes_against_wz_capi_pico),
+        &[
+            wz_codegen_build::ZENOH_PICO_FIXTURE,
+            wz_integration_tests::common::PicoLibraryForm::stated().fixture(),
+        ],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     let dir = tempfile::tempdir().expect("tempdir for the compiled test");
     let arm = PicoHeaderArm::MultiThreaded;
     let cdylib = arm.wz_cdylib();
@@ -220,6 +240,16 @@ fn upstream_peer_multicast_test_passes_against_wz_capi_pico() {
 #[test]
 #[ignore = "joins a multicast group on the loopback interface; run by run-ci Layer M"]
 fn upstream_peer_multicast_test_with_multicast_declarations_passes_against_real_pico() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(
+            upstream_peer_multicast_test_with_multicast_declarations_passes_against_real_pico
+        ),
+        &[wz_codegen_build::ZENOH_PICO_FIXTURE],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     let dir = tempfile::tempdir().expect("tempdir for the compiled test");
     let exe = compile_pico_source(
         &upstream_test(),
@@ -243,6 +273,19 @@ fn upstream_peer_multicast_test_with_multicast_declarations_passes_against_real_
 #[test]
 #[ignore = "joins a multicast group on the loopback interface; run by run-ci Layer M"]
 fn upstream_peer_multicast_test_with_multicast_declarations_passes_against_wz_capi_pico() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(
+            upstream_peer_multicast_test_with_multicast_declarations_passes_against_wz_capi_pico
+        ),
+        &[
+            wz_codegen_build::ZENOH_PICO_FIXTURE,
+            wz_integration_tests::common::PicoLibraryForm::stated().fixture(),
+        ],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     let dir = tempfile::tempdir().expect("tempdir for the compiled test");
     let arm = PicoHeaderArm::McastDeclarations;
     let cdylib = arm.wz_cdylib();
@@ -336,6 +379,19 @@ fn recorded_while_running(programs: &[OnGroup<'_>]) -> Vec<Vec<u8>> {
 #[test]
 #[ignore = "joins a multicast group on the loopback interface; run by run-ci Layer M"]
 fn upstream_examples_on_wz_declare_on_a_multicast_group_as_the_real_library_does() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(
+            upstream_examples_on_wz_declare_on_a_multicast_group_as_the_real_library_does
+        ),
+        &[
+            wz_codegen_build::ZENOH_PICO_FIXTURE,
+            wz_integration_tests::common::PicoLibraryForm::stated().fixture(),
+        ],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     let dir = tempfile::tempdir().expect("tempdir for the compiled examples");
     let mut differ = Vec::new();
     for (example, key, args) in [
@@ -382,6 +438,9 @@ fn upstream_examples_on_wz_declare_on_a_multicast_group_as_the_real_library_does
 #[test]
 #[ignore = "joins a multicast group on the loopback interface; run by run-ci Layer M"]
 fn upstream_examples_with_multicast_declarations_declare_on_a_group_as_the_real_library_does() {
+    if enter_network("multicast-loopback", &libtest_name!(upstream_examples_with_multicast_declarations_declare_on_a_group_as_the_real_library_does), &[wz_codegen_build::ZENOH_PICO_FIXTURE, wz_integration_tests::common::PicoLibraryForm::stated().fixture()]) == NetworkRun::RanInChild {
+        return;
+    }
     let dir = tempfile::tempdir().expect("tempdir for the compiled examples");
     let mut differ = Vec::new();
     for (example, key, args) in [
@@ -439,6 +498,19 @@ fn upstream_examples_with_multicast_declarations_declare_on_a_group_as_the_real_
 #[test]
 #[ignore = "joins a multicast group on the loopback interface; run by run-ci Layer M"]
 fn upstream_zpub_with_multicast_declarations_puts_on_a_group_as_the_real_library_does() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(
+            upstream_zpub_with_multicast_declarations_puts_on_a_group_as_the_real_library_does
+        ),
+        &[
+            wz_codegen_build::ZENOH_PICO_FIXTURE,
+            wz_integration_tests::common::PicoLibraryForm::stated().fixture(),
+        ],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     let dir = tempfile::tempdir().expect("tempdir for the compiled example");
     let real_pub = zenoh_pico_mcdecl_cli_binary("z_pub");
     let real_sub = zenoh_pico_mcdecl_cli_binary("z_sub");
@@ -493,6 +565,17 @@ fn upstream_zpub_with_multicast_declarations_puts_on_a_group_as_the_real_library
 #[test]
 #[ignore = "joins a multicast group on the loopback interface; run by run-ci Layer M"]
 fn a_filtered_zpub_on_wz_keeps_putting_to_the_multicast_member_that_stays() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(a_filtered_zpub_on_wz_keeps_putting_to_the_multicast_member_that_stays),
+        &[
+            wz_codegen_build::ZENOH_PICO_FIXTURE,
+            wz_integration_tests::common::PicoLibraryForm::stated().fixture(),
+        ],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     let dir = tempfile::tempdir().expect("tempdir for the compiled example");
     let wz_pub = compile_pico_example_against_wz_capi_in(
         "z_pub",
@@ -651,6 +734,19 @@ fn subscriber_hears_publisher(sub: (&str, &Path), publisher: (&str, &Path)) {
 #[test]
 #[ignore = "joins a multicast group on the loopback interface; run by run-ci Layer M"]
 fn a_subscriber_on_wz_answers_the_multicast_interest_of_a_filtered_real_pico_zpub() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(
+            a_subscriber_on_wz_answers_the_multicast_interest_of_a_filtered_real_pico_zpub
+        ),
+        &[
+            wz_codegen_build::ZENOH_PICO_FIXTURE,
+            wz_integration_tests::common::PicoLibraryForm::stated().fixture(),
+        ],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     let dir = tempfile::tempdir().expect("tempdir for the compiled example");
     let filtered = zenoh_pico_mcdecl_cli_binary("z_pub");
     let wz_sub = on_wz("z_sub", dir.path());
@@ -669,6 +765,17 @@ fn a_subscriber_on_wz_answers_the_multicast_interest_of_a_filtered_real_pico_zpu
 #[test]
 #[ignore = "joins a multicast group on the loopback interface; run by run-ci Layer M"]
 fn upstream_zsub_on_wz_hears_the_real_pico_zpub_on_a_multicast_group() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(upstream_zsub_on_wz_hears_the_real_pico_zpub_on_a_multicast_group),
+        &[
+            wz_codegen_build::ZENOH_PICO_FIXTURE,
+            wz_integration_tests::common::PicoLibraryForm::stated().fixture(),
+        ],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     let dir = tempfile::tempdir().expect("tempdir for the compiled example");
     subscriber_hears_publisher(
         ("z_sub.c on wz-capi-pico", &on_wz("z_sub", dir.path())),
@@ -681,6 +788,17 @@ fn upstream_zsub_on_wz_hears_the_real_pico_zpub_on_a_multicast_group() {
 #[test]
 #[ignore = "joins a multicast group on the loopback interface; run by run-ci Layer M"]
 fn the_real_pico_zsub_hears_upstream_zpub_on_wz_on_a_multicast_group() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(the_real_pico_zsub_hears_upstream_zpub_on_wz_on_a_multicast_group),
+        &[
+            wz_codegen_build::ZENOH_PICO_FIXTURE,
+            wz_integration_tests::common::PicoLibraryForm::stated().fixture(),
+        ],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     let dir = tempfile::tempdir().expect("tempdir for the compiled example");
     subscriber_hears_publisher(
         ("real zenoh-pico z_sub", &zenoh_pico_cli_binary("z_sub")),
@@ -740,6 +858,19 @@ fn zinfo_reports(label: &str, exe: &Path) -> std::collections::BTreeSet<String> 
 #[test]
 #[ignore = "joins a multicast group on the loopback interface; run by run-ci Layer M"]
 fn upstream_zinfo_on_wz_reports_a_multicast_group_member_as_the_real_library_does() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(
+            upstream_zinfo_on_wz_reports_a_multicast_group_member_as_the_real_library_does
+        ),
+        &[
+            wz_codegen_build::ZENOH_PICO_FIXTURE,
+            wz_integration_tests::common::PicoLibraryForm::stated().fixture(),
+        ],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     let dir = tempfile::tempdir().expect("tempdir for the compiled example");
     let (mut member, _member_out) = spawn_on_group(
         "real zenoh-pico z_pub (the member)",

@@ -1,0 +1,12 @@
+{
+  "about": "The C libraries of this tree a program links, by file name, and the symbols each leaves to that program to define (scripts/lib/shipped_names.py --imports). A strong symbol a library leaves undefined is bound when a library it needs defined it, read by that library's symbol version (elf_facts.unbound_imports); any other is a finding unless its library's row lists it here, which states it as a hook the program is meant to define. A library read that has no row is a refusal, so a new library is declared before it is judged.",
+  "schema": "wz-library-imports/1",
+  "libraries": {
+    "libwz_capi_c.so": {
+      "left_to_the_program": []
+    },
+    "libwz_capi_pico.so": {
+      "left_to_the_program": []
+    }
+  }
+}

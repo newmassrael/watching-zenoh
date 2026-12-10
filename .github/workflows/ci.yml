@@ -3285,25 +3285,19 @@ jobs:
         id: zenoh-c-cache
         uses: actions/cache/restore@v4
         with:
-          path: |
-            ~/.local/include
-            ~/.local/lib/libzenohc.so
-            ~/zenoh-c-ref
-          key: zenoh-c-1.10.2-ubuntu-22.04-${{ hashFiles('scripts/install-zenoh-c.sh', 'scripts/zenoh-c-oracle.pin') }}
+          path: ~/.cache/watching-zenoh/oracles/fixtures/zenoh-c
+          key: zenoh-c-1.10.2-ubuntu-22.04-${{ hashFiles('scripts/install-zenoh-c.sh', 'scripts/zenoh-c-oracle.pin', 'scripts/lib/artifact-root.sh', 'scripts/lib/fixtures.toml') }}
 
-      - name: Provision the zenoh-c oracle (cache miss only)
+      - name: Provision the zenoh-c oracle
+        # The `zenoh-c` test fixture: on a restored entry this only links it into the tree.
         id: zenoh-c-provision
-        if: steps.zenoh-c-cache.outputs.cache-hit != 'true'
         run: bash scripts/install-zenoh-c.sh
 
       - name: Save the zenoh-c oracle (cache miss only)
         if: always() && github.ref == 'refs/heads/main' && !inputs.sha && steps.zenoh-c-cache.outputs.cache-hit != 'true' && steps.zenoh-c-provision.outcome == 'success'
         uses: actions/cache/save@v4
         with:
-          path: |
-            ~/.local/include
-            ~/.local/lib/libzenohc.so
-            ~/zenoh-c-ref
+          path: ~/.cache/watching-zenoh/oracles/fixtures/zenoh-c
           key: ${{ steps.zenoh-c-cache.outputs.cache-primary-key }}
 
       - name: Prerequisites ready
@@ -3323,13 +3317,11 @@ jobs:
         # builds on THIS job only. In the `ci` job it would skip forever, and a
         # skip is green.
         #
-        # WZ_C1CD_REQUIRE=1 because this job provisions all three oracles above.
-        # The leg is the only cross-impl witness `z_sample_attachment`'s PRESENT
+        # Each of its oracles is a test fixture the lane asks for, so an absent one
+        # fails it. The leg is the only cross-impl witness `z_sample_attachment`'s PRESENT
         # arm has: pico's attachment publisher goes through a declared publisher,
         # which needs a router in the path, so the C1cc legs structurally cannot
         # carry it.
-        env:
-          WZ_C1CD_REQUIRE: "1"
         run: bash scripts/run-ci.sh --layer C1cd
 
       - name: Layer Epico — the pico LIBRARY oracles (differential decode + parity)
@@ -3348,8 +3340,8 @@ jobs:
         #
         # Its first leg builds the two forms of wz's own pico library (the one
         # library, and the core with the doors' library beside it) and holds them
-        # to the same messages on the wire, with WZ_PICO_FORMS_REQUIRE armed by
-        # the lane (docs/capi-pico-additional-library.md).
+        # to the same messages on the wire; the forms are the `pico-forms` test
+        # fixture (docs/capi-pico-additional-library.md).
         run: bash scripts/run-ci.sh --layer Epico
 
       - name: Layer Ewire — the analyzer, on bytes a real zenoh-pico wrote
@@ -3953,14 +3945,10 @@ jobs:
         # plugin with it — so a SKIP would be a provisioning regression wearing a
         # green badge, and it would lie twice: Layer A4 reads "this lane is in
         # ci.yml" as evidence its proofs EXECUTED. Same rule as WZ_QZ_REQUIRE.
-        #
-        # WZ_ZENOHD_SHM_REQUIRE=1 for the same reason, about the shared-memory
-        # oracle the steps above now provision: `shm_oracle_or_refusal` in
-        # wz-integration-tests turns its absence into a panic at the one door
-        # every SHM leg goes through, instead of a `return` that prints `ok`.
+        # The shared-memory oracle is the `zenohd-shm` fixture, which every SHM
+        # leg asks for, so its absence fails the leg rather than printing `ok`.
         env:
           WZ_Z_REQUIRE: "1"
-          WZ_ZENOHD_SHM_REQUIRE: "1"
         run: bash scripts/run-ci.sh --layer Z
 
       - name: Layer E5z — router QueryTarget e2e vs real zenoh queryables
@@ -4008,12 +3996,10 @@ jobs:
         #
         # Wired HERE because this job is what builds and guarantees zenohd; the
         # same `WZ_Z_REQUIRE` reasoning applies, and the lane's own prereq check
-        # turns an absent binary into a FAIL under it. WZ_ZENOHD_SHM_REQUIRE=1
-        # arms the SHM establishment witness the same way: this job provisions
-        # the shared-memory oracle it dials (the steps before Layer Z).
+        # turns an absent binary into a FAIL under it. The SHM establishment
+        # witness asks for the shared-memory oracle it dials (`zenohd-shm`).
         env:
           WZ_Z_REQUIRE: "1"
-          WZ_ZENOHD_SHM_REQUIRE: "1"
         run: bash scripts/run-ci.sh --layer Ewirez
 
       - name: Layer M — multicast loopback + wz<->pico multicast interop (R311y421)

@@ -40,7 +40,12 @@
 
 set -euo pipefail
 
-PIN_FILE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/zenoh-c-oracle.pin"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+PIN_FILE="$ROOT/scripts/zenoh-c-oracle.pin"
+# Products of this checkout, under the artifact root (scripts/lib/artifact-root.sh).
+# shellcheck source=scripts/lib/artifact-root.sh
+source "$ROOT/scripts/lib/artifact-root.sh"
+wz_artifact_root_init "$ROOT" || exit 2
 
 # One key of the pin file. An absent or empty key FAILS: a pin read as empty
 # would turn the fetch below into a request for no version at all.
@@ -55,8 +60,18 @@ pin_get() {
 }
 
 ZENOH_C_VERSION="${ZENOH_C_VERSION:-$(pin_get ZENOH_C_VERSION)}"
-PREFIX="${WZ_ZENOH_C_PREFIX:-$HOME/.local}"
-EXAMPLES_PARENT="${WZ_ZENOH_C_REF:-$HOME/zenoh-c-ref}"
+# ── where the oracle is ──────────────────────────────────────────────────────
+#
+# The oracle is the `zenoh-c` test fixture (scripts/lib/fixtures.toml): kept once per machine in
+# the fixture store under the digest of this script, the pin and what else decides it, and linked
+# into each tree at the two paths below, so every worktree of every pin reads its own pin's oracle
+# and none installs a second copy. Run with neither variable set, this script makes that fixture
+# present (`fixtures.py ensure zenoh-c`), and the store runs this same script as the fixture's
+# recipe, with the artifact root at the store's entry. A caller that names both locations installs
+# there itself, as an arm's or an operator's install does; one that names one of them is refused,
+# because half an oracle at a named place and half at the fixture's is two oracles.
+PREFIX="${WZ_ZENOH_C_PREFIX:-$WZ_ARTIFACTS/target/zenoh-c}"
+EXAMPLES_PARENT="${WZ_ZENOH_C_REF:-$WZ_ARTIFACTS/target/zenoh-c-ref}"
 
 say() { printf '[install-zenoh-c] %s\n' "$*"; }
 
@@ -281,7 +296,17 @@ obtain() {
 # An argument the script does not take is refused rather than ignored: a typo
 # of `--inputs` would otherwise start an install.
 case "$#:${1:-}" in
-    0:) ;;
+    0:)
+        if [[ -z "${WZ_FIXTURE_RECIPE:-}" ]]; then
+            if [[ -z "${WZ_ZENOH_C_PREFIX:-}" && -z "${WZ_ZENOH_C_REF:-}" ]]; then
+                exec python3 "$ROOT/scripts/lib/fixtures.py" ensure zenoh-c
+            elif [[ -z "${WZ_ZENOH_C_PREFIX:-}" || -z "${WZ_ZENOH_C_REF:-}" ]]; then
+                say "FAIL: name both WZ_ZENOH_C_PREFIX and WZ_ZENOH_C_REF for an install of" >&2
+                say "      your own, or neither for the zenoh-c fixture" >&2
+                exit 2
+            fi
+        fi
+        ;;
     1:--inputs)
         list_inputs
         exit 0

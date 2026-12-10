@@ -505,16 +505,15 @@ build_get_relay() {
 # build_zenoh_c_family: the zenoh-c counterpart of the pico family, for `nodrop-c`. Variant P is the zenoh-c
 # release (its headers and libzenohc.so at the pinned version), variant W the wz library that stands in for it
 # (wz-capi-c built for the features of that release's zenoh_configure.h, the way Layer C1cc builds it). The
-# release is install-zenoh-c.sh's, at that installer's own default prefix: it is the published archive's arm,
-# which Layer C1cc already reads there, and a second install of one arm elsewhere is what
+# release is install-zenoh-c.sh's, the `zenoh-c` fixture unless the caller names its own: the published
+# archive's arm, which Layer C1cc already reads there, and a second install of one arm elsewhere is what
 # scripts/lib/zenoh_c_oracle_arms.py refuses. The benches are the same source (scripts/host-bench, BENCH_ZENOHC)
 # built against each, into $out/bin-c under the names the search program looks for.
 build_zenoh_c_family() {
-    local prefix="${WZ_ZENOH_C_PREFIX:-$HOME/.local}"
-    local ref="${WZ_ZENOH_C_REF:-$HOME/zenoh-c-ref}"
+    local prefix="${WZ_ZENOH_C_PREFIX:-$WZ_ARTIFACTS/target/zenoh-c}"
     local wz_c_lib="$wz_lib" args bench variant lib libname
     mkdir -p "$out/bin-c"
-    WZ_ZENOH_C_PREFIX="$prefix" WZ_ZENOH_C_REF="$ref" bash scripts/install-zenoh-c.sh >"$out/build-zenoh-c.log" 2>&1 \
+    bash scripts/install-zenoh-c.sh >"$out/build-zenoh-c.log" 2>&1 \
         || { echo "pico-compare: NOT-MEASURED, the zenoh-c release did not install (see $out/build-zenoh-c.log)"; exit 2; }
     bash scripts/provision-kconfiglib.sh >"$out/build-kconfiglib.log" 2>&1 \
         || { echo "pico-compare: NOT-MEASURED, kconfiglib did not install (see $out/build-kconfiglib.log)"; exit 2; }
@@ -2627,7 +2626,7 @@ parity_c_cargo_words() {
 parity_zenoh_c_original() {
     local dir="$1" prefix="$2" ref="$3"
     if [ ! -f "$ref/examples/z_ping.c" ]; then
-        WZ_ZENOH_C_REF="$ref" bash scripts/install-zenoh-c.sh >"$dir/build-zenoh-c-source.log" 2>&1 \
+        bash scripts/install-zenoh-c.sh >"$dir/build-zenoh-c-source.log" 2>&1 \
             || parity_fail "the zenoh-c source did not install (see $dir/build-zenoh-c-source.log)"
     fi
     WZ_ZENOH_C_REF="$ref" bash scripts/install-zenoh-c-arm.sh nounstable "$prefix" >"$dir/build-zenoh-c.log" 2>&1 \
@@ -2635,7 +2634,7 @@ parity_zenoh_c_original() {
 }
 
 parity_build_c() {
-    local dir="$1" prefix="$WZ_ARTIFACTS/target/zenoh-c-nounstable" ref="${WZ_ZENOH_C_REF:-$HOME/zenoh-c-ref}"
+    local dir="$1" prefix="$WZ_ARTIFACTS/target/zenoh-c-nounstable" ref="${WZ_ZENOH_C_REF:-$WZ_ARTIFACTS/target/zenoh-c-ref}"
     local args env_lines example variant name
     local -a build_env=()
     parity_zenoh_c_original "$dir" "$prefix" "$ref"
@@ -2691,7 +2690,7 @@ parity_engine_words() {
 # limits or policies: both build at the same constants. The programs are compiled from zenoh-c's own examples and
 # headers, as `parity c` compiles them.
 parity_build_c_engines() {
-    local dir="$1" prefix="$WZ_ARTIFACTS/target/zenoh-c-nounstable" ref="${WZ_ZENOH_C_REF:-$HOME/zenoh-c-ref}"
+    local dir="$1" prefix="$WZ_ARTIFACTS/target/zenoh-c-nounstable" ref="${WZ_ZENOH_C_REF:-$WZ_ARTIFACTS/target/zenoh-c-ref}"
     local engine variant words example notes=""
     parity_zenoh_c_original "$dir" "$prefix" "$ref"
     for variant in P W; do

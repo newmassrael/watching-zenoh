@@ -35,7 +35,7 @@
 //! source drew cannot match across the arms, so the probe prints only that it is
 //! non-zero and differs from the configured one.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 use wz_integration_tests::bounded::BoundedOutput as _;
@@ -47,21 +47,6 @@ use wz_integration_tests::common::{
 /// The id the open case configures: six bytes, so the session's zid is shorter
 /// than the sixteen `z_id_t` holds and the zero padding is part of the answer.
 const CONFIGURED: &str = "c11e47c11e49";
-
-/// The oracle, or `None` with a LOUD note naming what to do about it.
-fn oracle_or_note() -> Option<PathBuf> {
-    match zenoh_c_oracle() {
-        Some((include, _libdir, _examples)) => Some(include),
-        None => {
-            eprintln!(
-                "skip: the zenoh-c ORACLE is absent. This leg needs zenoh-c's headers \
-                 and libzenohc.so (default prefix ~/.local, override WZ_ZENOH_C_PREFIX). \
-                 Layer C1cc with WZ_C1CC_REQUIRE=1 fails instead of skipping."
-            );
-            None
-        }
-    }
-}
 
 /// One program, compiled once and linked twice.
 ///
@@ -247,7 +232,7 @@ fn run_both_arms(include: &Path) -> (String, String) {
              cdylib.\n{diag}"
         )
     });
-    let reference = zenoh_c_shared_library().expect("the oracle resolved above");
+    let reference = zenoh_c_shared_library();
     let libdir_ref = reference
         .parent()
         .expect("libzenohc.so has a parent")
@@ -376,9 +361,7 @@ fn expected_text_lines() -> Vec<String> {
 #[test]
 #[ignore = "opens sessions and reads a zenoh-c oracle; run by run-ci Layer C1cc"]
 fn an_open_stands_on_its_configured_id_identically_on_wz_and_libzenohc() {
-    let Some(include) = oracle_or_note() else {
-        return;
-    };
+    let (include, _, _) = zenoh_c_oracle();
     assert_zenoh_c_arm_pairing(&include);
     let (wz_stdout, ref_stdout) = run_both_arms(&include);
 

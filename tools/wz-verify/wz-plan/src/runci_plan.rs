@@ -311,11 +311,6 @@ pub const CENSUS_ROWS: &[CensusRow] = &[
             ("file", "/usr/include/google/protobuf/descriptor.proto"),
         ],
     ),
-    (
-        "WZ_PICO_FORMS_REQUIRE",
-        "wz-integration-tests/tests/it/files/pico_additional_split_wire.rs",
-        &[("program", "cc")],
-    ),
 ];
 
 /// `armed_oracle_census.PROVIDED_BY`.

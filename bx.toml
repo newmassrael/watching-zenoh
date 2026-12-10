@@ -900,8 +900,12 @@ local = "never"
 # - .cache/watching-zenoh/rocksdb-engine: the shared RocksDB engine the non-default test legs link
 #   (scripts/lib/rocksdb_engine.py), an entry per source, recipe and compiler, built under a lock of
 #   its own and published by rename; a valid entry is never removed.
+# - .cache/watching-zenoh/oracles/fixtures: the test fixtures (scripts/lib/fixtures.py), an entry per
+#   digest of a fixture's inputs, built in place under a lock of its key and read only once its
+#   marker holds that key. Unshared, every slot built the zenoh-pico fixture again, and a test run by
+#   name in a slot that had not built it could not run.
 shared = [".debug", ".local/mn", "wz-kit-lane", ".cache/watching-zenoh/oracles/sce-codegen",
-          ".cache/watching-zenoh/rocksdb-engine"]
+          ".cache/watching-zenoh/rocksdb-engine", ".cache/watching-zenoh/oracles/fixtures"]
 
 [land]
 remote         = "origin"

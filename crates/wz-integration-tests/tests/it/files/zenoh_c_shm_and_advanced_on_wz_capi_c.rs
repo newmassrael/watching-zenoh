@@ -74,10 +74,10 @@
 //!
 //! Both are asserted below, so neither can regress silently.
 //!
-//! ## The oracle is machine-local
+//! ## The oracle is a test fixture
 //!
-//! Absence is reported LOUDLY and the leg returns — a silent skip is a green
-//! test that proved nothing. `WZ_C1CE_REQUIRE=1` makes Layer C1ce fail instead.
+//! The `zenoh-c` fixture, which each leg makes present itself; one that cannot
+//! be made fails the leg, since a skip is a green test that proved nothing.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
@@ -113,26 +113,6 @@ impl Arm {
         match self {
             Arm::Wz => "wz",
             Arm::Reference => "reference",
-        }
-    }
-}
-
-/// The oracle, or `None` with a LOUD note naming what to do about it.
-fn oracle_or_note() -> Option<(PathBuf, PathBuf, PathBuf)> {
-    match zenoh_c_oracle() {
-        Some(o) => Some(o),
-        None => {
-            eprintln!(
-                "skip: no zenoh-c ORACLE is installed. The `*_shm` legs need a build \
-                 carrying Z_FEATURE_SHARED_MEMORY (`bash scripts/install-zenoh-c.sh`, \
-                 the published archive Layer C1cc runs against) and the z_advanced_* \
-                 legs need Z_FEATURE_UNSTABLE_API (`bash \
-                 scripts/install-zenoh-c-arm.sh unstable`, then \
-                 WZ_ZENOH_C_PREFIX=target/zenoh-c-unstable, which is Layer C1ce's). \
-                 A clone of the examples is needed either way. Layers C1cc / C1ce with \
-                 WZ_C1CC_REQUIRE=1 / WZ_C1CE_REQUIRE=1 fail instead of skipping."
-            );
-            None
         }
     }
 }
@@ -348,9 +328,7 @@ fn keyexpr_and_tag(line: &str) -> Option<(String, String)> {
 #[ignore = "compiles an upstream zenoh-c example with cc and needs the machine-local \
             SHARED-MEMORY zenoh-c oracle; run-ci Layer C1ce drives it"]
 fn upstream_z_pub_shm_on_wz_capi_c_publishes_the_same_shm_chunk_on_both_arms() {
-    let Some((include, libdir_ref, examples)) = oracle_or_note() else {
-        return;
-    };
+    let (include, libdir_ref, examples) = zenoh_c_oracle();
     let dir = tempfile::tempdir().expect("tempdir for the compiled arms");
     let (on_wz, libdir_wz) = arm_binary(
         "z_pub_shm",
@@ -410,9 +388,7 @@ fn upstream_z_pub_shm_on_wz_capi_c_publishes_the_same_shm_chunk_on_both_arms() {
 #[ignore = "compiles an upstream zenoh-c example with cc and needs the machine-local \
             SHARED-MEMORY zenoh-c oracle; run-ci Layer C1ce drives it"]
 fn upstream_z_advanced_pub_on_wz_capi_c_puts_the_same_sample_and_no_adv_leak() {
-    let Some((include, libdir_ref, examples)) = oracle_or_note() else {
-        return;
-    };
+    let (include, libdir_ref, examples) = zenoh_c_oracle();
     let dir = tempfile::tempdir().expect("tempdir for the compiled arms");
     let (on_wz, libdir_wz) = arm_binary(
         "z_advanced_pub",
@@ -601,9 +577,7 @@ fn drive_subscriber_against(
             zenoh-pico z_pub CLI; needs the machine-local SHARED-MEMORY zenoh-c \
             oracle; run-ci Layer C1ce drives it"]
 fn upstream_z_sub_shm_on_wz_capi_c_reports_the_same_buffer_type_on_both_arms() {
-    let Some((include, libdir_ref, examples)) = oracle_or_note() else {
-        return;
-    };
+    let (include, libdir_ref, examples) = zenoh_c_oracle();
     let dir = tempfile::tempdir().expect("tempdir for the compiled arms");
     let (on_wz, libdir_wz) = arm_binary(
         "z_sub_shm",
@@ -683,15 +657,8 @@ fn upstream_z_sub_shm_on_wz_capi_c_reports_the_same_buffer_type_on_both_arms() {
             z_pub_shm; needs the machine-local SHARED-MEMORY zenoh-c oracle and the \
             shared-memory zenohd build; run-ci Layer C1cc drives it"]
 fn upstream_z_sub_shm_on_wz_capi_c_reports_the_same_buffer_type_for_a_shared_memory_publisher() {
-    let Some((include, libdir_ref, examples)) = oracle_or_note() else {
-        return;
-    };
-    let Some(z_pub_shm) = zenoh_shm_example_binary("z_pub_shm") else {
-        eprintln!(
-            "skip: no z_pub_shm at target/zenohd-shm (run `ZENOHD_SHM=1 scripts/build-zenohd.sh`)"
-        );
-        return;
-    };
+    let (include, libdir_ref, examples) = zenoh_c_oracle();
+    let z_pub_shm = zenoh_shm_example_binary("z_pub_shm");
     let dir = tempfile::tempdir().expect("tempdir for the compiled arms");
     let (on_wz, libdir_wz) = arm_binary(
         "z_sub_shm",
@@ -887,15 +854,8 @@ fn received_tags(log: &str) -> Vec<(String, String)> {
             z_sub_shm; needs the machine-local SHARED-MEMORY zenoh-c oracle and the \
             shared-memory zenohd build; run-ci Layer C1cc drives it"]
 fn upstream_z_pub_shm_on_wz_capi_c_reaches_a_real_z_sub_shm_as_shared_memory() {
-    let Some((include, libdir_ref, examples)) = oracle_or_note() else {
-        return;
-    };
-    let Some(z_sub_shm) = zenoh_shm_example_binary("z_sub_shm") else {
-        eprintln!(
-            "skip: no z_sub_shm at target/zenohd-shm (run `ZENOHD_SHM=1 scripts/build-zenohd.sh`)"
-        );
-        return;
-    };
+    let (include, libdir_ref, examples) = zenoh_c_oracle();
+    let z_sub_shm = zenoh_shm_example_binary("z_sub_shm");
     let dir = tempfile::tempdir().expect("tempdir for the compiled arms");
     let (on_wz, libdir_wz) = arm_binary(
         "z_pub_shm",
@@ -1019,15 +979,8 @@ int main(int argc, char **argv) {
             machine-local SHARED-MEMORY zenoh-c oracle and the shared-memory zenohd build; \
             run-ci Layer C1cc drives it"]
 fn a_chunk_put_on_a_declared_keyexpr_reaches_a_real_z_sub_shm_as_shared_memory_on_wz_capi_c() {
-    let Some((include, libdir_ref, _examples)) = oracle_or_note() else {
-        return;
-    };
-    let Some(z_sub_shm) = zenoh_shm_example_binary("z_sub_shm") else {
-        eprintln!(
-            "skip: no z_sub_shm at target/zenohd-shm (run `ZENOHD_SHM=1 scripts/build-zenohd.sh`)"
-        );
-        return;
-    };
+    let (include, libdir_ref, _examples) = zenoh_c_oracle();
+    let z_sub_shm = zenoh_shm_example_binary("z_sub_shm");
     let dir = tempfile::tempdir().expect("tempdir for the compiled arms");
     let src_dir = dir.path().join("src");
     std::fs::create_dir_all(&src_dir).expect("source dir");
@@ -1105,9 +1058,7 @@ fn a_chunk_put_on_a_declared_keyexpr_reaches_a_real_z_sub_shm_as_shared_memory_o
             zenoh-pico z_advanced_pub CLI; needs the machine-local SHARED-MEMORY \
             zenoh-c oracle; run-ci Layer C1ce drives it"]
 fn upstream_z_advanced_sub_on_wz_capi_c_receives_the_same_samples_from_real_pico() {
-    let Some((include, libdir_ref, examples)) = oracle_or_note() else {
-        return;
-    };
+    let (include, libdir_ref, examples) = zenoh_c_oracle();
     let dir = tempfile::tempdir().expect("tempdir for the compiled arms");
     let (on_wz, libdir_wz) = arm_binary(
         "z_advanced_sub",
@@ -1333,9 +1284,7 @@ fn run_get_shm_against_pico(
             zenoh-pico z_queryable CLI; needs the machine-local SHARED-MEMORY \
             zenoh-c oracle; run-ci Layer C1cc drives it"]
 fn upstream_z_get_shm_on_wz_capi_c_runs_on_neither_arm_at_the_pinned_version() {
-    let Some((include, libdir_ref, examples)) = oracle_or_note() else {
-        return;
-    };
+    let (include, libdir_ref, examples) = zenoh_c_oracle();
     let dir = tempfile::tempdir().expect("tempdir for the compiled arms");
     let (on_wz, libdir_wz) = arm_binary(
         "z_get_shm",
@@ -1517,9 +1466,7 @@ fn derived_get_shm_arms(
             zenoh-c oracle; run-ci Layer C1cc drives it"]
 fn a_shm_allocated_query_payload_reaches_a_real_pico_queryable_identically_on_wz_capi_c_and_libzenohc(
 ) {
-    let Some((include, libdir_ref, examples)) = oracle_or_note() else {
-        return;
-    };
+    let (include, libdir_ref, examples) = zenoh_c_oracle();
     let dir = tempfile::tempdir().expect("tempdir for the derived program");
     let ((on_wz, libdir_wz), (on_ref, libdir_r)) =
         derived_get_shm_arms(dir.path(), &include, &libdir_ref, &examples);
@@ -1682,15 +1629,8 @@ fn queryable_value_tags(log: &str) -> Vec<String> {
             z_queryable_shm; needs the machine-local SHARED-MEMORY zenoh-c oracle and the \
             shared-memory zenohd build; run-ci Layer C1cc drives it"]
 fn a_get_whose_value_is_a_chunk_reaches_a_real_z_queryable_shm_as_shared_memory_on_wz_capi_c() {
-    let Some((include, libdir_ref, examples)) = oracle_or_note() else {
-        return;
-    };
-    let Some(z_queryable_shm) = zenoh_shm_example_binary("z_queryable_shm") else {
-        eprintln!(
-            "skip: no z_queryable_shm at target/zenohd-shm (run `ZENOHD_SHM=1 scripts/build-zenohd.sh`)"
-        );
-        return;
-    };
+    let (include, libdir_ref, examples) = zenoh_c_oracle();
+    let z_queryable_shm = zenoh_shm_example_binary("z_queryable_shm");
     let dir = tempfile::tempdir().expect("tempdir for the derived program");
     let ((on_wz, libdir_wz), (on_ref, libdir_r)) =
         derived_get_shm_arms(dir.path(), &include, &libdir_ref, &examples);
@@ -1825,15 +1765,8 @@ int main(int argc, char **argv) {
             run-ci Layer C1cc drives it"]
 fn a_querier_get_whose_value_is_a_chunk_reaches_a_real_z_queryable_shm_as_shared_memory_on_wz_capi_c(
 ) {
-    let Some((include, libdir_ref, _examples)) = oracle_or_note() else {
-        return;
-    };
-    let Some(z_queryable_shm) = zenoh_shm_example_binary("z_queryable_shm") else {
-        eprintln!(
-            "skip: no z_queryable_shm at target/zenohd-shm (run `ZENOHD_SHM=1 scripts/build-zenohd.sh`)"
-        );
-        return;
-    };
+    let (include, libdir_ref, _examples) = zenoh_c_oracle();
+    let z_queryable_shm = zenoh_shm_example_binary("z_queryable_shm");
     let dir = tempfile::tempdir().expect("tempdir for the compiled arms");
     let src_dir = dir.path().join("src");
     std::fs::create_dir_all(&src_dir).expect("source dir");
@@ -2090,15 +2023,8 @@ fn value_kind_lines(log: &str) -> Vec<String> {
             machine-local SHARED-MEMORY zenoh-c oracle and the shared-memory zenohd build; \
             run-ci Layer C1cc drives it"]
 fn a_c_queryable_is_handed_a_value_from_shared_memory_as_shared_memory_on_wz_capi_c() {
-    let Some((include, libdir_ref, _examples)) = oracle_or_note() else {
-        return;
-    };
-    let Some(z_get_shm) = zenoh_shm_example_binary("z_get_shm") else {
-        eprintln!(
-            "skip: no z_get_shm at target/zenohd-shm (run `ZENOHD_SHM=1 scripts/build-zenohd.sh`)"
-        );
-        return;
-    };
+    let (include, libdir_ref, _examples) = zenoh_c_oracle();
+    let z_get_shm = zenoh_shm_example_binary("z_get_shm");
     let dir = tempfile::tempdir().expect("tempdir for the compiled arms");
     let src_dir = dir.path().join("src");
     std::fs::create_dir_all(&src_dir).expect("source dir");
@@ -2283,15 +2209,8 @@ fn received_replies(getter_stdout: &str) -> Vec<String> {
             machine-local SHARED-MEMORY zenoh-c oracle and the shared-memory zenohd build; \
             run-ci Layer C1cc drives it"]
 fn a_c_queryable_reply_that_is_a_chunk_reaches_a_real_z_get_shm_as_shared_memory_on_wz_capi_c() {
-    let Some((include, libdir_ref, _examples)) = oracle_or_note() else {
-        return;
-    };
-    let Some(z_get_shm) = zenoh_shm_example_binary("z_get_shm") else {
-        eprintln!(
-            "skip: no z_get_shm at target/zenohd-shm (run `ZENOHD_SHM=1 scripts/build-zenohd.sh`)"
-        );
-        return;
-    };
+    let (include, libdir_ref, _examples) = zenoh_c_oracle();
+    let z_get_shm = zenoh_shm_example_binary("z_get_shm");
     let dir = tempfile::tempdir().expect("tempdir for the compiled arms");
     let src_dir = dir.path().join("src");
     std::fs::create_dir_all(&src_dir).expect("source dir");
@@ -2431,15 +2350,8 @@ fn reply_kind_lines(stdout: &str) -> Vec<String> {
             machine-local SHARED-MEMORY zenoh-c oracle and the shared-memory zenohd build; \
             run-ci Layer C1cc drives it"]
 fn a_c_getter_is_handed_a_real_z_queryable_shm_reply_as_shared_memory_on_wz_capi_c() {
-    let Some((include, libdir_ref, _examples)) = oracle_or_note() else {
-        return;
-    };
-    let Some(z_queryable_shm) = zenoh_shm_example_binary("z_queryable_shm") else {
-        eprintln!(
-            "skip: no z_queryable_shm at target/zenohd-shm (run `ZENOHD_SHM=1 scripts/build-zenohd.sh`)"
-        );
-        return;
-    };
+    let (include, libdir_ref, _examples) = zenoh_c_oracle();
+    let z_queryable_shm = zenoh_shm_example_binary("z_queryable_shm");
     let dir = tempfile::tempdir().expect("tempdir for the compiled arms");
     let src_dir = dir.path().join("src");
     std::fs::create_dir_all(&src_dir).expect("source dir");
@@ -2619,15 +2531,8 @@ int main(int argc, char **argv) {
             machine-local SHARED-MEMORY zenoh-c oracle and the shared-memory zenohd build; \
             run-ci Layer C1cc drives it"]
 fn a_cache_only_advanced_publisher_reaches_a_real_z_sub_shm_on_wz_capi_c() {
-    let Some((include, libdir_ref, _examples)) = oracle_or_note() else {
-        return;
-    };
-    let Some(z_sub_shm) = zenoh_shm_example_binary("z_sub_shm") else {
-        eprintln!(
-            "skip: no z_sub_shm at target/zenohd-shm (run `ZENOHD_SHM=1 scripts/build-zenohd.sh`)"
-        );
-        return;
-    };
+    let (include, libdir_ref, _examples) = zenoh_c_oracle();
+    let z_sub_shm = zenoh_shm_example_binary("z_sub_shm");
     let dir = tempfile::tempdir().expect("tempdir for the compiled arms");
     let src_dir = dir.path().join("src");
     std::fs::create_dir_all(&src_dir).expect("source dir");
@@ -2696,15 +2601,8 @@ fn a_cache_only_advanced_publisher_reaches_a_real_z_sub_shm_on_wz_capi_c() {
             run-ci Layer C1cc drives it"]
 fn a_chunk_put_through_an_advanced_publisher_reaches_a_real_z_sub_shm_as_shared_memory_on_wz_capi_c(
 ) {
-    let Some((include, libdir_ref, _examples)) = oracle_or_note() else {
-        return;
-    };
-    let Some(z_sub_shm) = zenoh_shm_example_binary("z_sub_shm") else {
-        eprintln!(
-            "skip: no z_sub_shm at target/zenohd-shm (run `ZENOHD_SHM=1 scripts/build-zenohd.sh`)"
-        );
-        return;
-    };
+    let (include, libdir_ref, _examples) = zenoh_c_oracle();
+    let z_sub_shm = zenoh_shm_example_binary("z_sub_shm");
     let dir = tempfile::tempdir().expect("tempdir for the compiled arms");
     let src_dir = dir.path().join("src");
     std::fs::create_dir_all(&src_dir).expect("source dir");
@@ -2941,13 +2839,10 @@ fn slice_reports(log: &str) -> Vec<String> {
 #[ignore = "compiles two C programs with cc against the shared-memory zenoh-c oracle; run-ci \
             Layer C1cc drives it"]
 fn upstream_two_shared_memory_slices_reach_wz_capi_c_as_two_slices_as_on_libzenohc() {
-    let Some((include, _libdir, examples)) = oracle_or_note() else {
-        return;
-    };
+    let (include, _libdir, examples) = zenoh_c_oracle();
     // The real library, through the registered resolver: the audit reads which implementation a
     // claim is witnessed against from the resolver a test NAMES.
     let libdir_ref = zenoh_c_shared_library()
-        .expect("the zenoh-c shared library the oracle above resolved")
         .parent()
         .expect("the library has a directory")
         .to_path_buf();

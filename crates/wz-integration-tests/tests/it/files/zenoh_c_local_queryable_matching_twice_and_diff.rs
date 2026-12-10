@@ -56,7 +56,7 @@
 //! their own (`zenoh_c_open_roles_twice_and_diff`,
 //! `zenoh_c_scouting_twice_and_diff`).
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 use wz_integration_tests::bounded::BoundedOutput as _;
@@ -64,21 +64,6 @@ use wz_integration_tests::common::{
     assert_zenoh_c_arm_pairing, compile_zenoh_c_example, wz_capi_c_cdylib, zenoh_c_oracle,
     zenoh_c_shared_library, PortReservation,
 };
-
-/// The oracle, or `None` with a LOUD note naming what to do about it.
-fn oracle_or_note() -> Option<PathBuf> {
-    match zenoh_c_oracle() {
-        Some((include, _libdir, _examples)) => Some(include),
-        None => {
-            eprintln!(
-                "skip: the zenoh-c ORACLE is absent. This leg needs zenoh-c's headers \
-                 and libzenohc.so (default prefix ~/.local, override WZ_ZENOH_C_PREFIX). \
-                 Layer C1cc with WZ_C1CC_REQUIRE=1 fails instead of skipping."
-            );
-            None
-        }
-    }
-}
 
 /// One session, one querier, one SESSION-LOCAL queryable, two reads.
 ///
@@ -185,7 +170,7 @@ fn run_both_arms(include: &Path) -> (String, String) {
         )
     });
 
-    let reference = zenoh_c_shared_library().expect("the oracle resolved above");
+    let reference = zenoh_c_shared_library();
     let libdir_ref = reference
         .parent()
         .expect("libzenohc.so has a parent")
@@ -245,9 +230,7 @@ fn run_both_arms(include: &Path) -> (String, String) {
 #[ignore = "opens a session and reads a zenoh-c oracle; run by run-ci Layer C1cc \
             (which builds the matching ABI arm this needs)"]
 fn a_session_local_queryable_satisfies_its_own_querier_on_wz_and_libzenohc() {
-    let Some(include) = oracle_or_note() else {
-        return;
-    };
+    let (include, _, _) = zenoh_c_oracle();
     assert_zenoh_c_arm_pairing(&include);
     let (wz_stdout, ref_stdout) = run_both_arms(&include);
 
