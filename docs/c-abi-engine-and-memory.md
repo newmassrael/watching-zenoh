@@ -411,3 +411,32 @@ proved to reach none from its doors and aborts where it is built to, and a panic
 catches is already a defect this gate refuses, not a state a lock should keep. The two builds now
 mean one thing by a lock. The lock is `wz-host-sync`'s `RawLock`, whose release hands the lock to a
 sleeper rather than to whichever thread takes it first.
+
+### A face's snapshot holds its texts in place
+
+A face's snapshot (`FaceSnapshot` in `crates/wz-session-core/src/face.rs`) and each of its links'
+(`LinkSnapshot`) hold every text in place, so making one allocates nothing and reaches no growth
+of a collection. Each text is sized by a limit of `deploy/wz-config.toml`, and a value past it is
+refused where it comes in, never cut: a locator a program states past `MAX_LOCATOR_LEN`
+(`Z_EINVAL` at a C door, its text saying to raise `CONFIG_WZ_LIMIT_MAX_LOCATOR_LEN`), a
+certificate's common name past `LINK_COMMON_NAME_BYTES` (the link is refused at its handshake's
+end), an open whose `transport/unicast/max_links` is past `MAX_FACE_LINKS` (`Z_EINVAL`).
+
+| part | bytes, as the bounds size it |
+|---|---|
+| each of a link's two ends (`LinkLocator`) | the largest of `MAX_LOCATOR_LEN`, the group row (`MAX_GROUP_ENDPOINT_LEN`, or `MAX_RAWETH_ENDPOINT_LEN` with raw Ethernet) and the longest IP end (69), and a word |
+| a group link's locator and endpoint (`GroupText`, each) | the group row, and a word |
+| the peer's common name (`CommonName`) | `LINK_COMMON_NAME_BYTES`, and a word |
+| the interfaces (`InterfaceNames`) | `LINK_INTERFACES` names of `LINK_INTERFACE_NAME_BYTES`, each with a word |
+| a face's links (`FaceLinks`) | `MAX_FACE_LINKS` links with the multilink extension, else one, and a word |
+
+| build | locator, group row, common name, interfaces | `LinkSnapshot` | `FaceSnapshot` | read |
+|---|---|---|---|---|
+| default, 64-bit host | 270, 96, 256, 4 of 40 | 1,272 | 1,304 (one link), 10,208 (8 links) | measured: `a_snapshot_holds_its_fields_in_place_and_nothing_besides` |
+| MCU image (`deploy/zephyr-capi-pico`, `zephyr-mcu-speed` arm W, `zephyr-admin-node`), 32-bit | 64, 96, 256, 4 of 40 | about 860 | about 890 (one link) | computed from the parts above, not measured |
+
+The test pins the default's bytes and the formula in every build, so a field added to either
+snapshot turns it red. On an MCU image the group row, not the locator, sets an end's size: a
+`MAX_LOCATOR_LEN` below 96 shrinks the node's locator rows but not a snapshot's ends, and the
+common name is the largest single part. The images state 64, the value the default was before it
+moved to 270 to hold a host named by the longest name RFC 1035 allows.
