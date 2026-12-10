@@ -883,7 +883,7 @@ section = "3"
 status = "not-started"
 families = ["publish-tx"]
 cases = ["*"]
-owner = "size"
+owner = "perfput"
 
 [[step]]
 id = "S3-1b"
@@ -893,7 +893,7 @@ section = "3"
 status = "not-started"
 families = ["publish-tx"]
 cases = ["*"]
-owner = "size"
+owner = "perfput"
 after = ["S3-1a"]
 
 [[step]]

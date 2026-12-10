@@ -735,3 +735,67 @@ these files; the first `declare-recv` run sets whether step 16 is worth its figu
 Each is one commit, measured with `opprofile declare-recv,open,none` against the tip before it, and
 reverted where it does not reduce; the figures are of the readings above, not measurements, and
 the order among them and against section 16.3 is set by the first measured `declare-recv`.
+
+## 18. The put and the declarations told, at `62d52d2721`
+
+### 18.1 Measured basis
+
+pc5, `scripts/pico-compare.sh opprofile`, run `host-20261210T112823-25` on `62d52d2721`: the put
+costs W 2,779.9 and P 2,375.0 instructions an operation net of the loop (1.17), a declaration told
+to the session (`declare-recv`, a subscriber and its undeclaration, each its own frame) W 6,840.7
+and P 4,105.6 (1.67). The run's report holds each arm's twenty largest functions by their own
+instructions; the rest of the line (about 1,200 of the put, 3,300 and 1,600 of the declarations)
+lies below them and is read from the run's `per-op.tsv` when the first step is measured. By
+layer, the twenty of each arm:
+
+| put, layer | W | P | of it |
+|---|---:|---:|---|
+| the door | 123 | 279 | `publisher_write`; `_z_publisher_put_impl`, `_z_write`, `_z_n_msg_make_push_put`, `_z_svec_copy` |
+| the engine's prepared put | 419 | - | `put_on_links` 231, `legs_after_take` 145, `send_prepared` 43 |
+| the message's layers to its frame | 646 | 169 | `send_as` 148, `dispatch_network_message_in` 189, `TxRoute::write` 119, `push_within` 148, `send_whole` 42; `_z_send_n_msg` 52, `_z_transport_tx_send_n_msg` 117 |
+| the frame's room and hand-over | 360 | 177 | `hand_over` 78, `hand_through` 74, `reserve_clear` 47, `hand_back` 45, `append` 40, `reserved` 38, `wait_for_room_lent` 38; the transmit mutex 107, `_z_link_send_wbuf` 70 |
+| the encoding | 140 | 623 | `encode_vle` 64, `memcpy` 76; `_z_wbuf_write_bytes` 188, `_z_wbuf_write` 84, the push's encoders 182, the numbers 106, `memcpy` 63 |
+| the heap | - | 99 | `malloc` 45, `_int_free` 54 |
+
+| declaration told, layer | W | P | of it |
+|---|---:|---:|---|
+| the read of its frame | 1,338 | 400 | `dispatch_datagram` 410, `receive` 366, `walk_records` 104, `read` 104, `admit_head_in_place` 96, `walk_lent` 122, `record` 136; `_z_unicast_handle_frame` 216, `_z_unicast_process_messages` 122, `_z_zbuf_view` 62 |
+| the decode | 626 | 803 | `read_declare` 483, `read_vle_inner` 143; the numbers 480, `_z_network_message_decode` 170, `_z_declaration_decode` 78, the key 75 |
+| the tables | 1,063 | 728 | `dispatch_declare_record` 244, `declare` 212, `keyexpr_walk` 223, `next_row` 122, `dispatch_record_with_local` 90, `lend_ref` 90, `split_with` 82; the interests' key match 324, `_z_interest_process_declares` 124 and `undeclares` 103, the lookup of the interests 86, `_z_handle_network_message` 91 |
+| the let-go | 486 | - | `publish_verdicts_at` 234, `left_dues` 146, `any_declares` 106 |
+| the heap and the locks | - | 561 | |
+
+### 18.2 What makes the difference
+
+The put is held by three keepers of the same message, each deciding again what it is and where
+it goes: the engine's prepared put, read as a set of faces and walked (`put_on_links`,
+`send_prepared`, `legs_after_take`); four bodies of the core between the leg and its frame
+(`send_as`, the dispatch, the route's write, the place's push), each reading the message's
+conduit, room and terms anew; and the ring, which books a frame that leaves at once as a record a
+later reader could find. zenoh-pico builds the message once and writes it to its one buffer under
+its one transmit lock. W's encoding is the cheaper by about 480 and its door by about 150; the
+three keepers are about 1,400 against pico's 350. A declaration told is read through the general
+record path every kind takes (the stream's frame per datagram, the walk, the record's take of the
+session), handed to every plane, and the let-go after it re-derives every write filter's verdict
+and the session's due because the one count of the faces' writes moved, whatever key the
+declaration named; zenoh-pico switches on the declaration's kind once and calls only the
+interests whose key the declaration's meets.
+
+### 18.3 Steps
+
+The size register's rows on the same functions (`deploy/size_register.toml`: S3-1a, S3-1b,
+S3-1c, S3-2) are this lane's, so each step is the one change that lowers both the instructions and
+the bytes; each is measured with `opprofile put,declare-recv,none` and the size gate's cases
+against the tip before it, and reverted where neither falls.
+
+| step | structure | register row |
+|---|---|---|
+| 19 | the leg borrows the put's one record and names the key alone | S3-1a |
+| 20 | the decision is the record | S3-1b |
+| 21 | a whole frame's send is one body from the leg to the link's ring: the core's entry takes the leg's record, and one keeper holds the frame's room | S3-1c, S3-2 |
+| 22 | a prepared put holds the face place its plan reached and is written there, with no walk of a set | |
+| 23 | a declaration told marks the write filters whose key its key meets, and the let-go re-derives those alone (step 16) | |
+| 24 | a Declare goes by its kind to the one plane that keeps that kind (step 17) | |
+
+Steps 21 and 24 are designed from the `per-op.tsv` of the first measured step; 23 and 24 meet
+the declaration path the sessions lane holds and wait for its word.
