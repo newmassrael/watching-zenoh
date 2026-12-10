@@ -5688,6 +5688,22 @@
       "carry_forward_bullets": [
         "A blocking reply on the send-lock form is dropped when the coop ring is full; one kept store for every form (lane nr-neg)."
       ]
+    },
+    "Round 5055": {
+      "decision_summary": "- One reader judges a commit over every hosted unit; a commit whose push run was replaced takes the verdict of the next push run that holds it, unit by unit, only where the unit's fingerprint is the same at both commits.",
+      "changes_bullets": [
+        "355178029a feat(ci): Read one commit's verdict over every hosted unit",
+        "c3cf9dfe64 feat(ci): Give a replaced push run's commit its range run's verdicts"
+      ],
+      "verification_bullets": [
+        "commit_verdict selftest 29/29 and check pass; the fingerprint reader was probed on the repository at HEAD and HEAD~3; the coordinator read a replaced commit's verdict with --sha."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Change runs, the bisect over unjudged commits and the cancelled-run reader follow on cijudge-1210 (lane cijudge); dll_lanes --reds reads commit_verdict next (lane dlllanes)."
+      ]
     }
   },
   "inventory_entries": {
