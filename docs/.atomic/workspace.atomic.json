@@ -5385,6 +5385,36 @@
       "carry_forward_bullets": [
         "The C1cs text budget reds are being attributed by symbol diff (lane nr-c1cs)."
       ]
+    },
+    "Round 5036": {
+      "decision_summary": "- The live twin of the atom test graph is asked with the catalog handed in, as the lane asks.",
+      "changes_bullets": [
+        "43bd864943 fix(atom-test-graph): Ask the live twin with the catalog handed in"
+      ],
+      "verification_bullets": [
+        "atom_test_graph --selftest red on the old call and green on the new; retired_script_gate, prose_feature_gate and facade_forward_gate pass."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The catalog-less graph call goes away; depth_axis_census and token_plane_parity_gate hand the catalog in (lane a3twin)."
+      ]
+    },
+    "Round 5037": {
+      "decision_summary": "- A measurement command requires the quiet-measurement capability as well as tolerating the measure taint, so it runs only on the measurement machine.",
+      "changes_bullets": [
+        "8023814f14 build(bx): Require a quiet measurement machine for measurement commands"
+      ],
+      "verification_bullets": [
+        "bx --explain-candidates --command pico-perf names pc5 as the only candidate."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
