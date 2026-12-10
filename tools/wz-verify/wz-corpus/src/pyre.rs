@@ -495,6 +495,11 @@ impl<'t> Caps<'t> {
         self.spans[0].map(|s| s.1).unwrap_or(0)
     }
 
+    /// `m.span(i)`: None when the group did not take part.
+    pub fn span(&self, i: usize) -> Option<(usize, usize)> {
+        self.spans.get(i).copied().flatten()
+    }
+
     /// `m.group(i)`: None when the group did not take part.
     pub fn get(&self, i: usize) -> Option<&'t str> {
         self.spans
