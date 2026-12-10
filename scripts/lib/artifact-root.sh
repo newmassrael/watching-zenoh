@@ -36,6 +36,12 @@
 #       workspace of the checkout the mirrored target directory, so the
 #       script's cargo calls need no edit.
 #
+#   wz_cargo_shim_first
+#       Puts that shim first on PATH, once, whatever sourced this before; the
+#       init calls it under a root, and scripts/run-ci.sh with or without one,
+#       for the diagnostics every cargo of a lane collects (the shim's header,
+#       WZ_CARGO_KEEP_GOING).
+#
 #   wz_artifact_dir <path>
 #       The product location of a path of the checkout, absolute or relative to
 #       the current directory. A path outside the checkout is printed unchanged:
@@ -101,12 +107,7 @@ wz_artifact_root_init() {
     }
     WZ_ARTIFACTS="$root"
     export WZ_ARTIFACT_ROOT="$root"
-    # The shim directory goes first, once, whatever sourced this before.
-    local shim="$_wz_ar_checkout/scripts/lib/artifact-root-bin"
-    case ":$PATH:" in
-    *":$shim:"*) ;;
-    *) export PATH="$shim:$PATH" ;;
-    esac
+    wz_cargo_shim_first
     # Python writes `__pycache__` beside every module it imports; under a root it
     # writes there instead (the interpreter's own switch, 3.8 and later).
     export PYTHONPYCACHEPREFIX="$root/.pycache"
@@ -114,6 +115,14 @@ wz_artifact_root_init() {
     # switch turns the optional write off, and nothing a lane asks git needs it.
     export GIT_OPTIONAL_LOCKS=0
     return 0
+}
+
+wz_cargo_shim_first() {
+    local shim="$_wz_ar_checkout/scripts/lib/artifact-root-bin"
+    case ":$PATH:" in
+    *":$shim:"*) ;;
+    *) export PATH="$shim:$PATH" ;;
+    esac
 }
 
 wz_artifact_dir() {

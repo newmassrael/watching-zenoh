@@ -470,6 +470,12 @@ cd "$repo_root" || exit 2
 # shellcheck source=scripts/lib/artifact-root.sh
 source scripts/lib/artifact-root.sh
 wz_artifact_root_init "$repo_root" || exit 2
+# Every cargo a lane starts shows all its diagnostics in one run: a build, check or clippy goes on
+# past the first crate that fails and a test run past the first test binary that fails. The same
+# shim adds the flags (its header), so it is first on PATH whether or not a root is set; cargo's
+# exit status is the call's either way, so no verdict moves.
+export WZ_CARGO_KEEP_GOING=1
+wz_cargo_shim_first
 
 # ─── shared oracle gates ───────────────────────────────────────────
 # Sourced, not invoked: these are function definitions, and the lanes need them
