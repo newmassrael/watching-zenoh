@@ -1,0 +1,34 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Repay the night and push reds that had no owner: the each-feature lane C1ef (folded forms, run by part on the fleet and in a 16-shard nightly job), host-lock, layer direction, fact owner, the limit reads, retired digests, the ARM archive port, test expectations, the artifact root of size-explain, the offline build and the config end-to-end leg.
+'''
+changes = '''
+- feat(ci): Check every member with each feature alone, Layer C1ef.
+- test(oracle-arms): Expect the two shm prefixes by their tree paths.
+- fix(capi-pico): Read a judge's sender slots through the rows' method.
+- fix(offline-build): Drop two build scripts no bundle reaches now.
+- fix(artifact-root): Write size-explain's report under the root.
+- test(wz-verify): Expect the moved allowed file and the oracle's prefix.
+- fix(archive-arm): Read the oracle's arm in the shared builds, as ported.
+- fix(retired-scripts): Write the digests of five carried script edits.
+- fix(limit-read): List the two constants that size the kept Requests.
+- fix(fact-owner): Own a face's refused Finals by the read task.
+- fix(layer-direction): Count the defaults image macro a helper.
+- fix(host-lock): Allow the model checker's lock, not the gone std door.
+- fix(codegen-build): Name the sce-codegen fixture in its door.
+- refactor(runtime-posix): Name the console's two host writers apart.
+- test(capi-dissect): Expect a later file's rows read off its own section.
+- test(netns): Run the network isolation tests in Layer M by name.
+- fix(lane-build): Drop Layer M's demo row, which builds no demo now.
+- fix(crossimpl): Read the demo and zenoh-c resolvers the tests now call.
+- fix(runtime-posix): Import the network entry only where tests enter.
+- test(app-transport): Part the two locator bounds in either order.
+- fix(admin): Keep a reply's Put payload as the run it is lent.
+- fix(capi-pico-ext): Give the shared result tests their file resolver.
+'''
+verification = '''
+- Agent: each_feature --selftest ok; runci_plan --selftest 73 ok; soft_job_gate --check 0; the commit hook planner passed; bx wz-verify tests host_lock, archive_arm, oracle_arms, artifact_root_lint passed. Hosted CI judges after landing.
+'''
+carry = '''
+- C1ef first fleet run builds its red list; its 16 shards move to the dynamic bins of lane neg3 when they land.
+'''
