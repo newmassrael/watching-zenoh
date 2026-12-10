@@ -565,6 +565,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-pico/src/session_region.rs` | S7 | |
 | `crates/wz-capi-pico/src/session_step.rs` | S12 | |
 | `crates/wz-capi-pico/src/session_task.rs` | S7 | |
+| `crates/wz-capi-pico/src/session_value.rs` | S7 | |
 | `crates/wz-capi-pico/src/sim_world.rs` | excluded: test | The simulated world of the unit tests: sessions over a transport the program supplies, stepped from the test's thread; compiled only under `#[cfg(test)]` (`lib.rs`). |
 | `crates/wz-capi-pico/src/sized.rs` | S7 | |
 | `crates/wz-capi-pico/src/sized_in.rs` | S7 | |
