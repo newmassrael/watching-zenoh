@@ -6,22 +6,21 @@
 //! next, at once or, with `dial-in-flight`, when the refusal comes later, answering one refusal
 //! once none is left.
 //!
-//! Dialing is cold: it runs once per link, never per message. Its plane is one body generic over
-//! nothing, [`dial_step`], which reads a [`LinkPlan`] (the endpoint's text, as the open wrote it
-//! in the session's row, and whether the network resolves names) and a [`DialCursor`], and answers
-//! what the dial asks of the stack next ([`DialAsk`]): a link begun at an address, a host
-//! resolved, or the dial's refusal. What touches the stack's own types is the short shell that
-//! does what it is asked (`begin`, `HostWalk::pass_on`): the stack begins a link at one
-//! address as an address of the endpoint dialled (`SessionLinks::begin_initiator_for`, handed
-//! the endpoint as a [`DialPeer`], so a secure channel checks the server by the host name written
-//! and not by the address the name resolved to) and resolves a name (`SessionLinks::resolve`),
-//! and no trait object is made for the plane. The faces begin a dial here
+//! Dialing is cold: it runs once per link, never per message. Its body is [`begin`]: the plan
+//! ([`LinkPlan`], the endpoint's text as the open wrote it in the session's row and the reader
+//! the network reads it by) is read once into what it names; an address is begun at once, and a
+//! host is resolved into its [`HostWalk`], whose addresses are begun in the order the resolver
+//! answered until the network does not refuse one, as zenoh-pico's open walks the resolver's
+//! answer inside its one call (`vendor/zenoh-pico/src/link/transport/tcp/tcp_posix.c` @
+//! `it = it->ai_next`). The stack begins a link at one address as an address of the endpoint
+//! dialled (`SessionLinks::begin_initiator_for`, handed the endpoint as a [`DialPeer`], so a
+//! secure channel checks the server by the host name written and not by the address the name
+//! resolved to) and resolves a name (`SessionLinks::resolve`). The faces begin a dial here
 //! (`LinkSupervisor::begin_dial`), hold the [`Begun`] dial and, with `dial-in-flight`, pass it on
 //! with `HostWalk::pass_on` when the network refuses the address it is under way to. Without it
 //! a begun dial keeps no address to pass to: the IP stack's dial is answered in the call that
-//! begins it, so the walk of `begin` meets each refusal of it, as zenoh-pico's open walks the
-//! resolver's answer inside its one call, and a dial another stack answers later is refused by
-//! the refusal it answers.
+//! begins it, so the walk of `begin` meets each refusal of it, and a dial another stack answers
+//! later is refused by the refusal it answers.
 
 use core::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 
@@ -29,6 +28,7 @@ use crate::link_cells::CountKind;
 use crate::locator_text::{dial_reader, DialReader, DialTarget, NamedHost, NamedLink};
 use crate::session_drive::{LinkProto, Locator, SessionLinks};
 use crate::stream_link::DialPeer;
+use wz_session_core::transport_refusal::DialRefused;
 use wz_session_core::transport_refusal::LinkOpenError;
 use wz_session_core::transport_refusal::Refusal;
 
@@ -71,6 +71,12 @@ impl<'a> LinkPlan<'a> {
     pub fn endpoint(&self) -> &'a str {
         self.endpoint
     }
+
+    /// What the endpoint's text names, read once and before any resolver is asked: an address to
+    /// begin a link at, a host to resolve, or the endpoint's own refusal of a text no dial reaches.
+    pub fn target(&self) -> Result<DialTarget<'a>, DialRefused> {
+        (self.read)(self.endpoint)
+    }
 }
 
 /// The addresses of a named host a dial has not tried yet, each at the port the name is dialled
@@ -95,6 +101,22 @@ impl HostWalk {
         next: 0,
         link: NamedLink::Ip(LinkProto::Udp),
     };
+
+    /// The walk of the addresses of the host `name` names, which `resolve` writes at the front of
+    /// the room it is handed and counts, from the first: those past the room are not kept, and
+    /// each is dialled over the link the name names.
+    pub(crate) fn of(
+        name: &NamedHost<'_>,
+        resolve: impl FnOnce(&mut [SocketAddr]) -> usize,
+    ) -> Self {
+        let mut walk = Self {
+            link: name.link(),
+            ..Self::NONE
+        };
+        let found = resolve(&mut walk.addresses);
+        walk.count = u8::try_from(found.min(HOST_ADDRESSES)).unwrap_or(0);
+        walk
+    }
 
     /// How many addresses are left to dial.
     pub fn left(&self) -> usize {
@@ -138,90 +160,6 @@ impl HostWalk {
     }
 }
 
-/// Where a dial of one plan stands: whether its endpoint's text was read, and the addresses of
-/// the host it names that are left to dial. A dial begins at [`DialCursor::START`] and keeps its
-/// [`HostWalk`] once a link is begun.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct DialCursor {
-    read: bool,
-    walk: HostWalk,
-}
-
-impl DialCursor {
-    /// A dial whose endpoint has not been read yet.
-    pub const START: Self = Self {
-        read: false,
-        walk: HostWalk::NONE,
-    };
-
-    /// The room the network's resolver writes the host's addresses in, at the front, when the
-    /// dial asks for them ([`DialAsk::Resolve`]).
-    pub fn room(&mut self) -> &mut [SocketAddr] {
-        &mut self.walk.addresses
-    }
-
-    /// The resolver wrote `count` addresses at the front of [`Self::room`]: those past the room
-    /// are not kept, and the dial walks them from the first.
-    pub fn resolved(&mut self, count: usize) {
-        self.walk.count = u8::try_from(count.min(HOST_ADDRESSES)).unwrap_or(0);
-        self.walk.next = 0;
-    }
-
-    /// The addresses left after the one a link was begun at, for the dial to pass to later.
-    pub fn walk(&self) -> HostWalk {
-        self.walk
-    }
-}
-
-/// What a dial asks of the stack next ([`dial_step`]).
-// A path's text is held in place up to MAX_LOCATOR_LEN, with a heap or without one, so the
-// variants that name a path are as large as the bound; a value of this type is a step's, on the
-// stack, never a table's row, and boxing the large ones would take the heap a fixed build has not.
-#[allow(clippy::large_enum_variant)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DialAsk<'a> {
-    /// Begin a link at this locator: the address the endpoint names, or the next of its host's.
-    Begin(Locator),
-    /// Resolve this host into the cursor's room ([`DialCursor::room`]) and tell the cursor how
-    /// many addresses were written ([`DialCursor::resolved`]).
-    Resolve(NamedHost<'a>),
-    /// No link is begun: why. The endpoint's own refusal for a text no dial reaches, read before
-    /// any resolver is asked; the network's otherwise, the refusal of the last address tried, and
-    /// [`LinkOpenError::Refused`] for a host that resolves to no address, an answer of the
-    /// network a later dial may not meet.
-    Refused(Refusal),
-}
-
-/// The next move of the dial of `plan` at `at`, after `last`, the network's refusal of the
-/// address the dial was last asked to begin at (`None` when it asked none or the resolver was
-/// asked): the endpoint's text is read at the first step, and an address it names is begun with
-/// no address to pass to; a host it names is resolved, then each of its addresses begun in turn
-/// until one is not refused at once. Out of line and generic over nothing: every dial of every
-/// stack reads its text and walks its host here, in one body.
-#[cold]
-#[inline(never)]
-pub fn dial_step<'a>(
-    plan: &LinkPlan<'a>,
-    at: &mut DialCursor,
-    last: Option<LinkOpenError>,
-) -> DialAsk<'a> {
-    if !at.read {
-        at.read = true;
-        return match (plan.read)(plan.endpoint) {
-            Ok(DialTarget::At(to)) => DialAsk::Begin(to),
-            Ok(DialTarget::Named(name)) => {
-                at.walk.link = name.link();
-                DialAsk::Resolve(name)
-            }
-            Err(refused) => DialAsk::Refused(Refusal::Locator(refused)),
-        };
-    }
-    match at.walk.next_locator() {
-        Some(to) => DialAsk::Begin(to),
-        None => DialAsk::Refused(Refusal::Link(last.unwrap_or(LinkOpenError::Refused))),
-    }
-}
-
 /// A dial begun: the stack's dial, and, with `dial-in-flight`, the addresses of its host it
 /// passes to when that one is refused once under way.
 pub struct Begun<D> {
@@ -247,9 +185,11 @@ impl<D> Begun<D> {
 /// address it names, or of the first address of the host it names that the network begins, the
 /// rest kept for the dial to pass to with `dial-in-flight`. Each address is begun as an address
 /// of `peer`, the endpoint and the row of the session's that holds it, so the stack makes the link
-/// of that endpoint's material. Refused with why ([`DialAsk::Refused`]): the caller names the
-/// endpoint in the refusal it makes of it. The shell of [`dial_step`] over the stack: it does what
-/// the dial asks and nothing else, so its body is the stack's two calls and the loop.
+/// of that endpoint's material. Refused with why: the endpoint's own refusal for a text no dial
+/// reaches, read before any resolver is asked; the network's otherwise, the refusal of the last
+/// address tried, and [`LinkOpenError::Refused`] for a host that resolves to no address, an answer
+/// of the network a later dial may not meet. The caller names the endpoint in the refusal it
+/// makes of it.
 #[cold]
 #[inline(never)]
 pub(crate) fn begin<N: CountKind, L: SessionLinks<N>>(
@@ -262,43 +202,44 @@ pub(crate) fn begin<N: CountKind, L: SessionLinks<N>>(
     #[cfg(not(feature = "dial-address-reader"))]
     let reads_addresses = false;
     let plan = LinkPlan::new(peer.endpoint(), links.resolves(), reads_addresses);
-    let mut at = DialCursor::START;
-    let mut last = None;
-    loop {
-        match dial_step(&plan, &mut at, last) {
-            DialAsk::Begin(to) => match links.begin_initiator_for(to, peer) {
-                Ok(pending) => {
-                    return Ok(Begun {
-                        pending,
-                        #[cfg(feature = "dial-in-flight")]
-                        walk: at.walk(),
-                    })
-                }
-                Err(why) => last = Some(why),
-            },
-            DialAsk::Resolve(name) => {
-                let found = links.resolve(&name, at.room());
-                at.resolved(found);
+    let mut walk = match plan.target().map_err(Refusal::Locator)? {
+        DialTarget::At(to) => {
+            return links
+                .begin_initiator_for(to, peer)
+                .map(Begun::alone)
+                .map_err(Refusal::Link)
+        }
+        DialTarget::Named(name) => HostWalk::of(&name, |room| links.resolve(&name, room)),
+    };
+    let mut last = LinkOpenError::Refused;
+    while let Some(to) = walk.next_locator() {
+        match links.begin_initiator_for(to, peer) {
+            Ok(pending) => {
+                return Ok(Begun {
+                    pending,
+                    #[cfg(feature = "dial-in-flight")]
+                    walk,
+                })
             }
-            DialAsk::Refused(why) => return Err(why),
+            Err(why) => last = why,
         }
     }
+    Err(Refusal::Link(last))
 }
 
 #[cfg(test)]
 mod tests {
     use core::net::SocketAddr;
 
-    use super::{dial_step, DialAsk, DialCursor, LinkPlan, HOST_ADDRESSES};
+    use super::{HostWalk, LinkPlan, HOST_ADDRESSES};
+    use crate::locator_text::{DialTarget, NamedHost};
     use crate::session_drive::{LinkProto, Locator};
     use wz_session_core::transport_refusal::DialRefused;
-    use wz_session_core::transport_refusal::LinkOpenError;
-    use wz_session_core::transport_refusal::Refusal;
 
     const HOST: &str = "tcp/router.example:7447";
 
-    fn tcp(at: SocketAddr) -> DialAsk<'static> {
-        DialAsk::Begin(Locator::ip(LinkProto::Tcp, at))
+    fn tcp(at: SocketAddr) -> Locator {
+        Locator::ip(LinkProto::Tcp, at)
     }
 
     /// The host's addresses as a resolver answers them, at the name's port.
@@ -309,71 +250,67 @@ mod tests {
         ]
     }
 
-    /// A dial of `HOST` stepped past its resolve, the resolver having written `found`.
-    fn resolved(plan: &LinkPlan<'static>, found: &[SocketAddr]) -> DialCursor {
-        let mut at = DialCursor::START;
-        let DialAsk::Resolve(name) = dial_step(plan, &mut at, None) else {
-            panic!("a host name is resolved first");
+    /// The host `plan` names, which a test of a name reads first.
+    fn named<'a>(plan: &LinkPlan<'a>) -> NamedHost<'a> {
+        let Ok(DialTarget::Named(name)) = plan.target() else {
+            panic!("a host name is resolved");
         };
+        name
+    }
+
+    /// The walk of `plan`'s host, the resolver having written `found`.
+    fn resolved(plan: &LinkPlan<'_>, found: &[SocketAddr]) -> HostWalk {
+        let name = named(plan);
         assert_eq!((name.host(), name.port()), ("router.example", 7447));
-        for (place, address) in at.room().iter_mut().zip(found) {
-            *place = *address;
-        }
-        at.resolved(found.len());
-        at
+        HostWalk::of(&name, |room| {
+            for (place, address) in room.iter_mut().zip(found) {
+                *place = *address;
+            }
+            found.len()
+        })
     }
 
-    /// An address is begun at the first step, with no resolver asked and no address to pass to;
-    /// its refusal is the dial's. Read over a network without a resolver, whose dial reads an
-    /// address with or without `dial-address-reader`. Turned red by an address read as a name, or
-    /// a refusal of the address that asks for another one.
+    /// An address is the plan's target as written, read with no resolver asked, over a network
+    /// without a resolver, whose dial reads an address with or without `dial-address-reader`.
+    /// Turned red by an address read as a name.
     #[test]
-    fn an_address_is_begun_at_once_and_its_refusal_is_the_dials() {
+    fn an_address_is_read_as_its_target_with_no_resolver() {
         let plan = LinkPlan::new("tcp/127.0.0.1:7447", false, false);
-        let mut at = DialCursor::START;
         assert_eq!(
-            dial_step(&plan, &mut at, None),
-            tcp(SocketAddr::from(([127, 0, 0, 1], 7447)))
-        );
-        assert_eq!(at.walk().left(), 0, "an address has none to pass to");
-        assert_eq!(
-            dial_step(&plan, &mut at, Some(LinkOpenError::Unsupported)),
-            DialAsk::Refused(Refusal::Link(LinkOpenError::Unsupported))
+            plan.target(),
+            Ok(DialTarget::At(tcp(SocketAddr::from((
+                [127, 0, 0, 1],
+                7447
+            )))))
         );
     }
 
-    /// A host whose first address the network refuses is dialled at its second, in the order the
-    /// resolver answered; the refusal of the last address tried is the dial's. Turned red when the
-    /// walk stops at the first refusal, dials out of order, or answers an earlier refusal.
+    /// A host's addresses are walked in the order the resolver answered, each once and over the
+    /// link the name names, and the walk ends when none is left. Turned red when the walk skips an
+    /// address, dials out of order, dials one twice, or goes on past the last.
     #[test]
-    fn an_endpoint_whose_first_address_refuses_dials_the_second() {
+    fn a_hosts_addresses_are_walked_in_the_resolvers_order() {
         let plan = LinkPlan::new(HOST, true, false);
         let [v6, v4] = addresses();
-        let mut at = resolved(&plan, &[v6, v4]);
-        assert_eq!(dial_step(&plan, &mut at, None), tcp(v6));
-        assert_eq!(at.walk().left(), 1);
-        assert_eq!(
-            dial_step(&plan, &mut at, Some(LinkOpenError::Refused)),
-            tcp(v4)
-        );
-        assert_eq!(at.walk().left(), 0);
-        assert_eq!(
-            dial_step(&plan, &mut at, Some(LinkOpenError::Exhausted)),
-            DialAsk::Refused(Refusal::Link(LinkOpenError::Exhausted))
-        );
+        let mut walk = resolved(&plan, &[v6, v4]);
+        assert_eq!(walk.left(), 2);
+        assert_eq!(walk.next_locator(), Some(tcp(v6)));
+        assert_eq!(walk.left(), 1);
+        assert_eq!(walk.next_locator(), Some(tcp(v4)));
+        assert_eq!(walk.left(), 0);
+        assert_eq!(walk.next_locator(), None);
+        assert_eq!(walk.left(), 0, "a walk past its last address stays there");
     }
 
-    /// A host that resolves to no address is refused as a link the other end did not take, which
-    /// a later dial may find. Turned red by a refusal for good, or a dial begun at a place no
-    /// address was written in.
+    /// A host that resolves to no address has none to walk, so no link is begun for it. Turned red
+    /// by a walk that hands a place no address was written in.
     #[test]
-    fn a_host_of_no_address_is_refused_as_not_taken() {
+    fn a_host_of_no_address_has_none_to_walk() {
         let plan = LinkPlan::new(HOST, true, false);
-        let mut at = resolved(&plan, &[]);
-        assert_eq!(
-            dial_step(&plan, &mut at, None),
-            DialAsk::Refused(Refusal::Link(LinkOpenError::Refused))
-        );
+        let mut walk = resolved(&plan, &[]);
+        assert_eq!(walk.left(), 0);
+        assert_eq!(walk.next_locator(), None);
+        assert_eq!(HostWalk::NONE.left(), 0, "CONTROL: a dial of an address");
     }
 
     /// The resolver's addresses past the room are not kept. Turned red by a count past the room,
@@ -381,83 +318,72 @@ mod tests {
     #[test]
     fn addresses_past_the_room_are_not_kept() {
         let plan = LinkPlan::new(HOST, true, false);
-        let mut at = DialCursor::START;
-        assert!(matches!(
-            dial_step(&plan, &mut at, None),
-            DialAsk::Resolve(_)
-        ));
-        at.resolved(HOST_ADDRESSES + 3);
-        assert_eq!(at.walk().left(), HOST_ADDRESSES);
+        let walk = HostWalk::of(&named(&plan), |room| {
+            assert_eq!(room.len(), HOST_ADDRESSES, "the room the walk holds");
+            HOST_ADDRESSES + 3
+        });
+        assert_eq!(walk.left(), HOST_ADDRESSES);
     }
 
-    /// A name is refused at the first step, before any resolver is asked, where no dial of it
-    /// reaches the host written: on a platform without a resolver, whatever the link, a `tls/` one
-    /// too. Over a network that resolves, a `tls/` name is resolved as a `tcp/` one is, with the
-    /// reader of addresses and without it, its channel being handed the name. Turned red by a
-    /// resolve asked where there is no resolver, or by a `tls/` name refused where there is one.
+    /// A name is refused by its plan, before any resolver is asked, where no dial of it reaches the
+    /// host written: on a platform without a resolver, whatever the link, a `tls/` one too. Over a
+    /// network that resolves, a `tls/` name is a host to resolve as a `tcp/` one is, with the
+    /// reader of addresses and without it, its channel being handed the name. Turned red by a host
+    /// handed on where there is no resolver, or by a `tls/` name refused where there is one.
     #[test]
     fn a_name_no_dial_reaches_is_refused_before_the_resolver() {
         for text in [HOST, "tls/router.example:7447"] {
-            let mut at = DialCursor::START;
             assert_eq!(
-                dial_step(&LinkPlan::new(text, false, false), &mut at, None),
-                DialAsk::Refused(Refusal::Locator(DialRefused::NoResolver)),
+                LinkPlan::new(text, false, false).target(),
+                Err(DialRefused::NoResolver),
                 "{text}"
             );
         }
         for reads_addresses in [false, cfg!(feature = "dial-address-reader")] {
-            let mut at = DialCursor::START;
-            let DialAsk::Resolve(name) = dial_step(
-                &LinkPlan::new("tls/router.example:7447", true, reads_addresses),
-                &mut at,
-                None,
-            ) else {
-                panic!("a tls/ name is resolved");
-            };
+            let name = named(&LinkPlan::new(
+                "tls/router.example:7447",
+                true,
+                reads_addresses,
+            ));
             assert_eq!((name.host(), name.port()), ("router.example", 7447));
         }
     }
 
     /// Under the `dial-address-reader` policy off, as in a build without it, an address over a
-    /// network that resolves is its resolver's to read: the first step asks for it, out of its
-    /// brackets, and the address the resolver answers is begun next, with none left to pass to.
-    /// Turned red by an address read by the reader of addresses over such a network (a `Begin` at
-    /// the first step).
+    /// network that resolves is its resolver's to read: the plan hands it on out of its brackets,
+    /// and the address the resolver answers is the walk's one. Turned red by an address read by
+    /// the reader of addresses over such a network (an `At` target).
     #[test]
     fn an_address_without_its_reader_is_the_resolvers_to_read() {
         let found = SocketAddr::from(([0u16, 0, 0, 0, 0, 0, 0, 1], 7447));
         let plan = LinkPlan::new("tcp/[::1]:7447", true, false);
-        let mut at = DialCursor::START;
-        let DialAsk::Resolve(name) = dial_step(&plan, &mut at, None) else {
-            panic!("the address is handed to the resolver");
-        };
+        let name = named(&plan);
         assert_eq!((name.host(), name.port()), ("::1", 7447));
-        if let Some(place) = at.room().first_mut() {
-            *place = found;
-        }
-        at.resolved(1);
-        assert_eq!(dial_step(&plan, &mut at, None), tcp(found));
-        assert_eq!(at.walk().left(), 0, "the one address is begun");
+        let mut walk = HostWalk::of(&name, |room| {
+            room[0] = found;
+            1
+        });
+        assert_eq!(walk.next_locator(), Some(tcp(found)));
+        assert_eq!(walk.left(), 0, "the one address is begun");
     }
 
     /// Under the `dial-address-reader` policy on an address over a network that resolves is read
-    /// by wz's reader and begun at the first step, with no resolver asked; a name is still the
-    /// resolver's. Turned red by a plan that hands the address to the resolver whatever the policy.
+    /// by wz's reader into its target, with no resolver asked; a name is still the resolver's.
+    /// Turned red by a plan that hands the address to the resolver whatever the policy.
     #[cfg(feature = "dial-address-reader")]
     #[test]
     fn an_address_under_the_reader_is_begun_without_the_resolver() {
-        let plan = LinkPlan::new("tcp/[::1]:7447", true, true);
-        let mut at = DialCursor::START;
         assert_eq!(
-            dial_step(&plan, &mut at, None),
-            tcp(SocketAddr::from(([0u16, 0, 0, 0, 0, 0, 0, 1], 7447)))
+            LinkPlan::new("tcp/[::1]:7447", true, true).target(),
+            Ok(DialTarget::At(tcp(SocketAddr::from((
+                [0u16, 0, 0, 0, 0, 0, 0, 1],
+                7447
+            )))))
         );
-        assert_eq!(at.walk().left(), 0, "an address has none to pass to");
-        let mut at = DialCursor::START;
         assert!(
             matches!(
-                dial_step(&LinkPlan::new(HOST, true, true), &mut at, None),
-                DialAsk::Resolve(_)
+                LinkPlan::new(HOST, true, true).target(),
+                Ok(DialTarget::Named(_))
             ),
             "CONTROL: a name is resolved"
         );
