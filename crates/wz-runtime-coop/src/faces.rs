@@ -20,7 +20,6 @@
 
 use alloc::vec::Vec;
 use core::mem::{ManuallyDrop, MaybeUninit};
-use core::ops::Deref;
 
 use wz_session_core::bounded::Static;
 use wz_session_core::bounded::{push_text, BoundedVec, Lent, OnUse, SeqsGrow, Storage};
@@ -28,7 +27,6 @@ use wz_session_core::bounded::{push_text, BoundedVec, Lent, OnUse, SeqsGrow, Sto
 use wz_session_core::bounded::{Arena, LendRefused, TableLender};
 use wz_session_core::caps;
 use wz_session_core::close_reason::CloseReason;
-use wz_session_core::driver_loop::DriverOutcome;
 use wz_session_core::face_table::{self, FacePlace as CoreFacePlace, FaceTable, FaceUp};
 #[cfg(feature = "listen")]
 use wz_session_core::link_admission::{judge_second_link_by, SecondLink};
@@ -45,16 +43,15 @@ use crate::atomic::{fence, AtomicU32, Ordering};
 use crate::dial::Begun;
 #[cfg(feature = "dial-in-flight")]
 use crate::dial::HostWalk;
-use crate::link_cells::{CellRef, CountKind, FaceHeld, FaceParts, OneTask};
+use crate::link_cells::{CountKind, FaceHeld, FaceParts, OneTask};
 use crate::session_drive::{
-    CloseTurn, DynLink, LinkReadiness, LinkWait, LinkWaits, OpenedLink, PendingDial,
-    SessionDatagramLink, SessionLinks, SharedPump, WaitOn, LOOK_US,
+    CloseTurn, LinkReadiness, LinkWait, LinkWaits, OpenedLink, PendingDial, SessionDatagramLink,
+    SessionLinks, SharedPump, WaitOn, LOOK_US,
 };
 #[cfg(feature = "listen")]
 use crate::session_drive::{LinkListener, Locator, PortOpen};
 use crate::stream_link::DialPeer;
 use crate::sync::{FacePlace, Lend, LockKind, NextWord, PlaceHold, PlaceNext};
-use crate::CoopLocalJoinHandle;
 #[cfg(feature = "listen")]
 use wz_session_core::link_life::RetryPace;
 use wz_session_core::transport_refusal::LinkOpenError;
@@ -344,14 +341,6 @@ pub trait FaceWire: FaceSession {
     /// Whether the link owes its stack the rest of a frame it was handed.
     fn owes_write(&self) -> bool;
 
-    /// [`Self::owes_write`] as a holder of the face's place tells it as it lets go: `None`
-    /// while another holder has the link's send half, which tells its own write
-    /// ([`SessionDatagramLink::owes_write_if_free`]). The provided form answers
-    /// [`Self::owes_write`].
-    fn owes_write_if_free(&self) -> Option<bool> {
-        Some(self.owes_write())
-    }
-
     /// Whether the link has input in its stack it cannot read until another link gives a receive
     /// buffer back.
     fn waits_for_buffer(&self) -> bool;
@@ -442,10 +431,9 @@ pub enum WireLook {
     Quiet,
 }
 
-/// How a face's owner tells that the session of a link ended, and ends it ([`Wire`]). A
-/// link whose session runs as a task of the session's set ends with its task ([`TaskEnd`]); a
-/// link whose session its owner steps itself ends as the owner's last step of it said, and is
-/// let go of by the owner once no step of it is under way.
+/// How a face's owner tells that the session of a link ended, and ends it ([`SiteRow::end`]): a
+/// link whose session its owner steps itself ends as the owner's last step of it said, and is let
+/// go of by the owner once no step of it is under way.
 pub trait LinkEnd {
     /// Whether the link's session has ended.
     fn finished(&self) -> bool;
@@ -455,41 +443,13 @@ pub trait LinkEnd {
     fn abort(&self);
 }
 
-/// The end of a link whose session runs as a task of the session's set: the task's handle.
-pub type TaskEnd = CoopLocalJoinHandle<DriverOutcome>;
-
-impl LinkEnd for TaskEnd {
-    fn finished(&self) -> bool {
-        self.is_finished()
-    }
-
-    fn abort(&self) {
-        CoopLocalJoinHandle::abort(self);
-    }
-}
-
-/// One link of a face: the session's half of it (`S`), how its session ends (`E`, [`LinkEnd`]),
-/// the facts of the link the session's step reads ([`LinkReadiness`]), and what its owner waits on for
-/// its input and its room, read off the link when it is made. It reads as the session's half
-/// (`Deref`): what the session sends over the link is that half's. The link is kept behind the
-/// table of its facts alone: a face never steps it, so the entries only a step reaches (the
-/// receive among them) are not kept alive by the face. The link is read through a reference
-/// that counts nothing, while its owner lives.
-pub struct Wire<S, E = TaskEnd, N: CountKind = OneTask> {
-    session: S,
-    end: E,
-    link: CellRef<dyn LinkReadiness, N>,
-    input: Option<WaitOn>,
-    room: Option<WaitOn>,
-}
-
 /// Whether `link` has input in its stack it cannot read until another link gives a receive buffer
 /// back (`SessionDatagramLink::waits_for_buffer`): never in a build that only dials, whose links
 /// read into buffers of their own.
-fn waits_for_buffer<L: ?Sized + LinkReadiness>(link: &L) -> bool {
+fn waits_for_buffer<L: ?Sized + SessionDatagramLink>(link: &L) -> bool {
     #[cfg(feature = "session-unicast-accept")]
     {
-        link.fact_waits_for_buffer()
+        link.waits_for_buffer()
     }
     #[cfg(not(feature = "session-unicast-accept"))]
     {
@@ -498,164 +458,76 @@ fn waits_for_buffer<L: ?Sized + LinkReadiness>(link: &L) -> bool {
     }
 }
 
-impl<S, E: LinkEnd, N: CountKind> Wire<S, E, N> {
-    /// The link whose session half is `session`, ended by `end`: `link` is what the session's
-    /// step reads, behind whatever gates the session put on it, as the type the stack's links are
-    /// read as (`L`), kept here behind the table of its facts; `input_wait` and `room_wait` are
-    /// what its owner waits on for its input and its room, read off the link without the gates
-    /// ([`SessionDatagramLink::input_wait`], [`SessionDatagramLink::room_wait`]).
-    pub fn over<L: ?Sized + DynLink>(
-        session: S,
-        end: E,
-        link: CellRef<L, N>,
-        input_wait: Option<WaitOn>,
-        room_wait: Option<WaitOn>,
-    ) -> Self {
-        Self {
-            session,
-            end,
-            link: L::ref_into_facts(link),
-            input: input_wait,
-            room: room_wait,
+/// A face's link through which the session's half of the link is lent to a send, by a try of the
+/// place that holds it apart from the session's state ([`SiteWire`]). The send is `Send`, since the
+/// place may be one another thread lent last, and it is never waited for.
+pub trait LendsSession: FaceWire {
+    /// The session's half of the link.
+    type Session;
+
+    /// `f` on the session when it is reached now; [`Lend::Held`], with `f` not run, while
+    /// another holder has the link's place, and [`Lend::Empty`] while the place holds no session.
+    fn try_session<U: Send>(&self, f: impl FnOnce(&Self::Session) -> U + Send) -> Lend<U>;
+}
+
+/// The parts of one face's link that the face's place holds ([`FaceSite`]): the session's half of
+/// the link and a handle on the link's facts, each a field of theirs, while the link is up or in
+/// its handshake. The end of the link's session is its row's ([`SiteRow::end`]), and what its owner
+/// waits on is its record's ([`PlacedLink`]), so the parts keep neither.
+pub trait WireParts: FaceParts {
+    /// The session's half of the link.
+    type Session: FaceSession;
+
+    /// The link the parts hold, while they hold one.
+    fn link(&self) -> Option<LentLink<'_, Self::Session>>;
+
+    /// What the record of the parts' link keeps of what the link counts
+    /// ([`PlacedLink::counted_by`]).
+    #[cfg(any(feature = "resource-snapshot", feature = "link-loss-count"))]
+    type Count: MessageCount;
+}
+
+/// A face's link as a lend of its place reaches it ([`WireParts::link`]): the parts' session half
+/// and their handle on the link's facts. The link is reached behind the table of its facts alone: a
+/// holder of the place never steps it, so the entries only a step reaches (the receive among them)
+/// are not kept alive by the place.
+pub struct LentLink<'a, S> {
+    /// The session's half of the link: what the session sends over it goes through.
+    pub session: &'a S,
+    /// The facts of the link the session's step reads ([`LinkReadiness`]).
+    pub facts: &'a dyn LinkReadiness,
+}
+
+impl<S: FaceSession> LentLink<'_, S> {
+    /// Whether the link owes its stack the rest of a frame it was handed, as a holder of the
+    /// place tells it as it lets go: `None` while another holder has the link's send half, which
+    /// tells its own write ([`SessionDatagramLink::owes_write_if_free`]).
+    fn owes_write_if_free(&self) -> Option<bool> {
+        self.facts.fact_owes_write_if_free()
+    }
+
+    /// [`FaceWire::close`].
+    fn close(&self) {
+        if self.session.established() {
+            self.session.end();
         }
     }
 
-    /// Whether the link's session has ended ([`LinkEnd::finished`]).
-    pub fn finished(&self) -> bool {
-        self.end.finished()
+    /// [`FaceWire::tell_close`].
+    fn tell_close(&self) {
+        if self.session.established() {
+            self.session.tell_end();
+        }
     }
 
-    /// End the link's session ([`LinkEnd::abort`]).
-    pub fn abort(&self) {
-        self.end.abort();
-    }
-
-    /// Whether the link holds input it has already taken from its stack.
-    pub fn holds_input(&self) -> bool {
-        self.link.fact_holds_input()
-    }
-
-    /// Whether the link owes its stack the rest of a frame it was handed.
-    pub fn owes_write(&self) -> bool {
-        self.link.fact_owes_write()
-    }
-
-    /// What a wait for room on the link waits on, when its stack gives one.
-    pub fn room_wait(&self) -> Option<WaitOn> {
-        self.room
-    }
-}
-
-impl<S, E, N: CountKind> Deref for Wire<S, E, N> {
-    type Target = S;
-
-    fn deref(&self) -> &S {
-        &self.session
-    }
-}
-
-impl<S: FaceSession, E, N: CountKind> FaceSession for Wire<S, E, N> {
-    fn established(&self) -> bool {
-        self.session.established()
-    }
-
-    fn node(&self) -> Option<SessionZid> {
-        self.session.node()
-    }
-
-    fn reaches(&self, zid: &[u8]) -> bool {
-        self.session.reaches(zid)
-    }
-
-    #[cfg(feature = "listen")]
-    fn dialled(&self) -> bool {
-        self.session.dialled()
-    }
-
-    #[cfg(all(feature = "listen", feature = "transport-multilink"))]
-    fn joins(&self) -> bool {
-        self.session.joins()
-    }
-
-    fn end(&self) {
-        self.session.end();
-    }
-
-    fn tell_end(&self) {
-        self.session.tell_end();
-    }
-
-    fn close_reason(&self) -> Option<CloseReason> {
-        self.session.close_reason()
-    }
-
-    fn end_cause(&self) -> wz_session_core::link::LinkCause {
-        self.session.end_cause()
-    }
-
-    fn closed_whole(&self) -> bool {
-        self.session.closed_whole()
-    }
-
-    #[cfg(any(feature = "listen", feature = "group"))]
-    fn input_seen(&self, ready: bool) {
-        self.session.input_seen(ready);
-    }
-
-    #[cfg(feature = "resource-snapshot")]
-    fn message_reading(&self) -> BuildMessageReading {
-        self.session.message_reading()
-    }
-
-    #[cfg(feature = "link-loss-count")]
-    fn link_loss(&self) -> Option<LinkLoss> {
-        self.session.link_loss()
-    }
-
-    fn offer_kept(&self) {
-        self.session.offer_kept();
-    }
-}
-
-impl<S: FaceSession, E: LinkEnd, N: CountKind> FaceWire for Wire<S, E, N> {
-    fn finished(&self) -> bool {
-        self.end.finished()
-    }
-
-    fn abort(&self) {
-        self.end.abort();
-    }
-
-    fn holds_input(&self) -> bool {
-        self.link.fact_holds_input()
-    }
-
-    fn owes_write(&self) -> bool {
-        self.link.fact_owes_write()
-    }
-
-    fn owes_write_if_free(&self) -> Option<bool> {
-        self.link.fact_owes_write_if_free()
-    }
-
-    fn waits_for_buffer(&self) -> bool {
-        waits_for_buffer(&*self.link)
-    }
-
-    fn input_wait(&self) -> Option<WaitOn> {
-        self.input
-    }
-
-    fn room_wait(&self) -> Option<WaitOn> {
-        self.room
-    }
-
-    // The link writes what it owes first: the session's kept batches wait behind it.
+    /// [`FaceWire::write_owed_now`]. The link writes what it owes first: the session's kept
+    /// batches wait behind it.
     fn write_owed_now(&self) {
-        self.link.fact_write_owed_now();
+        self.facts.fact_write_owed_now();
         self.session.offer_kept();
     }
 
+    /// [`FaceWire::close_turn`].
     // Told first, which a link told already ignores: a link whose place another thread held at the
     // tell would otherwise be drained and ended with no Close. The kept batches are offered next:
     // they stand ahead of the Close the session handed over behind them, so a link that took all
@@ -666,62 +538,14 @@ impl<S: FaceSession, E: LinkEnd, N: CountKind> FaceWire for Wire<S, E, N> {
         }
         self.session.tell_end();
         self.session.offer_kept();
-        self.link.fact_close_turn(now_us)
+        self.facts.fact_close_turn(now_us)
     }
 
+    /// [`FaceWire::step_due_ms`].
     #[cfg(all(feature = "quic", not(feature = "session-slot")))]
-    fn step_due_ms(&self) -> Option<u64> {
-        self.link.fact_step_due_ms()
+    pub fn step_due_ms(&self) -> Option<u64> {
+        self.facts.fact_step_due_ms()
     }
-}
-
-/// A face's link through which the session's half of the link is lent to a send: the session
-/// itself where the face's record holds it ([`Wire`]), or a try of the place that holds it apart
-/// from the session's state ([`SiteWire`]). The send is `Send`, since the place may be one another
-/// thread lent last, and it is never waited for.
-pub trait LendsSession: FaceWire {
-    /// The session's half of the link.
-    type Session;
-
-    /// `f` on the session when it is reached now; [`Lend::Held`], with `f` not run, while
-    /// another holder has the link's place, and [`Lend::Empty`] while the place holds no session.
-    fn try_session<U: Send>(&self, f: impl FnOnce(&Self::Session) -> U + Send) -> Lend<U>;
-}
-
-impl<S: FaceSession, E: LinkEnd, N: CountKind> LendsSession for Wire<S, E, N> {
-    type Session = S;
-
-    fn try_session<U: Send>(&self, f: impl FnOnce(&S) -> U + Send) -> Lend<U> {
-        Lend::Lent(f(&self.session))
-    }
-}
-
-/// A record whose link lies in it counts through the link's session.
-impl<S: FaceSession, E, N: CountKind> LinkCounts for Wire<S, E, N> {
-    #[cfg(feature = "resource-snapshot")]
-    fn message_reading(&self) -> BuildMessageReading {
-        self.session.message_reading()
-    }
-
-    #[cfg(feature = "link-loss-count")]
-    fn link_loss(&self) -> Option<LinkLoss> {
-        self.session.link_loss()
-    }
-}
-
-/// The parts of one face's link that the face's place holds ([`FaceSite`]), read as the link's
-/// wire while the link is up or in its handshake.
-pub trait WireParts: FaceParts {
-    /// The wire the parts hold.
-    type Wire: FaceWire;
-
-    /// The parts' wire, while they hold one.
-    fn wire(&self) -> Option<&Self::Wire>;
-
-    /// What the record of the parts' link keeps of what the link counts
-    /// ([`PlacedLink::counted_by`]).
-    #[cfg(any(feature = "resource-snapshot", feature = "link-loss-count"))]
-    type Count: MessageCount;
 }
 
 /// Parts of a face's link that a send writes through a part of their own (the actions' send path
@@ -735,8 +559,8 @@ pub trait SendParts: WireParts {
     fn tx(&mut self) -> &mut Self::Tx;
 }
 
-/// The bit of a site's next change that is its link's close: told through the wire's own close
-/// ([`FaceWire::close`]), so why the link closes is the wire's to say, and nowhere else.
+/// The bit of a site's next change that is its link's close: told through the link's own close
+/// ([`LentLink::close`]), so why the link closes is the link's to say, and nowhere else.
 const NEXT_CLOSE: u8 = 1;
 
 /// The bit of a site's next change that lets go of the parts the place holds, as the face's link
@@ -1139,7 +963,7 @@ impl<K: LockKind, P: SendParts> Drop for SiteSend<'_, K, P> {
     }
 }
 
-/// Close the link of the parts `held` holds, through their wire ([`FaceSite::carry_next`]). Out
+/// Close the link of the parts `held` holds ([`FaceSite::carry_next`]). Out
 /// of line and cold: a close is left only where the place was found held, so every hold of a site
 /// keeps inline only its look at the word.
 #[cold]
@@ -1149,8 +973,8 @@ impl<K: LockKind, P: SendParts> Drop for SiteSend<'_, K, P> {
 fn close_held<P: WireParts>(held: &mut FaceHeld<P>, facts: &SiteFacts) {
     let mark = facts.write_mark();
     let owes = held.lend(move |parts| {
-        if let Some(wire) = parts.wire() {
-            wire.close();
+        if let Some(link) = parts.link() {
+            link.close();
         }
         told_owes(parts)
     });
@@ -1162,11 +986,11 @@ fn close_held<P: WireParts>(held: &mut FaceHeld<P>, facts: &SiteFacts) {
 /// What a holder of the parts `parts` tells the place's facts of the writes it made through them
 /// ([`SiteFacts::wrote`]): whether their link owes its stack a write, nothing owed where they hold
 /// no link, and `None`, nothing to tell, while another holder has the link's send half
-/// ([`FaceWire::owes_write_if_free`]): that holder tells what it left.
+/// ([`LentLink::owes_write_if_free`]): that holder tells what it left.
 fn told_owes<P: WireParts>(parts: &P) -> Option<bool> {
     parts
-        .wire()
-        .map_or(Some(false), FaceWire::owes_write_if_free)
+        .link()
+        .map_or(Some(false), |link| link.owes_write_if_free())
 }
 
 /// What the read of a face's link tells of it ([`SiteFacts::tell`]) as it last stepped the link's
@@ -1635,20 +1459,19 @@ impl<R: SiteRow> PlacedLink<R> {
         unsafe { self.row.as_ref() }
     }
 
-    /// `on` on the wire of the parts when the row's place lends them now, by a try of the place
+    /// `on` on the link of the parts when the row's place lends them now, by a try of the place
     /// that waits for nothing, telling the place's facts what the lend left owed on the link
     /// ([`FaceSite::tell_written`]). What the lend came to; `on` ran only where it is
     /// [`Lend::Lent`]. Out of line, and handed `on` by reference, so every act of a view and
     /// every lend of the link's session it makes, whatever its answer, goes through one body of
     /// the try and its pay; on the record, which its callers hold, not on a view of it.
     #[inline(never)]
-    fn lend_wire(&self, on: &mut (dyn OnWire<<R::Parts as WireParts>::Wire> + Send)) -> Lend<()> {
+    fn lend_link(&self, on: &mut (dyn OnLink<SessionOf<R>> + Send)) -> Lend<()> {
         let site = self.row().site();
         let lent = site.try_lend(|held| {
             let mark = site.facts().write_mark();
             let lent = held.lend(|parts| {
-                let wire = parts.wire()?;
-                on.on(wire);
+                on.on(parts.link()?);
                 Some(())
             });
             site.tell_written(mark, held);
@@ -1748,67 +1571,57 @@ impl<'a, R: SiteRow> SiteWire<'a, R> {
         self.row().site().facts().read()
     }
 
-    /// `f` on the wire of the parts when the place lends them now, through the one body of the
-    /// lend (`Self::lend_wire`); nothing while another holder has the place.
+    /// `f` on the link of the parts when the place lends them now, through the one body of the
+    /// lend (`PlacedLink::lend_link`); nothing while another holder has the place.
     #[inline(always)]
-    fn act(&self, f: impl Fn(&<R::Parts as WireParts>::Wire) + Send) {
-        let _ = self.lend_wire(&mut ActOn(f));
-    }
-
-    /// [`PlacedLink::lend_wire`], through the record the view reads.
-    #[inline(always)]
-    fn lend_wire(&self, on: &mut (dyn OnWire<<R::Parts as WireParts>::Wire> + Send)) -> Lend<()> {
-        self.placed.lend_wire(on)
+    fn act(&self, f: impl Fn(LentLink<'_, SessionOf<R>>) + Send) {
+        let _ = self.placed.lend_link(&mut ActOn(f));
     }
 }
 
-/// What a view runs on the wire of the parts as the place lends them (`PlacedLink::lend_wire`).
+/// The session's half of a link placed from the row `R`.
+type SessionOf<R> = <<R as SiteRow>::Parts as WireParts>::Session;
+
+/// What a view runs on the link of the parts as the place lends them (`PlacedLink::lend_link`).
 /// A trait of one method, so the one body of the lend reaches it through a vtable that carries
 /// no `call_once` shim beside it, as a closure's would.
-trait OnWire<W> {
-    /// Run on `wire`.
-    fn on(&mut self, wire: &W);
+trait OnLink<S> {
+    /// Run on `link`.
+    fn on(&mut self, link: LentLink<'_, S>);
 }
 
-/// An act on the wire (`SiteWire::act`).
+/// An act on the link (`SiteWire::act`).
 struct ActOn<F>(F);
 
-/// A turn of the close of the wire at `now_us`, and where it left the close
+/// A turn of the close of the link at `now_us`, and where it left the close
 /// (`SiteWire`'s `FaceWire::close_turn`).
 struct TurnOn {
     now_us: u64,
     turn: CloseTurn,
 }
 
-impl<W: FaceWire> OnWire<W> for TurnOn {
-    fn on(&mut self, wire: &W) {
-        self.turn = wire.close_turn(self.now_us);
+impl<S: FaceSession> OnLink<S> for TurnOn {
+    fn on(&mut self, link: LentLink<'_, S>) {
+        self.turn = link.close_turn(self.now_us);
     }
 }
 
-impl<W, F: Fn(&W)> OnWire<W> for ActOn<F> {
-    fn on(&mut self, wire: &W) {
-        (self.0)(wire);
+impl<S, F: Fn(LentLink<'_, S>)> OnLink<S> for ActOn<F> {
+    fn on(&mut self, link: LentLink<'_, S>) {
+        (self.0)(link);
     }
 }
 
-/// A lend of the session of the wire to `f`, run once, and what it came to (`SiteWire`'s
+/// A lend of the session of the link to `f`, run once, and what it came to (`SiteWire`'s
 /// `LendsSession::try_session`).
 struct LendInto<F, U> {
     f: Option<F>,
-    answer: Option<Lend<U>>,
+    answer: Option<U>,
 }
 
-impl<W, U, F> OnWire<W> for LendInto<F, U>
-where
-    W: LendsSession,
-    U: Send,
-    F: FnOnce(&W::Session) -> U + Send,
-{
-    fn on(&mut self, wire: &W) {
-        if let Some(f) = self.f.take() {
-            self.answer = Some(wire.try_session(f));
-        }
+impl<S, U, F: FnOnce(&S) -> U> OnLink<S> for LendInto<F, U> {
+    fn on(&mut self, link: LentLink<'_, S>) {
+        self.answer = self.f.take().map(|f| f(link.session));
     }
 }
 
@@ -1844,7 +1657,7 @@ impl<R: SiteRow> FaceSession for SiteWire<'_, R> {
     /// Told through a lend of the place: a link another thread holds now is told nothing here,
     /// and its close is left to that holder whole (`FaceWire::close`).
     fn tell_end(&self) {
-        self.act(|wire| wire.tell_end());
+        self.act(|link| link.session.tell_end());
     }
 
     fn close_reason(&self) -> Option<CloseReason> {
@@ -1908,12 +1721,12 @@ impl<R: SiteRow> FaceWire for SiteWire<'_, R> {
     }
 
     fn write_owed_now(&self) {
-        self.act(|wire| wire.write_owed_now());
+        self.act(|link| link.write_owed_now());
     }
 
     /// The establishment is read by the holder that tells it, as a close reads it.
     fn tell_close(&self) {
-        self.act(|wire| wire.tell_close());
+        self.act(|link| link.tell_close());
     }
 
     /// Taken through a lend of the place, which waits for nothing: a link another thread holds
@@ -1924,7 +1737,7 @@ impl<R: SiteRow> FaceWire for SiteWire<'_, R> {
             now_us,
             turn: CloseTurn::Ended,
         };
-        match self.lend_wire(&mut turn) {
+        match self.placed.lend_link(&mut turn) {
             Lend::Held => CloseTurn::Held,
             Lend::Lent(()) | Lend::Empty => turn.turn,
         }
@@ -1935,8 +1748,8 @@ impl<R: SiteRow> FaceWire for SiteWire<'_, R> {
     #[cfg(all(feature = "quic", not(feature = "session-slot")))]
     fn step_due_ms(&self) -> Option<u64> {
         let due = crate::atomic::AtomicU64::new(u64::MAX);
-        self.act(|wire| {
-            if let Some(ms) = wire.step_due_ms() {
+        self.act(|link| {
+            if let Some(ms) = link.step_due_ms() {
                 due.store(ms, crate::atomic::Ordering::Relaxed);
             }
         });
@@ -1965,19 +1778,16 @@ impl<R: SiteRow> FaceWire for SiteWire<'_, R> {
 
 /// A send reaches the session by a try of the place, which waits for nothing: inside a lend of
 /// the place on the calling thread, the holder's own, it finds the place held.
-impl<R: SiteRow> LendsSession for SiteWire<'_, R>
-where
-    <R::Parts as WireParts>::Wire: LendsSession,
-{
-    type Session = <<R::Parts as WireParts>::Wire as LendsSession>::Session;
+impl<R: SiteRow> LendsSession for SiteWire<'_, R> {
+    type Session = SessionOf<R>;
 
     fn try_session<U: Send>(&self, f: impl FnOnce(&Self::Session) -> U + Send) -> Lend<U> {
         let mut lend = LendInto {
             f: Some(f),
             answer: None,
         };
-        match (self.lend_wire(&mut lend), lend.answer) {
-            (Lend::Lent(()), Some(answer)) => answer,
+        match (self.placed.lend_link(&mut lend), lend.answer) {
+            (Lend::Lent(()), Some(answer)) => Lend::Lent(answer),
             (Lend::Held, _) => Lend::Held,
             _ => Lend::Empty,
         }
@@ -4658,6 +4468,7 @@ mod tests {
     use crate::link_cells::{CellOwner, CellRc, CellRef};
     use crate::session_drive::{DynLink, LinkListener, Locator};
     use crate::{ClockSource, CoopLocalSet, CoopRuntime};
+    use wz_session_core::driver_loop::DriverOutcome;
     #[cfg(feature = "listen")]
     use wz_session_core::policy::SessionPolicy;
 
@@ -5086,11 +4897,125 @@ mod tests {
         }
     }
 
-    /// A record that holds its link's wire keeps the wire itself as its placed link.
-    impl<S, E, N: CountKind> PlacedWire for Wire<S, E, N>
-    where
-        Self: FaceWire,
-    {
+    /// A face's link that lies in its record, whole: its session, the end that keeps the link's
+    /// owner, and what the link answers of itself.
+    struct TestWire<E = TaskEnd> {
+        session: Session,
+        end: Owning<E>,
+        link: CellRef<dyn SessionDatagramLink>,
+        input: Option<WaitOn>,
+        room: Option<WaitOn>,
+    }
+
+    impl<E> TestWire<E> {
+        /// The link as a lend of a place reaches one.
+        fn lent(&self) -> LentLink<'_, Session> {
+            LentLink {
+                session: &self.session,
+                facts: &*self.link,
+            }
+        }
+    }
+
+    impl<E> FaceSession for TestWire<E> {
+        fn established(&self) -> bool {
+            self.session.established()
+        }
+
+        fn node(&self) -> Option<SessionZid> {
+            self.session.node()
+        }
+
+        #[cfg(feature = "listen")]
+        fn dialled(&self) -> bool {
+            self.session.dialled()
+        }
+
+        #[cfg(all(feature = "listen", feature = "transport-multilink"))]
+        fn joins(&self) -> bool {
+            self.session.joins()
+        }
+
+        fn end(&self) {
+            self.session.end();
+        }
+
+        fn tell_end(&self) {
+            self.session.tell_end();
+        }
+
+        fn close_reason(&self) -> Option<CloseReason> {
+            self.session.close_reason()
+        }
+
+        #[cfg(any(feature = "listen", feature = "group"))]
+        fn input_seen(&self, ready: bool) {
+            self.session.input_seen(ready);
+        }
+
+        #[cfg(feature = "resource-snapshot")]
+        fn message_reading(&self) -> BuildMessageReading {
+            self.session.message_reading()
+        }
+    }
+
+    impl<E: LinkEnd> FaceWire for TestWire<E> {
+        fn finished(&self) -> bool {
+            self.end.finished()
+        }
+
+        fn abort(&self) {
+            self.end.abort();
+        }
+
+        fn holds_input(&self) -> bool {
+            self.link.holds_input()
+        }
+
+        fn owes_write(&self) -> bool {
+            self.link.owes_write()
+        }
+
+        fn waits_for_buffer(&self) -> bool {
+            self.link.waits_for_buffer()
+        }
+
+        fn input_wait(&self) -> Option<WaitOn> {
+            self.input
+        }
+
+        fn room_wait(&self) -> Option<WaitOn> {
+            self.room
+        }
+
+        fn write_owed_now(&self) {
+            self.lent().write_owed_now();
+        }
+
+        fn close_turn(&self, now_us: u64) -> CloseTurn {
+            self.lent().close_turn(now_us)
+        }
+
+        #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+        fn step_due_ms(&self) -> Option<u64> {
+            self.lent().step_due_ms()
+        }
+    }
+
+    impl<E> LinkCounts for TestWire<E> {
+        #[cfg(feature = "resource-snapshot")]
+        fn message_reading(&self) -> BuildMessageReading {
+            self.session.message_reading()
+        }
+
+        #[cfg(feature = "link-loss-count")]
+        fn link_loss(&self) -> Option<LinkLoss> {
+            self.session.link_loss()
+        }
+    }
+
+    /// A record that holds its link keeps the link itself as its placed link.
+    impl<E: LinkEnd> PlacedWire for TestWire<E> {
         type Wire<'w>
             = &'w Self
         where
@@ -5183,10 +5108,6 @@ mod tests {
 
         fn owes_write(&self) -> bool {
             (**self).owes_write()
-        }
-
-        fn owes_write_if_free(&self) -> Option<bool> {
-            (**self).owes_write_if_free()
         }
 
         fn waits_for_buffer(&self) -> bool {
@@ -5943,8 +5864,8 @@ mod tests {
     /// A turn of a link's close tells the link first, so a link whose tell missed it (another
     /// thread held its place then) writes its Close before the turn ends its stream; the turn of a
     /// link not established tells nothing and reaches nothing. The CONTROL is the link before its
-    /// turn, told nothing. Turned red by a turn that drains a link it has not told (`Wire`'s
-    /// `FaceWire::close_turn`), which ends the stream with no Close.
+    /// turn, told nothing. Turned red by a turn that drains a link it has not told
+    /// (`LentLink::close_turn`), which ends the stream with no Close.
     #[test]
     fn a_close_turn_tells_its_link_before_it_reaches_it() {
         for established in [true, false] {
@@ -5988,9 +5909,18 @@ mod tests {
         }
     }
 
-    /// The wires of these tests: their link held by the end beside the wire's session, read by a
-    /// reference that counts nothing.
-    type TestWire<E = TaskEnd> = Wire<Session, Owning<E>, OneTask>;
+    /// The end of a link whose session runs as a task of the session's set: the task's handle.
+    type TaskEnd = crate::CoopLocalJoinHandle<DriverOutcome>;
+
+    impl LinkEnd for TaskEnd {
+        fn finished(&self) -> bool {
+            self.is_finished()
+        }
+
+        fn abort(&self) {
+            crate::CoopLocalJoinHandle::abort(self);
+        }
+    }
 
     /// `link` in a cell of its own, held by an owner `end` keeps beside it, and a reference on the
     /// link as its own type, read while the owner lives.
@@ -6019,7 +5949,13 @@ mod tests {
         let (end, read) = owning(link, end);
         let read = <L as DynLink>::ref_into_dyn(read);
         let (input_wait, room_wait) = (read.input_wait(), read.room_wait());
-        Wire::over::<dyn SessionDatagramLink>(session, end, read, input_wait, room_wait)
+        TestWire {
+            session,
+            end,
+            link: read,
+            input: input_wait,
+            room: room_wait,
+        }
     }
 
     /// A wire whose task has ended when `finished`, over a link that holds input when `holds`.
@@ -6054,57 +5990,103 @@ mod tests {
         }
     }
 
-    /// A wire reads its link's end through the end it was made with, whichever it is: a task's
-    /// handle, or the end of a link whose session its owner steps itself. Turned red by a wire
-    /// that reads or ends a task of its own beside the end it was given.
+    /// A link read behind the table of its facts answers as the link whether it is handed over as
+    /// the stack's own type, as a closed set keeps it, or behind the link's table, as an open set
+    /// keeps it. Turned red by a table of the facts built over anything but the link
+    /// (`DynLink::ref_into_facts`): its answer would be the provided one, no write owed.
     #[test]
-    fn a_wire_ends_its_link_by_the_end_it_was_made_with() {
-        let end = Rc::new(HeldEnd::default());
-        let wire = wire_over(session(true, None), Rc::clone(&end), Quiet { holds: false });
-        assert!(!wire.finished(), "CONTROL: a link whose session runs");
-        end.finished.set(true);
-        assert!(wire.finished(), "the wire read the end it was given");
-        assert!(!end.aborted.get(), "CONTROL: nothing ended the link yet");
-        wire.abort();
-        assert!(
-            end.aborted.get(),
-            "the wire's abort reached the end it was given"
-        );
-    }
-
-    /// A wire reads its link's facts the same whether the link is handed to it as the stack's own
-    /// type, as a closed set keeps it, or behind the link's table, as an open set keeps it. Turned
-    /// red by a wire that reads a link of its own type through anything but that link: its answers
-    /// would be the provided ones, no input held and no write owed.
-    #[test]
-    fn a_wire_reads_its_links_facts_as_its_own_type_or_behind_the_table() {
-        for holds in [false, true] {
-            let end = Rc::new(HeldEnd::default());
-            let (own_end, own) = owning(Quiet { holds }, Rc::clone(&end));
-            let of_own: TestWire<Rc<HeldEnd>> =
-                Wire::over::<Quiet>(session(true, None), own_end, own, None, None);
-            let of_table = wire_over(session(true, None), end, Quiet { holds });
-            assert_eq!(of_own.holds_input(), holds, "the link of its own type");
-            assert_eq!(of_table.holds_input(), holds, "the link behind its table");
+    fn a_links_facts_are_the_links_as_its_own_type_or_behind_the_table() {
+        fn facts<L: SessionDatagramLink + 'static>(
+            link: L,
+        ) -> (Owning<()>, [CellRef<dyn LinkReadiness>; 2]) {
+            let (owner, own) = owning(link, ());
+            let table = <L as DynLink>::ref_into_dyn(own);
+            let (own, table) = (
+                <L as DynLink>::ref_into_facts(own),
+                <dyn SessionDatagramLink>::ref_into_facts(table),
+            );
+            (owner, [own, table])
         }
         for owes in [false, true] {
-            let waited = || Waited {
+            let (_owner, facts) = facts(Waited {
                 on: WaitOn::Socket(3),
                 owes,
-            };
-            let end = Rc::new(HeldEnd::default());
-            let (own_end, own) = owning(waited(), Rc::clone(&end));
-            let of_own: TestWire<Rc<HeldEnd>> =
-                Wire::over::<Waited>(session(true, None), own_end, own, None, None);
-            let of_table = wire_over(session(true, None), end, waited());
-            assert_eq!(of_own.owes_write(), owes, "the link of its own type");
-            assert_eq!(of_table.owes_write(), owes, "the link behind its table");
-            assert_eq!(
-                FaceWire::owes_write_if_free(&of_own),
-                Some(owes),
-                "the link of its own type, its send half free"
-            );
+            });
+            for link in facts {
+                assert_eq!(
+                    link.fact_owes_write_if_free(),
+                    Some(owes),
+                    "its send half free"
+                );
+            }
         }
+    }
+
+    /// A write of what a link owes writes the link before its session offers the batches its
+    /// conduits keep behind it. Turned red by an offer made first (`LentLink::write_owed_now`):
+    /// the batches would find the link as full as it was.
+    #[test]
+    fn a_links_owed_write_goes_before_its_sessions_kept_batches() {
+        type Order = Rc<core::cell::RefCell<alloc::vec::Vec<&'static str>>>;
+
+        struct Keeping(Order);
+
+        impl FaceSession for Keeping {
+            fn established(&self) -> bool {
+                true
+            }
+
+            fn node(&self) -> Option<SessionZid> {
+                None
+            }
+
+            #[cfg(feature = "listen")]
+            fn dialled(&self) -> bool {
+                false
+            }
+
+            fn end(&self) {}
+
+            fn tell_end(&self) {}
+
+            fn close_reason(&self) -> Option<CloseReason> {
+                None
+            }
+
+            #[cfg(feature = "resource-snapshot")]
+            fn message_reading(&self) -> BuildMessageReading {
+                BuildMessageReading::empty()
+            }
+
+            fn offer_kept(&self) {
+                self.0.borrow_mut().push("the session's batches");
+            }
+        }
+
+        struct Writing(Order);
+
+        impl SessionDatagramLink for Writing {
+            fn service(&self) {}
+
+            fn recv_with(&self, _f: &mut dyn FnMut(&[u8])) -> bool {
+                false
+            }
+
+            fn write_owed_now(&self) {
+                self.0.borrow_mut().push("the link's write");
+            }
+        }
+
+        let order = Order::default();
+        let link = LentLink {
+            session: &Keeping(Rc::clone(&order)),
+            facts: &Writing(Rc::clone(&order)),
+        };
+        link.write_owed_now();
+        assert_eq!(
+            *order.borrow(),
+            ["the link's write", "the session's batches"]
+        );
     }
 
     /// A link its owner waits on by `on`, owing its stack a write when `owes`.
@@ -6828,6 +6810,24 @@ mod tests {
         }
     }
 
+    /// What the parts that hold the wire answer of its link.
+    impl LinkReadiness for ApartWire {
+        fn fact_owes_write_if_free(&self) -> Option<bool> {
+            Some(self.owes)
+        }
+
+        fn fact_write_owed_now(&self) {}
+
+        fn fact_close_turn(&self, _now_us: u64) -> CloseTurn {
+            CloseTurn::Ended
+        }
+
+        #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+        fn fact_step_due_ms(&self) -> Option<u64> {
+            None
+        }
+    }
+
     struct ApartFace {
         id: FaceId,
         link: Link<ApartWire, Answer>,
@@ -6864,7 +6864,7 @@ mod tests {
 
     /// A face whose link is held as a handle of the record's own kind, not as the link's parts,
     /// is read and ended through that handle alone. Turned red by a supervisor that reads a
-    /// face's input or end off a `Wire`'s fields rather than through `FaceWire`.
+    /// face's input or end off anything but the handle's `FaceWire`.
     #[test]
     fn a_face_whose_link_lies_apart_is_read_and_ended_through_its_handle() {
         let aborted = Rc::new(Cell::new(0));
@@ -7464,13 +7464,16 @@ mod tests {
     unsafe impl FaceParts for ApartParts {}
 
     impl WireParts for ApartParts {
-        type Wire = ApartWire;
+        type Session = ApartWire;
 
         #[cfg(any(feature = "resource-snapshot", feature = "link-loss-count"))]
         type Count = Ended;
 
-        fn wire(&self) -> Option<&ApartWire> {
-            self.0.as_ref()
+        fn link(&self) -> Option<LentLink<'_, ApartWire>> {
+            self.0.as_ref().map(|wire| LentLink {
+                session: wire,
+                facts: wire,
+            })
         }
     }
 
@@ -7817,14 +7820,6 @@ mod tests {
         assert!(!site.holds_next(), "nothing left after");
     }
 
-    impl LendsSession for ApartWire {
-        type Session = Self;
-
-        fn try_session<U: Send>(&self, f: impl FnOnce(&Self) -> U + Send) -> Lend<U> {
-            Lend::Lent(f(self))
-        }
-    }
-
     /// A send reaches the session of a link whose parts lie in a face's place through a try of
     /// the place: lent while the place is free, held inside the place's own lend, and empty once
     /// the place holds no parts. Turned red by a send that waits for the place or reads a held
@@ -8159,12 +8154,12 @@ mod tests {
     unsafe impl FaceParts for NumberedParts {}
 
     impl WireParts for NumberedParts {
-        type Wire = ApartWire;
+        type Session = ApartWire;
 
         #[cfg(any(feature = "resource-snapshot", feature = "link-loss-count"))]
         type Count = Ended;
 
-        fn wire(&self) -> Option<&ApartWire> {
+        fn link(&self) -> Option<LentLink<'_, ApartWire>> {
             None
         }
     }
@@ -8245,12 +8240,12 @@ mod tests {
     unsafe impl FaceParts for TryingParts {}
 
     impl WireParts for TryingParts {
-        type Wire = ApartWire;
+        type Session = ApartWire;
 
         #[cfg(any(feature = "resource-snapshot", feature = "link-loss-count"))]
         type Count = Ended;
 
-        fn wire(&self) -> Option<&ApartWire> {
+        fn link(&self) -> Option<LentLink<'_, ApartWire>> {
             None
         }
     }

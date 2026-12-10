@@ -98,24 +98,14 @@ pub enum CloseTurn {
     Held,
 }
 
-/// What a face reads of its link with no step of it: whether the link holds input, owes its stack a
-/// write or waits for a receive buffer. A face keeps its link behind this table alone
-/// (`crate::faces::Wire`), so a link of a closed set is read by the face through these entries and
-/// the rest of [`SessionDatagramLink`] (the receive among it) is reached by no table. Every
-/// link answers it from [`SessionDatagramLink`]; nothing implements it by hand.
+/// What a holder of a face's place asks of the link with no step of it: whether a write it left is
+/// owed, a write of what the link owes, and its close's turns. A place keeps its link behind this
+/// table alone (`crate::faces::WireParts`), so a link of a closed set is reached by its place
+/// through these entries and the rest of [`SessionDatagramLink`] (the receive among it) is reached
+/// by no table. Every link answers it from [`SessionDatagramLink`]; nothing implements it by hand.
 pub trait LinkReadiness {
-    /// [`SessionDatagramLink::holds_input`].
-    fn fact_holds_input(&self) -> bool;
-
-    /// [`SessionDatagramLink::owes_write`].
-    fn fact_owes_write(&self) -> bool;
-
     /// [`SessionDatagramLink::owes_write_if_free`].
     fn fact_owes_write_if_free(&self) -> Option<bool>;
-
-    /// [`SessionDatagramLink::waits_for_buffer`].
-    #[cfg(feature = "session-unicast-accept")]
-    fn fact_waits_for_buffer(&self) -> bool;
 
     /// [`SessionDatagramLink::write_owed_now`].
     fn fact_write_owed_now(&self);
@@ -129,21 +119,8 @@ pub trait LinkReadiness {
 }
 
 impl<T: SessionDatagramLink> LinkReadiness for T {
-    fn fact_holds_input(&self) -> bool {
-        self.holds_input()
-    }
-
-    fn fact_owes_write(&self) -> bool {
-        self.owes_write()
-    }
-
     fn fact_owes_write_if_free(&self) -> Option<bool> {
         self.owes_write_if_free()
-    }
-
-    #[cfg(feature = "session-unicast-accept")]
-    fn fact_waits_for_buffer(&self) -> bool {
-        self.waits_for_buffer()
     }
 
     fn fact_write_owed_now(&self) {
@@ -1866,10 +1843,10 @@ impl<P: SharedPump<N>, N: crate::link_cells::CountKind> OpenedLink<P, N> {
 
 /// A link as a reference on its cell can be read behind the table of [`SessionDatagramLink`]: what
 /// keeps a link to wait on it reads it so whatever type the stack's links are read as by the session
-/// that pumps them (`crate::faces::Wire`).
+/// that pumps them (`crate::faces::WireParts`).
 #[cfg(not(feature = "session-slot"))]
 pub trait DynLink: SessionDatagramLink + 'static {
-    /// `link` read behind the table of [`LinkReadiness`] alone, as a face keeps it.
+    /// `link` read behind the table of [`LinkReadiness`] alone, as a face's place keeps it.
     fn ref_into_facts<N: crate::link_cells::CountKind>(
         link: crate::link_cells::CellRef<Self, N>,
     ) -> crate::link_cells::CellRef<dyn LinkReadiness, N>;

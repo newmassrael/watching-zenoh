@@ -76,13 +76,14 @@ use wz_runtime_coop::faces::SitePlacing;
 #[cfg(any(wz_transmit_hold, feature = "group", not(feature = "listen")))]
 use wz_runtime_coop::faces::SiteSend;
 use wz_runtime_coop::faces::{
-    Dial, FaceSite, LinkEnd, PlacedLink, ReadFacts, SendParts, SiteRow, SiteWire, WireParts,
-    WriteMark,
+    Dial, FaceSite, LentLink, LinkEnd, PlacedLink, ReadFacts, SendParts, SiteRow, SiteWire,
+    WireParts, WriteMark,
 };
 use wz_runtime_coop::link_cells::{FaceHeld, FaceParts};
 use wz_runtime_coop::pump_rows::PumpRows;
 #[cfg(any(feature = "listen", feature = "group"))]
 use wz_runtime_coop::pump_rows::RowMarks;
+use wz_runtime_coop::session_drive::LinkReadiness;
 use wz_runtime_coop::session_runtime::CoopActions;
 use wz_runtime_coop::session_runtime::RowCell;
 use wz_runtime_coop::stream_link::DialPeer;
@@ -1829,11 +1830,11 @@ enum Held<'a, C: ClockSource + 'static, D: ?Sized + DynSink> {
         groups: &'a (dyn GroupPlaces + 'a),
     },
     /// A publish's leg on the face at place `at` alone, named by the flags its link's end shares
-    /// with the read, and that face's wire while its place holds one.
+    /// with the read, and that face's link's session while its place holds one.
     Alone {
         at: usize,
         face: &'a EndFlags,
-        wire: Option<&'a Wire<C, D>>,
+        wire: Option<&'a LinkSession<C, D>>,
     },
     /// A take of the session that holds no face's place: the one that decides a publish and reads
     /// which faces its legs go to (`Session::put_on_faces`), before any face's place is held,
@@ -1971,10 +1972,10 @@ pub(super) struct FaceTx<'a, C: ClockSource + 'static, D: ?Sized + DynSink> {
     /// The dial role's wire while its place holds one; a place that holds none is not held, and
     /// a try of it would find no link either.
     #[cfg(not(any(feature = "listen", feature = "group")))]
-    wire: Option<&'a Wire<C, D>>,
+    wire: Option<&'a LinkSession<C, D>>,
     /// No face's wire: the hold is the session's lock alone, which reaches every face.
     #[cfg(wz_one_send_place)]
-    every: PhantomData<&'a Wire<C, D>>,
+    every: PhantomData<&'a LinkSession<C, D>>,
     /// The rows a send to a group lends the row's send place of by a try, as a send to a face
     /// lends its link (`GroupPlaces`).
     #[cfg(all(wz_one_send_place, feature = "group"))]
@@ -3397,7 +3398,7 @@ impl<'a, C: ClockSource + 'static, D: ?Sized + DynSink> FaceTx<'a, C, D> {
     fn held_of<L: CoopLinks + 'static, Abi: EngineCallbacks>(
         &self,
         link: &DirectWire<'_, L, C, Abi>,
-    ) -> Option<Option<&'a Wire<C, D>>> {
+    ) -> Option<Option<&'a LinkSession<C, D>>> {
         match self.held {
             #[cfg(not(wz_plans))]
             Held::Each { .. } => None,
@@ -3432,7 +3433,7 @@ impl<'a, C: ClockSource + 'static, D: ?Sized + DynSink> FaceTx<'a, C, D> {
     pub(super) fn held_wire<L: CoopLinks + 'static, Abi: EngineCallbacks>(
         &self,
         link: &DirectWire<'_, L, C, Abi>,
-    ) -> Option<Option<&'a Wire<C, D>>> {
+    ) -> Option<Option<&'a LinkSession<C, D>>> {
         self.held_of(link)
     }
 
@@ -3443,7 +3444,7 @@ impl<'a, C: ClockSource + 'static, D: ?Sized + DynSink> FaceTx<'a, C, D> {
     pub(super) fn held_wire<L: CoopLinks + 'static, Abi: EngineCallbacks>(
         &self,
         _link: &DirectWire<'_, L, C, Abi>,
-    ) -> Option<Option<&'a Wire<C, D>>> {
+    ) -> Option<Option<&'a LinkSession<C, D>>> {
         Some(self.wire)
     }
 
@@ -3454,7 +3455,7 @@ impl<'a, C: ClockSource + 'static, D: ?Sized + DynSink> FaceTx<'a, C, D> {
     pub(super) fn held_wire<L: CoopLinks + 'static, Abi: EngineCallbacks>(
         &self,
         _link: &DirectWire<'_, L, C, Abi>,
-    ) -> Option<Option<&'a Wire<C, D>>> {
+    ) -> Option<Option<&'a LinkSession<C, D>>> {
         None
     }
 
@@ -3483,7 +3484,7 @@ impl<'a, C: ClockSource + 'static, D: ?Sized + DynSink> FaceTx<'a, C, D> {
     pub(super) fn held_wire<L: CoopLinks + 'static, Abi: EngineCallbacks>(
         &self,
         _link: &DirectWire<'_, L, C, Abi>,
-    ) -> Option<Option<&'a Wire<C, D>>> {
+    ) -> Option<Option<&'a LinkSession<C, D>>> {
         None
     }
 
@@ -3539,7 +3540,7 @@ impl<'a, C: ClockSource + 'static, D: ?Sized + DynSink> FaceTx<'a, C, D> {
     /// leg's send writes with that face's send place held and nothing of the session. `None`
     /// for a hold that reaches every face, or a place that holds no link.
     #[cfg(wz_face_places)]
-    pub(super) fn alone_wire(&self) -> Option<&'a Wire<C, D>> {
+    pub(super) fn alone_wire(&self) -> Option<&'a LinkSession<C, D>> {
         match self.held {
             Held::Alone { wire, .. } => wire,
             _ => None,
@@ -3548,13 +3549,13 @@ impl<'a, C: ClockSource + 'static, D: ?Sized + DynSink> FaceTx<'a, C, D> {
 
     /// The dial role's wire, while its place holds one: every leg holds that face alone.
     #[cfg(not(any(feature = "listen", feature = "group")))]
-    pub(super) fn alone_wire(&self) -> Option<&'a Wire<C, D>> {
+    pub(super) fn alone_wire(&self) -> Option<&'a LinkSession<C, D>> {
         self.wire
     }
 
     /// None where the faces share one send place: the one leg holds no face's alone.
     #[cfg(wz_one_send_place)]
-    pub(super) fn alone_wire(&self) -> Option<&'a Wire<C, D>> {
+    pub(super) fn alone_wire(&self) -> Option<&'a LinkSession<C, D>> {
         None
     }
 
@@ -3592,9 +3593,9 @@ struct DialHeld<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Ab
 {
     core: ManuallyDrop<LiveCore<'a, L, C, Abi>>,
     send: ManuallyDrop<Option<DirectSend<'a, L, C, Abi>>>,
-    /// The wire `send` reaches, found once as the place was held: it lies in the face's place,
-    /// not in the hold, so it stays where it is while the hold is moved and kept.
-    wire: Option<NonNull<WireOf<C, L>>>,
+    /// The link's session `send` reaches, found once as the place was held: it lies in the face's
+    /// place, not in the hold, so it stays where it is while the hold is moved and kept.
+    wire: Option<NonNull<LinkSessionOf<C, L>>>,
 }
 
 #[cfg(not(any(feature = "listen", feature = "group")))]
@@ -3631,8 +3632,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 }
 
 /// The send part of the one link's session, held in the face's place apart from the session's
-/// state and from the receive part the read steps (`RowRead`): the link's wire, which a send
-/// writes. The pump's stack is the link's own, so the parts name it.
+/// state and from the receive part the read steps (`RowRead`): the link's session, which a send
+/// writes, and what the place holds of the link beside it. The pump's stack is the link's own, so
+/// the parts name it.
 pub(super) struct DirectParts<
     L: CoopLinks + 'static,
     C: ClockSource + 'static,
@@ -3641,9 +3643,9 @@ pub(super) struct DirectParts<
     /// What a send writes: the link's session, which the session's sends are lent, or, in a
     /// group's row, the group's send part, with what the place keeps beside it.
     tx: RowSend<L, C>,
-    /// What the link's parts keep beside its wire, which a group's row holds none of. Declared
-    /// after the send part, so the wire goes before them. Never read: what it keeps is its drop.
-    _link: Option<LinkCells<L, C, Abi>>,
+    /// What the link's parts keep beside its session, which a group's row holds none of. Declared
+    /// after the send part, so the session's handle on the actions goes before them.
+    link: Option<LinkCells<L, C, Abi>>,
     of: PhantomData<fn() -> L>,
 }
 
@@ -3710,7 +3712,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>
 /// beside it, reached through a hold of the place alone (`FaceSite::hold_send`), so the place's
 /// lock is the lock of all of it and the row keeps no lock of its own.
 pub(super) struct RowSend<L: CoopLinks + 'static, C: ClockSource + 'static> {
-    /// The link's wire or the group's send part.
+    /// The link's session or the group's send part.
     part: RowTx<L, C>,
     /// The Finals of the Requests the face's read refused, for want of a row, waiting for the
     /// link's room in the order refused (`Session::keep_refused_final`): a link's one at most
@@ -3797,8 +3799,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> RowSend<L, C> {
         }
     }
 
-    /// The link's wire, while the row is a link's and holds one.
-    pub(super) fn wire(&self) -> Option<&WireOf<C, L>> {
+    /// The link's session, while the row is a link's.
+    pub(super) fn wire(&self) -> Option<&LinkSessionOf<C, L>> {
         self.part.wire()
     }
 
@@ -3809,20 +3811,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> RowSend<L, C> {
     }
 }
 
-/// A link's wire, or, where the row is a group's, the group's send part (`group::GroupTx`).
+/// A link's session, or, where the row is a group's, the group's send part (`group::GroupTx`).
 pub(super) enum RowTx<L: CoopLinks + 'static, C: ClockSource + 'static> {
-    /// The link's session while the link is up or in its handshake.
-    Wire(Option<WireOf<C, L>>),
+    /// The session of the link, up or in its handshake.
+    Link(LinkSessionOf<C, L>),
     /// The send part of the group whose row this is.
     #[cfg(feature = "group")]
     Group(GroupTxOf<L, C>),
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + 'static> RowTx<L, C> {
-    /// The link's wire, while the row is a link's and holds one.
-    pub(super) fn wire(&self) -> Option<&WireOf<C, L>> {
+    /// The link's session, while the row is a link's.
+    pub(super) fn wire(&self) -> Option<&LinkSessionOf<C, L>> {
         match self {
-            Self::Wire(wire) => wire.as_ref(),
+            Self::Link(session) => Some(session),
             #[cfg(feature = "group")]
             Self::Group(_) => None,
         }
@@ -3833,15 +3835,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> RowTx<L, C> {
     pub(super) fn group(&self) -> Option<&GroupTxOf<L, C>> {
         match self {
             Self::Group(group) => Some(group),
-            Self::Wire(_) => None,
+            Self::Link(_) => None,
         }
     }
 }
 
-/// What a link's parts keep beside its wire (`DirectParts`), each held for its drop alone.
+/// What a link's parts keep beside its session (`DirectParts`).
 struct LinkCells<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> {
+    /// The facts of the link a holder of the place reads (`WireParts::link`), by a reference on
+    /// the link, so it goes before the cell the link lies in.
+    facts: CellRef<dyn LinkReadiness, LinkCount>,
     /// The actions of the link, which lie in the face's row, dropped there as these parts go,
-    /// after the wire, which holds a reference to them: held for that drop alone, read by none.
+    /// after the session, which holds a reference to them: held for that drop alone, read by none.
     _placed: PlacedActions<L, C, Abi>,
     /// The cell the link lies in, kept until the parts go: a send that holds the place reads the
     /// link through the face's gate, and the parts go only with the place free of every send.
@@ -3856,8 +3861,8 @@ type RowSession<L, C, Abi> = wz_runtime_coop::transport::RowSessionOf<Face<C, L,
 
 /// The place in a face's row its link's session lies in while the link is placed (`RowSession`).
 /// Written by the placing (`Session::place_link_session`, `PumpPlace::session`) and dropped by
-/// the parts that hold the link's wire as they go (`PlacedActions`). Every other holder of the
-/// actions (the pump and its binding, the records, the wire, the record's count) reaches them, and
+/// the parts that hold the link's session as they go (`PlacedActions`). Every other holder of the
+/// actions (the pump and its binding, the records, the parts' session, the record's count) reaches them, and
 /// the kernel through them, by a reference that counts nothing (`CoopActions`), let go of before
 /// the parts are.
 struct RowRoom<V>(core::cell::UnsafeCell<MaybeUninit<V>>);
@@ -3924,7 +3929,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dro
         // SAFETY: the row lies in the table for the engine's life (`DirectFace::init_at`).
         let row = unsafe { self.row.as_ref() };
         // SAFETY: the room holds the session the placing wrote, which nothing but this hold
-        // drops; the parts' wire, the one holder of a reference to it left, went before this
+        // drops; the parts' session, the one holder of a reference to it left, went before this
         // (`DirectParts`' fields), the pump and the records before the parts
         // (`DirectFace::drop_link`), and the record's count before the link was let go of.
         #[cfg(not(wz_face_joins))]
@@ -3950,13 +3955,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dro
     }
 }
 
-// SAFETY: the handles on cells of the link that the parts hold (the wire's actions and the link's
+// SAFETY: the handles on cells of the link that the parts hold (the session's actions, the link's facts and the link's
 // own cell, `LinkCells::_held`) are made by the link's making (`Session::place_link_session`), under
 // the session's lock with the read's slot held, and dropped under a hold of the place, by the read
 // with its slot held (`DirectFace::drop_link`) or by the send that held the place as the read let
 // the link go, as it lets go (`FaceSite::empty_or_next`): the
 // session's record of the face holds a handle on the place, none on the parts, and a send reaches
-// the wire only through a hold of the place; the one handle the record keeps on a cell of the link
+// them only through a hold of the place; the one handle the record keeps on a cell of the link
 // (`resource-snapshot`, the actions', `KernelCount`) is made and dropped under the session's lock.
 // The receive part's handles on the same cells (the pump's link, the records' actions) are made
 // and dropped by the read alone, under its slot; the cells they share are reached through the
@@ -3980,8 +3985,10 @@ unsafe impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
 /// What a link's making hands the face's send part (`DirectParts::holding`), carried to the place
 /// in one value.
 struct PartsMade<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> {
-    /// The link's wire.
-    wire: WireOf<C, L>,
+    /// The link's session.
+    session: LinkSessionOf<C, L>,
+    /// The link's facts.
+    facts: CellRef<dyn LinkReadiness, LinkCount>,
     /// The actions the link placed in the face's row.
     placed: PlacedActions<L, C, Abi>,
     /// The link's cell, where the face's gate holds the link.
@@ -3993,10 +4000,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>
 {
     /// The parts of the link `made` made.
     fn holding(made: PartsMade<L, C, Abi>) -> Self {
-        let PartsMade { wire, placed, held } = made;
+        let PartsMade {
+            session,
+            facts,
+            placed,
+            held,
+        } = made;
         Self {
-            tx: RowSend::of(RowTx::Wire(Some(wire))),
-            _link: Some(LinkCells {
+            tx: RowSend::of(RowTx::Link(session)),
+            link: Some(LinkCells {
+                facts,
                 _placed: placed,
                 _held: held,
             }),
@@ -4009,7 +4022,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>
     fn group(tx: GroupTxOf<L, C>) -> Self {
         Self {
             tx: RowSend::of(RowTx::Group(tx)),
-            _link: None,
+            link: None,
             of: PhantomData,
         }
     }
@@ -4018,13 +4031,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>
 impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> WireParts
     for DirectParts<L, C, Abi>
 {
-    type Wire = WireOf<C, L>;
+    type Session = LinkSessionOf<C, L>;
 
     #[cfg(any(wz_runtime_resource_snapshot, feature = "link-facts"))]
     type Count = KernelCount<C, SinkOf<L>>;
 
-    fn wire(&self) -> Option<&WireOf<C, L>> {
-        self.tx.wire()
+    fn link(&self) -> Option<LentLink<'_, LinkSessionOf<C, L>>> {
+        Some(LentLink {
+            session: self.tx.wire()?,
+            facts: &*self.link.as_ref()?.facts,
+        })
     }
 }
 
@@ -4034,7 +4050,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Wir
 /// it on), and whose link's transmit half counts the frames it did not
 /// write (`link-facts`), apart from the place of the link's parts, so the record reads and retires
 /// the link, and a program asks what it lost, with no lend of that place.
-/// Made with the link's wire, before the wire goes into its place, and dropped with the record's
+/// Made with the link's session, before it goes into its place, and dropped with the record's
 /// handle on the place, both under the session's lock; the record's life follows no rule of the
 /// read's slot, so the handle counts, and the actions' cell is given back once the parts' handles
 /// go too.
@@ -4058,7 +4074,7 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> MessageCount for KernelCount
     }
 }
 
-/// A send writes the link's wire, through a hold of its place.
+/// A send writes the link's session, through a hold of its place.
 impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> SendParts
     for DirectParts<L, C, Abi>
 {
@@ -5010,7 +5026,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
         let site = &self.site;
         site.lend(|held| {
             let mark = site.facts().write_mark();
-            let lent = held.lend(|parts| parts.wire().map(|wire| f(&wire.actions)));
+            let lent = held.lend(|parts| parts.tx.wire().map(|wire| f(&wire.actions)));
             site.tell_written(mark, held);
             lent
         })
@@ -5039,7 +5055,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
         let site = &self.site;
         let lent = site.try_lend(|held| {
             let mark = site.facts().write_mark();
-            let lent = held.lend(|parts| parts.wire().map(|wire| f(&wire.actions)));
+            let lent = held.lend(|parts| parts.tx.wire().map(|wire| f(&wire.actions)));
             site.tell_written(mark, held);
             lent
         });
@@ -5149,7 +5165,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> DirectFace<L, C, Abi> {
-    /// The end a wire of the face's link holds.
+    /// The end of the session of the face's link.
     fn end_handle(&self) -> DirectEnd {
         DirectEnd {
             flags: NonNull::from(&self.end),
@@ -8893,7 +8909,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         all && any
     }
 
-    /// Whether the stack under `face`'s link is due now (`FaceWire::step_due_ms`): input a call
+    /// Whether the stack under `face`'s link is due now (`LentLink::step_due_ms`): input a call
     /// over another user of its socket took off it into the stack, or a timer of the stack's own
     /// that came due. Read through a try of the face's place: a link another thread holds now is
     /// that holder's to step, and reads as not due here: in the one-lock form, where that lock
@@ -8913,7 +8929,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(not(wz_one_lock))]
         let key = PlaceKey::unlocked();
         let due = face.site.try_lend_under(key, |held| {
-            held.lend(|parts| parts.wire().and_then(FaceWire::step_due_ms))
+            held.lend(|parts| parts.link().and_then(|link| link.step_due_ms()))
         });
         matches!(due, Lend::Lent(Some(0)))
     }
@@ -11481,7 +11497,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let RowSend { part, refused } = tx;
         let lost = refused.is_empty();
         let on = match part {
-            RowTx::Wire(wire) => wire.as_ref().map(|wire| OwedOn::Link(&wire.actions)),
+            RowTx::Link(session) => Some(OwedOn::Link(&session.actions)),
             #[cfg(feature = "group")]
             RowTx::Group(group) => Some(OwedOn::Group(&*group)),
         };
@@ -11950,7 +11966,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let held_face = HeldFace::new(face.at(), face_id);
         #[cfg(not(any(feature = "listen", feature = "group")))]
         let held_face = HeldFace::new(0, face_id);
-        let end = face.end_handle();
         // The link's session is made under the session's lock, its pump in the row's receive
         // column, which the read that makes it holds.
         let (place, stage) = slot.rx_mut().placing(&state.engine.face_chains);
@@ -11998,7 +12013,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             },
             PumpPlace {
                 place,
-                end,
                 stage,
                 // SAFETY: the row lies where it was made for the session's life, longer than any
                 // link it holds, and the word is written by the link it is lent to, as its form
@@ -12025,7 +12039,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             },
         )?;
         let PlacedWire {
-            wire,
+            session,
+            facts,
+            input_wait: input,
+            room_wait: room,
             dispatch,
             pump: _,
             held: link_cell,
@@ -12045,8 +12062,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_face_places)]
         face.up_from_take
             .store(self.first_take_after(), Ordering::Relaxed);
-        // The face's record holds the wire's waits, read once here, and no handle.
-        let (input, room) = (wire.input_wait(), wire.room_wait());
+        // The face's record holds the link's waits, read once as the link was made, and no handle.
         // A stack whose waits are registrations takes the link's input once, for the link's life
         // (`LinkWaits::attach`): its reads then take what completed rather than gather the link's
         // wait each pass. One that gathers its waits takes nothing here.
@@ -12058,12 +12074,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             slot.rx_mut().input_on = input;
         }
         #[cfg(any(wz_runtime_resource_snapshot, feature = "link-facts"))]
-        let count = KernelCount(wire.actions.clone());
-        // The place held no parts from the drop of the last link; the wire goes in whole, as the
+        let count = KernelCount(session.actions.clone());
+        // The place held no parts from the drop of the last link; the link's go in whole, as the
         // parts' making takes it, the parts made where the place keeps them, and what was left to
         // the last link is let go of (`SitePlacing::fill`).
         let carried = OnThisThread(PartsMade {
-            wire,
+            session,
+            facts,
             placed: PlacedActions::of(face),
             held: link_cell,
         });

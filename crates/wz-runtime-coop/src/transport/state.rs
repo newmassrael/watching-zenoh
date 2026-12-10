@@ -48,7 +48,7 @@ use crate::dial::Begun;
 use crate::faces::Accepted;
 use crate::faces::{
     DialAnswer, DialEndpoint, EndpointTexts, FaceId, FacePlaces, FaceRead, FaceRecord, IdleWait,
-    LinkEnd, LinkSupervisor, RowsLent, WaitRoom, WaitedFaces, Wire,
+    LinkSupervisor, RowsLent, WaitRoom, WaitedFaces,
 };
 #[cfg(feature = "group")]
 use crate::group_transport::SplitGroup;
@@ -59,8 +59,9 @@ use crate::reassembly_rx::{
     ChainStore, SessionReassembly, SESSION_CHAIN_CAP, SESSION_REASSEMBLY_SLOTS,
 };
 use crate::session_drive::{
-    place_session_with_router, LinkWait, OpenedLink, PumpFields, SessionDatagramLink,
-    SessionDriveConfig, SessionLinks, SessionPump, SessionRole, SharedPump, WaitOn,
+    place_session_with_router, DynLink, LinkReadiness, LinkWait, OpenedLink, PumpFields,
+    SessionDatagramLink, SessionDriveConfig, SessionLinks, SessionPump, SessionRole, SharedPump,
+    WaitOn,
 };
 use crate::session_runtime::{CoopActions, EntropyCount, RowCell, SessionEntropy, SessionHandle};
 use crate::stream_link::DialPeer;
@@ -170,10 +171,6 @@ pub type StackLinkOf<T> =
 /// The shared reference on the link a session over the transport of `T` reads by: what the pump
 /// of a link no gate holds back reads.
 pub type LinkOf<T> = HandleOn<T, StackLinkOf<T>>;
-
-/// The wire a face keeps of a link over the transport of `T` whose session half is `S`, ended by
-/// `E`: its facts held by a reference on the link.
-pub type WireOver<T, S, E> = Wire<S, E, CountOf<T>>;
 
 /// A reference on a link over the transport of `T` read as `X`, read while the link's owner lives.
 pub type HandleOn<T, X> = CellRef<X, CountOf<T>>;
@@ -449,13 +446,10 @@ pub struct OpenedAs<'e> {
     pub node: Option<crate::faces::NodeZid>,
 }
 
-/// Where the session of a link its owner steps itself is built, and how the owner ends it
-/// ([`TransportState::place_wire`]).
-pub struct PumpPlace<'p, T: TransportFaces, E> {
+/// Where the session of a link its owner steps itself is built ([`TransportState::place_wire`]).
+pub struct PumpPlace<'p, T: TransportFaces> {
     /// The place the pump is built in, which its owner drops it in.
     pub place: &'p mut MaybeUninit<LinkPump<T, LinkOf<T>>>,
-    /// How the owner tells the link's session ended, and ends it.
-    pub end: E,
     /// What the pump's receive stages its fragments in ([`TransportFaces::LinkStage`]): where it
     /// looks for the Router its owner lends it for each step, a place of the face the link serves,
     /// which no other face's pump looks in, so a pump reaches its own face's Router alone while
@@ -612,16 +606,23 @@ impl<T: TransportFaces> Drop for RowWritten<T> {
     }
 }
 
-/// A link whose session its owner steps itself, made ([`TransportState::place_wire`]): the
-/// wire its face keeps, what the session hands its reads to, and the pump, in its place.
+/// A link whose session its owner steps itself, made ([`TransportState::place_wire`]): what its
+/// face's place keeps of it, what the session hands its reads to, and the pump, in its place.
 pub struct PlacedWire<
     'p,
     T: TransportFaces,
     K: LinkCalls<T::Clock, T::Lock, StackLinkOf<T>, SinkOf<T>>,
-    E,
 > {
-    /// The wire the face keeps.
-    pub wire: WireOver<T, K::Session, E>,
+    /// The session's half of the link.
+    pub session: K::Session,
+    /// The facts of the link the face's place reads, by a reference on the link that counts
+    /// nothing: read while the link's owner lives ([`Self::held`]).
+    pub facts: HandleOn<T, dyn LinkReadiness>,
+    /// What the owner waits on for the link's input, when its stack gives one, read off the link
+    /// without the gates ([`SessionDatagramLink::input_wait`]).
+    pub input_wait: Option<WaitOn>,
+    /// What the owner waits on for room on the link, as [`Self::input_wait`].
+    pub room_wait: Option<WaitOn>,
     /// What the owner hands each step of the pump.
     pub dispatch: K::Dispatch,
     /// The pump, in its place.
@@ -1064,30 +1065,29 @@ impl<T: TransportFaces> TransportState<T> {
 
     /// The session of the link `opened` as face `face`, in `role`, dialled to or taken on
     /// `endpoint` and opened with `making`'s parameters, built in `place`, which its owner holds
-    /// and steps itself ([`Self::place_link`]), ended by `end`: its actions placed with their
+    /// and steps itself ([`Self::place_link`]): its actions placed with their
     /// halves in the owner's row and its pump behind the gates the session puts it behind
     /// (`calls`). What the session's tables keep of the link is the session's to do
-    /// (`LinkCalls`). The wire, what the link's session hands its reads to, which the owner hands
+    /// (`LinkCalls`). What the face's place keeps of the link, what the link's session hands its reads to, which the owner hands
     /// each step of the pump, and the pump. [`TransportRefusal::EntropyUnavailable`] when an
     /// acceptor's source is dry, since its binding would refuse every handshake;
     /// [`TransportRefusal::NoTask`] when the pump could not be built in its place.
     // Always inlined: its one caller is never inlined.
     #[inline(always)]
-    pub fn place_wire<'p, K, E: LinkEnd>(
+    pub fn place_wire<'p, K>(
         &self,
         calls: &mut K,
         opened: OpenedOf<T>,
         opened_as: OpenedAs<'_>,
         making: WireMaking<'_, T::Clock, SharedOf<T>>,
-        place: PumpPlace<'p, T, E>,
-    ) -> Result<PlacedWire<'p, T, K, E>, TransportRefusal>
+        place: PumpPlace<'p, T>,
+    ) -> Result<PlacedWire<'p, T, K>, TransportRefusal>
     where
         K: LinkCalls<T::Clock, T::Lock, StackLinkOf<T>, SinkOf<T>, Link = StackLinkOf<T>>,
     {
         let runtime = making.local.runtime().retyped();
         let PumpPlace {
             place,
-            end,
             stage,
             due,
             session,
@@ -1101,13 +1101,10 @@ impl<T: TransportFaces> TransportState<T> {
             .ok_or(TransportRefusal::NoTask(SpawnRefusal::NoTaskCell))?;
         written.keep();
         Ok(PlacedWire {
-            wire: Wire::over::<K::Link>(
-                built.session,
-                end,
-                built.link,
-                built.input_wait,
-                built.room_wait,
-            ),
+            session: built.session,
+            facts: <K::Link as DynLink>::ref_into_facts(built.link),
+            input_wait: built.input_wait,
+            room_wait: built.room_wait,
             dispatch: built.dispatch,
             pump,
             held: Some(built.held),

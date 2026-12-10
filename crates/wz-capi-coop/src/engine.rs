@@ -137,10 +137,6 @@ use wz_capi_port::Refusal as Declined;
 use wz_capi_port::{Tick, TickerId};
 use wz_runtime_coop::faces::DialNamed;
 use wz_runtime_coop::faces::OwingWaits;
-use wz_runtime_core::error::SpawnRefusal;
-// A face's link where the read steps the one link itself is a handle on the link's place, read
-// through the trait alone; the session's own wire answers the same calls itself.
-use wz_runtime_coop::faces::FaceWire;
 use wz_runtime_coop::faces::{
     CloseDrain, DialEndpoint, EndpointTexts, FacePlaces, FaceRecord, FaceSession, IdleWait,
     LendsSession, Link, LinkSupervisor, RowsLent, WaitRoom, WaitedFaces, DIAL_LOOK_MS,
@@ -148,6 +144,7 @@ use wz_runtime_coop::faces::{
 // The rows of the session's ports, lent by the open or taken on use.
 #[cfg(feature = "listen")]
 use wz_runtime_coop::faces::ListenRows;
+use wz_runtime_core::error::SpawnRefusal;
 // A link is its own gate, read by a reference on it (`LinkCalls::Gate`).
 use wz_runtime_coop::link_cells::CellRef;
 #[cfg(feature = "reassembly-router")]
@@ -8146,12 +8143,8 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> TransportSession<C, SessionL
     }
 }
 
-/// One link of the session: its session half ([`LinkSession`]) and what the driver holds of it,
-/// the link's facts read through a reference on the link.
-type Wire<C, D> = wz_runtime_coop::faces::Wire<LinkSession<C, D>, FaceEnd, LinkCount>;
-
-/// [`Wire`] of a link of the stack `L`.
-type WireOf<C, L> = Wire<C, SinkOf<L>>;
+/// The session's half of a link of the stack `L` ([`LinkSession`]).
+type LinkSessionOf<C, L> = LinkSession<C, SinkOf<L>>;
 
 /// [`LinkTx`] of the links of the stack `L`.
 type LinkTxOf<'a, C, L> = LinkTx<'a, C, SinkOf<L>>;
@@ -8170,8 +8163,8 @@ fn through_group<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCa
 }
 
 /// What an operation that holds a face's send place sends through under the session's lock,
-/// taken inside that place (`Session::live_on_link`): the face held and its wire, while the
-/// place holds one; every other face is reached by a try of its own place.
+/// taken inside that place (`Session::live_on_link`): the face held and its link's session, while
+/// the place holds one; every other face is reached by a try of its own place.
 type LinkTx<'a, C, D> = direct::FaceTx<'a, C, D>;
 
 /// The link of a face of a session over `L`, for an engine of callbacks `Abi`, as a read of the
@@ -8209,8 +8202,8 @@ fn found_held<U>(lent: &Lend<U>) {
     );
 }
 
-/// Send `send` over the link `wire` holds, where each face's record holds its link: the link's
-/// session is lent to it in place, under the session's lock with the caller
+/// Send `send` over the link `wire` views: the link's session is lent to it by a try of the place
+/// that holds the link, under the session's lock with the caller
 /// ([`LendsSession::try_session`]). `send` reads the session's state it was made under, its
 /// tables among them, on the calling thread the lend runs it on, and keeps no handle on a cell of
 /// the link or of the session, so it is carried into the lend as that thread's own
@@ -8247,9 +8240,6 @@ fn lend_on<C: ClockSource + 'static, D: ?Sized + DynSink>(
     let send = OnThisThread(send);
     wire.try_session(move |session| send.get().send_to(&session.actions))
 }
-
-/// How the session of a face's link ends: as the read's last step of it said (`direct`).
-type FaceEnd = direct::DirectEnd;
 
 /// Sleep `us` microseconds of the session's clock: what a read's wait with nothing to wait on
 /// does ([`IdleWait::wait`]). The system's sleep counts milliseconds: the one conversion, rounded
@@ -15956,7 +15946,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         .face
                         .link()
                         .wire()
-                        .is_some_and(|wire| wire.owes_write())
+                        .is_some_and(|wire| wz_runtime_coop::faces::FaceWire::owes_write(&wire))
                 })
                 .count()
         })
@@ -19711,7 +19701,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         core: LiveCore<'_, L, C, Abi>,
         put: &Publication<'_>,
         leg: Option<LinkLeg<'_>>,
-        alone: &WireOf<C, L>,
+        alone: &LinkSessionOf<C, L>,
         tx: LinkTxOf<'_, C, L>,
         plan: Option<&PutOn<'_>>,
     ) -> Result<usize, FanoutError> {
@@ -19757,7 +19747,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn send_leg_alone(
         &self,
         leg: &LinkLeg<'_>,
-        alone: &WireOf<C, L>,
+        alone: &LinkSessionOf<C, L>,
         up: bool,
         mut outcome: Result<usize, FanoutError>,
     ) -> Result<usize, FanoutError> {
@@ -19773,7 +19763,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn send_alone(
         &self,
         leg: &LinkLeg<'_>,
-        alone: &WireOf<C, L>,
+        alone: &LinkSessionOf<C, L>,
         how: FaceSend,
         sender: u64,
         outcome: &mut Result<usize, FanoutError>,
