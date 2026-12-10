@@ -32,6 +32,9 @@ pub struct Call {
     /// whether it builds in a place outside the repository (`outside_names`): its manifest is
     /// under a declared name, or its directory is and no manifest takes it elsewhere
     pub outside: bool,
+    /// whether it compiles a target that links its packages' dev-dependencies ([`Ask::dev`],
+    /// [`compiles_dev`])
+    pub dev: bool,
 }
 
 impl Call {
@@ -41,6 +44,7 @@ impl Call {
             features: self.features.as_ref().map(|f| f.iter().cloned().collect()),
             default: self.default,
             targets: self.targets.clone(),
+            dev: self.dev,
         }
     }
 }
@@ -443,6 +447,60 @@ pub fn targets_of(sub: &str, args: &str, held: Option<&[String]>) -> Option<BTre
     }
 }
 
+/// `_TEST_SUBCOMMANDS`: the subcommands that compile every target they build as a test, with the
+/// dev-dependencies.
+const TEST_SUBCOMMANDS: [&str; 2] = ["test", "bench"];
+
+/// `_DEV_TARGETS`: the target kinds and tables that link a package's dev-dependencies.
+const DEV_TARGETS: [&str; 7] = [
+    "tests", "examples", "benches", "test", "example", "bench", "testfile",
+];
+
+/// `_PLAIN_PROFILES`: the profiles that build no target as a test: `--profile test` (or `bench`)
+/// checks the library with `cfg(test)`, and a profile this reader cannot read may be one of those.
+const PLAIN_PROFILES: [&str; 2] = ["dev", "release"];
+
+/// `_compiles_dev`: whether a cargo call compiles a target that links its packages'
+/// dev-dependencies: a test or bench build (`cargo test`, `cargo bench`, a test or bench profile),
+/// or a test, example or bench target; true when this reader cannot tell (every target, a
+/// subcommand without a default set in [`default_targets`], a profile it cannot read). Words
+/// after `--` are the program's.
+pub fn compiles_dev(sub: &str, args: &str, targets: Option<&BTreeSet<String>>) -> bool {
+    let Some(targets) = targets else {
+        return true;
+    };
+    if TEST_SUBCOMMANDS.contains(&sub) || default_targets(sub).is_none() {
+        return true;
+    }
+    if targets
+        .iter()
+        .any(|t| DEV_TARGETS.contains(&t.split(':').next().unwrap_or("")))
+    {
+        return true;
+    }
+    let Some(words) = shell_words(args) else {
+        return true;
+    };
+    for (i, w) in words.iter().enumerate() {
+        if w == "--" {
+            break;
+        }
+        let (flag, value) = match w.split_once('=') {
+            Some((flag, value)) => (flag, Some(value)),
+            None => (w.as_str(), None),
+        };
+        if flag == "--profile" {
+            let value = value
+                .or_else(|| words.get(i + 1).map(String::as_str))
+                .unwrap_or("");
+            if !PLAIN_PROFILES.contains(&value) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// `_ARRAY_OPEN`: an array bound to a list (`local subsets=(`), its elements on the line or on
 /// those that follow.
 fn array_open_re() -> &'static Re {
@@ -734,6 +792,7 @@ pub fn cargo_calls(text: &str) -> Vec<Call> {
                         default: true,
                         targets: None,
                         outside: false,
+                        dev: true,
                     });
                 }
                 continue;
@@ -828,6 +887,7 @@ pub fn cargo_calls(text: &str) -> Vec<Call> {
                         .collect()
                 });
             let targets = targets_of(m.g(1), m.g(2), held.as_deref());
+            let dev = compiles_dev(m.g(1), m.g(2), targets.as_ref());
             let cwd_raw = cds.last().cloned().or_else(|| last_cd_raw.clone());
             let outside = !declared.is_empty()
                 && (manifest_raw
@@ -851,6 +911,7 @@ pub fn cargo_calls(text: &str) -> Vec<Call> {
                     default,
                     targets: targets.clone(),
                     outside,
+                    dev,
                 });
             }
         }
@@ -1142,6 +1203,7 @@ mod tests {
                         .map(|s| s.to_string())
                         .collect()
                 ),
+                dev: true,
             }
         );
     }
@@ -1200,6 +1262,42 @@ mod tests {
             targets_of("test", "-p x \"${WZ_TEST_ARGS[@]}\"", None),
             None
         );
+    }
+
+    /// Red if a call that may link its packages' dev-dependencies is read as one that does not: a
+    /// test or bench build, a test, example or bench target, a test profile or one not read, every
+    /// target, a subcommand without a default set.
+    #[test]
+    fn calls_read_whether_they_link_dev_dependencies() {
+        let cases: [(&str, &str, bool); 14] = [
+            ("build", "-p x", false),
+            ("check", "-p x --lib --release", false),
+            ("clippy", "-p x --profile=dev -- --profile test", false),
+            ("doc", "-p x", false),
+            ("run", "-p x --bin b", false),
+            ("test", "-p x --lib", true),
+            ("bench", "-p x", true),
+            ("check", "-p x --tests", true),
+            ("build", "-p x --example e", true),
+            ("check", "-p x --profile test", true),
+            ("check", "-p x --profile \"$P\"", true),
+            ("clippy", "-p x --all-targets", true),
+            ("rustc", "-p x --lib", true),
+            ("test", "-p x \"${WZ_TEST_ARGS[@]}\"", true),
+        ];
+        for (sub, words, want) in cases {
+            let targets = targets_of(sub, words, None);
+            assert_eq!(
+                compiles_dev(sub, words, targets.as_ref()),
+                want,
+                "cargo {sub} {words}"
+            );
+        }
+        let devs: Vec<bool> = cargo_calls("cargo build -p x\ncargo test -p x --lib\n")
+            .iter()
+            .map(|c| c.ask().dev)
+            .collect();
+        assert_eq!(devs, [false, true]);
     }
 
     /// `cargo_calls` reads the arrays `wz_test_args` sets as the file the statements before the

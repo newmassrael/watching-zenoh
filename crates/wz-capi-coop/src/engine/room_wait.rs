@@ -126,6 +126,11 @@ impl SendWait {
 pub(super) struct Passes<'w> {
     pub(super) wait: &'w SendWait,
     pub(super) first: Option<(Result<usize, FanoutError>, DroppedOn)>,
+    /// The name the first pass made before the take sent under (`Session::chain_sender`), which
+    /// the take's passes send under too: a link keeps a chain that pass cut for that name alone
+    /// and refuses every other sender behind it, so passes of another name would find no room
+    /// there until their wait is spent. `None` where the take makes the first pass and names it.
+    pub(super) sender: Option<u64>,
 }
 
 /// A send's deadline as its wait for room spends it (`Session::until_room`): spent by the

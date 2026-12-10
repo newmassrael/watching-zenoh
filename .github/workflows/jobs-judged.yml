@@ -81,3 +81,40 @@ jobs:
           done < "$RUNNER_TEMP/unjudged.txt"
           cat "$RUNNER_TEMP/unjudged.txt"
           exit "$rc"
+
+  # THE PLAN HELD TO ITS OWN RULE (scripts/lib/lane_verdicts.py, "--sound"; docs/design/
+  # red-lifecycle.md 7). The plan skipped each unit whose key held a pass; this reads the run from
+  # outside the plan: each reused pass is followed to the run that judged it (the same key, passed),
+  # its fingerprint is read again at both commits from the history (the reason for the whole
+  # checkout), and each unit the plan did not reuse gave a step verdict. A violation is the status
+  # `plan sound (<workflow>)` of failure naming the run, which commit_verdict.py reads as a plan not
+  # made. The plan job failing silently on 2026-12-09 is the case this exists for.
+  sound:
+    name: hold the run's plan to its own rule
+    if: >-
+      github.event.workflow_run.head_repository.full_name == github.repository
+      && contains(fromJSON('["push", "schedule", "workflow_dispatch"]'), github.event.workflow_run.event)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    permissions:
+      actions: read
+      contents: read
+      statuses: write
+    steps:
+      - name: Give the tools' pools the runner's CPUs
+        shell: bash
+        run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
+      - name: Checkout main and its history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Hold the run's plan to its own rule
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        shell: bash
+        run: |
+          python3 scripts/lib/lane_verdicts.py --sound --run "$RUN_ID" --attempt "$RUN_ATTEMPT" \
+            --repo "$GITHUB_REPOSITORY" --apply

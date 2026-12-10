@@ -536,77 +536,83 @@ estimate = [300, 800]
 id = "codec-C5"
 title = "declarations on their arm entries over the one layout"
 design = "docs/size/steps/codec-parity.md"
-section = "5"
-status = "not-started"
+section = "11.1"
+status = "folded"
+into = ["D7-G1a", "D7-G1b", "D7-G1c"]
 families = ["codec"]
 cases = ["pico-api-coop-nostd"]
-owner = "codec"
+owner = "sz-codec-1210"
 estimate = [700, 1500]
 
 [[step]]
 id = "codec-C6"
-title = "the Response's and the Request's entries kept by the one read"
+title = "the readers and consumers read the entries the view keeps"
 design = "docs/size/steps/codec-parity.md"
-section = "5"
+section = "11.4"
 status = "not-started"
-families = ["codec"]
-cases = ["pico-api-coop-nostd"]
-owner = "codec"
-estimate = [2500, 3400]
+families = ["codec", "inbound"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd"]
+owner = "sz-codec-1210"
+estimate = [1000, 2500]
+after = ["codec-C9"]
 
 [[step]]
 id = "codec-C8"
 title = "the network message a peek-byte variant of the record's bodies"
 design = "docs/size/steps/codec-parity.md"
-section = "5"
+section = "11.4"
 status = "not-started"
 families = ["codec"]
 cases = ["pico-api-coop-nostd"]
-owner = "codec"
+owner = "sz-codec-1210"
 estimate = [0, 700]
+after = ["codec-C6"]
 
 [[step]]
 id = "codec-C9"
-title = "the admission rule as data"
+title = "the admission rule as document data, judged by the scan"
 design = "docs/size/steps/codec-parity.md"
-section = "5"
-status = "not-started"
+section = "11.4"
+status = "branch"
+branch = "sz-codec-c9a-1210"
 families = ["codec"]
 cases = ["pico-api-coop-nostd"]
-owner = "codec"
-estimate = [1500, 2500]
+owner = "sz-codec-1210"
+estimate = [500, 3000]
 
 [[step]]
 id = "codec-C10"
 title = "cold printed bodies through the runtime's out-of-line forms"
 design = "docs/size/steps/codec-parity.md"
-section = "5"
+section = "11.1"
 status = "not-started"
 families = ["codec"]
 cases = ["pico-api-coop-nostd"]
-owner = "codec"
+owner = "sz-codec-1210"
 estimate = [2000, 4000]
 
 [[step]]
 id = "codec-C11"
-title = "the control and scouting messages as tables"
+title = "the cold codecs as tables, each printed where its table is larger"
 design = "docs/size/steps/codec-parity.md"
-section = "5"
-status = "not-started"
+section = "11.4"
+status = "branch"
+branch = "sz-codec-1210"
 families = ["codec"]
 cases = ["pico-api-coop-nostd"]
-owner = "codec"
-estimate = [2300, 5000]
+owner = "sz-codec-1210"
+estimate = [0, 5000]
+measured = ["pico-api-coop-nostd=-13"]
 
 [[step]]
 id = "codec-C12"
 title = "one chain walk per entry type"
 design = "docs/size/steps/codec-parity.md"
-section = "5"
+section = "11.1"
 status = "not-started"
 families = ["codec"]
 cases = ["pico-api-coop-nostd"]
-owner = "codec"
+owner = "sz-codec-1210"
 estimate = [400, 700]
 
 [[step]]
@@ -1176,10 +1182,11 @@ owner = "d7"
 id = "D7-R2"
 title = "consumers read the entry the hook kept"
 design = "docs/design/d7-one-body-helpers.md"
-status = "not-started"
+status = "folded"
+into = ["codec-C6"]
 families = ["codec", "inbound"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd"]
-owner = "d7"
+owner = "sz-codec-1210"
 
 [[step]]
 id = "heap-J1"
@@ -1446,7 +1453,9 @@ section = "4.2"
 status = "not-started"
 families = ["query", "inbound"]
 cases = ["pico-api-coop-nostd"]
-owner = "size"
+owner = "sz-codec-1210"
+estimate = [3000, 5000]
+after = ["get-G3"]
 
 [[step]]
 id = "AX-2b"
@@ -1456,7 +1465,9 @@ section = "4.2"
 status = "not-started"
 families = ["query", "codec"]
 cases = ["pico-api-coop-nostd"]
-owner = "size"
+owner = "sz-codec-1210"
+estimate = [2000, 4000]
+after = ["codec-C6"]
 
 [[step]]
 id = "AX-3"

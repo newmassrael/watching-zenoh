@@ -11,8 +11,8 @@
 //! `wz-capture` (`pcap`); what this file holds is the doors.
 
 use super::next_container::{
-    bytes_of, container, follow_lent, follow_next, follow_next_lent, session_packets,
-    session_table_of,
+    bytes_of, container, follow_lent, follow_next, follow_next_lent, read_off_section_from,
+    session_packets, session_table_of,
 };
 use super::*;
 
@@ -139,10 +139,16 @@ fn the_one_buffer_doors_read_joined_files_as_the_merged_capture() {
     );
     assert!(doc.contains(&two), "a section per file: {doc}");
     assert!(merged_doc.contains(&one), "one section: {merged_doc}");
+    // The second file's packets, from the fourth on, are read off the section it opens.
+    let expected = read_off_section_from(&merged_doc, 4, 1);
+    assert_ne!(
+        expected, merged_doc,
+        "CONTROL: the rows past the cut name their section"
+    );
     assert_eq!(
         doc.replace(&two, &one),
-        merged_doc,
-        "every row, packet numbers and instants included"
+        expected,
+        "every row, packet numbers, instants and sections included"
     );
 
     for (number, packet) in packets.iter().enumerate() {

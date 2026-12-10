@@ -268,6 +268,31 @@ zenoh-pico's whole query plane in the twin is 26,405 B: `_z_trigger_queryables` 
 - **The get as several holders.** `get_on`, the ended-gets walk and the retire walk are A4 and H3
   of `docs/design/api-one-body-per-job.md` (U6's get row): no new step, owned there.
 
+**The two steps read again at main, 2026-12-10 (lane `sz-codec-1210`).** The API twin's explain
+report written 2026-12-09, each body's lines summed over its owners:
+
+- *AX-2a'.* The four holders are on main as the reader-stops lane left them
+  (`engine/owed.rs`, `engine/parked.rs`, `direct::RowSend`, the `Unsent` stage). Their bodies:
+  `Session::send_answers_owed` 2,784, `OwedAnswers` 3,740 (`next_place` 1,444, `first_at` 573,
+  `owes_at` 484, `with` 471, `release` 360, `holds_for` 255, `count_expired` 153),
+  `direct::send_owed` 1,249, `send_owed_before` 1,119, `direct::keep_final` 356: 9,248 B, of
+  which the session job holds most and the codec job 34. `KeptRequests`' bodies are inlined into
+  their callers. The plan above stands unchanged (AX-2a'-1 the log in place of the two byte stores,
+  AX-2a'-2 the Finals as entries, AX-2a'-3 the one writer), each measured against one base and
+  reverted if it does not shrink; the estimate stays -3,000 to -5,000 B. Its files are the get
+  plane's engine (`engine/owed.rs`, `engine/parked.rs`, `engine/direct.rs`, `engine.rs`'s
+  owed stage): the lanes that edit them (the get's perf lane and the sessions lane) are told before
+  any code, and AX-2a' starts after the get steps of `docs/size/steps/get-one-life.md` land, so the
+  two do not rewrite `direct.rs` at once.
+- *AX-2b.* Most of the three forms is now codec work of `docs/size/steps/codec-parity.md` section
+  11: the admission and the kept entries (C9, C6) take the hook's and the readers' second forms of
+  the Request and the Response. What is AX-2b's alone is the last step: `network_message`'s query
+  readers (`read_request` 1,403, `read_response` 2,326) and the in-place projections
+  (`query::in_place`, `reply::in_place`) give way to the codec's views read where the frame lies,
+  the consumer reading the view's kept entries and fields. It follows C6; its estimate is
+  re-read at C6's tip and is -2,000 to -4,000 B of what is left (the -5,000 to -9,000 above counted
+  what C9 and C6 now take).
+
 ### 4.3 AX-3: the multicast plane (+46.9 KB): read and owned
 
 `docs/c-abi-migration/arch-api-mcast.md` (2026-12-09) read this plane by body (wz 61,452 against

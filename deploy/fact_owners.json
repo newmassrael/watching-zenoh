@@ -269,6 +269,7 @@
         "wz-capi-coop::engine::direct::Claims",
         "wz-capi-coop::engine::direct::Returning",
         "wz-capi-coop::engine::direct::KeptWaits",
+        "wz-capi-coop::engine::direct::RefusedFinals",
         "wz-capi-coop::engine::EngineParts.taken"
       ],
       "basis": {
