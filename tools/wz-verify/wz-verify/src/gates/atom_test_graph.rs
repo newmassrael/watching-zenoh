@@ -45,6 +45,7 @@ use wz_corpus::{CargoMetadata, Corpus, SourceFile, Tracer};
 
 use crate::gate::{Context, Gate, Origin, Reads, Report};
 use crate::gates::rust_comments::strip_comments;
+use crate::pylib::inventory_kinds;
 
 /// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
 pub const READS: Reads = Reads {
@@ -464,24 +465,34 @@ fn packages(run: &CargoMetadata) -> Result<&Vec<Value>, String> {
         .ok_or_else(|| "cargo metadata holds no packages".to_string())
 }
 
-/// The crate whose feature table is the catalog's face in cargo: every catalog atom is one of its
-/// features, so where the store is not read its names stand in for it.
-pub const FACADE: &str = "wz";
+/// The tracked store whose inventory names the catalog.
+pub const STORE: &str = "docs/.atomic/workspace.atomic.json";
 
-/// The facade's feature names: the catalog as the manifests state it, what [`dep_ownership`] is
-/// handed where the store cannot be read. A superset of the atoms (`default`, and the inner half
-/// of a split, are knobs no atom is), so it leaves at least as many pullers as the catalog would: a
-/// crate it credits to an atom, the catalog credits to that atom too. What it leaves out is what
-/// the catalog leaves out, a feature only another package declares.
-pub fn facade_features(cx: &Context) -> Result<BTreeSet<String>, String> {
-    let run = cargo_metadata(cx)?;
-    Ok(packages(&run)?
-        .iter()
-        .find(|pkg| pkg.get("name").and_then(Value::as_str) == Some(FACADE))
-        .and_then(|pkg| pkg.get("features"))
-        .and_then(Value::as_object)
-        .map(|features| features.keys().cloned().collect())
-        .unwrap_or_default())
+/// The catalog's atoms: the inventory entries `inventory_kinds::is_atom` names. Every live
+/// question here takes it ([`dep_ownership`], [`graph`]) and there is no form without it: asked
+/// with none, every package's own feature is a puller, so a consumer crate's knob over an atom's
+/// crate (`wz-tls-rustls`'s `channel` over `wz-runtime-coop`) takes the crate from its atom. A
+/// store that names no atom is refused.
+pub fn catalog(corpus: &Corpus) -> Result<BTreeSet<String>, String> {
+    let data = match corpus.json(STORE) {
+        Ok(Some(data)) => data,
+        Ok(None) => return Err(format!("the catalog store {STORE} is not in the tree")),
+        Err(e) => return Err(format!("the catalog store {STORE} could not be read ({e})")),
+    };
+    let Some(Value::Object(entries)) = data.get("inventory_entries") else {
+        return Err(format!("{STORE} holds no `inventory_entries` mapping"));
+    };
+    let atoms: BTreeSet<String> = entries
+        .keys()
+        .filter(|eid| inventory_kinds::is_atom(eid))
+        .cloned()
+        .collect();
+    if atoms.is_empty() {
+        return Err(format!(
+            "{STORE} names no atom, so there is no catalog to ask with"
+        ));
+    }
+    Ok(atoms)
 }
 
 /// (feature -> {dependency it pulls}, dependency name -> its crate directory), from
@@ -691,16 +702,16 @@ fn crate_public_symbols(corpus: &Corpus, crate_dir: &str) -> Result<BTreeSet<Str
     Ok(symbols)
 }
 
-/// feature -> {crate directory}: the in-tree crates no other feature (no other atom, when the
-/// catalog is handed in) also pulls.
+/// feature -> {crate directory}: the in-tree crates no other atom of `atoms` also pulls. A
+/// fixture that means every feature to be an atom hands in its own feature names.
 pub fn exclusive_crates(
     pulls: &Owned,
     paths: &BTreeMap<String, String>,
-    atoms: Option<&BTreeSet<String>>,
+    atoms: &BTreeSet<String>,
 ) -> Owned {
     let pulls: Vec<(&String, &BTreeSet<String>)> = pulls
         .iter()
-        .filter(|(feat, _)| atoms.is_none_or(|atoms| atoms.contains(*feat)))
+        .filter(|(feat, _)| atoms.contains(*feat))
         .collect();
     let mut pullers: HashMap<&String, HashSet<&String>> = HashMap::new();
     for (feat, deps) in &pulls {
@@ -722,7 +733,7 @@ pub fn exclusive_crates(
 }
 
 /// atom -> {symbol}: the API of the in-tree crates only this feature pulls (ARM 3).
-pub fn dep_ownership(cx: &Context, atoms: Option<&BTreeSet<String>>) -> Result<Owned, String> {
+pub fn dep_ownership(cx: &Context, atoms: &BTreeSet<String>) -> Result<Owned, String> {
     let corpus = cx.corpus().map_err(|e| e.to_string())?;
     let (pulls, paths) = dep_forwards(cx)?;
     let mut owned = Owned::new();
@@ -933,7 +944,7 @@ pub fn reached(owned: &BTreeSet<String>, regions: &[HashSet<String>]) -> BTreeSe
 /// (atom -> (owned, reached, arm), the features ARM 3 owns anything for).
 pub fn graph_with_arms(
     cx: &Context,
-    atoms: Option<&BTreeSet<String>>,
+    atoms: &BTreeSet<String>,
 ) -> Result<(ArmGraph, BTreeSet<String>), String> {
     let corpus = cx.corpus().map_err(|e| e.to_string())?;
     let cfg = cfg_ownership(corpus)?;
@@ -959,7 +970,7 @@ pub fn graph_with_arms(
 }
 
 /// atom -> (owned symbols, the owned symbols an executing test names).
-pub fn graph(cx: &Context, atoms: Option<&BTreeSet<String>>) -> Result<Graph, String> {
+pub fn graph(cx: &Context, atoms: &BTreeSet<String>) -> Result<Graph, String> {
     let (credited, _) = graph_with_arms(cx, atoms)?;
     Ok(credited
         .into_iter()
@@ -1111,6 +1122,11 @@ fn idents(items: &[&str]) -> HashSet<String> {
     items.iter().map(|s| s.to_string()).collect()
 }
 
+/// Every feature of `pulls` as an atom, for a fixture whose features all are.
+fn feature_names(pulls: &Owned) -> BTreeSet<String> {
+    pulls.keys().cloned().collect()
+}
+
 fn owned_of(pairs: &[(&str, &[&str])]) -> Owned {
     pairs
         .iter()
@@ -1203,7 +1219,7 @@ pub fn fixture_failures() -> Vec<String> {
         ),
         ("feat-tokio", &["wz-runtime-tokio", "wz-runtime-core"][..]),
     ]);
-    let excl = exclusive_crates(&pulls, &paths, None);
+    let excl = exclusive_crates(&pulls, &paths, &feature_names(&pulls));
     eq(
         "ARM3: a feature owns the in-tree crate only IT pulls",
         format!("{:?}", excl.get("feat-coop")),
@@ -1232,15 +1248,15 @@ pub fn fixture_failures() -> Vec<String> {
         "ARM3 consumer: a feature that is no atom does not end the owner's claim",
         format!(
             "{:?}",
-            exclusive_crates(&consumer, &paths, Some(&catalog)).get("feat-tokio")
+            exclusive_crates(&consumer, &paths, &catalog).get("feat-tokio")
         ),
         some(&["crates/wz-runtime-tokio"]),
     );
     eq(
-        "ARM3 consumer twin: with no catalog the consumer feature still shares the crate",
+        "ARM3 consumer twin: a catalog naming the consumer feature shares the crate",
         format!(
             "{:?}",
-            exclusive_crates(&consumer, &paths, None)
+            exclusive_crates(&consumer, &paths, &feature_names(&consumer))
                 .get("feat-tokio")
                 .is_some_and(|d| d.contains("crates/wz-runtime-tokio"))
         ),
@@ -1253,7 +1269,7 @@ pub fn fixture_failures() -> Vec<String> {
         format!(
             "{:?}",
             credited_ending(
-                &exclusive_crates(&consumer, &paths, Some(&with_engine)),
+                &exclusive_crates(&consumer, &paths, &with_engine),
                 "wz-runtime-tokio"
             )
         ),
@@ -1269,7 +1285,11 @@ pub fn fixture_failures() -> Vec<String> {
     let mut split_paths = paths.clone();
     split_paths.insert("wz-link".to_string(), "crates/wz-link".to_string());
     let split_excl = match split.as_object() {
-        Some(features) => exclusive_crates(&attribute_pulls(features), &split_paths, None),
+        Some(features) => exclusive_crates(
+            &attribute_pulls(features),
+            &split_paths,
+            &features.keys().cloned().collect(),
+        ),
         None => Owned::new(),
     };
     eq(
@@ -1464,13 +1484,11 @@ pub fn fixture_failures() -> Vec<String> {
 }
 
 /// The self-check: the fixtures, and the live tree still crediting the atom ARM 3 was built for
-/// by a symbol its own lane names. The live tree is asked as the lane asks it, with the catalog
-/// handed in: with none, every package's own feature is a puller, and a consumer crate's knob over
-/// the runtime (`wz-tls-rustls`'s `channel`) takes the crate from its atom.
+/// by a symbol its own lane names.
 pub fn selftest_failures(cx: &Context) -> Result<Vec<String>, String> {
     let mut bad = fixture_failures();
-    let catalog = facade_features(cx)?;
-    let live = dep_ownership(cx, Some(&catalog))?;
+    let corpus = cx.corpus().map_err(|e| e.to_string())?;
+    let live = dep_ownership(cx, &catalog(corpus)?)?;
     if !live
         .get("runtime-coop")
         .is_some_and(|symbols| symbols.contains("CoopLocalSet"))
@@ -1560,9 +1578,21 @@ mod tests {
     }
 
     #[test]
+    fn atom_test_graph_reads_the_catalog_and_refuses_one_with_no_atom() {
+        let store = r#"{"inventory_entries": {"atom-a": {}, "preset-b": {}, "debt-c": {}}}"#;
+        assert_eq!(
+            catalog(&Corpus::in_memory([(STORE, store)])),
+            Ok(set(&["atom-a"]))
+        );
+        let none = r#"{"inventory_entries": {"preset-b": {}, "debt-c": {}}}"#;
+        assert!(catalog(&Corpus::in_memory([(STORE, none)])).is_err());
+        assert!(catalog(&Corpus::in_memory([("other.json", "{}")])).is_err());
+    }
+
+    #[test]
     fn atom_test_graph_credits_the_live_runtime_coop_with_its_crate() {
         let cx = Context::new(crate::gate::this_repository());
-        let catalog = facade_features(&cx).expect("cargo reads the manifests");
+        let catalog = catalog(cx.corpus().expect("the tree is read")).expect("the store is read");
         assert!(catalog.contains("runtime-coop"));
         assert!(!catalog.contains("channel"));
         assert_eq!(
