@@ -23,9 +23,9 @@
 //!      `::dispatch_sample_borrowed`                            (LivelinessSampleSink)
 //!
 //! R311ho adds a sixth stage that proves the no-heap *emit* (not just the
-//! inbound fire): `declare::local_token::TokenAnswers::answer_to` writes, from
-//! the tokens a `LocalTokenRegistry` holds, each answer into the writer it is
-//! handed, and this probe — playing the MCU writer (`DeclareReplySink`) —
+//! inbound fire): `declare::local_token::answer_to` writes, from the tokens a
+//! `LocalTokenRegistry` holds that the face it is given may be told of, each
+//! answer into the writer it is handed, and this probe — playing the MCU writer (`DeclareReplySink`) —
 //! encodes each into a stack buffer through SCE's `SliceSink`
 //! (`encode<S: SceSink>`). A clean
 //! no-allocator link + a non-zero encode position is the whole-program
@@ -90,9 +90,11 @@ use wz_session_core::sink::{SampleRef, SampleSink};
 // into a stack buffer via SCE's `SliceSink` (no allocator).
 use wz_session_core::caps;
 use wz_session_core::declare::local_token::{
-    build_final_reply, build_token_reply, LocalTokenRegistry, TokenAnswers,
+    answer_to, build_final_reply, build_token_reply, LocalTokenRegistry,
 };
-use wz_session_core::declare_reply_sink::DeclareReplySink;
+use wz_session_core::declare_reply_sink::{DeclareReplySink, ReplySent};
+use wz_session_core::link_restriction::FaceLink;
+use wz_session_core::send_wire_error::SendWireError;
 
 use sce_forge_runtime::codec::SliceSink;
 
@@ -444,32 +446,43 @@ fn main() -> ! {
         // The full `Declare` envelope is the real emitted unit, so the no-heap
         // proof covers the outer header and the interest id exactly as a
         // link's writer emits them, built through the single-source reply
-        // builders.
+        // builders. A reply the codec refuses is the writer's refusal of its own bytes
+        // (`SendWireError::Codec`), as a link's writer reports it; the answer does not read the
+        // result, so the `require` in each method is what fails the run.
         struct StackEmit;
         impl DeclareReplySink for StackEmit {
-            fn send_declare_token_reply(&self, token_id: u64, keyexpr: &str, interest_id: u64) {
+            fn send_declare_token_reply(
+                &self,
+                token_id: u64,
+                keyexpr: &str,
+                interest_id: u64,
+            ) -> ReplySent {
                 let mut buf = [0u8; REPLY_BUF];
                 let mut sink = SliceSink::new(&mut buf);
+                let encoded = build_token_reply(token_id, keyexpr, interest_id)
+                    .and_then(|decl| decl.encode(&mut sink));
                 require(
                     "local-token emit token",
-                    build_token_reply(token_id, keyexpr, interest_id)
-                        .is_ok_and(|decl| decl.encode(&mut sink).is_ok())
-                        && sink.position() > 0,
+                    encoded.is_ok() && sink.position() > 0,
                 );
                 EMIT_HITS.fetch_add(1, Ordering::SeqCst);
+                encoded.map_err(SendWireError::Codec)
             }
-            fn send_declare_final_reply(&self, interest_id: u64) {
-                let decl = build_final_reply(interest_id);
+            fn send_declare_final_reply(&self, interest_id: u64) -> ReplySent {
                 let mut buf = [0u8; REPLY_BUF];
                 let mut sink = SliceSink::new(&mut buf);
+                let encoded = build_final_reply(interest_id).encode(&mut sink);
                 require(
                     "local-token emit final",
-                    decl.encode(&mut sink).is_ok() && sink.position() > 0,
+                    encoded.is_ok() && sink.position() > 0,
                 );
                 EMIT_HITS.fetch_add(1, Ordering::SeqCst);
+                encoded.map_err(SendWireError::Codec)
             }
         }
-        let written = TokenAnswers::new().answer_to(&lt, Some("group1/**"), 42, &StackEmit);
+        // The probe's registry keeps no link sets (its token states none), so the unnamed face is
+        // told of every token it holds.
+        let written = answer_to(&lt, FaceLink::UNNAMED, Some("group1/**"), 42, &StackEmit);
         require("local-token answer", written == 1);
         // 1 matching DeclToken + 1 terminating DeclFinal.
         require("local-token emit", EMIT_HITS.load(Ordering::SeqCst) == 2);
