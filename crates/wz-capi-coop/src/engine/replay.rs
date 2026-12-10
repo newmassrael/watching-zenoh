@@ -659,15 +659,20 @@ impl Replay {
     /// the one lap its link came up with, past everything once it ran. A face that left the view,
     /// or that the change's links do not admit, is told nothing.
     fn meets(&mut self, place: Place, link: FaceLink, links: RowLinks) -> bool {
-        let synced = if ReplayPacing::REACHABLE {
-            match place {
-                Place::Made(made_at, _) => self.cursor.inserted(made_at) == Insertion::EmitNow,
-                Place::Gone(gone_at) => self.cursor.removed(gone_at) == Removal::Retract,
-            }
-        } else {
-            !self.lap_owed
-        };
-        synced && self.admits_changes() && links.admits(link)
+        self.moved_by(place) && self.admits_changes() && links.admits(link)
+    }
+
+    /// Move the cursor by a change at `place`, past a declaration made behind it and back over one
+    /// that went before it, so it counts every declaration the session holds: whether the replay
+    /// is past the change, which a face whose replay has not reached it tells in its turn.
+    fn moved_by(&mut self, place: Place) -> bool {
+        if !ReplayPacing::REACHABLE {
+            return !self.lap_owed;
+        }
+        match place {
+            Place::Made(made_at, _) => self.cursor.inserted(made_at) == Insertion::EmitNow,
+            Place::Gone(gone_at) => self.cursor.removed(gone_at) == Removal::Retract,
+        }
     }
 
     /// The face's link answered the change at `place` it was told as `took` says
@@ -1096,6 +1101,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 self.tell_groups(delta, Some(declared), links, legs, &mut entry);
             }
             super::tables_mut(&mut self.app).owe_every();
+            count_in_replays(
+                self.engine.transport.links.places_mut(&mut self.faces),
+                Place::Made(place, declared),
+            );
             return false;
         }
         let refused = fan_out(
@@ -1275,6 +1284,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // Where the tables keep what each face was told, a retraction is owed as the row goes, to
         // the faces it was told to, read off the slot the row keeps until each took it.
         if super::CoopTables::<Abi>::TOLD_KEPT {
+            count_in_replays(
+                self.engine.transport.links.places_mut(&mut self.faces),
+                Place::Gone(place),
+            );
             return;
         }
         #[cfg(feature = "interest-answer")]
@@ -2905,6 +2918,24 @@ fn transfer_rows<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCa
 /// (`refusal_fails_whole`, a client's declaration): the change then goes back, so the face missed
 /// nothing that stands and stays in the view.
 #[inline(never)]
+/// Move the replay of each face [`fan_out`] walks (its link up and holding a wire) by a change at
+/// `place` (`Replay::moved_by`), where the tables keep what each face was told and the one writer
+/// of what a face is owed tells the change (`Replays::tell_owed`): the change's walk tells no
+/// face, and each replay's turns still count every declaration the session holds.
+fn count_in_replays<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>(
+    faces: &mut impl FacePlaces<Face<C, L, Abi>, LinkCount>,
+    place: Place,
+) {
+    if !ReplayPacing::REACHABLE {
+        return;
+    }
+    for (_, held) in faces.placed_mut() {
+        if held.row.life.phase() == LinkPhase::Up && held.face.link.wire().is_some() {
+            let _ = held.face.up.replay.moved_by(place);
+        }
+    }
+}
+
 fn fan_out<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>(
     faces: &mut impl FacePlaces<Face<C, L, Abi>, LinkCount>,
     place: Place,
