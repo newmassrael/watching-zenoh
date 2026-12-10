@@ -51,10 +51,13 @@ fn datagrams(d: &mut Dissection, payload: &[u8]) {
     }
 }
 
-/// `PACKETS` segments of one TCP direction, a length-prefixed KeepAlive
-/// each, each read off its tap.
+/// A length-prefixed KeepAlive of a TCP direction.
+const KEEP_ALIVE: [u8; 3] = [1, 0, wz_session_core::wire_const::T_MID_KEEP_ALIVE];
+
+/// `PACKETS` segments of one TCP direction, a [`KEEP_ALIVE`] each, each read
+/// off its tap.
 fn segments(d: &mut Dissection) {
-    let message = [1u8, 0, wz_session_core::wire_const::T_MID_KEEP_ALIVE];
+    let message = KEEP_ALIVE;
     for packet in 0..PACKETS {
         let seq = 1_000 + (packet * message.len()) as u32;
         let bytes = crate::datagram_tests::tcp_packet(seq, &message);
@@ -125,11 +128,17 @@ fn a_flow_that_holds_nothing_keeps_no_interface_of_a_packet_gone_by() {
     );
 }
 
-/// A TCP direction under a message ceiling keeps the interfaces of the
-/// packets whose bytes it still holds, and each held message names its tap.
+/// A TCP direction under a message and a byte ceiling keeps the interfaces of
+/// the packets whose bytes it still holds, and each held message names its tap.
+/// The byte ceiling is stated because a message ceiling alone lets go of the
+/// bytes behind it only once they are many (`STREAM_RELEASE_SLACK`).
 #[test]
 fn a_stream_on_two_taps_keeps_the_interfaces_of_the_bytes_it_holds() {
-    let mut d = limited(Some(HELD));
+    let mut d = Dissection::with_limits(DissectionLimits {
+        frames_per_flow: Some(HELD),
+        stream_bytes_per_direction: Some(HELD * KEEP_ALIVE.len()),
+        ..DissectionLimits::default()
+    });
     segments(&mut d);
     let flow = &d.flows()[0];
     let held: alloc::vec::Vec<usize> = flow
