@@ -94,7 +94,7 @@ Read at `f4a5cf0e13` on 2026-12-10, zenoh-pico `6a881c21dad1`.
 
 The image: wz 206,611 B against zenoh-pico 172,021 B (1.20); at 1.0 wz is 172,021 B, 34,590 B less.
 
-Over zenoh-pico in its losing cells: 91,698 B. The steps still to land that name this case estimate 16,780 to 30,717 B.
+Over zenoh-pico in its losing cells: 91,698 B. The steps still to land that name this case estimate 16,930 to 31,067 B.
 
 | area | family | kind | wz | pico | ratio | over | steps |
 |---|---|---|---:|---:|---:|---:|---|
@@ -106,7 +106,7 @@ Over zenoh-pico in its losing cells: 91,698 B. The steps still to land that name
 | driver | read-turn | P | 5,214 | 887 | 5.88 | 4,327 | D1.5c (landed), rem-P7 (not-started), B1a (branch), S1-1 (withdrawn), S1-2 (withdrawn), S1-3 (withdrawn), edge-LK3 (not-started), edge-LK3a (withdrawn), irb-R1 (not-started), D1-left (not-started), img-S1 (folded) |
 | sessions | read-turn | P | 3,551 | 0 | - | 3,551 | D1.5c (landed), rem-P7 (not-started), B1a (branch), S1-1 (withdrawn), S1-2 (withdrawn), S1-3 (withdrawn), edge-LK3 (not-started), edge-LK3a (withdrawn), irb-R1 (not-started), D1-left (not-started), img-S1 (folded) |
 | transport | inbound | P | 3,220 | 0 | - | 3,220 | D1.5c (landed), D1-left (not-started), D7-R2 (not-started), img-S1 (folded) |
-| driver | links | PM | 8,980 | 6,263 | 1.43 | 2,717 | rem-P3 (not-started), S1-1 (withdrawn), S1-2 (withdrawn), S1-3 (withdrawn), S3-2 (not-started), edge-LK1 (not-started), edge-LK3 (not-started), edge-LK3a (withdrawn), edge-LK2 (folded), ltx-S5 (not-started), drv-F1 (branch), img-S10 (folded) |
+| driver | links | PM | 8,980 | 6,263 | 1.43 | 2,717 | rem-P3 (not-started), site-W1 (branch), S1-1 (withdrawn), S1-2 (withdrawn), S1-3 (withdrawn), S3-2 (not-started), edge-LK1 (not-started), edge-LK3 (not-started), edge-LK3a (withdrawn), edge-LK2 (folded), ltx-S5 (not-started), drv-F1 (branch), img-S10 (folded) |
 | sessions | text | P | 2,628 | 0 | - | 2,628 | rem-P5 (not-started), img-S10 (folded) |
 | driver | publish-tx | P | 1,901 | 254 | 7.48 | 1,647 | rem-P2 (landed), rem-P3 (not-started), S3-1 (folded), S3-2 (not-started), S3-1a (not-started), S3-1b (not-started), S3-1c (not-started), edge-LK2 (folded), ltx-S5 (not-started), e2d-T2-5 (not-started) |
 | driver | rest | unread | 1,627 | 48 | 33.90 | 1,579 | rem-P8 (not-started), D8-left (not-started), img-S7 (folded) |
@@ -125,10 +125,10 @@ Over zenoh-pico in its losing cells: 91,698 B. The steps still to land that name
 | sessions | residue | P | 532 | 0 | - | 532 | rem-P8 (not-started), irb-R2 (not-started), D8-left (not-started), img-S7 (folded), img-S11 (folded) |
 | transport | interest-replay | P | 528 | 0 | - | 528 | rem-P6 (not-started), S2-0 (branch), S2-2 (not-started), D4-left (not-started), img-S4 (folded) |
 | driver | inbound | P | 479 | 0 | - | 479 | D1.5c (landed), D1-left (not-started), D7-R2 (not-started), img-S1 (folded) |
-| sessions | links | PM | 461 | 0 | - | 461 | rem-P3 (not-started), S1-1 (withdrawn), S1-2 (withdrawn), S1-3 (withdrawn), S3-2 (not-started), edge-LK1 (not-started), edge-LK3 (not-started), edge-LK3a (withdrawn), edge-LK2 (folded), ltx-S5 (not-started), drv-F1 (branch), img-S10 (folded) |
+| sessions | links | PM | 461 | 0 | - | 461 | rem-P3 (not-started), site-W1 (branch), S1-1 (withdrawn), S1-2 (withdrawn), S1-3 (withdrawn), S3-2 (not-started), edge-LK1 (not-started), edge-LK3 (not-started), edge-LK3a (withdrawn), edge-LK2 (folded), ltx-S5 (not-started), drv-F1 (branch), img-S10 (folded) |
 | driver | residue | P | 423 | 0 | - | 423 | rem-P8 (not-started), irb-R2 (not-started), D8-left (not-started), img-S7 (folded), img-S11 (folded) |
 | sessions | lease | P | 452 | 47 | 9.62 | 405 | S1-4 (not-started) |
-| transport | links | PM | 313 | 10 | 31.30 | 303 | rem-P3 (not-started), S1-1 (withdrawn), S1-2 (withdrawn), S1-3 (withdrawn), S3-2 (not-started), edge-LK1 (not-started), edge-LK3 (not-started), edge-LK3a (withdrawn), edge-LK2 (folded), ltx-S5 (not-started), drv-F1 (branch), img-S10 (folded) |
+| transport | links | PM | 313 | 10 | 31.30 | 303 | rem-P3 (not-started), site-W1 (branch), S1-1 (withdrawn), S1-2 (withdrawn), S1-3 (withdrawn), S3-2 (not-started), edge-LK1 (not-started), edge-LK3 (not-started), edge-LK3a (withdrawn), edge-LK2 (folded), ltx-S5 (not-started), drv-F1 (branch), img-S10 (folded) |
 | sessions | peers | P | 2,910 | 2,633 | 1.11 | 277 | close-D1 (branch), rem-P8 (not-started), B1a (branch), e2d-T2-3 (not-started), e2d-T2-4 (not-started), e2d-T2-5 (not-started) |
 | transport | lease | P | 916 | 647 | 1.42 | 269 | S1-4 (not-started) |
 | driver | transport | P | 256 | 0 | - | 256 | S3-1c (not-started), D1-left (not-started) |
@@ -333,6 +333,7 @@ Over zenoh-pico in its losing cells: 132,707 B. The steps still to land that nam
 | heap-H4: the lookup's place (RAM) | branch `mcumem-h4-1209` |  | * | - | - | [steps/mcu-heap-over-pico.md 4](steps/mcu-heap-over-pico.md) | mcumem |
 | heap-H5: the chain pool by its claimants (RAM) | branch `mcumem-h5-1209` |  | * | - | - | [steps/mcu-heap-over-pico.md 4](steps/mcu-heap-over-pico.md) | mcumem |
 | heap-P1: the region and the image in static storage laid out by the build (RAM) | branch `mcuheap-1210` |  | * | - | - | [steps/mcu-heap-over-pico.md 4](steps/mcu-heap-over-pico.md) | mcuheap |
+| site-W1: the take of a face site's waker in one body, its look inline | branch `sessionsback-faces-1210` | links | pico-client-coop-nostd | 150 to 350 | - | [steps/face-site-lends.md 2](steps/face-site-lends.md) | sessionsback |
 | AX-2a: the reader's debts one log, written by one writer | not-started | query, inbound | pico-api-coop-nostd | - | - | [readings/api-twin-over-peer.md 4.2](readings/api-twin-over-peer.md) | size |
 | AX-2b: one form a message: the codec's view the only reader, the layout the only writer | not-started | query, codec | pico-api-coop-nostd | - | - | [readings/api-twin-over-peer.md 4.2](readings/api-twin-over-peer.md) | size |
 | D1-left: the receive: one reader a session, one dispatch: the steps its design's state still leaves | not-started | read-turn, inbound, transport | * | - | - | [docs/design/receive-one-reader.md 8](../design/receive-one-reader.md) | d1 |
@@ -442,6 +443,7 @@ Over zenoh-pico in its losing cells: 132,707 B. The steps still to land that nam
 | [steps/b1-read-turn.md](steps/b1-read-turn.md) | B1: the read turn, read against zenoh-pico's read task | - |
 | [steps/close-drain.md](steps/close-drain.md) | a link's close by one path, and the read turn's wait | - |
 | [steps/codec-parity.md](steps/codec-parity.md) | Codec parity: the codec job at zenoh-pico's bytes | - |
+| [steps/face-site-lends.md](steps/face-site-lends.md) | the key's naming and the site's lends read by line, and the waker's take in one body | - |
 | [steps/fixed-socket-calls.md](steps/fixed-socket-calls.md) | a socket read as its one type where the place names one, with no table between | - |
 | [steps/get-one-life.md](steps/get-one-life.md) | One get life: its legs owed at once, one end walk | - |
 | [steps/handshake-sieve.md](steps/handshake-sieve.md) | The handshake sieve: a cell zenoh-pico counts no body for | - |
