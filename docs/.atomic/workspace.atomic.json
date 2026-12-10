@@ -6308,6 +6308,24 @@
       "carry_forward_bullets": [
         "LinkSnapshot text as fixed text bounded by MAX_LOCATOR_LEN, one commit per crate, is next (lane nopanic); the z_open TLS path stays with the tokio exit."
       ]
+    },
+    "Round 5091": {
+      "decision_summary": "- The DLL pin reader reads any commit by its own declarations: each lanes.toml by the schema it names (and the old shell leg tables), a tree with no lanes.toml as not comparable, each submodule at the commit's own gitlink from the clone's module repositories (fetched by sha when absent, refused by name when it cannot be had), and when pin and candidate both have no red it takes the newest green candidate.",
+      "changes_bullets": [
+        "036546129d lane_decl reads each lanes.toml by its declared schema",
+        "033cdc398f a tree with no lanes.toml is not comparable",
+        "6d4b339318 both green: the newest green candidate",
+        "41eb9a37aa submodules placed from the clone's module repositories at the commit's gitlink"
+      ],
+      "verification_bullets": [
+        "dll_lanes --selftest 45 (the submodule case red on the old body first), --check rc 0 (82/171), 16 static gates rc 0; the pin e708617dab derives with the new reader (765 s, 437 analyses)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Worker count derived from the run's cores and memory (jobs.py) is next (lane dllpick)."
+      ]
     }
   },
   "inventory_entries": {
