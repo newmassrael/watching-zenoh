@@ -382,8 +382,8 @@ advanced = [
     "wz-capi-port/ext-listeners",
 ]
 # `clock-source`: the clock a program registers (`zext_clock_source_register`), which
-# `z_timestamp_new` reads in place of the system clock, and the report of its standing
-# (`zext_clock_report`). wz's own door, which zenoh-pico has not, so it is off as the reference
+# `z_timestamp_new` reads in place of the system clock, the report of its standing
+# (`zext_clock_report`) and the time it reads with no session (`zext_clock_get_time`). wz's own door, which zenoh-pico has not, so it is off as the reference
 # build is, and part of the unstable surface as the other `zext_*` doors are: it implies
 # `unstable-api`. The registry and the clock are `wz-node-time`'s.
 clock-source = [
