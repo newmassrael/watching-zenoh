@@ -190,6 +190,30 @@ pub trait BatchLend<W: PlaceWire + ?Sized>: BatchBytes {
     /// whether there are any now.
     fn claim(&mut self, wire: &W, want: usize, what: BatchFor) -> bool;
 
+    /// [`Self::claim`] made with the ask of `wire`'s link for the room of the batch's frame,
+    /// waited for within `deadline`, which the wait spends: the bytes are claimed only where the
+    /// link has the room. A lender whose link lends its bytes with its room takes both in one ask;
+    /// every other asks the wire ([`PlaceWire::frame_room`]) and then claims.
+    #[cfg(wz_data_send)]
+    fn reserve(
+        &mut self,
+        wire: &W,
+        want: usize,
+        what: BatchFor,
+        deadline: &mut PushDeadline,
+    ) -> Reserved {
+        let answer = wire.frame_room(what.priority, what.reliable, deadline.ask());
+        deadline.spend(answer.waited_us);
+        if answer.room != LinkRoom::Free {
+            return Reserved::NoRoom(answer.room);
+        }
+        if self.claim(wire, want, what) {
+            Reserved::Claimed
+        } else {
+            Reserved::Unlent
+        }
+    }
+
     /// Offer the first `len` bytes of the claimed batch, a frame of `reliable`'s channel on
     /// `priority`'s conduit, to `wire`: [`PlaceOffer::Full`] leaves the claim, and every other
     /// answer ends it.
@@ -279,6 +303,20 @@ pub enum WholeFrame {
         /// The frame's bytes.
         len: usize,
     },
+}
+
+/// What a lender answered a claim of bytes for a new batch made with the ask of its link's room
+/// for the batch's frame ([`BatchLend::reserve`]): the room and the bytes are one reservation.
+#[cfg(wz_data_send)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reserved {
+    /// The link has the room, and the bytes are the batch's.
+    Claimed,
+    /// The link has the room and lent no bytes for the batch.
+    Unlent,
+    /// The link has no room for the frame ([`LinkRoom::Congested`]), or its writer went
+    /// ([`LinkRoom::Gone`]): nothing is claimed.
+    NoRoom(LinkRoom),
 }
 
 /// What the frame a batch opens with is.
@@ -767,7 +805,7 @@ trait PushIo: PlaceIo {
     fn holds_claim(&mut self) -> bool;
     fn unlent(&self) -> Result<PushOutcome, SendWireError>;
     fn fell_short(&self) -> Result<PushOutcome, SendWireError>;
-    fn frame_room(&self, priority: Priority, reliable: bool, wait: RoomWait) -> RoomAnswer;
+    fn reserve(&mut self, want: usize, what: BatchFor, deadline: &mut PushDeadline) -> Reserved;
     #[cfg(all(
         feature = "transport-fragmentation",
         any(feature = "transport-tx-lend", feature = "alloc")
@@ -930,8 +968,8 @@ impl<L: BatchLend<W>, W: PlaceWire + ?Sized> PushIo for IoOf<'_, L, W> {
         self.lend.fell_short(self.wire)
     }
 
-    fn frame_room(&self, priority: Priority, reliable: bool, wait: RoomWait) -> RoomAnswer {
-        self.wire.frame_room(priority, reliable, wait)
+    fn reserve(&mut self, want: usize, what: BatchFor, deadline: &mut PushDeadline) -> Reserved {
+        self.lend.reserve(self.wire, want, what, deadline)
     }
 
     #[cfg(all(
@@ -1619,25 +1657,17 @@ impl PlaceState {
         };
         #[cfg(not(wz_whole_frames))]
         let room_asked = false;
-        // The frame's link is asked for its room before the frame is numbered, unless the sender
-        // holds it or it was asked already; a link whose writer went takes nothing more.
-        if !ride.reserved && !room_asked {
-            match frame_room(io, lane, &mut deadline) {
-                LinkRoom::Free => {}
-                LinkRoom::Congested => return Ok(PushOutcome::Congested),
-                LinkRoom::Gone => return Err(writer_gone()),
-            }
-        }
-        if !self.claim(
-            io,
-            lane,
-            if ride.in_window {
-                BatchKind::Batch
-            } else {
-                BatchKind::Frame
-            },
-        ) {
-            return io.unlent();
+        // The frame's link is asked for its room with the bytes, before the frame is numbered,
+        // unless the sender holds it or it was asked already; a link whose writer went takes
+        // nothing more.
+        let kind = if ride.in_window {
+            BatchKind::Batch
+        } else {
+            BatchKind::Frame
+        };
+        let ask = (!ride.reserved && !room_asked).then_some(&mut deadline);
+        if let Err(answer) = claim_answer(self.claim(io, lane, kind, ask), io) {
+            return answer;
         }
         let sn = sns.next(lane.priority, lane.reliable);
         let flags = frame_flags(lane.reliable);
@@ -1751,10 +1781,17 @@ impl PlaceState {
     }
 
     /// Claim the lender's bytes for a new batch that opens with a `kind` on `lane`, where the
-    /// batch holds none: whether it holds them now.
-    fn claim<I: Io + ?Sized>(&mut self, io: &mut I, lane: Lane, kind: BatchKind) -> bool {
+    /// batch holds none, with its link's room asked in the same ask where `room` holds the
+    /// deadline the ask waits within (`BatchLend::reserve`).
+    fn claim<I: Io + ?Sized>(
+        &mut self,
+        io: &mut I,
+        lane: Lane,
+        kind: BatchKind,
+        room: Option<&mut PushDeadline>,
+    ) -> Reserved {
         let want = self.batch(io);
-        self.claim_up_to(io, lane, kind, want)
+        self.claim_up_to(io, lane, kind, want, room)
     }
 
     /// Claim the lender's bytes for the one fragment `span` names, which leaves alone in its
@@ -1771,28 +1808,37 @@ impl PlaceState {
         io: &mut I,
         lane: Lane,
         span: &crate::frame_encode::FragmentSpan,
-    ) -> bool {
+        room: Option<&mut PushDeadline>,
+    ) -> Reserved {
         let want = core::cmp::min(span.wire_bound(), self.batch(io));
-        self.claim_up_to(io, lane, BatchKind::Fragment, want)
+        self.claim_up_to(io, lane, BatchKind::Fragment, want, room)
     }
 
-    /// [`Self::claim`] of `want` bytes.
+    /// [`Self::claim`] of `want` bytes. Bytes the batch holds already are its, and no room is
+    /// asked for them.
     fn claim_up_to<I: Io + ?Sized>(
         &mut self,
         io: &mut I,
         lane: Lane,
         kind: BatchKind,
         want: usize,
-    ) -> bool {
-        if !self.claimed {
-            let what = BatchFor {
-                priority: lane.priority,
-                reliable: lane.reliable,
-                kind,
-            };
-            self.claimed = io.claim(want, what);
+        room: Option<&mut PushDeadline>,
+    ) -> Reserved {
+        if self.claimed {
+            return Reserved::Claimed;
         }
-        self.claimed
+        let what = BatchFor {
+            priority: lane.priority,
+            reliable: lane.reliable,
+            kind,
+        };
+        let answer = match room {
+            Some(deadline) => io.reserve(want, what, deadline),
+            None if io.claim(want, what) => Reserved::Claimed,
+            None => Reserved::Unlent,
+        };
+        self.claimed = answer == Reserved::Claimed;
+        answer
     }
 
     /// Let the lender's bytes go where the batch they were claimed for holds nothing written: a
@@ -1831,15 +1877,9 @@ impl PlaceState {
         if !self.room(io, &mut deadline) {
             return Ok(PushOutcome::Congested);
         }
-        if !reserved {
-            match frame_room(io, lane, &mut deadline) {
-                LinkRoom::Free => {}
-                LinkRoom::Congested => return Ok(PushOutcome::Congested),
-                LinkRoom::Gone => return Err(writer_gone()),
-            }
-        }
-        if !self.claim(io, lane, BatchKind::Frame) {
-            return io.unlent();
+        let ask = (!reserved).then_some(&mut deadline);
+        if let Err(answer) = claim_answer(self.claim(io, lane, BatchKind::Frame, ask), io) {
+            return answer;
         }
         match self.write_at(io, 0, |buf| body.write_body(&mut TxSink::new(buf))) {
             Ok(((), written)) => {
@@ -2089,20 +2129,26 @@ impl PlaceState {
                         reliable: lane.reliable,
                         kind: BatchKind::Fragment,
                     });
-                } else if !self.claim_fragment(io, lane, &span) {
+                } else if self.claim_fragment(io, lane, &span, None) != Reserved::Claimed {
                     return io.unlent();
                 }
             } else {
+                // Asked with the fragment's bytes, unless the sender holds the room (a covered
+                // wait).
                 let room = if !self.room(io, &mut deadline) {
-                    LinkRoom::Congested
-                } else if deadline.is_covered() {
-                    LinkRoom::Free
+                    Reserved::NoRoom(LinkRoom::Congested)
                 } else {
-                    frame_room(io, lane, &mut deadline)
+                    let ask = (!deadline.is_covered()).then_some(&mut deadline);
+                    self.claim_fragment(io, lane, &span, ask)
                 };
                 match room {
-                    LinkRoom::Free => {}
-                    LinkRoom::Gone => return Err(writer_gone()),
+                    Reserved::Claimed => {}
+                    Reserved::Unlent => {
+                        #[cfg(feature = "tx-fragment-credit")]
+                        self.owe_stop(io, sns, lane, span.sn);
+                        return io.unlent();
+                    }
+                    Reserved::NoRoom(LinkRoom::Gone) => return Err(writer_gone()),
                     // A sender that comes back for its message has the chain kept here, its
                     // number untaken, and nothing else written on the place until it does: the
                     // wait between two fragments is made with nothing held, as the place may not
@@ -2111,7 +2157,7 @@ impl PlaceState {
                     // (`io/zenoh-transport/src/common/pipeline.rs` @
                     // `// Wait for an available batch until deadline`).
                     #[cfg(feature = "alloc")]
-                    LinkRoom::Congested if deadline.keeps_chain() => {
+                    Reserved::NoRoom(_) if deadline.keeps_chain() => {
                         plan.back_to(&span);
                         self.kept = Some(KeptChain {
                             sender: deadline.sender(),
@@ -2123,7 +2169,7 @@ impl PlaceState {
                     }
                     // A probe waited for nothing, so its cut is not the message's expiry: the
                     // message is its caller's, whose own wait for room bounds it.
-                    LinkRoom::Congested => {
+                    Reserved::NoRoom(_) => {
                         #[cfg(feature = "tx-fragment-credit")]
                         self.owe_stop(io, sns, lane, span.sn);
                         return Ok(if deadline.droppable() || deadline.is_probe() {
@@ -2134,16 +2180,13 @@ impl PlaceState {
                     }
                 }
                 // A transport whose fragments are paid for out of a finite budget pays for this
-                // one; one that cannot cuts the chain, outside the budget, as one with no room.
+                // one; one that cannot cuts the chain, outside the budget, as one with no room,
+                // its stop written in the bytes the fragment was claimed.
                 #[cfg(feature = "tx-fragment-credit")]
                 if deadline.credits_fragments() && !io.take_fragment() {
                     self.owe_stop(io, sns, lane, span.sn);
+                    self.release(io);
                     return Err(SendWireError::FragmentTxBudgetExhausted);
-                }
-                if !self.claim_fragment(io, lane, &span) {
-                    #[cfg(feature = "tx-fragment-credit")]
-                    self.owe_stop(io, sns, lane, span.sn);
-                    return io.unlent();
                 }
             }
             let written = self.write_at(io, 0, |buf| {
@@ -2241,7 +2284,7 @@ impl PlaceState {
         use crate::frame_encode::write_stop_fragment;
 
         let span = crate::frame_encode::FragmentSpan::stop(stop.sn);
-        if !self.claim_fragment(io, stop.lane, &span) {
+        if self.claim_fragment(io, stop.lane, &span, None) != Reserved::Claimed {
             return false;
         }
         let ext_qos = ext_qos(stop.lane.priority);
@@ -2284,13 +2327,20 @@ impl PlaceState {
     }
 }
 
-/// The room `io`'s link has for a new frame of `lane`, waited for within `deadline`, which
-/// the wait spends.
+/// The push's answer where the claim of a frame's bytes, made with its link's room, holds none:
+/// congested where the link has no room, refused as its writer's where that went, and the
+/// lender's answer where it lent no bytes.
 #[cfg(wz_data_send)]
-fn frame_room<I: Io + ?Sized>(io: &I, lane: Lane, deadline: &mut PushDeadline) -> LinkRoom {
-    let answer = io.frame_room(lane.priority, lane.reliable, deadline.ask());
-    deadline.spend(answer.waited_us);
-    answer.room
+fn claim_answer<I: Io + ?Sized>(
+    claimed: Reserved,
+    io: &I,
+) -> Result<(), Result<PushOutcome, SendWireError>> {
+    match claimed {
+        Reserved::Claimed => Ok(()),
+        Reserved::Unlent => Err(io.unlent()),
+        Reserved::NoRoom(LinkRoom::Gone) => Err(Err(writer_gone())),
+        Reserved::NoRoom(_) => Err(Ok(PushOutcome::Congested)),
+    }
 }
 
 /// The answer of a push whose link's writer went: refused before anything of it is written or
