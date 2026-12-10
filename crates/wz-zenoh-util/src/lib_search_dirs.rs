@@ -14,7 +14,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 // Modified by newmassrael in 2026 for watching-zenoh. Derived from zenoh-util 1.10.2, file
 // src/lib_search_dirs.rs (https://github.com/eclipse-zenoh/zenoh, tag 1.10.2).
-use std::{env, error::Error, fmt::Display, path::PathBuf, str::FromStr};
+use std::{env, error::Error, fmt::Display, path::PathBuf};
 
 use serde::{
     de::{value::MapAccessDeserializer, Visitor},
@@ -161,10 +161,7 @@ impl LibSearchSpec {
                 let expanded =
                     shellexpand::full(value).map_err(|err| error_from_source(&self, err))?;
 
-                let path =
-                    PathBuf::from_str(&expanded).map_err(|err| error_from_source(&self, err))?;
-
-                Ok(path)
+                Ok(PathBuf::from(&*expanded))
             }
             LibSearchSpecKind::CurrentExeParent => {
                 let current_exe =

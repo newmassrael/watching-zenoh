@@ -26861,8 +26861,8 @@ layer_e11_apfull_advanced_pubsub_pico() {
 # how the membership drift this lane exists to catch would reach main invisibly.
 layer_e12_apfull_adminspace_pico() {
     _runci_fixture zenoh-pico || return 1
-    # The probe decodes the ONE leg pico cannot: the metrics document outgrew
-    # pico's reassembly bound once it carried the node registry (R2844).
+    # The probe reads the ONE document pico cannot print: the metrics leg reaches
+    # pico gzipped, and pico's CLI prints a payload only up to its first NUL.
     _e12_cargo() {
         (cd crates && cargo "$@")
     }

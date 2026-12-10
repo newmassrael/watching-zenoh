@@ -2769,7 +2769,7 @@ pub mod common {
     /// sentence read as a fact about upstream.
     pub fn configured_zid_value(hex: &str) -> u128 {
         assert!(
-            hex.len() % 2 == 0 && hex.len() <= 32,
+            hex.len().is_multiple_of(2) && hex.len() <= 32,
             "a zid config string is whole bytes, at most 16 of them: {hex:?}"
         );
         u128::from_str_radix(hex, 16).expect("a zid config string is hex")
