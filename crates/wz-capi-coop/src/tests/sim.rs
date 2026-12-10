@@ -1319,6 +1319,8 @@ pub(super) struct DialLinks {
 /// A dial of [`DialLinks`]: one the plain network made as it began, one answered at the first ask
 /// once the session's clock reaches a reading, or one that answers nothing (never answered, or
 /// answered already).
+// A later dial holds its locator in place, as the engine's own steps do (MAX_LOCATOR_LEN).
+#[allow(clippy::large_enum_variant)]
 pub(super) enum PlannedDial {
     /// Made as it began.
     Now(Dialled<SimPump, crate::LinkCount>),
