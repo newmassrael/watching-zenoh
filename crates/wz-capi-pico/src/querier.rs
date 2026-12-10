@@ -953,6 +953,92 @@ mod handle_tests {
         unsafe { z_session_drop(z_session_move(&mut session)) };
     }
 
+    /// A publisher and a querier on one key each hold a write filter of their own: their ids
+    /// differ, each lends its key from its own filter's row, and each undeclaration retracts its
+    /// own filter and leaves the other standing. Turned red by a declaration body that hands both
+    /// entities one filter, or an undeclaration that leaves its filter's row behind.
+    #[test]
+    fn each_filtered_entity_declares_with_its_own_filter() {
+        use crate::pubsub::{
+            publisher_filter, z_declare_publisher, z_owned_publisher_t, z_publisher_loan,
+            z_publisher_move, z_undeclare_publisher,
+        };
+        use crate::session::z_publisher_keyexpr;
+        let mut session = listening_on_loopback();
+        // SAFETY: the session is live and owned by this frame.
+        let loaned_session = unsafe { z_session_loan(&session) };
+        let key = "demo/filtered/both";
+        let caller = z_loaned_keyexpr_t::borrowed(key.as_ptr(), key.len());
+        // SAFETY: zeroed blocks are null entities.
+        let (mut publisher, mut querier): (z_owned_publisher_t, z_owned_querier_t) =
+            unsafe { (core::mem::zeroed(), core::mem::zeroed()) };
+        // SAFETY: every pointer is live; null options are pico's defaults.
+        unsafe {
+            assert_eq!(
+                z_declare_publisher(loaned_session, &mut publisher, &caller, core::ptr::null()),
+                Z_OK
+            );
+            assert_eq!(
+                z_declare_querier(loaned_session, &mut querier, &caller, core::ptr::null_mut()),
+                Z_OK
+            );
+        }
+        let loaned_publisher = z_publisher_loan(&publisher);
+        let loaned_querier = core::ptr::from_ref(&querier).cast::<z_loaned_querier_t>();
+        // SAFETY: both entities stand until their undeclarations below.
+        let (engine, publisher_filter_id, querier_filter_id) = unsafe {
+            let on_publisher = publisher_filter(loaned_publisher).expect("declared");
+            let on_querier = querier_filter(loaned_querier).expect("declared");
+            (
+                on_querier.engine.clone(),
+                on_publisher.filter.id(),
+                on_querier.filter.id(),
+            )
+        };
+        assert_ne!(publisher_filter_id, querier_filter_id, "a filter each");
+        // SAFETY: as above.
+        unsafe {
+            let (lent_publisher, lent_querier) = (
+                z_publisher_keyexpr(loaned_publisher),
+                z_querier_keyexpr(loaned_querier),
+            );
+            assert_eq!(crate::keyexpr::keyexpr_str(lent_publisher), Some(key));
+            assert_eq!(crate::keyexpr::keyexpr_str(lent_querier), Some(key));
+            assert_ne!(
+                lent_publisher.cast::<u8>(),
+                lent_querier.cast::<u8>(),
+                "each key is lent from its own filter's row"
+            );
+            assert_eq!(
+                z_undeclare_publisher(z_publisher_move(&mut publisher)),
+                Z_OK
+            );
+        }
+        assert!(
+            engine.filter_key_loan(publisher_filter_id).is_none(),
+            "the publisher's filter went with it"
+        );
+        assert!(
+            engine.filter_key_loan(querier_filter_id).is_some(),
+            "the querier's filter stands"
+        );
+        // SAFETY: the querier stands until its undeclaration here.
+        unsafe {
+            assert_eq!(
+                crate::keyexpr::keyexpr_str(z_querier_keyexpr(loaned_querier)),
+                Some(key)
+            );
+            assert_eq!(z_undeclare_querier(z_querier_move(&mut querier)), Z_OK);
+        }
+        assert!(
+            engine.filter_key_loan(querier_filter_id).is_none(),
+            "the querier's filter went with it"
+        );
+        drop(engine);
+        // SAFETY: the session is live and owned here, and given up by this call.
+        unsafe { z_session_drop(z_session_move(&mut session)) };
+    }
+
     /// A null loan names no querier at any door: no key is lent, no filter is read, and a get is
     /// refused with `Z_ERR_NULL`; a block of zero bits is a null querier. Turned red by a
     /// `querier_at` that reads a block whose first word is null as a handle.
