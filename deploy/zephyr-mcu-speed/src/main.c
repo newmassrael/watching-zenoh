@@ -364,7 +364,12 @@ static int run_sub(uint32_t size, uint32_t window_ms, uint32_t warm_ms)
 #define HOLD_LARGE_BYTES 4096
 #define HOLD_CONFIGS 1
 
-#ifdef CONFIG_WZ_LIMIT_HELD_SMALL_PAYLOAD_BLOCKS
+/* The counts above are the one statement both arms read; only arm W's build states the preset's
+ * held values (arm_w.conf), so only there are they held to them. Arm P sources the same Kconfig of
+ * limits (Kconfig) and so defines every CONFIG_WZ_LIMIT_HELD_* at its default, which is no value of
+ * its own: the symbols' presence does not tell the arms apart, the arm's own definition does.
+ */
+#if MCU_SPEED_ARM_W
 BUILD_ASSERT(HOLD_SMALL == CONFIG_WZ_LIMIT_HELD_SMALL_PAYLOAD_BLOCKS &&
 		     HOLD_MEDIUM == CONFIG_WZ_LIMIT_HELD_MEDIUM_PAYLOAD_BLOCKS &&
 		     HOLD_LARGE == CONFIG_WZ_LIMIT_HELD_LARGE_PAYLOAD_BLOCKS &&
