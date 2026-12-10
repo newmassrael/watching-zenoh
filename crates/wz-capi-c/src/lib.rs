@@ -229,6 +229,12 @@ mod ffi;
 #[cfg(feature = "query")]
 pub mod get;
 mod loan_at;
+// The tables of the doors that hand a name to C, each of which is a non-default capability.
+#[cfg(any(
+    feature = "layout-doors",
+    feature = "config-verdict",
+    feature = "config-surface"
+))]
 mod nul_names;
 // R2932 — zenoh-ext's group membership, under wz's own `wz_capi_c_` prefix
 // (upstream zenoh-c has no group surface to be a drop-in for; the module doc
