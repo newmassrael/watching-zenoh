@@ -26,6 +26,7 @@ cargo-fuzz = true
 os-host = ["wz-capi-pico/os-host"]
 peer = ["wz-capi-pico/peer"]
 link-udp = ["wz-capi-pico/link-udp"]
+link-tcp = ["wz-capi-pico/link-tcp"]
 scout = ["wz-capi-pico/scout"]
 multicast-transport = ["wz-capi-pico/multicast-transport"]
 multicast-declarations = ["wz-capi-pico/multicast-declarations"]

@@ -974,7 +974,7 @@ mod tests {
 
         let mut reg = LocalTokenRegistry::new();
         for id in 0..caps::MAX_LOCAL_TOKENS as u64 {
-            let mut keyexpr: BoundedString<16> = BoundedString::new();
+            let mut keyexpr: BoundedString<16> = BoundedString::default();
             core::fmt::Write::write_fmt(&mut keyexpr, format_args!("t/{id}")).unwrap();
             assert_eq!(reg.register(id, keyexpr.as_str()), Ok(true));
         }

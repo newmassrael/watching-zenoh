@@ -465,6 +465,7 @@ PARTED_LANES: dict[str, tuple[str, list[str]]] = {
     "Z8": ("WZ_Z8_PART", ["python3", "scripts/lib/z8_upstream_suite.py", "parts"]),
     "C1bzr": ("WZ_C1BZR_PART", ["python3", "scripts/lib/reduced_docs_gate.py", "parts"]),
     "C1bz": ("WZ_C1BZ_PART", ["python3", "scripts/lib/reduced_docs_gate.py", "parts", "--members"]),
+    "C1ef": ("WZ_C1EF_PART", ["python3", "scripts/lib/each_feature.py", "parts"]),
 }
 #: What a lister may not run: a plan runs confined, on a tree it cannot write (bx docs/rfc/0066), so a
 #: lister reads its parts and builds nothing, and `scripts/wz-verify.sh` builds its gate on every call.
@@ -489,13 +490,13 @@ LEG_PARTED = ("C0", "C1ay", "C1mc")
 #: The parted lanes whose part reads less of the tree than the lane run whole: a part of one is a
 #: crate and a feature (`<crate>.<feature>`), and its digest reads the crate's closure and, of the
 #: crate's own sources, those `doc_part_sources.py` selects for the feature (`lane_digest._narrow`).
-INPUT_PARTED = ("C1bzr", "C1bz")
+INPUT_PARTED = ("C1bzr", "C1bz", "C1ef")
 #: What parts a crate from its feature in a part of `INPUT_PARTED`: a unit carries it (`UNIT_NAME`),
 #: a crate's name never holds it and a feature's name holds it only after the crate's.
 FEATURE_PART_SEP = "."
 #: The lanes of `INPUT_PARTED` whose part is a member alone (`<crate>`): it documents the crate in
 #: every set it declares, so its digest reads the crate's closure and every source of the crate.
-CRATE_PARTED = ("C1bz",)
+CRATE_PARTED = ("C1bz", "C1ef")
 #: What a leg-parted lane's function reads its part's legs from, after its part key.
 PART_LEGS_SUFFIX = "_LEGS"
 _LEG_START = re.compile(r"^\s*_runci_leg\s")

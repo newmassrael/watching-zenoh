@@ -111,5 +111,11 @@ wz-host-sync = { path = "../wz-host-sync" }
 # share no allocator static and no handler (docs/capi-pico-additional-library.md).
 wz-cdylib-runtime = { path = "../wz-cdylib-runtime" }
 
+# No test of this crate runs (`test = false`), but a build of every target compiles the test
+# modules of the core's files it shares, `src/result.rs`'s among them, which name each checkout
+# file they read through this crate's resolver.
+[dev-dependencies]
+wz-codegen-build = { path = "../wz-codegen-build" }
+
 [lints]
 workspace = true

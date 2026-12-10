@@ -39,13 +39,14 @@ use wz_corpus::trace::{Outside, LOCATION};
 use wz_corpus::{Corpus, Read, Tracer};
 
 use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
+use crate::pylib::artifact_root;
 use crate::text::{py_str, py_str_list};
 
 /// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
 pub const READS: Reads = Reads {
     graph: false,
     paths: &[""],
-    env: &["HOME", "WZ_ZENOH_C_PREFIX", "WZ_ZENOH_C_REF"],
+    env: &["WZ_ARTIFACT_ROOT", "WZ_ZENOH_C_PREFIX", "WZ_ZENOH_C_REF"],
     outside: &[
         "the location of the tree",
         "the selftest's own checkout",
@@ -104,7 +105,16 @@ pub fn unarmed_features(label: &str, source: &str) -> Result<BTreeSet<String>, R
 }
 pub const CAPI_C_MANIFEST: &str = "crates/wz-capi-c/Cargo.toml";
 pub const RUNCI: &str = "scripts/run-ci.sh";
-const ORACLE_FN: &str = "_runci_build_capi_c_for_oracle";
+/// The tree paths the `zenoh-c` test fixture links the oracle's install and its source at
+/// (scripts/lib/fixtures.toml), under the artifact root when one is set.
+const PREFIX_TREE: &str = "target/zenoh-c";
+const REF_TREE: &str = "target/zenoh-c-ref";
+/// The build functions the lanes share, where the oracle's arm is chosen.
+pub const BUILDS: &str = "scripts/lib/wz-builds.sh";
+/// The selector: the features over the default that the installed header's arm takes.
+const ORACLE_FN: &str = "wz_capi_c_over_default";
+/// The words of every build of the drop-in in the oracle's arm, the selector's features among them.
+const WORDS_FN: &str = "wz_capi_c_oracle_words";
 pub const PIN_FILE: &str = "scripts/zenoh-c-oracle.pin";
 const DECL: &str = "deploy/wz-config.toml";
 const ZENOH_C_DROP_IN: &str = "wz-capi-c/";
@@ -811,6 +821,7 @@ fn sorted_list(set: &BTreeSet<String>) -> String {
 pub fn check_lattice(
     manifest: (&str, &str),
     runci: (&str, &str),
+    builds: (&str, &str),
     unarmed: &BTreeSet<String>,
     switches: &dyn Fn() -> Result<Vec<Switch>, Raised>,
 ) -> Result<(u8, Vec<String>, Vec<String>), Raised> {
@@ -887,8 +898,10 @@ pub fn check_lattice(
         ));
         rc = 1;
     }
-    let selector = match shell_function(runci.0, runci.1, ORACLE_FN) {
-        Ok(body) => Some(body),
+    let found = shell_function(builds.0, builds.1, ORACLE_FN)
+        .and_then(|selector| Ok((selector, shell_function(builds.0, builds.1, WORDS_FN)?)));
+    let selector = match found {
+        Ok(bodies) => Some(bodies),
         Err(exc) => {
             fail.push(format!(
                 "  archive-arm FAIL: {exc}. The selector is what turns an installed\n    \
@@ -899,7 +912,7 @@ pub fn check_lattice(
             None
         }
     };
-    if let Some(selector) = selector {
+    if let Some((selector, words)) = selector {
         if !selector.contains("--drop-in-features c") {
             fail.push(format!(
                 "  archive-arm FAIL: `{ORACLE_FN}` does not call `wz_config.py\n    \
@@ -930,9 +943,9 @@ pub fn check_lattice(
                 rc = 1;
             }
         }
-        if selector.contains("--no-default-features") {
+        if selector.contains("--no-default-features") || words.contains("--no-default-features") {
             fail.push(format!(
-                "  archive-arm FAIL: `{ORACLE_FN}` uses `--no-default-features`.\n    \
+                "  archive-arm FAIL: `{ORACLE_FN}` or `{WORDS_FN}` uses `--no-default-features`.\n    \
                  Selecting an arm by SUBTRACTION means the default is no longer the\n    \
                  origin, and cargo hands a dependent the default back."
             ));
@@ -1068,11 +1081,14 @@ fn cmd_check(cx: &Context, report: &mut Report) -> Result<u8, Raised> {
 
     let runci_label = at(RUNCI);
     let runci_text = py::universal_newlines(tree_text(corpus, RUNCI, &runci_label)?);
+    let builds_label = at(BUILDS);
+    let builds_text = py::universal_newlines(tree_text(corpus, BUILDS, &builds_label)?);
     let script_label = at(SCRIPT);
     let unarmed = unarmed_features(&script_label, tree_text(corpus, SCRIPT, &script_label)?)?;
     let (lattice_rc, lattice_report, lattice_fail) = check_lattice(
         (&manifest_label, &manifest_text),
         (&runci_label, &runci_text),
+        (&builds_label, &builds_text),
         &unarmed,
         &|| decl_switches(corpus),
     )?;
@@ -1448,11 +1464,16 @@ fn checkout_cases(tracer: &Tracer) -> Cases {
 
 const GOOD_MANIFEST: &str =
     "[features]\nzenoh-c-no-unstable-api = []\nzenoh-c-shared-memory = []\n\n[dependencies]\n";
-const GOOD_RUNCI: &str = concat!(
-    "_runci_build_capi_c_for_oracle() {\n",
+const GOOD_BUILDS: &str = concat!(
+    "wz_capi_c_over_default() {\n",
     "    a=\"$(python3 scripts/lib/wz_config.py --drop-in-features c \"$h\")\"\n",
-    "    cargo build -p wz-capi-c $a --quiet\n",
+    "    echo \"$a\"\n",
     "}\n",
+    "wz_capi_c_oracle_words() {\n",
+    "    echo \"--features $(wz_capi_c_over_default)\"\n",
+    "}\n",
+);
+const GOOD_RUNCI: &str = concat!(
     "layer_c1cc() {\n",
     "    cargo test -p wz-capi-c --quiet\n",
     "    cargo test -p wz-capi-c --features zenoh-c-shared-memory --quiet\n",
@@ -1484,9 +1505,14 @@ fn fixture_unarmed() -> BTreeSet<String> {
 }
 
 fn lattice(manifest: &str, runci: &str, decl: Vec<Switch>) -> (u8, String) {
+    lattice_over(manifest, runci, GOOD_BUILDS, decl)
+}
+
+fn lattice_over(manifest: &str, runci: &str, builds: &str, decl: Vec<Switch>) -> (u8, String) {
     match check_lattice(
         ("lat.toml", manifest),
         ("lat.sh", runci),
+        ("lat-builds.sh", builds),
         &fixture_unarmed(),
         &|| Ok(decl.clone()),
     ) {
@@ -1579,11 +1605,12 @@ fn lattice_cases() -> Cases {
         "a rule reading an inverse axis the other way round is refused",
         rc == 1 && why.contains("serves an oracle on"),
     );
-    let (rc, why) = lattice(
+    let (rc, why) = lattice_over(
         GOOD_MANIFEST,
-        &GOOD_RUNCI.replace(
-            "cargo build -p wz-capi-c $a",
-            "cargo build -p wz-capi-c --no-default-features $a",
+        GOOD_RUNCI,
+        &GOOD_BUILDS.replace(
+            "echo \"--features",
+            "echo \"--no-default-features --features",
         ),
         good_decl(),
     );
@@ -1592,9 +1619,10 @@ fn lattice_cases() -> Cases {
         "selecting an arm by subtraction is refused",
         rc == 1 && why.contains("SUBTRACTION"),
     );
-    let (rc, why) = lattice(
+    let (rc, why) = lattice_over(
         GOOD_MANIFEST,
-        &GOOD_RUNCI.replace("--drop-in-features c", "--features pico"),
+        GOOD_RUNCI,
+        &GOOD_BUILDS.replace("--drop-in-features c", "--features pico"),
         good_decl(),
     );
     case(
@@ -1602,15 +1630,49 @@ fn lattice_cases() -> Cases {
         "a selector that does not call the declaration's rule is refused",
         rc == 1 && why.contains("does not call"),
     );
-    let (rc, why) = lattice(
+    let (rc, why) = lattice_over(
         GOOD_MANIFEST,
-        &GOOD_RUNCI.replace("_runci_build_capi_c_for_oracle() {", "_some_other_name() {"),
+        GOOD_RUNCI,
+        &GOOD_BUILDS.replace("wz_capi_c_over_default() {", "_some_other_name() {"),
         good_decl(),
     );
     case(
         &mut cases,
         "a selector this gate cannot find is not a pass",
         rc == 1 && why.contains("no function"),
+    );
+    let (rc, why) = lattice_over(
+        GOOD_MANIFEST,
+        GOOD_RUNCI,
+        &GOOD_BUILDS.replace("wz_capi_c_oracle_words() {", "_some_other_name() {"),
+        good_decl(),
+    );
+    case(
+        &mut cases,
+        "a words function this gate cannot find is not a pass",
+        rc == 1 && why.contains("no function"),
+    );
+    let checkout = Path::new("/c");
+    let at = |named: Option<&str>, root: Option<&str>, rel: &str| {
+        oracle_location(named, root, checkout, rel).map_err(|raised| raised.line())
+    };
+    case(
+        &mut cases,
+        "a named prefix and source are read where they are named",
+        at(Some("/p"), None, PREFIX_TREE) == Ok("/p".to_string())
+            && at(Some("/r"), None, REF_TREE) == Ok("/r".to_string()),
+    );
+    case(
+        &mut cases,
+        "an unnamed prefix and source are the zenoh-c fixture's tree paths",
+        at(None, None, PREFIX_TREE) == Ok("/c/target/zenoh-c".to_string())
+            && at(Some(""), None, REF_TREE) == Ok("/c/target/zenoh-c-ref".to_string()),
+    );
+    case(
+        &mut cases,
+        "the fixture's tree paths move with the artifact root",
+        at(None, Some("/a"), PREFIX_TREE) == Ok("/a/target/zenoh-c".to_string())
+            && at(None, Some("/a"), REF_TREE) == Ok("/a/target/zenoh-c-ref".to_string()),
     );
     case(
         &mut cases,
@@ -1733,9 +1795,9 @@ const CLI: Cli = Cli::new(&[
         .help("with --derive, an absent input is a FAIL rather than a SKIP"),
     Arg::flag(&["--selftest"], "selftest"),
     Arg::value(&["--ref"], "ref")
-        .help("zenoh-c source checkout (default $WZ_ZENOH_C_REF or ~/zenoh-c-ref)"),
+        .help("zenoh-c source checkout (default $WZ_ZENOH_C_REF or the zenoh-c fixture's)"),
     Arg::value(&["--prefix"], "prefix")
-        .help("install prefix (default $WZ_ZENOH_C_PREFIX or ~/.local)"),
+        .help("install prefix (default $WZ_ZENOH_C_PREFIX or the zenoh-c fixture's)"),
 ])
 .description("the published zenoh-c package's arm");
 
@@ -1746,23 +1808,39 @@ fn died(mut report: Report, raised: &Raised) -> Report {
     report
 }
 
-/// `args.<x> or os.environ.get(<var>) or (Path.home() / <leaf>)`, as `str(Path(...))`.
-fn located(tracer: &Tracer, given: Option<&str>, var: &str, leaf: &str) -> String {
+/// `Path(args.<x>) if args.<x> else oracle_*()`, as `str(Path(...))`: the location given, else
+/// the one `var` names, else the tree path `rel` the `zenoh-c` test fixture is linked at, under
+/// the artifact root when one is set (scripts/lib/fixtures.toml).
+fn located(
+    tracer: &Tracer,
+    checkout: &Path,
+    given: Option<&str>,
+    var: &str,
+    rel: &str,
+) -> Result<String, Raised> {
     if let Some(given) = given.filter(|g| !g.is_empty()) {
-        return pathlib_str(given);
+        return Ok(pathlib_str(given));
     }
-    if let Some(set) = tracer.var_os(var).filter(|v| !v.is_empty()) {
-        return pathlib_str(&set.to_string_lossy());
+    let named = tracer.var_os(var).map(|v| v.to_string_lossy().into_owned());
+    let root = artifact_root::env_value(tracer);
+    oracle_location(named.as_deref(), root.as_deref(), checkout, rel)
+}
+
+/// `oracle_prefix` and `oracle_source`: the location `named` names, else the tree path `rel`
+/// under the artifact root `root` (the checkout when unset); an empty value names nothing, as the
+/// shell's `${VAR:-}` reads it.
+fn oracle_location(
+    named: Option<&str>,
+    root: Option<&str>,
+    checkout: &Path,
+    rel: &str,
+) -> Result<String, Raised> {
+    if let Some(named) = named.filter(|n| !n.is_empty()) {
+        return Ok(pathlib_str(named));
     }
-    let home = tracer
-        .var_os("HOME")
-        .map(|h| h.to_string_lossy().to_string())
-        .unwrap_or_default();
-    if home.is_empty() {
-        pathlib_str(leaf)
-    } else {
-        pathlib_str(&format!("{home}/{leaf}"))
-    }
+    artifact_root::artifact(rel, root, checkout)
+        .map(|at| pathlib_str(&at.to_string_lossy()))
+        .map_err(Raised::value)
 }
 
 /// The gate.
@@ -1855,9 +1933,27 @@ impl Gate for ZenohCArchiveArm {
         }
         if derive {
             let tracer = cx.tracer();
-            let dir = located(tracer, args.value("ref"), "WZ_ZENOH_C_REF", "zenoh-c-ref");
-            let prefix = located(tracer, args.value("prefix"), "WZ_ZENOH_C_PREFIX", ".local");
-            rc |= cmd_derive(cx, &mut report, args.flag("require"), &dir, &prefix);
+            let checkout = root_of(cx);
+            let dir = located(
+                tracer,
+                &checkout,
+                args.value("ref"),
+                "WZ_ZENOH_C_REF",
+                REF_TREE,
+            );
+            let prefix = located(
+                tracer,
+                &checkout,
+                args.value("prefix"),
+                "WZ_ZENOH_C_PREFIX",
+                PREFIX_TREE,
+            );
+            match (dir, prefix) {
+                (Ok(dir), Ok(prefix)) => {
+                    rc |= cmd_derive(cx, &mut report, args.flag("require"), &dir, &prefix);
+                }
+                (Err(raised), _) | (_, Err(raised)) => return died(report, &raised),
+            }
         }
         report.code = rc;
         report
@@ -1961,6 +2057,7 @@ mod tests {
         let (rc, report, failures) = check_lattice(
             ("m", GOOD_MANIFEST),
             ("r", GOOD_RUNCI),
+            ("b", GOOD_BUILDS),
             &fixture_unarmed(),
             &|| Ok(good_decl()),
         )
@@ -1974,6 +2071,7 @@ mod tests {
         let raised = check_lattice(
             ("m", "[package]\n"),
             ("r", GOOD_RUNCI),
+            ("b", GOOD_BUILDS),
             &fixture_unarmed(),
             &|| Ok(good_decl()),
         )
@@ -1997,9 +2095,10 @@ mod tests {
             "  --derive         re-derive the fact from upstream and from the install\n",
             "  --require        with --derive, an absent input is a FAIL rather than a SKIP\n",
             "  --selftest\n",
-            "  --ref REF        zenoh-c source checkout (default $WZ_ZENOH_C_REF or\n",
-            "                   ~/zenoh-c-ref)\n",
-            "  --prefix PREFIX  install prefix (default $WZ_ZENOH_C_PREFIX or ~/.local)\n",
+            "  --ref REF        zenoh-c source checkout (default $WZ_ZENOH_C_REF or the\n",
+            "                   zenoh-c fixture's)\n",
+            "  --prefix PREFIX  install prefix (default $WZ_ZENOH_C_PREFIX or the zenoh-c\n",
+            "                   fixture's)\n",
         );
         let cx = Context::new(PathBuf::from("/nonexistent"));
         let run = |argv: &[&str]| {

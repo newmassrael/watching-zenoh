@@ -4781,6 +4781,17 @@ impl<const N: usize> BoundedString<N, Heap> {
     }
 }
 
+/// The static policy's `new` where the build's profile is the heap's, so a text named for the
+/// static policy whatever the profile (a buffer of a session's fixed storage) is made as one of the
+/// profile is.
+#[cfg(all(feature = "alloc", not(feature = "bounded-heapless")))]
+impl<const N: usize> BoundedString<N, Static> {
+    /// An empty string of the static policy: [`Self::new_static`].
+    pub const fn new() -> Self {
+        Self::new_static()
+    }
+}
+
 impl<const N: usize> BoundedString<N, Profile> {
     /// An empty string of this build's profile. `const` on both policies.
     #[cfg(all(feature = "alloc", not(feature = "bounded-heapless")))]
@@ -5206,7 +5217,7 @@ mod tests {
     #[test]
     fn string_push_within_capacity() {
         use core::fmt::Write;
-        let mut s: BoundedString<16> = BoundedString::new();
+        let mut s: BoundedString<16> = BoundedString::default();
         assert!(s.is_empty());
         assert!(s.push_str("home").is_ok());
         assert!(s.push('/').is_ok());

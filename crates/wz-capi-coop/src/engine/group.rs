@@ -147,6 +147,19 @@ type MemberRejoin = wz_runtime_coop::reassembly_rx::SessionMemberRejoin<
     crate::PeerGrowth,
 >;
 
+/// The most chain buffers one group claims of the session's pool at once, `None` where that grows:
+/// its member rows' buffers, or, where its face's Router may stage its members' chains instead
+/// (`reassembly-router`), the larger of the two, as the session chooses one at its open.
+#[cfg(not(feature = "reassembly-router"))]
+pub(crate) const GROUP_CHAINS: Option<usize> =
+    <MemberRejoin as wz_session_core::chain_staging::ChainClaims>::AT_ONCE;
+/// See the claims of a build without the Router.
+#[cfg(feature = "reassembly-router")]
+pub(crate) const GROUP_CHAINS: Option<usize> = wz_session_core::chain_staging::larger_claims(
+    <MemberRejoin as wz_session_core::chain_staging::ChainClaims>::AT_ONCE,
+    <SessionReassembly as wz_session_core::chain_staging::ChainClaims>::AT_ONCE,
+);
+
 /// One group's row of the session's table of groups ([`GroupTable`]), made at the open for a group
 /// the config states and kept where it lies for the session's life: the group's current join, held
 /// from its first and reached by the key its face's place names ([`GroupKey`]); the

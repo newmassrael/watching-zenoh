@@ -338,9 +338,10 @@ const DIGEST_OPTS: &[Opt] = &[
     flag("--digests"),
     value("--record"),
     value("--explain"),
+    value("--tests"),
     flag("--select"),
 ];
-const DIGEST_GROUP: [&str; 8] = [
+const DIGEST_GROUP: [&str; 9] = [
     "--selftest",
     "--check",
     "--lanes",
@@ -348,6 +349,7 @@ const DIGEST_GROUP: [&str; 8] = [
     "--digests",
     "--record",
     "--explain",
+    "--tests",
     "--select",
 ];
 
@@ -407,9 +409,10 @@ fn digest_command(root: &Path, given: &Given) -> Result<i32, Usage> {
     let truthy = |name: &str| get(given, name).filter(|v| !v.is_empty());
     let (digest_id, record_id, explain_id) =
         (truthy("--digest"), truthy("--record"), truthy("--explain"));
-    if (explain_id.is_some() || has(given, "--select")) && base.is_none() {
+    let tests_id = truthy("--tests");
+    if (explain_id.is_some() || tests_id.is_some() || has(given, "--select")) && base.is_none() {
         return Err(fail(
-            "--explain and --select compare two trees: give --base".into(),
+            "--explain, --tests and --select compare two trees: give --base".into(),
         ));
     }
     let mut dg = Digester::new(&root);
@@ -428,6 +431,16 @@ fn digest_command(root: &Path, given: &Given) -> Result<i32, Usage> {
             out(&dumps(&dg.record(&rev, &id, None, None)?, Dump::RECORD));
         } else if let Some(id) = explain_id {
             out(&dg.explain(base.as_deref().unwrap_or("None"), &head, &id, None)?);
+        } else if let Some(id) = tests_id {
+            let narrowed = dg.narrow_tests(base.as_deref().unwrap_or("None"), &head, &id, None)?;
+            for (package, target, prefix) in narrowed.tests.iter().flatten() {
+                out(&format!("{package}|{target}|{prefix}"));
+            }
+            let how = match &narrowed.tests {
+                None => "runs whole".to_string(),
+                Some(t) => format!("runs {} module filter(s)", t.len()),
+            };
+            eprintln!("lane_digest: {id} {how}: {}", narrowed.why);
         } else {
             // Python's `None` base, as an empty option leaves it, is read as the ref "None".
             for id in dg.select(

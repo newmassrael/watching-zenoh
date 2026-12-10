@@ -915,8 +915,8 @@ type LookupSockets = wz_capi_coop::scout_datagram::LookSocket<crate::coop_host::
 pub(crate) static LOOKUP: wz_capi_coop::look_up::LookupPort =
     wz_capi_coop::look_up::LookupPort::of::<LookupSockets>();
 
-/// The place a session's lookup holds its sockets in, which the session's arena lays out
-/// (`crate::object_slot::held_places`).
+/// The place a session's lookup holds its sockets and its buffers in, which the session's arena
+/// lays out (`crate::object_slot::held_places`).
 pub(crate) const LOOKUP_PLACE: core::alloc::Layout =
     wz_capi_coop::look_up::LookupPort::of::<LookupSockets>().layout();
 

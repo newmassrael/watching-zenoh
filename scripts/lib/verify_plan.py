@@ -88,8 +88,8 @@ KITS: dict[str, tuple[str, tuple[str, ...], str]] = {
 
 # The cooperative engine's planes with the read task of the multi-threaded arm: the set Layer C1p32
 # tests the engine in, and the arm whose threads the race detector is for.
-COOP_THREADS = ("os-host,peer,multi-thread,link-udp,query,queryable,liveliness,liveliness-get,"
-                "advanced,unstable-api,connectivity,app-transport")
+COOP_THREADS = ("os-host,peer,multi-thread,link-udp,link-tcp,query,queryable,liveliness,"
+                "liveliness-get,advanced,unstable-api,connectivity,app-transport")
 # The lent records of the slot profile, as Layer C1ns tests `lent_tests` in.
 LENT_RECORDS = ("alloc,no_std,session-unicast,session-unicast-open,session-unicast-accept,"
                 "codec-init-body,codec-open-body,codec-close,codec-frame,codec-keep-alive,"

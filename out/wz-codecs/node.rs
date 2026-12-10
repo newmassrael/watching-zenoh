@@ -11,6 +11,17 @@ pub struct Node;
 
 impl ::sce_forge_runtime::codec::Copying for Node {}
 
+// SAFETY: the deployment's name is its path, which names it alone, and the lent
+// profile over it is named by that path inside `Lent<..>` (docs/adr/0180, D2).
+unsafe impl ::sce_forge_runtime::table::StatedProfile for Node {
+    const NAME: &'static str = concat!(module_path!(), "::Node");
+    const LENT_NAME: &'static str = concat!("::sce_forge_runtime::codec::Lent<", module_path!(), "::Node>");
+}
+
+// SAFETY: the deployment copies every byte string and text (`Copying`), so it
+// lends nothing.
+unsafe impl<'f> ::sce_forge_runtime::table::LendsFor<'f> for Node {}
+
 // `compressed_batch`
 impl ::sce_forge_runtime::codec::HoldsBytes<super::compressed_batch::CompressedBatchPayloadField> for Node {
     type Bytes = ::sce_forge_runtime::codec::SceBytes<65535, ::sce_forge_runtime::portable::Inline>;
@@ -22,12 +33,24 @@ impl ::sce_forge_runtime::codec::HoldsBytes<super::compressed_batch::CompressedB
 impl ::sce_forge_runtime::codec::HoldsList<super::decl_final::DeclFinalExtensionsField> for Node {
     type List<T> = ::sce_forge_runtime::codec::BoundedList<T, 8, ::sce_forge_runtime::portable::Inline> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
 }
+// SAFETY: every list of the field is the container `HoldsList` names above, one
+// type constructor over its entries, held as the list of `()` is.
+#[cfg(feature = "codec-declare")]
+unsafe impl ::sce_forge_runtime::table::StatesList<super::decl_final::DeclFinalExtensionsField> for Node {
+    const LIST: ::sce_forge_runtime::table::Held = <<Node as ::sce_forge_runtime::codec::HoldsList<super::decl_final::DeclFinalExtensionsField>>::List<()> as ::sce_forge_runtime::table::StatedContainer>::HELD;
+}
 
 
 // `decl_kexpr`
 #[cfg(feature = "codec-declare")]
 impl ::sce_forge_runtime::codec::HoldsList<super::decl_kexpr::DeclKexprExtensionsField> for Node {
     type List<T> = ::sce_forge_runtime::codec::BoundedList<T, 8, ::sce_forge_runtime::portable::Inline> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
+}
+// SAFETY: every list of the field is the container `HoldsList` names above, one
+// type constructor over its entries, held as the list of `()` is.
+#[cfg(feature = "codec-declare")]
+unsafe impl ::sce_forge_runtime::table::StatesList<super::decl_kexpr::DeclKexprExtensionsField> for Node {
+    const LIST: ::sce_forge_runtime::table::Held = <<Node as ::sce_forge_runtime::codec::HoldsList<super::decl_kexpr::DeclKexprExtensionsField>>::List<()> as ::sce_forge_runtime::table::StatedContainer>::HELD;
 }
 
 
@@ -36,12 +59,24 @@ impl ::sce_forge_runtime::codec::HoldsList<super::decl_kexpr::DeclKexprExtension
 impl ::sce_forge_runtime::codec::HoldsList<super::decl_queryable::DeclQueryableExtensionsField> for Node {
     type List<T> = ::sce_forge_runtime::codec::BoundedList<T, 8, ::sce_forge_runtime::portable::Inline> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
 }
+// SAFETY: every list of the field is the container `HoldsList` names above, one
+// type constructor over its entries, held as the list of `()` is.
+#[cfg(feature = "codec-declare")]
+unsafe impl ::sce_forge_runtime::table::StatesList<super::decl_queryable::DeclQueryableExtensionsField> for Node {
+    const LIST: ::sce_forge_runtime::table::Held = <<Node as ::sce_forge_runtime::codec::HoldsList<super::decl_queryable::DeclQueryableExtensionsField>>::List<()> as ::sce_forge_runtime::table::StatedContainer>::HELD;
+}
 
 
 // `decl_subscriber`
 #[cfg(feature = "codec-declare")]
 impl ::sce_forge_runtime::codec::HoldsList<super::decl_subscriber::DeclSubscriberExtensionsField> for Node {
     type List<T> = ::sce_forge_runtime::codec::BoundedList<T, 8, ::sce_forge_runtime::portable::Inline> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
+}
+// SAFETY: every list of the field is the container `HoldsList` names above, one
+// type constructor over its entries, held as the list of `()` is.
+#[cfg(feature = "codec-declare")]
+unsafe impl ::sce_forge_runtime::table::StatesList<super::decl_subscriber::DeclSubscriberExtensionsField> for Node {
+    const LIST: ::sce_forge_runtime::table::Held = <<Node as ::sce_forge_runtime::codec::HoldsList<super::decl_subscriber::DeclSubscriberExtensionsField>>::List<()> as ::sce_forge_runtime::table::StatedContainer>::HELD;
 }
 
 
@@ -50,12 +85,24 @@ impl ::sce_forge_runtime::codec::HoldsList<super::decl_subscriber::DeclSubscribe
 impl ::sce_forge_runtime::codec::HoldsList<super::decl_token::DeclTokenExtensionsField> for Node {
     type List<T> = ::sce_forge_runtime::codec::BoundedList<T, 8, ::sce_forge_runtime::portable::Inline> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
 }
+// SAFETY: every list of the field is the container `HoldsList` names above, one
+// type constructor over its entries, held as the list of `()` is.
+#[cfg(feature = "codec-declare")]
+unsafe impl ::sce_forge_runtime::table::StatesList<super::decl_token::DeclTokenExtensionsField> for Node {
+    const LIST: ::sce_forge_runtime::table::Held = <<Node as ::sce_forge_runtime::codec::HoldsList<super::decl_token::DeclTokenExtensionsField>>::List<()> as ::sce_forge_runtime::table::StatedContainer>::HELD;
+}
 
 
 // `declare`
 #[cfg(feature = "codec-declare")]
 impl ::sce_forge_runtime::codec::HoldsList<super::declare::DeclareExtensionsField> for Node {
     type List<T> = ::sce_forge_runtime::codec::BoundedList<T, 8, ::sce_forge_runtime::portable::Inline> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
+}
+// SAFETY: every list of the field is the container `HoldsList` names above, one
+// type constructor over its entries, held as the list of `()` is.
+#[cfg(feature = "codec-declare")]
+unsafe impl ::sce_forge_runtime::table::StatesList<super::declare::DeclareExtensionsField> for Node {
+    const LIST: ::sce_forge_runtime::table::Held = <<Node as ::sce_forge_runtime::codec::HoldsList<super::declare::DeclareExtensionsField>>::List<()> as ::sce_forge_runtime::table::StatedContainer>::HELD;
 }
 
 
@@ -70,6 +117,12 @@ impl ::sce_forge_runtime::codec::HoldsBytes<super::encoding::EncodingSchemaField
 impl ::sce_forge_runtime::codec::HoldsList<super::err::ErrExtensionsField> for Node {
     type List<T> = ::sce_forge_runtime::codec::BoundedList<T, 8, ::sce_forge_runtime::portable::Inline> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
 }
+// SAFETY: every list of the field is the container `HoldsList` names above, one
+// type constructor over its entries, held as the list of `()` is.
+#[cfg(feature = "codec-response")]
+unsafe impl ::sce_forge_runtime::table::StatesList<super::err::ErrExtensionsField> for Node {
+    const LIST: ::sce_forge_runtime::table::Held = <<Node as ::sce_forge_runtime::codec::HoldsList<super::err::ErrExtensionsField>>::List<()> as ::sce_forge_runtime::table::StatedContainer>::HELD;
+}
 
 #[cfg(feature = "codec-response")]
 impl ::sce_forge_runtime::codec::HoldsBytes<super::err::ErrPayloadField> for Node {
@@ -80,6 +133,11 @@ impl ::sce_forge_runtime::codec::HoldsBytes<super::err::ErrPayloadField> for Nod
 // `ext_envelope`
 impl ::sce_forge_runtime::codec::HoldsList<super::ext_envelope::ExtEnvelopeExtensionsField> for Node {
     type List<T> = ::sce_forge_runtime::codec::BoundedList<T, 8, ::sce_forge_runtime::portable::Inline> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
+}
+// SAFETY: every list of the field is the container `HoldsList` names above, one
+// type constructor over its entries, held as the list of `()` is.
+unsafe impl ::sce_forge_runtime::table::StatesList<super::ext_envelope::ExtEnvelopeExtensionsField> for Node {
+    const LIST: ::sce_forge_runtime::table::Held = <<Node as ::sce_forge_runtime::codec::HoldsList<super::ext_envelope::ExtEnvelopeExtensionsField>>::List<()> as ::sce_forge_runtime::table::StatedContainer>::HELD;
 }
 
 
@@ -113,6 +171,12 @@ impl ::sce_forge_runtime::codec::HoldsBytes<super::hello::HelloZidField> for Nod
 impl ::sce_forge_runtime::codec::HoldsList<super::hello::HelloLocatorsField> for Node {
     type List<T> = ::sce_forge_runtime::codec::BoundedList<T, 64, ::sce_forge_runtime::portable::Inline> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
 }
+// SAFETY: every list of the field is the container `HoldsList` names above, one
+// type constructor over its entries, held as the list of `()` is.
+#[cfg(feature = "codec-hello")]
+unsafe impl ::sce_forge_runtime::table::StatesList<super::hello::HelloLocatorsField> for Node {
+    const LIST: ::sce_forge_runtime::table::Held = <<Node as ::sce_forge_runtime::codec::HoldsList<super::hello::HelloLocatorsField>>::List<()> as ::sce_forge_runtime::table::StatedContainer>::HELD;
+}
 
 
 // `init_body`
@@ -130,6 +194,11 @@ impl ::sce_forge_runtime::codec::HoldsBytes<super::init_body::InitBodyCookieFiel
 // `interest`
 impl ::sce_forge_runtime::codec::HoldsList<super::interest::InterestExtensionsField> for Node {
     type List<T> = ::sce_forge_runtime::codec::BoundedList<T, 8, ::sce_forge_runtime::portable::Inline> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
+}
+// SAFETY: every list of the field is the container `HoldsList` names above, one
+// type constructor over its entries, held as the list of `()` is.
+unsafe impl ::sce_forge_runtime::table::StatesList<super::interest::InterestExtensionsField> for Node {
+    const LIST: ::sce_forge_runtime::table::Held = <<Node as ::sce_forge_runtime::codec::HoldsList<super::interest::InterestExtensionsField>>::List<()> as ::sce_forge_runtime::table::StatedContainer>::HELD;
 }
 
 
@@ -150,15 +219,33 @@ impl ::sce_forge_runtime::codec::HoldsBytes<super::linkstate::LinkstateZidField>
 impl ::sce_forge_runtime::codec::HoldsList<super::linkstate::LinkstateLocatorsField> for Node {
     type List<T> = ::sce_forge_runtime::codec::BoundedList<T, 64, ::sce_forge_runtime::portable::Inline> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
 }
+// SAFETY: every list of the field is the container `HoldsList` names above, one
+// type constructor over its entries, held as the list of `()` is.
+#[cfg(feature = "codec-linkstate")]
+unsafe impl ::sce_forge_runtime::table::StatesList<super::linkstate::LinkstateLocatorsField> for Node {
+    const LIST: ::sce_forge_runtime::table::Held = <<Node as ::sce_forge_runtime::codec::HoldsList<super::linkstate::LinkstateLocatorsField>>::List<()> as ::sce_forge_runtime::table::StatedContainer>::HELD;
+}
 
 #[cfg(feature = "codec-linkstate")]
 impl ::sce_forge_runtime::codec::HoldsList<super::linkstate::LinkstateLinksField> for Node {
     type List<T> = ::sce_forge_runtime::codec::BoundedList<T, 64, ::sce_forge_runtime::portable::Inline> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
 }
+// SAFETY: every list of the field is the container `HoldsList` names above, one
+// type constructor over its entries, held as the list of `()` is.
+#[cfg(feature = "codec-linkstate")]
+unsafe impl ::sce_forge_runtime::table::StatesList<super::linkstate::LinkstateLinksField> for Node {
+    const LIST: ::sce_forge_runtime::table::Held = <<Node as ::sce_forge_runtime::codec::HoldsList<super::linkstate::LinkstateLinksField>>::List<()> as ::sce_forge_runtime::table::StatedContainer>::HELD;
+}
 
 #[cfg(feature = "codec-linkstate")]
 impl ::sce_forge_runtime::codec::HoldsList<super::linkstate::LinkstateWeightsField> for Node {
     type List<T> = ::sce_forge_runtime::codec::BoundedList<T, 64, ::sce_forge_runtime::portable::Inline> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
+}
+// SAFETY: every list of the field is the container `HoldsList` names above, one
+// type constructor over its entries, held as the list of `()` is.
+#[cfg(feature = "codec-linkstate")]
+unsafe impl ::sce_forge_runtime::table::StatesList<super::linkstate::LinkstateWeightsField> for Node {
+    const LIST: ::sce_forge_runtime::table::Held = <<Node as ::sce_forge_runtime::codec::HoldsList<super::linkstate::LinkstateWeightsField>>::List<()> as ::sce_forge_runtime::table::StatedContainer>::HELD;
 }
 
 
@@ -166,6 +253,12 @@ impl ::sce_forge_runtime::codec::HoldsList<super::linkstate::LinkstateWeightsFie
 #[cfg(feature = "codec-linkstate")]
 impl ::sce_forge_runtime::codec::HoldsList<super::linkstate_list::LinkstateListLinkStatesField> for Node {
     type List<T> = ::sce_forge_runtime::codec::BoundedList<T, 64, ::sce_forge_runtime::portable::Inline> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
+}
+// SAFETY: every list of the field is the container `HoldsList` names above, one
+// type constructor over its entries, held as the list of `()` is.
+#[cfg(feature = "codec-linkstate")]
+unsafe impl ::sce_forge_runtime::table::StatesList<super::linkstate_list::LinkstateListLinkStatesField> for Node {
+    const LIST: ::sce_forge_runtime::table::Held = <<Node as ::sce_forge_runtime::codec::HoldsList<super::linkstate_list::LinkstateListLinkStatesField>>::List<()> as ::sce_forge_runtime::table::StatedContainer>::HELD;
 }
 
 
@@ -179,11 +272,21 @@ impl ::sce_forge_runtime::codec::HoldsStr<super::locator::LocatorLocatorField> f
 impl ::sce_forge_runtime::codec::HoldsList<super::msg_del::MsgDelExtensionsField> for Node {
     type List<T> = ::sce_forge_runtime::codec::BoundedList<T, 8, ::sce_forge_runtime::portable::Inline> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
 }
+// SAFETY: every list of the field is the container `HoldsList` names above, one
+// type constructor over its entries, held as the list of `()` is.
+unsafe impl ::sce_forge_runtime::table::StatesList<super::msg_del::MsgDelExtensionsField> for Node {
+    const LIST: ::sce_forge_runtime::table::Held = <<Node as ::sce_forge_runtime::codec::HoldsList<super::msg_del::MsgDelExtensionsField>>::List<()> as ::sce_forge_runtime::table::StatedContainer>::HELD;
+}
 
 
 // `msg_put`
 impl ::sce_forge_runtime::codec::HoldsList<super::msg_put::MsgPutExtensionsField> for Node {
     type List<T> = ::sce_forge_runtime::codec::BoundedList<T, 8, ::sce_forge_runtime::portable::Inline> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
+}
+// SAFETY: every list of the field is the container `HoldsList` names above, one
+// type constructor over its entries, held as the list of `()` is.
+unsafe impl ::sce_forge_runtime::table::StatesList<super::msg_put::MsgPutExtensionsField> for Node {
+    const LIST: ::sce_forge_runtime::table::Held = <<Node as ::sce_forge_runtime::codec::HoldsList<super::msg_put::MsgPutExtensionsField>>::List<()> as ::sce_forge_runtime::table::StatedContainer>::HELD;
 }
 
 impl ::sce_forge_runtime::codec::HoldsBytes<super::msg_put::MsgPutPayloadField> for Node {
@@ -193,11 +296,21 @@ impl ::sce_forge_runtime::codec::HoldsBytes<super::msg_put::MsgPutPayloadField> 
 impl ::sce_forge_runtime::codec::HoldsList<super::msg_put::MsgPutSlicesField> for Node {
     type List<T> = ::sce_forge_runtime::codec::BoundedList<T, 4, ::sce_forge_runtime::portable::Inline> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
 }
+// SAFETY: every list of the field is the container `HoldsList` names above, one
+// type constructor over its entries, held as the list of `()` is.
+unsafe impl ::sce_forge_runtime::table::StatesList<super::msg_put::MsgPutSlicesField> for Node {
+    const LIST: ::sce_forge_runtime::table::Held = <<Node as ::sce_forge_runtime::codec::HoldsList<super::msg_put::MsgPutSlicesField>>::List<()> as ::sce_forge_runtime::table::StatedContainer>::HELD;
+}
 
 
 // `oam`
 impl ::sce_forge_runtime::codec::HoldsList<super::oam::OamExtensionsField> for Node {
     type List<T> = ::sce_forge_runtime::codec::BoundedList<T, 8, ::sce_forge_runtime::portable::Inline> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
+}
+// SAFETY: every list of the field is the container `HoldsList` names above, one
+// type constructor over its entries, held as the list of `()` is.
+unsafe impl ::sce_forge_runtime::table::StatesList<super::oam::OamExtensionsField> for Node {
+    const LIST: ::sce_forge_runtime::table::Held = <<Node as ::sce_forge_runtime::codec::HoldsList<super::oam::OamExtensionsField>>::List<()> as ::sce_forge_runtime::table::StatedContainer>::HELD;
 }
 
 
@@ -213,6 +326,12 @@ impl ::sce_forge_runtime::codec::HoldsBytes<super::open_body::OpenBodyCookieFiel
 impl ::sce_forge_runtime::codec::HoldsList<super::push::PushExtensionsField> for Node {
     type List<T> = ::sce_forge_runtime::codec::BoundedList<T, 8, ::sce_forge_runtime::portable::Inline> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
 }
+// SAFETY: every list of the field is the container `HoldsList` names above, one
+// type constructor over its entries, held as the list of `()` is.
+#[cfg(feature = "codec-push")]
+unsafe impl ::sce_forge_runtime::table::StatesList<super::push::PushExtensionsField> for Node {
+    const LIST: ::sce_forge_runtime::table::Held = <<Node as ::sce_forge_runtime::codec::HoldsList<super::push::PushExtensionsField>>::List<()> as ::sce_forge_runtime::table::StatedContainer>::HELD;
+}
 
 
 // `query`
@@ -224,6 +343,12 @@ impl ::sce_forge_runtime::codec::HoldsBytes<super::query::QueryParametersField> 
 #[cfg(feature = "codec-request")]
 impl ::sce_forge_runtime::codec::HoldsList<super::query::QueryExtensionsField> for Node {
     type List<T> = ::sce_forge_runtime::codec::BoundedList<T, 8, ::sce_forge_runtime::portable::Inline> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
+}
+// SAFETY: every list of the field is the container `HoldsList` names above, one
+// type constructor over its entries, held as the list of `()` is.
+#[cfg(feature = "codec-request")]
+unsafe impl ::sce_forge_runtime::table::StatesList<super::query::QueryExtensionsField> for Node {
+    const LIST: ::sce_forge_runtime::table::Held = <<Node as ::sce_forge_runtime::codec::HoldsList<super::query::QueryExtensionsField>>::List<()> as ::sce_forge_runtime::table::StatedContainer>::HELD;
 }
 
 
@@ -239,12 +364,24 @@ impl ::sce_forge_runtime::codec::HoldsBytes<super::query_value::QueryValuePayloa
 impl ::sce_forge_runtime::codec::HoldsList<super::query_value_zbuf::QueryValueZbufSlicesField> for Node {
     type List<T> = ::sce_forge_runtime::codec::BoundedList<T, 4, ::sce_forge_runtime::portable::Inline> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
 }
+// SAFETY: every list of the field is the container `HoldsList` names above, one
+// type constructor over its entries, held as the list of `()` is.
+#[cfg(feature = "codec-request")]
+unsafe impl ::sce_forge_runtime::table::StatesList<super::query_value_zbuf::QueryValueZbufSlicesField> for Node {
+    const LIST: ::sce_forge_runtime::table::Held = <<Node as ::sce_forge_runtime::codec::HoldsList<super::query_value_zbuf::QueryValueZbufSlicesField>>::List<()> as ::sce_forge_runtime::table::StatedContainer>::HELD;
+}
 
 
 // `reply`
 #[cfg(feature = "codec-response")]
 impl ::sce_forge_runtime::codec::HoldsList<super::reply::ReplyExtensionsField> for Node {
     type List<T> = ::sce_forge_runtime::codec::BoundedList<T, 8, ::sce_forge_runtime::portable::Inline> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
+}
+// SAFETY: every list of the field is the container `HoldsList` names above, one
+// type constructor over its entries, held as the list of `()` is.
+#[cfg(feature = "codec-response")]
+unsafe impl ::sce_forge_runtime::table::StatesList<super::reply::ReplyExtensionsField> for Node {
+    const LIST: ::sce_forge_runtime::table::Held = <<Node as ::sce_forge_runtime::codec::HoldsList<super::reply::ReplyExtensionsField>>::List<()> as ::sce_forge_runtime::table::StatedContainer>::HELD;
 }
 
 
@@ -253,6 +390,12 @@ impl ::sce_forge_runtime::codec::HoldsList<super::reply::ReplyExtensionsField> f
 impl ::sce_forge_runtime::codec::HoldsList<super::request::RequestExtensionsField> for Node {
     type List<T> = ::sce_forge_runtime::codec::BoundedList<T, 8, ::sce_forge_runtime::portable::Inline> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
 }
+// SAFETY: every list of the field is the container `HoldsList` names above, one
+// type constructor over its entries, held as the list of `()` is.
+#[cfg(feature = "codec-request")]
+unsafe impl ::sce_forge_runtime::table::StatesList<super::request::RequestExtensionsField> for Node {
+    const LIST: ::sce_forge_runtime::table::Held = <<Node as ::sce_forge_runtime::codec::HoldsList<super::request::RequestExtensionsField>>::List<()> as ::sce_forge_runtime::table::StatedContainer>::HELD;
+}
 
 
 // `response`
@@ -260,12 +403,24 @@ impl ::sce_forge_runtime::codec::HoldsList<super::request::RequestExtensionsFiel
 impl ::sce_forge_runtime::codec::HoldsList<super::response::ResponseExtensionsField> for Node {
     type List<T> = ::sce_forge_runtime::codec::BoundedList<T, 8, ::sce_forge_runtime::portable::Inline> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
 }
+// SAFETY: every list of the field is the container `HoldsList` names above, one
+// type constructor over its entries, held as the list of `()` is.
+#[cfg(feature = "codec-response")]
+unsafe impl ::sce_forge_runtime::table::StatesList<super::response::ResponseExtensionsField> for Node {
+    const LIST: ::sce_forge_runtime::table::Held = <<Node as ::sce_forge_runtime::codec::HoldsList<super::response::ResponseExtensionsField>>::List<()> as ::sce_forge_runtime::table::StatedContainer>::HELD;
+}
 
 
 // `response_final`
 #[cfg(feature = "codec-response-final")]
 impl ::sce_forge_runtime::codec::HoldsList<super::response_final::ResponseFinalExtensionsField> for Node {
     type List<T> = ::sce_forge_runtime::codec::BoundedList<T, 8, ::sce_forge_runtime::portable::Inline> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
+}
+// SAFETY: every list of the field is the container `HoldsList` names above, one
+// type constructor over its entries, held as the list of `()` is.
+#[cfg(feature = "codec-response-final")]
+unsafe impl ::sce_forge_runtime::table::StatesList<super::response_final::ResponseFinalExtensionsField> for Node {
+    const LIST: ::sce_forge_runtime::table::Held = <<Node as ::sce_forge_runtime::codec::HoldsList<super::response_final::ResponseFinalExtensionsField>>::List<()> as ::sce_forge_runtime::table::StatedContainer>::HELD;
 }
 
 
@@ -281,12 +436,24 @@ impl ::sce_forge_runtime::codec::HoldsBytes<super::scout::ScoutZidField> for Nod
 impl ::sce_forge_runtime::codec::HoldsList<super::scouting_hello::ScoutingHelloExtensionsField> for Node {
     type List<T> = ::sce_forge_runtime::codec::BoundedList<T, 8, ::sce_forge_runtime::portable::Inline> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
 }
+// SAFETY: every list of the field is the container `HoldsList` names above, one
+// type constructor over its entries, held as the list of `()` is.
+#[cfg(feature = "codec-hello")]
+unsafe impl ::sce_forge_runtime::table::StatesList<super::scouting_hello::ScoutingHelloExtensionsField> for Node {
+    const LIST: ::sce_forge_runtime::table::Held = <<Node as ::sce_forge_runtime::codec::HoldsList<super::scouting_hello::ScoutingHelloExtensionsField>>::List<()> as ::sce_forge_runtime::table::StatedContainer>::HELD;
+}
 
 
 // `scouting_scout`
 #[cfg(feature = "codec-scout")]
 impl ::sce_forge_runtime::codec::HoldsList<super::scouting_scout::ScoutingScoutExtensionsField> for Node {
     type List<T> = ::sce_forge_runtime::codec::BoundedList<T, 8, ::sce_forge_runtime::portable::Inline> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
+}
+// SAFETY: every list of the field is the container `HoldsList` names above, one
+// type constructor over its entries, held as the list of `()` is.
+#[cfg(feature = "codec-scout")]
+unsafe impl ::sce_forge_runtime::table::StatesList<super::scouting_scout::ScoutingScoutExtensionsField> for Node {
+    const LIST: ::sce_forge_runtime::table::Held = <<Node as ::sce_forge_runtime::codec::HoldsList<super::scouting_scout::ScoutingScoutExtensionsField>>::List<()> as ::sce_forge_runtime::table::StatedContainer>::HELD;
 }
 
 
@@ -314,6 +481,12 @@ impl ::sce_forge_runtime::codec::HoldsBytes<super::timestamp::TimestampZidField>
 impl ::sce_forge_runtime::codec::HoldsList<super::transport_close::TransportCloseExtensionsField> for Node {
     type List<T> = ::sce_forge_runtime::codec::BoundedList<T, 8, ::sce_forge_runtime::portable::Inline> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
 }
+// SAFETY: every list of the field is the container `HoldsList` names above, one
+// type constructor over its entries, held as the list of `()` is.
+#[cfg(feature = "codec-close")]
+unsafe impl ::sce_forge_runtime::table::StatesList<super::transport_close::TransportCloseExtensionsField> for Node {
+    const LIST: ::sce_forge_runtime::table::Held = <<Node as ::sce_forge_runtime::codec::HoldsList<super::transport_close::TransportCloseExtensionsField>>::List<()> as ::sce_forge_runtime::table::StatedContainer>::HELD;
+}
 
 
 // `transport_fragment_header`
@@ -321,11 +494,22 @@ impl ::sce_forge_runtime::codec::HoldsList<super::transport_close::TransportClos
 impl ::sce_forge_runtime::codec::HoldsList<super::transport_fragment_header::TransportFragmentHeaderExtensionsField> for Node {
     type List<T> = ::sce_forge_runtime::codec::BoundedList<T, 8, ::sce_forge_runtime::portable::Inline> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
 }
+// SAFETY: every list of the field is the container `HoldsList` names above, one
+// type constructor over its entries, held as the list of `()` is.
+#[cfg(feature = "codec-fragment")]
+unsafe impl ::sce_forge_runtime::table::StatesList<super::transport_fragment_header::TransportFragmentHeaderExtensionsField> for Node {
+    const LIST: ::sce_forge_runtime::table::Held = <<Node as ::sce_forge_runtime::codec::HoldsList<super::transport_fragment_header::TransportFragmentHeaderExtensionsField>>::List<()> as ::sce_forge_runtime::table::StatedContainer>::HELD;
+}
 
 
 // `transport_frame_header`
 impl ::sce_forge_runtime::codec::HoldsList<super::transport_frame_header::TransportFrameHeaderExtensionsField> for Node {
     type List<T> = ::sce_forge_runtime::codec::BoundedList<T, 8, ::sce_forge_runtime::portable::Inline> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
+}
+// SAFETY: every list of the field is the container `HoldsList` names above, one
+// type constructor over its entries, held as the list of `()` is.
+unsafe impl ::sce_forge_runtime::table::StatesList<super::transport_frame_header::TransportFrameHeaderExtensionsField> for Node {
+    const LIST: ::sce_forge_runtime::table::Held = <<Node as ::sce_forge_runtime::codec::HoldsList<super::transport_frame_header::TransportFrameHeaderExtensionsField>>::List<()> as ::sce_forge_runtime::table::StatedContainer>::HELD;
 }
 
 
@@ -334,12 +518,24 @@ impl ::sce_forge_runtime::codec::HoldsList<super::transport_frame_header::Transp
 impl ::sce_forge_runtime::codec::HoldsList<super::transport_init::TransportInitExtensionsField> for Node {
     type List<T> = ::sce_forge_runtime::codec::BoundedList<T, 8, ::sce_forge_runtime::portable::Inline> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
 }
+// SAFETY: every list of the field is the container `HoldsList` names above, one
+// type constructor over its entries, held as the list of `()` is.
+#[cfg(feature = "codec-init-body")]
+unsafe impl ::sce_forge_runtime::table::StatesList<super::transport_init::TransportInitExtensionsField> for Node {
+    const LIST: ::sce_forge_runtime::table::Held = <<Node as ::sce_forge_runtime::codec::HoldsList<super::transport_init::TransportInitExtensionsField>>::List<()> as ::sce_forge_runtime::table::StatedContainer>::HELD;
+}
 
 
 // `transport_join`
 #[cfg(feature = "codec-join")]
 impl ::sce_forge_runtime::codec::HoldsList<super::transport_join::TransportJoinExtensionsField> for Node {
     type List<T> = ::sce_forge_runtime::codec::BoundedList<T, 8, ::sce_forge_runtime::portable::Inline> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
+}
+// SAFETY: every list of the field is the container `HoldsList` names above, one
+// type constructor over its entries, held as the list of `()` is.
+#[cfg(feature = "codec-join")]
+unsafe impl ::sce_forge_runtime::table::StatesList<super::transport_join::TransportJoinExtensionsField> for Node {
+    const LIST: ::sce_forge_runtime::table::Held = <<Node as ::sce_forge_runtime::codec::HoldsList<super::transport_join::TransportJoinExtensionsField>>::List<()> as ::sce_forge_runtime::table::StatedContainer>::HELD;
 }
 
 
@@ -348,11 +544,22 @@ impl ::sce_forge_runtime::codec::HoldsList<super::transport_join::TransportJoinE
 impl ::sce_forge_runtime::codec::HoldsList<super::transport_keep_alive::TransportKeepAliveExtensionsField> for Node {
     type List<T> = ::sce_forge_runtime::codec::BoundedList<T, 8, ::sce_forge_runtime::portable::Inline> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
 }
+// SAFETY: every list of the field is the container `HoldsList` names above, one
+// type constructor over its entries, held as the list of `()` is.
+#[cfg(feature = "codec-keep-alive")]
+unsafe impl ::sce_forge_runtime::table::StatesList<super::transport_keep_alive::TransportKeepAliveExtensionsField> for Node {
+    const LIST: ::sce_forge_runtime::table::Held = <<Node as ::sce_forge_runtime::codec::HoldsList<super::transport_keep_alive::TransportKeepAliveExtensionsField>>::List<()> as ::sce_forge_runtime::table::StatedContainer>::HELD;
+}
 
 
 // `transport_oam`
 impl ::sce_forge_runtime::codec::HoldsList<super::transport_oam::TransportOamExtensionsField> for Node {
     type List<T> = ::sce_forge_runtime::codec::BoundedList<T, 8, ::sce_forge_runtime::portable::Inline> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
+}
+// SAFETY: every list of the field is the container `HoldsList` names above, one
+// type constructor over its entries, held as the list of `()` is.
+unsafe impl ::sce_forge_runtime::table::StatesList<super::transport_oam::TransportOamExtensionsField> for Node {
+    const LIST: ::sce_forge_runtime::table::Held = <<Node as ::sce_forge_runtime::codec::HoldsList<super::transport_oam::TransportOamExtensionsField>>::List<()> as ::sce_forge_runtime::table::StatedContainer>::HELD;
 }
 
 
@@ -361,12 +568,24 @@ impl ::sce_forge_runtime::codec::HoldsList<super::transport_oam::TransportOamExt
 impl ::sce_forge_runtime::codec::HoldsList<super::transport_open::TransportOpenExtensionsField> for Node {
     type List<T> = ::sce_forge_runtime::codec::BoundedList<T, 8, ::sce_forge_runtime::portable::Inline> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
 }
+// SAFETY: every list of the field is the container `HoldsList` names above, one
+// type constructor over its entries, held as the list of `()` is.
+#[cfg(feature = "codec-open-body")]
+unsafe impl ::sce_forge_runtime::table::StatesList<super::transport_open::TransportOpenExtensionsField> for Node {
+    const LIST: ::sce_forge_runtime::table::Held = <<Node as ::sce_forge_runtime::codec::HoldsList<super::transport_open::TransportOpenExtensionsField>>::List<()> as ::sce_forge_runtime::table::StatedContainer>::HELD;
+}
 
 
 // `undecl_kexpr`
 #[cfg(feature = "codec-declare")]
 impl ::sce_forge_runtime::codec::HoldsList<super::undecl_kexpr::UndeclKexprExtensionsField> for Node {
     type List<T> = ::sce_forge_runtime::codec::BoundedList<T, 8, ::sce_forge_runtime::portable::Inline> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
+}
+// SAFETY: every list of the field is the container `HoldsList` names above, one
+// type constructor over its entries, held as the list of `()` is.
+#[cfg(feature = "codec-declare")]
+unsafe impl ::sce_forge_runtime::table::StatesList<super::undecl_kexpr::UndeclKexprExtensionsField> for Node {
+    const LIST: ::sce_forge_runtime::table::Held = <<Node as ::sce_forge_runtime::codec::HoldsList<super::undecl_kexpr::UndeclKexprExtensionsField>>::List<()> as ::sce_forge_runtime::table::StatedContainer>::HELD;
 }
 
 
@@ -375,6 +594,12 @@ impl ::sce_forge_runtime::codec::HoldsList<super::undecl_kexpr::UndeclKexprExten
 impl ::sce_forge_runtime::codec::HoldsList<super::undecl_queryable::UndeclQueryableExtensionsField> for Node {
     type List<T> = ::sce_forge_runtime::codec::BoundedList<T, 8, ::sce_forge_runtime::portable::Inline> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
 }
+// SAFETY: every list of the field is the container `HoldsList` names above, one
+// type constructor over its entries, held as the list of `()` is.
+#[cfg(feature = "codec-declare")]
+unsafe impl ::sce_forge_runtime::table::StatesList<super::undecl_queryable::UndeclQueryableExtensionsField> for Node {
+    const LIST: ::sce_forge_runtime::table::Held = <<Node as ::sce_forge_runtime::codec::HoldsList<super::undecl_queryable::UndeclQueryableExtensionsField>>::List<()> as ::sce_forge_runtime::table::StatedContainer>::HELD;
+}
 
 
 // `undecl_subscriber`
@@ -382,12 +607,24 @@ impl ::sce_forge_runtime::codec::HoldsList<super::undecl_queryable::UndeclQuerya
 impl ::sce_forge_runtime::codec::HoldsList<super::undecl_subscriber::UndeclSubscriberExtensionsField> for Node {
     type List<T> = ::sce_forge_runtime::codec::BoundedList<T, 8, ::sce_forge_runtime::portable::Inline> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
 }
+// SAFETY: every list of the field is the container `HoldsList` names above, one
+// type constructor over its entries, held as the list of `()` is.
+#[cfg(feature = "codec-declare")]
+unsafe impl ::sce_forge_runtime::table::StatesList<super::undecl_subscriber::UndeclSubscriberExtensionsField> for Node {
+    const LIST: ::sce_forge_runtime::table::Held = <<Node as ::sce_forge_runtime::codec::HoldsList<super::undecl_subscriber::UndeclSubscriberExtensionsField>>::List<()> as ::sce_forge_runtime::table::StatedContainer>::HELD;
+}
 
 
 // `undecl_token`
 #[cfg(feature = "codec-declare")]
 impl ::sce_forge_runtime::codec::HoldsList<super::undecl_token::UndeclTokenExtensionsField> for Node {
     type List<T> = ::sce_forge_runtime::codec::BoundedList<T, 8, ::sce_forge_runtime::portable::Inline> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
+}
+// SAFETY: every list of the field is the container `HoldsList` names above, one
+// type constructor over its entries, held as the list of `()` is.
+#[cfg(feature = "codec-declare")]
+unsafe impl ::sce_forge_runtime::table::StatesList<super::undecl_token::UndeclTokenExtensionsField> for Node {
+    const LIST: ::sce_forge_runtime::table::Held = <<Node as ::sce_forge_runtime::codec::HoldsList<super::undecl_token::UndeclTokenExtensionsField>>::List<()> as ::sce_forge_runtime::table::StatedContainer>::HELD;
 }
 
 

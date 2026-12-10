@@ -162,6 +162,8 @@ impl<S: HelloStorage> Default for HelloIn<S> {
 // `Hello` is not a table of its value's layout (docs/adr/0180, D1):
 // its caller hands it flag inputs, which no table reads, so every build reads and writes it by its printed body.
 
+// `Hello` by the size model (docs/adr/0203): printed: no table states it, since its caller hands it flag inputs, which no table reads.
+
 #[allow(dead_code)]
 impl<S: HelloStorage> HelloIn<S> {
     /// Construct an instance with every field at its own type's

@@ -137,8 +137,13 @@ pub const ALLOWED: &[Site] = &[
     ),
     Site::new(
         "crates/wz-capi-coop/src/engine/parked.rs",
-        "KEPT_BYTES",
-        "a constant that sizes the store the session's reader keeps the Requests of a link that owes answers in, and the room it checks a Request against: one batch of the build's PICO_UNICAST_BATCH_BYTES, which a frame of Requests read from one link never passes; the store is one for the session, apart from any link's limits",
+        "BATCH",
+        "a constant that sizes the store the session's reader keeps the Requests of a link that owes answers in (KEPT_BYTES), and the share of it past which a read stops: one batch of the build's PICO_UNICAST_BATCH_BYTES, which a frame of Requests read from one link never passes; the store is one for the session, apart from any link's limits",
+    ),
+    Site::new(
+        "crates/wz-capi-coop/src/engine/parked.rs",
+        "REQUEST_MOST",
+        "a constant that sizes the room the store of kept Requests keeps past its batch (KEPT_BYTES) for the one Request a read hands before it is asked again: its head, the build's longest key (MAX_KEYEXPR_BYTES) and its longest message, a batch or one rejoined from the build's PICO_FRAG_MAX_BYTES",
     ),
     Site::new(
         "crates/wz-session-core/src/cache_chunk.rs",

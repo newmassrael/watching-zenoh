@@ -470,7 +470,7 @@ PACKAGE_ACTION = ROOT / ".github" / "actions" / "pico-windows-package" / "action
 # The size gate's client on Windows (`--measure`): (case, the ABI crate's features, cargo's profile
 # arguments), the features and profile of `capability_cost_gate.py`'s `pico-client-coop-nostd`.
 SIZE_CASES = (
-    ("pico-client-coop-nostd-windows", f"{ENGINE_FEATURE},link-udp",
+    ("pico-client-coop-nostd-windows", f"{ENGINE_FEATURE},link-udp,link-tcp",
      ["--profile", NOSTD_PROFILE, "--config", NOSTD_CONFIG]),
 )
 # The DLL a release ships, of each of zenoh-pico's threading arms and each width, held against
@@ -6561,7 +6561,7 @@ def selftest() -> int:
             pass
     expect("the size gate's client is measured as that gate builds it, without `std`",
            [case for case, _, _ in SIZE_CASES] == ["pico-client-coop-nostd-windows"]
-           and SIZE_CASES[0][1] == "os-host,link-udp"
+           and SIZE_CASES[0][1] == "os-host,link-udp,link-tcp"
            and SIZE_CASES[0][2] == ["--profile", NOSTD_PROFILE, "--config", NOSTD_CONFIG])
     expect("a package ships the release build alone, built by the profile that does not unwind with the "
            "configuration of the library without `std`, and no debug build",

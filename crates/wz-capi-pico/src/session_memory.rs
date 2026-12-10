@@ -130,8 +130,9 @@ pub(crate) struct MemoryBasis {
     /// The batches the session's links hold to transmit from (`MemoryBasis::of`); `None` where
     /// its open bounds its links to none.
     pub(crate) transmit: Option<usize>,
-    /// The bytes of one batch: the batch the session advertises.
-    pub(crate) batch_bytes: usize,
+    /// The bytes of one transmit slot: the batch the session advertises, or UDP's link MTU where
+    /// that is shorter and the build's links open no stream (`crate::session::LINKS_OPEN_STREAMS`).
+    pub(crate) slot_bytes: usize,
     /// The buffers the session's links receive into; `None` as `transmit`.
     pub(crate) receive: Option<usize>,
     /// The bytes of one receive buffer.
@@ -149,7 +150,7 @@ impl Default for MemoryBasis {
         Self {
             limits: SessionLimits::defaults(),
             transmit: None,
-            batch_bytes: 0,
+            slot_bytes: 0,
             receive: None,
             rx_bytes: 0,
             reassembly: None,
@@ -174,13 +175,21 @@ impl MemoryBasis {
         _tx_queue: &TxQueueConf,
         _rx: &LinkRxConf,
     ) -> Self {
-        let buffers =
-            links.and_then(|links| wz_capi_coop::arena::link_buffers(links, batch, limits).ok());
+        let buffers = links.and_then(|links| {
+            wz_capi_coop::arena::link_buffers(
+                links,
+                batch,
+                crate::session::LINKS_OPEN_STREAMS,
+                limits,
+            )
+            .ok()
+        });
         let bytes = buffers.map_or(usize::from(batch), |buffers| buffers.bytes);
+        let slot = buffers.map_or(bytes, |buffers| buffers.slot);
         Self {
             limits: *limits,
             transmit: buffers.map(|buffers| buffers.transmit),
-            batch_bytes: bytes,
+            slot_bytes: slot,
             receive: buffers.map(|buffers| buffers.receive),
             rx_bytes: bytes,
             reassembly: buffers.map(|buffers| buffers.chains),
@@ -268,7 +277,7 @@ impl MemoryBasis {
                 part: c"link transmit queues",
                 basis: LINK_TX_BASIS,
                 count: self.transmit,
-                entry_bytes: self.batch_bytes,
+                entry_bytes: self.slot_bytes,
                 enforced: self.transmit.is_some(),
             },
             MemoryRow {
@@ -745,7 +754,7 @@ mod tests {
     fn the_link_rows_are_the_counts_of_the_basis() {
         let basis = MemoryBasis {
             transmit: Some(48),
-            batch_bytes: 2048,
+            slot_bytes: 2048,
             receive: Some(3),
             rx_bytes: 65535,
             reassembly: Some(6),
@@ -804,11 +813,16 @@ mod tests {
             (LINK_TX_BASIS, LINK_RX_BASIS, LINK_REASSEMBLY_BASIS)
         );
         {
-            let buffers = wz_capi_coop::arena::link_buffers(links, batch, &limits)
-                .expect("the build's batch and pools");
+            let buffers = wz_capi_coop::arena::link_buffers(
+                links,
+                batch,
+                crate::session::LINKS_OPEN_STREAMS,
+                &limits,
+            )
+            .expect("the build's batch and pools");
             assert_eq!(
                 (transmit.count, transmit.entry_bytes),
-                (Some(buffers.transmit), usize::from(batch))
+                (Some(buffers.transmit), buffers.slot)
             );
             assert_eq!(
                 (receive.count, receive.entry_bytes),
@@ -861,7 +875,7 @@ mod tests {
     fn a_reassembly_with_no_bound_leaves_the_report_without_a_total() {
         let bounded = MemoryBasis {
             transmit: Some(16),
-            batch_bytes: 2048,
+            slot_bytes: 2048,
             receive: Some(1),
             rx_bytes: 65535,
             reassembly: Some(2),

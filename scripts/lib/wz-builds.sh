@@ -32,7 +32,7 @@ wz_build_declared_node() {
 # it on (`WZ_POLICY_INTEREST_ANSWER`) with the `interest-answer` feature that carries it.
 wz_build_hold_a_listener() {
     (cd crates && WZ_POLICY_INTEREST_ANSWER=on cargo build -p wz-capi-pico --no-default-features \
-        --features os-host,peer,multi-thread,link-udp,query,queryable,liveliness,interest-answer \
+        --features os-host,peer,multi-thread,link-udp,link-tcp,query,queryable,liveliness,interest-answer \
         --example hold_a_listener --target-dir "$1" --quiet)
 }
 
@@ -42,7 +42,7 @@ wz_build_hold_a_listener() {
 # multi-threaded arm so its read task advances the session.
 wz_build_dial_a_listener() {
     (cd crates && cargo build -p wz-capi-pico --no-default-features \
-        --features os-host,multi-thread,link-udp,query \
+        --features os-host,multi-thread,link-udp,link-tcp,query \
         --example dial_a_listener --target-dir "$1" --quiet)
 }
 
