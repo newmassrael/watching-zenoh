@@ -546,6 +546,99 @@ fn a_callbacks_retraction_on_a_full_link_reaches_the_peer_once_it_has_room() {
     });
 }
 
+/// A callback that declares a subscriber once its own blocking put found no room has the
+/// declaration reach the peer once the link has room again, in every form: a declaration whose
+/// send found no room stays owed to the face and is written by the face's read, never taken as
+/// told. CONTROL: a put of the callback was refused for room before the declaration was made, and
+/// the declaration is answered as made. Turned red by a declaration taken as told when its send
+/// found no room (`TriedSend::answer`), or by a face left owing that no read writes
+/// (`DirectFace::told_owed`).
+#[test]
+fn a_callbacks_declaration_on_a_full_link_reaches_the_peer_once_it_has_room() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+        let session = sim.open_ip(CoopConfig {
+            zid: config_zid(0xc2),
+            tx_queue: queue(true),
+            endpoints: vec![format!("tcp/{STAND_IN_AT}")],
+            ..sim.config()
+        });
+        let told_before = peer.seen(|seen| seen.subscribers.len());
+        let declared: Arc<Mutex<Option<bool>>> = Arc::default();
+        let refused = Arc::new(Mutex::new(0usize));
+        let heard = Arc::new(Mutex::new(0u8));
+        let weak = EngineHold::downgrade(&session);
+        let (into_declared, into_refused, into_heard) =
+            (declared.clone(), refused.clone(), heard.clone());
+        session
+            .declare_entity_on_wire(
+                "demo/ask",
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                        *into_heard.lock().unwrap() += 1;
+                        let Some(engine) = weak.upgrade() else {
+                            return;
+                        };
+                        let put = engine.publish_on_wire_all(
+                            "demo/answer",
+                            &WireKey::literal(),
+                            &sample.payload.to_vec(),
+                            &blocking(),
+                        );
+                        if !matches!(put, Err(FanoutError::NoRoom)) {
+                            return;
+                        }
+                        *into_refused.lock().unwrap() += 1;
+                        let mut declared = into_declared.lock().unwrap();
+                        if declared.is_none() {
+                            let made = engine.declare_entity_on_wire(
+                                "demo/late",
+                                WireKey::literal(),
+                                None,
+                                wz_capi_port::EntityOrder::subscriber(
+                                    Locality::Any,
+                                    SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+                                ),
+                            );
+                            *declared = Some(made.is_ok());
+                        }
+                    }),
+                ),
+            )
+            .expect("the session declares the subscriber");
+        sim.reads_until(&session, "the peer to see the asking subscriber", || {
+            peer.seen(|seen| seen.subscribers.len()) > told_before
+        });
+        sim.rest(&session);
+        sim.withhold_room(STAND_IN_AT);
+        peer.send(Command::PushBatch("demo/ask", COUNT));
+        sim.reads_until(&session, "every sample handed to the callback", || {
+            *heard.lock().unwrap() == COUNT
+        });
+        assert!(
+            *refused.lock().unwrap() > 0,
+            "CONTROL: a put of the callback found no room (seed {seed:#x})"
+        );
+        assert_eq!(
+            *declared.lock().unwrap(),
+            Some(true),
+            "CONTROL: the declaration is made with no room (seed {seed:#x})"
+        );
+        sim.give_room(STAND_IN_AT);
+        sim.rest(&session);
+        assert_eq!(
+            peer.seen(|seen| seen.subscribers.len()),
+            told_before + 2,
+            "the declaration reaches the peer once the link has room (seed {seed:#x})"
+        );
+        assert!(!SessionDrive::is_closed(&*session), "the session is kept");
+    });
+}
+
 /// A peer's Interest read while the link has no room for its answer is answered whole once the
 /// link has room: each declaration it asks for and its `DeclareFinal`, none dropped for room. The
 /// answer is past what the link keeps, so its sends find no room partway. CONTROL: the same
