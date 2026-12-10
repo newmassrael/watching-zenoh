@@ -290,7 +290,10 @@ job's (section 11, step 9).
 8. `lane_verdicts.py --sound` (P1 to P4), its step in `jobs-judged.yml`, and `commit_verdict`
    reading the status. Red first: a reused unit whose source run failed, and one whose fingerprint
    moved, are each unsound.
-9. Per test case (section 10), on the testenv lane's key.
+9. Per test case (section 10). Now: the test case id in the rows, the trailer and gate 0t, and a
+   leg's failed tests in its lane row's evidence (`test_legs.FAILED`, `red_life.failed_tests`).
+   On the testenv lane's test key: a row, a claim, `life` and `--confirm` per test case, and a
+   confirmation that runs the failing tests by name first.
 
 ## 12. Boundaries
 
@@ -307,6 +310,11 @@ job's (section 11, step 9).
 
 ## 13. What is left
 
+- Rows per test case, on the testenv lane's test key (section 10, step 9).
+- `red-sheriff` reads GitHub's API from where the landing queue derives. Without a `gh` credential
+  there, every landing writes the `sheriff` note and no row, and the summary says so.
+- The test-case pass that confirms a repair (section 10, the last bullet) is the plan's to run.
+  The testenv lane owns its filter.
 - The fleet's postsubmit tier and hosted CI write the same rows. While no clone is the fleet's
   sheriff, hosted CI is the only source.
 - A red of a class S lane (a statistic) is judged by its sample (two-tier-verification.md 10). Its
