@@ -4099,16 +4099,16 @@ def cmd_selftest() -> int:
     expect("a file merged that cannot be read is refused by its name",
            refused_by.startswith("crates/x.toml: ") and "`build`" in refused_by)
     nostd = (CRATES / NOSTD_CONFIG).read_text(encoding="utf-8")
-    expect("the configuration without std drops the unwind tables on a POSIX host only, and aligns "
-           "no innermost loop of an x86 or x64 library",
+    expect("the configuration without std drops the unwind tables on a POSIX host only, aborts on "
+           "every target, and aligns no innermost loop of an x86 or x64 library",
            config_rustflags(nostd, "x86_64-unknown-linux-gnu", linux_gnu)
-           == ["-C", "force-unwind-tables=no", "-C", NOSTD_LOOP_ALIGNMENT]
+           == ["-C", "force-unwind-tables=no", "-C", "panic=abort", "-C", NOSTD_LOOP_ALIGNMENT]
            and config_rustflags(nostd, "aarch64-unknown-linux-gnu", linux_arm64)
-           == ["-C", "force-unwind-tables=no"]
+           == ["-C", "force-unwind-tables=no", "-C", "panic=abort"]
            and config_linker(nostd, "x86_64-unknown-linux-gnu") is None)
     expect("the configuration without std links a Windows library by the toolchain's own linker",
            all(config_rustflags(nostd, t, cfg)
-               == ["-C", "linker-flavor=lld-link", "-C", NOSTD_LOOP_ALIGNMENT]
+               == ["-C", "linker-flavor=lld-link", "-C", "panic=abort", "-C", NOSTD_LOOP_ALIGNMENT]
                and config_linker(nostd, t) == "rust-lld"
                for t, cfg in ((win, windows_msvc), ("i686-pc-windows-msvc", windows_msvc_x86))))
 

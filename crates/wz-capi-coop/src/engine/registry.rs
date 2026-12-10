@@ -159,25 +159,24 @@ pub(super) type GetColumn = wz_session_core::get_legs::OwedLegs<
 #[cfg(not(feature = "query"))]
 pub(super) type GetColumn = wz_session_core::get_legs::OwedLegs<0, 0>;
 
-/// The place of face `face`'s legs in a get's column: its place in the face table, or
-/// [`LOCAL_PLACE`] for the session itself; `None` for a face the table does not hold,
-/// which is asked nothing. Owing a leg is not a write of the face's peer tables
+/// The place of face `face`'s legs in a get's column: its place in the face table, read at the
+/// place `face` names, or [`LOCAL_PLACE`] for the session itself; `None` for a face the table does
+/// not hold there, which is asked nothing. Owing a leg is not a write of the face's peer tables
 /// (`MatchingRead::written`): a leg is the session's own ask, which no answer read off the peers'
 /// declarations depends on, so it owes neither the session's bookkeeping, nor a read of the
 /// matching listeners, nor a move of what a plan stands on; its deadline owes the bookkeeping by
 /// time instead (`Ledger::owe_leg_due`).
 #[cfg(feature = "query")]
-pub(super) fn leg_place(faces: &dyn FaceSets, face: FaceId) -> Option<usize> {
+pub(super) fn leg_place(faces: &dyn FaceSets, face: HeldFace) -> Option<usize> {
     #[cfg(any(feature = "local-queryable", wz_own_snapshot))]
-    if face == LOCAL_FACE {
+    if face.id() == LOCAL_FACE {
         return Some(LOCAL_PLACE);
     }
     #[cfg(feature = "router")]
-    if face == ROUTER_FACE {
+    if face.id() == ROUTER_FACE {
         return Some(ROUTER_PLACE);
     }
-    let held = faces.held(face);
-    faces.set(held).map(|_| held.at())
+    faces.set(face).map(|_| face.at())
 }
 
 /// The state's gets' part (`SessionParts::Gets`): how the replies of the session's own queryables
@@ -434,7 +433,7 @@ fn admit_to<Abi: EngineCallbacks>(
     at: usize,
     member: Option<&[u8]>,
     reply: &wz_session_core::reply_sink::ReplyRef<'_>,
-) -> Option<GetCall<Abi::Reply>> {
+) -> Option<GetCall<Abi>> {
     #[cfg(wz_group_senders)]
     let admitted = tables.admit_reply_from(get, answers, at, member, reply);
     #[cfg(not(wz_group_senders))]
@@ -443,7 +442,9 @@ fn admit_to<Abi: EngineCallbacks>(
         tables.admit_reply(get, answers, at, reply)
     };
     match admitted {
-        wz_session_core::session_tables::ReplyAdmitted::Passed(call) => call.map(GetCall::new),
+        wz_session_core::session_tables::ReplyAdmitted::Passed(call) => {
+            call.map(GetCall::<Abi>::new)
+        }
         wz_session_core::session_tables::ReplyAdmitted::Held
         | wz_session_core::session_tables::ReplyAdmitted::Dropped => None,
     }
@@ -1550,7 +1551,7 @@ impl<Abi: EngineCallbacks> ControlParts<'_, Abi> {
             }
         }
         #[cfg(feature = "query")]
-        if let Some(at) = leg_place(&*self.faces, id) {
+        if let Some(at) = leg_place(&*self.faces, self.faces.held(id)) {
             self.app.tables.lose_face_legs(at);
         }
         #[cfg(feature = "liveliness")]
@@ -2576,7 +2577,7 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
             wz_session_core::multicast_peer_lost::MulticastPeerId,
         >,
         reply: &wz_session_core::reply_sink::ReplyRef<'_>,
-    ) -> Option<GetCall<Abi::Reply>> {
+    ) -> Option<GetCall<Abi>> {
         let set = face_set(
             #[cfg(all(test, feature = "std"))]
             &mut self.state.delivery.counts,
@@ -2625,7 +2626,7 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
     pub(super) fn admit_local_reply(
         &mut self,
         reply: &wz_session_core::reply_sink::ReplyRef<'_>,
-    ) -> Option<GetCall<Abi::Reply>> {
+    ) -> Option<GetCall<Abi>> {
         let get = wz_session_core::session_tables::get_of_request(reply.rid)?;
         admit_to(
             &mut self.state.app.tables,
@@ -2655,7 +2656,7 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
         &mut self,
         receive: &mut wz_session_core::reply::ReplyReceive,
         reply: &wz_session_core::reply_sink::ReplyRef<'_>,
-    ) -> Option<GetCall<Abi::Reply>> {
+    ) -> Option<GetCall<Abi>> {
         let get = wz_session_core::session_tables::get_of_request(reply.rid)?;
         admit_to(
             &mut self.state.app.tables,
@@ -2674,7 +2675,7 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
         &mut self,
         get: PendingGetHandle,
         reply: &wz_session_core::reply_sink::ReplyRef<'_>,
-    ) -> Option<GetCall<Abi::Reply>> {
+    ) -> Option<GetCall<Abi>> {
         admit_to(
             &mut self.state.app.tables,
             get,
@@ -2813,7 +2814,7 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
         face: HeldFace,
         interest_id: u64,
         reply: &wz_session_core::reply_sink::ReplyRef<'_>,
-    ) -> Option<GetCall<Abi::Reply>> {
+    ) -> Option<GetCall<Abi>> {
         face_set(
             #[cfg(all(test, feature = "std"))]
             &mut self.state.delivery.counts,
@@ -2847,7 +2848,7 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
         &mut self,
         get: PendingGetHandle,
         reply: &wz_session_core::reply_sink::ReplyRef<'_>,
-    ) -> Option<GetCall<Abi::Reply>> {
+    ) -> Option<GetCall<Abi>> {
         admit_to(
             &mut self.state.app.tables,
             get,

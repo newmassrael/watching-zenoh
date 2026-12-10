@@ -666,6 +666,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-host-net/src/link_interfaces/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-host-net/src/multicast.rs` | S9 | |
 | `crates/wz-host-net/src/multicast/tests.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-host-sync/src/atomic.rs` | excluded: test | `core`'s atomic types re-exported in every build but the `model` feature's, whose wrappers hand each access to the model checker (`model.rs`), a test build's alone; no logic of its own in a library a program links. |
 | `crates/wz-host-sync/src/counter.rs` | S9 | |
 | `crates/wz-host-sync/src/in_place.rs` | S9 | |
 | `crates/wz-host-sync/src/limits_generated.rs` | excluded: generated | The value of each limit the crate sizes storage by, written by `scripts/lib/wz_config.py` from `deploy/wz-config.toml`; read with `lib.rs`, which includes it. |
@@ -1112,6 +1113,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/app_transport.rs` | S12 | |
 | `crates/wz-session-core/src/ascii_split.rs` | S2 | |
 | `crates/wz-session-core/src/atomic_tx.rs` | S1 | |
+| `crates/wz-session-core/src/atomic_update.rs` | S3 | |
 | `crates/wz-session-core/src/attachment.rs` | S2 | |
 | `crates/wz-session-core/src/auth_dispatch.rs` | S1 | |
 | `crates/wz-session-core/src/bounded.rs` | S3 | |

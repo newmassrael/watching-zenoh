@@ -4,39 +4,43 @@
 //! The callback a row of the session's tables owns, and the latch that says when it may be let go
 //! (`docs/c-abi-architecture.md`, P11).
 //!
-//! A call of a row's callback is begun while the tables are held ([`RowCallback::begin`]), made
-//! after they are let go, so the callback may declare and undeclare on the session it is called
-//! by, and ended without taking them again ([`RowCallback::end`]). Undeclaring the row retires
-//! it ([`RowCallback::retire`]): no call begins after that, and the row is let go of, with its
-//! callback, by whoever sees the last call end: the undeclarer when none runs, else the call that
-//! ends last. The count of calls running and the retirement are one word kept in the row
-//! ([`CallLatch`]): ending a call is one atomic operation and no allocation, or, on a target with no
-//! atomic read-modify-write of the word, a count changed with the tables held.
-//!
-//! Two forms implement [`RowCallback`]: the three values of a C closure, called where the row lies
-//! ([`CClosure`]), and, in a heap build, a Rust closure shared with the calls of it
-//! (`ArcCallback`).
+//! A row keeps its callback beside the latch its calls are counted on ([`Latched`]). A call of the
+//! callback is begun while the tables are held ([`Latched::begin`]), made after they are let go,
+//! so the callback may declare and undeclare on the session it is called by, and ended without
+//! taking them again ([`RowCall::end`]). Undeclaring the row retires it ([`Latched::retire`]): no
+//! call begins after that, and the row is let go of, with its callback, by whoever sees the last
+//! call end: the undeclarer when none runs, else the call that ends last. The count of calls
+//! running and the retirement are one word kept in the row ([`CallLatch`]): ending a call is one
+//! atomic operation and no allocation, or, on a target with no atomic read-modify-write of the
+//! word, a count changed with the tables held. The latch is the row's and not its callback's, so
+//! every kind of row begins, ends and retires its calls through one body, the kind saying only
+//! what a call does.
 //!
 //! An engine whose calls all run on the thread that holds its tables counts them on a
 //! [`LocalLatch`], which has the same rules and no read-modify-write of its word; one whose calls
 //! may run on other threads (a read task beside the program's calls) counts them on a
-//! [`CallLatch`]. The engine names which by its [`ThreadForm`].
+//! [`CallLatch`]. The engine names which by its [`ThreadForm`]. Tables whose callbacks are called
+//! only while they are held count nothing ([`NoCalls`]).
 //!
 //! An undeclaration made on a thread no call of the row runs on waits for the calls that run, as
 //! zenoh-pico's undeclare waits on its row's sync group. It says so in the word before it retires
-//! the row ([`RowCallback::join`]), so the call that ends last leaves the row to it and wakes it
+//! the row ([`Latched::join`]), so the call that ends last leaves the row to it and wakes it
 //! ([`Finish::Joined`]) instead of letting the row go itself ([`Finish::Last`]): one count on
 //! the row, read by the waiter where the row lies, and no table of waits.
 //!
-//! [`RowCallback::begin`]: crate::row_callback::RowCallback::begin
-//! [`RowCallback::end`]: crate::row_callback::RowCallback::end
-//! [`RowCallback::retire`]: crate::row_callback::RowCallback::retire
+//! A heap build's shared Rust closure (`ArcCallback`) is no row's callback: the row's sink is
+//! called with the tables held and begins a call on the closure, whose latch is kept in the share
+//! each call holds, as the heap tables move their rows.
+//!
+//! [`Latched`]: crate::row_callback::Latched
+//! [`Latched::begin`]: crate::row_callback::Latched::begin
+//! [`Latched::retire`]: crate::row_callback::Latched::retire
+//! [`Latched::join`]: crate::row_callback::Latched::join
+//! [`RowCall::end`]: crate::row_callback::RowCall::end
 //! [`CallLatch`]: crate::row_callback::CallLatch
 //! [`LocalLatch`]: crate::row_callback::LocalLatch
+//! [`NoCalls`]: crate::row_callback::NoCalls
 //! [`ThreadForm`]: crate::row_callback::ThreadForm
-//! [`RowCallback`]: crate::row_callback::RowCallback
-//! [`CClosure`]: crate::row_callback::CClosure
-//! [`RowCallback::join`]: crate::row_callback::RowCallback::join
 //! [`Finish::Joined`]: crate::row_callback::Finish::Joined
 //! [`Finish::Last`]: crate::row_callback::Finish::Last
 
@@ -87,8 +91,7 @@ impl Word for AtomicWord {
 
     fn update(&self, next: impl FnMut(u32) -> Option<u32>) -> Result<u32, u32> {
         use core::sync::atomic::Ordering;
-        self.0
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, next)
+        self.0.try_update(Ordering::AcqRel, Ordering::Acquire, next)
     }
 }
 
@@ -321,6 +324,10 @@ pub trait RowLatch: Default {
     /// Whether a call is ended with the tables held.
     const ENDS_HELD: bool;
 
+    /// Whether a call is ever begun on it: `false` for the latch of tables that call their rows'
+    /// callbacks only while they are held ([`NoCalls`]).
+    const CALLS: bool;
+
     /// Count one more call: `false` once the row is retired.
     fn begin(&self) -> bool;
 
@@ -347,6 +354,7 @@ pub trait RowLatch: Default {
 
 impl RowLatch for CallLatch {
     const ENDS_HELD: bool = CallLatch::ENDS_HELD;
+    const CALLS: bool = true;
 
     #[inline]
     fn begin(&self) -> bool {
@@ -387,6 +395,7 @@ impl RowLatch for CallLatch {
 
 impl RowLatch for LocalLatch {
     const ENDS_HELD: bool = LocalLatch::ENDS_HELD;
+    const CALLS: bool = true;
 
     #[inline]
     fn begin(&self) -> bool {
@@ -424,6 +433,52 @@ impl RowLatch for LocalLatch {
     }
 }
 
+/// The latch of tables that call their rows' callbacks only while they are held (a sink a fan
+/// hands `&mut`, a row that calls nothing): of no bytes, no call begins on it, and a retired row
+/// is let go of at once.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NoCalls;
+
+impl RowLatch for NoCalls {
+    const ENDS_HELD: bool = false;
+    const CALLS: bool = false;
+
+    #[inline]
+    fn begin(&self) -> bool {
+        false
+    }
+
+    #[inline]
+    fn end(&self) -> bool {
+        false
+    }
+
+    #[inline]
+    fn finish(&self) -> Finish {
+        Finish::Running
+    }
+
+    #[inline]
+    fn join(&self) -> Option<&CallLatch> {
+        None
+    }
+
+    #[inline]
+    fn retire(&self) -> bool {
+        true
+    }
+
+    #[inline]
+    fn retired(&self) -> bool {
+        false
+    }
+
+    #[inline]
+    fn running(&self) -> bool {
+        false
+    }
+}
+
 /// How an engine's calls of its rows' callbacks stand to its threads: whether a call may run on a
 /// thread other than the one that holds the tables, and so the latch its rows count calls on.
 pub trait ThreadForm: 'static {
@@ -452,51 +507,32 @@ impl ThreadForm for OneThread {
     const OTHER_THREADS: bool = false;
 }
 
-/// A row's callback as the tables call it.
+/// A row's callback as the tables keep it, beside the latch its row counts its calls on
+/// ([`Latched`]): whether a call begins on it at all, and what it is told as its row is retired
+/// or numbered. What a call does is the engine's, read off the row the call names ([`RowCall`]).
 pub trait RowCallback {
-    /// What a call is made with once the tables are let go.
-    type Call;
+    /// Whether a call is ever begun on a row of this callback: `false` for one the tables call
+    /// only while they are held, and for a row that calls nothing, either of which is let go of
+    /// as it is retired.
+    const CALLED: bool;
 
-    /// Whether a call reads the row where it lies, so a table may hold this form only where its
-    /// rows never move (a table whose storage is fixed or lent, not one that grows).
-    const READS_ROW_IN_PLACE: bool;
-
-    /// Begin a call, with the tables held: `None` once the row is retired.
-    fn begin(&self) -> Option<Self::Call>;
-
-    /// End a call: `true` when it was the last call of a retired row, which the caller then takes
-    /// out of its table and lets go of.
-    ///
-    /// # Safety
-    ///
-    /// `call` was begun on a row that has not moved since, where [`Self::READS_ROW_IN_PLACE`]
-    /// says a call reads it: a row is let go of only once its last call ended, so it is still in
-    /// its table. Where [`CallLatch::ENDS_HELD`] the tables are held, as they were at the begin.
-    unsafe fn end(call: Self::Call) -> bool;
-
-    /// Retire the row, with the tables held: `true` when no call of it runs, so it may be let go
-    /// of now.
-    fn retire(&self) -> bool;
-
-    /// Say, with the tables held and before the row is retired, that its undeclaration waits for
-    /// the calls of it that run, from a thread none of them runs on: the latch it waits on until
-    /// no call runs ([`CallLatch::join`]), after which the row is its to let go of. `None` for a
-    /// callback no call of which outlives the tables' hold, or whose calls all run on the
-    /// undeclarer's thread: its row is let go of by the call that ends last.
-    fn join(&self) -> Option<&CallLatch> {
-        None
+    /// Whether a call begins on this row: [`Self::CALLED`], or, for a row of the one table of
+    /// entities, its kind's ([`Listener`]).
+    #[inline]
+    fn called(&self) -> bool {
+        Self::CALLED
     }
 
-    /// Whether a call of the row runs now, read with the tables held: what a kind whose calls are
-    /// never to overlap reads before it begins one (a matching listener's, told each status in
-    /// turn). `false` for a callback no call of which outlives the tables' hold.
-    fn running(&self) -> bool {
-        false
-    }
+    /// Told, with the tables held, that the row is retired where it lies, before it leaves its
+    /// slot: kept by a callback whose row something lists by where it lies, which takes it off
+    /// that list here. Nothing, for the rest.
+    #[inline]
+    fn retiring(&self) {}
 
     /// Told, once and before the row is written, the id the tables number its entity by: kept by a
     /// callback that names its entity in what it does (a queryable's replies name it), so the one
     /// numbering of the entity is the one its calls read. Nothing, for the rest.
+    #[inline]
     fn numbered(&mut self, _id: crate::wire_id::EntityId) {}
 }
 
@@ -509,22 +545,7 @@ pub type CDrop = unsafe extern "C" fn(*mut c_void);
 macro_rules! called_while_held {
     ($($ty:ty),* $(,)?) => {$(
         impl RowCallback for $ty {
-            type Call = core::convert::Infallible;
-
-            const READS_ROW_IN_PLACE: bool = false;
-
-            fn begin(&self) -> Option<core::convert::Infallible> {
-                None
-            }
-
-            unsafe fn end(call: core::convert::Infallible) -> bool {
-                match call {}
-            }
-
-            fn retire(&self) -> bool {
-                true
-            }
-
+            const CALLED: bool = false;
         }
     )*};
 }
@@ -538,19 +559,13 @@ called_while_held!(crate::slot_observer::NoSink);
 // A kind a build keeps none of names its callback this type: no row of it is ever made, so the
 // variant that would hold one takes no room ([`Listener`]).
 impl RowCallback for core::convert::Infallible {
-    type Call = core::convert::Infallible;
+    const CALLED: bool = false;
 
-    const READS_ROW_IN_PLACE: bool = false;
-
-    fn begin(&self) -> Option<core::convert::Infallible> {
+    fn called(&self) -> bool {
         match *self {}
     }
 
-    unsafe fn end(call: core::convert::Infallible) -> bool {
-        match call {}
-    }
-
-    fn retire(&self) -> bool {
+    fn retiring(&self) {
         match *self {}
     }
 }
@@ -793,98 +808,37 @@ impl<S, L, T, Q, M> Listener<S, L, T, Q, M> {
     }
 }
 
-/// A call begun on a row of the one table of entities ([`Listener`]), of the row's kind.
-pub enum ListenerCall<
-    S,
-    L,
-    T = core::convert::Infallible,
-    Q = core::convert::Infallible,
-    M = core::convert::Infallible,
-> {
-    /// A call of a subscriber's callback.
-    Samples(S),
-    /// A call of a liveliness subscriber's callback.
-    Tokens(L),
-    /// A call of a token's, of which none is begun.
-    Token(T),
-    /// A call of a queryable's callback.
-    Queries(Q),
-    /// A call of a matching listener's callback.
-    Matching(M),
-}
-
+// A row of the one table of entities is called as its kind's callback says, and told as that
+// callback is; its latch is the row's ([`Latched`]), so no kind's arm reaches a latch.
 impl<S: RowCallback, L: RowCallback, T: RowCallback, Q: RowCallback, M: RowCallback> RowCallback
     for Listener<S, L, T, Q, M>
 {
-    type Call = ListenerCall<S::Call, L::Call, T::Call, Q::Call, M::Call>;
+    const CALLED: bool = S::CALLED || L::CALLED || T::CALLED || Q::CALLED || M::CALLED;
 
-    const READS_ROW_IN_PLACE: bool = S::READS_ROW_IN_PLACE
-        || L::READS_ROW_IN_PLACE
-        || T::READS_ROW_IN_PLACE
-        || Q::READS_ROW_IN_PLACE
-        || M::READS_ROW_IN_PLACE;
-
-    fn begin(&self) -> Option<Self::Call> {
+    #[inline]
+    fn called(&self) -> bool {
         match self {
-            Self::Samples(callback) => callback.begin().map(ListenerCall::Samples),
-            Self::Tokens(callback) => callback.begin().map(ListenerCall::Tokens),
-            Self::Token(callback) => callback.begin().map(ListenerCall::Token),
-            Self::Queries(callback) => callback.begin().map(ListenerCall::Queries),
-            Self::Matching(callback) => callback.begin().map(ListenerCall::Matching),
-            #[cfg(feature = "declaration-aggregation")]
-            Self::Aggregate => None,
-        }
-    }
-
-    unsafe fn end(call: Self::Call) -> bool {
-        match call {
-            // SAFETY: the caller's, for the call of the kind it was begun as.
-            ListenerCall::Samples(call) => unsafe { S::end(call) },
-            // SAFETY: as above.
-            ListenerCall::Tokens(call) => unsafe { L::end(call) },
-            // SAFETY: as above.
-            ListenerCall::Token(call) => unsafe { T::end(call) },
-            // SAFETY: as above.
-            ListenerCall::Queries(call) => unsafe { Q::end(call) },
-            // SAFETY: as above.
-            ListenerCall::Matching(call) => unsafe { M::end(call) },
-        }
-    }
-
-    fn retire(&self) -> bool {
-        match self {
-            Self::Samples(callback) => callback.retire(),
-            Self::Tokens(callback) => callback.retire(),
-            Self::Token(callback) => callback.retire(),
-            Self::Queries(callback) => callback.retire(),
-            Self::Matching(callback) => callback.retire(),
+            Self::Samples(callback) => callback.called(),
+            Self::Tokens(callback) => callback.called(),
+            Self::Token(callback) => callback.called(),
+            Self::Queries(callback) => callback.called(),
+            Self::Matching(callback) => callback.called(),
             // No call runs on it: its retirer lets it go.
             #[cfg(feature = "declaration-aggregation")]
-            Self::Aggregate => true,
-        }
-    }
-
-    fn join(&self) -> Option<&CallLatch> {
-        match self {
-            Self::Samples(callback) => callback.join(),
-            Self::Tokens(callback) => callback.join(),
-            Self::Token(callback) => callback.join(),
-            Self::Queries(callback) => callback.join(),
-            Self::Matching(callback) => callback.join(),
-            #[cfg(feature = "declaration-aggregation")]
-            Self::Aggregate => None,
-        }
-    }
-
-    fn running(&self) -> bool {
-        match self {
-            Self::Samples(callback) => callback.running(),
-            Self::Tokens(callback) => callback.running(),
-            Self::Token(callback) => callback.running(),
-            Self::Queries(callback) => callback.running(),
-            Self::Matching(callback) => callback.running(),
-            #[cfg(feature = "declaration-aggregation")]
             Self::Aggregate => false,
+        }
+    }
+
+    #[inline]
+    fn retiring(&self) {
+        match self {
+            Self::Samples(callback) => callback.retiring(),
+            Self::Tokens(callback) => callback.retiring(),
+            Self::Token(callback) => callback.retiring(),
+            Self::Queries(callback) => callback.retiring(),
+            Self::Matching(callback) => callback.retiring(),
+            #[cfg(feature = "declaration-aggregation")]
+            Self::Aggregate => {}
         }
     }
 
@@ -901,39 +855,194 @@ impl<S: RowCallback, L: RowCallback, T: RowCallback, Q: RowCallback, M: RowCallb
     }
 }
 
-impl<S: RowCallback, L: RowCallback, T: RowCallback, Q: RowCallback, M: RowCallback>
-    Listener<S, L, T, Q, M>
-{
-    /// Begin a call of the row as a row of `kind`: `None` for a row of another kind and for one
-    /// no call begins on. A caller whose kind is known where it is compiled, a word of the one
-    /// table of entities naming its table, carries that kind's begin alone, where
-    /// [`RowCallback::begin`] carries every kind's.
+/// A row's callback and the latch its calls are counted on, of the type the tables' callbacks
+/// name (`RowCallbacks::Latch`): what a row of the one table of entities and a pending get's row
+/// keep. Every kind's row begins, ends, retires and joins its calls through this one body, on one
+/// word at one offset of the row; the callback says only whether a call begins on it
+/// ([`RowCallback::called`]) and what it is told. Read as the callback it adds the latch to, as a
+/// value wrapped to be laid out apart is read as itself.
+#[derive(Debug)]
+pub struct Latched<Cb, Lt> {
+    latch: Lt,
+    callback: Cb,
+}
+
+impl<Cb, Lt: RowLatch> Latched<Cb, Lt> {
+    /// `callback`, with no call running.
     #[inline]
-    pub fn begin_of(&self, kind: ListenerKind) -> Option<<Self as RowCallback>::Call> {
-        match (kind, self) {
-            (ListenerKind::Samples, Self::Samples(callback)) => {
-                callback.begin().map(ListenerCall::Samples)
-            }
-            (ListenerKind::Tokens, Self::Tokens(callback)) => {
-                callback.begin().map(ListenerCall::Tokens)
-            }
-            (ListenerKind::Token, Self::Token(callback)) => {
-                callback.begin().map(ListenerCall::Token)
-            }
-            (ListenerKind::Queries, Self::Queries(callback)) => {
-                callback.begin().map(ListenerCall::Queries)
-            }
-            (ListenerKind::Matching, Self::Matching(callback)) => {
-                callback.begin().map(ListenerCall::Matching)
-            }
-            _ => None,
+    pub fn new(callback: Cb) -> Self {
+        Self {
+            latch: Lt::default(),
+            callback,
         }
     }
 }
 
-/// The three values of a C closure (`call`, `context`, `drop`) and the latch of its calls, held
-/// by a row where it lies: the form a C program's callback takes in the tables, with no
-/// allocation. `Call` is the door's function pointer type, called by the door with arguments of
+impl<Cb, Lt> Latched<Cb, Lt> {
+    /// Its callback.
+    #[inline]
+    pub fn callback(&self) -> &Cb {
+        &self.callback
+    }
+
+    /// Its callback, the row let go of.
+    #[inline]
+    pub fn into_callback(self) -> Cb {
+        self.callback
+    }
+
+    /// The latch its calls are counted on.
+    #[inline]
+    pub fn latch(&self) -> &Lt {
+        &self.latch
+    }
+}
+
+impl<Cb, Lt> core::ops::Deref for Latched<Cb, Lt> {
+    type Target = Cb;
+
+    #[inline]
+    fn deref(&self) -> &Cb {
+        &self.callback
+    }
+}
+
+impl<Cb, Lt> core::ops::DerefMut for Latched<Cb, Lt> {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut Cb {
+        &mut self.callback
+    }
+}
+
+impl<Cb: RowCallback, Lt: RowLatch> Latched<Cb, Lt> {
+    /// Whether a call reads the row where it lies, so a table may hold such rows only where they
+    /// never move (a table whose storage is fixed or lent, not one that grows): a call keeps the
+    /// row's place alone ([`RowCall`]).
+    pub const READS_ROW_IN_PLACE: bool = Lt::CALLS && Cb::CALLED;
+
+    /// Begin a call, with the tables held: `None` for a row no call begins on, once the row is
+    /// retired, and past the most calls the latch counts.
+    #[inline]
+    pub fn begin(&self) -> Option<RowCall<Self>> {
+        (Self::READS_ROW_IN_PLACE && self.callback.called() && self.latch.begin())
+            .then(|| RowCall(NonNull::from(self)))
+    }
+
+    /// Retire the row, with the tables held, its callback told first where the row still lies:
+    /// `true` when no call of it runs, so it may be let go of now; else the call that ends last
+    /// says so ([`RowCall::end`]).
+    #[inline]
+    pub fn retire(&self) -> bool {
+        self.callback.retiring();
+        self.latch.retire()
+    }
+
+    /// Say, with the tables held and before the row is retired, that its undeclaration waits for
+    /// the calls of it that run, from a thread none of them runs on: the latch it waits on until
+    /// no call runs ([`CallLatch::join`]), after which the row is its to let go of. `None` where
+    /// every call runs on the undeclarer's thread, or none is begun: the row is let go of by the
+    /// call that ends last.
+    #[inline]
+    pub fn join(&self) -> Option<&CallLatch> {
+        self.latch.join()
+    }
+
+    /// Whether a call of the row runs now, read with the tables held: what a kind whose calls are
+    /// never to overlap reads before it begins one (a matching listener's, told each status in
+    /// turn).
+    #[inline]
+    pub fn running(&self) -> bool {
+        self.latch.running()
+    }
+
+    /// Whether the row is retired, calls of it still running or not: what a call begun before the
+    /// retirement reads before it hands anything.
+    #[inline]
+    pub fn retired(&self) -> bool {
+        self.latch.retired()
+    }
+}
+
+impl<
+        S: RowCallback,
+        L: RowCallback,
+        T: RowCallback,
+        Q: RowCallback,
+        M: RowCallback,
+        Lt: RowLatch,
+    > Latched<Listener<S, L, T, Q, M>, Lt>
+{
+    /// Begin a call of the row as a row of `kind`: `None` for a row of another kind and for one
+    /// no call begins on. What a caller whose kind is known, a word of the one table of entities
+    /// naming its table, begins a call by.
+    #[inline]
+    pub fn begin_of(&self, kind: ListenerKind) -> Option<RowCall<Self>> {
+        if self.callback.kind() != kind {
+            return None;
+        }
+        self.begin()
+    }
+}
+
+/// A call begun on a row's latch ([`Latched::begin`]): where the row lies, which keeps it until
+/// its last call ended. The one thing a call keeps of its row, so a pin of a table holds one
+/// address a call, and the row a last call lets go of is found by that address
+/// (`SessionTables::release_entity_over`). Ended once ([`Self::end`]), or its row would keep its
+/// slot for good.
+#[must_use = "a call is ended, or its row is never let go of"]
+pub struct RowCall<Row>(NonNull<Row>);
+
+impl<Row> RowCall<Row> {
+    /// Where the row lies: what its last call lets it go by.
+    #[inline]
+    pub fn place(&self) -> NonNull<u8> {
+        self.0.cast()
+    }
+
+    /// The row the call was begun on.
+    ///
+    /// # Safety
+    ///
+    /// The row lies where the call began until its last call ended, which this one is not yet:
+    /// the tables that began it never move a row a call reads in place
+    /// ([`Latched::READS_ROW_IN_PLACE`]).
+    #[inline]
+    pub unsafe fn row(&self) -> &Row {
+        // SAFETY: the caller's.
+        unsafe { self.0.as_ref() }
+    }
+}
+
+impl<Cb, Lt: RowLatch> RowCall<Latched<Cb, Lt>> {
+    /// End the call: `true` when it was the last call of a retired row no undeclaration waits
+    /// for, which the caller then takes out of its table by its place and lets go of.
+    ///
+    /// # Safety
+    ///
+    /// As [`Self::row`]; where [`RowLatch::ENDS_HELD`] the tables are held, as they were at the
+    /// begin.
+    #[inline]
+    pub unsafe fn end(self) -> bool {
+        // SAFETY: the caller's.
+        unsafe { self.0.as_ref() }.latch.end()
+    }
+
+    /// [`Self::end`], told apart ([`Finish`]): whether the call was the last of a retired row,
+    /// and whether an undeclaration waits for that row.
+    ///
+    /// # Safety
+    ///
+    /// As [`Self::end`].
+    #[inline]
+    pub unsafe fn finish(self) -> Finish {
+        // SAFETY: the caller's.
+        unsafe { self.0.as_ref() }.latch.finish()
+    }
+}
+
+/// The three values of a C closure (`call`, `context`, `drop`), held by a row where it lies, beside
+/// the latch of its calls ([`Latched`]): the form a C program's callback takes in the tables, with
+/// no allocation. `Call` is the door's function pointer type, called by the door with arguments of
 /// its ABI; `drop(context)` runs once, when the row is let go of, after its last call.
 ///
 /// Neither `Send` nor `Sync`: whether a C program's context may be used from another thread is
@@ -943,7 +1052,6 @@ pub struct CClosure<Call: Copy> {
     call: Call,
     context: *mut c_void,
     drop: Option<CDrop>,
-    latch: CallLatch,
 }
 
 impl<Call: Copy> CClosure<Call> {
@@ -958,8 +1066,17 @@ impl<Call: Copy> CClosure<Call> {
             call,
             context,
             drop,
-            latch: CallLatch::new(),
         }
+    }
+
+    /// What the door calls.
+    pub fn call(&self) -> Call {
+        self.call
+    }
+
+    /// What it is called with.
+    pub fn context(&self) -> *mut c_void {
+        self.context
     }
 }
 
@@ -973,45 +1090,15 @@ impl<Call: Copy> Drop for CClosure<Call> {
     }
 }
 
-/// A call of a [`CClosure`]: what the door calls, and where the latch the call ends on lies.
-pub struct CCall<Call> {
-    /// The closure's `call`.
-    pub call: Call,
-    /// The closure's `context`.
-    pub context: *mut c_void,
-    latch: NonNull<CallLatch>,
-}
-
+// A call reads the closure where its row lies.
 impl<Call: Copy> RowCallback for CClosure<Call> {
-    type Call = CCall<Call>;
-
-    const READS_ROW_IN_PLACE: bool = true;
-
-    fn begin(&self) -> Option<CCall<Call>> {
-        self.latch.begin().then(|| CCall {
-            call: self.call,
-            context: self.context,
-            latch: NonNull::from(&self.latch),
-        })
-    }
-
-    unsafe fn end(call: CCall<Call>) -> bool {
-        // SAFETY: the caller's: the row the latch is in has not moved and is not let go of before
-        // this call ends.
-        unsafe { call.latch.as_ref() }.end()
-    }
-
-    fn retire(&self) -> bool {
-        self.latch.retire()
-    }
-
-    fn running(&self) -> bool {
-        self.latch.running()
-    }
+    const CALLED: bool = true;
 }
 
 /// A Rust closure and the latch of its calls, shared with every call of it: the form a callback of
-/// a heap build takes, whose table may move its rows while a call runs.
+/// a heap build takes, whose table may move its rows while a call runs. No row's callback: the row's
+/// sink, called with the tables held, begins a call on it ([`Self::begin`]), so its latch counts
+/// the closure's calls and lies in the share each call holds.
 #[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
 pub struct ArcCallback<F>(alloc::sync::Arc<Shared<F>>);
 
@@ -1074,7 +1161,7 @@ pub struct WeakCallback<F>(alloc::sync::Weak<Shared<F>>);
 #[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
 impl<F> WeakCallback<F> {
     /// Begin a call: `None` once every handle on the closure is gone or the row is retired. The
-    /// call is ended as one [`RowCallback::begin`] began.
+    /// call is ended as one [`ArcCallback::begin`] began ([`ArcCallback::end`]).
     pub fn begin(&self) -> Option<alloc::sync::Arc<Shared<F>>> {
         let shared = self.0.upgrade()?;
         shared.latch.begin().then_some(shared)
@@ -1082,27 +1169,29 @@ impl<F> WeakCallback<F> {
 }
 
 #[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
-impl<F> RowCallback for ArcCallback<F> {
-    type Call = alloc::sync::Arc<Shared<F>>;
-
-    const READS_ROW_IN_PLACE: bool = false;
-
-    fn begin(&self) -> Option<Self::Call> {
+impl<F> ArcCallback<F> {
+    /// Begin a call: the share it holds, the closure and the latch it ends on; `None` once the
+    /// closure is retired.
+    pub fn begin(&self) -> Option<alloc::sync::Arc<Shared<F>>> {
         self.0
             .latch
             .begin()
             .then(|| alloc::sync::Arc::clone(&self.0))
     }
 
-    unsafe fn end(call: Self::Call) -> bool {
+    /// End `call`, begun by [`Self::begin`] or a weak handle's: `true` when it was the last call
+    /// of a retired closure. The call holds the share, so no row is read.
+    pub fn end(call: alloc::sync::Arc<Shared<F>>) -> bool {
         call.latch.end()
     }
 
-    fn retire(&self) -> bool {
+    /// Retire the closure: no call begins from here. `true` when no call of it runs.
+    pub fn retire(&self) -> bool {
         self.0.latch.retire()
     }
 
-    fn running(&self) -> bool {
+    /// Whether a call of the closure runs.
+    pub fn running(&self) -> bool {
         self.0.latch.running()
     }
 }
@@ -1111,53 +1200,42 @@ impl<F> RowCallback for ArcCallback<F> {
 mod tests {
     use super::*;
 
-    /// End `call`, begun on `row`.
-    fn ended<R: RowCallback>(_row: &R, call: R::Call) -> bool {
+    /// End `call`, begun on a row that has not moved since.
+    fn ended<Cb, Lt: RowLatch>(call: RowCall<Latched<Cb, Lt>>) -> bool {
         // SAFETY: every row these tests end a call of stays where it was when the call began.
-        unsafe { R::end(call) }
+        unsafe { call.end() }
     }
 
-    /// A callback whose calls a latch of one thread counts, tagged so a test tells the kinds apart;
-    /// a call names the row it was begun on.
+    /// A callback a call begins on, tagged so a test tells the kinds apart.
     #[derive(Default)]
     struct Tagged {
         tag: u8,
-        latch: LocalLatch,
     }
 
     impl RowCallback for Tagged {
-        type Call = *const Tagged;
+        const CALLED: bool = true;
+    }
 
-        const READS_ROW_IN_PLACE: bool = true;
+    /// A row of the one table of entities whose calls a latch of one thread counts.
+    type Row<S, L, T = core::convert::Infallible, Q = core::convert::Infallible> =
+        Latched<Listener<S, L, T, Q>, LocalLatch>;
 
-        fn begin(&self) -> Option<*const Tagged> {
-            self.latch.begin().then_some(core::ptr::from_ref(self))
-        }
-
-        unsafe fn end(call: *const Tagged) -> bool {
-            // SAFETY: the caller's: the row the call was begun on stays where it was.
-            unsafe { &*call }.latch.end()
-        }
-
-        fn retire(&self) -> bool {
-            self.latch.retire()
-        }
+    /// The kind of the row a call was begun on.
+    fn kind_of<S: RowCallback, L: RowCallback, T: RowCallback, Q: RowCallback>(
+        call: &RowCall<Row<S, L, T, Q>>,
+    ) -> ListenerKind {
+        // SAFETY: the row stays where the call began.
+        unsafe { call.row() }.kind()
     }
 
     /// A row of either kind of the one table of subscribers begins, ends and retires each call on
-    /// its own callback's latch, and its call is of its kind. The CONTROL is the subscriber's row,
-    /// whose callback is read as a subscriber's. Turned red by an arm of `Listener`'s calls that
-    /// reaches the other kind's callback, or a call begun as the other kind.
+    /// the row's latch, and its call names its row. The CONTROL is the subscriber's row, whose
+    /// callback is read as a subscriber's. Turned red by a call that names another row, or a
+    /// retire that reads another word than the one its calls begin on.
     #[test]
-    fn a_listener_calls_and_retires_on_its_own_kind_alone() {
-        let samples = Listener::<Tagged, Tagged>::Samples(Tagged {
-            tag: 1,
-            ..Tagged::default()
-        });
-        let tokens = Listener::<Tagged, Tagged>::Tokens(Tagged {
-            tag: 2,
-            ..Tagged::default()
-        });
+    fn a_listener_calls_and_retires_on_its_own_row_alone() {
+        let samples = Row::<Tagged, Tagged>::new(Listener::Samples(Tagged { tag: 1 }));
+        let tokens = Row::<Tagged, Tagged>::new(Listener::Tokens(Tagged { tag: 2 }));
         assert_eq!(
             samples.samples().map(|callback| callback.tag),
             Some(1),
@@ -1167,25 +1245,26 @@ mod tests {
         assert_eq!(tokens.tokens().map(|callback| callback.tag), Some(2));
         assert!(tokens.samples().is_none());
         let call = tokens.begin().expect("a live row begins a call");
-        assert!(
-            matches!(call, ListenerCall::Tokens(_)),
-            "a liveliness subscriber's call is of its kind"
+        assert_eq!(call.place(), NonNull::from(&tokens).cast());
+        assert_eq!(
+            kind_of(&call),
+            ListenerKind::Tokens,
+            "a liveliness subscriber's call reads its row"
         );
         assert!(!tokens.retire(), "its call runs: not the retirer's");
+        assert!(tokens.retired() && tokens.running());
         assert!(tokens.begin().is_none(), "a retired row begins no call");
-        assert!(
-            ended(&tokens, call),
-            "the last call of a retired row lets it go"
-        );
+        assert!(ended(call), "the last call of a retired row lets it go");
+        assert!(!tokens.running());
         assert!(
             samples.retire(),
             "no call ran on the subscriber's row: its retirer lets it go"
         );
     }
 
-    /// A row begun as its own kind begins a call of that kind, and begun as any other kind begins
-    /// none, its latch left as it was. The CONTROL is each row begun as its own kind. Turned red by
-    /// a begin that reads the row's variant and not the kind it is asked as, or that counts a call
+    /// A row begun as its own kind begins a call on it, and begun as any other kind begins none,
+    /// its latch left as it was. The CONTROL is each row begun as its own kind. Turned red by a
+    /// begin that reads the row's variant and not the kind it is asked as, or that counts a call
     /// on a row it begins none of.
     #[test]
     fn a_row_begun_as_another_kind_begins_no_call() {
@@ -1196,10 +1275,10 @@ mod tests {
             ListenerKind::Queries,
         ];
         let rows = [
-            Listener::<Tagged, Tagged, Tagged, Tagged>::Samples(Tagged::default()),
-            Listener::Tokens(Tagged::default()),
-            Listener::Token(Tagged::default()),
-            Listener::Queries(Tagged::default()),
+            Row::<Tagged, Tagged, Tagged, Tagged>::new(Listener::Samples(Tagged::default())),
+            Row::new(Listener::Tokens(Tagged::default())),
+            Row::new(Listener::Token(Tagged::default())),
+            Row::new(Listener::Queries(Tagged::default())),
         ];
         for row in &rows {
             for kind in kinds {
@@ -1207,74 +1286,103 @@ mod tests {
                     continue;
                 }
                 assert!(row.begin_of(kind).is_none(), "{:?} as {kind:?}", row.kind());
+                assert!(!row.running(), "no call counted for {kind:?}");
             }
             let call = row
                 .begin_of(row.kind())
                 .expect("CONTROL: a live row begun as its own kind");
-            assert_eq!(
-                core::mem::discriminant(&call),
-                core::mem::discriminant(&row.begin().expect("a second call begins")),
-                "the call is of the row's kind"
-            );
-            assert!(!row.retire(), "its calls run");
-            assert!(!ended(row, call));
+            assert_eq!(kind_of(&call), row.kind(), "the call names its row");
+            assert!(!row.retire(), "its call runs");
+            assert!(ended(call));
         }
     }
 
-    /// A queryable's row of the one table of entities begins and retires its calls on its own
-    /// callback's latch, its call of its kind, and reads as no other kind. The CONTROL is a
-    /// subscriber's row beside it. Turned red by an arm of `Listener` that reads a queryable's
-    /// callback as another kind's, or a call begun as another kind.
+    /// Every kind's row counts its calls on the one latch the row keeps, at one place of the row:
+    /// a call begun on a queryable's row and one on a subscriber's are each counted on its own
+    /// row's word, which retires, joins and lets the row go alike. The CONTROL is the
+    /// subscriber's row. Turned red by a kind whose calls count on a word of its callback's, or a
+    /// row whose latch lies at another place for another kind.
     #[test]
-    fn a_queryables_row_calls_on_its_own_kind_alone() {
-        let samples = Listener::<Tagged, Tagged, Tagged, Tagged>::Samples(Tagged {
-            tag: 1,
-            ..Tagged::default()
-        });
-        let queries = Listener::<Tagged, Tagged, Tagged, Tagged>::Queries(Tagged {
-            tag: 4,
-            ..Tagged::default()
-        });
-        assert_eq!(samples.queries().map(|callback| callback.tag), None);
-        assert_eq!(
-            samples.samples().map(|callback| callback.tag),
-            Some(1),
-            "CONTROL: a subscriber's row holds a subscriber's callback"
-        );
-        assert_eq!(queries.kind(), ListenerKind::Queries);
-        assert_eq!(queries.queries().map(|callback| callback.tag), Some(4));
-        assert!(queries.samples().is_none() && queries.tokens().is_none());
-        let call = queries.begin().expect("a live row begins a call");
-        assert!(
-            matches!(call, ListenerCall::Queries(_)),
-            "a queryable's call is of its kind"
-        );
-        assert!(!queries.retire(), "its call runs: not the retirer's");
-        assert!(
-            ended(&queries, call),
-            "the last call of a retired row lets it go"
-        );
+    fn every_kind_counts_its_calls_on_the_rows_one_latch() {
+        type Threads4 = Latched<Listener<Tagged, Tagged, Tagged, Tagged>, CallLatch>;
+        let rows = [
+            Threads4::new(Listener::Samples(Tagged { tag: 1 })),
+            Threads4::new(Listener::Queries(Tagged { tag: 4 })),
+            Threads4::new(Listener::Tokens(Tagged { tag: 2 })),
+        ];
+        for row in &rows {
+            let latch = core::ptr::from_ref(row.latch()).cast::<u8>();
+            let at = core::ptr::from_ref(row).cast::<u8>();
+            assert_eq!(
+                // SAFETY: both point into the one row.
+                unsafe { latch.offset_from(at) },
+                core::mem::offset_of!(Threads4, latch) as isize,
+                "{:?}'s latch lies where every kind's does",
+                row.kind()
+            );
+            let call = row.begin().expect("CONTROL: a live row begins a call");
+            assert!(row.latch().running(), "counted on the row's latch");
+            assert!(row.join().is_some(), "the row's latch is joined");
+            assert!(!row.retire(), "its call runs: not the retirer's");
+            assert!(row.latch().retired());
+            // SAFETY: the row has not moved, and the call ends once.
+            assert_eq!(unsafe { call.finish() }, Finish::Joined);
+            assert!(!row.running(), "the joiner reads no call running");
+        }
     }
 
-    /// Whether a call of `R` reads its row where it lies.
-    fn reads_in_place<R: RowCallback>() -> bool {
-        R::READS_ROW_IN_PLACE
+    /// A row that calls nothing (the session's own token) begins no call even on a latch that
+    /// counts calls, and is let go of by its retirer; tables whose rows are called while held
+    /// count nothing and let every row go at its retirement. The CONTROL is a subscriber's row on
+    /// the counting latch. Turned red by a begin that counts a call on a token's row, or a latch
+    /// of no calls that keeps a retired row.
+    #[test]
+    fn a_row_that_calls_nothing_is_let_go_at_its_retirement() {
+        let samples = Row::<Tagged, Tagged, ()>::new(Listener::Samples(Tagged::default()));
+        let call = samples
+            .begin()
+            .expect("CONTROL: a subscriber's row begins a call");
+        assert!(!ended(call), "a live row is let go of by nobody");
+        let token = Row::<Tagged, Tagged, ()>::new(Listener::Token(()));
+        assert!(token.begin().is_none(), "the token's row begins no call");
+        assert!(!token.running());
+        assert!(token.retire(), "no call runs: its retirer lets it go");
+
+        let held =
+            Latched::<Listener<Tagged, Tagged>, NoCalls>::new(Listener::Samples(Tagged::default()));
+        assert!(held.begin().is_none(), "no call begins on a latch of none");
+        assert!(held.join().is_none());
+        assert!(held.retire(), "its retirer lets it go");
+        assert_eq!(core::mem::size_of::<NoCalls>(), 0, "a latch of no bytes");
+    }
+
+    /// Whether a call of a row of `Cb` on `Lt` reads its row where it lies.
+    fn reads_in_place<Cb: RowCallback, Lt: RowLatch>() -> bool {
+        Latched::<Cb, Lt>::READS_ROW_IN_PLACE
     }
 
     /// A row of the one table of subscribers in a build that keeps no liveliness subscriber takes
     /// the room of a subscriber's callback alone, and its calls read the row in place as that
     /// callback's do. Turned red by a `Listener` laid out with a tag the absent kind does not need,
-    /// or by its `READS_ROW_IN_PLACE` dropping either kind's half.
+    /// or by its `READS_ROW_IN_PLACE` dropping either kind's half or the latch's.
     #[test]
     fn a_listener_of_a_kind_the_build_keeps_none_of_is_its_other_kind_alone() {
         assert!(
-            reads_in_place::<Listener<Tagged, core::convert::Infallible>>(),
-            "a subscriber's callback that reads its row in place makes the row's do"
+            reads_in_place::<Listener<Tagged, core::convert::Infallible>, LocalLatch>(),
+            "a subscriber's callback that is called makes the row's calls read it in place"
         );
-        assert!(reads_in_place::<Listener<core::convert::Infallible, Tagged>>());
+        assert!(reads_in_place::<
+            Listener<core::convert::Infallible, Tagged>,
+            LocalLatch,
+        >());
         assert!(!reads_in_place::<
             Listener<core::convert::Infallible, core::convert::Infallible>,
+            LocalLatch,
         >());
+        assert!(
+            !reads_in_place::<Listener<Tagged, core::convert::Infallible>, NoCalls>(),
+            "a latch of no calls reads no row"
+        );
         assert_eq!(
             core::mem::size_of::<Listener<Tagged, core::convert::Infallible>>(),
             core::mem::size_of::<Tagged>(),
@@ -1438,8 +1546,8 @@ mod tests {
         assert!(LocalLatch::new().begin(), "a new local latch begins a call");
     }
 
-    /// The C form hands a call its `call` and `context`, and runs `drop(context)` once, when it
-    /// is let go of.
+    /// The C form is read by a call where its row lies, its `call` and `context`, and runs
+    /// `drop(context)` once, when its row is let go of, after its last call.
     #[test]
     fn a_c_closure_is_called_with_its_context_and_dropped_once() {
         use core::sync::atomic::{AtomicUsize, Ordering};
@@ -1450,20 +1558,22 @@ mod tests {
         let mut context = 7u8;
         let context = core::ptr::addr_of_mut!(context).cast::<c_void>();
         // SAFETY: `count` reads nothing through the context, and the call is a number.
-        let closure = unsafe { CClosure::new(3u8, context, Some(count)) };
-        let call = closure.begin().expect("live");
-        assert_eq!((call.call, call.context), (3, context));
-        assert!(!closure.retire(), "a call runs");
-        assert!(closure.begin().is_none());
-        assert!(closure.running(), "retired, its call still runs");
-        assert!(ended(&closure, call));
-        assert!(!closure.running(), "its last call ended");
+        let row = Latched::<_, CallLatch>::new(unsafe { CClosure::new(3u8, context, Some(count)) });
+        let call = row.begin().expect("live");
+        // SAFETY: the row stays where the call began.
+        let closure = unsafe { call.row() };
+        assert_eq!((closure.call(), closure.context()), (3, context));
+        assert!(!row.retire(), "a call runs");
+        assert!(row.begin().is_none());
+        assert!(row.running(), "retired, its call still runs");
+        assert!(ended(call));
+        assert!(!row.running(), "its last call ended");
         assert_eq!(
             DROPS.load(Ordering::SeqCst),
             0,
             "dropped only when let go of"
         );
-        drop(closure);
+        drop(row);
         assert_eq!(DROPS.load(Ordering::SeqCst), 1);
     }
 
@@ -1477,7 +1587,7 @@ mod tests {
         assert_eq!((call.callback())(1), 2);
         assert!(!moved.retire());
         assert!(moved.running());
-        assert!(ended(&moved, call));
+        assert!(ArcCallback::end(call));
         assert!(!moved.running());
     }
 
@@ -1490,7 +1600,7 @@ mod tests {
         let weak = row.downgrade();
         let call = weak.begin().expect("the row stands");
         assert_eq!((call.callback())(1), 2);
-        assert!(!ended(&row, call), "a live row is let go of by nobody");
+        assert!(!ArcCallback::end(call), "a live row is let go of by nobody");
         assert!(row.retire(), "no call runs");
         assert!(weak.begin().is_none(), "a retired row begins no call");
 
@@ -1516,7 +1626,7 @@ mod tests {
         assert!(call.retired(), "the running call reads the retirement");
         assert!(row.begin().is_none(), "retired through either handle");
         assert!(row.running());
-        assert!(ended(&row, call));
+        assert!(ArcCallback::end(call));
         assert!(!holder.running(), "the call ended on one is ended on both");
     }
 }

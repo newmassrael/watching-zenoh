@@ -338,12 +338,13 @@ pub trait SampleSink {
 
 /// How a table hands a matched subscriber row to the context it is delivered through: as a
 /// shared reference where calls of the row may read it where it lies on another thread while the
-/// table is held ([`RowCallback::READS_ROW_IN_PLACE`](crate::row_callback::RowCallback)), so the
+/// table is held ([`Latched::READS_ROW_IN_PLACE`](crate::row_callback::Latched)), so the
 /// dispatch never makes an exclusive reference to a row someone else reads, and exclusively where
 /// only the holder of the table reaches the row.
 pub enum RowAccess<'r, Row> {
-    /// A row read where it lies by calls that may outlive the table's hold.
-    InPlace(&'r Row),
+    /// A row read where it lies by calls that may outlive the table's hold, and where the row that
+    /// keeps it beside the latch its calls are counted on lies ([`RowPlace`]).
+    InPlace(&'r Row, RowPlace<'r>),
     /// A row only the holder of the table reaches.
     Held(&'r mut Row),
 }
@@ -352,7 +353,7 @@ impl<'r, Row> RowAccess<'r, Row> {
     /// The row, to read.
     pub fn row(&self) -> &Row {
         match self {
-            Self::InPlace(row) => row,
+            Self::InPlace(row, _) => row,
             Self::Held(row) => row,
         }
     }
@@ -360,9 +361,46 @@ impl<'r, Row> RowAccess<'r, Row> {
     /// The row to change, where the table holds it alone; `None` for a row read in place.
     pub fn held(self) -> Option<&'r mut Row> {
         match self {
-            Self::InPlace(_) => None,
+            Self::InPlace(..) => None,
             Self::Held(row) => Some(row),
         }
+    }
+
+    /// Where the row that keeps the callback lies, for a row read in place; `None` for one the
+    /// table holds alone, whose callback is called while held.
+    pub fn place(&self) -> Option<RowPlace<'r>> {
+        match self {
+            Self::InPlace(_, place) => Some(*place),
+            Self::Held(_) => None,
+        }
+    }
+}
+
+/// Where a row read in place lies whole ([`RowAccess::InPlace`]): the row that keeps the callback
+/// handed beside the latch its calls are counted on
+/// ([`Latched`](crate::row_callback::Latched)), so a delivery handed the callback alone may begin
+/// a call on its row, which a call names by its place.
+#[derive(Clone, Copy, Debug)]
+pub struct RowPlace<'r>(core::ptr::NonNull<u8>, core::marker::PhantomData<&'r ()>);
+
+impl<'r> RowPlace<'r> {
+    /// The place of `row`, read in place for `'r`.
+    pub(crate) fn of<R>(row: &'r R) -> Self {
+        Self(
+            core::ptr::NonNull::from(row).cast(),
+            core::marker::PhantomData,
+        )
+    }
+
+    /// The row the place names.
+    ///
+    /// # Safety
+    ///
+    /// `R` is the type of the row the place was made of: the latched callback of a row of the one
+    /// table of entities of the tables that handed it (`SubscriberCallback` of their callbacks).
+    pub unsafe fn row<R>(self) -> &'r R {
+        // SAFETY: the caller's; the row is read in place, and lies there for `'r`.
+        unsafe { self.0.cast::<R>().as_ref() }
     }
 }
 

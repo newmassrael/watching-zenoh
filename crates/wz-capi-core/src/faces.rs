@@ -2178,6 +2178,7 @@ impl RowCallbacks for CoreRows {
     type LivelinessSubscriber = ();
     type Matching = ();
     type Reply = ();
+    type Latch = wz_session_core::row_callback::NoCalls;
     type QueryablePresence = wz_session_core::session_tables::Present;
     type LivelinessPresence = wz_session_core::session_tables::Present;
     type FilterPresence = wz_session_core::session_tables::Present;

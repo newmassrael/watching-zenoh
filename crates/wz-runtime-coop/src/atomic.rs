@@ -100,6 +100,57 @@ pub(crate) use core::sync::atomic::AtomicUsize;
     not(feature = "session-slot")
 ))]
 pub(crate) use portable_atomic::AtomicUsize;
+// The core's `try_update` (rust 1.95; `fetch_update`, its older name, is deprecated from 1.100)
+// on the polyfill's count, which portable-atomic (1.15) gives only the older name: `kept` calls
+// `try_update` on whichever word the alias above chose.
+#[cfg(all(
+    not(target_has_atomic = "ptr"),
+    feature = "alloc",
+    not(feature = "session-slot")
+))]
+pub(crate) use count_update::TryUpdate;
+#[cfg(all(
+    not(target_has_atomic = "ptr"),
+    feature = "alloc",
+    not(feature = "session-slot")
+))]
+mod count_update {
+    use core::sync::atomic::Ordering;
+
+    /// The standard library's `try_update`, on a word that has only the older name.
+    pub(crate) trait TryUpdate {
+        /// The value the word holds.
+        type Value;
+
+        /// As the core's `try_update`: `f` gives the next value from the one read, or `None` to
+        /// leave the word as it is; `Ok` holds the value replaced and `Err` the value `f` declined.
+        fn try_update(
+            &self,
+            set_order: Ordering,
+            fetch_order: Ordering,
+            f: impl FnMut(Self::Value) -> Option<Self::Value>,
+        ) -> Result<Self::Value, Self::Value>;
+    }
+
+    macro_rules! try_update_by_fetch_update {
+        ($($word:ty => $value:ty),* $(,)?) => {$(
+            impl TryUpdate for $word {
+                type Value = $value;
+
+                #[inline]
+                fn try_update(
+                    &self,
+                    set_order: Ordering,
+                    fetch_order: Ordering,
+                    f: impl FnMut($value) -> Option<$value>,
+                ) -> Result<$value, $value> {
+                    self.fetch_update(set_order, fetch_order, f)
+                }
+            }
+        )*};
+    }
+    try_update_by_fetch_update!(portable_atomic::AtomicUsize => usize);
+}
 
 // Keyed as `Ordering` is, so its loads and stores take the `Ordering` re-exported below.
 #[cfg(target_has_atomic = "8")]

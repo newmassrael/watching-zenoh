@@ -17,6 +17,7 @@ impl RowCallbacks for Kept {
     type LivelinessSubscriber = u32;
     type Matching = u32;
     type Reply = u32;
+    type Latch = crate::row_callback::NoCalls;
     type QueryablePresence = Present;
     type LivelinessPresence = Present;
     type FilterPresence = Present;
@@ -35,6 +36,7 @@ impl RowCallbacks for NotKept {
     type LivelinessSubscriber = u32;
     type Matching = u32;
     type Reply = u32;
+    type Latch = crate::row_callback::NoCalls;
     type QueryablePresence = Present;
     type LivelinessPresence = Present;
     type FilterPresence = Present;
@@ -281,6 +283,69 @@ fn a_face_that_comes_up_again_is_owed_what_stands_and_no_retraction() {
     );
 }
 
+/// A face forgotten lets go of the slots of the rows it alone was told, and of no other: a row
+/// that went while told to two faces keeps its slot, and its retraction owed to the other face,
+/// until that face is forgotten too. The CONTROL is the slot kept once the row went. Turned red by a
+/// forget that lets go of a slot another face still holds, or that leaves one no face holds.
+#[test]
+fn a_forgotten_face_lets_go_of_only_the_slots_no_other_face_holds() {
+    let mut tables: Tables = of_build();
+    let gone = subscribe(&mut tables, "demo/gone");
+    subscribe(&mut tables, "demo/stays");
+    tell_all(&mut tables, 0);
+    tell_all(&mut tables, 1);
+    retract(&mut tables, &gone);
+    assert_eq!(
+        tables.slots_of(DeclaredTable::Subscribers).len(),
+        2,
+        "CONTROL: the slot is kept"
+    );
+    tables.forget_told(0);
+    assert!(
+        tables.owed_retraction(sub_row(&gone)).is_some(),
+        "face 1 is owed the retraction still"
+    );
+    assert_eq!(
+        tables.slots_of(DeclaredTable::Subscribers).len(),
+        2,
+        "face 1 holds the slot"
+    );
+    tables.forget_told(1);
+    assert!(tables.owed_retraction(sub_row(&gone)).is_none());
+    assert_eq!(
+        tables.slots_of(DeclaredTable::Subscribers).len(),
+        1,
+        "no face holds the slot"
+    );
+}
+
+/// A row told again after a forget is a row a later forget finds: each write of its told set marks
+/// it as named or not, so a forget, which walks the rows told to some face, lets go of its slot.
+/// The CONTROL is the slot kept once the row went. Turned red by a tell that leaves its row
+/// unmarked after a forget took it out: the slot would stay kept.
+#[test]
+fn a_row_told_again_after_a_forget_is_let_go_by_the_next_forget() {
+    let mut tables: Tables = of_build();
+    let sub = subscribe(&mut tables, "demo/again");
+    tell_all(&mut tables, 0);
+    tables.forget_told(0);
+    tables.tell_again(sub_row(&sub));
+    tell_all(&mut tables, 0);
+    retract(&mut tables, &sub);
+    assert_eq!(
+        tables.slots_of(DeclaredTable::Subscribers).len(),
+        1,
+        "CONTROL: the slot is kept"
+    );
+    tables.forget_told(0);
+    assert!(tables.owed_retraction(sub_row(&sub)).is_none());
+    assert_eq!(
+        tables.slots_of(DeclaredTable::Subscribers).len(),
+        0,
+        "the slot is let go of"
+    );
+}
+
 /// Every retraction owed is held, however many, and owed in the order the rows went: each held by
 /// the slot of its row, which no row takes while a face is owed it, so a table whose slots wait on
 /// retractions refuses the next row as a full table does, and takes it once the retractions were
@@ -455,6 +520,139 @@ fn a_key_declarations_slot_kept_for_its_retraction_is_refused_as_owed() {
     );
 }
 
+/// The places marked gone in each column, read off the column itself, against the set of gone
+/// places the tables keep beside it: the two are the same after every change.
+fn assert_gone_index(tables: &Tables, when: &str) {
+    for table in [ToldTable::Keyexprs, ToldTable::Entities, ToldTable::Filters] {
+        let marked: std::vec::Vec<usize> = tables
+            .told
+            .column(table)
+            .iter()
+            .enumerate()
+            .filter(|(_, told)| told.went != 0)
+            .map(|(place, _)| place)
+            .collect();
+        let indexed: std::vec::Vec<usize> = tables.told.gone.places_of(table).collect();
+        assert_eq!(indexed, marked, "{when}: {table:?}");
+    }
+}
+
+/// The retractions owed are read off the set of gone places, which names exactly the rows marked
+/// gone through every change that marks or pays one: a retraction made, taken by one of its faces,
+/// taken by the last, dropped by a forget and paid by the close; and they are owed in the order the
+/// rows went across the tables, not in the tables' order. The CONTROL is the filter's Interest end
+/// owed first, the first made. Turned red by `went` not marking the gone set (no retraction is
+/// owed), by `take_gone` or `drop_entity_gone` leaving a paid place in it, or by `first_gone`
+/// reading the set in the tables' order (the key's retraction first).
+#[test]
+fn the_retractions_owed_are_read_off_the_gone_places_in_the_order_made() {
+    let mut tables: Tables = of_build();
+    let key = tables.declare_keyexpr("demo/g").expect("a key");
+    let sub = subscribe(&mut tables, "demo/g/s");
+    let stays = subscribe(&mut tables, "demo/g/t");
+    let filter = tables
+        .declare_write_filter(Plane::Subscribers, "demo/g/f", false)
+        .expect("a filter");
+    tell_all(&mut tables, 0);
+    tell_all(&mut tables, 1);
+    assert_gone_index(&tables, "told");
+    tables
+        .undeclare_write_filter_quietly(filter.handle)
+        .expect("a declared filter");
+    let sub_gone = retract(&mut tables, &sub);
+    let key_gone = tables.let_go_of_keyexpr(key.handle).expect("the last hold");
+    assert!(key_gone.told);
+    assert_gone_index(&tables, "three retractions made");
+    let filter_gone = Owed::Retraction(DeclaredRow::of(filter.handle));
+    let key_gone = Owed::Retraction(DeclaredRow::of(key.handle));
+    assert_eq!(tables.next_owed(0, LINK), Some(filter_gone), "CONTROL");
+    assert_eq!(
+        tell_all(&mut tables, 0),
+        [filter_gone, sub_gone, key_gone],
+        "in the order the rows went"
+    );
+    assert_gone_index(&tables, "face 1 owed all three still");
+    assert_eq!(tables.next_owed(1, LINK), Some(filter_gone));
+    tables.settle_owed(1, filter_gone);
+    assert_gone_index(&tables, "the filter's end paid");
+    tables.forget_told(1);
+    assert_gone_index(&tables, "face 1 forgotten");
+    assert_eq!(
+        tables
+            .next_owed(1, LINK)
+            .map(|owed| matches!(owed, Owed::Declared(_))),
+        Some(true)
+    );
+    let again = retract(&mut tables, &stays);
+    assert_eq!(again, Owed::Retraction(sub_row(&stays)));
+    assert_gone_index(&tables, "one more made");
+    tables.end_debts();
+    assert_gone_index(&tables, "the close");
+    assert_eq!(
+        tables.slots_of(DeclaredTable::Subscribers).len(),
+        0,
+        "the close lets go of the slot its debt kept"
+    );
+    assert_eq!(
+        tables.next_owed(0, LINK),
+        None,
+        "nothing is owed past the close"
+    );
+}
+
+/// A set of rows names each table's places apart though its words follow one another: the last
+/// place of a table and the first of the next read back as their own table's, in the tables'
+/// order, and a place taken out is gone from both walks. The CONTROL is the key expressions' first
+/// place. Turned red by a table's first word or its count of words off by one (a place read as
+/// the next table's), or by `of_word` splitting the words at the wrong table.
+#[test]
+fn a_row_set_reads_each_tables_places_apart_across_their_words() {
+    let last_key = caps::MAX_DECLARED_KEYEXPRS - 1;
+    let last_entity = SUBSCRIBER_ROWS - 1;
+    let last_filter = FILTER_ROWS - 1;
+    let mut set = RowPlaces::default();
+    for (table, place) in [
+        (ToldTable::Filters, 0),
+        (ToldTable::Keyexprs, 0),
+        (ToldTable::Keyexprs, last_key),
+        (ToldTable::Entities, 0),
+        (ToldTable::Entities, last_entity),
+        (ToldTable::Filters, last_filter),
+    ] {
+        set.mark(table, place, true);
+    }
+    assert_eq!(
+        set.places().next(),
+        Some((ToldTable::Keyexprs, 0)),
+        "CONTROL"
+    );
+    assert_eq!(
+        set.places().collect::<std::vec::Vec<_>>(),
+        [
+            (ToldTable::Keyexprs, 0),
+            (ToldTable::Keyexprs, last_key),
+            (ToldTable::Entities, 0),
+            (ToldTable::Entities, last_entity),
+            (ToldTable::Filters, 0),
+            (ToldTable::Filters, last_filter),
+        ]
+    );
+    assert_eq!(
+        set.places_of(ToldTable::Entities)
+            .collect::<std::vec::Vec<_>>(),
+        [0, last_entity]
+    );
+    set.mark(ToldTable::Entities, last_entity, false);
+    assert_eq!(
+        set.places_of(ToldTable::Entities)
+            .collect::<std::vec::Vec<_>>(),
+        [0]
+    );
+    assert!(set
+        .places()
+        .all(|named| named != (ToldTable::Entities, last_entity)));
+}
+
 /// A row that takes the slot of one that went is told to no face, whatever its slot's last row
 /// was told. The CONTROL is the first row told. Turned red by a told set read without its row's
 /// generation.
@@ -603,4 +801,36 @@ fn a_declaration_held_told_is_owed_once_it_is_told_again() {
     tables.tell_again(row);
     assert!(tables.owes_face(0));
     assert!(tables.next_owed(0, LINK).is_some());
+}
+
+/// The faces marked owed are stepped through lowest first: a change of the declarations marks
+/// every face, a face found owed nothing is passed over, and a face marked alone is found again.
+/// Tables that keep nothing of it mark none. CONTROL: the mark of every face names face 0 first.
+/// Turned red by a step that reads past a face it should name (`ToldRows::next_owing`), or by a
+/// mark of one face that marks nothing (`ToldRows::owe`).
+#[test]
+fn the_faces_marked_owed_are_stepped_through_lowest_first() {
+    let mut tables: Tables = of_build();
+    assert_eq!(tables.next_owing_face(0), None, "a new table marks no face");
+    tables.owe_every();
+    assert_eq!(tables.next_owing_face(0), Some(0), "CONTROL");
+    tables.owes_nothing(0);
+    tables.owes_nothing(1);
+    assert_eq!(tables.next_owing_face(0), Some(2));
+    assert_eq!(tables.next_owing_face(3), Some(3));
+    for at in 2..64 {
+        tables.owes_nothing(at);
+    }
+    assert_eq!(tables.next_owing_face(0), None);
+    tables.owe_face(5);
+    assert_eq!(tables.next_owing_face(0), Some(5));
+    assert_eq!(tables.next_owing_face(6), None);
+    let mut untold: SessionTables<NotKept, Built> = of_build();
+    untold.owe_every();
+    untold.owe_face(1);
+    assert_eq!(
+        untold.next_owing_face(0),
+        None,
+        "tables that keep nothing mark none"
+    );
 }

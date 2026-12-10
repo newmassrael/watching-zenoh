@@ -350,17 +350,7 @@ mod tests {
     struct Numbered(u32);
 
     impl crate::row_callback::RowCallback for Numbered {
-        type Call = core::convert::Infallible;
-        const READS_ROW_IN_PLACE: bool = false;
-        fn begin(&self) -> Option<core::convert::Infallible> {
-            None
-        }
-        unsafe fn end(call: core::convert::Infallible) -> bool {
-            match call {}
-        }
-        fn retire(&self) -> bool {
-            true
-        }
+        const CALLED: bool = false;
     }
 
     /// Tables of numbered queryables and no other kind with a callback.
@@ -372,6 +362,7 @@ mod tests {
         type LivelinessSubscriber = ();
         type Matching = ();
         type Reply = ();
+        type Latch = crate::row_callback::NoCalls;
         type QueryablePresence = crate::session_tables::Present;
         type LivelinessPresence = crate::session_tables::Absent;
         type FilterPresence = crate::session_tables::Absent;
@@ -385,17 +376,7 @@ mod tests {
     struct Told(crate::wire_id::EntityId);
 
     impl crate::row_callback::RowCallback for Told {
-        type Call = core::convert::Infallible;
-        const READS_ROW_IN_PLACE: bool = false;
-        fn begin(&self) -> Option<core::convert::Infallible> {
-            None
-        }
-        unsafe fn end(call: core::convert::Infallible) -> bool {
-            match call {}
-        }
-        fn retire(&self) -> bool {
-            true
-        }
+        const CALLED: bool = false;
         fn numbered(&mut self, id: crate::wire_id::EntityId) {
             self.0 = id;
         }
@@ -410,6 +391,7 @@ mod tests {
         type LivelinessSubscriber = ();
         type Matching = ();
         type Reply = ();
+        type Latch = crate::row_callback::NoCalls;
         type QueryablePresence = crate::session_tables::Present;
         type LivelinessPresence = crate::session_tables::Absent;
         type FilterPresence = crate::session_tables::Absent;

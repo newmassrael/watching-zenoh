@@ -9,7 +9,7 @@ use crate::limits::SessionLimits;
 use crate::query_mode::ConsolidationMode;
 use crate::reply_acceptance::ReplyAcceptance;
 use crate::reply_sink::DeadlineTold;
-use crate::row_callback::{CCall, CClosure, CallLatch, ListenerCall};
+use crate::row_callback::{CClosure, RowCall};
 use crate::sink::RowAccess;
 use core::cell::Cell;
 use core::ptr::NonNull;
@@ -19,17 +19,7 @@ use std::vec::Vec;
 macro_rules! called_while_held {
     ($($ty:ty),*) => {$(
         impl RowCallback for $ty {
-            type Call = core::convert::Infallible;
-            const READS_ROW_IN_PLACE: bool = false;
-            fn begin(&self) -> Option<core::convert::Infallible> {
-                None
-            }
-            unsafe fn end(call: core::convert::Infallible) -> bool {
-                match call {}
-            }
-            fn retire(&self) -> bool {
-                true
-            }
+            const CALLED: bool = false;
         }
     )*};
 }
@@ -53,6 +43,7 @@ impl RowCallbacks for Latched {
     type LivelinessSubscriber = CClosure<u32>;
     type Matching = CClosure<u32>;
     type Reply = CClosure<u32>;
+    type Latch = crate::row_callback::CallLatch;
     type QueryablePresence = Present;
     type LivelinessPresence = Present;
     type FilterPresence = Present;
@@ -149,25 +140,53 @@ fn latched_tables() -> LatchedTables {
     placed(&rows(), PLACED_KEY_BYTES).0
 }
 
-/// End `call`, begun on a row of `R`'s that has not moved since.
-fn ended<R: RowCallback>(call: R::Call) -> bool {
+/// End `call`, begun on a row that has not moved since.
+fn ended<Cb, Lt: crate::row_callback::RowLatch>(
+    call: RowCall<crate::row_callback::Latched<Cb, Lt>>,
+) -> bool {
     // SAFETY: the tables these tests begin calls on are not moved while a call runs.
-    unsafe { R::end(call) }
+    unsafe { call.end() }
 }
 
 /// A call one pin of the latched tables begins, of any kind.
-type PinnedCall = <SubscriberCallback<Latched> as RowCallback>::Call;
+type PinnedCall = RowCall<SubscriberCallback<Latched>>;
 
-/// A call begun on a row of latched tables, read as the C closure's own call every kind of
-/// theirs holds.
-fn latched_call(call: PinnedCall) -> CCall<u32> {
-    match call {
-        ListenerCall::Samples(call)
-        | ListenerCall::Tokens(call)
-        | ListenerCall::Queries(call)
-        | ListenerCall::Matching(call) => call,
-        ListenerCall::Token(call) => match call {},
+/// The number of the C closure a call of latched tables was begun on, read where its row lies.
+trait CallNumber {
+    fn call(&self) -> u32;
+}
+
+impl CallNumber for PinnedCall {
+    fn call(&self) -> u32 {
+        // SAFETY: the tables these tests begin calls on are not moved while a call runs.
+        match unsafe { self.row() }.callback() {
+            Listener::Samples(closure) | Listener::Tokens(closure) | Listener::Queries(closure) => {
+                closure.call()
+            }
+            Listener::Matching(row) => row.callback().call(),
+            _ => panic!("a row that calls nothing begins no call"),
+        }
     }
+}
+
+impl CallNumber for RowCall<ReplyCallback<Latched>> {
+    fn call(&self) -> u32 {
+        // SAFETY: as above.
+        unsafe { self.row() }.callback().call()
+    }
+}
+
+/// The kind of the row a call of latched tables was begun on.
+fn kind_of(call: &PinnedCall) -> ListenerKind {
+    // SAFETY: the tables these tests begin calls on are not moved while a call runs.
+    unsafe { call.row() }.kind()
+}
+
+/// A call begun on the row of latched tables a delivery handed in place, as a delivery that
+/// makes its call after the tables are let go begins it.
+fn begun_in_place(row: &RowAccess<'_, CClosure<u32>>) -> Option<PinnedCall> {
+    // SAFETY: latched tables hand the place of a row of their one table of entities.
+    unsafe { row.place()?.row::<SubscriberCallback<Latched>>() }.begin()
 }
 
 /// The call the one begin of every kind ([`SessionTables::begin_entity`]) begins on the entity
@@ -175,10 +194,8 @@ fn latched_call(call: PinnedCall) -> CCall<u32> {
 fn begun<K: DeclaredKind, P: Storage>(
     tables: &SessionTables<Latched, P>,
     handle: Handle<K>,
-) -> Option<CCall<u32>> {
-    tables
-        .begin_entity(DeclaredRow::of(handle))
-        .map(latched_call)
+) -> Option<PinnedCall> {
+    tables.begin_entity(DeclaredRow::of(handle))
 }
 
 /// Let go of the entity `handle` names, retired while a call of it ran, once that call ended
@@ -199,6 +216,7 @@ impl RowCallbacks for Calls {
     type LivelinessSubscriber = u32;
     type Matching = u32;
     type Reply = u32;
+    type Latch = crate::row_callback::NoCalls;
     type QueryablePresence = Present;
     type LivelinessPresence = Present;
     type FilterPresence = Present;
@@ -488,7 +506,7 @@ fn a_row_made_where_it_is_written_is_made_once_and_a_refusal_hands_its_parts_bac
     });
     let made = &Cell::new(0);
     let maker = || {
-        move |parts: EntityCallback<u16, u16, (), u16>| -> SubscriberCallback<Calls> {
+        move |parts: EntityCallback<u16, u16, (), u16>| -> ListenerCallback<Calls> {
             made.set(made.get() + 1);
             match parts {
                 EntityCallback::Samples(part) => Listener::Samples(u32::from(part) * 10),
@@ -623,7 +641,7 @@ fn a_subscriber_undeclared_while_its_callback_runs_is_let_go_by_the_last_call() 
         .declare_subscriber("a", Locality::Any, KeyForm::default(), latched(7))
         .unwrap();
     let call = begun(&tables, sub.handle).unwrap();
-    assert_eq!(call.call, 7);
+    assert_eq!(call.call(), 7);
     let undeclared = tables.undeclare_subscriber(sub.handle).unwrap();
     assert_eq!(undeclared.id, sub.id);
     assert!(undeclared.taken.is_none(), "a call of it runs");
@@ -631,7 +649,7 @@ fn a_subscriber_undeclared_while_its_callback_runs_is_let_go_by_the_last_call() 
     assert!(tables.subscribers_for("a", false).next().is_none());
     assert!(begun(&tables, sub.handle).is_none());
     assert!(tables.subscribers().holds_slot(sub.handle));
-    assert!(ended::<CClosure<u32>>(call), "the last call lets it go");
+    assert!(ended(call), "the last call lets it go");
     assert!(released(&mut tables, sub.handle));
     assert!(!tables.subscribers().holds_slot(sub.handle));
     assert!(tables.subscribers().is_empty());
@@ -644,10 +662,7 @@ fn a_row_no_call_of_which_runs_is_let_go_when_it_is_undeclared() {
         .declare_subscriber("a", Locality::Any, KeyForm::default(), latched(7))
         .unwrap();
     let call = begun(&tables, sub.handle).unwrap();
-    assert!(
-        !ended::<CClosure<u32>>(call),
-        "a live row is let go of by no call"
-    );
+    assert!(!ended(call), "a live row is let go of by no call");
     let undeclared = tables.undeclare_subscriber(sub.handle).unwrap();
     assert!(
         undeclared.taken.is_some(),
@@ -680,13 +695,9 @@ fn a_word_of_one_kind_begins_no_call_of_another_kinds_row() {
     for (word, n) in words {
         let call = tables
             .begin_entity(word)
-            .map(latched_call)
             .expect("CONTROL: its own word begins its call");
-        assert_eq!(call.call, n);
-        assert!(
-            !ended::<CClosure<u32>>(call),
-            "a live row's call marks nothing"
-        );
+        assert_eq!(call.call(), n);
+        assert!(!ended(call), "a live row's call marks nothing");
         for table in [
             DeclaredTable::Keyexprs,
             DeclaredTable::Subscribers,
@@ -750,7 +761,7 @@ fn the_first_entity_names_each_row_by_its_own_kinds_table() {
         ],
         "CONTROL: the rows no call of which runs are handed back"
     );
-    assert!(ended::<CClosure<u32>>(call), "the last call lets it go");
+    assert!(ended(call), "the last call lets it go");
     assert!(released(&mut tables, qbl.handle));
     assert!(tables.subscribers().is_empty());
 }
@@ -790,7 +801,12 @@ fn every_kind_with_a_callback_is_let_go_by_its_last_call() {
         tables.begin_reply(get.handle).unwrap(),
     );
     assert_eq!(
-        (calls.0.call, calls.1.call, calls.2.call, calls.3.call),
+        (
+            calls.0.call(),
+            calls.1.call(),
+            calls.2.call(),
+            calls.3.call()
+        ),
         (1, 2, 3, 4)
     );
     assert!(tables
@@ -812,17 +828,17 @@ fn every_kind_with_a_callback_is_let_go_by_its_last_call() {
         tables.cancel_get(get.handle, |_| {}),
         Some(Removal::AfterCalls)
     ));
-    assert!(ended::<CClosure<u32>>(calls.0));
+    assert!(ended(calls.0));
     assert!(released(&mut tables, qbl.handle));
-    assert!(ended::<CClosure<u32>>(calls.1));
+    assert!(ended(calls.1));
     assert!(released(&mut tables, live.handle));
-    assert!(ended::<CClosure<u32>>(calls.2));
+    assert!(ended(calls.2));
     assert!(released(&mut tables, listener));
     assert!(
         tables.begin_reply(get.handle).is_none(),
         "an ended get begins no call"
     );
-    assert!(ended::<CClosure<u32>>(calls.3));
+    assert!(ended(calls.3));
     assert!(tables.release_get(get.handle).is_some());
 }
 
@@ -1160,7 +1176,7 @@ fn latched_marked(
         crate::link_restriction::FaceLink::UNNAMED,
         mark,
         |_, row| {
-            if let Some(call) = row.row().begin() {
+            if let Some(call) = begun_in_place(&row) {
                 calls.push(call);
             }
         },
@@ -1168,8 +1184,8 @@ fn latched_marked(
     calls
         .into_iter()
         .map(|call| {
-            let n = call.call;
-            assert!(!ended::<CClosure<u32>>(call), "a live row's call");
+            let n = call.call();
+            assert!(!ended(call), "a live row's call");
             n
         })
         .collect()
@@ -1198,7 +1214,7 @@ fn a_slot_is_taken_again_only_after_its_last_call_and_a_kept_answer_never_names_
         None,
         crate::link_restriction::FaceLink::UNNAMED,
         &mut mark,
-        |_, row| running.extend(row.row().begin()),
+        |_, row| running.extend(begun_in_place(&row)),
     );
     assert_eq!(running.len(), 1);
     assert!(
@@ -1224,10 +1240,7 @@ fn a_slot_is_taken_again_only_after_its_last_call_and_a_kept_answer_never_names_
         "the row declared on the key hears it, the undeclared one does not"
     );
     for call in running {
-        assert!(
-            ended::<CClosure<u32>>(call),
-            "the last call of a retired row"
-        );
+        assert!(ended(call), "the last call of a retired row");
     }
     assert!(released(&mut tables, first.handle));
     assert!(!tables.subscribers().holds_slot(first.handle));
@@ -1294,16 +1307,16 @@ fn an_undeclaration_racing_deliveries_lets_each_begin_whole_or_not_at_all() {
                     None,
                     crate::link_restriction::FaceLink::UNNAMED,
                     &mut mark,
-                    |_, row| calls.extend(row.row().begin()),
+                    |_, row| calls.extend(begun_in_place(&row)),
                 );
                 drop(held);
                 rounds.fetch_add(1, Ordering::Release);
                 for call in calls {
-                    heard.push(call.call);
+                    heard.push(call.call());
                     if gone {
                         after += 1;
                     }
-                    if ended::<CClosure<u32>>(call) {
+                    if ended(call) {
                         let mut held = shared.lock().unwrap();
                         assert!(held.0.release_entity(DeclaredRow::of(row)).is_some());
                         released += 1;
@@ -2059,7 +2072,7 @@ fn a_filter_undeclared_while_its_listener_is_called_leaves_it_to_the_last_call()
     let _ = tables.undeclare_write_filter(filter, |handle, row| gone.push((handle, row.is_none())));
     assert_eq!(gone, [(listener, true)], "its row stays for the call out");
     assert!(begun(&tables, listener).is_none());
-    assert!(ended::<CClosure<u32>>(call));
+    assert!(ended(call));
     assert!(released(&mut tables, listener));
 }
 
@@ -2346,7 +2359,7 @@ fn a_listeners_callback_is_owed_its_verdict_until_it_takes_it() {
         assert!(
             calls
                 .iter()
-                .all(|call| matches!(call, ListenerCall::Matching(_))),
+                .all(|call| kind_of(call) == ListenerKind::Matching),
             "a verdict pins a matching listener alone"
         );
         let taken = numbers(&calls);
@@ -2363,10 +2376,7 @@ fn a_listeners_callback_is_owed_its_verdict_until_it_takes_it() {
     );
     let running = begun(&tables, listener).unwrap();
     assert_eq!(owed(&mut tables), None, "a call of it runs");
-    assert!(
-        !ended::<CClosure<u32>>(running),
-        "a standing row is not let go"
-    );
+    assert!(!ended(running), "a standing row is not let go");
     assert_eq!(
         owed(&mut tables),
         Some((true, 3)),
@@ -2449,12 +2459,6 @@ fn a_get_is_found_by_its_request_and_ended_by_its_last_leg_or_its_deadline() {
         "a get that takes any key keeps none"
     );
     assert_eq!(tables.next_get_deadline(), Some(50));
-    let mut cursor = 0;
-    assert_eq!(
-        tables.next_expired_get(60, &mut cursor),
-        Some(second.handle)
-    );
-    assert_eq!(tables.next_expired_get(60, &mut cursor), None);
     assert!(tables.time_out_get(second.handle));
     assert!(
         !tables.time_out_get(second.handle),
@@ -2465,20 +2469,26 @@ fn a_get_is_found_by_its_request_and_ended_by_its_last_leg_or_its_deadline() {
         Some(50),
         "a get that stopped standing leaves the due time a lower bound"
     );
-    assert_eq!(tables.next_expired_get(60, &mut 0), None);
+    let end = |tables: &Tables, get| tables.kept_pending_get(get).map(|row| row.end());
+    tables.time_out_gets(60);
+    assert_eq!(
+        end(&tables, first.handle),
+        Some(GetEnd::Standing),
+        "a get not yet due stands"
+    );
     assert_eq!(
         tables.next_get_deadline(),
         Some(100),
         "the walk that finds the due passed moves it past the get that stopped standing"
     );
-    assert_eq!(
-        tables.next_expired_get(200, &mut 0),
-        Some(first.handle),
-        "a get that timed out is not found expired again"
-    );
     assert_eq!(tables.answer_leg(first.handle, 0), Some(LegEnded::Owed));
     assert_eq!(tables.answer_leg(first.handle, 1), Some(LegEnded::Over));
-    assert_eq!(tables.next_expired_get(200, &mut 0), None);
+    tables.time_out_gets(200);
+    assert_eq!(
+        end(&tables, first.handle),
+        Some(GetEnd::Answered),
+        "a get its answer ended is not timed out"
+    );
     assert_eq!(tables.next_get_deadline(), None, "no get stands");
     assert_eq!(
         tables.settle_get(first.handle),
@@ -2491,14 +2501,14 @@ fn a_get_is_found_by_its_request_and_ended_by_its_last_leg_or_its_deadline() {
     );
     let mut ends = Vec::new();
     let mut cursor = 0;
-    while let Some(end) = tables.next_ended_get(&mut cursor) {
+    while let Some(end) = tables.next_get(&mut cursor, GetPick::Ended) {
         ends.push(end);
     }
     assert_eq!(ends.len(), 2, "each ended get is found once");
     assert!(ends.contains(&(first.handle, GetEnd::Answered)));
     assert!(ends.contains(&(second.handle, GetEnd::TimedOut)));
     match tables.cancel_get(first.handle, |_| {}) {
-        Some(Removal::Taken(row)) => assert_eq!(row.into_callback(), 7),
+        Some(Removal::Taken(row)) => assert_eq!(row.into_callback().into_callback(), 7),
         _ => panic!("a get no call runs on is handed back at once"),
     }
     assert!(tables.pending_get(first.request).is_none());
@@ -2591,9 +2601,11 @@ fn retiring_the_earliest_get_never_loses_the_next_due() {
         tables.next_get_deadline().is_some_and(|due| due <= 100),
         "the due left is never past the standing get's deadline"
     );
+    let end = |tables: &Tables| tables.kept_pending_get(next).map(|row| row.end());
+    tables.time_out_gets(60);
     assert_eq!(
-        tables.next_expired_get(60, &mut 0),
-        None,
+        end(&tables),
+        Some(GetEnd::Standing),
         "no get is expired at 60"
     );
     assert_eq!(
@@ -2601,7 +2613,8 @@ fn retiring_the_earliest_get_never_loses_the_next_due() {
         Some(100),
         "the miss settles the due on the standing get"
     );
-    assert_eq!(tables.next_expired_get(100, &mut 0), Some(next));
+    tables.time_out_gets(100);
+    assert_eq!(end(&tables), Some(GetEnd::TimedOut));
 }
 
 /// A get owes each leg asked of it and ends answered at the last Final, not before: its end read
@@ -2760,7 +2773,7 @@ fn a_request_id_names_its_get_and_no_later_get_of_its_row() {
     assert_eq!(first.request, request_of(first.handle));
     assert_ne!(first.request, 0, "no get is asked under id 0");
     match tables.cancel_get(first.handle, |_| {}) {
-        Some(Removal::Taken(row)) => assert_eq!(row.into_callback(), 1),
+        Some(Removal::Taken(row)) => assert_eq!(row.into_callback().into_callback(), 1),
         _ => panic!("a get no call runs on is handed back at once"),
     }
     let again = tables
@@ -2847,10 +2860,7 @@ fn a_get_retired_while_its_call_ran_is_let_go_once_the_call_ended() {
         tables.pending_gets().holds_slot(get.handle),
         "CONTROL: its call still runs"
     );
-    assert!(
-        ended::<CClosure<u32>>(call),
-        "the last call of a retired get"
-    );
+    assert!(ended(call), "the last call of a retired get");
     assert!(tables.release_get(get.handle).is_some());
     assert!(!tables.pending_gets().holds_slot(get.handle));
 }
@@ -2879,7 +2889,9 @@ fn a_walk_finds_each_get_its_pick_names_standing_or_ended() {
     assert_eq!(tables.settle_get(last), Some(LegEnded::Over));
     let mut found = Vec::new();
     let mut cursor = 0;
-    while let Some(handle) = tables.next_get_of(&mut cursor, |callback| *callback == 7) {
+    while let Some((handle, _)) =
+        tables.next_get(&mut cursor, GetPick::Of(&|callback| *callback == 7))
+    {
         found.push(handle);
     }
     assert_eq!(found.len(), 2, "each once");
@@ -2888,8 +2900,8 @@ fn a_walk_finds_each_get_its_pick_names_standing_or_ended() {
     assert!(!found.contains(&other));
     assert!(tables.cancel_get(first, |_| {}).is_some());
     assert_eq!(
-        tables.next_get_of(&mut 0, |callback| *callback == 7),
-        Some(last),
+        tables.next_get(&mut 0, GetPick::Of(&|callback| *callback == 7)),
+        Some((last, GetEnd::Answered)),
         "a retired get is not found again"
     );
 }
@@ -2935,8 +2947,8 @@ fn a_walk_retires_each_get_its_pick_names_once_and_marks_it_first() {
     assert_eq!(marked.get(), 2, "each marked before it left");
     assert!(!tables.owes_ended_get(), "the ended get is retired");
     assert_eq!(
-        tables.next_get_of(&mut 0, |callback| *callback == 8),
-        Some(other),
+        tables.next_get(&mut 0, GetPick::Of(&|callback| *callback == 8)),
+        Some((other, GetEnd::Standing)),
         "CONTROL: another asker's get stands"
     );
 
@@ -2963,10 +2975,7 @@ fn a_walk_retires_each_get_its_pick_names_once_and_marks_it_first() {
     assert!(held
         .retire_next_get_of(&mut cursor, |_| true, |_| {})
         .is_none());
-    assert!(
-        ended::<CClosure<u32>>(call),
-        "the last call of a retired get"
-    );
+    assert!(ended(call), "the last call of a retired get");
     assert!(held.release_get(get.handle).is_some());
 }
 
@@ -2997,7 +3006,7 @@ fn a_get_is_cancelled_by_its_handle_and_a_stale_one_reaches_no_later_get() {
     let marked = core::cell::Cell::new(0u32);
     let removal = tables
         .cancel_get(cancelled, |callback| {
-            assert_eq!(*callback, 7, "the get its handle names");
+            assert_eq!(**callback, 7, "the get its handle names");
             marked.set(marked.get().saturating_add(1));
         })
         .expect("a standing get is retired");
@@ -3018,13 +3027,13 @@ fn a_get_is_cancelled_by_its_handle_and_a_stale_one_reaches_no_later_get() {
         "the stale handle reaches no later get"
     );
     assert_eq!(
-        tables.next_get_of(&mut 0, |callback| *callback == 9),
-        Some(later),
+        tables.next_get(&mut 0, GetPick::Of(&|callback| *callback == 9)),
+        Some((later, GetEnd::Standing)),
         "the later get stands"
     );
     assert_eq!(
-        tables.next_get_of(&mut 0, |callback| *callback == 8),
-        Some(other),
+        tables.next_get(&mut 0, GetPick::Of(&|callback| *callback == 8)),
+        Some((other, GetEnd::Standing)),
         "CONTROL: the other get stands"
     );
 }
@@ -3226,7 +3235,9 @@ fn a_timed_out_gets_held_replies_are_handed_or_let_go_by_the_policy() {
         assert_eq!(held(&mut tables), 1, "CONTROL: the get holds its reply");
         assert!(tables.time_out_get(get));
         let mut cursor = 0;
-        let (ended, end) = tables.next_ended_get(&mut cursor).expect("the get ended");
+        let (ended, end) = tables
+            .next_get(&mut cursor, GetPick::Ended)
+            .expect("the get ended");
         assert_eq!((ended, end), (get, GetEnd::TimedOut));
         let mut room = crate::reply_hold::HeldReply::room();
         let mut taken = 0;
@@ -3294,8 +3305,8 @@ fn a_reply_is_admitted_by_its_gets_gate_mode_and_standing() {
         &reply("a/b", ReplyKind::Put),
     ) {
         ReplyAdmitted::Passed(Some(call)) => {
-            assert_eq!(call.call, 4);
-            assert!(!ended::<CClosure<u32>>(call), "the get still stands");
+            assert_eq!(call.call(), 4);
+            assert!(!ended(call), "the get still stands");
         }
         _ => panic!("a reply on the gate's key passes, its call begun"),
     }
@@ -3318,8 +3329,8 @@ fn a_reply_is_admitted_by_its_gets_gate_mode_and_standing() {
         &reply("x", ReplyKind::Err),
     ) {
         ReplyAdmitted::Passed(Some(call)) => {
-            assert_eq!(call.call, 5);
-            assert!(!ended::<CClosure<u32>>(call));
+            assert_eq!(call.call(), 5);
+            assert!(!ended(call));
         }
         _ => panic!("an Err is never held"),
     }
@@ -3352,7 +3363,7 @@ fn a_reply_is_admitted_by_its_gets_gate_mode_and_standing() {
     let call = tables
         .begin_reply(latest.handle)
         .expect("an ended get's end is handed by calls begun on its row");
-    assert!(!ended::<CClosure<u32>>(call));
+    assert!(!ended(call));
 }
 
 /// A peer's Response is handed to the query its id names, found in one look, and an id of another
@@ -3456,8 +3467,8 @@ fn a_reply_is_admitted_by_one_look_at_the_row_its_id_names() {
         &reply,
     ) {
         ReplyAdmitted::Passed(Some(call)) => {
-            assert_eq!(call.call, 4);
-            assert!(!ended::<CClosure<u32>>(call), "the get still stands");
+            assert_eq!(call.call(), 4);
+            assert!(!ended(call), "the get still stands");
         }
         _ => panic!("CONTROL: the query's reply passes, its call begun"),
     }
@@ -3482,8 +3493,8 @@ fn a_reply_is_admitted_by_one_look_at_the_row_its_id_names() {
     );
     match tables.admit_reply(snapshot.handle, Answering::Token, ASKED_AT, &reply) {
         ReplyAdmitted::Passed(Some(call)) => {
-            assert_eq!(call.call, 5);
-            assert!(!ended::<CClosure<u32>>(call), "the snapshot still stands");
+            assert_eq!(call.call(), 5);
+            assert!(!ended(call), "the snapshot still stands");
         }
         _ => panic!("a token passes to the snapshot's row, its call begun"),
     }
@@ -3542,8 +3553,8 @@ fn a_reply_from_a_face_whose_leg_ended_is_refused() {
     );
     match tables.admit_reply(get.handle, Answering::Reply(&mut open_keys()), 1, &reply) {
         ReplyAdmitted::Passed(Some(call)) => {
-            assert_eq!(call.call, 4);
-            assert!(!ended::<CClosure<u32>>(call), "the get still stands");
+            assert_eq!(call.call(), 4);
+            assert!(!ended(call), "the get still stands");
         }
         _ => panic!("CONTROL: the face that still owes a Final is admitted"),
     }
@@ -3616,7 +3627,7 @@ fn a_reply_is_admitted_through_the_key_gate_it_came_through() {
         &outside,
     ) {
         ReplyAdmitted::Passed(Some(call)) => {
-            assert!(!ended::<CClosure<u32>>(call), "the get still stands");
+            assert!(!ended(call), "the get still stands");
         }
         _ => panic!("CONTROL: an open gate admits the same reply"),
     }
@@ -3631,7 +3642,7 @@ fn a_reply_is_admitted_through_the_key_gate_it_came_through() {
             &admitted,
         ) {
             ReplyAdmitted::Passed(Some(call)) => {
-                assert!(!ended::<CClosure<u32>>(call), "the get still stands");
+                assert!(!ended(call), "the get still stands");
             }
             _ => panic!("a key of the set, and an error, are admitted"),
         }
@@ -4674,7 +4685,7 @@ fn a_snapshot_of_one_face_ends_at_the_faces_final() {
     assert_eq!(tables.answer_leg(snapshot, face), Some(LegEnded::Over));
     assert!(tables.owes_ended_get());
     assert_eq!(
-        tables.next_ended_get(&mut 0),
+        tables.next_get(&mut 0, GetPick::Ended),
         Some((snapshot, GetEnd::Answered))
     );
 }
@@ -4712,6 +4723,7 @@ impl RowCallbacks for NoQueryables {
     type LivelinessSubscriber = u32;
     type Matching = u32;
     type Reply = u32;
+    type Latch = crate::row_callback::NoCalls;
     type QueryablePresence = Absent;
     type LivelinessPresence = Present;
     type FilterPresence = Present;
@@ -4767,6 +4779,7 @@ impl RowCallbacks for NoneKept {
     type LivelinessSubscriber = u32;
     type Matching = u32;
     type Reply = u32;
+    type Latch = crate::row_callback::NoCalls;
     type QueryablePresence = Absent;
     type LivelinessPresence = Absent;
     type FilterPresence = Absent;
@@ -5204,7 +5217,7 @@ fn a_subscriber_undeclared_while_its_callback_runs_names_its_retraction_past_the
     let call = begun(&tables, sub.handle).unwrap();
     let undeclared = tables.undeclare_subscriber(sub.handle).unwrap();
     assert!(undeclared.taken.is_none(), "a call of it runs");
-    assert!(ended::<CClosure<u32>>(call), "the last call lets it go");
+    assert!(ended(call), "the last call lets it go");
     assert!(released(&mut tables, sub.handle));
     assert!(!tables.subscribers().holds_slot(sub.handle));
     assert_eq!(
@@ -5292,7 +5305,7 @@ fn a_queryable_undeclared_while_its_callback_runs_names_its_retraction_past_the_
     let call = begun(&tables, qbl.handle).unwrap();
     let undeclared = tables.undeclare_queryable(qbl.handle).unwrap();
     assert!(undeclared.taken.is_none(), "a call of it runs");
-    assert!(ended::<CClosure<u32>>(call), "the last call lets it go");
+    assert!(ended(call), "the last call lets it go");
     assert!(released(&mut tables, qbl.handle));
     assert!(!tables.queryables().holds_slot(qbl.handle));
     assert_eq!(
@@ -5441,7 +5454,7 @@ fn a_queryable_retracted_by_its_id_while_its_callback_runs_hands_its_key_past_th
     let call = begun(&tables, qbl.handle).unwrap();
     let undeclared = tables.undeclare_queryable(qbl.handle).unwrap();
     assert!(undeclared.taken.is_none(), "a call of it runs");
-    assert!(ended::<CClosure<u32>>(call), "the last call lets it go");
+    assert!(ended(call), "the last call lets it go");
     assert!(released(&mut tables, qbl.handle));
     let facts = undeclared.retraction.expect("its facts");
     assert_eq!(facts.kind(), ListenerKind::Queries);
@@ -5846,7 +5859,7 @@ fn ids_handed_out_apart_from_any_row_come_from_the_same_space() {
 
 /// A sink that counts what it is handed, and whose calls may also run after the tables are let go.
 #[derive(Default)]
-struct Counted(Cell<usize>, CallLatch);
+struct Counted(Cell<usize>);
 
 impl Counted {
     /// Count one more delivery, through the shared row a delivery reads in place.
@@ -5856,18 +5869,7 @@ impl Counted {
 }
 
 impl RowCallback for Counted {
-    type Call = NonNull<CallLatch>;
-    const READS_ROW_IN_PLACE: bool = true;
-    fn begin(&self) -> Option<NonNull<CallLatch>> {
-        self.1.begin().then(|| NonNull::from(&self.1))
-    }
-    unsafe fn end(call: NonNull<CallLatch>) -> bool {
-        // SAFETY: the caller's: the row the latch lies in has not moved and is not let go of.
-        unsafe { call.as_ref() }.end()
-    }
-    fn retire(&self) -> bool {
-        self.1.retire()
-    }
+    const CALLED: bool = true;
 }
 
 impl crate::sink::SampleSink for Counted {
@@ -5885,6 +5887,7 @@ impl RowCallbacks for Sinks {
     type LivelinessSubscriber = u32;
     type Matching = u32;
     type Reply = u32;
+    type Latch = crate::row_callback::CallLatch;
     type QueryablePresence = Present;
     type LivelinessPresence = Present;
     type FilterPresence = Present;
@@ -6444,7 +6447,7 @@ fn a_retired_subscriber_is_neither_delivered_to_nor_counted_as_matching() {
     assert_eq!(tables.fire_matching("a/x", true, false, count), 0);
     assert_eq!(tables.fire_matching("a/x", false, true, count), 0);
     assert!(!tables.has_local_matching("a/x"));
-    assert!(ended::<SubscriberCallback<Sinks>>(call));
+    assert!(ended(call));
     let Some(TakenRow::Subscriber(callback)) = tables.release_entity(DeclaredRow::of(sub.handle))
     else {
         panic!("the subscriber's row, let go of by its last call");
@@ -6552,6 +6555,7 @@ impl RowCallbacks for FrameSinks {
     type LivelinessSubscriber = u32;
     type Matching = u32;
     type Reply = u32;
+    type Latch = crate::row_callback::NoCalls;
     type QueryablePresence = Present;
     type LivelinessPresence = Present;
     type FilterPresence = Present;
@@ -8780,10 +8784,10 @@ fn a_region_row_read_in_place_stands_while_its_tables_change() {
 
 /// The call one pin with room for one call begins on the next row `fan` reaches: the walk that
 /// pins one row at a time. `None` once the walk reached the table's end with no row left.
-fn pin_one(tables: &mut LatchedTables, fan: &mut PinnedFanOut<'_>) -> Option<CCall<u32>> {
+fn pin_one(tables: &mut LatchedTables, fan: &mut PinnedFanOut<'_>) -> Option<PinnedCall> {
     let mut room = BoundedVec::<_, 1, Static>::new_static();
     tables.pin_subscribers(fan, &mut room);
-    room.pop().map(latched_call)
+    room.pop()
 }
 
 /// Every row `fan` pins, each call ended at once: the number each row's closure was given.
@@ -8797,11 +8801,8 @@ fn pin_one(tables: &mut LatchedTables, fan: &mut PinnedFanOut<'_>) -> Option<CCa
 fn pinned_in_turn(tables: &mut LatchedTables, fan: &mut PinnedFanOut<'_>) -> Vec<u32> {
     let mut seen = Vec::new();
     while let Some(call) = pin_one(tables, fan) {
-        seen.push(call.call);
-        assert!(
-            !ended::<CClosure<u32>>(call),
-            "a live row's call marks nothing"
-        );
+        seen.push(call.call());
+        assert!(!ended(call), "a live row's call marks nothing");
     }
     seen
 }
@@ -8912,7 +8913,7 @@ fn a_row_undeclared_while_a_pinned_call_runs_is_passed_and_let_go_after() {
         .unwrap();
     let mut fan = PinnedFanOut::new("k", None);
     let first = pin_one(&mut tables, &mut fan).expect("the first row");
-    assert_eq!(first.call, 1);
+    assert_eq!(first.call(), 1);
     // Its own row undeclared under its call: kept, its callback not handed back.
     assert!(tables
         .undeclare_subscriber(one.handle)
@@ -8926,17 +8927,14 @@ fn a_row_undeclared_while_a_pinned_call_runs_is_passed_and_let_go_after() {
         .taken
         .is_some());
     let next = pin_one(&mut tables, &mut fan).expect("the row after");
-    assert_eq!(next.call, 3, "the undeclared row is passed");
-    assert!(!ended::<CClosure<u32>>(next));
+    assert_eq!(next.call(), 3, "the undeclared row is passed");
+    assert!(!ended(next));
     assert!(pin_one(&mut tables, &mut fan).is_none());
     assert!(
         tables.subscribers().holds_slot(one.handle),
         "CONTROL: the first call still runs"
     );
-    assert!(
-        ended::<CClosure<u32>>(first),
-        "the last call of a retired row"
-    );
+    assert!(ended(first), "the last call of a retired row");
     assert!(released(&mut tables, one.handle));
     assert!(!tables.subscribers().holds_slot(one.handle));
     assert!(tables.subscribers().contains(three.handle));
@@ -8944,23 +8942,14 @@ fn a_row_undeclared_while_a_pinned_call_runs_is_passed_and_let_go_after() {
 
 /// The numbers of the rows `calls` were begun on, in their order.
 fn numbers(calls: &[PinnedCall]) -> Vec<u32> {
-    calls
-        .iter()
-        .map(|call| match call {
-            crate::row_callback::ListenerCall::Samples(call)
-            | crate::row_callback::ListenerCall::Tokens(call) => call.call,
-            crate::row_callback::ListenerCall::Token(call) => match *call {},
-            crate::row_callback::ListenerCall::Queries(call)
-            | crate::row_callback::ListenerCall::Matching(call) => call.call,
-        })
-        .collect()
+    calls.iter().map(CallNumber::call).collect()
 }
 
 /// End every call of `calls`: whether one was the last call of a row undeclared meanwhile.
 fn end_all<const N: usize>(calls: &mut BoundedVec<PinnedCall, N, Static>) -> bool {
     let mut drained = false;
     while let Some(call) = calls.pop() {
-        drained |= ended::<SubscriberCallback<Latched>>(call);
+        drained |= ended(call);
     }
     drained
 }
@@ -9064,12 +9053,7 @@ fn pin_told<const N: usize>(
         .rows
         .iter()
         .map(|(place, row)| (*place, unsafe { row.as_ref() }));
-    let whole = fan.pin_published(
-        open,
-        rows,
-        &mut calls,
-        <SubscriberCallback<Latched> as RowCallback>::begin,
-    );
+    let whole = fan.pin_published(open, rows, &mut calls, SubscriberCallback::<Latched>::begin);
     let seen = numbers(&calls);
     assert!(!end_all(&mut calls), "a live row's call marks nothing");
     (whole, seen)
@@ -9563,7 +9547,7 @@ fn a_tokens_fan_pins_the_liveliness_subscribers_it_reaches_in_one_hold() {
         assert!(tables.pin_subscribers(&mut fan, &mut calls));
         let kinds: Vec<bool> = calls
             .iter()
-            .map(|call| matches!(call, crate::row_callback::ListenerCall::Tokens(_)))
+            .map(|call| kind_of(call) == ListenerKind::Tokens)
             .collect();
         (numbers(&calls), kinds, calls)
     };
@@ -9997,12 +9981,12 @@ fn an_on_use_subscriber_undeclared_while_its_callback_runs_is_let_go_by_the_last
         .declare_subscriber("a", Locality::Any, KeyForm::default(), latched(7))
         .unwrap();
     let call = begun(&tables, sub.handle).unwrap();
-    assert_eq!(call.call, 7);
+    assert_eq!(call.call(), 7);
     let undeclared = tables.undeclare_subscriber(sub.handle).unwrap();
     assert!(undeclared.taken.is_none(), "a call of it runs");
     assert!(tables.subscribers_for("a", false).next().is_none());
     assert!(tables.subscribers().holds_slot(sub.handle));
-    assert!(ended::<CClosure<u32>>(call), "the last call lets it go");
+    assert!(ended(call), "the last call lets it go");
     assert!(released(&mut tables, sub.handle));
     assert!(!tables.subscribers().holds_slot(sub.handle));
 }
@@ -10616,7 +10600,7 @@ fn a_row_undeclared_while_called_is_held_until_its_last_call_ends() {
     assert!(undeclared.taken.is_none(), "a call of it runs");
     assert!(tables.holds_row(row), "a call keeps it");
     assert!(tables.entity_of(row).is_none(), "it leaves every lookup");
-    assert!(ended::<CClosure<u32>>(call));
+    assert!(ended(call));
     assert!(released(&mut tables, qbl.handle));
     assert!(!tables.holds_row(row));
 }
@@ -11438,11 +11422,15 @@ fn a_get_of_a_link_and_two_groups_counts_each_groups_finals_by_place_and_ends_on
     );
     let mut cursor = 0;
     assert_eq!(
-        tables.next_ended_get(&mut cursor),
+        tables.next_get(&mut cursor, GetPick::Ended),
         Some((get.handle, GetEnd::Answered)),
         "ended answered"
     );
-    assert_eq!(tables.next_ended_get(&mut cursor), None, "and once");
+    assert_eq!(
+        tables.next_get(&mut cursor, GetPick::Ended),
+        None,
+        "and once"
+    );
 }
 
 /// A get's legs are bits of its row: each face asked owes one Final, and the get ends answered at
@@ -11599,6 +11587,44 @@ fn a_faces_loss_ends_its_legs_and_its_leaving_forgets_them() {
         "the bit is forgotten"
     );
     assert_eq!(tables.answer_leg(three.handle, 8), None);
+}
+
+/// A face's loss takes its bit from a get its deadline ended as from a standing one, and ends
+/// neither again: the timed-out get keeps its end, and a standing get another face still owes
+/// stands. Turned red by a loss that passes over a get no longer standing (its bit kept, so the
+/// face that takes the place next is read as owing it), or that ends a get another face owes.
+#[test]
+fn a_faces_loss_takes_its_bit_from_an_ended_get_and_ends_no_get_another_face_owes() {
+    use crate::get_legs::{LegColumn, LegOwes};
+    let mut tables = of_build::<Calls>();
+    let ended = begun_get(&mut tables, GetKind::Query, 1);
+    let owed = begun_get(&mut tables, GetKind::Query, 2);
+    assert!(tables.owe_leg(ended.handle, 3, LegOwes::Final));
+    assert!(tables.owe_leg(owed.handle, 3, LegOwes::Final));
+    assert!(tables.owe_leg(owed.handle, 5, LegOwes::Final));
+    assert!(tables.time_out_get(ended.handle));
+    tables.lose_face_legs(3);
+    let row = |tables: &Tables, get: &GetBegun| {
+        tables
+            .pending_get(get.request)
+            .map(|(_, row)| (row.end(), row.owed().owes(3), row.owed().owes(5)))
+    };
+    assert_eq!(
+        row(&tables, &ended),
+        Some((GetEnd::TimedOut, false, false)),
+        "the ended get's bit is taken and its end kept"
+    );
+    assert_eq!(
+        row(&tables, &owed),
+        Some((GetEnd::Standing, false, true)),
+        "the other face still owes the standing get"
+    );
+    assert_eq!(
+        tables.answer_leg(owed.handle, 3),
+        None,
+        "CONTROL: the lost face's Final is stray"
+    );
+    assert_eq!(tables.answer_leg(owed.handle, 5), Some(LegEnded::Over));
 }
 
 /// A snapshot's Interest id is a bijection of its get's slot and generation: a live get's id
@@ -12098,7 +12124,7 @@ fn a_listener_ask_states_its_kind_and_makes_its_callback_by_it() {
 /// that node, and none of another member's or of no member named; before it is narrowed it takes
 /// any member's (the CONTROL). Turned red by an admission that does not read the member
 /// (`SessionTables::admit_reply_of`, `answered_by`), or by a leg another member's Final ends
-/// (`SessionTables::answer_leg_of`).
+/// (`SessionTables::settle_leg`'s `LegSettle::Final`).
 #[cfg(all(feature = "storage-profile", feature = "addressed-gets"))]
 #[test]
 fn a_get_narrowed_to_one_node_takes_that_members_replies_and_final_alone() {

@@ -2513,9 +2513,10 @@ config WZ_POLICY_EXT_BODY_RULES
 	  apply. Off, as zenoh-pico's reader, a chain is read as zenoh-pico reads it, and
 	  a message that breaks one of the rules below is admitted. On, an entry of the
 	  reserved encoding is refused, a timestamp stack is read, a zid is held to an
-	  id, an undeclaration's suffix to UTF-8 and a Query's schema to 255 bytes, and
-	  the bytes a body's fields leave over are refused. A build without the
-	  ext-body-rules capability has only off.
+	  id and an undeclaration's suffix to UTF-8, and the bytes a body's fields leave
+	  over are refused. An encoding's schema is held to 255 bytes either way, by its
+	  codec, as zenoh reads it. A build without the ext-body-rules capability has
+	  only off.
 	  Upstream: zenoh-pico reads an extension entry of the reserved encoding as one
 	  with no body (`vendor/zenoh-pico/src/protocol/codec/ext.c` @
 	  `z_result_t _z_msg_ext_unknown_body_decode(_z_msg_ext_body_t *body, uint8_t enc, _z_zbuf_t *zbf) {`),

@@ -117,7 +117,7 @@ struct KeyBlock([u8; SIGNING_KEY_MAX]);
 // The block is a whole number of words, and a drawn key lies in it.
 #[cfg(feature = "session-fixed-storage")]
 const _: () = assert!(
-    SIGNING_KEY_MAX % core::mem::size_of::<usize>() == 0
+    SIGNING_KEY_MAX.is_multiple_of(core::mem::size_of::<usize>())
         && core::mem::align_of::<usize>() <= 8
         && SIGNING_KEY_BYTES <= SIGNING_KEY_MAX
 );

@@ -1485,12 +1485,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let call = self.live().and_then(|held| {
             let handle =
                 wz_session_core::session_tables::SubscriberHandle::from_bits(query.row().row)?;
-            match tables(&held.0.app).subscriber(handle)?.callback() {
-                wz_session_core::row_callback::Listener::Queries(row) => {
-                    super::query::QueryableCall::begin(row)
-                }
-                _ => None,
-            }
+            super::query::QueryableCall::<Abi>::begin(
+                tables(&held.0.app).subscriber(handle)?.callback(),
+            )
         });
         match call {
             Some(call) => {

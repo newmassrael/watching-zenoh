@@ -163,7 +163,8 @@ that token still reach?
   (`SessionTables::pin_next_liveliness_subscriber`), from the place after the last, so a row a
   callback declares at a later place is reached by the token under way, and a row undeclared by an
   earlier call begins no call. A pinned row's call checks the row's latch again before it hands
-  (`crates/wz-capi-coop/src/engine/liveliness.rs` @ `if !self.latch.retired() {`).
+  (`crates/wz-capi-coop/src/engine/liveliness.rs` @
+  `if let (false, Some(row)) = (self.retired(), self.row()) {`).
 - The liveliness tests pin the undeclared half only: `session_tables/tests.rs` @
   `"a row undeclared between two pins begins no call"` and the history case
   `crates/wz-capi-coop/src/tests/liveliness.rs` @

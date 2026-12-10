@@ -112,8 +112,8 @@ impl Sha1 {
             self.push(byte);
         }
         let mut digest = [0u8; 20];
-        for (out, word) in digest.chunks_exact_mut(4).zip(self.state) {
-            out.copy_from_slice(&word.to_be_bytes());
+        for (out, word) in digest.as_chunks_mut::<4>().0.iter_mut().zip(self.state) {
+            *out = word.to_be_bytes();
         }
         digest
     }
@@ -124,10 +124,8 @@ impl Sha1 {
 /// appended (RFC 3174 section 6.1), so every word is read at a fixed place.
 fn sha1_compress(state: &mut [u32; 5], block: &[u8; 64]) {
     let mut w = [0u32; 16];
-    for (word, bytes) in w.iter_mut().zip(block.chunks_exact(4)) {
-        let mut be = [0u8; 4];
-        be.copy_from_slice(bytes);
-        *word = u32::from_be_bytes(be);
+    for (word, bytes) in w.iter_mut().zip(block.as_chunks::<4>().0) {
+        *word = u32::from_be_bytes(*bytes);
     }
     let [mut a, mut b, mut c, mut d, mut e] = *state;
     for t in 0..80usize {
@@ -573,10 +571,8 @@ impl MaskKeys {
     /// The generator keyed by `seed`, its first 32 bytes the key and the rest the nonce.
     pub fn seeded(seed: &[u8; MASK_SEED_LEN]) -> Self {
         let mut words = [0u32; MASK_SEED_LEN / 4];
-        for (word, bytes) in words.iter_mut().zip(seed.chunks_exact(4)) {
-            let mut le = [0u8; 4];
-            le.copy_from_slice(bytes);
-            *word = u32::from_le_bytes(le);
+        for (word, bytes) in words.iter_mut().zip(seed.as_chunks::<4>().0) {
+            *word = u32::from_le_bytes(*bytes);
         }
         let mut key = [0u32; 8];
         key.copy_from_slice(&words[..8]);
@@ -636,8 +632,8 @@ fn chacha20_block(key: &[u32; 8], tail: [u32; 4]) -> [u8; 64] {
         quarter_round(x3, x4, x9, x14);
     }
     let mut out = [0u8; 64];
-    for ((bytes, word), start) in out.chunks_exact_mut(4).zip(x).zip(input) {
-        bytes.copy_from_slice(&word.wrapping_add(start).to_le_bytes());
+    for ((bytes, word), start) in out.as_chunks_mut::<4>().0.iter_mut().zip(x).zip(input) {
+        *bytes = word.wrapping_add(start).to_le_bytes();
     }
     out
 }

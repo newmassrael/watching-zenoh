@@ -344,36 +344,41 @@ measured = ["pico-api-coop-nostd=-1504", "pico-client-coop-nostd=-112"]
 id = "get-G1b"
 title = "a get's seven columns one record of each leg's outcome"
 design = "docs/size/steps/get-one-life.md"
-section = "7"
-status = "not-started"
+section = "8"
+status = "withdrawn"
 families = ["query"]
 cases = ["pico-api-coop-nostd"]
-owner = "size"
+owner = "sz-get"
 estimate = [400, 900]
+measured = ["pico-api-coop-nostd=+295"]
 after = ["get-G1"]
 
 [[step]]
 id = "get-G2"
 title = "settle_leg the one write of a leg's column"
 design = "docs/size/steps/get-one-life.md"
-section = "7"
-status = "not-started"
+section = "8"
+status = "branch"
+branch = "sz-get-1210"
 families = ["query"]
 cases = ["pico-api-coop-nostd"]
-owner = "size"
+owner = "sz-get"
 estimate = [150, 350]
-after = ["get-G1b"]
+measured = ["pico-api-coop-nostd=-722"]
+after = ["get-G1"]
 
 [[step]]
 id = "get-G3"
 title = "the one end walk: expiry, hand-out and retirement"
 design = "docs/size/steps/get-one-life.md"
-section = "7"
-status = "not-started"
+section = "8"
+status = "branch"
+branch = "sz-get-1210"
 families = ["query"]
 cases = ["pico-api-coop-nostd"]
-owner = "size"
+owner = "sz-get"
 estimate = [200, 600]
+measured = ["pico-api-coop-nostd=-1180"]
 after = ["get-G2"]
 
 [[step]]
@@ -508,6 +513,19 @@ estimate = [150, 300]
 measured = ["pico-client-coop-nostd=-359", "pico-api-coop-nostd=+38"]
 
 [[step]]
+id = "rem-U2"
+title = "a row's calls counted on one latch the row keeps, its kind a value"
+design = "docs/size/steps/row-latch.md"
+section = "2"
+status = "branch"
+branch = "sessionsback-u2-1210"
+families = ["declare", "inbound"]
+cases = ["*"]
+owner = "sessionsback"
+estimate = [600, 1200]
+after = ["rem-U1"]
+
+[[step]]
 id = "cfg-L1"
 title = "one session config the runtime holds, each link borrowing it"
 design = "docs/size/steps/one-session-config.md"
@@ -594,8 +612,9 @@ estimate = [700, 1500]
 id = "codec-C6"
 title = "the readers and consumers read the entries the view keeps"
 design = "docs/size/steps/codec-parity.md"
-section = "11.4"
-status = "not-started"
+section = "11.5"
+status = "branch"
+branch = "sz-codec-c6-1210"
 families = ["codec", "inbound"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd"]
 owner = "sz-codec-1210"
@@ -788,7 +807,7 @@ section = "3.3"
 status = "not-started"
 families = ["declare"]
 cases = ["*"]
-owner = "size"
+owner = "perfdecl"
 after = ["S2-0"]
 
 [[step]]
@@ -799,7 +818,7 @@ section = "3.3"
 status = "not-started"
 families = ["interest-replay"]
 cases = ["*"]
-owner = "size"
+owner = "perfdecl"
 after = ["S2-1"]
 
 [[step]]
@@ -810,7 +829,7 @@ section = "3.3"
 status = "not-started"
 families = ["declare"]
 cases = ["*"]
-owner = "size"
+owner = "perfdecl"
 after = ["S2-1"]
 
 [[step]]
@@ -970,7 +989,8 @@ id = "edge-LK3"
 title = "the stream carriage's read"
 design = "docs/size/steps/stream-read.md"
 section = "4"
-status = "not-started"
+status = "branch"
+branch = "sessionsback-lk3-1210"
 families = ["links", "read-turn"]
 cases = ["*"]
 owner = "sessionsback"
@@ -1089,22 +1109,25 @@ owner = "e2"
 id = "pp-F2"
 title = "the held operations as one hold and the operation in its caller"
 design = "docs/size/steps/peer-proportion.md"
-section = "5"
-status = "not-started"
+section = "9.8"
+status = "landed"
+commit = "0e7e3d1518"
 families = ["peers", "publish-tx"]
-cases = ["pico-peer-coop"]
-owner = "size"
+cases = ["pico-peer-coop", "pico-api-coop-nostd", "pico-client-coop-nostd"]
+owner = "sz-get"
+measured = ["pico-api-coop-nostd=-4935", "pico-client-coop-nostd=+0"]
 
 [[step]]
 id = "pp-F5"
-title = "the read of many faces"
+title = "the look and the wait of many faces"
 design = "docs/size/steps/peer-proportion.md"
-section = "5"
+section = "9.8"
 status = "not-started"
 families = ["read-turn"]
 cases = ["pico-peer-coop"]
-owner = "size"
+owner = "sz-get"
 estimate = [0, 3000]
+after = ["rem-P7"]
 
 [[step]]
 id = "irb-R1"
@@ -1166,7 +1189,7 @@ section = "7"
 status = "not-started"
 families = ["declare", "interest-replay", "matching"]
 cases = ["*"]
-owner = "d4"
+owner = "perfdecl"
 
 [[step]]
 id = "D5-left"
@@ -1221,10 +1244,14 @@ owner = "d7"
 id = "D7-G3"
 title = "the interest and the response final laid out from their parts"
 design = "docs/design/d7-one-body-helpers.md"
-status = "not-started"
+section = "12.8"
+status = "branch"
+branch = "sz-get-1210"
 families = ["codec"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd"]
-owner = "d7"
+owner = "sz-get"
+estimate = [100, 170]
+measured = ["pico-api-coop-nostd=-234", "pico-client-coop-nostd=-152"]
 
 [[step]]
 id = "D7-R2"
@@ -1658,6 +1685,10 @@ about = "The peer step in proportion: what it adds over the client, by owner, an
 [[document]]
 path = "docs/size/steps/peer-rows.md"
 about = "Faces as rows of one transport: one body for every face, the state as data (peer-rows)"
+
+[[document]]
+path = "docs/size/steps/row-latch.md"
+about = "a row's calls counted on one latch the row keeps, its kind a value"
 
 [[document]]
 path = "docs/size/steps/s1-link-life-owner.md"

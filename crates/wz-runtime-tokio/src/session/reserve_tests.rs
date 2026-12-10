@@ -34,7 +34,7 @@ impl Lane {
 
     fn take(self: &Arc<Self>) -> Option<RoomPermit> {
         self.free
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |free| {
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |free| {
                 free.checked_sub(1)
             })
             .ok()?;
