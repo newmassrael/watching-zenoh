@@ -7268,6 +7268,23 @@
       "carry_forward_bullets": [
         "--lane FM still builds every lane's fingerprints, and lane_digest keeps its analysis cache in the parent, so its budget is 12288 MB until both are fixed (lane toolmem)."
       ]
+    },
+    "Round 5143": {
+      "decision_summary": "Every test leg filter names a test the tree defines: leg_filter_gate reads the filters of the non-default leg table and the guarded literals, gathers test names from each target root along its modules, and is red on a filter that reaches nothing; four dead filters it found are repaired.",
+      "changes_bullets": [
+        "feat(gate): Refuse a leg filter that names no test of the tree.",
+        "fix(legs): Point three legs at their tests or drop them.",
+        "fix(legs): Drop the key_ids leg whose test was removed."
+      ],
+      "verification_bullets": [
+        "Agent: leg_filter_gate selftest 7 ok, nine mutants red; on the merged tree --check 0 red of 897 filters and row_table PASS; bx named tests ran=1 pass for the two repointed filters; 16 static gates rc 0. Hosted CI judges after landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Two doc comments in wz-runtime-tokio still name the deleted qos_emit_tests; the tokio exit removes that crate (lane tokioexit)."
+      ]
     }
   },
   "inventory_entries": {
