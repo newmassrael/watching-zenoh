@@ -911,7 +911,7 @@ pub(crate) unsafe fn session_count(zs: *const z_loaned_session_t) -> crate::ffi:
 /// `place` is the place of a session's handle (`_val`), which stands.
 unsafe fn count_at(place: core::ptr::NonNull<c_void>) -> crate::ffi::CountIn {
     // SAFETY: the caller's: `place` holds a `SessionPlace`, which stands.
-    let tail = unsafe { (*place.cast::<SessionPlace>().as_ptr()).beside() };
+    let tail = unsafe { SessionPlace::beside(place.cast::<SessionPlace>().as_ptr()) };
     // SAFETY: the count lies in `place`, which goes back only through
     // `give_back_session_place`, called by whichever of the handle's release and the last hold
     // counted goes last.
@@ -957,11 +957,11 @@ unsafe fn let_go_session_hold(place: *mut c_void) {
 /// `place` is a [`SessionPlace`] whose handle was taken out and in which no closure is counted;
 /// called once.
 unsafe fn give_back_session_place(place: core::ptr::NonNull<c_void>) {
-    let place = place.cast::<SessionPlace>();
+    let place = place.cast::<SessionPlace>().as_ptr();
     // The count of open closures owns nothing; the hold on the engine is what is let go of.
     // SAFETY: the caller's: nothing reads what lies beside the handle again, and it is read out
     // once, here, while the hold it carries keeps the place standing.
-    let SessionTail { open: _, arena } = unsafe { core::ptr::read(place.as_ref().beside()) };
+    let SessionTail { open: _, arena } = unsafe { core::ptr::read(SessionPlace::beside(place)) };
     drop(core::mem::ManuallyDrop::into_inner(arena));
 }
 
@@ -976,12 +976,12 @@ const _: () = assert!(
 /// # Safety
 /// `val` is the `_val` of an owned session [`z_open`] made, whose memory still stands.
 unsafe fn held_at<'a>(val: *mut c_void) -> Option<&'a PicoSessionHandle> {
-    (*(val as *const SessionPlace)).held()
+    SessionPlace::held(val as *const SessionPlace)
 }
 
-/// Let go of the handle at `val`, which closes its session. The handle is moved out of its place
-/// before it is dropped, and the place goes back with the last of the handle and the closures
-/// counted in the session ([`SessionTail`]). A place already vacant (a copy dropped twice while
+/// Let go of the handle at `val`, which closes its session. The handle is dropped where it lies,
+/// its place vacant to every reader from before, and the place goes back with the last of the
+/// handle and the closures counted in the session ([`SessionTail`]). A place already vacant (a copy dropped twice while
 /// the place stands) lets go of nothing.
 ///
 /// # Safety
@@ -989,13 +989,13 @@ unsafe fn held_at<'a>(val: *mut c_void) -> Option<&'a PicoSessionHandle> {
 /// session's memory still stands.
 unsafe fn release_handle(val: *mut c_void) {
     let place = val as *mut SessionPlace;
-    let Some(handle) = SessionPlace::take(place) else {
+    // What stays beside the handle holds the engine, so the place outlasts the handle's own hold.
+    if !SessionPlace::let_go(place) {
         return;
-    };
-    drop(handle);
+    }
     // The place stands until it is given back, which only this retire or the last closure counted
     // in the session does.
-    if (*place).beside().open.retire() {
+    if SessionPlace::beside(place).open.retire() {
         give_back_session_place(core::ptr::NonNull::new_unchecked(val));
     }
 }

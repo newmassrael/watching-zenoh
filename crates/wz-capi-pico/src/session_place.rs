@@ -9,7 +9,7 @@
 //! Beside the handle lies what stays in the place after the handle is let go of (the count of the
 //! closures the session answers for, which a closure let go of after the handle still tells), and
 //! a word that says whether the place still holds the handle. `z_session_drop` clears the
-//! word and moves the handle out before letting it go, so a copy of the owned session kept past the
+//! word and then lets the handle go where it lies, so a copy of the owned session kept past the
 //! drop finds the place vacant and is refused rather than read. The place stands as long as the
 //! session's memory does, which an entity declared on the session keeps standing; a copy kept past
 //! the session's last holder names memory the program has let go, as a copy of zenoh-pico's own
@@ -22,7 +22,8 @@ use core::ptr::NonNull;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 /// A value of `T` in a place it does not own, whether the place still holds it, and what stays in
-/// the place, `S`, once the value is taken out.
+/// the place, `S`, once the value is let go of. Each is read through the place's pointer alone: a
+/// reference to the whole place would reach the value while it is let go of there.
 #[repr(C)]
 pub(crate) struct HeldPlace<T, S = ()> {
     held: AtomicBool,
@@ -60,36 +61,46 @@ impl<T, S> HeldPlace<T, S> {
     }
 
     /// What lies beside the value, whether the place still holds it or not.
-    pub(crate) fn beside(&self) -> &S {
-        &self.beside
+    ///
+    /// # Safety
+    /// `place` is a place [`Self::fill`] made, whose memory stands as long as the answer is used.
+    pub(crate) unsafe fn beside<'a>(place: *const Self) -> &'a S {
+        // SAFETY: the caller's: the place was filled, so what lies beside its value is valid.
+        unsafe { &*core::ptr::addr_of!((*place).beside) }
     }
 
     /// The value, while the place holds it.
-    pub(crate) fn held(&self) -> Option<&T> {
-        if self.held.load(Ordering::Acquire) {
-            // SAFETY: a place that says it holds its value was filled and its value not taken.
-            Some(unsafe { self.value.assume_init_ref() })
-        } else {
-            None
+    ///
+    /// # Safety
+    /// As [`Self::beside`], and the value is not let go of while the answer is used.
+    pub(crate) unsafe fn held<'a>(place: *const Self) -> Option<&'a T> {
+        // SAFETY: the caller's: the place was filled; the word is read by itself, and a place that
+        // says it holds its value was filled and its value not let go of.
+        unsafe {
+            (*core::ptr::addr_of!((*place).held))
+                .load(Ordering::Acquire)
+                .then(|| &*core::ptr::addr_of!((*place).value).cast::<T>())
         }
     }
 
-    /// Take the value out and leave the place vacant; `None` when it is vacant already, so a
-    /// second take through a copy of the handle takes nothing. Two takes at once are the program's
-    /// error, as two drops of one owned value are.
+    /// Leave the place vacant and let the value go where it lies, and answer whether the place
+    /// held it: a second call through a copy of the handle lets go of nothing, one made by what the
+    /// value's drop runs among them. Two calls at once are the program's error, as two drops of one
+    /// owned value are.
     ///
     /// # Safety
-    /// `place` is a place [`Self::fill`] made whose memory still stands, and no reference to its
-    /// value is held across this call.
-    pub(crate) unsafe fn take(place: *mut Self) -> Option<T> {
-        // SAFETY: the caller's contract: the place's memory stands.
-        let place = unsafe { &*place };
-        if !place.held.load(Ordering::Acquire) {
-            return None;
+    /// `place` is a place [`Self::fill`] made whose memory still stands, its value's drop included,
+    /// and no reference to its value is held across this call.
+    pub(crate) unsafe fn let_go(place: *mut Self) -> bool {
+        // SAFETY: the caller's: the place's memory stands; the word is read by itself.
+        let held = unsafe { &*core::ptr::addr_of!((*place).held) };
+        if !held.load(Ordering::Acquire) {
+            return false;
         }
-        place.held.store(false, Ordering::Release);
-        // SAFETY: the place held its value, and the flag cleared above lets nothing read it again.
-        Some(unsafe { place.value.assume_init_read() })
+        held.store(false, Ordering::Release);
+        // SAFETY: the place held its value, and the word cleared above lets nothing reach it again.
+        unsafe { core::ptr::drop_in_place(core::ptr::addr_of_mut!((*place).value).cast::<T>()) };
+        true
     }
 }
 
@@ -109,10 +120,11 @@ mod tests {
         }
     }
 
-    /// A filled place holds its value; taken, it is vacant, so a copy of the handle kept past the
-    /// take reads nothing and a second take takes nothing, and the value is dropped once.
+    /// A filled place holds its value; let go of, it is vacant, so a copy of the handle kept past
+    /// that reads nothing and a second call lets go of nothing, and the value is dropped once.
+    /// Turned red by a place that still says it holds the value it let go of.
     #[test]
-    fn a_place_taken_once_is_vacant_to_every_copy_of_its_handle() {
+    fn a_place_let_go_of_once_is_vacant_to_every_copy_of_its_handle() {
         let drops = Cell::new(0);
         let mut memory = MaybeUninit::<HeldPlace<Counted<'_>>>::uninit();
         let at = NonNull::from(&mut memory).cast::<u8>();
@@ -125,16 +137,56 @@ mod tests {
         let copy = place;
         // SAFETY: the place's memory is `memory`, which stands for the whole test.
         unsafe {
-            assert!((*copy).held().is_some(), "a filled place holds its value");
-            let taken = HeldPlace::take(place).expect("the first take takes the value");
-            assert!((*copy).held().is_none(), "the copy finds the place vacant");
             assert!(
-                HeldPlace::take(copy).is_none(),
-                "a second take through the copy takes nothing"
+                HeldPlace::held(copy).is_some(),
+                "a filled place holds its value"
             );
-            drop(taken);
+            assert!(HeldPlace::let_go(place), "the first call lets it go");
+            assert!(
+                HeldPlace::held(copy).is_none(),
+                "the copy finds the place vacant"
+            );
+            assert!(
+                !HeldPlace::let_go(copy),
+                "a second call through the copy lets go of nothing"
+            );
         }
         assert_eq!(drops.get(), 1, "the value is dropped once");
+    }
+
+    /// What a value's drop runs, as a program's callback the session's end calls, reaches the
+    /// place through a copy of the handle and finds it vacant, with what lies beside standing.
+    /// Turned red by a place that says it holds its value while the value is let go of, and, under
+    /// the interpreter, by one that reads its word through a reference to the whole place.
+    #[test]
+    fn a_place_is_vacant_to_what_its_values_drop_runs() {
+        struct Reads(*mut HeldPlace<Reads, u32>, Cell<usize>);
+
+        impl Drop for Reads {
+            fn drop(&mut self) {
+                self.1.set(self.1.get() + 1);
+                // SAFETY: the place's memory is the test's, which stands for the whole of it.
+                unsafe {
+                    assert!(HeldPlace::held(self.0).is_none());
+                    assert!(!HeldPlace::let_go(self.0));
+                    assert_eq!(*HeldPlace::beside(self.0), 7);
+                }
+                assert_eq!(self.1.get(), 1, "the value is dropped once");
+            }
+        }
+
+        let mut memory = MaybeUninit::<HeldPlace<Reads, u32>>::uninit();
+        let at = memory.as_mut_ptr();
+        // SAFETY: `memory` is a place of the layout, aligned, holding nothing, and stands for the
+        // whole test.
+        unsafe {
+            let place = HeldPlace::fill(
+                NonNull::new_unchecked(at.cast::<u8>()),
+                Reads(at, Cell::new(0)),
+                |beside: NonNull<u32>| beside.as_ptr().write(7),
+            );
+            assert!(HeldPlace::let_go(place));
+        }
     }
 
     /// The place's layout holds the value, the word beside it and what stays.
@@ -147,9 +199,9 @@ mod tests {
         assert!(with_beside.size() >= layout.size() + core::mem::size_of::<u64>());
     }
 
-    /// What lies beside the value stays in the place after the value is taken out.
+    /// What lies beside the value stays in the place after the value is let go of.
     #[test]
-    fn what_lies_beside_the_value_stays_after_its_take() {
+    fn what_lies_beside_the_value_stays_after_it_is_let_go_of() {
         let drops = Cell::new(0);
         let mut memory = MaybeUninit::<HeldPlace<Counted<'_>, u32>>::uninit();
         let at = NonNull::from(&mut memory).cast::<u8>();
@@ -159,10 +211,10 @@ mod tests {
             let place = HeldPlace::fill(at, Counted(&drops), |beside: NonNull<u32>| {
                 beside.as_ptr().write(7)
             });
-            assert_eq!(*(*place).beside(), 7);
-            drop(HeldPlace::take(place).expect("the value is taken"));
-            assert!((*place).held().is_none());
-            assert_eq!(*(*place).beside(), 7, "what lies beside stays");
+            assert_eq!(*HeldPlace::beside(place), 7);
+            assert!(HeldPlace::let_go(place));
+            assert!(HeldPlace::held(place).is_none());
+            assert_eq!(*HeldPlace::beside(place), 7, "what lies beside stays");
         }
         assert_eq!(drops.get(), 1);
     }
