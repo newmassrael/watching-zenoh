@@ -2596,10 +2596,10 @@ pub(crate) struct Takes {
     /// row's send place for its own sends before it took the session (`direct`).
     #[cfg(feature = "group")]
     pub(crate) group_step_waits: core::sync::atomic::AtomicUsize,
-    /// The Finals a walk took out of their queries' rows to send again, each under its face's
-    /// send place, which the walk waits for (`direct`).
+    /// The walks' takes of a face's send place to send what is owed there, each counted before the
+    /// wait for it (`Session::send_owed_at`).
     #[cfg(feature = "queryable")]
-    pub(crate) unsent_final_sends: core::sync::atomic::AtomicUsize,
+    pub(crate) owed_place_waits: core::sync::atomic::AtomicUsize,
     /// The Requests refused for want of a row whose Final the read kept in its face's send place or
     /// dropped, each counted once that is done (`Session::keep_refused_final`).
     #[cfg(feature = "queryable")]

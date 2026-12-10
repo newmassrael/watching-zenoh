@@ -11489,6 +11489,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // Seen before the place is held: a place found with no parts let go of the Final this mark
         // names with them, and a mark set after it names one in another link's parts.
         let before = face.owes.seen();
+        #[cfg(test)]
+        self.takes.owed_place_waits.fetch_add(1, Ordering::Relaxed);
         // Where the faces share the session's send lock, it is taken before any face's place.
         #[cfg(wz_send_lock)]
         let _send_lock = self.send_held();
@@ -11583,10 +11585,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 };
                 sent
             } else {
-                #[cfg(test)]
-                self.takes
-                    .unsent_final_sends
-                    .fetch_add(1, Ordering::Relaxed);
                 let sent = match on {
                     Some(OwedOn::Link(actions)) => {
                         sent_of(send_final_reserved(actions, of.rid(), of.qos(), asked))

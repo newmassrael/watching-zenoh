@@ -2379,15 +2379,15 @@ mod asked {
                 eventually("two beacons of the first", || {
                     network.beacons_of(1) >= beacons + 2
                 });
-                let sends = second.takes.unsent_final_sends.load(Relaxed);
+                let sends = second.takes.owed_place_waits.load(Relaxed);
                 let (issued, seen) = ask(&first, "demo/group/unserved");
                 assert_eq!(issued, Ok(1), "one leg: the group");
                 // The second reads the query and keeps the Final it owes in the query's row; the
-                // walk after the record takes it out to send it and waits for the place this thread
-                // holds: the take is the witness that the Final was made.
+                // walk after the record finds it owed and waits for the place this thread holds: the
+                // wait is the witness that the Final was made.
                 eventually(
                     "the second's walk to wait to send the Final it owes",
-                    || second.takes.unsent_final_sends.load(Relaxed) > sends,
+                    || second.takes.owed_place_waits.load(Relaxed) > sends,
                 );
                 assert!(
                     !seen.lock().unwrap().ended,
