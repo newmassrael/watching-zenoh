@@ -71,6 +71,7 @@ _LISTED = re.compile(r"^(.+): (?:test|benchmark)\s*$")
 _RAN = re.compile(r"^test (.+?) \.\.\. ")
 _FAILED = re.compile(r"^test (.+?) \.\.\. FAILED\s*$")
 _SUMMARY = re.compile(r"^test result: (?:ok|FAILED)\. (\d+) passed; (\d+) failed")
+_IGNORED = re.compile(r"^test result: (?:ok|FAILED)\. \d+ passed; \d+ failed; (\d+) ignored")
 _HASH = re.compile(r"-[0-9a-f]{16}$")
 
 
@@ -243,6 +244,19 @@ def summed(text: str) -> tuple[int, int]:
     return p, f
 
 
+def none_passed_because(text: str, failed_count: int) -> str:
+    """Why no test of a run passed, as far as its libtest summaries say: a cause the run did not
+    print is not named, so a run cut short is not read as one whose tests were ignored."""
+    lines = text.splitlines()
+    if not any(_SUMMARY.match(line) for line in lines):
+        return "the run printed no libtest summary, so it ended before its tests did"
+    if failed_count:
+        return "the ones that ran failed"
+    if sum(int(m.group(1)) for line in lines for m in [_IGNORED.match(line)] if m):
+        return "every one listed was ignored"
+    return "the run ran none of them"
+
+
 # ---------------------------------------------------------------------------
 # the verdict of a leg
 # ---------------------------------------------------------------------------
@@ -296,7 +310,7 @@ def judge(list_text: str, run_text: str, rc: int, argv: list[str]) -> tuple[list
     if f:
         findings.append(f"libtest reports {f} failed")
     if any(want.values()) and p == 0:
-        findings.append("no test passed: every one listed was ignored")
+        findings.append(f"no test passed: {none_passed_because(run_text, f)}")
     return findings, sorted(set(names))
 
 
@@ -566,6 +580,19 @@ def selftest() -> int:
                         "0 measured; 0 filtered out\n", 0, argv)
     expect("a leg whose every test was ignored is red", any("no test passed" in f for f in findings),
            findings)
+    expect("a leg whose every test was ignored says so",
+           "no test passed: every one listed was ignored" in findings, findings)
+    cut = head + "\nrunning 1 test\ntest slow ... "
+    findings, _ = judge(head + "slow: test\n", cut, 124, argv)
+    expect("a run cut before its summary is red and is not read as ignored",
+           "no test passed: the run printed no libtest summary, so it ended before its tests did"
+           in findings and not any("ignored" in f for f in findings), findings)
+    findings, _ = judge(head + "slow: test\n",
+                        head + "test slow ... FAILED\ntest result: FAILED. 0 passed; 1 failed; "
+                        "0 ignored; 0 measured; 0 filtered out\n", 101, argv)
+    expect("a run whose every test failed is red and is not read as ignored",
+           "no test passed: the ones that ran failed" in findings
+           and not any("ignored" in f for f in findings), findings)
     stray = RUN_OUT.replace("test a::one ... ok", "test a::one ... ok\ntest a::three ... ok")
     findings, _ = judge(LIST_OUT, stray, 0, argv)
     expect("a test run and not listed is red",
