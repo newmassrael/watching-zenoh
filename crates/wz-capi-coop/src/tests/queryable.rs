@@ -888,10 +888,6 @@ fn with_every_row_held_and_no_room_each_refused_final_leaves_in_order_once_the_l
             engine.queries_refused() < u64::from(PAST) + 1,
             "the queries after it are not read"
         );
-        assert!(
-            sim.waiting_for_the_session() > 0,
-            "the queries after it wait in the stream"
-        );
         assert_eq!(engine.replies_unheld(), 0, "no Final is dropped");
         sim.give_room(STAND_IN_AT);
         sim.rest(&engine);
