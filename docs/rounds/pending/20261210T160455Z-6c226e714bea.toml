@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Record codec C9a's documents, the C6 plan and the AX-2b design in the size register: C6 marks keep on the eleven documents' known identities that hand code reads twice today, and its regeneration waits on the SCE pin that brings SR11.
+'''
+changes = '''
+- docs(size): Set codec-C6 to its branch and section 11.5.
+- docs(size): Plan C6 on the kept entries and AX-2b's two steps.
+- docs(size): Record the C9a documents and the shm feature's default.
+'''
+verification = '''
+- Agent: size_register_gate --check ok, prose_feature_gate and facade_forward_gate rc 0. Docs and register only.
+'''
+carry = '''
+- C9a and C6 regenerate together after the SCE pin moves past SR11 (lane sz-codec).
+'''
