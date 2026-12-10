@@ -882,9 +882,9 @@ lease-expiry-close = [
 ]
 # `ext-body-rules`: the rules of an extension chain's admission zenoh-pico's reader does not have
 # (contract switch C33): an entry of the reserved encoding refused, a timestamp stack read, a zid
-# held to an id, an undeclaration's suffix to UTF-8, a Query's schema to 255 bytes, and the bytes
-# a body's fields leave over refused. On in a build that names nothing and off in the zenoh-pico
-# preset. Off, a chain is read as zenoh-pico's reader reads it and those messages are admitted.
+# held to an id, an undeclaration's suffix to UTF-8, and the bytes a body's fields leave over
+# refused. On in a build that names nothing and off in the zenoh-pico preset. Off, a chain is read
+# as zenoh-pico's reader reads it and those messages are admitted.
 # The session core's feature of the same name, through the cooperative engine's.
 ext-body-rules = [
     "wz-capi-coop?/ext-body-rules",
