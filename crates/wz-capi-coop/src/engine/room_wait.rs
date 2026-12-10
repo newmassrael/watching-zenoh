@@ -543,10 +543,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// wait on its stack long after it could take bytes: past the look the waiter has every link
     /// write what it owes itself, as far as each stack takes it now, so a slot a stack took the
     /// bytes of is back. Where nothing names a wait, a tick passes, as nothing names the release.
+    /// A send that waits on more than one face looks a tick at most too, on one thread as well: the
+    /// wait is on one link, and another face whose link went on gives a blocking message's
+    /// no-progress window back and moves a droppable one's deadline, which the next pass reads.
     fn look_for_room(&self, waited: &DroppedOn, owing: &OwingWaits, left_us: u64) {
         let ms = left_us.div_ceil(1_000);
         #[cfg(wz_behind_waiters)]
         let ms = ms.min(ROOM_LOOK_MS);
+        #[cfg(not(wz_behind_waiters))]
+        let ms = if waited.len() == 1 {
+            ms
+        } else {
+            ms.min(ROOM_LOOK_MS)
+        };
         let ms = u32::try_from(ms).unwrap_or(u32::MAX);
         #[cfg(all(test, feature = "listen"))]
         self.takes.slot_wait(
@@ -568,8 +577,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .wait(&[wz_runtime_coop::session_drive::LinkWait::input(on)], ms);
             return;
         }
-        #[cfg(not(any(feature = "tx-held-wait", wz_behind_waiters)))]
-        let _ = waited;
         sleep_ms(1);
     }
 }
