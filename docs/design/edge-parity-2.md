@@ -670,18 +670,38 @@ setter chain deleted from the door. Estimate twin -600 / -1,200, client 0.
 ### 8.10 AV2, a miss listener a row of the subscriber's place
 
 Today a sample-miss listener is a row of one table the session holds for every advanced subscriber
-(`ExtListenerRows`, `wz-session-core/src/ext_listeners.rs`: rows found by a walk of the whole
-table by owner, blocks added on the heap, a reentrant switch), reached from the subscriber's walk
-through the engine (`out_miss`). Bodies: `ExtListenerRows::insert` 1,124, the drops of its blocks
-895, `each_locked` 292, `retract` 187, `Stage::miss` 600, the doors about 600. zenoh-pico holds the
-handlers in its subscriber's state, an integer map under the subscriber's lock.
+(`ExtListenerRows`, `wz-session-core/src/ext_listeners.rs`): its rows are named by an owner word
+and walked whole to find one owner's; a table of an engine whose entities are bounded only by its
+heap (`wz-capi-core`) grows by blocks, and the growth and the blocks' drops are compiled into every
+build, the cooperative twin's too, as a run-time switch. The table is reached through the engine
+(`SessionApi::ext_listeners`): the host's miss out (`out_miss`), the subscriber's teardown, and
+the C ABI's listener doors (`advanced.rs` @ `unsafe fn listener_rows`). Bodies (twin):
+`ExtListenerRows::insert` 1,124, the drops of its blocks 895, `each_locked` 292, `retract` 187,
+`Stage::miss` 600, the doors about 600. zenoh-pico holds the handlers in its subscriber's state
+(`_ze_closure_miss_intmap_t _miss_handlers`, `advanced_subscriber.h`), and a listener holds the
+state weakly (`_ze_advanced_subscriber_state_weak_t _statesref`): its undeclare upgrades the weak
+count and removes its id under the state's lock, a no-op once the subscriber is gone.
+
+The structure: the listeners are a table of the subscriber's part (`Shared` of
+`advanced_subscriber/host.rs`) of `MAX_SAMPLE_MISS_LISTENERS` rows, with no owner word and no
+growth. A miss is told by the walk to that table directly. A listener is declared through its
+subscriber, whose owner holds the part. A listener's handle names the part as zenoh-pico's names the
+state weakly: by the subscription's row, whose generation the engine checks, so its retraction is
+walked to the column of that row (`SessionApi::walk_column`, a new `Entry` that lends the
+listener table) and is nothing once the row is gone, whose teardown retracted every row of the
+table. How a row's calls stand beside its retraction stays the build's switch
+(`ext-listeners-reentrant`) and the session's `advanced-miss-self-retract` policy, unchanged.
+Deleted: the engine's table and its field (`wz-capi-coop`, `wz-capi-core`),
+`SessionApi::ext_listeners`, the owner word, the blocks and the growth, the walk of the whole
+table by owner.
 
 Stages: (a) red: `two_listeners_on_one_subscriber_each_fire_once`,
-`a_listener_undeclared_from_its_own_callback_fires_no_more` (where the build lets a listener retract
-itself) and `a_full_table_refuses_and_drops_the_closure`; (b) the listeners a table of the subscriber's state
-(id, callback) of `MAX_SAMPLE_MISS_LISTENERS` rows, the id the state's counter, fired by the one miss
-body, removed by its id; `ExtListenerRows` and the engine's table deleted. Estimate twin -1,100 /
--1,600.
+`a_listener_retracted_after_its_subscriber_retracts_nothing`, `a_full_table_refuses_and_drops_the_closure`
+and `a_listener_undeclared_from_its_own_callback_fires_no_more` (where the build lets a listener
+retract itself); (b) the table in the part and the retraction walked to the column; (c) the engine's
+table and the port's method deleted, with `wz-capi-core`'s side in the same commit (agreed with
+the tokio exit lane, 2026-12-10). Crates: `wz-session-core`, `wz-capi-port`, `wz-capi-coop`,
+`wz-capi-core`, `wz-ext-pubsub`, `wz-capi-pico`. Estimate twin -1,100 / -1,600.
 
 ### 8.11 AV3, one admission over the source row
 
