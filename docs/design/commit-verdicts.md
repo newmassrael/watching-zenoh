@@ -36,10 +36,12 @@ verdict three ways:
 - the push run that runs next judges every commit since the push run before it (hosted-verdict-flow
   2.6, `hosted_ranges.py`), and `push-range-verdict.yml` sets that verdict on each commit of the
   range as a status;
-- `commit_verdict.py` reads, for a commit whose own push run did not run, the push run that ran
-  next with the commit in its history (`range_run`), and gives the commit that run's verdict of
-  each unit whose fingerprint is the same at both commits (`inherited`, `by: range`), `moved`
-  for the others;
+- `commit_verdict.py` reads, for each kind of run (push, change, night) no run of which ran at the
+  commit, the runs of that kind nearest it (`neighbour_runs`: the one that judged its range, then
+  the newest before), and gives the commit that run's verdict of each unit whose fingerprint is the
+  same at both commits, its own or a pass its plan reused (`inherited`, `by: range` or
+  `earlier`), `moved` for the others; each commit is planned with its own lane parting, and a
+  fingerprint that cannot be read leaves that unit alone unjudged;
 - the change runs (section 3) judge each commit the night dispatcher reaches, lane by lane.
 
 The fingerprint (`commit_verdict.local_prints`) is what the plan's key holds of the tree and the
@@ -179,8 +181,9 @@ A verdict is reused only where the key holds every input the verdict depends on:
 
 ## 7. What is left
 
-- A commit no change run reached is read as unjudged for the units no push run judged there, with
-  `owed_by` naming the change run: `commit_verdict.py` inherits over a push run's range, not yet
-  over a later change run's (it would read that run's head the same way, by fingerprint).
+- `commit_verdict.py` reads two runs of a kind near a commit, not every run: a unit whose inputs
+  both moved is unjudged there though a farther run may have judged the same inputs. The manifest
+  of `lane-verdicts.yml` holds every key; reading it by key needs the image and the actions' commits
+  of a run, which a commit does not name.
 - `soft_job_gate.py` judges a workflow's soft jobs by main's own runs and leaves out every run
   named for a commit, the change runs among them.
