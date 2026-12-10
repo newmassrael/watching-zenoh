@@ -152,6 +152,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-c/src/loan_at.rs` | S8 | |
 | `crates/wz-capi-c/src/log.rs` | S8 | |
 | `crates/wz-capi-c/src/matching.rs` | S8 | |
+| `crates/wz-capi-c/src/nul_names.rs` | S8 | |
 | `crates/wz-capi-c/src/offload.rs` | S8 | |
 | `crates/wz-capi-c/src/platform.rs` | S8 | |
 | `crates/wz-capi-c/src/publisher.rs` | S8 | |
