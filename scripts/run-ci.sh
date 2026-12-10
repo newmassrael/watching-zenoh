@@ -5754,8 +5754,12 @@ layer_c0_test_discipline() {
 #     the gate says where else it runs and the row's evidence still holds. The census
 #     of that table counts tests, so a feature that changes what a default test reads,
 #     or one with no test at all, was in no leg and no census said so. A text read.
+#   * leg_filter_gate -- a leg's test filter (a row of the non-default table, a
+#     literal filter of a `_runci_guarded_test` call here) names a test or a module
+#     the tree's sources define. A filter whose test was removed selects nothing,
+#     and only the leg's judge said so, when the leg ran, at night. A text read.
 #
-# The four read the tree and not each other, so the lane is a leg ledger
+# The five read the tree and not each other, so the lane is a leg ledger
 # (open-debt item 938): each grade waits only on its own gate's selftest.
 layer_c0s_test_lane_discipline() {
     _runci_legs_open C0s || return 1
@@ -5767,6 +5771,8 @@ layer_c0s_test_lane_discipline() {
     _runci_leg lane_feature_membership_gate --after lane_feature_membership_gate.selftest -- bash scripts/wz-verify.sh lane_feature_membership_gate
     _runci_leg nondefault_feature_legs_gate.selftest -- bash scripts/wz-verify.sh nondefault_feature_legs_gate --selftest
     _runci_leg nondefault_feature_legs_gate --after nondefault_feature_legs_gate.selftest -- bash scripts/wz-verify.sh nondefault_feature_legs_gate --check
+    _runci_leg leg_filter_gate.selftest -- python3 scripts/lib/leg_filter_gate.py --selftest
+    _runci_leg leg_filter_gate --after leg_filter_gate.selftest -- python3 scripts/lib/leg_filter_gate.py --check
     _runci_legs_close
 }
 
@@ -8710,13 +8716,14 @@ layer_c1bb_cargo_test_qos() {
 #      Session -> MulticastTxItem enqueue; the group-level is_qos CLAMP (the wire
 #      half: is_qos=true -> non-DEFAULT band survives to frame ext_qos + mints on
 #      the per-priority conduit; is_qos=false -> DEFAULT byte-identical) is the
-#      `wz-session-core` `multicast_tx::qos_emit_tests`, RUN by (1b) below. NOTE
-#      C1bb's transport-qos test lane OMITS `codec-push`, so it cfg's those two
-#      tests OUT (they need `transport-qos + codec-push`); this lane is the one
-#      that EXECUTES the wire-level clamp proof, not only clippy-compiles it.
-#   1b. ON dispatch clamp — RUN `multicast_tx::qos_emit_tests` under
-#      `transport-qos,codec-push,session-multicast,pubsub-put` (the exact combo
-#      that inhabits `MulticastTxItem::Push` AND the per-priority TX conduit).
+#      `wz-session-core` group transmit's test
+#      `group_tx_tests::a_group_frames_a_band_by_the_conduits_it_runs`, RUN by
+#      (1b) below. NOTE C1bb's transport-qos test lane OMITS `codec-push`, so it
+#      cfg's that test OUT (it needs `transport-qos + codec-push`); this lane is
+#      the one that EXECUTES the wire-level clamp proof, not only clippy-compiles it.
+#   1b. ON dispatch clamp — RUN that test under
+#      `transport-qos,codec-push,session-multicast,pubsub-put` (the combo that
+#      builds the group transmit AND the per-priority TX conduit).
 #   2. ON clippy — the per-priority multicast conduit + the `_qos` send seam under
 #      `transport-qos` (the conduit-active arm), --all-targets -D warnings.
 #   3. OFF clippy — multicast WITHOUT `transport-qos` (the pico-faithful 2-channel
@@ -8753,7 +8760,7 @@ layer_c1bc_cargo_test_mcast_qos() {
         (cd crates && cargo "$@")
     }
     _runci_legs_open C1bc || return 1
-    _runci_leg qos-emit-tests -- _runci_guarded_test "C1bc qos_emit_tests" cargo test -p wz-session-core --features transport-qos,codec-push,session-multicast,pubsub-put --lib qos_emit_tests --quiet
+    _runci_leg qos-emit-tests -- _runci_guarded_test "C1bc group_tx band" cargo test -p wz-session-core --features transport-qos,codec-push,session-multicast,pubsub-put --lib group_tx_tests::a_group_frames_a_band_by_the_conduits_it_runs --quiet
     _runci_leg multicast-publish-qos-stamps -- _runci_guarded_test "C1bc multicast_publish_qos_stamps" cargo test -p wz-runtime-tokio --no-default-features --features transport-multicast,transport-link-udp,codec-push,pubsub-put,pubsub-allow-loop --lib multicast_publish_qos_stamps --quiet
     _runci_leg multicast-publish-qos-stamps-transport-qos -- _runci_guarded_test "C1bc multicast_publish_qos_stamps +transport-qos" cargo test -p wz-runtime-tokio --no-default-features --features transport-multicast,transport-link-udp,codec-push,transport-qos,pubsub-put,pubsub-allow-loop --lib multicast_publish_qos_stamps --quiet
     _runci_leg publish-with-priority-routes-multicast-conduit-band -- _runci_guarded_test "C1bc publish_with_priority_routes_multicast_conduit_band" cargo test -p wz-runtime-tokio --no-default-features --features transport-unicast,transport-multicast,transport-link-udp,codec-push,transport-qos,pubsub-put,pubsub-allow-loop,pubsub-priority --lib publish_with_priority_routes_multicast_conduit_band --quiet
@@ -22113,7 +22120,7 @@ PY
     # Separate invocation because the default set omits transport-qos; runs in THIS
     # isolated (opt-in) multicast lane so it never contends for the multicast route
     # under load (the --ignored no-flaky discipline). The deterministic per-priority
-    # band-survival proof runs unconditionally in default CI via C1bc's qos_emit_tests.
+    # band-survival proof runs unconditionally in default CI via C1bc's group_tx band leg.
     wz_test_args wz-runtime-tokio multicast_pubsub_loopback qos
     _runci_leg multicast-pubsub-loopback.qos -- _m_in_crates cargo test -p wz-runtime-tokio \
         --features transport-multicast,transport-qos \
