@@ -593,9 +593,10 @@ fn registered_doors() -> BTreeSet<String> {
 
 /// The doors the pending records of the family add (`docs/abi/pending`): each
 /// entry of a record's `adds` list that names a door, in a record of
-/// `family = "capi-c"`. A tree with no pending record adds none.
+/// `family = "capi-c"`. A tree with no pending record adds none and holds no
+/// `pending` directory, so the declaration names the register's root.
 fn pending_additions() -> BTreeSet<String> {
-    let dir = wz_codegen_build::data_dir("docs/abi/pending");
+    let dir = wz_codegen_build::data_dir("docs/abi").join("pending");
     let Ok(records) = std::fs::read_dir(&dir) else {
         return BTreeSet::new();
     };
