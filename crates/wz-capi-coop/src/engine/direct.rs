@@ -12681,16 +12681,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut given_up = 0u16;
         let on_link = leg.is_some() && wire.is_some();
         if let (Some(leg), Some(wire)) = (leg, wire) {
-            #[cfg(test)]
-            {
-                let index = self.takes.legs_counted.fetch_add(1, Ordering::Relaxed);
-                if let Some(word) = self.takes.legs_written.get(index) {
-                    word.store(
-                        ((at as u64) << 32) | u64::from(leg.ticket),
-                        Ordering::Relaxed,
-                    );
-                }
-            }
             // A test may have the face's link refuse what the leg tells it, the link kept.
             #[cfg(test)]
             let refused_by_test =
@@ -12747,7 +12737,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
         } else {
             #[cfg(test)]
-            self.takes.legs_off_link.fetch_add(1, Ordering::Relaxed);
+            self.takes.writes_off_link.fetch_add(1, Ordering::Relaxed);
         }
         // Told once its entry is written: an entry left for room is told by the write that sends
         // it, and the entries a write of part of the leg sent are no more the leg's. An entry the
@@ -14227,45 +14217,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ))]
     pub(crate) fn finals_left_unsent(&self) -> bool {
         self.plane.with_holds(|holds| holds.has_unsent())
-    }
-
-    /// How many wait on the session's plans now: writers whose faces are not at their turn, and
-    /// operations that found no slot free (`plan::PlanRoom::wait_moved`).
-    #[cfg(all(
-        test,
-        feature = "std",
-        wz_plans,
-        feature = "listen",
-        feature = "query",
-        feature = "queryable",
-        debug_assertions
-    ))]
-    pub(crate) fn plan_writers_waiting(&self) -> usize {
-        self.plans.waiting()
-    }
-
-    /// Each leg of a plan written to a face so far, in the order written: the face's place and its
-    /// ticket.
-    #[cfg(all(
-        test,
-        feature = "std",
-        wz_plans,
-        feature = "listen",
-        feature = "query",
-        feature = "queryable",
-        debug_assertions
-    ))]
-    pub(crate) fn legs_written(&self) -> alloc::vec::Vec<(usize, u32)> {
-        let counted = self.takes.legs_counted.load(Ordering::Relaxed);
-        self.takes
-            .legs_written
-            .iter()
-            .take(counted)
-            .map(|word| {
-                let word = word.load(Ordering::Relaxed);
-                ((word >> 32) as usize, word as u32)
-            })
-            .collect()
     }
 
     /// `f` on what an operation holds as it decides what it sends: where each face keeps its own
