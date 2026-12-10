@@ -5964,6 +5964,8 @@ layer_c1mc_model_checked_sessions() {
         cargo test -p wz-capi-pico --features "$features,clock-source,event-ring,supervision,resource-snapshot" --test observation_links -- --test-threads=1
     _runci_leg stream-task -- _runci_guarded_test "C1mc stream-task" \
         cargo test -p wz-capi-pico --features "$features,e2e-supervision,object-pool" --test it -- files::stream_supervision_doors::a_task_of_the_library_polls_until_it_is_stopped --exact --test-threads=1
+    _runci_leg app-transport-doors -- _runci_guarded_test "C1mc app-transport-doors" \
+        cargo test -p wz-capi-pico --features "$features,object-pool,config-limits,config-policy,interest-answer,link-event-cause" --test it -- files::app_transport_doors:: --test-threads=1
     _runci_legs_close
 }
 
