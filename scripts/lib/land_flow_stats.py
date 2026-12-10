@@ -85,9 +85,9 @@ in `wz-land-steps.jsonl` of the clone's common git directory (`--records` names 
 `run` (one call of land.sh), `head`, `step`, `secs`, `rc` and `at` (epoch seconds of the step's
 end). Per window, as `flow` cuts them (`--since`, `--until`, `--split`; a commit stands for the
 time its first landing took effect), each step's seconds are given as count, p50, p90 and max, then
-the time a run spent on this machine (every step but `submit`, which waits on the queue) and the
-runs a step refused. A run belongs to the window its first step ended in. A line that is not a
-step of this form is counted and passed over (docs/design/land-submit-side.md, 6).
+the time a run spent on this machine (every step but `wait`, `land.sh --wait`'s time on the queue)
+and the runs a step refused. A run belongs to the window its first step ended in. A line that is
+not a step of this form is counted and passed over (docs/design/land-submit-side.md, 6).
 
 Usage:
     land_flow_stats.py flow [--log REF] [--since T] [--until T] [--split T]... [--no-accounts]
@@ -142,9 +142,9 @@ PS4 = "+${EPOCHREALTIME}|${BASH_SOURCE[0]}|${LINENO}| "
 #: The file of the submit side's steps, in the clone's common git directory (`scripts/land.sh`).
 STEPS_FILE = "wz-land-steps.jsonl"
 #: The steps in the order land.sh runs them; a step of another name follows them, by name.
-STEP_ORDER = ("preflight", "descriptor", "descriptor-check", "descriptor-commit", "submit", "settle")
+STEP_ORDER = ("preflight", "descriptor", "descriptor-commit", "submit", "wait", "settle")
 #: The steps that wait on the queue and spend nothing of the machine they run on.
-QUEUE_WAITS = ("submit",)
+QUEUE_WAITS = ("wait",)
 
 
 class ReadError(RuntimeError):
@@ -1336,8 +1336,8 @@ def selftest() -> int:
     # counted as this machine's time, or when a run is put in the window of its last step.
     lines = [
         '{"v":1,"run":"r1","head":"h","step":"preflight","secs":1.5,"rc":0,"at":1000}',
-        '{"v":1,"run":"r1","head":"h","step":"descriptor-check","secs":40.25,"rc":0,"at":1041}',
-        '{"v":1,"run":"r1","head":"h","step":"submit","secs":300.0,"rc":0,"at":1341}',
+        '{"v":1,"run":"r1","head":"h","step":"descriptor","secs":40.25,"rc":0,"at":1041}',
+        '{"v":1,"run":"r1","head":"h","step":"wait","secs":300.0,"rc":0,"at":1341}',
         '{"v":1,"run":"r2","head":"h","step":"preflight","secs":2.0,"rc":1,"at":2000}',
         '{"v":1,"run":"r3","head":"h","step":"preflight","secs":0.5,"rc":0,"at":2999}',
         '{"v":1,"run":"r3","head":"h","step":"cleanup","secs":0.25,"rc":0,"at":3001}',
@@ -1362,7 +1362,7 @@ def selftest() -> int:
            ["2: 2.0s/42s/42s", "1: 0.8s/0.8s/0.8s"])
     expect("a step of another name follows the known ones",
            [ln.split()[0] for ln in said[2:9]],
-           ["preflight", "descriptor-check", "submit", "cleanup", "on", "window", "preflight"])
+           ["preflight", "descriptor", "wait", "cleanup", "on", "window", "preflight"])
     expect("the lines passed over are said", said[-1].strip().startswith("4 line(s)"), True)
 
     failed = arms.count(False)
