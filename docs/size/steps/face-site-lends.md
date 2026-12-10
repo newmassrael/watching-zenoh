@@ -20,7 +20,15 @@ bodies, each a different job, none a second reading of another:
 
 `tell_named_key` (289) is the move of a held-back declaration onto the wire, which `name_key`
 calls for both of its paths. `look` (1,833) reads no key: it is the link supervisor's read of
-its faces (`link_life.rs`, `faces.rs`), the read turn's job.
+its faces (`link_life.rs`, `faces.rs`), the read turn's job. A key the wire names is resolved
+by three bodies of one job (`resolve_parts`, `resolve_parts_lent`, `_apart`), which is step
+rem-P4's (`docs/design/sessions-remainder.md` 4b), not read again here.
+
+**The table core's lines are in every body that reaches a row.** At `2333f1fd17` the lines of
+`slot_map.rs` inlined into the session's bodies come to 2,674 B in more than fifteen bodies
+(`declare_row` 551, `undeclare_row` 352, `declare_keyexpr_on` 303, `declare_own_key` 297,
+`unwatch_filter` 289): step rem-P8's residue (`sessions-remainder.md` 4), not a step of this
+document.
 
 **What is in several bodies is the site's waker.** The lines of `FaceSite::tell_asked`
 (`faces.rs`) and the waker lock it takes (`wz-host-sync` `raw.rs`) are inlined into each body
