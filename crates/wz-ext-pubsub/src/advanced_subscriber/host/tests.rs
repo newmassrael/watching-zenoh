@@ -27,7 +27,7 @@ use wz_session_core::declare_form::{InterestAsk, RetractionKey};
 use wz_session_core::link::RxBytes;
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::{PlainPutParams, PublishOptions};
-use wz_session_core::query_options::QueryOptions;
+use wz_session_core::query_parts::QueryAsk;
 use wz_session_core::reply::{InboundReply, InboundReplyBody};
 use wz_session_core::sample::{EntityGlobalId, Sample, SourceInfo};
 use wz_session_core::serde_codec::z_serialize;
@@ -660,12 +660,12 @@ impl wz_capi_port::SessionApi for Script {
 
     fn get(
         &self,
-        ask: wz_capi_port::GetAsk<'_, '_>,
+        ask: wz_capi_port::GetAsk<'_>,
         _token: Option<TokenRef>,
         callback: ReplyCallback,
     ) -> Result<usize, Refusal> {
         // The script asks queries alone, as the subscriber does.
-        let wz_capi_port::GetOf::Query(opts) = ask.of else {
+        let wz_capi_port::GetOf::Query(query) = ask.of else {
             return Err(Refusal::NotBuilt);
         };
         if self.gets_refused.load(Ordering::SeqCst) {
@@ -699,13 +699,13 @@ impl wz_capi_port::SessionApi for Script {
         self.event(format!("get {keyexpr}"));
         self.gets.lock().unwrap().push(GetRecord {
             keyexpr: keyexpr.to_owned(),
-            parameters: String::from_utf8(opts.sent_parameters().unwrap_or_default().into_owned())
+            parameters: String::from_utf8(query.parts.metadata().parameters.unwrap_or_default())
                 .expect("parameters are text"),
             #[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
-            stated: String::from_utf8(opts.parameters.as_deref().unwrap_or_default().to_vec())
+            stated: String::from_utf8(query.parts.parameters.to_vec())
                 .expect("parameters are text"),
             #[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
-            destination: opts.allowed_destination,
+            destination: query.allowed_destination,
             legs,
             owner,
             callback: kept,
@@ -1422,7 +1422,7 @@ fn a_callback_that_puts_gets_and_undeclares_on_its_own_session_returns() {
             wz_capi_port::GetAsk {
                 keyexpr: "demo/other",
                 wire: &WireKey::literal(),
-                of: wz_capi_port::GetOf::Query(&QueryOptions::get()),
+                of: wz_capi_port::GetOf::Query(&QueryAsk::PLAIN),
             },
             None,
             ReplyCallback::shared(|_| {}),
@@ -3022,7 +3022,7 @@ fn a_get_the_engine_refuses_ends_at_once() {
     super::issue_get(
         shared,
         "demo/data/@adv/**",
-        &QueryOptions::get(),
+        &QueryAsk::PLAIN,
         super::Finish::History,
     );
 
@@ -3235,8 +3235,7 @@ fn a_history_gets_parameters_are_lent_and_take_no_memory() {
         Some(4),
         Some(Duration::from_millis(1_500)),
     );
-    let opts = super::get_options(shared, &parameters);
-    let parts = opts.query_parts();
+    let parts = super::asked(shared, &parameters).parts;
     let lent = (
         parts.parameters.as_ptr(),
         parts.parameters.len(),
@@ -3244,7 +3243,7 @@ fn a_history_gets_parameters_are_lent_and_take_no_memory() {
     );
     let during = allocations() - before;
 
-    assert_eq!(during, 0, "the parameters and the options allocate nothing");
+    assert_eq!(during, 0, "the parameters and the query allocate nothing");
     assert_eq!(
         lent,
         (
@@ -3255,7 +3254,7 @@ fn a_history_gets_parameters_are_lent_and_take_no_memory() {
         "the get reads the caller's bytes and writes the flag after them"
     );
     assert_eq!(
-        opts.sent_parameters().as_deref(),
+        parts.metadata().parameters.as_deref(),
         Some(
             crate::advanced_subscriber::plans::history_selector(
                 Some(4),

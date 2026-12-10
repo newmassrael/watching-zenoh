@@ -796,7 +796,7 @@ impl CoopSession {
     #[cfg(test)]
     pub(super) fn port_get(
         &self,
-        ask: wz_capi_port::GetAsk<'_, '_>,
+        ask: wz_capi_port::GetAsk<'_>,
         callback: wz_capi_port::ReplyCallback,
     ) -> Result<usize, wz_capi_port::Refusal> {
         SessionApi::get(self.drive.engine_ref(), ask, None, callback)

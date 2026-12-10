@@ -559,7 +559,7 @@ fn an_owners_gets_cancelled_after_a_step_ended_the_session_are_ended_then() {
             wz_capi_port::GetAsk {
                 keyexpr: "demo/ended/o/a",
                 wire: &WireKey::literal(),
-                of: wz_capi_port::GetOf::Query(&local_get()),
+                of: wz_capi_port::GetOf::Query(&local_get().ask()),
             },
             None,
             callback,

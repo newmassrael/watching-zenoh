@@ -9999,7 +9999,8 @@ mod matching_aggregate_tests {
                     wire: &WireKey::literal(),
                     of: wz_capi_port::GetOf::Query(
                         &QueryOptions::get()
-                            .with_allowed_destination(wz_session_core::locality::Locality::Remote),
+                            .with_allowed_destination(wz_session_core::locality::Locality::Remote)
+                            .ask(),
                     ),
                 },
                 None,
@@ -14610,7 +14611,7 @@ mod sink_release_tests {
             wz_capi_port::GetAsk {
                 keyexpr: "wz/inside/qbl",
                 wire: &WireKey::literal(),
-                of: wz_capi_port::GetOf::Query(&opts),
+                of: wz_capi_port::GetOf::Query(&opts.ask()),
             },
             None,
             wz_capi_port::ReplyCallback::shared(|_| {}),

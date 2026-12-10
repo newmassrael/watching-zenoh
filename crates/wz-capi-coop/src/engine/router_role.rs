@@ -1214,7 +1214,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         Some(router.matching(match_plane(plane), keyexpr, Locality::Remote))
     }
 
-    /// Ask the session's get `rid` names, on `keyexpr` with `opts`, of the router, whose leg of it
+    /// Ask `query`, the session's get `rid` names, on `keyexpr` of the router, whose leg of it
     /// the issue held (`registry::ROUTER_FACE`): the router asks the faces it holds, as it asks for
     /// its own session, or the face of the one node a get addressed to one names
     /// (`FaceRouter::local_get_to`), and tells the replies and the end it routes back to the
@@ -1228,11 +1228,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         rid: wz_session_core::wire_id::RequestId,
         keyexpr: &str,
-        opts: &wz_session_core::query_options::QueryOptionsOf<'_>,
+        query: &wz_session_core::query_parts::QueryAsk<'_>,
         #[cfg(feature = "transport-shm")] shm: InShm<'_>,
         ended: &core::cell::Cell<bool>,
     ) -> bool {
-        let meta = opts.query_metadata();
+        let meta = query.parts.metadata();
         // The router attaches the buffer's descriptor as the value: a query built with the value's
         // bytes as well would carry two, which the chain refuses.
         #[cfg(feature = "transport-shm")]
@@ -1251,7 +1251,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "transport-shm")]
             if let Some((buffer, encoding)) = shm {
                 #[cfg(feature = "get-to-peer")]
-                if let Some(node) = opts.target_peer {
+                if let Some(node) = query.target_peer {
                     return router
                         .local_get_to_shm(&request, node.as_slice(), buffer, &encoding)
                         .is_ok();
@@ -1260,7 +1260,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             // A get addressed to one node is sent to that node's face alone.
             #[cfg(feature = "get-to-peer")]
-            if let Some(node) = opts.target_peer {
+            if let Some(node) = query.target_peer {
                 router.local_get_to(&request, node.as_slice());
                 return true;
             }

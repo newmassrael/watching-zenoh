@@ -1504,14 +1504,14 @@ impl StatementNotHonoured {
         }
     }
 
-    /// The answer of an engine that honours none of a query's statements: the first one `opts`
+    /// The answer of an engine that honours none of a query's statements: the first one `query`
     /// makes is refused, and a query that states none passes.
-    pub fn of_query(opts: &wz_session_core::query_options::QueryOptionsOf<'_>) -> Result<(), Self> {
-        if opts.links.is_restricted() {
+    pub fn of_query(query: &wz_session_core::query_parts::QueryAsk<'_>) -> Result<(), Self> {
+        if query.links.is_restricted() {
             Err(Self::Links)
-        } else if opts.target_peer.is_some() {
+        } else if query.target_peer.is_some() {
             Err(Self::TargetPeer)
-        } else if opts.states_link_report() {
+        } else if query.states_link_report() {
             Err(Self::LinkReport)
         } else {
             Ok(())
@@ -3604,7 +3604,7 @@ mod tests {
     fn each_statement_is_refused_by_its_name_and_the_defaults_pass() {
         use wz_session_core::admission_retry::AdmissionRetry;
         use wz_session_core::publish_options::PublishOptions;
-        use wz_session_core::query_options::QueryOptions;
+        use wz_session_core::query_parts::QueryAsk;
 
         let one = LinkRestriction::only([1]).expect("one slot");
         let retry = AdmissionRetry {
@@ -3632,16 +3632,19 @@ mod tests {
             StatementNotHonoured::of_publish(&PublishOptions::put().with_target_peer(node)),
             Err(StatementNotHonoured::TargetPeer)
         );
+        assert_eq!(StatementNotHonoured::of_query(&QueryAsk::PLAIN), Ok(()));
         assert_eq!(
-            StatementNotHonoured::of_query(&QueryOptions::default()),
-            Ok(())
-        );
-        assert_eq!(
-            StatementNotHonoured::of_query(&QueryOptions::default().with_links(one)),
+            StatementNotHonoured::of_query(&QueryAsk {
+                links: one,
+                ..QueryAsk::PLAIN
+            }),
             Err(StatementNotHonoured::Links)
         );
         assert_eq!(
-            StatementNotHonoured::of_query(&QueryOptions::default().with_target_peer([0xc7])),
+            StatementNotHonoured::of_query(&QueryAsk {
+                target_peer: Some(node),
+                ..QueryAsk::PLAIN
+            }),
             Err(StatementNotHonoured::TargetPeer)
         );
         assert_eq!(

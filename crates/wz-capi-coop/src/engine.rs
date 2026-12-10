@@ -574,7 +574,7 @@ pub(crate) use get::{GetCall, GetShown, ReplyRow};
 use {
     wz_capi_port::cancellation::{FanCanceller, FanKey, TokenRef},
     wz_capi_port::PortReply,
-    wz_session_core::query_options::QueryOptionsOf,
+    wz_session_core::query_parts::QueryAsk,
     wz_session_core::registry_error::RegisterError,
     wz_session_core::reply_acceptance::ReplyAcceptance,
     wz_session_core::reply_sink::{DeadlineTold, ReplyRef},
@@ -8738,18 +8738,18 @@ struct LegAsk<'a, Abi: EngineCallbacks> {
 }
 
 /// What one get asks of the faces it reaches, read once before its walk (`Session::ask_legs`):
-/// a query, by its options, or a liveliness snapshot, which states none, by its timeout and how
+/// a query, as its door wrote it, or a liveliness snapshot, which is none, by its timeout and how
 /// its end is told. Both kinds are issued by the one walk, the kind read off this as data.
 #[cfg(feature = "query")]
 #[derive(Clone, Copy)]
-struct GetAsked<'a, 'o> {
-    /// A query's options; none for a snapshot.
-    opts: Option<&'a QueryOptionsOf<'o>>,
+struct GetAsked<'a> {
+    /// The query asked; none for a snapshot.
+    query: Option<&'a QueryAsk<'a>>,
     /// How long the get stands, in milliseconds; `0` for a query that waits with no timeout.
     timeout_ms: u32,
     /// How the get's caller is told that its deadline ended it.
     told: DeadlineTold,
-    /// The links the get is asked on (`link_sets`): a query's, its options' set; a snapshot's,
+    /// The links the get is asked on (`link_sets`): a query's, the set it states; a snapshot's,
     /// the set its caller states.
     links: RowLinks,
     /// What the write filter of the querier asking counts, under `write-filter-scope = link`
@@ -8763,14 +8763,14 @@ struct GetAsked<'a, 'o> {
 }
 
 #[cfg(feature = "query")]
-impl<'a, 'o> GetAsked<'a, 'o> {
-    /// A query asked with `opts`, on the links they state.
-    fn query(opts: &'a QueryOptionsOf<'o>) -> Self {
+impl<'a> GetAsked<'a> {
+    /// `query`, on the links it states.
+    fn query(query: &'a QueryAsk<'a>) -> Self {
         Self {
-            opts: Some(opts),
-            timeout_ms: opts.effective_timeout_ms(),
-            told: opts.deadline_told(),
-            links: link_sets::of_set(opts.links),
+            query: Some(query),
+            timeout_ms: query.parts.timeout_ms,
+            told: query.deadline_told,
+            links: link_sets::of_set(query.links),
             filtered: None,
             #[cfg(feature = "transport-shm")]
             shm: InShm::default(),
@@ -8785,7 +8785,7 @@ impl<'a, 'o> GetAsked<'a, 'o> {
     #[cfg(feature = "liveliness-get")]
     fn snapshot(timeout_ms: u32, told: DeadlineTold, links: RowLinks) -> Self {
         Self {
-            opts: None,
+            query: None,
             timeout_ms: match timeout_ms {
                 0 => DEFAULT_QUERY_TIMEOUT_MS,
                 set => set,
@@ -8800,7 +8800,7 @@ impl<'a, 'o> GetAsked<'a, 'o> {
 
     /// The kind of the get's row.
     fn kind(&self) -> GetKind {
-        if self.opts.is_some() {
+        if self.query.is_some() {
             GetKind::Query
         } else {
             GetKind::Snapshot
@@ -20976,7 +20976,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(never)]
     pub fn get(
         &self,
-        ask: wz_capi_port::GetAsk<'_, '_>,
+        ask: wz_capi_port::GetAsk<'_>,
         token: Option<TokenRef>,
         callback: Abi::Reply,
     ) -> Result<usize, Declined> {
@@ -20992,14 +20992,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// [`Self::get`] of a liveliness snapshot asked on the links of `snapshot_links` alone; a
-    /// query is asked on the links its options state, whatever this says, and, for a querier
+    /// query is asked on the links it states, whatever this says, and, for a querier
     /// whose write filter counts `filtered` (`write-filter-scope = link`), of the faces and
     /// groups whose peers declared what it counts alone. A query whose value lies in the buffer of
     /// shared memory `shm` sends each link whose peer reads it the buffer's descriptor.
     #[cfg(feature = "query")]
     fn get_on(
         &self,
-        ask: wz_capi_port::GetAsk<'_, '_>,
+        ask: wz_capi_port::GetAsk<'_>,
         snapshot_links: RowLinks,
         filtered: Option<Plane>,
         #[cfg(feature = "transport-shm")] shm: InShm<'_>,
@@ -21007,11 +21007,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         callback: Abi::Reply,
     ) -> Result<usize, Declined> {
         let asked_for = match ask.of {
-            wz_capi_port::GetOf::Query(opts) => GetAsked {
+            wz_capi_port::GetOf::Query(query) => GetAsked {
                 filtered,
                 #[cfg(feature = "transport-shm")]
                 shm,
-                ..GetAsked::query(opts)
+                ..GetAsked::query(query)
             },
             #[cfg(feature = "liveliness-get")]
             wz_capi_port::GetOf::Tokens { timeout_ms, told } => {
@@ -21045,7 +21045,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         keyexpr: &str,
         wire: &WireKey,
-        asked_for: GetAsked<'_, '_>,
+        asked_for: GetAsked<'_>,
         token: Option<TokenRef>,
         callback: Abi::Reply,
         ended: &core::cell::Cell<bool>,
@@ -21063,12 +21063,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A query addressed to one node the build cannot address is refused by that statement,
         // and one limited to some links where the session honours no set: asking every link
         // would widen it.
-        if let Some(opts) = asked_for.opts {
-            link_sets::refused_of_query(opts, || self.refuses_links())?;
+        if let Some(query) = asked_for.query {
+            link_sets::refused_of_query(query, || self.refuses_links())?;
             // In the router role the router asks the faces for the session: the walk notes no face
             // a report could name.
             #[cfg(all(feature = "link-report", feature = "router"))]
-            if opts.states_link_report() && self.router().is_some() {
+            if query.states_link_report() && self.router().is_some() {
                 return Err(wz_capi_port::StatementNotHonoured::LinkReport.into());
             }
         }
@@ -21082,8 +21082,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .filtered
                 .map(|plane| FilterMatch::counting(plane, keyexpr)),
         );
-        let reach = match asked_for.opts {
-            Some(opts) => reach.of_query(opts),
+        let reach = match asked_for.query {
+            Some(query) => reach.of_query(query),
             None => reach,
         };
         // What the get reads of the session before its first leg (the row of its own Final, the
@@ -21108,16 +21108,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // Whether the session's close had begun when the get came to be held: refused whole, its
         // callback let go of with the refusal, as a declaration is.
         let mut closing = false;
-        // What every link is asked by a query, read from the options once: the sink of each leg
+        // What every link is asked by a query, read off it once: the sink of each leg
         // consolidates as the Request states. A snapshot states none: its tokens are handed as they
         // come, under the key gate of the session's dialect alone
         // (`ReplyKeyDialect::snapshot_accepts`). Its consolidation is written in the numbering of
         // the session's dialect.
         let request = asked_for
-            .opts
-            .map(|opts| wz_session_core::query_parts::QueryParts {
+            .query
+            .map(|query| wz_session_core::query_parts::QueryParts {
                 dialect: self.wire_dialect,
-                ..opts.query_parts()
+                ..query.parts
             });
         // What every leg of this get is held with, its one callback among it until its row holds
         // it; whether that callback shows a reply's timestamp is read under the first hold.
@@ -21128,27 +21128,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 wz_session_core::query_mode::ConsolidationMode::None,
                 |request| request.sink_consolidation(),
             ),
-            accept: asked_for
-                .opts
-                .map_or(self.reply_keys.snapshot_accepts(), |opts| {
-                    opts.effective_accept_replies_in(self.reply_keys)
-                }),
+            accept: request.map_or(self.reply_keys.snapshot_accepts(), |request| {
+                request.accepts_in(self.reply_keys)
+            }),
             expose: false,
             callback: Some(callback),
             token,
             cancelled: false,
             #[cfg(feature = "pubsub-ts-stack")]
             arrival: asked_for
-                .opts
-                .and_then(|opts| opts.reply_arrival().cloned()),
+                .query
+                .and_then(|query| query.reply_arrival.cloned()),
             get,
             deadline_ms: None,
             told: asked_for.told,
         };
         // A get the tables refused to begin, its callback with it, dropped once no lock is held.
         let mut unbegun: Option<ReplyRow<Abi>> = None;
-        let remote = match asked_for.opts {
-            Some(opts) => opts.allowed_destination.allows_remote(),
+        let remote = match asked_for.query {
+            Some(query) => query.allowed_destination.allows_remote(),
             None => true,
         };
         // Whether groups are asked after the links: a query's, in a build that joins groups, unless
@@ -21156,7 +21154,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // fallback to the groups that hold it. One that names some is asked of the groups whose
         // slots it names alone (`Reach::groups`).
         #[cfg(feature = "group")]
-        let asks_groups = asked_for.opts.is_some()
+        let asks_groups = asked_for.query.is_some()
             && (!reach.addresses_a_node() || reach.fallback_node().is_some())
             && link_sets::may_reach_a_group(asked_for.links);
         let mut issued: usize = 0;
@@ -21169,8 +21167,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The caller's report of the get's sends, link by link, noted as the walk decides each leg.
         #[cfg(feature = "link-report")]
         let mut reported = asked_for
-            .opts
-            .and_then(|opts| opts.link_report)
+            .query
+            .and_then(|query| query.link_report)
             .map(link_report::ReportedLegs::new);
         // The links' legs, decided in one hold: each face whose link is up and that the get reaches
         // has its place set in the get's column under the session's lock, its leg planned (or sent
@@ -21246,8 +21244,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // `entity-timestamp-opt-in`: the query's choice, or the session's policy when
             // it states none, applied to every leg's callback, after its replies are
             // consolidated; a snapshot's tokens are shown as they came.
-            ask.expose = match asked_for.opts {
-                Some(opts) => opts.expose_timestamp_by(&core.engine.policy),
+            ask.expose = match asked_for.query {
+                Some(query) => query.expose_timestamp.resolve(&core.engine.policy),
                 None => true,
             };
             // One deadline for every leg, read here as the expose is: the legs time out
@@ -21266,8 +21264,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if self.local_queryables
                 && !reach.addresses_a_node()
                 && asked_for
-                    .opts
-                    .is_some_and(|opts| opts.allowed_destination.allows_local())
+                    .query
+                    .is_some_and(|query| query.allowed_destination.allows_local())
             {
                 let entry = LegEntry {
                     face: HeldFace::new(registry::LOCAL_PLACE, LOCAL_FACE),
@@ -21314,7 +21312,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // keeps the get standing until its tokens were handed, and a session with no room for
             // the get refuses it before any is.
             #[cfg(wz_own_snapshot)]
-            if asked_for.opts.is_none() && core.engine.config.liveliness_to_self.is_some() {
+            if asked_for.query.is_none() && core.engine.config.liveliness_to_self.is_some() {
                 let entry = LegEntry {
                     face: HeldFace::new(registry::LOCAL_PLACE, LOCAL_FACE),
                     rid: LegRid::Snapshot,
@@ -21338,11 +21336,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if remote && self.router().is_some() {
                 // A query's leg carries the get's own request id, a snapshot's the Interest id its
                 // row names, as a face's do.
-                let rid = match asked_for.opts {
+                let rid = match asked_for.query {
                     Some(_) => LegRid::OfGet,
                     #[cfg(feature = "liveliness-get")]
                     None => LegRid::Snapshot,
-                    // A build that asks for no snapshot has options for every get.
+                    // A build that asks for no snapshot has a query for every get.
                     #[cfg(not(feature = "liveliness-get"))]
                     None => LegRid::OfGet,
                 };
@@ -21511,7 +21509,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // taken for its write alone, in a hold of its own after this one, which counts its
             // members again.
             #[cfg(feature = "group")]
-            if let Some(opts) = asked_for.opts.filter(|_| asks_groups) {
+            if let Some(query) = asked_for.query.filter(|_| asks_groups) {
                 let fallback = reach.fallback_node();
                 let reached = core.groups_reached(reach);
                 let mut past = None;
@@ -21523,7 +21521,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         .filter(|(place, _)| past.is_none_or(|past| *place > past))
                         .min_by_key(|(place, _)| *place)
                         .map(|(place, group)| {
-                            (place, group.id(), group.finals_of(opts, remote, fallback))
+                            (place, group.id(), group.finals_of(query, remote, fallback))
                         });
                     let Some((place, face, finals)) = next else {
                         break;
@@ -21596,11 +21594,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(feature = "router")]
         if let Some((rid, get)) = routed.get() {
-            let asked = match asked_for.opts {
-                Some(opts) => self.route_get(
+            let asked = match asked_for.query {
+                Some(query) => self.route_get(
                     rid,
                     keyexpr,
-                    opts,
+                    query,
                     #[cfg(feature = "transport-shm")]
                     asked_for.shm,
                     ended,
@@ -21728,7 +21726,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // counted again there, where one may have joined or left since: the leg owes the members
         // it is written to, and one written to nobody is taken back. A snapshot asks no group.
         #[cfg(feature = "group")]
-        if let (Some(get), Some(opts), Some(request)) = (get, asked_for.opts, request) {
+        if let (Some(get), Some(query), Some(request)) = (get, asked_for.query, request) {
             let fallback = reach.fallback_node();
             let rid = wz_session_core::session_tables::request_of(get);
             let mut from = 0;
@@ -21763,7 +21761,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     .placed()
                     .find(|(placed, _)| *placed == at)
                     .map(|(_, group)| group);
-                let finals = group.map_or(0, |group| group.finals_of(opts, remote, fallback));
+                let finals = group.map_or(0, |group| group.finals_of(query, remote, fallback));
                 let rows = tables_mut(&mut core.app);
                 // A leg a loss took since the first hold is not asked again.
                 let written = finals > 0
@@ -21828,17 +21826,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // hold: asked once the legs to the peers were, as zenoh-pico asks them only once the send
         // succeeded. A get whose row no longer holds the leg (cancelled since) asks none.
         #[cfg(feature = "local-queryable")]
-        if let (Some(own), Some(opts)) = (own, asked_for.opts) {
+        if let (Some(own), Some(query)) = (own, asked_for.query) {
             let rid = own.rid();
             // A get whose Query the wire refuses is one no link could carry either: it asks no
             // queryable, and its Final is owed as one that matched none.
-            let get = opts.own_query(rid, keyexpr).ok();
+            let get = query.own_query(rid, keyexpr).ok();
             let Some(mut guard) = self.live() else {
                 return issued_so_far(issued);
             };
             let core = &mut guard.0;
             let asked = registry::own_get_of(tables(&core.app), rid)
-                .map(|_| self.ask_own_queryables(core, own, opts, get.as_ref(), ended));
+                .map(|_| self.ask_own_queryables(core, own, query, get.as_ref(), ended));
             drop(guard);
             if let Some(asked) = asked {
                 issued = issued.saturating_add(1);
@@ -22477,36 +22475,36 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// `_z_session_deliver_query_locally` does after the query went out: each queryable that
     /// matches holds the get's Final, the Final is owed now and the row `own` took for it is let
     /// go, so it reaches the get once the last of them has answered, at once when none matched.
-    /// `get` is the get read off `opts`, none where the wire refuses its Query, which asks none.
+    /// `get` is the get read off `query`, none where the wire refuses its Query, which asks none.
     /// The queryables it matched, which the get hands its query itself ([`Self::hand_own_get`]).
     #[cfg(feature = "local-queryable")]
     fn ask_own_queryables(
         &self,
         core: &mut EngineState<L, C, Abi>,
         own: query::OwnFinalHold<'_, Abi>,
-        opts: &QueryOptionsOf<'_>,
+        query: &QueryAsk<'_>,
         get: Option<&OwnQuery<'_>>,
         ended: &core::cell::Cell<bool>,
     ) -> query::Asked<Abi> {
         let rid = own.rid();
-        let qos = opts.qos.unwrap_or(QosLevel::DEFAULT);
+        let parts = &query.parts;
         // The session's queryables only begin a call and hold the query's Final
         // (`QueryPlane::arrive_own`), so none writes a reply here, under
         // the lock: one that did would be refused, its query having no route from there.
         let mut hand = core.hand();
         if let Some(get) = get {
-            let query = get.record();
+            let record = get.record();
             self.plane.asking_locally(|| {
                 hand.ask_own_queryables(
-                    opts.effective_target(),
+                    parts.target,
                     self.reply_keys,
-                    &query,
+                    &record,
                     &mut wz_session_core::reply_pass::NoReplyUnderLock,
                 )
             });
         }
         self.plane
-            .with_holds(|holds| holds.owe(query::LOCAL_QUERY, rid, qos));
+            .with_holds(|holds| holds.owe(query::LOCAL_QUERY, rid, parts.qos));
         // The session's own leg is the last the issue asks, so its Final owed now may end the get,
         // which the delivery after the issue hands out.
         if own.release().is_some() {
@@ -24583,7 +24581,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(crate) fn get_through_filter(
         &self,
         filter: FilterId,
-        ask: wz_capi_port::GetAsk<'_, '_>,
+        ask: wz_capi_port::GetAsk<'_>,
         token: Option<TokenRef>,
         callback: Abi::Reply,
     ) -> Result<usize, Declined> {
@@ -24611,7 +24609,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(feature = "query")]
     pub(crate) fn get_on_link_set(
         &self,
-        ask: wz_capi_port::GetAsk<'_, '_>,
+        ask: wz_capi_port::GetAsk<'_>,
         links: LinkRestriction,
         token: Option<TokenRef>,
         callback: Abi::Reply,
@@ -24665,16 +24663,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         keyexpr: &str,
         wire: &WireKey,
-        opts: &QueryOptionsOf<'_>,
+        query: &QueryAsk<'_>,
         value: wz_session_core::extshm::ShmSendHandle,
         token: Option<TokenRef>,
         callback: Abi::Reply,
     ) -> Result<usize, Declined> {
-        let opts = opts.clone().with_payload_lent(value.bytes());
+        let query = query.with_payload(value.bytes());
         let ask = wz_capi_port::GetAsk {
             keyexpr,
             wire,
-            of: wz_capi_port::GetOf::Query(&opts),
+            of: wz_capi_port::GetOf::Query(&query),
         };
         self.get_on(ask, RowLinks::ANY, None, Some(&value), token, callback)
     }
@@ -25627,7 +25625,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn get_through_filter(
         &self,
         filter: FilterId,
-        ask: wz_capi_port::GetAsk<'_, '_>,
+        ask: wz_capi_port::GetAsk<'_>,
         token: Option<TokenRef>,
         callback: Abi::Reply,
     ) -> Result<usize, Declined> {
@@ -25638,7 +25636,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(always)]
     fn get_on_link_set(
         &self,
-        ask: wz_capi_port::GetAsk<'_, '_>,
+        ask: wz_capi_port::GetAsk<'_>,
         links: LinkRestriction,
         token: Option<TokenRef>,
         callback: Abi::Reply,
@@ -25686,7 +25684,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(feature = "query")]
     fn get(
         &self,
-        ask: wz_capi_port::GetAsk<'_, '_>,
+        ask: wz_capi_port::GetAsk<'_>,
         token: Option<TokenRef>,
         callback: Abi::Reply,
     ) -> Result<usize, Declined> {
@@ -25699,12 +25697,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         keyexpr: &str,
         wire: &WireKey,
-        opts: &QueryOptionsOf<'_>,
+        query: &QueryAsk<'_>,
         value: wz_session_core::extshm::ShmSendHandle,
         token: Option<TokenRef>,
         callback: Abi::Reply,
     ) -> Result<usize, Declined> {
-        Session::get_shm_on_wire(self, keyexpr, wire, opts, value, token, callback)
+        Session::get_shm_on_wire(self, keyexpr, wire, query, value, token, callback)
     }
 
     #[cfg(feature = "advanced")]

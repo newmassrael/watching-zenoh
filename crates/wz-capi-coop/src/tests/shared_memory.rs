@@ -307,7 +307,7 @@ impl Sends {
                     .get_shm_on_wire(
                         "shm/rig",
                         &WireKey::literal(),
-                        &opts,
+                        &opts.ask(),
                         buffer,
                         None,
                         wz_capi_port::ReplyCallback::shared(

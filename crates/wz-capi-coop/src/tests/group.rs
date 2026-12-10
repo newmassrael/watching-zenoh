@@ -1991,7 +1991,7 @@ mod asked {
             wz_capi_port::GetAsk {
                 keyexpr,
                 wire: &WireKey::literal(),
-                of: wz_capi_port::GetOf::Query(opts),
+                of: wz_capi_port::GetOf::Query(&opts.ask()),
             },
             token,
             callback,
@@ -3196,7 +3196,7 @@ mod mapped {
             wz_capi_port::GetAsk {
                 keyexpr: "demo/mapped/q",
                 wire: &WireKey::aliased(id, None),
-                of: wz_capi_port::GetOf::Query(&opts),
+                of: wz_capi_port::GetOf::Query(&opts.ask()),
             },
             None,
             ReplyCallback::shared(|_view: &ReplyRef<'_>| {}),
@@ -3814,7 +3814,7 @@ mod cut {
                 wz_capi_port::GetAsk {
                     keyexpr,
                     wire: &WireKey::literal(),
-                    of: wz_capi_port::GetOf::Query(&opts),
+                    of: wz_capi_port::GetOf::Query(&opts.ask()),
                 },
                 None,
                 ReplyCallback::shared(|_view: &ReplyRef<'_>| {}),
@@ -7341,7 +7341,7 @@ mod shared_memory {
             .get_shm_on_wire(
                 "demo/shm/a",
                 &WireKey::literal(),
-                &opts,
+                &opts.ask(),
                 issued.send_handle(),
                 None,
                 wz_capi_port::ReplyCallback::shared(

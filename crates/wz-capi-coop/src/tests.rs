@@ -2693,7 +2693,7 @@ fn a_get_on_a_held_back_key_names_it_whole() {
             wz_capi_port::GetAsk {
                 keyexpr: "demo/asked",
                 wire: &WireKey::aliased(id, None),
-                of: wz_capi_port::GetOf::Query(&get::remote_get()),
+                of: wz_capi_port::GetOf::Query(&get::remote_get().ask()),
             },
             None,
             wz_capi_port::ReplyCallback::shared(|_: &wz_session_core::reply_sink::ReplyRef<'_>| {}),

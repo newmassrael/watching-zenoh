@@ -73,12 +73,13 @@ use wz_session_core::caps;
 use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
 use wz_session_core::locality::Locality;
 use wz_session_core::query_mode::{ConsolidationMode, QueryTarget};
-use wz_session_core::query_options::QueryOptionsOf;
+use wz_session_core::query_parts::{QueryAsk, QueryParts};
 use wz_session_core::reply_sink::ReplyRef;
 use wz_session_core::sample::EntityGlobalId;
 use wz_session_core::sample_kind::SampleKind;
 use wz_session_core::sink::SampleRef;
 use wz_session_core::text_out::FixedText;
+use wz_session_core::timestamp_visibility::ExposeTimestamp;
 
 use super::held::{span_table, Held, HeldRuns, Kept};
 use super::options::{AdvancedSubscriberOptions, PeriodicJobs};
@@ -1693,30 +1694,31 @@ fn declare_detection_token<E: SubscriberHost, D: Declarer<E>>(
         .map(Some)
 }
 
-/// The options every get of this subscriber carries: it reads each reply's timestamp (it is the
+/// What every get of this subscriber asks: it reads each reply's timestamp (it is the
 /// runtime's own query, not an entity of the application), goes where the subscriber was told to,
 /// is bounded by the timeout so a get nobody answers ends, asks every queryable and not the best
 /// match, and takes every sample of a range and not the latest of each key.
-// Out of line, so the five gets of a subscriber share one body of the builder's stores and do not
-// each carry a copy of the chain, whose every step moves the whole options.
-#[inline(never)]
-fn get_options<'a, E: SubscriberHost>(
-    shared: &Shared<E>,
-    parameters: &'a GetParameters,
-) -> QueryOptionsOf<'a> {
-    // `_anyke`: a cached sample comes back on its own key, which a get on the `@adv` namespace
-    // does not intersect; the responder accepts it only with the flag, which the get writes after
-    // the parameters unless they open with it.
-    QueryOptionsOf::get()
-        .with_expose_timestamp(true)
-        .with_allowed_destination(shared.dest)
-        .with_timeout_ms(shared.timeout_ms)
-        .with_parameters_lent_anyke(parameters.as_bytes(), !parameters.carries_anyke())
-        .with_target(QueryTarget::All)
-        .with_consolidation(ConsolidationMode::None)
+fn asked<'a, E: SubscriberHost>(shared: &Shared<E>, parameters: &'a GetParameters) -> QueryAsk<'a> {
+    QueryAsk {
+        expose_timestamp: ExposeTimestamp::Chosen(true),
+        allowed_destination: shared.dest,
+        parts: QueryParts {
+            // `_anyke`: a cached sample comes back on its own key, which a get on the `@adv`
+            // namespace does not intersect; the responder accepts it only with the flag, which
+            // the get writes after the parameters unless they open with it.
+            parameters: parameters.as_bytes(),
+            anyke: !parameters.carries_anyke(),
+            timeout_ms: shared.timeout_ms,
+            target: Some(QueryTarget::All),
+            consolidation: Some(ConsolidationMode::None),
+            ..QueryParts::PLAIN
+        }
+        .composed(),
+        ..QueryAsk::PLAIN
+    }
 }
 
-/// Issue one get on `keyexpr` with `opts`, feeding each reply to the machine and running `finish`
+/// Issue one get of `query` on `keyexpr`, feeding each reply to the machine and running `finish`
 /// when the get is over. MUST be called with the state lock released.
 ///
 /// The get's callback names the subscriber's part, its owner, which the engine holds for the get
@@ -1727,7 +1729,7 @@ fn get_options<'a, E: SubscriberHost>(
 fn issue_get<E: SubscriberHost>(
     shared: &Shared<E>,
     keyexpr: &str,
-    opts: &QueryOptionsOf<'_>,
+    query: &QueryAsk<'_>,
     finish: Finish,
 ) {
     let Some(engine) = E::upgrade(&shared.engine) else {
@@ -1750,7 +1752,7 @@ fn issue_get<E: SubscriberHost>(
         wz_capi_port::GetAsk {
             keyexpr,
             wire: &WireKey::literal(),
-            of: wz_capi_port::GetOf::Query(opts),
+            of: wz_capi_port::GetOf::Query(query),
         },
         None,
         callback,
@@ -1822,7 +1824,7 @@ fn ask<E: SubscriberHost>(
         GetOn::Token(keyexpr) => Ok(keyexpr),
     };
     match keyexpr {
-        Ok(keyexpr) => issue_get(shared, keyexpr, &get_options(shared, parameters), finish),
+        Ok(keyexpr) => issue_get(shared, keyexpr, &asked(shared, parameters), finish),
         Err(_) => finish_get(shared, finish),
     }
 }

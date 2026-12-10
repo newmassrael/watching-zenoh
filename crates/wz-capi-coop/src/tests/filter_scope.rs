@@ -388,7 +388,7 @@ fn under_link_a_queriers_get_is_asked_only_of_the_face_whose_peer_answers() {
             wz_capi_port::GetAsk {
                 keyexpr: KEY,
                 wire: &WireKey::literal(),
-                of: wz_capi_port::GetOf::Query(&super::get::remote_get()),
+                of: wz_capi_port::GetOf::Query(&super::get::remote_get().ask()),
             },
             None,
             ReplyCallback::shared(|_: &ReplyRef<'_>| {}),
