@@ -51,7 +51,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use wz_integration_tests::common::{
-    wz_capi_pico_cdylib, wz_capi_pico_cdylib_of, zenoh_pico_shared_library, PicoLibraryForm,
+    wz_capi_pico_cdylib_of, zenoh_pico_shared_library, PicoLibraryForm,
 };
 
 /// `SHT_DYNSYM`.
@@ -154,6 +154,20 @@ fn is_public_api(name: &str) -> bool {
         && (name.starts_with("z_") || name.starts_with("zp_") || name.starts_with("ze_"))
 }
 
+/// wz's drop-in in the form the oracle is the counterpart of: the reference form, built from the
+/// `config.h` the oracle's own CMake configure wrote (`pico_build_coop_reference` in
+/// `scripts/lib/wz-builds.sh`), so both libraries carry one `Z_FEATURE_*` set.
+///
+/// Named here, not taken from the form the running lane states: the oracle is one build, with
+/// the unstable API, connectivity events and the advanced planes on
+/// (`scripts/build-zenoh-pico-cli.sh`), while the default form is zenoh-pico's own default
+/// build and leaves them off. Read in a lane that states the default form, the census would
+/// compare a library without those planes against one with them and call each of their symbols
+/// missing, a difference of configuration and not of surface.
+fn wz_drop_in() -> std::path::PathBuf {
+    wz_capi_pico_cdylib_of(PicoLibraryForm::Reference)
+}
+
 /// Public API symbols the REAL library defines and wz's cdylib does not.
 ///
 /// The reference is THE oracle build, with every feature it compiles in.
@@ -170,7 +184,7 @@ fn is_public_api(name: &str) -> bool {
 /// primary arm re-scopes this census. Its read-back names every feature it
 /// asserts, so such a flip is an edit to that list, in a diff.
 fn missing_public_symbols() -> BTreeSet<String> {
-    let wz: BTreeSet<String> = defined_dynamic_symbols(&wz_capi_pico_cdylib())
+    let wz: BTreeSet<String> = defined_dynamic_symbols(&wz_drop_in())
         .into_iter()
         .filter(|n| is_public_api(n))
         .collect();
@@ -282,7 +296,7 @@ fn upstream_declared_functions() -> BTreeSet<String> {
 /// as [`missing_public_symbols`] now; it used to read a wider one than the
 /// census denominator (R2565), and that difference is gone with the second arm.
 fn extra_public_symbols() -> BTreeSet<String> {
-    let wz: BTreeSet<String> = defined_dynamic_symbols(&wz_capi_pico_cdylib())
+    let wz: BTreeSet<String> = defined_dynamic_symbols(&wz_drop_in())
         .into_iter()
         .filter(|n| is_public_api(n))
         .collect();
@@ -451,7 +465,7 @@ fn the_census_reads_both_libraries_rather_than_nothing() {
     // Reads the artifact the gate it controls reads. A positive control that
     // parsed a different artifact from the gate would be asserting that some
     // other library is non-empty, which is not a control.
-    let wz: BTreeSet<String> = defined_dynamic_symbols(&wz_capi_pico_cdylib())
+    let wz: BTreeSet<String> = defined_dynamic_symbols(&wz_drop_in())
         .into_iter()
         .filter(|n| is_public_api(n))
         .collect();

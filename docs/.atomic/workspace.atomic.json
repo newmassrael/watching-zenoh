@@ -7682,6 +7682,71 @@
       "carry_forward_bullets": [
         "--all-features --all-targets tests of wz-capi-coop do not build (wz-session-core heap-tables-refused), and script_exercise_census and round_fed_gate_reach follow (lane reds)."
       ]
+    },
+    "Round 5164": {
+      "decision_summary": "Take the red sheriff out of the landing derivation: a derive is a function of its declared inputs, so the sheriff lands its rows as an item of its own, run from a user timer.",
+      "changes_bullets": [
+        "refactor(ci): Take the red sheriff out of the landing's derivation.",
+        "feat(ci): Land the red sheriff's rows as an item of its own.",
+        "feat(ci): Run the red sheriff from a systemd user timer.",
+        "docs(ci): Say the red sheriff lands its rows as an item of its own.",
+        "fix(ci): Land no red sheriff item for a reworded unread note.",
+        "fix(ci): Refuse an action that runs keyless in another's chain."
+      ],
+      "verification_bullets": [
+        "Agent: the lane's selftests and bash -n pass; the queue judges the item."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Installing the timer on a machine follows."
+      ]
+    },
+    "Round 5165": {
+      "decision_summary": "Layer A4 failed on a build machine because bx gives a run only the tools its command is named in, and mnemosyne-cli named only file-round and the hooks.",
+      "changes_bullets": [
+        "bx.toml [tools.mnemosyne-cli] needed_by gains --layer A4 and --layer A5."
+      ],
+      "verification_bullets": [
+        "bx -- env WZ_A4_REQUIRE=1 bash scripts/run-ci.sh --layer A4: exit 0 (before: exit 1, mnemosyne-cli not on PATH on pc6)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5166": {
+      "decision_summary": "E12 failed because its size check measured the probe log placeholder \"<binary, 1570 bytes>\" (20 chars), not the gzipped metrics reply. The leg returns to pico: pico must see a gzip-headed reply, and the probe reads the document with compression=false.",
+      "changes_bullets": [
+        "crates/wz-integration-tests/tests/it/files/apfull_adminspace_pico_interop.rs: metrics leg read from pico as gzip; scripts/run-ci.sh comment updated."
+      ],
+      "verification_bullets": [
+        "bx -- env WZ_PICO_REQUIRE=1 bash scripts/run-ci.sh --layer E12: Layer E12 pass (335s), six tests listed, run and passed, including apfull_adminspace_plane_decoded_by_a_real_pico_z_get."
+      ],
+      "impact_refs": [
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-23-adminspace"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5167": {
+      "decision_summary": "Epico failed with 193 missing symbols because the census compared the lane-declared default form (which dropped advanced, unstable-api and connectivity at abb93b3823) against an oracle pico built with those features on. No API is missing; the census now reads the reference form, built from the oracle own config.h, so it compares like with like on every lane.",
+      "changes_bullets": [
+        "crates/wz-integration-tests/tests/it/files/pico_abi_symbol_census.rs: wz_drop_in() reads PicoLibraryForm::Reference for the three census tests."
+      ],
+      "verification_bullets": [
+        "bx -- env WZ_PICO_REQUIRE=1 bash scripts/run-ci.sh --layer Epico: Layer Epico pass (167s), ABI symbol census 6 tests listed, run and passed."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
