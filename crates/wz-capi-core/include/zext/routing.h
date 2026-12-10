@@ -291,7 +291,7 @@ typedef void ZEXT_CALL zext_get_end_fn(zext_get_end_t end, void *context);
  * none. A report the call cannot fill refuses the get with the code its
  * reading answers, nothing asked; an engine that cannot say what became of
  * each send apart (the tokio engine) answers ZEXT_ERR_UNSUPPORTED, nothing
- * asked. Since revision @abi-revision: the base of the struct ends where
+ * asked. Since revision 50: the base of the struct ends where
  * report begins, so a program built before it states none.
  *
  * Another fallback, a fallback without a destination or a reserved byte not

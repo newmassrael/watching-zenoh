@@ -291,12 +291,15 @@ branch and is then handed another would otherwise measure the first. The other m
 | `PICO_CMP_STDLIB` | the release's form | arm W's standard library, `std` or `nostd` (section 1) |
 | `WZ_PERF_EXTERNAL_*` | unset | arm X and its table (section 1, section 5) |
 
-A side whose variable is unset is chosen from the host's topology before anything is built
-(`perf_matrix.py pin-sides`): two whole physical cores a side, every thread of a core on one side, the
-core of CPU 0 left to the system, cores of more threads first (a hybrid CPU's performance cores); one
-core a side on a host with too few for two, and a host with too few for one is refused with the reason.
-The run prints the CPUs it chose (`pico-compare: pinning ...`) and the report carries them. To place
-the run by hand, name CPUs that are idle and that do not share a physical core across the two sides.
+A side whose variable is unset is chosen from the host's topology before anything is built, by the one
+rule of every measurement (`scripts/host-bench/cpu_layout.py`, plan `pair`,
+docs/design/measurement-cpu-layout.md): two whole physical cores a side, every thread of a core on one
+side, the core of CPU 0 left to the system and the runner, cores of more threads first (a hybrid CPU's
+performance cores); one core a side on a host with too few for two, two CPUs a side at the least, and a
+host with too few is refused with the reason. A side given by hand is checked: online, one the run may
+use, off the core of CPU 0, and sharing no CPU and no physical core with the other side. The run prints
+the layout (`pico-compare: pinning ...`) and every record carries it (`layout`); `perf_matrix.py lengths`
+refuses two runs whose layouts do not compare.
 
 The measurements are declared in `bx.toml` as runs that hold their machine alone (bx RFC
 0072): `bx --command pico-perf`, `bx --command pico-perf-tcp` (`PICO_CMP_PERF_TRANSPORTS=tcp`),
@@ -310,16 +313,17 @@ lost most of its timed workloads to CPUs 10 to 42 percent used by something else
 
 **Picking idle CPUs on a shared host such as pc2.** Other jobs run there, and a cell whose pinned CPUs
 were busy is run again and finally lost ("the pinned CPUs were used by something else in 6 runs").
-Ask the host which CPUs are idle now, right before the run, and pass what it suggests:
+Ask the host which CPUs are busy now, right before the run:
 
 ```sh
-bx --host pc2 -- python3 scripts/host-bench/perf_matrix.py idle-cpus 10 4
+bx --host pc2 -- python3 scripts/host-bench/cpu_layout.py idle 10 pair
 ```
 
-It samples `/proc/stat` for 10 seconds, prints each CPU's busy share and its physical core
-(`/sys/devices/system/cpu/cpu<N>/topology`), and ends with one line of the two variables: at least
-four CPUs a side, whole cores only, the least busy cores first, so the two sides never share a core.
-Copy that line in front of the run in the same `bx` call:
+It samples `/proc/stat` for 10 seconds, prints each CPU's busy share core by core, and the layout the
+rule derives. When a CPU of that layout was busy, it ends with the layout the same rule derives past the
+busy cores, as `client=<...> server=<...>`; a run given those CPUs reads a layout of its own, which
+compares only with runs of the same layout. Put them in the two variables in front of the run in the
+same `bx` call:
 
 ```sh
 bx --host pc2 -- env PICO_CMP_CLIENT_CPUS=<...> PICO_CMP_SERVER_CPUS=<...> bash scripts/pico-compare.sh perf 3

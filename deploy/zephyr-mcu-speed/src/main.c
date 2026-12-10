@@ -11,7 +11,7 @@
  * One boot runs one cell. The emulator's command line (semihosting SYS_GET_CMDLINE) names it:
  *
  *   mcu-speed <locator> put <size> <puts> 0 0
- *   mcu-speed <locator> sub <size> <window ms> <warm-up ms> 0     (size up to MAX_SUB_PAYLOAD)
+ *   mcu-speed <locator> sub <size> <window ms> <warm-up ms> <hold>   (size up to MAX_SUB_PAYLOAD)
  *   mcu-speed <locator> rtt <size> <round trips> <warm-up round trips> <timeout ms>
  *
  * The figures are the kernel's: cycles of its cycle counter, the cycles every thread but the idle
@@ -19,6 +19,9 @@
  * workload every thread's stack high-water mark and the kernel heap's peak. The host turns cycles into
  * instructions and time with the emulator's settings, which this program does not know. Nothing is
  * printed while a cell is measured.
+ *
+ * A sub cell whose last argument is 1 first holds every payload block and config the preset holds for
+ * a program at once (run_hold), and holds them over the whole cell.
  */
 
 #include <stdatomic.h>
@@ -344,6 +347,71 @@ static int run_sub(uint32_t size, uint32_t window_ms, uint32_t warm_ms)
 	return 0;
 }
 
+/* ---- hold: the program holds at once what the preset holds for it ------------------------------- */
+
+/* The payload blocks the pico preset holds for a program at once, and a config besides the one the
+ * open took (CONFIG_WZ_LIMIT_HELD_* of arm_w.conf): arm W reserves room for them at its open whatever
+ * the program holds, and zenoh-pico takes from its heap what the program holds, so a cell whose
+ * program holds them all reads the two libraries' RAM under the same promise. Each payload is the
+ * most its block holds past the block's 16-byte head, the largest one the largest message a session
+ * rejoins (CONFIG_WZ_LIMIT_PICO_FRAG_MAX_BYTES).
+ */
+#define HOLD_SMALL 128
+#define HOLD_SMALL_BYTES 48
+#define HOLD_MEDIUM 8
+#define HOLD_MEDIUM_BYTES 1024
+#define HOLD_LARGE 4
+#define HOLD_LARGE_BYTES 4096
+#define HOLD_CONFIGS 1
+
+#ifdef CONFIG_WZ_LIMIT_HELD_SMALL_PAYLOAD_BLOCKS
+BUILD_ASSERT(HOLD_SMALL == CONFIG_WZ_LIMIT_HELD_SMALL_PAYLOAD_BLOCKS &&
+		     HOLD_MEDIUM == CONFIG_WZ_LIMIT_HELD_MEDIUM_PAYLOAD_BLOCKS &&
+		     HOLD_LARGE == CONFIG_WZ_LIMIT_HELD_LARGE_PAYLOAD_BLOCKS &&
+		     HOLD_CONFIGS < CONFIG_WZ_LIMIT_HELD_CONFIGS &&
+		     HOLD_LARGE_BYTES == CONFIG_WZ_LIMIT_PICO_FRAG_MAX_BYTES,
+	     "the hold cell holds what arm W's build holds for a program");
+#endif
+
+/* In flash: the payloads are copied from it, so the program's RAM does not grow by a copy. */
+static const uint8_t filler[HOLD_LARGE_BYTES] = {1};
+
+static int hold_payloads(z_owned_bytes_t *held, uint32_t *taken, uint32_t count, uint32_t bytes)
+{
+	for (uint32_t i = 0; i < count; i++) {
+		if (z_bytes_copy_from_buf(&held[*taken], filler, bytes) != Z_OK) {
+			return -1;
+		}
+		(*taken)++;
+	}
+	return 0;
+}
+
+static int run_hold(uint32_t size, uint32_t window_ms, uint32_t warm_ms)
+{
+	z_owned_bytes_t held[HOLD_SMALL + HOLD_MEDIUM + HOLD_LARGE];
+	z_owned_config_t config;
+	uint32_t taken = 0;
+	int rc;
+
+	if (hold_payloads(held, &taken, HOLD_SMALL, HOLD_SMALL_BYTES) != 0) {
+		rc = fail("hold_small_payloads");
+	} else if (hold_payloads(held, &taken, HOLD_MEDIUM, HOLD_MEDIUM_BYTES) != 0) {
+		rc = fail("hold_medium_payloads");
+	} else if (hold_payloads(held, &taken, HOLD_LARGE, HOLD_LARGE_BYTES) != 0) {
+		rc = fail("hold_large_payloads");
+	} else if (z_config_default(&config) != Z_OK) {
+		rc = fail("hold_config");
+	} else {
+		rc = run_sub(size, window_ms, warm_ms);
+		z_config_drop(z_config_move(&config));
+	}
+	for (uint32_t i = 0; i < taken; i++) {
+		z_bytes_drop(z_bytes_move(&held[i]));
+	}
+	return rc;
+}
+
 /* ---- rtt: the program pings, the host's pong answers -------------------------------------------- */
 
 static atomic_uint last_answer;
@@ -585,7 +653,7 @@ int main(void)
 	if (strcmp(argv[2], "put") == 0) {
 		rc = run_put(size, count);
 	} else if (strcmp(argv[2], "sub") == 0) {
-		rc = run_sub(size, count, warm);
+		rc = timeout_ms != 0U ? run_hold(size, count, warm) : run_sub(size, count, warm);
 	} else if (strcmp(argv[2], "rtt") == 0) {
 		rc = run_rtt(size, count, warm, timeout_ms);
 	} else {

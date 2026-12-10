@@ -899,7 +899,7 @@ ZEXT_API z_result_t ZEXT_CALL zext_session_region_get_state(
  * as z_scout consumes them.
  *
  * Requires: the scout-storage capability and Z_FEATURE_SCOUTING. Since
- * revision @abi-revision. */
+ * revision 50. */
 #if defined(ZEXT_FEATURE_SCOUT_STORAGE) && ZEXT_FEATURE_SCOUT_STORAGE == 1 && \
     defined(Z_FEATURE_SCOUTING) && Z_FEATURE_SCOUTING == 1
 ZEXT_API z_result_t ZEXT_CALL zext_scout_storage_size(

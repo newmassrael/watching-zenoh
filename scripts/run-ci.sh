@@ -3584,6 +3584,9 @@ layer_c0_test_discipline() {
     # scripts/preflight-shapes.sh). Its selftest reads a dispatch script of its own and spawns
     # nothing; its plan runs cargo metadata and the lanes' planners, so no leg here makes one.
     _runci_leg preflight_shapes.selftest -- python3 scripts/lib/preflight_shapes.py --selftest
+    # The program each of those shapes runs, kept apart so that its blob, and not the reader's, is
+    # in a shape's key (docs/design/verify-incremental.md, 4). Its selftest spawns nothing.
+    _runci_leg shape_runner.selftest -- python3 scripts/lib/shape_runner.py --selftest
     # The landing queue's merge of the atomic store (bx.toml, [land.merge.atomic-store]) runs only
     # on the integrator, when an item's store meets the tip's, so a fault in it would first show
     # as an item refused or merged wrongly there. Its selftest drives each merge rule on stores it
@@ -3629,6 +3632,10 @@ layer_c0_test_discipline() {
     # crates and the libraries' features that reach them, read off the manifests, only falling.
     _runci_leg tokio_exit_ratchet.selftest -- python3 scripts/lib/tokio_exit_ratchet.py --selftest
     _runci_leg tokio_exit_ratchet --after tokio_exit_ratchet.selftest -- python3 scripts/lib/tokio_exit_ratchet.py --check
+    # The crates' layers and their programs' hooks (docs/design/crate-layers.md): the gate's own
+    # fixtures, then the workspace and the deploy images held to deploy/crate_layers.toml.
+    _runci_leg crate_layer_gate.selftest -- python3 scripts/lib/crate_layer_gate.py --selftest
+    _runci_leg crate_layer_gate --after crate_layer_gate.selftest -- python3 scripts/lib/crate_layer_gate.py --check
     # The row tables (scripts/lib/row_table.py): the reader's fixtures, then every table of the tree
     # in the form its readers take.
     _runci_leg row_table.selftest -- python3 scripts/lib/row_table.py --selftest
@@ -5685,6 +5692,9 @@ layer_c0s_test_lane_discipline() {
 # readers, as C0 does, and builds the parity launcher with cc, so its job provisions kconfiglib.
 layer_c0hb_host_bench_gates() {
     _runci_legs_open C0hb || return 1
+    # The one rule of the CPUs a host measurement runs on (scripts/host-bench/cpu_layout.py,
+    # docs/design/measurement-cpu-layout.md), a fan-out's shape among them, over made-up /sys trees.
+    _runci_leg cpu_layout.selftest -- python3 scripts/host-bench/cpu_layout.py --selftest
     # The pico ABI performance matrix's gate: its reading and rules over synthetic runs, and the committed
     # tables of W over P (of Linux, of each Windows width).
     _runci_leg perf_matrix.selftest -- python3 scripts/host-bench/perf_matrix.py --selftest
@@ -29444,7 +29454,7 @@ layer_qzp_pico_abi_mcu_image() {
     fi
 
     # One receiving cell's command line (`cell_args` of mcu_speed.py: the locator, the workload, the
-    # size, the window, the warm-up and the unused timeout), over the matrix's guest MAC. The image
+    # size, the window, the warm-up and the hold switch, off), over the matrix's guest MAC. The image
     # opens its session up to thirty times a second apart, so the backstop leaves room for all of them.
     # Both console patterns end in `[[:space:]]*$` because QEMU's serial console writes CRLF.
     timeout 300 scripts/qemu-arm.sh -machine mps2-an385 -cpu cortex-m3 -nographic -monitor none \

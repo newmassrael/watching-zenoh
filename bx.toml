@@ -489,9 +489,10 @@ alone_starve_cycles = 4
 # deploy/engine_swap_perf.json, read off the router pair of the AP matrix with a router node of each
 # engine in place of zenohd and the wz router (`ap_matrix.py run --router-engines`), both on the
 # document the matrix gives its routers and checked to have read it. The cells land in the run's
-# engine_swap.json, which `engine_swap_perf_gate.py --fill` puts in the table. It pins its programs
-# to CPUs 4-19, so it needs a machine of 20 CPUs at the least, and holds it as the measurements
-# above do.
+# engine_swap.json, which `engine_swap_perf_gate.py --fill` puts in the table. It names no CPUs: the
+# client, server and router sides are derived from the machine's topology by the one rule
+# (scripts/host-bench/cpu_layout.py, plan routed), a machine no tier of it fits is refused before the
+# build, and the reading records the layout. It holds the machine as the measurements above do.
 [commands.ap-router-engines]
 run = "python3 -I scripts/host-bench/ap_matrix.py run --router-engines --cells 'router/fanout/r1/1,router/fanout/r1/16,router/thr/r1/8,router/multihop/r2/8,router/scaling/r1/*,router/heap/r1/1024' --run target/ap-matrix/router-engines/$(date -u +%Y%m%dT%H%M%SZ)"
 alone = true
@@ -500,6 +501,47 @@ alone_quiet_within = "15m"
 alone_on_starve = "retry"
 alone_starve_backoff = "15m"
 alone_starve_cycles = 4
+
+# The router fan-out lane (docs/design/router-congested-fanout.md): the AP matrix's fan-out cells and the
+# throughput cells beside them, to judge a step of that lane against the base it was taken on, one tree
+# then the other on one machine (`bx --command ap-fanout-m1 --host <alias>` in each tree). It names no CPUs,
+# so the sides are the ones ap_matrix.py derives on that machine (cpu_layout.py, a fan-out's subscribers' side
+# in proportion to its subscribers) and states in the reading. Both commands first ask `ap_matrix.py plan`
+# whether that machine holds the 16-subscriber cell, by the same derivation, and end with its reason when it
+# does not, before anything is built: a cell the machine cannot hold reads its subscribers. A run placed on
+# a build machine leaves its files there, so each of these commands prints what it read into its log: the
+# reading here, the report and the annotations below. It holds the machine as the measurements above do.
+[commands.ap-fanout-m1]
+run = "python3 -I scripts/host-bench/ap_matrix.py plan --cells 'router/fanout/r1/16' && R=target/ap-matrix/fanout-m1/$(date -u +%Y%m%dT%H%M%SZ) && python3 -I scripts/host-bench/ap_matrix.py run --cells 'router/fanout/r1/*,router/thr/r1/8,api/thr/p2p/8,api/thr/r1/8' --reps 5 --run $R; rc=$? && cat $R/reading.json && exit $rc"
+alone = true
+alone_uncovered = { wait_s = 900 }
+alone_quiet_within = "15m"
+alone_on_starve = "retry"
+alone_starve_backoff = "15m"
+alone_starve_cycles = 4
+
+# Where the time goes at 16 subscribers: the programs built and measured once at one subscriber, then the
+# 16-subscriber cell again with those programs under `perf record` of the whole machine, so the build is
+# not in the profile and no CPU of the sides need be known before the run (three repetitions to build: a
+# run reads three at the least), and the report sorted by
+# program so the router's share reads apart from the subscribers'. It needs a machine whose
+# `perf_event_paranoid` lets `perf` record every CPU (0 or less).
+[commands.ap-fanout-m2]
+run = "python3 -I scripts/host-bench/ap_matrix.py plan --cells 'router/fanout/r1/16' && R=target/ap-matrix/fanout-m2/$(date -u +%Y%m%dT%H%M%SZ) && python3 -I scripts/host-bench/ap_matrix.py run --cells 'router/fanout/r1/1' --reps 3 --run $R/build && perf record -g -a -o $R/fanout16.data -- python3 -I scripts/host-bench/ap_matrix.py run --cells 'router/fanout/r1/16' --reps 3 --bin-dir $R/build/bin --run $R/prof && perf report --no-children --sort comm,dso,sym --percent-limit 0.2 --stdio -i $R/fanout16.data"
+alone = true
+alone_uncovered = { wait_s = 900 }
+alone_quiet_within = "15m"
+alone_on_starve = "retry"
+alone_starve_backoff = "15m"
+alone_starve_cycles = 4
+
+# The instructions of the router's fan-out, held and released (`router_congested_fanout_cost`) and where
+# every link has room (`router_hot_path_cost`): each test run under callgrind with no forward and with
+# 400, cargo's runner being valgrind, so the difference over 400 is one forward's count, read function by
+# function off the four annotations it prints. Counted instructions are not disturbed by a neighbour, so
+# the machine is shared. Needs `valgrind`.
+[commands.ap-fanout-callgrind]
+run = "O=$PWD/target/fanout-cg/$(date -u +%Y%m%dT%H%M%SZ) && mkdir -p $O && cd crates && for n in 0 400; do WZ_CONGESTED_N=$n CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER=\"valgrind --tool=callgrind --callgrind-out-file=$O/congested-$n.out\" cargo test --release -p wz-runtime-tokio --features routing-router-hat --test router_congested_fanout_cost congested_fan_out_cost && WZ_HOT_N=$n CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER=\"valgrind --tool=callgrind --callgrind-out-file=$O/hot-$n.out\" cargo test --release -p wz-runtime-tokio --features routing-router-hat --test router_hot_path_cost hot_path_allocation_budget || exit 1; done && for f in congested-0 congested-400 hot-0 hot-400; do echo \"=== fanout-cg $f\" && callgrind_annotate --threshold=100 $O/$f.out || exit 1; done"
 
 [commands.pico-parity-rust]
 run = "bash scripts/pico-compare.sh parity rust 24"

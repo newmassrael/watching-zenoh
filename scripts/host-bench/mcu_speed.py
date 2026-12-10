@@ -11,7 +11,7 @@ deploy/pico_perf_ceiling_mcu.json.
 
     mcu_speed.py run --images DIR --peer FILE --pacer FILE --zenohd FILE --run DIR [--board mps2/an385]
                      [--qemu-machine MACHINE] [--qemu qemu-system-arm] [--reps 3] [--sizes 8,64,1024]
-                     [--threads st,mt] [--workloads put,sub,rtt,frag-rel,frag-be] [--puts 2000] [--window-ms 2000]
+                     [--threads st,mt] [--workloads put,sub,rtt,frag-rel,frag-be,hold] [--puts 2000] [--window-ms 2000]
                      [--warmup-ms 500] [--offer-rate 1000] [--offer-bytes 128000] [--round-trips 500]
                      [--warmup-round-trips 50] [--timeout-ms 200] [--router-log FILTER] [--zephyr-tree TEXT]
                      [--zephyr-modules FILE]
@@ -25,10 +25,12 @@ deploy/pico_perf_ceiling_mcu.json.
         queue (scripts/lib/zephyr_patch_queue.py --describe), kept in the record as `zephyr`; --zephyr-modules
         names the file of the workspace modules the images were built with, one path a line, kept as
         `zephyr_modules` with the digest that compares two runs' sets.
-    mcu_speed.py --gate RESULT [--table TABLE]
+    mcu_speed.py --gate RESULT [--table TABLE] [--images DIR]
         the gate over a run's mcu-speed.json: every cell of W over P held to its row of TABLE (by default the
-        committed deploy/pico_perf_ceiling_mcu.json). Exit 0 every row held, 1 a row failed, 2 an input
-        refused, 3 nothing failed but a row was not measured
+        committed deploy/pico_perf_ceiling_mcu.json). The images' static RAM is the run's record of it, or
+        read from DIR's <arm>-<threads>.elf for a run that recorded none (a DIR whose images differ from
+        what the run recorded is refused). Exit 0 every row held, 1 a row failed, 2 an input refused, 3
+        nothing failed but a row was not measured
     mcu_speed.py --check-table TABLE
         the committed table's shape, and that its rows are the population of the default matrix of its
         platform
@@ -67,12 +69,14 @@ QEMU's user network and runs the workload against the host probe, which is a pee
          best effort in the other, so each reliability's chain is rejoined. Their heap is the two libraries'
          under the same reassembly: zenoh-pico's buffer of a reliability taken when its first fragment comes,
          wz's reserved at the open. The --sizes list does not apply to them.
+  * hold the frag-rel workload run by a program that first holds every payload block and config the
+         preset holds for a program at once (HOLD), held by its RAM alone: the same promise in both arms.
   * rtt  the probe answers perf/ping on perf/pong; the image times --round-trips after
          --warmup-round-trips, each waited for up to --timeout-ms: the percentiles in microseconds and the
          instructions per round trip.
 
 After its workload the image says the sum of every thread's stack high-water mark and the kernel heap's
-peak. A cell whose image or probe did not give its figures is LOST with the reason. A cell in which QEMU
+peak, and a cell's RAM is its heap's peak plus the image's static RAM (THE RAM). A cell whose image or probe did not give its figures is LOST with the reason. A cell in which QEMU
 could not hand the guest's card a frame is INVALID: it measured the emulator, so it is no repetition of
 either arm, and a row left with too few repetitions is NOT-MEASURED with the reason, never wz's loss.
 Every cell also carries its LAYERS (layers_of): the count of each layer its samples crossed, from the
@@ -87,6 +91,19 @@ better, with its bootstrap 95% interval over at least three repetitions of each 
 perf_matrix.py's judge, lock, ratchet and debt order. A row key is
 <machine>/<threads>/<workload>/<size>/<figure>, and a table states the platform its rows were read on: a
 run on another machine or at another -icount shift is refused against it.
+
+THE RAM a library needs is held, not its heap. Where a reservation lies, in the kernel's heap or in the
+image's own static storage, is the build's choice: a figure a reservation's move from one to the other
+changes would read the move as a gain, and the target structure of a heap-free open makes exactly that
+move (docs/design/mcu-heap-over-pico.md 3.3). A cell's ram_bytes is the image's static RAM (static_ram_of:
+every section the image lays out in RAM but Zephyr's noinit, which holds the kernel heap's pool, the
+threads' stacks and the network's buffers, sized alike in both arms, whose use heap_peak_bytes and
+stack_bytes read) plus the cell's heap peak. One image runs every cell, so the RAM it needs is its worst
+cell's: the gate holds one row per image, <machine>/<threads>/image/worst/ram_bytes, the largest
+ram_bytes of each repetition that ran every cell of the run on that threading arm but the hold cell. A
+cell's heap and RAM are read and reported, not held, since a cell compares the reservations one library
+makes at its open with what the other took for that cell alone; the hold cell, whose program holds what
+arm W reserves for, holds its RAM.
 """
 
 from __future__ import annotations
@@ -122,7 +139,7 @@ TABLE = ROOT / "deploy" / "pico_perf_ceiling_mcu.json"
 PAIR = "W/P"
 ARMS = ("P", "W")
 THREADS = ("st", "mt")
-WORKLOADS = ("put", "sub", "rtt", "frag-rel", "frag-be")
+WORKLOADS = ("put", "sub", "rtt", "frag-rel", "frag-be", "hold")
 DEFAULT_SIZES = (8, 64, 1024)
 #: The workloads that receive samples rejoined from fragments, each the image's `sub` offered by a
 #: publisher of one reliability: zenoh-pico keeps a defragmentation buffer for each reliability and takes
@@ -133,6 +150,11 @@ FRAG_WORKLOADS = {"frag-rel": "reliable", "frag-be": "best-effort"}
 #: The payload of a fragmenting cell: past the 2,048-byte batch both libraries advertise, so it is sent
 #: in fragments, and within the 4,096-byte message both rejoin, with its key and headers.
 FRAG_SIZE = 3072
+#: The workload of the same promise (THE RAM): the image's `sub` at FRAG_SIZE, reliable, run by a
+#: program that first holds every payload block and config the preset holds for it at once
+#: (deploy/zephyr-mcu-speed/src/main.c, run_hold), so the two libraries' RAM is read under the
+#: promise arm W reserves for at its open.
+HOLD = "hold"
 #: The guest's clock advances 2^ICOUNT_SHIFT ns per instruction. At 0 the emulated core is faster than the
 #: host emulates it, so a busy guest's clock runs behind the host's and no lease the guest holds expires
 #: early; and the busy nanoseconds are the instructions themselves.
@@ -164,27 +186,37 @@ METRICS = {
     "sub_msgs_per_busy_s": "higher",
     "rtt_p50_us": "lower", "rtt_p90_us": "lower", "rtt_p99_us": "lower", "rtt_mean_us": "lower",
     "rtt_min_us": "lower", "rtt_max_us": "lower", "instr_per_rtt": "lower", "lost": "lower",
-    "stack_bytes": "lower", "heap_peak_bytes": "lower", "nic_refused": "lower", "udp_drop": "lower",
+    "stack_bytes": "lower", "heap_peak_bytes": "lower", "ram_bytes": "lower", "nic_refused": "lower",
+    "udp_drop": "lower",
 }
 #: The figures the gate holds, per workload. The share the probe got of a put loop is read, not held: a
 #: datagram the emulator's network drops is the network's, and both arms send into the same one.
 GATED = {
-    "put": ("instr_per_put", "put_msgs_per_s", "stack_bytes", "heap_peak_bytes"),
-    "sub": ("instr_per_sample", "sub_msgs_per_busy_s", "stack_bytes", "heap_peak_bytes"),
-    "rtt": ("rtt_p50_us", "rtt_p99_us", "instr_per_rtt", "stack_bytes", "heap_peak_bytes"),
-    "frag-rel": ("instr_per_sample", "sub_msgs_per_busy_s", "stack_bytes", "heap_peak_bytes"),
-    "frag-be": ("instr_per_sample", "sub_msgs_per_busy_s", "stack_bytes", "heap_peak_bytes"),
+    "put": ("instr_per_put", "put_msgs_per_s", "stack_bytes"),
+    "sub": ("instr_per_sample", "sub_msgs_per_busy_s", "stack_bytes"),
+    "rtt": ("rtt_p50_us", "rtt_p99_us", "instr_per_rtt", "stack_bytes"),
+    "frag-rel": ("instr_per_sample", "sub_msgs_per_busy_s", "stack_bytes"),
+    "frag-be": ("instr_per_sample", "sub_msgs_per_busy_s", "stack_bytes"),
+    HOLD: ("ram_bytes",),
 }
+#: The row of one image (THE RAM): the workload and size its key carries in their places, and its figures.
+IMAGE, IMAGE_SIZE = "image", "worst"
+IMAGE_GATED = ("ram_bytes",)
+#: Zephyr's RAM section the image leaves uninitialised: the kernel heap's pool, the threads' stacks and the
+#: network's buffers, configured alike in both arms; what of them a cell uses is heap_peak_bytes and
+#: stack_bytes.
+NOINIT_SECTION = "noinit"
+SHF_WRITE, SHF_ALLOC, SHF_TLS = 0x1, 0x2, 0x400
 
 
 def image_workload(workload: str) -> str:
     """The workload the image runs for a cell of `workload`: a fragmenting cell is its `sub`."""
-    return "sub" if workload in FRAG_WORKLOADS else workload
+    return "sub" if workload in FRAG_WORKLOADS or workload == HOLD else workload
 
 
 def sizes_of(workload: str, sizes) -> tuple[int, ...]:
     """The payload sizes a workload's cells run at: a fragmenting one at FRAG_SIZE alone."""
-    return (FRAG_SIZE,) if workload in FRAG_WORKLOADS else tuple(sizes)
+    return (FRAG_SIZE,) if workload in FRAG_WORKLOADS or workload == HOLD else tuple(sizes)
 
 TAG = "MCU-SPEED"
 RESULT_KEYS = {
@@ -342,6 +374,56 @@ def memory_figures(memory: dict[str, int] | None) -> dict[str, float]:
     if memory is None:
         raise Lost("the image did not report its memory")
     return {"stack_bytes": float(memory["stack_used"]), "heap_peak_bytes": float(memory["heap_peak"])}
+
+
+def static_ram_of(image: bytes) -> dict[str, int]:
+    """The RAM an ELF32 image lays out before it runs, by section: every allocated, writable section but
+    thread-local templates and NOINIT_SECTION. ValueError when it is no such image."""
+    if len(image) < 52 or image[:4] != b"\x7fELF" or image[4] != 1 or image[5] not in (1, 2):
+        raise ValueError("not a 32-bit ELF image")
+    end = "<" if image[5] == 1 else ">"
+    shoff = struct.unpack_from(end + "I", image, 0x20)[0]
+    shentsize, shnum, shstrndx = struct.unpack_from(end + "HHH", image, 0x2E)
+    if shentsize < 40 or shstrndx >= shnum or shoff + shnum * shentsize > len(image):
+        raise ValueError("its section headers are not within it")
+
+    def header(index: int) -> tuple[int, ...]:
+        # sh_name, sh_type, sh_flags, sh_addr, sh_offset, sh_size
+        return struct.unpack_from(end + "6I", image, shoff + index * shentsize)
+
+    names_at = header(shstrndx)[4]
+    out: dict[str, int] = {}
+    for index in range(shnum):
+        name_at, _kind, flags, _addr, _offset, size = header(index)
+        start = names_at + name_at
+        stop = image.find(b"\0", start)
+        if start >= len(image) or stop < 0:
+            raise ValueError("a section's name is not within it")
+        name = image[start:stop].decode("ascii", errors="replace")
+        if (flags & (SHF_WRITE | SHF_ALLOC) == SHF_WRITE | SHF_ALLOC and not flags & SHF_TLS and size
+                and name != NOINIT_SECTION):
+            out[name] = out.get(name, 0) + size
+    return out
+
+
+def image_static_ram(path: pathlib.Path) -> int:
+    """The static RAM of the image at `path` (static_ram_of). OSError or ValueError when it cannot be read."""
+    return sum(static_ram_of(path.read_bytes()).values())
+
+
+def with_ram(cells: list[dict], statics: dict[str, int]) -> list[dict]:
+    """The cells, each measured one whose image's static RAM is known (by <arm>-<threads>) with its
+    ram_bytes: that static RAM plus its heap's peak. The cells given are not changed."""
+    out = []
+    for cell in cells:
+        figures = cell.get("figures")
+        static = statics.get(f"{cell.get('arm')}-{cell.get('threads')}")
+        heap = figures.get("heap_peak_bytes") if isinstance(figures, dict) else None
+        if (cell.get("status") == "measured" and isinstance(static, int) and not isinstance(static, bool)
+                and isinstance(heap, (int, float)) and not isinstance(heap, bool)):
+            cell = dict(cell, figures=dict(figures, ram_bytes=float(static + heap)))
+        out.append(cell)
+    return out
 
 
 def put_figures(result: dict[str, int], memory: dict[str, int] | None, delivered: int | None,
@@ -543,7 +625,7 @@ def cell_args(plan: Plan, workload: str, size: int) -> list[str]:
     if kind == "put":
         tail = [plan.puts, 0, 0]
     elif kind == "sub":
-        tail = [plan.window_ms, plan.warmup_ms, 0]
+        tail = [plan.window_ms, plan.warmup_ms, 1 if workload == HOLD else 0]
     else:
         tail = [plan.round_trips, plan.warmup_round_trips, plan.timeout_ms]
     return ["mcu-speed", plan.locator, kind, str(size)] + [str(v) for v in tail]
@@ -1001,6 +1083,13 @@ def cmd_run(args: argparse.Namespace) -> int:
     if missing:
         print(f"mcu-speed: refused: {images} holds no {', '.join(missing)}", file=sys.stderr)
         return 2
+    statics: dict[str, int] = {}
+    for name in (f"{a}-{t}" for a in ARMS for t in threads):
+        try:
+            statics[name] = image_static_ram(images / f"{name}.elf")
+        except (OSError, ValueError) as why:
+            print(f"mcu-speed: refused: {images / (name + '.elf')}: {why}", file=sys.stderr)
+            return 2
     if args.offer_rate < 1 or args.offer_bytes < 1:
         print("mcu-speed: refused: --offer-rate and --offer-bytes are at least one a second", file=sys.stderr)
         return 2
@@ -1020,6 +1109,7 @@ def cmd_run(args: argparse.Namespace) -> int:
                 warmup_round_trips=args.warmup_round_trips, timeout_ms=args.timeout_ms)
     record = {
         "platform": platform_of(board, ICOUNT_SHIFT),
+        "static_ram_bytes": statics,
         "tree": first_line(["git", "-C", str(ROOT), "rev-parse", "HEAD"]),
         "changes": first_line(["git", "-C", str(ROOT), "status", "--porcelain", "--untracked-files=no"]) != "",
         "qemu": first_line([args.qemu, "--version"]), "zenohd": first_line([args.zenohd, "--version"]),
@@ -1093,7 +1183,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     finally:
         stop_process(router)
     record["end"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-    rows = summarize(cells)
+    rows = summarize(with_ram(cells, statics))
     doc = {"schema": SCHEMA, "record": record, "metrics": METRICS, "cells": cells, "summary": rows}
     (run / "mcu-speed.json").write_text(json.dumps(doc, indent=1, sort_keys=True) + "\n", encoding="utf-8")
     (run / "report.txt").write_text("\n".join(report_lines(rows)) + "\n", encoding="utf-8")
@@ -1123,15 +1213,16 @@ def retried(attempt: Callable[[int], dict], spare: int) -> tuple[dict, int]:
 
 # -- the gate ------------------------------------------------------------------------------------------------
 
-def row_key(machine: str, threads: str, workload: str, size: int, metric: str) -> str:
+def row_key(machine: str, threads: str, workload: str, size: int | str, metric: str) -> str:
     return f"{machine}/{threads}/{workload}/{size}/{metric}"
 
 
 def population(machine: str, sizes: tuple[int, ...] = DEFAULT_SIZES) -> list[str]:
     """Every row a full run of the matrix on one machine gives: each threading arm, workload, size and held
-    figure."""
-    return [row_key(machine, t, w, s, m) for t in THREADS for w in WORKLOADS for s in sizes_of(w, sizes)
-            for m in GATED[w]]
+    figure, and each threading arm's image row."""
+    return [key for t in THREADS
+            for key in [row_key(machine, t, w, s, m) for w in WORKLOADS for s in sizes_of(w, sizes)
+                        for m in GATED[w]] + [row_key(machine, t, IMAGE, IMAGE_SIZE, m) for m in IMAGE_GATED]]
 
 
 def cost_ratio(metric: str, wz: list[float], ref: list[float]) -> tuple[float, float, float]:
@@ -1187,7 +1278,49 @@ def readings(cells: list[dict], machine: str) -> dict[str, pm.Reading]:
                 continue
             point, lo, hi = cost_ratio(metric, ws, rs)
             out[key] = pm.Reading("ratio", point=point, lo=lo, hi=hi, verdict=pm.verdict_of(lo, hi))
+    for threads in sorted({key[0] for key in groups}):
+        found = image_reading(cells, threads)
+        if found is not None:
+            out[row_key(machine, threads, IMAGE, IMAGE_SIZE, "ram_bytes")] = found
     return out
+
+
+def image_reading(cells: list[dict], threads: str) -> pm.Reading | None:
+    """The image row of one threading arm (THE RAM): W over P of the largest ram_bytes of each repetition
+    in which an arm measured every cell the run has on that threading arm, so the two arms' worst cells
+    are over the same cells. A cell wz lost fails the row, as it fails its own; None when an arm ran no
+    cell of it."""
+    mine = [c for c in cells if c["threads"] == threads and c["workload"] in GATED and c["workload"] != HOLD]
+    wanted = {(c["workload"], c["size"]) for c in mine}
+    worst: dict[str, list[float]] = {}
+    lost: dict[str, list[str]] = {}
+    for arm in ARMS:
+        runs = [c for c in mine if c["arm"] == arm]
+        if not runs:
+            return None
+        lost[arm] = [f"r{c['rep']} {c['workload']} {c['size']} B: {c.get('why', 'no reason given')}"
+                     for c in runs if c["status"] == "lost"]
+        reps: dict[int, dict[tuple, object]] = {}
+        for c in runs:
+            if c["status"] == "measured":
+                reps.setdefault(c["rep"], {})[(c["workload"], c["size"])] = c["figures"].get("ram_bytes")
+        worst[arm] = []
+        for got in reps.values():
+            values = list(got.values())
+            if set(got) == wanted and all(isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0
+                                          for v in values):
+                worst[arm].append(float(max(values)))
+    if lost["W"]:
+        return pm.Reading("wz-lost", f"wz lost {len(lost['W'])} cell(s) of the image ({lost['W'][0]})")
+    if not worst["P"] and lost["P"]:
+        return pm.Reading("reference-lost", f"the reference lost a cell of every repetition ({lost['P'][0]})")
+    ws, rs = worst["W"], worst["P"]
+    if len(ws) < pm.MIN_REPS or len(rs) < pm.MIN_REPS:
+        return pm.Reading("too-few", f"{len(ws)} repetition(s) of wz and {len(rs)} of the reference ran every "
+                                     f"cell of the image with its RAM known (the run's record of its images' "
+                                     f"static RAM, or --images), and an interval needs {pm.MIN_REPS} of each")
+    point, lo, hi = cost_ratio("ram_bytes", ws, rs)
+    return pm.Reading("ratio", point=point, lo=lo, hi=hi, verdict=pm.verdict_of(lo, hi))
 
 
 def key_error(key: str, machine: str) -> str | None:
@@ -1199,8 +1332,14 @@ def key_error(key: str, machine: str) -> str | None:
         return f"the key is of the machine {on}, and the table's platform is {machine}"
     if threads not in THREADS:
         return f"the threading arm is one of {', '.join(THREADS)}"
+    if workload == IMAGE:
+        if size != IMAGE_SIZE:
+            return f"an image row's size is {IMAGE_SIZE}, its worst cell"
+        if metric not in IMAGE_GATED:
+            return f"the figure of an image row is one of {', '.join(IMAGE_GATED)}"
+        return None
     if workload not in WORKLOADS:
-        return f"the workload is one of {', '.join(WORKLOADS)}"
+        return f"the workload is one of {', '.join(WORKLOADS)}, or {IMAGE}"
     if not size.isdigit():
         return "the size is a number of bytes"
     if metric not in GATED[workload]:
@@ -1277,7 +1416,30 @@ def load_table(path: pathlib.Path) -> tuple[dict, float, dict]:
         raise pm.Refused(f"{path}: {why}") from None
 
 
-def gate(doc: dict, table: pathlib.Path) -> str:
+def run_statics(doc: dict, images: pathlib.Path | None) -> dict[str, int]:
+    """The static RAM of a run's images by <arm>-<threads>: its record's, or read from `images` for a run
+    that recorded none; images that differ from what the run recorded are refused."""
+    recorded = doc.get("record", {}).get("static_ram_bytes")
+    if recorded is not None and not (isinstance(recorded, dict) and all(
+            isinstance(v, int) and not isinstance(v, bool) and v >= 0 for v in recorded.values())):
+        raise pm.Refused("the run's `static_ram_bytes` is an object of image names and byte counts")
+    if images is None:
+        return dict(recorded or {})
+    given = {}
+    for name in sorted({f"{c['arm']}-{c['threads']}" for c in doc["cells"]}):
+        path = images / f"{name}.elf"
+        try:
+            given[name] = image_static_ram(path)
+        except (OSError, ValueError) as why:
+            raise pm.Refused(f"{path}: {why}") from None
+    differ = sorted(name for name in given if (recorded or {}).get(name, given[name]) != given[name])
+    if differ:
+        raise pm.Refused(f"the run recorded the static RAM of {', '.join(differ)}, and {images} holds other "
+                         f"images of them: give the images the run ran")
+    return given
+
+
+def gate(doc: dict, table: pathlib.Path, images: pathlib.Path | None = None) -> str:
     """Judge a run's cells against the table's rows: the outcome, printed with its rows, edits and debts."""
     if not isinstance(doc, dict) or doc.get("schema") != SCHEMA:
         raise pm.Refused(f"the result is not of schema {SCHEMA}")
@@ -1286,7 +1448,8 @@ def gate(doc: dict, table: pathlib.Path) -> str:
     if ran_on != platform:
         raise pm.Refused(f"the run was made on {json.dumps(ran_on)}, and {table} holds rows read on "
                          f"{json.dumps(platform)}: judge it against a table of its own platform")
-    judged = pm.judge(readings(doc["cells"], platform["qemu_machine"]), held_rows(rows), tolerance)
+    cells = with_ram(doc["cells"], run_statics(doc, images))
+    judged = pm.judge(readings(cells, platform["qemu_machine"]), held_rows(rows), tolerance)
     outcome = pm.print_pair(f"{PAIR} on {platform['board']}", str(table), tolerance, judged)
     edits = {j.key: j.edit for j in judged if j.edit is not None}
     if edits:
@@ -1297,10 +1460,10 @@ def gate(doc: dict, table: pathlib.Path) -> str:
     return outcome
 
 
-def cmd_gate(result: pathlib.Path, table: pathlib.Path) -> int:
+def cmd_gate(result: pathlib.Path, table: pathlib.Path, images: pathlib.Path | None = None) -> int:
     try:
         doc = json.loads(result.read_text(encoding="utf-8"))
-        outcome = gate(doc, table)
+        outcome = gate(doc, table, images)
     except (OSError, ValueError, KeyError, TypeError, AttributeError, pm.Refused) as why:
         print(f"mcu-speed-gate: refused: {why}", file=sys.stderr, flush=True)
         return 2
@@ -1355,6 +1518,29 @@ def _cells(wz: list[float], ref: list[float], workload: str = "put", lost: str =
                 cell.update(status="measured", figures={m: value for m in GATED[workload]})
             out.append(cell)
     return out
+
+
+def _elf(sections: list[tuple[str, int, int, int]]) -> bytes:
+    """A little-endian ELF32 of section headers only: each (name, flags, size, type), and its names."""
+    names = b"\0" + b"".join(name.encode("ascii") + b"\0" for name, _, _, _ in sections) + b".shstrtab\0"
+    shoff = 52 + len(names)
+    headers = [bytes(40)]
+    at = 1
+    for name, flags, size, kind in sections:
+        headers.append(struct.pack("<10I", at, kind, flags, 0x20000000, 0, size, 0, 0, 4, 0))
+        at += len(name) + 1
+    headers.append(struct.pack("<10I", at, 3, 0, 0, 52, len(names), 0, 0, 1, 0))
+    head = b"\x7fELF\x01\x01\x01" + bytes(9) + struct.pack("<HHIIIIIHHHHHH", 2, 40, 1, 0, 0, shoff, 0, 52, 32, 0,
+                                                            40, len(headers), len(headers) - 1)
+    return head + names + b"".join(headers)
+
+
+def _raises(call) -> Exception | None:
+    try:
+        call()
+    except Exception as why:  # noqa: BLE001  -- the selftest reads what a refusal says
+        return why
+    return None
 
 
 def cmd_selftest() -> int:
@@ -1567,6 +1753,11 @@ def cmd_selftest() -> int:
            "enable=on,target=native,arg=mcu-speed,arg=udp/10.0.2.2:1,arg=rtt,arg=64,arg=500,arg=50,arg=200")
     expect("a put cell carries its puts", cell_args(plan, "put", 8)[4:] == ["2000", "0", "0"])
     expect("a sub cell carries its window and warm-up", cell_args(plan, "sub", 8)[4:] == ["2000", "500", "0"])
+    expect("the hold cell runs the image's sub workload at the fragmenting size, holding the promise first",
+           cell_args(plan, HOLD, FRAG_SIZE)[2:] == ["sub", str(FRAG_SIZE), "2000", "500", "1"]
+           and sizes_of(HOLD, DEFAULT_SIZES) == (FRAG_SIZE,) and image_workload(HOLD) == "sub")
+    expect("the hold cell's pacer publishes reliable", "-u" not in probe_argv(plan, "pub", FRAG_SIZE,
+                                                                          FRAG_WORKLOADS.get(HOLD) == "best-effort"))
     expect("a fragmenting cell runs the image's sub workload at its size",
            cell_args(plan, "frag-be", FRAG_SIZE)[2:] == ["sub", str(FRAG_SIZE), "2000", "500", "0"])
     expect("the best-effort cell's pacer publishes best effort, and every other publishes reliable",
@@ -1632,7 +1823,93 @@ def cmd_selftest() -> int:
         expect(f"a {frag} cell no arm received a sample in fails, whatever its row says",
                [j.outcome for j in judged if j.key == key] == ["FAIL"])
     found = readings(_cells([1.0, 1.0, 1.0], [2.0, 2.0, 2.0], workload="rtt"), "m")
-    expect("a round-trip cell gives its five held rows", len(found) == len(GATED["rtt"]))
+    expect("a round-trip cell gives its held rows and its image's row",
+           sorted(found) == sorted([row_key("m", "st", "rtt", 64, m) for m in GATED["rtt"]]
+                                   + ["m/st/image/worst/ram_bytes"]))
+    expect("an image whose static RAM no run recorded is not measured",
+           found["m/st/image/worst/ram_bytes"].state == "too-few" and "--images" in found["m/st/image/worst/ram_bytes"].why)
+
+    # The RAM. An image whose session moved from the kernel's heap into its own static storage reads a
+    # heap near nothing and a RAM no smaller: the move is no gain, so the figure held is the RAM.
+    moved = [{"arm": arm, "threads": "st", "workload": "put", "size": 64, "rep": rep, "status": "measured",
+              "figures": {"heap_peak_bytes": heap, "ram_bytes": heap + static}}
+             for arm, heap, static in (("W", 200.0, 87000.0), ("P", 28000.0, 19848.0)) for rep in (1, 2, 3)]
+    found = readings(moved, "m")
+    expect("the heap is read and not held: a reservation moved into static storage wins no row",
+           "m/st/put/64/heap_peak_bytes" not in found)
+    expect("the image's RAM, its statics and its heap, is held and reads the move as no gain",
+           getattr(found.get("m/st/image/worst/ram_bytes"), "verdict", None) == "LOSS")
+
+    # An image's static RAM, from a synthetic ELF32 of the sections a Zephyr image has.
+    elf = _elf([("text", 0x6, 4000, 1), ("datas", 0x3, 892, 1), ("tbss", 0x403, 8, 8), ("bss", 0x3, 18084, 8),
+                ("noinit", 0x3, 330944, 8), ("rodata", 0x2, 3768, 1)])
+    expect("the static RAM is every allocated, writable section but thread-local templates and noinit",
+           static_ram_of(elf) == {"datas": 892, "bss": 18084})
+    expect("an image that is no ELF32 is refused", "ELF" in str(_raises(lambda: static_ram_of(b"\x7fELF\x02" + bytes(60)))))
+    expect("section headers past the image's end are refused",
+           "within" in str(_raises(lambda: static_ram_of(elf[:len(elf) - 10]))))
+    cells = [{"arm": "W", "threads": "st", "workload": "put", "size": 8, "rep": 1, "status": "measured",
+              "figures": {"heap_peak_bytes": 100.0}},
+             {"arm": "W", "threads": "st", "workload": "put", "size": 8, "rep": 2, "status": "lost", "why": "open"},
+             {"arm": "P", "threads": "mt", "workload": "put", "size": 8, "rep": 1, "status": "measured",
+              "figures": {"heap_peak_bytes": 100.0}}]
+    ram = with_ram(cells, {"W-st": 1000})
+    expect("a measured cell's RAM is its image's static RAM and its heap's peak",
+           ram[0]["figures"] == {"heap_peak_bytes": 100.0, "ram_bytes": 1100.0})
+    expect("a lost cell, and a cell of an image whose static RAM is unknown, get no RAM",
+           ram[1] == cells[1] and "ram_bytes" not in ram[2]["figures"])
+    expect("the cells given are not changed", "ram_bytes" not in cells[0]["figures"])
+
+    def image_cells(wz: list[dict], ref: list[dict]) -> list[dict]:
+        """Cells of the st image: per arm, a list of repetitions, each {(workload, size): ram or a reason}."""
+        out = []
+        for arm, reps in (("W", wz), ("P", ref)):
+            for rep, got in enumerate(reps, 1):
+                for (workload, size), value in got.items():
+                    cell = {"arm": arm, "threads": "st", "workload": workload, "size": size, "rep": rep}
+                    if isinstance(value, str):
+                        cell.update(status="lost", why=value)
+                    else:
+                        cell.update(status="measured", figures={"ram_bytes": value})
+                    out.append(cell)
+        return out
+
+    both = {("put", 8): 60000.0, ("frag-rel", FRAG_SIZE): 61000.0}
+    small = {("put", 8): 20000.0, ("frag-rel", FRAG_SIZE): 30000.0}
+    row = image_reading(image_cells([both] * 3, [small] * 3), "st")
+    expect("an image row is W over P of each repetition's worst cell",
+           row.state == "ratio" and math.isclose(row.point, 61000.0 / 30000.0) and row.verdict == "LOSS")
+    row = image_reading(image_cells([both] * 3, [small, small, {("put", 8): 20000.0}]), "st")
+    expect("a repetition that did not measure every cell of the image gives no worst cell",
+           row.state == "too-few" and row.why.startswith("3 repetition(s) of wz and 2 of the reference"))
+    row = image_reading(image_cells([both, both, {("put", 8): 60000.0, ("frag-rel", FRAG_SIZE): "open"}],
+                                    [small] * 3), "st")
+    expect("a cell of the image wz lost fails the image's row", row.state == "wz-lost" and "frag-rel" in row.why)
+    expect("an image an arm ran no cell of has no row", image_reading(image_cells([both] * 3, []), "st") is None)
+    held_too = [{**got, (HOLD, FRAG_SIZE): 99000.0} for got in [both] * 3]
+    row = image_reading(image_cells(held_too, [small] * 3), "st")
+    expect("the hold cell is no cell of the image's row",
+           row.state == "ratio" and math.isclose(row.point, 61000.0 / 30000.0))
+    found = readings(image_cells(held_too, [{**got, (HOLD, FRAG_SIZE): 90000.0} for got in [small] * 3]), "m")
+    expect("the hold cell's RAM is held", math.isclose(found[f"m/st/{HOLD}/{FRAG_SIZE}/ram_bytes"].point, 1.1))
+    with tempfile.TemporaryDirectory() as tmp:
+        images = pathlib.Path(tmp)
+        (images / "W-st.elf").write_bytes(elf)
+        (images / "P-st.elf").write_bytes(elf)
+        run_doc = {"record": {}, "cells": image_cells([both], [small])}
+        expect("a run that recorded no static RAM is given its images'",
+               run_statics(run_doc, images) == {"P-st": 18976, "W-st": 18976})
+        expect("a run's recorded static RAM is read without images",
+               run_statics({"record": {"static_ram_bytes": {"W-st": 5}}, "cells": []}, None) == {"W-st": 5})
+        recorded = dict(run_doc, record={"static_ram_bytes": {"W-st": 23216, "P-st": 18976}})
+        expect("images that are not the ones the run recorded are refused",
+               "W-st" in refused(lambda: run_statics(recorded, images)))
+        expect("a run's static RAM that is no table of counts is refused",
+               "static_ram_bytes" in refused(lambda: run_statics({"record": {"static_ram_bytes": {"W-st": "1"}}},
+                                                                 None)))
+        expect("an image that cannot be read is refused",
+               "M-st.elf" in refused(lambda: run_statics({"record": {}, "cells": [
+                   {"arm": "M", "threads": "st", "workload": "put", "size": 8, "rep": 1, "status": "lost"}]}, images)))
 
     # A repetition the emulator did not carry is thrown away and the cell run again, within the spare
     # attempts its cell has; a repetition the stacks lost is a result and is not run again.
@@ -1687,11 +1964,15 @@ def cmd_selftest() -> int:
     # The table.
     machine = BOARDS[DEFAULT_BOARD].machine
     expect("the default matrix is two threading arms, each workload at its sizes, and their figures",
-           len(population(machine)) == len(THREADS) * sum(len(sizes_of(w, DEFAULT_SIZES)) * len(GATED[w])
-                                                           for w in WORKLOADS))
+           len(population(machine)) == len(THREADS) * (sum(len(sizes_of(w, DEFAULT_SIZES)) * len(GATED[w])
+                                                            for w in WORKLOADS) + len(IMAGE_GATED)))
     expect("a fragmenting workload's rows are at its one size past the batch",
-           f"{machine}/st/frag-be/{FRAG_SIZE}/heap_peak_bytes" in population(machine)
-           and f"{machine}/st/frag-be/8/heap_peak_bytes" not in population(machine))
+           f"{machine}/st/frag-be/{FRAG_SIZE}/stack_bytes" in population(machine)
+           and f"{machine}/st/frag-be/8/stack_bytes" not in population(machine))
+    expect("each threading arm has its image row, and no cell's heap is held",
+           [k for k in population(machine) if "/image/" in k]
+           == [f"{machine}/{t}/image/worst/ram_bytes" for t in THREADS]
+           and not [k for k in population(machine) if k.endswith("/heap_peak_bytes")])
 
     def table_text(rows: dict, **head) -> str:
         doc = {"schema": TABLE_SCHEMA, "pair": PAIR, "platform": platform_of(DEFAULT_BOARD, 0),
@@ -1723,6 +2004,12 @@ def cmd_selftest() -> int:
     expect("a ratchet with its debt and a lock without one are read", parse_table(table_text({
         put8: {"held": {"ratio_at_most": 1.2}, "debt": DEBT_DEFAULT},
         f"{machine}/st/put/8/stack_bytes": {"held": {"locked": True}, "debt": None}}))[0][put8]["debt"] == DEBT_DEFAULT)
+    expect("an image row of a size that is no worst cell is refused", "worst" in refused(
+        lambda: parse_table(table_text({f"{machine}/st/image/8/ram_bytes": empty}))))
+    expect("an image row of another figure is refused", "figure" in refused(
+        lambda: parse_table(table_text({f"{machine}/st/image/worst/heap_peak_bytes": empty}))))
+    expect("a cell's heap is not held", "figure" in refused(
+        lambda: parse_table(table_text({f"{machine}/st/put/8/heap_peak_bytes": empty}))))
     expect("a key written twice is refused", "twice" in refused(
         lambda: parse_table('{"schema": "%s", "schema": "%s"}' % (TABLE_SCHEMA, TABLE_SCHEMA))))
 
@@ -1768,8 +2055,10 @@ def main(argv: list[str]) -> int:
         parser = argparse.ArgumentParser(prog="mcu_speed.py --gate")
         parser.add_argument("result")
         parser.add_argument("--table", default=str(TABLE))
+        parser.add_argument("--images", default=None)
         args = parser.parse_args(argv[2:])
-        return cmd_gate(pathlib.Path(args.result), pathlib.Path(args.table))
+        return cmd_gate(pathlib.Path(args.result), pathlib.Path(args.table),
+                        pathlib.Path(args.images) if args.images else None)
     if len(argv) < 2 or argv[1] != "run":
         print(__doc__, file=sys.stderr)
         return 64

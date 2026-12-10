@@ -26,7 +26,12 @@ as having no valid rate, and the pair that is the CONTROL (the same library on b
 one: a cell graded against a control that passes nothing is not graded.
 
   nodrop.py --bin-dir DIR [--sizes 8,64,1024] [--reps 3] [--trial-s 3] [--pairs PP,WW,PW,WP]
-            [--pub-cpus 6,7] [--sub-cpus 10,11] [--wz-env "VAR=value ..."]
+            [--pub-cpus CPUS] [--sub-cpus CPUS] [--wz-env "VAR=value ..."]
+
+The publisher and the subscriber are pinned by the one rule of cpu_layout.py (plan pair, roles pub and sub):
+a side whose flag names CPUs is held to them once checked, a side whose flag is unset is derived from the
+host's topology, and the runner itself is pinned to the harness's core. The head says the layout (a
+`layout:` line, the record as JSON), so a reading states the CPUs it ran on.
 
 DIR holds paced_pub_P, count_sub_P (built against zenoh-pico) and paced_pub_W, count_sub_W (against
 libwz_capi_pico). A pair is `<publisher><subscriber>`.
@@ -36,6 +41,7 @@ from __future__ import annotations
 
 import argparse
 import glob
+import json
 import os
 import random
 import re
@@ -46,6 +52,11 @@ import statistics
 import subprocess
 import sys
 import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import cpu_layout  # noqa: E402 -- the one rule of the CPUs a measurement runs on
+from cpu_layout import cpu_list  # noqa: E402 -- read here, and by the runners that import it from here
 
 CLOCK_TICKS = os.sysconf("SC_CLK_TCK")
 FOREIGN_LIMIT = 0.10
@@ -79,18 +90,6 @@ def command(variant: str, cpus: str, wz_env: str, argv: list[str]) -> list[str]:
 
 BATCH = False  # set by --batch: the puts of a 1 ms slot are one batch (paced_pub -b)
 LAST_FOREIGN = ""  # the shares of the pinned CPUs that something else used, in the last disturbed trials
-
-
-def cpu_list(spec: str) -> list[int]:
-    """`6,7` or `6-9,12` as the CPUs they name."""
-    out: list[int] = []
-    for part in spec.split(","):
-        if "-" in part:
-            low, high = part.split("-")
-            out.extend(range(int(low), int(high) + 1))
-        elif part:
-            out.append(int(part))
-    return out
 
 
 def busy_seconds(cpus: list[int]) -> float:
@@ -331,14 +330,23 @@ def main() -> int:
     parser.add_argument("--reps", type=int, default=3)
     parser.add_argument("--trial-s", type=int, default=3)
     parser.add_argument("--pairs", default="PP,WW,PW,WP")
-    parser.add_argument("--pub-cpus", default="6,7")
-    parser.add_argument("--sub-cpus", default="10,11")
+    parser.add_argument("--pub-cpus", default="", help="the publisher's CPUs; unset, derived (cpu_layout.py)")
+    parser.add_argument("--sub-cpus", default="", help="the subscriber's CPUs; unset, derived (cpu_layout.py)")
     parser.add_argument("--wz-env", default="")
     parser.add_argument("--batch", action="store_true",
                         help="the puts of each 1 ms slot are one batch (zp_batch_start / zp_batch_stop)")
     args = parser.parse_args()
     global BATCH
     BATCH = args.batch
+    try:
+        layout = cpu_layout.resolve("pair", {"pub": args.pub_cpus, "sub": args.sub_cpus},
+                                    {"pub": "--pub-cpus", "sub": "--sub-cpus"})
+    except cpu_layout.Refused as why:
+        print(f"nodrop: NOT-MEASURED, no layout on this host: {why}", flush=True)
+        return 2
+    args.pub_cpus, args.sub_cpus = layout.spec("pub"), layout.spec("sub")
+    print(f"layout: {json.dumps(layout.record(), sort_keys=True)}", flush=True)
+    layout.pin_harness()
 
     print(f"no-drop rate (RFC 2544), trials of {args.trial_s} s, resolution {RESOLUTION * 100:.0f} percent; "
           f"puts {'batched per 1 ms slot' if BATCH else 'one by one'}; "

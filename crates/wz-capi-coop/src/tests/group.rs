@@ -3586,10 +3586,10 @@ mod cut {
     /// How long a test's socket stays full under a put that waits for it.
     const FULL_FOR: Duration = Duration::from_millis(100);
 
-    /// A group's read is never stopped for room, so where its socket has no room for the Final of
-    /// a Request refused for want of a row, the Final waits in the group's row, and the next
-    /// Request refused while it waits finds the row's one place taken: its Final is dropped and
-    /// counted as a reply the group's congestion drops. The CONTROL is the first refused Request,
+    /// A group's Requests are never kept for room, so where its socket has no room for the Final of
+    /// a Request refused for want of a row, the Final waits in the group's row, and a Request
+    /// refused while the row's places are taken has its Final dropped and counted as a reply the
+    /// group's congestion drops. The CONTROL is the first refused Request,
     /// whose Final the row keeps and nothing counts dropped. Turned red by a second Final that is
     /// not counted (`GroupTx::count_reply_drop` left out of `Session::keep_refused_final`),
     /// or one kept in the place of the first.
@@ -3677,8 +3677,8 @@ mod cut {
             "CONTROL: the first refused Final is sent or waits in the group's row"
         );
         // The group's stage takes a Final while it has room of its own; once it holds what the
-        // socket refused, a refused Final waits in the row, and the one after it finds the row's
-        // place taken.
+        // socket refused, a refused Final waits in the row, and one after them finds the row's
+        // places taken.
         let mut asked = 1;
         while second.engine.group_reply_drops() == before && asked < 8 {
             asked += 1;

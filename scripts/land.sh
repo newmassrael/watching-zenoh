@@ -38,8 +38,8 @@
 # It runs no verification lane, and neither does the queue: admission is the
 # integrator's judgment by the pre-push hook's publication, pin and SSOT gates (owner
 # decision 2026-12-05, a landing within five minutes). Hosted CI runs every lane on each
-# push to main, and a red there is paid as a round of its own; `scripts/verify-once.sh`
-# re-runs a lane on demand, by digest. A lane run here would stand between every item
+# push to main, and a red there is a round with an owner; `scripts/verify-once.sh`
+# runs again, by digest, a red lane that run named. A lane run here or before here would stand between every item
 # and the queue and judge a tree the queue has not merged yet
 # (docs/rfc/0001-a-lane-lands-alone-and-a-verdict-is-keyed-by-what-it-read.md, 7).
 #

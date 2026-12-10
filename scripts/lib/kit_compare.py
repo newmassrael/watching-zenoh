@@ -46,8 +46,10 @@ Then each image against the reference (`--ref`, the first image by default), by 
 same shape on a host: the same manifest, alternating rounds, and in each boot's directory a
 `host.json` in place of the capture and the console. It holds one figure per metric for that boot
 (scripts/host-bench/parity.py: the median round trip, the median throughput and the CPU per message
-at each size, the RSS and the heap peak of each workload's two processes) and the workloads the boot
-lost. The run's `sizes/<image>/binary` is the file the image's size cells read (the shared library
+at each size, the RSS and the heap peak of each workload's two processes), the workloads the boot
+lost and the CPU layout it ran on (`layout`, scripts/host-bench/cpu_layout.py). Every boot of a run must
+carry one layout: a run whose boots ran on two is refused, since a figure read on other CPUs is not the
+same figure, and a boot written before the record is read as parity.py's LEGACY_LAYOUT. The run's `sizes/<image>/binary` is the file the image's size cells read (the shared library
 of a C family, a program of the Rust family), with `binary.stripped` beside it.
 
 Every host metric is a distribution over boots, the memory figures included (a host's heap and
@@ -98,6 +100,8 @@ HEAP_LINE = re.compile(r"mem: heap peak (\d+) of (\d+) bytes")
 THREAD_LINE = re.compile(r"mem: stack (\S+) used=(\d+) size=(\d+)")
 #: A host boot's figures (scripts/host-bench/parity.py), in place of a kit boot's capture and console.
 HOST_BOOT = "host.json"
+#: The runners of a host run: parity.py, and cpu_layout.py, whose record a host boot carries.
+HOST_BENCH = pathlib.Path(__file__).resolve().parents[1] / "host-bench"
 #: The metrics, kit or host, that are better when larger; every other one is better when smaller.
 HIGHER_IS_BETTER = ("throughput_",)
 
@@ -149,6 +153,7 @@ class Image:
     lost: dict[str, int] = field(default_factory=dict)  # a host run: workload -> boots that lost it
     file_bytes: int | None = None  # a host run: the stripped file the size cells read
     boots: int = 0
+    layout: dict | None = None  # a host run: the CPU layout its boots ran on (cpu_layout.py's record)
 
     @property
     def is_host(self) -> bool:
@@ -232,10 +237,26 @@ def verdict_size(mine: int, ref: int) -> str:
     return "WIN" if mine < ref else "LOSS" if mine > ref else "TIE"
 
 
-def read_host_boot(run: pathlib.Path, boot: pathlib.Path, image: Image) -> None:
-    """A host boot: its figures appended to the image's, and its sizes read once from the run."""
+def host_layout(figures: dict, where: str) -> dict:
+    """The CPU layout a host boot ran on: its record, or for a boot written before there was one, parity.py's
+    old fixed default marked LEGACY. A record of another shape is a ValueError."""
+    if str(HOST_BENCH) not in sys.path:
+        sys.path.insert(0, str(HOST_BENCH))
+    import cpu_layout
+    from parity import LEGACY_LAYOUT
+
+    try:
+        return cpu_layout.recorded(figures, {}, LEGACY_LAYOUT)
+    except (cpu_layout.Refused, ValueError) as why:
+        raise ValueError(f"{where}: {why}") from None
+
+
+def read_host_boot(run: pathlib.Path, boot: pathlib.Path, image: Image) -> dict:
+    """A host boot: its figures appended to the image's, and its sizes read once from the run; the layout it
+    ran on is returned."""
     figures = json.loads((boot / HOST_BOOT).read_text())
     image.boots += 1
+    image.layout = host_layout(figures, str(boot / HOST_BOOT))
     for metric, value in figures.get("values", {}).items():
         image.host.setdefault(metric, []).append(float(value))
     for workload in figures.get("lost", {}):
@@ -244,10 +265,12 @@ def read_host_boot(run: pathlib.Path, boot: pathlib.Path, image: Image) -> None:
     if image.file_bytes is None and (sizes / "binary").is_file():
         image.size = berkeley_size(sizes / "binary", "size")
         image.file_bytes = (sizes / "binary.stripped").stat().st_size
+    return image.layout
 
 
 def read_run(run: pathlib.Path, node: str) -> dict[str, Image]:
     images: dict[str, Image] = {}
+    first_layout: tuple[str, dict] | None = None
     for line in (run / "manifest.tsv").read_text().splitlines():
         if not line.strip():
             continue
@@ -255,7 +278,16 @@ def read_run(run: pathlib.Path, node: str) -> dict[str, Image]:
         boot = run / sub
         image = images.setdefault(key, Image(key))
         if (boot / HOST_BOOT).is_file():
-            read_host_boot(run, boot, image)
+            layout = read_host_boot(run, boot, image)
+            if first_layout is None:
+                first_layout = (sub, layout)
+            else:
+                import cpu_layout
+
+                differ = cpu_layout.comparable(first_layout[1], layout)
+                if differ is not None:
+                    raise ValueError(f"the boots {first_layout[0]} and {sub} ran on two CPU layouts and do not "
+                                     f"compare: {differ}")
             continue
         elf = pathlib.Path((boot / "elf.path").read_text().strip())
         size = berkeley_size(elf)
@@ -278,6 +310,10 @@ def report(images: dict[str, Image], ref_key: str) -> list[str]:
     for image in images.values():
         s = image.size
         if image.is_host:
+            if image.layout is not None:
+                import cpu_layout
+
+                out.append(f"kit-compare: {image.key}: layout {cpu_layout.describe(image.layout)}")
             if s is not None:
                 out.append(f"kit-compare: {image.key}: text {s.text}, data {s.data}, bss {s.bss}; "
                            f"stripped file {image.file_bytes} bytes")
@@ -551,6 +587,30 @@ def selftest() -> int:
         slower["wz"].host = {"throughput_8B": [4.0e5, 4.1e5, 3.9e5, 4.0e5]}
         expect("a lower throughput is a LOSS",
                cells(slower, "orig")[0].verdict == "LOSS")
+        expect("a host boot written before the layout record is read as the old fixed layout, marked LEGACY",
+               host["wz"].layout is not None and host["wz"].layout.get("legacy") == "fixed-default"
+               and any("wz: layout client 4-7, server 8-11 (LEGACY" in line for line in host_lines))
+        layout = {"schema": "wz-cpu-layout/1", "roles": {"client": [1, 5], "server": [2, 6]},
+                  "cores": {"client": [[1, 5]], "server": [[2, 6]]}, "how": "derived"}
+        for rnd in range(1, 7):
+            for key in ("orig", "wz"):
+                boot = run / f"{key}-r{rnd}" / HOST_BOOT
+                figures = json.loads(boot.read_text())
+                figures["layout"] = layout
+                boot.write_text(json.dumps(figures))
+        expect("a run whose boots carry one layout is read, and its layout is the boots'",
+               read_run(run, NODE_DEFAULT)["wz"].layout == layout)
+        boot = run / "wz-r4" / HOST_BOOT
+        figures = json.loads(boot.read_text())
+        figures["layout"] = dict(layout, roles={"client": [3, 7], "server": [2, 6]})
+        boot.write_text(json.dumps(figures))
+        try:
+            read_run(run, NODE_DEFAULT)
+            said = ""
+        except ValueError as why:
+            said = str(why)
+        expect("a run whose boots ran on two layouts is refused, naming the boots and the role",
+               "orig-r1 and wz-r4 ran on two CPU layouts" in said and "the client role ran on CPUs 1,5" in said)
     print(f"  kit-compare selftest: {'PASS' if not fails else f'{fails} FAIL'}")
     return 1 if fails else 0
 
