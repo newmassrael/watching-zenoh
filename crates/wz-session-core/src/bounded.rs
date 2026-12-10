@@ -1585,6 +1585,34 @@ pub fn heap_copy(s: &[u8]) -> Option<Vec<u8>> {
     Some(copy)
 }
 
+/// [`heap_copy`] of a text: a heap text of its own holding `s`, or `None` when the heap has no
+/// room for it.
+#[cfg(feature = "alloc")]
+pub fn heap_text_copy(s: &str) -> Option<String> {
+    let mut copy = String::new();
+    push_heap_text(&mut copy, s).ok()?;
+    Some(copy)
+}
+
+/// Append `value` to `rows` on the heap, or hand it back when the heap has no room for one more
+/// row. The room is asked with `try_reserve` and the row written into it, so the append has no
+/// path that ends the program, where `Vec::push` growing would; every heap sequence of the crate
+/// that a door grows by a row grows through this.
+#[cfg(feature = "alloc")]
+pub fn push_heap_row<T>(rows: &mut Vec<T>, value: T) -> Result<(), CapacityFull<T>> {
+    if rows.try_reserve(1).is_err() {
+        return Err(CapacityFull(value));
+    }
+    let len = rows.len();
+    let Some(cell) = rows.spare_capacity_mut().first_mut() else {
+        return Err(CapacityFull(value));
+    };
+    cell.write(value);
+    // SAFETY: the first cell past the length holds the row written just above.
+    unsafe { rows.set_len(len.saturating_add(1)) };
+    Ok(())
+}
+
 impl<const N: usize> TextBacking for heapless::String<N> {
     #[inline(always)]
     fn empty() -> Self {

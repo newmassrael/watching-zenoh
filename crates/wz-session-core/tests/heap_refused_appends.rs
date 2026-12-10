@@ -15,7 +15,9 @@ use wz_session_core::bounded::{
     heap_copy, push_heap_bytes, push_heap_text, CapacityFull, TextBacking,
 };
 use wz_session_core::encoding_hint::try_parts_to_bytes;
+use wz_session_core::json5::{parse, Json5Value};
 use wz_session_core::keyexpr_canon::{check_outbound_keyexpr_pico_safe, OutboundKeyexprError};
+use wz_session_core::text_out::{HeapText, TextOut};
 
 thread_local! {
     /// Whether every allocation this thread asks for is refused.
@@ -156,4 +158,63 @@ fn a_planner_the_heap_refuses_is_none() {
     assert!(refused(Plan::try_boxed).is_none());
     let planner = Plan::try_boxed().expect("the heap has room");
     assert_eq!(planner.state(&1), None);
+}
+
+/// A document read on a heap with no room is refused with the reader's word for that, which is
+/// not a fault of the document, and one that asks for no memory still reads. Turned red by the
+/// parser growing a member list, an element list or a string the infallible way, which ends the
+/// process on the refusal.
+#[test]
+fn a_document_the_heap_has_no_room_for_is_refused_as_no_room() {
+    let document = "{mode: 'peer', connect: {endpoints: ['tcp/1.2.3.4:7447']}}";
+    let refusal = refused(|| parse(document)).expect_err("the heap has no room");
+    assert!(refusal.is_no_room(), "{refusal}");
+    for elements in ["[true, null]", "['x']", "[7]"] {
+        let refusal = refused(|| parse(elements)).expect_err(elements);
+        assert!(refusal.is_no_room(), "{elements}: {refusal}");
+    }
+    assert_eq!(
+        refused(|| parse("{}")),
+        Ok(Json5Value::Object(Vec::new())),
+        "an empty object asks for no memory"
+    );
+    assert_eq!(refused(|| parse("true")), Ok(Json5Value::Bool(true)));
+    // CONTROL: the same document reads with room, and a malformed one is a fault of the document.
+    assert!(parse(document).is_ok());
+    let fault = parse("{mode: }").expect_err("no value");
+    assert!(!fault.is_no_room(), "{fault}");
+}
+
+/// A copy, a text and a leaf walk of a value on a heap with no room are refusals, where `clone`
+/// and `to_json5_text` would end the process; a value that holds no memory copies. Turned red by
+/// `try_clone` copying with `clone` or `to_owned`, or the text growing a `String`.
+#[test]
+fn a_copy_text_or_walk_the_heap_has_no_room_for_is_refused() {
+    let value = parse("{a: ['x', 1], b: {c: null}}").expect("a document");
+    assert!(refused(|| value.try_clone()).is_err());
+    assert!(refused(|| value.try_to_json5_text()).is_err());
+    assert!(refused(|| value.try_for_each_leaf::<CapacityFull<()>>("", |_, _| Ok(()))).is_err());
+    assert_eq!(
+        refused(|| Json5Value::Null.try_clone()).ok(),
+        Some(Json5Value::Null)
+    );
+    // CONTROL: with room each answers what the infallible form does.
+    assert_eq!(value.try_clone().ok(), Some(value.clone()));
+    assert_eq!(value.try_to_json5_text().ok(), Some(value.to_json5_text()));
+}
+
+/// A heap text refuses a write the heap has no room for, writes nothing after it and answers the
+/// refusal at its end; one with room hands out every piece. Turned red by a sink that keeps
+/// writing past a refusal or answers the text it holds after one.
+#[test]
+fn a_heap_text_answers_a_refused_write_at_its_end() {
+    let mut text = HeapText::new();
+    refused(|| text.push_str("key"));
+    text.push_str("/expr");
+    assert!(text.finish().is_err());
+    let mut whole = HeapText::new();
+    whole.push_str("key");
+    whole.push('/');
+    whole.push_u64(7);
+    assert_eq!(whole.finish().ok().as_deref(), Some("key/7"));
 }
