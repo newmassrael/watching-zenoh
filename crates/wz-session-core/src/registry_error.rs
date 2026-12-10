@@ -64,6 +64,11 @@ pub enum RegisterError {
     /// the one of its own key) has as many holders as its count holds
     /// ([`crate::session_tables::KeyexprHolds`]).
     KeyexprHoldsFull,
+    /// The entries of the entry's kind, counted with the slots kept past those of its kind that went
+    /// while told to a peer, are as many as it admits, though those standing alone are fewer: room
+    /// held for retractions not yet told, given back as each peer takes them. Produced only by
+    /// tables that keep what each peer was told.
+    RetractionsOwed,
 }
 
 impl core::fmt::Display for RegisterError {
@@ -80,6 +85,9 @@ impl core::fmt::Display for RegisterError {
             Self::OwnerGone => f.write_str("the entity the declaration is made on is not declared"),
             Self::KeyexprHoldsFull => {
                 f.write_str("a declaration the entity names has no room for one more holder")
+            }
+            Self::RetractionsOwed => {
+                f.write_str("registry room is held by retractions not yet told to a peer")
             }
         }
     }

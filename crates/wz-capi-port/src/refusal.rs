@@ -60,6 +60,10 @@ pub enum Refusal {
     /// (`vendor/zenoh-pico/src/session/cancellation.c` @
     /// `z_result_t _z_cancellation_token_add_on_cancel_handler(`).
     Cancelled,
+    /// The session holds as many of these as its bounds allow once the slots kept past those that
+    /// went are counted, each kept until every peer told of its row took the row's retraction: room
+    /// given back as the retractions are told, not by an undeclaration.
+    RetractionsOwed,
 }
 
 /// A key the gate refused is named by its cause alone, of the two a caller can act on: the gate's
@@ -100,6 +104,7 @@ impl From<RegisterError> for Refusal {
             // everything of a closed session is.
             RegisterError::OwnerGone => Self::Closed,
             RegisterError::KeyexprHoldsFull => Self::KeyHoldsFull,
+            RegisterError::RetractionsOwed => Self::RetractionsOwed,
         }
     }
 }
@@ -121,6 +126,9 @@ impl core::fmt::Display for Refusal {
             Self::KeyOutsideSet => "the key is outside the image's key set",
             Self::GroupsPastBound => "the get reached more groups than the session joins at once",
             Self::Cancelled => "the get's cancellation token was cancelled before it was asked",
+            Self::RetractionsOwed => {
+                "the session's room for these waits on retractions not yet told"
+            }
         })
     }
 }
@@ -151,6 +159,7 @@ mod tests {
             Refusal::KeyRoleUndeclared,
             Refusal::GroupsPastBound,
             Refusal::Cancelled,
+            Refusal::RetractionsOwed,
         ];
         let texts: Vec<_> = all.iter().map(ToString::to_string).collect();
         for (at, text) in texts.iter().enumerate() {
@@ -178,6 +187,10 @@ mod tests {
         assert_eq!(
             Refusal::from(RegisterError::KeyexprHoldsFull),
             Refusal::KeyHoldsFull
+        );
+        assert_eq!(
+            Refusal::from(RegisterError::RetractionsOwed),
+            Refusal::RetractionsOwed
         );
     }
 
