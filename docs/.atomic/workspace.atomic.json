@@ -7586,6 +7586,102 @@
       "carry_forward_bullets": [
         "C9a and C6 regenerate in the pin-move commit after SCE lands SR11 and SR12 (lane sz-codec)."
       ]
+    },
+    "Round 5159": {
+      "decision_summary": "Take red-sheriff out of the landing's derive list: an action that reads GitHub has no key and cannot be a derivation, so the integrator no longer runs it in a landing; the action stays declared for one landing so the list and the action leave in order.",
+      "changes_bullets": [
+        "refactor(ci): Stop deriving the red rows at each landing."
+      ],
+      "verification_bullets": [
+        "Agent: 16 static gates rc 0 on the B tip built on this; this tip only shortens the derive list."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "B (4c48452561) follows once this is on main: the sheriff as a bot outside derivation and a derive_outputs_gate rule that names any keyless action in another action's chain (lane redverify). The apply step reading the declaration at apply time instead of plan time is a bx debt."
+      ]
+    },
+    "Round 5160": {
+      "decision_summary": "State the encoding schema bound as each preset reads it: the ext-body help no longer lists the schema, the limit's help cites zenoh's 255-byte read and zenoh-pico's unbounded one, and codec-parity section 12 designs one grammar whose bound a preset names (SB1 to SB4, SCE request SR13).",
+      "changes_bullets": [
+        "docs(size): Plan the encoding schema bound the preset chooses.",
+        "docs(config): Say the schema bound is the codec's, not ext-body-rules.",
+        "docs(size): Record SR11 and SR12 as built and the strict bodies.",
+        "docs(size): Set codec-C6 to its branch and section 11.5.",
+        "docs(size): Plan C6 on the kept entries and AX-2b's two steps.",
+        "docs(size): Record the C9a documents and the shm feature's default."
+      ],
+      "verification_bullets": [
+        "Agent: 14 static gates, size_register_gate and facade_forward_gate rc 0, wz_config --check ok. Coordinator: prose_feature_gate through wz-verify rc 0. Nothing built: docs, help text and generated Kconfig text only."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Debt: the zenoh-pico preset holds an encoding schema to 255 bytes on read and build where zenoh-pico holds none; a pico-preset PARTIAL until SB1 to SB4 land (design codec-parity section 12, SCE request SR13, lane sz-codec)."
+      ]
+    },
+    "Round 5161": {
+      "decision_summary": "Repay the two entity_tables reds in the coop C library: a face's replay cursor counts each declaration and retraction where the told tables are kept, and a plan's owed write is handed the plan's whole row so a client's declaration its one link refused is taken back; a nondefault leg runs the entity tables where the session takes faces.",
+      "changes_bullets": [
+        "fix(capi-coop): Fail a client's declaration a plan's owed write refused.",
+        "fix(capi-coop): Count each change in the replays where told is kept.",
+        "test(capi-coop): Run the entity tables where the session takes faces."
+      ],
+      "verification_bullets": [
+        "Agent through bx: entity_tables 33 passed in the new leg's form, 30 in default+query and 30 without threads; listen_host 41 passed 1 ignored; engine::replay 15 passed; clippy -D warnings in four forms rc 0; 17 static gates rc 0. Each fix shown red first and attributed to ac936807af and effc5576bf."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None beyond the hosted run of this landing."
+      ]
+    },
+    "Round 5162": {
+      "decision_summary": "Hand each face of a get's walk as its place and id, so up_wire and leg_place read that place instead of finding the face by id three or four times a leg.",
+      "changes_bullets": [
+        "refactor(capi-coop): Find a get leg's face at the place the walk found.",
+        "refactor(capi-coop): Note only the faces whose owed word changes.",
+        "refactor(capi-coop): Walk only the faces the tables mark owed.",
+        "refactor(capi-coop): Find the faces owed changes once a write."
+      ],
+      "verification_bullets": [
+        "Agent through bx: the new test 1 passed in query; tests::get 43 passed in the group form; clippy -D warnings rc 0 in query, group and router; 17 static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Lending the held reply in place follows (lane perfget)."
+      ]
+    },
+    "Round 5163": {
+      "decision_summary": "Repay the OwedKey large_enum_variant red without a box: the owed answer keeps its key text once in its row and the key arm reads that text; and give the python selftest layer rows for the tools that carried none.",
+      "changes_bullets": [
+        "test(capi-coop): Hold an owed key past the bound to the build's buffer.",
+        "fix(capi-coop): Keep an owed answer's key in its row's one place.",
+        "test(scripts): Give tool_memory's selftest its row.",
+        "test(scripts): Give the seven host-reaching selftests their rows.",
+        "fix(wz-verify): Take only the scripts of scripts/lib for store readers.",
+        "fix(wz-verify): Read a lane's script run under interpreter options.",
+        "docs(census): Name the face-links row of slice S7.",
+        "fix(scripts): Name the build-script variable each_feature reads.",
+        "fix(ci): Declare the caches the C1ef and C1cf jobs keep.",
+        "fix(wz-verify): Carry the demo and zenoh-c resolvers into the port.",
+        "fix(ci): Keep the each-feature job to the night run.",
+        "fix(test): Declare what the zenoh-c oracle legs prove."
+      ],
+      "verification_bullets": [
+        "Agent through bx: an_owed_answer_gives_back_the_key_it_was_asked_under 1 passed; clippy -p wz-capi-coop --all-features -D warnings exit 0 and the test feature form --all-targets exit 0; python_selftest_layer over this repository passes."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "--all-features --all-targets tests of wz-capi-coop do not build (wz-session-core heap-tables-refused), and script_exercise_census and round_fed_gate_reach follow (lane reds)."
+      ]
     }
   },
   "inventory_entries": {
