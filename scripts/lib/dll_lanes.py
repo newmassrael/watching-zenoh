@@ -344,20 +344,30 @@ def reds(root: Path, shas: list[str], at: str | None, repo: str) -> Iterator[dic
 
 def verdicts(root: Path, shas: list[str], at: str, repo: str) -> Iterator[dict]:
     """`--verdict`, run in `at`'s unpacked tree: `commit_verdict.read_commit` of ci.yml for each
-    of `shas`, by the clone at `root`, its pages read once for all of them."""
+    of `shas`, by the clone at `root`, in one process that reads what they share once."""
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import commit_verdict  # noqa: E402
 
+    # What the SHAs share is read once: each page of the API (the runs, a run's jobs and plan), each
+    # file at a commit, and each commit's lanes and digests (`local_prints` keeps them by commit).
     held: dict[str, bytes] = {}
+    shown: dict[tuple[str, str], str | None] = {}
+    git_show = commit_verdict.git_show(root)
 
     def fetch(path: str) -> bytes:
         if path not in held:
             held[path] = commit_verdict.gh_fetch(path)
         return held[path]
 
+    def show(rev: str, path: str) -> str | None:
+        if (rev, path) not in shown:
+            shown[(rev, path)] = git_show(rev, path)
+        return shown[(rev, path)]
+
+    prints = commit_verdict.local_prints(root, show)
     for sha in shas:
         try:
-            yield commit_verdict.read_commit(fetch, repo, sha, at, [WORKFLOW], root=root)
+            yield commit_verdict.read_commit(fetch, repo, sha, at, [WORKFLOW], root=root, show=show, prints=prints)
         except commit_verdict.Refusal as err:
             raise Refusal(str(err)) from err
         except commit_verdict.Unreadable as err:
@@ -869,6 +879,48 @@ def selftest() -> int:
         expect("a cache that cannot be written answers all the same",
                cached(blocked / "cache", "t-s", make) == (make(), False) and cached(None, "t-s", make)[1] is False)
 
+
+    # The verdicts of several SHAs in one process: red if a page, a file at a commit or the lanes
+    # of a commit (`prints`) are read again for the second SHA, or the reader's refusal of the
+    # runs is not this file's.
+    fetched: list[str] = []
+    shows: list[tuple[str, str]] = []
+    calls: list[tuple] = []
+    fake = types.ModuleType("commit_verdict")
+    fake.Refusal = type("Refusal", (Exception,), {})
+    fake.Unreadable = type("Unreadable", (Exception,), {})
+    fake.gh_fetch = lambda path: fetched.append(path) or b"{}"
+    fake.git_show = lambda _root: lambda rev, path: shows.append((rev, path)) or "text"
+    fake.local_prints = lambda _root, _show: object()
+
+    def read_commit(fetch, repo, sha_, at, workflows, root, show, prints):
+        if sha_ == "unreadable":
+            raise fake.Unreadable("gh api: HTTP 404")
+        fetch(f"repos/{repo}/runs")
+        show(at, WORKFLOW_PATH)
+        calls.append((sha_, at, workflows, prints))
+        return {"sha": sha_}
+
+    fake.read_commit = read_commit
+    held_module = sys.modules.get("commit_verdict")
+    sys.modules["commit_verdict"] = fake
+    try:
+        got = list(verdicts(Path("."), [sha, "b" * 40], sha, "o/r"))
+        try:
+            list(verdicts(Path("."), ["unreadable"], sha, "o/r"))
+            refused = None
+        except Unreadable as err:
+            refused = str(err)
+    finally:
+        if held_module is None:
+            sys.modules.pop("commit_verdict", None)
+        else:
+            sys.modules["commit_verdict"] = held_module
+    expect("the SHAs of one call share each page, each file at a commit and the lanes of each commit",
+           got == [{"sha": sha}, {"sha": "b" * 40}] and fetched == ["repos/o/r/runs"]
+           and shows == [(sha, WORKFLOW_PATH)] and calls[0][3] is calls[1][3]
+           and [c[:3] for c in calls] == [(sha, sha, [WORKFLOW]), ("b" * 40, sha, [WORKFLOW])], (got, fetched, shows, calls))
+    expect("runs the reader cannot read are this file's unreadable", refused == "gh api: HTTP 404", refused)
 
     # The command line: a usage error is exit 2, before anything is read.
     with contextlib.redirect_stderr(io.StringIO()):
