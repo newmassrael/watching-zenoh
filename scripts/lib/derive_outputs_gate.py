@@ -41,6 +41,13 @@ this file has no reader for is a finding: its outputs would be a claim nobody ho
 segments the tree's store lists are held to SEGMENT, since mnemosyne and not this repository
 names them.
 
+And every output is one the integrator may settle with main's side: a file the action writes
+whole (WHOLE), or a pending input it consumes (CONSUMED), which main never holds. A file it writes
+part of, an item editing the rest (IN_PLACE: the store, whose sections are the items' and whose
+ledger is the filing's), is refused unless a `[land.merge]` driver takes the path, as one takes
+the store; a driver's merge comes before the derive rule. A derived value has its own file
+(docs/design/derived-values-in-derived-files.md).
+
 No action writes a source an item edits: a round and a revision are written as rows of files
 the actions write whole (docs/design/derived-values-in-derived-files.md), so every path under
 scripts/lib and the C ABIs' source directories is out of the 4.5a rule: a conflict there is the
@@ -77,6 +84,14 @@ ABI_FILE_RUN = "bash scripts/abi-file.sh"
 TEST_SETS_RUN = re.compile(r"python3 -I scripts/lib/test_sets\.py --file-pending (\S+)")
 
 Read = Callable[[Path], str]
+
+#: How an action writes a path its code names. WHOLE: the file is the action's product, a
+#: function of the tree, which no item edits. CONSUMED: a pending input an item writes and the
+#: action deletes, which main never holds. IN_PLACE: the action writes part of a file an item
+#: edits the rest of.
+WHOLE, CONSUMED, IN_PLACE = "whole", "consumed", "in place"
+#: What an action writes: each pattern, and how.
+Writes = dict[str, str]
 
 
 class Unreadable(Exception):
@@ -133,57 +148,66 @@ def minimal(patterns: list[str]) -> list[str]:
     return [p for p in unique if is_wild(p) or not any(q != p and covers(q, p) for q in unique)]
 
 
+def writes(pairs: list[tuple[str, str]]) -> Writes:
+    """The patterns of 'pairs' (pattern, how), minimal, each with how it is written."""
+    how = dict(pairs)
+    return {pattern: how[pattern] for pattern in minimal(list(how))}
+
+
 # What each action's code writes.
 
-def file_round_writes(script: str) -> list[str]:
-    """What scripts/file-round.sh, whose text is 'script', writes."""
-    out: list[str] = []
+def file_round_writes(script: str) -> Writes:
+    """What scripts/file-round.sh, whose text is 'script', writes, and how."""
+    out: list[tuple[str, str]] = []
     m = re.search(r'^pending_dir="([^"$]+)"$', script, re.M)
     if m is None or '"$pending_dir"/*.toml' not in script or 'rm -- "$descriptor"' not in script:
         raise Unreadable("scripts/file-round.sh: its `pending_dir`, the descriptors it takes there "
                          '(`"$pending_dir"/*.toml`) or their deletion cannot be read')
-    out.append(f"{m.group(1)}/*.toml")
+    out.append((f"{m.group(1)}/*.toml", CONSUMED))
     if "scripts/append-round.sh" in script:
-        out += [atomic_ledger.STORE.as_posix(), (atomic_ledger.STORE.parent / SEGMENT).as_posix()]
+        # The store's sections are the items' and its ledger the filing's: one file of both.
+        out += [(atomic_ledger.STORE.as_posix(), IN_PLACE),
+                ((atomic_ledger.STORE.parent / SEGMENT).as_posix(), WHOLE)]
     if re.search(r'gate_provenance_lint\.py"?\s+--fill\b', script):
-        out.append(gate_provenance_lint.LANDINGS.as_posix())
-    return minimal(out)
+        out.append((gate_provenance_lint.LANDINGS.as_posix(), WHOLE))
+    return writes(out)
 
 
-def abi_file_writes(script: str, read: Read) -> list[str]:
-    """What scripts/abi-file.sh, whose text is 'script', writes, the registers read with 'read'."""
+def abi_file_writes(script: str, read: Read) -> Writes:
+    """What scripts/abi-file.sh, whose text is 'script', writes, and how, the registers read with
+    'read'."""
     if not re.search(r"scripts/lib/abi_register\.py file$", script, re.M):
         raise Unreadable("scripts/abi-file.sh: runs no `abi_register.py file`, so what it writes cannot "
                          "be read")
-    out = [f"{abi_register.PENDING.as_posix()}/*.toml"]
+    out = [(f"{abi_register.PENDING.as_posix()}/*.toml", CONSUMED)]
     for family in abi_register.FAMILIES:
-        out.append(family.register.as_posix())
+        out.append((family.register.as_posix(), WHOLE))
         try:
             register = abi_register.read_register(read(family.register), family)
         except (OSError, abi_register.Refusal) as err:
             raise Unreadable(f"{family.register}: {err}") from err
-        out += [path.as_posix() for path in abi_register.generated(register, family)]
+        out += [(path.as_posix(), WHOLE) for path in abi_register.generated(register, family)]
         if family.baselines is not None:
             if rel(capi_abi_baseline_gate.BASELINES) != family.baselines.as_posix():
                 raise Unreadable(f"{family.name}: its baselines are {family.baselines}, and "
                                  f"capi_abi_baseline_gate.py writes {rel(capi_abi_baseline_gate.BASELINES)}")
-            out.append(rel(capi_abi_baseline_gate.baseline_path("*", "*")))
-    return minimal(out)
+            out.append((rel(capi_abi_baseline_gate.baseline_path("*", "*")), WHOLE))
+    return writes(out)
 
 
-def test_sets_writes(run: str) -> list[str]:
-    """What the test-sets action, whose command is 'run', writes."""
+def test_sets_writes(run: str) -> Writes:
+    """What the test-sets action, whose command is 'run', writes, and how."""
     m = TEST_SETS_RUN.fullmatch(run.strip())
     if m is None:
         raise Unreadable(f"{run!r} is not `python3 -I scripts/lib/test_sets.py --file-pending <dir>`")
     pending = m.group(1).rstrip("/")
-    return minimal([f"{rel(test_sets.RECORD_DIR)}/*.txt", f"{rel(test_sets.TIMES_DIR)}/*.txt",
-                    f"{pending}/*.txt", f"{pending}/{test_sets.GONE_DIR}/*.txt",
-                    f"{pending}/{test_sets.TIMES_DIR.name}/*.txt"])
+    return writes([(f"{rel(test_sets.RECORD_DIR)}/*.txt", WHOLE), (f"{rel(test_sets.TIMES_DIR)}/*.txt", WHOLE),
+                   (f"{pending}/*.txt", CONSUMED), (f"{pending}/{test_sets.GONE_DIR}/*.txt", CONSUMED),
+                   (f"{pending}/{test_sets.TIMES_DIR.name}/*.txt", CONSUMED)])
 
 
-def writes_of(run: str, read: Read) -> list[str]:
-    """What the action whose command is 'run' writes, its scripts read with 'read'."""
+def writes_of(run: str, read: Read) -> Writes:
+    """What the action whose command is 'run' writes, and how, its scripts read with 'read'."""
     if run.strip() == FILE_ROUND_RUN:
         return file_round_writes(read(Path("scripts/file-round.sh")))
     if run.strip() == ABI_FILE_RUN:
@@ -204,6 +228,8 @@ def check(bx_text: str, read: Read, segments: list[str]) -> list[str]:
     if not derive:
         return ["bx.toml: [land] derives nothing, so there are no outputs to hold to any code"]
     actions = decl.get("actions") or {}
+    merged = [path for merge in ((decl.get("land") or {}).get("merge") or {}).values()
+              if isinstance(merge, dict) for path in merge.get("paths") or []]
     findings: list[str] = []
     for name in derive:
         action = actions.get(name)
@@ -225,6 +251,12 @@ def check(bx_text: str, read: Read, segments: list[str]) -> list[str]:
         for pattern in sorted(set(declared) - set(want)):
             findings.append(f"[actions.{name}] outputs: {pattern!r} is not a pattern its code writes; a "
                             "conflict on a path it covers would be settled with main's side")
+        for pattern in sorted(p for p, how in want.items() if how == IN_PLACE):
+            if not any(covers(path, pattern) for path in merged):
+                findings.append(f"[actions.{name}] outputs: {pattern!r} is a file its code writes in place, "
+                                "and no [land.merge] driver takes it: a conflict there would be settled with "
+                                "main's side, the item's part of the file dropped. Write the derived value into "
+                                "a file the action writes whole (docs/design/derived-values-in-derived-files.md)")
         if action.get("run", "").strip() == FILE_ROUND_RUN:
             pattern = (atomic_ledger.STORE.parent / SEGMENT).as_posix()
             findings += [f"{seg}: a ledger segment the store lists and {pattern!r} does not cover"
@@ -271,7 +303,7 @@ def selftest() -> int:
     written = file_round_writes(script)
     store = atomic_ledger.STORE.as_posix()
     expect("the filing writes the store, its segments, the descriptors and the landings table",
-           written == sorted([store, "docs/.atomic/ledger/segment-*.json", "docs/rounds/pending/*.toml",
+           sorted(written) == sorted([store, "docs/.atomic/ledger/segment-*.json", "docs/rounds/pending/*.toml",
                               "deploy/gate-landings.toml"]), written)
     # Red if a script that no longer writes the landings table still claims it, or the filing is
     # read as writing a gate.
@@ -292,14 +324,28 @@ def selftest() -> int:
             raise OSError(f"{path}: not in the fixture")
         return files[path]
 
-    def bx(outputs: list[str], run: str = FILE_ROUND_RUN, derive: str = "file-round") -> str:
+    def bx(outputs: list[str], run: str = FILE_ROUND_RUN, derive: str = "file-round",
+           merged: str | None = store) -> str:
         listed = ", ".join(f'"{p}"' for p in outputs)
+        merge = f'\n[land.merge.store]\npaths = ["{merged}"]\ndriver = "merge %O %A %B %P"\n' if merged else ""
         return (f'[actions.file-round]\nrun = "{run}"\noutputs = [{listed}]\n\n'
-                f'[land]\nderive = ["{derive}"]\n')
+                f'[land]\nderive = ["{derive}"]\n' + merge)
 
     exact = sorted(written)
     expect("outputs equal to what the code writes pass", check(bx(exact), read, []) == [],
            check(bx(exact), read, []))
+    # Red if a path the action writes part of passes where no merge driver takes it: a conflict
+    # there is settled with main's side, and the item's part of the file is dropped.
+    expect("the filing writes the store in place, the segments and the table whole, and consumes "
+           "the descriptors",
+           written == {store: IN_PLACE, "docs/.atomic/ledger/segment-*.json": WHOLE,
+                       "docs/rounds/pending/*.toml": CONSUMED, "deploy/gate-landings.toml": WHOLE}, written)
+    loose = check(bx(exact, merged=None), read, [])
+    expect("a path written in place that no merge driver takes is refused",
+           len(loose) == 1 and loose[0].startswith(f"[actions.file-round] outputs: {store!r} is a file "
+                                                  "its code writes in place"), loose)
+    expect("a merge driver of another path does not take it",
+           len(check(bx(exact, merged="docs/other.json"), read, [])) == 1)
     # Red if a broad pattern the code does not write passes because it covers what it does.
     broad = check(bx([store, "docs/.atomic/ledger/segment-*.json", "docs/rounds/pending/*.toml",
                       "deploy/**"]), read, [])
@@ -338,7 +384,7 @@ def selftest() -> int:
 
     run = "python3 -I scripts/lib/test_sets.py --file-pending deploy/test-sets/pending"
     expect("the test records' filing writes the records, their timings and the pending files",
-           test_sets_writes(run) == sorted(["deploy/test-sets/*.txt", "deploy/test-sets/times/*.txt",
+           sorted(test_sets_writes(run)) == sorted(["deploy/test-sets/*.txt", "deploy/test-sets/times/*.txt",
                                             "deploy/test-sets/pending/*.txt",
                                             "deploy/test-sets/pending/gone/*.txt",
                                             "deploy/test-sets/pending/times/*.txt"]), test_sets_writes(run))
@@ -350,7 +396,7 @@ def selftest() -> int:
     # is left out.
     expect("the ABI filing writes the records, the registers, the baselines and each generated file, "
            "named, and no source",
-           abi == sorted(["docs/abi/pending/*.toml", "docs/abi/capi-c/register.toml",
+           sorted(abi) == sorted(["docs/abi/pending/*.toml", "docs/abi/capi-c/register.toml",
                           "docs/abi/capi-pico/register.toml", "docs/abi/capi-pico/*--*.json", *generated]),
            abi)
 
