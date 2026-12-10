@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
-"""R4982 (no register item) -- the nights of `main` are started when `main` has moved, not
+"""R<landing> (no register item) -- the nights of `main` are started when `main` has moved, not
 when a schedule fires.
 
 ## The defect

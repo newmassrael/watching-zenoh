@@ -2054,8 +2054,23 @@ jobs:
   # even dealt perfectly, which with the setup leaves no room for a slow runner. Sixteen deal
   # 916 to 1,135 s at the refreshed weights. PREDICTION: no shard cancelled, every shard's docs
   # under 1,400 s, judged from the next complete run's jobs API and shard logs.
+  #
+  # EIGHTEEN SHARDS, CUT FROM ONE LINE (hosted run 48298372495). The prediction failed again:
+  # shards 11, 14 and 15 were cancelled at the limit and the thirteen that finished read 923 to
+  # 1,359 s of docs. Two causes. The deal handed whole crates heaviest first to the least loaded
+  # shard, so the last crates left shards a crate's weight apart (1,377 s against 1,160 at this
+  # run's rates). And a cancelled shard prints no per-crate line, so its crates kept their old
+  # weights run after run: the three cancelled shards held `wz-session-lwip`, `wz-session-mcu`,
+  # `wz-ap-demo` and `zenoh`, read at 21.9, 12.4, 15.1 and 28.9 s at least where the weights said
+  # less. The gate now lays the crates end to end and cuts the line into equal lengths (a shard
+  # carries its share and at most one configuration more), each shard writes its clock a
+  # configuration at a time, and a shard cut short prints it below. At this run's rates the
+  # configurations are some 19,200 s of docs: sixteen shards would carry 1,213 s each and leave a
+  # quarter-slower runner no room, eighteen carry 1,058 to 1,077 s. PREDICTION: no shard
+  # cancelled, every shard's docs under 1,300 s, judged from the next complete run's jobs API and
+  # shard logs.
   reduced-docs:
-    name: reduced-configuration docs (Layer C1bzr, shard ${{ matrix.shard }}/16)
+    name: reduced-configuration docs (Layer C1bzr, shard ${{ matrix.shard }}/18)
     needs: plan
     if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'reduced-docs')) }}
     runs-on: ubuntu-22.04
@@ -2063,9 +2078,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]
     env:
-      WZ_DOCS_SHARDS: "16"
+      WZ_DOCS_SHARDS: "18"
       WZ_DOCS_SHARD: ${{ matrix.shard }}
     steps:
       - name: Give the tools' pools the runner's CPUs
@@ -2162,6 +2177,18 @@ jobs:
       - name: Layer C1bzr — the docs resolve without each feature (this shard)
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), format('reduced-docs/C1bzr/{0}', matrix.shard)) }}
         run: bash scripts/run-ci.sh --layer C1bzr
+
+      - name: The clock of a shard cut short
+        # A shard that wrote no findings did not finish, and printed no per-crate line: its
+        # clock, a line per configuration it documented, is what `reduced_docs_gate.py weights`
+        # reads from this log, so the crates that made it slow weigh what they took.
+        if: always()
+        shell: bash
+        run: |
+          dir=crates/target/c1bzr
+          if [[ ! -f "$dir/shard-${{ matrix.shard }}.json" && -f "$dir/shard-${{ matrix.shard }}.clock" ]]; then
+            cat "$dir/shard-${{ matrix.shard }}.clock"
+          fi
 
       - name: Hand this shard's findings to the settle job
         # `always()`: a shard that found something above the ledger still measured,

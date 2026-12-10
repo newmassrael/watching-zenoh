@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
-"""R5004 (no register item) -- a hosted run runs only what moved since a hosted run passed
+"""R<landing> (no register item) -- a hosted run runs only what moved since a hosted run passed
 it; the rest reuses that pass and says whose it is (docs/design/hosted-verdict-flow.md, 2.7).
 
 ## Units

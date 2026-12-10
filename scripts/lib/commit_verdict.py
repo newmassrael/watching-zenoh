@@ -27,16 +27,26 @@ latest attempt's jobs and its `lane-plan` artifact. A run's jobs are read agains
 it ran (the file at its head), so a candidate's run, dispatched on `main` at a later head, is read
 by the file that named its jobs.
 
+A commit whose own push run did not run (a newer landing replaced it while it waited, so it ended
+cancelled with no job) or that had none is judged by the push run that ran next with the commit in
+its history, as `hosted_ranges.py` judges a range (`range_run`). That run's verdict of a unit is
+this commit's only where the unit's fingerprint (`Prints`: its lane digest, a job unit's tree, with
+its job's definition, env, runner label, actions and matrix value, read from the clone as the plan
+keys it) is the same at both commits; it is then `inherited` with `by: range`, `range_run` and
+`range_head`, and otherwise `moved`, no verdict. An opaque or class S lane has no fingerprint and
+is never inherited this way.
+
 ## The verdict of a unit
 
 Every instance of a unit across those runs is an observation: a lane step's conclusion, a job
 unit's job conclusion, or `reused` for a step or a job the run's plan skipped for a pass at the
-same key (`lane_verdicts.py`, the plan), which is the verdict of the run that passed it there,
+same key (a skipped step is never read as `skipped` when the plan names it reused) (`lane_verdicts.py`, the plan), which is the verdict of the run that passed it there,
 named as `inherited` ({run, commit, job}). The newest observation that judged (`success`,
 `failure`, `timed_out`, `reused`) is the unit's verdict, `pass` or `fail`; when the ones that
 judged disagree the unit is `flaky` there, and its verdict is still the newest. A unit with none is
 `unjudged` with why: `in progress`, the newest instance's `cancelled`, `skipped` or `not run`,
-`no job` (a run that owes it has no job of it), or `no run` (no run that owes it judged the commit).
+`no job` (a run that owes it has no job of it), `moved` (a range's run judged it at a commit where
+its inputs differ), or `no run` (no run that owes it judged the commit).
 
 ## The answer
 
@@ -44,7 +54,7 @@ One JSON line, schema `SCHEMA`:
 
     {"schema", "sha", "at", "verdict": "green" | "red" | "partial",
      "runs": [{"id", "workflow", "title", "event", "attempt", "status", "conclusion",
-               "created_at", "head_sha", "plan": "kept" | "unmade" | "none"}],
+               "created_at", "head_sha", "plan": "kept" | "unmade" | "none", "range": bool}],
      "units": [{"workflow", "job", "job_id", "step", "lane", "digest", "verdict", "conclusion",
                 "run", "attempt", "inherited", "flaky", "why", "owed_by"}],
      "lanes": [lane, ...], "jobs": [job, ...],
@@ -145,6 +155,17 @@ class RunRead(NamedTuple):
     jobs: list[dict]
     plan: dict | None
     doc: dict
+    #: For a push run that judged this commit inside its range (the commit's own push run was
+    #: replaced while it waited, or it had none), the run's head: its verdicts are this commit's
+    #: only for a unit whose inputs are the same here as there (`in_range`).
+    head: str | None = None
+
+
+#: A unit's fingerprint at a commit: its lane digest (a job unit's tree) with what its key holds of
+#: its job's definition (`lane_verdicts.hosted_key`, but the image and the actions, which a run
+#: names); None for a unit the commit does not define or that has no key there (opaque, class S,
+#: unkeyed). Called as (commit, workflow, unit id).
+Prints = Callable[[str, str, str], "str | None"]
 
 
 class Seen(NamedTuple):
@@ -274,9 +295,11 @@ def _job_outcome(job: dict) -> str:
 Row = tuple[str, str, str]
 
 
-def observe(read: RunRead) -> tuple[dict[Row, list[Seen]], dict[Row, tuple[str, str]]]:
+def observe(read: RunRead, same: Callable[[str], bool] | None = None
+            ) -> tuple[dict[Row, list[Seen]], dict[Row, tuple[str, str]]]:
     """What one run says of each unit instance: its observations by (workflow, job name, step
-    name), and each instance's (job id, lane)."""
+    name), and each instance's (job id, lane). A run read for its range (`read.head`) says it
+    only of the units `same` holds unmoved between this commit and its head (`in_range`)."""
     run = read.run
     run_id = int(run["id"])
     attempt = int(run.get("run_attempt") or 1)
@@ -326,7 +349,41 @@ def observe(read: RunRead) -> tuple[dict[Row, list[Seen]], dict[Row, tuple[str, 
         obs[row] = [s for s in obs.get(row, []) if s.outcome != "skipped"]
         add(job_name, str(u.get("job") or ""), step, str(u.get("lane") or ""),
             Seen(str(run.get("created_at") or ""), run_id, attempt, REUSED, _inherited(u, job_name), u.get("digest")))
+    if read.head is not None:
+        unit_ids = {(str(u.get("job_name")), str(u.get("name") or "")): str(u.get("id")) for u in plan_units
+                    if u.get("id")}
+        obs = in_range(obs, ids, unit_ids, read.head, run_id, same or (lambda _uid: False))
     return obs, ids
+
+
+#: Why a unit a range's run judged is not this commit's: its inputs moved between here and there.
+MOVED = "moved"
+
+
+def in_range(obs: dict[Row, list[Seen]], ids: dict[Row, tuple[str, str]], unit_ids: dict[tuple[str, str], str],
+             head: str, run_id: int, same: Callable[[str], bool]) -> dict[Row, list[Seen]]:
+    """The observations of a run that judged this commit inside its range, at `head`: a unit's
+    verdict there is its verdict here when its fingerprint is the same at both commits (its lane
+    digest and its job's definition: the key it would have here), named as inherited from that run
+    and head (`by: range`); otherwise it is `MOVED`, no verdict. The unit's id is the plan's, or,
+    for a run with no plan, `<job>/<lane>` (`<job>` for a job unit), which a matrix instance never
+    matches, so it is not inherited."""
+    out: dict[Row, list[Seen]] = {}
+    for row, seen in obs.items():
+        job_id, lane = ids[row]
+        uid = unit_ids.get((row[1], row[2])) or (f"{job_id}/{lane}" if lane else job_id)
+        kept = same(uid)
+        moved = []
+        for s in seen:
+            if s.outcome not in JUDGED + (REUSED,):
+                moved.append(s)
+            elif kept:
+                held = dict(s.inherited or {"run": run_id, "commit": head, "job": row[1]})
+                moved.append(s._replace(inherited={**held, "by": "range", "range_run": run_id, "range_head": head}))
+            else:
+                moved.append(s._replace(outcome=MOVED))
+        out[row] = moved
+    return out
 
 
 def _inherited(unit: dict | None, job_name: str) -> dict | None:
@@ -351,12 +408,18 @@ def fold(seen: list[Seen]) -> dict:
             "inherited": None, "flaky": False, "why": why, "digest": newest[0].digest}
 
 
-def table(sha: str, at: str, expected: list[Owed], runs: list[RunRead]) -> dict:
-    """The answer (module docstring) from the units `at` defines and the runs read of `sha`."""
+def table(sha: str, at: str, expected: list[Owed], runs: list[RunRead], prints: Prints | None = None) -> dict:
+    """The answer (module docstring) from the units `at` defines and the runs read of `sha`;
+    `prints` reads a unit's fingerprint at a commit for a run read for its range."""
     obs: dict[Row, list[Seen]] = {}
     ids: dict[Row, tuple[str, str]] = {}
     for read in runs:
-        o, i = observe(read)
+        same = None
+        if read.head is not None and prints is not None:
+            def same(uid: str, wf: str = read.workflow, head: str = read.head) -> bool:
+                here = prints(sha, wf, uid)
+                return here is not None and here == prints(head, wf, uid)
+        o, i = observe(read, same)
         for row, seen in o.items():
             obs.setdefault(row, []).extend(seen)
         ids.update(i)
@@ -410,7 +473,7 @@ def run_doc(read: RunRead) -> dict:
     return {"id": int(run["id"]), "workflow": read.workflow, "title": read.kind, "event": run.get("event"),
             "attempt": int(run.get("run_attempt") or 1), "status": run.get("status"),
             "conclusion": run.get("conclusion"), "created_at": run.get("created_at"), "head_sha": run.get("head_sha"),
-            "plan": plan}
+            "plan": plan, "range": read.head is not None}
 
 
 def only(answer: dict, workflows: list[str] | None, lanes: list[str] | None) -> dict:
@@ -470,6 +533,114 @@ def read_runs(fetch: Fetch, repo: str, sha: str, workflow: str) -> list[dict]:
     return sorted(found.values(), key=lambda r: (str(r.get("created_at") or ""), int(r["id"])), reverse=True)
 
 
+def _ran(fetch: Fetch, repo: str, run: dict) -> bool:
+    """Whether a run ran (`hosted_ranges.ran`): every run but one that ended cancelled with no job,
+    a pending run a newer one replaced in its group."""
+    if run.get("conclusion") != "cancelled":
+        return True
+    try:
+        return int(_json(fetch, f"repos/{repo}/actions/runs/{int(run['id'])}/jobs?per_page=1")["total_count"]) > 0
+    except (KeyError, TypeError, ValueError) as err:
+        raise Unreadable(f"whether run {run['id']} ran: {err}") from err
+
+
+def _contains(fetch: Fetch, repo: str, head: str, sha: str) -> bool:
+    """Whether `head` is `sha` or has it in its history (the compare API's base...head)."""
+    if head == sha:
+        return True
+    try:
+        return _json(fetch, f"repos/{repo}/compare/{sha}...{head}").get("status") in ("ahead", "identical")
+    except (Unreadable, AttributeError):
+        return False
+
+
+def range_run(fetch: Fetch, repo: str, sha: str, workflow: str, own: list[dict]) -> dict | None:
+    """The push run of `workflow` that judged `sha` inside its range (hosted_ranges.py, `ranges`):
+    the first push run, oldest first after `sha` was committed, that ran and whose head holds `sha`.
+    A push run whose head holds `sha` holds it in every later one, so the first that holds it is
+    found by halving, and the first that ran is the next from there. None when `sha`'s own push run
+    ran (it is its own verdict) or none is read."""
+    if any(r.get("event") == "push" and _ran(fetch, repo, r) for r in own):
+        return None
+    try:
+        since = str(_json(fetch, f"repos/{repo}/commits/{sha}")["commit"]["committer"]["date"])
+    except (Unreadable, KeyError, TypeError):
+        since = min((str(r.get("created_at") or "") for r in own if r.get("event") == "push"), default="")
+    base = f"repos/{repo}/actions/workflows/{workflow}/runs?branch=main&event=push&per_page=100"
+    later: list[dict] = []
+    try:
+        for page in range(1, DISPATCH_PAGES + 1):
+            runs = _json(fetch, f"{base}&page={page}")["workflow_runs"]
+            later += [r for r in runs if str(r.get("created_at") or "") >= since and str(r.get("head_sha")) != sha]
+            if len(runs) < 100 or (runs and str(runs[-1].get("created_at") or "") < since):
+                break
+    except (KeyError, TypeError) as err:
+        raise Unreadable(f"the push runs of {workflow}: {err}") from err
+    ordered = sorted(later, key=lambda r: (str(r.get("created_at") or ""), int(r["id"])))
+    lo, hi = 0, len(ordered)
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if _contains(fetch, repo, str(ordered[mid].get("head_sha")), sha):
+            hi = mid
+        else:
+            lo = mid + 1
+    return next((r for r in ordered[lo:] if _ran(fetch, repo, r)), None)
+
+
+def local_prints(root: Path, show: Show) -> Prints:
+    """`Prints` read from the clone at `root`, as the plan keys a unit (`lane_verdicts.keyer`):
+    the lane digest of the units its step runs, or the tree's for a job unit, with the unit's job
+    definition, env, runner label, actions and matrix value."""
+    import hashlib
+
+    import runci_plan
+
+    # A commit's checkout and units are read once; its lanes only as a unit asks for one, since a
+    # range's run judges the few units of its push jobs and analysing a lane is the cost.
+    memo: dict[tuple[str, str], tuple[object, dict] | None] = {}
+    lanes_at: dict[tuple[str, str], dict[str, dict]] = {}
+
+    def read(commit: str, workflow: str) -> tuple[object, dict] | None:
+        if (commit, workflow) not in memo:
+            text = show(commit, f"{WORKFLOW_DIR}/{workflow}")
+            if text is None:
+                memo[(commit, workflow)] = None
+            else:
+                co = lane_verdicts.checkout_at(root, commit)
+                found = lane_verdicts.units(workflow, workflow_doc(text), lane_verdicts.parts_reader(co))
+                memo[(commit, workflow)] = (co, {u.id: u for u in found})
+        return memo[(commit, workflow)]
+
+    def lanes_of(co, commit: str, lane: str) -> dict[str, dict]:
+        if (commit, lane) not in lanes_at:
+            lanes_at[(commit, lane)] = {x["id"]: x for x in co.lanes({lane})}
+        return lanes_at[(commit, lane)]
+
+    def prints(commit: str, workflow: str, uid: str) -> str | None:
+        got = read(commit, workflow)
+        if got is None:
+            return None
+        co, by_id = got
+        unit = by_id.get(uid)
+        if unit is None or unit.unkeyed:
+            return None
+        if unit.lane:
+            lanes = lanes_of(co, commit, unit.lane)
+            ran = lane_verdicts.units_of(unit, lanes, runci_plan.PARTED_LANES)
+            if not ran or any(lanes[u].get("opaque") or lanes[u].get("class") == "S" for u in ran):
+                return None
+            parts = [(u, co.digest(u)) for u in ran]
+            if any(d is None for _, d in parts):
+                return None
+            digest = lane_verdicts.joint_digest(parts)
+        else:
+            digest = lane_verdicts.tree_digest(co.listing())
+        doc = {"digest": digest, "job_def": unit.job_def, "env": unit.env, "runs_on": unit.runs_on,
+               "uses": list(unit.uses), "matrix": [list(p) for p in unit.matrix]}
+        return hashlib.sha256(json.dumps(doc, sort_keys=True).encode()).hexdigest()
+    return prints
+
+
 def read_jobs(fetch: Fetch, repo: str, run_id: int) -> list[dict]:
     """Every job of a run's latest attempt."""
     out: list[dict] = []
@@ -526,11 +697,12 @@ def _contents(fetch: Fetch, repo: str, path: str, ref: str) -> str | None:
 
 
 def read_commit(fetch: Fetch, repo: str, sha: str, at: str | None = None, workflows: list[str] | None = None,
-                root: Path = ROOT, show: Show | None = None) -> dict:
+                root: Path = ROOT, show: Show | None = None, prints: Prints | None = None) -> dict:
     """The answer of `--sha` (module docstring). Refusal when `at` defines none of the workflows;
     Unreadable when the runs cannot be read."""
     at = at or sha
     show = show or git_show(root)
+    prints = prints or local_prints(root, show)
     # The runs a commit owes are its own definition's: a commit before the table owes its push runs.
     nights = show(at, NIGHTS)
     dispatched = kinds_of(nights) if nights is not None else {}
@@ -548,7 +720,9 @@ def read_commit(fetch: Fetch, repo: str, sha: str, at: str | None = None, workfl
         doc = workflow_doc(text)
         kinds = contexts_of(wf, doc, dispatched)
         expected += owed(wf, doc, kinds)
-        for run in read_runs(fetch, repo, sha, wf):
+        own = read_runs(fetch, repo, sha, wf)
+        judged = range_run(fetch, repo, sha, wf, own) if PUSH in [k for k, _ in kinds] else None
+        for run in own + ([judged] if judged else []):
             kind = kind_of_run(run, kinds)
             if kind is None:
                 continue
@@ -560,10 +734,10 @@ def read_commit(fetch: Fetch, repo: str, sha: str, at: str | None = None, workfl
                 docs[(head, wf)] = workflow_doc(ran) if ran is not None else doc
             run_id = int(run["id"])
             runs.append(RunRead(run, wf, kind, read_jobs(fetch, repo, run_id), read_plan(fetch, repo, run_id),
-                                docs[(head, wf)]))
+                                docs[(head, wf)], head if run is judged else None))
     if not defined:
         raise Refusal(f"{at} defines none of the workflows {', '.join(names)}")
-    return {**table(sha, at, expected, runs), "culprit_of": culprits_of(read_statuses(fetch, repo, sha))}
+    return {**table(sha, at, expected, runs, prints), "culprit_of": culprits_of(read_statuses(fetch, repo, sha))}
 
 
 #: The context of the commit status the change runs' bisection sets on the first red commit of a
@@ -703,7 +877,7 @@ def selftest() -> int:
     expect("the run is listed with its kind and whether it kept a plan",
            got["runs"] == [{"id": 100, "workflow": "ci.yml", "title": PUSH, "event": "push", "attempt": 1,
                             "status": "completed", "conclusion": "failure", "created_at": "2026-12-10T00:00:00Z",
-                            "head_sha": sha, "plan": "kept"}], got["runs"])
+                            "head_sha": sha, "plan": "kept", "range": False}], got["runs"])
     expect("a step's digest comes from the run's plan", by.get(("test", "Layer C1"), {}).get("digest") == "d-C1", by)
 
     # A newer candidate run that passes C1 at the same commit: the newest judging instance wins, flaky.
@@ -785,6 +959,49 @@ def selftest() -> int:
         expect("a commit that defines no workflow is refused", False, "answered")
     except Refusal:
         expect("a commit that defines no workflow is refused", True)
+
+    # A commit whose own push run was replaced while it waited: the push run that judged it inside its
+    # range gives its verdicts, unit by unit, where the unit's inputs are the same here and there.
+    replaced, between, head = "c" * 40, "e" * 40, "d" * 40
+    cancelled = {**run(300, "push", "s", head=replaced), "conclusion": "cancelled"}
+    pages.update({
+        f"repos/o/r/actions/workflows/ci.yml/runs?head_sha={replaced}&per_page=100": {"workflow_runs": [cancelled]},
+        "repos/o/r/actions/runs/300/jobs?per_page=1": {"total_count": 0, "jobs": []},
+        "repos/o/r/actions/runs/300/jobs?per_page=100&page=1": {"total_count": 0, "jobs": []},
+        "repos/o/r/actions/runs/300/artifacts?name=lane-plan": {"artifacts": []},
+        f"repos/o/r/commits/{replaced}": {"commit": {"committer": {"date": "2026-12-10T00:00:00Z"}}},
+        "repos/o/r/actions/workflows/ci.yml/runs?branch=main&event=push&per_page=100&page=1": {"workflow_runs": [
+            {**run(302, "push", "t", created="2026-12-10T02:00:00Z", head=head)},
+            {**run(301, "push", "u", created="2026-12-10T01:00:00Z", head=between), "conclusion": "cancelled"},
+            {**run(299, "push", "v", created="2026-12-09T23:00:00Z", head=other)}]},
+        "repos/o/r/actions/runs/301/jobs?per_page=1": {"total_count": 0, "jobs": []},
+        f"repos/o/r/compare/{replaced}...{between}": {"status": "ahead"},
+        f"repos/o/r/compare/{replaced}...{head}": {"status": "ahead"},
+        "repos/o/r/actions/runs/302/jobs?per_page=100&page=1": {"total_count": 1, "jobs": [
+            job("test", "failure", [("Layer C1", "success"), ("Layer L", "failure")])]},
+        "repos/o/r/actions/runs/302/artifacts?name=lane-plan": {"artifacts": []},
+        f"repos/o/r/commits/{replaced}/statuses?per_page=100": [],
+    })
+    files.update({(replaced, ".github/workflows/ci.yml"): json.dumps(doc), (head, ".github/workflows/ci.yml"): json.dumps(doc),
+                  (replaced, "scripts/lib/nights.json"): nights})
+
+    def prints(commit: str, workflow: str, uid: str) -> str | None:
+        return {"test/C1": "same", "test/L": "here" if commit == replaced else "there"}.get(uid)
+
+    ranged = read_commit(fetch, "o/r", replaced, workflows=["ci.yml"], show=lambda rev, p: files.get((rev, p)),
+                         prints=prints)
+    by_r = {(u["job"], u["step"]): u for u in ranged["units"]}
+    # Red if a replaced commit reads its own run's missing jobs as its verdict, inherits from a run
+    # whose head does not hold it, or inherits a unit whose inputs moved between it and that head.
+    expect("a replaced commit inherits the range run's verdict of a unit whose inputs did not move",
+           by_r[("test", "Layer C1")]["verdict"] == "pass"
+           and (by_r[("test", "Layer C1")]["inherited"] or {}).get("range_run") == 302
+           and (by_r[("test", "Layer C1")]["inherited"] or {}).get("range_head") == head, by_r.get(("test", "Layer C1")))
+    expect("a unit whose inputs moved since is not inherited: moved",
+           by_r[("test", "Layer L")]["verdict"] == "unjudged" and by_r[("test", "Layer L")]["why"] == MOVED,
+           by_r.get(("test", "Layer L")))
+    expect("the range run is read as one, after the first run that holds the commit and ran",
+           [(r["id"], r["range"]) for r in ranged["runs"]] == [(300, False), (302, True)], ranged["runs"])
     pages.pop("repos/o/r/actions/runs/100/jobs?per_page=100&page=1")
     try:
         read_commit(fetch, "o/r", sha, workflows=["ci.yml"], show=lambda rev, p: files.get((rev, p)))

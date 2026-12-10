@@ -31,12 +31,34 @@ holds every workflow a push to main starts to `false` or to that one expression.
 and keeps its old text with its grounds.
 
 A pending run a newer landing replaces is not given a run of its own; its commits still get a
-verdict two ways:
+verdict three ways:
 
 - the push run that runs next judges every commit since the push run before it (hosted-verdict-flow
   2.6, `hosted_ranges.py`), and `push-range-verdict.yml` sets that verdict on each commit of the
   range as a status;
+- `commit_verdict.py` reads, for a commit whose own push run did not run, the push run that ran
+  next with the commit in its history (`range_run`), and gives the commit that run's verdict of
+  each unit whose fingerprint is the same at both commits (`inherited`, `by: range`), `moved`
+  for the others;
 - the change runs (section 3) judge each commit the night dispatcher reaches, lane by lane.
+
+The fingerprint (`commit_verdict.local_prints`) is what the plan's key holds of the tree and the
+job, read from the clone at each commit:
+
+| item | read from | why it is in |
+|---|---|---|
+| the lane digest `D(L, t)` of the units the step runs (`lane_verdicts.units_of`: its part, the whole lane, or every part of a parted lane), joined by `joint_digest` | `lane_digest.digest` at the commit, with the hosted reader | what the lane reads of the tree |
+| a job unit's tree digest (every path of `git ls-tree -r` but the ledger's) | `lane_verdicts.tree_digest` | a job with no lane step reads the whole tree |
+| the job's definition with the matrix value put in | `Unit.job_def` | the commands and settings the job runs |
+| the env of the step over the job's and the workflow's | `Unit.env` | what the lane reads of its environment |
+| the runner label | `Unit.runs_on` | the machine class it ran on |
+| the actions the job uses, as written | `Unit.uses` | the code of the steps around the lane |
+| the matrix value | `Unit.matrix` | which instance of the job it is |
+
+Not in it: the runner image and the actions' resolved commits, which the key `K` holds but a
+commit does not name; both commits are judged by runs of one day's images, and the night's audit
+distrusts a key a later run contradicts. A unit of an opaque lane or of a class S lane has no
+fingerprint and is never inherited this way, as it is never reused by key.
 
 A run is judged by whether it ran, not by its conclusion: `push-range-verdict.yml`,
 `jobs-judged.yml` and `night-dispatch.yml` start on every finished run, and the readers pass over
@@ -158,7 +180,7 @@ A verdict is reused only where the key holds every input the verdict depends on:
 ## 7. What is left
 
 - A commit no change run reached is read as unjudged for the units no push run judged there, with
-  `owed_by` naming the change run; its verdict by the key it shares with a commit a run reached is
-  not computed by `commit_verdict.py` yet (it reads runs, not the manifest).
+  `owed_by` naming the change run: `commit_verdict.py` inherits over a push run's range, not yet
+  over a later change run's (it would read that run's head the same way, by fingerprint).
 - `soft_job_gate.py` judges a workflow's soft jobs by main's own runs and leaves out every run
   named for a commit, the change runs among them.

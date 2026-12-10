@@ -101,7 +101,6 @@ const STALL: Duration = Duration::from_secs(15);
 /// and materialized over a pre-existing concrete key — the §5.24 LIVE-path
 /// cross-impl proof of the R311wt write-path override engine (slice 2).
 // wz-proves: storage-mgr-wildcard-updates pico->wz partial
-// wz-proves: storage-backend pico->wz partial
 // wz-proves: declare-keyexpr pico->wz partial
 // wz-proves: keyexpr-wildcard-double pico->wz partial
 // wz-proves: pubsub-put pico->wz

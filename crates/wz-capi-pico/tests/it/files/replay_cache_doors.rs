@@ -2,8 +2,8 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 //
 //! The replay cache through the C doors (`zext_replay_publisher_*`,
-//! `zext_replay_subscriber_*`): three pico sessions in one process over loopback, a subscriber
-//! that listens and two publishers that dial it at different times.
+//! `zext_replay_subscriber_*`): three pico sessions in one process, a subscriber that listens
+//! and two publishers that dial it at different times.
 //!
 //! What is held, in the build the test runs in: a publisher's ring reaches the subscriber, frame
 //! by frame and in the order it was sent, as replies judged by the subscriber's receiver and
@@ -18,12 +18,23 @@
 //! values is held by the model tests of `wz-session-core` (`replay_subscriber`,
 //! `replay_publisher`); here the build's own values are read and asserted. The profile is
 //! synthetic.
+//!
+//! The sessions are sessions of the simulated world (`crate::world`) over streams of the
+//! program's transport (`crate::streams`): every wait is a count of turns, so the outcome is the
+//! same on every host.
 
-#![cfg(all(feature = "replay-cache", feature = "peer"))]
+// The sessions are driven by the program on its own time over the program's transport.
+#![cfg(all(
+    feature = "replay-cache",
+    feature = "peer",
+    feature = "app-transport",
+    feature = "time-base",
+    feature = "session-step",
+    feature = "config-drive"
+))]
 
 use std::ffi::{c_void, CStr, CString};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
 
 use wz_app_frame::e2e_frame::{build, Values};
 use wz_app_frame::e2e_profile::Profile;
@@ -39,18 +50,17 @@ use wz_capi_pico::replay_publisher::*;
 use wz_capi_pico::replay_subscriber::*;
 use wz_capi_pico::result::{Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE};
 use wz_capi_pico::{
-    z_close, z_config_default, z_config_loan_mut, z_config_move, z_declare_publisher, z_open,
-    z_owned_config_t, z_owned_publisher_t, z_owned_session_t, z_publisher_loan, z_publisher_move,
-    z_session_drop, z_session_loan, z_session_loan_mut, z_session_move, z_undeclare_publisher,
-    z_view_keyexpr_from_str, z_view_keyexpr_loan, z_view_keyexpr_t, zp_config_insert,
-    Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_OK,
+    z_config_default, z_declare_publisher, z_owned_config_t, z_owned_publisher_t,
+    z_owned_session_t, z_publisher_loan, z_publisher_move, z_session_loan, z_undeclare_publisher,
+    z_view_keyexpr_from_str, z_view_keyexpr_loan, z_view_keyexpr_t, Z_OK,
 };
-use wz_host_test_support::free_port;
 use wz_session_core::policy::SessionPolicy;
+
+use crate::streams::Streams;
+use crate::world::{Node, World};
 
 const KEY: &CStr = c"demo/replay/one";
 const SUFFIX: &CStr = c"/replay-ask";
-const BARRIER: Duration = Duration::from_secs(10);
 const DEPTH: u32 = 8;
 
 /// A 32-bit CRC first on the wire, a two-byte counter and a length: synthetic.
@@ -122,24 +132,21 @@ unsafe extern "C" fn on_drop(context: *mut c_void) {
     drop(Box::from_raw(context.cast::<Seen>()));
 }
 
-unsafe fn open(key: u8, endpoint: &CStr) -> z_owned_session_t {
+/// A config at its defaults.
+unsafe fn config() -> z_owned_config_t {
     let mut cfg: z_owned_config_t = std::mem::zeroed();
     assert_eq!(z_config_default(&mut cfg), Z_OK);
-    assert_eq!(
-        zp_config_insert(z_config_loan_mut(&mut cfg), key, endpoint.as_ptr()),
-        Z_OK
-    );
-    let mut session: z_owned_session_t = std::mem::zeroed();
-    assert_eq!(
-        z_open(&mut session, z_config_move(&mut cfg), std::ptr::null()),
-        Z_OK
-    );
-    session
+    cfg
 }
 
-unsafe fn close(session: &mut z_owned_session_t) {
-    z_close(z_session_loan_mut(session), std::ptr::null());
-    z_session_drop(z_session_move(session));
+/// A session of `world` that dials the listener of `streams`, its link up: a put from a session
+/// with no link up is refused.
+unsafe fn dial(world: &World, streams: &Arc<Streams>) -> Node {
+    let session = streams.open_dialling(world, &mut config());
+    world.until("the dialler's link to come up", || {
+        world.faces_up(&session) > 0
+    });
+    session
 }
 
 /// Whether `session` holds the keys a door names to the outbound key gate, as its facts say.
@@ -163,24 +170,24 @@ unsafe fn view(text: &CStr) -> z_view_keyexpr_t {
 
 /// A publishing peer: its session, its publisher on [`KEY`], its cache and the cache's storage.
 struct Peer {
-    session: z_owned_session_t,
+    session: Node,
     publisher: z_owned_publisher_t,
     cache: zext_owned_replay_publisher_t,
     _storage: Vec<u8>,
 }
 
 impl Peer {
-    unsafe fn dial(endpoint: &CStr) -> Self {
-        Self::on(open(Z_CONFIG_CONNECT_KEY, endpoint))
+    unsafe fn dial(world: &World, streams: &Arc<Streams>) -> Self {
+        Self::on(dial(world, streams))
     }
 
     /// A publishing peer on `session`, which it closes when it finishes.
-    unsafe fn on(session: z_owned_session_t) -> Self {
+    unsafe fn on(session: Node) -> Self {
         let ke = view(KEY);
         let mut publisher: z_owned_publisher_t = std::mem::zeroed();
         assert_eq!(
             z_declare_publisher(
-                z_session_loan(&session),
+                z_session_loan(&*session),
                 &mut publisher,
                 z_view_keyexpr_loan(&ke),
                 std::ptr::null(),
@@ -201,7 +208,7 @@ impl Peer {
         assert_eq!(
             zext_replay_publisher_new(
                 &mut cache,
-                z_session_loan(&session),
+                z_session_loan(&*session),
                 z_publisher_loan(&publisher),
                 storage.as_mut_ptr(),
                 storage.len(),
@@ -259,16 +266,16 @@ impl Peer {
         )
     }
 
-    unsafe fn finish(mut self) {
+    unsafe fn finish(mut self, world: &World) {
         zext_replay_publisher_drop(zext_replay_publisher_move(&mut self.cache));
         z_undeclare_publisher(z_publisher_move(&mut self.publisher));
-        close(&mut self.session);
+        world.close(self.session);
     }
 }
 
 /// The subscriber's side: its session, its replay subscriber and what it was handed.
 struct Listener {
-    session: z_owned_session_t,
+    session: Node,
     subscriber: zext_owned_replay_subscriber_t,
     seen: Seen,
     _slots: Vec<zext_replay_publisher_slot_t>,
@@ -276,12 +283,12 @@ struct Listener {
 }
 
 impl Listener {
-    unsafe fn listen(endpoint: &CStr) -> Self {
-        Self::on(open(Z_CONFIG_LISTEN_KEY, endpoint))
+    unsafe fn listen(world: &World, streams: &Arc<Streams>) -> Self {
+        Self::on(streams.open_listening(world, &mut config()))
     }
 
     /// The subscriber's side on `session`, which it closes when it finishes.
-    unsafe fn on(session: z_owned_session_t) -> Self {
+    unsafe fn on(session: Node) -> Self {
         let profile = CString::new(PROFILE).unwrap();
         let mut receiver: zext_owned_e2e_receiver_t = std::mem::zeroed();
         assert_eq!(
@@ -326,7 +333,7 @@ impl Listener {
         assert_eq!(
             zext_replay_subscriber_new(
                 &mut subscriber,
-                z_session_loan(&session),
+                z_session_loan(&*session),
                 z_view_keyexpr_loan(&ke),
                 SUFFIX.as_ptr(),
                 zext_e2e_receiver_move(&mut receiver),
@@ -361,28 +368,22 @@ impl Listener {
         counts
     }
 
-    /// Poll until `done` holds of what was handed on, and give it; fails, naming what came, when
-    /// it does not before the barrier.
-    unsafe fn wait(&self, what: &str, done: impl Fn(&[Got]) -> bool) -> Vec<Got> {
-        let deadline = Instant::now() + BARRIER;
-        loop {
+    /// Poll at each turn of `world` until `done` holds of what was handed on, and give it.
+    unsafe fn wait(&self, world: &World, what: &str, done: impl Fn(&[Got]) -> bool) -> Vec<Got> {
+        world.until(what, || {
             assert_eq!(
                 zext_replay_subscriber_poll(zext_replay_subscriber_loan(&self.subscriber)),
                 Z_OK
             );
-            let got = self.seen.lock().unwrap().clone();
-            if done(&got) {
-                return got;
-            }
-            assert!(Instant::now() < deadline, "{what}: got {got:?}");
-            std::thread::sleep(Duration::from_millis(20));
-        }
+            done(&self.seen.lock().unwrap())
+        });
+        self.seen.lock().unwrap().clone()
     }
 
-    unsafe fn finish(mut self) {
+    unsafe fn finish(mut self, world: &World) {
         zext_replay_subscriber_drop(zext_replay_subscriber_move(&mut self.subscriber));
         assert!(!zext_internal_replay_subscriber_check(&self.subscriber));
-        close(&mut self.session);
+        world.close(self.session);
     }
 }
 
@@ -397,27 +398,27 @@ fn replays(got: &[Got]) -> Vec<u64> {
 fn a_late_subscriber_is_answered_each_publishers_ring_and_then_its_live_frames() {
     let _program = crate::programs::admit();
     let policy = SessionPolicy::from_build();
-    let port = free_port();
-    let endpoint = CString::new(format!("tcp/127.0.0.1:{port}")).unwrap();
+    let world = World::new();
+    let streams = Streams::new();
     // SAFETY: fresh configs, sessions and handles, each released before the test ends; the
     // subscriber's context is freed once by its drop.
     unsafe {
-        let listener = Listener::listen(&endpoint);
+        let listener = Listener::listen(&world, &streams);
         assert_eq!(listener.phase(), ZEXT_REPLAY_ROUND_IDLE);
 
         // The first publisher sent three frames before anyone asked, then serves.
-        let first = Peer::dial(&endpoint);
+        let first = Peer::dial(&world, &streams);
         first.record(1, 10);
         first.record(2, 20);
         first.record(3, 30);
         first.serve();
-        let got = listener.wait("the first ring", |got| replays(got).len() >= 3);
+        let got = listener.wait(&world, "the first ring", |got| replays(got).len() >= 3);
         assert_eq!(replays(&got), vec![1, 2, 3], "oldest first");
         assert!(got.iter().all(|g| g.judged && g.zid_len > 0));
         assert_eq!(got[0].status, ZEXT_E2E_FIRST);
         assert_eq!(got[1].status, ZEXT_E2E_OK);
         assert_eq!(got[2].status, ZEXT_E2E_OK);
-        listener.wait("the round over", |_| {
+        listener.wait(&world, "the round over", |_| {
             listener.phase() == ZEXT_REPLAY_ROUND_LIVE
         });
 
@@ -437,7 +438,7 @@ fn a_late_subscriber_is_answered_each_publishers_ring_and_then_its_live_frames()
             Z_OK
         );
         assert_eq!(dispatch, ZEXT_REPLAY_SENT, "no answer is being served");
-        let got = listener.wait("the live frame", |got| got.len() >= 4);
+        let got = listener.wait(&world, "the live frame", |got| got.len() >= 4);
         assert_eq!(
             got[3],
             Got {
@@ -450,13 +451,13 @@ fn a_late_subscriber_is_answered_each_publishers_ring_and_then_its_live_frames()
         );
 
         // A second publisher appears later and is asked in a round of its own.
-        let second = Peer::dial(&endpoint);
+        let second = Peer::dial(&world, &streams);
         second.record(5, 50);
         second.record(6, 60);
         second.serve();
-        let got = listener.wait("the second ring", |got| replays(got).len() >= 5);
+        let got = listener.wait(&world, "the second ring", |got| replays(got).len() >= 5);
         assert_eq!(replays(&got), vec![1, 2, 3, 5, 6]);
-        listener.wait("the second round over", |_| {
+        listener.wait(&world, "the second round over", |_| {
             listener.phase() == ZEXT_REPLAY_ROUND_LIVE
         });
         let counts = listener.counts();
@@ -489,9 +490,9 @@ fn a_late_subscriber_is_answered_each_publishers_ring_and_then_its_live_frames()
         assert_eq!(served.recorded, 4, "three recorded, one put");
         assert!(served.answers >= 1);
 
-        listener.finish();
-        first.finish();
-        second.finish();
+        listener.finish(&world);
+        first.finish(&world);
+        second.finish(&world);
     }
 }
 
@@ -502,42 +503,44 @@ fn a_late_subscriber_is_answered_each_publishers_ring_and_then_its_live_frames()
 #[test]
 fn a_subscriber_made_after_its_publisher_appeared_still_asks_it() {
     let _program = crate::programs::admit();
-    let port = free_port();
-    let endpoint = CString::new(format!("tcp/127.0.0.1:{port}")).unwrap();
+    let world = World::new();
+    let streams = Streams::new();
     // SAFETY: as the test above.
     unsafe {
-        let early = Peer::on(open(Z_CONFIG_LISTEN_KEY, &endpoint));
+        let early = Peer::on(streams.open_listening(&world, &mut config()));
         early.record(7, 70);
         early.record(8, 80);
         early.serve();
-        let session = open(Z_CONFIG_CONNECT_KEY, &endpoint);
+        let session = dial(&world, &streams);
         // Past the link's initial declarations: the queryable is held when the watch is made.
-        std::thread::sleep(Duration::from_millis(500));
+        world.for_ms(500);
         let listener = Listener::on(session);
-        let got = listener.wait("the ring of a publisher that appeared first", |got| {
-            replays(got).len() >= 2
-        });
+        let got = listener.wait(
+            &world,
+            "the ring of a publisher that appeared first",
+            |got| replays(got).len() >= 2,
+        );
         assert_eq!(replays(&got), vec![7, 8]);
         assert_eq!(got[0].status, ZEXT_E2E_FIRST);
-        listener.wait("the round over", |_| {
+        listener.wait(&world, "the round over", |_| {
             listener.phase() == ZEXT_REPLAY_ROUND_LIVE
         });
-        listener.finish();
-        early.finish();
+        listener.finish(&world);
+        early.finish(&world);
     }
 }
 
 #[test]
 fn an_empty_cache_answers_the_final_alone_and_the_round_goes_live() {
     let _program = crate::programs::admit();
-    let port = free_port();
-    let endpoint = CString::new(format!("tcp/127.0.0.1:{port}")).unwrap();
+    let world = World::new();
+    let streams = Streams::new();
     // SAFETY: as the test above.
     unsafe {
-        let listener = Listener::listen(&endpoint);
-        let only = Peer::dial(&endpoint);
+        let listener = Listener::listen(&world, &streams);
+        let only = Peer::dial(&world, &streams);
         only.serve();
-        listener.wait("the round over", |_| {
+        listener.wait(&world, "the round over", |_| {
             listener.phase() == ZEXT_REPLAY_ROUND_LIVE
         });
         assert!(listener.seen.lock().unwrap().is_empty());
@@ -546,20 +549,20 @@ fn an_empty_cache_answers_the_final_alone_and_the_round_goes_live() {
             ZEXT_REPLAY_SERVING_IDLE,
             "the answer is over and nothing was held"
         );
-        listener.finish();
-        only.finish();
+        listener.finish(&world);
+        only.finish(&world);
     }
 }
 
 #[test]
 fn the_publisher_doors_refuse_by_name() {
     let _program = crate::programs::admit();
-    let port = free_port();
-    let endpoint = CString::new(format!("tcp/127.0.0.1:{port}")).unwrap();
+    let world = World::new();
+    let streams = Streams::new();
     // SAFETY: as the test above.
     unsafe {
-        let mut listener_session = open(Z_CONFIG_LISTEN_KEY, &endpoint);
-        let peer = Peer::dial(&endpoint);
+        let listener_session = streams.open_listening(&world, &mut config());
+        let peer = Peer::dial(&world, &streams);
         let loan = zext_replay_publisher_loan(&peer.cache);
         let long = [0u8; 65];
         assert_eq!(
@@ -616,7 +619,7 @@ fn the_publisher_doors_refuse_by_name() {
         assert_eq!(
             zext_replay_publisher_new(
                 &mut refused,
-                z_session_loan(&peer.session),
+                z_session_loan(&*peer.session),
                 z_publisher_loan(&peer.publisher),
                 short.as_mut_ptr(),
                 short.len(),
@@ -627,8 +630,8 @@ fn the_publisher_doors_refuse_by_name() {
         );
         assert!(!zext_internal_replay_publisher_check(&refused));
 
-        peer.finish();
-        close(&mut listener_session);
+        peer.finish(&world);
+        world.close(listener_session);
     }
 }
 
@@ -646,16 +649,16 @@ fn the_core_reports_a_session_s_facts_through_the_extension_interface() {
     use wz_session_core::policy::{ReplayLiveBeforeAnswer, ReplayReplyShape};
 
     let policy = SessionPolicy::from_build();
-    let port = free_port();
-    let endpoint = CString::new(format!("tcp/127.0.0.1:{port}")).unwrap();
+    let world = World::new();
+    let streams = Streams::new();
     let size = std::mem::size_of::<zext_session_facts_t>();
     // SAFETY: one session of this library, read while it is held and dropped at the end.
     unsafe {
-        let mut session = open(Z_CONFIG_LISTEN_KEY, &endpoint);
+        let mut session = streams.open_listening(&world, &mut config());
         let mut facts: zext_session_facts_t = std::mem::zeroed();
         facts.struct_size = size;
         assert_eq!(
-            zext_interface_session_facts(z_session_loan(&session), &mut facts),
+            zext_interface_session_facts(z_session_loan(&*session), &mut facts),
             Z_OK
         );
         assert_eq!(facts.struct_size, size);
@@ -696,7 +699,7 @@ fn the_core_reports_a_session_s_facts_through_the_extension_interface() {
         short.outbound_key_canon = true;
         short.reserved_tail = [0xA5; 7];
         assert_eq!(
-            zext_interface_session_facts(z_session_loan(&session), &mut short),
+            zext_interface_session_facts(z_session_loan(&*session), &mut short),
             Z_OK
         );
         assert_eq!(short.struct_size, minor_five);
@@ -707,34 +710,29 @@ fn the_core_reports_a_session_s_facts_through_the_extension_interface() {
         );
         assert_eq!(short.reserved_tail, [0xA5; 7]);
 
-        z_close(z_session_loan_mut(&mut session), std::ptr::null());
+        world.close_keeping(&mut session);
         assert_eq!(
-            zext_interface_session_facts(z_session_loan(&session), &mut facts),
+            zext_interface_session_facts(z_session_loan(&*session), &mut facts),
             Z_OK
         );
         assert!(facts.closed, "a closed session is answered too");
-        z_session_drop(z_session_move(&mut session));
+        World::release(session);
     }
 }
 
-/// A session that listens on `endpoint` under `outbound-key-canon = value`; `None` when the
-/// build's domain of the policy does not hold the value.
+/// A session of `world` that listens on the streams under `outbound-key-canon = value`; `None`
+/// when the build's domain of the policy does not hold the value.
 #[cfg(feature = "config-policy")]
-unsafe fn open_under_key_policy(endpoint: &CStr, value: &CStr) -> Option<z_owned_session_t> {
-    let mut cfg: z_owned_config_t = std::mem::zeroed();
-    assert_eq!(z_config_default(&mut cfg), Z_OK);
-    assert_eq!(
-        zp_config_insert(
-            z_config_loan_mut(&mut cfg),
-            Z_CONFIG_LISTEN_KEY,
-            endpoint.as_ptr()
-        ),
-        Z_OK
-    );
+unsafe fn open_under_key_policy(
+    world: &World,
+    streams: &Arc<Streams>,
+    value: &CStr,
+) -> Option<Node> {
+    let mut cfg = config();
     // A build that does not carry the gate has no such policy to state, and `off` alone.
     let refused = if cfg!(feature = "outbound-key-canon") {
         wz_capi_pico::config_policy::zext_config_set_policy(
-            z_config_loan_mut(&mut cfg),
+            wz_capi_pico::z_config_loan_mut(&mut cfg),
             c"outbound-key-canon".as_ptr(),
             value.as_ptr(),
         ) != Z_OK
@@ -742,15 +740,10 @@ unsafe fn open_under_key_policy(endpoint: &CStr, value: &CStr) -> Option<z_owned
         value != c"off"
     };
     if refused {
-        wz_capi_pico::z_config_drop(z_config_move(&mut cfg));
+        wz_capi_pico::z_config_drop(wz_capi_pico::z_config_move(&mut cfg));
         return None;
     }
-    let mut session: z_owned_session_t = std::mem::zeroed();
-    assert_eq!(
-        z_open(&mut session, z_config_move(&mut cfg), std::ptr::null()),
-        Z_OK
-    );
-    Some(session)
+    Some(streams.open_listening(world, &mut cfg))
 }
 
 /// The publisher's door judges the key it serves on by its session's outbound key gate, which the
@@ -771,10 +764,11 @@ fn the_publisher_door_judges_its_key_by_its_sessions_gate() {
     );
     let mut opened = 0;
     for (value, on) in [(c"off", false), (c"on", true)] {
-        let endpoint = CString::new(format!("tcp/127.0.0.1:{}", free_port())).unwrap();
+        let world = World::new();
+        let streams = Streams::new();
         // SAFETY: one session of this library, finished before the next is opened.
         unsafe {
-            let Some(session) = open_under_key_policy(&endpoint, value) else {
+            let Some(session) = open_under_key_policy(&world, &streams, value) else {
                 assert!(on, "off is in the domain of every build");
                 continue;
             };
@@ -787,7 +781,7 @@ fn the_publisher_door_judges_its_key_by_its_sessions_gate() {
                 if gated { Z_EINVAL } else { Z_OK },
                 "{value:?}"
             );
-            peer.finish();
+            peer.finish(&world);
         }
     }
     assert_eq!(

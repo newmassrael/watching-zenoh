@@ -10,7 +10,7 @@
 //! The records are the session core's diagnostics (`wz_session_core::diag`), and this module is
 //! the one sink the process installs there. A record is formatted where it is written, on the
 //! thread that writes it and under whatever that thread holds, into a place of a ring of the
-//! process ([`Ring`]); it is handed to the program's sink later, where the delivering thread holds
+//! process (`Ring`); it is handed to the program's sink later, where the delivering thread holds
 //! nothing of the library: the session core's `diag::flush`, which the engine calls at the end of
 //! each pass of a read task and the doors call at the end of a step of a session the application
 //! drives and at the return of `z_open`, `z_close` and `z_scout`. One thread delivers at a time,

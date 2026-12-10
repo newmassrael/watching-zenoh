@@ -1,33 +1,44 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 //
-//! The channels a program places in its own memory (`zext_channel_*`), fed by real sessions over
-//! TCP: a queryable whose callback is a query channel answered from the program's own thread, a
-//! get whose callback is a reply channel, and a subscriber whose callback is a ring. Every call is
-//! an exported symbol, as a C program makes it (`docs/design/zext-channels-in-program-memory.md`).
+//! The channels a program places in its own memory (`zext_channel_*`), fed by sessions: a
+//! queryable whose callback is a query channel the program answers as queries come, a get whose
+//! callback is a reply channel, and a subscriber whose callback is a ring. Every call is an
+//! exported symbol, as a C program makes it (`docs/design/zext-channels-in-program-memory.md`).
+//! A receive that waits on one thread for what another hands over is the subject of the
+//! channel's own tests; here every receive finds its answer already there.
+//!
+//! The sessions are sessions of the simulated world (`crate::world`) over streams of the
+//! program's transport (`crate::streams`): every wait is a count of turns, so the outcome is the
+//! same on every host.
 
+// The sessions are driven by the program on its own time over the program's transport.
 #![cfg(all(
     feature = "peer",
     feature = "query",
     feature = "queryable",
-    feature = "multi-thread",
-    feature = "placed-channels"
+    feature = "placed-channels",
+    feature = "app-transport",
+    feature = "time-base",
+    feature = "session-step",
+    feature = "config-drive"
 ))]
 
-use std::ffi::{c_ulong, c_void, CStr, CString};
-use std::time::{Duration, Instant};
+use std::cell::{Cell, RefCell};
+use std::ffi::{c_ulong, c_void, CStr};
+use std::sync::Arc;
 
 use wz_capi_pico::placed_channel::{
     zext_channel_counts_t, zext_channel_full_t, zext_channel_options_default,
     zext_channel_options_t, zext_channel_query_drop, zext_channel_query_loan,
-    zext_channel_query_move, zext_channel_query_new_in, zext_channel_query_recv,
+    zext_channel_query_move, zext_channel_query_new_in, zext_channel_query_try_recv,
     zext_channel_reply_drop, zext_channel_reply_get_counts, zext_channel_reply_loan,
-    zext_channel_reply_move, zext_channel_reply_new_in, zext_channel_reply_recv,
-    zext_channel_reply_try_recv, zext_channel_sample_drop, zext_channel_sample_get_counts,
-    zext_channel_sample_loan, zext_channel_sample_move, zext_channel_sample_new_in,
-    zext_channel_sample_recv, zext_channel_sample_try_recv, zext_channel_storage_held,
-    zext_loaned_channel_query_t, zext_owned_channel_query_t, zext_owned_channel_reply_t,
-    zext_owned_channel_sample_t, ZEXT_CHANNEL_FULL_DROP_OLDEST, ZEXT_CHANNEL_FULL_REFUSE,
+    zext_channel_reply_move, zext_channel_reply_new_in, zext_channel_reply_try_recv,
+    zext_channel_sample_drop, zext_channel_sample_get_counts, zext_channel_sample_loan,
+    zext_channel_sample_move, zext_channel_sample_new_in, zext_channel_sample_recv,
+    zext_channel_sample_try_recv, zext_channel_storage_held, zext_loaned_channel_query_t,
+    zext_owned_channel_query_t, zext_owned_channel_reply_t, zext_owned_channel_sample_t,
+    ZEXT_CHANNEL_FULL_DROP_OLDEST, ZEXT_CHANNEL_FULL_REFUSE,
 };
 use wz_capi_pico::platform::{z_clock_advance_ms, z_clock_now, z_clock_t};
 use wz_capi_pico::query::{
@@ -37,22 +48,25 @@ use wz_capi_pico::query::{
 };
 use wz_capi_pico::result::{Z_RES_CHANNEL_CLOSED, Z_RES_CHANNEL_NODATA};
 use wz_capi_pico::{
-    z_bytes_copy_from_str, z_bytes_move, z_bytes_to_slice, z_close, z_closure_query_move,
-    z_closure_reply_move, z_closure_sample_move, z_config_default, z_config_loan_mut,
-    z_config_move, z_declare_subscriber, z_get, z_get_options_default, z_get_options_t,
-    z_loaned_bytes_t, z_open, z_owned_bytes_t, z_owned_closure_reply_t, z_owned_closure_sample_t,
-    z_owned_config_t, z_owned_reply_t, z_owned_sample_t, z_owned_session_t, z_owned_slice_t,
-    z_owned_subscriber_t, z_put, z_put_options_default, z_put_options_t,
-    z_query_consolidation_none, z_reply_drop, z_reply_loan, z_reply_move, z_reply_ok,
-    z_sample_drop, z_sample_loan, z_sample_move, z_sample_payload, z_session_drop, z_session_loan,
-    z_session_loan_mut, z_session_move, z_slice_data, z_slice_drop, z_slice_len, z_slice_loan,
-    z_slice_move, z_subscriber_drop, z_subscriber_move, z_view_keyexpr_from_str,
-    z_view_keyexpr_loan, z_view_keyexpr_t, zp_config_insert, ZResult, Z_CONFIG_CONNECT_KEY,
-    Z_CONFIG_LISTEN_KEY, Z_OK,
+    z_bytes_copy_from_str, z_bytes_move, z_bytes_to_slice, z_closure_query_move,
+    z_closure_reply_move, z_closure_sample_move, z_config_default, z_declare_subscriber, z_get,
+    z_get_options_default, z_get_options_t, z_loaned_bytes_t, z_owned_bytes_t,
+    z_owned_closure_reply_t, z_owned_closure_sample_t, z_owned_config_t, z_owned_reply_t,
+    z_owned_sample_t, z_owned_session_t, z_owned_slice_t, z_owned_subscriber_t, z_put,
+    z_put_options_default, z_put_options_t, z_query_consolidation_none, z_reply_drop, z_reply_loan,
+    z_reply_move, z_reply_ok, z_sample_drop, z_sample_loan, z_sample_move, z_sample_payload,
+    z_session_loan, z_slice_data, z_slice_drop, z_slice_len, z_slice_loan, z_slice_move,
+    z_subscriber_drop, z_subscriber_move, z_view_keyexpr_from_str, z_view_keyexpr_loan,
+    z_view_keyexpr_t, ZResult, Z_OK,
 };
-use wz_host_test_support::free_port;
+
+use crate::streams::Streams;
+use crate::world::{Node, World};
 
 const KEY: &CStr = c"demo/placed";
+
+/// World time past a declaration by which the other session holds it: a few turns.
+const DECLARED_MS: u64 = 100;
 
 /// Storage a program hands over, aligned as the doors ask, larger than any channel here needs.
 #[repr(C, align(16))]
@@ -117,71 +131,65 @@ unsafe fn text_of(bytes: *const z_loaned_bytes_t) -> String {
     text
 }
 
-unsafe fn open_with(key: u8, endpoint: &CStr) -> Option<z_owned_session_t> {
+/// A config at its defaults.
+unsafe fn config() -> z_owned_config_t {
     let mut cfg: z_owned_config_t = std::mem::zeroed();
     assert_eq!(z_config_default(&mut cfg), Z_OK);
-    assert_eq!(
-        zp_config_insert(z_config_loan_mut(&mut cfg), key, endpoint.as_ptr()),
-        Z_OK
-    );
-    let mut session: z_owned_session_t = std::mem::zeroed();
-    (z_open(&mut session, z_config_move(&mut cfg), std::ptr::null()) == Z_OK).then_some(session)
+    cfg
 }
 
-/// A listening session and a session that dialled it.
-unsafe fn two_sessions() -> (z_owned_session_t, z_owned_session_t) {
-    let endpoint = CString::new(format!("tcp/127.0.0.1:{}", free_port())).unwrap();
-    let listener = open_with(Z_CONFIG_LISTEN_KEY, &endpoint).expect("the listener opens");
-    for _ in 0..250 {
-        if let Some(dialer) = open_with(Z_CONFIG_CONNECT_KEY, &endpoint) {
-            return (listener, dialer);
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    panic!("the dialer never opened");
+/// A listening session of `world` and a session that dialled it, each with its link up.
+unsafe fn two_sessions(world: &World, streams: &Arc<Streams>) -> (Node, Node) {
+    let listener = streams.open_listening(world, &mut config());
+    let dialer = streams.open_dialling(world, &mut config());
+    world.until("both links to come up", || {
+        world.faces_up(&listener) > 0 && world.faces_up(&dialer) > 0
+    });
+    (listener, dialer)
 }
 
-unsafe fn close(mut session: z_owned_session_t) {
-    assert_eq!(
-        z_close(z_session_loan_mut(&mut session), std::ptr::null()),
-        Z_OK
-    );
-    z_session_drop(z_session_move(&mut session));
-}
-
-/// Receive queries from `channel` until it answers closed, each with a deadline 100 ms ahead,
-/// answer each with `replies` in order and let it go; how many were answered and the answer that
-/// ended the loop. Bounded at 30 s, so a channel that never closes ends the loop with no data.
-unsafe fn answer_queries(
+/// The program's side of a query channel: it answers each query the channel holds with
+/// `replies` in order and lets it go, as often as it is asked to serve.
+struct Answering {
     channel: *const zext_loaned_channel_query_t,
-    replies: &[&CStr],
-) -> (usize, ZResult) {
-    let started = Instant::now();
-    let mut answered = 0;
-    loop {
-        let mut query: z_owned_query_t = std::mem::zeroed();
-        let deadline = deadline_in(100);
-        match zext_channel_query_recv(channel, &mut query, &deadline) {
-            Z_OK => {
-                let loaned = z_query_loan(&query);
-                for reply in replies {
-                    let mut bytes = payload(reply);
-                    assert_eq!(
-                        z_query_reply(
-                            loaned,
-                            z_query_keyexpr(loaned),
-                            z_bytes_move(&mut bytes),
-                            std::ptr::null()
-                        ),
-                        Z_OK
-                    );
+    replies: &'static [&'static CStr],
+    answered: Cell<usize>,
+    /// What the last receive answered once the channel held nothing more.
+    end: Cell<ZResult>,
+}
+
+impl Answering {
+    /// Answer every query the channel holds now.
+    ///
+    /// # Safety
+    /// The channel's handle is live.
+    unsafe fn serve(&self) {
+        loop {
+            let mut query: z_owned_query_t = std::mem::zeroed();
+            match zext_channel_query_try_recv(self.channel, &mut query) {
+                Z_OK => {
+                    let loaned = z_query_loan(&query);
+                    for reply in self.replies {
+                        let mut bytes = payload(reply);
+                        assert_eq!(
+                            z_query_reply(
+                                loaned,
+                                z_query_keyexpr(loaned),
+                                z_bytes_move(&mut bytes),
+                                std::ptr::null()
+                            ),
+                            Z_OK
+                        );
+                    }
+                    // Letting the copy go is what ends the query with its final.
+                    z_query_drop(z_query_move(&mut query));
+                    self.answered.set(self.answered.get() + 1);
                 }
-                // Letting the copy go is what ends the query with its final.
-                z_query_drop(z_query_move(&mut query));
-                answered += 1;
+                other => {
+                    self.end.set(other);
+                    return;
+                }
             }
-            Z_RES_CHANNEL_NODATA if started.elapsed() < Duration::from_secs(30) => {}
-            other => return (answered, other),
         }
     }
 }
@@ -196,8 +204,11 @@ enum Read {
 }
 
 /// Ask `KEY` once on `session` with a reply channel of `capacity` places in `storage`, refusing
-/// when full; the payloads received until the channel answered closed, and its counts then.
+/// when full, the queryable's program serving at each turn of `world`; the payloads received
+/// until the channel answered closed, and its counts then.
 unsafe fn ask(
+    world: &World,
+    answering: &Answering,
     session: &z_owned_session_t,
     storage: &mut Storage,
     capacity: usize,
@@ -233,40 +244,40 @@ unsafe fn ask(
         Z_OK
     );
     let channel = zext_channel_reply_loan(&handle);
-    if read == Read::AfterTheClose {
-        let started = Instant::now();
+    let received = RefCell::new(Vec::new());
+    // Each reply the channel holds now, read and let go; whether the channel answered closed.
+    let drain = |empty_is_open: bool| -> bool {
         loop {
-            let mut counts = counts_struct();
-            assert_eq!(zext_channel_reply_get_counts(channel, &mut counts), Z_OK);
-            if counts.closed {
-                break;
+            let mut reply: z_owned_reply_t = std::mem::zeroed();
+            match zext_channel_reply_try_recv(channel, &mut reply) {
+                Z_OK => {
+                    received
+                        .borrow_mut()
+                        .push(text_of(z_sample_payload(z_reply_ok(z_reply_loan(&reply)))));
+                    z_reply_drop(z_reply_move(&mut reply));
+                }
+                Z_RES_CHANNEL_CLOSED => return true,
+                Z_RES_CHANNEL_NODATA if empty_is_open => return false,
+                other => panic!("a receive answered {other} before the get ended"),
             }
-            assert!(
-                started.elapsed() < Duration::from_secs(10),
-                "the get never ended"
-            );
-            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    match read {
+        Read::AsTheyArrive => world.until("the get to end, its replies read as they came", || {
+            answering.serve();
+            drain(true)
+        }),
+        Read::AfterTheClose => {
+            world.until("the get to end", || {
+                answering.serve();
+                let mut counts = counts_struct();
+                assert_eq!(zext_channel_reply_get_counts(channel, &mut counts), Z_OK);
+                counts.closed
+            });
+            assert!(drain(false), "an ended get's channel answers closed");
         }
     }
-    let mut received = Vec::new();
-    loop {
-        let mut reply: z_owned_reply_t = std::mem::zeroed();
-        let answer = match read {
-            Read::AsTheyArrive => {
-                let deadline = deadline_in(10_000);
-                zext_channel_reply_recv(channel, &mut reply, &deadline)
-            }
-            Read::AfterTheClose => zext_channel_reply_try_recv(channel, &mut reply),
-        };
-        match answer {
-            Z_OK => {
-                received.push(text_of(z_sample_payload(z_reply_ok(z_reply_loan(&reply)))));
-                z_reply_drop(z_reply_move(&mut reply));
-            }
-            Z_RES_CHANNEL_CLOSED => break,
-            other => panic!("a receive answered {other} before the get ended"),
-        }
-    }
+    let received = received.into_inner();
     let mut counts = counts_struct();
     assert_eq!(zext_channel_reply_get_counts(channel, &mut counts), Z_OK);
     zext_channel_reply_drop(zext_channel_reply_move(&mut handle));
@@ -277,14 +288,16 @@ unsafe fn ask(
     (received, counts)
 }
 
-/// Two sessions, the listener's queryable on `KEY` a query channel its own thread answers with
-/// `replies`, and `asking` run with the dialler once a get of it is answered. The answering
-/// thread ends at the close of the query channel the queryable's drop makes.
+/// Two sessions, the listener's queryable on `KEY` a query channel its program answers with
+/// `replies` at each turn, and `asking` run with the dialler once a get of it is answered. The
+/// queryable's drop closes the query channel, which the program's next receive answers.
 unsafe fn with_a_placed_queryable(
     replies: &'static [&'static CStr],
-    asking: impl FnOnce(&z_owned_session_t, &mut Storage),
+    asking: impl FnOnce(&World, &Answering, &z_owned_session_t, &mut Storage),
 ) {
-    let (responder, getter) = two_sessions();
+    let world = World::new();
+    let streams = Streams::new();
+    let (responder, getter) = two_sessions(&world, &streams);
     let mut query_storage = Storage::boxed();
     let mut callback: z_owned_closure_query_t = std::mem::zeroed();
     let mut queries: zext_owned_channel_query_t = std::mem::zeroed();
@@ -302,7 +315,7 @@ unsafe fn with_a_placed_queryable(
     let mut queryable: z_owned_queryable_t = std::mem::zeroed();
     assert_eq!(
         z_declare_queryable(
-            z_session_loan(&responder),
+            z_session_loan(&*responder),
             &mut queryable,
             z_view_keyexpr_loan(&ke),
             z_closure_query_move(&mut callback),
@@ -310,44 +323,43 @@ unsafe fn with_a_placed_queryable(
         ),
         Z_OK
     );
-    // The loaned channel crosses to the answering thread as an address: the handle it points
-    // into outlives the scope.
-    let loaned = zext_channel_query_loan(&queries) as usize;
+    let answering = Answering {
+        channel: zext_channel_query_loan(&queries),
+        replies,
+        answered: Cell::new(0),
+        end: Cell::new(Z_OK),
+    };
     let mut reply_storage = Storage::boxed();
-    std::thread::scope(|scope| {
-        // The channel's handle is live until the scope has joined this thread.
-        let answering = scope
-            .spawn(move || answer_queries(loaned as *const zext_loaned_channel_query_t, replies));
-        // The first gets may go out before the dialler has heard of the queryable.
-        let mut answered = false;
-        for _ in 0..250 {
-            let (received, _) = ask(&getter, &mut reply_storage, 8, Read::AsTheyArrive);
-            if !received.is_empty() {
-                answered = true;
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        assert!(
-            answered,
-            "no get was answered, so nothing below measures the channels"
-        );
-        asking(&getter, &mut reply_storage);
-        z_queryable_drop(z_queryable_move(&mut queryable));
-        let (count, end) = answering.join().expect("the answering thread");
-        assert!(count >= 1);
-        assert_eq!(
-            end, Z_RES_CHANNEL_CLOSED,
-            "the queryable's drop closes its channel and wakes the receive"
-        );
-    });
+    // A get that goes out before the dialler has heard of the queryable ends with nothing.
+    world.for_ms(DECLARED_MS);
+    let (received, _) = ask(
+        &world,
+        &answering,
+        &getter,
+        &mut reply_storage,
+        8,
+        Read::AsTheyArrive,
+    );
+    assert!(
+        !received.is_empty(),
+        "no get was answered, so nothing below measures the channels"
+    );
+    asking(&world, &answering, &getter, &mut reply_storage);
+    z_queryable_drop(z_queryable_move(&mut queryable));
+    answering.serve();
+    assert!(answering.answered.get() >= 1);
+    assert_eq!(
+        answering.end.get(),
+        Z_RES_CHANNEL_CLOSED,
+        "the queryable's drop closes its channel"
+    );
     zext_channel_query_drop(zext_channel_query_move(&mut queries));
     assert!(!zext_channel_storage_held(query_storage.at()));
-    close(getter);
-    close(responder);
+    world.close(getter);
+    world.close(responder);
 }
 
-/// A get whose replies go to a reply channel receives every reply the queryable's thread sent,
+/// A get whose replies go to a reply channel receives every reply the queryable's program sent,
 /// in order, and then the close the get's end makes. Turned red by a reply channel that loses a
 /// reply, a get end that does not close it, or a query channel whose kept query cannot answer.
 #[test]
@@ -355,8 +367,8 @@ fn a_get_through_placed_channels_receives_every_reply_then_the_close() {
     let _program = crate::programs::admit();
     // SAFETY: every pointer is a live local or a boxed storage that outlives its channel.
     unsafe {
-        with_a_placed_queryable(&[c"1", c"2", c"3"], |getter, storage| {
-            let (received, counts) = ask(getter, storage, 4, Read::AsTheyArrive);
+        with_a_placed_queryable(&[c"1", c"2", c"3"], |world, answering, getter, storage| {
+            let (received, counts) = ask(world, answering, getter, storage, 4, Read::AsTheyArrive);
             assert_eq!(received, ["1", "2", "3"]);
             assert_eq!((counts.taken, counts.refused, counts.dropped), (3, 0, 0));
             assert_eq!((counts.held, counts.not_kept), (0, 0));
@@ -373,8 +385,8 @@ fn a_full_reply_channel_refuses_what_it_cannot_hold() {
     let _program = crate::programs::admit();
     // SAFETY: every pointer is a live local or a boxed storage that outlives its channel.
     unsafe {
-        with_a_placed_queryable(&[c"1", c"2", c"3"], |getter, storage| {
-            let (received, counts) = ask(getter, storage, 1, Read::AfterTheClose);
+        with_a_placed_queryable(&[c"1", c"2", c"3"], |world, answering, getter, storage| {
+            let (received, counts) = ask(world, answering, getter, storage, 1, Read::AfterTheClose);
             assert_eq!(received, ["1"]);
             assert_eq!((counts.taken, counts.refused, counts.most_held), (1, 2, 1));
             assert_eq!(counts.capacity, 1);
@@ -406,7 +418,9 @@ fn a_subscriber_through_a_placed_ring_keeps_the_newest() {
     let _program = crate::programs::admit();
     // SAFETY: every pointer is a live local or the boxed storage, which outlives the channel.
     unsafe {
-        let (publisher, subscriber_session) = two_sessions();
+        let world = World::new();
+        let streams = Streams::new();
+        let (publisher, subscriber_session) = two_sessions(&world, &streams);
         let mut storage = Storage::boxed();
         let mut callback: z_owned_closure_sample_t = std::mem::zeroed();
         let mut handle: zext_owned_channel_sample_t = std::mem::zeroed();
@@ -424,7 +438,7 @@ fn a_subscriber_through_a_placed_ring_keeps_the_newest() {
         let mut subscriber: z_owned_subscriber_t = std::mem::zeroed();
         assert_eq!(
             z_declare_subscriber(
-                z_session_loan(&subscriber_session),
+                z_session_loan(&*subscriber_session),
                 &mut subscriber,
                 z_view_keyexpr_loan(&ke),
                 z_closure_sample_move(&mut callback),
@@ -439,42 +453,35 @@ fn a_subscriber_through_a_placed_ring_keeps_the_newest() {
             z_sample_drop(z_sample_move(sample));
             text
         };
-        // The first puts may go out before the publisher has heard of the subscriber.
-        let mut heard = false;
-        for _ in 0..250 {
-            put(&publisher, c"warm");
-            std::thread::sleep(Duration::from_millis(20));
-            let mut sample: z_owned_sample_t = std::mem::zeroed();
-            while zext_channel_sample_try_recv(channel, &mut sample) == Z_OK {
-                assert_eq!(take(&mut sample), "warm");
-                heard = true;
-            }
-            if heard {
-                break;
-            }
-        }
-        assert!(
-            heard,
-            "no sample arrived, so nothing below measures the ring"
+        // A put that goes out before the publisher has heard of the subscriber reaches nobody.
+        world.for_ms(DECLARED_MS);
+        put(&publisher, c"warm");
+        let heard = Cell::new(false);
+        world.until(
+            "the warm sample, without which nothing below measures the ring",
+            || {
+                let mut sample: z_owned_sample_t = std::mem::zeroed();
+                while zext_channel_sample_try_recv(channel, &mut sample) == Z_OK {
+                    assert_eq!(take(&mut sample), "warm");
+                    heard.set(true);
+                }
+                heard.get()
+            },
         );
         let mut before = counts_struct();
         assert_eq!(zext_channel_sample_get_counts(channel, &mut before), Z_OK);
         for text in [c"1", c"2", c"3", c"4", c"5"] {
             put(&publisher, text);
         }
-        let started = Instant::now();
+        world.until("the five samples", || {
+            let mut now = counts_struct();
+            assert_eq!(zext_channel_sample_get_counts(channel, &mut now), Z_OK);
+            now.taken >= before.taken + 5
+        });
+        // Whatever else the puts would deliver has arrived by now.
+        world.for_ms(DECLARED_MS);
         let mut counts = counts_struct();
-        loop {
-            assert_eq!(zext_channel_sample_get_counts(channel, &mut counts), Z_OK);
-            if counts.taken >= before.taken + 5 {
-                break;
-            }
-            assert!(
-                started.elapsed() < Duration::from_secs(10),
-                "the five samples never arrived"
-            );
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        assert_eq!(zext_channel_sample_get_counts(channel, &mut counts), Z_OK);
         assert_eq!(
             counts.taken,
             before.taken + 5,
@@ -497,7 +504,7 @@ fn a_subscriber_through_a_placed_ring_keeps_the_newest() {
         );
         zext_channel_sample_drop(zext_channel_sample_move(&mut handle));
         assert!(!zext_channel_storage_held(storage.at()));
-        close(subscriber_session);
-        close(publisher);
+        world.close(subscriber_session);
+        world.close(publisher);
     }
 }
