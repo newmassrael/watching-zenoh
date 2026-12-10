@@ -488,12 +488,16 @@ const PROBES_IN_THEIR_SETTING: &[(&str, &str, &str)] = &[
 /// (`PROBES_IN_THEIR_SETTING`) against the setting alone; a setting the engine refuses gives the
 /// key nothing to act in, and the key is not judged there. Each document is opened as an ABI opens
 /// it, in the role [`dial_role`] reads off the `mode` it states (the client's, for an engine
-/// without the peer role, where it states none) and dialling its `connect/endpoints`; the plans are
-/// compared as they print, so every part of a plan, a refusal among them, tells the two apart. A
+/// without the peer role, where it states none) and dialling its `connect/endpoints`, or `dial`,
+/// the endpoints the ABI's store states beside it, where it states none: a client that dials
+/// nothing opens no plan, whatever else its document states. The plans are compared as they print,
+/// so every part of a plan, a refusal among them, tells the two apart. `mode` is driven to the
+/// peer's role where a document that names none is already the client's, which its probe names. A
 /// key a session applies itself ([`session_key_state`]) is the session's to read and is not judged
 /// here.
 pub fn mapped_keys_the_plan_does_not_read<E: EngineBuild>(
     reach: SessionReach,
+    dial: &[&str],
 ) -> Vec<&'static str> {
     let plan = |document: &str| {
         let ingest = ZenohNodeConfig::from_json5(document).ok();
@@ -504,10 +508,17 @@ pub fn mapped_keys_the_plan_does_not_read<E: EngineBuild>(
                 .map(|ingest| ingest.config.mode.to_str()),
         );
         let node = ingest.map(|ingest| ingest.config).unwrap_or_default();
+        let connect = if node.connect.is_empty() {
+            dial.iter()
+                .map(|endpoint| String::from(*endpoint))
+                .collect()
+        } else {
+            node.connect
+        };
         OpenPlan::resolve::<E>(
             role,
             StatedEndpoints {
-                connect: node.connect,
+                connect,
                 listen: Vec::new(),
             },
             Some(document),
@@ -515,6 +526,11 @@ pub fn mapped_keys_the_plan_does_not_read<E: EngineBuild>(
         )
     };
     let unstated = format!("{:?}", plan("{}"));
+    let mode_off_its_default = if dial_role::<E>(None) == WhatAmI::Client {
+        r#"{ "mode": "peer" }"#
+    } else {
+        r#"{ "mode": "client" }"#
+    };
     HONOURED_KEY_PROBES
         .iter()
         .filter(|(key, _)| session_key_state::<E>(key, reach).is_none())
@@ -528,6 +544,7 @@ pub fn mapped_keys_the_plan_does_not_read<E: EngineBuild>(
                     let alone = plan(setting);
                     alone.is_ok() && format!("{:?}", plan(stated)) == format!("{alone:?}")
                 }
+                None if *key == "mode" => format!("{:?}", plan(mode_off_its_default)) == unstated,
                 None => format!("{:?}", plan(probe)) == unstated,
             }
         })
@@ -3186,7 +3203,9 @@ mod tests {
         );
         let plan = plan_of::<Nothing>(WhatAmI::Client, &[DIAL], &[], &document).expect("a plan");
         assert!(plan.ignored.is_empty(), "{:?}", plan.ignored);
-        assert!(!mapped_keys_the_plan_does_not_read::<Everything>(hosting).contains(&"plugins"));
+        assert!(
+            !mapped_keys_the_plan_does_not_read::<Everything>(hosting, &[]).contains(&"plugins")
+        );
     }
 
     /// The keys that shape a multicast scout are `Inert` for an engine that never scouts, and left
@@ -3233,12 +3252,12 @@ mod tests {
     #[test]
     fn an_engine_without_the_peer_role_is_judged_in_the_role_it_dials_as() {
         assert!(
-            !mapped_keys_the_plan_does_not_read::<Everything>(SessionReach::default())
+            !mapped_keys_the_plan_does_not_read::<Everything>(SessionReach::default(), &[])
                 .contains(&"connect/endpoints"),
             "CONTROL: an engine with every role"
         );
         assert!(
-            !mapped_keys_the_plan_does_not_read::<NoPeer>(SessionReach::default())
+            !mapped_keys_the_plan_does_not_read::<NoPeer>(SessionReach::default(), &[DIAL])
                 .contains(&"connect/endpoints"),
             "an engine without the peer role"
         );
@@ -3262,10 +3281,11 @@ mod tests {
             engine_key_state::<Nothing>("transport/link/tls/close_link_on_expiration"),
             Some(KeyState::Unmapped)
         );
-        let unread: Vec<_> = mapped_keys_the_plan_does_not_read::<Nothing>(SessionReach::default())
-            .into_iter()
-            .filter(|key| TLS_MATERIAL_KEYS.contains(key))
-            .collect();
+        let unread: Vec<_> =
+            mapped_keys_the_plan_does_not_read::<Nothing>(SessionReach::default(), &[])
+                .into_iter()
+                .filter(|key| TLS_MATERIAL_KEYS.contains(key))
+                .collect();
         assert_eq!(unread, Vec::<&str>::new());
     }
 
