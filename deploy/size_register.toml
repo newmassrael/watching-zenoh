@@ -1371,6 +1371,10 @@ path = "docs/size/readings/api-twin-over-peer.md"
 about = "The API twin over the peer: what its planes add, and the excess each adds"
 
 [[document]]
+path = "docs/size/readings/cases-audit-2026-11-25.md"
+about = "every size case of 2026-11-25 and the query plane as the largest feature cause"
+
+[[document]]
 path = "docs/size/readings/closure-2026-11-30.md"
 about = "the bottom-up closure of the bar: per job the bar is parity"
 
@@ -1379,12 +1383,20 @@ path = "docs/size/readings/closure.md"
 about = "Closure table: every losing or ratcheted cell, the design that owns it, and where it ends"
 
 [[document]]
+path = "docs/size/readings/floor-contracts-2026-11-25.md"
+about = "the floor of the preset's size by contract, as a design lane read it"
+
+[[document]]
 path = "docs/size/readings/host-size-debt.md"
 about = "The pico host libraries against zenoh-pico: where the bytes are"
 
 [[document]]
 path = "docs/size/readings/inlined-runtime-bytes.md"
 about = "The language runtime's bytes in wz's areas, by the pattern that writes them"
+
+[[document]]
+path = "docs/size/readings/justification-2026-12-03.md"
+about = "the twin's excess sorted into just cost, stronger contract and structural debt, job by job"
 
 [[document]]
 path = "docs/size/readings/open-questions.md"
@@ -1495,6 +1507,10 @@ path = "docs/size/win-budget/lang-rt.md"
 about = "Size: the language area, what each feature adds to it, and why"
 
 [[document]]
+path = "docs/size/win-budget/release-dll-2026-11-25.md"
+about = "the shipped DLL by crate and feature, read from its PDB, and its first step"
+
+[[document]]
 path = "docs/size/win-budget/rss.md"
 about = "Winning RSS: the resident set of a perf-matrix process against zenoh-pico"
 
@@ -1513,6 +1529,10 @@ about = "Text budget: every area at or under zenoh-pico"
 [[document]]
 path = "docs/size/win-budget/win-io-structure.md"
 about = "Windows I/O structure: the data path that wins every Windows cell"
+
+[[document]]
+path = "docs/size/win-budget/windows-verdict-2026-11-25.md"
+about = "what the Windows rows measured, x86 against x64, and the same-feature rows"
 
 # ---- readings and rows: written by size_register_gate.py --refresh, never by hand ----
 

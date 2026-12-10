@@ -422,10 +422,13 @@ Over zenoh-pico in its losing cells: 132,707 B. The steps still to land that nam
 | document | what it is | replaces |
 |---|---|---|
 | [readings/api-twin-over-peer.md](readings/api-twin-over-peer.md) | The API twin over the peer: what its planes add, and the excess each adds | - |
+| [readings/cases-audit-2026-11-25.md](readings/cases-audit-2026-11-25.md) | every size case of 2026-11-25 and the query plane as the largest feature cause | - |
 | [readings/closure-2026-11-30.md](readings/closure-2026-11-30.md) | the bottom-up closure of the bar: per job the bar is parity | - |
 | [readings/closure.md](readings/closure.md) | Closure table: every losing or ratcheted cell, the design that owns it, and where it ends | - |
+| [readings/floor-contracts-2026-11-25.md](readings/floor-contracts-2026-11-25.md) | the floor of the preset's size by contract, as a design lane read it | - |
 | [readings/host-size-debt.md](readings/host-size-debt.md) | The pico host libraries against zenoh-pico: where the bytes are | - |
 | [readings/inlined-runtime-bytes.md](readings/inlined-runtime-bytes.md) | The language runtime's bytes in wz's areas, by the pattern that writes them | - |
+| [readings/justification-2026-12-03.md](readings/justification-2026-12-03.md) | the twin's excess sorted into just cost, stronger contract and structural debt, job by job | - |
 | [readings/open-questions.md](readings/open-questions.md) | questions the rows raise that no step answers: the peer reference's query doors, a store reason | - |
 | [readings/session-job-closure.md](readings/session-job-closure.md) | The session job read by closure: where wz's 2.75 times is | - |
 | [readings/size-closure-ledger.md](readings/size-closure-ledger.md) | Size closure ledger: what grew between the 11-30 base and int-1130b | - |
@@ -453,8 +456,10 @@ Over zenoh-pico in its losing cells: 132,707 B. The steps still to land that nam
 | [win-budget/ir-receive.md](win-budget/ir-receive.md) | Winning budget: the Ir of receiving one message | - |
 | [win-budget/ir-send-query.md](win-budget/ir-send-query.md) | Instruction budget: send, query, declare, open | - |
 | [win-budget/lang-rt.md](win-budget/lang-rt.md) | Size: the language area, what each feature adds to it, and why | - |
+| [win-budget/release-dll-2026-11-25.md](win-budget/release-dll-2026-11-25.md) | the shipped DLL by crate and feature, read from its PDB, and its first step | - |
 | [win-budget/rss.md](win-budget/rss.md) | Winning RSS: the resident set of a perf-matrix process against zenoh-pico | - |
 | [win-budget/size.md](win-budget/size.md) | Size: where the pico preset's code exceeds zenoh-pico's, and the designs that close it | - |
 | [win-budget/std-heap.md](win-budget/std-heap.md) | The std and heap forms: winning the four budgets against zenoh-pico | - |
 | [win-budget/text.md](win-budget/text.md) | Text budget: every area at or under zenoh-pico | - |
 | [win-budget/win-io-structure.md](win-budget/win-io-structure.md) | Windows I/O structure: the data path that wins every Windows cell | - |
+| [win-budget/windows-verdict-2026-11-25.md](win-budget/windows-verdict-2026-11-25.md) | what the Windows rows measured, x86 against x64, and the same-feature rows | - |
