@@ -174,6 +174,7 @@ use wz_session_core::caps;
 use wz_session_core::handshake_bound::HANDSHAKE_MESSAGE_MAX_BYTES;
 use wz_session_core::limit_binding::{Quota, UnlentRows};
 use wz_session_core::limits::SessionLimits;
+use wz_session_core::link::UDP_LINK_MTU;
 #[cfg(not(wz_on_use))]
 use wz_session_core::locator_directory::LocatorText;
 use wz_session_core::peer_tables::{PeerPoolRows, PeerRows, KEEPS_INTEREST_ROWS, SHARES_ROWS};
@@ -774,6 +775,15 @@ fn admit_shape(laid: &PlanShape, shape: PlanShape) -> Result<(), ArenaRefused> {
             why: UnlentRows::NoCeiling,
         });
     }
+    // A region laid out for a session that may open a stream holds slots of the whole batch,
+    // which one of datagrams alone fills to UDP's link MTU; the other way, a stream would frame
+    // less than its batch in each.
+    if shape.streams && !laid.streams {
+        return Err(ArenaRefused::Limit {
+            limit: ArenaLimit::ShapeDiffersFromBuild,
+            why: UnlentRows::NoCeiling,
+        });
+    }
     // A region whose links' buffers hold the config's handshake, its credentials' extension
     // with it, holds them for a config whose handshake is shorter; the batch is compared below.
     #[cfg(any(feature = "auth-usrpwd", feature = "auth-pubkey"))]
@@ -790,6 +800,7 @@ fn admit_shape(laid: &PlanShape, shape: PlanShape) -> Result<(), ArenaRefused> {
         gossips: laid.gossips,
         #[cfg(feature = "lookup-walk")]
         looks_up: laid.looks_up,
+        streams: laid.streams,
         #[cfg(any(feature = "auth-usrpwd", feature = "auth-pubkey"))]
         handshake: laid.handshake,
         ..shape
@@ -1515,9 +1526,12 @@ pub struct TransportRows {
     /// link). None where the tables take their memory on use, whose links hold their own.
     #[cfg(not(wz_on_use))]
     rx_buffers: usize,
-    /// The length of a link's receive buffer and of each of its slots: the batch the session
-    /// advertises, or the handshake's room where that is wider ([`link_capacity`]).
+    /// The length of a link's receive buffer: the batch the session advertises, or the
+    /// handshake's room where that is wider ([`link_capacity`]).
     link_bytes: usize,
+    /// The length of each of a link's transmit slots: `link_bytes` where a link may be a stream,
+    /// within UDP's link MTU where all are datagrams ([`slot_capacity`]).
+    slot_bytes: usize,
     /// The length of each buffer a link stages a fragmented message's chain in.
     reassembly_bytes: usize,
     /// How many such buffers, in the one pool the session's faces share (`REASSEMBLY_CHAINS`).
@@ -1601,6 +1615,7 @@ impl TransportRows {
         #[cfg(not(wz_on_use))]
         rx_buffers: 0,
         link_bytes: 0,
+        slot_bytes: 0,
         reassembly_bytes: 0,
         reassembly_chains: 0,
         face_chains: 0,
@@ -1677,7 +1692,7 @@ impl TransportRows {
         #[cfg(feature = "grow-with-peers")]
         let reassembly = self.growing_chains()?;
         Ok(TransportTables {
-            links: HeapBuffers::sized(self.link_bytes, LINK_TX_SLOTS),
+            links: HeapBuffers::slotted(self.link_bytes, LINK_TX_SLOTS, self.slot_bytes),
             #[cfg(feature = "group")]
             groups: self.groups_sized(),
             reassembly,
@@ -1725,13 +1740,13 @@ impl TransportRows {
 
     /// The tables of the links' buffers, lent by `lend`: the pool of receive buffers the links
     /// share, each held by a link only while it holds something of its own in it, and a transmit
-    /// ring for each link the session may hold ([`LINK_TX_SLOTS`] buffers of the batch), which
+    /// ring for each link the session may hold ([`LINK_TX_SLOTS`] slots of `slot_bytes`), which
     /// the session's links claim as they open and give back as they go.
     #[cfg(not(wz_on_use))]
     pub(crate) fn links_from(&self, lend: &mut TableLender<'_>) -> LinkTables<LinkCellFlag> {
         let rx = lend.counted_cells_of::<LinkCellFlag>(self.link_bytes, self.rx_buffers);
-        let tx = lend.byte_cells_of::<LinkCellFlag>(self.link_bytes, self.links);
-        LinkTables::new(rx, tx, self.link_bytes)
+        let tx = lend.byte_cells_of::<LinkCellFlag>(self.slot_bytes, self.links);
+        LinkTables::new(rx, tx, self.slot_bytes)
     }
 
     /// The receive buffers of the groups the session may join, lent by `lend` after the links'
@@ -2214,15 +2229,16 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         let Some(links) = shape.links() else {
             return Err(ArenaRefused::TooLarge);
         };
-        // A buffer and a slot hold a whole batch of either link, a stream link's length counted
-        // inside the batch it negotiates (`STREAM_BATCH_LENGTH_BYTES`), and the handshake that
-        // comes before any batch is negotiated.
+        // A buffer holds a whole batch of either link, a stream link's length counted inside the
+        // batch it negotiates (`STREAM_BATCH_LENGTH_BYTES`), and the handshake that comes before
+        // any batch is negotiated; a slot holds what the session's links frame.
         let link_bytes = tried!(link_capacity(shape.batch, shape.handshake_bytes(), limits));
         self.transport = TransportRows {
             links,
             #[cfg(not(wz_on_use))]
             rx_buffers: links,
             link_bytes,
+            slot_bytes: slot_capacity(link_bytes, &shape),
             reassembly_bytes: 0,
             reassembly_chains: 0,
             face_chains: 0,
@@ -2317,7 +2333,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             self.put_table(
                 [ArenaPart::LinkTransmitRecord, ArenaPart::LinkTransmitSlots],
                 links,
-                link_bytes,
+                self.transport.slot_bytes,
             );
         }
         // A receive buffer for each group the session may join, lent after the links' tables
@@ -2654,6 +2670,11 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     /// the arena lends the links their buffers or each link takes its own of the heap as it opens.
     pub const fn link_bytes(&self) -> usize {
         self.transport.link_bytes
+    }
+
+    /// The bytes of each of a link's transmit slots ([`slot_capacity`]).
+    pub const fn slot_bytes(&self) -> usize {
+        self.transport.slot_bytes
     }
 
     /// How many rows each table of the engine's record of the session's declarations is lent.
@@ -3122,9 +3143,12 @@ pub struct LinkBuffers {
     pub receive: usize,
     /// The transmit rings the plan lends the links: one for each link, a buffer of the batch.
     pub transmit: usize,
-    /// The bytes of each receive buffer and of each slot: the batch the session advertises, or the
-    /// handshake's room where that is wider ([`LINK_HANDSHAKE_BYTES`]).
+    /// The bytes of each receive buffer: the batch the session advertises, or the handshake's
+    /// room where that is wider ([`LINK_HANDSHAKE_BYTES`]).
     pub bytes: usize,
+    /// The bytes of each transmit slot: `bytes`, as a session of a build's shapes may open a
+    /// stream, whose frames are the whole batch ([`PlanShape::streams`]).
+    pub slot: usize,
     /// The reassembly buffers of the session's one pool, which its faces share: its stated
     /// `REASSEMBLY_CHAINS`, up to what its links claim at once.
     pub chains: usize,
@@ -3148,6 +3172,7 @@ pub const fn link_buffers(
         receive,
         transmit: links,
         bytes,
+        slot: bytes,
         chains,
     })
 }
@@ -3262,6 +3287,39 @@ const fn capacity(batch: u16, handshake: usize) -> usize {
         batch as usize,
         wz_runtime_coop::link_storage::room_for_message(handshake),
     )
+}
+
+/// The length of each transmit slot of a link of a session of `shape` whose receive buffers are
+/// `link_bytes` long. A slot holds what its link frames: a stream frames the whole batch, so a
+/// session that may open one keeps slots of the buffers' length; a datagram frames no batch past
+/// UDP's link MTU (`wz_runtime_coop::udp_link`'s `link_mtu`), as zenoh-pico's write buffer is
+/// the smaller of the link's MTU and the batch, so a session of datagrams alone holds slots of that,
+/// and never less than its handshake's room. A link never frames past its slot, so a slot shorter
+/// than the batch bounds only what one batch of this side carries.
+const fn slot_capacity(link_bytes: usize, shape: &PlanShape) -> usize {
+    if shape.streams {
+        return link_bytes;
+    }
+    least(
+        link_bytes,
+        most(
+            least(shape.batch as usize, UDP_LINK_MTU),
+            wz_runtime_coop::link_storage::room_for_message(shape.handshake_bytes()),
+        ),
+    )
+}
+
+/// Whether a session of `config` may open a stream link ([`PlanShape::streams`]): it dials or
+/// listens on an endpoint that is not `udp/`, or learns its locators as it runs, by a lookup of
+/// its node or by gossip, which may name any scheme.
+fn opens_streams<E: EndpointList>(config: &CoopConfig<E>) -> bool {
+    let listed = config.endpoints.udp() < config.endpoints.count()
+        || config.listen.udp() < config.listen.count();
+    #[cfg(feature = "lookup-walk")]
+    let listed = listed || config.looks_up();
+    #[cfg(wz_gossip_rows)]
+    let listed = listed || config.gossips();
+    listed
 }
 
 /// The most bytes one handshake message of a session of `config` takes: the build's own with the
@@ -3861,6 +3919,12 @@ pub struct PlanShape {
     /// not ([`Self::looking_up`]).
     #[cfg(feature = "lookup-walk")]
     pub looks_up: bool,
+    /// Whether a link it may open is a stream, whose frames are the whole batch: one that dials or
+    /// listens on a scheme other than `udp/`, or whose locators are learnt as it runs (it looks
+    /// its node up or gossips). A session of datagrams alone holds its links' transmit slots
+    /// within UDP's link MTU ([`slot_capacity`]). A region laid out for a session that may
+    /// admits one that does not ([`Self::datagrams_only`]).
+    pub streams: bool,
     /// The most bytes one handshake message of its links takes: the build's own
     /// ([`HANDSHAKE_MESSAGE_MAX_BYTES`]) with the authentication extension its credentials make
     /// (`AuthChains::widest_message`), which its links' buffers hold before any batch is
@@ -3894,6 +3958,7 @@ impl PlanShape {
             gossips: config.gossips(),
             #[cfg(feature = "lookup-walk")]
             looks_up: config.looks_up(),
+            streams: opens_streams(config),
             #[cfg(any(feature = "auth-usrpwd", feature = "auth-pubkey"))]
             handshake: handshake_of(config),
         }
@@ -3936,8 +4001,20 @@ impl PlanShape {
             gossips: false,
             #[cfg(feature = "lookup-walk")]
             looks_up: false,
+            streams: true,
             #[cfg(any(feature = "auth-usrpwd", feature = "auth-pubkey"))]
             handshake: HANDSHAKE_MESSAGE_MAX_BYTES,
+        }
+    }
+
+    /// This session, one whose links are datagrams alone: what a build that carries no stream
+    /// link lays a region out by, whose links' transmit slots are within UDP's link MTU
+    /// ([`slot_capacity`]). The constructors of a build's shapes name a session that may open a
+    /// stream.
+    pub const fn datagrams_only(self) -> Self {
+        Self {
+            streams: false,
+            ..self
         }
     }
 

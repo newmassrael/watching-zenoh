@@ -506,6 +506,105 @@ fn a_batch_under_the_handshakes_room_holds_its_buffers_at_the_room() {
     );
 }
 
+/// A session whose links are datagrams alone lays each link's transmit slot out at UDP's link MTU
+/// where its batch is longer, as a datagram link frames no batch past it, while each receive
+/// buffer holds the whole batch a peer may send; a session that dials a stream keeps slots of the
+/// whole batch, the CONTROL. Turned red by slots laid out at the receive buffers' length whatever
+/// the links (`arena::slot_capacity`), by a stream's slot cut to a datagram's, or by a session
+/// read as datagrams alone while it names a `tcp/` endpoint (`arena::opens_streams`).
+#[cfg(not(wz_on_use))]
+#[test]
+fn a_session_of_datagrams_alone_holds_its_slots_at_the_datagram_mtu() {
+    use crate::arena::{LINK_HANDSHAKE_BYTES, LINK_TX_SLOTS};
+    use wz_session_core::link::UDP_LINK_MTU;
+
+    const BATCH: u16 = 2_048;
+    const { assert!(LINK_HANDSHAKE_BYTES < UDP_LINK_MTU && UDP_LINK_MTU < BATCH as usize) };
+    let limits = SessionLimits::defaults();
+    let dialling = |endpoint: &str| CoopConfig {
+        endpoints: vec![endpoint.to_owned()],
+        batch_size: BATCH,
+        max_faces: 0,
+        ..client_config()
+    };
+    let datagrams = ArenaPlan::of(&dialling("udp/127.0.0.1:7447"), &limits)
+        .expect("the batch lays an arena out");
+    assert_eq!(datagrams.slot_bytes(), UDP_LINK_MTU);
+    assert_eq!(
+        row(&datagrams, "link transmit slots").entry_bytes,
+        LINK_TX_SLOTS * UDP_LINK_MTU,
+        "a datagram frames no batch past UDP's link MTU"
+    );
+    assert_eq!(
+        row(&datagrams, "link receive buffers").entry_bytes,
+        usize::from(BATCH),
+        "a peer's whole batch is read"
+    );
+    let streams = ArenaPlan::of(&dialling("tcp/127.0.0.1:7447"), &limits)
+        .expect("the batch lays an arena out");
+    assert_eq!(
+        (
+            streams.slot_bytes(),
+            row(&streams, "link transmit slots").entry_bytes
+        ),
+        (usize::from(BATCH), LINK_TX_SLOTS * usize::from(BATCH)),
+        "CONTROL: a stream frames the whole batch"
+    );
+    let reserved = |plan: &ArenaPlan| plan.reserved_bytes().expect("within the address space");
+    assert!(
+        reserved(&datagrams) < reserved(&streams),
+        "the shorter slot is the arena's"
+    );
+}
+
+/// A region laid out for a session that may open a stream admits one of datagrams alone, whose
+/// slots it holds longer than it frames, and lays it out at the region's rows; a region laid out
+/// for datagrams alone refuses a session that dials a stream under `ShapeDiffersFromBuild`. The
+/// CONTROL is each region admitting a session of its own shape. Turned red by an admission that
+/// reads no link kind (`arena::admit_shape`'s `streams`), or by a region that lays a datagram
+/// session's slots out shorter than its own.
+#[cfg(not(wz_on_use))]
+#[test]
+fn a_region_of_streams_admits_datagrams_and_not_the_other_way() {
+    use crate::arena::{ArenaRegion, PlanShape};
+
+    let limits = SessionLimits::defaults();
+    let dialling = |endpoint: &str| CoopConfig {
+        endpoints: vec![endpoint.to_owned()],
+        batch_size: 2_048,
+        max_faces: 0,
+        limits,
+        ..client_config()
+    };
+    let (udp, tcp) = (
+        dialling("udp/127.0.0.1:7447"),
+        dialling("tcp/127.0.0.1:7447"),
+    );
+    let of_streams =
+        ArenaRegion::of(PlanShape::of(&tcp), limits).expect("the batch lays a region out");
+    let of_datagrams =
+        ArenaRegion::of(PlanShape::of(&udp), limits).expect("the batch lays a region out");
+    assert_eq!(of_streams.admit(&tcp), Ok(()), "CONTROL: its own");
+    assert_eq!(of_datagrams.admit(&udp), Ok(()), "CONTROL: its own");
+    assert_eq!(of_streams.admit(&udp), Ok(()));
+    assert_eq!(
+        of_datagrams.admit(&tcp),
+        Err(ArenaRefused::Limit {
+            limit: ArenaLimit::ShapeDiffersFromBuild,
+            why: UnlentRows::NoCeiling,
+        })
+    );
+    let mut plan = ArenaPlan::vacant();
+    of_streams
+        .lay_out_on(&mut plan, &udp)
+        .expect("the region admits it");
+    assert_eq!(
+        plan.slot_bytes(),
+        2_048,
+        "the region's slots, whatever the session frames"
+    );
+}
+
 /// A session whose links present a user holds its links' buffers at the room of its widest
 /// handshake message with the user's extension, counted at the open from the user's length; a
 /// region laid out for a session that authenticates nothing admits it while the region's batch
@@ -3450,7 +3549,9 @@ fn a_plan_laid_out_when_the_build_is_compiled_is_the_one_an_open_lays_out() {
     };
     const CLIENT_PLAN: Result<ArenaPlan, ArenaRefused> =
         ArenaPlan::planned(CLIENT, &SessionLimits::BUILD);
-    assert_eq!(PlanShape::of(&client_config()), CLIENT);
+    // The client names no endpoint of a stream, so its shape is of datagrams alone; its batch is
+    // within UDP's link MTU, so its rows are the build's.
+    assert_eq!(PlanShape::of(&client_config()), CLIENT.datagrams_only());
     let at_open = ArenaPlan::of(&client_config(), &SessionLimits::defaults());
     assert!(
         at_open.is_ok(),
@@ -3469,7 +3570,7 @@ fn a_plan_laid_out_when_the_build_is_compiled_is_the_one_an_open_lays_out() {
         limits: SessionLimits::BUILD,
         ..client_config()
     };
-    assert_eq!(PlanShape::of(&dialer), DIALER);
+    assert_eq!(PlanShape::of(&dialer), DIALER.datagrams_only());
     let at_open = ArenaPlan::of(&dialer, &SessionLimits::BUILD);
     assert!(at_open.is_ok(), "CONTROL: the build lays the dialer out");
     let (Ok(at_build), Ok(at_open)) = (&DIALER_PLAN, &at_open) else {
@@ -4197,12 +4298,16 @@ fn a_listeners_shape_is_the_shape_of_its_config() {
         #[cfg(feature = "udp-listen")]
         {
             let config = listener(dials, "udp/127.0.0.1:7447");
-            assert_eq!(
+            let over_udp =
                 PlanShape::listening(dials, 3, 2, config.batch_size, &SessionPolicy::defaults())
-                    .over_udp(),
-                PlanShape::of(&config),
-                "{dials} dials on udp"
-            );
+                    .over_udp();
+            // With no `tcp/` endpoint to dial, every link it holds is a datagram.
+            let over_udp = if dials == 0 {
+                over_udp.datagrams_only()
+            } else {
+                over_udp
+            };
+            assert_eq!(over_udp, PlanShape::of(&config), "{dials} dials on udp");
         }
     }
 }
@@ -4221,8 +4326,9 @@ fn a_group_members_shape_is_the_shape_of_its_config() {
         max_faces: 0,
         ..client_config()
     };
+    // The member dials and listens on nothing, so its links are datagrams alone.
     assert_eq!(
-        PlanShape::joining(config.batch_size, 2_048, &SessionPolicy::defaults()),
+        PlanShape::joining(config.batch_size, 2_048, &SessionPolicy::defaults()).datagrams_only(),
         PlanShape {
             accept_pending: 0,
             ..PlanShape::of(&config)
