@@ -2239,12 +2239,9 @@ mod stalled_link {
                 );
             }
             sim.give_room(STAND_IN_AT);
-            if !SessionDrive::is_closed(&*sender) {
-                sim.rest(&sender);
-            }
-            assert!(
-                SessionDrive::is_closed(&*sender),
-                "the link owed the retraction past the store is ended (seed {seed:#x})"
+            sim.steps_until_closed(
+                &sender,
+                "the end of the link owed the retraction past the store",
             );
         });
     }
