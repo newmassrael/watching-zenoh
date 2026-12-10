@@ -7732,6 +7732,21 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 5167": {
+      "decision_summary": "Epico failed with 193 missing symbols because the census compared the lane-declared default form (which dropped advanced, unstable-api and connectivity at abb93b3823) against an oracle pico built with those features on. No API is missing; the census now reads the reference form, built from the oracle own config.h, so it compares like with like on every lane.",
+      "changes_bullets": [
+        "crates/wz-integration-tests/tests/it/files/pico_abi_symbol_census.rs: wz_drop_in() reads PicoLibraryForm::Reference for the three census tests."
+      ],
+      "verification_bullets": [
+        "bx -- env WZ_PICO_REQUIRE=1 bash scripts/run-ci.sh --layer Epico: Layer Epico pass (167s), ABI symbol census 6 tests listed, run and passed."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
