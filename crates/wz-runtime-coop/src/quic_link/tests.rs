@@ -320,7 +320,7 @@ impl SessionLinks for NoLinks {
     }
 }
 
-crate::ip_link::places_behind_tables!(NoLinks, TestConnection);
+crate::ip_link::places_behind_tables!(NoLinks, crate::erased_socket::OneStream<TestConnection>);
 
 /// The address the tests listen on.
 const AT: SocketAddr = SocketAddr::new(core::net::IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)), 7447);

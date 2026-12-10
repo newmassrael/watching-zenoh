@@ -78,7 +78,7 @@ impl StreamSocket for Pipe {
     fn shutdown(&self) {}
 }
 
-type Link = StreamFlow<Pipe>;
+type Link = StreamFlow<crate::erased_socket::OneStream<Pipe>>;
 
 fn open(framing: WsFraming) -> (Link, Rc<Wire>) {
     let wire = Rc::new(Wire::default());

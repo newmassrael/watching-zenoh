@@ -1115,7 +1115,10 @@ mod tests {
         }
     }
 
-    crate::ip_link::places_behind_tables!(NoLinks, PipeStream<TestFifo>);
+    crate::ip_link::places_behind_tables!(
+        NoLinks,
+        crate::erased_socket::OneStream<PipeStream<TestFifo>>
+    );
 
     fn pipe(path: &str) -> Locator {
         Locator::Unixpipe(UnixpipeLocator {

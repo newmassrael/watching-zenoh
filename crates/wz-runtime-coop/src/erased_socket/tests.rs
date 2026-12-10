@@ -509,3 +509,164 @@ fn the_place_of_one_of_two_sockets_is_the_longer_and_the_more_aligned() {
         "a nested place is the longest of the three"
     );
 }
+
+/// A stream of another type than [`Probe`], answering as the probe it wraps.
+struct Other(Probe);
+
+impl StreamSocket for Other {
+    type Error = Broken;
+
+    fn ends(&self) -> StreamEnds<'_> {
+        self.0.ends()
+    }
+
+    fn write(&self, bytes: &[u8]) -> Result<usize, Broken> {
+        self.0.write(bytes)
+    }
+
+    fn wait_readable(&self, timeout_ms: c_int) {
+        self.0.wait_readable(timeout_ms);
+    }
+
+    fn try_read(&self, buf: &mut [u8]) -> Result<Option<usize>, Broken> {
+        self.0.try_read(buf)
+    }
+
+    fn shutdown(&self) {
+        self.0.shutdown();
+    }
+}
+
+/// The place of a stack of one datagram socket and one plain stream.
+type Fixed = StackSockets<Port, Probe, NoStream>;
+
+/// A stack's place names the one socket type of each flow it holds, its secure channel's where it
+/// holds no plain stream, and none for streams where it holds both; a union names none, and a
+/// holder of either flow reads no type off any place. Turned red by a stack's place that names a
+/// stream where it holds two, by a union that names one, or by a side read off the other flow.
+#[test]
+fn a_stack_place_names_the_one_socket_of_each_flow_it_holds() {
+    type Sealed = StackSockets<Port, NoStream, Probe>;
+    type Both = StackSockets<Port, Probe, Other>;
+    let names = |one: Option<OneSocket>| -> &'static str {
+        match one {
+            Some(one) if one.is::<Probe>() => "probe",
+            Some(one) if one.is::<Port>() => "port",
+            Some(_) => "another",
+            None => "none",
+        }
+    };
+    assert_eq!(
+        (
+            names(<Fixed as PlacedSockets>::DATAGRAM),
+            names(<Fixed as PlacedSockets>::STREAM)
+        ),
+        ("port", "probe")
+    );
+    assert_eq!(names(<Sealed as PlacedSockets>::STREAM), "probe");
+    assert_eq!(
+        (
+            names(<Both as PlacedSockets>::DATAGRAM),
+            names(<Both as PlacedSockets>::STREAM)
+        ),
+        ("port", "none"),
+        "two streams are read through their tables"
+    );
+    assert_eq!(
+        (
+            names(<Place as PlacedSockets>::DATAGRAM),
+            names(<Place as PlacedSockets>::STREAM)
+        ),
+        ("none", "none")
+    );
+    assert_eq!(
+        (
+            names(SideOf::<Fixed, StreamSide>::ONE),
+            names(SideOf::<Fixed, DatagramSide>::ONE),
+            names(SideOf::<Fixed, AnySide>::ONE)
+        ),
+        ("probe", "port", "none")
+    );
+}
+
+/// What a stream holder and a datagram holder of the place `P` answer to the same calls of two
+/// test sockets, each answer written down, and how often the sockets were dropped once both
+/// holders went.
+fn answers<P: PlacedSockets, S: Side, D: Side>() -> (Vec<std::string::String>, Journal, u32) {
+    let journal = Journal::default();
+    let drops = Rc::new(Cell::new(0));
+    let mut answers = Vec::new();
+    {
+        let mut a = ErasedSocket::<P, Cell<bool>, S>::stream(Probe::new("a", 3, &journal, &drops));
+        let p = ErasedSocket::<P, Cell<bool>, D>::datagram(port("p", 9, &journal, &drops));
+        let mut buf = [0u8; 4];
+        answers.push(std::format!("{:?} {:?}", a.flow(), p.flow()));
+        answers.push(std::format!("{:?}", a.write(b"0123456789")));
+        answers.push(std::format!("{:?}", a.write(b"")));
+        answers.push(std::format!("{:?} {}", a.try_read(&mut buf), buf[0]));
+        a.wait_readable(1);
+        a.shutdown();
+        answers.push(std::format!(
+            "{}",
+            matches!(a.ends(), Some(StreamEnds::Ip { local, .. }) if local == at(3))
+        ));
+        answers.push(std::format!("{:?} {:?}", a.connected(), a.connected()));
+        answers.push(std::format!("{:?}", p.local()));
+        answers.push(std::format!("{:?}", p.send_to(at(1), b"x")));
+        answers.push(std::format!("{:?} {}", p.try_recv(&mut buf), buf[0]));
+        p.wait_readable(1);
+        answers.push(std::format!(
+            "{} {} {} {}",
+            p.times_out(),
+            p.can_set_receive_timeout(),
+            a.writes_now(),
+            p.writes_now()
+        ));
+    }
+    let dropped = drops.get();
+    (answers, journal, dropped)
+}
+
+/// A holder whose place names its socket's type reads the socket as that type and answers every
+/// call as a holder reading the table of the type does, reaching the same methods of the same
+/// socket in the same order, and drops each socket once. Turned red by a fixed side that reads its
+/// socket through another type's calls or another flow's, by a call forwarded to another of the
+/// trait's, or by a drop made twice or never.
+#[test]
+fn a_holder_of_the_type_its_place_names_answers_as_the_tables_holder_does() {
+    let (fixed, fixed_journal, fixed_drops) = answers::<Fixed, StreamSide, DatagramSide>();
+    let (tabled, tabled_journal, tabled_drops) = answers::<Place, AnySide, AnySide>();
+    assert_eq!(fixed, tabled);
+    assert_eq!(*fixed_journal.borrow(), *tabled_journal.borrow());
+    assert_eq!((fixed_drops, tabled_drops), (2, 2));
+    assert_eq!(fixed[0], "Stream Datagram");
+    assert_eq!(fixed[1], "Ok(3)");
+    assert!(fixed[2].contains("OsError(7)"), "the stream's own cause");
+    assert_eq!(fixed[5], "Ok(false) Ok(true)");
+    assert_eq!(
+        *fixed_journal.borrow(),
+        [
+            ("a", "write"),
+            ("a", "write"),
+            ("a", "try_read"),
+            ("a", "wait_readable"),
+            ("a", "shutdown"),
+            ("p", "send_to"),
+            ("p", "try_recv"),
+            ("p", "wait_readable"),
+        ]
+    );
+}
+
+/// A socket of another type than the one its place names for its flow is refused where it is
+/// held, before anything reads it as the place's type. Turned red by a hold that does not check
+/// the type, which would read the socket through another type's calls.
+#[test]
+#[should_panic(expected = "the socket is not the one type its place holds for its flow")]
+fn a_socket_of_another_type_is_refused_where_its_place_names_one() {
+    let journal = Journal::default();
+    let drops = Rc::new(Cell::new(0));
+    let _held = ErasedSocket::<Fixed, Cell<bool>, StreamSide>::stream(Other(Probe::new(
+        "o", 3, &journal, &drops,
+    )));
+}

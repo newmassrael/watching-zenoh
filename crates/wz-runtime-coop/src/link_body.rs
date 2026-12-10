@@ -27,7 +27,7 @@ use wz_session_core::link::{
 use wz_session_core::qos::Priority;
 use wz_session_core::reliability::Reliability;
 
-use crate::erased_socket::SocketFault;
+use crate::erased_socket::{PlacedSockets, SocketFault};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::session_drive::WaitOn;
 use crate::session_drive::{CloseTurn, SessionDatagramLink};
@@ -225,7 +225,7 @@ impl<P, C: CellFlag, X> LinkBody<P, C, X> {
     }
 }
 
-impl<P, C: CellFlag, X, K: Flows> LinkBody<P, C, X, K> {
+impl<P: PlacedSockets, C: CellFlag, X, K: Flows> LinkBody<P, C, X, K> {
     /// [`Self::datagram_in`] in a body of flows `K`: none, `make` not called and `place` as it
     /// was, where `K` holds no datagram link.
     pub fn try_datagram_in(
@@ -315,8 +315,12 @@ pub(crate) unsafe fn write_tagged<E, V>(
 // where it sets it up or ends it, none of them on the walk of its input, and each carries a call
 // instead of the test and every variant. Left inline are the entries whose answer is one
 // variant's alone.
-impl<P, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + 'static, K: Flows> BoxedLinkDriver
-    for LinkBody<P, C, X, K>
+impl<
+        P: PlacedSockets,
+        C: CellFlag,
+        X: SessionDatagramLink + BoxedLinkDriver + 'static,
+        K: Flows,
+    > BoxedLinkDriver for LinkBody<P, C, X, K>
 {
     // The copying send over the link's own type (`crate::link_storage::send_copied`), not the
     // flow's: the ring's entries are reached as this type's, and no table of a flow is built for
@@ -606,8 +610,12 @@ impl<P, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + 'static, K: Flow
 // Inline, every entry but the two marked: the session's walk of a link's input (its turn, the
 // read, the take of what was read) reaches these at each message received, where a call would be
 // paid per message.
-impl<P, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + 'static, K: Flows>
-    SessionDatagramLink for LinkBody<P, C, X, K>
+impl<
+        P: PlacedSockets,
+        C: CellFlag,
+        X: SessionDatagramLink + BoxedLinkDriver + 'static,
+        K: Flows,
+    > SessionDatagramLink for LinkBody<P, C, X, K>
 {
     fn service(&self) {
         on_flow!(self, flow => flow.service())
