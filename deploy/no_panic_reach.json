@@ -3,11 +3,11 @@
  "schema": 3,
  "cases": {
   "capic-default": {
-   "reaching": 191,
+   "reaching": 187,
    "reaching_or_indirect": 307,
-   "sites": 9098,
-   "ending": 188,
-   "end_sites": 6716
+   "sites": 9078,
+   "ending": 185,
+   "end_sites": 6701
   },
   "pico-client": {
    "reaching": 52,
