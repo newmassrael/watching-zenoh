@@ -251,9 +251,9 @@ fn main() {
     // a heap; in the one-lock form the write is made under that lock.
     if threads && !one_lock && !send_lock {
         println!("cargo:rustc-cfg=wz_plans");
-        if set("CARGO_FEATURE_QUERYABLE") {
-            println!("cargo:rustc-cfg=wz_finals_kept");
-        }
+    }
+    if set("CARGO_FEATURE_QUERYABLE") {
+        println!("cargo:rustc-cfg=wz_finals_kept");
     }
     // The dial role's one face, stepped by the read under its own place (on one thread too): a
     // blocking send holds that place and lets go of it, and not of the session's lock, for its

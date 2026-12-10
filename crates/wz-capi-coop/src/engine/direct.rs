@@ -66,7 +66,7 @@ use crate::form::{lock_ranked, try_lock_ranked, RankedGuard};
 
 #[cfg(wz_plans)]
 use super::plan::{self, Draft, OnFull, Plan, PlanSlot};
-#[cfg(wz_plans)]
+#[cfg(any(wz_plans, wz_finals_kept))]
 use wz_session_core::session_actions::RoomAsk;
 #[cfg(wz_plans)]
 use wz_session_core::session_tables::DeclaredRow;
@@ -10863,7 +10863,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_finals_kept)]
         if !owes && self.requests_kept.holds_at(face.row, face.gate.link()) {
             if let Some(records) = slot.beside_mut().as_mut() {
-                DirectSink::link(self, records, None).hand_kept();
+                DirectSink::link(
+                    self,
+                    records,
+                    #[cfg(feature = "threads")]
+                    None,
+                )
+                .hand_kept();
             }
         }
         let read = slot;
@@ -11035,6 +11041,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.answers_owed.count_unheld();
             return;
         };
+        // Where the faces share the session's send lock, it is taken before any face's place.
+        #[cfg(wz_send_lock)]
+        let _send_lock = self.send_held();
         // SAFETY: no handle on a cell of the link leaves the parts or comes into them: the hold
         // reaches the place's cell for the Final and, for a group, its counts, as borrows of the
         // hold that end before it.
@@ -11125,6 +11134,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // Seen before the place is held: a place found with no parts let go of the Final this mark
         // names with them, and a mark set after it names one in another link's parts.
         let before = face.owes.seen();
+        // Where the faces share the session's send lock, it is taken before any face's place.
+        #[cfg(wz_send_lock)]
+        let _send_lock = self.send_held();
         // SAFETY: no handle on a cell of the link leaves the parts or comes into them: each answer
         // reaches the send part only as the link's actions, a borrow of the hold that ends before
         // it.
@@ -11303,6 +11315,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         } else {
             RoomAsk::Tries
         };
+        // Where the faces share the session's send lock, it is taken before any face's place.
+        #[cfg(wz_send_lock)]
+        let _send_lock = self.send_held();
         // SAFETY: no handle on a cell of the link leaves the parts or comes into them: the Final
         // reaches the send part only as the link's actions, a borrow of the hold that ends before
         // it.
