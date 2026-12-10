@@ -193,6 +193,7 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -1481,6 +1482,7 @@ def selftest() -> int:
         len(found) == 1 and "docs/abi/pending/lane.toml" in found[0], found)
     filing_arms(arm, base, text)
     correction_arms(arm, base, text)
+    restate_process_arms(arm)
     landing_arms(arm, base, text)
     capi_c_arms(arm, base, text)
 
@@ -1740,6 +1742,40 @@ def correction_arms(arm, base: dict, text: str) -> None:
         after = {p.relative_to(root): p.read_bytes() for p in root.rglob("*") if p.is_file()}
         arm("file: a refused restatement leaves every file as it was, the baselines too",
             refused_restate and after == before)
+
+
+def restate_process_arms(arm) -> None:
+    """The baseline gate's --restate called as the filing calls it: a process of its own, running
+    the gate of this tree's scripts on a copy of them, so the call is held to the options of the
+    gate it lands beside, and a reason of two lines reaches it as one argument."""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / "scripts/lib").mkdir(parents=True)
+        for path in (ROOT / "scripts/lib").glob("*.py"):
+            shutil.copy2(path, root / "scripts/lib" / path.name)
+        (root / BASELINES).mkdir(parents=True)
+        held = {"revision": 2, "changes": [{"major": 1, "revision": 2, "breaks": ["b"],
+                                            "reason": "a: A break, approved by a session: why\nand more"}]}
+        other = json.dumps({"revision": 2, "changes": []}, indent=1) + "\n"
+        (root / BASELINES / "arm--target.json").write_text(json.dumps(held, indent=1) + "\n", encoding="utf-8")
+        (root / BASELINES / "arm--other.json").write_text(other, encoding="utf-8")
+        reason = "a: A break, approved by the owner's delegate, 2026-12-09: why\nand more"
+        try:
+            restate_baselines_with_the_gate(root, 2, reason)
+            why = None
+        except Refusal as err:
+            why = str(err)
+        written = json.loads((root / BASELINES / "arm--target.json").read_text(encoding="utf-8"))
+        arm("file: the tree's baseline gate, as its own process, restates the reason of the revision",
+            why is None and written["changes"] == [dict(held["changes"][0], reason=reason)]
+            and (root / BASELINES / "arm--other.json").read_text(encoding="utf-8") == other, why or written)
+        try:
+            restate_baselines_with_the_gate(root, 7, reason)
+            why = None
+        except Refusal as err:
+            why = str(err)
+        arm("file: a restatement of a revision no baseline records a change of is refused by the gate",
+            why is not None and "--restate 7 exited 1" in why, why)
 
 
 def landing_arms(arm, base: dict, text: str) -> None:
