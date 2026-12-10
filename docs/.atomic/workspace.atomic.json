@@ -7302,6 +7302,24 @@
       "carry_forward_bullets": [
         "lane_digest keeps its analysis cache in the parent; its budget and commit_verdict's stay 12288 MB until the cache is dropped per analysis (lane toolmem)."
       ]
+    },
+    "Round 5145": {
+      "decision_summary": "Repay four hosted reds: two readers measured paths off the host root and now read them relative to the tree, the C ABI refusal texts no longer name the core's Kconfig symbol the Windows package scan refuses, and job names past GitHub's 100 characters are shortened with lane_verdicts naming any run name that would be cut; each-feature returns to the nightly plan's fallback.",
+      "changes_bullets": [
+        "fix(ci): List each-feature in the nightly plan's fallback.",
+        "fix(ci): Name every job within what a run records of a name.",
+        "fix(session-core): Name the locator limit without the core's symbol.",
+        "fix(scripts): Test exclusions on the walked root's own components."
+      ],
+      "verification_bullets": [
+        "Agent: fixtures selftest 79 and --check ok, dll_lanes selftest 52; bx three named refusal tests pass, clippy session-core and session-slot -D warnings rc 0; lane_verdicts selftest 106 and bx --check 0 findings; five static gates rc 0. Hosted CI judges after landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The core-name scan runs only on a built package in the Windows job; Layer A4 is judged on the next completed run (lane reds)."
+      ]
     }
   },
   "inventory_entries": {
