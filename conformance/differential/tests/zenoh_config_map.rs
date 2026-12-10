@@ -13,7 +13,9 @@
 //!   removed, and refused for each reason they can be.
 //! * The plugin section: insertion by a path with indices, `+` and nulls, removal, a validator that
 //!   accepts, rejects or rewrites, the requests to load a plugin and the panics they make on a
-//!   section that is wrongly typed, the private keys that are sifted out.
+//!   section that is wrongly typed, the private keys that are sifted out. A removal under a
+//!   validator is the one place they differ: wz tells the validator the path below the plugin,
+//!   upstream a suffix of it or a panic, held as a class of its own.
 //! * The constructors (`empty`, `default`, `peer`, `client`), `expanded`, the text of a `Config`,
 //!   and a `GenericConfig` over a type of its own.
 //!
@@ -431,21 +433,29 @@ macro_rules! map_cases {
                             }
                         ));
                     }
-                    for key in [
-                        "plugins/rest/list/0",
-                        "plugins/rest/list/99",
-                        "plugins/rest/nested/shown",
-                        "plugins/rest/nested/gone",
-                        "plugins/rest/http_port/x",
-                        "plugins/rest/new/deep/er",
-                        "plugins/nothing/x",
-                        "/plugins/rest/nested",
-                        "plugins/null",
-                        "mode",
-                        "plugins",
-                        "plugins/",
-                        "plugins/scalar/x",
-                    ] {
+                    // Under a validator a removal tells it a path the two crates spell differently
+                    // (`removal_paths`), and every answer and section after it would differ by that
+                    // alone, so the removals run where no validator is set.
+                    let removals: &[&str] = if validator.is_some() {
+                        &[]
+                    } else {
+                        &[
+                            "plugins/rest/list/0",
+                            "plugins/rest/list/99",
+                            "plugins/rest/nested/shown",
+                            "plugins/rest/nested/gone",
+                            "plugins/rest/http_port/x",
+                            "plugins/rest/new/deep/er",
+                            "plugins/nothing/x",
+                            "/plugins/rest/nested",
+                            "plugins/null",
+                            "mode",
+                            "plugins",
+                            "plugins/",
+                            "plugins/scalar/x",
+                        ]
+                    };
+                    for &key in removals {
                         let r = caught(|| c.remove(key));
                         out.push(format!(
                             "{tag} remove {key}: {}",
@@ -605,6 +615,34 @@ macro_rules! map_cases {
                 }
             }
 
+            /// Removals below a plugin under a validator that accepts: what each answers and the
+            /// paths the validator is told.
+            pub fn removal_paths() -> Vec<String> {
+                let validator = Arc::new(Validator { mode: Mode::Accept, seen: Mutex::new(vec![]) });
+                let mut c = $cfg::Config::default();
+                c.set_plugin_validator(Arc::downgrade(&validator));
+                c.insert_json5("plugins/rest", "{ list: [1, 2], nested: { shown: 2 } }").unwrap();
+                validator.seen.lock().unwrap().clear();
+                let mut out = vec![];
+                for key in ["plugins/rest/list/0", "plugins/rest/nested/shown"] {
+                    let r = caught(|| c.remove(key));
+                    let paths: Vec<String> = validator
+                        .seen
+                        .lock()
+                        .unwrap()
+                        .drain(..)
+                        .map(|seen| seen.split('|').nth(1).unwrap_or_default().to_owned())
+                        .collect();
+                    let answer = match r {
+                        Ok(Ok(())) => "Ok".to_string(),
+                        Ok(Err(e)) => format!("Err({})", plain(&e.to_string())),
+                        Err(p) => p,
+                    };
+                    out.push(format!("{key}: {answer} {paths:?}"));
+                }
+                out
+            }
+
             /// A `GenericConfig` over a type of the test's own.
             pub fn generic() -> Vec<String> {
                 let g = $cfg::GenericConfig::new(Arc::new(Generic(Mutex::new(String::new()))));
@@ -633,7 +671,12 @@ fn compare(group: &str, up: &[String], wz: &[String]) {
     if let Some((x, y)) = up.iter().zip(wz).find(|(x, y)| x != y) {
         // the lines of a whole configuration are long: show where they part
         let at = x.chars().zip(y.chars()).take_while(|(a, b)| a == b).count();
-        let around = |s: &str| s.chars().skip(at.saturating_sub(80)).take(200).collect::<String>();
+        let around = |s: &str| {
+            s.chars()
+                .skip(at.saturating_sub(80))
+                .take(200)
+                .collect::<String>()
+        };
         panic!(
             "{group}\nupstream: {}\nwz:       {}\nparting at {at}:\nupstream: ...{}\nwz:       ...{}",
             x.chars().take(160).collect::<String>(),
@@ -687,10 +730,34 @@ fn the_plugin_section() {
     compare("plugins", &u, &w);
 }
 
+/// A removal below a plugin tells the validator the path below the plugin in wz, as an insertion
+/// does. Upstream slices the key at an offset that counts `plugins/` a second time
+/// (`commons/zenoh-config/src/lib.rs` @ `&key[("plugins/".len() + plugin.len())..],`): it tells
+/// the validator a suffix of the path, or panics on a key shorter than the offset.
+#[test]
+fn a_removal_tells_the_validator_the_path_below_the_plugin_in_wz_only() {
+    let (u, w) = (up::removal_paths(), wz::removal_paths());
+    assert_eq!(u.len(), 2, "{u:?}");
+    assert!(u[0].starts_with("plugins/rest/list/0: PANIC "), "{u:?}");
+    assert!(u[0].ends_with(" []"), "{u:?}");
+    assert_eq!(u[1], r#"plugins/rest/nested/shown: Ok ["shown"]"#);
+    assert_eq!(
+        w,
+        [
+            r#"plugins/rest/list/0: Ok ["list/0"]"#,
+            r#"plugins/rest/nested/shown: Ok ["nested/shown"]"#,
+        ]
+    );
+}
+
 #[test]
 fn secrets_and_the_insertion_through_a_deserializer() {
     let (u, w) = (up::secrets(), wz::secrets());
-    assert!(u.iter().any(|l| l.contains("secret in debug false in text false")), "{u:#?}");
+    assert!(
+        u.iter()
+            .any(|l| l.contains("secret in debug false in text false")),
+        "{u:#?}"
+    );
     compare("secrets", &u, &w);
 }
 
