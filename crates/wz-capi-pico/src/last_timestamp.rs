@@ -318,7 +318,6 @@ mod shared {
 
 #[cfg(test)]
 mod tests {
-    use alloc::sync::Arc;
     use alloc::vec::Vec;
 
     use super::{LastTimestamp, SessionTime};
@@ -479,36 +478,49 @@ mod tests {
         );
     }
 
-    /// Threads that read the same instant all at once are each given a time of their own, and
-    /// each thread's own stamps go forward: the times given are exactly the run that starts at
-    /// the reading, which a lost update would leave a duplicate in and a gap at the top of.
+    /// Threads that read the same instant at once are each given a time of their own, and each
+    /// thread's own stamps go forward, in every schedule of them within the model checker's bound:
+    /// the times given are exactly the run that starts at the reading, which a lost update would
+    /// leave a duplicate in and a gap at the top of. The search must reach more than one schedule,
+    /// or the lock under the time was not one the model switches at.
+    #[cfg(feature = "model")]
     #[test]
     fn threads_reading_one_instant_together_are_given_distinct_increasing_times() {
-        const THREADS: u64 = 8;
-        const EACH: u64 = 2_000;
+        const THREADS: u64 = 2;
+        const EACH: u64 = 3;
         const READING: u64 = 1_000;
-        let last = Arc::new(LastTimestamp::new());
-        let threads: Vec<_> = (0..THREADS)
-            .map(|_| {
-                let last = Arc::clone(&last);
-                std::thread::spawn(move || {
-                    (0..EACH)
-                        .map(|_| last.give(READING).expect("room above"))
-                        .collect::<Vec<u64>>()
+        use alloc::sync::Arc;
+        let runs = wz_host_sync::model::check_with(wz_host_sync::model::Search::default(), || {
+            let last = Arc::new(LastTimestamp::new());
+            let threads: Vec<_> = (0..THREADS)
+                .map(|_| {
+                    let last = Arc::clone(&last);
+                    let given = Arc::new(wz_platform::sync::Lock::new(Vec::new()));
+                    let mine = Arc::clone(&given);
+                    let thread = wz_host_sync::spawn_fn(move || {
+                        for _ in 0..EACH {
+                            let time = last.give(READING).expect("room above");
+                            mine.with(|kept| kept.push(time));
+                        }
+                    })
+                    .expect("a thread of the model");
+                    (thread, given)
                 })
-            })
-            .collect();
-        let mut all = Vec::new();
-        for thread in threads {
-            let mine = thread.join().expect("the stamping thread ends");
-            assert!(
-                mine.windows(2).all(|pair| pair[0] < pair[1]),
-                "one thread's stamps go forward"
-            );
-            all.extend(mine);
-        }
-        all.sort_unstable();
-        let expected: Vec<u64> = (READING..READING + THREADS * EACH).collect();
-        assert_eq!(all, expected);
+                .collect();
+            let mut all = Vec::new();
+            for (thread, given) in threads {
+                thread.join();
+                let mine = given.with(core::mem::take);
+                assert!(
+                    mine.windows(2).all(|pair| pair[0] < pair[1]),
+                    "one thread's stamps go forward"
+                );
+                all.extend(mine);
+            }
+            all.sort_unstable();
+            let expected: Vec<u64> = (READING..READING + THREADS * EACH).collect();
+            assert_eq!(all, expected);
+        });
+        assert!(runs > 1, "the search reached one schedule only");
     }
 }

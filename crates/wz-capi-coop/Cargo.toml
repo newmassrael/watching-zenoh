@@ -967,6 +967,10 @@ link-accessors = [
 # link's going for a transport closed whole. Off, as zenoh-pico's ABI does not tell the two apart:
 # the session keeps no such fact and every departure is a lost link's.
 transport-closed-whole = ["connectivity", "wz-session-core/transport-closed-whole"]
+# Each Close the session writes names its link alone (`wz-session-core`'s `close-scope-link`), as
+# zenoh's transport writes each, so a zenoh peer tells the link's going. Off, as zenoh-pico's
+# transport closes the session on a link that is the whole of it.
+close-scope-link = ["wz-session-core/close-scope-link"]
 # The runtime admin space (`admin_space`), off as upstream's `adminspace/enabled` is: a session
 # whose document enables it answers `@/<zid>/<whatami>/**` with upstream's documents, read off the
 # faces it stands on (`connectivity`), the ports it listens on and the entities the session and its

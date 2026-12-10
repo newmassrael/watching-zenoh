@@ -457,4 +457,24 @@ mod models {
         };
         assert_eq!(model::check_with(search, lost_increment), 0);
     }
+
+    /// A thread of a run draws the run's own randomness: the same bytes in every run, so a
+    /// schedule that branches on them is replayed as it was found.
+    #[test]
+    fn the_randomness_of_a_run_is_the_same_in_every_run() {
+        let drawn = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = drawn.clone();
+        model::check_with(model::Search::default(), move || {
+            let mut bytes = [0u8; 12];
+            assert!(wz_host_sync::random_fill(&mut bytes));
+            seen.lock().unwrap().push(bytes);
+        });
+        let drawn = drawn.lock().unwrap();
+        assert!(
+            drawn.len() >= 2,
+            "CONTROL: the search made more than one run"
+        );
+        assert!(drawn.iter().all(|bytes| *bytes == drawn[0]), "{drawn:?}");
+        assert_ne!(drawn[0], [0u8; 12], "the run's generator gave no bytes");
+    }
 }

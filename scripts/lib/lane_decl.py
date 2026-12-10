@@ -67,9 +67,16 @@ Every value is on one line (the floor interpreter's reader, `wz_config.read_decl
 `wz-lanes/2` added `tier` to `wz-lanes/1`, `wz-lanes/3` added `sample` and `sample_reason`,
 `wz-lanes/4` added `cadence`, `wz-lanes/5` the cadence "change" and `cadence_reason`.
 
+A tree keeps the declaration it was written in, and a reader comparing an older tree reads it:
+a file of an older word of SCHEMAS is read by that word's rules (its keys, its cadences, and a
+nightly lane's reason only from `wz-lanes/5`), with the one finding that its word is not
+SCHEMA, so `lanes_gate.py` still refuses it in the tree it holds. A word this reader does not
+know is read by the newest rules. The legs a tree from before the row tables names are a shell
+`LEGS=( ... )` table of `package|scope|features|...` rows; `leg_packages` reads both.
+
 ## Interface
 
-    DECL_PATH, SCHEMA, CLASSES, NONDET, TIERS, CADENCES, DEFAULT_SAMPLE, MAX_SAMPLE_RUNS
+    DECL_PATH, SCHEMA, SCHEMAS, CLASSES, NONDET, TIERS, CADENCES, DEFAULT_SAMPLE, MAX_SAMPLE_RUNS
     LaneDecl(id, fn, cls, reason, nondet, decl, packages, legs, tier, sample, sample_reason,
              cadence, cadence_reason)
     sample_rule(entry) -> (runs, passes)         an S lane's sample, DEFAULT_SAMPLE when it
@@ -98,21 +105,30 @@ from wz_config import read_decl_toml  # noqa: E402
 import row_table  # noqa: E402
 
 DECL_PATH = "scripts/lib/lanes.toml"
-SCHEMA = "wz-lanes/5"
+#: Every schema word of the declaration, oldest first, and the keys each one added.
+_ADDED = {
+    "wz-lanes/1": ("id", "fn", "class", "reason", "nondet", "decl", "packages", "legs"),
+    "wz-lanes/2": ("tier",),
+    "wz-lanes/3": ("sample", "sample_reason"),
+    "wz-lanes/4": ("cadence",),
+    "wz-lanes/5": ("cadence_reason",),
+}
+SCHEMAS = tuple(_ADDED)
+SCHEMA = SCHEMAS[-1]
 CLASSES = ("D", "E", "S")
 #: When a lane is judged: at the landing of a branch that moves it, or on main after it.
 TIERS = ("presubmit", "postsubmit")
 #: Which hosted run judges a lane on main: the push run, the change run asked at each commit, or
 #: the night alone.
 CADENCES = ("push", "change", "nightly")
+#: The cadences of `wz-lanes/4`, before the change runs.
+_CADENCES_4 = ("push", "nightly")
 #: What an S lane's verdict reads that no key can hold (RFC 0001 section 5.5).
 NONDET = ("wall-clock", "host-buffers", "scheduler", "interfaces", "cores")
 #: An S lane's sample when its entry declares none: (runs, passes), every run must pass.
 DEFAULT_SAMPLE = (5, 5)
 #: The most runs one sample may ask: the stress sample of a quarantine release (RFC 0001 8.3).
 MAX_SAMPLE_RUNS = 60
-_KEYS = ("id", "fn", "class", "reason", "nondet", "decl", "packages", "legs", "tier", "sample",
-         "sample_reason", "cadence", "cadence_reason")
 _ID = re.compile(r"^[A-Za-z0-9]+$")
 _FN = re.compile(r"^layer_[a-z0-9_]+$")
 _PACKAGE = re.compile(r"^(?:(?P<ws>[A-Za-z0-9_./-]+):)?(?P<name>\*|[A-Za-z0-9_-]+)$")
@@ -172,9 +188,19 @@ def sample_rule(entry: LaneDecl) -> tuple[int, int] | None:
     return entry.sample if entry.sample is not None else DEFAULT_SAMPLE
 
 
+def _rules(schema: object) -> tuple[tuple[str, ...], tuple[str, ...], bool]:
+    """The keys, the cadences and whether a nightly lane must say why, of the schema word
+    `schema`; the newest word's for a word this reader does not know."""
+    at = SCHEMAS.index(schema) if schema in SCHEMAS else len(SCHEMAS) - 1
+    keys = tuple(k for word in SCHEMAS[:at + 1] for k in _ADDED[word])
+    newest = at == len(SCHEMAS) - 1
+    return keys, CADENCES if newest else _CADENCES_4, newest
+
+
 def parse(text: str) -> tuple[list[LaneDecl], list[str]]:
-    """The entries of a declaration and the schema findings (see the docstring). An entry with a
-    finding is left out of the list, so a reader never acts on a half-read entry."""
+    """The entries of a declaration and the schema findings (see the docstring), each entry read
+    by the rules of the schema word the file states. An entry with a finding is left out of the
+    list, so a reader never acts on a half-read entry."""
     try:
         doc = read_decl_toml(text)
     except ValueError as err:
@@ -182,6 +208,7 @@ def parse(text: str) -> tuple[list[LaneDecl], list[str]]:
     findings: list[str] = []
     if doc.get("schema") != SCHEMA:
         findings.append(f"FIELD {DECL_PATH}: schema is {doc.get('schema')!r}, want {SCHEMA!r}")
+    keys, cadences, reasoned = _rules(doc.get("schema"))
     extra = sorted(set(doc) - {"schema", "lane"})
     if extra:
         findings.append(f"FIELD {DECL_PATH}: unknown top-level key(s) {', '.join(extra)}")
@@ -194,7 +221,7 @@ def parse(text: str) -> tuple[list[LaneDecl], list[str]]:
     for n, entry in enumerate(raw, 1):
         lane = entry.get("id") if isinstance(entry.get("id"), str) else f"#{n}"
         bad: list[str] = []
-        unknown = sorted(set(entry) - set(_KEYS))
+        unknown = sorted(set(entry) - set(keys))
         if unknown:
             bad.append(f"unknown key(s) {', '.join(unknown)}")
         if not isinstance(entry.get("id"), str) or not _ID.match(entry["id"]):
@@ -250,14 +277,14 @@ def parse(text: str) -> tuple[list[LaneDecl], list[str]]:
         if cls == "S" and tier == "presubmit":
             bad.append("class S is never presubmit: a sample does not gate a landing")
         cadence = entry.get("cadence", "push")
-        if cadence not in CADENCES:
-            bad.append(f"`cadence` is {cadence!r}, want one of {', '.join(CADENCES)}")
+        if cadence not in cadences:
+            bad.append(f"`cadence` is {cadence!r}, want one of {', '.join(cadences)}")
             cadence = "push"
         cadence_reason = entry.get("cadence_reason", "")
         if not isinstance(cadence_reason, str):
             bad.append("`cadence_reason` must be one string")
             cadence_reason = ""
-        elif cadence == "nightly" and not cadence_reason.strip():
+        elif reasoned and cadence == "nightly" and not cadence_reason.strip():
             bad.append("a nightly lane says why no change run can judge it: `cadence_reason`")
         elif cadence != "nightly" and cadence_reason:
             bad.append(f"`cadence_reason` on a {cadence} lane, which every run of its cadence judges")
@@ -315,10 +342,28 @@ def split_package(spec: str) -> tuple[str | None, str]:
     return m.group("ws"), m.group("name")
 
 
+#: The legs table of a tree from before the row tables.
+_SHELL_LEGS = re.compile(r"(?m)^LEGS=\($(.*?)^\)$", re.S)
+
+
 def leg_packages(text: str) -> list[str]:
     """The package of every leg of a table of legs, in key order, as `row_table.legs` reads it;
-    ValueError when the text is no table of legs."""
-    return [leg.package for leg in row_table.legs(row_table.parse(text))]
+    of a shell `LEGS=( ... )` table, in its order, its rows joined across backslash-newlines as
+    bash joins them. ValueError when the text is neither, or a shell row has fewer than three
+    fields."""
+    m = _SHELL_LEGS.search(text)
+    if m is None:
+        return [leg.package for leg in row_table.legs(row_table.parse(text))]
+    out: list[str] = []
+    for line in re.sub(r"\\\n", "", m.group(1)).splitlines():
+        row = line.strip()
+        if not row.startswith('"'):
+            continue
+        fields = row[1:row.rindex('"')].split("|")
+        if len(fields) < 3 or not fields[0]:
+            raise ValueError(f"a LEGS row of fewer than three fields: {row}")
+        out.append(fields[0])
+    return out
 
 
 def selftest() -> int:
@@ -415,6 +460,52 @@ def selftest() -> int:
             cases += 1
         else:
             raise AssertionError(f"lane_decl selftest: legs text {bad!r} was read")
+    # A tree keeps the declaration it was written in; a reader that compares it reads each
+    # entry by the rules of the schema word the file states. Red if an older word is read by the
+    # newest rules, which leave out every nightly lane of a wz-lanes/4 tree for want of a reason.
+    old4 = good.replace('"wz-lanes/5"', '"wz-lanes/4"').replace('cadence_reason = "one run is 5 h (run 1)"\n', '')
+    past, found = parse(old4)
+    expect("a wz-lanes/4 declaration reads by its own rules",
+           [e.id for e in past] == ["C1", "E", "M"] and past[2].cadence == "nightly"
+           and found == ["FIELD scripts/lib/lanes.toml: schema is 'wz-lanes/4', want 'wz-lanes/5'"], found)
+    expect("an entry read by an older word keys as the newest reads it",
+           [canonical(e) for e in past] == [canonical(e) for e in entries])
+    for broken, what in (
+        (old4.replace('cadence = "nightly"', 'cadence = "change"'), "a cadence wz-lanes/4 did not know"),
+        (old4.replace('cadence = "nightly"', 'cadence = "nightly"\ncadence_reason = "r"'), "a key wz-lanes/4 did not know"),
+        (old4.replace('"wz-lanes/4"', '"wz-lanes/3"'), "a cadence in wz-lanes/3"),
+        (old4.replace('"wz-lanes/4"', '"wz-lanes/2"').replace('cadence = "nightly"\n', ''), "a sample in wz-lanes/2"),
+        (old4.replace('"wz-lanes/4"', '"wz-lanes/1"').replace('cadence = "nightly"\n', '')
+         .replace('sample = { runs = 5, passes = 5 }\n', ''), "a tier in wz-lanes/1"),
+    ):
+        got, found = parse(broken)
+        expect(f"refused by its own word: {what}", "M" not in [e.id for e in got]
+               and any(f.startswith("FIELD scripts/lib/lanes.toml: lane M:") for f in found), found)
+    first = ('schema = "wz-lanes/1"\n\n[[lane]]\nid = "C1"\nfn = "layer_c1_x"\nclass = "D"\npackages = ["crates:*"]\n\n'
+             '[[lane]]\nid = "M"\nfn = "layer_m_z"\nclass = "S"\nreason = "multicast"\nnondet = ["interfaces"]\n')
+    got, found = parse(first)
+    expect("a wz-lanes/1 declaration reads by its own rules",
+           [(e.id, e.tier, e.cadence) for e in got] == [("C1", "", "push"), ("M", "", "push")] and len(found) == 1, found)
+    got, found = parse(good.replace('"wz-lanes/5"', '"wz-lanes/9"'))
+    expect("a word this reader does not know is read by the newest rules, and refused",
+           [e.id for e in got] == ["C1", "E", "M"] and found[0].endswith("want 'wz-lanes/5'"), found)
+    # The legs a tree from before the row tables names are a shell `LEGS=( ... )` table. Red if
+    # that table is no longer read, which leaves its lane without the packages its legs build.
+    shell = 'x\nLEGS=(\n    # a comment\n    "wz-a|hook|f1,\\\n        f2|filt"\n    "wz-b|lane||"\n)\n'
+    expect("a shell table's rows are read across continuations, in order",
+           leg_packages(shell) == ["wz-a", "wz-b"], leg_packages(shell))
+    try:
+        leg_packages('LEGS=(\n    "wz-a|hook"\n)\n')
+    except ValueError:
+        cases += 1
+    else:
+        raise AssertionError("lane_decl selftest: a shell row of two fields was read")
+    try:
+        leg_packages('LEGS=(\n    "\n)\n')
+    except ValueError:
+        cases += 1
+    else:
+        raise AssertionError("lane_decl selftest: a shell row of one quote was read")
     expect("ids lists an entry a finding left out", ids(good.replace('class = "D"', 'class = "X"')) == ["C1", "E", "M"])
     expect("a package spec splits at its workspace", split_package("deploy/x:wz-y") == ("deploy/x", "wz-y") and split_package("wz-y") == (None, "wz-y"))
     print(f"lane_decl selftest: {cases} cases pass")

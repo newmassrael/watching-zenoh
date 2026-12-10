@@ -1899,6 +1899,15 @@ fn followed_cases() -> Vec<(
     cases.to_vec()
 }
 
+/// The selftest's arms that are no row of `cases` or `followed_cases`: the empty population and
+/// the age of a measurement.
+const INLINE_ARMS: usize = 2;
+
+/// How many arms the selftest drives.
+fn arm_count() -> usize {
+    cases().len() + followed_cases().len() + INLINE_ARMS
+}
+
 /// The selftest's lines, in its order, and how many arms misbehaved.
 fn selftest_lines() -> (Vec<String>, usize) {
     let mut lines = Vec::new();
@@ -1969,7 +1978,7 @@ fn selftest_lines() -> (Vec<String>, usize) {
         ));
         bad += 1;
     }
-    let total = cases.len() + followed.len() + 2;
+    let total = arm_count();
     lines.push(format!(
         "  {}/{total} arm(s) behaved as claimed",
         total - bad
@@ -2049,10 +2058,17 @@ mod tests {
     fn every_selftest_arm_behaves_as_claimed() {
         let (lines, bad) = selftest_lines();
         assert_eq!(bad, 0, "{}", lines.join("\n"));
+        let arms = arm_count();
         assert_eq!(
             lines.last().map(String::as_str),
-            Some("  33/33 arm(s) behaved as claimed")
+            Some(format!("  {arms}/{arms} arm(s) behaved as claimed").as_str())
         );
+        // Red if an arm is driven that the count does not hold: one verdict line each.
+        let verdicts = lines
+            .iter()
+            .filter(|l| l.starts_with("  ok ") || l.starts_with("  BAD"))
+            .count();
+        assert_eq!(verdicts, arms, "{}", lines.join("\n"));
     }
 
     #[test]

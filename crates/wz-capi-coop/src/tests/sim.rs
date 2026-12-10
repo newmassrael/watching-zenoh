@@ -1091,6 +1091,21 @@ pub(super) fn beside_the_next_withheld_room(beside: impl FnOnce() + 'static) {
     WORLD.with(|world| *world.beside.borrow_mut() = Some(Box::new(beside)));
 }
 
+/// Run what the test set beside the world's stream writes (`Sim::beside_stream_writes`), on the
+/// writer's thread, with nothing of the world borrowed while it runs.
+fn run_beside_stream_write() {
+    let Some(mut beside) = WORLD.with(|world| world.beside_writes.borrow_mut().take()) else {
+        return;
+    };
+    beside();
+    WORLD.with(|world| {
+        let mut slot = world.beside_writes.borrow_mut();
+        if slot.is_none() {
+            *slot = Some(beside);
+        }
+    });
+}
+
 /// Run what was set beside a wait for room withheld (`Sim::beside_withheld_room`), once.
 fn run_beside_withheld_room() {
     let beside = WORLD.with(|world| world.beside.borrow_mut().take());
@@ -1641,7 +1656,11 @@ impl StreamSocket for SimStream {
     }
 
     fn write(&self, bytes: &[u8]) -> Result<usize, StreamReset> {
-        uncounted(|| self.net.state().write(self.id, bytes))
+        let taken = uncounted(|| self.net.state().write(self.id, bytes))?;
+        if taken > 0 {
+            uncounted(run_beside_stream_write);
+        }
+        Ok(taken)
     }
 
     // A wait of the world is its owner's, which turns the world; the stream's own takes no time.
@@ -1712,6 +1731,9 @@ struct World {
     turn_in: Cell<u64>,
     /// What the test runs inside the next wait a stream's sender makes for room withheld.
     beside: RefCell<Option<Box<dyn FnOnce()>>>,
+    /// What the test runs after each write a stream of the world takes bytes of
+    /// (`Sim::beside_stream_writes`).
+    beside_writes: RefCell<Option<Box<dyn FnMut()>>>,
     /// The engines handed to the world (`Sim::beside`).
     engines: RefCell<Vec<Handed>>,
     /// The host each engine the simulation opened is on, by where the engine lies
@@ -2588,6 +2610,28 @@ impl Sim {
     /// An ask with no bound runs nothing: it waits for nothing.
     pub(super) fn beside_withheld_room(&self, beside: impl FnOnce() + 'static) {
         beside_the_next_withheld_room(beside);
+    }
+
+    /// Run `beside` on this thread after each write a stream of the world takes bytes of, until
+    /// [`Self::stop_beside_stream_writes`]: what a test reads at the moment a frame is on its way
+    /// to the peer, before the call that sent it returns.
+    #[cfg(all(
+        feature = "transport-shm",
+        feature = "listen",
+        feature = "connectivity"
+    ))]
+    pub(super) fn beside_stream_writes(&self, beside: impl FnMut() + 'static) {
+        WORLD.with(|world| *world.beside_writes.borrow_mut() = Some(Box::new(beside)));
+    }
+
+    /// Run nothing more beside the world's stream writes ([`Self::beside_stream_writes`]).
+    #[cfg(all(
+        feature = "transport-shm",
+        feature = "listen",
+        feature = "connectivity"
+    ))]
+    pub(super) fn stop_beside_stream_writes(&self) {
+        WORLD.with(|world| world.beside_writes.borrow_mut().take());
     }
 
     /// From now on a wait at rest, one that found none of its inputs ready on a turn made while

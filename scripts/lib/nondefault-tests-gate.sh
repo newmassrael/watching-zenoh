@@ -257,8 +257,19 @@ a memory leg of Layer S, run by it with --ignored on each engine (10 passed guar
 a memory leg of Layer S, run by it with --ignored on each engine (10 passed guarded); this table never passes --ignored"
     "wz-capi-pico|a_declaration_that_meets_a_failed_allocation_leaves_none_of_its_blocks|\
 a memory leg of Layer S, run by it with --ignored on each engine (10 passed guarded); this table never passes --ignored"
-    # The pico C ABI's sessions under the model checker (`tests/model_sessions.rs`, behind `model`):
-    # Layer C1mc runs them, each search a part of its own, and a leg here would run them again.
+    # The pico C ABI's sessions under the model checker (`tests/model_sessions.rs`, behind `model`),
+    # and the reply channel's waits and the session's time under it: Layer C1mc runs them, each
+    # search a part of its own, and a leg here would run them again.
+    "wz-capi-pico|placed_channel::tests::replies::a_receive_waits_until_its_deadline|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|placed_channel::tests::replies::a_waiting_receive_takes_what_another_thread_puts|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|placed_channel::tests::replies::a_receive_with_no_deadline_wakes_at_the_close|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|last_timestamp::tests::threads_reading_one_instant_together_are_given_distinct_increasing_times|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|pubsub::one_session_time_tests::programs_and_publishers_on_threads_are_given_distinct_increasing_times|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
     "wz-capi-pico|models::a_subscriber_callback_that_undeclares_its_own_subscriber_returns_in_every_schedule|\
 Layer C1mc's, a part of its own; a search of the model checker this table would run again"
     "wz-capi-pico|models::the_subscriber_probes_window_carries_what_a_live_subscriber_receives|\

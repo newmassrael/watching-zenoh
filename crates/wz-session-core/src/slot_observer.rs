@@ -4569,10 +4569,18 @@ mod tests {
     #[cfg(feature = "interest-answer")]
     impl DeclareReplySink for Bursts {
         #[cfg(feature = "liveliness-token")]
-        fn send_declare_token_reply(&self, _token_id: u64, _keyexpr: &str, _interest_id: u64) {}
+        fn send_declare_token_reply(
+            &self,
+            _token_id: u64,
+            _keyexpr: &str,
+            _interest_id: u64,
+        ) -> crate::response_sink::ReplySent {
+            Ok(())
+        }
 
-        fn send_declare_final_reply(&self, _interest_id: u64) {
+        fn send_declare_final_reply(&self, _interest_id: u64) -> crate::response_sink::ReplySent {
             self.interest_finals.set(self.interest_finals.get() + 1);
+            Ok(())
         }
 
         fn send_declare_subscriber_reply(
@@ -4580,11 +4588,17 @@ mod tests {
             _subscriber_id: u64,
             _keyexpr: &str,
             _interest_id: u64,
-        ) {
+        ) -> crate::response_sink::ReplySent {
+            Ok(())
         }
 
         #[cfg(feature = "declare-undeclare")]
-        fn send_undeclare_subscriber_reply(&self, _subscriber_id: u64) {}
+        fn send_undeclare_subscriber_reply(
+            &self,
+            _subscriber_id: u64,
+        ) -> crate::response_sink::ReplySent {
+            Ok(())
+        }
 
         fn begin_answer(&self) -> bool {
             if self.open.replace(true) {

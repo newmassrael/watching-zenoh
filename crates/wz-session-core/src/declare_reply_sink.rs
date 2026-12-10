@@ -6,6 +6,12 @@
 //! [`crate::response_sink`], which re-exports it, because what it carries is ids and keys alone and
 //! an answer is made in every build that answers an Interest, whatever its storage profile.
 
+/// What the send of one message of an answer came to: `Ok` where its link took it, or where it was
+/// consumed with nothing to send (a key past the bound, an answer a policy denied); the link's
+/// refusal otherwise, `SendWireError::NoRoom` for a link with no room for it now, which its maker
+/// sends again once the link has room.
+pub type ReplySent = Result<(), crate::send_wire_error::SendWireError>;
+
 /// The answers to a peer's Interests, written as they are made. Separate from
 /// `ResponseSink` because a `Declare` answering a peer's Interest is a distinct
 /// message family from a query `Response`: a consumer can send query replies
@@ -31,7 +37,8 @@ pub trait DeclareReplySink {
     /// profile. `liveliness-token` transitively pulls `codec-declare`
     /// (the encode path).
     #[cfg(feature = "liveliness-token")]
-    fn send_declare_token_reply(&self, token_id: u64, keyexpr: &str, interest_id: u64);
+    fn send_declare_token_reply(&self, token_id: u64, keyexpr: &str, interest_id: u64)
+        -> ReplySent;
 
     /// R283 / R311hn — encode + enqueue the `Declare(DeclFinal)` that
     /// terminates the liveliness interest-response chain for
@@ -50,7 +57,7 @@ pub trait DeclareReplySink {
     /// `declare_build` module; only this seam's gate was narrower than the
     /// message.
     #[cfg(any(feature = "liveliness-token", feature = "declare-subscriber"))]
-    fn send_declare_final_reply(&self, interest_id: u64);
+    fn send_declare_final_reply(&self, interest_id: u64) -> ReplySent;
 
     /// R311y530 — encode + enqueue one `Declare(DeclSubscriber)` answering a
     /// remote publisher's SUBSCRIBER `Interest` from this session's OWN
@@ -74,7 +81,12 @@ pub trait DeclareReplySink {
     /// subscription keyexpr decodes fine and matches NOTHING. The registry owns
     /// that choice; the sink just encodes what it is handed.
     #[cfg(feature = "declare-subscriber")]
-    fn send_declare_subscriber_reply(&self, subscriber_id: u64, keyexpr: &str, interest_id: u64);
+    fn send_declare_subscriber_reply(
+        &self,
+        subscriber_id: u64,
+        keyexpr: &str,
+        interest_id: u64,
+    ) -> ReplySent;
 
     /// R2292 (open-debt item 627) — encode + enqueue the `Declare(
     /// UndeclSubscriber)` that retracts an AGGREGATE interest-response
@@ -92,7 +104,7 @@ pub trait DeclareReplySink {
     /// `UndeclSubscriber` emit at all (a routed subscriber's own teardown is
     /// gated the same way), so the retraction has nothing to ride on.
     #[cfg(all(feature = "declare-subscriber", feature = "declare-undeclare"))]
-    fn send_undeclare_subscriber_reply(&self, subscriber_id: u64);
+    fn send_undeclare_subscriber_reply(&self, subscriber_id: u64) -> ReplySent;
 
     /// Encode + enqueue one `Declare(DeclQueryable)` answering a remote
     /// QUERIER's `Interest` from this session's OWN queryables, terminated by
@@ -119,8 +131,9 @@ pub trait DeclareReplySink {
         keyexpr: &str,
         complete: bool,
         interest_id: u64,
-    ) {
+    ) -> ReplySent {
         let _ = (queryable_id, keyexpr, complete, interest_id);
+        Ok(())
     }
 
     /// Open a window in which the declarations of one Interest's answer and its `Final` leave
@@ -143,19 +156,29 @@ pub trait DeclareReplySink {
 // A borrowed or shared writer is still a writer.
 impl<S: DeclareReplySink + ?Sized> DeclareReplySink for &S {
     #[cfg(feature = "liveliness-token")]
-    fn send_declare_token_reply(&self, token_id: u64, keyexpr: &str, interest_id: u64) {
+    fn send_declare_token_reply(
+        &self,
+        token_id: u64,
+        keyexpr: &str,
+        interest_id: u64,
+    ) -> ReplySent {
         (**self).send_declare_token_reply(token_id, keyexpr, interest_id)
     }
     #[cfg(any(feature = "liveliness-token", feature = "declare-subscriber"))]
-    fn send_declare_final_reply(&self, interest_id: u64) {
+    fn send_declare_final_reply(&self, interest_id: u64) -> ReplySent {
         (**self).send_declare_final_reply(interest_id)
     }
     #[cfg(feature = "declare-subscriber")]
-    fn send_declare_subscriber_reply(&self, subscriber_id: u64, keyexpr: &str, interest_id: u64) {
+    fn send_declare_subscriber_reply(
+        &self,
+        subscriber_id: u64,
+        keyexpr: &str,
+        interest_id: u64,
+    ) -> ReplySent {
         (**self).send_declare_subscriber_reply(subscriber_id, keyexpr, interest_id)
     }
     #[cfg(all(feature = "declare-subscriber", feature = "declare-undeclare"))]
-    fn send_undeclare_subscriber_reply(&self, subscriber_id: u64) {
+    fn send_undeclare_subscriber_reply(&self, subscriber_id: u64) -> ReplySent {
         (**self).send_undeclare_subscriber_reply(subscriber_id)
     }
     #[cfg(all(feature = "alloc", feature = "declare-queryable"))]
@@ -165,7 +188,7 @@ impl<S: DeclareReplySink + ?Sized> DeclareReplySink for &S {
         keyexpr: &str,
         complete: bool,
         interest_id: u64,
-    ) {
+    ) -> ReplySent {
         (**self).send_declare_queryable_reply(queryable_id, keyexpr, complete, interest_id)
     }
     fn begin_answer(&self) -> bool {
@@ -179,19 +202,29 @@ impl<S: DeclareReplySink + ?Sized> DeclareReplySink for &S {
 #[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
 impl<S: DeclareReplySink + ?Sized> DeclareReplySink for alloc::sync::Arc<S> {
     #[cfg(feature = "liveliness-token")]
-    fn send_declare_token_reply(&self, token_id: u64, keyexpr: &str, interest_id: u64) {
+    fn send_declare_token_reply(
+        &self,
+        token_id: u64,
+        keyexpr: &str,
+        interest_id: u64,
+    ) -> ReplySent {
         (**self).send_declare_token_reply(token_id, keyexpr, interest_id)
     }
     #[cfg(any(feature = "liveliness-token", feature = "declare-subscriber"))]
-    fn send_declare_final_reply(&self, interest_id: u64) {
+    fn send_declare_final_reply(&self, interest_id: u64) -> ReplySent {
         (**self).send_declare_final_reply(interest_id)
     }
     #[cfg(feature = "declare-subscriber")]
-    fn send_declare_subscriber_reply(&self, subscriber_id: u64, keyexpr: &str, interest_id: u64) {
+    fn send_declare_subscriber_reply(
+        &self,
+        subscriber_id: u64,
+        keyexpr: &str,
+        interest_id: u64,
+    ) -> ReplySent {
         (**self).send_declare_subscriber_reply(subscriber_id, keyexpr, interest_id)
     }
     #[cfg(all(feature = "declare-subscriber", feature = "declare-undeclare"))]
-    fn send_undeclare_subscriber_reply(&self, subscriber_id: u64) {
+    fn send_undeclare_subscriber_reply(&self, subscriber_id: u64) -> ReplySent {
         (**self).send_undeclare_subscriber_reply(subscriber_id)
     }
     #[cfg(all(feature = "alloc", feature = "declare-queryable"))]
@@ -201,7 +234,7 @@ impl<S: DeclareReplySink + ?Sized> DeclareReplySink for alloc::sync::Arc<S> {
         keyexpr: &str,
         complete: bool,
         interest_id: u64,
-    ) {
+    ) -> ReplySent {
         (**self).send_declare_queryable_reply(queryable_id, keyexpr, complete, interest_id)
     }
     fn begin_answer(&self) -> bool {
@@ -240,20 +273,34 @@ impl Recorder {
 #[cfg(test)]
 impl DeclareReplySink for Recorder {
     #[cfg(feature = "liveliness-token")]
-    fn send_declare_token_reply(&self, token_id: u64, keyexpr: &str, interest_id: u64) {
+    fn send_declare_token_reply(
+        &self,
+        token_id: u64,
+        keyexpr: &str,
+        interest_id: u64,
+    ) -> ReplySent {
         self.push(format_args!("token {token_id} {keyexpr} {interest_id}"));
+        Ok(())
     }
     #[cfg(any(feature = "liveliness-token", feature = "declare-subscriber"))]
-    fn send_declare_final_reply(&self, interest_id: u64) {
+    fn send_declare_final_reply(&self, interest_id: u64) -> ReplySent {
         self.push(format_args!("final {interest_id}"));
+        Ok(())
     }
     #[cfg(feature = "declare-subscriber")]
-    fn send_declare_subscriber_reply(&self, subscriber_id: u64, keyexpr: &str, interest_id: u64) {
+    fn send_declare_subscriber_reply(
+        &self,
+        subscriber_id: u64,
+        keyexpr: &str,
+        interest_id: u64,
+    ) -> ReplySent {
         self.push(format_args!("decl {subscriber_id} {keyexpr} {interest_id}"));
+        Ok(())
     }
     #[cfg(all(feature = "declare-subscriber", feature = "declare-undeclare"))]
-    fn send_undeclare_subscriber_reply(&self, subscriber_id: u64) {
+    fn send_undeclare_subscriber_reply(&self, subscriber_id: u64) -> ReplySent {
         self.push(format_args!("undecl {subscriber_id}"));
+        Ok(())
     }
     #[cfg(all(feature = "alloc", feature = "declare-queryable"))]
     fn send_declare_queryable_reply(
@@ -262,10 +309,11 @@ impl DeclareReplySink for Recorder {
         keyexpr: &str,
         _complete: bool,
         interest_id: u64,
-    ) {
+    ) -> ReplySent {
         self.push(format_args!(
             "queryable {queryable_id} {keyexpr} {interest_id}"
         ));
+        Ok(())
     }
 }
 
@@ -316,19 +364,33 @@ impl crate::response_sink::ResponseSink for Recorder {
 
 impl DeclareReplySink for Unanswered {
     #[cfg(feature = "liveliness-token")]
-    fn send_declare_token_reply(&self, token_id: u64, keyexpr: &str, interest_id: u64) {
+    fn send_declare_token_reply(
+        &self,
+        token_id: u64,
+        keyexpr: &str,
+        interest_id: u64,
+    ) -> ReplySent {
         let _ = (token_id, keyexpr, interest_id);
+        Ok(())
     }
     #[cfg(any(feature = "liveliness-token", feature = "declare-subscriber"))]
-    fn send_declare_final_reply(&self, interest_id: u64) {
+    fn send_declare_final_reply(&self, interest_id: u64) -> ReplySent {
         let _ = interest_id;
+        Ok(())
     }
     #[cfg(feature = "declare-subscriber")]
-    fn send_declare_subscriber_reply(&self, subscriber_id: u64, keyexpr: &str, interest_id: u64) {
+    fn send_declare_subscriber_reply(
+        &self,
+        subscriber_id: u64,
+        keyexpr: &str,
+        interest_id: u64,
+    ) -> ReplySent {
         let _ = (subscriber_id, keyexpr, interest_id);
+        Ok(())
     }
     #[cfg(all(feature = "declare-subscriber", feature = "declare-undeclare"))]
-    fn send_undeclare_subscriber_reply(&self, subscriber_id: u64) {
+    fn send_undeclare_subscriber_reply(&self, subscriber_id: u64) -> ReplySent {
         let _ = subscriber_id;
+        Ok(())
     }
 }

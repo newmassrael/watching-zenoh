@@ -3390,6 +3390,54 @@ pub struct ListenerAsk<C> {
 }
 
 impl<C> ListenerAsk<C> {
+    /// The entity's kind.
+    pub const fn kind(&self) -> ListenerKind {
+        self.facts.kind
+    }
+
+    /// The origins a subscriber hears or a queryable answers; any for a token and a liveliness
+    /// subscriber.
+    pub const fn origin(&self) -> Locality {
+        self.facts.origin
+    }
+
+    /// Whether a queryable answers for the whole of its key.
+    pub const fn complete(&self) -> bool {
+        self.facts.complete
+    }
+
+    /// Whether a liveliness subscriber asks for the tokens alive, or a queryable answers for a
+    /// history cache.
+    pub const fn history(&self) -> bool {
+        self.facts.history
+    }
+
+    /// The callback the ask was made with.
+    pub const fn callback(&self) -> &C {
+        &self.callback
+    }
+
+    /// The callback the ask was made with, to change in place, its kind and facts as they are.
+    pub fn callback_mut(&mut self) -> &mut C {
+        &mut self.callback
+    }
+
+    /// The callback the ask was made with, its facts let go of.
+    pub fn into_callback(self) -> C {
+        self.callback
+    }
+
+    /// The ask, told to no peer where it is a subscriber's: one an aggregate includes, whose
+    /// aggregate's row is told for it (`EntityAsk::Aggregate`). Its row hears by its own key as
+    /// any subscriber's does. An ask of another kind is handed back as it was.
+    #[cfg(feature = "declaration-aggregation")]
+    pub fn untold(mut self) -> Self {
+        if self.facts.kind == ListenerKind::Samples {
+            self.facts.untold = true;
+        }
+        self
+    }
+
     /// The ask with `with` beside its callback, the facts as they were: what the maker of the row's
     /// callback is handed with it where the tables write the row
     /// ([`SessionTables::declare_listener_on`]), and what a refusal hands back with it, so a value
@@ -3456,39 +3504,12 @@ impl<S, L, T, Q> ListenerAsk<EntityCallback<S, L, T, Q>> {
         }
     }
 
-    /// The entity's kind.
-    pub const fn kind(&self) -> ListenerKind {
-        self.facts.kind
-    }
-
-    /// The origins a subscriber hears or a queryable answers; any for a token and a liveliness
-    /// subscriber.
-    pub const fn origin(&self) -> Locality {
-        self.facts.origin
-    }
-
-    /// Whether a queryable answers for the whole of its key.
-    pub const fn complete(&self) -> bool {
-        self.facts.complete
-    }
-
-    /// Whether a liveliness subscriber asks for the tokens alive, or a queryable answers for a
-    /// history cache.
-    pub const fn history(&self) -> bool {
-        self.facts.history
-    }
-
     /// The ask of a queryable, marked a history cache's; an ask of another kind as it was.
     pub fn history_cache(mut self) -> Self {
         if self.facts.kind == ListenerKind::Queries {
             self.facts.history = true;
         }
         self
-    }
-
-    /// The callback the ask was made with, its facts let go of.
-    pub fn into_callback(self) -> EntityCallback<S, L, T, Q> {
-        self.callback
     }
 
     /// The ask with its callback made into another by its kind's maker, handed `with`, the facts
@@ -3508,17 +3529,6 @@ impl<S, L, T, Q> ListenerAsk<EntityCallback<S, L, T, Q>> {
             Ok(callback) => Ok(ListenerAsk { facts, callback }),
             Err((with, callback)) => Err((with, Self { facts, callback })),
         }
-    }
-
-    /// The ask, told to no peer where it is a subscriber's: one an aggregate includes, whose
-    /// aggregate's row is told for it (`EntityAsk::Aggregate`). Its row hears by its own key as
-    /// any subscriber's does. An ask of another kind is handed back as it was.
-    #[cfg(feature = "declaration-aggregation")]
-    pub fn untold(mut self) -> Self {
-        if self.facts.kind == ListenerKind::Samples {
-            self.facts.untold = true;
-        }
-        self
     }
 }
 
@@ -5612,7 +5622,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// [`Self::declare_entity_on`] of an entity whose row's callback `make` makes of what `ask`
     /// holds, once the row is admitted and numbered, in the one write of the row: a callback that
     /// is a large value of its engine's is never carried through the declaration, and a refusal
-    /// hands back what `ask` held, nothing made.
+    /// hands back the ask whole, as it was handed, nothing made, so a caller keeps what it lets go
+    /// of after a refusal as the one value it asked with.
     pub fn declare_listener_on<C>(
         &mut self,
         key: &str,
@@ -5620,12 +5631,14 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         ask: ListenerAsk<C>,
         make: impl FnOnce(C) -> SubscriberCallback<F>,
         links: RowLinks,
-    ) -> Result<DeclaredEntity, Refused<C>> {
+    ) -> Result<DeclaredEntity, Refused<ListenerAsk<C>>> {
         let ListenerAsk { facts, callback } = ask;
-        let facts = RowFacts { links, ..facts };
-        match self.admit_listener(key, form, facts) {
-            Ok(place) => place.put_made(callback, make),
-            Err(why) => Err(Refused::new(why, callback)),
+        let asked = |callback| ListenerAsk { facts, callback };
+        match self.admit_listener(key, form, RowFacts { links, ..facts }) {
+            Ok(place) => place
+                .put_made(callback, make)
+                .map_err(|refused| refused.taking(asked)),
+            Err(why) => Err(Refused::new(why, asked(callback))),
         }
     }
 
@@ -7425,6 +7438,15 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             calls,
             <SubscriberCallback<F> as RowCallback>::begin,
         )
+    }
+
+    /// Whether a sample of the session's own on `key` reaches some subscriber of these tables, by
+    /// the rule a pin of its fan walks them by ([`PinnedFanOut::local`], [`Self::pin_subscribers`]),
+    /// read without pinning a row: what a put asks of its own subscribers before its first leg,
+    /// when the legs to its peers and the one to the session's own subscribers share what it sends.
+    pub fn own_sample_reaches_any(&self, key: &str) -> bool {
+        let fan = PinnedFanOut::local(key);
+        !fan.reaches_none && self.entity_rows().any(|(_, row)| fan_reaches(&fan, row))
     }
 
     /// Whether `reach` may reach a row at all: a peer's message is put to the key gate once, at

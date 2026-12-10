@@ -529,14 +529,33 @@ inlined there where the table check was), api twin 599,675 -> 598,298 (-1,377: `
 -1,343, the parts' drop glue -223, `declare_entity` +188), `pico-default` 485,283 -> 484,683
 (-600: `declare_row` -456, `declare_entity` -145). The client's share is under the estimate,
 the api twin's far over it: there the parts were a value of every kind, each kind's drop and
-move inlined under the lock. Estimate:
+move inlined under the lock.
+
+**The refused ask folded into its order (2026-12-10).** After P1r three values a refused
+declaration hands back were let go of after the lock, each of its own type and each with its drop
+inlined: the order the key step refused (`unmade`), the callback and key the tables refused
+(`unwritten`), and a row taken back (`refused`). The tables now hand back a refused listener's ask
+whole (`declare_listener_on` answers `Refused<ListenerAsk<C>>`), the key carried in the ask from
+the order's narrowing on (`built_ask`), and the declaration puts it back into the order it was
+taken from, so the order and the refused ask are one value let go of once. Read by
+`scripts/size-verdict.sh --base be7caf3a57 --head 794b3ae193`: client -110 (`declare_entity`
+-101, `declare_row` -9), api twin -311 (`declare_row` -290, `declare_entity` -21),
+`pico-default` -123 (`declare_row`), over the estimate of -40 to -80: the key carried in the ask
+from the narrowing on also took the separate move of the key into the order in `declare_entity`. Estimate:
 client -150 to -300, api twin about 0 (its engine keeps every kind the port states, so neither
 refusal is code there and only the parts' step goes). Built on `sessionsback-p8-1210`.
 
 The 171 B of `Vacant::insert` in `declare_row` that P1b names below is the write filter's row
 (`put_filter` is inlined into `declare_row`); an entity's row is written by
-`write_listener`, out of line, and its insert is the 46 B in that body. P1b's first share is
-therefore the write filter's row.
+`write_listener`, out of line, and its insert is the 46 B in that body.
+
+**P1b withdrawn, read on the machine code (2026-12-10).** The client's `declare_row` at
+`200d58a73c` (5,133 B, disassembled by its address range) writes the write filter's row field by
+field through the slot's pointer once the slot is taken (`take_span_slot`) and the row numbered
+(`number_and_hold`): about thirty stores, the zeroed columns among them, and no copy of a row
+built in the frame. The few values read off the stack there are fields computed before the take
+(the key, the schema, the Interest's name), not a row moved. So the 171 B are the row's write
+itself, and writing it "in its slot" takes nothing: the compiler already does.
 
 **P1b, a declaration's row built in its slot (after P5).** `declare_row` builds the entity's
 row in its own frame and then takes the slot and moves the row in (`Vacant::insert`): on the

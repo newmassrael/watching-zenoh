@@ -291,3 +291,31 @@ What the store holds is sent once the link has room, in the order held. Its wait
 in all of this: a link that stays full for `wait_before_close` (never past the lease,
 `owed_wait_us`) has what it owes sent once more as a send whose wait was spent
 (`RoomAsk::Spent`), which the session's expiry policy settles (section 4, "The expiry").
+
+### The least store
+
+Asked by the coordinator, 2026-12-10: whether a store of `max(B, R)` bytes, the read stopping
+where the store is not empty and has less than `R` free, keeps the same "no Request refused".
+Here `B` is the batch (`caps::PICO_UNICAST_BATCH_BYTES`, 2048 by default), `R` the most one kept
+Request takes (`REQUEST_MOST` in `parked.rs`: a head of 10 bytes, `caps::MAX_KEYEXPR_BYTES`, 256,
+and the longer of a batch and `caps::PICO_FRAG_MAX_BYTES`, 4096: 4362 bytes), and `S` the store
+(`KEPT_BYTES`, `B + R`, 6410 bytes).
+
+- It does keep "no Request refused". A Request is handed only where the read was let on: with the
+  store empty, which holds it since `S >= R`, or with `R` or more free. Any `S >= R` with that stop
+  refuses none.
+- It does not keep section 5. Under that stop the read keeps Requests while `used <= S - R`. To
+  read on through a batch of them, as section 5 needs to drain a peer that fills the stream with
+  its gets, `S - R >= B`: the store is `B + R` again. At `S = max(B, R) = R` the read keeps one
+  Request and stops, which is the stop at the first owed answer that section 5 replaced, and the
+  cycle of two sessions that each send the other a few gets comes back. The test that holds
+  section 5 is `two_sessions_that_fill_each_others_stream_with_answers_both_finish`; it was not
+  run against the smaller store.
+- The two stops are one rule. "Kept bytes past `B`" (`KeptRequests::takes_another`) and "less
+  than `R` free" are the same test at `S = B + R`, so the store as built is already the least that
+  keeps both "no Request refused" and section 5. It stays at `B + R`.
+
+What makes `R` large is the fragment bound: a Request rejoined from its fragments may be
+`PICO_FRAG_MAX_BYTES`. A build that states that bound at or under its batch
+(`WZ_LIMIT_PICO_FRAG_MAX_BYTES`) has `R = 10 + 256 + B`, 2314 bytes, and a store of 4362 bytes,
+with the same two guarantees. The store follows the build's limits and needs no form of its own.

@@ -36,6 +36,12 @@ MAIN_CHECKOUT="$(dirname "$COMMON")"
 RECEIPTS="${WZ_SIZE_RECEIPTS:-$HOME/.cache/watching-zenoh/size-receipts}"
 BASE_WT="${WZ_SIZE_BASE_WT:-$MAIN_CHECKOUT/.claude/worktrees/size-base}"
 BX="$(command -v bx || printf '%s' "$HOME/.local/bin/bx")"
+# The memory one image's build holds, stated because bx learns a command's need from past runs of the
+# same words and guessed this one from others: a guess of 1239 MB was killed for memory (2026-12-09).
+# The floor is above every peak recorded, 0.60 to 1.71 GB over thirteen builds on three machines; a
+# build that is not moldable holds in any grant from the floor up (bx docs/rfc/0021, 4.1).
+IMAGE_FLOOR_MB=2048
+IMAGE_WANT_MB=3072
 
 declare -A IMAGE=([nostd]=pico-client-coop-nostd [pdef]=pico-default [api]=pico-api-coop-nostd)
 
@@ -92,7 +98,8 @@ receipt() {
     mkdir -p "$RECEIPTS/$tree"
     log="$(mktemp)"
     # shellcheck disable=SC2016  # $1 is the inner shell's, given after it
-    if ! (cd "$dir" && "$BX" --label "size-$c-${tree:0:10}" -- \
+    if ! (cd "$dir" && "$BX" --memory-floor "$IMAGE_FLOOR_MB" --memory-want "$IMAGE_WANT_MB" \
+            --label "size-$c-${tree:0:10}" -- \
             bash -c 'bash scripts/provision-kconfiglib.sh >/dev/null && python3 -c "$1"' _ \
             "$(image_program "${IMAGE[$c]}")") >"$log" 2>&1; then
         echo "size-verdict: building $c at $(git -C "$dir" rev-parse --short HEAD) failed:" >&2

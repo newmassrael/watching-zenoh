@@ -1282,6 +1282,13 @@ impl ReplyReceive {
         self.shm.set_handoff(handoff);
     }
 
+    /// transport-shm -- let go of the resolver and the handoff the session installed, with the
+    /// face whose tables are released where they lie (`ShmReceiveState::let_go`).
+    #[cfg(feature = "transport-shm")]
+    pub fn let_go_shm(&mut self) {
+        self.shm.let_go();
+    }
+
     /// transport-shm -- replies dropped because a slice did not resolve.
     #[cfg(feature = "transport-shm")]
     pub fn shm_unresolved_drops(&self) -> u64 {

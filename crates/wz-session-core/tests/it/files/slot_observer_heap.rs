@@ -136,14 +136,25 @@ impl ResponseSink for Sent {
 
 impl DeclareReplySink for Sent {
     #[cfg(feature = "liveliness-token")]
-    fn send_declare_token_reply(&self, _token_id: u64, _keyexpr: &str, _interest_id: u64) {}
+    fn send_declare_token_reply(
+        &self,
+        _token_id: u64,
+        _keyexpr: &str,
+        _interest_id: u64,
+    ) -> wz_session_core::response_sink::ReplySent {
+        Ok(())
+    }
 
     #[cfg(any(feature = "liveliness-token", feature = "declare-subscriber"))]
-    fn send_declare_final_reply(&self, interest_id: u64) {
+    fn send_declare_final_reply(
+        &self,
+        interest_id: u64,
+    ) -> wz_session_core::response_sink::ReplySent {
         self.0
             .lock()
             .expect("not poisoned")
             .push(format!("declare final {interest_id}"));
+        Ok(())
     }
 
     #[cfg(feature = "declare-subscriber")]
@@ -152,11 +163,17 @@ impl DeclareReplySink for Sent {
         _subscriber_id: u64,
         _keyexpr: &str,
         _interest_id: u64,
-    ) {
+    ) -> wz_session_core::response_sink::ReplySent {
+        Ok(())
     }
 
     #[cfg(all(feature = "declare-subscriber", feature = "declare-undeclare"))]
-    fn send_undeclare_subscriber_reply(&self, _subscriber_id: u64) {}
+    fn send_undeclare_subscriber_reply(
+        &self,
+        _subscriber_id: u64,
+    ) -> wz_session_core::response_sink::ReplySent {
+        Ok(())
+    }
 }
 
 impl LivelinessGetPrune for Sent {

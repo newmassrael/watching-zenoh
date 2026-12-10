@@ -34,8 +34,9 @@ on stderr what it cost (`spent`: unpacking, the builds, the closure, the lanes' 
 planner's context, the analyses, the grounds, and where the planner's analyses came from).
 
 A tree no store knows makes every unit's analysis (four hundred and more, ten minutes on one
-worker), as many at once as the caller gives workers: `WZ_JOBS` (`jobs.py`; one when unset, as
-for every pool of the workspace). `WZ_PLAN_STORE` names the planner's store in place of the
+worker), as many at once as the run was given workers (`jobs.py`, as for every pool of the workspace: the
+least of its CPUs, its cgroup's quota, bx's grant and the workers its memory holds, unless
+`WZ_JOBS` asks; the count and what bound it are said on stderr). `WZ_PLAN_STORE` names the planner's store in place of the
 clone's (`plan_store.py`), so a clone that has never planned can read another's.
 
 ## The derivation (`--lanes`, no network)
@@ -102,7 +103,9 @@ reader gives it, names the kinds of run that owe the unit. Exit 0 answered, 4 th
 for that SHA or the ones after it.
 
 A line is `comparable` only when every DLL lane is judged: `"comparable": false, "because":
-"unjudged N"` otherwise, since a unit not judged is not green and its reds say nothing. With
+"unjudged N"` otherwise, since a unit not judged is not green and its reds say nothing. A commit
+whose tree has no lane declaration has no lane to count: `"because": "<sha12> predates the lane
+declaration (scripts/lib/lanes.toml)"`, with empty `reds` and `unjudged`. With
 `--ask`, such a line asks the dispatcher (`night_dispatch.ask`, applied) for the candidate's runs
 that judge what it has not (`ask_titles`) unless an ask of them newer than its runs waits, and
 says what in `"asked": {"run", "titles", "new"}` (`"refused"` in place of `"run"` when the ask
@@ -110,8 +113,15 @@ was refused); the verdict is asked of this program again when those runs end.
 
 `--pick PINNED CANDIDATE...` prints one JSON line, `{"pinned", "pick": SHA or null, "because",
 "lines": [{"sha", "reds", "unjudged", "comparable", "because"?, "asked"?}]}`: the first candidate,
-in the order given, that is comparable and holds fewer reds than the pinned commit, which must be
-comparable itself; none, and why, otherwise. A candidate not comparable is never picked.
+in the order given (newest first), that is comparable and holds fewer reds than the pinned commit,
+which must be comparable itself; when the pinned commit holds none, the first that holds none
+either (the newest green). None, and why, otherwise. A candidate not comparable, or that is the
+pinned commit, is never picked. The candidates are read newest first and the reading stops at the
+first that qualifies (`pick` says why that is the same answer), so `lines` holds the pinned
+commit and the candidates read, in order; a pinned commit not comparable reads none. Each line read
+is said on stderr as `dll-lanes: pick <sha12>: <pinned|picked|passed>, reds N, unjudged M,
+<comparable|not comparable (why)>; derive X s, verdict Y s`; `--reds` says
+`dll-lanes: reds <sha12>: derive X s, verdict Y s` after each line.
 
 `--check` derives HEAD's lanes as `--lanes` does and holds them to having the library crate and the
 ABI crate in the closure, at least one lane, and a job for each lane.
@@ -131,7 +141,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
-from typing import Callable, Iterator
+from typing import Callable, Iterable, Iterator, Mapping
 
 SCHEMA = "wz-dll-lanes/1"
 #: The workflow whose lanes and runs are read.
@@ -257,6 +267,8 @@ def derive_at(root: Path, commit: str) -> dict:
         env = {**os.environ, PLAN_STORE_ENV: os.environ.get(PLAN_STORE_ENV) or plan_store_dir(root)}
         proc = subprocess.run([sys.executable, "-I", str(script), "--derive", commit, "--root", str(root)],
                               cwd=tree, capture_output=True, text=True, env=env)
+    for line in said_by_derivation(proc.stderr):
+        print(line, file=sys.stderr, flush=True)
     if proc.returncode != 0:
         raise Refusal(f"the derivation at {commit} failed ({proc.returncode}): {proc.stderr.strip()[-2000:]}")
     try:
@@ -268,6 +280,11 @@ def derive_at(root: Path, commit: str) -> dict:
     out["spent"] = {"unpack": round(unpacked - started, 1), "whole": round(time.monotonic() - started, 1),
                     **(out.get("spent") or {})}
     return out
+
+
+def said_by_derivation(stderr: str) -> list[str]:
+    """The lines of a derivation's stderr its caller says again: the worker count (`jobs.say`)."""
+    return [line for line in stderr.splitlines() if line.startswith("wz-jobs: ")]
 
 
 def cache_dir() -> Path | None:
@@ -370,11 +387,19 @@ def verdict_reader(root: Path, repo: str) -> Callable[[str, str], dict]:
     return read
 
 
+def undeclared(tree, rev: str, decl_path: str) -> str | None:
+    """Why the DLL lanes of `rev` cannot be read, when its tree has no lane declaration at
+    `decl_path`: no DLL lane has a definition there, so its reds count nothing."""
+    if tree.text(decl_path) is None:
+        return f"{rev[:12]} predates the lane declaration ({decl_path})"
+    return None
+
+
 def project(derived: dict, answer: dict) -> dict:
     """The DLL lanes' part of a commit's verdict (`commit_verdict`'s answer), in the contract
     `--reds` prints (module docstring): each unit of ci.yml that runs a DLL lane, red when its
     verdict is `fail`, not judged when it is `unjudged`; a DLL lane no unit of `at` runs is not
-    owed there."""
+    owed there. A commit whose lanes cannot be read (`undeclared`) is not comparable, and says why."""
     lanes = derived["lanes"]
     mine = [u for u in answer.get("units") or [] if u.get("workflow") == WORKFLOW and u.get("lane") in lanes]
     runs = sorted({int(r["id"]) for r in answer.get("runs") or [] if r.get("workflow") == WORKFLOW}, reverse=True)
@@ -384,10 +409,13 @@ def project(derived: dict, answer: dict) -> dict:
                 for u in mine if u["verdict"] == "unjudged"]
     owed = {u["lane"] for u in mine}
     unjudged += [{"lane": lane, "job": "", "why": NOT_OWED} for lane in lanes if lane not in owed]
+    if derived.get("predates"):
+        reds, unjudged = [], []
     # A unit not judged is not green: reds are counted against another commit's only when none is.
+    because = derived.get("predates") or (f"unjudged {len(unjudged)}" if unjudged else "")
     return {"sha": answer["sha"], "at": answer["at"], **({"runs": runs} if len(runs) > 1 else {"run": runs[0] if runs else None}),
             "lanes": lanes, "jobs": sorted({u["job"] for u in mine}), "reds": reds, "unjudged": unjudged,
-            "comparable": not unjudged, **({"because": f"unjudged {len(unjudged)}"} if unjudged else {})}
+            "comparable": not because, **({"because": because} if because else {})}
 
 
 def ask_titles(unjudged: list[dict], push_titles: list[str], titles: list[str]) -> list[str]:
@@ -456,45 +484,94 @@ def candidate_titles() -> tuple[list[str], list[str]]:
     return [t for t in titles if t not in nights], titles
 
 
-def pick(lines: list[dict], pinned: str, candidates: list[str]) -> dict:
+def pick(lines: Iterable[dict], pinned: str, candidates: list[str],
+         say: Callable[[str], None] | None = None,
+         spent: Mapping[str, tuple[float, float]] | None = None) -> dict:
     """`--pick`: the first of `candidates` (in the order given, newest first) whose DLL lanes are
-    all judged and hold fewer reds than the pinned commit's, which must be all judged too; null and
-    why when none is."""
-    by = {line["sha"]: line for line in lines}
-    rows = [{"sha": line["sha"], "reds": len(line["reds"]), "unjudged": len(line["unjudged"]),
-             "comparable": line["comparable"], **({"because": line["because"]} if "because" in line else {}),
-             **({"asked": line["asked"]} if "asked" in line else {})} for line in lines]
-    base = by[pinned]
-    if not base["comparable"]:
-        return {"pinned": pinned, "pick": None, "because": f"the pinned commit is not comparable: {base['because']}",
-                "lines": rows}
-    skipped = 0
-    for sha in candidates:
+    all judged and hold fewer reds than the pinned commit's, which must be all judged too; when the
+    pinned commit has none, the first that has none either, which moves a green pin to the newest
+    green commit. Null and why when none is; a candidate that is the pinned commit is passed by.
+
+    `lines` is read lazily, the pinned commit's first and then the candidates' in their order, and
+    no further than the answer needs. Whether a candidate qualifies is a function of its own line
+    and the pinned commit's alone, and the answer is the first in order that qualifies: so the
+    candidates are judged in that order and the first that qualifies ends the reading, every one
+    before it having been judged and found not to; none after it can change which is first. A
+    pinned commit that is not comparable ends it before any candidate: no candidate can be picked
+    against it. `lines` of the answer are those read, in order.
+
+    With `say`, each line read is said as it is judged, with what its derivation and its verdict
+    cost (`spent`, as `reds` records it): the source of a flow record of the pick."""
+    stream = iter(lines)
+    by: dict[str, dict] = {}
+
+    def line_of(sha: str) -> dict:
+        while sha not in by:
+            line = next(stream)
+            by[line["sha"]] = line
+        return by[sha]
+
+    def judged(sha: str, verdict: str) -> None:
+        if say is None:
+            return
         line = by[sha]
+        took = (spent or {}).get(sha)
+        cost = f"; derive {took[0]:.1f} s, verdict {took[1]:.1f} s" if took else ""
+        state = "comparable" if line["comparable"] else f"not comparable ({line.get('because', '')})"
+        say(f"dll-lanes: pick {sha[:12]}: {verdict}, reds {len(line['reds'])}, unjudged {len(line['unjudged'])}, "
+            f"{state}{cost}")
+
+    def answer(sha: str | None, because: str) -> dict:
+        rows = [{"sha": line["sha"], "reds": len(line["reds"]), "unjudged": len(line["unjudged"]),
+                 "comparable": line["comparable"], **({"because": line["because"]} if "because" in line else {}),
+                 **({"asked": line["asked"]} if "asked" in line else {})} for line in by.values()]
+        return {"pinned": pinned, "pick": sha, "because": because, "lines": rows}
+
+    base = line_of(pinned)
+    judged(pinned, "pinned")
+    if not base["comparable"]:
+        return answer(None, f"the pinned commit is not comparable: {base['because']}")
+    skipped = 0
+    held = len(base["reds"])
+    for sha in candidates:
+        if sha == pinned:
+            continue
+        line = line_of(sha)
         if not line["comparable"]:
             skipped += 1
+            judged(sha, "passed")
             continue
-        if len(line["reds"]) < len(base["reds"]):
-            return {"pinned": pinned, "pick": sha,
-                    "because": f"reds {len(line['reds'])} < {len(base['reds'])}, every DLL lane judged", "lines": rows}
-    return {"pinned": pinned, "pick": None,
-            "because": f"no comparable candidate has fewer reds than {len(base['reds'])}"
-                       + (f"; {skipped} not comparable" if skipped else ""), "lines": rows}
+        if len(line["reds"]) < held:
+            judged(sha, "picked")
+            return answer(sha, f"reds {len(line['reds'])} < {held}, every DLL lane judged")
+        if held == 0 and not line["reds"]:
+            judged(sha, "picked")
+            return answer(sha, "reds 0 = 0, the newest green candidate, every DLL lane judged")
+        judged(sha, "passed")
+    wanted = "is green as the pinned commit is" if held == 0 else f"has fewer reds than {held}"
+    return answer(None, f"no comparable candidate {wanted}" + (f"; {skipped} not comparable" if skipped else ""))
 
 
 def reds(root: Path, shas: list[str], at: str | None, read: Callable[[str, str], dict],
          derive: Callable[[Path, str, dict], dict] = derivation,
          ask: Callable[[str, list[str], str], dict] | None = None,
-         titles: tuple[list[str], list[str]] = ([], [])) -> Iterator[dict]:
+         titles: tuple[list[str], list[str]] = ([], []),
+         spent: dict[str, tuple[float, float]] | None = None) -> Iterator[dict]:
     """`--reds`: the line of each of `shas`, in their order, as it is read, each by the
     definition of `at` or else of its own tree; the SHAs that share a tree share its derivation.
     With `ask`, a line that is not comparable asks for the runs that judge what it has not
-    (`ask_titles` of `titles`) and says so (`asked`); its verdict is read again when they end."""
+    (`ask_titles` of `titles`) and says so (`asked`); its verdict is read again when they end.
+    With `spent`, the seconds of each SHA's derivation and verdict are recorded there."""
     memo: dict[str, dict] = {}
     for sha in shas:
         here = at or sha
+        started = time.monotonic()
+        derived = derive(root, here, memo)
+        derived_at = time.monotonic()
         answer = read(sha, here)
-        line = project(derive(root, here, memo), answer)
+        if spent is not None:
+            spent[sha] = (derived_at - started, time.monotonic() - derived_at)
+        line = project(derived, answer)
         wanted = ask_titles(line["unjudged"], *titles) if ask is not None and not line["comparable"] else []
         if wanted:
             since = max((str(r.get("created_at") or "") for r in answer.get("runs") or []), default="")
@@ -648,24 +725,61 @@ def place_graph(lane_graph, subtree, into: Path) -> int:
     return written
 
 
-def place_submodules(git_tree, lane_graph, root: Path, tree, into: Path) -> list[str]:
-    """Each submodule of `tree` at its pinned commit, read from its repository in the checkout
-    `root`, placed below `into` as far as cargo reads it (`place_graph`): `git archive` leaves
-    a gitlink empty, and the configuration's resolver asks cargo for the workspace's manifests,
-    which name path dependencies inside a submodule. The gitlinks whose commit the checkout does
-    not hold, which a cargo call that needs them then names."""
-    missing = []
-    for path, commit in sorted(tree.gitlinks().items()):
-        if not (root / path / ".git").exists():
-            missing.append(path)
-            continue
+def fetch_commit(repo: Path, commit: str) -> str | None:
+    """Fetch `commit` into the submodule repository `repo` from its `origin`; why not, or None."""
+    done = subprocess.run(["git", "-C", str(repo), "fetch", "--quiet", "--no-tags", "origin", commit],
+                          capture_output=True, text=True, check=False)
+    return None if done.returncode == 0 else (done.stderr.strip() or f"git fetch rc={done.returncode}")
+
+
+def submodule_repos(git_tree, root: Path, path: str) -> list[Path]:
+    """The repositories of the submodule at `path` in the clone at `root`, from its git
+    directories alone: the main checkout's (`<common dir>/modules/<path>`, which `bx-wt
+    submodules` takes a worktree's from) and the worktree's own (`<git dir>/modules/<path>`), those
+    that exist. The work tree's submodule is not one: what is checked out there is the caller's
+    state, not the commit's."""
+    dirs = git_tree.git(root, "rev-parse", "--path-format=absolute", "--git-common-dir", "--git-dir")
+    out: list[Path] = []
+    for line in dirs.decode().split("\n"):
+        repo = Path(line.strip()) / "modules" / path if line.strip() else None
+        if repo is not None and repo.is_dir() and repo not in out:
+            out.append(repo)
+    return out
+
+
+def holding(git_tree, repos: list[Path], commit: str) -> Path | None:
+    """The first of `repos` that holds `commit`."""
+    for repo in repos:
         try:
-            sub = git_tree.GitTree(root / path, commit)
+            git_tree.git(repo, "cat-file", "-e", f"{commit}^{{commit}}")
         except git_tree.GitError:
-            missing.append(path)
             continue
-        place_graph(lane_graph, sub, into / path)
-    return missing
+        return repo
+    return None
+
+
+def place_submodules(git_tree, lane_graph, root: Path, tree, into: Path,
+                     fetch: Callable[[Path, str], str | None] = fetch_commit) -> int:
+    """Each submodule of `tree` at its gitlink, read from its repository among the git
+    directories of the clone at `root` (`submodule_repos`), fetched into the first of them from
+    its `origin` when none holds it, and placed below `into` as far as cargo reads it
+    (`place_graph`): `git archive` leaves a gitlink empty, and the configuration's resolver asks
+    cargo for the workspace's manifests, which name path dependencies inside a submodule. A
+    derivation is a function of the commit alone, so a gitlink that cannot be had refuses it; the
+    count of files placed."""
+    placed = 0
+    for path, commit in sorted(tree.gitlinks().items()):
+        repos = submodule_repos(git_tree, root, path)
+        repo = holding(git_tree, repos, commit)
+        if repo is None:
+            why = fetch(repos[0], commit) if repos else "no repository of it among the clone's git directories"
+            repo = holding(git_tree, repos[:1], commit) if why is None else None
+            if repo is None:
+                why = why or "the fetch did not bring it"
+                raise Refusal(f"the commit cannot be derived: {path} {commit} is in no repository of the submodule "
+                              f"({why if not repos else 'fetch: ' + why})")
+        placed += place_graph(lane_graph, git_tree.GitTree(repo, commit), into / path)
+    return placed
 
 
 def _no_machine(_channel: str | None) -> dict[str, str]:
@@ -683,6 +797,7 @@ def derive(root: Path, rev: str) -> dict:
     import lane_verdicts  # noqa: E402
     import pico_windows_package as pwp  # noqa: E402
     import jobs as wz_jobs  # noqa: E402
+    import lane_decl  # noqa: E402
     import wz_config  # noqa: E402
     import yaml  # noqa: E402
 
@@ -697,12 +812,12 @@ def derive(root: Path, rev: str) -> dict:
     tree = git_tree.GitTree(root, rev)
     here = Path(__file__).resolve().parents[2]
     # Only a tree this program unpacked is written into; a checkout holds its own submodules.
-    missing = [] if (here / ".git").exists() else place_submodules(git_tree, lane_graph, root, tree, here)
+    if not (here / ".git").exists():
+        place_submodules(git_tree, lane_graph, root, tree, here)
     try:
         builds = shipped_builds(pwp, wz_config)
     except OSError as err:
-        held = f"; submodule(s) not held at their pinned commit in {root}: {', '.join(missing)}" if missing else ""
-        raise Refusal(f"the DLL's builds at {rev}: {err}{held}") from err
+        raise Refusal(f"the DLL's builds at {rev}: {err}") from err
     took("builds")
     spaces = lane_graph.workspaces(tree)
     found = lane_graph.resolve(spaces, pwp.LIB_CRATE)
@@ -713,6 +828,12 @@ def derive(root: Path, rev: str) -> dict:
                                                    pwp.LIB_DEPENDENCY)
     files = set(reached).union(*crates.values())
     took("closure")
+    predates = undeclared(tree, tree.commit, lane_decl.DECL_PATH)
+    if predates is not None:
+        return {"schema": SCHEMA, "spent": spent, "at": tree.commit,
+                "builds": [{"profile": p, "features": f} for p, f in builds], "crates": crates,
+                "reached": reached, "gitlinks": links, "read": [], "lanes": [], "why": {}, "not": {},
+                "units": {}, "predates": predates}
     text = tree.text(WORKFLOW_PATH)
     if text is None:
         raise Refusal(f"the tree of {rev} has no {WORKFLOW_PATH}")
@@ -871,6 +992,33 @@ def selftest() -> int:
     expect("a commit whose DLL lanes are all judged is comparable, and says no because",
            judged["comparable"] is True and "because" not in judged, judged)
 
+    # A commit from before the lane declaration: red if its tree is not named as predating it,
+    # its line counts its units' reds against another commit's, it asks for runs that could not
+    # make it comparable, or `--pick` does not say why a pinned commit of it cannot be compared.
+    reason = undeclared(types.SimpleNamespace(text=lambda _path: None), sha, "scripts/lib/lanes.toml")
+    expect("a tree with no lane declaration predates it",
+           reason == f"{sha[:12]} predates the lane declaration (scripts/lib/lanes.toml)", reason)
+    expect("a tree with one does not",
+           undeclared(types.SimpleNamespace(text=lambda _path: 'schema = "wz-lanes/1"\n'), sha, "x") is None)
+    early_answer = {"sha": sha, "at": sha, "runs": [{"id": 10, "workflow": "ci.yml"}],
+                    "units": [{**unit, "job": "clippy", "lane": "C1", "verdict": "fail", "conclusion": "failure"}]}
+    early = project({"lanes": [], "predates": reason}, early_answer)
+    expect("a commit that predates the declaration is not comparable, and says why",
+           early == {"sha": sha, "at": sha, "run": 10, "lanes": [], "jobs": [], "reds": [], "unjudged": [],
+                     "comparable": False, "because": reason}, early)
+    early_asked: list[tuple] = []
+    early_lines = list(reds(Path("."), [sha], None, lambda s_, at: early_answer,
+                            lambda _root, rev, _memo: {"lanes": [], "predates": reason},
+                            lambda *a: early_asked.append(a) or {}, (["CI"], ["CI night", "CI"])))
+    expect("a commit that predates the declaration asks for no run",
+           early_asked == [] and "asked" not in early_lines[0], early_lines)
+    judged_c = project({"lanes": ["C1"]}, {"sha": "c" * 40, "at": "c" * 40, "runs": [],
+                                           "units": [{**unit, "job": "clippy", "lane": "C1"}]})
+    expect("a pinned commit that predates the declaration picks none, and --pick says why",
+           pick([early, judged_c], sha, ["c" * 40])
+           == {"pinned": sha, "pick": None, "because": f"the pinned commit is not comparable: {reason}",
+               "lines": [{"sha": sha, "reds": 0, "unjudged": 0, "comparable": False, "because": reason}]})
+
     # What is asked for a commit not judged: red if a unit owed by the push asks for a night, a
     # lane no unit runs asks for anything, a waiting ask is asked again, or a non-comparable line
     # is counted against the pinned commit's reds.
@@ -898,8 +1046,18 @@ def selftest() -> int:
                      "units": [{**unit, "job": "clippy", "lane": "C1", "verdict": "unjudged", "why": "cancelled",
                                 "conclusion": "cancelled", "owed_by": ["push"]}]},
                "c" * 40: {"sha": "c" * 40, "at": "c" * 40, "runs": [], "units": [{**unit, "job": "clippy", "lane": "C1"}]}}
+    took_each: dict[str, tuple[float, float]] = {}
     lines = list(reds(Path("."), [sha, "c" * 40], None, lambda s_, at: answers[s_],
-                      lambda _root, rev, _memo: {"lanes": ["C1"]}, fake_ask, (push, every)))
+                      lambda _root, rev, _memo: {"lanes": ["C1"]}, fake_ask, (push, every), took_each))
+    # Red if the worker count a derivation's process said is lost with its stderr: the flow lane
+    # reads that line from the program that runs the derivation.
+    expect("a derivation's wz-jobs line is passed on, its other stderr not",
+           said_by_derivation("x\nwz-jobs: 8 worker(s), bound by memory; cpus 32\ndll-lanes: y\n")
+           == ["wz-jobs: 8 worker(s), bound by memory; cpus 32"])
+    # Red if a SHA's derivation and verdict are not timed, which the pick's flow lines read.
+    expect("each SHA's derivation and verdict are timed",
+           list(took_each) == [sha, "c" * 40] and all(len(v) == 2 and min(v) >= 0 for v in took_each.values()),
+           took_each)
     expect("a commit not comparable asks for its runs and says so; a comparable one asks nothing",
            asked == [(sha, ["CI"], "2026-12-10T00:00:00Z")] and lines[0]["asked"] == {"run": 9, "titles": ["CI"], "new": True}
            and "asked" not in lines[1], (asked, lines))
@@ -912,8 +1070,39 @@ def selftest() -> int:
     expect("a candidate not comparable is skipped, whatever its reds; a comparable one with fewer is picked",
            chosen["pick"] == "c" * 40 and [r["comparable"] for r in chosen["lines"]] == [True, False, True], chosen)
     expect("no comparable candidate with fewer reds picks none and says why",
-           pick([green, unjudged_line], "c" * 40, [sha])["because"]
-           == "no comparable candidate has fewer reds than 0; 1 not comparable")
+           pick([red, {**red, "sha": "e" * 40}, unjudged_line], "d" * 40, ["e" * 40, sha])["because"]
+           == "no comparable candidate has fewer reds than 1; 1 not comparable")
+    # A green pinned commit moves to the newest green candidate (the first given): red if a pin
+    # that is all green never moves, moves to an older green, to itself, or to one not comparable.
+    older = {**green, "sha": "e" * 40}
+    moved = pick([green, unjudged_line, {**green, "sha": "f" * 40}, older], "c" * 40,
+                 ["c" * 40, sha, "f" * 40, "e" * 40])
+    expect("a green pin moves to the newest green candidate, past itself and one not comparable",
+           (moved["pick"], moved["because"]) == ("f" * 40, "reds 0 = 0, the newest green candidate, every DLL lane judged"),
+           moved)
+    # The newest candidate that qualifies is the answer, so no older one is read. Red if `pick`
+    # reads a line it does not need: forty candidates whose newest qualifies read two lines.
+    read_lines: list[str] = []
+
+    def lazily(shas: list[str]):
+        for s_ in shas:
+            read_lines.append(s_)
+            yield {**green, "sha": s_}
+
+    many = [f"{n:040x}" for n in range(1, 41)]
+    first_said: list[str] = []
+    early_pick = pick(lazily(["c" * 40, *many]), "c" * 40, many, say=first_said.append,
+                      spent={"c" * 40: (1.0, 2.0), many[0]: (0.0, 3.5)})
+    expect("the newest candidate that qualifies stops the reading",
+           early_pick["pick"] == many[0] and read_lines == ["c" * 40, many[0]]
+           and [r["sha"] for r in early_pick["lines"]] == ["c" * 40, many[0]], (early_pick, read_lines))
+    expect("each line read is said with its judgement and what it cost",
+           first_said == [f"dll-lanes: pick {'c' * 12}: pinned, reds 0, unjudged 0, comparable; derive 1.0 s, verdict 2.0 s",
+                          f"dll-lanes: pick {many[0][:12]}: picked, reds 0, unjudged 0, comparable; derive 0.0 s, "
+                          "verdict 3.5 s"], first_said)
+    expect("a green pin with no green candidate picks none and says why",
+           pick([green, unjudged_line, red], "c" * 40, [sha, "d" * 40])["because"]
+           == "no comparable candidate is green as the pinned commit is; 1 not comparable")
 
     # The DLL's crates, from a fake tree's manifests and lock.
     files = {
@@ -997,6 +1186,82 @@ def selftest() -> int:
     expect("a submodule's manifests and target files are placed, its other files not",
            placed == 3 and listed == ["vendor/sub/rt/Cargo.toml", "vendor/sub/rt/build.rs", "vendor/sub/rt/src/lib.rs"],
            (placed, listed))
+
+    # A submodule at the commit's own gitlink, from the clone's git directories alone. Red if the
+    # work tree's submodule is read (here a repository at another commit that lacks the pinned
+    # one), a commit no repository holds is not fetched, or one that cannot be had is not refused.
+    def commit_all(repo: Path, message: str, add: bool = True) -> str:
+        if add:
+            git_tree.git(repo, "add", "-A")
+        git_tree.git(repo, "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", "-c", "user.name=s",
+                     "-c", "user.email=s@s", "commit", "-q", "-m", message)
+        return commit_of(repo, "HEAD")
+
+    def manifest(repo: Path, version: str) -> None:
+        (repo / "rt").mkdir(parents=True, exist_ok=True)
+        (repo / "rt" / "Cargo.toml").write_text(f'[package]\nname = "rt"\nversion = "{version}"\n', encoding="utf-8")
+
+    def pinning(at: Path, pinned: str) -> Path:
+        at.mkdir()
+        git_tree.git(at, "init", "-q")
+        (at / "README.md").write_text("sup\n", encoding="utf-8")
+        git_tree.git(at, "add", "README.md")
+        git_tree.git(at, "update-index", "--add", "--cacheinfo", f"160000,{pinned},vendor/sub")
+        commit_all(at, "pin", add=False)
+        return at
+
+    def placed_version(root: Path, fetch=None) -> str:
+        with tempfile.TemporaryDirectory(prefix="wz-dll-lanes-selftest-") as into:
+            kw = {} if fetch is None else {"fetch": fetch}
+            place_submodules(git_tree, lane_graph, root, git_tree.GitTree(root, "HEAD"), Path(into), **kw)
+            got = Path(into) / "vendor" / "sub" / "rt" / "Cargo.toml"
+            return got.read_text(encoding="utf-8").split('"')[-2] if got.is_file() else ""
+
+    with tempfile.TemporaryDirectory(prefix="wz-dll-lanes-selftest-") as tmp:
+        src = Path(tmp) / "src"
+        src.mkdir()
+        git_tree.git(src, "init", "-q")
+        manifest(src, "0.0.1")
+        first = commit_all(src, "first")
+        early = pinning(Path(tmp) / "early", "2" * 40)
+        git_tree.git(Path(tmp), "clone", "-q", "--bare", str(src), str(early / ".git" / "modules" / "vendor" / "sub"))
+        manifest(src, "0.1.0")
+        pinned = commit_all(src, "pinned")
+        sup = pinning(Path(tmp) / "sup", pinned)
+        git_tree.git(Path(tmp), "clone", "-q", "--bare", str(src), str(sup / ".git" / "modules" / "vendor" / "sub"))
+        own = sup / "vendor" / "sub"
+        own.mkdir(parents=True)
+        git_tree.git(own, "init", "-q")
+        manifest(own, "9.9.9")
+        commit_all(own, "the work tree's own")
+        expect("a submodule is read at the gitlink from the clone's modules, not from its work tree",
+               placed_version(sup) == "0.1.0", placed_version(sup))
+        late = pinning(Path(tmp) / "late", pinned)
+        (late / ".git" / "modules" / "vendor").mkdir(parents=True)
+        (early / ".git" / "modules" / "vendor" / "sub").rename(late / ".git" / "modules" / "vendor" / "sub")
+        expect("a gitlink no repository holds is fetched from the submodule's origin",
+               placed_version(late) == "0.1.0", placed_version(late))
+        lost = pinning(Path(tmp) / "lost", "1" * 40)
+        git_tree.git(Path(tmp), "clone", "-q", "--bare", str(src), str(lost / ".git" / "modules" / "vendor" / "sub"))
+        asked: list[tuple[str, str]] = []
+
+        def no_fetch(repo: Path, commit: str) -> str | None:
+            asked.append((repo.name, commit))
+            return "no network"
+
+        refusals = []
+        for root, fetch in ((lost, no_fetch), (pinning(Path(tmp) / "bare", pinned), no_fetch)):
+            try:
+                placed_version(root, fetch)
+                refusals.append("")
+            except Refusal as err:
+                refusals.append(str(err))
+        expect("a gitlink that cannot be had refuses the derivation, naming the submodule and its commit",
+               refusals == [f"the commit cannot be derived: vendor/sub {'1' * 40} is in no repository of the "
+                            "submodule (fetch: no network)",
+                            f"the commit cannot be derived: vendor/sub {pinned} is in no repository of the "
+                            "submodule (no repository of it among the clone's git directories)"]
+               and asked == [("sub", "1" * 40)], (refusals, asked))
 
     # The jobs and steps that run each lane, from a fake workflow.
     doc = {"jobs": {
@@ -1175,13 +1440,20 @@ def main(argv: list[str]) -> int:
         shas = [commit_of(root, rev) for rev in (args.reds or args.pick)]
         at = commit_of(root, args.at) if args.at else None
         repo = args.repo or origin_repo(root)
+        spent: dict[str, tuple[float, float]] = {}
         lines = reds(root, list(dict.fromkeys(shas)), at, verdict_reader(root, repo),
-                     ask=asker(repo) if args.ask else None, titles=candidate_titles())
+                     ask=asker(repo) if args.ask else None, titles=candidate_titles(), spent=spent)
         if args.reds:
             for line in lines:
                 print(json.dumps(line, sort_keys=True), flush=True)
+                took = spent[line["sha"]]
+                print(f"dll-lanes: reds {line['sha'][:12]}: derive {took[0]:.1f} s, verdict {took[1]:.1f} s",
+                      file=sys.stderr, flush=True)
         else:
-            print(json.dumps(pick(list(lines), shas[0], shas[1:]), sort_keys=True))
+            def said(text: str) -> None:
+                print(text, file=sys.stderr, flush=True)
+
+            print(json.dumps(pick(lines, shas[0], shas[1:], say=said, spent=spent), sort_keys=True))
         return ANSWERED
     except Refusal as err:
         print(f"dll-lanes: {err}", file=sys.stderr)

@@ -260,7 +260,13 @@ struct Run {
     priorities: Option<Priorities>,
     decisions: Vec<Decision>,
     outcome: Option<Outcome>,
+    /// The generator a thread of the run draws the host's randomness from: the same bytes in
+    /// every run, so a schedule replayed is the run it replays.
+    entropy: u64,
 }
+
+/// Where every run's randomness starts.
+const ENTROPY_SEED: u64 = 0x6d6f_6465_6c5f_7273;
 
 impl Run {
     fn new(id: u64, replay: Vec<(usize, Vec<usize>)>, priorities: Option<Priorities>) -> Self {
@@ -273,6 +279,7 @@ impl Run {
             priorities,
             threads: std::vec![Status::Ready],
             current: 0,
+            entropy: ENTROPY_SEED,
             now_ns: START_NS,
             next_since: 0,
             points: 0,
@@ -938,6 +945,23 @@ pub(crate) mod hooked {
             ),
             None => host::wait(word, expected, deadline_ns),
         }
+    }
+
+    /// The host's randomness to a thread of no run; to one of a run, the run's own generator's,
+    /// which no other source moves.
+    pub(crate) fn random_fill(buf: &mut [u8]) -> bool {
+        let Some(me) = member() else {
+            return host::random_fill(buf);
+        };
+        let mut guard = super::lock();
+        let Some(run) = super::run_of(&mut guard, me) else {
+            return host::random_fill(buf);
+        };
+        for chunk in buf.chunks_mut(8) {
+            let word = super::split_mix(&mut run.entropy).to_le_bytes();
+            chunk.copy_from_slice(&word[..chunk.len()]);
+        }
+        true
     }
 
     pub(crate) fn wake_one(word: &AtomicU32) {
