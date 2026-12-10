@@ -6,15 +6,16 @@
 
 use sce_forge_runtime::codec::{CodecError, SceCursor, SceReader, SceSink};
 // RFC §synth-5-B: `VecSink` and the heap-backed `encode_to_vec` facade
-// are gated on the `alloc` feature (see
+// exist where the runtime is built with its `alloc` feature (see
 // `backends/rust/forge-runtime/src/codec.rs`). MCU / `no_std` consumers see
-// only the sink-based primary `encode` + `SliceSink` paths.
-#[cfg(feature = "alloc")]
-extern crate alloc;
-#[cfg(feature = "alloc")]
-use alloc::vec::Vec;
-#[cfg(feature = "alloc")]
-use sce_forge_runtime::codec::VecSink;
+// only the sink-based primary `encode` + `SliceSink` paths. The runtime's
+// `with_alloc!` reads that choice where the runtime is built, so this unit
+// names no feature of the crate that includes it (docs/adr/0053, amendment
+// of 2026-12-07).
+sce_forge_runtime::with_alloc! {
+    use sce_forge_runtime::__private::Vec;
+    use sce_forge_runtime::codec::VecSink;
+}
 
 
 // pub API: codecs are intended for cross-crate consumption (SCE_FORGE.md
@@ -263,23 +264,25 @@ impl<S: OpenBodyStorage> OpenBodyIn<S> {
         OpenBodyWire::encode_form(self, w)
     }
 
-    /// Heap-backed convenience facade. It reserves nothing, since the
-    /// largest frame passes `u32` (docs/adr/0077 §7), and delegates to
-    /// `encode` over a
-    /// `VecSink`, and returns the freshly-encoded bytes: the encode refuses
-    /// no value and the vector cannot run out of room. Callers targeting
-    /// zero-alloc hot paths should call `encode` directly against a
-    /// caller-owned sink.
-    ///
-    /// Gated on the `alloc` feature — `VecSink` lives behind the
-    /// same gate (see `backends/rust/forge-runtime/src/codec.rs`). MCU /
-    /// `no_std` builds without `alloc` only see the sink-based
-    /// primary `encode`.
-    #[cfg(feature = "alloc")]
-    pub fn encode_to_vec(&self) -> Vec<u8> where S: OpenBodyWrite {
-        let mut _sce_v: Vec<u8> = Vec::new();
-        let Ok(()) = self.encode(&mut VecSink::new(&mut _sce_v));
-        _sce_v
+    sce_forge_runtime::with_alloc! {
+        /// Heap-backed convenience facade. It reserves nothing, since the
+        /// codec has no largest frame or one past `u32` (docs/adr/0077 §7), and
+        /// delegates to `encode` over a
+        /// `VecSink`, and returns the freshly-encoded bytes: the encode refuses
+        /// no value and the vector cannot run out of room. Callers targeting
+        /// zero-alloc hot paths should call `encode` directly against a
+        /// caller-owned sink.
+        ///
+        /// Present exactly where `sce-forge-runtime` is built with its `alloc`
+        /// feature, as `VecSink` is: the runtime's `with_alloc!` reads that
+        /// choice, so the crate that includes this unit declares nothing for it
+        /// (docs/adr/0053, amendment of 2026-12-07). `no_std` builds without
+        /// `alloc` see only the sink-based primary `encode`.
+        pub fn encode_to_vec(&self) -> Vec<u8> where S: OpenBodyWrite {
+            let mut _sce_v: Vec<u8> = Vec::new();
+            let Ok(()) = self.encode(&mut VecSink::new(&mut _sce_v));
+            _sce_v
+        }
     }
 }
 
@@ -455,20 +458,33 @@ impl OpenBodyWire {
             ::sce_forge_runtime::cold::put_vle(w, _d_cookie_len, 64)?;
         }
         if let Some(_v) = src.cookie() {
-            for _s in ::sce_forge_runtime::codec::ByteRun::slices(_v.inner()) {
-                ::sce_forge_runtime::cold::put_slice(w, _s)?;
-            }
+            ::sce_forge_runtime::cold::put_run(w, _v.inner())?;
         }
         Ok(())
     }
 
-    /// The bytes [`Self::write_printed`] writes for `src`, counted with
-    /// nothing written.
-    #[doc(hidden)]
-    pub fn count_printed<S: OpenBodyForm + ?Sized>(src: &S) -> usize {
-        let mut _c = ::sce_forge_runtime::codec::CountSink::new();
-        let Ok(()) = Self::write_printed(src, &mut _c);
-        _c.len()
+    /// The bytes [`Self::encode_form`] writes for `src`, found without
+    /// writing them: the sum of the widths of its fields, each codec it
+    /// holds by its own `size_of` (docs/adr/0200).
+    #[allow(unused_variables, unused_assignments)]
+    pub fn size_of<S: OpenBodyForm + ?Sized>(src: &S) -> usize {
+        let mut _n: usize = 0;
+        let a: u8 = u8::from(!OpenBodyForm::cookie(src).is_some());
+        let _n_d_cookie_len_0: usize = match src.cookie() {
+            Some(_v) => _v.len(),
+            None => 0,
+        };
+        let _f_d_cookie_len: Option<usize> = if src.cookie().is_some() { Some(_n_d_cookie_len_0) } else { None };
+        let _d_cookie_len: u64 = ::sce_forge_runtime::codec::widen_usize(_f_d_cookie_len.unwrap_or(0));
+        _n += ::sce_forge_runtime::codec::vle_width(src.lease(), 64);
+        _n += ::sce_forge_runtime::codec::vle_width(src.initial_sn(), 64);
+        if (a & 0x1) == 0 {
+            _n += ::sce_forge_runtime::codec::vle_width(_d_cookie_len, 64);
+        }
+        if let Some(_v) = src.cookie() {
+            _n += _v.len();
+        }
+        _n
     }
 }
 
@@ -477,6 +493,11 @@ impl<S: OpenBodyForm + ?Sized> ::sce_forge_runtime::codec::SourceWrite<S> for Op
 
     fn write<K: SceSink>(src: &S, w: &mut K) -> Result<(), K::Error> where CodecError: From<K::Error> {
         <S as OpenBodyForm>::write_form(src, w)
+    }
+
+    #[inline]
+    fn size(src: &S) -> Result<usize, Self::Error<::core::convert::Infallible>> {
+        Ok(Self::size_of(src))
     }
 }
 
@@ -530,6 +551,31 @@ pub trait OpenBodyHook<'f> {
     ) -> Option<Result<(), ::sce_forge_runtime::codec::EntryRefused>> {
         None
     }
+
+    /// The set of rules the `ChainHook` of the type of `entry` judges the entries
+    /// of the chain `site` by (docs/adr/0199, D1); `None` for an entry of a type no
+    /// chain the read reaches holds.
+    #[doc(hidden)]
+    fn table_admission(
+        &self,
+        _entry: &'static ::sce_forge_runtime::table::TableKey,
+        _site: ::sce_forge_runtime::codec::ChainSite,
+    ) -> Option<&'static ::sce_forge_runtime::codec::AdmissionSet> {
+        None
+    }
+
+    /// Hand `refused`, the entry of the chain `site` its admission refused, to the
+    /// `ChainHook` of the type of `entry` (docs/adr/0199, D5); false for an entry of
+    /// a type no chain the read reaches holds.
+    #[doc(hidden)]
+    fn table_refused(
+        &mut self,
+        _entry: &'static ::sce_forge_runtime::table::TableKey,
+        _site: ::sce_forge_runtime::codec::ChainSite,
+        _refused: ::sce_forge_runtime::codec::RefusedEntry,
+    ) -> bool {
+        false
+    }
 }
 
 impl<'f, H: ?Sized> OpenBodyHook<'f> for H {}
@@ -553,6 +599,24 @@ impl<'f, H: ?Sized + OpenBodyHook<'f>> ::sce_forge_runtime::table::TableHook<'f>
         entry: ::sce_forge_runtime::table::ShownEntry<'_, 'f>,
     ) -> Result<(), ::sce_forge_runtime::codec::EntryRefused> {
         <H as OpenBodyHook<'f>>::show_table_entry(self.0, site, bytes, entry).unwrap_or(Ok(()))
+    }
+
+    fn admission(
+        &self,
+        entry: &'static ::sce_forge_runtime::table::TableKey,
+        site: ::sce_forge_runtime::codec::ChainSite,
+    ) -> &'static ::sce_forge_runtime::codec::AdmissionSet {
+        <H as OpenBodyHook<'f>>::table_admission(self.0, entry, site)
+            .unwrap_or(&::sce_forge_runtime::codec::AdmissionSet::DOCUMENT)
+    }
+
+    fn refused(
+        &mut self,
+        entry: &'static ::sce_forge_runtime::table::TableKey,
+        site: ::sce_forge_runtime::codec::ChainSite,
+        refused: ::sce_forge_runtime::codec::RefusedEntry,
+    ) {
+        <H as OpenBodyHook<'f>>::table_refused(self.0, entry, site, refused);
     }
 }
 

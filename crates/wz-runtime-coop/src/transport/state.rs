@@ -1046,11 +1046,7 @@ impl<T: TransportFaces> TransportState<T> {
                 .read_face(rows, at, id, now_us, answer, dialled, &self.endpoints);
         // The face is read out of line, so its role is a value here; a table of the dial role's
         // face alone holds no other role, which this step then knows when compiled.
-        let role = if <FaceRowsOf<T> as FacePlaces<T::Face, CountOf<T>>>::TAKES {
-            role
-        } else {
-            LinkRole::Dial
-        };
+        let role = <FaceRowsOf<T> as FacePlaces<T::Face, CountOf<T>>>::known_role(role);
         let effects = self
             .links
             .place_mut(rows, at)

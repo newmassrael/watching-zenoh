@@ -966,11 +966,6 @@ pub struct SessionCore<R: SessionRuntime, T: TimeSource> {
     /// written and read as `room_once` is.
     #[cfg(feature = "alloc")]
     drops_for_room: R::Flag,
-    /// Whether each Final is sent as a message that may not be dropped, whatever QoS it carries
-    /// ([`SessionLinkActions::send_finals_in`]): written by the session's owner as the link is made,
-    /// before it sends anything.
-    #[cfg(feature = "codec-response-final")]
-    finals_block: R::Flag,
     /// The last answer this session sent in its establishment (the acceptor's InitAck, the
     /// initiator's OpenSyn), as the bytes that went out, for `handshake-stray-message =
     /// ignore-and-replay` to send again when the peer repeats the step it answers. The bytes and
@@ -2747,7 +2742,9 @@ impl Probed {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RoomAsk {
     /// Wait for room up to the message's wait (`wait_before_drop`, or `wait_before_close` for a
-    /// message that may not be dropped), and settle its congestion once the wait is spent.
+    /// message that may not be dropped), and settle its congestion once the wait is spent. A
+    /// session whose links cannot wait (`SessionRuntime::LINKS_WAIT_FOR_ROOM`) asks as
+    /// [`Self::Tries`] instead: no wait was made, so none is spent.
     Waits,
     /// Ask once, with no wait, as [`SessionLinkActions::try_send_network_message_qos`] asks: a
     /// message that finds no room is refused as [`SendWireError::NoRoom`], with nothing sent,
@@ -3273,26 +3270,9 @@ impl<R: SessionRuntime, T: TimeSource> OwnMappingSpace for SessionLinkActions<R,
 }
 
 impl<R: SessionRuntime, T: TimeSource> ResponseSink for SessionLinkActions<R, T> {
-    // A reply that cannot be written is counted and its requester is told by an Err in its place,
-    // so its get does not end as if nothing had matched. An Err that cannot be written either is
-    // counted once, with the reply it stands for, and has nothing in its place.
     #[cfg(all(feature = "codec-response", feature = "storage-profile"))]
     fn send_reply_parts(&self, parts: crate::reply_stage::ReplyParts<'_>) {
-        if self.dispatch_reply_parts(parts).is_ok() {
-            return;
-        }
-        self.unwritable_replies.fetch_add(1, Ordering::Relaxed);
-        crate::diag_warn!("a reply to request {} could not be written", parts.rid);
-        #[cfg(feature = "query-reply-err")]
-        if matches!(parts.kind, crate::reply_stage::PartsKind::Reply { .. }) {
-            let _ = self.dispatch_reply_parts(crate::reply_stage::ReplyParts {
-                kind: crate::reply_stage::PartsKind::Err {
-                    encoding: None,
-                    payload: UNWRITABLE_REPLY,
-                },
-                ..parts
-            });
-        }
+        let _ = self.send_reply_or_err(parts);
     }
     #[cfg(feature = "codec-response-final")]
     fn send_response_final(
@@ -3348,14 +3328,6 @@ impl<R: SessionRuntime, T: TimeSource> ResponseSink for SessionLinkActions<R, T>
 #[cfg(all(feature = "codec-response", feature = "storage-profile"))]
 struct UnwritableReply;
 
-/// The payload of the Err a session sends in the place of a reply it could not write.
-#[cfg(all(
-    feature = "codec-response",
-    feature = "storage-profile",
-    feature = "query-reply-err"
-))]
-const UNWRITABLE_REPLY: &[u8] = b"the reply could not be written";
-
 #[cfg(all(feature = "codec-response", feature = "storage-profile"))]
 impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// How many replies handed to this session it could not write, each counted once: their own
@@ -3363,6 +3335,29 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// where the build writes one (`query-reply-err`) and that Err can be written.
     pub fn unwritable_replies(&self) -> u32 {
         self.unwritable_replies.load(Ordering::Relaxed)
+    }
+
+    /// Send the reply of `parts` as [`ResponseSink::send_reply_parts`] does: the parts that went to
+    /// the link, the reply's own or, where its own bytes cannot be written, the Err in its place
+    /// ([`crate::reply_stage::ReplyParts::err_in_place`]); `None` where neither could be written.
+    /// The reply is counted ([`Self::unwritable_replies`]) once, whether an Err stands in its place
+    /// or not. A caller that holds a reply its link had no room for holds what this answers.
+    pub fn send_reply_or_err<'p>(
+        &self,
+        parts: crate::reply_stage::ReplyParts<'p>,
+    ) -> Option<crate::reply_stage::ReplyParts<'p>> {
+        if self.dispatch_reply_parts(parts).is_ok() {
+            return Some(parts);
+        }
+        self.note_unwritable_reply(parts.rid);
+        let err = parts.err_in_place()?;
+        self.dispatch_reply_parts(err).ok().map(|()| err)
+    }
+
+    /// One reply the session could not write, of the request `rid`: counted, and told.
+    fn note_unwritable_reply(&self, rid: crate::wire_id::RequestId) {
+        self.unwritable_replies.fetch_add(1, Ordering::Relaxed);
+        crate::diag_warn!("a reply to request {} could not be written", rid);
     }
 
     // A reply is written as the codec's borrowed `Response` from the parts it was described
@@ -4249,8 +4244,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 chain_sender: <R::Word as crate::runtime_cell::WordCell>::new(0),
                 #[cfg(feature = "alloc")]
                 drops_for_room: <R::Flag as crate::runtime_cell::FlagCell>::new(true),
-                #[cfg(feature = "codec-response-final")]
-                finals_block: <R::Flag as crate::runtime_cell::FlagCell>::new(false),
                 #[cfg(wz_held_answer)]
                 held_answer: core::array::from_fn(|_| R::new_mutex(HeldAnswer::default())),
                 clock: clock,
@@ -6247,7 +6240,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// Name how each send of the caller's own on this session asks its link for room from now on,
     /// and answer the way named before. A session asks as [`RoomAsk::Waits`] until its owner names
-    /// another. A send that names its own way ([`Self::try_send_network_message_qos`],
+    /// another, where its links wait for room; one whose links cannot asks as [`RoomAsk::Tries`]
+    /// for [`RoomAsk::Waits`] (`SessionRuntime::LINKS_WAIT_FOR_ROOM`). A send that names its own way ([`Self::try_send_network_message_qos`],
     /// `probe_push_qos`, `spent_push_qos`) asks as it names.
     ///
     /// The way is the session's and not the calling thread's: an owner that names another than
@@ -6324,21 +6318,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         before
     }
 
-    /// Send each Final of this session as `dialect` sends it: zenoh-pico's as a message that may
-    /// not be dropped whatever QoS it carries, zenoh's, as a session starts, with the congestion
-    /// control of the QoS it carries ([`WireDialect::finals_block`]). What the Final writes is the
-    /// QoS it is handed either way.
-    ///
-    /// [`WireDialect::finals_block`]: crate::wire_dialect::WireDialect::finals_block
-    #[cfg(feature = "codec-response-final")]
-    pub fn send_finals_in(&self, dialect: crate::wire_dialect::WireDialect) {
-        crate::runtime_cell::FlagCell::store(
-            &self.finals_block,
-            dialect.finals_block(),
-            Ordering::Relaxed,
-        );
-    }
-
     /// Whether a send place of this session keeps a chain for `sender`
     /// ([`Self::set_chain_sender`]): its sender's message is then the next written there, and
     /// every other sender is refused room behind it until the sender comes back. Zero, the name of
@@ -6371,11 +6350,16 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// How a send of the caller's own on this session asks its link for room
-    /// ([`Self::set_room_ask`]).
+    /// ([`Self::set_room_ask`]). Where the owner named no way, a link that waits is asked to
+    /// wait, and one that cannot ([`SessionRuntime::LINKS_WAIT_FOR_ROOM`]) is asked once.
     #[cfg(feature = "alloc")]
     pub fn room_ask(&self) -> RoomAsk {
         if !crate::runtime_cell::FlagCell::load(&self.room_once, Ordering::Relaxed) {
-            RoomAsk::Waits
+            if R::LINKS_WAIT_FOR_ROOM {
+                RoomAsk::Waits
+            } else {
+                RoomAsk::Tries
+            }
         } else if crate::runtime_cell::FlagCell::load(&self.room_spent, Ordering::Relaxed) {
             RoomAsk::Spent
         } else {
@@ -16593,12 +16577,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             let len = crate::transport_tx::size_hint(|| {
                 crate::lent_control::response_final_len(request_id, qos)
             });
-            // Sent in the class its dialect sends it in, or the class the queue sends every Final
-            // in (`TxQueueConf::finals_block`), neither of which the wire carries: a Final dropped
-            // for room leaves its requester's get waiting out its timeout.
-            let sent = if self.params.tx_queue.finals_block
-                || crate::runtime_cell::FlagCell::load(&self.finals_block, Ordering::Relaxed)
-            {
+            // Sent in the class the queue sends every Final in (`TxQueueConf::finals_block`),
+            // which the wire does not carry: a Final dropped for room leaves its requester's get
+            // waiting out its timeout.
+            let sent = if self.params.tx_queue.finals_block {
                 qos.with_congestion(crate::qos::CongestionControl::Block)
             } else {
                 qos
@@ -16630,8 +16612,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// [`ResponseSink::send_reply_parts`] hands the link, its key named as that send names it, for
     /// a sender that holds a reply its link had no room for and sends it once the link has
     /// ([`Self::send_written_reply`]): what was written, `None` where it does not fit `out` or the
-    /// session writes its replies as owned messages (it judges or rewrites them). Nothing is
-    /// dispatched, and nothing is counted as sent.
+    /// session writes its replies as owned messages (it judges or rewrites them). A reply whose own
+    /// bytes cannot be written is counted ([`Self::unwritable_replies`]), and the Err in its place
+    /// is written instead where one can be (`ReplyParts::err_in_place`). Nothing is dispatched,
+    /// and nothing is counted as sent.
     ///
     /// [`ResponseSink::send_reply_parts`]: crate::response_sink::ResponseSink::send_reply_parts
     #[cfg(all(feature = "codec-response", feature = "storage-profile"))]
@@ -16644,13 +16628,34 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         if !self.reply_can_be_written_from_parts() {
             return None;
         }
+        match self.write_reply_into(parts, out) {
+            Ok(written) => written,
+            Err(UnwritableReply) => {
+                self.note_unwritable_reply(parts.rid);
+                let err = parts.err_in_place()?;
+                self.write_reply_into(err, out).ok().flatten()
+            }
+        }
+    }
+
+    /// The reply of `parts` written into `out` as [`Self::write_reply_parts`] writes it: `None`
+    /// where it does not fit `out`, and `Err` where its own bytes cannot be written, whatever the room.
+    #[cfg(all(feature = "codec-response", feature = "storage-profile"))]
+    fn write_reply_into(
+        &self,
+        parts: crate::reply_stage::ReplyParts<'_>,
+        out: &mut [u8],
+    ) -> Result<Option<WrittenReply>, UnwritableReply> {
         let wire = parts.with_err_key(self.params.policy.reply_err_key());
-        let writer = crate::lent_response::ResponseWriter::new(wire).ok()?;
+        let writer =
+            crate::lent_response::ResponseWriter::new(wire).map_err(|_| UnwritableReply)?;
         #[cfg(feature = "shared-key-ids")]
         let writer = writer.naming(self.with_facts(|facts| {
             let keys = &mut facts.link_keys;
             keys.reply_key(parts.rid, parts.keyexpr)
         }));
+        // A length the writer counts is of bytes it can write: past that, only `out`'s room refuses.
+        writer.encoded_len().map_err(|_| UnwritableReply)?;
         #[cfg(feature = "transport-stats")]
         let class = self.stats_keys_of(
             crate::network_message::reply_parts_stats_class(&parts),
@@ -16659,14 +16664,17 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         #[cfg(not(feature = "transport-stats"))]
         let class = crate::stats::NetworkStatsClass::unread();
         let mut buf = crate::tx_buf::SliceTxBuf::new(out);
-        writer
+        if writer
             .encode_tx(&mut crate::tx_buf::TxSink::over(&mut buf))
-            .ok()?;
-        Some(WrittenReply {
+            .is_err()
+        {
+            return Ok(None);
+        }
+        Ok(Some(WrittenReply {
             len: crate::tx_buf::TxBuf::len(&buf),
             qos: parts.qos,
             class,
-        })
+        }))
     }
 
     /// Send `bytes`, a reply [`Self::write_reply_parts`] wrote as `written` says, as

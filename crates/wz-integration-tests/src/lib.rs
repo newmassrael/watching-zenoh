@@ -10087,9 +10087,11 @@ mod tests {
     }
 
     /// The reader against REAL `cargo tree` output, not a fixture of it: the
-    /// default client preset does not link the pico C ABI crate and the full
-    /// preset does, which is exactly the case the register item was filed from
-    /// (an edit in `wz-capi-pico` against a demo built without it). A dev-only
+    /// full preset's REST bridge links `wz-rest` and the client preset does not,
+    /// which is the case the register item was filed from (an edit in a crate
+    /// the demo built under one preset links and the other does not). The pico C
+    /// ABI crate is in neither: it runs on its own cooperative engine, which the
+    /// tokio runtime of both presets refuses in one build graph. A dev-only
     /// crate is in neither, because a binary has no dev-dependencies.
     #[test]
     fn real_cargo_tree_separates_the_client_preset_from_the_full_preset() {
@@ -10105,14 +10107,18 @@ mod tests {
         assert!(client.contains(&canon("wz-ap-demo")));
         assert!(client.contains(&canon("wz")));
         assert!(
-            !client.contains(&canon("wz-capi-pico")),
-            "the client preset must not link the pico C ABI crate"
+            !client.contains(&canon("wz-rest")),
+            "the client preset must not link the REST bridge crate"
         );
         assert!(
-            full.contains(&canon("wz-capi-pico")),
-            "the full preset links the pico C ABI crate"
+            full.contains(&canon("wz-rest")),
+            "the full preset links the REST bridge crate"
         );
         for set in [&client, &full] {
+            assert!(
+                !set.contains(&canon("wz-capi-pico")),
+                "a tokio preset must not link the pico C ABI crate"
+            );
             assert!(!set.contains(&canon("wz-runtime-tokio-test-support")));
         }
     }

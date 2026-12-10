@@ -321,15 +321,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// How many Requests were refused for want of room among those the reader keeps.
-    #[cfg(all(test, feature = "std", wz_finals_kept))]
+    #[cfg(all(test, feature = "std", feature = "queryable"))]
     fn requests_refused(&self) -> u64 {
         self.requests_kept.refused()
-    }
-
-    /// A build that keeps no Request refuses none for want of room among them.
-    #[cfg(all(test, feature = "std", not(wz_finals_kept)))]
-    fn requests_refused(&self) -> u64 {
-        0
     }
 
     /// How many replies and Finals were dropped for a place that holds another session than their
@@ -342,14 +336,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// How many answers of the session's reader found no place while their link had no room: replies
     /// refused to their callbacks for want of a head or the bytes to hold them, and refused
     /// Requests' Finals a link's row had no place for (`owed::OwedAnswers::unheld`).
-    #[cfg(all(test, feature = "std", wz_finals_kept))]
+    #[cfg(all(test, feature = "std", feature = "queryable"))]
     pub(crate) fn replies_unheld(&self) -> u64 {
         self.answers_owed.unheld()
     }
 
     /// How many answers the reader owed a link were sent past its wait for room, left to the
     /// session's expiry policy (`owed::OwedAnswers::expired`).
-    #[cfg(all(test, feature = "std", wz_finals_kept))]
+    #[cfg(all(test, feature = "std", feature = "queryable"))]
     pub(crate) fn answers_expired(&self) -> u64 {
         self.answers_owed.expired()
     }
