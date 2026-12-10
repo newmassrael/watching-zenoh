@@ -166,14 +166,33 @@ fn publish_rows<'r, Key: KeyBacking + 'r>(
     rows: impl IntoIterator<Item = FilterRow<'r, Key>>,
     mut write: impl FnMut(WriteFilterHandle, &WriteFilterRow<Key>) -> u32,
 ) {
+    lay_words(
+        words,
+        written,
+        rows,
+        |(filter, _)| filter.place(),
+        |(filter, row)| write(filter, row),
+    );
+}
+
+/// [`publish_rows`] over any rows, each at the place `place` reads of it: the rows' places written,
+/// and the places `written` names that no row stands at now cleared, `written` left naming the
+/// places written now. A row past the table is written nowhere.
+fn lay_words<R>(
+    words: &[AtomicU32; FILTER_ROWS],
+    written: &Places,
+    rows: impl IntoIterator<Item = R>,
+    place: impl Fn(&R) -> usize,
+    mut write: impl FnMut(R) -> u32,
+) {
     let mut now = [0u32; PLACE_WORDS];
-    for (filter, row) in rows {
-        let at = filter.place();
+    for row in rows {
+        let at = place(&row);
         let (bits, bit) = place_bit(at);
         let (Some(word), Some(bits)) = (words.get(at), now.get_mut(bits)) else {
             continue;
         };
-        let value = write(filter, row);
+        let value = write(row);
         word.store(value, Ordering::Release);
         if value != 0 {
             *bits |= bit;
@@ -1163,41 +1182,66 @@ mod prepared {
 mod tests {
     use super::*;
 
-    /// Each row's word is stored at the row's place and every other place is cleared, a row past
-    /// the table is written nowhere, and `write` makes the word of each placed row once. Turned red
-    /// by a walk that leaves a place no row stands at as it was, writes a row at another row's
-    /// place, or makes a word for a row it does not store.
+    /// Each row's word is stored at the row's place, a row past the table is written nowhere, and
+    /// `write` makes the word of each placed row once; the next walk clears the places the one
+    /// before it wrote that no row stands at now, and touches no place neither walk wrote. Turned
+    /// red by a walk that leaves a place it wrote before as it was, writes a row at another row's
+    /// place, makes a word for a row it does not store, or writes every place of the bound.
     #[test]
-    fn each_rows_word_is_laid_at_its_place_and_every_other_place_cleared() {
-        let words: [AtomicU32; FILTER_ROWS] = [const { AtomicU32::new(7) }; FILTER_ROWS];
+    fn each_rows_word_is_laid_at_its_place_and_a_place_left_is_cleared() {
+        let words: [AtomicU32; FILTER_ROWS] = [const { AtomicU32::new(0) }; FILTER_ROWS];
+        let written = Places::new();
         let last = FILTER_ROWS - 1;
-        let rows = [(0, 10)]
-            .into_iter()
-            .chain((last > 0).then_some((last, 30)))
-            .chain([(FILTER_ROWS, 40)]);
-        let mut made = 0;
-        lay_words(
-            &words,
-            rows,
-            |&(place, _)| place,
-            |(_, value)| {
-                made += 1;
-                value
-            },
-        );
+        let lay = |rows: &[(usize, u32)]| {
+            let mut made = 0;
+            lay_words(
+                &words,
+                &written,
+                rows.iter().copied(),
+                |&(place, _)| place,
+                |(_, value)| {
+                    made += 1;
+                    value
+                },
+            );
+            made
+        };
+        let first: &[(usize, u32)] = if last > 0 {
+            &[(0, 10), (last, 30), (FILTER_ROWS, 40)]
+        } else {
+            &[(0, 10), (FILTER_ROWS, 40)]
+        };
+        let made = lay(first);
         for (at, word) in words.iter().enumerate() {
-            let word = word.load(Ordering::Acquire);
             let want = match at {
                 0 => 10,
                 at if at == last => 30,
                 _ => 0,
             };
-            assert_eq!(word, want, "the word at place {at}");
+            assert_eq!(word.load(Ordering::Acquire), want, "the word at place {at}");
         }
-        assert_eq!(
-            made,
-            if last > 0 { 2 } else { 1 },
-            "a word made for each placed row"
-        );
+        assert_eq!(made, first.len() - 1, "a word made for each placed row");
+
+        if last > 1 {
+            // A place no walk wrote is not the walk's to clear.
+            let unwritten = 1;
+            words[unwritten].store(7, Ordering::Relaxed);
+            assert_eq!(lay(&[(last, 31)]), 1, "a word made for the one row");
+            assert_eq!(
+                words[0].load(Ordering::Acquire),
+                0,
+                "the place left is cleared"
+            );
+            assert_eq!(
+                words[last].load(Ordering::Acquire),
+                31,
+                "the row that stands"
+            );
+            assert_eq!(
+                words[unwritten].load(Ordering::Acquire),
+                7,
+                "a place neither walk wrote is untouched"
+            );
+        }
     }
 }
