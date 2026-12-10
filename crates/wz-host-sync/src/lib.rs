@@ -1109,6 +1109,15 @@ pub fn cpus_allowed() -> Option<usize> {
     sys::cpus_allowed()
 }
 
+/// Fill `buf` with the host's cryptographic randomness: whether it did, the bytes unspecified
+/// when it did not. `getrandom(2)` on Linux and Android, `getentropy(2)` on Apple's systems and
+/// another POSIX host, a read of `/dev/urandom` on Neutrino, and `ProcessPrng` on Windows. A
+/// generator that gives nothing fails the fill rather than being waited on.
+#[cfg(any(unix, windows))]
+pub fn random_fill(buf: &mut [u8]) -> bool {
+    sys::random_fill(buf)
+}
+
 /// Sleep the calling thread for at least `us` microseconds, the finest a C program's sleep asks
 /// for, so a library's sleeps of every unit are this one body. Windows sleeps whole milliseconds,
 /// a part of one rounded up.
@@ -1129,6 +1138,22 @@ mod tests {
     use std::time::{Duration, Instant};
     #[cfg(not(feature = "one-thread"))]
     use std::vec::Vec;
+
+    /// A fill longer than one call of the generator is filled whole, two fills differ, and an
+    /// empty one is filled. Turned red by a fill that stops at the first call's bytes (the tail
+    /// left zero) or answers false for a generator that gave.
+    #[test]
+    fn the_host_s_randomness_fills_the_whole_buffer() {
+        let mut first = [0u8; 1000];
+        let mut second = [0u8; 1000];
+        assert!(random_fill(&mut first) && random_fill(&mut second));
+        assert_ne!(first, second, "two fills of a thousand bytes differ");
+        assert!(
+            first[900..].iter().any(|&b| b != 0),
+            "the tail past the first calls is filled"
+        );
+        assert!(random_fill(&mut []), "nothing asked is a fill");
+    }
 
     /// The text the environment holds for a name is handed over whole, and a name it does not hold
     /// reads as none. Turned red by an `env_var` that answers none, or the text of another name.
