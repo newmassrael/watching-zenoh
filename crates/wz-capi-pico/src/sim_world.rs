@@ -58,9 +58,9 @@ use crate::time_base::{
     zext_time_base_t,
 };
 use crate::{
-    z_close, z_config_default, z_config_loan_mut, z_config_move, z_loaned_config_t, z_open,
-    z_open_options_default, z_open_options_t, z_owned_config_t, z_owned_session_t, z_session_drop,
-    z_session_loan, z_session_loan_mut, z_session_move, zp_config_insert, Z_CONFIG_CONNECT_KEY,
+    z_close, z_config_default, z_config_loan_mut, z_config_move, z_open, z_open_options_default,
+    z_open_options_t, z_owned_config_t, z_owned_session_t, z_session_drop, z_session_loan,
+    z_session_loan_mut, z_session_move, zp_config_insert, Z_CONFIG_CONNECT_KEY,
     Z_CONFIG_LISTEN_KEY,
 };
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -140,20 +140,26 @@ struct State {
     send_cap: Option<usize>,
     /// The ends whose send took the cap, which the next pass reports writable.
     blocked: Vec<End>,
-    /// What the next session opened states of its limits (`ZEXT_CONFIG_LIMITS_KEY`).
-    #[cfg(feature = "config-limits")]
-    limits: Option<CString>,
     /// The bytes the program took in its sends since the last take (`World::take_carried`).
     #[cfg(feature = "config-limits")]
     carried: usize,
-    /// What the next session opened states in its config beside the world's own keys
-    /// (`World::configure_next_open`).
-    configure: Option<Configure>,
+    /// What the next session opened states in its config beside the world's own keys, in the
+    /// order they were made (`World::configure_next_open`).
+    #[cfg(any(
+        feature = "config-limits",
+        all(feature = "publish-retry", feature = "config-policy")
+    ))]
+    statements: Vec<Configure>,
 }
 
 /// A statement a test makes in the config of the next session the world opens, which it is
-/// handed loaned, mutably.
-type Configure = Box<dyn FnOnce(*mut z_loaned_config_t) + Send>;
+/// handed loaned, mutably. Its makers: the limits (`World::limit_next_open`) and the tests that
+/// state a policy, each of which states limits or retries a publication.
+#[cfg(any(
+    feature = "config-limits",
+    all(feature = "publish-retry", feature = "config-policy")
+))]
+type Configure = Box<dyn FnOnce(*mut crate::z_loaned_config_t) + Send>;
 
 impl State {
     /// The other end of the stream `end` is an end of.
@@ -275,7 +281,12 @@ impl World {
 
     /// The listening session, which every dial of the world reaches.
     pub(crate) fn listening(self: &Arc<Self>) -> Node {
-        self.open(Z_CONFIG_LISTEN_KEY, false)
+        self.try_listening().unwrap_or_else(|code| {
+            panic!(
+                "the listening session of the world opens: refused {code} ({})",
+                self.reading()
+            )
+        })
     }
 
     /// The listening session, driven by the application, whose listener's open the program answers
@@ -313,22 +324,33 @@ impl World {
     /// (`ZEXT_CONFIG_LIMITS_KEY`).
     #[cfg(feature = "config-limits")]
     pub(crate) fn limit_next_open(&self, limits: &str) {
-        self.state().limits = Some(CString::new(limits).expect("the statement has no NUL"));
+        let limits = CString::new(limits).expect("the statement has no NUL");
+        self.configure_next_open(move |config| {
+            // SAFETY: the config the open is about to consume, loaned, and a C string.
+            let stated = unsafe {
+                zp_config_insert(
+                    config,
+                    crate::config_limits::ZEXT_CONFIG_LIMITS_KEY,
+                    limits.as_ptr(),
+                )
+            };
+            assert_eq!(stated, Z_OK, "the session states its limits");
+        });
     }
 
     /// Have the next session the world opens state what `configure` writes in its config, after the
-    /// world's locator, transport and drive, and before the open: a policy, limits, or a key of
-    /// the session's own. `configure` asserts what it writes.
+    /// world's locator, transport and drive and after the statements made before it, and before
+    /// the open: a policy, limits, or a key of the session's own. `configure` asserts what it
+    /// writes.
+    #[cfg(any(
+        feature = "config-limits",
+        all(feature = "publish-retry", feature = "config-policy")
+    ))]
     pub(crate) fn configure_next_open(
         &self,
-        configure: impl FnOnce(*mut z_loaned_config_t) + Send + 'static,
+        configure: impl FnOnce(*mut crate::z_loaned_config_t) + Send + 'static,
     ) {
-        let mut state = self.state();
-        assert!(
-            state.configure.is_none(),
-            "one statement for the next open, made once"
-        );
-        state.configure = Some(Box::new(configure));
+        self.state().statements.push(Box::new(configure));
     }
 
     /// The bytes the program took in the sends of every link since the last take.
@@ -452,23 +474,15 @@ impl World {
                     Z_OK
                 );
             }
-            #[cfg(feature = "config-limits")]
-            let limits = self.state().limits.take();
-            #[cfg(feature = "config-limits")]
-            if let Some(limits) = limits {
-                assert_eq!(
-                    zp_config_insert(
-                        z_config_loan_mut(&mut config),
-                        crate::config_limits::ZEXT_CONFIG_LIMITS_KEY,
-                        limits.as_ptr()
-                    ),
-                    Z_OK,
-                    "the session states its limits"
-                );
-            }
-            let configure = self.state().configure.take();
-            if let Some(configure) = configure {
-                configure(z_config_loan_mut(&mut config));
+            #[cfg(any(
+                feature = "config-limits",
+                all(feature = "publish-retry", feature = "config-policy")
+            ))]
+            {
+                let statements = core::mem::take(&mut self.state().statements);
+                for statement in statements {
+                    statement(z_config_loan_mut(&mut config));
+                }
             }
             let mut options: z_open_options_t = core::mem::zeroed();
             z_open_options_default(&mut options);
