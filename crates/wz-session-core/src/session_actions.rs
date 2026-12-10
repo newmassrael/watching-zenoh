@@ -16532,9 +16532,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             let len = crate::transport_tx::size_hint(|| {
                 crate::lent_control::response_final_len(request_id, qos)
             });
-            // Sent in the class its dialect sends it in, which the wire does not carry: a Final
-            // dropped for room leaves its requester's get waiting out its timeout.
-            let sent = if crate::runtime_cell::FlagCell::load(&self.finals_block, Ordering::Relaxed)
+            // Sent in the class its dialect sends it in, or the class the queue sends every Final
+            // in (`TxQueueConf::finals_block`), neither of which the wire carries: a Final dropped
+            // for room leaves its requester's get waiting out its timeout.
+            let sent = if self.params.tx_queue.finals_block
+                || crate::runtime_cell::FlagCell::load(&self.finals_block, Ordering::Relaxed)
             {
                 qos.with_congestion(crate::qos::CongestionControl::Block)
             } else {

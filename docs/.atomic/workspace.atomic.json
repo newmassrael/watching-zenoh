@@ -5672,6 +5672,93 @@
       "carry_forward_bullets": [
         "Network doors for wz-capi-coop host_group and wz-runtime-posix multicast tests, then per-test selection E (lane testenv)."
       ]
+    },
+    "Round 5054": {
+      "decision_summary": "- A pico query Final is routed as blocking so a held conduit keeps it, while the wire still carries no QoS as pico reads it; a chain written in its place's own buffer is the intended lend shape.",
+      "changes_bullets": [
+        "2bc95698e5 test(runtime-tokio): Count a chain written in its place's own buffer",
+        "b10b7e424e fix(session-core): Send the pico queue's query Final as blocking"
+      ],
+      "verification_bullets": [
+        "fragment_tx_lend_allocations runs 3 and passes with a growing-buffer control; the final-blocking and per-profile tests run 2 and pass after failing first; clippy passes for wz-session-core in two forms."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A blocking reply on the send-lock form is dropped when the coop ring is full; one kept store for every form (lane nr-neg)."
+      ]
+    },
+    "Round 5055": {
+      "decision_summary": "- One reader judges a commit over every hosted unit; a commit whose push run was replaced takes the verdict of the next push run that holds it, unit by unit, only where the unit's fingerprint is the same at both commits.",
+      "changes_bullets": [
+        "355178029a feat(ci): Read one commit's verdict over every hosted unit",
+        "c3cf9dfe64 feat(ci): Give a replaced push run's commit its range run's verdicts"
+      ],
+      "verification_bullets": [
+        "commit_verdict selftest 29/29 and check pass; the fingerprint reader was probed on the repository at HEAD and HEAD~3; the coordinator read a replaced commit's verdict with --sha."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Change runs, the bisect over unjudged commits and the cancelled-run reader follow on cijudge-1210 (lane cijudge); dll_lanes --reds reads commit_verdict next (lane dlllanes)."
+      ]
+    },
+    "Round 5056": {
+      "decision_summary": "- The three wz-only config functions build behind the default-off config-surface switch on every oracle plane, the log function writes through a small console module, the coop and no_std budgets move to the measured size plus only the observed host difference, and an inline family written outside wz names the item it waits on.",
+      "changes_bullets": [
+        "a7ddf74e24 feat(capi-c): config functions behind config-surface",
+        "780cd41182 refactor: wz-runtime-posix console module for the log path",
+        "9026cc8cb8 docs(census): new files listed",
+        "0face38416 fix(size-lane): a copy no larger than a call is no cost",
+        "75521f4bbe build(capi): budgets at the measured size with the attribution",
+        "655fbf472f feat(size-lane): name the outside item an inline family waits on",
+        "18f5c484e2 build(fixtures): the oracle plane carries config-surface",
+        "56880ad132 fix(archive-arm): read the drop-in rule where the fixture states it"
+      ],
+      "verification_bullets": [
+        "config_surface tests 10, log tests 5, console tests 3 pass; clippy -D warnings passes for wz-capi-c and wz-runtime-posix; capability_cost selftest 230/230, inline_copies selftest 20/20, archive_arm selftest 45/45 and check pass; merge_keeps_parents_gate passes; five coop and two no_std cases measured by bx."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "bx and hosted build the same commit to different bytes (72 to 176 B); the pinned toolchain image makes both the difference and the slack zero (lane sizeland).",
+        "lean, router-node and default-ext budgets follow the hosted reading of this landing (lane nr-c1cs).",
+        "algorithm::at and keyexpr_chunk_kind wait on SCE ADR 0219's inline appendix (lane nr-c1cs)."
+      ]
+    },
+    "Round 5057": {
+      "decision_summary": "- The coop sessions driver's scout test enters the multicast-loopback network and runs in a C1AY leg of its own, so no test of that target is left without a lane.",
+      "changes_bullets": [
+        "0de63b3302 test(ap-demo): scout test of the coop sessions driver enters its network and runs"
+      ],
+      "verification_bullets": [
+        "wz-ap-demo sessions_driver_coop_binary tests run 5 and pass isolated; clippy -D warnings passes for engine-coop with scouting-active."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Per-test selection E from compile closures and declared runtime reads (lane testenv)."
+      ]
+    },
+    "Round 5058": {
+      "decision_summary": "- The DLL lane derivation is a function of the commit's tree and the reader, so it is stored once by both hashes and every SHA asked of that tree reads it; a cold derivation states its time by step.",
+      "changes_bullets": [
+        "3de45fd6aa feat: store the DLL lane derivation by tree and reader hash; --reds takes several SHAs",
+        "eff4c62354 docs: who gives a cold derivation its workers"
+      ],
+      "verification_bullets": [
+        "dll_lanes selftest 38 with the cache and remembered cases red first; check passes cold in 640 s, with 16 workers cold in 117 s and warm in 23 s."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "dll_lanes --reds reads commit_verdict once it lands (lane dlllanes)."
+      ]
     }
   },
   "inventory_entries": {

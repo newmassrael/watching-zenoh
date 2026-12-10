@@ -128,6 +128,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-c/src/cancellation.rs` | S8 | |
 | `crates/wz-capi-c/src/clock_source.rs` | S8 | |
 | `crates/wz-capi-c/src/config.rs` | S8 | |
+| `crates/wz-capi-c/src/config_surface.rs` | S8 | |
 | `crates/wz-capi-c/src/config_verdict.rs` | S8 | |
 | `crates/wz-capi-c/src/config_verdict_rows.rs` | S8 | |
 | `crates/wz-capi-c/src/conformance.rs` | S8 | |
@@ -906,6 +907,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-runtime-core/src/spi.rs` | S9 | |
 | `crates/wz-runtime-core/src/time.rs` | S9 | |
 | `crates/wz-runtime-freertos/src/lib.rs` | S9 | |
+| `crates/wz-runtime-posix/src/console.rs` | S9 | |
 | `crates/wz-runtime-posix/src/control.rs` | S9 | |
 | `crates/wz-runtime-posix/src/datagram_loss.rs` | S9 | |
 | `crates/wz-runtime-posix/src/glue.rs` | S9 | |

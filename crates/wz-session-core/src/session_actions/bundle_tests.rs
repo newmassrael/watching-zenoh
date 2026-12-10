@@ -1217,6 +1217,98 @@ fn a_queue_that_holds_no_replies_raises_no_hold() {
     }
 }
 
+/// A query's `Final` written with the default QoS, the one zenoh-pico's carries, while another
+/// sender holds its conduit, under a queue that drops a message that may be dropped at once behind
+/// a sender (`HeldDrop::DropAtOnce`): a queue that sends every Final as one that may not be dropped
+/// (`TxQueueConf::finals_block`, pico's) has it wait for the holder and reach the link once the
+/// holder lets go; one that sends it by the QoS it carries (zenoh's) drops it at once, which is the
+/// CONTROL that the conduit was held. The holder is a blocking Final whose body waits for the test
+/// to let it go. Turned red by a Final routed by its written QoS alone
+/// (`SessionLinkActions::send_response_final`).
+#[cfg(feature = "codec-response-final")]
+#[test]
+fn a_final_sent_blocking_waits_for_its_held_conduit_where_one_that_drops_is_dropped() {
+    use std::sync::mpsc::channel;
+    use std::time::{Duration, Instant};
+
+    use crate::qos::CongestionControl;
+    use crate::sample::QosLevel;
+    use crate::session_init_params::HeldDrop;
+
+    for blocks in [false, true] {
+        let link = Arc::new(CountingLink::default());
+        let mut params = params();
+        params.tx_queue.held_drop = HeldDrop::DropAtOnce;
+        params.tx_queue.finals_block = blocks;
+        let actions = SessionLinkActions::<PlainRuntime, StillClock>::new_generic(
+            sink_of(&link),
+            params,
+            StillClock,
+        )
+        .expect("the heap has room");
+        actions.enter_established();
+        let before = link.written.load(Ordering::SeqCst);
+        let (held_tx, held_rx) = channel();
+        let (go_tx, go_rx) = channel::<()>();
+        let holder = {
+            let actions = Arc::clone(&actions);
+            std::thread::spawn(move || {
+                let blocking = QosLevel::DEFAULT.with_congestion(CongestionControl::Block);
+                let first = AtomicBool::new(true);
+                let holding = |sink: &mut crate::tx_buf::TxSink<'_>| {
+                    if first.swap(false, Ordering::SeqCst) {
+                        held_tx.send(()).expect("the test waits for the hold");
+                        go_rx.recv().expect("the test lets the holder go");
+                    }
+                    crate::tx_buf::WireWrite::write_wire(
+                        &crate::lent_control::ResponseFinalOf {
+                            request_id: 9,
+                            qos: blocking,
+                        },
+                        sink,
+                    )
+                };
+                let len = crate::transport_tx::size_hint(|| {
+                    crate::lent_control::response_final_len(9, blocking)
+                });
+                actions
+                    .dispatch_network_message_at(
+                        super::DispatchStage::Fresh,
+                        crate::transport_tx::OutboundMessage::response_final(
+                            blocking,
+                            true,
+                            len,
+                            super::as_encoder(&holding),
+                        ),
+                    )
+                    .is_ok()
+            })
+        };
+        held_rx.recv().expect("the holder took the conduit");
+        let sender = {
+            let actions = Arc::clone(&actions);
+            std::thread::spawn(move || actions.send_response_final(7, QosLevel::DEFAULT))
+        };
+        let deadline = Instant::now() + Duration::from_millis(200);
+        while !sender.is_finished() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let ended_while_held = sender.is_finished();
+        go_tx.send(()).expect("the holder waits to be let go");
+        assert!(
+            holder.join().expect("the holder let go"),
+            "CONTROL: the holder was sent"
+        );
+        sender.join().expect("the Final's sender ended");
+        let written = link.written.load(Ordering::SeqCst) - before;
+        assert_eq!(
+            (ended_while_held, written),
+            (!blocks, 1 + usize::from(blocks)),
+            "a queue whose finals_block is {blocks}: (ended behind the holder, frames written)"
+        );
+    }
+}
+
 /// A sender that may not wait reads the lane bound the established transport's queue took, and
 /// none before it is established. Turned red by a lane bounded before the send limits are
 /// settled, or by a settle that records another shape than the one the session's parameters

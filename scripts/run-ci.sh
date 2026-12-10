@@ -4220,6 +4220,10 @@ layer_c0_test_discipline() {
     # unit's culprit search reads the runs and the digests, and asks the dispatcher above for the
     # runs it bisects with. Its rules are pure functions of runs and jobs, offline here.
     _runci_leg hosted_ranges.selftest -- python3 scripts/lib/hosted_ranges.py --selftest
+    # A commit's verdict, every unit of every hosted workflow (commit_verdict.py): its reading of
+    # runs, plans and jobs on fixtures, then this tree's workflows held to owing every unit to a run.
+    _runci_leg commit_verdict.selftest --after lane_verdicts.selftest -- python3 scripts/lib/commit_verdict.py --selftest
+    _runci_leg commit_verdict --after commit_verdict.selftest -- python3 scripts/lib/commit_verdict.py --check
     # R2193 (open-debt item 532) — how many of this workspace's non-default
     # features gate a public item, DERIVED rather than estimated.
     #
@@ -9206,6 +9210,11 @@ layer_c1ay_cargo_test_router_hat() {
     wz_test_args wz-ap-demo sessions_driver_group_binary
     _runci_leg sessions-driver-group-binary -- _runci_guarded_test "C1AY sessions_driver_group_binary" \
         cargo test -p wz-ap-demo --features group "${WZ_TEST_ARGS[@]}" --quiet
+    # The same document run on the cooperative engine (`--coop-engine`), with its scout role: the
+    # target is `#![cfg(feature = "engine-coop")]`, and its scout test enters a network of its own.
+    wz_test_args wz-ap-demo sessions_driver_coop_binary
+    _runci_leg sessions-driver-coop-binary -- _runci_guarded_test "C1AY sessions_driver_coop_binary" \
+        cargo test -p wz-ap-demo --features engine-coop,scouting-active "${WZ_TEST_ARGS[@]}" --quiet
     # R2087 (open-debt item 506) — the same argv -> exit status seam, for the qos
     # x lowlatency exclusivity that wiring `--qos` into `initiator_offer` made
     # this binary responsible for. Run at the feature set where BOTH modes are
@@ -12616,9 +12625,10 @@ layer_c1ch_capi_c_config_surface() {
     # lifecycle doors (`lifecycle-doors`), the statement doors (`switch-doors`), the segment
     # sender (`segment-sender`), the offloaded subscriber (`rx-callback-offload`), the time
     # base a program supplies (`time-base`), the end-to-end sender, config verdict and group
-    # doors (`e2e-sender`, `config-verdict`, `group`) and the layout report (`layout-doors`), off by
-    # default as in zenoh-c's own build.
-    local plane="clock-source,event-ring,supervision,resource-snapshot,identity-make,lifecycle-doors,switch-doors,segment-sender,rx-callback-offload,time-base,e2e-sender,config-verdict,group,layout-doors"
+    # doors (`e2e-sender`, `config-verdict`, `group`), the layout report (`layout-doors`) and the
+    # config surface (`config-surface`, the doors `capi_c_config_surface.py` calls), off by default
+    # as in zenoh-c's own build.
+    local plane="clock-source,event-ring,supervision,resource-snapshot,identity-make,lifecycle-doors,switch-doors,segment-sender,rx-callback-offload,time-base,e2e-sender,config-verdict,group,layout-doors,config-surface"
     # A leg ledger (open-debt item 938): the two gates read different builds,
     # so a red debug build does not hide what the release pin says, and each
     # build is a function defined here so the lane's text stays the lane's.

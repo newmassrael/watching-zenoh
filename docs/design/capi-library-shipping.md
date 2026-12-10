@@ -651,14 +651,23 @@ answers by that commit's definition.
 ### 8.3 The contract
 
 `dll_lanes.py --lanes [--at REV]` prints the derivation as one JSON line and reads no network.
-`dll_lanes.py --reds SHA [--at REV] [--repo OWNER/NAME]`, run in a checkout of the clone,
-prints one JSON line a pinning repository's candidate picker reads:
+`dll_lanes.py --reds SHA [SHA ...] [--at REV] [--repo OWNER/NAME]`, run in a checkout of the
+clone, prints one JSON line for each `SHA`, in their order, that a pinning repository's candidate
+picker reads:
 
     {"sha": SHA, "at": REV, "run": id or null | "runs": [id, ...], "lanes": [lane, ...],
      "jobs": [job, ...], "reds": [{"lane", "job", "conclusion"}, ...],
      "unjudged": [{"lane", "job", "why"}, ...]}
 
 - `at` is the commit whose definition names the lanes, `SHA` itself unless `--at` names another.
+- A derivation is kept by the hash of `at`'s tree and of the program that reads it, under
+  `$XDG_CACHE_HOME/wz-dll-lanes` (default `~/.cache`), written by a rename: a tree is derived once
+  on a machine, and the SHAs of one call share it. One made, not read back, says what it cost on
+  stderr.
+- A tree no store holds analyses for (a clone that never planned, or a commit that changes the
+  planner's reader) makes every unit's analysis: some 440, about ten minutes on one worker. The
+  caller gives the workers with `WZ_JOBS` (`jobs.py`, one when unset) and may name another clone's
+  planner store with `WZ_PLAN_STORE` (`plan_store.py`).
 - The runs are every `ci.yml` run whose head is `SHA`, but one named for another commit, and every
   dispatch named `<title> @ SHA` for a title of a candidate's runs of `ci.yml`
   (`night_dispatch.CANDIDATE`): a push run of `main` replaced while it waited leaves the
@@ -670,4 +679,4 @@ prints one JSON line a pinning repository's candidate picker reads:
 - A lane with no judging instance is in `unjudged` with `why`: `cancelled`, `skipped`,
   `not run`, `in progress`, or `no job` when no run has the job. Not judged is never red.
 - Exit 0 answered; 4 the runs could not be read; 2 a usage error, or a definition that cannot be
-  derived at `REV` (the reason on stderr).
+  derived at `REV` (the reason on stderr). On 4 or 2 the SHA it names and those after it have no line.

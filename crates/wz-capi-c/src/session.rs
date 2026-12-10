@@ -78,7 +78,8 @@ pub use engine::info_locators;
 #[cfg(feature = "config-verdict")]
 pub(crate) use engine::link_schemes;
 /// The engine a plan is read for and what its session applies itself, which the configuration
-/// doors answer by (`crate::abi::wz_capi_c_config_disposition`).
+/// doors answer by (`crate::config_surface::wz_capi_c_config_disposition`).
+#[cfg(feature = "config-surface")]
 pub(crate) use engine::{Build, SESSION_REACH};
 #[cfg(feature = "engine-tokio")]
 mod tokio_engine;
