@@ -4336,8 +4336,11 @@ The threads a host process runs at once through the library: the records of
 the one pool a host's threads are started from, which lie in static memory, a
 read task of each open session among them (two each for a library whose read
 task is a team). A thread past them is refused as a system that gives no
-thread refuses it, and the open that asked for it fails. An MCU image sizes
-its own kernel's threads in its own Kconfig and holds no such pool.
+thread refuses it, and the open that asked for it fails. A task a program
+starts through the zenoh-c ABI (z_task_init) is a thread of the same pool, so
+the z_task a program runs at once are bound by HOST_THREADS, and one past them
+is refused with Z_EINVAL. An MCU image sizes its own kernel's threads in its
+own Kconfig and holds no such pool.
 '''
 
 [limit.upstream]
@@ -4346,7 +4349,7 @@ reason = "No key of upstream's configuration bounds the threads a process runs: 
 
 [limit.zenoh_preset]
 value = 1024
-reason = "A zenoh preset bounds no sessions of a process, so its threads must not bind before the engine table does: 1024 records start the two-thread read team of 512 sessions, twice the 256 rows of ENGINE_ROWS's fixed table, so the table binds first on the fixed policy and a heap-policy program opens five hundred sessions at once. It costs 1024 records of 88 bytes and sixteen 8-byte words of taken bits, about 88 KiB of zeroed static memory, resident only as records are taken."
+reason = "A zenoh preset bounds no sessions of a process, so its threads must not bind before the engine table does: 1024 records start the two-thread read team of 512 sessions, twice the 256 rows of ENGINE_ROWS's fixed table, so the table binds first on the fixed policy and a heap-policy program opens five hundred sessions at once. It costs 1024 records of 88 bytes and sixteen 8-byte words of taken bits, about 88 KiB of zeroed static memory, resident only as records are taken. The tasks a program starts through the zenoh-c ABI (`z_task_init`) are threads of the same pool, so the z_task a program runs at once are bound by HOST_THREADS and one past them is refused with `Z_EINVAL`, where zenoh-c starts each on a thread of the system with no count of its own."
 
 [[limit]]
 id = "HELD_SAMPLES"

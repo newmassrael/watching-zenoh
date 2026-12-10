@@ -28,6 +28,14 @@
 //! an unwind out of it ends the process at its `extern "C"` frame as it does in
 //! a C program; a join has nothing to report and answers `Z_OK`.
 //!
+//! ## The tasks at once are bound by `HOST_THREADS`
+//!
+//! A task is a thread of the host's one pool (`wz_host_sync::THREADS`, the limit
+//! `HOST_THREADS`: 1024 in a zenoh preset's build, 64 otherwise), whose records
+//! the engine's read tasks take too. The z_task a program runs at once are bound
+//! by it, and one past it is refused with `Z_EINVAL`, the task left a
+//! gravestone; zenoh-c starts each on a thread of the system and counts none.
+//!
 //! ## `z_task_attr_t` is accepted and IGNORED, which is upstream's own position
 //!
 //! Upstream declares it as `struct z_task_attr_t { size_t _0; }` — a single
@@ -85,6 +93,9 @@ unsafe fn take_task(this_: *mut crate::abi::z_moved_task_t) -> Option<Box<TaskSt
 }
 
 /// Spawn a task running `fun(arg)` (zenoh-c `z_task_init`).
+///
+/// The tasks at once are bound by `HOST_THREADS` (see the module note): one past
+/// them answers `Z_EINVAL` and leaves `this_` a gravestone.
 ///
 /// # Safety
 /// `this_` must be null or valid and writable; `_attr` is ignored and may be
