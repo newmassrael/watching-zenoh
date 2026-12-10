@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Repay the dead-code red of the send-lock forms without query: own_after_take, told_no_link and the refuse_own_at test hook carry the query feature their one caller carries.
+'''
+changes = '''
+- fix(capi-coop): Build the write after the take where a get is asked.
+'''
+verification = '''
+- Agent: bx clippy -D warnings rc 0 on wz-capi-pico link-udp,multi-thread,object-pool,os-host,peer, on wz-capi-coop std,threads,listen with and without query, and on the default form. Hosted CI judges after landing.
+'''
+carry = '''
+- Attributed to 07d7f49e1f (own_after_take) and c6a6f69f56 (told_no_link): each cfg crossed a feature boundary; no use was lost.
+'''
