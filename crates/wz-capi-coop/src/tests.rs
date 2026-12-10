@@ -1273,7 +1273,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                     #[cfg(feature = "liveliness-get")]
                     if let (Some((id, key)), Some(interest)) = (strayed.get(), record.interest()) {
                         use wz_session_core::response_sink::DeclareReplySink as _;
-                        stray_sink.send_declare_token_reply(id, key, interest.interest_id);
+                        let _ = stray_sink.send_declare_token_reply(id, key, interest.interest_id);
                     }
                 }
                 #[cfg(all(feature = "liveliness", not(wz_interest_answer)))]
@@ -1317,7 +1317,8 @@ impl<C: ClockSource + 'static> StandInSession<C> {
             }
             Command::AnswerSubscriber(interest, id, key) => {
                 use wz_session_core::response_sink::DeclareReplySink;
-                self.actions
+                let _ = self
+                    .actions
                     .send_declare_subscriber_reply(u64::from(id), key, interest);
             }
             #[cfg(any(
@@ -1360,7 +1361,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                 )
             ))]
             Command::UndeclareQueryable(id) => {
-                self.actions.send_undeclare_queryable(id);
+                let _ = self.actions.send_undeclare_queryable(id);
             }
             #[cfg(wz_initial_final)]
             Command::AskSubscribers(id, key) => {
@@ -1389,7 +1390,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
             }
             #[cfg(all(feature = "listen", feature = "interest-answer"))]
             Command::EndInterest(id) => {
-                self.actions.send_interest_final(id);
+                let _ = self.actions.send_interest_final(id);
             }
             #[cfg(feature = "liveliness-get")]
             Command::MuteInterests => {
@@ -1412,7 +1413,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                 self.observer
                     .borrow_mut()
                     .with_app(|app| app.local_tokens.unregister(id));
-                self.actions.send_undeclare_token(id);
+                let _ = self.actions.send_undeclare_token(id);
             }
             #[cfg(feature = "liveliness-get")]
             Command::StrayToken(id, key) => self.stray.set(Some((id, key))),
@@ -1426,10 +1427,11 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                         .observer
                         .borrow_mut()
                         .with_app(|app| app.local_tokens.register(id, key));
-                    self.actions
+                    let _ = self
+                        .actions
                         .send_declare_token_reply(id, key, INITIAL_INTEREST_ID);
                 }
-                self.actions.send_declare_final_reply(INITIAL_INTEREST_ID);
+                let _ = self.actions.send_declare_final_reply(INITIAL_INTEREST_ID);
                 let _ = self.actions.batch_stop();
             }
             #[cfg(feature = "liveliness")]
@@ -1532,7 +1534,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
             Command::PushThenUndeclareSubscriber(id, key, value) => {
                 let _ = self.actions.batch_start();
                 let _ = self.actions.send_push_literal(key, value, true);
-                self.actions.send_undeclare_subscriber(id);
+                let _ = self.actions.send_undeclare_subscriber(id);
                 let _ = self.actions.batch_stop();
             }
             Command::DeclarePushKeepAlivePush(id, key, first, second) => {
@@ -1557,7 +1559,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                 let _ = self
                     .actions
                     .send_network_message(aliased(first), true, false);
-                self.actions.send_keep_alive();
+                let _ = self.actions.send_keep_alive();
                 let _ = self
                     .actions
                     .send_network_message(aliased(second), true, false);
@@ -1615,7 +1617,8 @@ impl<C: ClockSource + 'static> StandInSession<C> {
             ))]
             Command::FinishInitial => {
                 use wz_session_core::response_sink::DeclareReplySink;
-                self.actions
+                let _ = self
+                    .actions
                     .send_declare_final_reply(wz_session_core::extbound::INITIAL_INTEREST_ID);
             }
             Command::Close => {

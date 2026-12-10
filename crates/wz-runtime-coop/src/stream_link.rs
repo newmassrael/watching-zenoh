@@ -7391,7 +7391,12 @@ mod tests {
         #[cfg(feature = "transport-keepalive")]
         #[test]
         fn a_keep_alive_sent_while_a_frame_stands_in_part_is_answered_by_it() {
-            wait_behind_a_frame_taken_in_part(|actions| actions.send_keep_alive(), &[]);
+            wait_behind_a_frame_taken_in_part(
+                |actions| {
+                    let _ = actions.send_keep_alive();
+                },
+                &[],
+            );
         }
 
         /// A Close the session sends while its link has written only part of a data frame is
@@ -7418,7 +7423,7 @@ mod tests {
         fn a_close_sent_behind_an_answered_keep_alive_leaves_behind_the_frame() {
             wait_behind_a_frame_taken_in_part(
                 |actions| {
-                    actions.send_keep_alive();
+                    let _ = actions.send_keep_alive();
                     actions
                         .send_close_with_reason(wz_session_core::close_reason::CloseReason::Generic)
                 },
@@ -7482,7 +7487,7 @@ mod tests {
         fn a_close_at_once_behind_an_answered_keep_alive_is_the_links_last_write() {
             wait_behind_a_frame_taken_in_part(
                 |actions| {
-                    actions.send_keep_alive();
+                    let _ = actions.send_keep_alive();
                     actions.close_for_capacity();
                 },
                 &[wz_session_core::wire_const::T_MID_CLOSE],
@@ -7801,7 +7806,7 @@ mod tests {
             actions
                 .send_push_literal_qos("home/first", b"F", true, Priority::Data)
                 .expect("begun: the stream takes a part");
-            actions.send_keep_alive();
+            let _ = actions.send_keep_alive();
             let mut push = wz_session_core::push_build::build_push_literal("home/second", b"S")
                 .expect("a literal Put encodes");
             wz_session_core::declare_ext_qos::set_push_qos(

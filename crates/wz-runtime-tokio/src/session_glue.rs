@@ -4043,7 +4043,7 @@ mod tests {
             .expect("hardcoded canonical literal keyexpr");
         assert!(actions.resolve_outbound_mapping(7).is_some());
 
-        actions.send_undeclare_kexpr(7);
+        let _ = actions.send_undeclare_kexpr(7);
         assert!(
             actions.resolve_outbound_mapping(7).is_none(),
             "undeclare must drop the table entry so later publishes fail typed"
@@ -4056,7 +4056,7 @@ mod tests {
         let (actions, _driver) = crate::test_fixtures::recording_actions();
         // Calling undeclare on an id that was never declared must not
         // panic — the HashMap::remove on absent key is a no-op.
-        actions.send_undeclare_kexpr(42);
+        let _ = actions.send_undeclare_kexpr(42);
         assert!(actions.resolve_outbound_mapping(42).is_none());
     }
 
@@ -4068,7 +4068,7 @@ mod tests {
     #[test]
     fn send_undeclare_kexpr_emits_the_widest_id_the_wire_can_hold() {
         let (actions, driver) = crate::test_fixtures::recording_actions();
-        actions.send_undeclare_kexpr(wz_session_core::wire_id::ExprId::MAX);
+        let _ = actions.send_undeclare_kexpr(wz_session_core::wire_id::ExprId::MAX);
         assert_eq!(
             driver.frame_count(),
             1,
@@ -4375,7 +4375,7 @@ mod tests {
             .send_declare_keyexpr(7, "home/temp")
             .expect("hardcoded canonical literal keyexpr");
         let resolved = actions.resolve_outbound_mapping(7).unwrap();
-        actions.send_undeclare_kexpr(7);
+        let _ = actions.send_undeclare_kexpr(7);
         assert_eq!(resolved, "home/temp", "owned clone survives table mutation");
         assert!(actions.resolve_outbound_mapping(7).is_none());
     }
@@ -6786,7 +6786,7 @@ mod link_priority_tests {
     fn a_keepalive_goes_at_control_and_a_close_at_background() {
         use wz_session_core::close_reason::CloseReason;
         let (actions, driver) = crate::test_fixtures::recording_actions();
-        actions.send_keep_alive();
+        let _ = actions.send_keep_alive();
         actions.send_close_with_reason(CloseReason::Generic);
         assert_eq!(driver.frame_count(), 2);
         assert_eq!(driver.frame_priority(0), Priority::Control);
@@ -8151,12 +8151,12 @@ mod reconnect_tx_tests {
         );
 
         // Prune one kind at a time; unrelated entries must survive.
-        actions.send_undeclare_subscriber(10);
+        let _ = actions.send_undeclare_subscriber(10);
         assert_eq!(actions.declaration_cache_snapshot().len(), 5);
-        actions.send_undeclare_queryable(11);
-        actions.send_undeclare_token(12);
-        actions.send_interest_final(13);
-        actions.send_interest_final(14);
+        let _ = actions.send_undeclare_queryable(11);
+        let _ = actions.send_undeclare_token(12);
+        let _ = actions.send_interest_final(13);
+        let _ = actions.send_interest_final(14);
         let cache = actions.declaration_cache_snapshot();
         assert_eq!(
             cache,
@@ -8166,7 +8166,7 @@ mod reconnect_tx_tests {
             }],
             "only the never-undeclared DeclKexpr entry survives"
         );
-        actions.send_undeclare_kexpr(7);
+        let _ = actions.send_undeclare_kexpr(7);
         assert!(
             actions.declaration_cache_snapshot().is_empty(),
             "the final undeclare drains the cache"
@@ -8174,7 +8174,7 @@ mod reconnect_tx_tests {
 
         // Unknown-id undeclare is a no-op prune (pico drop_first_filter
         // finding no match).
-        actions.send_undeclare_subscriber(999);
+        let _ = actions.send_undeclare_subscriber(999);
         assert!(actions.declaration_cache_snapshot().is_empty());
     }
 
@@ -8606,7 +8606,7 @@ mod reconnect_tx_tests {
             .send_interest_liveliness_subscriber(15, /*history=*/ true, 0, Some("home/hist"))
             .expect("history interest");
         assert!(!actions.declarations_synced());
-        actions.send_interest_final(15);
+        let _ = actions.send_interest_final(15);
         assert!(actions.declarations_synced());
     }
 
@@ -8656,7 +8656,7 @@ mod reconnect_tx_tests {
             .expect("declare subscriber");
         let made = actions.declaration_generation();
         assert_ne!(made, start);
-        actions.send_undeclare_subscriber(10);
+        let _ = actions.send_undeclare_subscriber(10);
         assert_ne!(actions.declaration_generation(), made);
     }
 
@@ -8746,7 +8746,7 @@ mod reconnect_tx_tests {
         assert_eq!(actions.replay_turn(1).expect("turn").emitted, 1);
         let before = driver.frame_count();
         // Subscriber 12 is the last entry and has not been told to this peer.
-        actions.send_undeclare_subscriber(12);
+        let _ = actions.send_undeclare_subscriber(12);
         assert_eq!(
             driver.frame_count(),
             before,
@@ -8772,7 +8772,7 @@ mod reconnect_tx_tests {
         assert_eq!(actions.replay_turn(2).expect("turn").emitted, 2);
         let before = driver.frame_count();
         // Subscriber 10 was told in the turn above.
-        actions.send_undeclare_subscriber(10);
+        let _ = actions.send_undeclare_subscriber(10);
         assert_eq!(driver.frame_count(), before + 1, "the retraction is sent");
         let turn = actions.replay_turn(10).expect("the rest");
         assert_eq!(

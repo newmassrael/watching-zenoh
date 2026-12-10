@@ -1867,9 +1867,9 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for TriedSend<'
 /// transfer's alike, a link-state list and a keep-alive, reached through the send's table
 /// (`send_through`), so its body is made once for each link's actions.
 impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for ControlMsg<'_> {
-    /// Send it over `actions`: whether the link took it. A retraction, a Final and a keep-alive
-    /// count as taken once they are handed to the link, as one always has here. Every kind's
-    /// message is built by the session's one send of that kind. Out of line: the tried write's
+    /// Send it over `actions`: whether the link took it, every kind alike, so a message its link
+    /// had no room for is never counted as told. Every kind's message is built by the session's
+    /// one send of that kind. Out of line: the tried write's
     /// send (`TriedSend`) calls it beside the send's table.
     #[inline(never)]
     fn send_to(&self, actions: &LinkActions<C, D>) -> bool {
@@ -1880,10 +1880,7 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for ControlMsg<
             // A build without a peer's gossip makes no list.
             #[cfg(not(feature = "gossip"))]
             ControlMsg::LinkState(_) => return false,
-            ControlMsg::KeepAlive => {
-                actions.send_keep_alive();
-                return true;
-            }
+            ControlMsg::KeepAlive => return actions.send_keep_alive().is_ok(),
         };
         match *change {
             Delta::Keyexpr(id, key) => actions.send_declare_keyexpr(id, key).is_ok(),
@@ -1911,27 +1908,17 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for ControlMsg<
             } => super::liveliness::ask(actions, id, key, form.into(), history),
             Delta::Unnamed => false,
             #[cfg(wz_initial_final)]
-            Delta::Final(id) => {
-                actions.send_declare_final_reply(id);
-                true
-            }
+            Delta::Final(id) => actions.send_declare_final_reply(id).is_ok(),
             // A build that owes no face the Final makes none.
             #[cfg(not(wz_initial_final))]
             Delta::Final(_) => false,
-            Delta::KeyexprGone(id) => {
-                actions.send_undeclare_kexpr(id);
-                true
-            }
-            Delta::InterestEnds { id, .. } => {
-                actions.send_interest_final(id);
-                true
-            }
+            Delta::KeyexprGone(id) => actions.send_undeclare_kexpr(id).is_ok(),
+            Delta::InterestEnds { id, .. } => actions.send_interest_final(id).is_ok(),
             Delta::EntityGone {
                 kind, id, names, ..
-            } => {
-                actions.send_undeclare_entity(kind, u64::from(id), names);
-                true
-            }
+            } => actions
+                .send_undeclare_entity(kind, u64::from(id), names)
+                .is_ok(),
         }
     }
 }
@@ -2461,7 +2448,7 @@ impl<S: wz_session_core::response_sink::DeclareReplySink + ?Sized> InterestAnswe
                 if asked.aggregate {
                     self.subscribers = true;
                 } else {
-                    self.sink.send_declare_subscriber_reply(id, key, asked.id);
+                    let _ = self.sink.send_declare_subscriber_reply(id, key, asked.id);
                 }
             }
             #[cfg(feature = "queryable")]
@@ -2469,7 +2456,8 @@ impl<S: wz_session_core::response_sink::DeclareReplySink + ?Sized> InterestAnswe
                 if asked.aggregate {
                     self.queryables = Some(met.complete || self.queryables == Some(true));
                 } else {
-                    self.sink
+                    let _ = self
+                        .sink
                         .send_declare_queryable_reply(id, key, met.complete, asked.id);
                 }
             }
@@ -2478,7 +2466,7 @@ impl<S: wz_session_core::response_sink::DeclareReplySink + ?Sized> InterestAnswe
                 if asked.aggregate {
                     self.tokens = true;
                 } else {
-                    self.sink.send_declare_token_reply(id, key, asked.id);
+                    let _ = self.sink.send_declare_token_reply(id, key, asked.id);
                 }
             }
             _ => {}
@@ -2493,17 +2481,18 @@ impl<S: wz_session_core::response_sink::DeclareReplySink + ?Sized> InterestAnswe
             LinkKey::Every | LinkKey::PastBound => "**",
         };
         if self.subscribers {
-            sink.send_declare_subscriber_reply(asked.kept.map_or(0, u64::from), own, asked.id);
+            let _ =
+                sink.send_declare_subscriber_reply(asked.kept.map_or(0, u64::from), own, asked.id);
         }
         #[cfg(feature = "queryable")]
         if let Some(complete) = self.queryables {
-            sink.send_declare_queryable_reply(0, own, complete, asked.id);
+            let _ = sink.send_declare_queryable_reply(0, own, complete, asked.id);
         }
         #[cfg(feature = "liveliness")]
         if self.tokens {
-            sink.send_declare_token_reply(0, own, asked.id);
+            let _ = sink.send_declare_token_reply(0, own, asked.id);
         }
-        sink.send_declare_final_reply(asked.id);
+        let _ = sink.send_declare_final_reply(asked.id);
     }
 }
 

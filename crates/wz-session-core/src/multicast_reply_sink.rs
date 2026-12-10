@@ -316,24 +316,36 @@ impl<Q: MulticastReplyEnqueue> crate::response_sink::OwnedResponseSink for Multi
 impl<Q: MulticastReplyEnqueue> crate::response_sink::DeclareReplySink for MulticastReplySink<Q> {
     // The backing writes the reply as it keeps its replies, owned or encoded where they wait.
     #[cfg(feature = "liveliness-token")]
-    fn send_declare_token_reply(&self, token_id: u64, keyexpr: &str, interest_id: u64) {
+    fn send_declare_token_reply(
+        &self,
+        token_id: u64,
+        keyexpr: &str,
+        interest_id: u64,
+    ) -> crate::response_sink::ReplySent {
         self.queue.enqueue_reply(MulticastReply::Token {
             token_id,
             keyexpr,
             interest_id,
             form: self.form.get(),
         });
+        Ok(())
     }
     // Each answer goes to the backing as the arguments of its writer, so that a backing that writes
     // its replies where they wait builds no owned record of it.
-    fn send_declare_final_reply(&self, interest_id: u64) {
+    fn send_declare_final_reply(&self, interest_id: u64) -> crate::response_sink::ReplySent {
         self.queue.enqueue_reply(MulticastReply::Declaration(
             DeclarationReply::Final { interest_id },
             self.form.get(),
         ));
+        Ok(())
     }
     #[cfg(feature = "declare-subscriber")]
-    fn send_declare_subscriber_reply(&self, subscriber_id: u64, keyexpr: &str, interest_id: u64) {
+    fn send_declare_subscriber_reply(
+        &self,
+        subscriber_id: u64,
+        keyexpr: &str,
+        interest_id: u64,
+    ) -> crate::response_sink::ReplySent {
         self.queue.enqueue_reply(MulticastReply::Declaration(
             DeclarationReply::Subscriber {
                 interest_id,
@@ -342,6 +354,7 @@ impl<Q: MulticastReplyEnqueue> crate::response_sink::DeclareReplySink for Multic
             },
             self.form.get(),
         ));
+        Ok(())
     }
     /// Open-debt item 913 — a member's interest in queryables is answered on the group with each
     /// matching queryable, as zenoh-pico answers one on a multicast transport
@@ -357,7 +370,7 @@ impl<Q: MulticastReplyEnqueue> crate::response_sink::DeclareReplySink for Multic
         keyexpr: &str,
         complete: bool,
         interest_id: u64,
-    ) {
+    ) -> crate::response_sink::ReplySent {
         self.queue.enqueue_reply(MulticastReply::Declaration(
             DeclarationReply::Queryable {
                 interest_id,
@@ -367,14 +380,19 @@ impl<Q: MulticastReplyEnqueue> crate::response_sink::DeclareReplySink for Multic
             },
             self.form.get(),
         ));
+        Ok(())
     }
     // The id-only retraction the unicast sink sends, through this transport's own enqueue.
     #[cfg(all(feature = "declare-subscriber", feature = "declare-undeclare"))]
-    fn send_undeclare_subscriber_reply(&self, subscriber_id: u64) {
+    fn send_undeclare_subscriber_reply(
+        &self,
+        subscriber_id: u64,
+    ) -> crate::response_sink::ReplySent {
         self.queue.enqueue_reply(MulticastReply::Declaration(
             DeclarationReply::UndeclareSubscriber { subscriber_id },
             self.form.get(),
         ));
+        Ok(())
     }
 }
 
@@ -834,13 +852,13 @@ mod tests {
             crate::policy::DeclareQosExt::Stamped,
             crate::policy::ReplyErrKey::default(),
         );
-        sink.send_declare_final_reply(42);
+        let _ = sink.send_declare_final_reply(42);
         #[cfg(feature = "declare-subscriber")]
-        sink.send_declare_subscriber_reply(9, "demo/s", 42);
+        let _ = sink.send_declare_subscriber_reply(9, "demo/s", 42);
         #[cfg(feature = "declare-queryable")]
-        sink.send_declare_queryable_reply(8, "demo/q", true, 42);
+        let _ = sink.send_declare_queryable_reply(8, "demo/q", true, 42);
         #[cfg(all(feature = "declare-subscriber", feature = "declare-undeclare"))]
-        sink.send_undeclare_subscriber_reply(9);
+        let _ = sink.send_undeclare_subscriber_reply(9);
         let expected = Vec::from([
             alloc::format!("{:?}", DeclarationReply::Final { interest_id: 42 }),
             #[cfg(feature = "declare-subscriber")]
@@ -890,17 +908,17 @@ mod tests {
             crate::policy::DeclareQosExt::Stamped,
             crate::policy::ReplyErrKey::default(),
         );
-        sink.send_declare_final_reply(42);
+        let _ = sink.send_declare_final_reply(42);
         #[cfg(feature = "declare-subscriber")]
         {
-            sink.send_declare_subscriber_reply(9, "demo/s", 42);
+            let _ = sink.send_declare_subscriber_reply(9, "demo/s", 42);
             let past = "k".repeat(usize::from(u16::MAX) + 1);
-            sink.send_declare_subscriber_reply(10, &past, 42);
+            let _ = sink.send_declare_subscriber_reply(10, &past, 42);
         }
         #[cfg(feature = "declare-queryable")]
-        sink.send_declare_queryable_reply(8, "demo/q", false, 42);
+        let _ = sink.send_declare_queryable_reply(8, "demo/q", false, 42);
         #[cfg(all(feature = "declare-subscriber", feature = "declare-undeclare"))]
-        sink.send_undeclare_subscriber_reply(9);
+        let _ = sink.send_undeclare_subscriber_reply(9);
         #[cfg(feature = "codec-response-final")]
         sink.send_response_final(7, crate::sample::QosLevel::DEFAULT);
         let declare = |declare: crate::transport_profile::owned::DeclareOwned| {
@@ -1044,9 +1062,9 @@ mod tests {
             crate::policy::DeclareQosExt::Stamped,
             crate::policy::ReplyErrKey::default(),
         );
-        sink.send_declare_token_reply(9, "demo/token", 42);
+        let _ = sink.send_declare_token_reply(9, "demo/token", 42);
         let past = "k".repeat(usize::from(u16::MAX) + 1);
-        sink.send_declare_token_reply(10, &past, 42);
+        let _ = sink.send_declare_token_reply(10, &past, 42);
         let expected = crate::declare::local_token::build_token_reply(9, "demo/token", 42)
             .and_then(|reply| {
                 reply.try_into_owned_in::<crate::transport_profile::TransportStorage>()

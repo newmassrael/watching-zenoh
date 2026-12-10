@@ -2235,7 +2235,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
                 Ok(Some(p)) => Some(p),
                 Ok(None) => return,
                 Err(crate::wireexpr_resolve::KeyexprPastBound) => {
-                    answers.send_declare_final_reply(interest_id);
+                    let _ = answers.send_declare_final_reply(interest_id);
                     return;
                 }
             },
@@ -2300,7 +2300,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
                 Ok(Some(p)) => Some(p),
                 Ok(None) => return,
                 Err(crate::wireexpr_resolve::KeyexprPastBound) => {
-                    answers.send_declare_final_reply(interest_id);
+                    let _ = answers.send_declare_final_reply(interest_id);
                     return;
                 }
             },
@@ -4696,7 +4696,7 @@ impl<P: Storage> InterestSide<P> {
                 // A keyexpr past the bounded field, or with no room where the side keeps its
                 // keys, cannot be replied with anyway: the answer is its terminating `Final`
                 // alone, which ends the peer's solicitation honestly.
-                answers.send_declare_final_reply(interest_id);
+                let _ = answers.send_declare_final_reply(interest_id);
                 return 0;
             }
             Err(Unkept::Full) => {
@@ -4717,7 +4717,7 @@ impl<P: Storage> InterestSide<P> {
         // The AGGREGATE dump: one declaration under the interest's own keyexpr where any
         // subscription matches, by the id the row took, then the `Final`.
         if !any_matches(&*subs, pattern, self.face) {
-            answers.send_declare_final_reply(interest_id);
+            let _ = answers.send_declare_final_reply(interest_id);
             return 0;
         }
         let Some(decl_id) = decl_id else {
@@ -4726,14 +4726,14 @@ impl<P: Storage> InterestSide<P> {
             self.refusals.chains = self.refusals.chains.saturating_add(1);
             return 0;
         };
-        answers.send_declare_subscriber_reply(
+        let _ = answers.send_declare_subscriber_reply(
             u64::from(decl_id),
             pattern.unwrap_or("**"),
             interest_id,
         );
         #[cfg(feature = "declare-undeclare")]
         self.mark_announced(keys, interest_id);
-        answers.send_declare_final_reply(interest_id);
+        let _ = answers.send_declare_final_reply(interest_id);
         1
     }
 
@@ -4780,11 +4780,15 @@ impl<P: Storage> InterestSide<P> {
         let mut replies = 0usize;
         subs.for_each_subscription(self.face, &mut |subscription_id, sub_pattern, _| {
             if subscription_matches_interest(sub_pattern, pattern) {
-                answers.send_declare_subscriber_reply(subscription_id, sub_pattern, interest_id);
+                let _ = answers.send_declare_subscriber_reply(
+                    subscription_id,
+                    sub_pattern,
+                    interest_id,
+                );
                 replies = replies.saturating_add(1);
             }
         });
-        answers.send_declare_final_reply(interest_id);
+        let _ = answers.send_declare_final_reply(interest_id);
         replies
     }
 
@@ -4803,7 +4807,7 @@ impl<P: Storage> InterestSide<P> {
         let face = self.face;
         for row in Self::rows_mut(&mut self.rows, keys).iter_mut() {
             if row.aggregate && row.announced && !any_matches(subs, Some(&*row.keyexpr), face) {
-                answers.send_undeclare_subscriber_reply(u64::from(row.aggregate_decl_id));
+                let _ = answers.send_undeclare_subscriber_reply(u64::from(row.aggregate_decl_id));
                 row.announced = false;
             }
         }
@@ -5038,14 +5042,18 @@ impl<P: Storage> SubscriberPeer<P> {
                     return;
                 }
                 if !aggregate {
-                    answers.send_declare_subscriber_reply(subscription_id, pattern, interest_id);
+                    let _ = answers.send_declare_subscriber_reply(
+                        subscription_id,
+                        pattern,
+                        interest_id,
+                    );
                     return;
                 }
                 if told {
                     return;
                 }
                 told = true;
-                answers.send_declare_subscriber_reply(
+                let _ = answers.send_declare_subscriber_reply(
                     u64::from(row.aggregate_decl_id),
                     &row.keyexpr,
                     interest_id,
