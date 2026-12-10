@@ -6575,6 +6575,40 @@
       "carry_forward_bullets": [
         "The deterministic-test gate does not read wz_host_test_support's free_port, refusing_port and bind_unautoselected as socket needles, so host socket tests through them are outside its table (lane flakezero)."
       ]
+    },
+    "Round 5107": {
+      "decision_summary": "- A commit's plan reads its submodules: one gitlinks module places each submodule at the commit's gitlink for every reader (the plan's checkout and the DLL lanes), the four plan jobs check submodules out one commit deep, and a plan that was not made now fails its job instead of passing in silence, which hid a day of failed plans (since 12-09 11:45Z) and left every run's units unjudged.",
+      "changes_bullets": [
+        "7925717957 fix(ci): read a commit's submodules for the plan, and fail unplanned"
+      ],
+      "verification_bullets": [
+        "Selftests red first: lane_verdicts 93/93, gitlinks 8, dll_lanes 52; lane_verdicts --check, dll_lanes --check, lanes_gate --check, night_dispatch --check rc 0; bash -n run-ci.sh rc 0; 16 static gates; merge_keeps_parents_gate rc 0. Locally cargo_loads at fea15852 now loads."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The plan job's time with the submodule checkout is measured by its first hosted run (timeout 8 minutes)."
+      ]
+    },
+    "Round 5108": {
+      "decision_summary": "- A bare put is sent without the session lock as a prepared put (the host-CPU lane), merged with only its conflict resolutions; the send-lock write gets no first pass of its own, the loss test reads its buffer off its own socket, the Windows cells point at the size budget's new place, and the merge with main keeps the shared-memory planning beside the prepared put.",
+      "changes_bullets": [
+        "449800d910 merge hostcpu-1209 (conflict resolutions only)",
+        "bfe3542b35 fix(capi-coop): no first pass for the send-lock own write",
+        "40437f4a0d fix(capi-coop): the loss test reads SO_RCVBUF of its own socket",
+        "02b1a70fc7 docs(design): Windows cells point at docs/size/win-budget",
+        "2df0250973 merge origin/main e443c4a74d (engine.rs, both sides kept)"
+      ],
+      "verification_bullets": [
+        "By bx on 2df0250973: capi-coop shared_memory 8 and 9, group 3, default 23, send-lock form 27; clippy -D warnings capi-coop two forms; merge_keeps_parents_gate rc 0; perf_matrix --selftest rc 0. feature_public_surface_census is red on main itself (pico model), repaid by item 1468."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The prepared put's Ir per put against the base (opprofile put,none 8) is measured after landing."
+      ]
     }
   },
   "inventory_entries": {
