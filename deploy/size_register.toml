@@ -396,8 +396,8 @@ section = "4b"
 status = "not-started"
 families = ["declare"]
 cases = ["*"]
-owner = "u-lane"
-estimate = [2500, 3500]
+owner = "sessionsback"
+estimate = [200, 800]
 
 [[step]]
 id = "rem-P5"
@@ -407,8 +407,33 @@ section = "4e"
 status = "not-started"
 families = ["open-close", "text"]
 cases = ["*"]
-owner = "u-lane"
+owner = "sessionsback"
 estimate = [3000, 4500]
+
+[[step]]
+id = "rem-P1b"
+title = "a declaration's row built in its slot, not moved into it"
+design = "docs/design/sessions-remainder.md"
+section = "5"
+status = "not-started"
+families = ["declare"]
+cases = ["pico-client-coop-nostd"]
+owner = "sessionsback"
+estimate = [100, 250]
+after = ["rem-P5"]
+
+[[step]]
+id = "rem-P1r"
+title = "an unbuilt kind refused once, by type, and the row's callback made in one match"
+design = "docs/design/sessions-remainder.md"
+section = "5"
+status = "branch"
+branch = "sessionsback-p8-1210"
+families = ["declare"]
+cases = ["pico-client-coop-nostd", "pico-api-coop-nostd"]
+owner = "sessionsback"
+estimate = [150, 300]
+measured = ["pico-client-coop-nostd=-118", "pico-api-coop-nostd=-1377"]
 
 [[step]]
 id = "rem-P6"
@@ -462,11 +487,11 @@ measured = ["pico-client-coop-nostd=-286", "pico-client-coop-nostd-on-use=-258",
 id = "rem-P8"
 title = "the table core's growth and walks one body per job, generic over no row type"
 design = "docs/design/sessions-remainder.md"
-section = "4"
+section = "5"
 status = "not-started"
 families = ["peers", "residue", "rest"]
 cases = ["*"]
-owner = "u-lane"
+owner = "sessionsback"
 estimate = [300, 800]
 
 [[step]]
