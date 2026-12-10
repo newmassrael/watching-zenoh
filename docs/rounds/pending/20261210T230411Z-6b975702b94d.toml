@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/local-ci-gates"]
+decision = '''
+E18 failed four legs on main: the shm map leg read another backend, a Maybe value had no as_option, ChainRules lacked its BUILD form, a config-map removal was classed as upstream behaviour though it is wz-only, and the multicast group probe failed with ENODEV in the isolated network of 5ba6754f9c (hosted too).
+'''
+changes = '''
+crates and tests of E18: shm map uses its own backend; Maybe::as_option; ChainRules::BUILD; config-map removal is a wz-only class; the group probe is pinned to lo.
+'''
+verification = '''
+bx: Layer E18 60 of 61 legs passed (pc2, 1729s), the four legs this branch fixes among them. The one red leg, coop.zenoh-edges a_gets_timeout_and_consolidation_modes_hand_what_upstreams_do (wz hands two Timeout errors where upstream hands one), is red on main and hosted before this branch and is repaid in its own item.
+'''
+carry = '''
+none
+'''
