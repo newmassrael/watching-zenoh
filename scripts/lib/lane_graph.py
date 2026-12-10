@@ -66,12 +66,14 @@ directory is the tracked manifest of that name the workspace's members, its path
                                                    elsewhere), followed until nothing new is
                                                    named; a package directory a manifest names is
                                                    an edge, not a read
-    test_free(tree, spaces, builds, paths) -> (left_out, {path: listed_as})
+    test_free(tree, spaces, builds, paths, asks) -> (left_out, {path: listed_as})
                                                    of a closure's inputs, what a package built
                                                    only as a dependency does not compile: its
                                                    tests, benches, examples and test-only modules
                                                    left out, its other sources listed without
-                                                   their test-only items (`rust_scan`)
+                                                   their test-only items (`rust_scan`); and of a
+                                                   package built itself, the tests, benches and
+                                                   examples no build of it names (`untargeted`)
     rust_scan(text) -> RustScan                    a Rust source's test-only items, `mod`
                                                    declarations and string literals
     scan_of(tree, path) -> RustScan                `rust_scan` of a commit's blob, made once and
@@ -825,10 +827,12 @@ def feature_model(text: str, workspace_text: str) -> FeatureModel | None:
 
 
 class Ask(NamedTuple):
-    """What a build asks of a package it names: its features (None for every one) and whether
-    with the default set."""
+    """What a build asks of a package it names: its features (None for every one), whether with
+    the default set, and the targets of the package it compiles (`TARGET_KINDS` and
+    `<kind>:<name>`; None for every one)."""
     features: frozenset[str] | None
     default: bool
+    targets: frozenset[str] | None = None
 
 
 #: A package built with every feature: what a call this reader does not read the features of asks.
@@ -838,7 +842,8 @@ EVERY_FEATURE = Ask(None, True)
 def merge_asks(a: Ask, b: Ask) -> Ask:
     """One ask for a package two builds name: their union, which builds no less than either."""
     feats = None if a.features is None or b.features is None else a.features | b.features
-    return Ask(feats, a.default or b.default)
+    targets = None if a.targets is None or b.targets is None else a.targets | b.targets
+    return Ask(feats, a.default or b.default, targets)
 
 
 def _enabled(m: FeatureModel, asked: set[str], default: bool, every: bool) -> dict[str, set[str]] | None:
@@ -1623,12 +1628,119 @@ def _raw_places(tree, path: str, owner: str | None, narrowed: bool) -> set[str]:
     return out
 
 
+# -- what a build compiles of a package it names -------------------------------------------------
+#
+# A call that names targets (`--lib`, `--test it`, `--bins`) compiles no other target of the
+# package it names, and one that names none compiles its subcommand's own set: `cargo test` the
+# library, binaries, tests and examples, `cargo build`, `check`, `clippy` and `doc` the
+# library and binaries (`Ask.targets`). Of such a package, `test_free` leaves out the files
+# below `tests`, `examples` and `benches` that belong to a target no build of it compiles. A
+# file a kept file names (a `mod`, a `#[path]`, a string, a declared run-time read) is kept, so
+# a test module two targets share stays with the one compiled. Sources outside those directories
+# are kept whole: the library and the binaries share them.
+
+#: Each kind of target a package keeps in a directory of that name: the manifest's table of one
+#: target of the kind, and the `[package]` key that turns finding them off.
+TARGET_TABLES: dict[str, tuple[str, str]] = {
+    "tests": ("test", "autotests"),
+    "examples": ("example", "autoexamples"),
+    "benches": ("bench", "autobenches"),
+}
+#: Every kind a call may name: the library and the binaries besides those of `TARGET_TABLES`; one
+#: target is `<table>:<name>` (`test:it`, `bin:demo`).
+TARGET_KINDS = ("lib", "bins", *TARGET_TABLES)
+
+
+def package_targets(text: str) -> tuple[dict[str, tuple[bool, dict[str, str | None]]], list[str]]:
+    """Of a manifest: for each kind of `TARGET_TABLES`, whether cargo finds targets of the kind
+    itself and {name: the `path` given, or None} of each target of the kind it declares; and the
+    `path` of its `[lib]` and of each `[[bin]]` that gives one."""
+    kinds: dict[str, tuple[bool, dict[str, str | None]]] = {k: (True, {}) for k in TARGET_TABLES}
+    tables = {f"[{one}]": kind for kind, (one, _) in TARGET_TABLES.items()}
+    shared: list[str] = []
+    for header, body in _sections(text):
+        path = re.search(r'(?m)^\s*path\s*=\s*"([^"]+)"', body)
+        if header == "package":
+            for kind, (_, flag) in TARGET_TABLES.items():
+                m = re.search(rf"(?m)^\s*{flag}\s*=\s*(true|false)\b", body)
+                if m:
+                    kinds[kind] = (m.group(1) == "true", kinds[kind][1])
+        elif header in tables:
+            name = re.search(r'(?m)^\s*name\s*=\s*"([^"]+)"', body)
+            if name:
+                kinds[tables[header]][1][name.group(1)] = path.group(1) if path else None
+        elif header in ("lib", "[bin]") and path:
+            shared.append(path.group(1))
+    return kinds, shared
+
+
+def _root_places(d: str, path: str) -> tuple[str, ...]:
+    """The places a target whose root is `path` (from its package directory `d`) is made of: the
+    root, and the directory of a root named `main.rs`; none for a path that leaves the tree."""
+    root = _norm(_join(d, path))
+    if root is None:
+        return ()
+    return (root, posixpath.dirname(root)) if posixpath.basename(root) == "main.rs" else (root,)
+
+
+def _kind_targets(files: list[str], d: str, kind: str, auto: bool,
+                  declared: dict[str, str | None]) -> dict[str, tuple[str, ...]]:
+    """{name: its places} of each target of `kind` of the package in `d`, whose files are
+    `files`: those cargo finds (`<kind>/<name>.rs`, `<kind>/<name>/main.rs`) unless it is told
+    not to, and those the manifest declares, at the path it gives or where cargo looks."""
+    base = _join(d, kind) + "/"
+    found: dict[str, tuple[str, ...]] = {}
+    for p in files:
+        if not p.startswith(base):
+            continue
+        rest = p[len(base):].split("/")
+        if len(rest) == 1 and rest[0].endswith(".rs"):
+            found.setdefault(rest[0][:-3], (p,))
+        elif len(rest) == 2 and rest[1] == "main.rs":
+            found[rest[0]] = (p, base + rest[0])
+    out = dict(found) if auto else {}
+    for name, path in declared.items():
+        if path is None:
+            out[name] = found.get(name, (base + name + ".rs", base + name))
+        else:
+            out[name] = _root_places(d, path)
+    return out
+
+
+def untargeted(tree, d: str, files: list[str], targets: frozenset[str]) -> set[str]:
+    """Of `files`, the files of the package in `d`, those below `tests`, `examples` and
+    `benches` that belong to no target of `targets` (`Ask.targets`): a whole directory whose kind
+    has no target named, else the places of each target of the kind not named. A place that holds
+    a target named, or the library's or a binary's declared root, is never left out."""
+    kinds, shared = package_targets(tree.text(_join(d, "Cargo.toml")) or "")
+    found = {kind: _kind_targets(files, d, kind, auto, declared) for kind, (auto, declared) in kinds.items()}
+    keep: set[str] = {p for path in shared for p in _root_places(d, path)}
+    for kind, (one, _) in TARGET_TABLES.items():
+        for name, places in found[kind].items():
+            if kind in targets or f"{one}:{name}" in targets:
+                keep.update(places)
+    out: set[str] = set()
+    for kind, (one, _) in TARGET_TABLES.items():
+        if kind in targets:
+            continue
+        base = _join(d, kind) + "/"
+        named = {t.split(":", 1)[1] for t in targets if t.startswith(one + ":")}
+        if named:
+            drop = {pl for name, places in found[kind].items() if name not in named for pl in places}
+            out.update(p for p in files if p.startswith(base) and _held(p, drop))
+        else:
+            out.update(p for p in files if p.startswith(base))
+    return {p for p in out if not _held(p, keep)}
+
+
 def test_free(tree, spaces: dict[str, Workspace], builds: dict[str, set[str]],
-              paths: set[str]) -> tuple[set[str], dict[str, str]]:
+              paths: set[str], asks: dict[str, dict[str, Ask]] | None = None) -> tuple[set[str], dict[str, str]]:
     """Of `paths`, the inputs of the closure of `builds` ({workspace root: root keys}), what a
     lane reads of a package it builds only as a dependency (see the section above): (the paths
     left out, {path: what it is listed with in place of its blob}). A package that is a root in
-    any workspace is read whole, and so is a file whose deepest package is outside the closure."""
+    any workspace is read whole but for the targets no build of it compiles (`asks`, each root
+    key's `Ask`; a key without one compiles every target), and a file whose deepest package is
+    outside the closure is read whole."""
     level: dict[str, int] = {}
     for ws in spaces.values():
         for p in ws.packages.values():
@@ -1656,12 +1768,37 @@ def test_free(tree, spaces: dict[str, Workspace], builds: dict[str, set[str]],
                 for name, lit in _scan_of(tree, p).test_mods:
                     targets.update(_mod_places(p, name, lit))
         dropped.update(p for p in files if _held(p, targets))
+    # A package the lane builds itself compiles the targets its builds name (the section above);
+    # one any build names with no target listed compiles every one.
+    chosen: dict[str, frozenset[str] | None] = {}
+    for root, keys in builds.items():
+        held = (asks or {}).get(root, {})
+        for k in keys:
+            got = held[k].targets if k in held else None
+            for d in spaces[root].packages[k].dirs:
+                was = chosen.get(d, got)
+                chosen[d] = None if was is None or got is None else was | got
+    narrowed: dict[str, list[str]] = {}
+    for p in sorted(paths):
+        o = owners[p]
+        if o is not None and level[o] == 2 and chosen.get(o) is not None:
+            narrowed.setdefault(o, []).append(p)
+    for d, files in narrowed.items():
+        dropped |= untargeted(tree, d, files, chosen[d])
     kept = sorted(p for p in paths if p not in dropped)
     while kept and dropped:
         found: set[str] = set()
         for p in kept:
             o = owners[p]
             found |= _places(tree, p, o, o is not None and level[o] == 1)
+            # A kept source of a narrowed package loads every module it declares, its tests'
+            # included: the build compiles that source's tests.
+            if o in narrowed and p.endswith(".rs"):
+                scan = _scan_of(tree, p)
+                for name in scan.mods:
+                    found.update(_mod_places(p, name, None))
+                for name, lit in scan.test_mods:
+                    found.update(_mod_places(p, name, lit))
         back = {q for q in dropped if _held(q, found)}
         dropped -= back
         kept = sorted(back)
@@ -2172,6 +2309,66 @@ def selftest() -> int:
     # Red if a package whose own tests are built is read narrowed: its test-only literal counts.
     expect("a package built with its tests reaches what its tests name",
            "share/test-only.txt" in dep_files and "share/dep-tests/one.txt" in dep_files, sorted(dep_files))
+    # A package a lane builds itself is read for the targets its builds compile (`untargeted`).
+    target_files = {
+        "t/Cargo.toml": '[workspace]\nmembers = ["tgt"]\n',
+        "t/Cargo.lock": 'version = 3\n\n[[package]]\nname = "tgt"\nversion = "0.1.0"\n',
+        "t/tgt/Cargo.toml": ('[package]\nname = "tgt"\nversion = "0.1.0"\n\n'
+                             '[[test]]\nname = "it"\npath = "tests/it/main.rs"\n'),
+        "t/tgt/src/lib.rs": "pub fn f() {}\n",
+        "t/tgt/tests/a.rs": "mod common;\n#[test]\nfn a() {}\n",
+        "t/tgt/tests/common.rs": "pub fn c() {}\n",
+        "t/tgt/tests/b.rs": '#[test]\nfn b() { wz_codegen_build::data("t/tgt/tests/it/files/fixture.txt"); }\n',
+        "t/tgt/tests/helper/mod.rs": "pub fn h() {}\n",
+        "t/tgt/tests/it/main.rs": "mod files;\n",
+        "t/tgt/tests/it/files/mod.rs": "#[test]\nfn i() {}\n",
+        "t/tgt/tests/it/files/fixture.txt": "f\n",
+        "t/tgt/examples/ex.rs": "fn main() {}\n",
+        "t/tgt/benches/bn.rs": "fn main() {}\n",
+    }
+    ttree = MemoryTree(target_files, {})
+    tspaces = workspaces(ttree)
+    tkey = tspaces["t"].find("tgt")[0]
+    tpaths, _tl, _tk = inputs(ttree, tspaces["t"], [tkey], {tkey: Ask(frozenset(), True)})
+    own = {p for p in tpaths if p.startswith("t/tgt/") and p.split("/")[2] in TARGET_TABLES}
+
+    def left_out(*asked: frozenset[str] | None) -> set[str]:
+        merged = None
+        for t in asked:
+            a = Ask(frozenset(), True, t)
+            merged = a if merged is None else merge_asks(merged, a)
+        held = {} if merged is None else {"t": {tkey: merged}}
+        return test_free(ttree, tspaces, {"t": {tkey}}, tpaths, held)[0]
+
+    # Red if a build that names its library alone keeps a test, an example or a bench.
+    expect("a build of the library alone reads none of its tests, examples or benches",
+           left_out(frozenset({"lib"})) == own, sorted(left_out(frozenset({"lib"}))))
+    # Red if a test target loses a module another target is the root of (`mod common;`), or a
+    # shared module directory, or keeps another target.
+    one = left_out(frozenset({"lib", "test:a"}))
+    expect("a build of one test keeps its modules and drops the other targets",
+           one == own - {"t/tgt/tests/a.rs", "t/tgt/tests/common.rs", "t/tgt/tests/helper/mod.rs"}, sorted(one))
+    # Red if a declared target's directory is not its own, or a file another target's directory
+    # holds is dropped though the target compiled declares it.
+    it = left_out(frozenset({"test:it"}))
+    expect("a declared target keeps its directory, and no other target",
+           "t/tgt/tests/it/files/mod.rs" not in it and "t/tgt/tests/a.rs" in it, sorted(it))
+    b = left_out(frozenset({"test:b"}))
+    expect("a file a compiled target declares is kept below another target",
+           "t/tgt/tests/it/files/fixture.txt" not in b and "t/tgt/tests/it/main.rs" in b, sorted(b))
+    # Red if a subcommand's own set is not what is kept, or a build that names no target, or two
+    # builds of which one names none, read less than the whole package.
+    expect("cargo test's own set drops the benches alone",
+           left_out(frozenset({"lib", "bins", "tests", "examples"})) == {"t/tgt/benches/bn.rs"})
+    expect("a build with every target, or merged with one, reads the whole package",
+           left_out() == set() and left_out(frozenset({"lib"}), None) == set())
+    expect("two builds read the targets of both",
+           left_out(frozenset({"test:a"}), frozenset({"examples"})) == own - {
+               "t/tgt/tests/a.rs", "t/tgt/tests/common.rs", "t/tgt/tests/helper/mod.rs", "t/tgt/examples/ex.rs"})
+    kinds, shared = package_targets('[package]\nname = "x"\nautotests = false\n\n[lib]\npath = "lib.rs"\n\n'
+                                    '[[bench]]\nname = "speed"\npath = "perf/speed.rs"\n')
+    expect("a manifest's target tables are read", kinds["tests"] == (False, {}) and
+           kinds["benches"] == (True, {"speed": "perf/speed.rs"}) and shared == ["lib.rs"], (kinds, shared))
     print(f"lane_graph selftest: {cases} cases pass")
     return 0
 

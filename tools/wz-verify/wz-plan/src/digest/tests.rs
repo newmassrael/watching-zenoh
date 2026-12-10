@@ -347,6 +347,7 @@ fn digest_moves_with_what_each_lane_reads_and_nothing_else() {
         unresolved: String::new(),
         features: None,
         default: true,
+        targets: None,
     };
     let (pairs, _links, why) = resolve_call(&ctx.base, &call).expect("a resolution");
     let names: Vec<String> = pairs
@@ -1302,6 +1303,10 @@ fn digest_a_test_leg_part_reads_the_crate_its_call_tests_alone() {
         &[("crates/support/src/lib.rs", Some("pub fn h() { 2; }\n"))],
         &[],
     );
+    let tests_only = fx.commit(
+        &[("crates/leaf/tests/t.rs", Some("#[test]\nfn t() {}\n"))],
+        &[],
+    );
     let mut dg = Digester::new(fx.root());
     let mut at = |rev: &str, lane: &str| -> String {
         dg.digest(rev, lane, Some(reader), None).expect("a digest")
@@ -1330,6 +1335,12 @@ fn digest_a_test_leg_part_reads_the_crate_its_call_tests_alone() {
         at(&leaf, "C1ay"),
         at(&support, "C1ay"),
         "the whole lane reads both crates"
+    );
+    // Red if a leg that names its library alone is keyed by its package's tests too.
+    assert_eq!(
+        at(&support, "C1ay:leaf"),
+        at(&tests_only, "C1ay:leaf"),
+        "a leg of the library alone is not moved by its package's tests"
     );
 }
 

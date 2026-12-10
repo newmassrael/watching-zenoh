@@ -2849,13 +2849,18 @@ fn tell_face<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallba
     )
 }
 
+/// One message told to a face ([`tell_face_by`]): the row it names, the message, and whether it is
+/// the change itself; what its link answered, as [`Legs::tell`] answers.
+#[cfg(feature = "interest-answer")]
+type TellOne<'t> = dyn FnMut(Option<DeclaredRow>, &Delta<'_>, bool) -> Option<bool> + 't;
+
 /// [`tell_face`] through `tell`, which sends one message to the face as [`Legs::tell`] answers,
 /// told whether the message is the change itself, which shares the change's entry in a plan, or
 /// an aggregate's, the face's alone: the one body of a face's tell, through the decision's legs
 /// and through a link lent to the writer of what the face is owed (`Replays::tell_owed`) alike.
 #[cfg(feature = "interest-answer")]
 fn tell_face_by<Abi: EngineCallbacks>(
-    tell: &mut dyn FnMut(Option<DeclaredRow>, &Delta<'_>, bool) -> Option<bool>,
+    tell: &mut TellOne<'_>,
     row: Option<DeclaredRow>,
     delta: &Delta<'_>,
     asked: Option<(
@@ -2869,16 +2874,14 @@ fn tell_face_by<Abi: EngineCallbacks>(
     let mut took = Some(true);
     let mut told = false;
     // An aggregate's message is its face's alone, so it takes no entry another face shares.
-    let mut tell_aggregate =
-        |tell: &mut dyn FnMut(Option<DeclaredRow>, &Delta<'_>, bool) -> Option<bool>,
-         message: &Delta<'_>| {
-            told = true;
-            let this = tell(None, message, false);
-            if took == Some(true) {
-                took = this;
-            }
-            this == Some(true)
-        };
+    let mut tell_aggregate = |tell: &mut TellOne<'_>, message: &Delta<'_>| {
+        told = true;
+        let this = tell(None, message, false);
+        if took == Some(true) {
+            took = this;
+        }
+        this == Some(true)
+    };
     let plain = match *delta {
         Delta::Entity {
             kind: DeclaredKind::Subscriber,

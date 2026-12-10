@@ -1558,7 +1558,7 @@ impl Digester {
         self.spent.add("built: inputs", since);
         let since = Instant::now();
         let (dropped, views) =
-            lane_graph::test_free(tree, &b.spaces, builds, &files, &mut self.scans)?;
+            lane_graph::test_free(tree, &b.spaces, builds, &files, &key.2, &mut self.scans)?;
         self.spent.add("built: test_free", since);
         let got = Rc::new(Built {
             files,
