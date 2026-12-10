@@ -561,7 +561,11 @@ IMAGES = (
         # 2,248 bytes over 17 frames on 2026-11-30, read by Layer Qzk on a build host at c36fb81320:
         # the loop's round out of line (`RunningNode::round`), the node driven where `start` put
         # it (`wz_app_main` holds one copy of it, 80 bytes fewer).
-        peak=2248,
+        # 1,936 bytes over 11 frames on 2026-12-10, read by scripts/kit-lane.sh build at
+        # 08dedf8e16: the dial again, now under the session's open (`open` 616, `init_core` and
+        # its `memset`). The path of 2,560 through `ends_fit` and the endpoint text's writers
+        # is gone: a socket without IPv6 has its ends answered without writing them (8bed594f5f).
+        peak=1936,
     ),
     # The fixed client with its storage block taken from the kernel heap at start
     # (`overlays/t2g_client_heap.conf`, CONFIG_WZ_STORAGE_HEAP, feature `heap-storage`): the code of
@@ -581,7 +585,11 @@ IMAGES = (
         # 2,248 bytes over 17 frames on 2026-11-30, read by Layer Qzk on a build host at c36fb81320:
         # the loop's round out of line (`RunningNode::round`), the node driven where `start` put
         # it (`wz_app_main` holds one copy of it, 80 bytes fewer).
-        peak=2248,
+        # 1,936 bytes over 11 frames on 2026-12-10, read by scripts/kit-lane.sh build at
+        # 08dedf8e16: the dial again, now under the session's open (`open` 616, `init_core` and
+        # its `memset`). The path of 2,560 through `ends_fit` and the endpoint text's writers
+        # is gone: a socket without IPv6 has its ends answered without writing them (8bed594f5f).
+        peak=1936,
     ),
     # The same client with the session coalescing a send window into one datagram
     # (`overlays/t2g_client_batching.conf`). The batch writer and its flush path are two more
@@ -639,7 +647,11 @@ IMAGES = (
         # 2,248 bytes over 17 frames on 2026-11-30, read by Layer Qzk on a build host at c36fb81320:
         # the loop's round out of line (`RunningNode::round`), the node driven where `start` put
         # it (`wz_app_main` holds one copy of it, 80 bytes fewer).
-        peak=2248,
+        # 1,984 bytes over 11 frames on 2026-12-10, read by scripts/kit-lane.sh build at
+        # 08dedf8e16: the dial again, now under the session's open (`open` 616, `init_core` and
+        # its `memset`). The path of 2,560 through `ends_fit` and the endpoint text's writers
+        # is gone: a socket without IPv6 has its ends answered without writing them (8bed594f5f).
+        peak=1984,
     ),
     # The fixed client that ASKS (`overlays/t2g_client_get.conf`): the getter of
     # `wz_session_mcu::slot_getter` is the application layer the observer's drain runs inside, and
@@ -749,7 +761,12 @@ IMAGES = (
         # 2,660 bytes over 14 frames on 2026-11-30, read by Layer Qzk on a build host at
         # c36fb81320: the same receive, `wz_app_main` 80 bytes less once the node is driven where
         # `start` put it.
-        peak=2660,
+        # 1,968 bytes over 11 frames on 2026-12-10, read by scripts/kit-lane.sh build at
+        # 08dedf8e16: the dial under the session's open, as the fixed client's (8bed594f5f). The
+        # receive of a reply is no longer on a chain of direct calls: the executor polls the
+        # pump's future through its erased table (`run_among` to `poll_erased`), a call
+        # through a register, which the stack bound gate follows and this reader does not.
+        peak=1968,
     ),
     # The fixed client over the secure channel (`overlays/t2g_client_tls.conf`, decision D9):
     # the dial completes a TLS 1.3 handshake in Mbed TLS before the session sees a byte, and every
