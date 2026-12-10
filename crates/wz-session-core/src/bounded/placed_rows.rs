@@ -88,8 +88,15 @@ impl<T, const N: usize> PlacedRows<T, N> {
     /// Make the rows anew: those made before are dropped, and then the first `count` of the
     /// storage, all of it where `count` is past it, are made by `make`, handed each row's index in
     /// order.
-    pub fn make_with(&mut self, count: usize, mut make: impl FnMut(usize) -> T) {
+    pub fn make_with(&mut self, count: usize, make: impl FnMut(usize) -> T) {
         self.drop_made();
+        self.make_to(count, make);
+    }
+
+    /// Make the rows past those made, until the first `count` of the storage are, all of it where
+    /// `count` is past it, by `make`, handed each row's index in order; those made before stay as
+    /// they are.
+    pub fn make_to(&mut self, count: usize, mut make: impl FnMut(usize) -> T) {
         let first = self.rows.as_mut_ptr().cast::<u8>();
         let mut write = |at: *mut u8, index: usize| {
             // SAFETY: `make_rows` hands each row of the storage it makes once, aligned for a `T`
@@ -99,8 +106,9 @@ impl<T, const N: usize> PlacedRows<T, N> {
         // The count is opaque to the optimiser, so a caller that asks for a constant, the storage's
         // `N` among them, still calls the one body with a length, never a body made for it.
         let count = core::hint::black_box(count);
-        // SAFETY: `first` is the first of the storage's `room` rows, `size_of::<T>()` apart, none
-        // of which holds a value now, and `write` makes a `T` at the row it is handed.
+        // SAFETY: `first` is the first of the storage's `room` rows, `size_of::<T>()` apart, the
+        // first `made` of which hold values and the rest none, and `write` makes a `T` at the row
+        // it is handed.
         unsafe {
             make_rows(
                 &mut self.head,
@@ -110,6 +118,20 @@ impl<T, const N: usize> PlacedRows<T, N> {
                 &mut write,
             );
         }
+    }
+
+    /// The last row made, which the rows hold no more; `None` where none is made.
+    pub fn pop(&mut self) -> Option<T> {
+        let last = self.head.made.checked_sub(1)?;
+        self.head.made = last;
+        // SAFETY: the row was made, so it lies in the storage and holds a value, which no count
+        // covers now: it is read out once.
+        Some(unsafe { self.rows.as_ptr().cast::<T>().add(last).read() })
+    }
+
+    /// How many rows the storage holds, made or not.
+    pub fn room(&self) -> usize {
+        self.head.room
     }
 
     /// The rows made.
@@ -256,6 +278,38 @@ mod tests {
             *row = 5;
         }
         assert_eq!(rows.as_slice(), [5], "a made row is written in place");
+    }
+
+    /// Rows made past those made keep the ones before and stop at the storage, and the last row made
+    /// is handed out, the storage keeping its room for it to be made again. Turned red by a make
+    /// that starts over (`make_to`), or by a `pop` that leaves the row it hands out among those
+    /// made, dropped a second time.
+    #[test]
+    fn placed_rows_grow_and_shrink_at_their_end() {
+        let dropped = Rc::new(Cell::new(0));
+        let counted = |index: usize| Counted {
+            tag: index as u32,
+            dropped: Rc::clone(&dropped),
+        };
+        let tags = |rows: &PlacedRows<Counted, 3>| -> std::vec::Vec<u32> {
+            rows.iter().map(|row| row.tag).collect()
+        };
+        let mut rows: PlacedRows<Counted, 3> = PlacedRows::new();
+        assert!(rows.pop().is_none(), "no row made, none handed out");
+        assert_eq!(rows.room(), 3);
+        rows.make_to(2, counted);
+        rows.make_to(1, |_| unreachable!("the rows asked for are made"));
+        assert_eq!(tags(&rows), [0, 1]);
+        rows.make_to(usize::MAX, counted);
+        assert_eq!(tags(&rows), [0, 1, 2], "the storage's rows, and no more");
+        assert_eq!(dropped.get(), 0, "the rows made before stay");
+        assert_eq!(rows.pop().map(|row| row.tag), Some(2));
+        assert_eq!(dropped.get(), 1, "the row handed out, dropped by its taker");
+        assert_eq!((tags(&rows), rows.room()), (std::vec![0, 1], 3));
+        rows.make_to(3, counted);
+        assert_eq!(tags(&rows), [0, 1, 2], "made again");
+        drop(rows);
+        assert_eq!(dropped.get(), 4, "each row once");
     }
 
     /// Placed rows drop each row they made once, and no row they did not make: those of an earlier
