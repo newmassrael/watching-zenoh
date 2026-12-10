@@ -11366,6 +11366,26 @@ mod tests {
         ));
     }
 
+    /// A read's sleep ends at the face's own time to the microsecond: a face backing off until
+    /// 5,000 µs, read at 1,500 µs, is slept on for 3,500 µs, neither short of it (a sleep that ends
+    /// early only to sleep again) nor past it. CONTROL: the face backs off until 5,000 µs. Turned
+    /// red by a bound rounded to whole milliseconds on its way to the wait.
+    #[test]
+    fn a_reads_sleep_ends_at_the_faces_time_to_the_microsecond() {
+        let mut faces = supervisor(Link::Idle, 1);
+        set_life(&mut faces, backing_off());
+        assert_eq!(
+            faces.face(0).map(|face| face.life.phase()),
+            Some(LinkPhase::Backoff { until_us: 5_000 }),
+            "CONTROL: backing off"
+        );
+        let wait = faces.idle_wait(&(), 10, &mut || 1_500u64, [], None);
+        assert!(
+            matches!(wait, IdleWait::Sleep(3_500)),
+            "the sleep is the 3,500 µs left of the backoff"
+        );
+    }
+
     /// A read sleeps to the end of a wait to dial again, and to the next look of a dial under way
     /// when its deadline is later, and reads the clock once at most however often its faces need
     /// the time; a face standing by gives no time, and its read takes none from the clock. A link
