@@ -291,6 +291,13 @@ recipe = ["bash", "scripts/build-wz-fixture.sh", "capi-c", "lifecycle"]
 inputs = ["scripts/build-wz-fixture.sh", "scripts/lib/wz-builds.sh", "scripts/lib/artifact-root.sh"]
 products = ["crates/target/fixtures/wz-capi-c-lifecycle/debug/libwz_capi_c.so"]
 
+[[fixture]]
+name = "wz-capi-c-release"
+store = "cargo"
+recipe = ["bash", "scripts/build-wz-fixture.sh", "capi-c", "release"]
+inputs = ["scripts/build-wz-fixture.sh", "scripts/lib/wz-builds.sh", "scripts/lib/artifact-root.sh"]
+products = ["crates/target/fixtures/wz-capi-c-release/release/libwz_capi_c.so"]
+
 # The node the `slot-group` declaration names, packaged as a deployer receives it: a member of a
 # multicast group that pico peers join (Layer M, `wz_declared_group_pico_interop`).
 [[fixture]]

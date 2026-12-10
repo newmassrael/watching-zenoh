@@ -78,7 +78,7 @@ consequences:
 | `wz-capi-c-oracle` | cargo store, located (`build-wz-fixture.sh capi-c oracle --where`) | `build-wz-fixture.sh capi-c oracle`: the arm read from the oracle's header (`WZ_ZENOH_C_PREFIX`, else the `zenoh-c` fixture, made first) by `wz_config.py --drop-in-features c`, the engine `WZ_CAPI_C_ENGINE` (coop unless named), the observation plane; `wz-builds.sh` | `crates/target/fixtures/wz-capi-c-oracle/<engine>-<digest of the cargo words>/debug/libwz_capi_c.{so,a}` and `capabilities-on` beside the profile | `wz_capi_c_cdylib`, `wz_capi_c_staticlib`, `wz_capi_c_capabilities_on`; lanes C1cc (coop, and tokio for the capability doors), C1ce, C1cd, M (tokio) |
 | `wz-capi-c-default`, `wz-capi-c-lifecycle` | cargo store | `build-wz-fixture.sh capi-c default|lifecycle` | `crates/target/fixtures/wz-capi-c-{default,lifecycle}/debug/libwz_capi_c.so` | `wz_capi_c_default_cdylib`, `wz_capi_c_lifecycle_cdylib` (a named `WZ_CAPI_C_LIFECYCLE_LIB` first); lanes C1cc, Z |
 | `wz-plugin-example`, `wz-volume-example` | cargo store, located (`build-wz-fixture.sh cdylib <package> --where`) | `build-wz-fixture.sh cdylib <package>` | `crates/target/fixtures/<package>/debug/lib<package>.so` (`.dylib` on macOS) | the plugin and volume host tests of wz-runtime-tokio and wz-storage-volumes, `wz_plugin_dynamic_loading_pico.rs`, `apfull_dynamic_volume_pico_interop.rs`; lanes C1bp, C1bv, E14 |
-| the release `libwz_capi_c.so` of the throughput differential | cargo, lane P | the lane builds it | `crates/target/release/libwz_capi_c.so` | `wz_capi_c_release_cdylib`; not yet a fixture |
+| `wz-capi-c-release` | cargo store | `build-wz-fixture.sh capi-c release`: the default features, release profile | `crates/target/fixtures/wz-capi-c-release/release/libwz_capi_c.so` | `wz_capi_c_release_cdylib` (the throughput differential); lane P |
 
 ## What is left, in order
 
@@ -114,11 +114,11 @@ consequences:
    the `pico-forms` fixture, so `WZ_PICO_FORMS_REQUIRE` is gone. An in-tree recipe (oracle,
    cargo) runs under a lock of its name in the tree, since it replaces its products in place.
 4. **The zenoh-c ABI's library.** Done for the oracle form (the oracle's arm and the named
-   engine), the default form and the lifecycle form, each in a target directory of its own, so
-   the lanes no longer restore a shared path after them. Left: the release form the throughput
-   differential reads (lane P, `wz_capi_c_release_cdylib`), after the network steps below.
+   engine), the default form, the lifecycle form and the release form the throughput
+   differential reads (lane P), each in a target directory of its own, so the lanes no longer
+   restore a shared path after them.
 5. **What a C library leaves its program.** Done: each recipe of wz's C libraries (the zenoh-c
-   ABI's oracle, default and lifecycle forms, the pico library's reference, default and arm forms)
+   ABI's oracle, default, lifecycle and release forms, the pico library's reference, default and arm forms)
    reads the library it made with `shipped_names.py --imports`, and a shipped ELF is held to the
    same rule by `--check`. A strong symbol the library leaves undefined must be bound to a symbol
    version of a library it needs (`elf_facts.unbound_imports`); any other refuses every program

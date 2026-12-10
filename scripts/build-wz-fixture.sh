@@ -17,7 +17,7 @@
 #   bash scripts/build-wz-fixture.sh pico-arm <arm>        the pico C library of a header arm,
 #                                                          st|default|local|mcdecl|reth|integration
 #   bash scripts/build-wz-fixture.sh capi-c <form>         the zenoh-c ABI's library,
-#                                                          default|lifecycle|oracle
+#                                                          default|lifecycle|release|oracle
 #   bash scripts/build-wz-fixture.sh capi-c oracle --where where the oracle form is
 #   bash scripts/build-wz-fixture.sh declared-node <node>  the packaged node a declaration names
 #
@@ -82,7 +82,7 @@ refuse() {
     echo "  usage: build-wz-fixture.sh package <package> [--where] | cdylib <package> [--where] |" >&2
     echo "         hold-a-listener | dial-a-listener |" >&2
     echo "         pico-library reference|default | pico-arm <arm> |" >&2
-    echo "         capi-c default|lifecycle|oracle [--where] |" >&2
+    echo "         capi-c default|lifecycle|release|oracle [--where] |" >&2
     echo "         declared-node <node>" >&2
     exit 2
 }
@@ -132,6 +132,7 @@ case "${1:-}" in
         case "${2:-}" in
             default) wz_build_capi_c_default "$WZ_ARTIFACTS/crates/target/fixtures/wz-capi-c-default" ;;
             lifecycle) wz_build_capi_c_lifecycle "$WZ_ARTIFACTS/crates/target/fixtures/wz-capi-c-lifecycle" ;;
+            release) wz_build_capi_c_release "$WZ_ARTIFACTS/crates/target/fixtures/wz-capi-c-release" ;;
             oracle)
                 # Its engine and its arm are the caller's (`WZ_CAPI_C_ENGINE`, `WZ_ZENOH_C_PREFIX`),
                 # so where it is depends on them, and the fixture is located by asking.

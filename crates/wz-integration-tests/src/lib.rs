@@ -1345,6 +1345,10 @@ pub mod common {
     /// The test fixture of the zenoh-c ABI's library with the doors a lifecycle client calls.
     pub const WZ_CAPI_C_LIFECYCLE_FIXTURE: &str = "wz-capi-c-lifecycle";
 
+    /// The test fixture of the zenoh-c ABI's library at the crate's default features, in the
+    /// release profile.
+    pub const WZ_CAPI_C_RELEASE_FIXTURE: &str = "wz-capi-c-release";
+
     /// The variable a caller names the capabilities of its own library in, a comma list of
     /// feature names over the crate's default.
     pub const WZ_CAPI_C_CAPABILITIES_ON: &str = "WZ_CAPI_C_CAPABILITIES_ON";
@@ -1379,18 +1383,14 @@ pub mod common {
 
     /// R3365 — the same cdylib, but the RELEASE build and only that.
     ///
-    /// [`wz_capi_c_cdylib`] prefers the debug artifact, which is right for a test
+    /// [`wz_capi_c_cdylib`] is a debug build, which is right for a test
     /// of behaviour and wrong for one of speed: the reference library the oracle
     /// installs is an optimised build, so a throughput figure for wz taken from a
     /// debug one measures the profile and not the implementation. A caller that
     /// compares speed asks for this one, and the guard against a stale artifact
     /// is the one the debug resolver has.
     pub fn wz_capi_c_release_cdylib() -> PathBuf {
-        let release = artifact("crates/target/release/libwz_capi_c.so");
-        assert!(
-            release.is_file(),
-            "{release:?} not found; run `cargo build --release -p wz-capi-c` first"
-        );
+        let release = wz_codegen_build::ensure_fixture(WZ_CAPI_C_RELEASE_FIXTURE);
         assert_capi_cdylib_is_not_stale(&release, &capi_c_package(), "wz-capi-c");
         release
     }

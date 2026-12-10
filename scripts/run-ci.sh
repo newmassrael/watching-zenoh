@@ -21706,12 +21706,9 @@ layer_p_throughput_differential() {
         _runci_skip not-asked "Layer P SKIP (opt-in measurement lane; --layer P or WZ_RUN_LAYER_P=1)"
         return 0
     fi
-    # The test refuses a stale release cdylib, so it is built first.
-    _p_cargo() {
-        (cd crates && cargo "$@")
-    }
     _runci_legs_open P || return 1
-    _runci_leg capi-c-release -- _p_cargo build --release -p wz-capi-c --quiet
+    # The test asks for the library itself; asked for first, so no build runs inside its own time.
+    _runci_leg capi-c-release -- _runci_fixture wz-capi-c-release
     wz_test_args wz-integration-tests zenoh_c_throughput_diff
     _runci_leg throughput-diff --after capi-c-release -- _runci_guarded_test P cargo test -p wz-integration-tests "${WZ_TEST_ARGS[@]}" --quiet -- --ignored --nocapture --test-threads=1
     _runci_legs_close
