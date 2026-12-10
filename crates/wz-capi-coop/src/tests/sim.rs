@@ -141,11 +141,36 @@ pub(super) const SEEDS: [u64; 8] = [
     u64::MAX,
 ];
 
-/// Run `test` under each of [`SEEDS`] in order. The first seed it fails under fails the test,
-/// that seed named in the message: a run of one seed is a function of it, so the seed is all a
-/// failure needs to be had again.
+/// The variable that names seeds a run takes beside [`SEEDS`] (`docs/design/flake-zero.md`,
+/// 5.2): the nightly lane names seeds drawn from the tree, and the value a red prints replays it.
+pub(super) const SEEDS_VARIABLE: &str = "WZ_SIM_SEEDS";
+
+/// The seeds a test of the world runs under: [`SEEDS`], then each seed `named` lists (decimal,
+/// or hexadecimal after `0x`, separated by commas or white space) in its order. A list that does
+/// not read is refused, not run as [`SEEDS`] alone: a lane that named seeds would otherwise pass on
+/// the fixed ones and report seeds it never ran.
+fn seeds_of(named: Option<&str>) -> Result<Vec<u64>, String> {
+    let _ = named;
+    Ok(SEEDS.to_vec())
+}
+
+/// The seeds of this run: [`seeds_of`] what [`SEEDS_VARIABLE`] holds. A value that does not read
+/// fails the test that asked, naming the variable.
+fn run_seeds() -> Vec<u64> {
+    let named = std::env::var_os(SEEDS_VARIABLE);
+    let read = match named.as_deref().map(std::ffi::OsStr::to_str) {
+        None => seeds_of(None),
+        Some(Some(text)) => seeds_of(Some(text)),
+        Some(None) => Err("the value is not UTF-8".to_string()),
+    };
+    read.unwrap_or_else(|why| panic!("{SEEDS_VARIABLE}: {why}"))
+}
+
+/// Run `test` under each seed of the run ([`run_seeds`]) in order. The first seed it fails under
+/// fails the test, that seed named in the message: a run of one seed is a function of it, so the
+/// seed is all a failure needs to be had again.
 pub(super) fn each_seed(test: impl Fn(u64)) {
-    for seed in SEEDS {
+    for seed in run_seeds() {
         if let Err(failure) = std::panic::catch_unwind(AssertUnwindSafe(|| test(seed))) {
             let said = failure
                 .downcast_ref::<String>()
@@ -4367,6 +4392,44 @@ fn schedule_of(seed: u64) -> (Vec<bool>, Vec<u8>) {
     let mut arrived = Vec::new();
     while end.recv_with(&mut |datagram: &[u8]| arrived.push(datagram[0])) {}
     (turns, arrived)
+}
+
+/// A run takes [`SEEDS`] and then the seeds its variable names, in their order, decimal or
+/// hexadecimal, between commas or white space; a value with no seed adds none. Turned red by a
+/// list that drops a named seed, reads one in another base or reorders them.
+#[test]
+fn a_run_takes_the_fixed_seeds_and_then_the_ones_it_names() {
+    assert_eq!(seeds_of(None), Ok(SEEDS.to_vec()), "CONTROL: none named");
+    assert_eq!(
+        seeds_of(Some("")),
+        Ok(SEEDS.to_vec()),
+        "CONTROL: an empty value"
+    );
+    let mut named = SEEDS.to_vec();
+    named.extend([0x10, 7, 0xff, u64::MAX]);
+    assert_eq!(
+        seeds_of(Some("0x10, 7\n0XfF 18446744073709551615")),
+        Ok(named)
+    );
+}
+
+/// A named seed that does not read refuses the whole list, naming the word: a lane that asked for
+/// seeds is not run on the fixed ones alone. Turned red by a word skipped, or a seed past 64 bits
+/// cut to fit.
+#[test]
+fn a_named_seed_that_does_not_read_refuses_the_list() {
+    for (value, word) in [
+        ("0x10,seven", "seven"),
+        ("18446744073709551616", "18446744073709551616"),
+        ("0x", "0x"),
+        ("-1", "-1"),
+    ] {
+        let refused = seeds_of(Some(value)).expect_err(value);
+        assert!(
+            refused.contains(&format!("`{word}`")),
+            "{value}: the refusal names the word: {refused}"
+        );
+    }
 }
 
 /// The seed decides the schedule, and the same seed the same schedule: which waits turn the world,
