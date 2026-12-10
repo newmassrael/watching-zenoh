@@ -18011,6 +18011,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let fresh = Passes {
                 wait: &own,
                 first: None,
+                sender: None,
             };
             #[cfg(wz_send_lock)]
             let passes = ran.unwrap_or(fresh);
@@ -18167,12 +18168,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut no_room = DroppedOn::none(0);
         // Marked as a publish's holder of the lock, as the take's put is while it holds it.
         let publishing = SendingOn::enter(&self.sending_on, Holder::Publish);
+        let sender = self.chain_sender();
         let fan = Fan {
             how: FaceSend::Probe,
             droppable,
             again: None,
             no_room: Some(&mut no_room),
-            sender: self.chain_sender(),
+            sender,
             wait: Some(&wait),
         };
         let out = self.legs_after_take(leg, fan, reached, Some(last));
@@ -18186,6 +18188,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let first = Passes {
             wait: &wait,
             first: Some((out, no_room)),
+            sender: Some(sender),
         };
         Some(self.on_faces(
             droppable,
@@ -19164,6 +19167,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Passes {
             wait,
             first: first_pass,
+            sender,
         } = passes;
         let droppable = wait.droppable();
         // A put whose first pass was made before this take (`Self::send_prepared`) goes on from
@@ -19176,7 +19180,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let mut first = first;
         let mut outcome = first_pass.as_ref().map_or(Ok(0), |(out, _)| *out);
-        let sender = self.chain_sender();
+        let sender = sender.unwrap_or_else(|| self.chain_sender());
         self.until_room(
             0,
             wait,
