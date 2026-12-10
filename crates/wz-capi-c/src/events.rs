@@ -292,11 +292,11 @@ fn whatami_c_from_wire(wire: u8) -> u8 {
 /// and a reading does not change.
 #[derive(Clone)]
 struct LinkState {
-    src: String,
-    dst: String,
+    src: wz_session_core::face::LinkLocator,
+    dst: wz_session_core::face::LinkLocator,
     /// The group locator of a group member's link, `None` on a unicast one.
-    group: Option<String>,
-    interfaces: Vec<String>,
+    group: Option<wz_session_core::face::GroupText>,
+    interfaces: wz_session_core::link::InterfaceNames,
     mtu: u16,
     is_streamed: bool,
     reliability: Option<z_reliability_t>,
@@ -304,7 +304,7 @@ struct LinkState {
     /// The common name of the end certificate a `tls/` or `quic/` link's peer presented
     /// ([`LinkSnapshot::auth_identifier`]).
     #[cfg(feature = "link-accessors")]
-    auth_identifier: Option<String>,
+    auth_identifier: Option<wz_session_core::credential_identity::CommonName>,
     /// The priorities the link serves, as upstream's link reports them
     /// ([`LinkSnapshot::reported_priorities`]).
     #[cfg(feature = "link-accessors")]
@@ -334,7 +334,7 @@ impl LinkState {
                 src: link.src.clone(),
                 dst: link.dst.clone(),
                 group: Some(group.locator.clone()),
-                interfaces: Vec::new(),
+                interfaces: wz_session_core::link::InterfaceNames::NONE,
                 mtu: ZENOH_UDP_MTU,
                 is_streamed: false,
                 reliability,
@@ -352,7 +352,10 @@ impl LinkState {
             // The three-state answer flattens HERE and nowhere else: upstream's
             // array has no "undetermined", so an undetermined lookup reports the
             // same empty array upstream reports for one.
-            interfaces: link.interfaces.clone().unwrap_or_default(),
+            interfaces: link
+                .interfaces
+                .clone()
+                .unwrap_or(wz_session_core::link::InterfaceNames::NONE),
             mtu: link.mtu,
             // A driver that cannot name its protocol cannot be called streamed;
             // upstream's `z_link_is_streamed` has no third answer, and `false`
@@ -363,7 +366,7 @@ impl LinkState {
             reliability,
             zid,
             #[cfg(feature = "link-accessors")]
-            auth_identifier: link.auth_identifier().map(String::from),
+            auth_identifier: link.auth_identifier().and(link.cert_common_name.clone()),
             #[cfg(feature = "link-accessors")]
             priorities: link.reported_priorities(face.is_qos),
         }
@@ -898,8 +901,8 @@ pub unsafe extern "C" fn z_link_interfaces(
             return;
         }
         // SAFETY: the caller's contract, delegated.
-        let names = unsafe { link_state(link) }
-            .map(|s| s.interfaces.clone())
+        let names: Vec<String> = unsafe { link_state(link) }
+            .map(|s| s.interfaces.iter().map(String::from).collect())
             .unwrap_or_default();
         // SAFETY: the caller's contract.
         unsafe { *interfaces_out = crate::string_array::owned_string_array_from(&names) };
@@ -2686,7 +2689,7 @@ mod tests {
             is_qos,
             is_multicast: false,
             is_shm: false,
-            links: Vec::new(),
+            links: wz_session_core::face::FaceLinks::new(),
             closed_whole: false,
         }
     }
@@ -2813,10 +2816,13 @@ mod tests {
         use wz_session_core::face::LinkSnapshot;
         let snapshot = LinkSnapshot {
             cause: wz_session_core::link::LinkCause::UNSTATED,
-            src: "tcp/127.0.0.1:7447".to_owned(),
-            dst: "tcp/127.0.0.1:35000".to_owned(),
+            src: "tcp/127.0.0.1:7447".try_into().expect("a locator"),
+            dst: "tcp/127.0.0.1:35000".try_into().expect("a locator"),
             kind: Some(wz_session_core::link::LinkKind::Udp),
-            interfaces: Some(vec!["lo".to_owned()]),
+            interfaces: wz_session_core::link::InterfaceNames::one(
+                wz_session_core::link::InterfaceBounds::BUILD,
+                "lo",
+            ),
             mtu: 65535,
             group: None,
             cert_common_name: None,
@@ -2876,14 +2882,16 @@ mod tests {
         use wz_session_core::face::{GroupLink, LinkSnapshot};
         let snapshot = LinkSnapshot {
             cause: wz_session_core::link::LinkCause::UNSTATED,
-            src: "udp/127.0.0.1:40000".to_owned(),
-            dst: "udp/127.0.0.1:40001".to_owned(),
+            src: "udp/127.0.0.1:40000".try_into().expect("a locator"),
+            dst: "udp/127.0.0.1:40001".try_into().expect("a locator"),
             kind: Some(wz_session_core::link::LinkKind::Udp),
             interfaces: None,
             mtu: 0,
             group: Some(GroupLink {
-                locator: "udp/224.0.0.224:7447".to_owned(),
-                endpoint: "udp/224.0.0.224:7447#iface=lo".to_owned(),
+                locator: "udp/224.0.0.224:7447".try_into().expect("a locator"),
+                endpoint: "udp/224.0.0.224:7447#iface=lo"
+                    .try_into()
+                    .expect("a locator"),
             }),
             cert_common_name: None,
             priorities: None,
@@ -2904,7 +2912,7 @@ mod tests {
             is_qos: false,
             is_multicast: true,
             is_shm: false,
-            links: vec![snapshot],
+            links: wz_session_core::face::FaceLinks::one(snapshot),
             closed_whole: false,
         };
         assert!(passes(None, &member));
@@ -2942,8 +2950,8 @@ mod tests {
         ] {
             let snapshot = LinkSnapshot {
                 cause: wz_session_core::link::LinkCause::UNSTATED,
-                src: "quic/127.0.0.1:7447".to_owned(),
-                dst: "quic/127.0.0.1:35000".to_owned(),
+                src: "quic/127.0.0.1:7447".try_into().expect("a locator"),
+                dst: "quic/127.0.0.1:35000".try_into().expect("a locator"),
                 kind: Some(kind),
                 interfaces: None,
                 mtu: 1200,
@@ -2972,13 +2980,16 @@ mod tests {
     fn link_of(kind: wz_session_core::link::LinkKind) -> LinkSnapshot {
         LinkSnapshot {
             cause: wz_session_core::link::LinkCause::UNSTATED,
-            src: "tls/127.0.0.1:7447".to_owned(),
-            dst: "tls/127.0.0.1:35000".to_owned(),
+            src: "tls/127.0.0.1:7447".try_into().expect("a locator"),
+            dst: "tls/127.0.0.1:35000".try_into().expect("a locator"),
             kind: Some(kind),
             interfaces: None,
             mtu: 1024,
             group: None,
-            cert_common_name: Some("router.example".to_owned()),
+            cert_common_name: wz_session_core::credential_identity::held_common_name(
+                "router.example",
+            )
+            .ok(),
             priorities: Some((6, 7)),
             reliable: None,
         }
@@ -3019,8 +3030,10 @@ mod tests {
 
         let mut member = link_of(LinkKind::Udp);
         member.group = Some(GroupLink {
-            locator: "udp/224.0.0.224:7447".to_owned(),
-            endpoint: "udp/224.0.0.224:7447#iface=lo".to_owned(),
+            locator: "udp/224.0.0.224:7447".try_into().expect("a locator"),
+            endpoint: "udp/224.0.0.224:7447#iface=lo"
+                .try_into()
+                .expect("a locator"),
         });
         let member = owned_link(LinkState::from_snapshot(&member, &transport(2, false)));
         assert_eq!(
@@ -3141,8 +3154,8 @@ mod tests {
         use wz_session_core::face::LinkSnapshot;
         let snapshot = LinkSnapshot {
             cause: wz_session_core::link::LinkCause::UNSTATED,
-            src: "tcp/a".to_owned(),
-            dst: "tcp/b".to_owned(),
+            src: "tcp/a".try_into().expect("a locator"),
+            dst: "tcp/b".try_into().expect("a locator"),
             kind: None,
             interfaces: None,
             mtu: 1024,
@@ -3305,7 +3318,7 @@ mod tests {
                 is_qos: false,
                 is_multicast: false,
                 is_shm: false,
-                links: Vec::new(),
+                links: wz_session_core::face::FaceLinks::new(),
                 closed_whole: false,
             }
         }
@@ -3354,8 +3367,8 @@ mod tests {
         }
         let link = LinkSnapshot {
             cause: wz_session_core::link::LinkCause::UNSTATED,
-            src: "tcp/127.0.0.1:7447".to_owned(),
-            dst: "tcp/127.0.0.1:35000".to_owned(),
+            src: "tcp/127.0.0.1:7447".try_into().expect("a locator"),
+            dst: "tcp/127.0.0.1:35000".try_into().expect("a locator"),
             kind: Some(wz_session_core::link::LinkKind::Tcp),
             interfaces: None,
             mtu: 65535,
@@ -3370,7 +3383,7 @@ mod tests {
             is_qos: false,
             is_multicast: false,
             is_shm: false,
-            links: vec![link],
+            links: wz_session_core::face::FaceLinks::one(link),
             closed_whole: false,
         };
         let listener = EventClosure::new(
