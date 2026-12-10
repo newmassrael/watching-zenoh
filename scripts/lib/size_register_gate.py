@@ -6,8 +6,8 @@ the size ledger is made of, which readings and designs took it apart, and the st
 back, with the state of each.
 
     size_register_gate.py --check [--branches] [--explain DIR]
-                                                    the register, the documents it names and the
-                                                    view it renders (below); with DIR, its rows
+                                                    the register and the documents it names
+                                                    (below), not the view; with DIR, its rows
                                                     against the explain reports kept there; with
                                                     --branches, in the clone that holds the lanes'
                                                     branches, a branch a step names is judged
@@ -15,8 +15,10 @@ back, with the state of each.
                                                     print the register with its readings and rows
                                                     taken from DIR's explain reports of SHA
     size_register_gate.py --render                  print the view (docs/size/README.md)
-    size_register_gate.py --selftest                every rule on fixtures, and the git checks on
-                                                    a temporary repository
+    size_register_gate.py --write-view              write the view: the landing's derive (below)
+    size_register_gate.py --selftest                every rule on fixtures, the git checks and two
+                                                    lanes' merge on temporary repositories, and
+                                                    the view's derive as bx.toml declares it
 
 ## What is where
 
@@ -53,11 +55,21 @@ exists, a landed step's commit is in the checked tree's history, and every file 
 is a document of the register and every document a file; (c) every landed step has a measurement,
 of cases it names; (d) the rows are what the explain reports give (with `--explain`), and every
 row's case has its reading; (e) no two steps still to land delete one body of one family and case
-unless one follows the other (`after`), so no byte is counted twice; and the view is the one the
-register renders. A clone with no history (shallow) or no branches cannot answer (b) for commits
+unless one follows the other (`after`), so no byte is counted twice. A clone with no history (shallow) or no branches cannot answer (b) for commits
 or branches: the gate says so and checks the rest. A lane's branch lives in the clone its lane works
 in, not in a hosted checkout or the landing's: a branch the clone lacks is said, and refused only
 with `--branches`, which the clone that holds the lanes' branches runs.
+
+## The view
+
+`docs/size/README.md` is a derived file: the register rendered (`render_view`), a function of the
+register alone. The landing queue's integrator writes it on every landing, by the derive action
+`size-view` of bx.toml (`--write-view`), and a conflict on it is settled by deriving it again on
+the merged tree (bx RFC 0024, 4.5a). So a lane commits the register and never the view, and two
+lanes that change different rows of the register do not meet in it. `--check` does not read the
+view: a lane's tree holds the view main last derived, and that is not a fault of the lane. The
+action reads only the register and the modules the run imports, so this module imports the size
+ledger's where it is used, not at its head.
 """
 
 from __future__ import annotations
@@ -66,6 +78,7 @@ import json
 import pathlib
 import posixpath
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -73,7 +86,6 @@ from dataclasses import dataclass
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from wz_config import read_decl_toml  # noqa: E402  the floor interpreter's TOML reader
-import size_ledger_gate as ledger  # noqa: E402  the cases, the areas and a function's name
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 REGISTER = pathlib.Path("deploy/size_register.toml")
@@ -81,6 +93,10 @@ LEDGER = pathlib.Path("deploy/size_ledger.json")
 DOCS = pathlib.Path("docs/size")
 DESIGNS = pathlib.Path("docs")
 VIEW = DOCS / "README.md"
+BX_TOML = pathlib.Path("bx.toml")
+#: The derive action of bx.toml that writes the view on every landing, and the command it runs.
+VIEW_ACTION = "size-view"
+WRITE_VIEW_RUN = "python3 -I scripts/lib/size_register_gate.py --write-view"
 
 STATUSES = ("landed", "branch", "not-started", "folded", "withdrawn")
 LIVE = ("branch", "not-started")
@@ -185,6 +201,7 @@ def ledger_keys(root: pathlib.Path) -> tuple[list[str], list[str]]:
 
 def family_of(families: list[dict], side: str, area: str, name: str) -> str:
     """The family a body of one side in one area is given (the module doc)."""
+    import size_ledger_gate as ledger  # noqa: PLC0415 -- the view's derive reads no ledger module
     if side == "wz":
         name = ledger.generic_key(name)
     for family in families:
@@ -257,11 +274,12 @@ def reach(step: dict, case: str, family: str) -> bool:
     return family in step["families"] and ("*" in step["cases"] or case in step["cases"])
 
 
-def check(text: str, root: pathlib.Path, git: Git, view: str | None,
+def check(text: str, root: pathlib.Path, git: Git,
           reports: dict[str, dict] | None = None,
           branches_held: bool = False) -> tuple[list[str], list[str]]:
     """Every rule of the module doc on a register's text: what is refused, and what could not be
     asked of this clone."""
+    import size_ledger_gate as ledger  # noqa: PLC0415 -- the view's derive reads no ledger module
     register, found = parse(text)
     if register is None:
         return found, []
@@ -447,8 +465,6 @@ def check(text: str, root: pathlib.Path, git: Git, view: str | None,
             if reading is not None and reading["pin"] != report["pin"]:
                 found.append(f"reading of {case}: pin {reading['pin']}, the report's {report['pin']}")
 
-    if view is not None and view != render_view(register):
-        found.append(f"{VIEW.as_posix()} is not what the register renders: write it with --render")
     return found, notes
 
 
@@ -473,9 +489,10 @@ def render_view(register: Register) -> str:
     out = [
         "# Size work: the register's view",
         "",
-        "Written by `python3 scripts/lib/size_register_gate.py --render` from",
-        f"`{REGISTER.as_posix()}`, and held to it by that gate's `--check`: edit the register, never",
-        "this file. The rows are the explain reports' bytes of each family of work in each area of",
+        f"Written from `{REGISTER.as_posix()}` on every landing by the landing's derive",
+        "(`size_register_gate.py --write-view`, the action `size-view` of bx.toml): edit the register,",
+        "never this file, and do not commit it. The rows are the explain reports' bytes of each family of",
+        "work in each area of",
         "each case (wz against zenoh-pico); the steps are the ones their designs state.",
         "",
     ]
@@ -535,6 +552,19 @@ def render_view(register: Register) -> str:
         out.append(f"| [{where}]({where}) | {document['about']} | "
                    f"{', '.join(document.get('replaces', [])) or '-'} |")
     return "\n".join(out) + "\n"
+
+
+def write_view(root: pathlib.Path) -> list[str]:
+    """Write the view of the register under 'root', as the landing's derive does (`--write-view`):
+    what the register's shape refuses, and nothing written then; else nothing. The view is a
+    function of the register alone, whatever the file held before."""
+    register, found = parse((root / REGISTER).read_text(encoding="utf-8"))
+    if register is None:
+        return found
+    (root / VIEW).parent.mkdir(parents=True, exist_ok=True)
+    with open(root / VIEW, "w", encoding="utf-8", newline="\n") as out:
+        out.write(render_view(register))
+    return []
 
 
 def load_reports(directory: pathlib.Path) -> dict[str, dict]:
@@ -601,6 +631,7 @@ def fixture_tree(base: pathlib.Path) -> pathlib.Path:
 
 
 def fixture_report(declare_wz: int) -> dict:
+    import size_ledger_gate as ledger  # noqa: PLC0415 -- the view's derive reads no ledger module
     return {"schema": ledger.EXPLAIN_SCHEMA, "case": "peer", "pin": "abc", "date": "2026-12-10",
             "areas": {"sessions": {"wz": {"symbols": [
                 {"name": "<a::Session<b::C>>::declare_row::<X>", "bytes": declare_wz},
@@ -645,7 +676,7 @@ def selftest() -> int:
         text = refresh(FIXTURE_HEAD + "\n" + MARK + "\n", {"peer": fixture_report(400)}, "abc123")
         register, _ = parse(text)
         view = render_view(register)
-        found, notes = check(text, root, git, view, {"peer": fixture_report(400)})
+        found, notes = check(text, root, git, {"peer": fixture_report(400)})
         expect("a whole register passes", found == [] and notes == [], found)
         expect("the rows are the report's, by family",
                [(r["area"], r["family"], r["wz"], r["pico"]) for r in register.all("row")]
@@ -653,9 +684,12 @@ def selftest() -> int:
                    ("sessions", "rest", 50, 70)], register.all("row"))
 
         def refused(name: str, changed: str, needle: str, reports: dict | None = None) -> None:
-            reg, _ = parse(changed)
-            found_now, _ = check(changed, root, git, render_view(reg) if reg else None, reports)
+            found_now, _ = check(changed, root, git, reports)
             expect(name, any(needle in f for f in found_now), found_now)
+
+        def tree_found(at: pathlib.Path) -> list[str]:
+            found_at, _ = check((at / REGISTER).read_text(encoding="utf-8"), at, git)
+            return found_at
 
         # (a) a losing row with no step to land.
         refused("a losing row no step reaches is refused",
@@ -664,8 +698,7 @@ def selftest() -> int:
                                 '[[accept]]\ncase = "peer"\narea = "sessions"\nfamily = "declare"\n'
                                 'reason = "the owner ruled it"\n', 1)
         accepted = accepted.replace('status = "not-started"', 'status = "withdrawn"')
-        reg, _ = parse(accepted)
-        found_now, _ = check(accepted, root, git, render_view(reg), None)
+        found_now, _ = check(accepted, root, git)
         expect("an accepted losing row passes", found_now == [], found_now)
         # (b) designs, sections, commits, branches, documents.
         refused("a design that is not there is refused",
@@ -677,11 +710,10 @@ def selftest() -> int:
                               'measured = ["peer=-120"]')
         refused("a landed step whose commit the tree lacks is refused", landed, "not in this tree's history")
         elsewhere = text.replace('status = "not-started"', 'status = "branch"\nbranch = "lane-y"')
-        reg, _ = parse(elsewhere)
-        found_now, notes = check(elsewhere, root, git, render_view(reg), None)
+        found_now, notes = check(elsewhere, root, git)
         expect("a branch the clone lacks is said, not judged, where the lanes' branches are not",
                found_now == [] and any("branch lane-y" in n for n in notes), (found_now, notes))
-        found_now, _ = check(elsewhere, root, git, render_view(reg), None, branches_held=True)
+        found_now, _ = check(elsewhere, root, git, branches_held=True)
         expect("a branch the clone lacks is refused where the lanes' branches are held",
                any("branch lane-y is not in this clone" in f for f in found_now), found_now)
         (root / DOCS / "steps" / "stray.md").write_text("# stray\n", encoding="utf-8")
@@ -692,7 +724,7 @@ def selftest() -> int:
         lane = text.replace('design = "docs/size/steps/s1.md"\nsection = "2"',
                             'design = "docs/design/lane.md"\nsection = "3"')
         reg, _ = parse(lane)
-        found_now, _ = check(lane, root, git, render_view(reg), None)
+        found_now, _ = check(lane, root, git)
         expect("a step whose design is a lane's note under docs/ passes", found_now == [], found_now)
         expect("the view gives each case's image and its distance to 1.0",
                "wz 480 B against zenoh-pico 310 B (1.55); at 1.0 wz is 310 B, 170 B less" in view, view)
@@ -703,7 +735,7 @@ def selftest() -> int:
                               'design = "docs/size/steps/s1.md"\nstatus = "folded"\ninto = ["S1"]\n'
                               'families = ["declare"]\ncases = ["peer"]\nowner = "size"\n\n[[document]]', 1)
         reg, _ = parse(folded)
-        found_now, _ = check(folded, root, git, render_view(reg), None)
+        found_now, _ = check(folded, root, git)
         expect("a step folded into another passes", found_now == [], found_now)
         expect("the view says what a folded step went into", "folded into S1" in render_view(reg),
                render_view(reg))
@@ -733,20 +765,73 @@ def selftest() -> int:
                               'families = ["declare"]\ncases = ["*"]\nowner = "other"\n'
                               'deletes = ["Session::declare_row"]\n\n[[document]]', 1)
         refused("two steps deleting one body of one family are refused", second, "both delete")
-        reg, _ = parse(second.replace('owner = "other"', 'owner = "other"\nafter = ["S1"]'))
-        found_now, _ = check(second.replace('owner = "other"', 'owner = "other"\nafter = ["S1"]'),
-                             root, git, render_view(reg), None)
+        found_now, _ = check(second.replace('owner = "other"', 'owner = "other"\nafter = ["S1"]'), root, git)
         expect("a step that follows the other passes", found_now == [], found_now)
-        # the view.
-        found_now, _ = check(text, root, git, view + "edited\n", None)
-        expect("a view not rendered from the register is refused",
-               any("not what the register renders" in f for f in found_now), found_now)
+        # the view is the landing's derive, not a fact --check judges.
+        (root / VIEW).write_text(view + "edited\n", encoding="utf-8")
+        found_now, _ = check(text, root, git)
+        expect("a view other than the register's render passes: the landing writes it", found_now == [],
+               found_now)
+        (root / VIEW).unlink()
         # the shape.
         _, found_now = parse(text.replace('owner = "size"', 'owner = "size"\nweight = 3'))
         expect("a key the register does not hold is refused", any("no key of a step" in f for f in found_now),
                found_now)
+        # Two lanes that change different rows of the register. Each lane's own tree passes --check
+        # with the view main last derived, so neither commits the view; their commits merge with no
+        # conflict, and the landing's derive on the merged tree writes the view of both rows.
+        lanes = pathlib.Path(tmp) / "lanes"
+        fixture_tree(lanes)
+        git_in = lambda *a: subprocess.run(["git", "-C", str(lanes), "-c", "user.name=t", "-c",
+                                            "user.email=t@t", *a], capture_output=True, text=True)
+        two = text.replace("[[document]]", '[[step]]\nid = "S2"\ntitle = "the other row"\n'
+                           'design = "docs/size/steps/s1.md"\nstatus = "not-started"\n'
+                           'families = ["declare"]\ncases = ["peer"]\nowner = "other"\n\n[[document]]', 1)
+        row_a = ("estimate = [100, 300]", "estimate = [150, 300]")
+        row_b = ('owner = "other"', 'owner = "lane-b"')
+        (lanes / REGISTER).write_text(two, encoding="utf-8")
+        write_view(lanes)
+        git_in("init", "-q", "-b", "main")
+        git_in("add", "-A")
+        git_in("commit", "-q", "-m", "main")
+
+        def lane(name: str, row: tuple[str, str], with_view: bool) -> list[str]:
+            git_in("switch", "-q", "-c", name, "main")
+            (lanes / REGISTER).write_text(two.replace(*row), encoding="utf-8")
+            if with_view:
+                write_view(lanes)
+            git_in("commit", "-q", "-am", name)
+            return tree_found(lanes)
+
+        found_a = lane("lane-a", row_a, False)
+        found_b = lane("lane-b", row_b, False)
+        expect("a lane's tree passes --check with the view main last derived", found_a == found_b == [],
+               (found_a, found_b))
+        git_in("switch", "-q", "lane-a")
+        merged = git_in("merge", "-q", "--no-edit", "lane-b")
+        expect("two lanes that change different rows and not the view merge with no conflict",
+               merged.returncode == 0, merged.stdout + merged.stderr)
+        expect("the derive on the merged tree writes the view of both rows",
+               write_view(lanes) == [] and (lanes / VIEW).read_text(encoding="utf-8")
+               == render_view(parse(two.replace(*row_a).replace(*row_b))[0])
+               and "150 to 300" in (lanes / VIEW).read_text(encoding="utf-8")
+               and "lane-b" in (lanes / VIEW).read_text(encoding="utf-8"), merged.returncode)
+        derived = (lanes / VIEW).read_text(encoding="utf-8")
+        (lanes / VIEW).write_text("a side the integrator took\n", encoding="utf-8")
+        write_view(lanes)
+        expect("the derive writes the same view whatever the file held before",
+               (lanes / VIEW).read_text(encoding="utf-8") == derived)
+        git_in("checkout", "-q", "--", VIEW.as_posix())
+        lane("lane-c", row_a, True)
+        lane("lane-d", row_b, True)
+        met = git_in("merge", "-q", "--no-edit", "lane-c")
+        unmerged = git_in("diff", "--name-only", "--diff-filter=U").stdout.split()
+        expect("two lanes that each commit the view meet in a conflict confined to the view",
+               met.returncode != 0 and unmerged == [VIEW.as_posix()], (met.returncode, unmerged))
+        git_in("merge", "--abort")
+
         # a clone that cannot answer says so.
-        found_now, notes = check(text, root, NoGit(branches=None), view, None)
+        found_now, notes = check(text, root, NoGit(branches=None))
         expect("a clone with no branches is said, not judged",
                found_now == [] and any("no branches" in n for n in notes), (found_now, notes))
         # the git questions on a real repository.
@@ -767,6 +852,43 @@ def selftest() -> int:
                and not real.has_commit("0" * 40) and real.branches() == {"main", "side"}
                and not real.shallow(), (real.branches(), real.shallow()))
 
+    # The landing's derive of the view, as bx.toml declares it: the integrator runs it on every
+    # landing, and in a copy that holds only its declared inputs (as bx runs a kept action) it
+    # writes the view the register renders and no other file.
+    decl = read_decl_toml((ROOT / BX_TOML).read_text(encoding="utf-8"))
+    action = (decl.get("actions") or {}).get(VIEW_ACTION) or {}
+    inputs = action.get("inputs") or []
+    derive = (decl.get("land") or {}).get("derive") or []
+    expect("the landing derives the view", VIEW_ACTION in derive, derive)
+    expect("the view's action runs --write-view and writes the view alone",
+           action.get("run") == WRITE_VIEW_RUN and action.get("outputs") == [VIEW.as_posix()], action)
+    expect("the view's action names each file it reads and reads the register",
+           REGISTER.as_posix() in inputs and not any(c in p for p in inputs for c in "*?"), inputs)
+    with tempfile.TemporaryDirectory() as tmp:
+        copy = pathlib.Path(tmp)
+        for path in inputs:
+            if (ROOT / path).is_file():
+                (copy / path).parent.mkdir(parents=True, exist_ok=True)
+                (copy / path).write_bytes((ROOT / path).read_bytes())
+        fixture = refresh(FIXTURE_HEAD + "\n" + MARK + "\n", {"peer": fixture_report(400)}, "abc123")
+        (copy / REGISTER).parent.mkdir(parents=True, exist_ok=True)
+        (copy / REGISTER).write_text(fixture, encoding="utf-8")
+
+        def files() -> dict[str, bytes]:
+            return {p.relative_to(copy).as_posix(): p.read_bytes() for p in copy.rglob("*")
+                    if p.is_file() and "__pycache__" not in p.parts}
+
+        before = files()
+        done = subprocess.run([sys.executable, *shlex.split(WRITE_VIEW_RUN)[1:]], cwd=copy,
+                              capture_output=True, text=True)
+        after = files()
+        changed = sorted(p for p in set(before) | set(after) if before.get(p) != after.get(p))
+        expect("the view's action runs on its declared inputs alone", done.returncode == 0,
+               done.stdout + done.stderr)
+        expect("the view's action writes the view and nothing else", changed == [VIEW.as_posix()], changed)
+        expect("the view's action writes the view the register renders",
+               after.get(VIEW.as_posix()) == render_view(parse(fixture)[0]).encode("utf-8"))
+
     for failure in failures:
         print(f"  size-register selftest FAIL: {failure}", file=sys.stderr)
     print(f"  size-register selftest: {'FAIL' if failures else 'ok'}")
@@ -776,6 +898,11 @@ def selftest() -> int:
 def main(argv: list[str]) -> int:
     if argv == ["--selftest"]:
         return selftest()
+    if argv == ["--write-view"]:
+        found = write_view(ROOT)
+        for finding in found:
+            print(f"  size-register FAIL: {finding}", file=sys.stderr)
+        return 1 if found else 0
     if argv == ["--render"]:
         register, found = parse((ROOT / REGISTER).read_text(encoding="utf-8"))
         if register is None:
@@ -794,8 +921,7 @@ def main(argv: list[str]) -> int:
     rest = argv[2:] if held else argv[1:]
     if argv[:1] == ["--check"] and (rest == [] or (len(rest) == 2 and rest[0] == "--explain")):
         reports = load_reports(pathlib.Path(rest[1])) if rest else None
-        view = (ROOT / VIEW).read_text(encoding="utf-8") if (ROOT / VIEW).is_file() else ""
-        found, notes = check((ROOT / REGISTER).read_text(encoding="utf-8"), ROOT, Git(ROOT), view, reports,
+        found, notes = check((ROOT / REGISTER).read_text(encoding="utf-8"), ROOT, Git(ROOT), reports,
                              branches_held=held)
         for note in notes:
             print(f"  size-register: not asked: {note}")

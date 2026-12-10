@@ -34,6 +34,9 @@ WHAT EACH ACTION WRITES, read here from the code that writes it and never typed 
   python3 -I scripts/lib/red_life.py --sheriff --apply
       the red lanes file (red_life.WRITES), in place: an item names a row's owner there, and a
       `[land.merge]` driver merges it by its rows.
+  python3 -I scripts/lib/size_register_gate.py --write-view
+      the size register's view (size_register_gate.VIEW), whole: the register rendered, which
+      no item commits.
 
 --check reads `[land] derive` and each action it names and holds the action's `outputs` EQUAL, as
 a set of patterns, to what its code writes. A written path no pattern names is a finding (bx
@@ -73,6 +76,7 @@ import atomic_ledger  # noqa: E402
 import capi_abi_baseline_gate  # noqa: E402
 import gate_provenance_lint  # noqa: E402
 import red_life  # noqa: E402
+import size_register_gate  # noqa: E402
 import test_sets  # noqa: E402
 from wz_config import read_decl_toml  # noqa: E402
 
@@ -87,6 +91,7 @@ FILE_ROUND_RUN = "bash scripts/file-round.sh"
 ABI_FILE_RUN = "bash scripts/abi-file.sh"
 TEST_SETS_RUN = re.compile(r"python3 -I scripts/lib/test_sets\.py --file-pending (\S+)")
 RED_SHERIFF_RUN = "python3 -I scripts/lib/red_life.py --sheriff --apply"
+SIZE_VIEW_RUN = size_register_gate.WRITE_VIEW_RUN
 
 Read = Callable[[Path], str]
 
@@ -223,6 +228,8 @@ def writes_of(run: str, read: Read) -> Writes:
         # The rows of hosted reds the sheriff opens and closes, in the file whose other rows and
         # owners items write.
         return writes([(red_life.WRITES, IN_PLACE)])
+    if run.strip() == SIZE_VIEW_RUN:
+        return writes([(size_register_gate.VIEW.as_posix(), WHOLE)])
     raise Unreadable(f"no reader of what {run!r} writes: add one here, so its outputs are held to it")
 
 
@@ -410,6 +417,17 @@ def selftest() -> int:
     merged = check(sheriff_bx + '\n[land.merge.red-lanes]\npaths = ["deploy/red-lanes.json"]\ndriver = "m"\n',
                    read, [])
     expect("the sheriff's file with its merge driver passes", merged == [], merged)
+    view = writes_of(SIZE_VIEW_RUN, read)
+    # Red if the view is read as a file an item edits the rest of: it is the register rendered,
+    # written whole, so a conflict there is settled by deriving it again.
+    expect("the size view's derive writes the view whole", view == {"docs/size/README.md": WHOLE}, view)
+    view_bx = ('[actions.size-view]\nrun = "' + SIZE_VIEW_RUN + '"\noutputs = ["docs/size/README.md"]\n\n'
+               '[land]\nderive = ["size-view"]\n')
+    expect("the size view's declaration passes with no merge driver", check(view_bx, read, []) == [],
+           check(view_bx, read, []))
+    wide = check(view_bx.replace('"docs/size/README.md"', '"docs/size/**"'), read, [])
+    expect("a size view output wider than the view is named",
+           any("'docs/size/**' is not a pattern its code writes" in f for f in wide), wide)
     abi = abi_file_writes("scripts/lib/abi_register.py file\n", tree_read(ROOT))
     generated = sorted(path.as_posix() for family in abi_register.FAMILIES
                        for path in abi_register.generated(abi_register.read_register(

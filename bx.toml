@@ -832,6 +832,26 @@ inputs = [
 ]
 outputs = ["deploy/red-lanes.json"]
 
+# THE SIZE REGISTER'S VIEW (scripts/lib/size_register_gate.py, "The view"): docs/size/README.md is
+# the register rendered, a function of deploy/size_register.toml alone, written whole on every
+# landing. A lane commits the register and never the view, so two lanes that change different rows
+# of the register do not meet in the view, and a conflict there is settled by deriving it again on
+# the merged tree (bx RFC 0024, 4.5a). The inputs are the register and the files the run reads: the
+# gate, the two modules it imports for the run and the memory table its hold reads; the gate's
+# selftest runs this command in a copy holding only them. No `when`: the register is always there,
+# and the kept result answers a candidate whose inputs main already derived.
+[actions.size-view]
+run = "python3 -I scripts/lib/size_register_gate.py --write-view"
+inputs = [
+    "deploy/size_register.toml",
+    "scripts/lib/size_register_gate.py",
+    "scripts/lib/wz_config.py",
+    "scripts/lib/tool_memory.py",
+    "scripts/lib/tool_budgets.toml",
+]
+outputs = ["docs/size/README.md"]
+cache = true
+
 # THE WHOLE GATE AS A SET OF CHECKS the fleet judges unit by unit (bx RFC 0004): `bx --checks ci`.
 # A unit is one lane of `scripts/run-ci.sh`, run the way a hosted job runs it, or one part of a lane
 # the planner cuts into parts (Layer Qzk, a ceiling group a unit: `Qzk:<part>`; Layer Cmut, a mutation
@@ -889,6 +909,8 @@ local = "never"
 # `abi-file` reads, so `abi-file` runs after it (bx RFC 0029, 4.8); `file-round` reads nothing
 # `abi-file` writes, so the order has one direction. `regen-codegen` is not derived:
 # `scripts/land.sh` never regenerated either, and each candidate would pay a whole regeneration.
+# `size-view` writes the size register's view whole; it reads nothing another derive writes and
+# nothing reads what it writes, so it has no order with them.
 #
 # `window_max` is 1, so the integrator does not speculate: the hook is heavy and the workstation's
 # cores are shared, and a window above 1 runs several hook runs at once. Raise it when the queue
@@ -927,7 +949,7 @@ shared = [".debug", ".local/mn", "wz-kit-lane", ".cache/watching-zenoh/oracles/s
 [land]
 remote         = "origin"
 ref            = "main"
-derive         = ["abi-file", "file-round", "test-sets", "red-sheriff"]
+derive         = ["abi-file", "file-round", "test-sets", "red-sheriff", "size-view"]
 derived        = "commit"
 derive_message = "docs: File the landed item's round, ABI numbers and test records"
 strategy       = "merge"
