@@ -2831,8 +2831,12 @@
 "wz-capi-pico:--test=segment_sender_doors:6056c827 session-step" = ""
 "wz-capi-pico:--test=segment_sender_doors:6056c827 time-base" = ""
 "wz-capi-pico:--test=session_memory_door:af8920e9" = "wz-capi-pico|hook|--test=session_memory_door|"
+"wz-capi-pico:--test=session_memory_door:af8920e9 app-transport" = ""
+"wz-capi-pico:--test=session_memory_door:af8920e9 config-drive" = ""
 "wz-capi-pico:--test=session_memory_door:af8920e9 object-pool" = ""
 "wz-capi-pico:--test=session_memory_door:af8920e9 session-memory" = ""
+"wz-capi-pico:--test=session_memory_door:af8920e9 session-step" = ""
+"wz-capi-pico:--test=session_memory_door:af8920e9 time-base" = ""
 
 # A session's arena over a region of the program's memory (`tests/session_region_door.rs`), its
 # sessions in the simulated world over the program's transport.
@@ -3766,9 +3770,13 @@
 "wz-capi-pico:session_memory:b337b76f" = "wz-capi-pico|hook|session_memory|"
 "wz-capi-pico:session_memory:b337b76f session-memory" = ""
 "wz-capi-pico:session_memory_door::a_document:99049e0e" = "wz-capi-pico|hook|session_memory_door::a_document|"
+"wz-capi-pico:session_memory_door::a_document:99049e0e app-transport" = ""
 "wz-capi-pico:session_memory_door::a_document:99049e0e config-document" = ""
+"wz-capi-pico:session_memory_door::a_document:99049e0e config-drive" = ""
 "wz-capi-pico:session_memory_door::a_document:99049e0e object-pool" = ""
 "wz-capi-pico:session_memory_door::a_document:99049e0e session-memory" = ""
+"wz-capi-pico:session_memory_door::a_document:99049e0e session-step" = ""
+"wz-capi-pico:session_memory_door::a_document:99049e0e time-base" = ""
 "wz-capi-pico:sim_world:::e4da4c78" = "wz-capi-pico|lane|sim_world::|"
 "wz-capi-pico:sim_world:::e4da4c78 app-transport" = ""
 "wz-capi-pico:sim_world:::e4da4c78 config-drive" = ""
