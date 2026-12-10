@@ -6,7 +6,7 @@
 # `std` takes from its last Rust crate (the global allocator over the host's heap, a panic handler
 # that writes the panic's report and aborts, the personality routine the prebuilt `core` names),
 # which `wz-capi-pico`'s
-# `c_library_runtime!` defines here (docs/win-budget/std-heap.md, S1 and S2). The rlib stays free
+# `c_library_runtime!` defines here (docs/size/win-budget/std-heap.md, S1 and S2). The rlib stays free
 # of them, so a Rust program or test links it beside `std`.
 #
 # Built with the `capi-nostd` profile and its configuration, for the host's own target, from

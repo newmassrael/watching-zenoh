@@ -217,7 +217,7 @@ catalog_version = 2
 # the pico ABI, which reads no zenoh configuration, names the features it wants and so never does.
 core = ["rx-busy-poll", "open-plan"]
 # `os-host`: the engine a pico build runs its sessions on, the cooperative one on the host's own
-# calls without `std` (docs/c-abi-engine-and-memory.md, E1 and P1; docs/win-budget/std-heap.md,
+# calls without `std` (docs/c-abi-engine-and-memory.md, E1 and P1; docs/size/win-budget/std-heap.md,
 # S1: a C library has no `std` form). It is not a capability: no plane comes or goes with it, and
 # only a Zephyr image builds the crate without it (`os-zephyr`), from a manifest of its own. The
 # pico ABI has no other engine.
@@ -9772,7 +9772,7 @@ by default.
 '''
 
 # When a session of the cooperative engine takes the memory of its tables
-# (docs/c-abi-migration/heap-native.md, section 9). A form and not a capability: no door or plane
+# (docs/size/steps/heap-native.md, section 9). A form and not a capability: no door or plane
 # comes or goes with it, so it selects none and the option adds its cargo feature to the build the
 # configuration resolves to (`wz_config.py` `axis_option_features`), on the cooperative engine of
 # the pico ABI alone: the tokio engine's runtime and the other ABIs take their memory as their

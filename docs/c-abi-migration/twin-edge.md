@@ -8,7 +8,7 @@ so with its basis. The main session measures each step against `cd4e64b41a` with
 `size_ledger_gate.py --per-feature`; a step that does not shrink is reverted.
 
 The lane follows `feat-conn-scout.md` (the planes' structure: the hand-out, the hub, the window's
-sockets) and takes over two steps of `docs/win-budget/lang-rt.md` that are this plane's text: L3's
+sockets) and takes over two steps of `docs/size/win-budget/lang-rt.md` that are this plane's text: L3's
 address composer and L2's one reader of address text.
 
 ## 1. The reading

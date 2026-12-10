@@ -389,7 +389,7 @@ change a site's size (2.4).
 | `docs/c-abi-architecture.md` | P3 | the region is "laid out by the build as a value of one type, zero its empty state; the open takes it zeroed and writes what differs" (at-open), or takes each table at its first row (on-use), and is "reserved at open" no longer as a walk | D5.3 |
 | `docs/c-abi-architecture.md` | 5 (Migration), 9.1 | the open's cell and its owner | D5.3 |
 | `docs/design/u1-one-session-core.md` | 3.6 | `RegionPlan::of` as the image's tail; the image replaces "place the region by the same walk" | D5.4 |
-| `docs/c-abi-migration/heap-native.md` | 2.1, 9.1 | the two forms of 2.5 over one image | D5.3 |
+| `docs/size/steps/heap-native.md` | 2.1, 9.1 | the two forms of 2.5 over one image | D5.3 |
 | `docs/c-abi-migration/sz-open.md` | 4 | O2, O3, O4 and O9 closed by D5.3 (the open no longer lends or moves its tables) | D5.3 |
 | `docs/c-abi-migration/contract-switches.md` | C28 | the at-open form's open as the image | D5.3 |
 

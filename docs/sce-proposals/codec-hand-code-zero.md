@@ -7,7 +7,7 @@ size ledger on `pico-api-coop-nostd` at `8e0b3c7fac` (61,596 B against zenoh-pic
 read with `scripts/lib/size_ledger_gate.py --explain`; every byte figure below is that reading
 unless it says est.
 
-It restates the open rows of `docs/design/codec-parity.md` section 6 (SR1 to SR7) and adds what
+It restates the open rows of `docs/size/steps/codec-parity.md` section 6 (SR1 to SR7) and adds what
 they left to wz. Numbers start at SR11, since `docs/design/d7-one-body-helpers.md` uses SR8 to
 SR10.
 

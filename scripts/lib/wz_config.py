@@ -3454,7 +3454,7 @@ def release_test_door_findings(decl: dict, profiles: dict[str, str]) -> list[str
 #: The pico features of a library with `std`: `host-std`, the opt-in that makes the host's library
 #: one, and what is built only beside it (the `quic/` link, whose connections are quinn's over the
 #: host's sockets in `wz-link-quic`). No library a release ships carries one, as the cooperative
-#: library of a release is one without `std` (docs/win-budget/std-heap.md, S1).
+#: library of a release is one without `std` (docs/size/win-budget/std-heap.md, S1).
 STD_ONLY_PICO_FEATURES = ("host-std", "transport-link-quic")
 
 
@@ -4287,7 +4287,7 @@ PACKAGE_PICO_PROFILE = PROFILES / "host-peer-ext-admin.conf"
 PICO_ENGINES = ("coop",)
 #: The standard library the pico library a bench builds links, which its engine decides: the cooperative
 #: engine's library on a host is built without `std` (`os-host`, the `capi-nostd` profile;
-#: docs/win-budget/std-heap.md, S1: a C library has no `std` form). A run records it beside the engine
+#: docs/size/win-budget/std-heap.md, S1: a C library has no `std` form). A run records it beside the engine
 #: (`scripts/host-bench/perf_matrix.py`), so a table read from another form is not judged against it.
 PICO_STDLIBS = ("std", "nostd")
 #: The crate a C program of the pico ABI links (`wz-capi-pico` is an rlib), and the name its manifest

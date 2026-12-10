@@ -1434,7 +1434,7 @@ type ContractMap<P> = SlotMap<Test, u32, CONTRACT_ROWS, P>;
 
 /// Hold `map`, made empty to hold `CONTRACT_ROWS` rows, to what a table answers whatever its
 /// storage policy, the shape a policy gives its rows being the only thing a policy changes
-/// (`docs/c-abi-migration/heap-native.md`, section 2.3): its count bounds it and a refusal hands
+/// (`docs/size/steps/heap-native.md`, section 2.3): its count bounds it and a refusal hands
 /// the value back and takes nothing; a row stays where it was put while it stands; a handle names
 /// nothing once its row left, before and after its slot is taken again; a row removed while pinned
 /// leaves every lookup at once and holds its slot until its last unpin hands it back; a limit

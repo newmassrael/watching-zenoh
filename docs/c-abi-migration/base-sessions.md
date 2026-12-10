@@ -107,7 +107,7 @@ Before a design: the open (T-OPEN). `assemble`'s 3,528 bytes are 3,055 of `engin
 `lend_session`'s 3,351 are 1,204 of `arena.rs`'s and 1,143 of `engine.rs`'s: which lines (the
 `Core`'s moves, the drops of a partly moved `SessionLent` on each refusal after `lend_session`,
 the inlined makers) is read with `objdump -d -l --inlines` on the case before a step is written.
-`docs/win-budget/rss.md` A2 found writing the values field by field where they live cost text,
+`docs/size/win-budget/rss.md` A2 found writing the values field by field where they live cost text,
 so no step is claimed here before that read.
 
 ### 3.2 Shape, other lanes' designs on this area's bytes
