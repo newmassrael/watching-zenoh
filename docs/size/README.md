@@ -11,7 +11,7 @@ Read at `f4a5cf0e13` on 2026-12-10, zenoh-pico `6a881c21dad1`.
 
 The image: wz 579,008 B against zenoh-pico 302,040 B (1.92); at 1.0 wz is 302,040 B, 276,968 B less.
 
-Over zenoh-pico in its losing cells: 335,743 B. The steps still to land that name this case estimate 34,650 to 62,017 B.
+Over zenoh-pico in its losing cells: 335,743 B. The steps still to land that name this case estimate 32,650 to 58,017 B.
 
 | area | family | kind | wz | pico | ratio | over | steps |
 |---|---|---|---:|---:|---:|---:|---|
@@ -19,7 +19,7 @@ Over zenoh-pico in its losing cells: 335,743 B. The steps still to land that nam
 | sessions | declare | PM | 40,196 | 5,544 | 7.25 | 34,652 | rem-P1 (landed), rem-P4 (not-started), rem-P1r (branch), rem-fold (branch), rem-U1 (branch), rem-P6 (not-started), S2-0 (branch), S2-1 (not-started), S2-3 (not-started), irb-R2 (not-started), D3-left (not-started), D4-left (not-started), D9-left (not-started), img-S4 (folded) |
 | sessions | multicast | W | 30,273 | 83 | 364.73 | 30,190 | D2-left (not-started), img-S2 (folded), AX-3 (folded) |
 | sessions | publish-tx | P | 29,307 | 534 | 54.88 | 28,773 | rem-P3 (not-started), S3-1 (folded), S3-2 (not-started), S3-1a (not-started), S3-1b (not-started), S3-1c (not-started), edge-LK2 (folded), ltx-S5 (not-started), e2d-T2-5 (not-started), AX-4 (folded) |
-| codec | codec | P | 58,762 | 36,707 | 1.60 | 22,055 | D7-G1a (landed), D7-G1c (landed), D7-G1b (landed), D7-R1 (landed), codec-C5 (folded), codec-C6 (not-started), codec-C8 (not-started), codec-C9 (branch), codec-C10 (not-started), codec-C11 (landed), codec-C12 (not-started), D7-G2 (withdrawn), D7-G3 (not-started), D7-R2 (folded), img-S8 (folded), AX-2b (not-started) |
+| codec | codec | P | 58,762 | 36,707 | 1.60 | 22,055 | D7-G1a (landed), D7-G1c (landed), D7-G1b (landed), D7-R1 (landed), codec-C5 (folded), codec-C6 (not-started), codec-C8 (not-started), codec-C9 (branch), codec-C10 (landed), codec-C11 (landed), codec-C12 (not-started), D7-G2 (withdrawn), D7-G3 (not-started), D7-R2 (folded), img-S8 (folded), AX-2b (not-started) |
 | sessions | read-turn | P | 21,038 | 3 | 7012.67 | 21,035 | D1.5c (landed), rem-P7 (not-started), B1a (branch), S1-1 (withdrawn), S1-2 (withdrawn), S1-3 (withdrawn), edge-LK3 (not-started), edge-LK3a (withdrawn), irb-R1 (not-started), D1-left (not-started), img-S1 (folded), AX-1 (folded) |
 | sessions | open-close | PM | 21,312 | 3,266 | 6.53 | 18,046 | rem-P5 (not-started), cfg-L1 (not-started), B1a (branch), edge-LK1 (not-started), irb-R2 (not-started), D5-left (not-started), img-S5 (folded) |
 | sessions | query | P | 30,933 | 15,871 | 1.95 | 15,062 | get-G1 (landed), get-G1b (not-started), get-G2 (not-started), get-G3 (not-started), D3-left (not-started), D9-left (not-started), AX-2a (not-started), AX-2b (not-started) |
@@ -318,6 +318,7 @@ Over zenoh-pico in its losing cells: 132,707 B. The steps still to land that nam
 | D7-G1b: each declaration laid out from the codec's parts | landed `c88bec1f0c` | codec | pico-api-coop-nostd, pico-client-coop-nostd | - | pico-api-coop-nostd=-1100, pico-client-coop-nostd=-880 | [docs/design/d7-one-body-helpers.md](../design/d7-one-body-helpers.md) | d7 |
 | D7-G1c: a declaration laid out where it is composed | landed `37cdc37bfc` | codec | pico-api-coop-nostd, pico-client-coop-nostd | - | pico-api-coop-nostd=-176, pico-client-coop-nostd=-96 | [docs/design/d7-one-body-helpers.md](../design/d7-one-body-helpers.md) | d7 |
 | D7-R1: a read's entries kept in its record in place | landed `fa6074742a` | codec | pico-api-coop-nostd, pico-client-coop-nostd | - | pico-api-coop-nostd=-1504, pico-client-coop-nostd=-112 | [docs/design/d7-one-body-helpers.md](../design/d7-one-body-helpers.md) | d7 |
+| codec-C10: cold printed bodies through the runtime's out-of-line forms | landed `08a844299f` | codec | pico-api-coop-nostd | 2,000 to 4,000 | pico-api-coop-nostd=-7851 | [steps/codec-parity.md 11.1](steps/codec-parity.md) | sz-codec-1210 |
 | codec-C11: the cold codecs as tables, each printed where its table is larger | landed `0ad8741b6b` | codec | pico-api-coop-nostd | 0 to 5,000 | pico-api-coop-nostd=-13 | [steps/codec-parity.md 11.4](steps/codec-parity.md) | sz-codec-1210 |
 | get-G1: a get's legs owed whole in the issue's first hold | landed `f476c03ca1` | query | pico-api-coop-nostd | 3,500 to 6,000 | pico-api-coop-nostd=-185 | [steps/get-one-life.md 7](steps/get-one-life.md) | size |
 | heap-J1: RAM held, heap read and not held (the ruler: no library byte) | landed `ef2ebdbc9a` |  | * | - | pico-api-coop-nostd=+0, pico-client-coop-nostd=+0, pico-client-coop-nostd-on-use=+0, pico-peer-coop=+0 | [steps/mcu-heap-over-pico.md 4](steps/mcu-heap-over-pico.md) | mcuheap |
@@ -360,7 +361,6 @@ Over zenoh-pico in its losing cells: 132,707 B. The steps still to land that nam
 | S3-1c: the core's entry for a put read the same way | not-started | publish-tx, transport | * | - | - | [steps/s3-1-one-put-record.md 3](steps/s3-1-one-put-record.md) | size |
 | S3-2: one keeper of a frame's room per link | not-started | publish-tx, links | * | - | - | [steps/s2-s3-declare-and-put.md 4.2](steps/s2-s3-declare-and-put.md) | size |
 | cfg-L1: one session config the runtime holds, each link borrowing it | not-started | open-close, peers | * | 250 to 450 | - | [steps/one-session-config.md 2](steps/one-session-config.md) | sessionsback |
-| codec-C10: cold printed bodies through the runtime's out-of-line forms | not-started | codec | pico-api-coop-nostd | 2,000 to 4,000 | - | [steps/codec-parity.md 11.1](steps/codec-parity.md) | sz-codec-1210 |
 | codec-C12: one chain walk per entry type | not-started | codec | pico-api-coop-nostd | 400 to 700 | - | [steps/codec-parity.md 11.1](steps/codec-parity.md) | sz-codec-1210 |
 | codec-C6: the readers and consumers read the entries the view keeps | not-started | codec, inbound | pico-api-coop-nostd, pico-client-coop-nostd | 1,000 to 2,500 | - | [steps/codec-parity.md 11.4](steps/codec-parity.md) | sz-codec-1210 |
 | codec-C8: the network message a peek-byte variant of the record's bodies | not-started | codec | pico-api-coop-nostd | 0 to 700 | - | [steps/codec-parity.md 11.4](steps/codec-parity.md) | sz-codec-1210 |

@@ -499,6 +499,13 @@ table, and what moved is the extension entry's writer, its parts no longer lower
 form. So the codec cell's gap is not in the form the cold codecs take; it is in what the readers and
 the admission do by hand, which C9, C6 and C8 take. No Ir row was measured for C11; it moves no read.
 
+C10 measured on the pin move that took it (size-verdict, `08a844299f^` against `08a844299f`): api -7,851 B,
+pdef -7,976 B, nostd -1,389 B. The move took more than C10: the table writers and readers
+(`write_table`, `read_table`, the rows' `TableSource::write`) and the scouting machine's engine
+turn both shrank, and the chain walks grew (`walk_chain_with` for the entry walk, +2,289 B with no
+hook and +1,354 B with `ChainAdmission`, and 96 B of scan table per chain). The register files the
+whole commit under C10; the walks' growth is what C12 and C9b read next.
+
 What C9a must carry besides the documents, read from the runtime at the pin:
 
 - **The participant's hook chooses the set in C9a, not in C9b.** A chain that states its admission
