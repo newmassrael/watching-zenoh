@@ -657,7 +657,7 @@ picker reads:
 
     {"sha": SHA, "at": REV, "run": id or null | "runs": [id, ...], "lanes": [lane, ...],
      "jobs": [job, ...], "reds": [{"lane", "job", "conclusion"}, ...],
-     "unjudged": [{"lane", "job", "why"}, ...]}
+     "unjudged": [{"lane", "job", "why", "owed_by"?}, ...]}
 
 - `at` is the commit whose definition names the lanes, `SHA` itself unless `--at` names another.
 - A derivation is kept by the hash of `at`'s tree and of the program that reads it, under
@@ -668,15 +668,14 @@ picker reads:
   planner's reader) makes every unit's analysis: some 440, about ten minutes on one worker. The
   caller gives the workers with `WZ_JOBS` (`jobs.py`, one when unset) and may name another clone's
   planner store with `WZ_PLAN_STORE` (`plan_store.py`).
-- The runs are every `ci.yml` run whose head is `SHA`, but one named for another commit, and every
-  dispatch named `<title> @ SHA` for a title of a candidate's runs of `ci.yml`
-  (`night_dispatch.CANDIDATE`): a push run of `main` replaced while it waited leaves the
-  commit's night to judge it. `run` names the one run, null for none; `runs` stands in its place
-  when there are several.
-- For each DLL lane and each instance of its job, the newest instance whose lane step judged is
-  the verdict: `success`, a red (`failure`, `timed_out`, in `reds`), or a step the run's plan
-  skipped because it reused a pass (its `lane-plan` artifact), which is a pass.
-- A lane with no judging instance is in `unjudged` with `why`: `cancelled`, `skipped`,
-  `not run`, `in progress`, or `no job` when no run has the job. Not judged is never red.
+- The verdicts are `commit_verdict.read_commit`'s, the one reader of a commit's hosted verdicts
+  (`commit-verdicts.md`), `at`'s copy of it asked of `ci.yml`: the runs of `SHA` (its push runs, the
+  nights and change runs named for it), each unit's newest judging instance, and a unit a run's plan
+  skipped for a pass at the same key, which is a pass. `run` names the one run read, null for none;
+  `runs` stands in its place when there are several.
+- A unit that runs a DLL lane is in `reds` when its verdict is `fail` (`failure`, `timed_out`)
+  and in `unjudged` when it is `unjudged`, with the reader's `why` (`cancelled`, `skipped`,
+  `not run`, `in progress`, `no job`, `no run`) and its `owed_by` where the reader gives one. A
+  DLL lane no unit of `at` runs is unjudged `not owed`. Not judged is never red.
 - Exit 0 answered; 4 the runs could not be read; 2 a usage error, or a definition that cannot be
   derived at `REV` (the reason on stderr). On 4 or 2 the SHA it names and those after it have no line.
