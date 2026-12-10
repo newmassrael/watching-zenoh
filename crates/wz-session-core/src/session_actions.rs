@@ -16510,16 +16510,24 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             let len = crate::transport_tx::size_hint(|| {
                 crate::lent_control::response_final_len(request_id, qos)
             });
+            // Routed by the QoS it carries, made one that may not be dropped where the queue sends
+            // every Final so (`TxQueueConf::finals_block`): the wire says nothing of how the
+            // sender sent it.
+            let routed = if self.params.tx_queue.finals_block {
+                qos.with_congestion(crate::qos::CongestionControl::Block)
+            } else {
+                qos
+            };
             let _ = self
                 .dispatch_network_message_at(
                     DispatchStage::Fresh,
                     crate::transport_tx::OutboundMessage::response_final(
-                        qos,
+                        routed,
                         true,
                         len,
                         as_encoder(&encode),
                     )
-                    .on(self.reply_conduit(qos.priority(), true)),
+                    .on(self.reply_conduit(routed.priority(), true)),
                 )
                 .map(|_| ());
         }
