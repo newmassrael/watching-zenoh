@@ -883,7 +883,7 @@ pub(crate) fn answer_queryable_interest<R: QueryableRows, S: DeclareReplySink + 
                 None => (queryable.id, queryable.complete),
             });
         } else {
-            sink.send_declare_queryable_reply(
+            let _ = sink.send_declare_queryable_reply(
                 queryable.id,
                 queryable.pattern,
                 queryable.complete,
@@ -894,10 +894,11 @@ pub(crate) fn answer_queryable_interest<R: QueryableRows, S: DeclareReplySink + 
         false
     });
     if let Some((queryable_id, complete)) = merged {
-        sink.send_declare_queryable_reply(queryable_id, interest_key, complete, interest_id);
+        let _ =
+            sink.send_declare_queryable_reply(queryable_id, interest_key, complete, interest_id);
         declared = declared.saturating_add(1);
     }
-    sink.send_declare_final_reply(interest_id);
+    let _ = sink.send_declare_final_reply(interest_id);
     declared
 }
 
@@ -2335,7 +2336,7 @@ impl QueryPeer {
                     Ok(Some(key)) => Some(key),
                     Ok(None) => return,
                     Err(crate::wireexpr_resolve::KeyexprPastBound) => {
-                        answers.send_declare_final_reply(interest.interest_id);
+                        let _ = answers.send_declare_final_reply(interest.interest_id);
                         return;
                     }
                 }
@@ -7484,12 +7485,36 @@ mod tests {
         struct Unread;
         impl crate::response_sink::DeclareReplySink for Unread {
             #[cfg(feature = "liveliness-token")]
-            fn send_declare_token_reply(&self, _token_id: u64, _keyexpr: &str, _interest_id: u64) {}
-            fn send_declare_final_reply(&self, _interest_id: u64) {}
+            fn send_declare_token_reply(
+                &self,
+                _token_id: u64,
+                _keyexpr: &str,
+                _interest_id: u64,
+            ) -> crate::response_sink::ReplySent {
+                Ok(())
+            }
+            fn send_declare_final_reply(
+                &self,
+                _interest_id: u64,
+            ) -> crate::response_sink::ReplySent {
+                Ok(())
+            }
             #[cfg(feature = "declare-subscriber")]
-            fn send_declare_subscriber_reply(&self, _id: u64, _keyexpr: &str, _interest_id: u64) {}
+            fn send_declare_subscriber_reply(
+                &self,
+                _id: u64,
+                _keyexpr: &str,
+                _interest_id: u64,
+            ) -> crate::response_sink::ReplySent {
+                Ok(())
+            }
             #[cfg(all(feature = "declare-subscriber", feature = "declare-undeclare"))]
-            fn send_undeclare_subscriber_reply(&self, _subscriber_id: u64) {}
+            fn send_undeclare_subscriber_reply(
+                &self,
+                _subscriber_id: u64,
+            ) -> crate::response_sink::ReplySent {
+                Ok(())
+            }
         }
         let near = FaceLink::of(LinkSlot::new(1));
         let far = FaceLink::of(LinkSlot::new(2));

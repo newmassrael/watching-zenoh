@@ -49,7 +49,7 @@
 #[cfg(all(feature = "codec-response", feature = "alloc"))]
 use crate::wire::ResponseOwned;
 
-pub use crate::declare_reply_sink::DeclareReplySink;
+pub use crate::declare_reply_sink::{DeclareReplySink, ReplySent};
 
 /// Outbound sink for the queryable reply chain. The application-layer
 /// observer writes each reply where its queryable makes it (and the matching
@@ -252,21 +252,31 @@ impl<L: ResponseSink, G: ResponseSink> ResponseSink for FaceSink<L, G> {
 
 impl<L: DeclareReplySink, G: DeclareReplySink> DeclareReplySink for FaceSink<L, G> {
     #[cfg(feature = "liveliness-token")]
-    fn send_declare_token_reply(&self, token_id: u64, keyexpr: &str, interest_id: u64) {
+    fn send_declare_token_reply(
+        &self,
+        token_id: u64,
+        keyexpr: &str,
+        interest_id: u64,
+    ) -> ReplySent {
         match self {
             Self::Link(sink) => sink.send_declare_token_reply(token_id, keyexpr, interest_id),
             Self::Group(sink) => sink.send_declare_token_reply(token_id, keyexpr, interest_id),
         }
     }
     #[cfg(any(feature = "liveliness-token", feature = "declare-subscriber"))]
-    fn send_declare_final_reply(&self, interest_id: u64) {
+    fn send_declare_final_reply(&self, interest_id: u64) -> ReplySent {
         match self {
             Self::Link(sink) => sink.send_declare_final_reply(interest_id),
             Self::Group(sink) => sink.send_declare_final_reply(interest_id),
         }
     }
     #[cfg(feature = "declare-subscriber")]
-    fn send_declare_subscriber_reply(&self, subscriber_id: u64, keyexpr: &str, interest_id: u64) {
+    fn send_declare_subscriber_reply(
+        &self,
+        subscriber_id: u64,
+        keyexpr: &str,
+        interest_id: u64,
+    ) -> ReplySent {
         match self {
             Self::Link(sink) => {
                 sink.send_declare_subscriber_reply(subscriber_id, keyexpr, interest_id)
@@ -277,7 +287,7 @@ impl<L: DeclareReplySink, G: DeclareReplySink> DeclareReplySink for FaceSink<L, 
         }
     }
     #[cfg(all(feature = "declare-subscriber", feature = "declare-undeclare"))]
-    fn send_undeclare_subscriber_reply(&self, subscriber_id: u64) {
+    fn send_undeclare_subscriber_reply(&self, subscriber_id: u64) -> ReplySent {
         match self {
             Self::Link(sink) => sink.send_undeclare_subscriber_reply(subscriber_id),
             Self::Group(sink) => sink.send_undeclare_subscriber_reply(subscriber_id),
@@ -290,7 +300,7 @@ impl<L: DeclareReplySink, G: DeclareReplySink> DeclareReplySink for FaceSink<L, 
         keyexpr: &str,
         complete: bool,
         interest_id: u64,
-    ) {
+    ) -> ReplySent {
         match self {
             Self::Link(sink) => {
                 sink.send_declare_queryable_reply(queryable_id, keyexpr, complete, interest_id)

@@ -1662,6 +1662,9 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
                 // A group's Pushes are handed under its step's hold, which keeps nothing apart.
                 #[cfg(wz_pushes_apart)]
                 apart: super::pinned::PushApart::new(),
+                // A member's answer is owed in the group's own notes, never here.
+                #[cfg(feature = "interest-answer")]
+                owed_answer: None,
             },
         };
         let send = GroupTx {

@@ -4862,7 +4862,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
             if !self.meets_remote_as_peer_hat() {
                 return false;
             }
-            self.actions().send_declare_final_reply(INITIAL_INTEREST_ID);
+            let _ = self.actions().send_declare_final_reply(INITIAL_INTEREST_ID);
             true
         }
         #[cfg(not(any(feature = "liveliness-token", feature = "declare-subscriber")))]
@@ -7761,7 +7761,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         let interest_id = *interest_id;
         table.remove(&key);
         drop(table);
-        self.actions().send_interest_final(interest_id);
+        let _ = self.actions().send_interest_final(interest_id);
     }
 
     /// R244 — aliased-keyexpr counterpart of [`Self::declare_publisher`].
@@ -8827,13 +8827,16 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
             // Id-only unless the declaring ABI asked for the key too — see
             // `QueryableOptions::with_retraction_naming`.
             let names = options.retraction_key().cloned();
-            Ok(Some(Box::new(move || match &names {
-                Some(key) => actions_for_drop.send_undeclare_queryable_naming(
-                    wire_id,
-                    key.mapping_id,
-                    &key.suffix,
-                ),
-                None => actions_for_drop.send_undeclare_queryable(wire_id),
+            Ok(Some(Box::new(move || {
+                // A drop has no caller to answer: a refusal is the link's, as a down link's is.
+                let _ = match &names {
+                    Some(key) => actions_for_drop.send_undeclare_queryable_naming(
+                        wire_id,
+                        key.mapping_id,
+                        &key.suffix,
+                    ),
+                    None => actions_for_drop.send_undeclare_queryable(wire_id),
+                };
             })))
         }
         #[cfg(not(feature = "declare-queryable"))]
@@ -9412,13 +9415,16 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
             // Id-only unless the declaring ABI asked for the key too — see
             // `SubscribeOptions::with_retraction_naming`.
             let names = options.retraction_key().cloned();
-            Ok(Some(Box::new(move || match &names {
-                Some(key) => actions_for_drop.send_undeclare_subscriber_naming(
-                    wire_id,
-                    key.mapping_id,
-                    &key.suffix,
-                ),
-                None => actions_for_drop.send_undeclare_subscriber(wire_id),
+            Ok(Some(Box::new(move || {
+                // A drop has no caller to answer: a refusal is the link's, as a down link's is.
+                let _ = match &names {
+                    Some(key) => actions_for_drop.send_undeclare_subscriber_naming(
+                        wire_id,
+                        key.mapping_id,
+                        &key.suffix,
+                    ),
+                    None => actions_for_drop.send_undeclare_subscriber(wire_id),
+                };
             })))
         }
         #[cfg(not(feature = "declare-subscriber"))]

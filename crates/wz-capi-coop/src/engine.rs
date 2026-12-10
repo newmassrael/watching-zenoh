@@ -5726,14 +5726,10 @@ impl<Abi: EngineCallbacks> RowCallbacks for CoopRows<Abi> {
     type GetPresence = wz_session_core::session_tables::Present;
     #[cfg(not(feature = "query"))]
     type GetPresence = wz_session_core::session_tables::Absent;
-    // Where the faces share the session's send lock, what each face was told is kept beside the
-    // rows: a change a link had no room for under the take that made it stays owed, written once
-    // the link has room (`Replays::tell_owed`). Every other form sends each change as it is made.
-    #[cfg(wz_send_lock)]
+    // What each face was told is kept beside the rows, in every form: a change a link had no room
+    // for stays owed, written once the link has room (`Replays::tell_owed`).
     type Told<K> =
         wz_session_core::session_tables::told::ToldRows<K, { crate::arena::FACE_SLOT_WORDS }>;
-    #[cfg(not(wz_send_lock))]
-    type Told<K> = wz_session_core::session_tables::told::Untold<K>;
     // A get's legs are a column of its row: a bit for each place of the face table.
     type GetLegs = registry::GetColumn;
     // Where several threads read the session's links, a Push of a link is handed with nothing of
@@ -6090,8 +6086,7 @@ fn plane_of(plane: FilterPlane) -> Plane {
 pub(crate) type CoopTables<Abi> = SessionTables<CoopRows<Abi>, RowPolicy>;
 
 /// A set of the faces of the engine's face table, as the session's tables keep what each face was
-/// told where the faces share the session's send lock: a bit for each place.
-#[cfg(wz_send_lock)]
+/// told: a bit for each place.
 type ToldFaces = wz_session_core::session_tables::told::FaceBits<{ crate::arena::FACE_SLOT_WORDS }>;
 
 /// A subscriber's row of the session's tables, as they tell it to the engine's lists (`published`).
@@ -9695,6 +9690,9 @@ impl<Abi: EngineCallbacks> LinkMaking<'_, Abi> {
             // A new link: nothing of its peer's naming is kept yet.
             #[cfg(wz_pushes_apart)]
             apart: pinned::PushApart::new(),
+            // Nor of any answer owed it.
+            #[cfg(feature = "interest-answer")]
+            owed_answer: None,
         };
         (dispatch, LinkSession { actions })
     }
@@ -16127,14 +16125,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> Option<U> {
         #[cfg(all(any(wz_one_lock, wz_send_lock), wz_behind_waiters))]
         self.behind_waiting_sends();
-        #[cfg(wz_send_lock)]
-        {
-            self.planned_told(own, decide).map(|(decided, _)| decided)
-        }
-        #[cfg(not(wz_send_lock))]
-        {
-            self.live_on_link(|core, tx| decide(core, &mut Legs::now(tx, own)))
-        }
+        self.planned_told(own, decide).map(|(decided, _)| decided)
     }
 
     /// [`Self::planned_with`] where the faces share the session's send lock, whose tables keep what
@@ -16144,7 +16135,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// asked for room once, so no take waits for a link's room for a change, and a face left owing
     /// is written by the session's reader once its link has room (`Self::note_owing`). Whether a
     /// link refused the declaration the operation fails whole. `None` once the session is closed.
-    #[cfg(wz_send_lock)]
+    #[cfg(not(wz_plans))]
     #[inline(always)]
     fn planned_told<U>(
         &self,
@@ -16162,7 +16153,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// The faces written what they are owed before a decision ([`Self::planned_told`]), those
     /// whose links had no room for it standing behind it.
-    #[cfg(wz_send_lock)]
+    #[cfg(not(wz_plans))]
     #[inline(never)]
     fn tell_owed_before(&self, core: &mut EngineState<L, C, Abi>, legs: &mut Legs<'_, C, L, Abi>) {
         let now_ms = core.now_us() / 1000;
@@ -16174,7 +16165,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// the faces it may owe something (`Replays::announce`, a row's going). A face the operation's own message was held back from
     /// (`Legs::own`) is written what it is owed waiting for its link's room, as the message waits,
     /// then the message. Whether a link refused the declaration the operation fails whole.
-    #[cfg(wz_send_lock)]
+    #[cfg(not(wz_plans))]
     #[inline(never)]
     fn tell_owed_after(
         &self,
@@ -16209,9 +16200,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// send lock the caller holds, each change asked for room once (`Replays::tell_owed`): what the
     /// session's reader writes a face left owing, and what a send made after a take writes first,
     /// so no message overtakes what it may name. Whether the face is owed anything still.
-    #[cfg(wz_send_lock)]
+    #[cfg(any(wz_send_lock, wz_plans))]
     #[inline(never)]
-    fn tell_owed_on(&self, at: usize, actions: &LinkHandle<C, SinkOf<L>>) -> bool {
+    pub(super) fn tell_owed_on(&self, at: usize, actions: &LinkHandle<C, SinkOf<L>>) -> bool {
         let Some(mut live) = self.live() else {
             return false;
         };
@@ -16242,16 +16233,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         decide: impl FnOnce(&mut EngineState<L, C, Abi>, &mut Legs<'_, C, L, Abi>) -> U,
     ) -> Option<(U, bool)> {
-        #[cfg(wz_send_lock)]
-        {
-            #[cfg(wz_behind_waiters)]
-            self.behind_waiting_sends();
-            self.planned_told(None, decide)
-        }
-        #[cfg(not(wz_send_lock))]
-        {
-            self.planned(decide).map(|decided| (decided, false))
-        }
+        #[cfg(all(any(wz_one_lock, wz_send_lock), wz_behind_waiters))]
+        self.behind_waiting_sends();
+        self.planned_told(None, decide)
     }
     /// The session's state for a publish's leg to its links. A publish that may not be dropped
     /// waits for it ([`Self::live`]). One that may is not held behind a send that holds the
@@ -18582,6 +18566,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
         let (skip, groups) = (fan.skip, fan.again.is_none());
+        // A face owed changes of the declarations is written them first: the put may name what
+        // they declare (`Self::send_on_links` passes over one still owed any).
+        #[cfg(not(wz_plans))]
+        self.write_told_under(core, tx);
         let outcome = self.send_on_links(core, leg, fan, tx);
         #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
         if groups {
@@ -18738,7 +18726,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// holds with the session's lock let go of, as every send this form makes after the take that
     /// decided it is (`Self::legs_after_take`, `Self::own_after_take`): `None` where the face's
     /// place holds no link by now, as a link that is down.
-    #[cfg(wz_send_lock)]
+    #[cfg(any(wz_send_lock, wz_plans))]
     #[inline(always)]
     fn lend_after_take<T>(
         &self,
@@ -19016,6 +19004,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if fan.again.is_some_and(|again| !again.contains(at)) {
                 continue;
             }
+            // A face still owed changes of the declarations has no room for the put before them.
+            #[cfg(not(wz_plans))]
+            if self.told_owes(at) {
+                if let Some(no_room) = fan.no_room.as_deref_mut() {
+                    no_room.insert(at);
+                }
+                continue;
+            }
             #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
             if fan
                 .skip
@@ -19084,6 +19080,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
         }
         outcome
+    }
+
+    /// Write each face what it is owed of the declarations, under the session's lock `core` is
+    /// held by and through `tx`, each change asked for room once (`Replays::tell_owed_faces`),
+    /// where any face is owed something: what a put sent under that lock writes first.
+    #[cfg(all(not(wz_plans), not(any(wz_face_places, wz_send_lock))))]
+    fn write_told_under(&self, core: &mut EngineState<L, C, Abi>, tx: LinkTxOf<'_, C, L>) {
+        if !(0..core.faces.places()).any(|at| self.told_owes(at)) {
+            return;
+        }
+        let now_ms = core.now_us() / 1000;
+        core.tell_owed_faces(&mut Legs::now(tx, None), now_ms);
+        let _ = self.note_owing(core);
     }
 
     /// How a dropped put names its key to the holder that sends it: its caller's text, or the write

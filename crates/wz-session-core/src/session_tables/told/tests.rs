@@ -522,6 +522,16 @@ fn tables_that_keep_nothing_owe_nothing() {
     assert_eq!(core::mem::size_of::<Untold<()>>(), 0);
 }
 
+/// A row's told set costs eight bytes beside its faces' words, whatever their count: the cost a
+/// row docs/design/kept-room-and-owed-retractions.md section 5 states. Turned red by a field
+/// added to `Told`, or one widened past what the words' alignment pads.
+#[test]
+fn a_told_set_costs_a_row_eight_bytes_beside_its_faces() {
+    assert_eq!(core::mem::size_of::<Told<0>>(), 8);
+    assert_eq!(core::mem::size_of::<Told<1>>(), 8 + 8);
+    assert_eq!(core::mem::size_of::<Told<16>>(), 8 + 16 * 8);
+}
+
 /// What a face is told of each thing it is owed is read off the rows: a key's declaration and its
 /// retraction by its id, an entity under its kind, id and key, its retraction under its id, and a
 /// write filter's retraction as its Interest's end. The CONTROL is the key's declaration. Turned red

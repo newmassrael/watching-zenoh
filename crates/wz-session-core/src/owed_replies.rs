@@ -115,7 +115,9 @@ impl OwedReplies {
             // What one dispatch owes leaves as one frame, as an answer written at once would.
             let opened = sink.begin_answer();
             for owed in declarations.drain(..) {
-                match owed {
+                // The host sends what was kept through a sink whose links wait for room: a
+                // refusal is a link that is down, which takes the rest as it takes this one.
+                let _ = match owed {
                     #[cfg(feature = "liveliness-token")]
                     OwedDeclaration::Token {
                         token_id,
@@ -148,7 +150,7 @@ impl OwedReplies {
                         complete,
                         interest_id,
                     ),
-                }
+                };
             }
             sink.end_answer(opened);
         }
@@ -174,31 +176,48 @@ impl Default for OwedReplies {
 /// resolved it, and nothing is sent.
 impl DeclareReplySink for OwedReplies {
     #[cfg(feature = "liveliness-token")]
-    fn send_declare_token_reply(&self, token_id: u64, keyexpr: &str, interest_id: u64) {
+    fn send_declare_token_reply(
+        &self,
+        token_id: u64,
+        keyexpr: &str,
+        interest_id: u64,
+    ) -> crate::response_sink::ReplySent {
         self.owe(OwedDeclaration::Token {
             token_id,
             keyexpr: String::from(keyexpr),
             interest_id,
         });
+        Ok(())
     }
 
     #[cfg(any(feature = "liveliness-token", feature = "declare-subscriber"))]
-    fn send_declare_final_reply(&self, interest_id: u64) {
+    fn send_declare_final_reply(&self, interest_id: u64) -> crate::response_sink::ReplySent {
         self.owe(OwedDeclaration::Final { interest_id });
+        Ok(())
     }
 
     #[cfg(feature = "declare-subscriber")]
-    fn send_declare_subscriber_reply(&self, subscriber_id: u64, keyexpr: &str, interest_id: u64) {
+    fn send_declare_subscriber_reply(
+        &self,
+        subscriber_id: u64,
+        keyexpr: &str,
+        interest_id: u64,
+    ) -> crate::response_sink::ReplySent {
         self.owe(OwedDeclaration::Subscriber {
             subscriber_id,
             keyexpr: String::from(keyexpr),
             interest_id,
         });
+        Ok(())
     }
 
     #[cfg(all(feature = "declare-subscriber", feature = "declare-undeclare"))]
-    fn send_undeclare_subscriber_reply(&self, subscriber_id: u64) {
+    fn send_undeclare_subscriber_reply(
+        &self,
+        subscriber_id: u64,
+    ) -> crate::response_sink::ReplySent {
         self.owe(OwedDeclaration::UndeclareSubscriber { subscriber_id });
+        Ok(())
     }
 
     #[cfg(feature = "declare-queryable")]
@@ -208,13 +227,14 @@ impl DeclareReplySink for OwedReplies {
         keyexpr: &str,
         complete: bool,
         interest_id: u64,
-    ) {
+    ) -> crate::response_sink::ReplySent {
         self.owe(OwedDeclaration::Queryable {
             queryable_id,
             keyexpr: String::from(keyexpr),
             complete,
             interest_id,
         });
+        Ok(())
     }
 }
 
@@ -229,18 +249,25 @@ mod tests {
 
     impl DeclareReplySink for Written {
         #[cfg(feature = "liveliness-token")]
-        fn send_declare_token_reply(&self, token_id: u64, keyexpr: &str, interest_id: u64) {
+        fn send_declare_token_reply(
+            &self,
+            token_id: u64,
+            keyexpr: &str,
+            interest_id: u64,
+        ) -> crate::response_sink::ReplySent {
             self.0.borrow_mut().push(OwedDeclaration::Token {
                 token_id,
                 keyexpr: String::from(keyexpr),
                 interest_id,
             });
+            Ok(())
         }
         #[cfg(any(feature = "liveliness-token", feature = "declare-subscriber"))]
-        fn send_declare_final_reply(&self, interest_id: u64) {
+        fn send_declare_final_reply(&self, interest_id: u64) -> crate::response_sink::ReplySent {
             self.0
                 .borrow_mut()
                 .push(OwedDeclaration::Final { interest_id });
+            Ok(())
         }
         #[cfg(feature = "declare-subscriber")]
         fn send_declare_subscriber_reply(
@@ -248,18 +275,23 @@ mod tests {
             subscriber_id: u64,
             keyexpr: &str,
             interest_id: u64,
-        ) {
+        ) -> crate::response_sink::ReplySent {
             self.0.borrow_mut().push(OwedDeclaration::Subscriber {
                 subscriber_id,
                 keyexpr: String::from(keyexpr),
                 interest_id,
             });
+            Ok(())
         }
         #[cfg(all(feature = "declare-subscriber", feature = "declare-undeclare"))]
-        fn send_undeclare_subscriber_reply(&self, subscriber_id: u64) {
+        fn send_undeclare_subscriber_reply(
+            &self,
+            subscriber_id: u64,
+        ) -> crate::response_sink::ReplySent {
             self.0
                 .borrow_mut()
                 .push(OwedDeclaration::UndeclareSubscriber { subscriber_id });
+            Ok(())
         }
     }
 
@@ -268,9 +300,9 @@ mod tests {
     #[test]
     fn owed_declarations_leave_in_the_order_they_were_decided_and_only_when_sent() {
         let mut owed = OwedReplies::new();
-        owed.send_declare_subscriber_reply(3, "home/temp", 7);
-        owed.send_undeclare_subscriber_reply(4);
-        owed.send_declare_final_reply(7);
+        let _ = owed.send_declare_subscriber_reply(3, "home/temp", 7);
+        let _ = owed.send_undeclare_subscriber_reply(4);
+        let _ = owed.send_declare_final_reply(7);
         assert_eq!(owed.declarations_owed(), 3, "decided, and kept");
         let written = Written::default();
         owed.send_declarations(&written);

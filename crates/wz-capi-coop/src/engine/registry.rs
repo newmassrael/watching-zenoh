@@ -2154,7 +2154,8 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
     /// FUTURE half is kept where `keeps` says (a client's face of a session that asks its faces,
     /// `EngineHalf::asks_faces`), and a CURRENT one is answered from the session's tables through
     /// `sink` as one burst (`replay::answer_link`), nothing staged. A face the face table no longer
-    /// holds answers nothing.
+    /// holds answers nothing. What is left of an answer its link had no room for, kept for the
+    /// face's read to go on with once it has room (`Self::resume_link_answer`).
     #[cfg(feature = "interest-answer")]
     pub(super) fn answer_link_interest<S: ResponseSink + DeclareReplySink>(
         &mut self,
@@ -2162,10 +2163,8 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
         record: &InPlaceRecord<'_, '_>,
         sink: &S,
         keeps: bool,
-    ) {
-        let Some(interest) = record.interest() else {
-            return;
-        };
+    ) -> Option<super::replay::OwedAnswer> {
+        let interest = record.interest()?;
         let SessionState {
             faces,
             app,
@@ -2174,26 +2173,79 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
             matching,
             ..
         } = &mut *self.state;
-        let Some(set) = face_set(
+        let set = face_set(
             #[cfg(all(test, feature = "std"))]
             &mut delivery.counts,
             matching,
             faces,
             face,
             false,
-        ) else {
-            return;
-        };
+        )?;
         let link = super::link_sets::face_link(set);
         let burst = sink.begin_burst();
+        let mut owed = None;
         set.peer.subscribers_mut().take_link_interest(
             &mut app.tables,
             interest,
             record.sender(),
             keeps,
-            &mut |tables, asked| super::replay::answer_link(tables, asked, link, sink),
+            &mut |tables, asked| {
+                let (told_kept, stopped) = super::replay::answer_link(
+                    tables,
+                    asked,
+                    super::replay::AnswerProgress::START,
+                    link,
+                    sink,
+                );
+                // A key the session composed fits the buffer it is kept in.
+                owed = stopped.and_then(|progress| super::replay::OwedAnswer::of(asked, progress));
+                told_kept
+            },
         );
         sink.end_burst(burst);
+        owed
+    }
+
+    /// Go on with `owed`, the answer to a linked peer's Interest of face `face` that stopped where
+    /// its link had no room (`Self::answer_link_interest`), from where it stopped, through `sink`
+    /// as one burst: the rows the scan reaches from there as the tables hold them now, then its
+    /// end. Where the aggregated subscribers are declared by the Interest's kept row's id now, the
+    /// row holds them as told, as a whole answer leaves it. What is left where the link had no room
+    /// again; nothing for a face the face table no longer holds.
+    #[cfg(feature = "interest-answer")]
+    pub(super) fn resume_link_answer<S: ResponseSink + DeclareReplySink>(
+        &mut self,
+        face: HeldFace,
+        owed: super::replay::OwedAnswer,
+        sink: &S,
+    ) -> Option<super::replay::OwedAnswer> {
+        let SessionState {
+            faces,
+            app,
+            #[cfg(all(test, feature = "std"))]
+            delivery,
+            matching,
+            ..
+        } = &mut *self.state;
+        let set = face_set(
+            #[cfg(all(test, feature = "std"))]
+            &mut delivery.counts,
+            matching,
+            faces,
+            face,
+            false,
+        )?;
+        let link = super::link_sets::face_link(set);
+        let burst = sink.begin_burst();
+        let asked = owed.asked();
+        let id = asked.id;
+        let (told_kept, stopped) =
+            super::replay::answer_link(&app.tables, &asked, owed.progress(), link, sink);
+        sink.end_burst(burst);
+        if told_kept {
+            set.peer.subscribers_mut().hold_link_interest_told(id);
+        }
+        stopped.map(|progress| owed.went(progress))
     }
 
     /// Ask the session's own queryables `query`, a get of the session's own aimed at `target`:

@@ -309,6 +309,8 @@ struct CountingLink {
     oversize: AtomicBool,
     /// Whether the link answers that it has no room for a frame.
     full: AtomicBool,
+    /// Whether the link drops each write for want of room, writing nothing.
+    refuses: AtomicBool,
     /// The bytes of each write the link took, in order.
     frames: std::sync::Mutex<alloc::vec::Vec<alloc::vec::Vec<u8>>>,
 }
@@ -317,6 +319,9 @@ impl BoxedLinkDriver for CountingLink {
     fn send_blocking(&self, bytes: &[u8], _reliability: Reliability) -> LinkSendOutcome {
         if self.oversize.load(Ordering::SeqCst) {
             return LinkSendOutcome::Dropped(LinkDropCause::Oversize);
+        }
+        if self.refuses.load(Ordering::SeqCst) {
+            return LinkSendOutcome::Dropped(LinkDropCause::NoRoom);
         }
         self.written.fetch_add(1, Ordering::SeqCst);
         self.frames
@@ -1965,7 +1970,7 @@ mod egress_gate {
     }
 
     fn undeclare(actions: &Actions, key: &str) {
-        actions.send_undeclare_entity(DeclaredKind::Subscriber, 7, Some((0, key)));
+        let _ = actions.send_undeclare_entity(DeclaredKind::Subscriber, 7, Some((0, key)));
     }
 
     fn get(actions: &Actions, key: &str) {
@@ -1996,7 +2001,7 @@ mod egress_gate {
     }
 
     fn answer(actions: &Actions, key: &str) {
-        actions.send_declare_subscriber_reply(9, key, 4);
+        let _ = actions.send_declare_subscriber_reply(9, key, 4);
     }
 
     fn token_interest(actions: &Actions, key: &str) {
@@ -2188,7 +2193,7 @@ mod egress_gate {
             "a Push on an id never declared is refused"
         );
 
-        actions.send_undeclare_kexpr(6);
+        let _ = actions.send_undeclare_kexpr(6);
         let before = written(&link);
         get_on(&actions, WireKey::from_parts(6, None).expect("a key"));
         assert_eq!(
@@ -6326,10 +6331,10 @@ mod facts_lock {
         );
 
         let before = written();
-        actions.send_undeclare_kexpr(3);
+        let _ = actions.send_undeclare_kexpr(3);
         assert_eq!(written(), before, "nor retracted");
         assert_eq!(actions.resolve_outbound_mapping(3), None, "and forgets it");
-        actions.send_undeclare_kexpr(4);
+        let _ = actions.send_undeclare_kexpr(4);
         assert!(written() > before, "CONTROL: a key outside it is retracted");
 
         let (actions, link) = bundle();
@@ -6344,7 +6349,7 @@ mod facts_lock {
             "a router is declared the dictionary's key"
         );
         let before = written();
-        actions.send_undeclare_kexpr(3);
+        let _ = actions.send_undeclare_kexpr(3);
         assert!(written() > before, "and told it went");
     }
 }
@@ -7128,6 +7133,93 @@ mod link_stamps {
         assert_eq!(written(), before + 2, "one keepalive for each silent tick");
     }
 
+    /// A KeepAlive its link has no room for is refused as such, and taken once the link has room.
+    /// Turned red by a KeepAlive answered `Ok` whatever its link did (`send_keep_alive_apart`
+    /// ignoring what `send_unframed` answers).
+    #[cfg(feature = "transport-keepalive")]
+    #[test]
+    fn a_keepalive_its_link_has_no_room_for_is_refused_for_want_of_room() {
+        let (actions, link, _) = keeping_alive();
+        link.refuses
+            .store(true, core::sync::atomic::Ordering::SeqCst);
+        assert_eq!(
+            actions.send_keep_alive(),
+            Err(crate::send_wire_error::SendWireError::NoRoom)
+        );
+        assert!(
+            actions.link.tx.transport_available.is_open(),
+            "the link stays up"
+        );
+        link.refuses
+            .store(false, core::sync::atomic::Ordering::SeqCst);
+        assert_eq!(actions.send_keep_alive(), Ok(()));
+    }
+
+    /// A silent tick whose KeepAlive its link had no room for leaves it owed, not sent: each turn
+    /// tries it again while the link has none, and the first turn with room sends it, before the
+    /// next tick ends, as upstream's KeepAlive waits on its link until it is written. Turned red by
+    /// a refused KeepAlive counted as sent (`judge_keepalive` storing no debt), or by a turn that
+    /// does not pay it (`check_keepalive_deadline` without `send_owed_keep_alive`).
+    #[cfg(feature = "transport-keepalive")]
+    #[test]
+    fn a_keepalive_its_link_had_no_room_for_is_sent_at_the_first_turn_with_room() {
+        use crate::lease::KeepAliveCheckOutcome as K;
+        let (actions, link, interval) = keeping_alive();
+        let written = || link.written.load(core::sync::atomic::Ordering::SeqCst);
+        let check = |now_ms| crate::drive::check_keepalive_deadline(&*actions, now_ms);
+        let before = written();
+        assert!(!actions.owes_keep_alive(), "CONTROL: nothing owed at first");
+        link.refuses
+            .store(true, core::sync::atomic::Ordering::SeqCst);
+        assert_eq!(
+            check(interval),
+            K::WithinInterval,
+            "the KeepAlive found no room"
+        );
+        assert!(actions.owes_keep_alive(), "and is owed");
+        assert_eq!(check(interval + 1), K::WithinInterval, "still no room");
+        assert!(actions.owes_keep_alive(), "still owed");
+        assert_eq!(written(), before, "nothing left");
+        link.refuses
+            .store(false, core::sync::atomic::Ordering::SeqCst);
+        assert_eq!(
+            check(interval + 2),
+            K::Emitted,
+            "the turn with room pays it"
+        );
+        assert_eq!(written(), before + 1, "one KeepAlive");
+        assert!(!actions.owes_keep_alive(), "nothing owed after it");
+        assert_eq!(
+            check(interval + 3),
+            K::WithinInterval,
+            "and none sent again"
+        );
+        assert_eq!(written(), before + 1);
+    }
+
+    /// An owed KeepAlive is answered by the line's speech after it: the frame that spoke reset
+    /// the peer's lease as the KeepAlive would have, so none is sent and none is owed. Turned red
+    /// by `send_owed_keep_alive` sending whatever the line said meanwhile.
+    #[cfg(feature = "transport-keepalive")]
+    #[test]
+    fn an_owed_keepalive_is_answered_by_the_speech_after_it() {
+        use crate::lease::KeepAliveCheckOutcome as K;
+        let (actions, link, interval) = keeping_alive();
+        let written = || link.written.load(core::sync::atomic::Ordering::SeqCst);
+        let check = |now_ms| crate::drive::check_keepalive_deadline(&*actions, now_ms);
+        link.refuses
+            .store(true, core::sync::atomic::Ordering::SeqCst);
+        assert_eq!(check(interval), K::WithinInterval);
+        assert!(actions.owes_keep_alive(), "CONTROL: the KeepAlive is owed");
+        link.refuses
+            .store(false, core::sync::atomic::Ordering::SeqCst);
+        let before = written();
+        actions.link.tx.transmitted.mark();
+        assert_eq!(check(interval + 1), K::WithinInterval, "nothing sent");
+        assert_eq!(written(), before);
+        assert!(!actions.owes_keep_alive(), "the speech paid it");
+    }
+
     /// A frame holds back the keepalive of its own tick and of no other: the next tick, silent,
     /// ends in one, so a line that spoke once just after a tick began is silent for two intervals
     /// at most, which is inside the lease. The frame takes no stamp, so it reads no clock and no
@@ -7285,7 +7377,7 @@ mod link_stamps {
         use crate::lease::KeepAliveCheckOutcome as K;
         let (actions, _link) = bundle();
         actions.enter_established();
-        actions.send_keep_alive();
+        let _ = actions.send_keep_alive();
         assert!(
             actions.link.tx.transmitted.spoke(),
             "CONTROL: a frame on a link that writes inline marks the line"
@@ -9962,6 +10054,27 @@ mod room_ask {
             "the declaration left once there was room"
         );
     }
+
+    /// A retraction on a session that tries is refused as `NoRoom` when its link has none, so
+    /// its caller knows it was not told. CONTROL: the declaration before it left. Turned red by a
+    /// retraction that answers `Ok` whatever its link did (`retract_subscriber` dropping
+    /// what `dispatch_declare` answered).
+    #[cfg(all(feature = "declare-subscriber", feature = "declare-undeclare"))]
+    #[test]
+    fn a_retraction_on_a_session_that_tries_is_refused_for_want_of_room() {
+        let link = RoomLink::new(true);
+        let actions = session(&link);
+        actions.set_room_ask(RoomAsk::Tries);
+        assert_eq!(actions.send_declare_subscriber(3, key()), Ok(()));
+        assert_eq!(link.sent().len(), 1, "CONTROL: the declaration left");
+        link.room.store(false, Ordering::SeqCst);
+        assert_eq!(
+            actions.send_undeclare_subscriber(3),
+            Err(SendWireError::NoRoom)
+        );
+        assert_eq!(link.sent().len(), 1, "nothing more left");
+        assert!(!actions.congestion_close_ordered(), "and nothing closed");
+    }
 }
 
 /// A link's own transport messages leave by its own door (`TxRoute::send_unframed`), each on
@@ -10035,7 +10148,7 @@ mod unframed_door {
         let actions =
             SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params(), StillClock)
                 .expect("the heap has room");
-        actions.send_keep_alive_apart(Reliability::BestEffort);
+        let _ = actions.send_keep_alive_apart(Reliability::BestEffort);
         actions.write_close_on_this_link(CloseReason::Generic as u8);
         actions.close_and_take_down(CloseReason::Expired);
         let writes = link.writes.lock().expect("no write panicked").clone();
@@ -10400,13 +10513,13 @@ mod namespace_egress {
             "the subscribers' interest"
         );
         let from = taken(&link);
-        actions.send_undeclare_queryable_naming(3, 0, "demo/q");
+        let _ = actions.send_undeclare_queryable_naming(3, 0, "demo/q");
         assert!(
             wrote(&link, from, "myns/demo/q"),
             "the queryable's retraction"
         );
         let from = taken(&link);
-        actions.send_undeclare_subscriber_naming(2, 0, "demo/s");
+        let _ = actions.send_undeclare_subscriber_naming(2, 0, "demo/s");
         assert!(
             wrote(&link, from, "demo/s") && !wrote(&link, from, "myns/"),
             "the subscriber's retraction names its key as held"
