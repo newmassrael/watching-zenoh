@@ -209,7 +209,7 @@ pico_lib_args() {
 }
 
 # The cargo words that build the cooperative engine's pico C library, which has no `std` form
-# (docs/win-budget/std-heap.md, S1): the `capi-nostd` profile and its configuration, for the
+# (docs/size/win-budget/std-heap.md, S1): the `capi-nostd` profile and its configuration, for the
 # host's own target, so it lands in `<target dir>/<host>/capi-nostd/`, where
 # wz-integration-tests looks for it (`pico_cdylib_candidates`).
 # A profile that unwinds cannot build it. Run from `crates/`.
