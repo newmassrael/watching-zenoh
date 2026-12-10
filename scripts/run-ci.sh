@@ -3716,8 +3716,8 @@ layer_c0_test_discipline() {
     # The memory budget of every tool of scripts/lib (docs/design/tool-memory-budgets.md): the
     # module's fixtures, then every tool has its table and holds itself to it, and every selftest,
     # its representative input, holds within its budget.
-    _runci_leg tool_memory.selftest -- python3 scripts/lib/tool_memory.py --selftest
-    _runci_leg tool_memory --after tool_memory.selftest -- python3 scripts/lib/tool_memory.py --check --all
+    _runci_leg tool_memory_gate.selftest -- python3 scripts/lib/tool_memory_gate.py --selftest
+    _runci_leg tool_memory_gate --after tool_memory_gate.selftest -- python3 scripts/lib/tool_memory_gate.py --check --all
     # The test records (scripts/lib/test_sets.py): the judge's fixtures, then no script or workflow
     # counts its tests by hand and every record, removal and timing row is in its form.
     _runci_leg test_sets.selftest -- python3 scripts/lib/test_sets.py --selftest

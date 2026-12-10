@@ -372,7 +372,7 @@ version_pattern = '^  "java": \{"version": "([0-9.+]+)"'
 path            = "~/.local/jre/{version}/bin/java"
 prefix_link     = "~/.local/jre/{version}"
 install         = "python3 scripts/lib/formal_tools.py --store java --prefix {prefix}"
-install_inputs  = ["scripts/lib/formal_tools.py", "scripts/formal-tools.json"]
+install_inputs  = ["scripts/lib/formal_tools.py", "scripts/lib/tool_memory.py", "scripts/formal-tools.json"]
 needed_by       = ["api_trace_check.py", "--layer C0det", "over_this_repository::python_selftest_determinism"]
 
 [tools.tlc]
@@ -382,7 +382,7 @@ path            = "~/.local/tlc/{version}/bin/tlc"
 check           = "tlc {version}"
 prefix_link     = "~/.local/tlc/{version}"
 install         = "python3 scripts/lib/formal_tools.py --store tlc --prefix {prefix}"
-install_inputs  = ["scripts/lib/formal_tools.py", "scripts/formal-tools.json"]
+install_inputs  = ["scripts/lib/formal_tools.py", "scripts/lib/tool_memory.py", "scripts/formal-tools.json"]
 needed_by       = ["api_trace_check.py", "--layer C0det", "over_this_repository::python_selftest_determinism"]
 
 [commands]
