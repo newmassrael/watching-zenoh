@@ -61,7 +61,7 @@ pub fn ticks_advance(duration: u32, frequency: i64, unit: Unit) -> i64 {
 /// the clock of a model run, kept in nanoseconds, reads as on this host's counter. The product is
 /// taken in 128 bits, so no reading of a run overflows it; past `i64::MAX` ticks it saturates.
 #[cfg(any(feature = "model", test))]
-pub fn ticks_of_nanos(nanos: u64, frequency: i64) -> i64 {
+pub(crate) fn ticks_of_nanos(nanos: u64, frequency: i64) -> i64 {
     let ticks = u128::from(nanos) * u128::from(frequency.unsigned_abs()) / 1_000_000_000;
     i64::try_from(ticks).unwrap_or(i64::MAX)
 }
