@@ -45,7 +45,9 @@ named as `inherited` ({run, commit, job}). The newest observation that judged (`
 judged disagree the unit is `flaky` there, and its verdict is still the newest. A unit with none is
 `unjudged` with why: `in progress`, the newest instance's `cancelled`, `skipped` or `not run`,
 `no job` (a run that owes it has no job of it), `moved` (a range's run judged it at a commit where
-its inputs differ), or `no run` (no run that owes it judged the commit).
+its inputs differ), `fingerprint unreadable: <why>` (whether they differ could not be read: one
+unit's reading failing leaves every other unit as it is), or `no run` (no run that owes it judged
+the commit).
 
 ## The answer
 
@@ -286,11 +288,11 @@ def _job_outcome(job: dict) -> str:
 Row = tuple[str, str, str]
 
 
-def observe(read: RunRead, same: Callable[[str], bool] | None = None
+def observe(read: RunRead, differs: Callable[[str], str] | None = None
             ) -> tuple[dict[Row, list[Seen]], dict[Row, tuple[str, str]]]:
     """What one run says of each unit instance: its observations by (workflow, job name, step
     name), and each instance's (job id, lane). A run read for its range (`read.head`) says it
-    only of the units `same` holds unmoved between this commit and its head (`in_range`)."""
+    only of the units `differs` finds unmoved between this commit and its head (`in_range`)."""
     run = read.run
     run_id = int(run["id"])
     attempt = int(run.get("run_attempt") or 1)
@@ -343,36 +345,41 @@ def observe(read: RunRead, same: Callable[[str], bool] | None = None
     if read.head is not None:
         unit_ids = {(str(u.get("job_name")), str(u.get("name") or "")): str(u.get("id")) for u in plan_units
                     if u.get("id")}
-        obs = in_range(obs, ids, unit_ids, read.head, run_id, same or (lambda _uid: False))
+        obs = in_range(obs, ids, unit_ids, read.head, run_id, differs or (lambda _uid: UNREAD))
     return obs, ids
 
 
 #: Why a unit a range's run judged is not this commit's: its inputs moved between here and there.
 MOVED = "moved"
+#: Why it is not either: its fingerprint could not be read at one of the two commits, so whether
+#: its inputs moved is not known (followed by what refused it).
+UNREAD = "fingerprint unreadable"
 
 
 def in_range(obs: dict[Row, list[Seen]], ids: dict[Row, tuple[str, str]], unit_ids: dict[tuple[str, str], str],
-             head: str, run_id: int, same: Callable[[str], bool]) -> dict[Row, list[Seen]]:
+             head: str, run_id: int, differs: Callable[[str], str]) -> dict[Row, list[Seen]]:
     """The observations of a run that judged this commit inside its range, at `head`: a unit's
     verdict there is its verdict here when its fingerprint is the same at both commits (its lane
-    digest and its job's definition: the key it would have here), named as inherited from that run
-    and head (`by: range`); otherwise it is `MOVED`, no verdict. The unit's id is the plan's, or,
+    digest and its job's definition: the key it would have here; `differs` says "" then), named as
+    inherited from that run and head (`by: range`); otherwise no verdict, with why `differs`
+    gives: `MOVED`, or `UNREAD` and what refused the reading of one unit, which leaves every other
+    unit as it is. The unit's id is the plan's, or,
     for a run with no plan, `<job>/<lane>` (`<job>` for a job unit), which a matrix instance never
     matches, so it is not inherited."""
     out: dict[Row, list[Seen]] = {}
     for row, seen in obs.items():
         job_id, lane = ids[row]
         uid = unit_ids.get((row[1], row[2])) or (f"{job_id}/{lane}" if lane else job_id)
-        kept = same(uid)
+        why = differs(uid)
         moved = []
         for s in seen:
             if s.outcome not in JUDGED + (REUSED,):
                 moved.append(s)
-            elif kept:
+            elif not why:
                 held = dict(s.inherited or {"run": run_id, "commit": head, "job": row[1]})
                 moved.append(s._replace(inherited={**held, "by": "range", "range_run": run_id, "range_head": head}))
             else:
-                moved.append(s._replace(outcome=MOVED))
+                moved.append(s._replace(outcome=why))
         out[row] = moved
     return out
 
@@ -405,12 +412,18 @@ def table(sha: str, at: str, expected: list[Owed], runs: list[RunRead], prints: 
     obs: dict[Row, list[Seen]] = {}
     ids: dict[Row, tuple[str, str]] = {}
     for read in runs:
-        same = None
+        differs = None
         if read.head is not None and prints is not None:
-            def same(uid: str, wf: str = read.workflow, head: str = read.head) -> bool:
-                here = prints(sha, wf, uid)
-                return here is not None and here == prints(head, wf, uid)
-        o, i = observe(read, same)
+            def differs(uid: str, wf: str = read.workflow, head: str = read.head) -> str:
+                # One unit's reading failing leaves it unjudged and every other unit as it is: an
+                # old tree is read by this code, which it may refuse.
+                try:
+                    here = prints(sha, wf, uid)
+                    there = prints(head, wf, uid) if here is not None else None
+                except Exception as err:  # noqa: BLE001 -- named in the unit's why
+                    return f"{UNREAD}: {type(err).__name__}: {err}"
+                return "" if here is not None and here == there else MOVED
+        o, i = observe(read, differs)
         for row, seen in o.items():
             obs.setdefault(row, []).extend(seen)
         ids.update(i)
@@ -580,9 +593,13 @@ def range_run(fetch: Fetch, repo: str, sha: str, workflow: str, own: list[dict])
 def local_prints(root: Path, show: Show) -> Prints:
     """`Prints` read from the clone at `root`, as the plan keys a unit (`lane_verdicts.keyer`):
     the lane digest of the units its step runs, or the tree's for a job unit, with the unit's job
-    definition, env, runner label, actions and matrix value."""
+    definition, env, runner label, actions and matrix value. Both commits are trees compared, not
+    judged (`lane_digest.lanes`, `judged=False`): each is planned with its own script's parting,
+    so a tree whose parting this code would refuse is still read, and a lane parted at one commit
+    and whole at the other has other units there, so another fingerprint."""
     import hashlib
 
+    import lane_digest
     import runci_plan
 
     # A commit's checkout and units are read once; its lanes only as a unit asks for one, since a
@@ -596,7 +613,8 @@ def local_prints(root: Path, show: Show) -> Prints:
             if text is None:
                 memo[(commit, workflow)] = None
             else:
-                co = lane_verdicts.checkout_at(root, commit)
+                co = lane_verdicts.checkout_at(root, commit)._replace(
+                    lanes=lambda only, rev=commit: lane_digest.lanes(root, rev, only=only, judged=False))
                 found = lane_verdicts.units(workflow, workflow_doc(text), lane_verdicts.parts_reader(co))
                 memo[(commit, workflow)] = (co, {u.id: u for u in found})
         return memo[(commit, workflow)]
@@ -936,6 +954,23 @@ def selftest() -> int:
     expect("a unit whose inputs moved since is not inherited: moved",
            by_r[("test", "Layer L")]["verdict"] == "unjudged" and by_r[("test", "Layer L")]["why"] == MOVED,
            by_r.get(("test", "Layer L")))
+    def refusing(commit: str, workflow: str, uid: str) -> str | None:
+        if uid == "test/L":
+            raise ValueError("the planner refuses the tree")
+        return prints(commit, workflow, uid)
+
+    isolated = read_commit(fetch, "o/r", replaced, workflows=["ci.yml"], show=lambda rev, p: files.get((rev, p)),
+                           prints=refusing)
+    by_i = {(u["job"], u["step"]): u for u in isolated["units"]}
+    # Red if a fingerprint that cannot be read is let through (raised out of read_commit, or read as
+    # moved or the same), or takes another unit's inherited verdict with it.
+    expect("a fingerprint that cannot be read leaves that unit unjudged, and says why",
+           by_i[("test", "Layer L")]["verdict"] == "unjudged"
+           and by_i[("test", "Layer L")]["why"] == f"{UNREAD}: ValueError: the planner refuses the tree",
+           by_i.get(("test", "Layer L")))
+    expect("and every other unit keeps its inheritance",
+           by_i[("test", "Layer C1")]["verdict"] == "pass"
+           and (by_i[("test", "Layer C1")]["inherited"] or {}).get("range_run") == 302, by_i.get(("test", "Layer C1")))
     expect("the range run is read as one, after the first run that holds the commit and ran",
            [(r["id"], r["range"]) for r in ranged["runs"]] == [(300, False), (302, True)], ranged["runs"])
     pages.pop("repos/o/r/actions/runs/100/jobs?per_page=100&page=1")
