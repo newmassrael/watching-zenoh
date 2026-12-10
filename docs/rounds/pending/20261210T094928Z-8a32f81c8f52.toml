@@ -1,0 +1,19 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+- A link send that has no room is handed back to its caller and kept as owed: every coop form keeps what each face was told, writes a face what it is owed before its next leg, and a peer's Interest answer stopped for room goes on where it stopped instead of being lost.
+'''
+changes = '''
+- d0860628a7 hand every link send's refusal back to its caller
+- ac936807af keep what each face was told in every coop form
+- effc5576bf write a face what it is owed in the plan form too
+- 61d51a300d test: a reader's declaration on a full link reaches the peer once it has room
+- 6e108da5c8 keep a peer's Interest answer its link has no room for
+- 2b0463d705 docs: why the kept Requests' store is the least
+- 8a32f81c8f hand a sample's payload as it is (clippy)
+'''
+verification = '''
+- Named tests: the declaration test and T1 2 passed in each of sl, stl, std, pl and ol; T2 with interest-answer 1 passed in each form; the answer unit test in gsl+ia; the told row size test in session-core. Clippy -D warnings: session-core three forms, capi-coop seven forms, capi-core, runtime-tokio, runtime-coop and session-lwip default. 14 static gates rc 0.
+'''
+carry = '''
+- A retraction refused for room under session-reconnect loses its cache entry (pre-existing), a possible double aggregate declaration on a resumed answer, and the dial-alone form's told width sized from MAX_FACES are next (lane neg3).
+'''
