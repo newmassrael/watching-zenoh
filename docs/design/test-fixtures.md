@@ -405,6 +405,25 @@ This is the unit E narrows below: a leg is one cargo call, the finer unit one te
 remaining test lanes join `LEG_PARTED` one at a time, each after reading that no leg of it uses a
 product another leg made without `--after` naming it.
 
+### Second step: a call is keyed by the targets it compiles
+
+A package a call builds itself was keyed whole, its `tests`, `examples` and `benches` with it,
+whatever the call compiled. A call now carries its targets (`Ask.targets`, `_targets_of`): the
+ones its words name (`--lib`, `--test it`, `--bins`, `--examples`), else its subcommand's
+own set (`cargo test`: library, binaries, tests and examples; `build`, `check`, `clippy`,
+`doc`, `run`: library and binaries). `lane_graph.untargeted` leaves out the files below those
+three directories that belong to no target the package's builds compile: the whole directory of
+a kind no target of is named, else the places of each target of the kind not named (`tests/u.rs`,
+`tests/u/` for `tests/u/main.rs`, a declared `[[test]]` path). What a kept source names is kept
+(a `mod` of either kind, a `#[path]`, a string, a declared run-time read), so a module two test
+targets share stays with the one compiled. `--all-targets`, a word the reader cannot read (a
+variable that may expand to any target), and a target named by a pattern leave every target in.
+
+In C1ay the session core's legs run `--lib`, so a change to that crate's integration tests no
+longer reruns them, and the demo's build legs no longer read the demo's tests. A leg whose test
+arguments come through `WZ_TEST_ARGS` still reads every target, until the reader resolves
+those words.
+
 ### How it fits the current pieces
 
 - **lane_digest.py.** A lane whose spec runs `cargo test` with a name filter (the `wz_test_args`
