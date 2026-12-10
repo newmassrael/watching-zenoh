@@ -721,9 +721,10 @@ when = ["docs/abi/pending/*.toml"]
 # THE LEDGER ROUND A COMMIT CARRIES (`scripts/file-round.sh`): a descriptor under
 # `docs/rounds/pending/` is the round's prose and impact ids without its number; the action takes the
 # number the store gives it on the candidate (last round + 1), files the round and deletes the
-# descriptor. A candidate with no descriptor changes nothing. The number is written in the gate
-# headers that cite `R<landing>` too (`gate_provenance_lint.py --fill`), which is why the action
-# writes under scripts/lib. This is what a queue integrator runs
+# descriptor. A candidate with no descriptor changes nothing. The first round it files is the
+# round of each gate whose header cites `R<landing>`, written as that gate's row of
+# deploy/gate-landings.toml (`gate_provenance_lint.py --fill`); no gate's own text is written.
+# This is what a queue integrator runs
 # after it cherry-picks an item onto the remote tip (`bx --land`, bx RFC 0024), because the number
 # is a fact of the tree it lands on and not of the commit. `scripts/land.sh` writes a descriptor
 # from an author's append-round arguments and submits it, so there is one way to file a round.
@@ -739,10 +740,8 @@ when = ["docs/abi/pending/*.toml"]
 # the code puts an item's change aside where the filing writes nothing: `scripts/lib/**` did so for
 # every table and every module of a subdirectory there. What it writes: the store mnemosyne-cli
 # appends to and the ledger segments it seals beside it, the descriptors it files and deletes, and
-# the gates (a name directly under scripts/lib with a suffix gate_provenance_lint.py reads) whose
-# header waits for the round. The gates are named as a population because the filing writes
-# whichever holds the placeholder; a conflict on one of them is still main's side and the queue's
-# comparison of both sides' derived trees (4.5b).
+# the gate landings table, which only the filing writes. No source an item edits is among them
+# (docs/design/derived-values-in-derived-files.md).
 [actions.file-round]
 run = "bash scripts/file-round.sh"
 inputs = [
@@ -752,9 +751,10 @@ inputs = [
     "scripts/file-round.sh",
     "scripts/append-round.sh",
     "scripts/lib/**",
+    "deploy/gate-landings.toml",
 ]
 outputs = ["docs/.atomic/workspace.atomic.json", "docs/.atomic/ledger/segment-*.json",
-           "docs/rounds/pending/*.toml", "scripts/lib/*.py", "scripts/lib/*.sh"]
+           "docs/rounds/pending/*.toml", "deploy/gate-landings.toml"]
 # Run only when a candidate carries a round descriptor; with none it is a recorded no-op.
 when = ["docs/rounds/pending/*.toml"]
 

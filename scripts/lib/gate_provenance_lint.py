@@ -91,17 +91,23 @@ known until the gate lands: the landing queue's integrator files the round on
 the candidate, with the number the store gives it there (`scripts/file-round.sh`,
 the `file-round` action of `bx.toml`'s `[land]`). So a gate written before its
 landing has no number to cite. It cites the placeholder `LANDING` in the round's
-place, the item half as always, and the filing writes the number of the round it
-files over it, in the same derived commit (`--fill`). A landing that files several
-rounds gives the placeholders the first of them.
+place, the item half as always, and keeps it: the filing writes no gate. It writes
+the round in a row of its own, in `LANDINGS` (`deploy/gate-landings.toml`), a table
+the filing writes whole (`--fill`): a row for each gate whose header cites the
+placeholder, the row it had or else the round it files (the first, when a landing
+files several), and none for a gate that is gone or states its round. A number the
+filing wrote into a gate's own text was an edit of a file an item edits, and the
+landing queue settles a conflict on a derive output with main's side
+(docs/design/derived-values-in-derived-files.md).
 
 The placeholder is a citation here, because on a branch it is the true answer.
-Main must hold none: a placeholder that reached main is a gate whose landing
+On main each one has its row: a placeholder with none is a gate whose landing
 filed no round, and the number nobody wrote cannot be told afterwards. The push
 of the commit for main runs after the filing, and its gate 1d refuses a commit
-that still holds one (`--landed <rev>:`, `.githooks/pre-push`). This mode of the
+that holds one (`--landed <rev>:`, `.githooks/pre-push`). This mode of the
 lint cannot tell a branch from main by the tree it reads, so the refusal is made
-there, at the one push that puts a commit on main.
+there, at the one push that puts a commit on main. A gate's round is
+`cited_round`: the one its header states, or its row's.
 
   python3 scripts/lib/gate_provenance_lint.py [--check]       # the tree's gates
   python3 scripts/lib/gate_provenance_lint.py --emit          # item -> gate rows
@@ -116,6 +122,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -171,9 +178,7 @@ HEADER_LINES = 60
 # regrowing. NOT an exemption list to add to: the way off it is the citation.
 BASELINE: set[str] = set()
 
-#: Where the gates are, from the repository's root, and the suffixes of a gate's name. The filing
-#: writes the round into any of them (`--fill`), so `derive_outputs_gate.py` reads the
-#: `file-round` action's outputs from these.
+#: Where the gates are, from the repository's root, and the suffixes of a gate's name.
 LIB = Path("scripts") / "lib"
 GATE_SUFFIXES = (".py", ".sh")
 
@@ -226,13 +231,6 @@ def citation(path: Path) -> str | None:
 def pending(text: str) -> int:
     """How many citations of a gate's header wait for their landing's round."""
     return len(PENDING.findall(header(text)))
-
-
-def fill(text: str, number: int) -> tuple[str, int]:
-    """The text with each placeholder of its header numbered `number`, and how many were."""
-    lines = text.splitlines(keepends=True)
-    head, count = PENDING.subn(f"R{number}", "".join(lines[:HEADER_LINES]))
-    return head + "".join(lines[HEADER_LINES:]), count
 
 
 def read_landings(text: str) -> dict[str, int]:
@@ -317,17 +315,27 @@ def parse_batch(out: bytes, names: list[str]) -> dict[str, str]:
     return texts
 
 
-def fill_tree(lib_root: Path, number: int) -> int:
-    """Number the placeholders of every gate under `lib_root`; the filing's writer."""
-    filled = []
-    for path in gate_scripts(lib_root):
-        text = path.read_text(encoding="utf-8")
-        new, count = fill(text, number)
-        if count:
-            path.write_text(new, encoding="utf-8")
-            filled.append(path.name)
-    print(f"gate-provenance: {LANDING} -> R{number} in {len(filled)} gate header(s)"
-          + (f": {', '.join(filled)}" if filled else ""))
+def filed_landings(texts: dict[str, str], rows: dict[str, int], number: int) -> dict[str, int]:
+    """The landings table a filing of round `number` writes over `rows`, for the gates `texts`
+    (name -> text): a row for each gate whose header cites the placeholder, the one it had or else
+    `number`. The rows of a gate that is gone or now states its round go with it."""
+    return {name: rows.get(name, number) for name, text in texts.items() if pending(text)}
+
+
+def fill_tree(repo_root: Path, number: int) -> int:
+    """Write the landings table of the tree at `repo_root` for a filing of round `number`; the
+    filing's writer. It writes no gate: a header keeps its placeholder, read through its row."""
+    path = repo_root / LANDINGS
+    rows = read_landings(path.read_text(encoding="utf-8"))
+    texts = {gate.name: gate.read_text(encoding="utf-8") for gate in gate_scripts(repo_root / LIB)}
+    filed = filed_landings(texts, rows, number)
+    text = render_landings(filed)
+    if path.read_text(encoding="utf-8") != text:
+        path.write_text(text, encoding="utf-8")
+    new = sorted(set(filed) - set(rows))
+    print(f"gate-provenance: {LANDINGS} gives R{number} to {len(new)} gate(s)"
+          + (f": {', '.join(new)}" if new else "")
+          + f", keeps {len(filed) - len(new)} row(s), drops {len(set(rows) - set(filed))}")
     return 0
 
 
@@ -369,22 +377,39 @@ def selftest() -> int:
     waiting = gate(LANDING + " (no register item)")
     expect("a placeholder citation answers for its item",
            citation_of(waiting) == "no register item", citation_of(waiting))
-    filled, count = fill(waiting, 4980)
-    # Red if the filing leaves the placeholder, writes another spelling, or loses the item.
-    expect("the filing writes the round in the placeholder's place",
-           count == 1 and filled == gate("R4980 (no register item)"), filled)
-    expect("a filled header still answers for its item", citation_of(filled) == "no register item")
     two = gate(LANDING + " (debt-pf-5, N43)")
-    expect("a citation of several items is numbered whole",
-           fill(two, 7) == (gate("R7 (debt-pf-5, N43)"), 1), fill(two, 7))
-    # CONTROL: a numbered header, a placeholder in prose and one below the header are no
-    # citation the filing owns, and stay as they are.
     numbered = gate("R4654 (no register item)", LANDING + " is the spelling\n")
-    expect("CONTROL: a numbered header and a placeholder in prose are left alone",
-           fill(numbered, 4980) == (numbered, 0), fill(numbered, 4980))
     below = gate("R4654 (no register item)", "\n" * HEADER_LINES + LANDING + " (N43)\n")
-    expect("CONTROL: a placeholder past the header is no citation and is left alone",
-           fill(below, 4980) == (below, 0) and pending(below) == 0)
+    # Red if the filing gives a placeholder no row, moves a row a landing filed before, keeps
+    # the row of a gate that is gone or states its round, or reads a placeholder in prose or past
+    # the header as a citation.
+    rows = filed_landings({"new_gate.py": waiting, "two.sh": two, "kept.py": waiting,
+                           "old_gate.py": numbered, "below.py": below},
+                          {"kept.py": 4001, "gone.py": 4002, "old_gate.py": 4003}, 4980)
+    expect("the filing gives each placeholder with no row the round and keeps the rows it had",
+           rows == {"new_gate.py": 4980, "two.sh": 4980, "kept.py": 4001}, rows)
+    expect("CONTROL: a placeholder past the header is no citation", pending(below) == 0)
+    # Red if the filing writes a gate, or does not write the table the readers take.
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / LIB).mkdir(parents=True)
+        (root / LANDINGS).parent.mkdir(parents=True)
+        (root / LIB / "new_gate.py").write_text(waiting, encoding="utf-8")
+        (root / LIB / "old_gate.py").write_text(numbered, encoding="utf-8")
+        (root / LANDINGS).write_text(render_landings({"gone.py": 4002}), encoding="utf-8")
+        fill_tree(root, 4980)
+        expect("the filing leaves every gate as it was",
+               (root / LIB / "new_gate.py").read_text(encoding="utf-8") == waiting
+               and (root / LIB / "old_gate.py").read_text(encoding="utf-8") == numbered)
+        table = (root / LANDINGS).read_text(encoding="utf-8")
+        expect("the filing writes the table whole, in its form",
+               table == render_landings({"new_gate.py": 4980}), table)
+        (root / LANDINGS).unlink()
+        try:
+            fill_tree(root, 4981)
+            expect("a filing with no table is refused", False)
+        except OSError:
+            expect("a filing with no table is refused", True)
     # Red if a commit for main that holds a placeholder with no row passes, or one with its row
     # (or a numbered one) is refused.
     found = landed_findings({"new_gate.py": waiting, "old_gate.py": numbered}, {})
@@ -493,7 +518,12 @@ def main() -> int:
     repo_root = Path(__file__).resolve().parents[2]
     lib_root = repo_root / LIB
     if len(argv) == 2 and argv[0] == "--fill" and argv[1].isdigit() and int(argv[1]) > 0:
-        return fill_tree(lib_root, int(argv[1]))
+        try:
+            return fill_tree(repo_root, int(argv[1]))
+        except (OSError, ValueError) as exc:
+            print(f"gate-provenance: FAIL -- the filing cannot write {LANDINGS} ({exc})",
+                  file=sys.stderr)
+            return 1
     scripts = gate_scripts(lib_root)
 
     # A scan that finds nothing must not report green -- the same rule every

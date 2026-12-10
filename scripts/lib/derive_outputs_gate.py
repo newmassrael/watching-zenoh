@@ -20,9 +20,8 @@ WHAT EACH ACTION WRITES, read here from the code that writes it and never typed 
   bash scripts/file-round.sh
       the store `append-round.sh` appends to through mnemosyne-cli (atomic_ledger.STORE) and the
       ledger segments mnemosyne seals beside it (SEGMENT); the descriptors it files and deletes
-      (its `pending_dir`, `*.toml`); and, through `gate_provenance_lint.py --fill`, every gate
-      whose header waits for the round (gate_provenance_lint.LIB, one pattern for each of its
-      GATE_SUFFIXES).
+      (its `pending_dir`, `*.toml`); and, through `gate_provenance_lint.py --fill`, the table of
+      the round each gate's landing filed (gate_provenance_lint.LANDINGS).
   bash scripts/abi-file.sh, which runs `abi_register.py file`
       the pending records it files and deletes (abi_register.PENDING), each family's register,
       the files generated from it (abi_register.generated), the pico baselines
@@ -149,8 +148,7 @@ def file_round_writes(script: str) -> list[str]:
     if "scripts/append-round.sh" in script:
         out += [atomic_ledger.STORE.as_posix(), (atomic_ledger.STORE.parent / SEGMENT).as_posix()]
     if re.search(r'gate_provenance_lint\.py"?\s+--fill\b', script):
-        lib = gate_provenance_lint.LIB.as_posix()
-        out += [f"{lib}/*{suffix}" for suffix in gate_provenance_lint.GATE_SUFFIXES]
+        out.append(gate_provenance_lint.LANDINGS.as_posix())
     return minimal(out)
 
 
@@ -276,13 +274,15 @@ def selftest() -> int:
               'python3 -I "$repo_root/scripts/lib/gate_provenance_lint.py" --fill "$first_round"\n')
     written = file_round_writes(script)
     store = atomic_ledger.STORE.as_posix()
-    expect("the filing writes the store, its segments, the descriptors and the gates",
+    expect("the filing writes the store, its segments, the descriptors and the landings table",
            written == sorted([store, "docs/.atomic/ledger/segment-*.json", "docs/rounds/pending/*.toml",
-                              "scripts/lib/*.py", "scripts/lib/*.sh"]), written)
-    # Red if a script that no longer fills the gates still claims them.
+                              "deploy/gate-landings.toml"]), written)
+    # Red if a script that no longer writes the landings table still claims it, or the filing is
+    # read as writing a gate.
     unfilled = file_round_writes(script.replace("--fill", "--check"))
-    expect("a filing that fills no gate writes no gate", not any(p.startswith("scripts/lib/") for p in unfilled),
-           unfilled)
+    expect("a filing that runs no --fill writes no landings table",
+           "deploy/gate-landings.toml" not in unfilled, unfilled)
+    expect("the filing writes no gate", not any(p.startswith("scripts/lib/") for p in written), written)
     try:
         file_round_writes("echo nothing\n")
         expect("a script whose descriptors cannot be read is refused", False)
@@ -306,15 +306,14 @@ def selftest() -> int:
            check(bx(exact), read, []))
     # Red if a broad pattern the code does not write passes because it covers what it does.
     broad = check(bx([store, "docs/.atomic/ledger/segment-*.json", "docs/rounds/pending/*.toml",
-                      "scripts/lib/**"]), read, [])
+                      "deploy/**"]), read, [])
     expect("a pattern wider than the code is named, and so is each pattern it stood for",
-           any("'scripts/lib/**' is not a pattern its code writes" in f for f in broad)
-           and any("writes 'scripts/lib/*.py' and no output names it" in f for f in broad)
-           and any("writes 'scripts/lib/*.sh' and no output names it" in f for f in broad), broad)
+           any("'deploy/**' is not a pattern its code writes" in f for f in broad)
+           and any("writes 'deploy/gate-landings.toml' and no output names it" in f for f in broad), broad)
     # Red if a path the code writes and no output names passes.
-    short = check(bx([p for p in exact if p != "scripts/lib/*.sh"]), read, [])
+    short = check(bx([p for p in exact if p != "deploy/gate-landings.toml"]), read, [])
     expect("a written path no output names is named",
-           len(short) == 1 and "writes 'scripts/lib/*.sh'" in short[0], short)
+           len(short) == 1 and "writes 'deploy/gate-landings.toml'" in short[0], short)
     expect("today's wide declaration is refused by each of its wide patterns",
            len([f for f in check(bx(["docs/.atomic/**", "docs/rounds/pending/**", "scripts/lib/**"]), read, [])
                 if "is not a pattern its code writes" in f]) == 3)
