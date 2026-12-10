@@ -5245,7 +5245,7 @@ fn an_open_lends_a_place_for_each_row_of_an_entity_kind_from_its_own_arena() {
         .map(|_| one.claim_place(kind).expect("a place for each row"))
         .collect();
     assert!(lent.iter().all(|place| {
-        place.kind() == kind && place.as_ptr().as_ptr() as usize % ARENA_ALIGN == 0
+        place.kind() == kind && (place.as_ptr().as_ptr() as usize).is_multiple_of(ARENA_ALIGN)
     }));
     assert_eq!(one.claim_place(kind), None, "none past them");
     let theirs = other

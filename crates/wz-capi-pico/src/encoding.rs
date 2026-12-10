@@ -1095,7 +1095,7 @@ mod tests {
                 Z_OK
             );
             // Dirty every pad slot so an under-wide clear is visible.
-            src._pad = [1usize as *mut c_void; 4];
+            src._pad = [core::ptr::dangling_mut::<c_void>(); 4];
             let loaned = z_encoding_loan_mut(&mut src);
             assert_eq!(z_encoding_take_from_loaned(&mut dst, loaned), Z_OK);
             assert!(!z_internal_encoding_check(&src), "source emptied");

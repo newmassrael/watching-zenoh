@@ -1744,7 +1744,7 @@ mod tests {
 
     /// Which replies a withdrawal leaves backed, for the random walk: a fixed rule of the text.
     fn backed(reply_ke: &str) -> bool {
-        reply_ke.len() % 3 == 0
+        reply_ke.len().is_multiple_of(3)
     }
 
     /// Drive one store through random interests, declarations, withdrawals, finals and purges

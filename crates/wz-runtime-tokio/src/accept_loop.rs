@@ -1549,7 +1549,7 @@ fn multilink_priority_range(id: FaceId) -> (Priority, Priority) {
 /// given only once its handshake, which the band is staged into, has ended.
 #[cfg(feature = "transport-multilink")]
 fn band_by_parity(n: u64) -> (Priority, Priority) {
-    if n % 2 == 0 {
+    if n.is_multiple_of(2) {
         (Priority::Control, Priority::InteractiveLow)
     } else {
         (Priority::DataHigh, Priority::Background)

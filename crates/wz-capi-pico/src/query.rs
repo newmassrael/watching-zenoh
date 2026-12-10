@@ -297,7 +297,7 @@ impl Deferred {
     /// The keep of the query on `engine` whose row is `row`, held by its one escaped copy.
     fn kept(engine: &EngineHandle, row: QueryRow) -> Self {
         Self {
-            engine: Clone::clone(engine),
+            engine: *engine,
             row,
             copies: AtomicU32::new(1),
         }
