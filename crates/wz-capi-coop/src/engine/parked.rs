@@ -2,10 +2,10 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The Requests the session's reader keeps for the links it owes answers it had no room for
-//! (docs/design/reader-stops-for-room.md, section "The read goes on"). The read of such a link
-//! goes on, so the bytes its peer wrote leave the stream and the peer finds room for what it owes
-//! in turn; a Request it reads then is not dispatched, which would make more answers the link has
-//! no room for, but kept here, its key resolved as it was read, and dispatched in the order it came
+//! (docs/design/reader-stops-for-room.md, section "The read stops past a batch"). The read of
+//! such a link goes on, so the bytes its peer wrote leave the stream and the peer finds room for
+//! what it owes in turn; a Request it reads then is not dispatched, which would make more answers
+//! the link has no room for, but kept here, its key resolved as it was read, and dispatched in the order it came
 //! once the link owes nothing (`DirectSink::hand_kept`).
 //!
 //! The read stops once the Requests kept take more than one batch of the bytes the build's
